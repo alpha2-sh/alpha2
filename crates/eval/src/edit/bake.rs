@@ -20,6 +20,8 @@ enum Slot<'a> {
         &'a mut Animated<alpha2_model::EffectValue>,
         Option<(alpha2_model::EffectParamType, Domain)>,
     ),
+    /// A mask's path, which may follow one point per vertex.
+    Path(&'a mut alpha2_model::PathGeometry),
 }
 
 pub(super) fn bake(
@@ -195,16 +197,18 @@ fn clip_slot<'a>(clip: &'a mut alpha2_model::Clip, property: &str) -> Option<Slo
         "visual.opacity" => Slot::Scalar(&mut clip.visual.opacity, Domain::UNIT),
         "audio.gain" => Slot::Scalar(&mut clip.audio.gain, Domain::GAIN),
         "audio.pan" => Slot::Scalar(&mut clip.audio.pan, Domain::PAN),
-        _ => {
-            let rest = property.strip_prefix("masks[")?;
-            let (index, field) = rest.split_once("].")?;
-            let mask = clip.masks.get_mut(index.parse::<usize>().ok()?)?;
-            if field == "feather" {
-                return Some(Slot::Scalar(&mut mask.feather, Domain::NON_NEGATIVE));
-            }
-            geometry_slot(&mut mask.shape, field.strip_prefix("shape.")?)?
-        }
+        _ => mask_slot(&mut clip.masks, property)?,
     })
+}
+
+fn mask_slot<'a>(masks: &'a mut [alpha2_model::ShapeMask], property: &str) -> Option<Slot<'a>> {
+    let rest = property.strip_prefix("masks[")?;
+    let (index, field) = rest.split_once("].")?;
+    let mask = masks.get_mut(index.parse::<usize>().ok()?)?;
+    if field == "feather" {
+        return Some(Slot::Scalar(&mut mask.feather, Domain::NON_NEGATIVE));
+    }
+    geometry_slot(&mut mask.shape, field.strip_prefix("shape.")?)
 }
 
 fn geometry_slot<'a>(shape: &'a mut alpha2_model::ShapeGeometry, field: &str) -> Option<Slot<'a>> {
@@ -246,6 +250,7 @@ fn geometry_slot<'a>(shape: &'a mut alpha2_model::ShapeGeometry, field: &str) ->
         (ShapeGeometry::Polystar(geometry), "rotation_degrees") => {
             Slot::Scalar(&mut geometry.rotation_degrees, Domain::ANY)
         }
+        (ShapeGeometry::Path(geometry), "path") => Slot::Path(geometry),
         _ => return None,
     })
 }
@@ -277,6 +282,7 @@ fn node_slot<'a>(op: &'a mut alpha2_model::NodeOp, property: &str) -> Option<Slo
         NodeOp::KeyMix { opacity, .. } if property == "opacity" => {
             Slot::Scalar(opacity, Domain::UNIT)
         }
+        NodeOp::ShapeMask { masks, .. } => mask_slot(masks, property)?,
         NodeOp::Merge { layers } => {
             let index = property
                 .strip_prefix("layers[")?
@@ -290,13 +296,18 @@ fn node_slot<'a>(op: &'a mut alpha2_model::NodeOp, property: &str) -> Option<Slo
     })
 }
 
-/// The binding of a slot, if it follows data.
-fn binding_of<'a>(slot: &'a Slot<'_>) -> Option<&'a DataBinding> {
+/// The binding of a slot, if it follows data; a path's first vertex stands for its reader and
+/// times, which all its vertices share.
+fn binding_of(slot: &Slot<'_>) -> Option<DataBinding> {
     match slot {
-        Slot::Scalar(value, _) => value.data(),
-        Slot::Vec2(value, _) => value.data(),
-        Slot::Point(value) => value.data(),
-        Slot::Param(value, _) => value.data(),
+        Slot::Scalar(value, _) => value.data().cloned(),
+        Slot::Vec2(value, _) => value.data().cloned(),
+        Slot::Point(value) => value.data().cloned(),
+        Slot::Param(value, _) => value.data().cloned(),
+        Slot::Path(geometry) => geometry
+            .data
+            .as_ref()
+            .and_then(|path| Some(path.vertex(path.channels.first()?))),
     }
 }
 
@@ -639,9 +650,7 @@ fn bake_slot(
     window: TimeRange,
     composition: Option<&alpha2_model::Composition>,
 ) -> Result<(), EditError> {
-    let binding = binding_of(&slot)
-        .cloned()
-        .ok_or_else(|| EditError::NothingToBake(at.to_owned()))?;
+    let binding = binding_of(&slot).ok_or_else(|| EditError::NothingToBake(at.to_owned()))?;
     let index = crate::DataIndex::new(project);
     let context = match composition {
         Some(composition) => {
@@ -765,6 +774,38 @@ fn bake_slot(
                             value,
                             interpolation: interpolation.clone(),
                         }
+                    })
+                    .collect(),
+            );
+        }
+        Slot::Path(geometry) => {
+            let path = geometry.data.take().expect("a bound path");
+            let shape = |at: i64| alpha2_model::Path {
+                subpaths: vec![alpha2_model::Subpath {
+                    closed: path.closed,
+                    vertices: path
+                        .channels
+                        .iter()
+                        .map(|channel| alpha2_model::PathVertex {
+                            point: crate::bound_vec2(
+                                &path.vertex(channel),
+                                MediaTime(at),
+                                &context,
+                            )
+                            .unwrap_or_default(),
+                            in_tangent: Vec2::default(),
+                            out_tangent: Vec2::default(),
+                        })
+                        .collect(),
+                }],
+            };
+            geometry.path = Animated::keyed(
+                times
+                    .iter()
+                    .map(|time| Keyframe {
+                        time: MediaTime(*time),
+                        value: shape(*time),
+                        interpolation: interpolation.clone(),
                     })
                     .collect(),
             );

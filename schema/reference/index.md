@@ -103,6 +103,7 @@ Generated sources, vector shapes and paths, and the paints that fill them.
 - [`ShapeGeometry`](project/generators.md#shapegeometry): A geometry alone, as a mask's outline is.
 - [`ShapeTransform`](project/generators.md#shapetransform): A group's placement.
 - [`PolystarKind`](project/generators.md#polystarkind): What kind of figure a polystar is.
+- [`AnimatedPath`](project/generators.md#animatedpath): A path that is constant, controlled by sorted keyframes, or (in a mask) following one `points` channel per vertex.
 - [`Path`](project/generators.md#path): One or more subpaths.
 - [`Subpath`](project/generators.md#subpath): A run of vertices joined by cubic Bezier segments.
 - [`PathVertex`](project/generators.md#pathvertex): A path vertex and its tangents.

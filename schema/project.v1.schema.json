@@ -65,6 +65,116 @@
         }
       ]
     },
+    "AnimatedPath": {
+      "description": "A path that is constant, controlled by sorted keyframes, or (in a mask) following one `points` channel per vertex.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "A value without animation.",
+          "properties": {
+            "mode": {
+              "const": "constant",
+              "type": "string"
+            },
+            "value": {
+              "$ref": "#/$defs/Path",
+              "description": "Value used at every timestamp."
+            }
+          },
+          "required": [
+            "mode",
+            "value"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Values evaluated from their keyframe sequence.",
+          "properties": {
+            "after": {
+              "$ref": "#/$defs/ExtrapolationWithoutOffset",
+              "description": "What the value does after the last keyframe."
+            },
+            "before": {
+              "$ref": "#/$defs/ExtrapolationWithoutOffset",
+              "description": "What the value does before the first keyframe."
+            },
+            "keyframes": {
+              "description": "Strictly ascending keyframes.",
+              "items": {
+                "$ref": "#/$defs/Keyframe_Path"
+              },
+              "maxItems": 100000,
+              "type": "array"
+            },
+            "mode": {
+              "const": "keyframes",
+              "type": "string"
+            }
+          },
+          "required": [
+            "mode",
+            "keyframes"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A path that follows channels of a `points` data set at render time, one vertex per channel\njoined by straight segments: the `data` mode of a mask's path geometry.\n\nEach vertex reads its channel as a position bound with the same `data`, `via` and `space`\nwould, so it holds through lost samples and follows the reader's time map.",
+          "properties": {
+            "channels": {
+              "description": "The vertices' channels in order, distinct.",
+              "items": {
+                "type": "string"
+              },
+              "maxItems": 64,
+              "minItems": 3,
+              "type": "array"
+            },
+            "closed": {
+              "description": "Whether a segment joins the last vertex back to the first.",
+              "type": "boolean"
+            },
+            "data": {
+              "$ref": "#/$defs/DataSetId",
+              "description": "The data set, a `points` one."
+            },
+            "mode": {
+              "const": "data",
+              "type": "string"
+            },
+            "space": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/DataSpace"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Where the vertices are read, as for a point."
+            },
+            "via": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/DataVia"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The reader whose time map gives source time, as for a point."
+            }
+          },
+          "required": [
+            "mode",
+            "data",
+            "channels"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "AnimatedPoint": {
       "description": "A position that can move along curves between its keyframes.\n\nIts JSON is an `Animated<Vec2>` plus optional spatial tangents per keyframe. With them,\nthe value travels the cubic Bezier through this keyframe's `out_tangent` and the next's\n`in_tangent`, at the speed its timing curve sets along the arc length. Without them it\nmoves in a straight line.",
       "oneOf": [
@@ -4401,61 +4511,6 @@
         }
       ]
     },
-    "Keyframed_Path": {
-      "description": "A value that is constant or controlled by sorted keyframes.",
-      "oneOf": [
-        {
-          "additionalProperties": false,
-          "description": "A value without animation.",
-          "properties": {
-            "mode": {
-              "const": "constant",
-              "type": "string"
-            },
-            "value": {
-              "$ref": "#/$defs/Path",
-              "description": "Value used at every timestamp."
-            }
-          },
-          "required": [
-            "mode",
-            "value"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "description": "Values evaluated from their keyframe sequence.",
-          "properties": {
-            "after": {
-              "$ref": "#/$defs/ExtrapolationWithoutOffset",
-              "description": "What the value does after the last keyframe."
-            },
-            "before": {
-              "$ref": "#/$defs/ExtrapolationWithoutOffset",
-              "description": "What the value does before the first keyframe."
-            },
-            "keyframes": {
-              "description": "Strictly ascending keyframes.",
-              "items": {
-                "$ref": "#/$defs/Keyframe_Path"
-              },
-              "maxItems": 100000,
-              "type": "array"
-            },
-            "mode": {
-              "const": "keyframes",
-              "type": "string"
-            }
-          },
-          "required": [
-            "mode",
-            "keyframes"
-          ],
-          "type": "object"
-        }
-      ]
-    },
     "Keyframed_Rgba": {
       "description": "A value that is constant or controlled by sorted keyframes.",
       "oneOf": [
@@ -7294,7 +7349,7 @@
           "description": "A Bezier path.",
           "properties": {
             "path": {
-              "$ref": "#/$defs/Keyframed_Path",
+              "$ref": "#/$defs/AnimatedPath",
               "description": "The path."
             },
             "type": {
@@ -7514,7 +7569,7 @@
           "description": "A Bezier path.",
           "properties": {
             "path": {
-              "$ref": "#/$defs/Keyframed_Path",
+              "$ref": "#/$defs/AnimatedPath",
               "description": "The path."
             },
             "type": {

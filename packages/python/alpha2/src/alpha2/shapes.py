@@ -41,6 +41,7 @@ from .values import Point, is_animated, map_values, point
 if TYPE_CHECKING:
     from .types import (
         Animated,
+        AnimatedPath,
         AnimatedPoint,
         FillRule,
         GeneratorShapes,
@@ -225,7 +226,7 @@ def path(*subpaths: Subpath | Keyframed[PathValue]) -> ShapeItemPath:
     """A Bezier path of ``subpaths`` (:func:`subpath`), or one keyframed path: an ``Animated`` whose
     values are ``{"subpaths": [...]}``."""
     if len(subpaths) == 1 and is_animated(subpaths[0]):
-        return {"type": "path", "path": cast("Keyframed[PathValue]", subpaths[0])}
+        return {"type": "path", "path": cast("AnimatedPath", subpaths[0])}
     return cast(
         "ShapeItemPath",
         {"type": "path", "path": {"mode": "constant", "value": {"subpaths": list(subpaths)}}},

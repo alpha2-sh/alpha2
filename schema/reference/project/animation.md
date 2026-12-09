@@ -56,11 +56,11 @@ A channel of a data set, followed at render time.
 
 A value that is constant or controlled by sorted keyframes.
 
-Generic: `Keyframed<T>`, where `T` is one of [`Insets`](layout.md#insets), [`LayoutLength`](layout.md#layoutlength), [`LayoutOffset`](layout.md#layoutoffset), [`LayoutSize`](layout.md#layoutsize), [`Paint`](generators.md#paint), [`Path`](generators.md#path), [`Rgba`](#rgba), [`TextContent`](text.md#textcontent).
+Generic: `Keyframed<T>`, where `T` is one of [`Insets`](layout.md#insets), [`LayoutLength`](layout.md#layoutlength), [`LayoutOffset`](layout.md#layoutoffset), [`LayoutSize`](layout.md#layoutsize), [`Paint`](generators.md#paint), [`Rgba`](#rgba), [`TextContent`](text.md#textcontent).
 
-`after` (`mode: "keyframes"`) depends on `T`: [`ExtrapolationWithoutOffset`](#extrapolationwithoutoffset) where `T` is [`Insets`](layout.md#insets), [`LayoutLength`](layout.md#layoutlength), [`LayoutOffset`](layout.md#layoutoffset), [`LayoutSize`](layout.md#layoutsize), [`Paint`](generators.md#paint), [`Path`](generators.md#path), [`Rgba`](#rgba); [`HoldExtrapolation`](#holdextrapolation) where `T` is [`TextContent`](text.md#textcontent).
+`after` (`mode: "keyframes"`) depends on `T`: [`ExtrapolationWithoutOffset`](#extrapolationwithoutoffset) where `T` is [`Insets`](layout.md#insets), [`LayoutLength`](layout.md#layoutlength), [`LayoutOffset`](layout.md#layoutoffset), [`LayoutSize`](layout.md#layoutsize), [`Paint`](generators.md#paint), [`Rgba`](#rgba); [`HoldExtrapolation`](#holdextrapolation) where `T` is [`TextContent`](text.md#textcontent).
 
-`before` (`mode: "keyframes"`) depends on `T`: [`ExtrapolationWithoutOffset`](#extrapolationwithoutoffset) where `T` is [`Insets`](layout.md#insets), [`LayoutLength`](layout.md#layoutlength), [`LayoutOffset`](layout.md#layoutoffset), [`LayoutSize`](layout.md#layoutsize), [`Paint`](generators.md#paint), [`Path`](generators.md#path), [`Rgba`](#rgba); [`HoldExtrapolation`](#holdextrapolation) where `T` is [`TextContent`](text.md#textcontent).
+`before` (`mode: "keyframes"`) depends on `T`: [`ExtrapolationWithoutOffset`](#extrapolationwithoutoffset) where `T` is [`Insets`](layout.md#insets), [`LayoutLength`](layout.md#layoutlength), [`LayoutOffset`](layout.md#layoutoffset), [`LayoutSize`](layout.md#layoutsize), [`Paint`](generators.md#paint), [`Rgba`](#rgba); [`HoldExtrapolation`](#holdextrapolation) where `T` is [`TextContent`](text.md#textcontent).
 
 ### mode: "constant"
 

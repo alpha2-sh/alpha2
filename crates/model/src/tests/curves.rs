@@ -855,7 +855,7 @@ fn the_schema_offers_each_type_the_extrapolation_it_takes() {
         ),
         ("Keyframed_Paint", taken(&|word| paint.extrapolates(word))),
         (
-            "Keyframed_Path",
+            "AnimatedPath",
             taken(&|word| crate::Path::default().extrapolates(word)),
         ),
         (

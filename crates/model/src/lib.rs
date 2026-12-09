@@ -89,8 +89,9 @@ pub use data::{
     DataValues, DataVia, DataWord, MAX_DATA_CHANNELS, MAX_DATA_COORDINATE, MAX_DATA_ID_BYTES,
     MAX_DATA_INTERVALS, MAX_DATA_LABEL_BYTES, MAX_DATA_ROTATION_DEGREES, MAX_DATA_SCALAR,
     MAX_DATA_SCALE, MAX_DATA_SETS, MAX_DATA_VALUES, MAX_DATA_WORDS, MAX_FOLLOW_DEPTH,
-    MAX_SUPPLIED_FILES, MAX_SUPPLIED_NAME_BYTES, MadeBy, MadeByPlugin, SIMILARITY_ARITY,
-    SuppliedFile, valid_interval, valid_word, value_in_bounds,
+    MAX_PATH_CHANNELS, MAX_SUPPLIED_FILES, MAX_SUPPLIED_NAME_BYTES, MIN_PATH_CHANNELS, MadeBy,
+    MadeByPlugin, PathBinding, SIMILARITY_ARITY, SuppliedFile, valid_interval, valid_word,
+    value_in_bounds,
 };
 pub use diagnose::{DiagnoseOptions, diagnose_project};
 pub use domain::Domain;

@@ -1273,6 +1273,7 @@ mod schema {
             "Animated_Vec2",
             "Animated_EffectValue",
             "AnimatedPoint",
+            "AnimatedPath",
         ] {
             assert!(offers(name), "{name}");
         }
@@ -1280,7 +1281,6 @@ mod schema {
             "Keyframed_TextContent",
             "Keyframed_Paint",
             "Keyframed_Rgba",
-            "Keyframed_Path",
             "Keyframed_LayoutLength",
             "Keyframed_LayoutSize",
             "Keyframed_LayoutOffset",
@@ -1406,4 +1406,105 @@ fn a_point_may_be_read_as_an_extent_and_nothing_else_may() {
             BindingProblem::FieldNotApplicable("measure")
         )
     );
+}
+
+#[test]
+fn a_mask_path_follows_one_points_channel_per_vertex() {
+    let mut project = with_data(vec![
+        json!({ "id": "outline", "anchor": source("source-a"), "kind": "points",
+                "interpolation": "linear", "channels": ["a", "b", "c", "d"], "times": [0],
+                "values": [0.2, 0.2, 0.8, 0.2, 0.8, 0.8, 0.2, 0.8] }),
+        scalars("loud", &source("source-a")),
+    ]);
+    let path = json!({ "mode": "data", "data": "outline", "channels": ["a", "b", "c", "d"],
+                       "closed": true, "via": { "clip": "clip-a" }, "space": "picture" });
+    project["timeline"]["tracks"][0]["clips"][0]["masks"] =
+        json!([{ "shape": { "type": "path", "path": path } }]);
+    let loaded = load(&project).expect("valid");
+    assert_eq!(
+        serde_json::to_value(&loaded).expect("serializes")["timeline"]["tracks"][0]["clips"][0]["masks"]
+            [0]["shape"]["path"],
+        path
+    );
+    let geometry = &loaded.timeline.tracks[0].clips[0].masks[0].shape;
+    assert!(geometry.is_animated());
+
+    let with_path = |path: Value| {
+        let mut project = project.clone();
+        project["timeline"]["tracks"][0]["clips"][0]["masks"][0]["shape"]["path"] = path;
+        project
+    };
+    let mut two = path.clone();
+    two["channels"] = json!(["a", "b"]);
+    let error = load(&with_path(two)).expect_err("two vertices");
+    assert!(
+        error.contains("a path takes 3 to 64 channels, not 2"),
+        "{error}"
+    );
+    let mut twice = path.clone();
+    twice["channels"] = json!(["a", "b", "a"]);
+    assert!(
+        matches!(
+            model_error(&with_path(twice)),
+            ModelError::InvalidShape { ref at, problem: crate::ShapeProblem::PathRepeatsAChannel, .. }
+                if at == "masks[0].shape.path"
+        ),
+        "a repeated vertex"
+    );
+
+    let mut unknown = path.clone();
+    unknown["channels"] = json!(["a", "b", "e"]);
+    assert_eq!(
+        binding_problem(&with_path(unknown)),
+        (
+            "masks[0].shape.path".to_owned(),
+            BindingProblem::UnknownChannel
+        )
+    );
+    let mut of_scalars = path.clone();
+    of_scalars["data"] = json!("loud");
+    of_scalars["channels"] = json!(["rms", "rms2", "rms3"]);
+    assert_eq!(
+        binding_problem(&with_path(of_scalars)),
+        (
+            "masks[0].shape.path".to_owned(),
+            BindingProblem::WrongKind(crate::DataKind::Scalars)
+        )
+    );
+    let mut without_space = path.clone();
+    without_space
+        .as_object_mut()
+        .expect("a path")
+        .remove("space");
+    assert_eq!(
+        binding_problem(&with_path(without_space)),
+        (
+            "masks[0].shape.path".to_owned(),
+            BindingProblem::SpaceRequired
+        )
+    );
+
+    let mut in_a_shape = project.clone();
+    in_a_shape["sources"][3]["generator"]["items"][0] = json!({ "type": "path", "path": path });
+    assert!(
+        matches!(
+            model_error(&in_a_shape),
+            ModelError::InvalidShape { ref at, problem: crate::ShapeProblem::PathDataOutsideMask, .. }
+                if at == "items[0].path"
+        ),
+        "{}",
+        model_error(&in_a_shape)
+    );
+
+    let mut on_a_node = project;
+    on_a_node["timeline"]["tracks"][0]["clips"][0]
+        .as_object_mut()
+        .expect("a clip")
+        .remove("masks");
+    let mut through_node = path;
+    through_node["via"] = json!({ "node": "media" });
+    on_a_node["compositions"][0]["nodes"][3] = json!({ "id": "move", "op": {
+        "type": "shape_mask", "input": "blur",
+        "masks": [{ "shape": { "type": "path", "path": through_node } }] } });
+    load(&on_a_node).expect("a shape mask node's path follows data through a media node");
 }

@@ -28,8 +28,8 @@ mod time_curve;
 
 pub use animation::{
     EffectParamValue, path_angle, sample_effect_param, sample_hold, sample_insets, sample_length,
-    sample_paint, sample_path, sample_point, sample_rgba, sample_scalar, sample_vec2,
-    sample_visual,
+    sample_paint, sample_path, sample_path_at, sample_point, sample_rgba, sample_scalar,
+    sample_vec2, sample_visual,
 };
 pub use audio::{
     ActiveAudioClip, AudioSpan, AudioSpanDesc, AudioSpanScratch, evaluate_audio, evaluate_audio_in,

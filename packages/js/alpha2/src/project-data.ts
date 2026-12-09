@@ -29,7 +29,7 @@ type Clock =
 
 /** The value type a binding sits on; `param` carries a built-in parameter's type, if known. */
 type Slot =
-  | { readonly kind: "point" | "vec2" | "scalar" | "other" }
+  | { readonly kind: "point" | "vec2" | "scalar" | "vertex" | "other" }
   | { readonly kind: "param"; readonly type: string | undefined };
 
 /** The type of a built-in effect's parameter, or `undefined` for a host effect. */
@@ -273,7 +273,9 @@ function generatorBindings(
   const nested: [string, Json][] = [];
   bindingsUnder(generator, at, nested);
   for (const [path, binding] of nested)
-    found.push([path, binding, { kind: "scalar" }]);
+    if (Array.isArray(binding.channels))
+      found.push(...vertexBindings(binding, path));
+    else found.push([path, binding, { kind: "scalar" }]);
 }
 
 function slotOf(kind: "point" | "vec2" | "scalar"): Slot {
@@ -299,6 +301,15 @@ function channelBindings(value: unknown, at: string): [string, Json, Slot][] {
   );
 }
 
+/** Mirrors `PathBinding::vertex`: the point binding of each vertex of a data-bound path. */
+function vertexBindings(path: Json, at: string): [string, Json, Slot][] {
+  const channels = Array.isArray(path.channels) ? path.channels : [];
+  return (channels as unknown[]).map((channel): [string, Json, Slot] => {
+    const { channels: _channels, closed: _closed, ...binding } = path;
+    return [at, { ...binding, channel }, { kind: "vertex" }];
+  });
+}
+
 /** Each data binding of a clip mask or composition shape mask's geometry and feather. */
 function maskBindings(
   masks: unknown,
@@ -313,6 +324,10 @@ function maskBindings(
     for (const [field, value] of Object.entries(shape)) {
       found.push(...channelBindings(value, `${at}.shape.${field}`));
       if (!isData(value)) continue;
+      if (field === "path") {
+        found.push(...vertexBindings(value, `${at}.shape.path`));
+        continue;
+      }
       const kind =
         field === "center" ? "point" : field === "size" ? "vec2" : "scalar";
       found.push([`${at}.shape.${field}`, value, slotOf(kind)]);
@@ -876,13 +891,19 @@ export function dataProblems(
     const vec2Slot =
       slot.kind === "point" ||
       slot.kind === "vec2" ||
+      slot.kind === "vertex" ||
       (slot.kind === "param" &&
         (slot.type === "vec2" || slot.type === undefined));
     const scalarSlot =
       slot.kind === "scalar" ||
       (slot.kind === "param" && slot.type === "float");
     if (!vec2Slot && !scalarSlot) return "is a value whose type takes no data";
-    const accepted = vec2Slot ? ["points", "scalars"] : ["scalars"];
+    const accepted =
+      slot.kind === "vertex"
+        ? ["points"]
+        : vec2Slot
+          ? ["points", "scalars"]
+          : ["scalars"];
     if (!accepted.includes(String(kind)))
       return `cannot follow ${String(kind)} data`;
     const channels = Array.isArray(set.channels) ? set.channels : [];
@@ -971,7 +992,8 @@ export function dataProblems(
     return "names a reader of the wrong kind for its clock";
   };
   const report = (owner: string, at: string, problem: string | undefined) => {
-    if (problem) problems.push(`${owner} ${at} ${problem}`);
+    const text = `${owner} ${at} ${problem}`;
+    if (problem && problems.at(-1) !== text) problems.push(text);
   };
   const usable = (id: unknown, at: string, owner: string): Json | undefined => {
     const set = data.get(String(id));
@@ -1121,16 +1143,19 @@ export interface BindableProperty {
   /**
    * The data kinds it reads: `points` and `scalars` for a binding (`{ mode: "data" }`, a point
    * or two-component value following `points`, or one channel per component of `scalars`),
-   * `similarity` for `visual.correction`, `words` for a caption track's `captions`.
+   * `points` alone for a mask's `shape.path` (one channel per vertex), `similarity` for
+   * `visual.correction`, `words` for a caption track's `captions`.
    */
   readonly accepts: readonly ("points" | "scalars" | "similarity" | "words")[];
 }
 
 const TWO: BindableProperty["accepts"] = ["points", "scalars"];
 const ONE: BindableProperty["accepts"] = ["scalars"];
+const POINTS: BindableProperty["accepts"] = ["points"];
 
 /** What a binding on a value of `slot` reads, as `Places::check` decides it; none for others. */
 function acceptsSlot(slot: Slot): BindableProperty["accepts"] | undefined {
+  if (slot.kind === "vertex") return POINTS;
   if (
     slot.kind === "point" ||
     slot.kind === "vec2" ||
@@ -1162,9 +1187,11 @@ function maskShapeFields(type: unknown): [string, Slot][] {
     )
     .map(([field]) => [
       field,
-      slotOf(
-        field === "center" ? "point" : field === "size" ? "vec2" : "scalar",
-      ),
+      field === "path"
+        ? { kind: "vertex" }
+        : slotOf(
+            field === "center" ? "point" : field === "size" ? "vec2" : "scalar",
+          ),
     ]);
 }
 

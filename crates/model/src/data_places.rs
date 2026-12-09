@@ -28,6 +28,8 @@ enum Slot {
     Point,
     Vec2,
     Scalar,
+    /// A path's vertex.
+    Vertex,
     /// An effect parameter of a known type, or of a host effect whose type the model lacks.
     Param(Option<EffectParamType>),
     Other,
@@ -119,6 +121,7 @@ const fn slot_of(place: PlaceType) -> Slot {
         PlaceType::Vec2 => Slot::Vec2,
         PlaceType::Scalar => Slot::Scalar,
         PlaceType::Effect => Slot::Param(None),
+        PlaceType::Vertex => Slot::Vertex,
         PlaceType::Other => Slot::Other,
     }
 }
@@ -155,10 +158,14 @@ fn collect(
     walk: impl FnOnce(&mut dyn FnMut(&str, Keyed<'_>)),
 ) -> Vec<(String, DataBinding, PlaceType)> {
     let mut found = Vec::new();
-    walk(&mut |at, keyed| {
-        if let Keyed::Data(binding, place) = keyed {
-            found.push((at.to_owned(), binding.clone(), place));
-        }
+    walk(&mut |at, keyed| match keyed {
+        Keyed::Data(binding, place) => found.push((at.to_owned(), binding.clone(), place)),
+        Keyed::Path(path) => found.extend(
+            path.channels
+                .iter()
+                .map(|channel| (at.to_owned(), path.vertex(channel), PlaceType::Vertex)),
+        ),
+        Keyed::Times(..) => {}
     });
     found
 }
@@ -472,6 +479,7 @@ impl<'a> Places<'a> {
                 &[DataKind::Points, DataKind::Scalars]
             }
             Slot::Scalar | Slot::Param(Some(EffectParamType::Float)) => &[DataKind::Scalars],
+            Slot::Vertex => &[DataKind::Points],
             Slot::Param(Some(_)) | Slot::Other => {
                 return Err(refuse(BindingProblem::TypeRefusesData));
             }

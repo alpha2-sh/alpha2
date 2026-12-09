@@ -23,6 +23,52 @@ export const PROJECT_SHAPE: unknown = {
         { const: "stretch", type: "string" },
       ],
     },
+    AnimatedPath: {
+      oneOf: [
+        {
+          additionalProperties: false,
+          properties: {
+            mode: { const: "constant", type: "string" },
+            value: { $ref: "#/$defs/Path" },
+          },
+          required: ["mode", "value"],
+          type: "object",
+        },
+        {
+          additionalProperties: false,
+          properties: {
+            after: { $ref: "#/$defs/ExtrapolationWithoutOffset" },
+            before: { $ref: "#/$defs/ExtrapolationWithoutOffset" },
+            keyframes: {
+              items: { $ref: "#/$defs/Keyframe_Path" },
+              maxItems: 100000,
+              type: "array",
+            },
+            mode: { const: "keyframes", type: "string" },
+          },
+          required: ["mode", "keyframes"],
+          type: "object",
+        },
+        {
+          additionalProperties: false,
+          properties: {
+            channels: {
+              items: { type: "string" },
+              maxItems: 64,
+              minItems: 3,
+              type: "array",
+            },
+            closed: { type: "boolean" },
+            data: { $ref: "#/$defs/DataSetId" },
+            mode: { const: "data", type: "string" },
+            space: { anyOf: [{ $ref: "#/$defs/DataSpace" }, { type: "null" }] },
+            via: { anyOf: [{ $ref: "#/$defs/DataVia" }, { type: "null" }] },
+          },
+          required: ["mode", "data", "channels"],
+          type: "object",
+        },
+      ],
+    },
     AnimatedPoint: {
       oneOf: [
         {
@@ -1927,34 +1973,6 @@ export const PROJECT_SHAPE: unknown = {
         },
       ],
     },
-    Keyframed_Path: {
-      oneOf: [
-        {
-          additionalProperties: false,
-          properties: {
-            mode: { const: "constant", type: "string" },
-            value: { $ref: "#/$defs/Path" },
-          },
-          required: ["mode", "value"],
-          type: "object",
-        },
-        {
-          additionalProperties: false,
-          properties: {
-            after: { $ref: "#/$defs/ExtrapolationWithoutOffset" },
-            before: { $ref: "#/$defs/ExtrapolationWithoutOffset" },
-            keyframes: {
-              items: { $ref: "#/$defs/Keyframe_Path" },
-              maxItems: 100000,
-              type: "array",
-            },
-            mode: { const: "keyframes", type: "string" },
-          },
-          required: ["mode", "keyframes"],
-          type: "object",
-        },
-      ],
-    },
     Keyframed_Rgba: {
       oneOf: [
         {
@@ -3075,7 +3093,7 @@ export const PROJECT_SHAPE: unknown = {
         {
           additionalProperties: false,
           properties: {
-            path: { $ref: "#/$defs/Keyframed_Path" },
+            path: { $ref: "#/$defs/AnimatedPath" },
             type: { const: "path", type: "string" },
           },
           required: ["type", "path"],
@@ -3171,7 +3189,7 @@ export const PROJECT_SHAPE: unknown = {
         {
           additionalProperties: false,
           properties: {
-            path: { $ref: "#/$defs/Keyframed_Path" },
+            path: { $ref: "#/$defs/AnimatedPath" },
             type: { const: "path", type: "string" },
           },
           required: ["type", "path"],

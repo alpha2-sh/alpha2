@@ -3968,6 +3968,7 @@ impl Placement {
                 rotation_degrees: animated(rotation, clip),
             }),
             GeometryPrim::Path(path) => ShapeGeometry::Path(PathGeometry {
+                data: None,
                 path: constant(self.path(path)),
             }),
         }

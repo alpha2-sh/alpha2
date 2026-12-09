@@ -933,6 +933,69 @@ export type Animated<T> =
     };
 
 /**
+ * A path that is constant, controlled by sorted keyframes, or (in a mask) following one `points` channel per vertex.
+ */
+export type AnimatedPath =
+  | {
+      /**
+       * A value without animation.
+       */
+      readonly mode: "constant";
+      /**
+       * Value used at every timestamp.
+       */
+      readonly value: Path;
+    }
+  | {
+      /**
+       * What the value does after the last keyframe.
+       */
+      readonly after?: ExtrapolationWithoutOffset;
+      /**
+       * What the value does before the first keyframe.
+       */
+      readonly before?: ExtrapolationWithoutOffset;
+      /**
+       * Strictly ascending keyframes.
+       */
+      readonly keyframes: readonly Keyframe<Path>[];
+      /**
+       * Values evaluated from their keyframe sequence.
+       */
+      readonly mode: "keyframes";
+    }
+  | {
+      /**
+       * The vertices' channels in order, distinct.
+       */
+      readonly channels: readonly string[];
+      /**
+       * Whether a segment joins the last vertex back to the first.
+       */
+      readonly closed?: boolean;
+      /**
+       * The data set, a `points` one.
+       */
+      readonly data: DataSetId;
+      /**
+       * A path that follows channels of a `points` data set at render time, one vertex per channel
+       * joined by straight segments: the `data` mode of a mask's path geometry.
+       *
+       * Each vertex reads its channel as a position bound with the same `data`, `via` and `space`
+       * would, so it holds through lost samples and follows the reader's time map.
+       */
+      readonly mode: "data";
+      /**
+       * Where the vertices are read, as for a point.
+       */
+      readonly space?: DataSpace | null;
+      /**
+       * The reader whose time map gives source time, as for a point.
+       */
+      readonly via?: DataVia | null;
+    };
+
+/**
  * A position that can move along curves between its keyframes.
  *
  * Its JSON is an `Animated<Vec2>` plus optional spatial tangents per keyframe. With them,
@@ -4338,7 +4401,7 @@ export type ShapeGeometry =
       /**
        * The path.
        */
-      readonly path: Keyframed<Path>;
+      readonly path: AnimatedPath;
       /**
        * A Bezier path.
        */
@@ -4470,7 +4533,7 @@ export type ShapeItem =
       /**
        * The path.
        */
-      readonly path: Keyframed<Path>;
+      readonly path: AnimatedPath;
       /**
        * A Bezier path.
        */

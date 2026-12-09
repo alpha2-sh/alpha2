@@ -11,6 +11,7 @@ from .types import (
     AlignContent,
     AlignItems,
     Animated,
+    AnimatedPath,
     AnimatedPoint,
     AnimatorGrouping,
     AudioEffect,

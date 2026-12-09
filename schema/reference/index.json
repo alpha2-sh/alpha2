@@ -343,7 +343,6 @@
                 "LayoutOffset",
                 "LayoutSize",
                 "Paint",
-                "Path",
                 "Rgba",
                 "TextContent"
               ]
@@ -610,8 +609,8 @@
                 "Animated",
                 "Vec2",
                 "PolystarKind",
+                "AnimatedPath",
                 "Keyframed",
-                "Path",
                 "Paint",
                 "FillRule",
                 "LineCap",
@@ -628,8 +627,7 @@
                 "Animated",
                 "Vec2",
                 "PolystarKind",
-                "Keyframed",
-                "Path"
+                "AnimatedPath"
               ]
             },
             {
@@ -645,6 +643,18 @@
               "name": "PolystarKind",
               "summary": "What kind of figure a polystar is.",
               "refers_to": []
+            },
+            {
+              "name": "AnimatedPath",
+              "summary": "A path that is constant, controlled by sorted keyframes, or (in a mask) following one `points` channel per vertex.",
+              "refers_to": [
+                "Path",
+                "ExtrapolationWithoutOffset",
+                "Keyframe",
+                "DataSetId",
+                "DataSpace",
+                "DataVia"
+              ]
             },
             {
               "name": "Path",

@@ -80268,6 +80268,964 @@
     }
   },
   {
+    "name": "mask-path-follows-points",
+    "valid": true,
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "v1",
+          "kind": "video",
+          "locator": "a.mp4"
+        },
+        {
+          "id": "v2",
+          "kind": "video",
+          "locator": "b.mp4"
+        },
+        {
+          "id": "a1",
+          "kind": "audio",
+          "locator": "c.m4a"
+        },
+        {
+          "id": "i1",
+          "kind": "image",
+          "locator": "d.png"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "T1",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "v1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "masks": [
+                  {
+                    "shape": {
+                      "type": "path",
+                      "path": {
+                        "mode": "data",
+                        "data": "o",
+                        "channels": [
+                          "a",
+                          "b",
+                          "c"
+                        ],
+                        "closed": true,
+                        "via": {
+                          "clip": "c1"
+                        },
+                        "space": "picture"
+                      }
+                    }
+                  }
+                ]
+              },
+              {
+                "id": "c2",
+                "source_id": "v2",
+                "timeline_range": {
+                  "start": 120000,
+                  "end": 240000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              }
+            ],
+            "transitions": []
+          },
+          {
+            "id": "t2",
+            "name": "T2",
+            "kind": "audio",
+            "clips": [
+              {
+                "id": "c3",
+                "source_id": "a1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              }
+            ],
+            "transitions": []
+          }
+        ]
+      },
+      "data": [
+        {
+          "id": "o",
+          "anchor": {
+            "type": "source",
+            "source_id": "v1"
+          },
+          "kind": "points",
+          "interpolation": "linear",
+          "channels": [
+            "a",
+            "b",
+            "c"
+          ],
+          "times": [
+            0,
+            4000
+          ],
+          "values": [
+            0.2,
+            0.2,
+            0.8,
+            0.2,
+            0.5,
+            0.8,
+            0.25,
+            0.2,
+            0.85,
+            0.2,
+            0.55,
+            0.8
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "name": "mask-path-of-a-shape-mask-node-follows-points-through-the-clip-node",
+    "valid": true,
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "v1",
+          "kind": "video",
+          "locator": "a.mp4"
+        },
+        {
+          "id": "v2",
+          "kind": "video",
+          "locator": "b.mp4"
+        },
+        {
+          "id": "a1",
+          "kind": "audio",
+          "locator": "c.m4a"
+        },
+        {
+          "id": "i1",
+          "kind": "image",
+          "locator": "d.png"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "T1",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "v1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "composition": {
+                  "id": "k"
+                }
+              },
+              {
+                "id": "c2",
+                "source_id": "v2",
+                "timeline_range": {
+                  "start": 120000,
+                  "end": 240000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              }
+            ],
+            "transitions": []
+          },
+          {
+            "id": "t2",
+            "name": "T2",
+            "kind": "audio",
+            "clips": [
+              {
+                "id": "c3",
+                "source_id": "a1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              }
+            ],
+            "transitions": []
+          }
+        ]
+      },
+      "data": [
+        {
+          "id": "o",
+          "anchor": {
+            "type": "source",
+            "source_id": "v1"
+          },
+          "kind": "points",
+          "interpolation": "linear",
+          "channels": [
+            "a",
+            "b",
+            "c"
+          ],
+          "times": [
+            0,
+            4000
+          ],
+          "values": [
+            0.2,
+            0.2,
+            0.8,
+            0.2,
+            0.5,
+            0.8,
+            0.25,
+            0.2,
+            0.85,
+            0.2,
+            0.55,
+            0.8
+          ]
+        }
+      ],
+      "compositions": [
+        {
+          "id": "k",
+          "nodes": [
+            {
+              "id": "clip",
+              "op": {
+                "type": "clip"
+              }
+            },
+            {
+              "id": "m",
+              "op": {
+                "type": "shape_mask",
+                "input": "clip",
+                "masks": [
+                  {
+                    "shape": {
+                      "type": "path",
+                      "path": {
+                        "mode": "data",
+                        "data": "o",
+                        "channels": [
+                          "a",
+                          "b",
+                          "c"
+                        ],
+                        "closed": true,
+                        "via": {
+                          "node": "clip"
+                        },
+                        "space": "picture"
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+          ],
+          "output": "m"
+        }
+      ]
+    }
+  },
+  {
+    "name": "mask-path-with-two-channels",
+    "valid": false,
+    "rejected_by": "schema",
+    "problems": [
+      "project.timeline.tracks[0].clips[0].masks[0].shape.path.channels must have at least 3 items"
+    ],
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "v1",
+          "kind": "video",
+          "locator": "a.mp4"
+        },
+        {
+          "id": "v2",
+          "kind": "video",
+          "locator": "b.mp4"
+        },
+        {
+          "id": "a1",
+          "kind": "audio",
+          "locator": "c.m4a"
+        },
+        {
+          "id": "i1",
+          "kind": "image",
+          "locator": "d.png"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "T1",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "v1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "masks": [
+                  {
+                    "shape": {
+                      "type": "path",
+                      "path": {
+                        "mode": "data",
+                        "data": "o",
+                        "channels": [
+                          "a",
+                          "b"
+                        ],
+                        "closed": true,
+                        "via": {
+                          "clip": "c1"
+                        },
+                        "space": "picture"
+                      }
+                    }
+                  }
+                ]
+              },
+              {
+                "id": "c2",
+                "source_id": "v2",
+                "timeline_range": {
+                  "start": 120000,
+                  "end": 240000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              }
+            ],
+            "transitions": []
+          },
+          {
+            "id": "t2",
+            "name": "T2",
+            "kind": "audio",
+            "clips": [
+              {
+                "id": "c3",
+                "source_id": "a1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              }
+            ],
+            "transitions": []
+          }
+        ]
+      },
+      "data": [
+        {
+          "id": "o",
+          "anchor": {
+            "type": "source",
+            "source_id": "v1"
+          },
+          "kind": "points",
+          "interpolation": "linear",
+          "channels": [
+            "a",
+            "b",
+            "c"
+          ],
+          "times": [
+            0,
+            4000
+          ],
+          "values": [
+            0.2,
+            0.2,
+            0.8,
+            0.2,
+            0.5,
+            0.8,
+            0.25,
+            0.2,
+            0.85,
+            0.2,
+            0.55,
+            0.8
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "name": "mask-path-repeats-a-channel",
+    "valid": false,
+    "rejected_by": "model",
+    "problems": [
+      "clip c1 has an invalid shape: masks[0].shape.path names a vertex's channel more than once"
+    ],
+    "error": "clip c1 has an invalid shape: masks[0].shape.path names a vertex's channel more than once",
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "v1",
+          "kind": "video",
+          "locator": "a.mp4"
+        },
+        {
+          "id": "v2",
+          "kind": "video",
+          "locator": "b.mp4"
+        },
+        {
+          "id": "a1",
+          "kind": "audio",
+          "locator": "c.m4a"
+        },
+        {
+          "id": "i1",
+          "kind": "image",
+          "locator": "d.png"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "T1",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "v1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "masks": [
+                  {
+                    "shape": {
+                      "type": "path",
+                      "path": {
+                        "mode": "data",
+                        "data": "o",
+                        "channels": [
+                          "a",
+                          "b",
+                          "a"
+                        ],
+                        "closed": true,
+                        "via": {
+                          "clip": "c1"
+                        },
+                        "space": "picture"
+                      }
+                    }
+                  }
+                ]
+              },
+              {
+                "id": "c2",
+                "source_id": "v2",
+                "timeline_range": {
+                  "start": 120000,
+                  "end": 240000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              }
+            ],
+            "transitions": []
+          },
+          {
+            "id": "t2",
+            "name": "T2",
+            "kind": "audio",
+            "clips": [
+              {
+                "id": "c3",
+                "source_id": "a1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              }
+            ],
+            "transitions": []
+          }
+        ]
+      },
+      "data": [
+        {
+          "id": "o",
+          "anchor": {
+            "type": "source",
+            "source_id": "v1"
+          },
+          "kind": "points",
+          "interpolation": "linear",
+          "channels": [
+            "a",
+            "b",
+            "c"
+          ],
+          "times": [
+            0,
+            4000
+          ],
+          "values": [
+            0.2,
+            0.2,
+            0.8,
+            0.2,
+            0.5,
+            0.8,
+            0.25,
+            0.2,
+            0.85,
+            0.2,
+            0.55,
+            0.8
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "name": "mask-path-follows-scalars",
+    "valid": false,
+    "rejected_by": "model",
+    "problems": [
+      "clip c1 masks[0].shape.path cannot follow scalars data"
+    ],
+    "error": "clip c1 masks[0].shape.path cannot follow scalars data",
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "v1",
+          "kind": "video",
+          "locator": "a.mp4"
+        },
+        {
+          "id": "v2",
+          "kind": "video",
+          "locator": "b.mp4"
+        },
+        {
+          "id": "a1",
+          "kind": "audio",
+          "locator": "c.m4a"
+        },
+        {
+          "id": "i1",
+          "kind": "image",
+          "locator": "d.png"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "T1",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "v1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "masks": [
+                  {
+                    "shape": {
+                      "type": "path",
+                      "path": {
+                        "mode": "data",
+                        "data": "o",
+                        "channels": [
+                          "a",
+                          "b",
+                          "c"
+                        ],
+                        "closed": true,
+                        "via": {
+                          "clip": "c1"
+                        }
+                      }
+                    }
+                  }
+                ]
+              },
+              {
+                "id": "c2",
+                "source_id": "v2",
+                "timeline_range": {
+                  "start": 120000,
+                  "end": 240000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              }
+            ],
+            "transitions": []
+          },
+          {
+            "id": "t2",
+            "name": "T2",
+            "kind": "audio",
+            "clips": [
+              {
+                "id": "c3",
+                "source_id": "a1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              }
+            ],
+            "transitions": []
+          }
+        ]
+      },
+      "data": [
+        {
+          "id": "o",
+          "anchor": {
+            "type": "source",
+            "source_id": "v1"
+          },
+          "kind": "scalars",
+          "interpolation": "linear",
+          "channels": [
+            "a",
+            "b",
+            "c"
+          ],
+          "times": [
+            0,
+            4000
+          ],
+          "values": [
+            0.1,
+            0.2,
+            0.3,
+            0.1,
+            0.2,
+            0.3
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "name": "shape-path-follows-data",
+    "valid": false,
+    "rejected_by": "model",
+    "problems": [
+      "source g1 has an invalid shape: items[0].path follows data, which only a mask's path may",
+      "source g1 items[0].path is keyed on a clock that refuses this anchor"
+    ],
+    "error": "source g1 has an invalid shape: items[0].path follows data, which only a mask's path may",
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "v1",
+          "kind": "video",
+          "locator": "a.mp4"
+        },
+        {
+          "id": "v2",
+          "kind": "video",
+          "locator": "b.mp4"
+        },
+        {
+          "id": "a1",
+          "kind": "audio",
+          "locator": "c.m4a"
+        },
+        {
+          "id": "i1",
+          "kind": "image",
+          "locator": "d.png"
+        },
+        {
+          "id": "g1",
+          "kind": "generated",
+          "locator": "",
+          "generator": {
+            "type": "shapes",
+            "items": [
+              {
+                "type": "path",
+                "path": {
+                  "mode": "data",
+                  "data": "o",
+                  "channels": [
+                    "a",
+                    "b",
+                    "c"
+                  ],
+                  "closed": true,
+                  "via": {
+                    "clip": "c1"
+                  },
+                  "space": "picture"
+                }
+              },
+              {
+                "type": "fill",
+                "paint": {
+                  "mode": "constant",
+                  "value": {
+                    "type": "solid",
+                    "color": "#ff0000"
+                  }
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "T1",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "v1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              },
+              {
+                "id": "c2",
+                "source_id": "v2",
+                "timeline_range": {
+                  "start": 120000,
+                  "end": 240000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              }
+            ],
+            "transitions": []
+          },
+          {
+            "id": "t2",
+            "name": "T2",
+            "kind": "audio",
+            "clips": [
+              {
+                "id": "c3",
+                "source_id": "a1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              }
+            ],
+            "transitions": []
+          }
+        ]
+      },
+      "data": [
+        {
+          "id": "o",
+          "anchor": {
+            "type": "source",
+            "source_id": "v1"
+          },
+          "kind": "points",
+          "interpolation": "linear",
+          "channels": [
+            "a",
+            "b",
+            "c"
+          ],
+          "times": [
+            0,
+            4000
+          ],
+          "values": [
+            0.2,
+            0.2,
+            0.8,
+            0.2,
+            0.5,
+            0.8,
+            0.25,
+            0.2,
+            0.85,
+            0.2,
+            0.55,
+            0.8
+          ]
+        }
+      ]
+    }
+  },
+  {
     "name": "data-unknown-data",
     "valid": false,
     "rejected_by": "model",

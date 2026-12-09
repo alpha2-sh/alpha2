@@ -125,6 +125,7 @@ export const PROJECT_REFERENCE = {
         "ShapeGeometry",
         "ShapeTransform",
         "PolystarKind",
+        "AnimatedPath",
         "Path",
         "Subpath",
         "PathVertex",

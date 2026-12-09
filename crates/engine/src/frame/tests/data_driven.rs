@@ -342,3 +342,129 @@ fn an_ellipse_sized_by_an_extent_meets_the_box_it_was_measured_on() {
         }
     }
 }
+
+/// Four corners of the green box of `boxed_picture` until 0.5 s of source, then of a square at
+/// the picture's left edge.
+fn outline() -> Value {
+    serde_json::json!([{ "id": "outline", "anchor": { "type": "source", "source_id": "v" },
+        "kind": "points", "interpolation": "hold", "channels": ["a", "b", "c", "d"],
+        "times": [0, 60_000],
+        "values": [0.25, 0.3, 0.625, 0.3, 0.625, 0.7, 0.25, 0.7,
+                   0.0, 0.3, 0.2, 0.3, 0.2, 0.7, 0.0, 0.7] }])
+}
+
+/// A clip masked by the outline directly, or, retimed in reverse, by a shape mask node reading
+/// it through the clip node.
+fn outlined(retimed: bool) -> alpha2_model::Project {
+    let path = |via: Value| {
+        serde_json::json!({ "type": "path", "path": { "mode": "data", "data": "outline",
+            "channels": ["a", "b", "c", "d"], "closed": true, "via": via, "space": "picture" } })
+    };
+    let (extra, compositions) = if retimed {
+        (
+            serde_json::json!({ "composition": { "id": "masked" }, "time_map": { "type": "reverse" } }),
+            serde_json::json!([{ "id": "masked", "output": "mask", "nodes": [
+                { "id": "clip", "op": { "type": "clip" } },
+                { "id": "mask", "op": { "type": "shape_mask", "input": "clip",
+                    "masks": [{ "shape": path(serde_json::json!({ "node": "clip" })) }] } }] }]),
+        )
+    } else {
+        (
+            serde_json::json!({ "masks": [{ "shape": path(serde_json::json!({ "clip": "c" })) }] }),
+            serde_json::json!([]),
+        )
+    };
+    let document = serde_json::json!({
+        "schema_version": 1, "id": "p", "name": "P",
+        "settings": { "width": W, "height": H, "frame_rate": { "num": 30, "den": 1 },
+                      "sample_rate": 48000, "background": { "red": 0.0, "green": 0.0, "blue": 0.0 } },
+        "sources": [{ "id": "v", "kind": "video", "locator": "v.mp4",
+                      "fingerprint": { "streams": { "video": { "width": BOXED.0, "height": BOXED.1 } } } }],
+        "data": outline(),
+        "compositions": compositions,
+        "timeline": { "tracks": [{ "id": "t", "name": "T", "kind": "video", "clips": [clip(&extra)] }] }
+    });
+    alpha2_model::Project::from_json(&document.to_string()).expect("project")
+}
+
+#[test]
+fn a_mask_path_on_four_points_masks_the_square_they_outline_live_and_baked() {
+    let renderer = alpha2_render::CpuRenderer::new(2);
+    let size = RenderSize::new(BOXED.0, BOXED.1).expect("size");
+    let source = alpha2_render::CpuSource::image(Arc::new(
+        alpha2_render::CpuImage::from_premultiplied_rgba8(size, &boxed_picture()).expect("picture"),
+    ));
+    let canvas = RenderSize::new(W, H).expect("size");
+    let draw = |project: &crate::EngineProject, tick: i64| {
+        let frame = project.evaluate(MediaTime(tick)).expect("frame");
+        renderer
+            .render_frame(canvas, &frame, &Cpu(&source))
+            .expect("frame renders")
+            .texture
+            .expect("complete")
+            .read_rgba8()
+    };
+    let x = |u: f64| 20.0 + u * 120.0;
+    let y = |v: f64| v * 90.0;
+    let square_box = (0.25, 0.3, 0.625, 0.7);
+    let square_left = (0.0, 0.3, 0.2, 0.7);
+    let target = |retimed: bool| {
+        if retimed {
+            serde_json::json!({ "composition": "masked", "node": "mask",
+                                "property": "masks[0].shape.path" })
+        } else {
+            serde_json::json!({ "clip": "c", "property": "masks[0].shape.path" })
+        }
+    };
+    for (retimed, early, late) in [
+        (false, square_box, square_left),
+        (true, square_left, square_box),
+    ] {
+        let live = outlined(retimed);
+        let request = serde_json::from_value(
+            serde_json::json!({ "op": "bake", "targets": [target(retimed)] }),
+        )
+        .expect("request");
+        let (baked, _) = alpha2_eval::edit::apply(&live, &request).expect("bake");
+        let written = serde_json::to_value(&baked).expect("serializes");
+        let path = if retimed {
+            &written["compositions"][0]["nodes"][1]["op"]["masks"][0]["shape"]["path"]
+        } else {
+            &written["timeline"]["tracks"][0]["clips"][0]["masks"][0]["shape"]["path"]
+        };
+        assert_eq!(path["mode"], "keyframes", "retimed {retimed}");
+        let projects =
+            [live, baked].map(|project| crate::EngineProject::new(project).expect("indexed"));
+        for (tick, (left, top, right, bottom)) in [(30_000, early), (90_000, late)] {
+            let pixels = draw(&projects[0], tick);
+            let shown = |x: f64, y: f64| {
+                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                let at = ((y.floor() as usize) * W as usize + x.floor() as usize) * 4;
+                pixels[at] > 100 || pixels[at + 1] > 100
+            };
+            let (middle_x, middle_y) =
+                (x(f64::midpoint(left, right)), y(f64::midpoint(top, bottom)));
+            for (edge_x, edge_y, inward_x, inward_y) in [
+                (x(left), middle_y, 1.0, 0.0),
+                (x(right), middle_y, -1.0, 0.0),
+                (middle_x, y(top), 0.0, 1.0),
+                (middle_x, y(bottom), 0.0, -1.0),
+            ] {
+                assert!(
+                    shown(edge_x + 1.5 * inward_x, edge_y + 1.5 * inward_y),
+                    "retimed {retimed} tick {tick}: inside the edge at ({edge_x}, {edge_y})"
+                );
+                assert!(
+                    !shown(edge_x - 1.5 * inward_x, edge_y - 1.5 * inward_y),
+                    "retimed {retimed} tick {tick}: outside the edge at ({edge_x}, {edge_y})"
+                );
+            }
+        }
+        for tick in [0, 30_000, 59_000, 60_000, 61_000, 90_000, 119_000] {
+            assert!(
+                draw(&projects[0], tick) == draw(&projects[1], tick),
+                "retimed {retimed} tick {tick}: the baked path draws as the live one"
+            );
+        }
+    }
+}

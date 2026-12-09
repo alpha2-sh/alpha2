@@ -4571,6 +4571,8 @@ const SHAPE_PROBLEM = {
   outOfRange: "has a value out of range",
   pathKeyframesDiffer: "has path keyframes that differ in structure",
   paintKeyframesDiffer: "has paint keyframes that differ in kind or stops",
+  pathDataOutsideMask: "follows data, which only a mask's path may",
+  pathRepeatsAChannel: "names a vertex's channel more than once",
 } as const;
 
 function generatorShapeIssue(generator: unknown): ShapeIssue | undefined {
@@ -5362,7 +5364,9 @@ function shapeItemIssue(
     case "ellipse":
     case "polystar":
     case "path":
-      return shapeGeometryIssue(item, at);
+      return isRecord(item.path) && item.path.mode === "data"
+        ? { at: `${at}.path`, problem: SHAPE_PROBLEM.pathDataOutsideMask }
+        : shapeGeometryIssue(item, at);
     case "fill":
       return (
         animatedPaintIssue(item.paint, `${at}.paint`) ??
@@ -5557,7 +5561,9 @@ function shapeGeometryIssue(
         )
       );
     case "path":
-      return animatedPathIssue(geometry.path, `${at}.path`);
+      return isRecord(geometry.path) && geometry.path.mode === "data"
+        ? pathDataIssue(geometry.path, `${at}.path`)
+        : animatedPathIssue(geometry.path, `${at}.path`);
     default:
       return { at, problem: SHAPE_PROBLEM.outOfRange };
   }
@@ -5617,6 +5623,16 @@ function strokeIssue(
   );
   if (!positive) return { at: patternAt, problem: SHAPE_PROBLEM.invalidDash };
   return shapeScalarIssue(dash.offset, `${at}.dash.offset`, anyValue);
+}
+
+function pathDataIssue(
+  path: Record<string, unknown>,
+  at: string,
+): ShapeIssue | undefined {
+  const channels = Array.isArray(path.channels) ? path.channels : [];
+  return new Set(channels).size === channels.length
+    ? undefined
+    : { at, problem: SHAPE_PROBLEM.pathRepeatsAChannel };
 }
 
 function pathIssue(path: unknown, at: string): ShapeIssue | undefined {

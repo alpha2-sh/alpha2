@@ -19,6 +19,10 @@ use std::fmt;
 pub const MAX_DATA_SETS: usize = 1024;
 /// Most channels of one `points` or `scalars` data set.
 pub const MAX_DATA_CHANNELS: usize = 64;
+/// Fewest channels a path bound to a `points` set names, one per vertex.
+pub const MIN_PATH_CHANNELS: usize = 3;
+/// Most channels a path bound to a `points` set names, one per vertex.
+pub const MAX_PATH_CHANNELS: usize = 64;
 /// Most values (numbers or lost markers) of one sampled data set.
 pub const MAX_DATA_VALUES: usize = 4_000_000;
 /// Most words of one `words` data set.
@@ -651,6 +655,69 @@ impl Serialize for DataSet {
             DataValues::Intervals(intervals) => wire.intervals = Some(intervals),
         }
         wire.serialize(serializer)
+    }
+}
+
+/// A path that follows channels of a `points` data set at render time, one vertex per channel
+/// joined by straight segments: the `data` mode of a mask's path geometry.
+///
+/// Each vertex reads its channel as a position bound with the same `data`, `via` and `space`
+/// would, so it holds through lost samples and follows the reader's time map.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct PathBinding {
+    /// The data set, a `points` one.
+    pub data: DataSetId,
+    /// The vertices' channels in order, distinct.
+    #[serde(deserialize_with = "path_channels")]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(length(min = MIN_PATH_CHANNELS, max = MAX_PATH_CHANNELS))
+    )]
+    pub channels: Vec<String>,
+    /// Whether a segment joins the last vertex back to the first.
+    #[serde(default, skip_serializing_if = "is_open")]
+    pub closed: bool,
+    /// The reader whose time map gives source time, as for a point.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub via: Option<DataVia>,
+    /// Where the vertices are read, as for a point.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub space: Option<DataSpace>,
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)]
+const fn is_open(closed: &bool) -> bool {
+    !*closed
+}
+
+fn path_channels<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<String>, D::Error> {
+    let channels: Vec<String> = crate::bounded::seq::<_, _, MAX_PATH_CHANNELS>(deserializer)?;
+    if channels.len() < MIN_PATH_CHANNELS {
+        return Err(serde::de::Error::custom(format_args!(
+            "a path takes {MIN_PATH_CHANNELS} to {MAX_PATH_CHANNELS} channels, not {}",
+            channels.len()
+        )));
+    }
+    Ok(channels)
+}
+
+impl PathBinding {
+    /// The point binding of vertex `channel`.
+    #[must_use]
+    pub fn vertex(&self, channel: &str) -> DataBinding {
+        DataBinding {
+            data: self.data.clone(),
+            channel: channel.to_owned(),
+            via: self.via.clone(),
+            space: self.space,
+            offset: None,
+            remap: None,
+            measure: DataMeasure::Position,
+        }
     }
 }
 

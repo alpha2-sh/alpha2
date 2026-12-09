@@ -687,6 +687,51 @@ component, or following a data set.
 """
 
 
+class AnimatedPathConstant(TypedDict):
+    """A value without animation."""
+
+    mode: Literal["constant"]
+    value: Path
+    """Value used at every timestamp."""
+
+
+class AnimatedPathKeyframes(TypedDict):
+    """Values evaluated from their keyframe sequence."""
+
+    after: NotRequired[ExtrapolationWithoutOffset]
+    """What the value does after the last keyframe."""
+    before: NotRequired[ExtrapolationWithoutOffset]
+    """What the value does before the first keyframe."""
+    keyframes: list[Keyframe[Path]]
+    """Strictly ascending keyframes."""
+    mode: Literal["keyframes"]
+
+
+class AnimatedPathData(TypedDict):
+    """A path that follows channels of a `points` data set at render time, one vertex per channel
+    joined by straight segments: the `data` mode of a mask's path geometry.
+
+    Each vertex reads its channel as a position bound with the same `data`, `via` and `space`
+    would, so it holds through lost samples and follows the reader's time map.
+    """
+
+    channels: list[str]
+    """The vertices' channels in order, distinct."""
+    closed: NotRequired[bool]
+    """Whether a segment joins the last vertex back to the first."""
+    data: DataSetId
+    """The data set, a `points` one."""
+    mode: Literal["data"]
+    space: NotRequired[DataSpace | None]
+    """Where the vertices are read, as for a point."""
+    via: NotRequired[DataVia | None]
+    """The reader whose time map gives source time, as for a point."""
+
+
+AnimatedPath: TypeAlias = "AnimatedPathConstant | AnimatedPathKeyframes | AnimatedPathData"
+"""A path that is constant, controlled by sorted keyframes, or (in a mask) following one `points` channel per vertex."""
+
+
 class AnimatedPointConstant(TypedDict):
     """A value without animation."""
 
@@ -3310,7 +3355,7 @@ class ShapeGeometryPolystar(TypedDict):
 class ShapeGeometryPath(TypedDict):
     """A Bezier path."""
 
-    path: Keyframed[Path]
+    path: AnimatedPath
     """The path."""
     type: Literal["path"]
 
@@ -3411,7 +3456,7 @@ class ShapeItemPolystar(TypedDict):
 class ShapeItemPath(TypedDict):
     """A Bezier path."""
 
-    path: Keyframed[Path]
+    path: AnimatedPath
     """The path."""
     type: Literal["path"]
 
