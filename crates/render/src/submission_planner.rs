@@ -459,6 +459,7 @@ fn calibration_definition() -> crate::EffectDef {
         wgsl_body: CALIBRATION_BODY.into(),
         tier_min: alpha2_gpu::CapabilityTier::TierB,
         license: None,
+        description: None,
     }
 }
 

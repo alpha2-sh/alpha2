@@ -158,25 +158,6 @@ pub(crate) fn builtin_transition_groups() -> Vec<(&'static str, Vec<EffectDef>)>
 }
 
 /// Returns fresh, data-only definitions for all built-in generators.
-///
-/// Every generator places its pattern alike: `offset` moves it by fractions of the picture's
-/// shorter side and `rotation` turns it clockwise about its origin, the picture's centre moved
-/// by `offset`. None reads the time.
-///
-/// The noise generators draw opaque greys as sRGB-encoded values, `scale` cells across the
-/// shorter side; 360 degrees of `evolution` is one step through the noise. `fractal-noise` sums
-/// up to `complexity` layers of value noise, the last weighted by the fraction, each with cells
-/// `sub_scaling` times the size and `sub_influence` times the weight of the one before, so a
-/// smaller `sub_scaling` draws finer detail; `stretch` widens the pattern along its own axes,
-/// and `contrast` and `brightness` apply about mid grey. `cellular-noise` scatters one point
-/// per cell, up to `jitter` of the way from the cell's centre to its sides, and draws the
-/// distance to the nearest point, the difference between the two nearest (dark along the
-/// borders between cells), or one grey per point.
-///
-/// The pattern generators draw squares `size` of the shorter side each, antialiased over each
-/// pixel. `checkerboard` alternates `color_a` and `color_b`, with `color_a` below and right of
-/// the pattern's origin. `grid` draws lines `line_width` of the shorter side wide in `color`,
-/// centred on the squares' borders, over `background`.
 #[must_use]
 pub fn builtin_generator_definitions() -> Vec<EffectDef> {
     builtin_generator_groups()
@@ -193,11 +174,6 @@ pub(crate) fn builtin_generator_groups() -> Vec<(&'static str, Vec<EffectDef>)> 
 }
 
 /// Returns the data-only definition of the built-in chroma-key effect.
-///
-/// `key_color` is compared against straight sRGB-encoded color, as a color picker shows the
-/// screen. With `distance_mode` `rgb`, pixels within `threshold` are removed, a `softness` band
-/// is partly transparent and `spill_suppression` desaturates it; `chroma` compares only chroma,
-/// so the key survives shadows.
 #[must_use]
 pub fn chroma_key_definition() -> EffectDef {
     EffectDef {
@@ -206,23 +182,45 @@ pub fn chroma_key_definition() -> EffectDef {
         kind: EffectKind::Effect,
         inputs: Vec::new(),
         params: vec![
-            color("key_color", [0.0, 1.0, 0.0, 1.0]),
-            float("threshold", 0.35, 0.0, 3.0_f32.sqrt()),
-            float("softness", 0.1, f32::EPSILON, 1.0),
-            float("spill_suppression", 0.2, 0.0, 1.0),
-            choice("distance_mode", 0, &["rgb", "chroma"]),
+            color("key_color", [0.0, 1.0, 0.0, 1.0]).describe(
+                "Screen color to remove, straight sRGB as a color picker shows it; its alpha is \
+                 not used.",
+            ),
+            float("threshold", 0.35, 0.0, 3.0_f32.sqrt()).describe(
+                "Color distance from `key_color` within which pixels become fully transparent, \
+                 in 0..1 channel units (1.73 spans black to white in `rgb`).",
+            ),
+            float("softness", 0.1, f32::EPSILON, 1.0).describe(
+                "Width of the distance band past `threshold` over which pixels fade from \
+                 transparent back to opaque; small values give a hard edge.",
+            ),
+            float("spill_suppression", 0.2, 0.0, 1.0).describe(
+                "How far partly keyed edge pixels lose their color toward their gray, removing \
+                 the screen's tint; 0 keeps their color.",
+            ),
+            choice("distance_mode", 0, &["rgb", "chroma"]).describe(
+                "How color distance is measured: `rgb` compares the whole color; `chroma` \
+                 compares only blue and red minus the luminance, so a shift of all channels by \
+                 the same amount does not change it.",
+            ),
         ],
         resources: Vec::new(),
         wgsl_body: effect_body(CHROMA_KEY_BODY),
         tier_min: CapabilityTier::TierB,
         license: Some(ALPHA2_EFFECT_LICENSE.into()),
+        description: Some(
+            "Makes pixels close to `key_color` transparent, for green and blue screens, \
+             comparing straight sRGB-encoded colors; edge pixels fade over `softness` and lose \
+             the screen's tint."
+                .into(),
+        ),
     }
 }
 
 /// Returns the data-only definition of the built-in Gaussian blur.
 ///
-/// Standard deviation is half the `radius`, a fraction of the shorter side. The graph draws it
-/// as separable passes ([`crate::RenderGraph::add_effect`]); its own body is never drawn.
+/// The graph draws it as separable passes ([`crate::RenderGraph::add_effect`]); its own body is
+/// never drawn.
 #[must_use]
 pub fn gaussian_blur_definition() -> EffectDef {
     EffectDef {
@@ -230,11 +228,17 @@ pub fn gaussian_blur_definition() -> EffectDef {
         version: 1,
         kind: EffectKind::Effect,
         inputs: Vec::new(),
-        params: vec![float_step("radius", 0.012, 0.0, 1.0, 0.001)],
+        params: vec![float_step("radius", 0.012, 0.0, 1.0, 0.001).describe(
+            "Twice the standard deviation of the blur, as a fraction of the picture's shorter \
+             side; 0 leaves the picture as it is.",
+        )],
         resources: Vec::new(),
         wgsl_body: effect_body(EXPANDED_EFFECT),
         tier_min: CapabilityTier::TierB,
         license: Some(ALPHA2_EFFECT_LICENSE.into()),
+        description: Some(
+            "Blurs the picture with a Gaussian of the same width in every direction.".into(),
+        ),
     }
 }
 
@@ -258,13 +262,13 @@ pub(crate) fn gaussian_blur_pass_definition() -> EffectDef {
         wgsl_body: effect_body(GAUSSIAN_BLUR),
         tier_min: CapabilityTier::TierB,
         license: Some(ALPHA2_EFFECT_LICENSE.into()),
+        description: None,
     }
 }
 
 /// Returns the data-only definition of the built-in glow.
 ///
-/// Straight color above `threshold` is blurred with `radius` and added back scaled by
-/// `intensity`. Drawn as internal passes; its own body is never drawn.
+/// Drawn as internal passes; its own body is never drawn.
 #[must_use]
 pub fn glow_definition() -> EffectDef {
     EffectDef {
@@ -273,16 +277,37 @@ pub fn glow_definition() -> EffectDef {
         kind: EffectKind::Effect,
         inputs: Vec::new(),
         params: vec![
-            float("threshold", 0.6, 0.0, 1.0),
-            float("intensity", 0.8, 0.0, 3.0),
-            float("radius", 0.012, 0.0, 0.06),
-            float("knee", 0.0, 0.0, 1.0),
-            color("color", [1.0, 1.0, 1.0, 1.0]),
+            float("threshold", 0.6, 0.0, 1.0).describe(
+                "Channel value, from 0 to 1 on sRGB-encoded values, above which a channel adds \
+                 to the glow; 0 makes the whole picture glow, 1 none of it.",
+            ),
+            float("intensity", 0.8, 0.0, 3.0).describe(
+                "Strength of the glow added back: 0 adds nothing, higher values brighten it, \
+                 clipped at white.",
+            ),
+            float("radius", 0.012, 0.0, 0.06).describe(
+                "Twice the standard deviation of the glow's blur, as a fraction of the \
+                 picture's shorter side; 0 adds the bright parts unblurred.",
+            ),
+            float("knee", 0.0, 0.0, 1.0).describe(
+                "Width of brightness over which the glow fades in around `threshold`, \
+                 starting half of it below; 0 is a hard threshold.",
+            ),
+            color("color", [1.0, 1.0, 1.0, 1.0]).describe(
+                "Tint of the glow added back, its alpha a strength; white keeps the picture's \
+                 own colours.",
+            ),
         ],
         resources: Vec::new(),
         wgsl_body: effect_body(EXPANDED_EFFECT),
         tier_min: CapabilityTier::TierB,
         license: Some(ALPHA2_EFFECT_LICENSE.into()),
+        description: Some(
+            "Adds a soft glow around the bright parts: what each sRGB-encoded channel has above \
+             `threshold` is blurred, tinted by `color` and added back. Alpha is kept, so the \
+             glow does not spread into transparent areas."
+                .into(),
+        ),
     }
 }
 
@@ -315,6 +340,7 @@ fn glow_combine_definition() -> EffectDef {
         wgsl_body: effect_body(GLOW_COMBINE),
         tier_min: CapabilityTier::TierB,
         license: Some(ALPHA2_EFFECT_LICENSE.into()),
+        description: None,
     }
 }
 
@@ -332,6 +358,7 @@ fn unsharp_combine_definition() -> EffectDef {
         wgsl_body: effect_body(UNSHARP_COMBINE),
         tier_min: CapabilityTier::TierB,
         license: Some(ALPHA2_EFFECT_LICENSE.into()),
+        description: None,
     }
 }
 
@@ -358,6 +385,7 @@ fn focus_combine_definition() -> EffectDef {
         wgsl_body: effect_body(FOCUS_COMBINE),
         tier_min: CapabilityTier::TierB,
         license: Some(ALPHA2_EFFECT_LICENSE.into()),
+        description: None,
     }
 }
 
@@ -387,6 +415,7 @@ fn shadow_combine_definition() -> EffectDef {
         wgsl_body: effect_body(SHADOW_COMBINE),
         tier_min: CapabilityTier::TierB,
         license: Some(ALPHA2_EFFECT_LICENSE.into()),
+        description: None,
     }
 }
 
@@ -398,7 +427,10 @@ pub fn lut_3d_definition() -> EffectDef {
         version: 1,
         kind: EffectKind::Effect,
         inputs: Vec::new(),
-        params: vec![float("strength", 1.0, 0.0, 1.0)],
+        params: vec![float("strength", 1.0, 0.0, 1.0).describe(
+            "How far each color moves toward its LUT result: 0 leaves the picture, 1 is the full \
+             LUT.",
+        )],
         resources: vec![ResourceSpec {
             name: "lut".into(),
             kind: EffectResourceKind::Lut3d,
@@ -406,6 +438,12 @@ pub fn lut_3d_definition() -> EffectDef {
         wgsl_body: effect_body(LUT_3D_BODY),
         tier_min: CapabilityTier::TierB,
         license: Some(ALPHA2_EFFECT_LICENSE.into()),
+        description: Some(
+            "Recolors the picture through a 3D lookup table, the .cube file given as its lut \
+             resource: each straight sRGB-encoded color is looked up with trilinear \
+             interpolation, colors outside the table's domain clamped to its edge. Alpha is kept."
+                .into(),
+        ),
     }
 }
 
@@ -497,6 +535,20 @@ impl Renderer {
     }
 }
 
+impl EffectDef {
+    pub(crate) fn describe(mut self, text: &str) -> Self {
+        self.description = Some(text.into());
+        self
+    }
+}
+
+impl ParamSpec {
+    pub(crate) fn describe(mut self, text: &str) -> Self {
+        self.description = Some(text.into());
+        self
+    }
+}
+
 pub(crate) fn effect_body(body: &str) -> String {
     format!("{EFFECT_HELPERS}\n{body}")
 }
@@ -513,6 +565,7 @@ pub(crate) fn simple_effect(name: &str, body: &str, params: Vec<ParamSpec>) -> E
         wgsl_body: effect_body(body),
         tier_min: CapabilityTier::TierB,
         license: Some(ALPHA2_EFFECT_LICENSE.into()),
+        description: None,
     }
 }
 
@@ -536,6 +589,7 @@ pub(crate) fn transition(
         license: Some(format!(
             "MIT; Author: {author}; Source: {GL_TRANSITIONS_BASE}{source}"
         )),
+        description: None,
     }
 }
 
@@ -552,6 +606,7 @@ pub(crate) fn original_transition(name: &str, body: &str, params: Vec<ParamSpec>
         wgsl_body: format!("{TRANSITION_HELPERS}\n{body}"),
         tier_min: CapabilityTier::TierB,
         license: Some(ALPHA2_EFFECT_LICENSE.into()),
+        description: None,
     }
 }
 
@@ -577,6 +632,7 @@ pub(crate) fn float_step(name: &str, default: f32, min: f32, max: f32, step: f32
         step: Some(step),
         unit: ParamUnit::Normalized,
         enum_values: Vec::new(),
+        description: None,
     }
 }
 
@@ -598,6 +654,7 @@ pub(crate) fn vec2(name: &str, default: [f32; 2]) -> ParamSpec {
         step: None,
         unit: ParamUnit::Normalized,
         enum_values: Vec::new(),
+        description: None,
     }
 }
 
@@ -626,6 +683,7 @@ pub(crate) fn color(name: &str, default: [f32; 4]) -> ParamSpec {
         step: None,
         unit: ParamUnit::Color,
         enum_values: Vec::new(),
+        description: None,
     }
 }
 
@@ -640,6 +698,7 @@ pub(crate) fn thresholds(name: &str, default: [f32; 4]) -> ParamSpec {
         step: Some(0.01),
         unit: ParamUnit::Normalized,
         enum_values: Vec::new(),
+        description: None,
     }
 }
 
@@ -653,6 +712,7 @@ pub(crate) fn choice(name: &str, default: u32, values: &[&str]) -> ParamSpec {
         step: None,
         unit: ParamUnit::Enum,
         enum_values: values.iter().map(|value| (*value).into()).collect(),
+        description: None,
     }
 }
 
@@ -666,5 +726,6 @@ pub(crate) fn boolean(name: &str, default: bool) -> ParamSpec {
         step: None,
         unit: ParamUnit::Bool,
         enum_values: Vec::new(),
+        description: None,
     }
 }

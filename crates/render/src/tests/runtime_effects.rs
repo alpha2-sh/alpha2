@@ -353,7 +353,7 @@ fn registered_transition_executes_with_two_inputs() {
             resources: Vec::new(),
         wgsl_body: "fn transition(uv: vec2f) -> vec4f { return mix(from_color(uv), to_color(uv), progress()); }".into(),
         tier_min: CapabilityTier::TierB,
-        license: Some("MIT".into()),
+        license: Some("MIT".into()), description: None,
     };
     let id = pollster::block_on(renderer.register_effect(definition))
         .expect("valid runtime transition compiles");
@@ -552,6 +552,7 @@ fn effect_with_float_params(id: &str, count: usize) -> EffectDef {
                 step: None,
                 unit: ParamUnit::Normalized,
                 enum_values: Vec::new(),
+                description: None,
             })
             .collect(),
         resources: Vec::new(),
@@ -559,6 +560,7 @@ fn effect_with_float_params(id: &str, count: usize) -> EffectDef {
             .into(),
         tier_min: CapabilityTier::TierB,
         license: None,
+        description: None,
     }
 }
 
@@ -647,7 +649,7 @@ fn a_generator_that_declares_a_resource_draws_with_the_resource_it_is_given() {
         wgsl_body: "fn generate(uv: vec2f) -> vec4f { return vec4f(sample_grade(vec3f(0.2, 0.4, 0.8)), 1.0); }"
             .into(),
         tier_min: CapabilityTier::TierB,
-        license: None,
+        license: None, description: None,
     }))
     .expect("a generator with a resource registers");
     // An inverting LUT in .cube order (red fastest) and an identity one.
@@ -733,6 +735,7 @@ fn effect_with_inputs(id: &str, inputs: &[&str], wgsl_body: &str) -> EffectDef {
         wgsl_body: wgsl_body.into(),
         tier_min: CapabilityTier::TierB,
         license: None,
+        description: None,
     }
 }
 
@@ -946,6 +949,7 @@ fn the_built_ins_leave_the_host_its_whole_share_of_the_registry() {
         wgsl_body: "fn effect(_uv: vec2f, src: vec4f) -> vec4f { return src; }".into(),
         tier_min: CapabilityTier::TierB,
         license: None,
+        description: None,
     };
     for index in 0..256 {
         pollster::block_on(renderer.register_effect(host(index)))
