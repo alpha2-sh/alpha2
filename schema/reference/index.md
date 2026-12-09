@@ -61,6 +61,7 @@ Animated values, keyframes, interpolation and easing, and the value types they h
 - [`Animated`](project/animation.md#animated): A value that is constant, controlled by sorted keyframes, split into one animated number per component, or following a data set.
 - [`Keyframed`](project/animation.md#keyframed): A value that is constant or controlled by sorted keyframes.
 - [`Keyframe`](project/animation.md#keyframe): One timestamped control value.
+- [`Styled`](project/animation.md#styled): A text style value: the bare value, or an object with `mode` that is constant or controlled by sorted keyframes.
 - [`AnimatedPoint`](project/animation.md#animatedpoint): A position that can move along curves between its keyframes.
 - [`PointKeyframe`](project/animation.md#pointkeyframe): One keyframe of an `AnimatedPoint`.
 - [`Interpolation`](project/animation.md#interpolation): Interpolation from one keyframe to the next.

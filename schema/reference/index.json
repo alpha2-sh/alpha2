@@ -336,6 +336,7 @@
               "refers_to": [
                 "ExtrapolationWithoutOffset",
                 "HoldExtrapolation",
+                "Extrapolation",
                 "Keyframe",
                 "Insets",
                 "LayoutLength",
@@ -344,7 +345,9 @@
                 "Paint",
                 "Path",
                 "Rgba",
-                "TextContent"
+                "TextContent",
+                "TextInsets",
+                "Vec2"
               ]
             },
             {
@@ -363,6 +366,18 @@
                 "Path",
                 "Rgba",
                 "TextContent",
+                "TextInsets",
+                "Vec2"
+              ]
+            },
+            {
+              "name": "Styled",
+              "summary": "A text style value: the bare value, or an object with `mode` that is constant or controlled by sorted keyframes.",
+              "refers_to": [
+                "Keyframed",
+                "Paint",
+                "Rgba",
+                "TextInsets",
                 "Vec2"
               ]
             },
@@ -711,6 +726,7 @@
               "summary": "A run's changes to its holder's text style, as an inline box's own CSS properties.",
               "refers_to": [
                 "Rgba",
+                "Styled",
                 "Paint",
                 "Animated",
                 "FontStyle",
@@ -726,6 +742,7 @@
                 "AnimatorGrouping",
                 "TextAnimator",
                 "TextBackground",
+                "Styled",
                 "Paint",
                 "FontSizeFit",
                 "FontStyle",
@@ -744,6 +761,7 @@
                 "AnimatorGrouping",
                 "TextAnimator",
                 "TextBackground",
+                "Styled",
                 "Paint",
                 "FontSizeFit",
                 "FontStyle",
@@ -784,6 +802,7 @@
               "name": "TextStroke",
               "summary": "A band around the glyphs and the strokes listed before it, drawn behind them.",
               "refers_to": [
+                "Styled",
                 "Rgba"
               ]
             },
@@ -796,6 +815,7 @@
               "name": "TextShadow",
               "summary": "A shadow of a text's glyphs and strokes, behind them.",
               "refers_to": [
+                "Styled",
                 "Rgba",
                 "Vec2"
               ]
@@ -805,6 +825,7 @@
               "summary": "A box behind each line of text, as CSS draws an inline box's background with `box-decoration-break: clone`: each line's box has its own padding, radius and border.",
               "refers_to": [
                 "TextBoxBorder",
+                "Styled",
                 "Rgba",
                 "TextBoxExtent",
                 "TextInsets"
@@ -814,6 +835,7 @@
               "name": "TextBoxBorder",
               "summary": "The border of a text box, drawn inside the box's edge.",
               "refers_to": [
+                "Styled",
                 "Rgba",
                 "TextDash"
               ]
@@ -934,6 +956,7 @@
                 "LayoutBorder",
                 "LayoutSize",
                 "Display",
+                "Styled",
                 "LayoutLength",
                 "FlexDirection",
                 "Animated",

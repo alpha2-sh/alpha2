@@ -39,6 +39,7 @@ mod schema;
 mod shapes;
 mod shutter;
 mod source;
+mod styled;
 #[cfg(test)]
 pub(crate) mod tests;
 mod text;
@@ -157,6 +158,7 @@ pub use shutter::{
     Shutter, ShutterProblem,
 };
 pub use source::{MediaKind, MediaSource};
+pub use styled::Styled;
 pub use text::{
     BlockEllipsis, FONT_SCALE_RANGE, FONT_SIZE_FIT_STEPS, FONT_WEIGHT_RANGE, FontSizeFit,
     FontStyle, HighlightGap, LETTER_SPACING_RANGE, LINE_HEIGHT_RANGE, LineClamp,

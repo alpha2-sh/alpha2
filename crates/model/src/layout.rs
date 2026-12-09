@@ -244,9 +244,10 @@ pub struct LayoutNode {
     /// Inherited; the root's is 0.05.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub font_size: Option<Animated<LayoutSize>>,
-    /// What paints the text's glyphs, as a text style's `fill`. Inherited; the root's is white.
+    /// What paints the text's glyphs, as a text style's `fill`, bare or keyframed. Inherited; the
+    /// root's is white.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub fill: Option<Paint>,
+    pub fill: Option<crate::Styled<Paint>>,
     /// Baseline-to-baseline distance in font sizes, in `[0.5, 3]`, as a text style's
     /// `line_height`. Inherited; the root's is 1.2.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -571,7 +572,7 @@ pub enum LayoutProblem {
     PaintKeyframesDiffer,
     /// A text keyframe whose interpolation is not `hold`.
     TextKeyframesInterpolate,
-    /// A text run with a class, a time or a keyframed font scale.
+    /// A text run with a class, a time or a keyframed font scale, fill or stroke.
     TextRunNotStatic,
 }
 
@@ -1034,7 +1035,11 @@ fn validate_style(node: &LayoutNode, at: &str, shorter_side: Option<f32>) -> Lay
             value.value().is_finite() && value.value() > 0.0 && fraction <= MAX_LAYOUT_FONT_SIZE
         })
     })?;
-    if node.fill.as_ref().is_some_and(|fill| !fill.is_valid()) {
+    if node
+        .fill
+        .as_ref()
+        .is_some_and(|fill| !fill.valid(Paint::is_valid))
+    {
         return out_of_range("fill");
     }
     if node
@@ -1159,7 +1164,15 @@ fn validate_text(
         content.runs().iter().any(|run| {
             !run.class.is_empty()
                 || run.time.is_some()
-                || run.style.as_ref().is_some_and(|style| !style.is_static())
+                || run.style.as_ref().is_some_and(|style| {
+                    !style.is_static()
+                        || style.fill.as_ref().is_some_and(crate::Styled::varies)
+                        || style
+                            .strokes
+                            .iter()
+                            .flatten()
+                            .any(crate::TextStroke::varies)
+                })
         })
     };
     let runs_static = match content {
@@ -1326,6 +1339,7 @@ impl LayoutNode {
             || keyed_option(self.text.as_ref())
             || shape
             || crate::text_animation::animators_have_keyframes(&self.text_animators)
+            || self.has_keyed_text_style()
             || self.children.iter().any(Self::is_animated)
     }
 
@@ -1401,9 +1415,24 @@ impl LayoutNode {
             self.rotation_degrees.as_ref(),
             visit,
         );
+        if let Some(fill) = &self.fill {
+            visit_keyed(&field("fill"), fill.animation(), visit);
+        }
+        crate::text::for_each_keyed_look(
+            self.strokes.as_deref().unwrap_or_default(),
+            self.shadows.as_deref().unwrap_or_default(),
+            at,
+            visit,
+        );
         for (index, child) in self.children.iter().enumerate() {
             child.for_each_keyed(&format!("{at}.children[{index}]"), visit);
         }
+    }
+
+    fn has_keyed_text_style(&self) -> bool {
+        self.fill.as_ref().is_some_and(crate::Styled::varies)
+            || self.strokes.iter().flatten().any(crate::TextStroke::varies)
+            || self.shadows.iter().flatten().any(crate::TextShadow::varies)
     }
 
     /// The tree with every pixel length converted to a fraction of a picture `shorter_side`

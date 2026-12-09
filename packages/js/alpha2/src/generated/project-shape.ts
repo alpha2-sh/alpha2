@@ -1757,6 +1757,16 @@ export const PROJECT_SHAPE: unknown = {
       required: ["time", "value", "interpolation"],
       type: "object",
     },
+    Keyframe_TextInsets: {
+      additionalProperties: false,
+      properties: {
+        interpolation: { $ref: "#/$defs/TimingInterpolation" },
+        time: { $ref: "#/$defs/MediaTime" },
+        value: { $ref: "#/$defs/TextInsets" },
+      },
+      required: ["time", "value", "interpolation"],
+      type: "object",
+    },
     Keyframe_Vec2: {
       additionalProperties: false,
       properties: {
@@ -2001,6 +2011,90 @@ export const PROJECT_SHAPE: unknown = {
         },
       ],
     },
+    Keyframed_TextInsets: {
+      oneOf: [
+        {
+          additionalProperties: false,
+          properties: {
+            mode: { const: "constant", type: "string" },
+            value: { $ref: "#/$defs/TextInsets" },
+          },
+          required: ["mode", "value"],
+          type: "object",
+        },
+        {
+          additionalProperties: false,
+          properties: {
+            after: { $ref: "#/$defs/ExtrapolationWithoutOffset" },
+            before: { $ref: "#/$defs/ExtrapolationWithoutOffset" },
+            keyframes: {
+              items: { $ref: "#/$defs/Keyframe_TextInsets" },
+              maxItems: 100000,
+              type: "array",
+            },
+            mode: { const: "keyframes", type: "string" },
+          },
+          required: ["mode", "keyframes"],
+          type: "object",
+        },
+      ],
+    },
+    Keyframed_Vec2: {
+      oneOf: [
+        {
+          additionalProperties: false,
+          properties: {
+            mode: { const: "constant", type: "string" },
+            value: { $ref: "#/$defs/Vec2" },
+          },
+          required: ["mode", "value"],
+          type: "object",
+        },
+        {
+          additionalProperties: false,
+          properties: {
+            after: { $ref: "#/$defs/Extrapolation" },
+            before: { $ref: "#/$defs/Extrapolation" },
+            keyframes: {
+              items: { $ref: "#/$defs/Keyframe_Vec2" },
+              maxItems: 100000,
+              type: "array",
+            },
+            mode: { const: "keyframes", type: "string" },
+          },
+          required: ["mode", "keyframes"],
+          type: "object",
+        },
+      ],
+    },
+    Keyframed_float: {
+      oneOf: [
+        {
+          additionalProperties: false,
+          properties: {
+            mode: { const: "constant", type: "string" },
+            value: { format: "float", type: "number" },
+          },
+          required: ["mode", "value"],
+          type: "object",
+        },
+        {
+          additionalProperties: false,
+          properties: {
+            after: { $ref: "#/$defs/Extrapolation" },
+            before: { $ref: "#/$defs/Extrapolation" },
+            keyframes: {
+              items: { $ref: "#/$defs/Keyframe_float" },
+              maxItems: 100000,
+              type: "array",
+            },
+            mode: { const: "keyframes", type: "string" },
+          },
+          required: ["mode", "keyframes"],
+          type: "object",
+        },
+      ],
+    },
     LayoutBorder: {
       additionalProperties: false,
       properties: {
@@ -2072,7 +2166,7 @@ export const PROJECT_SHAPE: unknown = {
           anyOf: [{ $ref: "#/$defs/Keyframed_LayoutSize" }, { type: "null" }],
         },
         display: { anyOf: [{ $ref: "#/$defs/Display" }, { type: "null" }] },
-        fill: { anyOf: [{ $ref: "#/$defs/Paint" }, { type: "null" }] },
+        fill: { anyOf: [{ $ref: "#/$defs/Styled_Paint" }, { type: "null" }] },
         flex_basis: {
           anyOf: [{ $ref: "#/$defs/Keyframed_LayoutLength" }, { type: "null" }],
         },
@@ -3286,6 +3380,27 @@ export const PROJECT_SHAPE: unknown = {
       },
       type: "object",
     },
+    Styled_Paint: {
+      anyOf: [{ $ref: "#/$defs/Paint" }, { $ref: "#/$defs/Keyframed_Paint" }],
+    },
+    Styled_Rgba: {
+      anyOf: [{ $ref: "#/$defs/Rgba" }, { $ref: "#/$defs/Keyframed_Rgba" }],
+    },
+    Styled_TextInsets: {
+      anyOf: [
+        { $ref: "#/$defs/TextInsets" },
+        { $ref: "#/$defs/Keyframed_TextInsets" },
+      ],
+    },
+    Styled_Vec2: {
+      anyOf: [{ $ref: "#/$defs/Vec2" }, { $ref: "#/$defs/Keyframed_Vec2" }],
+    },
+    Styled_float: {
+      anyOf: [
+        { format: "float", type: "number" },
+        { $ref: "#/$defs/Keyframed_float" },
+      ],
+    },
     Subpath: {
       additionalProperties: false,
       properties: {
@@ -3356,10 +3471,10 @@ export const PROJECT_SHAPE: unknown = {
         border: {
           anyOf: [{ $ref: "#/$defs/TextBoxBorder" }, { type: "null" }],
         },
-        color: { $ref: "#/$defs/Rgba" },
+        color: { $ref: "#/$defs/Styled_Rgba" },
         extent: { $ref: "#/$defs/TextBoxExtent" },
-        padding: { $ref: "#/$defs/TextInsets", default: 0 },
-        radius: { format: "float", type: "number" },
+        padding: { $ref: "#/$defs/Styled_TextInsets", default: 0 },
+        radius: { $ref: "#/$defs/Styled_float" },
       },
       required: ["color"],
       type: "object",
@@ -3367,9 +3482,9 @@ export const PROJECT_SHAPE: unknown = {
     TextBoxBorder: {
       additionalProperties: false,
       properties: {
-        color: { $ref: "#/$defs/Rgba" },
+        color: { $ref: "#/$defs/Styled_Rgba" },
         dash: { anyOf: [{ $ref: "#/$defs/TextDash" }, { type: "null" }] },
-        width: { format: "float", type: "number" },
+        width: { $ref: "#/$defs/Styled_float" },
       },
       required: ["width", "color"],
       type: "object",
@@ -3472,7 +3587,7 @@ export const PROJECT_SHAPE: unknown = {
         background_color: {
           anyOf: [{ $ref: "#/$defs/Rgba" }, { type: "null" }],
         },
-        fill: { anyOf: [{ $ref: "#/$defs/Paint" }, { type: "null" }] },
+        fill: { anyOf: [{ $ref: "#/$defs/Styled_Paint" }, { type: "null" }] },
         font_family: { type: ["string", "null"] },
         font_scale: {
           anyOf: [{ $ref: "#/$defs/Animated_float" }, { type: "null" }],
@@ -3551,9 +3666,9 @@ export const PROJECT_SHAPE: unknown = {
     TextShadow: {
       additionalProperties: false,
       properties: {
-        blur: { default: 0, format: "float", type: "number" },
-        color: { $ref: "#/$defs/Rgba" },
-        offset: { $ref: "#/$defs/Vec2", default: { x: 0, y: 0 } },
+        blur: { $ref: "#/$defs/Styled_float", default: 0 },
+        color: { $ref: "#/$defs/Styled_Rgba" },
+        offset: { $ref: "#/$defs/Styled_Vec2", default: { x: 0, y: 0 } },
       },
       required: ["color"],
       type: "object",
@@ -3561,8 +3676,8 @@ export const PROJECT_SHAPE: unknown = {
     TextStroke: {
       additionalProperties: false,
       properties: {
-        color: { $ref: "#/$defs/Rgba" },
-        width: { format: "float", type: "number" },
+        color: { $ref: "#/$defs/Styled_Rgba" },
+        width: { $ref: "#/$defs/Styled_float" },
       },
       required: ["color", "width"],
       type: "object",
@@ -3584,7 +3699,7 @@ export const PROJECT_SHAPE: unknown = {
           default: null,
         },
         fill: {
-          $ref: "#/$defs/Paint",
+          $ref: "#/$defs/Styled_Paint",
           default: {
             color: { alpha: 1, blue: 1, green: 1, red: 1 },
             type: "solid",
@@ -3646,7 +3761,7 @@ export const PROJECT_SHAPE: unknown = {
         background: {
           anyOf: [{ $ref: "#/$defs/TextBackground" }, { type: "null" }],
         },
-        fill: { anyOf: [{ $ref: "#/$defs/Paint" }, { type: "null" }] },
+        fill: { anyOf: [{ $ref: "#/$defs/Styled_Paint" }, { type: "null" }] },
         font_family: { type: ["string", "null"] },
         font_size: { format: "float", type: ["number", "null"] },
         font_size_fit: {

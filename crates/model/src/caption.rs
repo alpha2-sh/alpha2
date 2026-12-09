@@ -91,7 +91,7 @@ pub struct TextStylePatch {
     pub font_size: Option<f32>,
     /// See [`TextStyle::fill`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub fill: Option<Paint>,
+    pub fill: Option<crate::Styled<Paint>>,
     /// See [`TextStyle::line_height`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub line_height: Option<f32>,

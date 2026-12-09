@@ -549,6 +549,7 @@ impl Project {
                         "style.animators",
                         &mut check,
                     );
+                    crate::text::for_each_keyed_style(style, "style", &mut check);
                 }
                 Some(Generator::Effect { effect }) => {
                     effect_keyed(effect, "effect.params", &mut check);
@@ -1128,11 +1129,14 @@ pub(crate) fn node_keyed(
                 crate::shapes::for_each_keyed_item(items, "generator.items", visit);
             }
             Generator::Layout { root } => root.for_each_keyed("generator.root", visit),
-            Generator::Text { style, .. } => crate::text_animation::for_each_keyed_animator(
-                &style.animators,
-                "generator.style.animators",
-                visit,
-            ),
+            Generator::Text { style, .. } => {
+                crate::text_animation::for_each_keyed_animator(
+                    &style.animators,
+                    "generator.style.animators",
+                    visit,
+                );
+                crate::text::for_each_keyed_style(style, "generator.style", visit);
+            }
             Generator::Effect { effect } => {
                 effect_keyed(effect, "generator.effect.params", visit);
             }
@@ -1283,15 +1287,17 @@ fn lint_caption_animators(
         shown: &spans,
         issues,
     };
+    let mut check = |property: &str, keyed: Keyed<'_>| {
+        if let Keyed::Times(times, before, after) = keyed {
+            keyframes.check_times(property, times, before, after);
+        }
+    };
     crate::text_animation::for_each_keyed_animator(
         &captions.style.animators,
         "style.animators",
-        &mut |property, keyed| {
-            if let Keyed::Times(times, before, after) = keyed {
-                keyframes.check_times(property, times, before, after);
-            }
-        },
+        &mut check,
     );
+    crate::text::for_each_keyed_style(&captions.style, "style", &mut check);
     empty_animators(&owner, &captions.style.animators, "style.animators", issues);
     let timed = captions
         .cues

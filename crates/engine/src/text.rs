@@ -323,11 +323,15 @@ impl TextTextures {
         let content = match &states {
             // Identical animation moments share pixels; an all-identity state (hash 0) matches the
             // static text.
-            Some((_, hash)) => {
-                let content = match *hash {
-                    0 => text_key_of(request),
-                    hash => mix_key(text_key_of(request), hash),
-                };
+            Some((_, hash)) => Some(match *hash {
+                0 => text_key_of(request),
+                hash => mix_key(text_key_of(request), hash),
+            }),
+            None if !draw.shadows.is_empty() => Some(text_key_of(request)),
+            None => None,
+        };
+        let content = match content {
+            Some(content) => {
                 if let Some(held) = self.entries.values().find(|entry| entry.content == content) {
                     let shared = TextEntry {
                         texture: Arc::clone(&held.texture),

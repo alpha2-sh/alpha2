@@ -2955,9 +2955,10 @@ export interface LayoutNode {
    */
   readonly display?: Display | null;
   /**
-   * What paints the text's glyphs, as a text style's `fill`. Inherited; the root's is white.
+   * What paints the text's glyphs, as a text style's `fill`, bare or keyframed. Inherited; the
+   * root's is white.
    */
-  readonly fill?: Paint | null;
+  readonly fill?: Styled<Paint> | null;
   /**
    * The main size before growing and shrinking. `None` is auto.
    */
@@ -4662,6 +4663,11 @@ export interface StreamTopology {
 }
 
 /**
+ * A text style value: the bare value, or an object with `mode` that is constant or controlled by sorted keyframes. A constant is written bare.
+ */
+export type Styled<T> = T | Keyframed<T>;
+
+/**
  * A run of vertices joined by cubic Bezier segments.
  */
 export interface Subpath {
@@ -4769,6 +4775,8 @@ export interface TextAnimatorProperties {
 /**
  * A box behind each line of text, as CSS draws an inline box's background with
  * `box-decoration-break: clone`: each line's box has its own padding, radius and border.
+ *
+ * Its color, padding, radius and border values are bare or keyframed (`Styled`).
  */
 export interface TextBackground {
   /**
@@ -4778,23 +4786,23 @@ export interface TextBackground {
   /**
    * Box color.
    */
-  readonly color: Rgba;
+  readonly color: Styled<Rgba>;
   /**
    * Which part of each line the box spans.
    */
   readonly extent?: TextBoxExtent;
   /**
    * Space between the text and the box edge, as fractions of the font size, each side in
-   * `[0, 2]`.
+   * `[0, 2]`. Keyframes interpolate each side.
    *
    * @defaultValue `0`
    */
-  readonly padding?: TextInsets;
+  readonly padding?: Styled<TextInsets>;
   /**
    * Every corner's radius, as a fraction of the font size, in `[0, 2]`; each box's radius is
    * capped at half its shorter side, as CSS `border-radius`. Default 0.
    */
-  readonly radius?: number;
+  readonly radius?: Styled<number>;
 }
 
 /**
@@ -4802,17 +4810,17 @@ export interface TextBackground {
  */
 export interface TextBoxBorder {
   /**
-   * Line color.
+   * Line color, bare or keyframed.
    */
-  readonly color: Rgba;
+  readonly color: Styled<Rgba>;
   /**
    * Dashes along the border's centre line; `None` draws it solid.
    */
   readonly dash?: TextDash | null;
   /**
-   * Width as a fraction of the font size, in `(0, 0.5]`.
+   * Width as a fraction of the font size, in `(0, 0.5]`, bare or keyframed.
    */
-  readonly width: number;
+  readonly width: Styled<number>;
 }
 
 /**
@@ -4976,9 +4984,9 @@ export interface TextRunStyle {
   readonly background_color?: Rgba | null;
   /**
    * What paints the run's glyphs; gradient positions are in the text's layout box, as the
-   * text's fill.
+   * text's fill. Bare or keyframed, as the text's fill.
    */
-  readonly fill?: Paint | null;
+  readonly fill?: Styled<Paint> | null;
   /**
    * The family, as a text style's `font_family`; `null` draws from the fallback order alone.
    */
@@ -5104,6 +5112,8 @@ export type TextSelector =
 
 /**
  * A shadow of a text's glyphs and strokes, behind them.
+ *
+ * Each value is bare or keyframed (`Styled`).
  */
 export interface TextShadow {
   /**
@@ -5112,33 +5122,35 @@ export interface TextShadow {
    *
    * @defaultValue `0`
    */
-  readonly blur?: number;
+  readonly blur?: Styled<number>;
   /**
    * Shadow color.
    */
-  readonly color: Rgba;
+  readonly color: Styled<Rgba>;
   /**
    * Offset in font sizes, +x right, +y down; each component in `[-1, 1]`
    * (`MAX_TEXT_SHADOW_OFFSET`).
    *
    * @defaultValue `{"x":0,"y":0}`
    */
-  readonly offset?: Vec2;
+  readonly offset?: Styled<Vec2>;
 }
 
 /**
  * A band around the glyphs and the strokes listed before it, drawn behind them.
+ *
+ * Each value is bare or keyframed (`Styled`).
  */
 export interface TextStroke {
   /**
    * Band color.
    */
-  readonly color: Rgba;
+  readonly color: Styled<Rgba>;
   /**
    * Band width as a fraction of the font size, positive; a text's strokes sum to at most
-   * `MAX_TEXT_STROKE_EXTENT`.
+   * `MAX_TEXT_STROKE_EXTENT`, each keyed width counted at its largest.
    */
-  readonly width: number;
+  readonly width: Styled<number>;
 }
 
 /**
@@ -5193,11 +5205,12 @@ export interface TextStyle {
   /**
    * What paints the glyphs; a color reads as a solid paint. Gradient positions are in the
    * text's layout box, `(0, 0)` top-left to `(1, 1)` bottom-right, and a radial radius is a
-   * fraction of the box's shorter side. Default solid white.
+   * fraction of the box's shorter side. Default solid white. Keyframes interpolate as an
+   * animated paint does.
    *
    * @defaultValue `{"color":{"alpha":1,"blue":1,"green":1,"red":1},"type":"solid"}`
    */
-  readonly fill?: Paint;
+  readonly fill?: Styled<Paint>;
   /**
    * The family, as the font's name table gives it (typographic family, else family), matched
    * ASCII case-insensitively. Missing glyphs and unknown families fall back to the other fonts
@@ -5327,7 +5340,7 @@ export interface TextStylePatch {
   /**
    * See `TextStyle::fill`.
    */
-  readonly fill?: Paint | null;
+  readonly fill?: Styled<Paint> | null;
   /**
    * The family; `null` draws from the fallback order alone.
    */

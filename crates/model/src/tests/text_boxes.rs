@@ -12,6 +12,7 @@ fn text_box_padding_reads_a_number_the_shorthand_or_the_sides() {
         background(json!({ "color": "#000000", "padding": padding }))
             .expect("a box")
             .padding
+            .get()
             .sides()
     };
     assert_eq!(sides(json!(0.2)), [0.2; 4]);
@@ -44,7 +45,7 @@ fn a_text_box_writes_its_padding_as_one_number_when_every_side_is_the_same() {
         ..TextInsets::all(0.2)
     };
     let written = serde_json::to_value(TextBackground {
-        padding: sides,
+        padding: sides.into(),
         ..uniform
     })
     .expect("writes");

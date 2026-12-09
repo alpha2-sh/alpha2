@@ -387,19 +387,22 @@ fn text_style(node: &LayoutNode, time: MediaTime, inherited: &LayoutTextStyle) -
         font_size: node.font_size.as_ref().map_or(inherited.font_size, |size| {
             sample_size(size, time).max(f32::MIN_POSITIVE)
         }),
-        fill: node.fill.clone().unwrap_or_else(|| inherited.fill.clone()),
+        fill: node.fill.as_ref().map_or_else(
+            || inherited.fill.clone(),
+            |fill| crate::sample_styled_paint(fill, time),
+        ),
         line_height: node.line_height.unwrap_or(inherited.line_height),
         letter_spacing: node.letter_spacing.unwrap_or(inherited.letter_spacing),
         font_weight: node.font_weight.unwrap_or(inherited.font_weight),
         text_align: node.text_align.unwrap_or(inherited.text_align),
-        strokes: node
-            .strokes
-            .clone()
-            .unwrap_or_else(|| inherited.strokes.clone()),
-        shadows: node
-            .shadows
-            .clone()
-            .unwrap_or_else(|| inherited.shadows.clone()),
+        strokes: node.strokes.as_ref().map_or_else(
+            || inherited.strokes.clone(),
+            |strokes| crate::sample_strokes(strokes, time),
+        ),
+        shadows: node.shadows.as_ref().map_or_else(
+            || inherited.shadows.clone(),
+            |shadows| crate::sample_shadows(shadows, time),
+        ),
     }
 }
 
@@ -544,14 +547,14 @@ fn hash_run_styles(hash: &mut StableHash, runs: &[alpha2_model::TextRun]) {
             crate::sample_scalar(scale, MediaTime::ZERO, &SampleContext::NONE)
         }));
         hash.f32(style.letter_spacing.unwrap_or(f32::NAN));
-        hash_paint(hash, style.fill.as_ref());
+        hash_paint(hash, style.fill.as_ref().map(alpha2_model::Styled::get));
         match &style.strokes {
             None => hash.u32(0),
             Some(strokes) => {
                 hash.u64(strokes.len() as u64 + 1);
                 for stroke in strokes {
-                    hash_color(hash, stroke.color);
-                    hash.f32(stroke.width);
+                    hash_color(hash, *stroke.color.get());
+                    hash.f32(*stroke.width.get());
                 }
             }
         }
@@ -767,15 +770,15 @@ fn hash_node_in(
             hash.u32(text.text_align as u32);
             hash.u64(text.strokes.len() as u64);
             for stroke in &text.strokes {
-                hash_color(hash, stroke.color);
-                hash.f32(stroke.width);
+                hash_color(hash, *stroke.color.get());
+                hash.f32(*stroke.width.get());
             }
             hash.u64(text.shadows.len() as u64);
             for shadow in &text.shadows {
-                hash_color(hash, shadow.color);
-                hash.f32(shadow.offset.x);
-                hash.f32(shadow.offset.y);
-                hash.f32(shadow.blur);
+                hash_color(hash, *shadow.color.get());
+                hash.f32(shadow.offset.get().x);
+                hash.f32(shadow.offset.get().y);
+                hash.f32(*shadow.blur.get());
             }
             // Nothing for a text without animators, so a static layout keeps its key.
             if !text.animators.is_empty() {

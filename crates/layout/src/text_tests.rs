@@ -31,10 +31,10 @@ fn imported_cues_whose_last_line_is_blank_after_markup_are_drawn() {
     for style in [
         TextStyle::default(),
         TextStyle {
-            strokes: vec![alpha2_model::TextStroke {
-                color: Rgba::new(0.0, 0.0, 0.0, 1.0),
-                width: 0.08,
-            }],
+            strokes: vec![alpha2_model::TextStroke::new(
+                Rgba::new(0.0, 0.0, 0.0, 1.0),
+                0.08,
+            )],
             ..TextStyle::default()
         },
     ] {
@@ -401,6 +401,87 @@ fn the_request_hash_covers_the_background_box_and_the_emoji_policy() {
         layout_text_key(&plain, &[], &[]),
         layout_text_key(&monochrome, &[], &[])
     );
+}
+
+fn looked(stroke: &str, fill: &str, offset: &str, padding: &str) -> TextStyle {
+    keyed_style(&format!(
+        r##", "fill": {fill}, "strokes": [{{ "color": "#000000", "width": {stroke} }}],
+        "shadows": [{{ "color": "#000000", "offset": {offset} }}],
+        "background": {{ "color": "#00000080", "padding": {padding} }}"##
+    ))
+}
+
+fn two_keys(from: &str, to: &str) -> String {
+    format!(
+        r#"{{ "mode": "keyframes", "keyframes": [
+            {{ "time": 0, "value": {from}, "interpolation": {{ "type": "linear" }} }},
+            {{ "time": 1000, "value": {to}, "interpolation": {{ "type": "linear" }} }}] }}"#
+    )
+}
+
+const RED: &str = r##"{ "type": "linear_gradient", "start": { "x": 0, "y": 0 }, "end": { "x": 1, "y": 0 },
+    "stops": [{ "offset": 0, "color": "#ff0000" }, { "offset": 1, "color": "#000000" }] }"##;
+const BLUE: &str = r##"{ "type": "linear_gradient", "start": { "x": 0, "y": 0 }, "end": { "x": 1, "y": 0 },
+    "stops": [{ "offset": 0, "color": "#0000ff" }, { "offset": 1, "color": "#000000" }] }"##;
+
+#[test]
+fn a_style_value_written_as_a_tagged_constant_keys_and_asks_as_the_bare_one() {
+    let size = PictureSize::new(640, 360).expect("size");
+    let constant = |value: &str| format!(r#"{{ "mode": "constant", "value": {value} }}"#);
+    let bare = looked("0.1", RED, r#"{ "x": 0, "y": 0.1 }"#, "0.2");
+    let tagged = looked(
+        &constant("0.1"),
+        &constant(RED),
+        &constant(r#"{ "x": 0, "y": 0.1 }"#),
+        &constant("0.2"),
+    );
+    let text = TextAt::from("Hello");
+    assert_eq!(text_key(&text, &bare, size), text_key(&text, &tagged, size));
+    assert_eq!(
+        text_request(&text, &bare, size, 1),
+        text_request(&text, &tagged, size, 1)
+    );
+    assert_eq!(
+        text_draw_of(&text, &bare, size),
+        text_draw_of(&text, &tagged, size)
+    );
+}
+
+fn text_draw_of(text: &TextAt<'_>, style: &TextStyle, size: PictureSize) -> TextDraw {
+    text_draw(text, style, size, 1, font_pixels(style, size))
+}
+
+#[test]
+fn a_keyframed_style_asks_for_its_value_at_the_text_time() {
+    let size = PictureSize::new(640, 360).expect("size");
+    let keyed = looked(
+        &two_keys("0.1", "0.3"),
+        &two_keys(RED, BLUE),
+        &two_keys(r#"{ "x": 0, "y": 0 }"#, r#"{ "x": 0.2, "y": 0.4 }"#),
+        &two_keys("0.2", "0.6"),
+    );
+    let content = alpha2_model::TextContent::from("Hello");
+    for (ticks, expected) in [
+        (0, looked("0.1", RED, r#"{ "x": 0, "y": 0 }"#, "0.2")),
+        (
+            1000,
+            looked("0.3", BLUE, r#"{ "x": 0.2, "y": 0.4 }"#, "0.6"),
+        ),
+    ] {
+        let at = TextAt::new(&content, MediaTime(ticks));
+        assert_eq!(text_key(&at, &keyed, size), text_key(&at, &expected, size));
+        assert_eq!(
+            text_request(&at, &keyed, size, 1),
+            text_request(&at, &expected, size, 1)
+        );
+        assert_eq!(
+            text_draw_of(&at, &keyed, size),
+            text_draw_of(&at, &expected, size)
+        );
+    }
+    let start = text_key(&TextAt::new(&content, MediaTime(0)), &keyed, size);
+    let middle = text_key(&TextAt::new(&content, MediaTime(500)), &keyed, size);
+    assert_ne!(start, middle);
 }
 
 fn runs(json: serde_json::Value) -> alpha2_model::TextContent {

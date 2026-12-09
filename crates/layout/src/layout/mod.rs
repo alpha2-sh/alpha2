@@ -123,7 +123,7 @@ pub(crate) fn text_request(
 ) -> TextRasterRequest {
     let base = alpha2_model::TextStyle {
         font_family: text.font_family.clone(),
-        fill: text.fill.clone(),
+        fill: text.fill.clone().into(),
         letter_spacing: text.letter_spacing,
         font_weight: text.font_weight,
         strokes: text.strokes.clone(),

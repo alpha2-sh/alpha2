@@ -120,29 +120,36 @@ pub fn text_spans(
     if base_plain && !content.has_run_styles() {
         return Vec::new();
     }
-    let span = |bytes: std::ops::Range<usize>,
-                run: Option<&alpha2_model::TextRunStyle>,
-                scale: f32| {
-        let merged = run.map_or_else(|| Cow::Borrowed(style), |run| Cow::Owned(run.apply(style)));
-        let size = (font_size * scale).clamp(f32::MIN_POSITIVE, MAX_FONT_PIXELS);
-        alpha2_text::TextSpan {
-            bytes,
-            font_family: merged.font_family.clone(),
-            font_weight: merged.font_weight,
-            font_style: match merged.font_style {
-                FontStyle::Normal => alpha2_text::FontStyle::Normal,
-                FontStyle::Italic => alpha2_text::FontStyle::Italic,
-                FontStyle::Oblique => alpha2_text::FontStyle::Oblique,
-            },
-            font_size: size,
-            letter_spacing: merged.letter_spacing * size,
-            fill: text_fill(&merged.fill),
-            strokes: stroke_pixels(&merged.strokes, size),
-            background_color: run.and_then(|run| run.background_color).map(rgba8),
-            underline: merged.underline,
-            line_through: merged.line_through,
-        }
-    };
+    let style = &*alpha2_eval::sample_text_style(style, text.time);
+    let span =
+        |bytes: std::ops::Range<usize>, run: Option<&alpha2_model::TextRunStyle>, scale: f32| {
+            let merged = run.map_or_else(
+                || Cow::Borrowed(style),
+                |run| {
+                    Cow::Owned(
+                        alpha2_eval::sample_text_style(&run.apply(style), text.time).into_owned(),
+                    )
+                },
+            );
+            let size = (font_size * scale).clamp(f32::MIN_POSITIVE, MAX_FONT_PIXELS);
+            alpha2_text::TextSpan {
+                bytes,
+                font_family: merged.font_family.clone(),
+                font_weight: merged.font_weight,
+                font_style: match merged.font_style {
+                    FontStyle::Normal => alpha2_text::FontStyle::Normal,
+                    FontStyle::Italic => alpha2_text::FontStyle::Italic,
+                    FontStyle::Oblique => alpha2_text::FontStyle::Oblique,
+                },
+                font_size: size,
+                letter_spacing: merged.letter_spacing * size,
+                fill: text_fill(merged.fill.get()),
+                strokes: stroke_pixels(&merged.strokes, size),
+                background_color: run.and_then(|run| run.background_color).map(rgba8),
+                underline: merged.underline,
+                line_through: merged.line_through,
+            }
+        };
     if content.runs().is_empty() {
         return vec![span(0..content.len(), None, 1.0)];
     }
@@ -460,15 +467,16 @@ fn feed_paint(feed: &mut impl FnMut(&[u8]), paint: &Paint) {
 fn feed_look(feed: &mut impl FnMut(&[u8]), strokes: &[TextStroke], shadows: &[TextShadow]) {
     feed_count(feed, strokes.len());
     for stroke in strokes {
-        feed(&rgba8(stroke.color));
-        feed(&stroke.width.to_bits().to_le_bytes());
+        feed(&rgba8(*stroke.color.get()));
+        feed(&stroke.width.get().to_bits().to_le_bytes());
     }
     if !shadows.is_empty() {
         feed(&[0xfd]);
         feed_count(feed, shadows.len());
         for shadow in shadows {
-            feed(&rgba8(shadow.color));
-            for value in [shadow.offset.x, shadow.offset.y, shadow.blur] {
+            feed(&rgba8(*shadow.color.get()));
+            let offset = shadow.offset.get();
+            for value in [offset.x, offset.y, *shadow.blur.get()] {
                 feed(&value.to_bits().to_le_bytes());
             }
         }
@@ -480,6 +488,7 @@ fn feed_look(feed: &mut impl FnMut(&[u8]), strokes: &[TextStroke], shadows: &[Te
 /// zero.
 #[must_use]
 pub fn text_key(text: &TextAt<'_>, style: &TextStyle, size: PictureSize) -> u64 {
+    let style = &*alpha2_eval::sample_text_style(style, text.time);
     // No `..`: a new field must decide whether it is part of the key.
     let TextStyle {
         font_family,
@@ -531,7 +540,7 @@ pub fn text_key(text: &TextAt<'_>, style: &TextStyle, size: PictureSize) -> u64 
         feed(&value.to_bits().to_le_bytes());
     }
     feed(&font_weight.to_le_bytes());
-    feed_paint(&mut feed, fill);
+    feed_paint(&mut feed, fill.get());
     feed(&[match align {
         TextAlign::Start => 0,
         TextAlign::Center => 1,
@@ -766,6 +775,7 @@ pub fn text_request_at(
     key: u64,
     font_size: f32,
 ) -> TextRasterRequest {
+    let style = &*alpha2_eval::sample_text_style(style, text.time);
     let spans = text_spans(text, style, font_size);
     TextRasterRequest {
         text: text.content.text().into_owned(),
@@ -777,7 +787,7 @@ pub fn text_request_at(
             TextAlign::Center => alpha2_media::TextAlign::Center,
             TextAlign::End => alpha2_media::TextAlign::End,
         },
-        fill: text_fill(&style.fill),
+        fill: text_fill(style.fill.get()),
         emoji_policy: EmojiPolicy::Color,
         content_version: key,
         strokes: stroke_pixels(&style.strokes, font_size),
@@ -875,9 +885,9 @@ pub fn highlight_look(
 ) -> alpha2_text::TextBackground {
     text_background(
         &alpha2_model::TextBackground {
-            color: highlight.color,
-            padding: highlight.padding,
-            radius: highlight.radius,
+            color: highlight.color.into(),
+            padding: highlight.padding.into(),
+            radius: highlight.radius.into(),
             border: highlight.border.clone(),
             extent: alpha2_model::TextBoxExtent::Line,
         },
@@ -902,18 +912,19 @@ pub fn text_background(
     font_size: f32,
 ) -> alpha2_text::TextBackground {
     alpha2_text::TextBackground {
-        color: rgba8(background.color),
+        color: rgba8(*background.color.get()),
         padding: background
             .padding
+            .get()
             .sides()
             .map(|side| (side * font_size).clamp(0.0, MAX_PADDING_PIXELS)),
-        radius: background.radius * font_size,
+        radius: background.radius.get() * font_size,
         border: background
             .border
             .as_ref()
             .map(|border| alpha2_text::TextBoxBorder {
-                width: border.width * font_size,
-                color: rgba8(border.color),
+                width: border.width.get() * font_size,
+                color: rgba8(*border.color.get()),
                 dash: border.dash.as_ref().map(|dash| alpha2_text::TextBoxDash {
                     pattern: dash.pattern.iter().map(|entry| entry * font_size).collect(),
                     offset: dash.offset * font_size,
@@ -1030,10 +1041,10 @@ pub fn stroke_pixels(strokes: &[TextStroke], font_size: f32) -> Vec<alpha2_text:
         if room <= 0.0 {
             break;
         }
-        let width = (stroke.width * font_size).clamp(f32::MIN_POSITIVE, room);
+        let width = (stroke.width.get() * font_size).clamp(f32::MIN_POSITIVE, room);
         reach += width;
         pixels.push(alpha2_text::TextStroke {
-            color: rgba8(stroke.color),
+            color: rgba8(*stroke.color.get()),
             width,
         });
     }
@@ -1153,7 +1164,10 @@ pub fn text_draw(
     font_size: f32,
 ) -> TextDraw {
     let request = text_request_at(text, style, size, key, font_size);
-    let shadows = shadow_pixels(&style.shadows, request.font_size);
+    let shadows = shadow_pixels(
+        &alpha2_eval::sample_shadows(&style.shadows, text.time),
+        request.font_size,
+    );
     TextDraw {
         request,
         shadows,
@@ -1178,15 +1192,13 @@ pub struct ShadowPixels {
 pub fn shadow_pixels(shadows: &[TextShadow], font_size: f32) -> Vec<ShadowPixels> {
     shadows
         .iter()
-        .map(|shadow| ShadowPixels {
-            offset: [shadow.offset.x * font_size, shadow.offset.y * font_size],
-            sigma: shadow.blur * font_size * 0.5,
-            color: [
-                shadow.color.red,
-                shadow.color.green,
-                shadow.color.blue,
-                shadow.color.alpha,
-            ],
+        .map(|shadow| {
+            let (offset, color) = (shadow.offset.get(), shadow.color.get());
+            ShadowPixels {
+                offset: [offset.x * font_size, offset.y * font_size],
+                sigma: shadow.blur.get() * font_size * 0.5,
+                color: [color.red, color.green, color.blue, color.alpha],
+            }
         })
         .collect()
 }
