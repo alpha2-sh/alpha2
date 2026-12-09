@@ -862,21 +862,38 @@ fn keyed_source<'t>(
 
 /// A prepared text placed on the graph's picture by `visual`, as one layer.
 ///
-/// Without shadows the layer is the keyed texture itself. With shadows it is a new picture:
-/// background boxes, then shadows (last listed lowest), then glyphs. Shadows are cast by the
-/// placed glyphs, so offset and blur are in picture pixels.
+/// Without shadows or bleeding boxes the layer is the keyed texture itself. Otherwise it is a
+/// new picture: bleeding boxes, background boxes, then shadows (last listed lowest), then glyphs. Shadows are cast by the
+/// placed glyphs, so offset and blur are in picture pixels; with caster planes each plane casts
+/// its own list, the first plane's lowest.
 pub(crate) fn text_layer<'t>(
     graph: &mut RenderGraph<'t>,
     texture: TextTexture<'t>,
     visual: LayerTransform,
 ) -> Result<GraphLayer, RenderError> {
     let glyphs = keyed_source(graph, texture.texture, texture.cache_key);
-    if texture.shadows.is_empty() {
-        return Ok(GraphLayer {
+    let casters = texture
+        .casters
+        .iter()
+        .filter(|caster| !caster.shadows.is_empty())
+        .collect::<Vec<_>>();
+    let bleed = texture.bleed.map(|bleed| {
+        let scene = bleed.scene(visual, [texture.width, texture.height], graph.size());
+        identity_layer(graph.add_vector(Arc::new(scene)))
+    });
+    if texture.shadows.is_empty() && casters.is_empty() {
+        let layer = GraphLayer {
             source: glyphs,
             visual,
             blend_mode: BlendMode::Normal,
-        });
+        };
+        let Some(bleed) = bleed else {
+            return Ok(layer);
+        };
+        let look = graph
+            .add_composite(vec![bleed, layer])
+            .map_err(GraphError::into_render_error)?;
+        return Ok(identity_layer(look));
     }
     let placed = graph
         .add_composite(vec![GraphLayer {
@@ -885,7 +902,8 @@ pub(crate) fn text_layer<'t>(
             blend_mode: BlendMode::Normal,
         }])
         .map_err(GraphError::into_render_error)?;
-    let mut layers = Vec::with_capacity(texture.shadows.len() + 2);
+    let mut layers = Vec::with_capacity(texture.shadows.len() + 3);
+    layers.extend(bleed);
     if let Some((background, key)) = texture.background {
         layers.push(GraphLayer {
             source: keyed_source(graph, background, key),
@@ -893,11 +911,29 @@ pub(crate) fn text_layer<'t>(
             blend_mode: BlendMode::Normal,
         });
     }
-    for shadow in texture.shadows.iter().rev() {
-        let cast = graph
-            .add_shadow(placed, shadow.offset, shadow.sigma, shadow.color)
+    if texture.casters.is_empty() {
+        for shadow in texture.shadows.iter().rev() {
+            let cast = graph
+                .add_shadow(placed, shadow.offset, shadow.sigma, shadow.color)
+                .map_err(GraphError::into_render_error)?;
+            layers.push(identity_layer(cast));
+        }
+    }
+    for caster in casters {
+        let plane = keyed_source(graph, caster.texture, caster.cache_key);
+        let plane = graph
+            .add_composite(vec![GraphLayer {
+                source: plane,
+                visual,
+                blend_mode: BlendMode::Normal,
+            }])
             .map_err(GraphError::into_render_error)?;
-        layers.push(identity_layer(cast));
+        for shadow in caster.shadows.iter().rev() {
+            let cast = graph
+                .add_shadow(plane, shadow.offset, shadow.sigma, shadow.color)
+                .map_err(GraphError::into_render_error)?;
+            layers.push(identity_layer(cast));
+        }
     }
     layers.push(identity_layer(placed));
     let look = graph

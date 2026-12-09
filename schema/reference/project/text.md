@@ -35,6 +35,7 @@ line breaks; fill, strokes, background and decorations only paint.
 
 | Field | Type | Required | Limits | Text |
 |---|---|---|---|---|
+| `background` | [`TextBackground`](#textbackground)` \| null` | optional |  | A box behind the run on each line over its advances and em box, padded, moved, rounded, bordered and painted as a text style's `background`, lengths in fractions of the run's size, as CSS paints an inline box's background, padding and border. Its `extent` is `line`, it does not bleed and it follows the layout; not with `background_color`. It moves nothing: padding paints over neighbours. |
 | `background_color` | [`Rgba`](animation.md#rgba)` \| null` | optional |  | A box behind the run on each line, its advances wide and its em box tall, as CSS `background-color` paints an inline box. |
 | `fill` | [`Styled`](animation.md#styled)`<`[`Paint`](generators.md#paint)`> \| null` | optional |  | What paints the run's glyphs; gradient positions are in the text's layout box, as the text's fill. Bare or keyframed, as the text's fill. |
 | `font_family` | `string \| null` | optional |  | The family, as a text style's `font_family`; `null` draws from the fallback order alone. |
@@ -44,6 +45,7 @@ line breaks; fill, strokes, background and decorations only paint.
 | `font_weight` | `integer \| null` | optional | format uint16 | The weight in `[1, 1000]`, as a text style's `font_weight`. |
 | `letter_spacing` | `number \| null` | optional |  | Space after each character, as a fraction of the run's size, in `[-0.5, 1]`. |
 | `line_through` | `boolean \| null` | optional |  | See `TextStyle::line_through`. |
+| `shadows` | [`TextShadow`](#textshadow)`[] \| null` | optional | items <= 4 | Shadows of the run's glyphs in place of the text's, as CSS `text-shadow` set on an inline box, lengths in fractions of the run's size; empty casts none. At most `MAX_TEXT_SHADOWS` (4); a text's runs set at most `MAX_TEXT_RUN_SHADOW_LISTS` (4) distinct lists, a list counted once per distinct `font_scale`. Every shadow lies beneath every glyph. |
 | `strokes` | [`TextStroke`](#textstroke)`[] \| null` | optional | items <= 8 | The run's bands, as a text style's `strokes`, widths in fractions of the run's size. |
 | `underline` | `boolean \| null` | optional |  | See `TextStyle::underline`. |
 
@@ -234,13 +236,27 @@ Its color, padding, radius and border values are bare or keyframed (`Styled`).
 
 | Field | Type | Required | Limits | Text |
 |---|---|---|---|---|
+| `bleed` | [`TextBoxBleed`](#textboxbleed) | optional |  | Edges of every box that run on to the edge of the text's frame: the canvas for a caption, the generator's picture for a text generator. With a gradient paint this is a shade behind the text. Only with `extent` `line` or `block`. Default none. |
 | `border` | [`TextBoxBorder`](#textboxborder)` \| null` | optional |  | A line inside the box's edge, as a CSS border. `None` draws none. |
 | `color` | [`Rgba`](animation.md#rgba)` \| `[`Styled`](animation.md#styled)`<`[`Paint`](generators.md#paint)`>` | required |  | Box paint: a color, or a gradient whose positions are in each box's unit square, as a layout box's background. A solid paint is written as its color. |
 | `extent` | [`TextBoxExtent`](#textboxextent) | optional |  | Which part of each line the box spans. |
+| `follow` | [`TextBoxFollow`](#textboxfollow) | optional |  | What the boxes move with. Default `layout`. |
 | `min_size` | [`Vec2`](animation.md#vec2) | optional |  | The smallest box, as fractions of the font size, width and height each in `[0, 32]`, as CSS `min-width` and `min-height`: a smaller padded box grows evenly about its centre. Default none. |
 | `offset` | [`Styled`](animation.md#styled)`<`[`Vec2`](animation.md#vec2)`>` | optional |  | How far every box is moved from its text, as fractions of the font size, each axis in `[-2, 2]`; the glyphs stay. Default none. |
 | `padding` | [`Styled`](animation.md#styled)`<`[`TextInsets`](#textinsets)`>` | default `0` |  | Space between the text and the box edge, as fractions of the font size, each side in `[0, 2]`. Keyframes interpolate each side. |
 | `radius` | [`Styled`](animation.md#styled)`<number>` | optional |  | Every corner's radius, as a fraction of the font size, in `[0, 2]`; each box's radius is capped at half its shorter side, as CSS `border-radius`. Default 0. |
+
+## TextBoxBleed
+
+Which edges of a text box run on to the edge of the text's frame (`TextBackground::bleed`).
+A bleeding edge takes no radius and no border: they lie past the frame.
+
+| Field | Type | Required | Limits | Text |
+|---|---|---|---|---|
+| `bottom` | `boolean` | default `false` |  | The bottom edge. |
+| `left` | `boolean` | default `false` |  | The left edge. |
+| `right` | `boolean` | default `false` |  | The right edge. |
+| `top` | `boolean` | default `false` |  | The top edge. |
 
 ## TextBoxBorder
 
@@ -262,6 +278,15 @@ characters.
 | `"line"` | From the line's first character to its last that is not a hanging space. |
 | `"revealed"` | From the first to the last revealed character that is not white space: shown, not scaled to nothing, and not hidden by a reveal. A line with none has no box; a text without animators draws as `line`. |
 | `"block"` | One box over the whole layout box, `max_width` wide and as tall as the lines. |
+
+## TextBoxFollow
+
+What a text's boxes move with (`TextBackground::follow`).
+
+| Value | Text |
+|---|---|
+| `"layout"` | The layout: animators move the glyphs and not the boxes. |
+| `"units"` | The animated units, as CSS moves an inline box's background with its box: a line's box is cut where the drawn motion of its characters changes, and each piece takes the move, opacity and reveal of its characters. A cut edge has no padding, radius or border, so pieces that move alike draw the box as `layout` does. With `extent` `line`, or `block` under `animator_grouping` `all` (the box then moves with the text's first character); not with `bleed`. |
 
 ## TextInsets
 

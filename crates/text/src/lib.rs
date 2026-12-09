@@ -48,6 +48,8 @@ const MAX_STROKE_EXTENT: f32 = 64.0;
 const MAX_STROKES: usize = 8;
 /// Most spans one request holds.
 pub const MAX_TEXT_SPANS: usize = 1_024;
+/// The largest caster plane a span may name ([`TextSpan::caster`]).
+pub const MAX_TEXT_CASTER: u8 = 4;
 const MAX_BACKGROUND_PADDING: f32 = 256.0;
 /// The widest wrapping width and the largest raster side in pixels.
 pub const MAX_TEXT_BOX: u32 = 16_384;
@@ -74,23 +76,34 @@ fn raster_pixels(width: u32, height: u32, bytes_per_pixel: u64) -> Result<usize,
 }
 
 /// Bytes per pixel of a raster's planes: coverage (1), RGBA8 result (4), split background (4),
-/// color glyph RGBA (4) with its stroke ink plane (1), and one band per stroke (1 each).
+/// caster planes (4 each), color glyph RGBA (4) with its stroke ink plane (1), and one band per
+/// stroke (1 each).
 fn raster_bytes_per_pixel(request: &TextRasterRequest, strokes: usize, colors: bool) -> u64 {
     let split = request.split_background
         && (request.background.is_some()
             || request
                 .spans
                 .iter()
-                .any(|span| span.background_color.is_some()));
+                .any(|span| span.background_color.is_some() || span.background.is_some()));
     let strokes = strokes as u64;
     1 + 4
         + if split { 4 } else { 0 }
+        + 4 * caster_planes(request) as u64
         + if colors {
             4 + u64::from(strokes > 0)
         } else {
             0
         }
         + strokes
+}
+
+/// How many caster planes `request` asks for: none, or one per caster up to the largest a span
+/// names.
+fn caster_planes(request: &TextRasterRequest) -> usize {
+    match request.spans.iter().map(|span| span.caster).max() {
+        None | Some(0) => 0,
+        Some(last) => usize::from(last) + 1,
+    }
 }
 
 /// One caller-owned font registered in fallback order.
@@ -230,6 +243,14 @@ pub struct TextSpan {
     /// Straight sRGB RGBA of a box behind the span on each line, its advances wide and its em
     /// box tall.
     pub background_color: Option<[u8; 4]>,
+    /// A box behind the span on each line over its advances and its em box, padded, moved,
+    /// rounded, bordered and painted as [`TextRasterRequest::background`] paints a line's box
+    /// (its `extent` is not read), over the box of `background_color`. It moves nothing.
+    pub background: Option<TextBackground>,
+    /// The caster plane ([`TextRasterResult::casters`]) that also takes the span's glyphs,
+    /// strokes and decorations, at most [`MAX_TEXT_CASTER`]. Text outside every span takes the
+    /// first, 0.
+    pub caster: u8,
     /// A line under the span, placed and sized by its first face.
     pub underline: bool,
     /// A line through the span, placed and sized by its first face.
@@ -359,6 +380,25 @@ pub struct TextBackground {
     /// The smallest box in pixels, width then height, each in `[0, 16384]`, as CSS `min-width`
     /// and `min-height`: a smaller padded box grows evenly about its centre.
     pub min_size: [f32; 2],
+    /// Edges that run on to the edge of the caller's frame, top first, clockwise. When any
+    /// does, the boxes are left out of the raster and returned in
+    /// [`TextRasterResult::bleed`] for the caller to draw; not with [`BoxExtent::Revealed`].
+    pub bleed: [bool; 4],
+    /// What the boxes move with in an animated raster.
+    pub follow: BoxFollow,
+}
+
+/// What a text's background boxes move with in an animated raster.
+#[derive(Copy, Clone, Debug, Default, Eq, PartialEq)]
+pub enum BoxFollow {
+    /// The layout: the boxes stay where the clusters are laid out and pushed.
+    #[default]
+    Layout,
+    /// The clusters: each line's box is cut where the drawn motion (map, opacity and reveal) of
+    /// its clusters changes, and each piece is drawn with that motion. A cut edge has no padding,
+    /// radius or border. With [`BoxExtent::Line`], or [`BoxExtent::Block`] under
+    /// [`ClusterGrouping::All`] (moved as the first drawn cluster); not with a bleed.
+    Units,
 }
 
 /// Which part of each line a text's background box spans.
@@ -428,10 +468,18 @@ impl TextBackground {
             gradient: None,
             offset: [0.0; 2],
             min_size: [0.0; 2],
+            bleed: [false; 4],
+            follow: BoxFollow::Layout,
         }
     }
 
-    fn is_valid(&self) -> bool {
+    /// Whether an edge bleeds ([`Self::bleed`]).
+    #[must_use]
+    pub fn bleeds(&self) -> bool {
+        self.bleed.contains(&true)
+    }
+
+    pub(crate) fn is_valid(&self) -> bool {
         let length = |value: f32| value.is_finite() && value >= 0.0;
         self.padding
             .iter()
@@ -461,6 +509,9 @@ impl TextBackground {
                 .min_size
                 .iter()
                 .all(|side| length(*side) && *side <= MAX_TEXT_BOX_PIXELS)
+            && !(self.bleeds() && self.extent == BoxExtent::Revealed)
+            && (self.follow == BoxFollow::Layout
+                || (!self.bleeds() && self.extent != BoxExtent::Revealed))
     }
 
     /// Whether the boxes are plain rectangles of one color.
@@ -487,6 +538,15 @@ pub struct TextRasterResult {
     /// Background alone, same size as `pixels`, when
     /// [`TextRasterRequest::split_background`] is set.
     pub background: Option<Vec<u8>>,
+    /// When a span names a caster past the first, one plane per caster up to the largest named,
+    /// each the size of `pixels` and holding the glyph layers of its text alone (no boxes), so a
+    /// caller can cast each plane's own shadows. Empty otherwise.
+    pub casters: Vec<Vec<u8>>,
+    /// When the background bleeds ([`TextBackground::bleed`]), its boxes in raster pixels,
+    /// `[left, top, right, bottom]`, padded and moved; boxes that overlap once their bleeding
+    /// edges run on are merged into the one box over both. The caller runs each bleeding edge on
+    /// to its frame and draws them under the raster, which leaves them out. Empty otherwise.
+    pub bleed: Vec<[f32; 4]>,
 }
 
 /// Text geometry from [`TextRasterizer::measure`]. Rectangles are `[left, top, right, bottom]`
@@ -1579,14 +1639,14 @@ impl TextRasterizer {
             }
         }
         let bands = stroke_bands(request, &coverage, colors.as_deref(), width);
-        let (rgba8, background) = compose(
+        let (rgba8, background, casters) = compose(
             request,
             &coverage,
             colors.as_deref(),
             width,
             [margin_x, margin_y],
             &line_boxes,
-            &[],
+            (&[], &[], &[]),
             &highlight,
             &bands,
             &RequestLook::of(request, [layout.width, layout.height]),
@@ -1612,6 +1672,8 @@ impl TextRasterizer {
             },
             pixels: HostTexturePixels { texture, rgba8 },
             background,
+            casters,
+            bleed: bleed_boxes(request, [margin_x, margin_y], &line_boxes),
         })
     }
 
@@ -3308,10 +3370,12 @@ fn validate_request(request: &TextRasterRequest) -> Result<(), TextRasterError> 
         && request.content_version > 0
         && request.fill.is_valid()
         && valid_strokes(&request.strokes)
-        && request
-            .background
-            .as_ref()
-            .is_none_or(TextBackground::is_valid)
+        && request.background.as_ref().is_none_or(|background| {
+            background.is_valid()
+                && !(background.follow == BoxFollow::Units
+                    && background.extent == BoxExtent::Block
+                    && request.animator_grouping != ClusterGrouping::All)
+        })
         && request.clamp.as_ref().is_none_or(|clamp| {
             clamp.max_lines != Some(0)
                 && clamp.max_height.is_finite()
@@ -3323,6 +3387,8 @@ fn validate_request(request: &TextRasterRequest) -> Result<(), TextRasterError> 
         && (1.0..=MAX_CLUSTER_SCALE).contains(&request.advance_headroom)
         && request.highlight.as_ref().is_none_or(|highlight| {
             highlight.look.is_valid()
+                && !highlight.look.bleeds()
+                && highlight.look.follow == BoxFollow::Layout
                 && highlight.steps.len() <= MAX_HIGHLIGHT_STEPS
                 && highlight.steps.iter().all(|(bytes, progress)| {
                     bytes.start <= bytes.end
@@ -3469,15 +3535,28 @@ fn over(source: [u32; 4], destination: [u32; 4]) -> [u32; 4] {
     std::array::from_fn(|channel| source[channel] + (destination[channel] * keep + 127) / 255)
 }
 
+/// One of the glyph layers a pixel composes.
+#[derive(Copy, Clone, Debug)]
+enum GlyphLayer {
+    Fill,
+    Color,
+    Band(usize),
+}
+
 trait PixelLook {
     /// Straight sRGB fill at `index`; `point` is the pixel center in the layout box.
     fn fill(&self, index: usize, point: [f32; 2]) -> [u8; 4];
     fn band(&self, stroke: usize, index: usize) -> [u8; 4];
-    /// 8-bit opacity applied to the glyph layers together; `None` for opaque.
-    fn fade(&self, _index: usize) -> Option<u32> {
+    /// 8-bit opacity applied to the glyph layers together, of those in `caster` when given;
+    /// `None` for opaque.
+    fn fade(&self, _index: usize, _caster: Option<u8>) -> Option<u32> {
         None
     }
     fn color_alpha(&self, index: usize) -> u32;
+    /// The caster plane that takes `layer` at `index`.
+    fn caster(&self, _layer: GlyphLayer, _index: usize) -> u8 {
+        0
+    }
 }
 
 struct RequestLook<'a> {
@@ -3560,6 +3639,40 @@ type BoxLayer<'a> = (
     Vec<gradient::PreparedGradient<'a>>,
 );
 
+/// The boxes of a bleeding background ([`TextRasterResult::bleed`]): padded and moved by
+/// `margin` into raster pixels, then merged.
+#[expect(clippy::cast_precision_loss, reason = "margins are far below 2^24")]
+fn bleed_boxes(
+    request: &TextRasterRequest,
+    margin: [u32; 2],
+    line_boxes: &[(f32, f32, f32, f32)],
+) -> Vec<[f32; 4]> {
+    let Some(background) = request
+        .background
+        .as_ref()
+        .filter(|background| background.bleeds())
+    else {
+        return Vec::new();
+    };
+    let [margin_x, margin_y] = margin.map(|margin| margin as f32);
+    let padded = line_boxes
+        .iter()
+        .map(|&(left, width, top, height)| {
+            let shape = boxes::LineBox::padded(
+                background,
+                [
+                    margin_x + left,
+                    margin_x + left + width,
+                    margin_y + top,
+                    margin_y + top + height,
+                ],
+            );
+            [shape.left, shape.top, shape.right, shape.bottom]
+        })
+        .collect();
+    boxes::merged(padded, background.bleed)
+}
+
 /// The background boxes and the highlight boxes of `request`, padded and moved by `margin` into
 /// raster pixels, each with its look.
 #[expect(clippy::cast_precision_loss, reason = "margins are far below 2^24")]
@@ -3570,7 +3683,11 @@ fn box_layers<'a>(
     highlight: &[[f32; 4]],
 ) -> (Option<BoxLayer<'a>>, Option<BoxLayer<'a>>) {
     let [margin_x, margin_y] = margin.map(|margin| margin as f32);
-    let background = request.background.as_ref().map(|background| {
+    let background = request
+        .background
+        .as_ref()
+        .filter(|background| !background.bleeds());
+    let background = background.map(|background| {
         let boxes = line_boxes
             .iter()
             .map(|&(left, width, top, height)| {
@@ -3619,14 +3736,59 @@ fn box_layers<'a>(
     (background, highlight)
 }
 
+/// The run box fragments in raster pixels, one layer per look in look order, each sorted by
+/// top.
+#[expect(clippy::cast_precision_loss, reason = "margins are far below 2^24")]
+fn run_layers<'a>(
+    looks: &'a [runs::Look],
+    fragments: &[paint::RunFragment],
+    margin: [u32; 2],
+) -> Vec<BoxLayer<'a>> {
+    let [margin_x, margin_y] = margin.map(|margin| margin as f32);
+    looks
+        .iter()
+        .enumerate()
+        .filter_map(|(index, look)| {
+            let background = look.run_box.as_ref()?;
+            let mut boxes = fragments
+                .iter()
+                .filter(|fragment| usize::from(fragment.look) == index)
+                .map(|fragment| {
+                    let [left, right, top, bottom] = fragment.rect;
+                    boxes::LineBox::padded(
+                        background,
+                        [
+                            margin_x + left,
+                            margin_x + right,
+                            margin_y + top,
+                            margin_y + bottom,
+                        ],
+                    )
+                })
+                .collect::<Vec<_>>();
+            if boxes.is_empty() {
+                return None;
+            }
+            boxes.sort_by(|a, b| a.top.total_cmp(&b.top));
+            let gradients = boxes
+                .iter()
+                .filter_map(|shape| shape.gradient(background))
+                .collect();
+            Some((background, boxes, gradients))
+        })
+        .collect()
+}
+
 /// Composes text over strokes over line boxes into premultiplied RGBA8, in integers except for
 /// gradient colors so every target matches. `bands` are innermost first and drawn outermost
-/// first. With a split background the boxes are returned as their own plane.
+/// first. With a split background the boxes are returned as their own plane; with caster
+/// planes ([`caster_planes`]) each caster's glyph layers are returned in their own plane too.
 #[allow(
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,
     clippy::cast_precision_loss,
-    clippy::too_many_arguments
+    clippy::too_many_arguments,
+    clippy::too_many_lines
 )]
 fn compose(
     request: &TextRasterRequest,
@@ -3635,17 +3797,24 @@ fn compose(
     width: u32,
     margin: [u32; 2],
     line_boxes: &[(f32, f32, f32, f32)],
-    run_boxes: &[paint::RunBox],
+    (run_boxes, run_layers, pieces): (&[paint::RunBox], &[BoxLayer<'_>], &[animated::BoxPiece]),
     highlight: &[[f32; 4]],
     bands: &[Vec<u8>],
     look: &impl PixelLook,
-) -> (Vec<u8>, Option<Vec<u8>>) {
+) -> (Vec<u8>, Option<Vec<u8>>, Vec<Vec<u8>>) {
     let (background, highlight) = box_layers(request, margin, line_boxes, highlight);
     let split = request.split_background
-        && (background.is_some() || !run_boxes.is_empty() || highlight.is_some());
+        && (background.is_some()
+            || !run_boxes.is_empty()
+            || !run_layers.is_empty()
+            || highlight.is_some());
     let mut split_plane = split.then(|| vec![0_u8; coverage.len() * 4]);
+    let mut casters = vec![vec![0_u8; coverage.len() * 4]; caster_planes(request)];
+    let mut windows = vec![(0, 0); run_layers.len()];
     let [margin_x, margin_y] = margin.map(|margin| margin as f32);
     let mut row_runs = Vec::<&paint::RunBox>::new();
+    let mut row_pieces = Vec::<&animated::BoxPiece>::new();
+    let mut samples = Vec::new();
     let mut rgba8 = vec![0_u8; coverage.len() * 4];
     // Boxes are in line order, so the window `first..last` only moves down.
     let (mut first, mut last) = (0, 0);
@@ -3661,7 +3830,28 @@ fn compose(
                     .filter(|run| margin_y + run.top < y + 1.0 && margin_y + run.bottom > y),
             );
         }
-        if let Some((background, boxes, gradients)) = &background {
+        if let Some((background, boxes, gradients)) =
+            background.as_ref().filter(|_| !pieces.is_empty())
+        {
+            if index % width as usize == 0 {
+                row_pieces.clear();
+                row_pieces.extend(pieces.iter().filter(|piece| {
+                    margin_y + piece.reach[1] < y + 1.0 && margin_y + piece.reach[3] > y
+                }));
+            }
+            samples.clear();
+            samples.extend(
+                row_pieces
+                    .iter()
+                    .filter(|piece| {
+                        margin_x + piece.reach[0] < x + 1.0 && margin_x + piece.reach[2] > x
+                    })
+                    .filter_map(|piece| piece.sample([x, y], [margin_x, margin_y])),
+            );
+            if !samples.is_empty() {
+                pixel = boxes::paint_pieces(background, boxes, gradients, &samples);
+            }
+        } else if let Some((background, boxes, gradients)) = &background {
             if index % width as usize == 0 {
                 while first < boxes.len() && boxes[first].bottom <= y {
                     first += 1;
@@ -3677,6 +3867,24 @@ fn compose(
         if let Some(run) = run_cover(&row_runs, [margin_x, margin_y], [x, y]) {
             pixel = over(run, pixel);
         }
+        for ((run_box, shapes, gradients), (first, last)) in run_layers.iter().zip(&mut windows) {
+            if index % width as usize == 0 {
+                while *first < shapes.len() && shapes[*first].bottom <= y {
+                    *first += 1;
+                }
+                *last = (*last).max(*first);
+                while *last < shapes.len() && shapes[*last].top < y + 1.0 {
+                    *last += 1;
+                }
+            }
+            if first < last {
+                let gradients = gradients.get(*first..*last).unwrap_or_default();
+                let boxed = boxes::paint(run_box, &shapes[*first..*last], gradients, [x, y]);
+                if boxed[3] > 0 {
+                    pixel = over(boxed, pixel);
+                }
+            }
+        }
         if let Some((look, boxes, gradients)) = &highlight {
             let lit = boxes::paint(look, boxes, gradients, [x, y]);
             if lit[3] > 0 {
@@ -3689,31 +3897,46 @@ fn compose(
             }
             pixel = [0; 4];
         }
+        let glyphs = |mut pixel: [u32; 4], caster: Option<u8>| {
+            let takes = |layer| caster.is_none_or(|caster| look.caster(layer, index) == caster);
+            for (stroke, band) in bands.iter().enumerate().rev() {
+                if band[index] > 0 && takes(GlyphLayer::Band(stroke)) {
+                    pixel = over(premultiplied(look.band(stroke, index), band[index]), pixel);
+                }
+            }
+            if text > 0 && takes(GlyphLayer::Fill) {
+                let fill = look.fill(index, [x + 0.5 - margin_x, y + 0.5 - margin_y]);
+                pixel = over(premultiplied(fill, text), pixel);
+            }
+            if let Some(colors) = colors {
+                let color = &colors[index * 4..][..4];
+                if color[3] > 0 && takes(GlyphLayer::Color) {
+                    let opacity = look.color_alpha(index);
+                    pixel = over(
+                        std::array::from_fn(|channel| u32::from(color[channel]) * opacity / 255),
+                        pixel,
+                    );
+                }
+            }
+            pixel
+        };
+        for (caster, plane) in casters.iter_mut().enumerate() {
+            let caster = u8::try_from(caster).ok();
+            let mut alone = glyphs([0; 4], caster);
+            if let Some(fade) = look.fade(index, caster) {
+                alone = alone.map(|value| (value * fade + 127) / 255);
+            }
+            for (channel, value) in alone.iter().enumerate() {
+                plane[index * 4 + channel] = (*value).min(255) as u8;
+            }
+        }
         // Fade a character's layers together so its strokes never show through its fill.
-        let fade = look.fade(index);
+        let fade = look.fade(index, None);
         let boxes = pixel;
         if fade.is_some() {
             pixel = [0; 4];
         }
-        for (stroke, band) in bands.iter().enumerate().rev() {
-            if band[index] > 0 {
-                pixel = over(premultiplied(look.band(stroke, index), band[index]), pixel);
-            }
-        }
-        if text > 0 {
-            let fill = look.fill(index, [x + 0.5 - margin_x, y + 0.5 - margin_y]);
-            pixel = over(premultiplied(fill, text), pixel);
-        }
-        if let Some(colors) = colors {
-            let color = &colors[index * 4..][..4];
-            if color[3] > 0 {
-                let opacity = look.color_alpha(index);
-                pixel = over(
-                    std::array::from_fn(|channel| u32::from(color[channel]) * opacity / 255),
-                    pixel,
-                );
-            }
-        }
+        pixel = glyphs(pixel, None);
         if let Some(fade) = fade {
             pixel = over(pixel.map(|value| (value * fade + 127) / 255), boxes);
         }
@@ -3721,7 +3944,7 @@ fn compose(
             rgba8[index * 4 + channel] = (*value).min(255) as u8;
         }
     }
-    (rgba8, split_plane)
+    (rgba8, split_plane, casters)
 }
 
 #[expect(

@@ -8624,6 +8624,10 @@
       "additionalProperties": false,
       "description": "A box behind each line of text, as CSS draws an inline box's background with\n`box-decoration-break: clone`: each line's box has its own padding, radius and border.\n\nIts color, padding, radius and border values are bare or keyframed ([`Styled`]).",
       "properties": {
+        "bleed": {
+          "$ref": "#/$defs/TextBoxBleed",
+          "description": "Edges of every box that run on to the edge of the text's frame: the canvas for a caption,\nthe generator's picture for a text generator. With a gradient paint this is a shade behind\nthe text. Only with `extent` `line` or `block`. Default none."
+        },
         "border": {
           "anyOf": [
             {
@@ -8650,6 +8654,10 @@
           "$ref": "#/$defs/TextBoxExtent",
           "description": "Which part of each line the box spans."
         },
+        "follow": {
+          "$ref": "#/$defs/TextBoxFollow",
+          "description": "What the boxes move with. Default `layout`."
+        },
         "min_size": {
           "$ref": "#/$defs/Vec2",
           "description": "The smallest box, as fractions of the font size, width and height each in `[0, 32]`, as\nCSS `min-width` and `min-height`: a smaller padded box grows evenly about its centre.\nDefault none."
@@ -8671,6 +8679,33 @@
       "required": [
         "color"
       ],
+      "type": "object"
+    },
+    "TextBoxBleed": {
+      "additionalProperties": false,
+      "description": "Which edges of a text box run on to the edge of the text's frame ([`TextBackground::bleed`]).\nA bleeding edge takes no radius and no border: they lie past the frame.",
+      "properties": {
+        "bottom": {
+          "default": false,
+          "description": "The bottom edge.",
+          "type": "boolean"
+        },
+        "left": {
+          "default": false,
+          "description": "The left edge.",
+          "type": "boolean"
+        },
+        "right": {
+          "default": false,
+          "description": "The right edge.",
+          "type": "boolean"
+        },
+        "top": {
+          "default": false,
+          "description": "The top edge.",
+          "type": "boolean"
+        }
+      },
       "type": "object"
     },
     "TextBoxBorder": {
@@ -8719,6 +8754,21 @@
         {
           "const": "block",
           "description": "One box over the whole layout box, `max_width` wide and as tall as the lines.",
+          "type": "string"
+        }
+      ]
+    },
+    "TextBoxFollow": {
+      "description": "What a text's boxes move with ([`TextBackground::follow`]).",
+      "oneOf": [
+        {
+          "const": "layout",
+          "description": "The layout: animators move the glyphs and not the boxes.",
+          "type": "string"
+        },
+        {
+          "const": "units",
+          "description": "The animated units, as CSS moves an inline box's background with its box: a line's box is\ncut where the drawn motion of its characters changes, and each piece takes the move,\nopacity and reveal of its characters. A cut edge has no padding, radius or border, so\npieces that move alike draw the box as `layout` does. With `extent` `line`, or `block`\nunder `animator_grouping` `all` (the box then moves with the text's first character);\nnot with `bleed`.",
           "type": "string"
         }
       ]
@@ -8937,6 +8987,17 @@
       "additionalProperties": false,
       "description": "A run's changes to its holder's text style, as an inline box's own CSS properties. Each\nfield set replaces the holder's value for the run's characters; a field left out keeps it.\nA change of family, weight, style, size or letter spacing shapes the run apart and can move\nline breaks; fill, strokes, background and decorations only paint.",
       "properties": {
+        "background": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TextBackground"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "A box behind the run on each line over its advances and em box, padded, moved, rounded,\nbordered and painted as a text style's `background`, lengths in fractions of the run's\nsize, as CSS paints an inline box's background, padding and border. Its `extent` is\n`line`, it does not bleed and it follows the layout; not with `background_color`. It\nmoves nothing: padding paints over neighbours."
+        },
         "background_color": {
           "anyOf": [
             {
@@ -9021,6 +9082,17 @@
           "description": "See [`crate::TextStyle::line_through`].",
           "type": [
             "boolean",
+            "null"
+          ]
+        },
+        "shadows": {
+          "description": "Shadows of the run's glyphs in place of the text's, as CSS `text-shadow` set on an\ninline box, lengths in fractions of the run's size; empty casts none. At most\n[`crate::MAX_TEXT_SHADOWS`]; a text's runs set at most\n[`crate::MAX_TEXT_RUN_SHADOW_LISTS`] distinct lists, a list counted once per distinct\n`font_scale`. Every shadow lies beneath every glyph.",
+          "items": {
+            "$ref": "#/$defs/TextShadow"
+          },
+          "maxItems": 4,
+          "type": [
+            "array",
             "null"
           ]
         },

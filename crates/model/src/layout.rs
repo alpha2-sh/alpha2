@@ -647,7 +647,7 @@ pub enum LayoutProblem {
     PaintKeyframesDiffer,
     /// A text keyframe whose interpolation is not `hold`.
     TextKeyframesInterpolate,
-    /// A text run with a class, a time or a keyframed font scale, fill or stroke.
+    /// A text run with a class, a time or a keyframed font scale, fill, stroke, shadow or box.
     TextRunNotStatic,
     /// A node with an image and children, text, or shape.
     ImageWithOtherContent,
@@ -1284,15 +1284,10 @@ fn validate_text(
         content.runs().iter().any(|run| {
             !run.class.is_empty()
                 || run.time.is_some()
-                || run.style.as_ref().is_some_and(|style| {
-                    !style.is_static()
-                        || style.fill.as_ref().is_some_and(crate::Styled::varies)
-                        || style
-                            .strokes
-                            .iter()
-                            .flatten()
-                            .any(crate::TextStroke::varies)
-                })
+                || run
+                    .style
+                    .as_ref()
+                    .is_some_and(|style| !style.is_static() || style.has_keyed_values())
         })
     };
     let runs_static = match content {

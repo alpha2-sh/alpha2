@@ -112,6 +112,20 @@ pub struct NodeBounds {
     pub advance_headroom: Option<f32>,
 }
 
+/// The text style a layout text's runs apply over.
+fn run_base(text: &EvaluatedText) -> alpha2_model::TextStyle {
+    alpha2_model::TextStyle {
+        font_family: text.font_family.clone(),
+        fill: text.fill.clone().into(),
+        letter_spacing: text.letter_spacing,
+        font_weight: text.font_weight,
+        font_synthesis_weight: text.font_synthesis_weight,
+        strokes: text.strokes.clone(),
+        shadows: text.shadows.clone(),
+        ..alpha2_model::TextStyle::default()
+    }
+}
+
 /// The text host request for a layout's text at `font_size` pixels, wrapped at `max_width`
 /// and cut by `clamp`.
 pub(crate) fn text_request(
@@ -121,18 +135,9 @@ pub(crate) fn text_request(
     clamp: Option<TextClamp>,
     content_version: u64,
 ) -> TextRasterRequest {
-    let base = alpha2_model::TextStyle {
-        font_family: text.font_family.clone(),
-        fill: text.fill.clone().into(),
-        letter_spacing: text.letter_spacing,
-        font_weight: text.font_weight,
-        font_synthesis_weight: text.font_synthesis_weight,
-        strokes: text.strokes.clone(),
-        ..alpha2_model::TextStyle::default()
-    };
     let spans = crate::text_spans(
         &crate::TextAt::new(&text.content, alpha2_time::MediaTime::ZERO),
-        &base,
+        &run_base(text),
         font_size,
     );
     TextRasterRequest {
@@ -318,7 +323,15 @@ pub fn layout_texts(
             .map(|clamp| text_clamp(clamp, rects.text_height + LAYOUT_WRAP_SLACK));
         let mut request = text_request(text, font_size, wrap(rects.text_width), clamp, 1);
         let shadows = crate::text::shadow_pixels(&text.shadows, request.font_size);
-        let key = layout_text_key(&request, &shadows, &text.animators);
+        let run_shadows = crate::run_shadows(
+            &crate::TextAt::new(&text.content, alpha2_time::MediaTime::ZERO),
+            &run_base(text),
+            request.font_size,
+        );
+        let key = crate::text::with_run_shadows(
+            layout_text_key(&request, &shadows, &text.animators),
+            &run_shadows,
+        );
         request.content_version = key;
         if !requests.iter().any(|(held, _)| *held == key) {
             let animation = (!text.animators.is_empty()).then(|| crate::TextAnimation {
@@ -331,6 +344,7 @@ pub fn layout_texts(
                 TextDraw {
                     request,
                     shadows,
+                    run_shadows,
                     animation,
                 },
             ));

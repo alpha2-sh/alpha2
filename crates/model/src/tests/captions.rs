@@ -674,3 +674,59 @@ fn words_group_in_time_linear_in_their_count() {
         |words| crate::group_words(words, u32::MAX),
     );
 }
+
+#[test]
+fn a_speaker_label_takes_shadows_and_a_box_as_any_run() {
+    let label = |style: serde_json::Value| {
+        serde_json::from_value::<crate::SpeakerLabel>(serde_json::json!({ "style": style }))
+            .expect("label")
+    };
+    let lit = label(serde_json::json!({
+        "shadows": [{ "color": "#000000", "blur": 0.2 }],
+        "background": { "color": "#0000ff", "padding": 0.1 }
+    }));
+    assert!(lit.is_valid());
+    for refused in [
+        serde_json::json!({ "background": { "color": "#0000ff", "extent": "block" } }),
+        serde_json::json!({ "background": { "color": "#0000ff", "follow": "units" } }),
+        serde_json::json!({ "background": { "color": "#0000ff", "bleed": { "top": true } } }),
+    ] {
+        assert!(!label(refused.clone()).is_valid(), "{refused}");
+    }
+    let shadowed = |blur: f32| crate::TextRun {
+        text: format!("{blur} "),
+        style: Some(
+            serde_json::from_value(serde_json::json!({
+                "shadows": [{ "color": "#ff0000", "blur": blur }]
+            }))
+            .expect("style"),
+        ),
+        ..crate::TextRun::default()
+    };
+    let with_lists = |count: usize| {
+        let mut project = project();
+        let mut track = Track::new(id(TrackId::new, "said"), "Said", TrackKind::Caption);
+        track.captions = Some(crate::Captions {
+            from_words: None,
+            speaker_label: Some(lit.clone()),
+            style: crate::TextStyle::default(),
+            styles: std::collections::BTreeMap::new(),
+            cues: vec![spoken(
+                0,
+                Some("Ada"),
+                crate::TextContent::Runs(
+                    (1..=count)
+                        .map(|step| shadowed(0.1 * f32::from(u8::try_from(step).expect("small"))))
+                        .collect(),
+                ),
+            )],
+        });
+        project.timeline.tracks.push(track);
+        project.validate()
+    };
+    with_lists(crate::MAX_TEXT_RUN_SHADOW_LISTS - 1).expect("the label's list fits");
+    assert!(
+        with_lists(crate::MAX_TEXT_RUN_SHADOW_LISTS).is_err(),
+        "the label's shadows count with the cue's runs"
+    );
+}

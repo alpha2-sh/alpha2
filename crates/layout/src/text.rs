@@ -124,36 +124,44 @@ pub fn text_spans(
         return Vec::new();
     }
     let style = &*alpha2_eval::sample_text_style(style, text.time);
-    let span =
-        |bytes: std::ops::Range<usize>, run: Option<&alpha2_model::TextRunStyle>, scale: f32| {
-            let merged = run.map_or_else(
-                || Cow::Borrowed(style),
-                |run| {
-                    Cow::Owned(
-                        alpha2_eval::sample_text_style(&run.apply(style), text.time).into_owned(),
-                    )
-                },
-            );
-            let size = (font_size * scale).clamp(f32::MIN_POSITIVE, MAX_FONT_PIXELS);
-            alpha2_text::TextSpan {
-                bytes,
-                font_family: merged.font_family.clone(),
-                font_weight: merged.font_weight,
-                synthesize_bold: !merged.font_synthesis_weight.is_none(),
-                font_style: match merged.font_style {
-                    FontStyle::Normal => alpha2_text::FontStyle::Normal,
-                    FontStyle::Italic => alpha2_text::FontStyle::Italic,
-                    FontStyle::Oblique => alpha2_text::FontStyle::Oblique,
-                },
-                font_size: size,
-                letter_spacing: merged.letter_spacing * size,
-                fill: text_fill(merged.fill.get()),
-                strokes: stroke_pixels(&merged.strokes, size),
-                background_color: run.and_then(|run| run.background_color).map(rgba8),
-                underline: merged.underline,
-                line_through: merged.line_through,
-            }
-        };
+    let (casters, _) = run_casters(text, style, font_size);
+    let span = |bytes: std::ops::Range<usize>,
+                run: Option<&alpha2_model::TextRunStyle>,
+                scale: f32| {
+        let merged = run.map_or_else(
+            || Cow::Borrowed(style),
+            |run| {
+                Cow::Owned(
+                    alpha2_eval::sample_text_style(&run.apply(style), text.time).into_owned(),
+                )
+            },
+        );
+        let size = (font_size * scale).clamp(f32::MIN_POSITIVE, MAX_FONT_PIXELS);
+        alpha2_text::TextSpan {
+            bytes,
+            font_family: merged.font_family.clone(),
+            font_weight: merged.font_weight,
+            synthesize_bold: !merged.font_synthesis_weight.is_none(),
+            font_style: match merged.font_style {
+                FontStyle::Normal => alpha2_text::FontStyle::Normal,
+                FontStyle::Italic => alpha2_text::FontStyle::Italic,
+                FontStyle::Oblique => alpha2_text::FontStyle::Oblique,
+            },
+            font_size: size,
+            letter_spacing: merged.letter_spacing * size,
+            fill: text_fill(merged.fill.get()),
+            strokes: stroke_pixels(&merged.strokes, size),
+            background_color: run.and_then(|run| run.background_color).map(rgba8),
+            background: run
+                .and_then(|run| run.background.as_ref())
+                .map(|background| {
+                    text_background(&alpha2_eval::sample_background(background, text.time), size)
+                }),
+            caster: 0,
+            underline: merged.underline,
+            line_through: merged.line_through,
+        }
+    };
     if content.runs().is_empty() {
         return vec![span(0..content.len(), None, 1.0)];
     }
@@ -162,12 +170,90 @@ pub fn text_spans(
         .runs()
         .iter()
         .zip(text.scales())
-        .map(|(run, scale)| {
+        .zip(casters)
+        .map(|((run, scale), caster)| {
             let bytes = start..start + run.text.len();
             start = bytes.end;
-            span(bytes, run.style.as_ref(), scale)
+            alpha2_text::TextSpan {
+                caster,
+                ..span(bytes, run.style.as_ref(), scale)
+            }
         })
         .collect()
+}
+
+/// Each run's caster plane ([`alpha2_text::TextSpan::caster`]) and the shadows of every plane
+/// past the first, in plane order, for `text` in `style` (sampled) at `font_size` pixels. A run
+/// that sets shadows other than the text's (in pixels of its size) casts from the plane of its
+/// list; the others from the first.
+fn run_casters(
+    text: &TextAt<'_>,
+    style: &TextStyle,
+    font_size: f32,
+) -> (Vec<u8>, Vec<Vec<ShadowPixels>>) {
+    let own = shadow_pixels(&style.shadows, font_size);
+    let mut lists = Vec::<Vec<ShadowPixels>>::new();
+    let casters = text
+        .content
+        .runs()
+        .iter()
+        .zip(text.scales())
+        .map(|(run, scale)| {
+            let Some(shadows) = run.style.as_ref().and_then(|style| style.shadows.as_ref()) else {
+                return 0;
+            };
+            let size = (font_size * scale).clamp(f32::MIN_POSITIVE, MAX_FONT_PIXELS);
+            let list = shadow_pixels(&alpha2_eval::sample_shadows(shadows, text.time), size);
+            if list == own {
+                return 0;
+            }
+            let at = lists
+                .iter()
+                .position(|held| *held == list)
+                .unwrap_or_else(|| {
+                    lists.push(list);
+                    lists.len() - 1
+                });
+            u8::try_from(at + 1)
+                .unwrap_or(u8::MAX)
+                .min(alpha2_text::MAX_TEXT_CASTER)
+        })
+        .collect();
+    lists.truncate(usize::from(alpha2_text::MAX_TEXT_CASTER));
+    (casters, lists)
+}
+
+/// The shadows of each caster plane past the first ([`text_spans`] assigns runs to planes),
+/// in plane order, in pixels; empty when every run casts the text's own shadows.
+#[must_use]
+pub fn run_shadows(text: &TextAt<'_>, style: &TextStyle, font_size: f32) -> Vec<Vec<ShadowPixels>> {
+    if !text.content.has_run_styles() {
+        return Vec::new();
+    }
+    run_casters(
+        text,
+        &alpha2_eval::sample_text_style(style, text.time),
+        font_size,
+    )
+    .1
+}
+
+/// `key` ([`layout_text_key`]) with the shadows of each caster plane past the first mixed in,
+/// `key` itself without any. Never zero.
+pub(crate) fn with_run_shadows(key: u64, lists: &[Vec<ShadowPixels>]) -> u64 {
+    if lists.is_empty() {
+        return key;
+    }
+    let mut hash = key;
+    feed_run_shadows(
+        &mut |bytes: &[u8]| {
+            for byte in bytes {
+                hash = (hash ^ u64::from(*byte)).wrapping_mul(0x0000_0100_0000_01b3);
+            }
+        },
+        lists,
+    );
+    hash.max(1)
 }
 
 /// A layout text's raster request, shadows and animators hashed as a text store key
@@ -373,6 +459,8 @@ fn feed_spans(feed: &mut impl FnMut(&[u8]), spans: &[alpha2_text::TextSpan]) {
             fill,
             strokes,
             background_color,
+            background,
+            caster,
             underline,
             line_through,
         } = span;
@@ -403,6 +491,34 @@ fn feed_spans(feed: &mut impl FnMut(&[u8]), spans: &[alpha2_text::TextSpan]) {
         feed(&[u8::from(*underline), u8::from(*line_through)]);
         if *synthesize_bold {
             feed(&[0xe5]);
+        }
+        if let Some(background) = background {
+            feed(&[0xec]);
+            feed(&background.color);
+            feed_box_shape(feed, background);
+        }
+        if *caster != 0 {
+            feed(&[0xeb, *caster]);
+        }
+    }
+}
+
+/// Feeds the shadows of each caster plane past the first, when there are any.
+fn feed_run_shadows(feed: &mut impl FnMut(&[u8]), lists: &[Vec<ShadowPixels>]) {
+    if lists.is_empty() {
+        return;
+    }
+    feed(&[0xea]);
+    feed_count(feed, lists.len());
+    for list in lists {
+        feed_count(feed, list.len());
+        for shadow in list {
+            for value in [shadow.offset[0], shadow.offset[1], shadow.sigma] {
+                feed(&value.to_bits().to_le_bytes());
+            }
+            for value in shadow.color {
+                feed(&value.to_bits().to_le_bytes());
+            }
         }
     }
 }
@@ -445,6 +561,19 @@ fn feed_box_shape(feed: &mut impl FnMut(&[u8]), background: &alpha2_text::TextBa
         for axis in background.offset {
             feed(&axis.to_bits().to_le_bytes());
         }
+    }
+    if background.bleeds() {
+        let mask = background
+            .bleed
+            .iter()
+            .enumerate()
+            .fold(0_u8, |mask, (edge, bleeds)| {
+                mask | (u8::from(*bleeds) << edge)
+            });
+        feed(&[0xe1, mask]);
+    }
+    if background.follow == alpha2_text::BoxFollow::Units {
+        feed(&[0xe0]);
     }
     if background.min_size.iter().any(|side| *side != 0.0) {
         feed(&[0xe2]);
@@ -508,6 +637,20 @@ fn feed_look(feed: &mut impl FnMut(&[u8]), strokes: &[TextStroke], shadows: &[Te
                 feed(&value.to_bits().to_le_bytes());
             }
         }
+    }
+}
+
+/// Feeds a text's run styles, their shadows and the length of its generated runs, when it has
+/// any.
+fn feed_runs(feed: &mut impl FnMut(&[u8]), text: &TextAt<'_>, style: &TextStyle) {
+    if text.content.has_run_styles() {
+        feed_spans(feed, &text_spans(text, style, 1.0));
+        feed_run_shadows(feed, &run_casters(text, style, 1.0).1);
+    }
+    let generated = generated_bytes(&text.content);
+    if generated > 0 {
+        feed(&[0xe4]);
+        feed(&generated.to_le_bytes());
     }
 }
 
@@ -605,14 +748,7 @@ pub fn text_key(text: &TextAt<'_>, style: &TextStyle, size: PictureSize) -> u64 
     if *underline || *line_through {
         feed(&[0xf4, u8::from(*underline), u8::from(*line_through)]);
     }
-    if text.content.has_run_styles() {
-        feed_spans(&mut feed, &text_spans(text, style, 1.0));
-    }
-    let generated = generated_bytes(&text.content);
-    if generated > 0 {
-        feed(&[0xe4]);
-        feed(&generated.to_le_bytes());
-    }
+    feed_runs(&mut feed, text, style);
     if let Some(highlight) = highlight {
         feed_highlight(&mut feed, highlight);
     }
@@ -837,10 +973,12 @@ pub fn text_request_at(
         emoji_policy: EmojiPolicy::Color,
         content_version: key,
         strokes: stroke_pixels(&style.strokes, font_size),
-        split_background: !style.shadows.is_empty()
+        split_background: (!style.shadows.is_empty() || spans.iter().any(|span| span.caster != 0))
             && (style.background.is_some()
                 || style.highlight.is_some()
-                || spans.iter().any(|span| span.background_color.is_some())),
+                || spans
+                    .iter()
+                    .any(|span| span.background_color.is_some() || span.background.is_some())),
         background: style
             .background
             .as_ref()
@@ -992,6 +1130,14 @@ pub fn text_background(
             alpha2_model::TextBoxExtent::Revealed => alpha2_text::BoxExtent::Revealed,
             alpha2_model::TextBoxExtent::Block => alpha2_text::BoxExtent::Block,
         },
+        bleed: {
+            let bleed = background.bleed;
+            [bleed.top, bleed.right, bleed.bottom, bleed.left]
+        },
+        follow: match background.follow {
+            alpha2_model::TextBoxFollow::Layout => alpha2_text::BoxFollow::Layout,
+            alpha2_model::TextBoxFollow::Units => alpha2_text::BoxFollow::Units,
+        },
     }
 }
 
@@ -1114,8 +1260,12 @@ pub fn stroke_pixels(strokes: &[TextStroke], font_size: f32) -> Vec<alpha2_text:
 pub struct TextDraw {
     /// The raster request.
     pub request: TextRasterRequest,
-    /// The shadows, first on top.
+    /// The shadows, first on top, cast by the request's first caster plane: all its glyphs when
+    /// `run_shadows` is empty.
     pub shadows: Vec<ShadowPixels>,
+    /// The shadows of each caster plane past the first
+    /// ([`alpha2_text::TextRasterResult::casters`]), in plane order, each first on top.
+    pub run_shadows: Vec<Vec<ShadowPixels>>,
     /// The text's animators at its time, for a text that has them.
     pub animation: Option<TextAnimation>,
 }
@@ -1225,9 +1375,11 @@ pub fn text_draw(
         &alpha2_eval::sample_shadows(&style.shadows, text.time),
         request.font_size,
     );
+    let run_shadows = run_shadows(text, style, request.font_size);
     TextDraw {
         request,
         shadows,
+        run_shadows,
         animation: None,
     }
 }

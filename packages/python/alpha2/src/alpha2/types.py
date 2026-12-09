@@ -385,6 +385,9 @@ MAX_TEXT_POSITION = 1024
 MAX_TEXT_RUNS = 512
 """Mirrors `alpha2_model::MAX_TEXT_RUNS`."""
 
+MAX_TEXT_RUN_SHADOW_LISTS = 4
+"""Mirrors `alpha2_model::MAX_TEXT_RUN_SHADOW_LISTS`."""
+
 MAX_TEXT_SHADOWS = 4
 """Mirrors `alpha2_model::MAX_TEXT_SHADOWS`."""
 
@@ -619,6 +622,9 @@ TEXT_ALIGN_VALUES: tuple[TextAlign, ...] = ("start", "center", "end")
 
 TEXT_BOX_EXTENT_VALUES: tuple[TextBoxExtent, ...] = ("line", "revealed", "block")
 """Every `TextBoxExtent`, in the model's order."""
+
+TEXT_BOX_FOLLOW_VALUES: tuple[TextBoxFollow, ...] = ("layout", "units")
+"""Every `TextBoxFollow`, in the model's order."""
 
 TEXT_UNIT_VALUES: tuple[TextUnit, ...] = ("characters", "characters_excluding_spaces", "words", "lines")
 """Every `TextUnit`, in the model's order."""
@@ -3896,6 +3902,11 @@ class TextBackground(TypedDict):
     Its color, padding, radius and border values are bare or keyframed (`Styled`).
     """
 
+    bleed: NotRequired[TextBoxBleed]
+    """Edges of every box that run on to the edge of the text's frame: the canvas for a caption,
+    the generator's picture for a text generator. With a gradient paint this is a shade behind
+    the text. Only with `extent` `line` or `block`. Default none.
+    """
     border: NotRequired[TextBoxBorder | None]
     """A line inside the box's edge, as a CSS border. `None` draws none."""
     color: Rgba | Styled[Paint]
@@ -3904,6 +3915,8 @@ class TextBackground(TypedDict):
     """
     extent: NotRequired[TextBoxExtent]
     """Which part of each line the box spans."""
+    follow: NotRequired[TextBoxFollow]
+    """What the boxes move with. Default `layout`."""
     min_size: NotRequired[Vec2]
     """The smallest box, as fractions of the font size, width and height each in `[0, 32]`, as
     CSS `min-width` and `min-height`: a smaller padded box grows evenly about its centre.
@@ -3925,6 +3938,33 @@ class TextBackground(TypedDict):
     """
 
 
+class TextBoxBleed(TypedDict):
+    """Which edges of a text box run on to the edge of the text's frame (`TextBackground::bleed`).
+    A bleeding edge takes no radius and no border: they lie past the frame.
+    """
+
+    bottom: NotRequired[bool]
+    """The bottom edge.
+
+    Default: `false`.
+    """
+    left: NotRequired[bool]
+    """The left edge.
+
+    Default: `false`.
+    """
+    right: NotRequired[bool]
+    """The right edge.
+
+    Default: `false`.
+    """
+    top: NotRequired[bool]
+    """The top edge.
+
+    Default: `false`.
+    """
+
+
 class TextBoxBorder(TypedDict):
     """The border of a text box, drawn inside the box's edge."""
 
@@ -3940,6 +3980,10 @@ TextBoxExtent: TypeAlias = Literal["line", "revealed", "block"]
 """Which part of each line a text's background box spans, where tracking and pushing place its
 characters.
 """
+
+
+TextBoxFollow: TypeAlias = Literal["layout", "units"]
+"""What a text's boxes move with (`TextBackground::follow`)."""
 
 
 TextContent: TypeAlias = "str | list[TextRun]"
@@ -4049,6 +4093,13 @@ class TextRunStyle(TypedDict):
     line breaks; fill, strokes, background and decorations only paint.
     """
 
+    background: NotRequired[TextBackground | None]
+    """A box behind the run on each line over its advances and em box, padded, moved, rounded,
+    bordered and painted as a text style's `background`, lengths in fractions of the run's
+    size, as CSS paints an inline box's background, padding and border. Its `extent` is
+    `line`, it does not bleed and it follows the layout; not with `background_color`. It
+    moves nothing: padding paints over neighbours.
+    """
     background_color: NotRequired[Rgba | None]
     """A box behind the run on each line, its advances wide and its em box tall, as CSS
     `background-color` paints an inline box.
@@ -4074,6 +4125,13 @@ class TextRunStyle(TypedDict):
     """Space after each character, as a fraction of the run's size, in `[-0.5, 1]`."""
     line_through: NotRequired[bool | None]
     """See `TextStyle::line_through`."""
+    shadows: NotRequired[list[TextShadow] | None]
+    """Shadows of the run's glyphs in place of the text's, as CSS `text-shadow` set on an
+    inline box, lengths in fractions of the run's size; empty casts none. At most
+    `MAX_TEXT_SHADOWS`; a text's runs set at most
+    `MAX_TEXT_RUN_SHADOW_LISTS` distinct lists, a list counted once per distinct
+    `font_scale`. Every shadow lies beneath every glyph.
+    """
     strokes: NotRequired[list[TextStroke] | None]
     """The run's bands, as a text style's `strokes`, widths in fractions of the run's size."""
     underline: NotRequired[bool | None]

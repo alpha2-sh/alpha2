@@ -241,7 +241,8 @@ pub enum ModelError {
         problem: crate::LayoutProblem,
     },
     /// A text generator's run has a style out of range once applied, or the runs draw in more
-    /// than [`crate::MAX_TEXT_FONT_SELECTIONS`] font selections from this run on.
+    /// than [`crate::MAX_TEXT_FONT_SELECTIONS`] font selections or set more than
+    /// [`crate::MAX_TEXT_RUN_SHADOW_LISTS`] shadow lists from this run on.
     InvalidTextRunStyle {
         /// What holds the text generator.
         owner: ShapeOwner,
@@ -568,7 +569,8 @@ pub enum ModelError {
     },
     /// A caption cue's style (its track's with the cue's patch applied), or the style of one of
     /// its runs over it, is out of range, or its runs and its speaker label draw in more than
-    /// [`crate::MAX_TEXT_FONT_SELECTIONS`] font selections.
+    /// [`crate::MAX_TEXT_FONT_SELECTIONS`] font selections or set more than
+    /// [`crate::MAX_TEXT_RUN_SHADOW_LISTS`] shadow lists.
     InvalidCaptionCueStyle {
         /// The track.
         track: TrackId,

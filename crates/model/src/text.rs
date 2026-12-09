@@ -33,6 +33,9 @@ pub const MAX_TEXT_STROKE_EXTENT: f32 = 0.5;
 /// run's style is applied.
 pub const MAX_TEXT_FONT_SELECTIONS: usize = 16;
 
+/// Most distinct run shadow lists one text casts, each with its run's `font_scale`.
+pub const MAX_TEXT_RUN_SHADOW_LISTS: usize = 4;
+
 /// The range a run's `font_scale` takes, as multiples of the text's font size.
 pub const FONT_SCALE_RANGE: std::ops::RangeInclusive<f32> = 0.1..=10.0;
 
@@ -505,6 +508,56 @@ pub struct TextBackground {
     /// Default none.
     #[serde(default, skip_serializing_if = "is_default")]
     pub min_size: Vec2,
+    /// Edges of every box that run on to the edge of the text's frame: the canvas for a caption,
+    /// the generator's picture for a text generator. With a gradient paint this is a shade behind
+    /// the text. Only with `extent` `line` or `block`. Default none.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub bleed: TextBoxBleed,
+    /// What the boxes move with. Default `layout`.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub follow: TextBoxFollow,
+}
+
+/// What a text's boxes move with ([`TextBackground::follow`]).
+#[derive(Copy, Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum TextBoxFollow {
+    /// The layout: animators move the glyphs and not the boxes.
+    #[default]
+    Layout,
+    /// The animated units, as CSS moves an inline box's background with its box: a line's box is
+    /// cut where the drawn motion of its characters changes, and each piece takes the move,
+    /// opacity and reveal of its characters. A cut edge has no padding, radius or border, so
+    /// pieces that move alike draw the box as `layout` does. With `extent` `line`, or `block`
+    /// under `animator_grouping` `all` (the box then moves with the text's first character);
+    /// not with `bleed`.
+    Units,
+}
+
+/// Which edges of a text box run on to the edge of the text's frame ([`TextBackground::bleed`]).
+/// A bleeding edge takes no radius and no border: they lie past the frame.
+#[derive(Copy, Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(default, deny_unknown_fields)]
+#[expect(clippy::struct_excessive_bools, reason = "one flag per box edge")]
+pub struct TextBoxBleed {
+    /// The left edge.
+    pub left: bool,
+    /// The right edge.
+    pub right: bool,
+    /// The top edge.
+    pub top: bool,
+    /// The bottom edge.
+    pub bottom: bool,
+}
+
+impl TextBoxBleed {
+    /// Whether any edge bleeds.
+    #[must_use]
+    pub const fn any(&self) -> bool {
+        self.left || self.right || self.top || self.bottom
+    }
 }
 
 /// Which part of each line a text's background box spans, where tracking and pushing place its
@@ -605,6 +658,13 @@ impl TextBackground {
             extent: TextBoxExtent::Line,
             offset: Styled::new(Vec2::new(0.0, 0.0)),
             min_size: Vec2::new(0.0, 0.0),
+            bleed: TextBoxBleed {
+                left: false,
+                right: false,
+                top: false,
+                bottom: false,
+            },
+            follow: TextBoxFollow::Layout,
         }
     }
 
@@ -622,6 +682,9 @@ impl TextBackground {
                 .radius
                 .valid(|radius| (0.0..=MAX_TEXT_PADDING).contains(radius))
             && self.border.as_ref().is_none_or(TextBoxBorder::is_valid)
+            && !(self.bleed.any() && self.extent == TextBoxExtent::Revealed)
+            && (self.follow == TextBoxFollow::Layout
+                || (!self.bleed.any() && self.extent != TextBoxExtent::Revealed))
     }
 
     /// Whether a value of the box or its border has keyframes.
@@ -938,10 +1001,12 @@ impl TextStyle {
             && valid_shadows(&self.shadows)
             && crate::text_animation::valid_animators(&self.animators, false)
             && valid_animator_pivot(self.animator_pivot)
-            && self
-                .background
-                .as_ref()
-                .is_none_or(TextBackground::is_valid)
+            && self.background.as_ref().is_none_or(|background| {
+                background.is_valid()
+                    && !(background.follow == TextBoxFollow::Units
+                        && background.extent == TextBoxExtent::Block
+                        && self.animator_grouping != crate::AnimatorGrouping::All)
+            })
             && self.highlight.as_ref().is_none_or(TextHighlight::is_valid)
     }
 

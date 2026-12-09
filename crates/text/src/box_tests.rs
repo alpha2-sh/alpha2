@@ -261,6 +261,8 @@ fn a_line_box_spans_the_em_box_of_its_largest_run() {
             fill: base.fill.clone(),
             strokes: Vec::new(),
             background_color: None,
+            background: None,
+            caster: 0,
             underline: false,
             line_through: false,
         }],
@@ -423,6 +425,8 @@ fn run_backgrounds_follow_the_reveal() {
             fill: base.fill.clone(),
             strokes: Vec::new(),
             background_color: Some(LINE),
+            background: None,
+            caster: 0,
             underline: false,
             line_through: false,
         }],
@@ -593,4 +597,192 @@ fn a_gradient_box_runs_across_each_box() {
         assert!(start[0] > 200 && start[0] > start[2], "{start:?}");
         assert!(end[2] > 200 && end[2] > end[0], "{end:?}");
     }
+}
+
+#[test]
+fn bleeding_boxes_leave_the_raster_and_merge_where_they_meet() {
+    let mut rasterizer = fixture();
+    let bleeding = |bleed: [bool; 4], padding: f32| TextRasterRequest {
+        fill: TextFill::Solid([255; 4]),
+        ..boxed(
+            "II\nIIII",
+            TextBackground {
+                bleed,
+                ..TextBackground::padded(BOX, padding)
+            },
+        )
+    };
+    let sides = [false, true, false, true];
+    let request = bleeding(sides, 0.0);
+    let drawn = rasterizer.rasterize(&request).expect("draws");
+    let clear = rasterizer
+        .rasterize(&TextRasterRequest {
+            content_version: 2,
+            background: Some(TextBackground::padded([0; 4], 0.0)),
+            ..request.clone()
+        })
+        .expect("draws");
+    assert_eq!(drawn.pixels.rgba8, clear.pixels.rgba8, "only the glyphs");
+    let y = drawn.descriptor.layout_y;
+    assert_eq!(
+        drawn
+            .bleed
+            .iter()
+            .map(|shape| [shape[1] - y, shape[3] - y])
+            .collect::<Vec<_>>(),
+        [[0.0, 40.0], [40.0, 80.0]],
+        "line boxes that only touch stay apart"
+    );
+    let tall = rasterizer
+        .rasterize(&TextRasterRequest {
+            content_version: 3,
+            ..bleeding(sides, 10.0)
+        })
+        .expect("draws");
+    let y = tall.descriptor.layout_y;
+    assert_eq!(
+        tall.bleed
+            .iter()
+            .map(|shape| [shape[1] - y, shape[3] - y])
+            .collect::<Vec<_>>(),
+        [[-10.0, 90.0]],
+        "overlapping bands merge"
+    );
+    assert_eq!(
+        tall.bleed[0][2] - tall.bleed[0][0],
+        drawn.bleed[1][2] - drawn.bleed[1][0] + 20.0,
+        "over both"
+    );
+    let down = rasterizer
+        .rasterize(&TextRasterRequest {
+            content_version: 4,
+            ..bleeding([false, false, true, false], 0.0)
+        })
+        .expect("draws");
+    assert_eq!(down.bleed.len(), 1, "both run on downward over each other");
+    assert_eq!(rasterizer.rasterize(&request).map(|_| ()), Ok(()));
+    assert!(
+        rasterizer
+            .rasterize(&TextRasterRequest {
+                content_version: 5,
+                ..boxed(
+                    "II",
+                    TextBackground {
+                        bleed: [true; 4],
+                        ..extent(BoxExtent::Revealed)
+                    }
+                )
+            })
+            .is_err(),
+        "a revealed box does not bleed"
+    );
+}
+
+fn following(extent: BoxExtent) -> TextBackground {
+    TextBackground {
+        extent,
+        follow: BoxFollow::Units,
+        ..TextBackground::padded(BOX, 0.0)
+    }
+}
+
+#[test]
+fn a_box_that_follows_units_draws_as_the_layout_box_while_they_stay() {
+    let mut rasterizer = fixture();
+    let request = boxed("II II", following(BoxExtent::Line));
+    let layout = TextRasterRequest {
+        background: Some(extent(BoxExtent::Line)),
+        ..request.clone()
+    };
+    let recolor = |states: &mut [ClusterState]| {
+        for state in states.iter_mut() {
+            state.fill = Some(ColorMix {
+                keep: 0.5,
+                add: [0.5, 0.0, 0.0, 0.0],
+            });
+        }
+    };
+    let follows = animated(&mut rasterizer, &request, recolor);
+    let stays = animated(&mut rasterizer, &layout, recolor);
+    assert_eq!(follows.pixels.rgba8, stays.pixels.rgba8);
+    let last = |states: &mut [ClusterState]| {
+        states[4].opacity = 0.0;
+    };
+    let follows = animated(&mut rasterizer, &request, last);
+    let stays = animated(&mut rasterizer, &layout, last);
+    let [left, top, right, bottom] = painted(&stays);
+    let mut x = left + 0.5;
+    while x < left + (right - left) * 0.6 {
+        for y in [top + 0.5, 20.0, bottom - 0.5] {
+            assert_eq!(at(&follows, x, y), at(&stays, x, y), "{x} {y}");
+        }
+        x += 1.0;
+    }
+}
+
+#[test]
+fn a_box_that_follows_units_moves_fades_and_turns_with_them() {
+    let mut rasterizer = fixture();
+    let request = boxed("IIII", following(BoxExtent::Line));
+    let still = rasterizer.rasterize(&request).expect("draws");
+    let [left, top, right, bottom] = painted(&still);
+    let quarter = (right - left) / 4.0;
+    let hidden = animated(&mut rasterizer, &request, |states| {
+        states[1].opacity = 0.0;
+    });
+    assert_eq!(
+        at(&hidden, left + quarter * 1.5, 20.0)[3],
+        0,
+        "no box under a faded unit"
+    );
+    assert_eq!(at(&hidden, left + quarter * 0.5, 20.0), [0, 0, 255, 255]);
+    assert_eq!(at(&hidden, left + quarter * 2.5, 20.0), [0, 0, 255, 255]);
+    let moved = animated(&mut rasterizer, &request, |states| {
+        states[0].offset = [0.0, 30.0];
+    });
+    assert_eq!(
+        at(&moved, left + quarter * 0.5, 5.0)[3],
+        0,
+        "the unit's piece left"
+    );
+    assert_eq!(
+        at(&moved, left + quarter * 0.5, bottom + 15.0),
+        [0, 0, 255, 255],
+        "and lies where the unit went"
+    );
+    assert_eq!(at(&moved, left + quarter * 2.5, 5.0), [0, 0, 255, 255]);
+    let whole = TextRasterRequest {
+        animator_grouping: ClusterGrouping::All,
+        ..request
+    };
+    let turned = animated(&mut rasterizer, &whole, |states| {
+        for state in states.iter_mut() {
+            state.rotation = 0.5;
+        }
+    });
+    let [_, turned_top, _, turned_bottom] = painted(&turned);
+    assert!(
+        turned_top < top - 2.0 && turned_bottom > bottom + 2.0,
+        "turned pieces reach past the line and stay in the raster: {:?}",
+        painted(&turned)
+    );
+}
+
+#[test]
+fn a_block_box_follows_units_only_as_one_group() {
+    let mut rasterizer = fixture();
+    let request = boxed("II\nII", following(BoxExtent::Block));
+    assert!(rasterizer.rasterize(&request).is_err(), "per character");
+    let whole = TextRasterRequest {
+        animator_grouping: ClusterGrouping::All,
+        ..request
+    };
+    let still = rasterizer.rasterize(&whole).expect("draws");
+    let moved = animated(&mut rasterizer, &whole, |states| {
+        for state in states.iter_mut() {
+            state.offset = [10.0, 0.0];
+        }
+    });
+    let [left, top, right, bottom] = painted(&still);
+    assert_eq!(painted(&moved), [left + 10.0, top, right + 10.0, bottom]);
 }

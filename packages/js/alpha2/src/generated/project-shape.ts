@@ -3603,6 +3603,7 @@ export const PROJECT_SHAPE: unknown = {
     TextBackground: {
       additionalProperties: false,
       properties: {
+        bleed: { $ref: "#/$defs/TextBoxBleed" },
         border: {
           anyOf: [{ $ref: "#/$defs/TextBoxBorder" }, { type: "null" }],
         },
@@ -3610,12 +3611,23 @@ export const PROJECT_SHAPE: unknown = {
           anyOf: [{ $ref: "#/$defs/Rgba" }, { $ref: "#/$defs/Styled_Paint" }],
         },
         extent: { $ref: "#/$defs/TextBoxExtent" },
+        follow: { $ref: "#/$defs/TextBoxFollow" },
         min_size: { $ref: "#/$defs/Vec2" },
         offset: { $ref: "#/$defs/Styled_Vec2" },
         padding: { $ref: "#/$defs/Styled_TextInsets", default: 0 },
         radius: { $ref: "#/$defs/Styled_float" },
       },
       required: ["color"],
+      type: "object",
+    },
+    TextBoxBleed: {
+      additionalProperties: false,
+      properties: {
+        bottom: { default: false, type: "boolean" },
+        left: { default: false, type: "boolean" },
+        right: { default: false, type: "boolean" },
+        top: { default: false, type: "boolean" },
+      },
       type: "object",
     },
     TextBoxBorder: {
@@ -3633,6 +3645,12 @@ export const PROJECT_SHAPE: unknown = {
         { const: "line", type: "string" },
         { const: "revealed", type: "string" },
         { const: "block", type: "string" },
+      ],
+    },
+    TextBoxFollow: {
+      oneOf: [
+        { const: "layout", type: "string" },
+        { const: "units", type: "string" },
       ],
     },
     TextContent: {
@@ -3723,6 +3741,9 @@ export const PROJECT_SHAPE: unknown = {
     TextRunStyle: {
       additionalProperties: false,
       properties: {
+        background: {
+          anyOf: [{ $ref: "#/$defs/TextBackground" }, { type: "null" }],
+        },
         background_color: {
           anyOf: [{ $ref: "#/$defs/Rgba" }, { type: "null" }],
         },
@@ -3745,6 +3766,11 @@ export const PROJECT_SHAPE: unknown = {
         },
         letter_spacing: { format: "float", type: ["number", "null"] },
         line_through: { type: ["boolean", "null"] },
+        shadows: {
+          items: { $ref: "#/$defs/TextShadow" },
+          maxItems: 4,
+          type: ["array", "null"],
+        },
         strokes: {
           items: { $ref: "#/$defs/TextStroke" },
           maxItems: 8,

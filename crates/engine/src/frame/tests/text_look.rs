@@ -513,3 +513,246 @@ fn a_caption_style_patch_keys_its_values_on_the_cue_clock() {
     );
     assert_ne!(pixels("0.02"), at_cue_time);
 }
+
+/// A caption of two runs over a grey frame, the second casting a hard red shadow straight down
+/// and boxed in blue when `boxed`.
+fn run_look_project(boxed: bool) -> crate::EngineProject {
+    let run_box = if boxed {
+        r##", "background": { "color": "#0000ffff", "padding": 0.1 }"##
+    } else {
+        ""
+    };
+    let tracks = format!(
+        r##", {{ "id": "subs", "name": "Subtitles", "kind": "caption", "captions": {{
+            "style": {{ "font_size": 0.2, "position": {{ "x": 0.5, "y": 0.4 }},
+                        "anchor": {{ "x": 0.5, "y": 0.5 }}, "fill": "#ffffff" }},
+            "cues": [ {{ "timeline_range": {{ "start": 0, "end": 240000 }}, "text": [
+                {{ "text": "HH" }},
+                {{ "text": "HH", "style": {{ "shadows": [
+                    {{ "color": "#ff0000ff", "offset": {{ "x": 0, "y": 0.5 }} }} ]{run_box} }} }} ] }} ] }} }}"##
+    );
+    text_project("", "", &tracks)
+}
+
+fn red_columns(pixels: &[u8], width: usize) -> Vec<usize> {
+    let mut columns = pixels
+        .chunks(4)
+        .enumerate()
+        .filter(|(_, pixel)| pixel[0] > 200 && pixel[1] < 60 && pixel[2] < 60)
+        .map(|(index, _)| index % width)
+        .collect::<Vec<_>>();
+    columns.sort_unstable();
+    columns.dedup();
+    columns
+}
+
+#[test]
+fn a_run_casts_its_own_shadow_beneath_every_glyph() {
+    let _lock = gpu_test_lock();
+    let project = run_look_project(false);
+    let cpu = cpu_pixels(&alpha2_render::CpuRenderer::new(2), &project, size());
+    let gpu = gpu_pixels(&look_renderer(), &project, size());
+    for pixels in [&cpu, &gpu] {
+        let red = red_columns(pixels, 160);
+        assert!(red.len() > 10, "the second run casts: {red:?}");
+        assert!(
+            red.iter().all(|column| *column >= 78),
+            "only the second run casts: {red:?}"
+        );
+    }
+    let largest = cpu
+        .iter()
+        .zip(&gpu)
+        .map(|(a, b)| a.abs_diff(*b))
+        .max()
+        .unwrap_or(0);
+    assert!(largest <= 8, "CPU and GPU differ by {largest}");
+    let boxed = cpu_pixels(
+        &alpha2_render::CpuRenderer::new(2),
+        &run_look_project(true),
+        size(),
+    );
+    let blue = boxed
+        .chunks(4)
+        .enumerate()
+        .filter(|(_, pixel)| pixel[2] > 200 && pixel[0] < 60)
+        .map(|(index, _)| index % 160)
+        .collect::<Vec<_>>();
+    assert!(!blue.is_empty() && blue.iter().all(|column| *column >= 70));
+    let shadow_over_box = boxed
+        .chunks(4)
+        .zip(cpu.chunks(4))
+        .filter(|(with, without)| without[0] > 200 && without[1] < 60 && with == without)
+        .count();
+    assert!(shadow_over_box > 10, "the shadow lies over the run box");
+}
+
+#[test]
+fn a_bleeding_box_runs_on_to_the_frame_edges_at_every_size() {
+    let _lock = gpu_test_lock();
+    let tracks = r##", { "id": "subs", "name": "Subtitles", "kind": "caption", "captions": {
+        "style": { "font_size": 0.1, "position": { "x": 0.5, "y": 0.5 },
+                   "anchor": { "x": 0.5, "y": 0.5 }, "fill": "#ffffff",
+                   "background": { "color": { "type": "linear_gradient",
+                       "start": { "x": 0, "y": 0 }, "end": { "x": 0, "y": 1 },
+                       "stops": [ { "offset": 0, "color": "#0000ff" }, { "offset": 1, "color": "#ff0000" } ] },
+                     "padding": 0.1, "radius": 0.3, "extent": "block",
+                     "bleed": { "left": true, "right": true, "bottom": true } } },
+        "cues": [ { "timeline_range": { "start": 0, "end": 240000 }, "text": "HH" } ] } }"##;
+    let project = text_project("", "", tracks);
+    for size in [size(), RenderSize::new(320, 180).expect("size")] {
+        let (width, height) = (size.width as usize, size.height as usize);
+        let cpu = cpu_pixels(&alpha2_render::CpuRenderer::new(2), &project, size);
+        let gpu = gpu_pixels(&look_renderer(), &project, size);
+        for pixels in [&cpu, &gpu] {
+            let grey = at(pixels, width, 0, 0);
+            assert!(
+                grey[0].abs_diff(77) <= 2 && grey[2].abs_diff(77) <= 2,
+                "{grey:?}"
+            );
+            for x in [0, width - 1] {
+                let bottom = at(pixels, width, x, height - 1);
+                assert!(bottom[0] > 200 && bottom[2] < 60, "{width}: {bottom:?}");
+            }
+            let top = (0..height)
+                .find(|&y| at(pixels, width, 0, y) != grey)
+                .expect("the box reaches the left edge");
+            assert!(top > height / 4 && top < height / 2, "{width}: top {top}");
+            for x in [0, width / 2 - width / 4, width - 1] {
+                let near = at(pixels, width, x, top + 1);
+                assert!(near[2] > near[0] && near[2] > 150, "{width}: {x} {near:?}");
+                let below = at(pixels, width, x, height - 2);
+                assert!(below[0] > below[2], "{width}: {x} {below:?}");
+            }
+        }
+        let largest = cpu
+            .iter()
+            .zip(&gpu)
+            .map(|(a, b)| a.abs_diff(*b))
+            .max()
+            .unwrap_or(0);
+        assert!(largest <= 8, "CPU and GPU differ by {largest}");
+    }
+}
+
+/// A caption boxed in blue whose last two characters drop by half a font size, its box following
+/// the layout or its units.
+fn dropping_project(follow: &str) -> crate::EngineProject {
+    let tracks = format!(
+        r##", {{ "id": "subs", "name": "Subtitles", "kind": "caption", "captions": {{
+            "style": {{ "font_size": 0.15, "position": {{ "x": 0.5, "y": 0.35 }},
+                        "anchor": {{ "x": 0.5, "y": 0.5 }}, "fill": "#ffffff",
+                        "background": {{ "color": "#0000ffff", "padding": 0.05, "follow": "{follow}" }},
+                        "animators": [ {{ "selector": {{ "type": "range",
+                            "start": {{ "mode": "constant", "value": 50 }} }},
+                          "properties": {{ "offset": {{ "mode": "constant", "value": {{ "x": 0, "y": 1.5 }} }} }} }} ] }},
+            "cues": [ {{ "timeline_range": {{ "start": 0, "end": 240000 }}, "text": "HHHH" }} ] }} }}"##
+    );
+    text_project("", "", &tracks)
+}
+
+fn blue_rows(pixels: &[u8], width: usize) -> Vec<usize> {
+    let mut rows = pixels
+        .chunks(4)
+        .enumerate()
+        .filter(|(_, pixel)| pixel[2] > 200 && pixel[0] < 60 && pixel[1] < 60)
+        .map(|(index, _)| index / width)
+        .collect::<Vec<_>>();
+    rows.dedup();
+    rows
+}
+
+#[test]
+fn a_box_that_follows_units_drops_with_them() {
+    let _lock = gpu_test_lock();
+    let stays = cpu_pixels(
+        &alpha2_render::CpuRenderer::new(2),
+        &dropping_project("layout"),
+        size(),
+    );
+    let units = dropping_project("units");
+    let cpu = cpu_pixels(&alpha2_render::CpuRenderer::new(2), &units, size());
+    let gpu = gpu_pixels(&look_renderer(), &units, size());
+    let bottom = *blue_rows(&stays, 160).last().expect("a box");
+    for pixels in [&cpu, &gpu] {
+        let rows = blue_rows(pixels, 160);
+        assert!(
+            rows.iter().any(|row| *row > bottom + 10),
+            "the dropped units' box lies below the line: {rows:?} under {bottom}"
+        );
+        assert!(
+            rows.first() == blue_rows(&stays, 160).first(),
+            "the rest stays"
+        );
+    }
+    let largest = cpu
+        .iter()
+        .zip(&gpu)
+        .map(|(a, b)| a.abs_diff(*b))
+        .max()
+        .unwrap_or(0);
+    assert!(largest <= 8, "CPU and GPU differ by {largest}");
+}
+
+/// A caption of `Ada`'s line with a speaker label drawn in `label_style`.
+fn labelled_project(label_style: &str) -> crate::EngineProject {
+    let tracks = format!(
+        r##", {{ "id": "subs", "name": "Subtitles", "kind": "caption", "captions": {{
+            "speaker_label": {{ "style": {label_style} }},
+            "style": {{ "font_size": 0.12, "position": {{ "x": 0.5, "y": 0.5 }},
+                        "anchor": {{ "x": 0.5, "y": 0.5 }}, "fill": "#ffffff" }},
+            "cues": [ {{ "timeline_range": {{ "start": 0, "end": 240000 }}, "text": "HHH",
+                         "speaker": "Ada" }} ] }} }}"##
+    );
+    text_project("", "", &tracks)
+}
+
+fn columns(pixels: &[u8], width: usize, keep: impl Fn(&[u8]) -> bool) -> Option<(usize, usize)> {
+    pixels
+        .chunks(4)
+        .enumerate()
+        .filter(|(_, pixel)| keep(pixel))
+        .map(|(index, _)| index % width)
+        .fold(None, |span, x| {
+            Some(span.map_or((x, x), |(low, high): (usize, usize)| {
+                (low.min(x), high.max(x))
+            }))
+        })
+}
+
+#[test]
+fn a_speaker_label_takes_its_own_box_and_shadows() {
+    let _lock = gpu_test_lock();
+    let style = r##"{ "background": { "color": "#0000ff", "padding": 0.05 },
+                      "shadows": [ { "color": "#ff0000", "offset": { "x": 0.15, "y": 0.15 } } ] }"##;
+    let project = labelled_project(style);
+    let cpu = cpu_pixels(&alpha2_render::CpuRenderer::new(2), &project, size());
+    let gpu = gpu_pixels(&look_renderer(), &project, size());
+    let plain = cpu_pixels(
+        &alpha2_render::CpuRenderer::new(2),
+        &labelled_project("{}"),
+        size(),
+    );
+    let blue = |pixel: &[u8]| pixel[2] > 200 && pixel[0] < 60 && pixel[1] < 60;
+    let red = |pixel: &[u8]| pixel[0] > 150 && pixel[1] < 60;
+    let white = |pixel: &[u8]| pixel[..3].iter().all(|channel| *channel > 200);
+    assert_eq!(columns(&plain, 160, blue), None);
+    assert_eq!(columns(&plain, 160, red), None);
+    let (_, text_right) = columns(&plain, 160, white).expect("text");
+    for pixels in [&cpu, &gpu] {
+        let (box_left, box_right) = columns(pixels, 160, blue).expect("the label's box");
+        let (shadow_left, _) = columns(pixels, 160, red).expect("the label's shadow");
+        assert!(
+            box_right + 10 < text_right,
+            "the box holds the label, not the cue: {box_left}..{box_right} in ..{text_right}"
+        );
+        assert!(shadow_left > box_left, "{shadow_left} {box_left}");
+    }
+    let largest = cpu
+        .iter()
+        .zip(&gpu)
+        .map(|(a, b)| a.abs_diff(*b))
+        .max()
+        .unwrap_or(0);
+    assert!(largest <= 8, "CPU and GPU differ by {largest}");
+}

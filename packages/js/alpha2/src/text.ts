@@ -26,6 +26,19 @@ export interface BrowserTextTexture {
   readonly rgba8: Uint8ClampedArray;
   /** The background boxes alone when `splitBackground` was set; `rgba8` then excludes them. */
   readonly background?: Uint8ClampedArray;
+  /**
+   * When a run names a `caster` past 0, one plane per caster up to the largest named, packed like
+   * `rgba8`: the glyphs, strokes and decorations of that caster's runs alone (runs without one
+   * are caster 0), no boxes, so a page can cast each plane's own shadows under `rgba8`.
+   */
+  readonly casters?: readonly Uint8ClampedArray[];
+  /**
+   * When the background bleeds, its boxes as `[left, top, right, bottom]` in texture pixels,
+   * boxes that overlap once their bleeding edges run on merged into one. They are left out of
+   * `rgba8` and `background`; the page draws them beneath, each bleeding edge run on to its
+   * frame, with the background's look.
+   */
+  readonly bleed?: readonly (readonly [number, number, number, number])[];
 }
 
 /** Browser-owned text layout and raster style. */
@@ -90,7 +103,10 @@ export interface WasmTextRasterizerHandle {
     contentVersion: bigint,
   ): {
     readonly descriptor: string;
+    readonly casterCount?: number;
+    readonly bleed?: Float32Array;
     takeBackground?(): Uint8Array;
+    takeCaster?(index: number): Uint8Array;
     takePixels(): Uint8Array;
     free?(): void;
   };
@@ -155,10 +171,24 @@ export interface WasmTextRequest {
    * `border` lies inside it, dashed by `dash` from the end of the top-left corner clockwise, and is
    * hidden where another line's box covers it. `extent` (default `line`) is `revealed` for a box
    * from the first to the last revealed cluster of each line, or `block` for one box over the
-   * layout box.
+   * layout box. `offset` (each axis within 256) moves every box and not the glyphs; a padded box
+   * smaller than `minSize` (width, height) grows evenly about its centre. Edges named in `bleed`
+   * run on to the page's frame: the boxes are then left out of the raster and returned in
+   * {@link BrowserTextTexture.bleed} (not with `extent` `revealed`). `follow` `units` cuts each
+   * line's box where its clusters' drawn motion changes and moves, fades and reveals each piece
+   * with them (`extent` `line`, or `block` with `animatorGrouping` `all`; no `bleed`).
    */
   readonly background?: WasmTextBox & {
     readonly extent?: "line" | "revealed" | "block";
+    readonly offset?: readonly [number, number];
+    readonly minSize?: readonly [number, number];
+    readonly bleed?: {
+      readonly left?: boolean;
+      readonly right?: boolean;
+      readonly top?: boolean;
+      readonly bottom?: boolean;
+    };
+    readonly follow?: "layout" | "units";
   };
   /**
    * A box over the run being said, drawn over the background and under the glyphs: it starts as
@@ -224,6 +254,20 @@ export interface WasmTextRun {
     readonly width: number;
   }[];
   readonly backgroundColor?: WasmTextColor;
+  /**
+   * A box behind the run on each line over its advances and em box, padded, moved, rounded,
+   * bordered and painted as the request's `background` (its `extent` is not read), over the
+   * `backgroundColor` box. It moves nothing.
+   */
+  readonly background?: WasmTextBox & {
+    readonly offset?: readonly [number, number];
+    readonly minSize?: readonly [number, number];
+  };
+  /**
+   * The caster plane ({@link BrowserTextTexture.casters}) that also takes the run's glyphs, 0 to
+   * 4 (default 0).
+   */
+  readonly caster?: number;
   readonly underline?: boolean;
   readonly lineThrough?: boolean;
 }
@@ -263,9 +307,12 @@ export interface WasmClusterState {
   }[];
 }
 
-/** A text box's look; lengths in pixels. */
+/**
+ * A text box's look; lengths in pixels. A gradient `color` paints each box with its positions in
+ * that box's unit square; where boxes overlap, the one covering most of a pixel paints it.
+ */
 export interface WasmTextBox {
-  readonly color: WasmTextColor;
+  readonly color: WasmTextColor | WasmTextGradient;
   readonly padding: number | readonly [number, number, number, number];
   readonly radius?: number;
   readonly border?: {
@@ -367,9 +414,27 @@ export class WasmTextRasterizer {
     let descriptor: WasmTextDescriptor;
     let pixels: Uint8Array;
     let background: Uint8Array | undefined;
+    const casters: Uint8ClampedArray[] = [];
+    const bleed: [number, number, number, number][] = [];
     try {
       descriptor = JSON.parse(raster.descriptor) as WasmTextDescriptor;
+      const boxes = raster.bleed ?? new Float32Array(0);
+      for (let at = 0; at + 4 <= boxes.length; at += 4) {
+        bleed.push([boxes[at], boxes[at + 1], boxes[at + 2], boxes[at + 3]]);
+      }
       background = raster.takeBackground?.();
+      for (let index = 0; index < (raster.casterCount ?? 0); index += 1) {
+        const plane = raster.takeCaster?.(index);
+        if (plane !== undefined) {
+          casters.push(
+            new Uint8ClampedArray(
+              plane.buffer,
+              plane.byteOffset,
+              plane.byteLength,
+            ),
+          );
+        }
+      }
       pixels = raster.takePixels();
     } finally {
       raster.free?.();
@@ -404,6 +469,8 @@ export class WasmTextRasterizer {
             ),
           }
         : {}),
+      ...(casters.length > 0 ? { casters } : {}),
+      ...(bleed.length > 0 ? { bleed } : {}),
     };
   }
 

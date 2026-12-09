@@ -3624,6 +3624,11 @@ fn still_source(source: &MediaSource) -> bool {
                             && style.highlight.is_none()
                             && !style.has_keyed_values()
                             && !text.varies()
+                            && !text.runs().iter().any(|run| {
+                                run.style
+                                    .as_ref()
+                                    .is_some_and(alpha2_model::TextRunStyle::has_keyed_values)
+                            })
                     }
                     Generator::Effect { effect }
                         if !effect.id.starts_with(alpha2_model::BUILTIN_EFFECT_PREFIX) =>

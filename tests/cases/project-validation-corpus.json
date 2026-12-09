@@ -75424,6 +75424,258 @@
     "error": "cue 0 of track subs has a style out of range once its patch is applied"
   },
   {
+    "name": "captions-speaker-label-box-and-shadows-ok",
+    "valid": true,
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "subs",
+            "name": "Subs",
+            "kind": "caption",
+            "captions": {
+              "speaker_label": {
+                "style": {
+                  "shadows": [
+                    {
+                      "color": "#000000",
+                      "blur": 0.5
+                    }
+                  ],
+                  "background": {
+                    "color": "#0000ff",
+                    "padding": 0.1
+                  }
+                }
+              },
+              "cues": [
+                {
+                  "timeline_range": {
+                    "start": 0,
+                    "end": 4000
+                  },
+                  "text": [
+                    {
+                      "text": "w ",
+                      "style": {
+                        "shadows": [
+                          {
+                            "color": "#ff0000",
+                            "blur": 0.1
+                          }
+                        ]
+                      }
+                    },
+                    {
+                      "text": "w ",
+                      "style": {
+                        "shadows": [
+                          {
+                            "color": "#ff0000",
+                            "blur": 0.2
+                          }
+                        ]
+                      }
+                    },
+                    {
+                      "text": "w ",
+                      "style": {
+                        "shadows": [
+                          {
+                            "color": "#ff0000",
+                            "blur": 0.30000000000000004
+                          }
+                        ]
+                      }
+                    }
+                  ],
+                  "speaker": "Ada"
+                },
+                {
+                  "timeline_range": {
+                    "start": 4000,
+                    "end": 8000
+                  },
+                  "text": [
+                    {
+                      "text": "and ",
+                      "time": {
+                        "start": 0,
+                        "end": 2000
+                      }
+                    },
+                    {
+                      "text": "again",
+                      "time": {
+                        "start": 2000,
+                        "end": 4000
+                      }
+                    }
+                  ],
+                  "speaker": "Ada"
+                },
+                {
+                  "timeline_range": {
+                    "start": 8000,
+                    "end": 12000
+                  },
+                  "text": "no one"
+                }
+              ]
+            }
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "captions-speaker-label-shadow-lists-over-the-limit",
+    "valid": false,
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "subs",
+            "name": "Subs",
+            "kind": "caption",
+            "captions": {
+              "speaker_label": {
+                "style": {
+                  "shadows": [
+                    {
+                      "color": "#000000",
+                      "blur": 0.5
+                    }
+                  ],
+                  "background": {
+                    "color": "#0000ff",
+                    "padding": 0.1
+                  }
+                }
+              },
+              "cues": [
+                {
+                  "timeline_range": {
+                    "start": 0,
+                    "end": 4000
+                  },
+                  "text": [
+                    {
+                      "text": "w ",
+                      "style": {
+                        "shadows": [
+                          {
+                            "color": "#ff0000",
+                            "blur": 0.1
+                          }
+                        ]
+                      }
+                    },
+                    {
+                      "text": "w ",
+                      "style": {
+                        "shadows": [
+                          {
+                            "color": "#ff0000",
+                            "blur": 0.2
+                          }
+                        ]
+                      }
+                    },
+                    {
+                      "text": "w ",
+                      "style": {
+                        "shadows": [
+                          {
+                            "color": "#ff0000",
+                            "blur": 0.30000000000000004
+                          }
+                        ]
+                      }
+                    },
+                    {
+                      "text": "w ",
+                      "style": {
+                        "shadows": [
+                          {
+                            "color": "#ff0000",
+                            "blur": 0.4
+                          }
+                        ]
+                      }
+                    }
+                  ],
+                  "speaker": "Ada"
+                },
+                {
+                  "timeline_range": {
+                    "start": 4000,
+                    "end": 8000
+                  },
+                  "text": [
+                    {
+                      "text": "and ",
+                      "time": {
+                        "start": 0,
+                        "end": 2000
+                      }
+                    },
+                    {
+                      "text": "again",
+                      "time": {
+                        "start": 2000,
+                        "end": 4000
+                      }
+                    }
+                  ],
+                  "speaker": "Ada"
+                },
+                {
+                  "timeline_range": {
+                    "start": 8000,
+                    "end": 12000
+                  },
+                  "text": "no one"
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    "rejected_by": "model",
+    "problems": [
+      "cue 0 of track subs has a style out of range once its patch is applied"
+    ],
+    "error": "cue 0 of track subs has a style out of range once its patch is applied"
+  },
+  {
     "name": "captions-speaker-label-placement-unknown",
     "valid": false,
     "rejected_by": "schema",
@@ -111008,6 +111260,983 @@
             "transitions": []
           }
         ]
+      }
+    }
+  },
+  {
+    "name": "text-run-shadows-and-box-ok",
+    "valid": true,
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "title",
+          "kind": "generated",
+          "locator": "",
+          "generator": {
+            "type": "text",
+            "text": [
+              {
+                "text": "plain "
+              },
+              {
+                "text": "lit",
+                "style": {
+                  "shadows": [
+                    {
+                      "color": {
+                        "mode": "keyframes",
+                        "keyframes": [
+                          {
+                            "time": 0,
+                            "value": "#000000",
+                            "interpolation": {
+                              "type": "linear"
+                            }
+                          },
+                          {
+                            "time": 60000,
+                            "value": "#ff0000",
+                            "interpolation": {
+                              "type": "linear"
+                            }
+                          }
+                        ]
+                      },
+                      "blur": 0.2
+                    }
+                  ],
+                  "background": {
+                    "color": "#ffcc00",
+                    "padding": "0.1 0.2",
+                    "radius": 0.2,
+                    "border": {
+                      "width": 0.05,
+                      "color": "#000000"
+                    }
+                  }
+                }
+              },
+              {
+                "text": " quiet",
+                "style": {
+                  "shadows": []
+                }
+              }
+            ],
+            "style": {
+              "shadows": [
+                {
+                  "color": "#000000",
+                  "offset": {
+                    "x": 0.05,
+                    "y": 0.05
+                  }
+                }
+              ]
+            }
+          }
+        }
+      ],
+      "timeline": {
+        "tracks": []
+      }
+    }
+  },
+  {
+    "name": "text-run-box-and-background-color-refused",
+    "valid": false,
+    "rejected_by": "model",
+    "problems": [
+      "source title has text run 1 with a style out of range"
+    ],
+    "error": "source title has text run 1 with a style out of range",
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "title",
+          "kind": "generated",
+          "locator": "",
+          "generator": {
+            "type": "text",
+            "text": [
+              {
+                "text": "a"
+              },
+              {
+                "text": "b",
+                "style": {
+                  "background_color": "#000000",
+                  "background": {
+                    "color": "#000000",
+                    "padding": 0.1
+                  }
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "timeline": {
+        "tracks": []
+      }
+    }
+  },
+  {
+    "name": "text-run-box-block-extent-refused",
+    "valid": false,
+    "rejected_by": "model",
+    "problems": [
+      "source title has text run 1 with a style out of range"
+    ],
+    "error": "source title has text run 1 with a style out of range",
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "title",
+          "kind": "generated",
+          "locator": "",
+          "generator": {
+            "type": "text",
+            "text": [
+              {
+                "text": "a"
+              },
+              {
+                "text": "b",
+                "style": {
+                  "background": {
+                    "color": "#000000",
+                    "padding": 0.1,
+                    "extent": "block"
+                  }
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "timeline": {
+        "tracks": []
+      }
+    }
+  },
+  {
+    "name": "text-run-shadow-lists-over-the-limit-refused",
+    "valid": false,
+    "rejected_by": "model",
+    "problems": [
+      "source title has text run 4 with a style out of range"
+    ],
+    "error": "source title has text run 4 with a style out of range",
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "title",
+          "kind": "generated",
+          "locator": "",
+          "generator": {
+            "type": "text",
+            "text": [
+              {
+                "text": "a",
+                "style": {
+                  "shadows": [
+                    {
+                      "color": "#000000",
+                      "offset": {
+                        "x": 0.0,
+                        "y": 0.05
+                      }
+                    }
+                  ]
+                }
+              },
+              {
+                "text": "a",
+                "style": {
+                  "shadows": [
+                    {
+                      "color": "#000000",
+                      "offset": {
+                        "x": 0.01,
+                        "y": 0.05
+                      }
+                    }
+                  ]
+                }
+              },
+              {
+                "text": "a",
+                "style": {
+                  "shadows": [
+                    {
+                      "color": "#000000",
+                      "offset": {
+                        "x": 0.02,
+                        "y": 0.05
+                      }
+                    }
+                  ]
+                }
+              },
+              {
+                "text": "a",
+                "style": {
+                  "shadows": [
+                    {
+                      "color": "#000000",
+                      "offset": {
+                        "x": 0.03,
+                        "y": 0.05
+                      }
+                    }
+                  ]
+                }
+              },
+              {
+                "text": "a",
+                "style": {
+                  "shadows": [
+                    {
+                      "color": "#000000",
+                      "offset": {
+                        "x": 0.04,
+                        "y": 0.05
+                      }
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "timeline": {
+        "tracks": []
+      }
+    }
+  },
+  {
+    "name": "text-box-bleed-ok",
+    "valid": true,
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "v1",
+          "kind": "video",
+          "locator": "a.mp4"
+        },
+        {
+          "id": "g1",
+          "kind": "generated",
+          "generator": {
+            "type": "text",
+            "text": "Boxed",
+            "style": {
+              "background": {
+                "color": {
+                  "type": "linear_gradient",
+                  "start": {
+                    "x": 0,
+                    "y": 0
+                  },
+                  "end": {
+                    "x": 0,
+                    "y": 1
+                  },
+                  "stops": [
+                    {
+                      "offset": 0,
+                      "color": "#00000000"
+                    },
+                    {
+                      "offset": 1,
+                      "color": "#000000c0"
+                    }
+                  ]
+                },
+                "padding": 0.2,
+                "extent": "block",
+                "bleed": {
+                  "left": true,
+                  "right": true,
+                  "bottom": true
+                }
+              }
+            }
+          }
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "T1",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "v1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              },
+              {
+                "id": "c2",
+                "source_id": "g1",
+                "timeline_range": {
+                  "start": 120000,
+                  "end": 240000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              }
+            ],
+            "transitions": []
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "text-box-bleed-revealed-refused",
+    "valid": false,
+    "rejected_by": "model",
+    "problems": [
+      "source g1 has an invalid generator"
+    ],
+    "error": "source g1 has an invalid generator",
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "v1",
+          "kind": "video",
+          "locator": "a.mp4"
+        },
+        {
+          "id": "g1",
+          "kind": "generated",
+          "generator": {
+            "type": "text",
+            "text": "Boxed",
+            "style": {
+              "background": {
+                "color": "#000000",
+                "extent": "revealed",
+                "bleed": {
+                  "top": true
+                }
+              }
+            }
+          }
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "T1",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "v1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              },
+              {
+                "id": "c2",
+                "source_id": "g1",
+                "timeline_range": {
+                  "start": 120000,
+                  "end": 240000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              }
+            ],
+            "transitions": []
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "text-run-box-bleed-refused",
+    "valid": false,
+    "rejected_by": "model",
+    "problems": [
+      "source title has text run 1 with a style out of range"
+    ],
+    "error": "source title has text run 1 with a style out of range",
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "title",
+          "kind": "generated",
+          "locator": "",
+          "generator": {
+            "type": "text",
+            "text": [
+              {
+                "text": "a"
+              },
+              {
+                "text": "b",
+                "style": {
+                  "background": {
+                    "color": "#000000",
+                    "padding": 0.1,
+                    "bleed": {
+                      "bottom": true
+                    }
+                  }
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "timeline": {
+        "tracks": []
+      }
+    }
+  },
+  {
+    "name": "text-box-follow-units-ok",
+    "valid": true,
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "v1",
+          "kind": "video",
+          "locator": "a.mp4"
+        },
+        {
+          "id": "g1",
+          "kind": "generated",
+          "generator": {
+            "type": "text",
+            "text": "Boxed",
+            "style": {
+              "background": {
+                "color": "#000000",
+                "padding": 0.1,
+                "follow": "units"
+              }
+            }
+          }
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "T1",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "v1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              },
+              {
+                "id": "c2",
+                "source_id": "g1",
+                "timeline_range": {
+                  "start": 120000,
+                  "end": 240000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              }
+            ],
+            "transitions": []
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "text-box-follow-units-block-grouped-ok",
+    "valid": true,
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "v1",
+          "kind": "video",
+          "locator": "a.mp4"
+        },
+        {
+          "id": "g1",
+          "kind": "generated",
+          "generator": {
+            "type": "text",
+            "text": "Boxed",
+            "style": {
+              "background": {
+                "color": "#000000",
+                "extent": "block",
+                "follow": "units"
+              },
+              "animator_grouping": "all"
+            }
+          }
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "T1",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "v1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              },
+              {
+                "id": "c2",
+                "source_id": "g1",
+                "timeline_range": {
+                  "start": 120000,
+                  "end": 240000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              }
+            ],
+            "transitions": []
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "text-box-follow-units-block-refused",
+    "valid": false,
+    "rejected_by": "model",
+    "problems": [
+      "source g1 has an invalid generator"
+    ],
+    "error": "source g1 has an invalid generator",
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "v1",
+          "kind": "video",
+          "locator": "a.mp4"
+        },
+        {
+          "id": "g1",
+          "kind": "generated",
+          "generator": {
+            "type": "text",
+            "text": "Boxed",
+            "style": {
+              "background": {
+                "color": "#000000",
+                "extent": "block",
+                "follow": "units"
+              }
+            }
+          }
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "T1",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "v1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              },
+              {
+                "id": "c2",
+                "source_id": "g1",
+                "timeline_range": {
+                  "start": 120000,
+                  "end": 240000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              }
+            ],
+            "transitions": []
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "text-box-follow-units-bleed-refused",
+    "valid": false,
+    "rejected_by": "model",
+    "problems": [
+      "source g1 has an invalid generator"
+    ],
+    "error": "source g1 has an invalid generator",
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "v1",
+          "kind": "video",
+          "locator": "a.mp4"
+        },
+        {
+          "id": "g1",
+          "kind": "generated",
+          "generator": {
+            "type": "text",
+            "text": "Boxed",
+            "style": {
+              "background": {
+                "color": "#000000",
+                "follow": "units",
+                "bleed": {
+                  "bottom": true
+                }
+              }
+            }
+          }
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "T1",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "v1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              },
+              {
+                "id": "c2",
+                "source_id": "g1",
+                "timeline_range": {
+                  "start": 120000,
+                  "end": 240000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              }
+            ],
+            "transitions": []
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "text-run-box-follow-units-refused",
+    "valid": false,
+    "rejected_by": "model",
+    "problems": [
+      "source title has text run 1 with a style out of range"
+    ],
+    "error": "source title has text run 1 with a style out of range",
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "title",
+          "kind": "generated",
+          "locator": "",
+          "generator": {
+            "type": "text",
+            "text": [
+              {
+                "text": "a"
+              },
+              {
+                "text": "b",
+                "style": {
+                  "background": {
+                    "color": "#000000",
+                    "padding": 0.1,
+                    "follow": "units"
+                  }
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "timeline": {
+        "tracks": []
+      }
+    }
+  },
+  {
+    "name": "layout-text-run-keyframed-shadow-refused",
+    "valid": false,
+    "rejected_by": "model",
+    "problems": [
+      "source card has an invalid layout: root.text has a run with a class, a time or a keyframed font scale"
+    ],
+    "error": "source card has an invalid layout: root.text has a run with a class, a time or a keyframed font scale",
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "card",
+          "kind": "generated",
+          "locator": "",
+          "generator": {
+            "type": "layout",
+            "root": {
+              "text": {
+                "mode": "constant",
+                "value": [
+                  {
+                    "text": "hi",
+                    "style": {
+                      "shadows": [
+                        {
+                          "color": {
+                            "mode": "keyframes",
+                            "keyframes": [
+                              {
+                                "time": 0,
+                                "value": "#000000",
+                                "interpolation": {
+                                  "type": "linear"
+                                }
+                              },
+                              {
+                                "time": 1000,
+                                "value": "#ffffff",
+                                "interpolation": {
+                                  "type": "linear"
+                                }
+                              }
+                            ]
+                          }
+                        }
+                      ]
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        }
+      ],
+      "timeline": {
+        "tracks": []
       }
     }
   },

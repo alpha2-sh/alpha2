@@ -255,3 +255,121 @@ pub(crate) fn paint(
     }
     pixel
 }
+
+/// The premultiplied box color over a pixel whose points in the unmoved boxes are `samples`:
+/// each the box it falls in, that point (its top-left corner) and its weight (the share of the
+/// piece's strip, opacity and reveal). Pieces of one box add up; across boxes it paints as
+/// [`paint`]: the fills by their largest coverage, then each border, hidden where another box's
+/// fill covers it.
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "coverage in [0, 1] scales to a byte"
+)]
+pub(crate) fn paint_pieces(
+    background: &TextBackground,
+    boxes: &[LineBox],
+    gradients: &[PreparedGradient<'_>],
+    samples: &[(usize, [f32; 2], f32)],
+) -> [u32; 4] {
+    struct Sum {
+        line: usize,
+        fill: f32,
+        border: f32,
+        point: [f32; 2],
+        best: f32,
+    }
+    let mut sums = Vec::<Sum>::with_capacity(samples.len());
+    for &(line, point, weight) in samples {
+        let Some(shape) = boxes.get(line) else {
+            continue;
+        };
+        let fill = shape.cover(point, 0.0) * weight;
+        let border = background.border.as_ref().map_or(0.0, |border| {
+            shape.border(point, border.width, border.dash.as_ref()) * weight
+        });
+        match sums.iter_mut().find(|sum| sum.line == line) {
+            Some(sum) => {
+                sum.fill += fill;
+                sum.border += border;
+                if fill > sum.best {
+                    (sum.best, sum.point) = (fill, point);
+                }
+            }
+            None => sums.push(Sum {
+                line,
+                fill,
+                border,
+                point,
+                best: fill,
+            }),
+        }
+    }
+    for sum in &mut sums {
+        sum.fill = sum.fill.min(1.0);
+        sum.border = sum.border.min(1.0);
+    }
+    let fill = sums.iter().map(|sum| sum.fill).fold(0.0_f32, f32::max);
+    let painting = sums
+        .iter()
+        .filter(|sum| sum.fill > 0.0)
+        .max_by(|a, b| a.fill.total_cmp(&b.fill));
+    let color = match painting.and_then(|sum| Some((sum, gradients.get(sum.line)?))) {
+        Some((sum, gradient)) => {
+            let shape = &boxes[sum.line];
+            gradient.rgba8_at([
+                sum.point[0] + 0.5 - shape.left,
+                sum.point[1] + 0.5 - shape.top,
+            ])
+        }
+        None => background.color,
+    };
+    let mut pixel = premultiplied(color, (fill * 255.0).round() as u8);
+    if let Some(border) = &background.border {
+        let mut line = 0.0_f32;
+        for (index, sum) in sums.iter().enumerate() {
+            let others = sums
+                .iter()
+                .enumerate()
+                .filter(|(other, _)| *other != index)
+                .map(|(_, other)| other.fill)
+                .fold(0.0_f32, f32::max);
+            line = line.max(sum.border * (1.0 - others));
+        }
+        if line > 0.0 {
+            pixel = over(
+                premultiplied(border.color, (line * 255.0).round() as u8),
+                pixel,
+            );
+        }
+    }
+    pixel
+}
+
+/// `boxes` (`[left, top, right, bottom]`) with every two that overlap once their `bleed` edges
+/// (top first, clockwise) run on replaced by the one box over both, until none overlap.
+pub(crate) fn merged(mut boxes: Vec<[f32; 4]>, bleed: [bool; 4]) -> Vec<[f32; 4]> {
+    let [top, right, bottom, left] = bleed;
+    let (across, down) = (left || right, top || bottom);
+    let overlap = |a: [f32; 4], b: [f32; 4]| {
+        (across || (a[0] < b[2] && b[0] < a[2])) && (down || (a[1] < b[3] && b[1] < a[3]))
+    };
+    let mut at = 0;
+    while at < boxes.len() {
+        match (at + 1..boxes.len()).find(|&other| overlap(boxes[at], boxes[other])) {
+            Some(other) => {
+                let [left, top, right, bottom] = boxes.remove(other);
+                let held = &mut boxes[at];
+                *held = [
+                    held[0].min(left),
+                    held[1].min(top),
+                    held[2].max(right),
+                    held[3].max(bottom),
+                ];
+                at = 0;
+            }
+            None => at += 1,
+        }
+    }
+    boxes
+}

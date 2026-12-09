@@ -301,6 +301,8 @@ fn fixture_requests_match_the_pinned_rasters() {
                     .get("strokes")
                     .map_or_else(|| pinned.strokes.clone(), strokes),
                 background_color: run.get("backgroundColor").map(rgba),
+                background: None,
+                caster: 0,
                 underline: run["underline"].as_bool().unwrap_or(false),
                 line_through: run["lineThrough"].as_bool().unwrap_or(false),
             });
@@ -1954,7 +1956,7 @@ fn the_background_is_every_line_box_byte_for_byte() {
                 width,
                 [margin, margin],
                 &line_boxes,
-                &[],
+                (&[], &[], &[]),
                 &[],
                 &[],
                 &RequestLook::of(&request, [90.0, advance * 5.0]),

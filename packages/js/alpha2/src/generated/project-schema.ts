@@ -377,6 +377,9 @@ export const MAX_TEXT_POSITION = 1024;
 /** Mirrors `alpha2_model::MAX_TEXT_RUNS`. */
 export const MAX_TEXT_RUNS = 512;
 
+/** Mirrors `alpha2_model::MAX_TEXT_RUN_SHADOW_LISTS`. */
+export const MAX_TEXT_RUN_SHADOW_LISTS = 4;
+
 /** Mirrors `alpha2_model::MAX_TEXT_SHADOWS`. */
 export const MAX_TEXT_SHADOWS = 4;
 
@@ -789,6 +792,12 @@ export const TEXT_BOX_EXTENT_VALUES: readonly TextBoxExtent[] = [
   "line",
   "revealed",
   "block",
+];
+
+/** Every {@link TextBoxFollow}, in the model's order. */
+export const TEXT_BOX_FOLLOW_VALUES: readonly TextBoxFollow[] = [
+  "layout",
+  "units",
 ];
 
 /** Every {@link TextUnit}, in the model's order. */
@@ -5082,6 +5091,12 @@ export interface TextAnimatorProperties {
  */
 export interface TextBackground {
   /**
+   * Edges of every box that run on to the edge of the text's frame: the canvas for a caption,
+   * the generator's picture for a text generator. With a gradient paint this is a shade behind
+   * the text. Only with `extent` `line` or `block`. Default none.
+   */
+  readonly bleed?: TextBoxBleed;
+  /**
    * A line inside the box's edge, as a CSS border. `None` draws none.
    */
   readonly border?: TextBoxBorder | null;
@@ -5094,6 +5109,10 @@ export interface TextBackground {
    * Which part of each line the box spans.
    */
   readonly extent?: TextBoxExtent;
+  /**
+   * What the boxes move with. Default `layout`.
+   */
+  readonly follow?: TextBoxFollow;
   /**
    * The smallest box, as fractions of the font size, width and height each in `[0, 32]`, as
    * CSS `min-width` and `min-height`: a smaller padded box grows evenly about its centre.
@@ -5120,6 +5139,37 @@ export interface TextBackground {
 }
 
 /**
+ * Which edges of a text box run on to the edge of the text's frame (`TextBackground::bleed`).
+ * A bleeding edge takes no radius and no border: they lie past the frame.
+ */
+export interface TextBoxBleed {
+  /**
+   * The bottom edge.
+   *
+   * @defaultValue `false`
+   */
+  readonly bottom?: boolean;
+  /**
+   * The left edge.
+   *
+   * @defaultValue `false`
+   */
+  readonly left?: boolean;
+  /**
+   * The right edge.
+   *
+   * @defaultValue `false`
+   */
+  readonly right?: boolean;
+  /**
+   * The top edge.
+   *
+   * @defaultValue `false`
+   */
+  readonly top?: boolean;
+}
+
+/**
  * The border of a text box, drawn inside the box's edge.
  */
 export interface TextBoxBorder {
@@ -5142,6 +5192,11 @@ export interface TextBoxBorder {
  * characters.
  */
 export type TextBoxExtent = "line" | "revealed" | "block";
+
+/**
+ * What a text's boxes move with (`TextBackground::follow`).
+ */
+export type TextBoxFollow = "layout" | "units";
 
 /**
  * A text: one string, or runs whose texts joined are the text.
@@ -5292,6 +5347,14 @@ export interface TextRun {
  */
 export interface TextRunStyle {
   /**
+   * A box behind the run on each line over its advances and em box, padded, moved, rounded,
+   * bordered and painted as a text style's `background`, lengths in fractions of the run's
+   * size, as CSS paints an inline box's background, padding and border. Its `extent` is
+   * `line`, it does not bleed and it follows the layout; not with `background_color`. It
+   * moves nothing: padding paints over neighbours.
+   */
+  readonly background?: TextBackground | null;
+  /**
    * A box behind the run on each line, its advances wide and its em box tall, as CSS
    * `background-color` paints an inline box.
    */
@@ -5331,6 +5394,14 @@ export interface TextRunStyle {
    * See `TextStyle::line_through`.
    */
   readonly line_through?: boolean | null;
+  /**
+   * Shadows of the run's glyphs in place of the text's, as CSS `text-shadow` set on an
+   * inline box, lengths in fractions of the run's size; empty casts none. At most
+   * `MAX_TEXT_SHADOWS`; a text's runs set at most
+   * `MAX_TEXT_RUN_SHADOW_LISTS` distinct lists, a list counted once per distinct
+   * `font_scale`. Every shadow lies beneath every glyph.
+   */
+  readonly shadows?: readonly TextShadow[] | null;
   /**
    * The run's bands, as a text style's `strokes`, widths in fractions of the run's size.
    */

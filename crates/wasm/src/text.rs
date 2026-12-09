@@ -189,6 +189,10 @@ struct RunWire {
     #[serde(default)]
     background_color: Option<[u8; 4]>,
     #[serde(default)]
+    background: Option<BackgroundWire>,
+    #[serde(default)]
+    caster: u8,
+    #[serde(default)]
     underline: Option<bool>,
     #[serde(default)]
     line_through: Option<bool>,
@@ -205,6 +209,8 @@ impl RunWire {
             && self.fill.is_none()
             && self.strokes.is_none()
             && self.background_color.is_none()
+            && self.background.is_none()
+            && self.caster == 0
             && self.underline.is_none()
             && self.line_through.is_none()
     }
@@ -353,9 +359,9 @@ impl FillWire {
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct BackgroundWire {
-    color: [u8; 4],
+    color: FillWire,
     padding: PaddingWire,
     #[serde(default)]
     radius: f32,
@@ -363,6 +369,32 @@ struct BackgroundWire {
     border: Option<BorderWire>,
     #[serde(default)]
     extent: ExtentWire,
+    #[serde(default)]
+    offset: [f32; 2],
+    #[serde(default)]
+    min_size: [f32; 2],
+    #[serde(default)]
+    bleed: BleedWire,
+    #[serde(default)]
+    follow: FollowWire,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum FollowWire {
+    #[default]
+    Layout,
+    Units,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+#[expect(clippy::struct_excessive_bools, reason = "one flag per box edge")]
+struct BleedWire {
+    left: bool,
+    right: bool,
+    top: bool,
+    bottom: bool,
 }
 
 #[derive(Default, Deserialize)]
@@ -378,7 +410,7 @@ enum ExtentWire {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct HighlightWire {
-    color: [u8; 4],
+    color: FillWire,
     padding: PaddingWire,
     #[serde(default)]
     radius: f32,
@@ -426,20 +458,37 @@ impl BackgroundWire {
                 ExtentWire::Revealed => alpha2_text::BoxExtent::Revealed,
                 ExtentWire::Block => alpha2_text::BoxExtent::Block,
             },
+            offset: self.offset,
+            min_size: self.min_size,
+            bleed: [
+                self.bleed.top,
+                self.bleed.right,
+                self.bleed.bottom,
+                self.bleed.left,
+            ],
+            follow: match self.follow {
+                FollowWire::Layout => alpha2_text::BoxFollow::Layout,
+                FollowWire::Units => alpha2_text::BoxFollow::Units,
+            },
             ..box_look(self.color, self.padding, self.radius, self.border)
         }
     }
 }
 
-/// A box of `color`, `padding`, `radius` and `border` over each line.
+/// A box of `paint`, `padding`, `radius` and `border` over each line.
 fn box_look(
-    color: [u8; 4],
+    paint: FillWire,
     padding: PaddingWire,
     radius: f32,
     border: Option<BorderWire>,
 ) -> alpha2_text::TextBackground {
+    let (color, gradient) = match paint.into_fill() {
+        TextFill::Solid(color) => (color, None),
+        TextFill::Gradient(gradient) => ([0; 4], Some(gradient)),
+    };
     alpha2_text::TextBackground {
         color,
+        gradient,
         padding: match padding {
             PaddingWire::All(padding) => [padding; 4],
             PaddingWire::Sides(sides) => sides,
@@ -593,6 +642,8 @@ impl TextRequestWire {
                     .map_or_else(|| request.fill.clone(), FillWire::into_fill),
                 strokes: run.strokes.map_or_else(|| request.strokes.clone(), strokes),
                 background_color: run.background_color,
+                background: run.background.map(BackgroundWire::into_background),
+                caster: run.caster,
                 underline: run.underline.unwrap_or(false),
                 line_through: run.line_through.unwrap_or(false),
             });
@@ -684,7 +735,7 @@ mod web {
     use alpha2_layout::json::{MeasureError, measure_layout_json, measure_text_json};
     use alpha2_text::TextRasterizer;
     use wasm_bindgen::prelude::*;
-    use web_sys::js_sys::Uint8Array;
+    use web_sys::js_sys::{Float32Array, Uint8Array};
 
     use crate::web::{invalid_input, typed_error};
 
@@ -733,6 +784,41 @@ mod web {
                 .as_ref()
                 .and_then(|raster| raster.background.as_deref())
                 .map_or_else(|| Uint8Array::new_with_length(0), Uint8Array::from)
+        }
+
+        /// How many caster planes the text has ([`TextRasterResult::casters`]); 0 after
+        /// `takePixels`.
+        #[wasm_bindgen(getter, js_name = casterCount)]
+        pub fn caster_count(&self) -> usize {
+            self.raster
+                .as_ref()
+                .map_or(0, |raster| raster.casters.len())
+        }
+
+        /// Copies out caster plane `index`, packed like the pixels. Empty past the last, or after
+        /// `takePixels`.
+        #[wasm_bindgen(js_name = takeCaster)]
+        pub fn take_caster(&self, index: usize) -> Uint8Array {
+            self.raster
+                .as_ref()
+                .and_then(|raster| raster.casters.get(index))
+                .map_or_else(
+                    || Uint8Array::new_with_length(0),
+                    |plane| Uint8Array::from(plane.as_slice()),
+                )
+        }
+
+        /// When the background bleeds, its boxes as `[left, top, right, bottom]` in pixels of the
+        /// texture, four numbers a box ([`TextRasterResult::bleed`]): left out of the pixels for
+        /// the page to draw beneath them, each bleeding edge run on to its frame. Empty
+        /// otherwise, and after `takePixels`.
+        #[wasm_bindgen(getter)]
+        pub fn bleed(&self) -> Float32Array {
+            let boxes = self
+                .raster
+                .as_ref()
+                .map_or(&[][..], |raster| raster.bleed.as_slice());
+            Float32Array::from(boxes.as_flattened())
         }
 
         /// Copies out the pixels as tightly packed premultiplied RGBA8 rows and releases them and

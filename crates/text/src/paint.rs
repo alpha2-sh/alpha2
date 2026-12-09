@@ -51,9 +51,18 @@ pub(crate) fn decoration_metrics(face: &rustybuzz::ttf_parser::Face<'_>) -> [Lin
     ]
 }
 
+/// A fragment of a run with a box look: the look's index and its em box, `[left, right, top,
+/// bottom]`, before padding.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub(crate) struct RunFragment {
+    pub(crate) look: u16,
+    pub(crate) rect: [f32; 4],
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct LinePaint {
     pub(crate) boxes: Vec<RunBox>,
+    pub(crate) fragments: Vec<RunFragment>,
     pub(crate) decorations: Vec<DecorationBox>,
 }
 
@@ -102,6 +111,12 @@ impl LinePaint {
                     right,
                     bottom: baseline + 0.2 * size,
                     color,
+                });
+            }
+            if let (Some(_), Some((left, right))) = (&paint.run_box, behind) {
+                self.fragments.push(RunFragment {
+                    look,
+                    rect: [left, right, baseline - 0.8 * size, baseline + 0.2 * size],
                 });
             }
             if !paint.underline && !paint.line_through {
