@@ -22,12 +22,12 @@ import {
   START_SAMPLES,
 } from "./harness.mjs";
 
-export function runUnavailable(harness) {
+export async function runUnavailable(harness) {
   const { check, runExport, scratch, serve } = harness;
   const reported = harness.capabilities().capabilities;
   const gpu = reported?.encode?.gpuOutputPath;
   const unavailable = unavailableCapabilityProblem(gpu);
-  check("the host reports no GPU-resident output path, and why", () => {
+  await check("the host reports no GPU-resident output path, and why", () => {
     if (unavailable) throw new Error(unavailable);
     process.stdout.write(`  reason: ${gpu.reason}\n`);
   });
@@ -41,28 +41,31 @@ export function runUnavailable(harness) {
   const projectPath = join(scratch, "project.json");
   writeFileSync(projectPath, JSON.stringify(exportFixture(), null, 1));
 
-  check("an auto export completes on the readback path and says why", () => {
-    const output = join(scratch, "auto.mp4");
-    const exported = runExport({
-      project: projectPath,
-      assets: ["--asset", `video-source=${source}`],
-      output,
-      extra: ["--input-policy", "auto"],
-    });
-    const problem = readbackFallbackProblem(
-      { ...exported, outputExists: existsSync(output) },
-      FRAMES,
-    );
-    if (problem) {
-      throw new Error(`${problem}: ${exported.stderr.slice(-1000)}`);
-    }
-    process.stdout.write(
-      `  gpuOutputPathUnavailable: ${exported.result.gpuOutputPathUnavailable}\n`,
-    );
-  });
+  await check(
+    "an auto export completes on the readback path and says why",
+    () => {
+      const output = join(scratch, "auto.mp4");
+      const exported = runExport({
+        project: projectPath,
+        assets: ["--asset", `video-source=${source}`],
+        output,
+        extra: ["--input-policy", "auto"],
+      });
+      const problem = readbackFallbackProblem(
+        { ...exported, outputExists: existsSync(output) },
+        FRAMES,
+      );
+      if (problem) {
+        throw new Error(`${problem}: ${exported.stderr.slice(-1000)}`);
+      }
+      process.stdout.write(
+        `  gpuOutputPathUnavailable: ${exported.result.gpuOutputPathUnavailable}\n`,
+      );
+    },
+  );
 
   // The CLI prints only the message; the protocol carries the code.
-  check(
+  await check(
     "a gpu-required export fails GPU_OUTPUT_UNAVAILABLE before any output exists",
     () => {
       const output = join(scratch, "required.mp4");
@@ -88,25 +91,28 @@ export function runUnavailable(harness) {
   );
 
   // The start-up probe is bounded by the GPU wait timeout; compare against starts without it.
-  check("the GPU encode probe keeps the host's start within its bound", () => {
-    const timeoutMs = gpuWaitTimeoutMs(process.env.ALPHA2_GPU_TIMEOUT_MS);
-    const probed = [];
-    const baseline = [];
-    for (let sample = 0; sample < START_SAMPLES; sample += 1) {
-      probed.push(serve(capabilitiesRequest()).ms);
-      baseline.push(
-        serve(capabilitiesRequest(), { ALPHA2_GPU_ENCODE: "0" }).ms,
+  await check(
+    "the GPU encode probe keeps the host's start within its bound",
+    () => {
+      const timeoutMs = gpuWaitTimeoutMs(process.env.ALPHA2_GPU_TIMEOUT_MS);
+      const probed = [];
+      const baseline = [];
+      for (let sample = 0; sample < START_SAMPLES; sample += 1) {
+        probed.push(serve(capabilitiesRequest()).ms);
+        baseline.push(
+          serve(capabilitiesRequest(), { ALPHA2_GPU_ENCODE: "0" }).ms,
+        );
+      }
+      const probedMs = Math.max(...probed);
+      const baselineMs = Math.min(...baseline);
+      const problem = startupProblem({ probedMs, baselineMs, timeoutMs });
+      if (problem) throw new Error(problem);
+      process.stdout.write(
+        `  start: at most ${Math.round(probedMs)} ms with the probe, ${Math.round(baselineMs)} ms ` +
+          `without it; bound ${timeoutMs} ms + ${STARTUP_SLACK_MS} ms\n`,
       );
-    }
-    const probedMs = Math.max(...probed);
-    const baselineMs = Math.min(...baseline);
-    const problem = startupProblem({ probedMs, baselineMs, timeoutMs });
-    if (problem) throw new Error(problem);
-    process.stdout.write(
-      `  start: at most ${Math.round(probedMs)} ms with the probe, ${Math.round(baselineMs)} ms ` +
-        `without it; bound ${timeoutMs} ms + ${STARTUP_SLACK_MS} ms\n`,
-    );
-  });
+    },
+  );
 
   process.stdout.write(
     harness.failures === 0

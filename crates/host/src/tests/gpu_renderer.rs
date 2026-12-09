@@ -157,7 +157,7 @@ fn a_pinned_software_adapter_renders_under_gpu() {
 #[test]
 fn results_on_the_cpu_name_no_software_adapter() {
     let _gpu = gpu_test_lock();
-    let host = crate::create_host_with(
+    let host = create_host_with(
         VideoDecodePolicy::Software,
         crate::config::RendererPolicy::Cpu,
     )

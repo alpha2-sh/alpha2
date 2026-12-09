@@ -414,6 +414,7 @@ fn text_exports_with_the_requested_fonts() {
 
 #[test]
 fn a_font_collection_registers_every_face() {
+    let _gpu = gpu_test_lock();
     let mut host = create_host(VideoDecodePolicy::Software).expect("host");
     let files = host
         .set_fonts(&[
@@ -1075,7 +1076,7 @@ fn export_generated(
         "videoQuality": "very-high",
         "output": output
     });
-    let mut host = crate::create_host_with(VideoDecodePolicy::Software, renderer)?;
+    let mut host = create_host_with(VideoDecodePolicy::Software, renderer)?;
     host.handle(
         parse_request(&request.to_string()).expect("request"),
         &mut |_| Ok(()),
@@ -1187,8 +1188,7 @@ fn a_ten_bit_rgb_source_exports_its_colour_on_both_renderers() {
             "videoQuality": "very-high",
             "output": output
         });
-        let mut host =
-            crate::create_host_with(VideoDecodePolicy::Software, renderer).expect("host");
+        let mut host = create_host_with(VideoDecodePolicy::Software, renderer).expect("host");
         host.handle(
             parse_request(&request.to_string()).expect("request"),
             &mut |_| Ok(()),

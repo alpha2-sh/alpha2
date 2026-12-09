@@ -142,8 +142,7 @@ fn a_still_is_the_engines_frame_at_the_grid_time_that_holds_it() {
         crate::config::RendererPolicy::Gpu,
         crate::config::RendererPolicy::Cpu,
     ] {
-        let mut host =
-            crate::create_host_with(VideoDecodePolicy::Software, renderer).expect("host");
+        let mut host = create_host_with(VideoDecodePolicy::Software, renderer).expect("host");
         let directory = scratch_directory(&format!("stills-{renderer:?}"));
         let paths = (0..times.len())
             .map(|index| directory.join(format!("{index}.png")))
