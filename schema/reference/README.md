@@ -9,6 +9,10 @@ codes, written to be read by a person or a model. It is generated from the files
 The JSON Schemas are the contract. This reference is documentation: its wording, its tables and how
 it is split into files may change in any release. The lookup rule below does not.
 
+Looks built from several effects, nodes and keyframes (a colour grade, skin smoothing inside face
+ellipses, wipes, pushes and slides, text staggers and more) are written out as whole projects in
+the repository's `docs/recipes.md`.
+
 ## Files
 
 - `index.md`: every group and its definitions, one line each.

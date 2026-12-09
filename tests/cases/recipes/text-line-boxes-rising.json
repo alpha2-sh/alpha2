@@ -1,0 +1,151 @@
+{
+  "schema_version": 1,
+  "id": "text-line-boxes-rising",
+  "name": "Recipe: lines rising in one after another, each carrying its box",
+  "settings": {
+    "width": 320,
+    "height": 180,
+    "frame_rate": {
+      "num": 30,
+      "den": 1
+    },
+    "sample_rate": 48000
+  },
+  "sources": [
+    {
+      "id": "backdrop",
+      "kind": "generated",
+      "generator": {
+        "type": "fill",
+        "paint": "#1c2440"
+      }
+    },
+    {
+      "id": "title",
+      "kind": "generated",
+      "generator": {
+        "type": "text",
+        "text": "Lines rise in\nand bring\ntheir boxes",
+        "style": {
+          "font_family": "Alpha2 Fixture",
+          "font_size": 0.1,
+          "position": {
+            "x": 0.5,
+            "y": 0.5
+          },
+          "anchor": {
+            "x": 0.5,
+            "y": 0.5
+          },
+          "fill": "#ffffff",
+          "max_width": 0.95,
+          "line_height": 1.5,
+          "background": {
+            "color": "#d02860",
+            "padding": "0.1 0.25",
+            "follow": "units"
+          },
+          "animators": [
+            {
+              "selector": {
+                "type": "range",
+                "based_on": "lines",
+                "units": "index",
+                "start": {
+                  "mode": "constant",
+                  "value": 0.0
+                },
+                "end": {
+                  "mode": "constant",
+                  "value": 1.0
+                },
+                "offset": {
+                  "mode": "keyframes",
+                  "keyframes": [
+                    {
+                      "time": 0,
+                      "value": -0.5,
+                      "interpolation": {
+                        "type": "linear"
+                      }
+                    },
+                    {
+                      "time": 180000,
+                      "value": 3.5,
+                      "interpolation": {
+                        "type": "linear"
+                      }
+                    }
+                  ]
+                },
+                "shape": "ramp_up",
+                "easing": {
+                  "type": "cubic_bezier",
+                  "x1": 0.42,
+                  "y1": 0.0,
+                  "x2": 0.58,
+                  "y2": 1.0
+                }
+              },
+              "properties": {
+                "opacity": {
+                  "mode": "constant",
+                  "value": 0.0
+                },
+                "offset": {
+                  "mode": "constant",
+                  "value": {
+                    "x": 0.0,
+                    "y": 0.8
+                  }
+                }
+              }
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "timeline": {
+    "tracks": [
+      {
+        "id": "back",
+        "name": "Back",
+        "kind": "video",
+        "clips": [
+          {
+            "id": "backdrop",
+            "source_id": "backdrop",
+            "timeline_range": {
+              "start": 0,
+              "end": 240000
+            },
+            "source_range": {
+              "start": 0,
+              "end": 240000
+            }
+          }
+        ]
+      },
+      {
+        "id": "titles",
+        "name": "Titles",
+        "kind": "video",
+        "clips": [
+          {
+            "id": "title",
+            "source_id": "title",
+            "timeline_range": {
+              "start": 0,
+              "end": 240000
+            },
+            "source_range": {
+              "start": 0,
+              "end": 240000
+            }
+          }
+        ]
+      }
+    ]
+  }
+}

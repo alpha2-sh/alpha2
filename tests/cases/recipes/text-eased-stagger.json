@@ -1,0 +1,144 @@
+{
+  "schema_version": 1,
+  "id": "text-eased-stagger",
+  "name": "Recipe: letters rising in one after another, each eased with a settle",
+  "settings": {
+    "width": 320,
+    "height": 180,
+    "frame_rate": {
+      "num": 30,
+      "den": 1
+    },
+    "sample_rate": 48000
+  },
+  "sources": [
+    {
+      "id": "backdrop",
+      "kind": "generated",
+      "generator": {
+        "type": "fill",
+        "paint": "#1c2440"
+      }
+    },
+    {
+      "id": "title",
+      "kind": "generated",
+      "generator": {
+        "type": "text",
+        "text": "Every letter settles",
+        "style": {
+          "font_family": "Alpha2 Fixture",
+          "font_size": 0.14,
+          "position": {
+            "x": 0.5,
+            "y": 0.5
+          },
+          "anchor": {
+            "x": 0.5,
+            "y": 0.5
+          },
+          "fill": "#ffffff",
+          "max_width": 0.95,
+          "animators": [
+            {
+              "selector": {
+                "type": "range",
+                "units": "index",
+                "start": {
+                  "mode": "constant",
+                  "value": 0.0
+                },
+                "end": {
+                  "mode": "constant",
+                  "value": 4.0
+                },
+                "offset": {
+                  "mode": "keyframes",
+                  "keyframes": [
+                    {
+                      "time": 0,
+                      "value": -3.5,
+                      "interpolation": {
+                        "type": "linear"
+                      }
+                    },
+                    {
+                      "time": 240000,
+                      "value": 21.5,
+                      "interpolation": {
+                        "type": "linear"
+                      }
+                    }
+                  ]
+                },
+                "shape": "ramp_up",
+                "easing": {
+                  "type": "cubic_bezier",
+                  "x1": 0.36,
+                  "y1": 0.0,
+                  "x2": 0.66,
+                  "y2": -0.56
+                }
+              },
+              "properties": {
+                "opacity": {
+                  "mode": "constant",
+                  "value": 0.0
+                },
+                "offset": {
+                  "mode": "constant",
+                  "value": {
+                    "x": 0.0,
+                    "y": 0.6
+                  }
+                }
+              }
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "timeline": {
+    "tracks": [
+      {
+        "id": "back",
+        "name": "Back",
+        "kind": "video",
+        "clips": [
+          {
+            "id": "backdrop",
+            "source_id": "backdrop",
+            "timeline_range": {
+              "start": 0,
+              "end": 240000
+            },
+            "source_range": {
+              "start": 0,
+              "end": 240000
+            }
+          }
+        ]
+      },
+      {
+        "id": "titles",
+        "name": "Titles",
+        "kind": "video",
+        "clips": [
+          {
+            "id": "title",
+            "source_id": "title",
+            "timeline_range": {
+              "start": 0,
+              "end": 240000
+            },
+            "source_range": {
+              "start": 0,
+              "end": 240000
+            }
+          }
+        ]
+      }
+    ]
+  }
+}
