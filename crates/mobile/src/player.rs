@@ -181,7 +181,10 @@ enum Command {
         width: u32,
         height: u32,
     },
-    Detach(SyncSender<()>),
+    Detach {
+        ack: SyncSender<()>,
+        generation: u64,
+    },
     Resize {
         width: u32,
         height: u32,
@@ -211,7 +214,7 @@ fn check_scale(scale: f32) -> Result<(), Alpha2Error> {
 
 fn coalesce(commands: Vec<Command>) -> Vec<Command> {
     let last = |kind: fn(&Command) -> bool| commands.iter().rposition(kind);
-    let last_detach = last(|command| matches!(command, Command::Detach(_)));
+    let last_detach = last(|command| matches!(command, Command::Detach { .. }));
     let last_seek = last(|command| matches!(command, Command::Seek { .. }));
     let last_resize = last(|command| matches!(command, Command::Resize { .. }));
     let last_update = last(|command| matches!(command, Command::Update(..)));
@@ -279,6 +282,7 @@ struct Shared {
     events: Notifier,
     /// Set when the player ends: work stops at its next check and no further command runs.
     stop: CancelToken,
+    detach: Mutex<Detach>,
     seeks: Mutex<Seeks>,
     exited: Mutex<bool>,
     exited_cv: Condvar,
@@ -286,17 +290,41 @@ struct Shared {
     test_surface: Mutex<Option<TestSurface>>,
 }
 
+#[derive(Default)]
+struct Detach {
+    token: CancelToken,
+    generation: u64,
+}
+
 impl Shared {
+    fn detach(&self) -> std::sync::MutexGuard<'_, Detach> {
+        self.detach.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     fn seeks(&self) -> std::sync::MutexGuard<'_, Seeks> {
         self.seeks.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn render_token(&self) -> CancelToken {
-        let token = self.seeks().token.clone();
+        let token = self.detach().token.clone();
         if self.stop.is_cancelled() {
             token.cancel();
         }
         token
+    }
+
+    fn cancel_for_detach(&self) -> u64 {
+        let mut detach = self.detach();
+        detach.token.cancel();
+        detach.generation += 1;
+        detach.generation
+    }
+
+    fn finish_detach(&self, generation: u64) {
+        let mut detach = self.detach();
+        if detach.generation == generation && !self.stop.is_cancelled() {
+            detach.token = CancelToken::default();
+        }
     }
 
     fn mark_exited(&self) {
@@ -442,13 +470,19 @@ impl Player {
     /// returning; call before the app's surface is destroyed (for example in Android
     /// `SurfaceHolder.Callback.surfaceDestroyed`).
     pub fn detach_window(&self) {
-        self.shared.seeks().stop_for_detach();
         let (tx, rx) = mpsc::sync_channel(1);
         let sent = {
             let commands = self.commands.lock().unwrap_or_else(PoisonError::into_inner);
-            commands
-                .as_ref()
-                .is_some_and(|sender| sender.send(Command::Detach(tx)).is_ok())
+            let generation = self.shared.cancel_for_detach();
+            self.shared.seeks().stop_for_detach();
+            commands.as_ref().is_some_and(|sender| {
+                sender
+                    .send(Command::Detach {
+                        ack: tx,
+                        generation,
+                    })
+                    .is_ok()
+            })
         };
         if sent {
             let _ = rx.recv_timeout(DETACH_WAIT);
@@ -568,6 +602,7 @@ impl Player {
     pub fn end(&self) {
         self.shared.events.end();
         self.shared.stop.cancel();
+        let _ = self.shared.cancel_for_detach();
         self.shared.seeks().stop_for_update();
         drop(
             self.commands
@@ -1548,7 +1583,7 @@ impl State {
                 }
                 None => self.attach(window, (width, height), session, shared),
             },
-            Command::Detach(ack) => {
+            Command::Detach { ack, generation } => {
                 self.release_surface();
                 if self.run.is_some() {
                     self.position = self.clock_time();
@@ -1561,6 +1596,7 @@ impl State {
                         position_ticks: self.position.ticks(),
                     });
                 }
+                shared.finish_detach(generation);
                 let _ = ack.try_send(());
             }
             Command::Resize { width, height } => match self.defer(session) {
@@ -2100,7 +2136,7 @@ mod tests {
             .iter()
             .map(|command| match command {
                 Command::Attach { width, .. } => format!("attach {width}"),
-                Command::Detach(_) => "detach".into(),
+                Command::Detach { .. } => "detach".into(),
                 Command::Resize { width, .. } => format!("resize {width}"),
                 Command::Seek { ticks, .. } => format!("seek {ticks}"),
                 Command::Update(showing, _) => format!("update {}", showing.revision),
@@ -2194,7 +2230,50 @@ mod tests {
 
     fn detach() -> (Command, Receiver<()>) {
         let (tx, rx) = mpsc::sync_channel(1);
-        (Command::Detach(tx), rx)
+        (
+            Command::Detach {
+                ack: tx,
+                generation: 0,
+            },
+            rx,
+        )
+    }
+
+    #[test]
+    fn update_does_not_cancel_render_token_but_detach_cancels_and_resets_it() {
+        let shared = Shared::default();
+        let playing = shared.render_token();
+        let update_token = shared.seeks().stop_for_update();
+        assert!(!playing.is_cancelled());
+        assert!(!update_token.is_cancelled());
+        let seek_number = shared.seeks().request(SECOND);
+        let seek_token = shared.seeks().token_for(seek_number, Some(SECOND));
+        assert!(!playing.is_cancelled());
+        assert!(update_token.is_cancelled());
+
+        let first = shared.cancel_for_detach();
+        shared.seeks().stop_for_detach();
+        assert!(playing.is_cancelled());
+        assert!(seek_token.is_cancelled());
+        assert!(shared.render_token().is_cancelled());
+
+        let second = shared.cancel_for_detach();
+        shared.finish_detach(first);
+        assert!(shared.render_token().is_cancelled());
+        shared.finish_detach(second);
+        assert!(!shared.render_token().is_cancelled());
+
+        let (player, _dropped) = player_with_surface(Duration::ZERO);
+        let in_flight = player.shared.render_token();
+        let in_flight_update = player.shared.seeks().stop_for_update();
+        assert!(!in_flight.is_cancelled());
+        assert!(!in_flight_update.is_cancelled());
+        player.detach_window();
+        assert!(in_flight.is_cancelled());
+        assert!(in_flight_update.is_cancelled());
+        assert!(!player.shared.render_token().is_cancelled());
+        player.end();
+        assert!(player.shared.render_token().is_cancelled());
     }
 
     #[test]

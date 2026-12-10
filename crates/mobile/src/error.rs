@@ -202,6 +202,7 @@ impl From<EncodeError> for Alpha2Error {
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     use std::path::Path;
 
     use alpha2_media::{GpuFault, OpenFailureKind, SourceFailure};
@@ -384,6 +385,7 @@ mod tests {
         ]);
     }
 
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     fn extract_quoted_after(line: &str, needle: &str) -> Option<String> {
         let rest = line.split_once(needle)?.1.trim_start();
         let rest = rest.strip_prefix('"')?;
@@ -391,6 +393,7 @@ mod tests {
         Some(rest[..end].to_owned())
     }
 
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     #[test]
     fn every_error_code_literal_in_mobile_source_exists_in_failure_classes() {
         let (_, allowed) = allowed_codes();
