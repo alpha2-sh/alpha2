@@ -197,6 +197,7 @@ fn a_wasm_plugin_records_the_bytes_the_rust_reader_pins() {
         .expect("recipe"),
     )
     .expect("json");
+    let serve_args = format!("--plugins native --plugin-root {}", dir.display());
     let mut serving = ServeChild::start(
         SERVE_CHILD,
         &[
@@ -204,7 +205,7 @@ fn a_wasm_plugin_records_the_bytes_the_rust_reader_pins() {
                 "ALPHA2_PLUGIN_CACHE",
                 dir.join("cache").to_str().expect("utf-8"),
             ),
-            ("ALPHA2_TEST_SERVE_ARGS", "--plugins native"),
+            ("ALPHA2_TEST_SERVE_ARGS", &serve_args),
         ],
     );
     for (id, plugin) in [
@@ -253,7 +254,10 @@ fn plugins_the_policy_or_the_pins_refuse_end_with_their_codes() {
     let (native_manifest, native_sha) = plugin_dir(&native_only, "digest", false, true);
     let both = scratch_directory("plugin-both");
     let (manifest, sha256) = plugin_dir(&both, "digest", true, true);
-    let mut serving = ServeChild::start(SERVE_CHILD, &[]);
+    let mut serving = ServeChild::start(
+        SERVE_CHILD,
+        &[("ALPHA2_TEST_SERVE_ARGS", "--plugin-root any")],
+    );
     let cases = [
         (
             "refused",
@@ -418,7 +422,7 @@ fn the_plugins_flag_decides_whether_plugins_and_native_code_run() {
     assert_eq!(off[0]["error"]["code"], "PLUGIN_REFUSED", "{}", off[0]);
 
     let default = run_with_flags(
-        "",
+        "--plugin-root any",
         &[
             (
                 "native-only",
@@ -437,8 +441,9 @@ fn the_plugins_flag_decides_whether_plugins_and_native_code_run() {
     );
     assert_eq!(ran_artifact(&default[1]), artifact_sha(&manifest, "wasm"));
 
+    let allowed_flags = format!("--plugins native --plugin-root {}", both.display());
     let allowed = run_with_flags_in(
-        "--plugins native",
+        &allowed_flags,
         &[(
             "ALPHA2_PLUGIN_CACHE",
             both.join("cache").to_str().expect("utf-8"),
@@ -497,16 +502,53 @@ fn local_manifests_and_origins_stay_where_the_operator_allows() {
     );
     assert_eq!(no_local[0]["error"]["code"], "PLUGIN_REFUSED");
 
-    // A reserved name that never resolves: a refusal here is not a failed connection.
     let remote = digest_request("remote", &manifest, &sha256, &json!({})).replace(
         &serde_json::to_string(&manifest).expect("json"),
         "\"https://plugins.invalid/manifest.json\"",
     );
-    let no_network = run_with_flags("--plugin-origins none", &[("remote", remote)]);
+    let no_network = run_with_flags("--plugin-origins none", &[("remote", remote.clone())]);
     assert_eq!(
         no_network[0]["error"]["code"], "PLUGIN_REFUSED",
         "{}",
         no_network[0]
+    );
+
+    let default_refused = run_with_flags(
+        "",
+        &[
+            (
+                "default-local",
+                digest_request("default-local", &manifest, &sha256, &json!({})),
+            ),
+            (
+                "default-remote",
+                remote.replace("\"remote\"", "\"default-remote\""),
+            ),
+        ],
+    );
+    assert_eq!(
+        default_refused[0]["error"]["code"], "PLUGIN_REFUSED",
+        "{}",
+        default_refused[0]
+    );
+    assert!(
+        default_refused[0]["error"]["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("--plugin-root")),
+        "{}",
+        default_refused[0]
+    );
+    assert_eq!(
+        default_refused[1]["error"]["code"], "PLUGIN_REFUSED",
+        "{}",
+        default_refused[1]
+    );
+    assert!(
+        default_refused[1]["error"]["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("--plugin-origins")),
+        "{}",
+        default_refused[1]
     );
 }
 
@@ -515,13 +557,11 @@ fn a_wasm_plugin_past_its_limits_fails_and_the_host_stays_ready() {
     let _gpu = gpu_test_lock();
     let dir = scratch_directory("plugin-limits");
     let (manifest, sha256) = plugin_dir(&dir, "scripted", true, false);
-    let mut serving = ServeChild::start(
-        SERVE_CHILD,
-        &[(
-            "ALPHA2_TEST_SERVE_ARGS",
-            "--plugin-call-timeout 300 --plugin-memory-limit 67108864",
-        )],
+    let serve_args = format!(
+        "--plugin-root {} --plugin-call-timeout 300 --plugin-memory-limit 67108864",
+        dir.display()
     );
+    let mut serving = ServeChild::start(SERVE_CHILD, &[("ALPHA2_TEST_SERVE_ARGS", &serve_args)]);
     for (id, params, code) in [
         ("spin", json!({ "spin_at": 1 }), "PLUGIN_LIMIT"),
         ("hog", json!({ "hog_at": 1 }), "PLUGIN_LIMIT"),
@@ -566,7 +606,8 @@ fn a_plugin_run_reports_its_stages_and_covered_span() {
     let _gpu = gpu_test_lock();
     let dir = scratch_directory("plugin-progress");
     let (manifest, sha256) = plugin_dir(&dir, "scripted", true, false);
-    let mut serving = ServeChild::start(SERVE_CHILD, &[]);
+    let serve_args = format!("--plugin-root {}", dir.display());
+    let mut serving = ServeChild::start(SERVE_CHILD, &[("ALPHA2_TEST_SERVE_ARGS", &serve_args)]);
     serving.write(&extract(
         "p",
         "alpha2.test.scripted",
@@ -615,10 +656,11 @@ fn a_cancel_stops_a_wasm_plugin_call_long_before_its_deadline() {
     let _gpu = gpu_test_lock();
     let dir = scratch_directory("plugin-cancel");
     let (manifest, sha256) = plugin_dir(&dir, "scripted", true, false);
-    let mut serving = ServeChild::start(
-        SERVE_CHILD,
-        &[("ALPHA2_TEST_SERVE_ARGS", "--plugin-call-timeout 300000")],
+    let serve_args = format!(
+        "--plugin-root {} --plugin-call-timeout 300000",
+        dir.display()
     );
+    let mut serving = ServeChild::start(SERVE_CHILD, &[("ALPHA2_TEST_SERVE_ARGS", &serve_args)]);
     serving.write(&extract(
         "spin",
         "alpha2.test.scripted",
@@ -669,7 +711,8 @@ fn a_manifest_naming_a_local_file_outside_its_directory_is_refused_unread() {
                                   "sha256": sha256_hex(b"a secret line"), "bytes": 13 }]);
     let text = serde_json::to_string_pretty(&named).expect("json");
     std::fs::write(&manifest, &text).expect("manifest");
-    let mut serving = ServeChild::start(SERVE_CHILD, &[]);
+    let serve_args = format!("--plugin-root {}", dir.display());
+    let mut serving = ServeChild::start(SERVE_CHILD, &[("ALPHA2_TEST_SERVE_ARGS", &serve_args)]);
     serving.write(&extract(
         "outside",
         "alpha2.test.scripted",
@@ -706,13 +749,11 @@ fn a_native_plugin_that_crashes_or_hangs_fails_its_request_and_the_host_serves_o
     let _gpu = gpu_test_lock();
     let dir = scratch_directory("plugin-isolated-faults");
     let (manifest, sha256) = plugin_dir(&dir, "scripted", false, true);
-    let mut serving = ServeChild::start(
-        SERVE_CHILD,
-        &[(
-            "ALPHA2_TEST_SERVE_ARGS",
-            "--plugins native --plugin-call-timeout 3000",
-        )],
+    let serve_args = format!(
+        "--plugins native --plugin-root {} --plugin-call-timeout 3000",
+        dir.display()
     );
+    let mut serving = ServeChild::start(SERVE_CHILD, &[("ALPHA2_TEST_SERVE_ARGS", &serve_args)]);
     for (id, params, code, detail) in [
         ("segv", json!({ "segv_at": 1 }), "PLUGIN_TRAPPED", None),
         ("abort", json!({ "abort_at": 1 }), "PLUGIN_TRAPPED", None),
@@ -755,10 +796,8 @@ fn a_cancel_stops_a_hung_native_call_in_its_worker() {
     let _gpu = gpu_test_lock();
     let dir = scratch_directory("plugin-isolated-cancel");
     let (manifest, sha256) = plugin_dir(&dir, "scripted", false, true);
-    let mut serving = ServeChild::start(
-        SERVE_CHILD,
-        &[("ALPHA2_TEST_SERVE_ARGS", "--plugins native")],
-    );
+    let serve_args = format!("--plugins native --plugin-root {}", dir.display());
+    let mut serving = ServeChild::start(SERVE_CHILD, &[("ALPHA2_TEST_SERVE_ARGS", &serve_args)]);
     serving.write(&scripted_native(
         "hang",
         &manifest,
@@ -796,14 +835,15 @@ fn a_native_call_in_its_worker_outlasts_the_request_stall_limit() {
     let _gpu = gpu_test_lock();
     let dir = scratch_directory("plugin-isolated-stall");
     let (manifest, sha256) = plugin_dir(&dir, "scripted", false, true);
+    let serve_args = format!(
+        "--plugins native --plugin-root {} --plugin-call-timeout 3000",
+        dir.display()
+    );
     let mut serving = ServeChild::start(
         SERVE_CHILD,
         &[
             ("ALPHA2_TEST_REQUEST_STALL_MS", "200"),
-            (
-                "ALPHA2_TEST_SERVE_ARGS",
-                "--plugins native --plugin-call-timeout 3000",
-            ),
+            ("ALPHA2_TEST_SERVE_ARGS", &serve_args),
         ],
     );
     let started = Instant::now();
@@ -837,13 +877,11 @@ fn a_native_plugin_in_process_still_runs_when_the_operator_asks() {
     let _gpu = gpu_test_lock();
     let dir = scratch_directory("plugin-in-process");
     let (manifest, sha256) = plugin_dir(&dir, "scripted", false, true);
-    let mut serving = ServeChild::start(
-        SERVE_CHILD,
-        &[(
-            "ALPHA2_TEST_SERVE_ARGS",
-            "--plugins native --plugin-isolation in-process",
-        )],
+    let serve_args = format!(
+        "--plugins native --plugin-root {} --plugin-isolation in-process",
+        dir.display()
     );
+    let mut serving = ServeChild::start(SERVE_CHILD, &[("ALPHA2_TEST_SERVE_ARGS", &serve_args)]);
     for (id, params, code) in [
         ("panic", json!({ "panic_at": 1 }), Some("PLUGIN_TRAPPED")),
         ("fail", json!({ "fail_at": 1 }), Some("EXTRACTOR_FAILED")),
@@ -908,7 +946,7 @@ fn a_request_fills_resource_slots_only_where_the_operator_allows() {
     };
     let filled = json!({ "model": models.join("model.bin"), "extra": models.join("extra") });
     let answers = run_with_flags(
-        "",
+        &format!("--plugin-root {}", dir.display()),
         &[(
             "default",
             request("default", json!({ "supplied": filled }), &["model"]),
@@ -927,7 +965,8 @@ fn a_request_fills_resource_slots_only_where_the_operator_allows() {
         answers[0]
     );
     let flags = format!(
-        "--plugins native --plugin-resource-root {}",
+        "--plugins native --plugin-root {} --plugin-resource-root {}",
+        dir.display(),
         models.display()
     );
     let answers = run_with_flags(
@@ -1021,6 +1060,7 @@ fn a_native_plugin_in_a_worker_digests_the_timeline_frames_a_wasm_one_does() {
     let _gpu = gpu_test_lock();
     let dir = scratch_directory("plugin-timeline");
     let (manifest, sha256) = plugin_dir(&dir, "digest", true, true);
+    let serve_args = format!("--plugins native --plugin-root {}", dir.display());
     let mut serving = ServeChild::start(
         SERVE_CHILD,
         &[
@@ -1028,7 +1068,7 @@ fn a_native_plugin_in_a_worker_digests_the_timeline_frames_a_wasm_one_does() {
                 "ALPHA2_PLUGIN_CACHE",
                 dir.join("cache").to_str().expect("utf-8"),
             ),
-            ("ALPHA2_TEST_SERVE_ARGS", "--plugins native"),
+            ("ALPHA2_TEST_SERVE_ARGS", &serve_args),
         ],
     );
     let mut digests = Vec::new();

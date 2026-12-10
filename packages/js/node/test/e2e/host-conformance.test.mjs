@@ -19,7 +19,11 @@ import {
 const root = resolve(import.meta.dirname, "..", "..", "..", "..", "..");
 const hostPath =
   process.env.ALPHA2_HOST_BINARY ?? executable("alpha2-host", "debug");
-const client = new Alpha2NodeClient({ hostPath, renderer: "cpu" });
+const client = new Alpha2NodeClient({
+  hostPath,
+  renderer: "cpu",
+  plugins: { root: "any" },
+});
 const scratch = await mkdtemp(join(tmpdir(), "alpha2-conformance-"));
 test.after(async () => {
   client.close();

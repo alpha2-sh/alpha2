@@ -72,6 +72,7 @@ mod media_fetch;
 mod media_policy;
 mod memory;
 mod metrics;
+mod net_policy;
 mod origin;
 mod packet_copy;
 mod paths;

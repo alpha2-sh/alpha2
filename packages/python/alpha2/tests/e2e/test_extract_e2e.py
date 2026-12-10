@@ -414,28 +414,40 @@ def test_a_plugin_the_host_runs_records_the_bytes_the_rust_reader_pins(
 ) -> None:
     pinned = json.loads((ROOT / "tests/golden/extract-recipe.json").read_text())
     manifest, sha256 = plugin_dir(tmp_path, "digest")
-    result = client.extract(
-        PROJECT,
-        plugin_request("alpha2.test.digest", {"digest": "frames"}, {}),
-        plugin={"manifest": manifest, "sha256": sha256},
-        assets=video(),
-    )
-    (found,) = result["dataSets"]
-    values = found["values"]
-    hashes = [
-        [time, f"{round(values[i * 2] * 65536) * 65536 + round(values[i * 2 + 1] * 65536):08x}"]
-        for i, time in enumerate(found["times"])
-    ]
-    assert hashes == pinned["h264-bt709-copy.mp4"]
-    assert found["made_by"]["plugin"]["version"] == "0.1.0"
-    with pytest.raises(Alpha2HostError) as raised:
+    with HostClient(host_path=HOST, plugins={"root": tmp_path}) as plugin_client:
+        result = plugin_client.extract(
+            PROJECT,
+            plugin_request("alpha2.test.digest", {"digest": "frames"}, {}),
+            plugin={"manifest": manifest, "sha256": sha256},
+            assets=video(),
+        )
+        (found,) = result["dataSets"]
+        values = found["values"]
+        hashes = [
+            [
+                time,
+                f"{round(values[i * 2] * 65536) * 65536 + round(values[i * 2 + 1] * 65536):08x}",
+            ]
+            for i, time in enumerate(found["times"])
+        ]
+        assert hashes == pinned["h264-bt709-copy.mp4"]
+        assert found["made_by"]["plugin"]["version"] == "0.1.0"
+        with pytest.raises(Alpha2HostError) as raised:
+            plugin_client.extract(
+                PROJECT,
+                plugin_request("alpha2.test.digest", {"digest": "frames"}, {}),
+                plugin={"manifest": manifest, "sha256": "0" * 64},
+                assets=video(),
+            )
+        assert raised.value.code == "PLUGIN_HASH_MISMATCH"
+    with pytest.raises(Alpha2HostError) as default_refused:
         client.extract(
             PROJECT,
             plugin_request("alpha2.test.digest", {"digest": "frames"}, {}),
-            plugin={"manifest": manifest, "sha256": "0" * 64},
+            plugin={"manifest": manifest, "sha256": sha256},
             assets=video(),
         )
-    assert raised.value.code == "PLUGIN_HASH_MISMATCH"
+    assert default_refused.value.code == "PLUGIN_REFUSED"
 
 
 def test_a_native_plugin_that_crashes_in_its_worker_fails_its_request_alone(
@@ -444,7 +456,7 @@ def test_a_native_plugin_that_crashes_in_its_worker_fails_its_request_alone(
     manifest, sha256 = plugin_dir(tmp_path, "scripted", wasm=False, native=True)
     outputs = {"track": "t", "levels": "l", "correction": "c", "words": "w", "quiet": "q"}
     allowed: ExtractPlugin = {"manifest": manifest, "sha256": sha256, "allow_native": True}
-    with HostClient(host_path=HOST, plugins={"mode": "native"}) as native:
+    with HostClient(host_path=HOST, plugins={"mode": "native", "root": tmp_path}) as native:
         with pytest.raises(Alpha2HostError) as crashed:
             native.extract(
                 PROJECT,
@@ -477,7 +489,9 @@ def test_a_plugin_reads_the_files_a_request_supplies_within_the_resource_root(
     request = plugin_request(
         "alpha2.test.supplied", {"files": "files"}, {"read": ["model", "extra/a.txt"]}
     )
-    with HostClient(host_path=HOST, plugins={"mode": "native", "resource_root": models}) as allowed:
+    with HostClient(
+        host_path=HOST, plugins={"mode": "native", "root": tmp_path, "resource_root": models}
+    ) as allowed:
         for allow_native in (False, True):
             plugin: ExtractPlugin = {
                 "manifest": manifest,
@@ -501,7 +515,7 @@ def test_a_plugin_reads_the_files_a_request_supplies_within_the_resource_root(
             )
         assert missing.value.code == "PLUGIN_RESOURCE_INVALID"
         assert missing.value.details == {"slot": "model", "reason": "missing"}
-    with HostClient(host_path=HOST) as refusing:
+    with HostClient(host_path=HOST, plugins={"root": tmp_path}) as refusing:
         with pytest.raises(Alpha2HostError) as refused:
             refusing.extract(
                 PROJECT,
@@ -517,30 +531,30 @@ def test_a_plugin_reads_the_files_a_request_supplies_within_the_resource_root(
     sys.platform == "win32", reason="the crash is an abort, which Windows reports by dialog"
 )
 def test_a_native_plugin_in_the_host_process_that_ends_it_fails_and_the_pool_starts_another(
-    client: HostClient, tmp_path: Path
+    tmp_path: Path,
 ) -> None:
     manifest, sha256 = plugin_dir(tmp_path, "scripted", wasm=False, native=True)
     outputs = {"track": "t", "levels": "l", "correction": "c", "words": "w", "quiet": "q"}
-    with pytest.raises(Alpha2HostError) as refused:
-        client.extract(
-            PROJECT,
-            plugin_request("alpha2.test.scripted", outputs, {"abort_at": 1}),
-            plugin={"manifest": manifest, "sha256": sha256},
-            assets=video(),
-        )
-    assert refused.value.code == "PLUGIN_NATIVE_REFUSED"
     allowed: ExtractPlugin = {"manifest": manifest, "sha256": sha256, "allow_native": True}
-    # A host started without `--plugins native` ignores `allow_native`.
-    with pytest.raises(Alpha2HostError) as ignored:
-        client.extract(
-            PROJECT,
-            plugin_request("alpha2.test.scripted", outputs, {}),
-            plugin=allowed,
-            assets=video(),
-        )
-    assert ignored.value.code == "PLUGIN_NATIVE_REFUSED"
+    with HostClient(host_path=HOST, plugins={"root": tmp_path}) as wasm_only:
+        with pytest.raises(Alpha2HostError) as refused:
+            wasm_only.extract(
+                PROJECT,
+                plugin_request("alpha2.test.scripted", outputs, {"abort_at": 1}),
+                plugin={"manifest": manifest, "sha256": sha256},
+                assets=video(),
+            )
+        assert refused.value.code == "PLUGIN_NATIVE_REFUSED"
+        with pytest.raises(Alpha2HostError) as ignored:
+            wasm_only.extract(
+                PROJECT,
+                plugin_request("alpha2.test.scripted", outputs, {}),
+                plugin=allowed,
+                assets=video(),
+            )
+        assert ignored.value.code == "PLUGIN_NATIVE_REFUSED"
     with HostClient(
-        host_path=HOST, plugins={"mode": "native", "isolation": "in-process"}
+        host_path=HOST, plugins={"mode": "native", "root": tmp_path, "isolation": "in-process"}
     ) as native:
         with pytest.raises(Alpha2HostError) as ended:
             native.extract(

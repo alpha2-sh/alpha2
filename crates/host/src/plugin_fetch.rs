@@ -7,13 +7,15 @@ use std::fs::File;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use alpha2_engine::extract::{MAX_MANIFEST_BYTES, Reference, reference};
 use alpha2_host_core::plugins::{Fetch, Fetched, PluginError, codes, sha256_hex};
 use sha2::{Digest, Sha256};
+use ureq::unversioned::transport::DefaultConnector;
 
+use crate::net_policy::{AddressRefused, AddressRule, PrivateAddresses, roots};
 use crate::plugin_policy::{Origin, PluginPolicy};
 
 /// How long one download may take, connecting included.
@@ -42,29 +44,41 @@ pub enum Answer {
     Redirect(String),
 }
 
+pub enum DownloadError {
+    Refused(String),
+    Failed(String),
+}
+
 /// Starts HTTPS downloads; production uses ureq, tests script the answers.
 pub trait Download: Send + Sync {
     /// One GET of `url`, without following a redirect.
     ///
     /// # Errors
     /// Why the request failed, without the URL.
-    fn get(&self, url: &str) -> Result<Answer, String>;
+    fn get(&self, url: &str) -> Result<Answer, DownloadError>;
 }
 
-struct Https;
+struct Https(ureq::Agent);
 
 impl Download for Https {
-    fn get(&self, url: &str) -> Result<Answer, String> {
-        let response = agent()
-            .get(url)
-            .call()
-            .map_err(|error| redacted(url, &error.to_string()))?;
+    fn get(&self, url: &str) -> Result<Answer, DownloadError> {
+        let response = self.0.get(url).call().map_err(|error| match error {
+            ureq::Error::Other(inner) if inner.is::<AddressRefused>() => {
+                DownloadError::Refused(redacted(url, &inner.to_string()))
+            }
+            other => DownloadError::Failed(redacted(url, &other.to_string())),
+        })?;
         if response.status().is_redirection() {
             let location = response
                 .headers()
                 .get("location")
                 .and_then(|value| value.to_str().ok())
-                .ok_or_else(|| format!("a {} redirect without a Location", response.status()))?;
+                .ok_or_else(|| {
+                    DownloadError::Failed(format!(
+                        "a {} redirect without a Location",
+                        response.status()
+                    ))
+                })?;
             return Ok(Answer::Redirect(location.to_owned()));
         }
         Ok(Answer::Body(Box::new(response.into_body().into_reader())))
@@ -73,8 +87,8 @@ impl Download for Https {
 
 /// Downloads over HTTPS through the platform's certificate verifier.
 #[must_use]
-pub fn https() -> Arc<dyn Download> {
-    Arc::new(Https)
+pub fn https(private: PrivateAddresses) -> Arc<dyn Download> {
+    Arc::new(Https(agent(private)))
 }
 
 /// Where a manifest came from, which its relative URLs resolve against.
@@ -237,23 +251,22 @@ impl Base {
     }
 }
 
-fn agent() -> &'static ureq::Agent {
-    static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
-    AGENT.get_or_init(|| {
-        ureq::Agent::config_builder()
-            .https_only(true)
-            .max_redirects(0)
-            .timeout_global(Some(DOWNLOAD_TIMEOUT))
-            .timeout_connect(Some(WAIT_TIMEOUT))
-            .timeout_recv_response(Some(WAIT_TIMEOUT))
-            .tls_config(
-                ureq::tls::TlsConfig::builder()
-                    .root_certs(ureq::tls::RootCerts::PlatformVerifier)
-                    .build(),
-            )
-            .build()
-            .new_agent()
-    })
+fn agent(private: PrivateAddresses) -> ureq::Agent {
+    let config = ureq::Agent::config_builder()
+        .https_only(true)
+        .max_redirects(0)
+        .timeout_global(Some(DOWNLOAD_TIMEOUT))
+        .timeout_resolve(Some(WAIT_TIMEOUT))
+        .timeout_connect(Some(WAIT_TIMEOUT))
+        .timeout_recv_response(Some(WAIT_TIMEOUT))
+        .timeout_per_read(Some(WAIT_TIMEOUT))
+        .tls_config(ureq::tls::TlsConfig::builder().root_certs(roots()).build())
+        .build();
+    ureq::Agent::with_parts(
+        config,
+        DefaultConnector::new(),
+        AddressRule::new(private, "--plugin-private-addresses"),
+    )
 }
 
 /// Where a `Location` points, resolved against the URL that answered with it.
@@ -285,12 +298,16 @@ fn open(
         {
             return Err(policy.origin_refusal(&shown_url(&current), origin.as_ref()));
         }
-        match download.get(&current).map_err(|error| {
-            fetch_failed(format!(
+        match download.get(&current).map_err(|error| match error {
+            DownloadError::Refused(reason) => PluginError::new(
+                codes::REFUSED,
+                format!("{}: {}", shown_url(&current), redacted(&current, &reason)),
+            ),
+            DownloadError::Failed(reason) => fetch_failed(format!(
                 "{}: {}",
                 shown_url(&current),
-                redacted(&current, &error)
-            ))
+                redacted(&current, &reason)
+            )),
         })? {
             Answer::Body(body) => return Ok(body),
             Answer::Redirect(location) => current = redirect_target(&current, &location),
@@ -356,16 +373,13 @@ pub fn manifest(
     };
     let found = sha256_hex(&bytes);
     if found != sha256.to_ascii_lowercase() {
-        let message = match base {
-            Base::Directory(_) => {
-                format!("the manifest has SHA-256 {found}; the request pins {sha256}")
-            }
-            Base::Url(_) => format!(
+        return Err(PluginError::new(
+            codes::HASH_MISMATCH,
+            format!(
                 "the manifest at {} does not match the SHA-256 the request pins",
                 shown_url(location)
             ),
-        };
-        return Err(PluginError::new(codes::HASH_MISMATCH, message));
+        ));
     }
     let text = String::from_utf8(bytes).map_err(|_| fetch_failed("the manifest is not UTF-8"))?;
     Ok((text, base))
@@ -790,9 +804,13 @@ mod tests {
     }
 
     impl Download for Scripted {
-        fn get(&self, url: &str) -> Result<Answer, String> {
+        fn get(&self, url: &str) -> Result<Answer, DownloadError> {
             self.asked.lock().expect("asked").push(url.to_owned());
-            let body = self.answers.get(url).ok_or("404 Not Found")?.clone();
+            let body = self
+                .answers
+                .get(url)
+                .ok_or_else(|| DownloadError::Failed("404 Not Found".to_owned()))?
+                .clone();
             Ok(match body.strip_prefix(b"->") {
                 Some(location) => {
                     Answer::Redirect(String::from_utf8(location.to_vec()).expect("utf-8"))
@@ -805,12 +823,16 @@ mod tests {
     const URL: &str = "https://example.com/p/a.wasm";
     const MANIFEST: &str = "https://example.com/p/manifest.json";
 
+    fn manifest_policy() -> &'static PluginPolicy {
+        policy(&[("--plugin-origins", "manifest")])
+    }
+
     fn fetcher(cache: &Path, body: &[u8]) -> Fetcher {
         Fetcher::new(
             Base::Url(MANIFEST.to_owned()),
             Some(cache.to_path_buf()),
             Arc::new(Scripted::new(&[(URL, body)])),
-            &DEFAULT_POLICY,
+            manifest_policy(),
         )
     }
 
@@ -820,6 +842,7 @@ mod tests {
             match *flag {
                 "--plugin-origins" => policy.set_origins(value),
                 "--plugin-root" => policy.set_root(value),
+                "--plugin-private-addresses" => policy.set_private_addresses(value),
                 _ => policy.set_mode(value),
             }
             .expect("flag");
@@ -883,7 +906,7 @@ mod tests {
     fn a_body_that_never_ends_stops_past_the_pinned_length() {
         struct Endless;
         impl Download for Endless {
-            fn get(&self, _: &str) -> Result<Answer, String> {
+            fn get(&self, _: &str) -> Result<Answer, DownloadError> {
                 Ok(Answer::Body(Box::new(std::io::repeat(7))))
             }
         }
@@ -892,7 +915,7 @@ mod tests {
             Base::Url(MANIFEST.to_owned()),
             Some(cache.0.clone()),
             Arc::new(Endless),
-            &DEFAULT_POLICY,
+            manifest_policy(),
         );
         let error = fetcher
             .fetch("a.wasm", &"0".repeat(64), 1 << 20)
@@ -914,7 +937,7 @@ mod tests {
         }
         struct Endless;
         impl Download for Endless {
-            fn get(&self, _: &str) -> Result<Answer, String> {
+            fn get(&self, _: &str) -> Result<Answer, DownloadError> {
                 Ok(Answer::Body(Box::new(Slow)))
             }
         }
@@ -924,7 +947,7 @@ mod tests {
             Base::Url(MANIFEST.to_owned()),
             Some(cache.0.clone()),
             Arc::new(Endless),
-            &DEFAULT_POLICY,
+            manifest_policy(),
         )
         .with_cancel(cancel.clone());
         let started = std::time::Instant::now();
@@ -1010,7 +1033,7 @@ mod tests {
             Base::Url(MANIFEST.to_owned()),
             None,
             Arc::new(Scripted::default()),
-            &DEFAULT_POLICY,
+            manifest_policy(),
         );
         let error = fetcher
             .fetch("a.wasm", &"0".repeat(64), 1)
@@ -1046,8 +1069,14 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_manifest_that_is_not_a_regular_file_is_refused_at_once() {
-        let error = manifest("/dev/zero", &"0".repeat(64), &*https(), &DEFAULT_POLICY)
-            .expect_err("refused");
+        let any_root = policy(&[("--plugin-root", "any")]);
+        let error = manifest(
+            "/dev/zero",
+            &"0".repeat(64),
+            &*https(PrivateAddresses::Refuse),
+            any_root,
+        )
+        .expect_err("refused");
         assert_eq!(error.code, codes::FETCH_FAILED);
         assert!(error.message.contains("not a regular file"), "{error}");
     }
@@ -1056,8 +1085,8 @@ mod tests {
     fn a_manifest_longer_than_the_bound_is_refused() {
         let long = vec![b' '; MAX_MANIFEST_BYTES + 1];
         let download = Scripted::new(&[(MANIFEST, &long)]);
-        let error =
-            manifest(MANIFEST, &"0".repeat(64), &download, &DEFAULT_POLICY).expect_err("refused");
+        let error = manifest(MANIFEST, &"0".repeat(64), &download, manifest_policy())
+            .expect_err("refused");
         assert_eq!(error.code, codes::FETCH_FAILED);
         assert!(error.message.contains("longer than"), "{error}");
     }
@@ -1112,7 +1141,7 @@ mod tests {
     fn a_reference_to_another_origin_is_fetched_only_when_listed() {
         let cdn = "https://cdn.example.net/a.wasm";
         let answers: &[(&str, &[u8])] = &[(cdn, b"x")];
-        let (refused, asked) = fetch_with(MANIFEST, answers, &DEFAULT_POLICY, cdn, b"x");
+        let (refused, asked) = fetch_with(MANIFEST, answers, manifest_policy(), cdn, b"x");
         let refused = refused.expect_err("refused");
         assert_eq!(refused.code, codes::REFUSED);
         assert!(refused.message.contains("--plugin-origins"), "{refused}");
@@ -1125,22 +1154,22 @@ mod tests {
         fetched.expect("fetched");
         assert_eq!(asked, [cdn]);
         // A local manifest has no origin of its own.
-        let (local, asked) = fetch_with("/plugins/p", answers, &DEFAULT_POLICY, cdn, b"x");
+        let (local, asked) = fetch_with("/plugins/p", answers, manifest_policy(), cdn, b"x");
         assert_eq!(local.expect_err("refused").code, codes::REFUSED);
         assert_eq!(asked, Vec::<String>::new());
-        let none = policy(&[("--plugin-origins", "none")]);
-        let (refused, asked) = fetch_with(MANIFEST, &[(URL, b"x")], none, "a.wasm", b"x");
+        let (refused, asked) = fetch_with(MANIFEST, &[(URL, b"x")], &DEFAULT_POLICY, "a.wasm", b"x");
         assert_eq!(refused.expect_err("refused").code, codes::REFUSED);
         assert_eq!(asked, Vec::<String>::new());
     }
 
     #[test]
     fn redirects_stay_on_allowed_origins_and_end_after_five_hops() {
+        let manifest_only = manifest_policy();
         let elsewhere: &[(&str, &[u8])] = &[
             (URL, b"->https://cdn.example.net/a.wasm"),
             ("https://cdn.example.net/a.wasm", b"x"),
         ];
-        let (refused, asked) = fetch_with(MANIFEST, elsewhere, &DEFAULT_POLICY, "a.wasm", b"x");
+        let (refused, asked) = fetch_with(MANIFEST, elsewhere, manifest_only, "a.wasm", b"x");
         let refused = refused.expect_err("refused");
         assert_eq!(refused.code, codes::REFUSED, "{refused}");
         assert_eq!(asked, [URL]);
@@ -1150,11 +1179,11 @@ mod tests {
             ("https://example.com/q/b.wasm", b"->//example.com/c.wasm"),
             ("https://example.com/c.wasm", b"x"),
         ];
-        let (fetched, asked) = fetch_with(MANIFEST, same, &DEFAULT_POLICY, "a.wasm", b"x");
+        let (fetched, asked) = fetch_with(MANIFEST, same, manifest_only, "a.wasm", b"x");
         fetched.expect("followed");
         assert_eq!(asked.len(), 4);
         let to_http: &[(&str, &[u8])] = &[(URL, b"->http://example.com/a.wasm")];
-        let (refused, _) = fetch_with(MANIFEST, to_http, &DEFAULT_POLICY, "a.wasm", b"x");
+        let (refused, _) = fetch_with(MANIFEST, to_http, manifest_only, "a.wasm", b"x");
         assert_eq!(refused.expect_err("refused").code, codes::REFUSED);
         let hops: Vec<(String, Vec<u8>)> = (0..6)
             .map(|hop| {
@@ -1169,9 +1198,9 @@ mod tests {
             .iter()
             .map(|(url, body)| (url.as_str(), body.as_slice()))
             .collect();
-        let (five, _) = fetch_with(MANIFEST, &answers[1..], &DEFAULT_POLICY, "1.wasm", b"x");
+        let (five, _) = fetch_with(MANIFEST, &answers[1..], manifest_only, "1.wasm", b"x");
         five.expect("five hops");
-        let (six, asked) = fetch_with(MANIFEST, &answers, &DEFAULT_POLICY, "0.wasm", b"x");
+        let (six, asked) = fetch_with(MANIFEST, &answers, manifest_only, "0.wasm", b"x");
         let six = six.expect_err("six hops");
         assert_eq!(six.code, codes::FETCH_FAILED);
         assert!(six.message.contains("more than 5 redirects"), "{six}");
@@ -1180,6 +1209,7 @@ mod tests {
 
     #[test]
     fn a_redirected_manifest_resolves_against_the_requested_url() {
+        let manifest_only = manifest_policy();
         let text = b"{}";
         let answers: &[(&str, &[u8])] = &[
             (MANIFEST, b"->/v2/manifest.json"),
@@ -1187,14 +1217,14 @@ mod tests {
         ];
         let download = Scripted::new(answers);
         let (_, base) =
-            manifest(MANIFEST, &sha256_hex(text), &download, &DEFAULT_POLICY).expect("manifest");
+            manifest(MANIFEST, &sha256_hex(text), &download, manifest_only).expect("manifest");
         assert_eq!(base, Base::Url(MANIFEST.to_owned()));
         let away: &[(&str, &[u8])] = &[(MANIFEST, b"->https://other.example.org/m.json")];
         let refused = manifest(
             MANIFEST,
             &sha256_hex(text),
             &Scripted::new(away),
-            &DEFAULT_POLICY,
+            manifest_only,
         )
         .expect_err("refused");
         assert_eq!(refused.code, codes::REFUSED);
@@ -1328,16 +1358,27 @@ mod tests {
             .resolve("http://user:pw@example.com/a.wasm?token=abc")
             .expect_err("http");
         assert!(!secret(&reference), "{}", reference.message);
-        // Port 1 refuses the connection; the failure must not repeat the credentials.
         let failed = manifest(
             "https://user:pw@127.0.0.1:1/m.json?token=abc",
             &"0".repeat(64),
-            &*https(),
-            &DEFAULT_POLICY,
+            &*https(PrivateAddresses::Allow),
+            policy(&[
+                ("--plugin-origins", "manifest"),
+                ("--plugin-private-addresses", "allow"),
+            ]),
         )
         .expect_err("nothing listens");
         assert_eq!(failed.code, codes::FETCH_FAILED);
         assert!(!secret(&failed), "{}", failed.message);
+        let refused = manifest(
+            "https://user:pw@127.0.0.1:1/m.json?token=abc",
+            &"0".repeat(64),
+            &*https(PrivateAddresses::Refuse),
+            manifest_policy(),
+        )
+        .expect_err("loopback refused");
+        assert_eq!(refused.code, codes::REFUSED);
+        assert!(!secret(&refused), "{}", refused.message);
     }
 
     #[test]
@@ -1437,30 +1478,119 @@ mod tests {
         let path = dir.join("manifest.json");
         std::fs::write(&path, b"{}").expect("manifest");
         let pinned = sha256_hex(b"{}");
+        let any_root = policy(&[("--plugin-root", "any")]);
         let (text, base) = manifest(
             path.to_str().expect("utf-8"),
             &pinned,
-            &*https(),
-            &DEFAULT_POLICY,
+            &*https(PrivateAddresses::Refuse),
+            any_root,
         )
         .expect("read");
         assert_eq!((text.as_str(), base), ("{}", Base::Directory(dir.clone())));
         let wrong = manifest(
             path.to_str().expect("utf-8"),
             &"0".repeat(64),
-            &*https(),
-            &DEFAULT_POLICY,
+            &*https(PrivateAddresses::Refuse),
+            any_root,
         )
         .expect_err("refused");
         assert_eq!(wrong.code, codes::HASH_MISMATCH);
+        assert!(!wrong.message.contains(&pinned), "{}", wrong.message);
         let missing = manifest(
             dir.join("none.json").to_str().expect("utf-8"),
             &pinned,
-            &*https(),
-            &DEFAULT_POLICY,
+            &*https(PrivateAddresses::Refuse),
+            any_root,
         )
         .expect_err("refused");
         assert_eq!(missing.code, codes::FETCH_FAILED);
         std::fs::remove_dir_all(&dir).expect("cleanup");
+    }
+
+    #[test]
+    fn default_policy_refuses_local_and_https_manifests() {
+        let dir = Scratch::new("default-refuse");
+        std::fs::create_dir_all(&dir.0).expect("dir");
+        let path = dir.0.join("manifest.json");
+        std::fs::write(&path, b"{}").expect("manifest");
+        let download = Scripted::default();
+        let local = manifest(
+            path.to_str().expect("utf-8"),
+            &sha256_hex(b"{}"),
+            &download,
+            &DEFAULT_POLICY,
+        )
+        .expect_err("local refused by default");
+        assert_eq!(local.code, codes::REFUSED);
+        assert!(local.message.contains("--plugin-root"), "{}", local.message);
+        let remote = manifest(MANIFEST, &sha256_hex(b"{}"), &download, &DEFAULT_POLICY)
+            .expect_err("remote refused by default");
+        assert_eq!(remote.code, codes::REFUSED);
+        assert!(
+            remote.message.contains("--plugin-origins"),
+            "{}",
+            remote.message
+        );
+        assert_eq!(download.asked(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn plugin_https_refuses_non_global_addresses_unless_allowed() {
+        use crate::tests::https_server::{HttpsServer, TestRequest, TestResponse};
+
+        let body = b"{}";
+        let server = HttpsServer::start(move |_: &TestRequest| TestResponse {
+            status: 200,
+            headers: Vec::new(),
+            body: body.to_vec(),
+        });
+        crate::net_policy::trust_test_root(server.root());
+        let listed = policy(&[("--plugin-origins", &server.origin())]);
+        let refused = manifest(
+            &server.url("/manifest.json"),
+            &sha256_hex(body),
+            &*https(PrivateAddresses::Refuse),
+            listed,
+        )
+        .expect_err("loopback must be refused");
+        assert_eq!(refused.code, codes::REFUSED, "{refused}");
+        assert!(
+            refused.message.contains("--plugin-private-addresses allow"),
+            "{}",
+            refused.message
+        );
+        assert_eq!(server.connections(), 0);
+
+        for target in [
+            "https://127.0.0.1/manifest.json",
+            "https://10.0.0.1/manifest.json",
+            "https://192.168.1.1/manifest.json",
+            "https://169.254.169.254/latest/meta-data/",
+            "https://[64:ff9b::127.0.0.1]/manifest.json",
+            "https://[100::1]/manifest.json",
+        ] {
+            let error = manifest(
+                target,
+                &sha256_hex(body),
+                &*https(PrivateAddresses::Refuse),
+                manifest_policy(),
+            )
+            .expect_err(target);
+            assert_eq!(error.code, codes::REFUSED, "{target}: {error}");
+            assert!(
+                error.message.contains("--plugin-private-addresses allow"),
+                "{target}: {error}"
+            );
+        }
+
+        let allowed = manifest(
+            &server.url("/manifest.json"),
+            &sha256_hex(body),
+            &*https(PrivateAddresses::Allow),
+            listed,
+        )
+        .expect("allowed with --plugin-private-addresses allow");
+        assert_eq!(allowed.0, "{}");
+        assert_eq!(server.connections(), 1);
     }
 }

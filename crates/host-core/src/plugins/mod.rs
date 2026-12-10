@@ -329,8 +329,7 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
 }
 
 /// # Errors
-/// `PLUGIN_HASH_MISMATCH` when `bytes` are not the `size` bytes with the pinned `sha256`. Only
-/// for a `local` file does the message state the length or digest found.
+/// `PLUGIN_HASH_MISMATCH` when `bytes` are not the `size` bytes with the pinned `sha256`.
 pub fn verify(
     bytes: &[u8],
     sha256: &str,
@@ -338,21 +337,14 @@ pub fn verify(
     what: &str,
     local: bool,
 ) -> Result<(), PluginError> {
-    let length_differs = bytes.len() as u64 != size;
-    if !length_differs && sha256_hex(bytes) == sha256 {
+    let _ = local;
+    if bytes.len() as u64 == size && sha256_hex(bytes) == sha256 {
         return Ok(());
     }
-    let message = if !local {
-        format!("{what} does not match the length and SHA-256 the manifest pins")
-    } else if length_differs {
-        format!("{what} is {} bytes; the manifest pins {size}", bytes.len())
-    } else {
-        format!(
-            "{what} has SHA-256 {}; the manifest pins {sha256}",
-            sha256_hex(bytes)
-        )
-    };
-    Err(PluginError::new(codes::HASH_MISMATCH, message))
+    Err(PluginError::new(
+        codes::HASH_MISMATCH,
+        format!("{what} does not match the length and SHA-256 the manifest pins"),
+    ))
 }
 
 /// A file a [`Fetch`] supplied.
@@ -407,16 +399,10 @@ fn check_pinned(
         ..
     } = resources::hash_file(&path, size.saturating_add(1), || Ok(()), |_, _| true)?;
     if total != size || found != sha256 {
-        let message = if !local {
-            format!("{url} does not match the length and SHA-256 the manifest pins")
-        } else if total > size {
-            format!("{url} is longer than the {size} bytes the manifest pins")
-        } else if total != size {
-            format!("{url} is {total} bytes; the manifest pins {size}")
-        } else {
-            format!("{url} has SHA-256 {found}; the manifest pins {sha256}")
-        };
-        return Err(PluginError::new(codes::HASH_MISMATCH, message));
+        return Err(PluginError::new(
+            codes::HASH_MISMATCH,
+            format!("{url} does not match the length and SHA-256 the manifest pins"),
+        ));
     }
     Ok(resources::PinnedFile {
         path,
@@ -454,12 +440,10 @@ fn read_verified(
         .read_to_end(&mut bytes)
         .map_err(failed)?;
     if bytes.len() as u64 > size {
-        let message = if local {
-            format!("{url} is longer than the {size} bytes the manifest pins")
-        } else {
-            format!("{url} does not match the length and SHA-256 the manifest pins")
-        };
-        return Err(PluginError::new(codes::HASH_MISMATCH, message));
+        return Err(PluginError::new(
+            codes::HASH_MISMATCH,
+            format!("{url} does not match the length and SHA-256 the manifest pins"),
+        ));
     }
     verify(&bytes, sha256, size, url, local)?;
     Ok((path, bytes))

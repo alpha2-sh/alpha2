@@ -40,7 +40,11 @@ let client, scratch;
 test.before(async () => {
   if (skip) return;
   const { Alpha2NodeClient } = await import(pathToFileURL(clientModule).href);
-  client = new Alpha2NodeClient({ hostPath, renderer: "cpu" });
+  client = new Alpha2NodeClient({
+    hostPath,
+    renderer: "cpu",
+    plugins: { root: "any" },
+  });
   scratch = await mkdtemp(join(tmpdir(), "alpha2-editor-host-"));
 });
 test.after(async () => {

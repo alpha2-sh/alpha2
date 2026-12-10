@@ -74,6 +74,7 @@ impl ServeOptions {
                     | "--plugin-root"
                     | "--plugin-isolation"
                     | "--plugin-resource-root"
+                    | "--plugin-private-addresses"
             ) {
                 let value = args.next().ok_or_else(|| format!("{flag} needs a value"))?;
                 match flag.as_str() {
@@ -81,6 +82,7 @@ impl ServeOptions {
                     "--plugin-origins" => plugins.set_origins(&value)?,
                     "--plugin-isolation" => plugins.set_isolation(&value)?,
                     "--plugin-resource-root" => plugins.set_resource_root(&value)?,
+                    "--plugin-private-addresses" => plugins.set_private_addresses(&value)?,
                     _ => plugins.set_root(&value)?,
                 }
             } else if flag == "--max-running" {
@@ -557,13 +559,14 @@ mod tests {
 
     #[test]
     fn the_plugin_policy_flags_set_mode_origins_and_root() {
-        use crate::plugin_policy::{Origin, Origins, PluginMode, Root};
+        use crate::plugin_policy::{Origin, Origins, PluginMode, PrivateAddresses, Root};
         let policy = |flags: &str| ServeOptions::from_args(args(flags)).map(|o| o.extract.plugins);
         let default = policy("").expect("none");
         assert_eq!(*default, crate::plugin_policy::PluginPolicy::DEFAULT);
         assert_eq!(default.mode, PluginMode::Wasm);
-        assert_eq!(default.origins, Origins::ManifestOnly);
-        assert_eq!(default.root, Root::Any);
+        assert_eq!(default.origins, Origins::None);
+        assert_eq!(default.root, Root::None);
+        assert_eq!(default.private_addresses, PrivateAddresses::Refuse);
         for (flag, mode) in [
             ("off", PluginMode::Off),
             ("wasm", PluginMode::Wasm),
@@ -575,6 +578,12 @@ mod tests {
             policy("--plugin-origins none").expect("none").origins,
             Origins::None
         );
+        assert_eq!(
+            policy("--plugin-origins manifest")
+                .expect("manifest")
+                .origins,
+            Origins::ManifestOnly
+        );
         let listed =
             policy("--plugin-origins https://A.example,https://b.example:8443/").expect("list");
         assert_eq!(
@@ -583,6 +592,18 @@ mod tests {
                 Origin::of_url("https://a.example").expect("origin"),
                 Origin::of_url("https://b.example:8443").expect("origin"),
             ])
+        );
+        assert_eq!(
+            policy("--plugin-private-addresses allow")
+                .expect("allow")
+                .private_addresses,
+            PrivateAddresses::Allow
+        );
+        assert_eq!(
+            policy("--plugin-private-addresses refuse")
+                .expect("refuse")
+                .private_addresses,
+            PrivateAddresses::Refuse
         );
         assert_eq!(policy("--plugin-root any").expect("any").root, Root::Any);
         assert_eq!(policy("--plugin-root none").expect("none").root, Root::None);
@@ -604,6 +625,8 @@ mod tests {
             "--plugin-isolation",
             "--plugin-resource-root /a/directory/that/does/not/exist",
             "--plugin-resource-root",
+            "--plugin-private-addresses some",
+            "--plugin-private-addresses",
         ] {
             assert!(policy(refused).is_err(), "{refused}");
         }

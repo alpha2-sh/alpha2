@@ -22,14 +22,7 @@ pub enum MediaOrigins {
     List(Vec<Origin>),
 }
 
-/// Whether the host connects to an address that is not global unicast.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PrivateAddresses {
-    /// Never.
-    Refuse,
-    /// Like any other.
-    Allow,
-}
+pub use crate::net_policy::PrivateAddresses;
 
 /// The operator's remote media policy.
 #[derive(Clone, Debug, PartialEq, Eq)]

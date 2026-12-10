@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 
 use alpha2_host_core::plugins::{PluginError, ResourceRoot, codes};
 
+pub use crate::net_policy::PrivateAddresses;
 pub use crate::origin::Origin;
 
 /// Whether plugins run, and which kinds.
@@ -101,6 +102,7 @@ pub struct PluginPolicy {
     pub isolation: PluginIsolation,
     /// `--plugin-resource-root`.
     pub resource_root: ResourceRoot,
+    pub private_addresses: PrivateAddresses,
 }
 
 fn refused(message: impl Into<String>) -> PluginError {
@@ -129,10 +131,11 @@ impl PluginPolicy {
     /// A host started without plugin flags.
     pub const DEFAULT: Self = Self {
         mode: PluginMode::Wasm,
-        origins: Origins::ManifestOnly,
-        root: Root::Any,
+        origins: Origins::None,
+        root: Root::None,
         isolation: PluginIsolation::Process,
         resource_root: ResourceRoot::None,
+        private_addresses: PrivateAddresses::Refuse,
     };
 
     /// Reads `--plugins`.
@@ -148,14 +151,29 @@ impl PluginPolicy {
 
     /// Reads `--plugin-origins`.
     pub(crate) fn set_origins(&mut self, value: &str) -> Result<(), String> {
-        self.origins = if value == "none" {
-            Origins::None
-        } else {
-            let list = value
-                .split(',')
-                .map(|entry| Origin::parse(entry.trim(), "--plugin-origins"))
-                .collect::<Result<Vec<_>, _>>()?;
-            Origins::List(list)
+        self.origins = match value {
+            "none" => Origins::None,
+            "manifest" => Origins::ManifestOnly,
+            _ => {
+                let list = value
+                    .split(',')
+                    .map(|entry| Origin::parse(entry.trim(), "--plugin-origins"))
+                    .collect::<Result<Vec<_>, _>>()?;
+                Origins::List(list)
+            }
+        };
+        Ok(())
+    }
+
+    pub(crate) fn set_private_addresses(&mut self, value: &str) -> Result<(), String> {
+        self.private_addresses = match value {
+            "refuse" => PrivateAddresses::Refuse,
+            "allow" => PrivateAddresses::Allow,
+            _ => {
+                return Err(format!(
+                    "--plugin-private-addresses takes refuse or allow, got {value}"
+                ));
+            }
         };
         Ok(())
     }

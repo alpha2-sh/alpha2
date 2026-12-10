@@ -107,6 +107,7 @@ fn every_extract_case_hashes_as_pinned_on_every_path() {
                 "ALPHA2_PLUGIN_CACHE",
                 dir.join("cache").to_str().expect("utf-8"),
             ),
+            ("ALPHA2_TEST_SERVE_ARGS", "--plugin-root any"),
         ],
     );
     let mut stale = Vec::new();

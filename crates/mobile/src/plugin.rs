@@ -108,7 +108,9 @@ impl Plugin {
         if found != sha256.to_ascii_lowercase() {
             return Err(plugin_error(PluginError::new(
                 codes::HASH_MISMATCH,
-                format!("the manifest has SHA-256 {found}; the app pins {sha256}"),
+                format!(
+                    "the manifest at {manifest_path} does not match the SHA-256 the app pins"
+                ),
             )));
         }
         let text = String::from_utf8(bytes).map_err(|_| {

@@ -600,16 +600,13 @@ impl ResourceReader {
             Some(Entry::Pinned(pinned)) => {
                 let (sha256, bytes) = self.stream(&pinned.path, pinned.bytes, sink)?;
                 if bytes != pinned.bytes || sha256 != pinned.sha256 {
-                    let message = if pinned.local {
+                    let _ = pinned.local;
+                    return Err(PluginError::new(
+                        codes::HASH_MISMATCH,
                         format!(
-                            "{name} changed after the load checked it: {bytes} bytes with SHA-256 \
-                             {sha256}; the manifest pins {} bytes with {}",
-                            pinned.bytes, pinned.sha256
-                        )
-                    } else {
-                        format!("{name} no longer matches the length and SHA-256 the manifest pins")
-                    };
-                    return Err(PluginError::new(codes::HASH_MISMATCH, message));
+                            "{name} no longer matches the length and SHA-256 the manifest pins"
+                        ),
+                    ));
                 }
                 Ok(())
             }

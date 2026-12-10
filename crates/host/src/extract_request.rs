@@ -757,7 +757,7 @@ fn load_plugin(
             ),
         ));
     }
-    let download = crate::plugin_fetch::https();
+    let download = crate::plugin_fetch::https(operator.private_addresses);
     let (text, base) =
         crate::plugin_fetch::manifest(&plugin.manifest, &plugin.sha256, &*download, operator)
             .map_err(plugin_error)?;

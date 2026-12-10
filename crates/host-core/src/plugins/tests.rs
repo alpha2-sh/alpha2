@@ -464,7 +464,7 @@ fn a_file_that_is_not_the_pinned_one_is_refused() {
     assert!(
         longer
             .message
-            .ends_with("is longer than the 3 bytes the manifest pins"),
+            .ends_with("does not match the length and SHA-256 the manifest pins"),
         "{longer}"
     );
     let mut resourced = manifest(1, true, false);
@@ -655,6 +655,7 @@ fn a_manifest_naming_a_file_outside_its_directory_is_refused() {
 fn a_mismatch_describes_a_downloaded_file_by_name_alone() {
     let pinned = sha256_hex(b"pinned");
     for bytes in [&b"pinnex"[..], b"pinned!"] {
+        let actual = sha256_hex(bytes);
         let remote =
             verify(bytes, &pinned, 6, "https://example.com/a.wasm", false).expect_err("mismatch");
         assert_eq!(remote.code, codes::HASH_MISMATCH);
@@ -662,15 +663,18 @@ fn a_mismatch_describes_a_downloaded_file_by_name_alone() {
             remote.message,
             "https://example.com/a.wasm does not match the length and SHA-256 the manifest pins"
         );
+        assert!(!remote.message.contains(&actual), "{}", remote.message);
         let local = verify(bytes, &pinned, 6, "a.wasm", true).expect_err("mismatch");
         assert_eq!(local.code, codes::HASH_MISMATCH);
-        assert!(
-            local.message.contains(&sha256_hex(bytes)) || local.message.contains("is 7 bytes"),
-            "{}",
-            local.message
+        assert_eq!(
+            local.message,
+            "a.wasm does not match the length and SHA-256 the manifest pins"
         );
+        assert!(!local.message.contains(&actual), "{}", local.message);
+        assert!(!local.message.contains("7 bytes"), "{}", local.message);
     }
     assert!(verify(b"pinned", &pinned, 6, "a.wasm", false).is_ok());
+    assert!(verify(b"pinned", &pinned, 6, "a.wasm", true).is_ok());
 }
 
 /// A wasm section: its id, then its body's length and the body.

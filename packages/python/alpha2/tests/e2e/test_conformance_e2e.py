@@ -92,7 +92,7 @@ class Digest:
 
 @pytest.fixture(scope="module")
 def client() -> Iterator[HostClient]:
-    with HostClient(host_path=HOST, renderer="cpu") as client:
+    with HostClient(host_path=HOST, renderer="cpu", plugins={"root": "any"}) as client:
         yield client
 
 

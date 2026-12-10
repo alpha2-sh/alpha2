@@ -494,9 +494,13 @@ test("a plugin the host runs records the bytes the Rust reader pins", async () =
     ),
   );
   const { dir, manifest, sha256 } = await pluginDir("digest");
+  const pluginClient = new Alpha2NodeClient({
+    hostPath,
+    plugins: { root: dir },
+  });
   try {
     const progress = [];
-    const result = await client.extract({
+    const result = await pluginClient.extract({
       ...pluginRequest({ manifest, sha256 }, "alpha2.test.digest", {
         digest: "frames",
       }),
@@ -512,7 +516,7 @@ test("a plugin the host runs records the bytes the Rust reader pins", async () =
     assert.equal(set.made_by.plugin.version, "0.1.0");
     assert.ok(progress.length > 0);
     await assert.rejects(
-      client.extract(
+      pluginClient.extract(
         pluginRequest(
           { manifest, sha256: "0".repeat(64) },
           "alpha2.test.digest",
@@ -521,7 +525,16 @@ test("a plugin the host runs records the bytes the Rust reader pins", async () =
       ),
       (error) => error.code === "PLUGIN_HASH_MISMATCH",
     );
+    await assert.rejects(
+      client.extract(
+        pluginRequest({ manifest, sha256 }, "alpha2.test.digest", {
+          digest: "frames",
+        }),
+      ),
+      (error) => error.code === "PLUGIN_REFUSED",
+    );
   } finally {
+    await pluginClient.close();
     await rm(dir, { recursive: true, force: true });
   }
 });
@@ -540,11 +553,15 @@ test("a native plugin that crashes fails its request; only in the host process d
   };
   const native = new Alpha2NodeClient({
     hostPath,
-    plugins: { mode: "native", isolation: "in-process" },
+    plugins: { mode: "native", root: dir, isolation: "in-process" },
   });
   const isolated = new Alpha2NodeClient({
     hostPath,
-    plugins: { mode: "native" },
+    plugins: { mode: "native", root: dir },
+  });
+  const wasmOnly = new Alpha2NodeClient({
+    hostPath,
+    plugins: { root: dir },
   });
   try {
     await assert.rejects(
@@ -572,16 +589,15 @@ test("a native plugin that crashes fails its request; only in the host process d
     );
     assert.equal(survived.dataSets.length, 5);
     await assert.rejects(
-      client.extract(
+      wasmOnly.extract(
         pluginRequest({ manifest, sha256 }, "alpha2.test.scripted", outputs, {
           abort_at: 1,
         }),
       ),
       (error) => error.code === "PLUGIN_NATIVE_REFUSED",
     );
-    // A host started without `--plugins native` ignores `allowNative`.
     await assert.rejects(
-      client.extract(
+      wasmOnly.extract(
         pluginRequest(
           { manifest, sha256, allowNative: true },
           "alpha2.test.scripted",
@@ -615,6 +631,7 @@ test("a native plugin that crashes fails its request; only in the host process d
   } finally {
     await native.close();
     await isolated.close();
+    await wasmOnly.close();
     await rm(dir, { recursive: true, force: true });
   }
 });
@@ -629,7 +646,11 @@ test("a plugin reads the files a request supplies within the resource root", asy
   await writeFile(join(models, "extra", "a.txt"), "alpha");
   const allowed = new Alpha2NodeClient({
     hostPath,
-    plugins: { mode: "native", resourceRoot: models },
+    plugins: { mode: "native", root: dir, resourceRoot: models },
+  });
+  const noSlots = new Alpha2NodeClient({
+    hostPath,
+    plugins: { root: dir },
   });
   const supplied = {
     model: join(models, "model.bin"),
@@ -663,13 +684,14 @@ test("a plugin reads the files a request supplies within the resource root", asy
       return true;
     });
     await assert.rejects(
-      run(client, { supplied }),
+      run(noSlots, { supplied }),
       (error) =>
         error.code === "PLUGIN_REFUSED" &&
         error.message.includes("--plugin-resource-root"),
     );
   } finally {
     await allowed.close();
+    await noSlots.close();
     await rm(dir, { recursive: true, force: true });
   }
 });
