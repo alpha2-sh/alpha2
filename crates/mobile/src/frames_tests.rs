@@ -520,3 +520,34 @@ fn a_source_is_one_clip_filling_a_canvas_of_its_displayed_shape() {
     );
     assert_eq!(clip_time(MediaKind::Image, wide, 4_000), 0);
 }
+
+#[test]
+fn cancelling_frames_while_paused_returns_aborted_without_resume() {
+    let engine = session();
+    engine.pause();
+    let (send, _heard) = channel();
+    let handle = engine
+        .frames(
+            request(64, vec![at(0), at(4_000)]),
+            Arc::new(Listener(Mutex::new(send))),
+        )
+        .expect("started");
+    std::thread::sleep(Duration::from_millis(50));
+    assert!(!handle.is_finished());
+    let (done_tx, done_rx) = channel();
+    let waiter = {
+        let handle = Arc::clone(&handle);
+        std::thread::spawn(move || {
+            let outcome = pollster::block_on(handle.outcome());
+            let _ = done_tx.send(outcome);
+        })
+    };
+    let started = Instant::now();
+    handle.cancel();
+    let outcome = done_rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("cancel while paused did not unblock frames");
+    assert!(matches!(outcome, Err(Alpha2Error::Aborted)), "{outcome:?}");
+    assert!(started.elapsed() < Duration::from_secs(1));
+    waiter.join().expect("waiter");
+}

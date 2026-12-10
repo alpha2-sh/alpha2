@@ -205,7 +205,14 @@ impl fmt::Display for TextError {
     }
 }
 
-impl std::error::Error for TextError {}
+impl std::error::Error for TextError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Raster(error) => Some(error),
+            Self::Render(error) => Some(error),
+        }
+    }
+}
 
 struct TextEntry {
     texture: Arc<TextPixels>,

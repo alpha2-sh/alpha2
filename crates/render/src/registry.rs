@@ -66,22 +66,21 @@ const COMPILE_STACK: usize = 8 << 20;
 /// Runs `make` on a thread of [`COMPILE_STACK`] bytes. Error scopes are per thread, so `make`
 /// pushes and pops its own.
 #[cfg(not(target_arch = "wasm32"))]
-fn on_compile_stack<T: Send>(make: impl FnOnce() -> T + Send) -> T {
+fn on_compile_stack<T: Send>(make: impl FnOnce() -> T + Send) -> std::io::Result<T> {
     std::thread::scope(|scope| {
         let compile = std::thread::Builder::new()
             .name("alpha2 shader compile".to_owned())
             .stack_size(COMPILE_STACK)
-            .spawn_scoped(scope, make)
-            .expect("the shader compile thread starts");
-        compile
+            .spawn_scoped(scope, make)?;
+        Ok(compile
             .join()
-            .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+            .unwrap_or_else(|panic| std::panic::resume_unwind(panic)))
     })
 }
 
 #[cfg(target_arch = "wasm32")]
-fn on_compile_stack<T>(make: impl FnOnce() -> T) -> T {
-    make()
+fn on_compile_stack<T>(make: impl FnOnce() -> T) -> std::io::Result<T> {
+    Ok(make())
 }
 
 /// A runtime effect created on the device, awaiting the device's verdict.
@@ -263,7 +262,10 @@ impl Renderer {
                 &self.linear_sampler.layout,
             );
             (compilation, shader_errors, pipeline, pipeline_scope.pop())
-        });
+        })
+        .map_err(|error| {
+            ShaderDiagnostics::error(format!("failed to spawn shader compile thread: {error}"))
+        })?;
         Ok(PendingEffect {
             compiled: CompiledEffect {
                 device: device.clone(),
@@ -355,6 +357,7 @@ impl Renderer {
                         )
                     })
                 })
+                .map_err(|_| alpha2_gpu::GpuErrorKind::Internal)?
             },
         )
         .map_err(|kind| crate::RenderError::Gpu { kind })?;

@@ -116,56 +116,67 @@ pub(crate) fn render_each(
         .iter()
         .map(|(id, path)| (id.clone(), PathBuf::from(path)))
         .collect::<HashMap<_, _>>();
-    let held = || {
-        gate.wait(cancel);
-        if cancel.is_cancelled() {
-            Err(Alpha2Error::Aborted)
-        } else {
-            Ok(())
-        }
-    };
-    kept.with((gate, cancel), config, |kept| {
-        kept.prepare((&project, &snapshot), &assets, effects)?;
-        let opened_in = kept.opened_for_this_job();
-        let drawing = &kept.drawing;
-        let mut texts = crate::export::text_textures(fonts)?;
-        let providers = Arc::new(ProviderMedia::new(
-            &project,
-            files_of(&request.assets, &request.frames, &request.resources, fonts),
-            (size.width, size.height),
-            PROVIDER_SOURCE_BYTES,
-        ));
-        let gpu_frames = drawing.gpu_frames();
-        let video = gpu_frames.map_or(video, |frames| Some(Arc::clone(&frames.decoders)));
-        let mut sources =
-            StreamSources::new(source_opener(&project, assets.clone(), video, preference))
-                .with_providers(providers);
-        if let Some(frames) = gpu_frames {
-            sources = sources.with_surface_import(Arc::clone(&frames.import));
-        }
-        let mut cache = SourceFrameCache::for_renderer(drawing.as_export(), budget.bytes());
-        for (step, (key, time)) in times.into_iter().enumerate() {
-            held()?;
-            let frame = frame_at(
-                (&snapshot, request.alpha),
-                drawing,
-                (size, color),
-                (&mut cache, &mut sources, &mut texts),
-                budget,
-                (step as u64, time, cancel),
-            );
-            cache.unpin();
-            if frame.is_err() && cancel.is_cancelled() {
-                return Err(Alpha2Error::Aborted);
+    let mut pending = times.into_iter();
+    let mut retry = None;
+    let mut step = 0u64;
+    let mut opened_in = None;
+    loop {
+        let drawn = kept.with((gate, cancel), config, |kept| {
+            kept.prepare((&project, &snapshot), &assets, effects.clone())?;
+            if opened_in.is_none() {
+                opened_in = kept.opened_for_this_job();
             }
-            sink(key, frame)?;
+            let drawing = &kept.drawing;
+            let mut texts = crate::export::text_textures(fonts)?;
+            let providers = Arc::new(ProviderMedia::new(
+                &project,
+                files_of(&request.assets, &request.frames, &request.resources, fonts),
+                (size.width, size.height),
+                PROVIDER_SOURCE_BYTES,
+            ));
+            let gpu_frames = drawing.gpu_frames();
+            let video = gpu_frames
+                .map_or_else(|| video.clone(), |frames| Some(Arc::clone(&frames.decoders)));
+            let mut sources =
+                StreamSources::new(source_opener(&project, assets.clone(), video, preference))
+                    .with_providers(providers);
+            if let Some(frames) = gpu_frames {
+                sources = sources.with_surface_import(Arc::clone(&frames.import));
+            }
+            let mut cache = SourceFrameCache::for_renderer(drawing.as_export(), budget.bytes());
+            while let Some((key, time)) = retry.take().or_else(|| pending.next()) {
+                if cancel.is_cancelled() {
+                    return Err(Alpha2Error::Aborted);
+                }
+                if gate.is_paused() {
+                    retry = Some((key, time));
+                    return Ok(None);
+                }
+                let frame = frame_at(
+                    (&snapshot, request.alpha),
+                    drawing,
+                    (size, color),
+                    (&mut cache, &mut sources, &mut texts),
+                    budget,
+                    (step, time, cancel),
+                );
+                step += 1;
+                cache.unpin();
+                if frame.is_err() && cancel.is_cancelled() {
+                    return Err(Alpha2Error::Aborted);
+                }
+                sink(key, frame)?;
+            }
+            Ok(Some(Drawn {
+                renderer: drawing.name(),
+                gpu_unavailable: drawing.gpu_unavailable().map(str::to_owned),
+                opened_in,
+            }))
+        })?;
+        if let Some(drawn) = drawn {
+            return Ok(drawn);
         }
-        Ok(Drawn {
-            renderer: drawing.name(),
-            gpu_unavailable: drawing.gpu_unavailable().map(str::to_owned),
-            opened_in,
-        })
-    })
+    }
 }
 
 fn frame_at(

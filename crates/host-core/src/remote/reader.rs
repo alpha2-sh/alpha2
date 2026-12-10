@@ -11,6 +11,7 @@ const FIRST_WINDOW: u64 = 1024 * 1024;
 const MAX_WINDOW: u64 = 8 * 1024 * 1024;
 const SEQUENTIAL_SKIP: u64 = 1024 * 1024;
 const STREAM_CHUNKS: usize = 32;
+const MAX_CONCURRENT_FETCHES: usize = 4;
 
 struct Job {
     generation: u64,
@@ -29,11 +30,42 @@ struct ReaderFetch {
     state: Mutex<FetchState>,
     arrived: Condvar,
     progress: Progress,
+    active_fetches: Mutex<usize>,
+    fetch_done: Condvar,
 }
 
 impl ReaderFetch {
     fn state(&self) -> MutexGuard<'_, FetchState> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn acquire_fetch_slot(&self, shared: &super::Shared) -> bool {
+        let mut active = self
+            .active_fetches
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        while *active >= MAX_CONCURRENT_FETCHES {
+            if shared.waiting().is_err() {
+                return false;
+            }
+            active = self
+                .fetch_done
+                .wait_timeout(active, super::WAIT_POLL)
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
+        }
+        *active += 1;
+        true
+    }
+
+    fn release_fetch_slot(&self) {
+        let mut active = self
+            .active_fetches
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        *active = active.saturating_sub(1);
+        drop(active);
+        self.fetch_done.notify_all();
     }
 }
 
@@ -68,6 +100,8 @@ impl RemoteReader {
                 }),
                 arrived: Condvar::new(),
                 progress: Progress::new(),
+                active_fetches: Mutex::new(0),
+                fetch_done: Condvar::new(),
             }),
         }
     }
@@ -97,9 +131,20 @@ impl RemoteReader {
         grown.min(self.object.shared.window_cap())
     }
 
-    fn start(&self, state: &mut FetchState, block: u64, length: u64) {
+    fn start(&self, mut state: MutexGuard<'_, FetchState>, block: u64, length: u64) {
         state.generation += 1;
         let generation = state.generation;
+        state.job = None;
+        drop(state);
+        if !self.fetch.acquire_fetch_slot(&self.object.shared) {
+            return;
+        }
+        let mut state = self.fetch.state();
+        if state.closed || state.generation != generation || state.error.is_some() {
+            drop(state);
+            self.fetch.release_fetch_slot();
+            return;
+        }
         let total = self.object.len();
         let first = block * BLOCK_BYTES;
         let end = (first + length.max(BLOCK_BYTES)).min(total);
@@ -122,6 +167,8 @@ impl RemoteReader {
                 RemoteFailure::Unreachable,
                 format!("{}: no thread to fetch with: {error}", self.object.shown),
             ));
+            drop(state);
+            self.fetch.release_fetch_slot();
         }
     }
 
@@ -132,7 +179,7 @@ impl RemoteReader {
             return Ok(bytes);
         }
         {
-            let mut state = self.fetch.state();
+            let state = self.fetch.state();
             if let Some(error) = &state.error {
                 return Err(error.clone());
             }
@@ -147,13 +194,13 @@ impl RemoteReader {
                 } else {
                     BLOCK_BYTES
                 };
-                self.start(&mut state, index, length);
+                self.start(state, index, length);
             }
         }
         shared.cache().wait_on(key);
         let fetch = Arc::clone(&self.fetch);
         let result = fetch::wait_for(&shared, &self.object.shown, &fetch.progress, |poll| {
-            let mut state = fetch.state();
+            let state = fetch.state();
             if let Some(bytes) = shared.cache().get(key) {
                 return Some(Ok(bytes));
             }
@@ -165,7 +212,8 @@ impl RemoteReader {
                 .as_ref()
                 .is_some_and(|job| job.next_block <= index && index < job.end_block);
             if !covered {
-                self.start(&mut state, index, BLOCK_BYTES);
+                self.start(state, index, BLOCK_BYTES);
+                return None;
             }
             let _ = fetch
                 .arrived
@@ -184,7 +232,7 @@ impl RemoteReader {
 
     fn read_ahead(&mut self, index: u64) {
         let shared = Arc::clone(&self.object.shared);
-        let mut state = self.fetch.state();
+        let state = self.fetch.state();
         if state.job.is_some() || state.error.is_some() {
             return;
         }
@@ -196,7 +244,7 @@ impl RemoteReader {
         };
         if let Some(block) = missing {
             self.window = window;
-            self.start(&mut state, block, window);
+            self.start(state, block, window);
         }
     }
 }
@@ -210,19 +258,19 @@ struct JobGuard<'a> {
 
 impl Drop for JobGuard<'_> {
     fn drop(&mut self) {
-        if self.completed {
-            return;
+        if !self.completed {
+            let mut state = self.fetch.state();
+            if state.generation == self.generation {
+                state.job = None;
+                state.error = Some(RemoteError::new(
+                    RemoteFailure::Unreachable,
+                    format!("{}: fetch worker panicked", self.object.shown),
+                ));
+            }
+            drop(state);
+            self.fetch.arrived.notify_all();
         }
-        let mut state = self.fetch.state();
-        if state.generation == self.generation {
-            state.job = None;
-            state.error = Some(RemoteError::new(
-                RemoteFailure::Unreachable,
-                format!("{}: fetch worker panicked", self.object.shown),
-            ));
-        }
-        drop(state);
-        self.fetch.arrived.notify_all();
+        self.fetch.release_fetch_slot();
     }
 }
 
@@ -535,5 +583,63 @@ mod tests {
         let error = reader.block(1, false).unwrap_err();
         assert!(started.elapsed() < Duration::from_secs(1));
         assert_eq!(error.failure, RemoteFailure::Unreachable);
+    }
+
+    struct CountingSlowTransport {
+        total: u64,
+        in_flight: std::sync::atomic::AtomicUsize,
+        peak: std::sync::atomic::AtomicUsize,
+    }
+
+    impl RangeTransport for CountingSlowTransport {
+        fn get(&self, request: &RangeRequest) -> Result<RangeResponse, TransportFailure> {
+            let current = self.in_flight.fetch_add(1, Ordering::AcqRel) + 1;
+            self.peak.fetch_max(current, Ordering::AcqRel);
+            if request.first > 0 {
+                let block = request.first / BLOCK_BYTES;
+                if !block.is_multiple_of(8) {
+                    std::thread::sleep(Duration::from_millis(15));
+                }
+            }
+            let last = request.last.min(self.total - 1);
+            let len = usize::try_from(last - request.first + 1).unwrap();
+            self.in_flight.fetch_sub(1, Ordering::AcqRel);
+            Ok(RangeResponse {
+                status: 206,
+                headers: ResponseHeaders {
+                    content_range: Some(format!("bytes {}-{last}/{}", request.first, self.total)),
+                    etag: Some("\"v1\"".into()),
+                    ..ResponseHeaders::default()
+                },
+                body: Box::new(Cursor::new(vec![0xABu8; len])),
+            })
+        }
+    }
+
+    #[test]
+    fn rapid_seek_storm_never_exceeds_max_concurrent_fetches() {
+        let transport = Arc::new(CountingSlowTransport {
+            total: BLOCK_BYTES * 900,
+            in_flight: std::sync::atomic::AtomicUsize::new(0),
+            peak: std::sync::atomic::AtomicUsize::new(0),
+        });
+        let session = RemoteSession::new(
+            Arc::clone(&transport) as Arc<dyn RangeTransport>,
+            CancelToken::default(),
+            MIN_CACHE_BYTES,
+        );
+        let object = session.open("https://media.example/scrub.mp4").unwrap();
+        let mut reader = object.reader();
+        let mut byte = [0u8; 1];
+        for i in 1..=100u64 {
+            reader.seek(SeekFrom::Start(i * 8 * BLOCK_BYTES)).unwrap();
+            assert_eq!(reader.read(&mut byte).unwrap(), 1);
+            assert_eq!(reader.read(&mut byte).unwrap(), 1);
+        }
+        assert!(
+            transport.peak.load(Ordering::Acquire) <= MAX_CONCURRENT_FETCHES,
+            "peak concurrent fetches {} exceeded cap {MAX_CONCURRENT_FETCHES}",
+            transport.peak.load(Ordering::Acquire)
+        );
     }
 }

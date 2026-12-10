@@ -128,6 +128,7 @@ pub trait FramesListener: Send + Sync {
 #[derive(uniffi::Object)]
 pub struct FramesHandle {
     job: Arc<Job<FramesSummary>>,
+    gate: Arc<crate::session::PauseGate>,
 }
 
 #[uniffi::export]
@@ -135,6 +136,7 @@ impl FramesHandle {
     /// Stops after the picture in hand; [`Self::outcome`] then returns [`Alpha2Error::Aborted`].
     pub fn cancel(&self) {
         self.job.cancel_token().cancel();
+        self.gate.wake();
     }
 
     /// Whether the work has finished, succeeded or not.
@@ -170,11 +172,12 @@ impl Alpha2 {
         listener: Arc<dyn FramesListener>,
     ) -> Result<Arc<FramesHandle>, Alpha2Error> {
         let pictured = check(&request)?;
+        let session = Session::of(self);
         let handle = Arc::new(FramesHandle {
             job: Job::new("frames"),
+            gate: Arc::clone(&session.gate),
         });
         let cancel = handle.job.cancel_token().clone();
-        let session = Session::of(self);
         handle.job.spawn("alpha2-frames", move || match pictured {
             Pictured::Timeline(canvas) => {
                 timeline(&session, &request, canvas, listener.as_ref(), &cancel)
