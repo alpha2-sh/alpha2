@@ -1377,7 +1377,7 @@ export async function probeAudioDecode(
     };
   const withLfe =
     declared !== null && trial.channels === declared.length + 1
-      ? speakersWithLfe(declared)
+      ? await speakersWithLfe(declared)
       : null;
   if (withLfe !== null && trial.planeRms[withLfe.lfePlane] <= SILENT_PLANE_RMS)
     return {
@@ -1587,7 +1587,7 @@ export class MediabunnyAudioDecoder implements BrowserAudioDecoder {
       planeOrder = decodable.addedLfe
         ? null
         : await decoderPlaneOrder(
-            decoderOrderKey(
+            await decoderOrderKey(
               track.codec,
               description,
               track.numberOfChannels,

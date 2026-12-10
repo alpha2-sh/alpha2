@@ -2,7 +2,10 @@
 // the browser's import reads it.
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import {
   ALL_FORMATS,
   BufferSource,
@@ -11,6 +14,18 @@ import {
   VideoSample,
   registerDecoder,
 } from "mediabunny";
+
+import { wasmDirectory, wasmSkip } from "./support/wasm.mjs";
+
+const skip = wasmSkip(import.meta.url);
+if (!skip) {
+  const wasm = await import(
+    pathToFileURL(join(wasmDirectory, "alpha2_wasm.js")).href
+  );
+  wasm.initSync({
+    module: readFileSync(join(wasmDirectory, "alpha2_wasm_bg.wasm")),
+  });
+}
 
 const corpus = new URL("../../../../tests/corpus/", import.meta.url);
 

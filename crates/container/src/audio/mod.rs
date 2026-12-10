@@ -16,6 +16,7 @@ use crate::{
 mod adts;
 pub(crate) mod crc;
 pub(crate) mod flac;
+pub mod layout;
 pub(crate) mod mpeg;
 pub(crate) mod ogg;
 mod wav;

@@ -26,9 +26,16 @@ mod error;
 mod matroska;
 mod mp4;
 
+pub use audio::layout::{
+    AacLayout, CodecLayout, aac_channel_configuration, aac_program_config_elements, aac_speakers,
+    ac3_speakers, codec_layout, codec_speakers, decoder_order_key, dts_speakers,
+    flac_comment_speakers, flac_description_speakers, opus_mapping_family, speakers_of_mask,
+    speakers_with_lfe, wav_fmt_speakers,
+};
 pub use audio::{WavWriter, vorbis_order, wave_channel_layout};
 pub use error::{DemuxError, MuxError};
 pub use matroska::{MatroskaFlavor, MatroskaReader, MatroskaWriter};
+pub use mp4::describe::{iso_chnl_speakers, mov_chan_speakers, mp4_moov_speakers};
 pub use mp4::{Mp4Flavor, Mp4Reader, Mp4Writer};
 
 /// A track's number within its container (MP4 `track_ID`, Matroska `TrackNumber`).

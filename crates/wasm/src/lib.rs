@@ -14,6 +14,8 @@ pub(crate) const AUDIO_BLOCK: usize = 4_096;
 
 #[cfg(target_arch = "wasm32")]
 mod assets;
+#[cfg(target_arch = "wasm32")]
+mod audio_layout;
 #[cfg(any(target_arch = "wasm32", test))]
 mod audio_store;
 #[cfg(target_arch = "wasm32")]
