@@ -21,6 +21,7 @@ use crate::encode::{
     EncodeCommand, EncodeProgressState, EncodeWorker, FramePool, NativeExportSink, PipelineFailure,
     PooledFrame, drain_encode_worker, encode_event_bytes, handle_encode_worker_event,
 };
+use crate::error::HostPipelineError;
 use crate::export_decode::ExportDecodePlan;
 use crate::frames::NativeFrames;
 #[cfg(feature = "hwencode")]
@@ -33,12 +34,12 @@ use crate::protocol::EffectRequest;
 use crate::protocol::LoudnessRequest;
 use crate::protocol::{
     AudioQualityRequest, HostError, RateRequest, Request, ResolvedFormat, VideoQualityRequest,
-    code_tag, codec_capabilities_json, decode_capabilities_json,
+    codec_capabilities_json, decode_capabilities_json,
 };
 use crate::render_cache::BakedFrame;
 use crate::request_inputs::RequestInputs;
 use crate::trace::{AudioBlockTrace, ExportTrace, VideoFrameTrace};
-use crate::{MAX_PENDING_MEDIA_EVENTS, WORKER_RETRY_INTERVAL, error_message};
+use crate::{MAX_PENDING_MEDIA_EVENTS, WORKER_RETRY_INTERVAL};
 use alpha2_assets::MediaPurpose;
 use alpha2_audio::TransportState;
 use alpha2_engine::{
@@ -698,7 +699,7 @@ impl Host {
         request: Request,
         progress: &mut dyn FnMut(crate::protocol::Progress) -> Result<(), HostError>,
     ) -> Result<Value, HostError> {
-        let result = match request {
+        match request {
             Request::Capabilities { .. } => {
                 let mut result = self.response_metadata(0.0);
                 result["status"] = json!("ready");
@@ -706,20 +707,17 @@ impl Host {
                 result["effectCatalog"] = builtin_catalog();
                 Ok(result)
             }
-            Request::Conform(request) => return conform_answer(request, self.decode_policy),
-            Request::Export(export) => return self.handle_export(*export, progress),
-            Request::Still(still) => return self.handle_still(*still),
-            Request::Compose(compose) => return crate::compose_request::answer(&compose),
-            Request::Edit(edit) => return crate::compose_request::answer_edit(&edit),
-            Request::Diagnose(diagnose) => return crate::diagnose_request::answer(&diagnose),
-            Request::Extract(_) => {
-                return Err(HostError::new(
-                    "INTERNAL",
-                    "an extract request runs on its own worker",
-                ));
-            }
-        };
-        result.map_err(HostError::classify)
+            Request::Conform(request) => conform_answer(request, self.decode_policy),
+            Request::Export(export) => self.handle_export(*export, progress),
+            Request::Still(still) => self.handle_still(*still),
+            Request::Compose(compose) => crate::compose_request::answer(&compose),
+            Request::Edit(edit) => crate::compose_request::answer_edit(&edit),
+            Request::Diagnose(diagnose) => crate::diagnose_request::answer(&diagnose),
+            Request::Extract(_) => Err(HostError::new(
+                "INTERNAL",
+                "an extract request runs on its own worker",
+            )),
+        }
     }
 
     #[allow(clippy::too_many_lines)]
@@ -870,10 +868,10 @@ impl Host {
                 result
             });
         self.end_export();
-        exported.map_err(|message| {
-            let position = crate::failure::phase_tag(&message);
-            let message = crate::termination::cancelled_by_request_or_termination(message);
-            let error = crate::remote_media::name_source(HostError::classify(message), &assets);
+        exported.map_err(|error| {
+            let position = error.phase();
+            let error = crate::termination::cancelled_by_request_or_termination(error);
+            let error = crate::remote_media::name_source(HostError::from(error), &assets);
             self.attach_failure(error, position)
         })
     }
@@ -902,9 +900,9 @@ impl Host {
         let resolved =
             self.conform_export(project, inputs.assets, inputs.proxies, inputs.frames, media)?;
         Project::from_json(project)
-            .map_err(error_message)
+            .map_err(HostPipelineError::from_error)
             .and_then(|parsed| crate::providers::check_resources(&parsed, inputs.resources))
-            .map_err(|error| self.attach_failure(HostError::classify(error), None))?;
+            .map_err(|error| self.attach_failure(HostError::from(error), None))?;
         let selections = media_selections(&resolved.report);
         // A resident host's last request must not crowd this one; a running one keeps its pools.
         let released = if self.alone() {
@@ -996,9 +994,9 @@ impl Host {
                 result
             });
         self.end_export();
-        rendered.map_err(|message| {
-            HostError::classify(crate::termination::cancelled_by_request_or_termination(
-                message,
+        rendered.map_err(|error| {
+            HostError::from(crate::termination::cancelled_by_request_or_termination(
+                error,
             ))
         })
     }
@@ -1072,7 +1070,7 @@ impl Host {
             &[],
         )?;
         self.provider_files = provider_files;
-        let fonts = self.set_fonts(font_files).map_err(HostError::classify)?;
+        let fonts = self.set_fonts(font_files).map_err(HostError::from)?;
         self.provider_files.fonts = fonts;
         Ok((resolved.paths, None))
     }
@@ -1193,7 +1191,7 @@ impl Host {
         assets: &HashMap<String, alpha2_host_media::remote::SourceLocation>,
         (size, pixels): (RenderSize, alpha2_media::PixelLayout),
         range: TimeRange,
-    ) -> Result<(), String> {
+    ) -> Result<(), HostPipelineError> {
         let largest =
             max_video_source_frames(project, assets, self.conformed_video_frames.as_ref());
         *self
@@ -1619,15 +1617,18 @@ impl Host {
     ///
     /// # Errors
     /// Returns a message naming a font file that cannot be read or parsed.
-    pub fn set_fonts(&mut self, paths: &[PathBuf]) -> Result<Vec<std::sync::Arc<[u8]>>, String> {
+    pub fn set_fonts(
+        &mut self,
+        paths: &[PathBuf],
+    ) -> Result<Vec<std::sync::Arc<[u8]>>, HostPipelineError> {
         let alpha2_layout::FontFiles {
             faces,
             bytes: fonts,
         } = alpha2_layout::fonts_from_files(paths).map_err(|error| match error {
             alpha2_layout::FontFileError::Read { path, error } => {
-                code_tag("MISSING_INPUT", format!("font {}: {error}", path.display()))
+                HostPipelineError::missing_input(format!("font {}: {error}", path.display()))
             }
-            alpha2_layout::FontFileError::Invalid { path, error, .. } => code_tag(
+            alpha2_layout::FontFileError::Invalid { path, error, .. } => HostPipelineError::coded(
                 "INVALID_INPUT",
                 format!(
                     "font {}: {}",
@@ -1635,14 +1636,14 @@ impl Host {
                     alpha2_engine::TextError::Raster(error)
                 ),
             ),
-            error => code_tag("INVALID_INPUT", error.to_string()),
+            error => HostPipelineError::coded("INVALID_INPUT", error.to_string()),
         })?;
         let mut texts = TextTextures::new();
         for face in faces {
             crate::heartbeat::request_step(crate::heartbeat::RequestSide::Compute, "fonts");
             texts
                 .add_font(face.family, face.bytes, face.face_index)
-                .map_err(|error| code_tag("INVALID_INPUT", error.to_string()))?;
+                .map_err(|error| HostPipelineError::coded("INVALID_INPUT", error.to_string()))?;
         }
         *self
             .texts
@@ -1659,16 +1660,16 @@ impl Host {
         project: &str,
         effect_assets: &HashMap<String, PathBuf>,
         effects: Vec<EffectRequest>,
-    ) -> Result<(Project, EngineProject), String> {
+    ) -> Result<(Project, EngineProject), HostPipelineError> {
         self.register_request_effects(effects)?;
-        let project = Project::from_json(project).map_err(error_message)?;
+        let project = Project::from_json(project).map_err(HostPipelineError::from_error)?;
         let mut luts = HashMap::new();
         for resource in &project.effect_resources {
             let path = effect_assets.get(resource.id.as_str()).ok_or_else(|| {
-                code_tag(
-                    "MISSING_INPUT",
-                    format!("effect resource {} has no supplied asset path", resource.id),
-                )
+                HostPipelineError::missing_input(format!(
+                    "effect resource {} has no supplied asset path",
+                    resource.id
+                ))
             })?;
             crate::heartbeat::request_step(
                 crate::heartbeat::RequestSide::Input,
@@ -1677,17 +1678,14 @@ impl Host {
             match resource.kind {
                 alpha2_model::EffectResourceKind::Lut3d => {
                     let bytes = fs::read(path).map_err(|error| {
-                        code_tag(
-                            "MISSING_INPUT",
-                            format!(
-                                "failed to read effect resource {} ({}): {error}",
-                                resource.id,
-                                path.display()
-                            ),
-                        )
+                        HostPipelineError::missing_input(format!(
+                            "failed to read effect resource {} ({}): {error}",
+                            resource.id,
+                            path.display()
+                        ))
                     })?;
                     let cube = crate::text_file::decode_user_text(&bytes).map_err(|offset| {
-                        code_tag(
+                        HostPipelineError::coded(
                             "INVALID_INPUT",
                             crate::text_file::not_text(
                                 &format!("effect resource {}", resource.id),
@@ -1697,7 +1695,7 @@ impl Host {
                         )
                     })?;
                     let data = Lut3dData::from_cube(&cube).map_err(|error| {
-                        code_tag(
+                        HostPipelineError::coded(
                             "INVALID_INPUT",
                             format!("effect resource {}: {error}", resource.id),
                         )
@@ -1707,7 +1705,8 @@ impl Host {
             }
         }
         self.register_request_resources(luts)?;
-        let snapshot = EngineProject::new(project.clone()).map_err(error_message)?;
+        let snapshot =
+            EngineProject::new(project.clone()).map_err(HostPipelineError::from_error)?;
         self.validate_project_effects(&snapshot)?;
         Ok((project, snapshot))
     }
@@ -1721,7 +1720,10 @@ impl Host {
     ///
     /// # Errors
     /// `INVALID_INPUT` when the request defines one id@version twice, differently.
-    pub fn register_request_effects(&mut self, effects: Vec<EffectRequest>) -> Result<(), String> {
+    pub fn register_request_effects(
+        &mut self,
+        effects: Vec<EffectRequest>,
+    ) -> Result<(), HostPipelineError> {
         let mut requested = HashMap::<(String, u32), (String, EffectRequest)>::new();
         for effect in effects {
             let key = (effect.id.clone(), effect.version);
@@ -1729,7 +1731,7 @@ impl Host {
             match requested.get(&key) {
                 Some((first, _)) if *first == definition => {}
                 Some(_) => {
-                    return Err(code_tag(
+                    return Err(HostPipelineError::coded(
                         "INVALID_INPUT",
                         format!("effects defines {}@{} twice, differently", key.0, key.1),
                     ));
@@ -1768,10 +1770,10 @@ impl Host {
                     (Ok(effect), Some(renderer)) => {
                         pollster::block_on(renderer.register_effect(effect))
                             .err()
-                            .map(|diagnostics| format!("{diagnostics:?}"))
+                            .map(|diagnostics| HostPipelineError::new(format!("{diagnostics:?}")))
                     }
-                    (Ok(_), None) => Some(CPU_RUNTIME_EFFECT.to_owned()),
-                    (Err(error), _) => Some(error),
+                    (Ok(_), None) => Some(HostPipelineError::new(CPU_RUNTIME_EFFECT)),
+                    (Err(error), _) => Some(HostPipelineError::new(error)),
                 };
                 if let Some(reason) = &refused {
                     alpha2_os::diagnostic!(
@@ -1790,8 +1792,12 @@ impl Host {
         );
         for ((key, _), rejected) in wanted.into_iter().zip(refusals) {
             if let crate::registrations::Key::Effect(id, version) = key {
-                self.runtime_effects
-                    .insert((id, version), RuntimeEffect { rejected });
+                self.runtime_effects.insert(
+                    (id, version),
+                    RuntimeEffect {
+                        rejected: rejected.map(|error| error.message),
+                    },
+                );
             }
         }
         Ok(())
@@ -1804,7 +1810,7 @@ impl Host {
     fn register_request_resources(
         &mut self,
         luts: HashMap<String, (String, Lut3dData)>,
-    ) -> Result<(), String> {
+    ) -> Result<(), HostPipelineError> {
         self.release_held(crate::registrations::Kind::Resource);
         let mut data = HashMap::new();
         let wanted = luts
@@ -1829,7 +1835,7 @@ impl Host {
                     .renderer
                     .register_lut3d(id, &lut)
                     .err()
-                    .map(error_message)
+                    .map(HostPipelineError::from_error)
             },
             &mut |key| {
                 if let crate::registrations::Key::Resource(id) = key {
@@ -1874,14 +1880,17 @@ impl Host {
 
     /// Covers each composition a clip shows or draws as its source, and each transition, as
     /// [`EngineProject::effects`] does.
-    pub fn validate_project_effects(&self, snapshot: &EngineProject) -> Result<(), String> {
+    pub fn validate_project_effects(
+        &self,
+        snapshot: &EngineProject,
+    ) -> Result<(), HostPipelineError> {
         for (id, version) in snapshot.effects() {
             self.require_effect(id, version)?;
         }
         Ok(())
     }
 
-    pub fn require_effect(&self, id: &str, version: u32) -> Result<(), String> {
+    pub fn require_effect(&self, id: &str, version: u32) -> Result<(), HostPipelineError> {
         let key = (id.to_owned(), version);
         if self.builtin_effects.contains(&key) {
             return Ok(());
@@ -1889,7 +1898,7 @@ impl Host {
         if let Some(registered) = self.runtime_effects.get(&key) {
             return match &registered.rejected {
                 None => Ok(()),
-                Some(reason) if reason == CPU_RUNTIME_EFFECT => Err(crate::protocol::code_tag(
+                Some(reason) if reason == CPU_RUNTIME_EFFECT => Err(HostPipelineError::coded(
                     "EFFECT_ERROR",
                     format!(
                         "effect {id}@{version} is a runtime WGSL effect, which has no CPU \
@@ -1899,7 +1908,7 @@ impl Host {
                          once ALPHA2_GPU_ADAPTER pins it)"
                     ),
                 )),
-                Some(_) => Err(crate::protocol::code_tag(
+                Some(_) => Err(HostPipelineError::coded(
                     "EFFECT_ERROR",
                     format!(
                         "project requires effect {id}@{version}, but its shader registration failed"
@@ -1907,7 +1916,7 @@ impl Host {
                 )),
             };
         }
-        Err(crate::protocol::code_tag(
+        Err(HostPipelineError::coded(
             "EFFECT_ERROR",
             format!("project requires unregistered effect {id}@{version}"),
         ))
@@ -1926,23 +1935,25 @@ impl Host {
         audio_quality: AudioQualityRequest,
         existing: ExistingOutput,
         cancel: &CancelToken,
-    ) -> Result<crate::audio_export::Stems, String> {
+    ) -> Result<crate::audio_export::Stems, HostPipelineError> {
         if stems.is_empty() {
             return Ok(crate::audio_export::Stems::none());
         }
-        let project = Project::from_json(project).map_err(error_message)?;
-        let snapshot = EngineProject::new(project.clone()).map_err(error_message)?;
-        let rate = FrameRate::new(frame_rate.num, frame_rate.den).map_err(error_message)?;
+        let project = Project::from_json(project).map_err(HostPipelineError::from_error)?;
+        let snapshot =
+            EngineProject::new(project.clone()).map_err(HostPipelineError::from_error)?;
+        let rate = FrameRate::new(frame_rate.num, frame_rate.den)
+            .map_err(HostPipelineError::from_error)?;
         let range = TimeRange::new(
             MediaTime::from_ticks(start_ticks),
             MediaTime::from_ticks(end_ticks),
         )
-        .map_err(error_message)?;
-        let effective_range =
-            alpha2_engine::export_effective_range(range, rate).map_err(error_message)?;
+        .map_err(HostPipelineError::from_error)?;
+        let effective_range = alpha2_engine::export_effective_range(range, rate)
+            .map_err(HostPipelineError::from_error)?;
         let window =
             alpha2_engine::export_audio_window(effective_range, project.settings.sample_rate)
-                .map_err(error_message)?;
+                .map_err(HostPipelineError::from_error)?;
         crate::audio_export::render_stems(
             &crate::audio_export::AudioPass {
                 snapshot: &snapshot,
@@ -1980,7 +1991,7 @@ impl Host {
         loudness: Option<LoudnessRequest>,
         output: impl Into<OutputTarget>,
         progress: &mut dyn FnMut(crate::protocol::Progress) -> Result<(), HostError>,
-    ) -> Result<Value, String> {
+    ) -> Result<Value, HostPipelineError> {
         let output = output.into();
         #[cfg(all(target_os = "linux", feature = "hwdecode"))]
         let tickets_before = self
@@ -2053,7 +2064,7 @@ impl Host {
         output: &OutputTarget,
         pipeline_failure: &PipelineFailure,
         progress: &mut dyn FnMut(crate::protocol::Progress) -> Result<(), HostError>,
-    ) -> Result<Value, String> {
+    ) -> Result<Value, HostPipelineError> {
         let started = Instant::now();
         let ResolvedFormat {
             container,
@@ -2065,12 +2076,13 @@ impl Host {
         let parked_leases = ParkedLeaseGuard {
             renderer: self.renderer.gpu(),
         };
-        let rate = FrameRate::new(frame_rate.num, frame_rate.den).map_err(error_message)?;
+        let rate = FrameRate::new(frame_rate.num, frame_rate.den)
+            .map_err(HostPipelineError::from_error)?;
         let range = TimeRange::new(
             MediaTime::from_ticks(start_ticks),
             MediaTime::from_ticks(end_ticks),
         )
-        .map_err(error_message)?;
+        .map_err(HostPipelineError::from_error)?;
         let exporter = Exporter::new(
             &snapshot,
             range,
@@ -2078,15 +2090,15 @@ impl Host {
             QualityProfile::export(),
             video_codec.model(),
         )
-        .map_err(error_message)?
+        .map_err(HostPipelineError::from_engine_error)?
         .with_pixels(pixels);
         let size = RenderSize::new(project.settings.width, project.settings.height)
-            .map_err(error_message)?;
+            .map_err(HostPipelineError::from_error)?;
         // A 10-bit output packs from the stored picture, which an 8-bit intermediate cannot hold.
         if pixels.bit_depth == alpha2_media::BitDepth::Ten
             && self.renderer.intermediate_format() == wgpu::TextureFormat::Rgba8Unorm
         {
-            return Err(code_tag(
+            return Err(HostPipelineError::coded(
                 "INVALID_INPUT",
                 "10-bit output needs the rgba16float intermediate; this renderer stores 8 bits",
             ));
@@ -2102,7 +2114,8 @@ impl Host {
             size.width,
             size.height,
             rate,
-        )?;
+        )
+        .map_err(HostPipelineError::new)?;
         let audio_rate = ResolvedAudioRate::resolve(audio_quality, audio_codec.model());
         let cancel = crate::termination::export_cancel();
         let pipeline_enabled = configured_pipeline_enabled();
@@ -2125,7 +2138,7 @@ impl Host {
                     .find(|capability| capability.codec == audio_codec)
                     .map(|capability| capability.encoder_name.clone())
                     .ok_or_else(|| {
-                        code_tag(
+                        HostPipelineError::coded(
                             "INVALID_INPUT",
                             format!(
                                 "this FFmpeg runtime has no {} encoder",
@@ -2139,9 +2152,8 @@ impl Host {
         // the copied packets decode into exactly the frames a render would show.
         let strategy = self.strategy;
         if !pixels.is_yuv420p() && strategy == crate::config::ExportStrategy::RequireCopy {
-            return Err(format!(
-                "{}the export cannot be a copy: alpha and 10-bit pictures are rendered",
-                crate::protocol::copy_ineligible_tag()
+            return Err(HostPipelineError::copy_ineligible(
+                "the export cannot be a copy: alpha and 10-bit pictures are rendered",
             ));
         }
         let copy_ineligible = if strategy == crate::config::ExportStrategy::Render {
@@ -2191,10 +2203,9 @@ impl Host {
                     return Ok(result);
                 }
                 Err(reason) if strategy == crate::config::ExportStrategy::RequireCopy => {
-                    return Err(format!(
-                        "{}the export cannot be a copy: {reason}",
-                        crate::protocol::copy_ineligible_tag()
-                    ));
+                    return Err(HostPipelineError::copy_ineligible(format!(
+                        "the export cannot be a copy: {reason}"
+                    )));
                 }
                 Err(reason) => {
                     alpha2_os::diagnostic!(
@@ -2301,10 +2312,9 @@ impl Host {
                         if input_policy == crate::config::VideoInputPolicy::GpuRequired
                             || pinned_gpu_only
                         {
-                            return Err(format!(
-                                "{}GPU-resident output is required but unavailable: {reason}",
-                                crate::protocol::gpu_output_unavailable_tag()
-                            ));
+                            return Err(HostPipelineError::gpu_output_unavailable(format!(
+                                "GPU-resident output is required but unavailable: {reason}"
+                            )));
                         }
                         alpha2_os::diagnostic!(
                             "alpha2 native export: GPU encode unavailable ({reason}); falling back"
@@ -2330,7 +2340,7 @@ impl Host {
                                 Some(&busy),
                                 None,
                             )
-                            .unwrap_or(reason));
+                            .unwrap_or_else(|| HostPipelineError::new(reason)));
                         }
                         alpha2_os::diagnostic!(
                             "alpha2 native export: GPU encoder busy ({reason}); falling back"
@@ -2348,7 +2358,7 @@ impl Host {
                             // This refusal, which says why nothing started over, replaces the
                             // worker's recorded rejection.
                             pipeline_failure.clear();
-                            return Err(code_tag(
+                            return Err(HostPipelineError::coded(
                                 "ENCODE_ERROR",
                                 format!(
                                     "{reason} (GPU-resident output is required, so the export \
@@ -2358,8 +2368,7 @@ impl Host {
                         }
                         // One restart only. The GPU path's sink is aborted and its partial removed.
                         alpha2_os::diagnostic!(
-                            "alpha2 native export: {}; restarting on the readback path",
-                            crate::tag::untagged(&reason)
+                            "alpha2 native export: {reason}; restarting on the readback path"
                         );
                         pipeline_failure.clear();
                         self.failure
@@ -2367,8 +2376,7 @@ impl Host {
                         progress(crate::protocol::Progress::restarted(
                             exporter.progress().total,
                         ))
-                        .map_err(|error| error.message)?;
-                        let reason = crate::tag::untagged(&reason);
+                        .map_err(|error| HostPipelineError::coded(error.code, error.message))?;
                         gpu_output_path_fallback = json!({
                             "encoder": capability.encoder,
                             "frame": frame,
@@ -2384,11 +2392,10 @@ impl Host {
             Err(refusal) => {
                 if refusal.required || input_policy == crate::config::VideoInputPolicy::GpuRequired
                 {
-                    return Err(format!(
-                        "{}GPU-resident output is required but unavailable: {}",
-                        crate::protocol::gpu_output_unavailable_tag(),
+                    return Err(HostPipelineError::gpu_output_unavailable(format!(
+                        "GPU-resident output is required but unavailable: {}",
                         refusal.reason
-                    ));
+                    )));
                 }
                 refusal.reason
             }
@@ -2396,13 +2403,13 @@ impl Host {
         // The synchronous comparison path decodes on the CPU, so it refuses `hardware-required`
         // before any output opens.
         if !pipeline_enabled && self.decode_policy.requires_hardware() {
-            return Err(code_tag(
+            return Err(HostPipelineError::coded(
                 "HARDWARE_DECODE_UNAVAILABLE",
                 "hardware decode is required, but ALPHA2_EXPORT_PIPELINE is off, which runs the synchronous comparison path: it decodes in software",
             ));
         }
         if !pipeline_enabled && self.renderer.cpu().is_some() {
-            return Err(code_tag(
+            return Err(HostPipelineError::coded(
                 "INVALID_INPUT",
                 "ALPHA2_EXPORT_PIPELINE is off, which runs the synchronous comparison path; that path renders on a GPU only",
             ));
@@ -2469,7 +2476,7 @@ impl Host {
                 ) {
                     return busy;
                 }
-                code_tag(
+                HostPipelineError::coded(
                     "INVALID_INPUT",
                     match requested_video_encoder {
                         Some(name) if name == alpha2_native::OPENH264_ENCODER_NAME => {
@@ -2570,7 +2577,7 @@ impl Host {
             {
                 return refused;
             }
-            error_message(error)
+            HostPipelineError::from_error(error)
         };
         let open_started = Instant::now();
         crate::heartbeat::request_step(crate::heartbeat::RequestSide::Output, "encoder open");
@@ -2677,13 +2684,15 @@ impl Host {
         let video_origin = effective_range.start();
         let sample_rate = project.settings.sample_rate;
         let (audio_start_sample, audio_frames) = if has_audio {
-            let window = exporter.audio_window(sample_rate).map_err(error_message)?;
+            let window = exporter
+                .audio_window(sample_rate)
+                .map_err(HostPipelineError::from_error)?;
             (window.start_sample, window.frames)
         } else {
             (0, 0)
         };
         let mut audio_renderer = has_audio
-            .then(|| AudioRenderer::new(&snapshot, 2, 4_096).map_err(error_message))
+            .then(|| AudioRenderer::new(&snapshot, 2, 4_096).map_err(HostPipelineError::from_error))
             .transpose()?;
         let loudness_started = Instant::now();
         let loudness_report = match (loudness, audio_renderer.as_mut()) {
@@ -2772,7 +2781,7 @@ impl Host {
                 if take_video {
                     let pending = exporter
                         .pending_time()
-                        .ok_or_else(|| "missing export cursor".to_owned())?;
+                        .ok_or_else(|| HostPipelineError::new("missing export cursor"))?;
                     let frame_index = exporter.progress().completed;
                     self.failure
                         .enter(crate::failure::ExportPhase::Decode, Some(frame_index));
@@ -2841,11 +2850,11 @@ impl Host {
                             .max(decoded.reverse_cache_bytes);
                         if decoded.time != pending {
                             worker.release(decoded_bytes);
-                            return Err(format!(
+                            return Err(HostPipelineError::new(format!(
                                 "decode worker returned timeline time {} while expecting {}",
                                 decoded.time.ticks(),
                                 pending.ticks()
-                            ));
+                            )));
                         }
                         if let Err(error) =
                             decode_scheduler.accept(&decoded, exporter.progress().completed)
@@ -2913,12 +2922,16 @@ impl Host {
                     }
                     if decode_worker.is_none() && !matches!(lookup, CacheLookup::Hit(_)) {
                         let evaluate_started = Instant::now();
-                        let needs = snapshot.frame_needs(pending).map_err(error_message)?;
+                        let needs = snapshot
+                            .frame_needs(pending)
+                            .map_err(HostPipelineError::from_error)?;
                         metrics.evaluate =
                             metrics.evaluate.saturating_add(evaluate_started.elapsed());
                         let source_metrics = synchronous_frames
                             .as_mut()
-                            .ok_or_else(|| "synchronous frame cache disappeared".to_owned())?
+                            .ok_or_else(|| {
+                                HostPipelineError::new("synchronous frame cache disappeared")
+                            })?
                             .supply(self.gpu_renderer(), &needs)?;
                         metrics.decode = metrics.decode.saturating_add(source_metrics.decode);
                         metrics.source_prepare = metrics
@@ -2941,8 +2954,8 @@ impl Host {
                         CacheLookup::Hit(frame) => {
                             let (index, time) = exporter
                                 .take_next()
-                                .map_err(error_message)?
-                                .ok_or_else(|| "missing export cursor".to_owned())?;
+                                .map_err(HostPipelineError::from_error)?
+                                .ok_or_else(|| HostPipelineError::new("missing export cursor"))?;
                             frame_trace.index = index;
                             pending_media.push_back(PendingMedia::Baked {
                                 index,
@@ -2970,9 +2983,9 @@ impl Host {
                     } else if pipeline_enabled {
                         &gpu_frames
                     } else {
-                        synchronous_frames
-                            .as_ref()
-                            .ok_or_else(|| "synchronous frame cache disappeared".to_owned())?
+                        synchronous_frames.as_ref().ok_or_else(|| {
+                            HostPipelineError::new("synchronous frame cache disappeared")
+                        })?
                     };
                     let mut texts = self
                         .texts
@@ -2981,7 +2994,7 @@ impl Host {
                     if let Some(time) = exporter.pending_time() {
                         texts
                             .prepare_at(self.renderer.text_upload(), &snapshot, time, size)
-                            .map_err(error_message)?;
+                            .map_err(HostPipelineError::from_error)?;
                     }
                     let frame_provider = FramesWithText::new(frame_provider, &texts);
                     let render_started = Instant::now();
@@ -2991,7 +3004,9 @@ impl Host {
                         let mut frame = frame_pool.take()?;
                         let step = {
                             let buffer = frame.buffer_mut();
-                            let mut planes = buffer.begin_write_planes().map_err(error_message)?;
+                            let mut planes = buffer
+                                .begin_write_planes()
+                                .map_err(HostPipelineError::from_error)?;
                             let mut targets: Vec<alpha2_render::PlaneTarget<'_>> = planes
                                 .iter_mut()
                                 .map(|(bytes, stride)| {
@@ -3006,7 +3021,7 @@ impl Host {
                                     &mut targets,
                                     Some(&mut step_timings),
                                 )
-                                .map_err(error_message)?
+                                .map_err(HostPipelineError::from_error)?
                         };
                         metrics.frame_submit_stages =
                             metrics.frame_submit_stages.merged(step_timings);
@@ -3058,7 +3073,7 @@ impl Host {
                             alpha2_engine::ExportPlaneStep::Waiting {
                                 missing_sources, ..
                             } => {
-                                return Err(crate::protocol::missing_input(format!(
+                                return Err(HostPipelineError::missing_input(format!(
                                     "native export is missing sources: {missing_sources:?}"
                                 )));
                             }
@@ -3079,7 +3094,7 @@ impl Host {
                             &frame_provider,
                             &mut step_timings,
                         )
-                        .map_err(error_message)?;
+                        .map_err(HostPipelineError::from_error)?;
                     metrics.frame_submit_stages = metrics.frame_submit_stages.merged(step_timings);
                     match step {
                         ExportStep::Rendered {
@@ -3126,7 +3141,7 @@ impl Host {
                         ExportStep::Waiting {
                             missing_sources, ..
                         } => {
-                            return Err(crate::protocol::missing_input(format!(
+                            return Err(HostPipelineError::missing_input(format!(
                                 "native export is missing sources: {missing_sources:?}"
                             )));
                         }
@@ -3142,17 +3157,17 @@ impl Host {
                     self.failure
                         .enter(crate::failure::ExportPhase::Decode, None);
                     let count = (audio_frames - audio_produced).min(4_096);
-                    let renderer = audio_renderer
-                        .as_mut()
-                        .ok_or_else(|| "audio renderer was not initialized".to_owned())?;
-                    let sources = audio_sources
-                        .as_mut()
-                        .ok_or_else(|| "audio sources were not initialized".to_owned())?;
+                    let renderer = audio_renderer.as_mut().ok_or_else(|| {
+                        HostPipelineError::new("audio renderer was not initialized")
+                    })?;
+                    let sources = audio_sources.as_mut().ok_or_else(|| {
+                        HostPipelineError::new("audio sources were not initialized")
+                    })?;
                     let absolute = audio_start_sample
                         .saturating_add(i64::try_from(audio_produced).unwrap_or(i64::MAX));
                     let needs = renderer
                         .audio_needs(&snapshot, absolute, count)
-                        .map_err(error_message)?;
+                        .map_err(HostPipelineError::from_error)?;
                     let decode_started = Instant::now();
                     crate::heartbeat::request_step(
                         crate::heartbeat::RequestSide::Input,
@@ -3160,7 +3175,7 @@ impl Host {
                     );
                     sources
                         .prepare(&needs, &cancel)
-                        .map_err(crate::audio::window_error_message)?;
+                        .map_err(crate::audio::window_error)?;
                     metrics.audio_decode = metrics
                         .audio_decode
                         .saturating_add(decode_started.elapsed());
@@ -3169,10 +3184,10 @@ impl Host {
                     let mix_started = Instant::now();
                     let status = renderer
                         .render(&snapshot, absolute, count, sources, TransportState::Playing)
-                        .map_err(error_message)?;
+                        .map_err(HostPipelineError::from_error)?;
                     metrics.audio_mix = metrics.audio_mix.saturating_add(mix_started.elapsed());
                     if !status.missing_sources.is_empty() {
-                        return Err(crate::protocol::missing_input(format!(
+                        return Err(HostPipelineError::missing_input(format!(
                             "native audio mix is missing sources: {:?}",
                             status.missing_sources
                         )));
@@ -3200,7 +3215,7 @@ impl Host {
 
             let pending = pending_media
                 .pop_front()
-                .ok_or_else(|| "export scheduler made no progress".to_owned())?;
+                .ok_or_else(|| HostPipelineError::new("export scheduler made no progress"))?;
             let mut prepared: Option<(PooledFrame, u64, MediaTime)> = None;
             let (event, video_index, mut frame_trace) = match pending {
                 PendingMedia::Rendered {
@@ -3249,9 +3264,11 @@ impl Host {
                     self.failure
                         .enter(crate::failure::ExportPhase::Readback, Some(index));
                     if fail_readback_at == Some(index) {
-                        return Err(error_message(alpha2_render::RenderError::TextureReadback(
-                            alpha2_render::ReadbackFailure::MapFailed,
-                        )));
+                        return Err(HostPipelineError::from_error(
+                            alpha2_render::RenderError::TextureReadback(
+                                alpha2_render::ReadbackFailure::MapFailed,
+                            ),
+                        ));
                     }
                     let staging_bytes = readback.staging_bytes();
                     let readback_started = Instant::now();
@@ -3261,7 +3278,7 @@ impl Host {
                     readback.wait_ready()?;
                     if lose_device_at == Some(index) {
                         let renderer = self.gpu_renderer();
-                        return Err(error_message(
+                        return Err(HostPipelineError::from_error(
                             renderer.classify_loss(alpha2_render::RenderError::GpuWorkDropped),
                         ));
                     }
@@ -3338,7 +3355,9 @@ impl Host {
                         pts,
                     })?
                 }
-                (None, None) => return Err("export scheduler produced no media".to_owned()),
+                (None, None) => {
+                    return Err(HostPipelineError::new("export scheduler produced no media"));
+                }
             };
             metrics.encode_queue = metrics
                 .encode_queue
@@ -3389,10 +3408,10 @@ impl Host {
 
         if let Some(worker) = decode_worker.as_mut() {
             if decode_scheduler.outstanding != 0 {
-                return Err(format!(
+                return Err(HostPipelineError::new(format!(
                     "decode worker still has {} outstanding frame sets",
                     decode_scheduler.outstanding
-                ));
+                )));
             }
             metrics.record_decode_pool(worker);
             worker.finish()?;
@@ -3406,7 +3425,7 @@ impl Host {
             encode_state.completed_video,
             total_frames,
         ))
-        .map_err(|error| error.message)?;
+        .map_err(|error| HostPipelineError::coded(error.code, error.message))?;
         let finish_started = Instant::now();
         let _ = encode_worker.send(EncodeCommand::Finish)?;
         loop {
@@ -3695,9 +3714,11 @@ struct ParkedLeaseGuard<'a> {
 impl ParkedLeaseGuard<'_> {
     /// # Errors
     /// Returns an error if the device cannot be polled.
-    fn release(&self) -> Result<usize, String> {
+    fn release(&self) -> Result<usize, HostPipelineError> {
         self.renderer.map_or(Ok(0), |renderer| {
-            renderer.reclaim_external_leases().map_err(error_message)
+            renderer
+                .reclaim_external_leases()
+                .map_err(HostPipelineError::from_error)
         })
     }
 }
@@ -3755,8 +3776,8 @@ pub(crate) fn max_video_source_frames(
 }
 
 /// The project uses no audible source; the caller's input, like `loudness` without `includeAudio`.
-pub(crate) fn loudness_without_audio() -> String {
-    code_tag(
+pub(crate) fn loudness_without_audio() -> HostPipelineError {
+    HostPipelineError::coded(
         "INVALID_INPUT",
         "loudness normalization needs the export's audio, and no source the project uses is audible",
     )
@@ -3780,13 +3801,13 @@ fn readback_only_switches(pipeline_enabled: bool) -> Result<(), String> {
 }
 
 /// The sinks' teardown keeps the transactional contract; this is the part a test can observe.
-pub(crate) fn cancelled_export(renderer: Option<&Renderer>, completed: u64) -> String {
+pub(crate) fn cancelled_export(renderer: Option<&Renderer>, completed: u64) -> HostPipelineError {
     let retired = renderer.map_or(Some(0), |renderer| renderer.reclaim_external_leases().ok());
     alpha2_os::diagnostic!(
         "alpha2 native export stopped after {completed} frames: {} parked decoder surfaces released",
         retired.map_or_else(|| "unknown".to_owned(), |count| count.to_string()),
     );
-    crate::protocol::cancelled(format!("native export was cancelled at frame {completed}"))
+    HostPipelineError::cancelled(format!("native export was cancelled at frame {completed}"))
 }
 
 /// The first pass of a normalized export: mixes the range with `renderer` metering what reaches
@@ -3806,7 +3827,7 @@ pub(crate) fn normalize_export_audio(
     cancel: &CancelToken,
     audio_window_bytes: crate::memory::ByteBudget,
     decoding: &crate::recovery::ExportDecoding,
-) -> Result<Value, String> {
+) -> Result<Value, HostPipelineError> {
     let mut sources = crate::audio::windowed_audio_sources(
         project,
         assets,
@@ -3816,7 +3837,7 @@ pub(crate) fn normalize_export_audio(
     )?;
     renderer
         .set_loudness_metering(true)
-        .map_err(error_message)?;
+        .map_err(HostPipelineError::from_error)?;
     let mut measured = 0_usize;
     while measured < frames {
         crate::heartbeat::request_step(crate::heartbeat::RequestSide::Input, "loudness pass");
@@ -3824,15 +3845,15 @@ pub(crate) fn normalize_export_audio(
         let absolute = start_sample.saturating_add(i64::try_from(measured).unwrap_or(i64::MAX));
         let needs = renderer
             .audio_needs(snapshot, absolute, count)
-            .map_err(error_message)?;
+            .map_err(HostPipelineError::from_error)?;
         sources
             .prepare(&needs, cancel)
-            .map_err(crate::audio::window_error_message)?;
+            .map_err(crate::audio::window_error)?;
         let status = renderer
             .render(snapshot, absolute, count, &sources, TransportState::Playing)
-            .map_err(error_message)?;
+            .map_err(HostPipelineError::from_error)?;
         if !status.missing_sources.is_empty() {
-            return Err(crate::protocol::missing_input(format!(
+            return Err(HostPipelineError::missing_input(format!(
                 "loudness measurement is missing sources: {:?}",
                 status.missing_sources
             )));
@@ -3841,10 +3862,10 @@ pub(crate) fn normalize_export_audio(
     }
     let report = renderer
         .loudness_report()
-        .ok_or_else(|| "the loudness meter was not running".to_owned())?;
+        .ok_or_else(|| HostPipelineError::new("the loudness meter was not running"))?;
     renderer
         .set_loudness_metering(false)
-        .map_err(error_message)?;
+        .map_err(HostPipelineError::from_error)?;
     renderer.reset();
     let limiter_threshold = renderer.limiter_threshold();
     let plan = alpha2_audio::LoudnessNormalization::plan(
@@ -3856,11 +3877,11 @@ pub(crate) fn normalize_export_audio(
     if let Some(plan) = plan {
         renderer
             .set_normalization_gain_db(plan.gain_db)
-            .map_err(error_message)?;
+            .map_err(HostPipelineError::from_error)?;
     }
     renderer
         .set_output_loudness_metering(true)
-        .map_err(error_message)?;
+        .map_err(HostPipelineError::from_error)?;
     Ok(json!({
         "targetLufs": request.target_lufs,
         "truePeakCeilingDbtp": request.true_peak_ceiling_dbtp,
@@ -3956,7 +3977,7 @@ thread_local! {
 /// running still retires the host.
 pub(crate) fn encoder_teardown(worker: &mut EncodeWorker, output: &Path) -> Option<String> {
     let error = worker.join_success().err()?;
-    let message = crate::protocol::HostError::classify(error).message;
+    let message = error.message;
     alpha2_os::diagnostic!(
         "alpha2 native export: {} is written; the encoder's teardown failed: {message}",
         output.display()
@@ -3974,7 +3995,10 @@ impl Host {
         )),
         allow(clippy::unused_self, clippy::unnecessary_wraps)
     )]
-    pub(crate) fn refuse_software_frames(&self, metrics: &ExportMetrics) -> Result<(), String> {
+    pub(crate) fn refuse_software_frames(
+        &self,
+        metrics: &ExportMetrics,
+    ) -> Result<(), HostPipelineError> {
         #[cfg(test)]
         let software = metrics
             .software_decoded_frames
@@ -3986,11 +4010,11 @@ impl Host {
             feature = "hwdecode"
         ))]
         if self.decode_policy.requires_hardware() && software > 0 {
-            return Err(format!(
+            return Err(HostPipelineError::new(format!(
                 "hardware decode is required but {software} of {} video frames decoded in software ({})",
                 software.saturating_add(metrics.hardware_decoded_frames),
                 fallback_summary(metrics)
-            ));
+            )));
         }
         let _ = software;
         Ok(())
@@ -4005,16 +4029,15 @@ impl Host {
     pub(crate) fn clean_up_after_output(
         &self,
         output: &Path,
-        cleanup: impl FnOnce() -> Result<usize, String>,
+        cleanup: impl FnOnce() -> Result<usize, HostPipelineError>,
     ) -> usize {
         self.failure
             .enter(crate::failure::ExportPhase::Cleanup, None);
         let cleaned = cleanup();
         #[cfg(test)]
         let cleaned = if INJECT_CLEANUP_FAILURE.with(std::cell::Cell::take) {
-            cleaned.and(Err(format!(
-                "{}injected cleanup timeout",
-                crate::protocol::gpu_timeout_tag()
+            cleaned.and(Err(HostPipelineError::gpu_timeout(
+                "injected cleanup timeout",
             )))
         } else {
             cleaned
@@ -4023,7 +4046,7 @@ impl Host {
             alpha2_os::diagnostic!(
                 "alpha2 native export: {} is written; cleaning up after it failed: {}",
                 output.display(),
-                crate::protocol::HostError::classify(error).message
+                error.message
             );
             0
         })
@@ -4177,8 +4200,8 @@ pub(crate) fn request_media(
         !PANIC_IN_CONFORM.with(std::cell::Cell::take),
         "injected conform panic"
     );
-    let project =
-        Project::from_json(project).map_err(|error| HostError::classify(error_message(error)))?;
+    let project = Project::from_json(project)
+        .map_err(|error| HostError::from(HostPipelineError::from_error(error)))?;
     // Malformed caller evidence is an input error, never other media. Sources are sorted so the
     // error is the same each time.
     let mut by_source = proxies.iter().collect::<Vec<_>>();
@@ -4324,7 +4347,7 @@ fn render_cache_lookup(
     exporter: &Exporter,
     snapshot: &EngineProject,
     time: MediaTime,
-) -> Result<CacheLookup, String> {
+) -> Result<CacheLookup, HostPipelineError> {
     let Some(cache) = cache else {
         return Ok(CacheLookup::Miss(None));
     };
@@ -4357,8 +4380,10 @@ fn render_cache_lookup(
 fn frame_cache_intent(
     snapshot: &EngineProject,
     time: MediaTime,
-) -> Result<alpha2_model::CacheIntent, String> {
-    let frame = snapshot.evaluate(time).map_err(error_message)?;
+) -> Result<alpha2_model::CacheIntent, HostPipelineError> {
+    let frame = snapshot
+        .evaluate(time)
+        .map_err(HostPipelineError::from_error)?;
     let intents = frame.visual.iter().map(|clip| clip.cache);
     Ok(
         if intents

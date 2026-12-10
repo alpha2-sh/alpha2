@@ -20,6 +20,7 @@ use serde_json::{Value, json};
 
 use crate::HostError;
 use crate::PROTOCOL_VERSION;
+use crate::error::HostPipelineError;
 use crate::host::Host;
 use crate::serve_io::Responder;
 pub use alpha2_host_protocol::requests::{ExtractHostRequest, PluginRequest};
@@ -206,10 +207,7 @@ impl Client<'_> {
         let _idle = crate::heartbeat::request_idle();
         loop {
             if self.cancel.is_cancelled() {
-                return Err(HostError::new(
-                    "CANCELLED",
-                    crate::protocol::cancelled("the extraction was cancelled"),
-                ));
+                return Err(HostError::new("CANCELLED", "the extraction was cancelled"));
             }
             let wait = deadline.map_or(Duration::from_millis(100), |deadline| {
                 deadline
@@ -257,10 +255,7 @@ impl Client<'_> {
                 Err(RecvTimeoutError::Disconnected) => {
                     return Err(HostError::new(
                         "CANCELLED",
-                        crate::protocol::cancelled(format!(
-                            "the input ended before step {} was acknowledged",
-                            self.seq
-                        )),
+                        format!("the input ended before step {} was acknowledged", self.seq),
                     ));
                 }
             }
@@ -318,7 +313,7 @@ fn audio_step(block: &AudioInput) -> (Value, Vec<Attachment>) {
 #[allow(clippy::too_many_arguments)]
 fn run_client(
     mut session: ExtractSession,
-    supplier: &mut dyn Supplier,
+    supplier: &mut HostSupplier<'_>,
     out: &Responder,
     request_id: &str,
     timeout: Option<Duration>,
@@ -343,16 +338,16 @@ fn run_client(
     emit_into(&mut session, &begin)?;
     loop {
         if cancel.is_cancelled() {
-            return Err(HostError::new(
-                "CANCELLED",
-                crate::protocol::cancelled("the extraction was cancelled"),
-            ));
+            return Err(HostError::new("CANCELLED", "the extraction was cancelled"));
         }
         match session.next() {
             Step::Need(need) => match &need {
                 Need::SourceFrame { .. } | Need::TimelineFrame { .. } => {
                     extract_media_step();
-                    match supplier.frame(&need).map_err(HostError::classify)? {
+                    match supplier
+                        .frame(&need)
+                        .map_err(|message| supplier.take_host_error(message))?
+                    {
                         Some(frame) => session
                             .supply_video(frame)
                             .map_err(|error| HostError::new("INTERNAL", error.to_string()))?,
@@ -363,7 +358,9 @@ fn run_client(
                 }
                 Need::SourceAudio { .. } | Need::TimelineAudio { .. } => {
                     extract_media_step();
-                    let block = supplier.audio(&need).map_err(HostError::classify)?;
+                    let block = supplier
+                        .audio(&need)
+                        .map_err(|message| supplier.take_host_error(message))?;
                     session
                         .supply_audio(block)
                         .map_err(|error| HostError::new("INTERNAL", error.to_string()))?;
@@ -411,24 +408,39 @@ struct HostSupplier<'a> {
     >,
     timeline: Option<TimelineFrames<'a>>,
     timeline_audio: Option<TimelineAudio>,
+    last_error: Option<HostPipelineError>,
+}
+
+impl HostSupplier<'_> {
+    fn stash(&mut self, error: HostPipelineError) -> String {
+        let message = error.message.clone();
+        self.last_error = Some(error);
+        message
+    }
+
+    fn take_host_error(&mut self, fallback: String) -> HostError {
+        self.last_error
+            .take()
+            .map_or_else(|| HostError::new("ALPHA2_ERROR", fallback), HostError::from)
+    }
 }
 
 type TimelineAudio =
     alpha2_host_pipeline::timeline_audio::TimelineAudioSupplier<crate::audio::WindowedAudioSources>;
 
-fn timeline_audio_failure(error: alpha2_host_pipeline::ProjectAudioError) -> String {
+fn timeline_audio_failure(error: alpha2_host_pipeline::ProjectAudioError) -> HostPipelineError {
     use alpha2_host_pipeline::ProjectAudioError;
     use alpha2_host_pipeline::audio_windows::AudioWindowError;
     match error {
         ProjectAudioError::Sources(error) => match error.downcast::<AudioWindowError>() {
-            Ok(error) => crate::audio::window_error_message(*error),
-            Err(error) => error.to_string(),
+            Ok(error) => crate::audio::window_error(*error),
+            Err(error) => HostPipelineError::new(error.to_string()),
         },
-        ProjectAudioError::MissingSources(sources) => crate::protocol::missing_input(format!(
+        ProjectAudioError::MissingSources(sources) => HostPipelineError::missing_input(format!(
             "the timeline's audio mix is missing sources: {sources:?}"
         )),
-        ProjectAudioError::Engine(error) => crate::error_message(error),
-        other => other.to_string(),
+        ProjectAudioError::Engine(error) => HostPipelineError::from_error(error),
+        other => HostPipelineError::new(other.to_string()),
     }
 }
 
@@ -448,13 +460,13 @@ impl TimelineFrames<'_> {
         time: MediaTime,
         size: u32,
         place: Option<&mut FramePlace<'_>>,
-    ) -> Result<SuppliedFrame, String> {
+    ) -> Result<SuppliedFrame, HostPipelineError> {
         let (width, height) = alpha2_engine::extract::delivered_size(self.canvas, size);
         let project = crate::host::still_project(
             &self.project,
             Some(crate::protocol::StillSize { width, height }),
         )
-        .map_err(|error| error.message)?;
+        .map_err(|error| HostPipelineError::coded(error.code, error.message))?;
         let entry = crate::protocol::StillEntry {
             time: time.ticks(),
             output: None,
@@ -470,10 +482,14 @@ impl TimelineFrames<'_> {
         )?;
         let png = std::mem::take(&mut self.host.reply_attachments)
             .pop()
-            .ok_or_else(|| "a still drew nothing".to_owned())?;
+            .ok_or_else(|| HostPipelineError::new("a still drew nothing"))?;
         let decoder = png::Decoder::new(std::io::Cursor::new(png.bytes));
-        let mut reader = decoder.read_info().map_err(|error| error.to_string())?;
-        let len = reader.output_buffer_size().ok_or("an oversized still")?;
+        let mut reader = decoder
+            .read_info()
+            .map_err(|error| HostPipelineError::new(error.to_string()))?;
+        let len = reader
+            .output_buffer_size()
+            .ok_or_else(|| HostPipelineError::new("an oversized still"))?;
         let packed = u64::from(width) * u64::from(height) * 4;
         let fits = reader.output_color_type() == (png::ColorType::Rgba, png::BitDepth::Eight)
             && (reader.info().width, reader.info().height) == (width, height)
@@ -481,7 +497,7 @@ impl TimelineFrames<'_> {
         if let Some(buffer) = place.filter(|_| fits).and_then(|place| place.buffer(len)) {
             reader
                 .next_frame(buffer)
-                .map_err(|error| error.to_string())?;
+                .map_err(|error| HostPipelineError::new(error.to_string()))?;
             return Ok(SuppliedFrame {
                 pts: time,
                 width,
@@ -492,7 +508,7 @@ impl TimelineFrames<'_> {
         let mut rgba = vec![0; len];
         let info = reader
             .next_frame(&mut rgba)
-            .map_err(|error| error.to_string())?;
+            .map_err(|error| HostPipelineError::new(error.to_string()))?;
         rgba.truncate(info.buffer_size());
         Ok(SuppliedFrame {
             pts: time,
@@ -506,12 +522,14 @@ impl TimelineFrames<'_> {
 impl Supplier for HostSupplier<'_> {
     fn frame(&mut self, need: &Need) -> Result<Option<SuppliedFrame>, String> {
         match need {
-            Need::TimelineFrame { time, size, .. } => self
-                .timeline
-                .as_mut()
-                .ok_or_else(|| "no timeline renderer".to_owned())?
-                .frame(*time, *size, None)
-                .map(Some),
+            Need::TimelineFrame { time, size, .. } => {
+                let result = self
+                    .timeline
+                    .as_mut()
+                    .ok_or_else(|| HostPipelineError::new("no timeline renderer"))
+                    .and_then(|timeline| timeline.frame(*time, *size, None));
+                result.map(Some).map_err(|error| self.stash(error))
+            }
             _ => self.reader.frame(need),
         }
     }
@@ -522,24 +540,28 @@ impl Supplier for HostSupplier<'_> {
         place: &mut FramePlace<'_>,
     ) -> Result<Option<SuppliedFrame>, String> {
         match need {
-            Need::TimelineFrame { time, size, .. } => self
-                .timeline
-                .as_mut()
-                .ok_or_else(|| "no timeline renderer".to_owned())?
-                .frame(*time, *size, Some(place))
-                .map(Some),
+            Need::TimelineFrame { time, size, .. } => {
+                let result = self
+                    .timeline
+                    .as_mut()
+                    .ok_or_else(|| HostPipelineError::new("no timeline renderer"))
+                    .and_then(|timeline| timeline.frame(*time, *size, Some(place)));
+                result.map(Some).map_err(|error| self.stash(error))
+            }
             _ => self.reader.frame_into(need, place),
         }
     }
 
     fn audio(&mut self, need: &Need) -> Result<SuppliedAudio, String> {
         match need {
-            Need::TimelineAudio { .. } => self
-                .timeline_audio
-                .as_mut()
-                .ok_or_else(|| "no timeline mixer".to_owned())?
-                .supply(need)
-                .map_err(timeline_audio_failure),
+            Need::TimelineAudio { .. } => {
+                let result = self
+                    .timeline_audio
+                    .as_mut()
+                    .ok_or_else(|| HostPipelineError::new("no timeline mixer"))
+                    .and_then(|audio| audio.supply(need).map_err(timeline_audio_failure));
+                result.map_err(|error| self.stash(error))
+            }
             _ => self.reader.audio(need),
         }
     }
@@ -590,7 +612,7 @@ pub fn handle(
         (None, None) => unreachable!("checked: one of descriptor and plugin"),
     };
     let parsed = Project::from_json(project.text())
-        .map_err(|error| HostError::classify(crate::error_message(error)))?;
+        .map_err(|error| HostError::from(HostPipelineError::from_error(error)))?;
     let session = ExtractSession::new(&parsed, &descriptor, request.clone()).map_err(|error| {
         HostError::new(
             "INVALID_REQUEST",
@@ -618,7 +640,7 @@ pub fn handle(
                 HostError::new("MISSING_INPUT", format!("no media for source {id}"))
             })?;
             let decoder = alpha2_native::NativeDecoder::open(&path)
-                .map_err(|error| HostError::classify(error.to_string()))?;
+                .map_err(|error| HostError::from(HostPipelineError::from_error(error)))?;
             Some(alpha2_host_pipeline::extract::VideoReader::new(
                 decoder,
                 id.clone(),
@@ -634,7 +656,7 @@ pub fn handle(
             })?;
             let decoder =
                 alpha2_native::NativeAudioDecoder::open_stream(&path, rate, request.input.stream)
-                    .map_err(|error| HostError::classify(error.to_string()))?;
+                    .map_err(|error| HostError::from(HostPipelineError::from_error(error)))?;
             Some(alpha2_host_pipeline::extract::AudioReader::new(
                 decoder,
                 id.clone(),
@@ -653,9 +675,9 @@ pub fn handle(
                 host.memory.audio_window.byte_budget(),
                 host.failure.decoding(),
             )
-            .map_err(HostError::classify)?;
+            .map_err(HostError::from)?;
             let snapshot = alpha2_engine::EngineProject::new(parsed.clone())
-                .map_err(|error| HostError::classify(crate::error_message(error)))?;
+                .map_err(|error| HostError::from(HostPipelineError::from_error(error)))?;
             Some(
                 TimelineAudio::new(
                     snapshot,
@@ -664,7 +686,7 @@ pub fn handle(
                     sources,
                     (*cancel).clone(),
                 )
-                .map_err(|error| HostError::classify(timeline_audio_failure(error)))?,
+                .map_err(|error| HostError::from(timeline_audio_failure(error)))?,
             )
         }
         _ => None,
@@ -682,6 +704,7 @@ pub fn handle(
         reader: alpha2_host_pipeline::extract::ReaderSupplier::new(&renderer, video, audio),
         timeline,
         timeline_audio,
+        last_error: None,
     };
     let (mut sets, waited) = match plugin.as_mut() {
         Some(plugin) => (
@@ -724,7 +747,7 @@ pub fn handle(
 
 fn plugin_error(error: alpha2_host_plugins::PluginError) -> HostError {
     if error.code == alpha2_host_plugins::CANCELLED {
-        return HostError::new(error.code, crate::protocol::cancelled(error.message));
+        return HostError::new(error.code, error.message);
     }
     let mut host = HostError::new(error.code, error.message);
     host.details = error.details.map(Value::Object);
@@ -828,7 +851,7 @@ fn extract_media_step() {
 /// Runs a plugin the host loaded through the session, with progress and cancel as for a client.
 fn run_plugin(
     mut session: ExtractSession,
-    supplier: &mut dyn Supplier,
+    supplier: &mut HostSupplier<'_>,
     (unbounded, extractor): (bool, &mut dyn alpha2_engine::extract::Extractor),
     out: &Responder,
     request_id: &str,
@@ -845,9 +868,6 @@ fn run_plugin(
     };
     let failed = |error: ExtractorError| {
         let mut failure = match error.code {
-            Some(code @ alpha2_host_plugins::CANCELLED) => {
-                HostError::new(code, crate::protocol::cancelled(error.message))
-            }
             Some(code) => HostError::new(code, error.message),
             None => HostError::new(
                 "EXTRACTOR_FAILED",
@@ -864,10 +884,7 @@ fn run_plugin(
     drop(called);
     loop {
         if cancel.is_cancelled() {
-            return Err(HostError::new(
-                "CANCELLED",
-                crate::protocol::cancelled("the extraction was cancelled"),
-            ));
+            return Err(HostError::new("CANCELLED", "the extraction was cancelled"));
         }
         match session.next() {
             Step::Need(need) => match &need {
@@ -875,14 +892,16 @@ fn run_plugin(
                     extract_media_step();
                     alpha2_engine::extract::supply_frame(&mut session, &need, extractor, supplier)
                         .map_err(|error| match error {
-                            DriveError::Supplier(error) => HostError::classify(error),
+                            DriveError::Supplier(message) => supplier.take_host_error(message),
                             DriveError::Session(error) => internal(error),
                             other => HostError::new("INTERNAL", other.to_string()),
                         })?;
                 }
                 Need::SourceAudio { .. } | Need::TimelineAudio { .. } => {
                     extract_media_step();
-                    let block = supplier.audio(&need).map_err(HostError::classify)?;
+                    let block = supplier
+                        .audio(&need)
+                        .map_err(|message| supplier.take_host_error(message))?;
                     session.supply_audio(block).map_err(internal)?;
                 }
             },

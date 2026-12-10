@@ -3,7 +3,7 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
 use crate::capture::FrameCapture;
-use crate::error_message;
+use crate::error::HostPipelineError;
 use crate::render_cache::BakedFrame;
 use crate::trace::VideoFrameTrace;
 use alpha2_media::AudioBlock;
@@ -47,8 +47,8 @@ pub struct PendingVideoReadback {
     pub mapping_ready: Option<(Result<(), RenderError>, Duration)>,
 }
 
-fn mapping_error(result: Result<(), RenderError>) -> Result<(), String> {
-    result.map_err(error_message)
+fn mapping_error(result: Result<(), RenderError>) -> Result<(), HostPipelineError> {
+    result.map_err(HostPipelineError::from_error)
 }
 
 const DROPPED: RenderError = RenderError::TextureReadback(ReadbackFailure::CallbackDropped);
@@ -74,7 +74,7 @@ impl PendingVideoReadback {
     /// # Errors
     /// Returns the mapping failure, or a dropped-callback failure when the mapping channel
     /// closed without an answer.
-    pub fn try_ready(&mut self) -> Result<bool, String> {
+    pub fn try_ready(&mut self) -> Result<bool, HostPipelineError> {
         if let Some((mapped, _)) = self.mapping_ready {
             return mapping_error(mapped).map(|()| true);
         }
@@ -89,15 +89,17 @@ impl PendingVideoReadback {
         }
     }
 
-    pub fn wait_ready(&mut self) -> Result<(), String> {
+    pub fn wait_ready(&mut self) -> Result<(), HostPipelineError> {
         if self.try_ready()? {
             return Ok(());
         }
-        self.readback.wait_for_submission().map_err(error_message)?;
+        self.readback
+            .wait_for_submission()
+            .map_err(HostPipelineError::from_error)?;
         let mapping = match self.readback.wait_for_mapped(&self.mapping) {
             Ok(mapping) => mapping,
             Err(DROPPED) => (Err(DROPPED), Duration::ZERO),
-            Err(error) => return Err(error_message(error)),
+            Err(error) => return Err(HostPipelineError::from_error(error)),
         };
         self.mapping_ready = Some(mapping);
         mapping_error(mapping.0)
@@ -110,9 +112,11 @@ impl PendingVideoReadback {
         frame: &mut Yuv420pFrameBuffer,
         capture: Option<&mut FrameCapture>,
         bake: Option<&mut BakedFrame>,
-    ) -> Result<(), String> {
+    ) -> Result<(), HostPipelineError> {
         if self.readback.pixel_layout().is_some() {
-            let mut planes = frame.begin_write_planes().map_err(error_message)?;
+            let mut planes = frame
+                .begin_write_planes()
+                .map_err(HostPipelineError::from_error)?;
             let mut targets: Vec<PlaneTarget<'_>> = planes
                 .iter_mut()
                 .map(|(bytes, stride)| PlaneTarget::new(bytes, *stride))
@@ -120,10 +124,10 @@ impl PendingVideoReadback {
             return self
                 .readback
                 .finish_into_planes(&mut targets)
-                .map_err(error_message);
+                .map_err(HostPipelineError::from_error);
         }
         let (width, height) = frame.dimensions();
-        let planes = frame.begin_write().map_err(error_message)?;
+        let planes = frame.begin_write().map_err(HostPipelineError::from_error)?;
         let (y_stride, chroma_stride) = (planes.y_stride, planes.chroma_stride);
         let mut targets = Yuv420pTargets {
             y: PlaneTarget::new(planes.y, y_stride),
@@ -132,7 +136,7 @@ impl PendingVideoReadback {
         };
         self.readback
             .finish_into(&mut targets)
-            .map_err(error_message)?;
+            .map_err(HostPipelineError::from_error)?;
         if let Some(capture) = capture {
             capture.write(
                 (targets.y.bytes(), y_stride),
@@ -160,12 +164,12 @@ pub fn finish_drawn(
     frame: &mut Yuv420pFrameBuffer,
     capture: Option<&mut FrameCapture>,
     bake: Option<&mut BakedFrame>,
-) -> Result<(), String> {
+) -> Result<(), HostPipelineError> {
     if capture.is_none() && bake.is_none() {
         return Ok(());
     }
     let (width, height) = frame.dimensions();
-    let planes = frame.begin_write().map_err(error_message)?;
+    let planes = frame.begin_write().map_err(HostPipelineError::from_error)?;
     let (y_stride, chroma_stride) = (planes.y_stride, planes.chroma_stride);
     if let Some(capture) = capture {
         capture.write(
@@ -187,10 +191,10 @@ pub fn unpack_baked(
     baked: &BakedFrame,
     frame: &mut Yuv420pFrameBuffer,
     capture: Option<&mut FrameCapture>,
-) -> Result<(), String> {
+) -> Result<(), HostPipelineError> {
     let (width, height) = frame.dimensions();
     let chroma = (width.div_ceil(2), height.div_ceil(2));
-    let planes = frame.begin_write().map_err(error_message)?;
+    let planes = frame.begin_write().map_err(HostPipelineError::from_error)?;
     let (y_stride, chroma_stride) = (planes.y_stride, planes.chroma_stride);
     unpack_rows(&baked.y, planes.y, y_stride, (width, height));
     unpack_rows(&baked.u, planes.u, chroma_stride, chroma);
@@ -231,7 +235,9 @@ fn unpack_rows(packed: &[u8], plane: &mut [u8], stride: usize, (width, height): 
 ///
 /// # Errors
 /// Returns the front frame's mapping failure, tagged with the readback phase and its index.
-pub fn ready_pending_media(pending: &mut VecDeque<PendingMedia>) -> Result<Option<bool>, String> {
+pub fn ready_pending_media(
+    pending: &mut VecDeque<PendingMedia>,
+) -> Result<Option<bool>, HostPipelineError> {
     match pending.front_mut() {
         Some(PendingMedia::Audio(_)) => Ok(Some(false)),
         Some(PendingMedia::Baked { .. } | PendingMedia::Rendered { .. }) => Ok(Some(true)),
@@ -240,13 +246,7 @@ pub fn ready_pending_media(pending: &mut VecDeque<PendingMedia>) -> Result<Optio
         }) => readback
             .try_ready()
             .map(|ready| ready.then_some(true))
-            .map_err(|error| {
-                crate::failure::tag_phase(
-                    crate::failure::ExportPhase::Readback,
-                    Some(*index),
-                    error,
-                )
-            }),
+            .map_err(|error| error.with_phase(crate::failure::ExportPhase::Readback, Some(*index))),
         None => Ok(None),
     }
 }

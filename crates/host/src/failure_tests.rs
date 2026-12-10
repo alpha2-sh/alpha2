@@ -2,17 +2,17 @@ use super::*;
 use alpha2_gpu::{GpuDiagnostic, GpuDiagnosticLog, GpuErrorKind};
 
 #[test]
-fn the_first_phase_a_message_received_is_kept() {
-    let inner = tag_phase(ExportPhase::Encode, None, "encoder refused".to_owned());
-    let outer = tag_phase(ExportPhase::Mux, Some(4), inner);
-    assert_eq!(phase_tag(&outer), Some((ExportPhase::Encode, None)));
-    assert_eq!(strip_phase_tags(outer), "encoder refused");
-    let wrapped = format!(
-        "wrapped: {}",
-        tag_phase(ExportPhase::Readback, Some(12), "failed".to_owned())
-    );
-    assert_eq!(phase_tag(&wrapped), Some((ExportPhase::Readback, Some(12))));
-    assert_eq!(strip_phase_tags(wrapped), "wrapped: failed");
+fn the_first_phase_an_error_received_is_kept() {
+    use crate::error::HostPipelineError;
+    let inner = HostPipelineError::new("encoder refused").with_phase(ExportPhase::Encode, None);
+    let outer = inner.with_phase(ExportPhase::Mux, Some(4));
+    assert_eq!(outer.phase(), Some((ExportPhase::Encode, None)));
+    assert_eq!(outer.message, "encoder refused");
+    let wrapped = HostPipelineError::new("failed")
+        .with_phase(ExportPhase::Readback, Some(12))
+        .prefix("wrapped");
+    assert_eq!(wrapped.phase(), Some((ExportPhase::Readback, Some(12))));
+    assert_eq!(wrapped.message, "wrapped: failed");
 }
 
 #[test]

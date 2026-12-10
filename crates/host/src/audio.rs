@@ -1,7 +1,9 @@
-//! The desktop host's audio windows: the shared windows of host-core over its `FFmpeg` decoders,
-//! with failures in the host protocol's tagged form.
+//! The desktop host's audio windows: the shared windows of `alpha2-host-pipeline` over its
+//! `FFmpeg` decoders, with typed pipeline failures.
 
 use std::collections::HashMap;
+
+use crate::error::HostPipelineError;
 
 use alpha2_host_pipeline::audio_windows::{AudioWindowError, OpenAudio};
 pub use alpha2_host_pipeline::audio_windows::{ByteBudget, audio_block_bytes};
@@ -29,7 +31,7 @@ pub fn windowed_audio_sources(
     sample_rate: u32,
     byte_budget: impl Into<ByteBudget>,
     decoding: std::sync::Arc<crate::recovery::ExportDecoding>,
-) -> Result<WindowedAudioSources, String> {
+) -> Result<WindowedAudioSources, HostPipelineError> {
     let mut paths = HashMap::new();
     for source in project
         .used_sources()
@@ -37,7 +39,10 @@ pub fn windowed_audio_sources(
         .filter(|source| source.is_audible())
     {
         let path = assets.get(source.id.as_str()).ok_or_else(|| {
-            crate::protocol::missing_input(format!("missing uploaded asset {}", source.id.as_str()))
+            HostPipelineError::missing_input(format!(
+                "missing uploaded asset {}",
+                source.id.as_str()
+            ))
         })?;
         paths.insert(source.id.clone(), path.clone());
     }
@@ -73,13 +78,12 @@ pub fn native_opener(
     })
 }
 
-/// `error` in the host protocol's form: tagged `MISSING_INPUT` or `RESOURCE_LIMIT` where it is
-/// one, a decoder's failure as the host reports any.
-pub fn window_error_message(error: AudioWindowError) -> String {
+/// `error` as a typed [`HostPipelineError`].
+pub fn window_error(error: AudioWindowError) -> HostPipelineError {
     match error {
-        AudioWindowError::MissingInput(message) => crate::protocol::missing_input(message),
+        AudioWindowError::MissingInput(message) => HostPipelineError::missing_input(message),
         AudioWindowError::ResourceLimit(message) => crate::memory::resource_limit(message),
-        AudioWindowError::Decode(error) => crate::error_message(error),
-        AudioWindowError::Broken(message) => message,
+        AudioWindowError::Decode(error) => HostPipelineError::from_error(error),
+        AudioWindowError::Broken(message) => HostPipelineError::new(message),
     }
 }

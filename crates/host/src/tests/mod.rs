@@ -726,8 +726,10 @@ fn decode_worker_over(
     .expect("decode worker")
 }
 
-fn stall_report(error: String) -> (&'static str, crate::failure::FailureClass) {
-    let error = HostError::classify(error);
+fn stall_report(
+    error: crate::error::HostPipelineError,
+) -> (&'static str, crate::failure::FailureClass) {
+    let error = HostError::from(error);
     let class = crate::failure::classify_failure(
         error.code,
         &error.message,

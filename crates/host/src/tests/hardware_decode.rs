@@ -549,7 +549,7 @@ fn import_parity_child() {
         &output,
         &mut |_| Ok(()),
     );
-    let result = match exported.map_err(HostError::classify) {
+    let result = match exported.map_err(HostError::from) {
         Ok(result) => result,
         Err(error) if hardware && error.message.contains("hardware decode is required") => {
             println!("ALPHA2-PARITY-UNSUPPORTED: {}", error.message);
@@ -787,26 +787,24 @@ fn a_surface_that_cannot_be_imported_reaches_the_frame_through_a_download() {
     let unshared = "no shared Vulkan context";
     #[cfg(target_os = "windows")]
     let unshared = "no shared D3D12 context";
-    assert!(error.contains(unshared), "{error}");
+    assert!(error.message.contains(unshared), "{error}");
 }
 
 /// A download would wait on the same faulted device, so only the frame's own failures fall back.
 #[test]
 fn only_a_frame_s_own_failure_falls_back_to_a_download() {
+    use crate::error::HostPipelineError;
     use crate::frames::SurfaceError;
-    let timeout = format!(
-        "{}the GPU did not finish in time",
-        protocol::gpu_timeout_tag()
-    );
-    let lost = protocol::code_tag("GPU_DEVICE_LOST", "the device was lost");
-    let hung = protocol::code_tag("GPU_DEVICE_HUNG", "the device hung");
-    for message in [timeout, lost, hung] {
+    let timeout = HostPipelineError::gpu_timeout("the GPU did not finish in time");
+    let lost = HostPipelineError::coded("GPU_DEVICE_LOST", "the device was lost");
+    let hung = HostPipelineError::coded("GPU_DEVICE_HUNG", "the device hung");
+    for error in [timeout, lost, hung] {
         assert!(
-            matches!(SurfaceError::from(message.clone()), SurfaceError::Device(_)),
-            "{message}"
+            matches!(SurfaceError::from(error.clone()), SurfaceError::Device(_)),
+            "{error}"
         );
     }
-    let import = protocol::code_tag("ALPHA2_ERROR", "vkAllocateMemory failed");
+    let import = HostPipelineError::coded("ALPHA2_ERROR", "vkAllocateMemory failed");
     assert!(matches!(
         SurfaceError::from(import),
         SurfaceError::Import(_)

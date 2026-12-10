@@ -2396,7 +2396,10 @@ fn concurrent_requests_hold_their_own_definition_of_one_effect() {
             assert_eq!(used, Ok(()));
         } else {
             let refusal = used.expect_err("refused on the CPU");
-            assert!(refusal.contains("no CPU implementation"), "{refusal}");
+            assert!(
+                refusal.message.contains("no CPU implementation"),
+                "{refusal}"
+            );
         }
     };
     let mut first = Host::for_request(std::sync::Arc::clone(&device));
@@ -2442,7 +2445,7 @@ fn concurrent_requests_hold_their_own_definition_of_one_effect() {
     let unasked = plain
         .require_effect("test.isolated", 1)
         .expect_err("a request that did not define it");
-    assert!(unasked.contains("unregistered effect"), "{unasked}");
+    assert!(unasked.message.contains("unregistered effect"), "{unasked}");
     assert_eq!(
         body(&device),
         None,

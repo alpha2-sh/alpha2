@@ -390,7 +390,7 @@ fn text_exports_with_the_requested_fonts() {
         let mut host = create_host(VideoDecodePolicy::Software).expect("host");
         let error = export(&mut host, project, &format!("{name}-no-fonts.mp4"))
             .expect_err("text needs fonts");
-        assert!(error.contains("no fonts"), "{name}: {error}");
+        assert!(error.message.contains("no fonts"), "{name}: {error}");
 
         host.set_fonts(&[corpus("../fonts/Alpha2Fixture.ttf")])
             .expect("the fixture font");
@@ -496,8 +496,8 @@ fn hdr_sources_decode_and_tone_map_or_are_refused_in_words() {
         )
         .err()
         .unwrap_or_else(|| panic!("{name}: refused"));
-        assert!(refused.contains("refuses HDR"), "{refused}");
-        assert_eq!(HostError::classify(refused).code, "INVALID_INPUT", "{name}");
+        assert!(refused.message.contains("refuses HDR"), "{refused}");
+        assert_eq!(HostError::from(refused).code, "INVALID_INPUT", "{name}");
         let upload = crate::frames::upload_frame(&renderer, size, tone, &frame)
             .unwrap_or_else(|error| panic!("{name}: {error}"));
         assert!(renderer.submit_pending_source(upload.texture.pending.as_ref().expect("pending")));

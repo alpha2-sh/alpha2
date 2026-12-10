@@ -24,7 +24,7 @@ fn export_fill(
     pinned: Option<&str>,
     policy: crate::config::VideoInputPolicy,
     output: &Path,
-) -> Result<Value, String> {
+) -> Result<Value, crate::error::HostPipelineError> {
     let frames = 6;
     host.input_policy = policy;
     let result = host.export(
@@ -292,7 +292,7 @@ fn every_d3d12va_refusal_falls_back_with_its_reason() {
             ("pinned", Some("h264_d3d12va"), VideoInputPolicy::Auto),
         ] {
             let output = directory.join(format!("{case}-{name}.mp4"));
-            let error = HostError::classify(
+            let error = HostError::from(
                 export_fill(&mut host, NativeVideoCodec::H264, pinned, policy, &output)
                     .expect_err("the GPU path is required"),
             );
@@ -420,7 +420,7 @@ fn each_codec_takes_the_gpu_path_or_says_why_not() {
                 assert_eq!(result["videoCodec"], json!(codec.as_str()), "{result}");
             }
             Err(error) => {
-                let error = HostError::classify(error);
+                let error = HostError::from(error);
                 assert_eq!(error.code, "GPU_OUTPUT_UNAVAILABLE", "{}", error.message);
                 assert!(
                     error.message.contains(&encoder)

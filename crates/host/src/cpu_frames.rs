@@ -15,7 +15,7 @@ use alpha2_render::{
 use alpha2_time::MediaTime;
 
 use crate::decode::{DecodedFollowing, DecodedFrameSet, DecodedSourceFrame};
-use crate::error_message;
+use crate::error::HostPipelineError;
 use crate::frames::{
     FrameInstallMetrics, PhysicalFrameKey, RequestedFrames, export_source_key, following_pictures,
     refuse_hdr, yuv_source,
@@ -77,19 +77,19 @@ pub fn present_frame(
     size: RenderSize,
     color: ColorPolicy,
     frame: &Arc<NativeVideoFrame>,
-) -> Result<CpuSource, String> {
+) -> Result<CpuSource, HostPipelineError> {
     let NativeVideoFrame::Cpu(decoded) = &**frame else {
-        return Err(format!(
-            "{}the CPU renderer was given a hardware-decoded frame",
-            crate::protocol::internal_tag()
+        return Err(HostPipelineError::internal(
+            "the CPU renderer was given a hardware-decoded frame",
         ));
     };
     refuse_hdr(color, decoded.color)?;
     let coded = decoded
         .planes
         .first()
-        .ok_or_else(|| "native decoder frame has no planes".to_owned())?;
-    let coded_size = RenderSize::new(coded.width, coded.height).map_err(error_message)?;
+        .ok_or_else(|| HostPipelineError::new("native decoder frame has no planes"))?;
+    let coded_size =
+        RenderSize::new(coded.width, coded.height).map_err(HostPipelineError::from_error)?;
     let presentation = SourcePresentation {
         output_size: size,
         visible_rect: decoded.visible_rect,
@@ -103,10 +103,10 @@ pub fn present_frame(
     match decoded.pixel_format {
         PixelFormat::Yuv(format) => {
             if decoded.planes.len() != format.plane_count() {
-                return Err(format!(
+                return Err(HostPipelineError::new(format!(
                     "native YUV decoder frame must contain {} planes",
                     format.plane_count()
-                ));
+                )));
             }
             let planes = Arc::new(DecodedPlanes {
                 frame: Arc::clone(frame),
@@ -115,11 +115,11 @@ pub fn present_frame(
             });
             let (source, diagnostics) = renderer
                 .present_yuv(planes, presentation, color)
-                .map_err(error_message)?;
+                .map_err(HostPipelineError::from_error)?;
             if diagnostics.iter().any(|diagnostic| {
                 matches!(diagnostic, alpha2_render::ColorDiagnostic::UnsupportedHdr)
             }) {
-                return Err("the project skips HDR sources".to_owned());
+                return Err(HostPipelineError::new("the project skips HDR sources"));
             }
             Ok(source)
         }
@@ -127,7 +127,9 @@ pub fn present_frame(
         | PixelFormat::Rgba8Premultiplied
         | PixelFormat::LinearRgbaF16) => {
             if decoded.planes.len() != 1 {
-                return Err("a native RGBA frame must contain one plane".to_owned());
+                return Err(HostPipelineError::new(
+                    "a native RGBA frame must contain one plane",
+                ));
             }
             let pixels = Arc::new(DecodedRgba(Arc::clone(frame)));
             let stride = coded.stride;
@@ -150,9 +152,11 @@ pub fn present_frame(
                     SourceAlpha::Straight,
                 ),
             }
-            .map_err(error_message)
+            .map_err(HostPipelineError::from_error)
         }
-        other => Err(format!("native decoder returned {other:?}")),
+        other => Err(HostPipelineError::new(format!(
+            "native decoder returned {other:?}"
+        ))),
     }
 }
 
@@ -211,7 +215,7 @@ impl NativeCpuFrames {
         &mut self,
         renderer: &CpuRenderer,
         decoded: DecodedFrameSet,
-    ) -> Result<FrameInstallMetrics, String> {
+    ) -> Result<FrameInstallMetrics, HostPipelineError> {
         let started = Instant::now();
         let mut metrics = FrameInstallMetrics::default();
         let generation = decoded.generation;
@@ -277,11 +281,10 @@ impl NativeCpuFrames {
             .iter()
             .find(|source| !self.images.contains_key(*source))
         {
-            return Err(format!(
-                "{}still {} reached frame {index} without its picture",
-                crate::protocol::internal_tag(),
+            return Err(HostPipelineError::internal(format!(
+                "still {} reached frame {index} without its picture",
                 missing.as_str(),
-            ));
+            )));
         }
         metrics.resident_stills = self.images.len();
         metrics.duration = started.elapsed();
@@ -294,7 +297,7 @@ impl NativeCpuFrames {
         generation: u64,
         decoded: &DecodedSourceFrame,
         metrics: &mut FrameInstallMetrics,
-    ) -> Result<(), String> {
+    ) -> Result<(), HostPipelineError> {
         if self.frames.contains(&decoded.source, decoded.requested) {
             return Ok(());
         }
@@ -314,7 +317,7 @@ impl NativeCpuFrames {
         picture: &PhysicalFrameKey,
         frame: &Arc<NativeVideoFrame>,
         metrics: &mut FrameInstallMetrics,
-    ) -> Result<Arc<CpuSource>, String> {
+    ) -> Result<Arc<CpuSource>, HostPipelineError> {
         if let Some(source) = self.physical_frames.get(picture) {
             metrics.physical_reuses = metrics.physical_reuses.saturating_add(1);
             return Ok(Arc::clone(source));
@@ -333,7 +336,7 @@ impl NativeCpuFrames {
         decoded: &DecodedSourceFrame,
         following: &DecodedFollowing,
         metrics: &mut FrameInstallMetrics,
-    ) -> Result<(), String> {
+    ) -> Result<(), HostPipelineError> {
         if self.following.contains(&decoded.source, decoded.requested) {
             return Ok(());
         }

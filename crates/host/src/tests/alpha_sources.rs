@@ -43,7 +43,7 @@ fn export_frames_over_magenta(
     name: &str,
     policy: VideoDecodePolicy,
     directory: &Path,
-) -> Result<MagentaExport, String> {
+) -> Result<MagentaExport, crate::error::HostPipelineError> {
     let mut host = create_host(policy).expect("host");
     let output = directory.join(format!("{name}-{}.mp4", policy.as_str()));
     let result = host.export(
@@ -270,10 +270,15 @@ fn hardware_required_refuses_a_vp9_alpha_source_whose_alpha_decodes_on_the_cpu()
         &directory,
     )
     .expect_err("hardware-required exports a VP9 alpha source");
-    assert!(error.contains("hardware decode is required"), "{error}");
-    if vp9 != Some(false) && !error.contains("no hardware decoder for vp9") {
+    assert!(
+        error.message.contains("hardware decode is required"),
+        "{error}"
+    );
+    if vp9 != Some(false) && !error.message.contains("no hardware decoder for vp9") {
         assert!(
-            error.contains("whose alpha plane decodes on the CPU"),
+            error
+                .message
+                .contains("whose alpha plane decodes on the CPU"),
             "{error}"
         );
     }

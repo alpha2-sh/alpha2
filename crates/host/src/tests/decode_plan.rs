@@ -76,7 +76,7 @@ fn a_decoded_frame_set_from_another_generation_is_refused() {
     let stale = scheduler
         .accept(&set(1, 0), 0)
         .expect_err("generation 1 is stale");
-    assert!(stale.contains("generation 1"), "{stale}");
+    assert!(stale.message.contains("generation 1"), "{stale}");
     assert!(scheduler.accept(&set(3, 0), 0).is_ok());
     assert!(
         scheduler.accept(&set(3, 2), 1).is_err(),
@@ -807,7 +807,10 @@ fn a_run_that_requires_hardware_is_windowed_to_the_surface_cap() {
         .decode_job(run_job("reverse", &times), &CancelToken::default())
         .err()
         .expect("a strict run without surfaces fails");
-    assert!(error.contains("ALPHA2_REVERSE_DECODE_SURFACES"), "{error}");
+    assert!(
+        error.message.contains("ALPHA2_REVERSE_DECODE_SURFACES"),
+        "{error}"
+    );
 }
 
 #[test]
@@ -1287,7 +1290,7 @@ fn a_full_decode_budget_waits_for_a_release_or_a_cancellation() {
         .recv_timeout(Duration::from_secs(10))
         .expect("the cancellation woke the wait")
         .expect_err("a cancelled wait reserves nothing");
-    assert!(error.contains("cancelled"), "{error}");
+    assert!(error.message.contains("cancelled"), "{error}");
     budget.release(8);
     assert_eq!(budget.state.lock().expect("budget").bytes, 0);
 }
@@ -1344,7 +1347,7 @@ fn a_cancel_wakes_a_frame_set_waiting_for_the_queue() {
     cancel.cancel();
     budget.cancel();
     let error = waiting.join().expect("join").expect_err("cancelled");
-    assert!(error.contains("cancelled"), "{error}");
+    assert!(error.message.contains("cancelled"), "{error}");
 }
 
 fn two_video_project(end: i64) -> Value {

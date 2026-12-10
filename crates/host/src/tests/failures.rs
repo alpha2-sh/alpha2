@@ -1,19 +1,23 @@
 use super::*;
+use crate::error::{Evidence, HostPipelineError};
 
 #[test]
 fn a_gpu_wait_timeout_is_its_own_error_code() {
     assert_eq!(
-        HostError::classify(error_message(alpha2_render::RenderError::GpuTimeout)).code,
+        HostError::from(HostPipelineError::from_error(
+            alpha2_render::RenderError::GpuTimeout
+        ))
+        .code,
         "GPU_TIMEOUT"
     );
     assert_eq!(
-        HostError::classify(format!(
-            "native export failed: {}",
-            error_message(alpha2_media::EncodeError::Gpu {
+        HostError::from(
+            HostPipelineError::from_error(alpha2_media::EncodeError::Gpu {
                 fault: alpha2_media::GpuFault::Timeout,
                 message: "Vulkan encode copy slot (fence wait): timed out".to_owned(),
             })
-        ))
+            .prefix("native export failed")
+        )
         .code,
         "GPU_TIMEOUT"
     );
@@ -21,10 +25,10 @@ fn a_gpu_wait_timeout_is_its_own_error_code() {
 
 #[test]
 fn a_native_gpu_failure_is_classified_by_what_its_status_said() {
-    use crate::failure::{ExportPhase, classify_failure, tag_phase};
+    use crate::failure::{ExportPhase, classify_failure};
     use alpha2_media::GpuFault;
-    let report = |message: String, phase| {
-        let error = HostError::classify(message);
+    let report = |error: HostPipelineError, phase| {
+        let error = HostError::from(error);
         let class = classify_failure(
             error.code,
             &error.message,
@@ -32,7 +36,6 @@ fn a_native_gpu_failure_is_classified_by_what_its_status_said() {
             phase,
             &alpha2_gpu::GpuDiagnosticSnapshot::default(),
         );
-        assert!(!error.message.contains("[alpha2:"), "{}", error.message);
         assert!(!error.message.contains("FFmpeg"), "{}", error.message);
         (error.code, class.code, class.resource)
     };
@@ -63,62 +66,56 @@ fn a_native_gpu_failure_is_classified_by_what_its_status_said() {
             ("GPU_TIMEOUT", "GPU_TIMEOUT", "gpu"),
         ),
     ] {
-        let message = tag_phase(
-            ExportPhase::Encode,
-            Some(3),
-            format!(
-                "native encode failed: {}",
-                error_message(encode(fault, message))
-            ),
-        );
-        assert_eq!(report(message, ExportPhase::Encode), expected, "{fault:?}");
+        let error = HostPipelineError::from_error(encode(fault, message))
+            .prefix("native encode failed")
+            .with_phase(ExportPhase::Encode, Some(3));
+        assert_eq!(report(error, ExportPhase::Encode), expected, "{fault:?}");
     }
     let decode = alpha2_media::DecodeError::Gpu {
         fault: GpuFault::DeviceMemory,
         message: "D3D12 decode copy (queue submit): out of device memory".to_owned(),
     };
     assert_eq!(
-        report(error_message(decode), ExportPhase::Decode),
+        report(HostPipelineError::from_error(decode), ExportPhase::Decode),
         ("ALPHA2_ERROR", "OUT_OF_MEMORY", "gpu")
     );
     let render = alpha2_render::RenderError::ExternalTextureSync(Some(GpuFault::DeviceLost));
     assert_eq!(
         report(
-            error_message(alpha2_engine::EngineError::Render(render)),
+            HostPipelineError::from_error(alpha2_engine::EngineError::Render(render)),
             ExportPhase::Render
         ),
         ("GPU_DEVICE_LOST", "DEVICE_LOST", "gpu")
     );
     let render = alpha2_render::RenderError::ExternalTextureSync(Some(GpuFault::DeviceMemory));
     assert_eq!(
-        report(error_message(render), ExportPhase::Render),
+        report(HostPipelineError::from_error(render), ExportPhase::Render),
         ("ALPHA2_ERROR", "OUT_OF_MEMORY", "gpu")
     );
     assert_eq!(
         report(
-            error_message(alpha2_media::DecodeError::Adapter(
+            HostPipelineError::from_error(alpha2_media::DecodeError::Adapter(
                 "Vulkan encode copy (queue submit): status -3".to_owned(),
             )),
             ExportPhase::Upload
         ),
         ("ALPHA2_ERROR", "UNKNOWN", "unknown")
     );
-    let first = crate::failure::evidence_tag(
-        "ALLOCATION_FAILED",
-        crate::failure::evidence_tag("OUT_OF_MEMORY", "x".to_owned()),
-    );
-    assert_eq!(HostError::classify(first).evidence, Some("OUT_OF_MEMORY"));
+    let first = HostPipelineError::new("x")
+        .with_evidence(Evidence::OutOfMemory)
+        .with_evidence(Evidence::AllocationFailed);
+    assert_eq!(HostError::from(first).evidence, Some("OUT_OF_MEMORY"));
 }
 
 #[test]
 fn dropped_gpu_work_is_a_lost_device() {
     let render = alpha2_render::RenderError::GpuWorkDropped;
-    for message in [
-        error_message(render),
-        error_message(alpha2_engine::EngineError::Render(render)),
-        format!("native export failed: {}", error_message(render)),
+    for error in [
+        HostPipelineError::from_error(render),
+        HostPipelineError::from_error(alpha2_engine::EngineError::Render(render)),
+        HostPipelineError::from_error(render).prefix("native export failed"),
     ] {
-        assert_eq!(HostError::classify(message).code, "GPU_DEVICE_LOST");
+        assert_eq!(HostError::from(error).code, "GPU_DEVICE_LOST");
     }
 }
 
@@ -126,11 +123,10 @@ fn dropped_gpu_work_is_a_lost_device() {
 fn a_frame_the_gpu_rejected_is_classified_by_what_the_gpu_said_and_not_as_a_lost_device() {
     // A missing canary must not read as a lost device ahead of the device's own OOM and validation
     // reports, or a permanent validation failure would be retried on a new device.
-    use crate::failure::{ExportPhase, classify_failure, tag_phase};
+    use crate::failure::{ExportPhase, classify_failure};
     use alpha2_gpu::{GpuDiagnostic, GpuDiagnosticLog, GpuErrorKind};
-    let report = |message: String, phase, log: &GpuDiagnosticLog| {
-        let error = HostError::classify(message);
-        assert!(!error.message.contains("[alpha2:"), "{}", error.message);
+    let report = |error: HostPipelineError, phase, log: &GpuDiagnosticLog| {
+        let error = HostError::from(error);
         let class = classify_failure(
             error.code,
             &error.message,
@@ -156,26 +152,24 @@ fn a_frame_the_gpu_rejected_is_classified_by_what_the_gpu_said_and_not_as_a_lost
         ),
     ] {
         let rejected = alpha2_render::RenderError::Gpu { kind };
-        for (message, phase) in [
-            (error_message(rejected), ExportPhase::Render),
+        for (error, phase) in [
+            (HostPipelineError::from_error(rejected), ExportPhase::Render),
             (
-                error_message(alpha2_engine::EngineError::Render(rejected)),
+                HostPipelineError::from_error(alpha2_engine::EngineError::Render(rejected)),
                 ExportPhase::Readback,
             ),
             (
-                tag_phase(
-                    ExportPhase::Encode,
-                    Some(7),
-                    format!("native export failed: {}", error_message(rejected)),
-                ),
+                HostPipelineError::from_error(rejected)
+                    .prefix("native export failed")
+                    .with_phase(ExportPhase::Encode, Some(7)),
                 ExportPhase::Encode,
             ),
         ] {
-            assert_eq!(report(message, phase, &empty), expected, "{kind:?}");
+            assert_eq!(report(error, phase, &empty), expected, "{kind:?}");
         }
     }
 
-    let dropped = || error_message(alpha2_render::RenderError::GpuWorkDropped);
+    let dropped = || HostPipelineError::from_error(alpha2_render::RenderError::GpuWorkDropped);
     for (kind, class) in [
         (GpuErrorKind::Validation, "VALIDATION_FAILED"),
         (GpuErrorKind::OutOfMemory, "OUT_OF_MEMORY"),
@@ -212,7 +206,7 @@ fn a_frame_the_gpu_rejected_is_classified_by_what_the_gpu_said_and_not_as_a_lost
     });
     assert_eq!(
         report(
-            error_message(alpha2_render::RenderError::GpuDeviceLost),
+            HostPipelineError::from_error(alpha2_render::RenderError::GpuDeviceLost),
             ExportPhase::Render,
             &lost
         ),
@@ -223,10 +217,10 @@ fn a_frame_the_gpu_rejected_is_classified_by_what_the_gpu_said_and_not_as_a_lost
 #[test]
 fn an_encode_input_wait_that_timed_out_is_a_gpu_timeout_on_every_backend() {
     use crate::encode::encode_failure;
-    use crate::failure::{ExportPhase, classify_failure, tag_phase};
+    use crate::failure::{ExportPhase, classify_failure};
     use alpha2_media::{EncodeError, GpuFault};
-    let report = |error: String| {
-        let error = HostError::classify(tag_phase(ExportPhase::Encode, Some(3), error));
+    let report = |error: HostPipelineError| {
+        let error = HostError::from(error.with_phase(ExportPhase::Encode, Some(3)));
         let class = classify_failure(
             error.code,
             &error.message,
@@ -234,7 +228,6 @@ fn an_encode_input_wait_that_timed_out_is_a_gpu_timeout_on_every_backend() {
             ExportPhase::Encode,
             &alpha2_gpu::GpuDiagnosticSnapshot::default(),
         );
-        assert!(!error.message.contains("[alpha2:"), "{}", error.message);
         (error.code, class.code, class.resource)
     };
     let surface_wait = EncodeError::gpu_timeout("the render packing an encoder surface, after 30s");
@@ -256,7 +249,7 @@ fn an_encode_input_wait_that_timed_out_is_a_gpu_timeout_on_every_backend() {
         ("GPU_DEVICE_LOST", "DEVICE_LOST", "gpu")
     );
     assert_eq!(
-        HostError::classify(encode_failure(
+        HostError::from(encode_failure(
             "writing media",
             EncodeError::Adapter("external error".to_owned())
         ))
@@ -268,25 +261,30 @@ fn an_encode_input_wait_that_timed_out_is_a_gpu_timeout_on_every_backend() {
 #[test]
 fn gpu_timeouts_survive_the_production_error_conversion_and_context() {
     let render = alpha2_render::RenderError::GpuTimeout;
-    for message in [
-        error_message(render),
-        error_message(alpha2_engine::EngineError::Render(render)),
-        format!("native export failed: {}", error_message(render)),
+    for error in [
+        HostPipelineError::from_error(render),
+        HostPipelineError::from_error(alpha2_engine::EngineError::Render(render)),
+        HostPipelineError::from_error(render).prefix("native export failed"),
     ] {
-        let error = HostError::classify(message);
+        let error = HostError::from(error);
         assert_eq!(error.code, "GPU_TIMEOUT");
         assert!(error.message.contains(alpha2_render::GPU_TIMEOUT_MESSAGE));
     }
     assert_eq!(
-        HostError::classify(error_message(alpha2_media::EncodeError::Gpu {
-            fault: alpha2_media::GpuFault::Timeout,
-            message: "Vulkan encode copy slot (fence wait): timed out".to_owned(),
-        }))
+        HostError::from(HostPipelineError::from_error(
+            alpha2_media::EncodeError::Gpu {
+                fault: alpha2_media::GpuFault::Timeout,
+                message: "Vulkan encode copy slot (fence wait): timed out".to_owned(),
+            }
+        ))
         .code,
         "GPU_TIMEOUT"
     );
     assert_eq!(
-        HostError::classify(error_message(std::io::Error::other("GpuTimeout"))).code,
+        HostError::from(HostPipelineError::from_error(std::io::Error::other(
+            "GpuTimeout"
+        )))
+        .code,
         "ALPHA2_ERROR"
     );
 }
@@ -294,14 +292,14 @@ fn gpu_timeouts_survive_the_production_error_conversion_and_context() {
 #[test]
 fn effect_errors_take_priority_over_generic_missing_input_errors() {
     assert_eq!(
-        HostError::classify(error_message(
+        HostError::from(HostPipelineError::from_error(
             alpha2_render::RenderError::MissingEffectInput
         ))
         .code,
         "EFFECT_ERROR"
     );
     assert_eq!(
-        HostError::classify(crate::protocol::missing_input("missing uploaded asset")).code,
+        HostError::from(HostPipelineError::missing_input("missing uploaded asset")).code,
         "MISSING_INPUT"
     );
 }
@@ -309,7 +307,7 @@ fn effect_errors_take_priority_over_generic_missing_input_errors() {
 #[test]
 fn contextualized_native_encoder_errors_are_classified_as_encode_errors() {
     assert_eq!(
-        HostError::classify(crate::encode::encode_failure(
+        HostError::from(crate::encode::encode_failure(
             "writing media",
             alpha2_media::EncodeError::Adapter("external error".to_owned()),
         ))
@@ -342,11 +340,11 @@ fn a_code_is_never_read_from_the_words_of_a_message() {
             words.to_owned(),
             format!("{words}.mov: No such file or directory (os error 2)"),
         ] {
-            let error = HostError::classify(message.clone());
+            let error = HostError::from(HostPipelineError::new(message.clone()));
             assert_eq!(error.code, "ALPHA2_ERROR", "{message}");
             assert_eq!(error.message, message);
-            let tagged = crate::protocol::code_tag("IO_ERROR", message.clone());
-            assert_eq!(HostError::classify(tagged).code, "IO_ERROR", "{message}");
+            let coded = HostPipelineError::coded("IO_ERROR", message.clone());
+            assert_eq!(HostError::from(coded).code, "IO_ERROR", "{message}");
         }
     }
 }
@@ -354,31 +352,27 @@ fn a_code_is_never_read_from_the_words_of_a_message() {
 #[test]
 fn a_kept_render_reaches_the_error_details_whatever_its_path_spells() {
     let directory = scratch_directory("kept-path");
-    // A `] ` would end a tag that carried the path as it is.
     for name in ["out.a2kept.mp4", "a] b.a2kept.mp4"] {
         let kept = directory.join(name);
         std::fs::write(&kept, b"render").expect("kept file");
-        let message = crate::protocol::output_publish_failed(
+        let publish = HostPipelineError::output_publish_failed(
             Some(&kept),
             format!("cannot publish the output: denied; the finished render is kept at {name}"),
         );
-        let error = HostError::classify(crate::encode::encode_error(format!(
-            "native encode failed while finalizing output: {message}"
-        )));
+        let error = HostError::from(
+            publish
+                .prefix("native encode failed while finalizing output")
+                .with_code("ENCODE_ERROR"),
+        );
         assert_eq!(error.code, "OUTPUT_PUBLISH_FAILED", "{name}");
         let named = error.details.as_ref().expect("details")["keptPath"]
             .as_str()
             .expect("keptPath")
             .to_owned();
         assert!(names_written_file(Path::new(&named), &kept), "{named}");
-        assert!(
-            !error.message.contains(crate::tag::open()),
-            "{}",
-            error.message
-        );
         assert!(error.message.ends_with(name), "{}", error.message);
     }
-    let unkept = HostError::classify(crate::protocol::output_publish_failed(None, "denied"));
+    let unkept = HostError::from(HostPipelineError::output_publish_failed(None, "denied"));
     assert_eq!(unkept.code, "OUTPUT_PUBLISH_FAILED");
     assert!(unkept.details.is_none());
 }
@@ -389,19 +383,19 @@ fn a_stall_resource_is_never_read_from_the_words_of_its_message() {
         crate::protocol::HARDWARE_DECODE_STALL_MARKER,
         crate::protocol::HARDWARE_ENCODE_STALL_MARKER,
     ] {
-        for tag in [
-            crate::protocol::decode_stalled_tag(),
-            crate::protocol::encode_stalled_tag(),
-        ] {
-            let message = format!(
-                "{tag}decode shard 0 reading source {marker} (clip c) at 0.000 s has been inside \
-                 one decoder operation for 50 ms, with only software sessions open"
+        for code in ["DECODE_STALLED", "ENCODE_STALLED"] {
+            let error = HostPipelineError::coded(
+                code,
+                format!(
+                    "decode shard 0 reading source {marker} (clip c) at 0.000 s has been inside \
+                     one decoder operation for 50 ms, with only software sessions open"
+                ),
             );
-            let (_, class) = stall_report(message.clone());
+            let (_, class) = stall_report(error.clone());
             assert_eq!(
                 (class.code, class.resource),
                 ("GPU_TIMEOUT", "unknown"),
-                "{message}"
+                "{error}"
             );
         }
     }
@@ -437,9 +431,9 @@ fn an_engine_error_carries_the_code_its_variant_names() {
         ),
     ] {
         let message = error.to_string();
-        let classified = HostError::classify(error_message(error));
+        let classified = HostError::from(HostPipelineError::from_error(error));
         assert_eq!(classified.code, code, "{message}");
-        assert_eq!(classified.message, message, "the tag is not shown");
+        assert_eq!(classified.message, message);
     }
 }
 
@@ -675,16 +669,12 @@ fn an_export_error_is_not_classified_by_tags_its_paths_spell() {
 #[test]
 fn a_stopped_encode_worker_reports_the_original_pipeline_failure() {
     let (worker, command_receiver) = EncodeWorker::detached(1);
-    worker
-        .failure
-        .record("native encode failed: VideoToolbox rejected the frame");
+    let original = HostPipelineError::new("native encode failed: VideoToolbox rejected the frame");
+    worker.failure.record(original.clone());
     worker.cancel.cancel();
     drop(command_receiver);
 
-    assert_eq!(
-        worker.send(EncodeCommand::Finish),
-        Err("native encode failed: VideoToolbox rejected the frame".to_owned())
-    );
+    assert_eq!(worker.send(EncodeCommand::Finish), Err(original));
 }
 
 /// Counted after the send, the worker could take the command first and wrap the count through
@@ -808,13 +798,17 @@ fn a_rendezvous_send_to_a_stopped_worker_reports_its_failure() {
         // The send then waits for a take that never comes; a send that finds the channel already
         // closed must report the same failure.
         std::thread::sleep(Duration::from_millis(50));
-        failure.record("native encode failed: the muxer refused the header");
+        failure.record(HostPipelineError::new(
+            "native encode failed: the muxer refused the header",
+        ));
         drop(receiver);
     }));
     let started = std::time::Instant::now();
     assert_eq!(
         worker.send(EncodeCommand::Finish),
-        Err("native encode failed: the muxer refused the header".to_owned())
+        Err(HostPipelineError::new(
+            "native encode failed: the muxer refused the header"
+        ))
     );
     assert!(started.elapsed() < Duration::from_secs(5));
 }
@@ -824,30 +818,32 @@ fn a_cancellation_notice_is_not_recorded_as_the_first_failure() {
     let failure = PipelineFailure::default();
     let cancel = CancelToken::default();
     let encode = |frame, message: &str| {
-        crate::failure::tag_phase(
-            crate::failure::ExportPhase::Encode,
-            Some(frame),
-            message.to_owned(),
-        )
+        HostPipelineError::new(message).with_phase(crate::failure::ExportPhase::Encode, Some(frame))
     };
     failure.record_unless_cancelled(&cancel, &encode(3, "disk full"));
     failure.record_unless_cancelled(&cancel, &encode(4, "second"));
-    assert_eq!(failure.cause_or("x"), encode(3, "disk full"));
+    assert_eq!(
+        failure.cause_or(HostPipelineError::new("x")),
+        encode(3, "disk full")
+    );
 
     let failure = PipelineFailure::default();
     cancel.cancel();
-    failure.record_unless_cancelled(&cancel, "native encode was cancelled");
-    assert_eq!(
-        failure.cause_or("the coordinator's error"),
-        "the coordinator's error"
+    failure.record_unless_cancelled(
+        &cancel,
+        &HostPipelineError::new("native encode was cancelled"),
     );
     assert_eq!(
-        failure.report("the coordinator's error".to_owned()),
-        "the coordinator's error"
+        failure.cause_or(HostPipelineError::new("the coordinator's error")),
+        HostPipelineError::new("the coordinator's error")
     );
     assert_eq!(
-        failure.report("a later error".to_owned()),
-        "the coordinator's error"
+        failure.report(HostPipelineError::new("the coordinator's error")),
+        HostPipelineError::new("the coordinator's error")
+    );
+    assert_eq!(
+        failure.report(HostPipelineError::new("a later error")),
+        HostPipelineError::new("the coordinator's error")
     );
 }
 
@@ -881,71 +877,62 @@ fn decode_worker_reporting(
 
 #[test]
 fn a_worker_that_failed_after_the_first_failure_reports_the_first_one() {
-    use crate::failure::{ExportPhase, tag_phase};
-    let first = &tag_phase(
-        ExportPhase::Encode,
-        Some(812),
-        "native encode failed while writing media: No space left on device".to_owned(),
-    );
-    let notice = &tag_phase(
-        ExportPhase::Decode,
-        None,
-        "decode worker was cancelled".to_owned(),
-    );
+    use crate::failure::ExportPhase;
+    let first =
+        HostPipelineError::new("native encode failed while writing media: No space left on device")
+            .with_phase(ExportPhase::Encode, Some(812));
+    let notice =
+        HostPipelineError::new("decode worker was cancelled").with_phase(ExportPhase::Decode, None);
     let failure = PipelineFailure::default();
-    failure.record(first);
+    failure.record(first.clone());
     let worker = decode_worker_reporting(
-        crate::decode::DecodeWorkerStatus::Failed(notice.to_owned()),
+        crate::decode::DecodeWorkerStatus::Failed(notice.clone()),
         failure.clone(),
     );
-    assert_eq!(worker.check_status(), Err(first.to_owned()));
+    assert_eq!(worker.check_status(), Err(first.clone()));
     let mut worker = decode_worker_reporting(
-        crate::decode::DecodeWorkerStatus::Failed(notice.to_owned()),
+        crate::decode::DecodeWorkerStatus::Failed(notice),
         failure.clone(),
     );
-    assert_eq!(worker.finish(), Err(first.to_owned()));
+    assert_eq!(worker.finish(), Err(first.clone()));
 
     let encode_worker = |failure: PipelineFailure| {
         let (mut worker, command_receiver) = EncodeWorker::detached(1);
         let (result_sender, result_receiver) = mpsc::channel();
         result_sender
-            .send(crate::encode::EncodeWorkerEvent::Failed(tag_phase(
-                ExportPhase::Encode,
-                Some(813),
-                "native encode was cancelled".to_owned(),
-            )))
+            .send(crate::encode::EncodeWorkerEvent::Failed(
+                HostPipelineError::new("native encode was cancelled")
+                    .with_phase(ExportPhase::Encode, Some(813)),
+            ))
             .expect("event");
         worker.results = result_receiver;
         worker.failure = failure;
         (worker, command_receiver, result_sender)
     };
-    let decode_first = &tag_phase(
-        ExportPhase::Decode,
-        None,
-        crate::memory::resource_limit("one decoded frame set requires 9 bytes"),
-    );
+    let decode_first = crate::memory::resource_limit("one decoded frame set requires 9 bytes")
+        .with_phase(ExportPhase::Decode, None);
     let failure = PipelineFailure::default();
-    failure.record(decode_first);
+    failure.record(decode_first.clone());
     let (worker, _commands, _results) = encode_worker(failure.clone());
-    assert!(matches!(worker.try_result(), Err(error) if error == *decode_first));
+    assert!(matches!(worker.try_result(), Err(error) if error == decode_first));
     let (worker, _commands, _results) = encode_worker(failure);
-    assert!(matches!(worker.result(), Err(error) if error == *decode_first));
+    assert!(matches!(worker.result(), Err(error) if error == decode_first));
 
     let worker = decode_worker_reporting(
-        crate::decode::DecodeWorkerStatus::Failed(first.to_owned()),
+        crate::decode::DecodeWorkerStatus::Failed(first.clone()),
         PipelineFailure::default(),
     );
-    assert_eq!(worker.check_status(), Err(first.to_owned()));
+    assert_eq!(worker.check_status(), Err(first));
 }
 
 #[test]
 fn pipeline_failure_preserves_the_first_worker_error() {
     let failure = PipelineFailure::default();
-    failure.record("original encode error");
-    failure.record("secondary decode cancellation");
+    failure.record(HostPipelineError::new("original encode error"));
+    failure.record(HostPipelineError::new("secondary decode cancellation"));
     assert_eq!(
-        failure.cause_or("generic cancellation"),
-        "original encode error"
+        failure.cause_or(HostPipelineError::new("generic cancellation")),
+        HostPipelineError::new("original encode error")
     );
 }
 

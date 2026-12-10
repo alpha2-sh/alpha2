@@ -160,11 +160,15 @@ fn export_pipeline_limits_include_staging_and_encode_frames() {
     )
     .expect_err("one readback and less than two packed frames is refused");
     assert!(
-        error.contains("one readback and two packed 3840x2160 yuv420p frames"),
+        error
+            .message
+            .contains("one readback and two packed 3840x2160 yuv420p frames"),
         "{error}"
     );
     assert!(
-        error.contains("in-flight budget (memory.inFlightBytes) cannot hold"),
+        error
+            .message
+            .contains("in-flight budget (memory.inFlightBytes) cannot hold"),
         "{error}"
     );
 
@@ -217,7 +221,7 @@ fn a_retry_scale_holds_the_least_an_export_needs() {
         None,
     )
     .expect_err("64 MiB holds no 8K readback");
-    assert!(refused.contains("RESOURCE_LIMIT"), "{refused}");
+    assert_eq!(refused.code(), "RESOURCE_LIMIT", "{refused}");
 }
 
 #[test]
@@ -436,10 +440,10 @@ fn an_odd_export_size_is_refused_before_an_encoder_opens() {
         )
         .expect_err("65x49 is not a 4:2:0 size");
     assert!(
-        error.contains("65x49") && error.contains("64x48"),
+        error.message.contains("65x49") && error.message.contains("64x48"),
         "{error}"
     );
-    assert_eq!(HostError::classify(error).code, "INVALID_INPUT");
+    assert_eq!(HostError::from(error).code, "INVALID_INPUT");
     assert!(!output.exists(), "nothing was written");
     assert!(
         std::fs::read_dir(&directory)

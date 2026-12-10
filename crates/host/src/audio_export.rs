@@ -18,12 +18,10 @@ use alpha2_time::{FrameRate, MediaTime, TimeRange};
 use serde_json::{Value, json};
 
 use crate::config::{ResolvedAudioRate, VideoDecodePolicy};
-use crate::error_message;
+use crate::error::HostPipelineError;
 use crate::failure::{ExportPhase, FailureContext};
 use crate::heartbeat::{RequestSide, request_step};
-use crate::protocol::{
-    AudioQualityRequest, ExportRequest, HostError, LoudnessRequest, Progress, code_tag,
-};
+use crate::protocol::{AudioQualityRequest, ExportRequest, HostError, LoudnessRequest, Progress};
 
 const AUDIO_BLOCK_FRAMES: usize = 4_096;
 
@@ -46,7 +44,7 @@ impl AudioFileEncoding {
         }
     }
 
-    fn codec(&self) -> Result<AudioFileCodec, String> {
+    fn codec(&self) -> Result<AudioFileCodec, HostPipelineError> {
         match (
             self.format.codec.pcm(),
             self.format.codec.encoded(),
@@ -57,14 +55,14 @@ impl AudioFileEncoding {
                 codec: NativeAudioCodec::from_model(codec),
                 bit_rate: rate.bitrate,
             }),
-            _ => Err(format!(
+            _ => Err(HostPipelineError::new(format!(
                 "audio codec {} resolved without a rate",
                 self.format.codec
-            )),
+            ))),
         }
     }
 
-    fn require_encoder(&self) -> Result<(), String> {
+    fn require_encoder(&self) -> Result<(), HostPipelineError> {
         let Some(codec) = self.format.codec.encoded() else {
             return Ok(());
         };
@@ -75,13 +73,17 @@ impl AudioFileEncoding {
         {
             return Ok(());
         }
-        Err(code_tag(
+        Err(HostPipelineError::coded(
             "INVALID_INPUT",
             format!("this FFmpeg runtime has no {} encoder", codec.as_str()),
         ))
     }
 
-    fn open(&self, output: &OutputTarget, sample_rate: u32) -> Result<NativeAudioFileSink, String> {
+    fn open(
+        &self,
+        output: &OutputTarget,
+        sample_rate: u32,
+    ) -> Result<NativeAudioFileSink, HostPipelineError> {
         request_step(RequestSide::Output, "audio encoder open");
         NativeAudioFileSink::create(
             output.clone(),
@@ -92,7 +94,7 @@ impl AudioFileEncoding {
                 speakers: SpeakerLayout::STEREO,
             },
         )
-        .map_err(error_message)
+        .map_err(HostPipelineError::from_error)
     }
 
     const fn container(&self) -> Container {
@@ -121,7 +123,7 @@ impl AudioFile {
         output: &OutputTarget,
         encoding: AudioFileEncoding,
         sample_rate: u32,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, HostPipelineError> {
         let sink = encoding.open(output, sample_rate)?;
         Ok(Self {
             output: output.path.clone(),
@@ -151,7 +153,7 @@ impl Stems {
         requests: Vec<StemRequest>,
         quality: AudioQualityRequest,
         existing: ExistingOutput,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, HostPipelineError> {
         let sample_rate = project.settings.sample_rate;
         let mut encodings = Vec::with_capacity(requests.len());
         for (index, stem) in requests.iter().enumerate() {
@@ -164,13 +166,13 @@ impl Stems {
                 }
             };
             if !known {
-                return Err(code_tag(
+                return Err(HostPipelineError::coded(
                     "INVALID_INPUT",
                     format!("stems[{index}].node: the project has no {}", stem.node),
                 ));
             }
             let format = stem.format().map_err(|error| {
-                code_tag(error.code, format!("stems[{index}].{}", error.message))
+                HostPipelineError::coded(error.code, format!("stems[{index}].{}", error.message))
             })?;
             let encoding =
                 AudioFileEncoding::resolve(format, stem.audio_quality.unwrap_or(quality));
@@ -192,10 +194,10 @@ impl Stems {
         self.requests.iter().map(StemRequest::audio_tap).collect()
     }
 
-    fn seal(&mut self) -> Result<(), String> {
+    fn seal(&mut self) -> Result<(), HostPipelineError> {
         for file in &mut self.files {
             request_step(RequestSide::Output, "stem finish");
-            file.sink.seal().map_err(error_message)?;
+            file.sink.seal().map_err(HostPipelineError::from_error)?;
         }
         Ok(())
     }
@@ -204,7 +206,7 @@ impl Stems {
         &mut self,
         cancel: &CancelToken,
         published_before: &[PathBuf],
-    ) -> Result<(), String> {
+    ) -> Result<(), HostPipelineError> {
         for index in 0..self.files.len() {
             request_step(RequestSide::Output, "stem publish");
             match self.files[index].sink.publish(cancel) {
@@ -213,7 +215,10 @@ impl Stems {
                     let mut published = published_before.to_vec();
                     published.extend(self.published());
                     self.abort();
-                    return Err(after_published(error_message(error), &published));
+                    return Err(after_published(
+                        HostPipelineError::from_error(error),
+                        &published,
+                    ));
                 }
             }
         }
@@ -258,16 +263,16 @@ impl Stems {
     }
 }
 
-fn after_published(message: String, published: &[PathBuf]) -> String {
+fn after_published(error: HostPipelineError, published: &[PathBuf]) -> HostPipelineError {
     if published.is_empty() {
-        return message;
+        return error;
     }
     let listed = published
         .iter()
         .map(|path| path.display().to_string())
         .collect::<Vec<_>>()
         .join(", ");
-    format!("{message}; already in place: {listed}")
+    error.suffix(format!("; already in place: {listed}"))
 }
 
 pub(crate) struct AudioPass<'a> {
@@ -296,8 +301,8 @@ impl AudioPass<'_> {
         mut main: Option<&mut AudioFile>,
         stems: &mut Stems,
         failure: &FailureContext,
-        on_block: &mut dyn FnMut(usize) -> Result<(), String>,
-    ) -> Result<AudioPassTimings, String> {
+        on_block: &mut dyn FnMut(usize) -> Result<(), HostPipelineError>,
+    ) -> Result<AudioPassTimings, HostPipelineError> {
         let mut timings = AudioPassTimings::default();
         let mut sources = crate::audio::windowed_audio_sources(
             self.project,
@@ -310,7 +315,7 @@ impl AudioPass<'_> {
         while produced < self.frames {
             if self.cancel.is_cancelled() || crate::termination::requested().is_some() {
                 self.cancel.cancel();
-                return Err(crate::protocol::cancelled(format!(
+                return Err(HostPipelineError::cancelled(format!(
                     "native export was cancelled at audio sample {produced}"
                 )));
             }
@@ -320,12 +325,12 @@ impl AudioPass<'_> {
             let absolute = self.start_sample.saturating_add(offset);
             let needs = renderer
                 .audio_needs(self.snapshot, absolute, count)
-                .map_err(error_message)?;
+                .map_err(HostPipelineError::from_error)?;
             let decode_started = Instant::now();
             request_step(RequestSide::Input, "audio windows");
             sources
                 .prepare(&needs, self.cancel)
-                .map_err(crate::audio::window_error_message)?;
+                .map_err(crate::audio::window_error)?;
             timings.decode += decode_started.elapsed();
             timings.peak_window_bytes = timings.peak_window_bytes.max(sources.peak_bytes());
             let mix_started = Instant::now();
@@ -337,10 +342,10 @@ impl AudioPass<'_> {
                     &sources,
                     TransportState::Playing,
                 )
-                .map_err(error_message)?;
+                .map_err(HostPipelineError::from_error)?;
             timings.mix += mix_started.elapsed();
             if !status.missing_sources.is_empty() {
-                return Err(crate::protocol::missing_input(format!(
+                return Err(HostPipelineError::missing_input(format!(
                     "native audio mix is missing sources: {:?}",
                     status.missing_sources
                 )));
@@ -353,16 +358,16 @@ impl AudioPass<'_> {
                 block.start_sample = offset;
                 main.sink
                     .write_audio(&block, self.cancel)
-                    .map_err(error_message)?;
+                    .map_err(HostPipelineError::from_error)?;
             }
             for (index, stem) in stems.files.iter_mut().enumerate() {
-                let mut block = renderer
-                    .tap_block(index, &status)
-                    .ok_or_else(|| format!("the mix holds no tap for stem {index}"))?;
+                let mut block = renderer.tap_block(index, &status).ok_or_else(|| {
+                    HostPipelineError::new(format!("the mix holds no tap for stem {index}"))
+                })?;
                 block.start_sample = offset;
                 stem.sink
                     .write_audio(&block, self.cancel)
-                    .map_err(error_message)?;
+                    .map_err(HostPipelineError::from_error)?;
             }
             timings.write += write_started.elapsed();
             produced += count;
@@ -378,12 +383,12 @@ pub(crate) fn render_stems(
     quality: AudioQualityRequest,
     existing: ExistingOutput,
     failure: &FailureContext,
-) -> Result<Stems, String> {
+) -> Result<Stems, HostPipelineError> {
     let mut stems = Stems::open(pass.project, requests, quality, existing)?;
     let written = (|| {
         let mut renderer =
             AudioRenderer::with_taps(pass.snapshot, 2, AUDIO_BLOCK_FRAMES, &stems.taps())
-                .map_err(error_message)?;
+                .map_err(HostPipelineError::from_error)?;
         pass.run(&mut renderer, None, &mut stems, failure, &mut |_| Ok(()))?;
         failure.enter(ExportPhase::Mux, None);
         stems.seal()
@@ -433,10 +438,10 @@ pub(crate) fn handle(
                 result["decodeDiagnostics"] = export.failure.decode_diagnostics();
                 result
             })
-            .map_err(|message| {
-                let position = crate::failure::phase_tag(&message);
-                let message = crate::termination::cancelled_by_request_or_termination(message);
-                let error = crate::remote_media::name_source(HostError::classify(message), &assets);
+            .map_err(|error| {
+                let position = error.phase();
+                let error = crate::termination::cancelled_by_request_or_termination(error);
+                let error = crate::remote_media::name_source(HostError::from(error), &assets);
                 export.attach_failure(error, position)
             })
     });
@@ -547,22 +552,24 @@ impl AudioExport {
         request: &ExportRequest,
         prepared: &Prepared,
         progress: &mut dyn FnMut(Progress) -> Result<(), HostError>,
-    ) -> Result<Value, String> {
+    ) -> Result<Value, HostPipelineError> {
         let started = Instant::now();
-        let project = Project::from_json(request.project.text()).map_err(error_message)?;
-        let snapshot = EngineProject::new(project.clone()).map_err(error_message)?;
+        let project =
+            Project::from_json(request.project.text()).map_err(HostPipelineError::from_error)?;
+        let snapshot =
+            EngineProject::new(project.clone()).map_err(HostPipelineError::from_error)?;
         let rate = FrameRate::new(request.frame_rate.num, request.frame_rate.den)
-            .map_err(error_message)?;
+            .map_err(HostPipelineError::from_error)?;
         let range = TimeRange::new(
             MediaTime::from_ticks(request.start_ticks),
             MediaTime::from_ticks(request.end_ticks),
         )
-        .map_err(error_message)?;
-        let effective_range =
-            alpha2_engine::export_effective_range(range, rate).map_err(error_message)?;
+        .map_err(HostPipelineError::from_error)?;
+        let effective_range = alpha2_engine::export_effective_range(range, rate)
+            .map_err(HostPipelineError::from_error)?;
         let sample_rate = project.settings.sample_rate;
         let window = alpha2_engine::export_audio_window(effective_range, sample_rate)
-            .map_err(error_message)?;
+            .map_err(HostPipelineError::from_error)?;
         if request.loudness.is_some()
             && !project
                 .sources
@@ -592,7 +599,7 @@ impl AudioExport {
         let opened = AudioFile::open(&output, encoding, sample_rate).and_then(|main| {
             let renderer =
                 AudioRenderer::with_taps(&snapshot, 2, AUDIO_BLOCK_FRAMES, &stems.taps())
-                    .map_err(error_message)?;
+                    .map_err(HostPipelineError::from_error)?;
             Ok((main, renderer))
         });
         let (mut main, mut renderer) = match opened {
@@ -640,18 +647,19 @@ impl AudioExport {
                             u64::try_from(produced).unwrap_or(u64::MAX),
                             total,
                         ))
-                        .map_err(|error| error.message)?;
+                        .map_err(|error| HostPipelineError::coded(error.code, error.message))?;
                     }
                     Ok(())
                 },
             )?;
             self.failure.enter(ExportPhase::Mux, None);
-            progress(Progress::finalizing(total, total)).map_err(|error| error.message)?;
+            progress(Progress::finalizing(total, total))
+                .map_err(|error| HostPipelineError::coded(error.code, error.message))?;
             finish_started = Instant::now();
             stems.seal()?;
             request_step(RequestSide::Output, "audio finish");
-            main.sink.seal().map_err(error_message)?;
-            Ok::<_, String>((loudness_report, timings))
+            main.sink.seal().map_err(HostPipelineError::from_error)?;
+            Ok::<_, HostPipelineError>((loudness_report, timings))
         })();
         let (loudness_report, timings) = match written {
             Ok(written) => written,
@@ -666,11 +674,9 @@ impl AudioExport {
             return Err(error);
         }
         request_step(RequestSide::Output, "audio publish");
-        main.publish = Some(
-            main.sink
-                .publish(&cancel)
-                .map_err(|error| after_published(error_message(error), &stems.published()))?,
-        );
+        main.publish = Some(main.sink.publish(&cancel).map_err(|error| {
+            after_published(HostPipelineError::from_error(error), &stems.published())
+        })?);
         let finish = finish_started.elapsed();
         let elapsed = started.elapsed();
         let mut result = audio_only_metadata(elapsed.as_secs_f64() * 1_000.0);
@@ -716,7 +722,7 @@ impl AudioExport {
         renderer: &mut AudioRenderer,
         pass: &AudioPass<'_>,
         loudness: LoudnessRequest,
-    ) -> Result<Value, String> {
+    ) -> Result<Value, HostPipelineError> {
         crate::host::normalize_export_audio(
             renderer,
             pass.snapshot,

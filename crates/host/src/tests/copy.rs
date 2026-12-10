@@ -236,7 +236,7 @@ fn a_copy_is_taken_only_where_the_packets_are_the_rendered_frames() {
         ExportStrategy::RequireCopy,
     )
     .expect_err("mid-GOP start");
-    let error = HostError::classify(refused);
+    let error = HostError::from(refused);
     assert_eq!(error.code, "COPY_INELIGIBLE", "{}", error.message);
     assert!(error.message.contains("IDR"), "{}", error.message);
     assert!(!directory.join("mid-gop.mp4").exists());
@@ -301,7 +301,7 @@ fn a_copy_is_taken_only_where_the_packets_are_the_rendered_frames() {
         ExportStrategy::RequireCopy,
     )
     .expect_err("untagged");
-    assert!(refused.contains("tagged"), "{refused}");
+    assert!(refused.message.contains("tagged"), "{refused}");
     let _ = std::fs::remove_dir_all(directory);
 }
 
@@ -461,7 +461,7 @@ fn a_copy_shows_and_sounds_as_the_render_of_its_range() {
                 result["copiedSegments"]
             )),
             Err(error) => {
-                let error = HostError::classify(error);
+                let error = HostError::from(error);
                 if error.code != "COPY_INELIGIBLE" || !error.message.contains(reason) {
                     wrong.push(format!("{name}: {} {}", error.code, error.message));
                 }
@@ -567,7 +567,7 @@ fn clips_cut_at_idr_pictures_are_copied_back_to_back() {
     )
     .expect_err("a cut inside a GOP");
     assert!(
-        refused.contains("clip earlier") && refused.contains("IDR"),
+        refused.message.contains("clip earlier") && refused.message.contains("IDR"),
         "{refused}"
     );
     assert!(!directory.join("mid-gop.mp4").exists());

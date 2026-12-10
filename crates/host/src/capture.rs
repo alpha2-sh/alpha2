@@ -13,7 +13,7 @@ use alpha2_media::ChromaLocation;
 use alpha2_render::RenderSize;
 use alpha2_time::FrameRate;
 
-use crate::error_message;
+use crate::error::HostPipelineError;
 
 pub struct FrameCapture {
     writer: BufWriter<File>,
@@ -32,13 +32,13 @@ impl FrameCapture {
         size: RenderSize,
         rate: FrameRate,
         chroma: ChromaLocation,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, HostPipelineError> {
         let siting = match chroma {
             ChromaLocation::Unspecified | ChromaLocation::Center => "420jpeg",
             ChromaLocation::Left => "420mpeg2",
             ChromaLocation::TopLeft => "420paldv",
         };
-        let file = File::create(path).map_err(error_message)?;
+        let file = File::create(path).map_err(HostPipelineError::from_error)?;
         let mut writer = BufWriter::new(file);
         writeln!(
             writer,
@@ -48,11 +48,11 @@ impl FrameCapture {
             rate.numerator(),
             rate.denominator()
         )
-        .map_err(error_message)?;
+        .map_err(HostPipelineError::from_error)?;
         Ok(Self {
             writer,
-            width: usize::try_from(size.width).map_err(error_message)?,
-            height: usize::try_from(size.height).map_err(error_message)?,
+            width: usize::try_from(size.width).map_err(HostPipelineError::from_error)?,
+            height: usize::try_from(size.height).map_err(HostPipelineError::from_error)?,
         })
     }
 
@@ -63,25 +63,29 @@ impl FrameCapture {
         y: (&[u8], usize),
         u: (&[u8], usize),
         v: (&[u8], usize),
-    ) -> Result<(), String> {
-        self.writer.write_all(b"FRAME\n").map_err(error_message)?;
+    ) -> Result<(), HostPipelineError> {
+        self.writer
+            .write_all(b"FRAME\n")
+            .map_err(HostPipelineError::from_error)?;
         let chroma = (self.width.div_ceil(2), self.height.div_ceil(2));
         for ((plane, stride), (width, height)) in
             [(y, (self.width, self.height)), (u, chroma), (v, chroma)]
         {
             for row in 0..height {
                 let start = row * stride;
-                let bytes = plane
-                    .get(start..start + width)
-                    .ok_or_else(|| "a captured plane is shorter than its frame".to_owned())?;
-                self.writer.write_all(bytes).map_err(error_message)?;
+                let bytes = plane.get(start..start + width).ok_or_else(|| {
+                    HostPipelineError::new("a captured plane is shorter than its frame")
+                })?;
+                self.writer
+                    .write_all(bytes)
+                    .map_err(HostPipelineError::from_error)?;
             }
         }
         Ok(())
     }
 
-    pub fn finish(mut self) -> Result<(), String> {
-        self.writer.flush().map_err(error_message)
+    pub fn finish(mut self) -> Result<(), HostPipelineError> {
+        self.writer.flush().map_err(HostPipelineError::from_error)
     }
 }
 

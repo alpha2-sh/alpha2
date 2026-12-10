@@ -405,18 +405,20 @@ pub(crate) fn export_cancel() -> ExportCancel {
 
 /// Once the request was cancelled or a termination asked for, the failure is reported as the
 /// cancel, whatever the export stopped at.
-pub(crate) fn cancelled_by_request_or_termination(message: String) -> String {
+pub(crate) fn cancelled_by_request_or_termination(
+    error: crate::error::HostPipelineError,
+) -> crate::error::HostPipelineError {
     let request = current_request();
     let state = TERMINATIONS.lock();
     let stop = stop_of(&state, request);
     if let Some(Stop::Retiring(reason)) = stop {
-        return crate::protocol::cancelled(retiring_message(reason));
+        return crate::error::HostPipelineError::cancelled(retiring_message(reason));
     }
-    if crate::protocol::is_cancelled(&message) {
-        return message;
+    if error.is_cancelled() {
+        return error;
     }
     if let Some(termination) = state.requested {
-        return crate::protocol::cancelled(format!(
+        return crate::error::HostPipelineError::cancelled(format!(
             "native export was cancelled: the host was asked to terminate ({})",
             termination.name()
         ));
@@ -428,11 +430,11 @@ pub(crate) fn cancelled_by_request_or_termination(message: String) -> String {
                 .iter()
                 .find(|active| active.sequence == request)
                 .map_or("", |active| active.id.as_str());
-            crate::protocol::cancelled(format!(
+            crate::error::HostPipelineError::cancelled(format!(
                 "native export was cancelled: the client cancelled request {id}"
             ))
         }
-        _ => message,
+        _ => error,
     }
 }
 

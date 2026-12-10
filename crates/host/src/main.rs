@@ -55,6 +55,7 @@ mod diagnose_request;
 mod dx12_adapters;
 mod encode;
 mod encoder_refusal;
+mod error;
 mod export_decode;
 mod extract_request;
 mod failure;
@@ -88,7 +89,6 @@ mod renderer_backend;
 mod request_inputs;
 mod serve_io;
 mod still;
-mod tag;
 mod teardown;
 mod termination;
 #[cfg(test)]
@@ -510,8 +510,11 @@ fn probe_metal_gpu_encode(args: Vec<String>) -> Result<(), HostError> {
     if args.next().is_some() {
         return Err(HostError::invalid_input(usage()));
     }
-    let gpu = pollster::block_on(alpha2_gpu::GpuContext::request_product())
-        .map_err(|error| HostError::new("GPU_INIT_FAILED", error_message(error)))?;
+    let gpu = pollster::block_on(alpha2_gpu::GpuContext::request_product()).map_err(|error| {
+        let mut host_error = HostError::from(error::HostPipelineError::from_error(error));
+        host_error.code = "GPU_INIT_FAILED";
+        host_error
+    })?;
     let shared = alpha2_native_gpu::SharedMetalContext::from_gpu(gpu)
         .map_err(|error| HostError::new("GPU_ERROR", format!("shared Metal device: {error}")))?;
     let probe = alpha2_native::probe_videotoolbox_encode(&shared, width, height)
@@ -678,7 +681,11 @@ fn gpu_init_error(
             ),
         )
         .with_details(json!({ "cause": SHADER_COMPILER_CAUSE })),
-        _ => HostError::new("GPU_INIT_FAILED", error_message(error)),
+        _ => {
+            let mut host_error = HostError::from(error::HostPipelineError::from_error(error));
+            host_error.code = "GPU_INIT_FAILED";
+            host_error
+        }
     }
 }
 
@@ -1430,8 +1437,8 @@ fn shared_device_context<T, E: std::error::Error + 'static>(
         return Ok((None, None));
     }
     let created = match excluded {
-        Some(reason) => Err(reason),
-        None => create().map_err(error_message),
+        Some(reason) => Err(error::HostPipelineError::new(reason)),
+        None => create().map_err(error::HostPipelineError::from_error),
     };
     match created {
         Ok(context) => Ok((Some(context), None)),
@@ -1445,9 +1452,13 @@ fn shared_device_context<T, E: std::error::Error + 'static>(
             alpha2_os::diagnostic!(
                 "alpha2-host hardware decode unavailable, using software: {reason}"
             );
-            Ok((None, Some(reason)))
+            Ok((None, Some(reason.message)))
         }
-        Err(reason) => Err(HostError::new("HARDWARE_DECODE_UNAVAILABLE", reason)),
+        Err(reason) => {
+            let mut host_error = HostError::from(reason);
+            host_error.code = "HARDWARE_DECODE_UNAVAILABLE";
+            Err(host_error)
+        }
     }
 }
 
@@ -2400,87 +2411,4 @@ fn write_stdout(value: &Value) -> Result<(), HostError> {
     let mut stdout = std::io::stdout().lock();
     stdout.write_all(&line).map_err(HostError::io)?;
     stdout.flush().map_err(HostError::io)
-}
-
-fn gpu_fault(error: &(dyn std::error::Error + 'static)) -> Option<alpha2_media::GpuFault> {
-    alpha2_native::native_gpu_fault_of(error).or_else(|| alpha2_engine::gpu_fault_of(error))
-}
-
-/// Tags `error`'s text with the protocol code its type decides ([`alpha2_engine::ErrorCode`], an
-/// output the encoder could not create, a failed GPU call) for [`HostError::classify`], or with
-/// failure-class evidence ([`failure::evidence_tag`]) for a fault with no code of its own.
-fn error_message(error: impl std::error::Error + 'static) -> String {
-    use alpha2_media::GpuFault;
-    let mut cause: Option<&(dyn std::error::Error + 'static)> = Some(&error);
-    while let Some(current) = cause {
-        if let Some(alpha2_media::DecodeError::Source(failure)) =
-            current.downcast_ref::<alpha2_media::DecodeError>()
-        {
-            return protocol::source_failure(failure);
-        }
-        cause = current.source();
-    }
-    match gpu_fault(&error) {
-        Some(GpuFault::Timeout) => {
-            return format!("{}{}", protocol::gpu_timeout_tag(), error);
-        }
-        Some(GpuFault::DeviceLost) => {
-            return protocol::code_tag("GPU_DEVICE_LOST", error.to_string());
-        }
-        Some(GpuFault::DeviceHung) => {
-            return protocol::code_tag("GPU_DEVICE_HUNG", error.to_string());
-        }
-        // Exhausted memory has no protocol code; the failure class carries it.
-        Some(GpuFault::DeviceMemory) => {
-            return failure::evidence_tag(
-                "OUT_OF_MEMORY",
-                protocol::code_tag("ALPHA2_ERROR", error.to_string()),
-            );
-        }
-        Some(GpuFault::HostMemory) => {
-            return failure::evidence_tag(
-                "ALLOCATION_FAILED",
-                protocol::code_tag("ALPHA2_ERROR", error.to_string()),
-            );
-        }
-        Some(_) => return protocol::code_tag("ALPHA2_ERROR", error.to_string()),
-        None => {}
-    }
-    match alpha2_engine::gpu_error_of(&error) {
-        Some(alpha2_gpu::GpuErrorKind::OutOfMemory) => {
-            return failure::evidence_tag(
-                "OUT_OF_MEMORY",
-                protocol::code_tag("ALPHA2_ERROR", error.to_string()),
-            );
-        }
-        Some(alpha2_gpu::GpuErrorKind::Validation) => {
-            return failure::evidence_tag(
-                "VALIDATION_FAILED",
-                protocol::code_tag("ALPHA2_ERROR", error.to_string()),
-            );
-        }
-        Some(_) => return protocol::code_tag("ALPHA2_ERROR", error.to_string()),
-        None => {}
-    }
-    // An output the encoder could not create is the file system's answer, or another export is
-    // writing it.
-    match (&error as &dyn std::error::Error).downcast_ref::<alpha2_media::EncodeError>() {
-        Some(alpha2_media::EncodeError::Output(_)) => {
-            return protocol::code_tag("IO_ERROR", error.to_string());
-        }
-        Some(alpha2_media::EncodeError::OutputInUse(_)) => {
-            return protocol::code_tag("OUTPUT_IN_USE", error.to_string());
-        }
-        Some(alpha2_media::EncodeError::Publish { kept, .. }) => {
-            return protocol::output_publish_failed(kept.as_deref(), error.to_string());
-        }
-        Some(alpha2_media::EncodeError::EncoderRejected { frame, .. }) => {
-            return protocol::encoder_rejected_tag(*frame, error.to_string());
-        }
-        _ => {}
-    }
-    match alpha2_engine::ErrorCode::of(&error) {
-        Some(code) => protocol::code_tag(code.as_str(), error.to_string()),
-        None => error.to_string(),
-    }
 }

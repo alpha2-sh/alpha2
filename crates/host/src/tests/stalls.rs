@@ -53,7 +53,10 @@ fn stalling_job(index: u64) -> DecodeJob {
     }
 }
 
-fn wait_for_stuck_frame(worker: &crate::decode::DecodeWorker, started: Instant) -> String {
+fn wait_for_stuck_frame(
+    worker: &crate::decode::DecodeWorker,
+    started: Instant,
+) -> crate::error::HostPipelineError {
     loop {
         match worker.result_timeout(Duration::from_millis(10)) {
             Ok(Some(_)) => panic!("a stuck shard delivered a frame"),
@@ -75,10 +78,7 @@ fn a_decoder_stuck_in_an_operation_fails_the_wait_for_its_frame() {
         .send(stalling_job(0))
         .expect("the pool takes the job");
     let error = wait_for_stuck_frame(&worker, started);
-    assert!(
-        error.contains(crate::protocol::decode_stalled_tag()),
-        "{error}"
-    );
+    assert_eq!(error.code(), "DECODE_STALLED", "{error}");
     let (code, class) = stall_report(error.clone());
     assert_eq!(code, "DECODE_STALLED", "{error}");
     assert_eq!((class.code, class.resource), ("GPU_TIMEOUT", "unknown"));
@@ -107,11 +107,13 @@ fn a_shard_that_panics_fails_the_export_at_once_as_a_defect() {
         started.elapsed()
     );
     assert!(
-        error.contains("panicked decoding a frame: injected decoder panic"),
+        error
+            .message
+            .contains("panicked decoding a frame: injected decoder panic"),
         "{error}"
     );
     assert_eq!(
-        crate::failure::phase_tag(&error).map(|(phase, _)| phase),
+        error.phase().map(|(phase, _)| phase),
         Some(crate::failure::ExportPhase::Decode)
     );
     let (code, class) = stall_report(error.clone());
@@ -213,21 +215,18 @@ fn a_failed_decode_names_what_it_read_and_the_frame_it_was_for() {
         }
     };
     assert_eq!(
-        crate::failure::phase_tag(&error),
+        error.phase(),
         Some((crate::failure::ExportPhase::Decode, Some(7))),
         "{error}"
     );
-    let reported = HostError::classify(error.clone());
+    let reported = HostError::from(error.clone());
     let attribution = "decoding source video-source (clip missing-effect) at 0.500 s: ";
     let (_, own) = reported
         .message
         .split_once(attribution)
         .unwrap_or_else(|| panic!("{error}"));
-    assert_eq!(
-        reported.code,
-        HostError::classify(own.to_owned()).code,
-        "{error}"
-    );
+    assert!(!own.is_empty(), "{error}");
+    assert_eq!(reported.code, "ALPHA2_ERROR", "{error}");
 }
 
 #[cfg(feature = "extensions")]
@@ -423,15 +422,14 @@ fn a_shard_stuck_inside_an_extension_provider_is_reported_there() {
             Err(error) => break error,
         }
     };
+    assert_eq!(error.code(), "DECODE_STALLED", "{error}");
     assert!(
-        error.contains(crate::protocol::decode_stalled_tag()),
+        error
+            .message
+            .contains("inside an extension provider, which is still drawing or opening"),
         "{error}"
     );
-    assert!(
-        error.contains("inside an extension provider, which is still drawing or opening"),
-        "{error}"
-    );
-    assert!(!error.contains("FFmpeg"), "{error}");
+    assert!(!error.message.contains("FFmpeg"), "{error}");
     drop(worker);
 }
 
@@ -459,10 +457,7 @@ fn a_decoder_stuck_in_an_operation_fails_a_send_to_its_full_queue() {
         }
         assert!(index < 16, "the queue never filled");
     };
-    assert!(
-        error.contains(crate::protocol::decode_stalled_tag()),
-        "{error}"
-    );
+    assert_eq!(error.code(), "DECODE_STALLED", "{error}");
     drop(worker);
     assert!(started.elapsed() < Duration::from_secs(10));
 }
@@ -496,10 +491,7 @@ fn a_decoder_stuck_closing_its_sessions_fails_the_finish() {
     let error = worker
         .finish()
         .expect_err("a shard stuck closing its decoders fails the finish");
-    assert!(
-        error.contains(crate::protocol::decode_stalled_tag()),
-        "{error}"
-    );
+    assert_eq!(error.code(), "DECODE_STALLED", "{error}");
     let dropping = Instant::now();
     drop(worker);
     assert!(dropping.elapsed() < Duration::from_secs(1));
@@ -1022,14 +1014,16 @@ fn a_watched_body_that_panics_is_reported_with_its_message() {
         &watched,
         |_| -> () { panic!("injected copy panic") },
         &mut |_| Ok(()),
-        &|_| "stalled".to_owned(),
+        &|_| crate::error::HostPipelineError::new("stalled"),
     )
     .expect_err("the body panicked");
     assert!(
-        error.contains("the packet copy panicked: injected copy panic"),
+        error
+            .message
+            .contains("the packet copy panicked: injected copy panic"),
         "{error}"
     );
-    assert_eq!(HostError::classify(error).code, "INTERNAL");
+    assert_eq!(HostError::from(error).code, "INTERNAL");
 }
 
 /// Each sync takes time in proportion to what it flushes, as on a slow destination: the whole

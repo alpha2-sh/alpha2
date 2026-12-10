@@ -324,7 +324,7 @@ pub fn export_pipeline_limits(
     budget: crate::memory::InFlightBudget,
     requested_depth: usize,
     requested_encode_depth: Option<usize>,
-) -> Result<ExportPipelineLimits, String> {
+) -> Result<ExportPipelineLimits, crate::error::HostPipelineError> {
     let staging_bytes_per_frame = estimated_staging_bytes(size, layout);
     let packed_bytes_per_frame = layout.frame_bytes(size.width, size.height);
     let least = staging_bytes_per_frame.saturating_add(

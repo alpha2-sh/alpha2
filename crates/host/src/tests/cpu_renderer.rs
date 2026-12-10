@@ -5,7 +5,7 @@ fn complex_export(
     output: &Path,
     effects: Vec<EffectRequest>,
     project: Option<Value>,
-) -> Result<Value, String> {
+) -> Result<Value, crate::error::HostPipelineError> {
     complex_export_with(
         renderer,
         output,
@@ -21,7 +21,7 @@ fn complex_export_with(
     effects: Vec<EffectRequest>,
     project: Option<Value>,
     video: (NativeVideoCodec, Option<&str>),
-) -> Result<Value, String> {
+) -> Result<Value, crate::error::HostPipelineError> {
     let project = project.unwrap_or_else(|| {
         serde_json::from_str(include_str!(
             "../../../../tests/cases/host-parity-complex-project.json"
@@ -150,9 +150,9 @@ fn a_runtime_effect_is_refused_on_the_cpu_and_names_the_way_out() {
         Some(project),
     )
     .expect_err("a runtime effect on the CPU");
-    assert!(error.contains("EFFECT_ERROR"), "{error}");
-    assert!(error.contains("test.effect.invert@1"), "{error}");
-    assert!(error.contains("--renderer gpu"), "{error}");
+    assert_eq!(error.code(), "EFFECT_ERROR", "{error}");
+    assert!(error.message.contains("test.effect.invert@1"), "{error}");
+    assert!(error.message.contains("--renderer gpu"), "{error}");
     assert!(
         !directory.join("refused.mp4").exists(),
         "no output before the refusal"

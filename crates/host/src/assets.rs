@@ -557,7 +557,7 @@ impl ProbeFailure {
         match error {
             alpha2_media::DecodeError::Cancelled => Self::Request(HostError::new(
                 "CANCELLED",
-                crate::protocol::cancelled("the request was cancelled while it read its media"),
+                "the request was cancelled while it read its media",
             )),
             alpha2_media::DecodeError::Source(failure) => {
                 Self::Request(crate::media_policy::source_error(&failure))

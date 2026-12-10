@@ -44,7 +44,7 @@ fn a_busy_gpu_encoder_with_no_cpu_encoder_is_encoder_busy() {
             Some(("h264_vulkan", (160, 64))),
         )
         .expect("a busy encoder decides");
-        let error = HostError::classify(message);
+        let error = HostError::from(message);
         assert_eq!(error.code, "ENCODER_BUSY", "{}", error.message);
         assert!(error.message.contains("busy"), "{}", error.message);
         assert!(error.message.contains("retry"), "{}", error.message);
@@ -61,7 +61,7 @@ fn a_busy_gpu_encoder_with_no_cpu_encoder_is_encoder_busy() {
             None,
             None,
         )
-        .is_some_and(|message| HostError::classify(message).code == "ENCODER_BUSY")
+        .is_some_and(|message| HostError::from(message).code == "ENCODER_BUSY")
     );
     assert_eq!(
         encoders_refused_error(NativeVideoCodec::H264, (1920, 1080), &[absent], None, None),
@@ -87,7 +87,7 @@ fn an_output_below_every_encoder_minimum_is_invalid_input() {
         Some(("h264_vulkan", (160, 64))),
     )
     .expect("every encoder refused the size");
-    let error = HostError::classify(message);
+    let error = HostError::from(message);
     assert_eq!(error.code, "INVALID_INPUT", "{}", error.message);
     assert!(error.message.contains("96x64"), "{}", error.message);
     assert!(

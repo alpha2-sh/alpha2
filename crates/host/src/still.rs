@@ -17,15 +17,16 @@ use alpha2_render::RenderSize;
 use alpha2_time::{MediaTime, TimeRange};
 use serde_json::{Value, json};
 
+use crate::WORKER_RETRY_INTERVAL;
 use crate::decode::{DecodeScheduler, DecodeWorker};
 use crate::encode::PipelineFailure;
+use crate::error::HostPipelineError;
 use crate::export_decode::ExportDecodePlan;
 use crate::host::{Host, result_cache_budget, written_path};
 use crate::metrics::ExportMetrics;
 use crate::protocol::EffectRequest;
 use crate::protocol::StillEntry;
 use crate::renderer_backend::RendererBackend;
-use crate::{WORKER_RETRY_INTERVAL, error_message};
 
 /// What one response carries in attachments, the most a frame holds.
 const MAX_RESPONSE_ATTACHMENT_BYTES: u64 = u32::MAX as u64;
@@ -42,11 +43,11 @@ impl Host {
         stills: &[StillEntry],
         alpha: bool,
         existing: ExistingOutput,
-    ) -> Result<Value, String> {
+    ) -> Result<Value, HostPipelineError> {
         let started = Instant::now();
         let (project, snapshot) = self.prepare(project, effect_assets, effects)?;
         let size = RenderSize::new(project.settings.width, project.settings.height)
-            .map_err(error_message)?;
+            .map_err(HostPipelineError::from_error)?;
         let rate = project.settings.frame_rate;
         let mut order = (0..stills.len()).collect::<Vec<_>>();
         order.sort_by_key(|&index| (stills[index].time, index));
@@ -60,7 +61,7 @@ impl Host {
                     QualityProfile::export(),
                 )
                 .map(|exporter| exporter.with_background(!alpha))
-                .map_err(error_message)
+                .map_err(HostPipelineError::from_error)
             })
             .collect::<Result<Vec<_>, _>>()?;
         self.reserve_result_cache(result_cache_budget(
@@ -71,7 +72,7 @@ impl Host {
         let providers = self.export_providers(&project, size);
         let first = exporters[order[0]].effective_range().start();
         let last = exporters[order[order.len() - 1]].effective_range().end();
-        let range = TimeRange::new(first, last).map_err(error_message)?;
+        let range = TimeRange::new(first, last).map_err(HostPipelineError::from_error)?;
         let plan = ExportDecodePlan::new(
             self.export_codec_split(&project, assets, range, true, (false, None)),
             providers,
@@ -96,7 +97,7 @@ impl Host {
             let still = &stills[index];
             let frame_time = exporter
                 .pending_time()
-                .ok_or_else(|| "a still has no frame".to_owned())?;
+                .ok_or_else(|| HostPipelineError::new("a still has no frame"))?;
             let decode_started = Instant::now();
             let mut scheduler = DecodeScheduler::new(1, &project);
             scheduler.refill(&exporter, &snapshot, &worker, &mut metrics)?;
@@ -105,7 +106,7 @@ impl Host {
                     break decoded;
                 }
                 if cancel.is_cancelled() {
-                    return Err("the still was cancelled".to_owned());
+                    return Err(HostPipelineError::new("the still was cancelled"));
                 }
             };
             let bytes = decoded.bytes;
@@ -125,7 +126,7 @@ impl Host {
                 let mut texts = self.texts.lock().unwrap_or_else(PoisonError::into_inner);
                 texts
                     .prepare_at(self.renderer.text_upload(), &snapshot, frame_time, size)
-                    .map_err(error_message)?;
+                    .map_err(HostPipelineError::from_error)?;
                 let supply: &dyn FrameProvider = if self.renderer.cpu().is_some() {
                     &cpu_frames
                 } else {
@@ -139,7 +140,9 @@ impl Host {
                             &**renderer,
                             &frames,
                         ))?;
-                        renderer.read_rgba8(&texture).map_err(error_message)?
+                        renderer
+                            .read_rgba8(&texture)
+                            .map_err(HostPipelineError::from_error)?
                     }
                     RendererBackend::Cpu(renderer) => {
                         rendered(exporter.render_next_texture(&snapshot, &**renderer, &frames))?
@@ -162,7 +165,7 @@ impl Host {
                     .iter()
                     .find(|earlier| alpha2_os::same_file_at(output, earlier).unwrap_or(false))
                 {
-                    return Err(crate::protocol::code_tag(
+                    return Err(HostPipelineError::coded(
                         "INVALID_INPUT",
                         format!(
                             "two stills write one file: {} and {}",
@@ -186,16 +189,13 @@ impl Host {
                 answer["publish"] = crate::host::publish_json(Some(published));
             } else {
                 let png = alpha2_host_media::partial::png_bytes(size.width, size.height, &straight)
-                    .map_err(|error| crate::protocol::code_tag("ENCODE_ERROR", error))?;
+                    .map_err(|error| HostPipelineError::coded("ENCODE_ERROR", error))?;
                 attached = attached.saturating_add(png.len() as u64);
                 if attached > MAX_RESPONSE_ATTACHMENT_BYTES {
-                    return Err(crate::protocol::code_tag(
-                        "RESOURCE_LIMIT",
-                        format!(
-                            "the stills without an output are over {MAX_RESPONSE_ATTACHMENT_BYTES} \
-                             bytes of PNG, more than one response carries; give some an output"
-                        ),
-                    ));
+                    return Err(HostPipelineError::resource_limit(format!(
+                        "the stills without an output are over {MAX_RESPONSE_ATTACHMENT_BYTES} \
+                         bytes of PNG, more than one response carries; give some an output"
+                    )));
                 }
                 answer["output"] = Value::Null;
                 pngs.push((index, png));
@@ -245,21 +245,21 @@ impl StillTimings {
 
 fn rendered<I>(
     step: Result<ExportTextureStep<I>, alpha2_engine::EngineError>,
-) -> Result<I, String> {
-    match step.map_err(error_message)? {
+) -> Result<I, HostPipelineError> {
+    match step.map_err(HostPipelineError::from_error)? {
         ExportTextureStep::Rendered { texture, .. } => Ok(texture),
         ExportTextureStep::Waiting {
             missing_sources, ..
-        } => Err(crate::protocol::missing_input(format!(
+        } => Err(HostPipelineError::missing_input(format!(
             "the still is missing sources: {missing_sources:?}"
         ))),
-        ExportTextureStep::Complete => Err("a still rendered no frame".to_owned()),
+        ExportTextureStep::Complete => Err(HostPipelineError::new("a still rendered no frame")),
     }
 }
 
-fn check_cancel(cancel: &CancelToken) -> Result<(), String> {
+fn check_cancel(cancel: &CancelToken) -> Result<(), HostPipelineError> {
     if cancel.is_cancelled() {
-        Err("the still was cancelled".to_owned())
+        Err(HostPipelineError::new("the still was cancelled"))
     } else {
         Ok(())
     }

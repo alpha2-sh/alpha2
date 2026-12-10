@@ -135,8 +135,8 @@ fn an_audio_window_is_refused_before_it_decodes_past_its_budget() {
     let error = sources
         .prepare(std::slice::from_ref(&need), &cancel)
         .expect_err("four channels do not fit");
-    let error = crate::audio::window_error_message(error);
-    assert_eq!(HostError::classify(error.clone()).code, "RESOURCE_LIMIT");
+    let error = crate::audio::window_error(error);
+    assert_eq!(HostError::from(error.clone()).code, "RESOURCE_LIMIT");
     let held = sources
         .sources
         .values()

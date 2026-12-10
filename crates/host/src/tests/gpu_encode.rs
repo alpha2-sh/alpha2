@@ -257,12 +257,14 @@ fn input_policies_parse_and_classify() {
         assert_eq!(VideoInputPolicy::parse(policy.as_str()), Ok(policy));
     }
     assert!(VideoInputPolicy::parse("gpu").is_err());
-    let error = HostError::classify(format!(
-        "{}GPU-resident output is required but unavailable: no device",
-        crate::protocol::gpu_output_unavailable_tag()
+    let error = HostError::from(crate::error::HostPipelineError::gpu_output_unavailable(
+        "GPU-resident output is required but unavailable: no device",
     ));
     assert_eq!(error.code, "GPU_OUTPUT_UNAVAILABLE");
-    assert!(!error.message.contains("[alpha2:"), "{}", error.message);
+    assert_eq!(
+        error.message,
+        "GPU-resident output is required but unavailable: no device"
+    );
 }
 
 #[cfg(all(
@@ -322,8 +324,8 @@ fn the_input_policy_and_a_pinned_encoder_choose_the_output_path() {
         host.input_policy = VideoInputPolicy::Auto;
         result
     };
-    let required_error = |result: Result<Value, String>| {
-        let error = HostError::classify(result.expect_err("the export must refuse"));
+    let required_error = |result: Result<Value, crate::error::HostPipelineError>| {
+        let error = HostError::from(result.expect_err("the export must refuse"));
         assert_eq!(error.code, "GPU_OUTPUT_UNAVAILABLE", "{}", error.message);
         error.message
     };
@@ -623,7 +625,7 @@ fn a_gpu_only_encoder_pin_names_the_missing_shared_device() {
             &mut |_| Ok(()),
         )
         .expect_err("the pinned encoder has no device");
-    let error = HostError::classify(error);
+    let error = HostError::from(error);
     assert_eq!(error.code, "GPU_OUTPUT_UNAVAILABLE", "{}", error.message);
     assert!(
         error.message.contains(&format!(

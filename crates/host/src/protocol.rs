@@ -23,28 +23,11 @@ pub const MAX_REQUEST_ATTACHMENT_BYTES: u32 = 256 * 1024 * 1024;
 /// `RESOURCE_LIMIT` instead.
 pub const MAX_RESPONSE_HEADER_BYTES: u32 = 256 * 1024 * 1024;
 
-crate::tag::tags! {
-    /// Like every tag here, it is stripped before the protocol error is serialized
-    /// ([`crate::tag`]).
-    pub fn gpu_timeout_tag = "GPU_TIMEOUT] ";
-    /// A defect: code panicked while handling the request.
-    pub fn internal_tag = "INTERNAL] ";
-    pub fn decode_stalled_tag = "DECODE_STALLED] ";
-    pub fn encode_stalled_tag = "ENCODE_STALLED] ";
-    /// `inputPolicy: gpu-required` found the GPU-resident path unavailable.
-    pub fn gpu_output_unavailable_tag = "GPU_OUTPUT_UNAVAILABLE] ";
-    /// `strategy: require-copy` found the range cannot be copied.
-    pub fn copy_ineligible_tag = "COPY_INELIGIBLE] ";
-    fn code_tag_open = "code=";
-    fn encoder_rejected_tag_open = "rejected=";
-    fn kept_path_tag_open = "kept=";
-    fn media_details_tag_open = "media=";
-}
-/// Kept in a [`decode_stalled_tag`] message to say software decode may succeed. The
-/// `resource: "gpu"` comes from the stall's evidence ([`crate::failure::hardware_stall`]), not from
-/// these words.
+/// Kept in a `DECODE_STALLED` message to say software decode may succeed. The
+/// `resource: "gpu"` comes from the stall's evidence ([`crate::error::Evidence::HardwareStall`]),
+/// not from these words.
 pub const HARDWARE_DECODE_STALL_MARKER: &str = "holding hardware decode sessions";
-/// Kept in an [`encode_stalled_tag`] message. The `resource: "gpu"` comes from the stall's
+/// Kept in an `ENCODE_STALLED` message. The `resource: "gpu"` comes from the stall's
 /// evidence, not from these words.
 pub const HARDWARE_ENCODE_STALL_MARKER: &str = "holding a hardware encode session";
 
@@ -99,144 +82,6 @@ pub const PROTOCOL_CODES: [&str; 48] = [
     "ALPHA2_ERROR",
 ];
 
-/// Keeps an existing code, since the first is the cause's. [`HostError::classify`] takes and
-/// strips it.
-pub fn code_tag(code: &'static str, message: impl Into<String>) -> String {
-    let message = message.into();
-    debug_assert!(
-        PROTOCOL_CODES.contains(&code),
-        "{code} is not a protocol code"
-    );
-    if message.contains(code_tag_open()) {
-        return message;
-    }
-    format!("{}{code}] {message}", code_tag_open())
-}
-
-/// The encoder refused frame `frame` on a still-usable device, so the export may start over on
-/// another path; otherwise it is answered `ENCODE_ERROR`.
-pub fn encoder_rejected_tag(frame: u64, message: impl Into<String>) -> String {
-    let message = message.into();
-    if message.contains(encoder_rejected_tag_open()) {
-        return message;
-    }
-    code_tag(
-        "ENCODE_ERROR",
-        format!("{}{frame}] {message}", encoder_rejected_tag_open()),
-    )
-}
-
-/// Answered `OUTPUT_PUBLISH_FAILED`, with the path the finished file was kept at, if any, as
-/// `details.keptPath`. The path travels as a JSON string with `]` escaped so it cannot end the tag.
-pub fn output_publish_failed(kept: Option<&std::path::Path>, message: impl Into<String>) -> String {
-    let message = message.into();
-    let tag = kept.map_or_else(String::new, |kept| {
-        let path = Value::String(crate::host::written_path(kept))
-            .to_string()
-            .replace(']', "\\u005d");
-        format!("{}{path}] ", kept_path_tag_open())
-    });
-    code_tag("OUTPUT_PUBLISH_FAILED", format!("{tag}{message}"))
-}
-
-fn take_kept_path(mut message: String) -> (Option<String>, String) {
-    let mut kept = None;
-    while let Some(start) = message.find(kept_path_tag_open()) {
-        let Some(end) = crate::tag::end(&message, start) else {
-            break;
-        };
-        if kept.is_none() {
-            kept = serde_json::from_str::<String>(
-                &message[start + kept_path_tag_open().len()..end - 2],
-            )
-            .ok();
-        }
-        message.replace_range(start..end, "");
-    }
-    (kept, message)
-}
-
-#[cfg(feature = "hwencode")]
-pub fn take_encoder_rejected(mut message: String) -> (Option<u64>, String) {
-    let mut frame = None;
-    while let Some(start) = message.find(encoder_rejected_tag_open()) {
-        let Some(end) = crate::tag::end(&message, start) else {
-            break;
-        };
-        if frame.is_none() {
-            frame = message[start + encoder_rejected_tag_open().len()..end - 2]
-                .parse()
-                .ok();
-        }
-        message.replace_range(start..end, "");
-    }
-    (frame, message)
-}
-
-/// Answered with the remote failure's code and its `details` (shown URL, status, rule, delay). The
-/// details travel as JSON with `]` escaped so they cannot end the tag.
-pub fn source_failure(failure: &alpha2_media::SourceFailure) -> String {
-    let details = crate::media_policy::source_error(failure)
-        .details
-        .unwrap_or_default()
-        .to_string()
-        .replace(']', "\\u005d");
-    code_tag(
-        failure.code,
-        format!("{}{details}] {}", media_details_tag_open(), failure.message),
-    )
-}
-
-fn take_media_details(mut message: String) -> (Option<Value>, String) {
-    let mut details = None;
-    while let Some(start) = message.find(media_details_tag_open()) {
-        let Some(end) = crate::tag::end(&message, start) else {
-            break;
-        };
-        if details.is_none() {
-            details = serde_json::from_str::<Value>(
-                &message[start + media_details_tag_open().len()..end - 2],
-            )
-            .ok();
-        }
-        message.replace_range(start..end, "");
-    }
-    (details, message)
-}
-
-pub fn missing_input(message: impl Into<String>) -> String {
-    code_tag("MISSING_INPUT", message)
-}
-
-pub fn cancelled(message: impl Into<String>) -> String {
-    code_tag("CANCELLED", message)
-}
-
-pub fn is_cancelled(message: &str) -> bool {
-    message.contains(&format!("{}CANCELLED] ", code_tag_open()))
-}
-
-pub fn names_device_fault(message: &str) -> bool {
-    message.contains(gpu_timeout_tag())
-        || message.contains(&format!("{}GPU_DEVICE_LOST] ", code_tag_open()))
-        || message.contains(&format!("{}GPU_DEVICE_HUNG] ", code_tag_open()))
-}
-
-fn take_code_tag(mut message: String) -> (Option<&'static str>, String) {
-    let mut code = None;
-    while let Some(start) = message.find(code_tag_open()) {
-        let Some(end) = crate::tag::end(&message, start) else {
-            break;
-        };
-        let name = &message[start + code_tag_open().len()..end - 2];
-        if code.is_none() {
-            code = PROTOCOL_CODES.iter().copied().find(|known| *known == name);
-        }
-        message.replace_range(start..end, "");
-    }
-    (code, message)
-}
-
 /// The `error` object of a failed response.
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -248,8 +93,7 @@ pub struct HostError {
     /// For a failed export ([`crate::failure`]).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub failure: Option<Value>,
-    /// Typed evidence no protocol code names, from [`crate::failure::evidence_tag`]. Not
-    /// serialized.
+    /// Typed evidence no protocol code names, from [`crate::error::Evidence`]. Not serialized.
     #[serde(skip)]
     pub evidence: Option<&'static str>,
 }
@@ -354,11 +198,10 @@ impl From<RequestError> for HostError {
 }
 
 impl HostError {
-    /// Any tag of this process in `message` is stripped, so no tag leaves the process.
     pub fn new(code: &'static str, message: impl Into<String>) -> Self {
         Self {
             code,
-            message: crate::tag::untagged(&message.into()),
+            message: message.into(),
             details: None,
             failure: None,
             evidence: None,
@@ -389,53 +232,6 @@ impl HostError {
     #[allow(clippy::needless_pass_by_value)] // Exact signature required by Result::map_err.
     pub fn json(error: serde_json::Error) -> Self {
         Self::new("ALPHA2_ERROR", error.to_string())
-    }
-
-    /// Takes the typed evidence, then the first code tag or marker, and strips every internal
-    /// tag. Only this process's tags decide the code, never the words; untagged is `ALPHA2_ERROR`.
-    pub fn classify(message: String) -> Self {
-        let (evidence, message) = crate::failure::take_evidence_tag(message);
-        let (kept, message) = take_kept_path(message);
-        let (media, message) = take_media_details(message);
-        let stage = crate::memory::take_stage(&message);
-        let mut error = Self::classify_code(message);
-        error.evidence = evidence;
-        let mut details = match media {
-            Some(Value::Object(map)) => Some(map),
-            _ => None,
-        };
-        if let Some(kept) = kept {
-            details
-                .get_or_insert_with(serde_json::Map::new)
-                .insert("keptPath".to_owned(), json!(kept));
-        }
-        if let Some(stage) = stage {
-            details
-                .get_or_insert_with(serde_json::Map::new)
-                .insert("stage".to_owned(), json!(stage.as_str()));
-        }
-        if let Some(details) = details {
-            error.details = Some(Value::Object(details));
-        }
-        error
-    }
-
-    fn classify_code(message: String) -> Self {
-        let (code, message) = take_code_tag(crate::failure::strip_phase_tags(message));
-        for (tag, code) in [
-            (internal_tag(), "INTERNAL"),
-            (crate::memory::resource_limit_tag(), "RESOURCE_LIMIT"),
-            (copy_ineligible_tag(), "COPY_INELIGIBLE"),
-            (gpu_output_unavailable_tag(), "GPU_OUTPUT_UNAVAILABLE"),
-            (decode_stalled_tag(), "DECODE_STALLED"),
-            (encode_stalled_tag(), "ENCODE_STALLED"),
-            (gpu_timeout_tag(), "GPU_TIMEOUT"),
-        ] {
-            if message.contains(tag) {
-                return Self::new(code, message);
-            }
-        }
-        Self::new(code.unwrap_or("ALPHA2_ERROR"), message)
     }
 }
 
@@ -625,162 +421,4 @@ pub fn codec_capabilities_json() -> Value {
             "encoder": capability.encoder_name,
         })).collect::<Vec<_>>(),
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::path::Path;
-
-    #[test]
-    fn classify_merges_media_kept_and_stage_details_without_overwriting() {
-        let failure = alpha2_media::SourceFailure {
-            code: "MEDIA_UNREACHABLE",
-            message: "remote read timed out".to_owned(),
-            url: Some("https://media.example/clip.mp4".to_owned()),
-            status: Some(503),
-            policy: None,
-            retry_after_ms: Some(1_500),
-        };
-        let media_only = source_failure(&failure);
-        let kept_path = Path::new("/tmp/kept-output.mp4");
-        let expected_kept = crate::host::written_path(kept_path);
-
-        let media_and_stage = HostError::classify(crate::memory::memory_limit_reached(&media_only));
-        assert_eq!(media_and_stage.code, "RESOURCE_LIMIT");
-        assert_eq!(media_and_stage.message, "remote read timed out");
-        assert_eq!(
-            media_and_stage.details,
-            Some(json!({
-                "url": "https://media.example/clip.mp4",
-                "status": 503,
-                "retryAfterMs": 1_500,
-                "stage": "memory-limit-reached",
-            }))
-        );
-
-        let all_three = HostError::classify(crate::memory::memory_limit_reached(
-            output_publish_failed(Some(kept_path), &media_only),
-        ));
-        assert_eq!(all_three.code, "RESOURCE_LIMIT");
-        assert_eq!(all_three.message, "remote read timed out");
-        assert_eq!(
-            all_three.details,
-            Some(json!({
-                "url": "https://media.example/clip.mp4",
-                "status": 503,
-                "retryAfterMs": 1_500,
-                "keptPath": expected_kept,
-                "stage": "memory-limit-reached",
-            }))
-        );
-
-        let kept_and_stage = HostError::classify(crate::memory::machine_memory_limit(
-            output_publish_failed(Some(kept_path), "publish failed"),
-        ));
-        assert_eq!(kept_and_stage.code, "RESOURCE_LIMIT");
-        assert_eq!(kept_and_stage.message, "publish failed");
-        assert_eq!(
-            kept_and_stage.details,
-            Some(json!({
-                "keptPath": expected_kept,
-                "stage": "machine-memory",
-            }))
-        );
-
-        let none = HostError::classify("plain failure".to_owned());
-        assert_eq!(none.code, "ALPHA2_ERROR");
-        assert_eq!(none.details, None);
-    }
-
-    #[test]
-    fn classify_code_precedence_pins_all_tag_rules() {
-        let standalone = [
-            (internal_tag(), "INTERNAL"),
-            (crate::memory::resource_limit_tag(), "RESOURCE_LIMIT"),
-            (copy_ineligible_tag(), "COPY_INELIGIBLE"),
-            (gpu_output_unavailable_tag(), "GPU_OUTPUT_UNAVAILABLE"),
-            (decode_stalled_tag(), "DECODE_STALLED"),
-            (encode_stalled_tag(), "ENCODE_STALLED"),
-            (gpu_timeout_tag(), "GPU_TIMEOUT"),
-        ];
-
-        for (i, (higher_tag, higher_code)) in standalone.iter().enumerate() {
-            for (lower_tag, _) in &standalone[i + 1..] {
-                for combined in [
-                    format!("{higher_tag}{lower_tag}detail"),
-                    format!("{lower_tag}{higher_tag}detail"),
-                ] {
-                    let error = HostError::classify(combined);
-                    assert_eq!(error.code, *higher_code);
-                    assert_eq!(error.message, "detail");
-                }
-            }
-
-            for combined in [
-                code_tag("GPU_DEVICE_LOST", format!("{higher_tag}detail")),
-                format!("{higher_tag}{}", code_tag("GPU_DEVICE_LOST", "detail")),
-            ] {
-                let error = HostError::classify(combined);
-                assert_eq!(error.code, *higher_code);
-                assert_eq!(error.message, "detail");
-            }
-        }
-
-        let first_code_wins = HostError::classify(format!(
-            "{}GPU_DEVICE_HUNG] {}IO_ERROR] detail",
-            code_tag_open(),
-            code_tag_open()
-        ));
-        assert_eq!(first_code_wins.code, "GPU_DEVICE_HUNG");
-        assert_eq!(first_code_wins.message, "detail");
-
-        let preserved =
-            HostError::classify(code_tag("IO_ERROR", code_tag("GPU_DEVICE_HUNG", "detail")));
-        assert_eq!(preserved.code, "GPU_DEVICE_HUNG");
-        assert_eq!(preserved.message, "detail");
-
-        let unknown_then_known = HostError::classify(format!(
-            "{}UNKNOWN_CODE] {}ENCODE_ERROR] detail",
-            code_tag_open(),
-            code_tag_open()
-        ));
-        assert_eq!(unknown_then_known.code, "ENCODE_ERROR");
-        assert_eq!(unknown_then_known.message, "detail");
-
-        let unknown_only = HostError::classify(format!("{}UNKNOWN_CODE] detail", code_tag_open()));
-        assert_eq!(unknown_only.code, "ALPHA2_ERROR");
-        assert_eq!(unknown_only.message, "detail");
-
-        for code in PROTOCOL_CODES {
-            let error = HostError::classify(code_tag(code, "detail"));
-            assert_eq!(error.code, code);
-            assert_eq!(error.message, "detail");
-        }
-
-        let with_phase_and_evidence = HostError::classify(crate::failure::evidence_tag(
-            "OUT_OF_MEMORY",
-            crate::failure::tag_phase(
-                crate::failure::ExportPhase::Render,
-                Some(7),
-                code_tag("GPU_DEVICE_HUNG", "hung"),
-            ),
-        ));
-        assert_eq!(with_phase_and_evidence.code, "GPU_DEVICE_HUNG");
-        assert_eq!(with_phase_and_evidence.evidence, Some("OUT_OF_MEMORY"));
-        assert_eq!(with_phase_and_evidence.message, "hung");
-
-        let untagged = HostError::classify("GPU_TIMEOUT GPU_DEVICE_LOST plain text".to_owned());
-        assert_eq!(untagged.code, "ALPHA2_ERROR");
-        assert_eq!(untagged.message, "GPU_TIMEOUT GPU_DEVICE_LOST plain text");
-    }
-
-    #[test]
-    fn names_device_fault_includes_timeout_lost_and_hung() {
-        assert!(names_device_fault(&format!("{}wait", gpu_timeout_tag())));
-        assert!(names_device_fault(&code_tag("GPU_DEVICE_LOST", "lost")));
-        assert!(names_device_fault(&code_tag("GPU_DEVICE_HUNG", "hung")));
-        assert!(!names_device_fault(&code_tag("ALPHA2_ERROR", "other")));
-        assert!(!names_device_fault("GPU_DEVICE_HUNG untagged"));
-    }
 }

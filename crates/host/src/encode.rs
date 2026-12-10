@@ -7,6 +7,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use crate::audio::audio_block_bytes;
+use crate::error::HostPipelineError;
 #[cfg(test)]
 use crate::heartbeat::InjectedStall;
 use crate::heartbeat::{CommandProgress, STALL_POLL, WorkerExit, WorkerHeartbeat};
@@ -20,17 +21,19 @@ use alpha2_native::{
 use alpha2_time::MediaTime;
 
 /// A typed GPU fault (a timed-out wait, a lost device) keeps its protocol code across the worker
-/// boundary ([`crate::error_message`]); anything else is `ENCODE_ERROR`.
-pub(crate) fn encode_failure(step: &str, error: impl std::error::Error + 'static) -> String {
-    encode_error(format!(
-        "native encode failed while {step}: {}",
-        crate::error_message(error)
-    ))
+/// boundary; anything else is `ENCODE_ERROR`.
+pub(crate) fn encode_failure(
+    step: &str,
+    error: impl std::error::Error + 'static,
+) -> HostPipelineError {
+    HostPipelineError::from_native_error(error)
+        .prefix(format!("native encode failed while {step}"))
+        .with_code("ENCODE_ERROR")
 }
 
-/// `ENCODE_ERROR` unless what it quotes carries a code of its own.
-pub(crate) fn encode_error(message: impl Into<String>) -> String {
-    crate::protocol::code_tag("ENCODE_ERROR", message)
+/// `ENCODE_ERROR` unless wrapped around a higher-priority code.
+pub(crate) fn encode_error(message: impl Into<String>) -> HostPipelineError {
+    HostPipelineError::coded("ENCODE_ERROR", message)
 }
 
 /// One encoder frame on loan from [`FramePool`].
@@ -79,12 +82,14 @@ impl FramePool {
         width: u32,
         height: u32,
         pixels: alpha2_media::PixelLayout,
-    ) -> Result<Arc<Self>, String> {
+    ) -> Result<Arc<Self>, HostPipelineError> {
         Ok(Arc::new(Self {
             pixels,
             idle: Mutex::new(Vec::new()),
-            width: i32::try_from(width).map_err(|_| "output width does not fit".to_owned())?,
-            height: i32::try_from(height).map_err(|_| "output height does not fit".to_owned())?,
+            width: i32::try_from(width)
+                .map_err(|_| HostPipelineError::new("output width does not fit"))?,
+            height: i32::try_from(height)
+                .map_err(|_| HostPipelineError::new("output height does not fit"))?,
             allocated: AtomicU64::new(0),
         }))
     }
@@ -93,7 +98,7 @@ impl FramePool {
     ///
     /// # Errors
     /// Returns an error when `FFmpeg` cannot allocate the frame.
-    pub fn take(self: &Arc<Self>) -> Result<PooledFrame, String> {
+    pub fn take(self: &Arc<Self>) -> Result<PooledFrame, HostPipelineError> {
         let idle = {
             let mut idle = self
                 .idle
@@ -182,9 +187,9 @@ impl GpuFrameBound {
     pub fn acquire(
         self: &Arc<Self>,
         cancel: &CancelToken,
-        stalled: &dyn Fn() -> Result<(), String>,
+        stalled: &dyn Fn() -> Result<(), HostPipelineError>,
         acquire: impl FnOnce() -> Result<alpha2_native::EncoderSurface, alpha2_media::EncodeError>,
-    ) -> Result<GpuFrameLease, String> {
+    ) -> Result<GpuFrameLease, HostPipelineError> {
         let mut live = self
             .live
             .lock()
@@ -310,7 +315,11 @@ impl NativeExportSink {
 
     /// # Errors
     /// The export was cancelled, the event does not fit the sink, or the encoder or muxer failed.
-    pub fn write(&mut self, event: EncodeEvent, cancel: &CancelToken) -> Result<(), String> {
+    pub fn write(
+        &mut self,
+        event: EncodeEvent,
+        cancel: &CancelToken,
+    ) -> Result<(), HostPipelineError> {
         #[cfg(feature = "hwencode")]
         if let Self::GpuVideo(session) = self {
             if cancel.is_cancelled() {
@@ -341,9 +350,11 @@ impl NativeExportSink {
         &mut self,
         surface: &alpha2_native::EncoderSurface,
         cancel: &CancelToken,
-    ) -> Result<(), String> {
+    ) -> Result<(), HostPipelineError> {
         let Self::GpuVideo(session) = self else {
-            return Err("this sink does not take GPU-resident frames".to_owned());
+            return Err(HostPipelineError::new(
+                "this sink does not take GPU-resident frames",
+            ));
         };
         if cancel.is_cancelled() {
             session.abort();
@@ -363,7 +374,7 @@ impl NativeExportSink {
         frame: &mut Yuv420pFrameBuffer,
         pts: MediaTime,
         cancel: &CancelToken,
-    ) -> Result<(), String> {
+    ) -> Result<(), HostPipelineError> {
         if cancel.is_cancelled() {
             self.abort();
             return Err(encode_error("native encode was cancelled"));
@@ -395,7 +406,7 @@ impl NativeExportSink {
     ///
     /// # Errors
     /// The export was cancelled or flushing, closing or publishing failed.
-    pub fn finish(&mut self, cancel: &CancelToken) -> Result<(), String> {
+    pub fn finish(&mut self, cancel: &CancelToken) -> Result<(), HostPipelineError> {
         #[cfg(feature = "hwencode")]
         if let Self::GpuVideo(session) = self {
             if cancel.is_cancelled() {
@@ -470,8 +481,8 @@ pub enum EncodeWorkerEvent {
         stages: EncodeStageTimings,
     },
     Finished(EncodeStageTimings, Option<alpha2_native::PublishReport>),
-    /// Already recorded and phase-tagged.
-    Failed(String),
+    /// Already recorded and carries its export phase.
+    Failed(HostPipelineError),
 }
 
 fn packed_frame_bytes(frame: &Yuv420pFrameBuffer) -> u64 {
@@ -495,7 +506,7 @@ pub fn encode_event_bytes(event: &EncodeEvent) -> u64 {
 /// an export returns, goes through [`Self::cause_or`] or [`Self::report`].
 #[derive(Clone, Default)]
 pub struct PipelineFailure {
-    pub cause: Arc<Mutex<Option<String>>>,
+    pub cause: Arc<Mutex<Option<HostPipelineError>>>,
 }
 
 impl PipelineFailure {
@@ -508,35 +519,35 @@ impl PipelineFailure {
             .take();
     }
 
-    pub fn record(&self, error: &str) {
+    pub fn record(&self, error: HostPipelineError) {
         let mut cause = self
             .cause
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if cause.is_none() {
-            *cause = Some(error.to_owned());
+            *cause = Some(error);
         }
     }
 
     /// When `cancel` was already set, the failure is what that cancel did and its cause is
     /// recorded elsewhere.
-    pub fn record_unless_cancelled(&self, cancel: &CancelToken, error: &str) {
+    pub fn record_unless_cancelled(&self, cancel: &CancelToken, error: &HostPipelineError) {
         if !cancel.is_cancelled() {
-            self.record(error);
+            self.record(error.clone());
         }
     }
 
-    pub fn cause_or(&self, fallback: impl Into<String>) -> String {
+    pub fn cause_or(&self, fallback: HostPipelineError) -> HostPipelineError {
         self.cause
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone()
-            .unwrap_or_else(|| fallback.into())
+            .unwrap_or(fallback)
     }
 
     /// Records `error` if it is the first failure, and returns the first failure.
-    pub fn report(&self, error: String) -> String {
-        self.record(&error);
+    pub fn report(&self, error: HostPipelineError) -> HostPipelineError {
+        self.record(error.clone());
         self.cause_or(error)
     }
 }
@@ -675,7 +686,7 @@ impl EncodeSpan {
     }
 
     /// Returns false when the worker must stop.
-    fn end(self, state: &mut EncodeWorkerState, written: Result<(), String>) -> bool {
+    fn end(self, state: &mut EncodeWorkerState, written: Result<(), HostPipelineError>) -> bool {
         #[cfg(test)]
         if let (Some(_), Some(slow)) = (self.video_index, state.slow_video) {
             thread::sleep(slow.saturating_sub(self.started.elapsed()));
@@ -683,21 +694,16 @@ impl EncodeSpan {
         #[cfg(test)]
         let written = match (written, state.fail_video_at) {
             (Ok(()), Some(frame)) if self.video_index == Some(frame) => {
-                Err(INJECTED_WRITE_FAILURE.to_owned())
+                Err(HostPipelineError::new(INJECTED_WRITE_FAILURE))
             }
             (written, _) => written,
         };
         if let Err(error) = written {
-            let error = crate::failure::tag_phase(
-                crate::failure::ExportPhase::Encode,
-                self.video_index,
-                encode_error(error),
-            );
+            let error = error
+                .with_code("ENCODE_ERROR")
+                .with_phase(crate::failure::ExportPhase::Encode, self.video_index);
             state.failure.record_unless_cancelled(&state.cancel, &error);
-            alpha2_os::diagnostic!(
-                "alpha2 native encode worker failed: {}",
-                crate::tag::untagged(&error)
-            );
+            alpha2_os::diagnostic!("alpha2 native encode worker failed: {error}");
             let _ = state.results.send(EncodeWorkerEvent::Failed(error));
             state.cancel.cancel();
             state.sink.abort();
@@ -806,16 +812,11 @@ fn run_encode_worker(state: &mut EncodeWorkerState) {
                         ));
                     }
                     Err(error) => {
-                        let error = crate::failure::tag_phase(
-                            crate::failure::ExportPhase::Mux,
-                            None,
-                            encode_error(error),
-                        );
+                        let error = error
+                            .with_code("ENCODE_ERROR")
+                            .with_phase(crate::failure::ExportPhase::Mux, None);
                         state.failure.record_unless_cancelled(&state.cancel, &error);
-                        alpha2_os::diagnostic!(
-                            "alpha2 native encode worker failed: {}",
-                            crate::tag::untagged(&error)
-                        );
+                        alpha2_os::diagnostic!("alpha2 native encode worker failed: {error}");
                         let _ = state.results.send(EncodeWorkerEvent::Failed(error));
                         state.cancel.cancel();
                         state.sink.abort();
@@ -876,7 +877,7 @@ impl EncodeWorker {
         channel_depth: usize,
         epoch: Instant,
         stall_timeout: Duration,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, HostPipelineError> {
         #[cfg(test)]
         let (heartbeat, stall_timeout) = match INJECT_ENCODE_STALL.with(std::cell::Cell::take) {
             Some((stall, limit)) => (WorkerHeartbeat::stalling(Some(stall)), limit),
@@ -928,12 +929,11 @@ impl EncodeWorker {
                 run_encode_worker(&mut state);
             })) {
                 // Not an encoder refusal: a retry policy must not switch encoders for a defect.
-                let error = format!(
-                    "{}the encode worker panicked: {}",
-                    crate::protocol::internal_tag(),
+                let error = HostPipelineError::internal(format!(
+                    "the encode worker panicked: {}",
                     crate::failure::panic_message(&*payload)
-                );
-                state.failure.record(&error);
+                ));
+                state.failure.record(error.clone());
                 state.cancel.cancel();
                 let _ = state.results.send(EncodeWorkerEvent::Failed(error));
                 let _work = state.heartbeat.begin_work();
@@ -1005,7 +1005,7 @@ impl EncodeWorker {
     /// ends on the take, not on a polling interval that would round every queue wait up into
     /// `encodeQueueWaitMs`, and it checks for a stuck worker as it goes. Cancellation and failure
     /// arrive as a channel disconnect, because the worker drops its receiver on every exit path.
-    pub fn send(&self, command: EncodeCommand) -> Result<bool, String> {
+    pub fn send(&self, command: EncodeCommand) -> Result<bool, HostPipelineError> {
         let sender = self
             .commands
             .as_ref()
@@ -1039,7 +1039,7 @@ impl EncodeWorker {
     }
 
     /// A worker that has stopped never takes, so its exit ends the wait with the export's failure.
-    fn await_take(&self, seen: u64) -> Result<(), String> {
+    fn await_take(&self, seen: u64) -> Result<(), HostPipelineError> {
         while self.progress.current() == seen {
             if self.progress.is_stopped() || self.join.as_ref().is_none_or(JoinHandle::is_finished)
             {
@@ -1058,7 +1058,7 @@ impl EncodeWorker {
     }
 
     /// A failure it sent is reported as the export's first failure, which may be another part's.
-    pub fn try_result(&self) -> Result<Option<EncodeWorkerEvent>, String> {
+    pub fn try_result(&self) -> Result<Option<EncodeWorkerEvent>, HostPipelineError> {
         match self.results.try_recv() {
             Ok(EncodeWorkerEvent::Failed(error)) => Err(self.failure.cause_or(error)),
             Ok(event) => Ok(Some(event)),
@@ -1069,7 +1069,7 @@ impl EncodeWorker {
         }
     }
 
-    pub fn result(&self) -> Result<EncodeWorkerEvent, String> {
+    pub fn result(&self) -> Result<EncodeWorkerEvent, HostPipelineError> {
         loop {
             crate::heartbeat::beat_request();
             match self.results.recv_timeout(STALL_POLL) {
@@ -1086,7 +1086,7 @@ impl EncodeWorker {
     }
 
     /// A hardware session's drop waits on the GPU, so the join checks for a stall as it goes.
-    pub fn join_success(&mut self) -> Result<(), String> {
+    pub fn join_success(&mut self) -> Result<(), HostPipelineError> {
         drop(self.commands.take());
         let Some(join) = self.join.as_ref() else {
             return Ok(());
@@ -1096,9 +1096,8 @@ impl EncodeWorker {
             thread::sleep(ENCODE_JOIN_POLL);
         }
         if self.join.take().is_some_and(|join| join.join().is_err()) {
-            return Err(format!(
-                "{}the encode worker panicked in its teardown",
-                crate::protocol::internal_tag()
+            return Err(HostPipelineError::internal(
+                "the encode worker panicked in its teardown",
             ));
         }
         Ok(())
@@ -1108,7 +1107,7 @@ impl EncodeWorker {
     /// [`Self::stall_timeout`]. A hardware encoder's message carries
     /// [`crate::protocol::HARDWARE_ENCODE_STALL_MARKER`] and `HARDWARE_STALL` evidence; a software
     /// one is most likely blocked writing its output.
-    pub fn check_stall(&self) -> Result<(), String> {
+    pub fn check_stall(&self) -> Result<(), HostPipelineError> {
         crate::heartbeat::beat_request();
         let Some(stalled_for) = self.heartbeat.stuck_past(self.stall_timeout) else {
             return Ok(());
@@ -1130,20 +1129,14 @@ impl EncodeWorker {
         } else {
             crate::failure::ExportPhase::Encode
         };
-        let error = crate::failure::tag_phase(
-            phase,
-            None,
-            crate::failure::hardware_stall(
-                hardware,
-                format!(
-                    "{}the encode worker has been inside one encoder call for {} ms, past the {} ms limit, {cause}",
-                    crate::protocol::encode_stalled_tag(),
-                    stalled_for.as_millis(),
-                    self.stall_timeout.as_millis(),
-                ),
-            ),
-        );
-        self.failure.record(&error);
+        let error = HostPipelineError::encode_stalled(format!(
+            "the encode worker has been inside one encoder call for {} ms, past the {} ms limit, {cause}",
+            stalled_for.as_millis(),
+            self.stall_timeout.as_millis(),
+        ))
+        .with_hardware_stall(hardware)
+        .with_phase(phase, None);
+        self.failure.record(error.clone());
         self.cancel.cancel();
         Err(self.failure.cause_or(error))
     }
@@ -1192,7 +1185,7 @@ pub fn handle_encode_worker_event(
     started: Instant,
     progress: &mut dyn FnMut(crate::protocol::Progress) -> Result<(), HostError>,
     metrics: &mut ExportMetrics,
-) -> Result<bool, String> {
+) -> Result<bool, HostPipelineError> {
     match event {
         EncodeWorkerEvent::FrameReturned(frame) => {
             drop(frame);
@@ -1240,7 +1233,7 @@ pub fn handle_encode_worker_event(
                         state.completed_video,
                         total,
                     ))
-                    .map_err(|error| error.message)?;
+                    .map_err(|error| HostPipelineError::coded(error.code, error.message))?;
                     let elapsed = started.elapsed().as_secs_f64();
                     let fps = frames_per_second(state.completed_video, elapsed);
                     alpha2_os::diagnostic!(
@@ -1271,7 +1264,7 @@ pub fn drain_encode_worker(
     started: Instant,
     progress: &mut dyn FnMut(crate::protocol::Progress) -> Result<(), HostError>,
     metrics: &mut ExportMetrics,
-) -> Result<(), String> {
+) -> Result<(), HostPipelineError> {
     while let Some(event) = worker.try_result()? {
         if handle_encode_worker_event(event, state, total, started, progress, metrics)? {
             return Err(encode_error(

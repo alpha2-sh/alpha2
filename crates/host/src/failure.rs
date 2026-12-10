@@ -1,8 +1,4 @@
 //! What an export was doing when it failed, and what the failure is evidence of.
-//!
-//! Errors cross worker threads as strings, so the failing step travels as a tag
-//! ([`crate::tag`]) and the first one a message received is kept. Neither adds a GPU wait or
-//! grows with the export.
 
 use std::cell::{Cell, RefCell};
 
@@ -49,98 +45,9 @@ impl ExportPhase {
             Self::Cleanup => "cleanup",
         }
     }
-
-    fn parse(value: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|phase| phase.as_str() == value)
-    }
 }
 
-crate::tag::tags! {
-    fn phase_tag_open = "phase=";
-    fn evidence_tag_open = "evidence=";
-}
-
-/// Keeps an existing phase tag, since the first step to fail is the cause.
-pub fn tag_phase(phase: ExportPhase, frame: Option<u64>, message: String) -> String {
-    let open = phase_tag_open();
-    if message.contains(open) {
-        return message;
-    }
-    match frame {
-        Some(frame) => format!("{open}{} frame={frame}] {message}", phase.as_str()),
-        None => format!("{open}{}] {message}", phase.as_str()),
-    }
-}
-
-pub fn phase_tag(message: &str) -> Option<(ExportPhase, Option<u64>)> {
-    let start = message.find(phase_tag_open())?;
-    let end = crate::tag::end(message, start)?;
-    let body = &message[start + phase_tag_open().len()..end - 2];
-    let mut fields = body.split(' ');
-    let phase = fields.next().and_then(ExportPhase::parse)?;
-    let frame = fields
-        .find_map(|field| field.strip_prefix("frame="))
-        .and_then(|frame| frame.parse().ok());
-    Some((phase, frame))
-}
-
-/// Failure classes no protocol code names. `HARDWARE_STALL` is not a class; it makes a stall's
-/// `resource` the GPU ([`hardware_stall`]).
-const EVIDENCE_CLASSES: [&str; 5] = [
-    "OUT_OF_MEMORY",
-    "ALLOCATION_FAILED",
-    "VALIDATION_FAILED",
-    "HARDWARE_STALL",
-    NO_HARDWARE_ADAPTER,
-];
-
-pub const NO_HARDWARE_ADAPTER: &str = "NO_HARDWARE_ADAPTER";
-
-/// Only the evidence decides; the words are for whoever reads the message.
-pub fn hardware_stall(hardware: bool, message: String) -> String {
-    if hardware {
-        evidence_tag("HARDWARE_STALL", message)
-    } else {
-        message
-    }
-}
-
-/// Keeps existing evidence, since the first is the cause's.
-pub fn evidence_tag(class: &'static str, message: String) -> String {
-    debug_assert!(EVIDENCE_CLASSES.contains(&class), "{class} is not evidence");
-    if message.contains(evidence_tag_open()) {
-        return message;
-    }
-    format!("{}{class}] {message}", evidence_tag_open())
-}
-
-pub fn take_evidence_tag(mut message: String) -> (Option<&'static str>, String) {
-    let mut evidence = None;
-    while let Some(start) = message.find(evidence_tag_open()) {
-        let Some(end) = crate::tag::end(&message, start) else {
-            break;
-        };
-        let name = &message[start + evidence_tag_open().len()..end - 2];
-        if evidence.is_none() {
-            evidence = EVIDENCE_CLASSES
-                .iter()
-                .copied()
-                .find(|known| *known == name);
-        }
-        message.replace_range(start..end, "");
-    }
-    (evidence, message)
-}
-
-pub fn strip_phase_tags(mut message: String) -> String {
-    while let Some(start) = message.find(phase_tag_open()) {
-        let Some(end) = crate::tag::end(&message, start) else {
-            break;
-        };
-        message.replace_range(start..end, "");
-    }
-    message
-}
+pub const NO_HARDWARE_ADAPTER: &str = crate::error::Evidence::NoHardwareAdapter.as_str();
 
 /// Updated from the main loop with plain stores, so recording costs nothing a frame would notice.
 #[derive(Default)]
@@ -307,7 +214,7 @@ fn host_code_class(host_code: &str, native: Option<&str>) -> Option<FailureClass
 }
 
 /// Classifies a failure from what is known for certain: the protocol code, typed device
-/// diagnostics, `native` evidence ([`evidence_tag`]), and the host's own markers.
+/// diagnostics, `native` evidence ([`crate::error::Evidence`]), and the host's own markers.
 ///
 /// A lost device the device or a GPU call reported wins. A readback's missing canary reads as a
 /// lost device only when nothing typed says otherwise, because the canary is also missing when the
