@@ -25,8 +25,8 @@ Every node of the tree is one kind of box. A box is a container when it has `chi
 | Flex item | `flex_grow`, `flex_shrink`, `flex_basis` | In a flex container only. |
 | Grid item | `grid_column`, `grid_row`, `justify_self` | In a grid only. |
 | Text style | `font_family`, `font_size`, `font_weight`, `font_synthesis_weight`, `fill`, `line_height`, `letter_spacing`, `text_align`, `strokes`, `shadows` | On any box; inherited. See [Text](#text). |
-| Own text | `font_size_fit`, `line_clamp`, `text_animators`, `text_animator_grouping`, `text_animator_pivot` | The box's own text only; not inherited. See [Fitting and clamping](#fitting-and-clamping). |
-| Drawn after layout | `opacity`, `translate`, `scale`, `rotation_degrees`, `blend_mode`, `clip_path` | About the border box's centre; they never move other boxes. A box with any of them, or with hidden overflow, is drawn as one group: its opacity is group opacity. `blend_mode` takes a clip's `blend_mode` values; see below. |
+| Own text | `font_size_fit`, `line_clamp`, `text_animators`, `text_animator_grouping`, `text_animator_pivot` | The box's own text only; not inherited. See [Line clamping](#line-clamping), [Font size fitting](#font-size-fitting), and [Text animators](#text-animators). |
+| Drawn after layout | `opacity`, `translate`, `scale`, `rotation_degrees`, `blend_mode`, `clip_path` | About the border box's center; they never move other boxes. A box with any of them, or with hidden overflow, is drawn as one group: its opacity is group opacity. `blend_mode` takes a clip's `blend_mode` values; see below. |
 
 `blend_mode` is CSS `mix-blend-mode`: the box, drawn as one group, blends with what is drawn before it inside its nearest ancestor drawn as one group, or inside the layout's picture when there is none; the layout's picture then lies over the clips under it as one layer, as a CSS stacking context isolates its children. Any value, `normal` too, makes the box a group.
 
@@ -64,11 +64,17 @@ A box's `text` is its content: one paragraph, wrapped at the box's content width
 
 The text style is inherited, as CSS inherits it: `font_family`, `font_size`, `font_weight`, `font_synthesis_weight`, `fill`, `line_height`, `letter_spacing`, `text_align`, `strokes` and `shadows` may be set on any box and apply to every text in it that does not set its own (`strokes` and `shadows` as whole lists, as CSS inherits `text-shadow`). The root's are the initial values: the host's first font, `0.05`, `400`, `none`, white, `1.2`, `0`, `start` (as in CSS), no strokes and no shadows. A `fill` is a color or a gradient over the text's layout box. `fill`, `strokes` and `shadows` may be keyframed (see [Keyframes and curves](animation.md#modes)). An animated `font_size` on a container animates every text that inherits it. A `font_size` is at most the picture's shorter side; in pixels, it is held to that on the project canvas.
 
-Lines are `line_height` font sizes apart, baseline to baseline. Each line's em box, 0.8 of a font size above its baseline and 0.2 below, is centred in its line when the line is taller than an em, as CSS splits the leading in half above and below. Unlike CSS, the em box is these nominal metrics, not the font's own ascent and descent, so a line's place does not depend on which font in the stack draws it. When lines are closer than an em, the first line's em box is flush with the box's top and the box grows to hold the last one's.
+Lines are `line_height` font sizes apart, baseline to baseline. Each line's em box, 0.8 of a font size above its baseline and 0.2 below, is centered in its line when the line is taller than an em, as CSS splits the leading in half above and below. Unlike CSS, the em box is these nominal metrics, not the font's own ascent and descent, so a line's place does not depend on which font in the stack draws it. When lines are closer than an em, the first line's em box is flush with the box's top and the box grows to hold the last one's.
 
 `letter_spacing` is CSS `letter-spacing` in font sizes, from `-0.5` to `1`, and does not animate: the space after each character (grapheme cluster), spaces included, except a line's last, which a line's width and wrapping leave out. Characters of cursive scripts (Arabic, Syriac, N'Ko, Mongolian and the others CSS lists) take none, so their joins stay whole, as Chrome and Firefox draw them. A spacing other than `0` turns optional ligatures (`liga`, `clig`, `dlig`) off.
 
-`font_weight` is a CSS `font-weight` number from `1` to `1000` and does not animate. The family's faces are matched as CSS Fonts 4 matches a weight: a face that has it wins; for `400` to `500`, the faces up to `500` come first, then lighter ones, then those over `500`; below `400`, lighter faces first; above `500`, heavier ones first. A variable font draws at the weight, held to its `wght` axis. Unless `font_synthesis_weight` is `auto`, no face is made bolder than it is: a weight the family lacks draws its nearest face, and a glyph a face lacks comes from the family's other faces before other families. A host registers every face of a font collection (`.ttc`), so each of its weights can be matched. `font_synthesis_weight` is CSS `font-synthesis-weight`, `none` by default (CSS defaults to `auto`): with `auto`, a weight of `600` or more drawn from a face whose weights (its `wght` axis, or its own weight) stay under `600` has its outlines emboldened by 1/48 em on each side, as FreeType emboldens. Advances do not change, so lines, the layout and the measured boxes are the same with it; color and bitmap emoji draw as they are.
+`font_weight` and `font_synthesis_weight`:
+
+- `font_weight` is a CSS `font-weight` number from `1` to `1000` (does not animate).
+- Face matching follows CSS Fonts 4: an exact weight wins; for `400`-`500`, faces up to `500` come first, then lighter, then over `500`; below `400`, lighter faces first; above `500`, heavier faces first. A variable font draws at the requested weight clamped to its `wght` axis.
+- A host registers every face of a font collection (`.ttc`) so each weight can be matched; missing glyphs fall back to other faces of the same family before other families.
+- `font_synthesis_weight` defaults to `none` (CSS defaults to `auto`). With `none`, missing weights draw the nearest available face without emboldening.
+- With `font_synthesis_weight: "auto"`, weights of `600` or more drawn from a face whose weight (or `wght` axis) stays below `600` embolden outlines by 1/48 em on each side (as FreeType does). Advances do not change, so line breaks and measured boxes stay identical; color and bitmap emoji draw unchanged.
 
 ```json
 {
@@ -84,7 +90,13 @@ Lines are `line_height` font sizes apart, baseline to baseline. Each line's em b
 
 A text may be empty (it then takes no room) and may change over time, but its keyframes must all `hold`: strings do not interpolate. They may repeat (`after: "repeat"` or `"ping_pong"`, see [Keyframes and curves](animation.md)).
 
-A text is a string or runs, as in captions and text generators. A run's `style` sets its own `font_family`, `font_weight`, `font_synthesis_weight`, `font_style` (`normal`, `italic`, `oblique`), `font_scale` (its size as a multiple of the box's font size, CSS `em`, from 0.1 to 10), `letter_spacing`, `fill`, `strokes`, `shadows`, `background_color`, `background` (a padded, rounded, bordered box behind the run, as a text style's `background` with `extent` `line`), `underline` and `line_through` over the box's inherited text style, as a CSS inline box sets its own properties. A run's `fill`, `strokes`, `shadows` and `background` take keyframes in the picture's time, as the box's do; a run box casts no shadow. A run of another size, face or spacing is shaped apart and its words wrap with the rest: a larger run makes its line taller (each line is as tall as its largest run, at least the box's font size, CSS 2.1 10.8) and can push words to the next line. A family without an italic face is slanted by 14 degrees; color emoji stay upright. Underline and line-through take the run's font's own position and thickness and are drawn without skipping descenders (CSS `text-decoration-skip-ink: none`). In a layout box a run takes `style` only, with a constant `font_scale`: no `class` or `time`, which only captions and text generators use.
+A box's `text` can be a plain string or an array of styled runs (as in captions and text generators):
+
+- Run `style` overrides over the box's inherited text style: `font_family`, `font_weight`, `font_synthesis_weight`, `font_style` (`normal`, `italic`, `oblique`), `font_scale` (multiplier of box font size, `0.1` to `10`, constant only in layout boxes), `letter_spacing`, `fill`, `strokes`, `shadows`, `background_color`, `background` (padded, rounded, bordered box behind the run, equivalent to text-style `background` with `extent: "line"`; casts no shadow), `underline`, and `line_through`.
+- A run's `fill`, `strokes`, `shadows`, and `background` accept keyframes in picture time. Layout runs take `style` only (no `class` or `time`, which are for captions and text generators).
+- Runs with different sizes, faces, or spacing are shaped separately and wrapped together; each line is at least as tall as its largest run or the box's `font_size` (CSS 2.1 10.8).
+- Families without an italic face are slanted by 14 degrees; color emoji stay upright.
+- `underline` and `line_through` use the run font's position and thickness without skipping descenders (CSS `text-decoration-skip-ink: none`).
 
 ```json
 {
@@ -95,15 +107,24 @@ A text is a string or runs, as in captions and text generators. A run's `style` 
 }
 ```
 
-### Fitting and clamping
+### Line clamping
 
-A text box's own `font_size_fit` and `line_clamp` keep its text inside its content box. Text styles of captions and text generators take the same two fields, with `max_width` and `max_height` as their box.
+`line_clamp` keeps a text box (or a caption/text generator with `max_width` and `max_height`) within a line count and box height, following CSS `line-clamp`:
 
-`line_clamp` is CSS `line-clamp`: `max_lines` is CSS `max-lines`, and `block_ellipsis` is CSS `block-ellipsis`, `"ellipsis"` (U+2026, the default, as the CSS shorthand sets it), `"no_ellipsis"`, or `{ "string": " ..." }` (1 to 64 bytes on one line). Lines after the clamp point are not drawn. The clamp point is after the last line within `max_lines` that fits in the content box's height, and never before the first line; where CSS clamps at the height only for `max-lines: auto`, the height always counts here, so a clamped text stays inside a box that has a height. A box whose height is `auto` ends at the clamp point, as a CSS line-clamp container does. When text is cut, the last kept line gives up its end until the ellipsis fits after it: back to its last soft wrap opportunity (a word's end) at which it fits, else to its last character that fits, and the ellipsis is drawn at the line's end (the left of a right-to-left line) in the text's style. A layout text's `text_animators` take every selector a text style's animators take except `timing` and `class`, which pick runs by their time and class. Text animators count no unit for the ellipsis; it moves, scales and fades with the character before it. The scales of several text animators multiply, and a character's combined scale is at most 10 on each axis. `text_animator_grouping` (`character`, the default, `word`, `line` or `all`, as After Effects' Anchor Point Grouping) makes the units the animators scale and turn about one point, and `text_animator_pivot` (`{ x, y }`, fractions of each unit's box, its advances by its em boxes, as CSS `transform-origin`; `{ "x": 0.5, "y": 0.8 }` is the baseline's centre) is that point. An animator's `advance_follows_scale` lets a scaled character push the rest of its line apart, and its `reveal` (`progress`, `angle_degrees`, `feather`) wipes each unit in along a straight edge, cutting fill and strokes alike. A layout text has no text-wide box or highlight (a text style's `background` and `highlight`, with their `follow` and `bleed`): its layout box's own `background`, `padding`, `border` and `border_radius` are that box, and a run's `background` boxes that run alone.
+- `max_lines`: maximum number of lines to keep (CSS `max-lines`).
+- `block_ellipsis`: CSS `block-ellipsis`, one of `"ellipsis"` (`U+2026`, default), `"no_ellipsis"`, or `{ "string": " ..." }` (1 to 64 bytes on one line).
+- Clamp point: after the last line within `max_lines` that fits inside the content box's height, and never before the first line. Height always applies (unlike CSS, which applies height only for `max-lines: auto`). A box with `height: auto` ends at the clamp point.
+- Truncation: lines after the clamp point are omitted. The last kept line trims back to the last word boundary (or character, if needed) that leaves room for the ellipsis, drawn at the line's end (left for RTL) in the text's style.
 
-`font_size_fit` has no CSS standard (the CSS Working Group's `text-fit` sketch fits widths only). `{ "min": 0.02, "max": 0.1 }` draws the text at the largest font size from `min` to `max` at which it fits its box: no line breaks inside a word, the lines fit the content height, and there are no more lines than `line_clamp.max_lines`. `max` defaults to the box's `font_size`, so the text only shrinks; `min` wins over a smaller `max`. Both take a number or `"<n>px"`. Sizes are tried by bisection on steps of 1/8192 of the shorter side between them, so every platform picks the same one. Text that fits at no size draws at `min`; its clamp, if any, then cuts it, and measuring reports it.
+### Font size fitting
 
-The box is laid out at `font_size` first; the fit never changes the box's size. A fit fills a box whose size is set (`width` and `height`, `flex_grow`, `stretch`, a grid area); in a box whose height is `auto`, it can only shrink the text to fit the width or the line count. An animated `font_size` is fitted again at each frame. Text animators never change the fit, except one whose `advance_follows_scale` makes a scaled character push the rest of its line apart: the text then wraps at its width over the largest factor its animators can widen an advance by (each pushing animator's largest horizontal scale times its largest selection, overshooting keyframe curves included), and its automatic width is as much wider, so the line fits its box at its largest moment. Lines never re-break while it plays. Caption cues are fitted one by one.
+`font_size_fit` scales text to fit its box (also available on caption and text generator styles using `max_width` and `max_height`):
+
+- `{ "min": 0.02, "max": 0.1 }` picks the largest size in `[min, max]` where no word splits mid-word, all lines fit the content height, and line count does not exceed `line_clamp.max_lines`.
+- `max` defaults to the box's `font_size` (shrink-only); `min` wins if greater than `max`. Both accept a number or `"<n>px"`.
+- Sizes are chosen by bisection on steps of 1/8192 of the shorter side for cross-platform determinism. Text that still does not fit draws at `min` (then clamped by `line_clamp`, if set) and is reported as overflowing by `measureLayout`.
+- Box layout runs at `font_size` first; fitting never changes the box's size. In a box with `height: auto`, fitting only shrinks to satisfy width or `max_lines`. Animated `font_size` re-fits each frame; caption cues fit individually.
+- Text animators do not affect fitting, except when `advance_follows_scale` is enabled: text wraps at `width / max_advance_factor` (the largest horizontal scale times largest selection across all pushing animators, including overshooting curves) and automatic width grows by the same factor so lines never re-break during playback.
 
 ```json
 {
@@ -115,6 +136,19 @@ The box is laid out at `font_size` first; the fit never changes the box's size. 
   "text": { "mode": "constant", "value": "A headline that may be longer than the card" }
 }
 ```
+
+### Text animators
+
+Layout text boxes support per-unit text animation with the following fields and rules:
+
+- `text_animators`: accepts every selector supported by text styles except `timing` and `class`.
+- Ellipsis handling: animators do not count the `line_clamp` ellipsis as a unit; it moves, scales, and fades with the preceding character.
+- Combined scale: scales from multiple animators multiply and are clamped to at most `10` per axis.
+- `text_animator_grouping`: `character` (default), `word`, `line`, or `all` (like After Effects Anchor Point Grouping), setting the unit each animator scales and rotates around.
+- `text_animator_pivot`: `{ "x", "y" }` in fractions of each unit's box (advances by em boxes, like CSS `transform-origin`; `{ "x": 0.5, "y": 0.8 }` is the baseline center).
+- `advance_follows_scale`: allows scaled characters to push neighboring characters apart along the line.
+- `reveal`: `{ "progress", "angle_degrees", "feather" }` wipes each unit along a straight edge, clipping fill and strokes alike.
+- Backgrounds: layout text has no text-wide `background` or `highlight` (`follow`, `bleed`); use the layout box's own `background`, `padding`, `border`, and `border_radius`, or a run's `background` for a single run.
 
 ## Grid
 
@@ -195,7 +229,16 @@ Numeric values are keyframed in the picture's time, as shapes are: a clip's sour
 
 ## Measuring
 
-`measureLayout` (from `alpha2/layout`, on `alpha2/wasm`'s `WasmTextMeasurer`) lays a layout out with the given fonts, at the given picture size and time, as a frame lays it out, and answers each node's border and content box as fractions of the picture, its text's line count and first and last baselines (`baselines: { first, last }`, fractions of the picture's height; `null` without text), its text's font size as drawn (`fontSize`, fitted by `font_size_fit`; `null` without text), whether `line_clamp` cut its text (`truncated`), the most its text's animators can widen its advances when they reserve some (`advanceHeadroom`, left out otherwise; its lines break at its content width over this), and whether it overflows: its text, at that size and once clamped, is taller than its box or splits a word, or an in-flow child reaches past its padding box, or its text box is larger than a frame can draw (see Limits). A text with a fit that still overflows did not fit at its `min`. Rendering draws overflowing boxes anyway; measure at the size the picture is drawn at, and fix the document. Its `"<n>px"` lengths are pixels of the project canvas: pass the project's size as `canvas` when measuring at another size. It knows no node inputs, so it measures an image box with the canvas's natural size; give an image box a width and height to measure it as drawn.
+`measureLayout` (from `alpha2/layout`, using `WasmTextMeasurer` from `alpha2/wasm`) lays out a layout with the given fonts, picture size, and time identically to rendering, returning per-node metrics:
+
+- Border and content boxes as fractions of the picture.
+- Text line count and `baselines: { first, last }` (fractions of picture height; `null` without text).
+- `fontSize`: drawn font size after `font_size_fit` (`null` without text).
+- `truncated`: whether `line_clamp` cut the text.
+- `advanceHeadroom`: maximum horizontal advance multiplier reserved by pushing text animators (omitted when none; lines wrap at `content_width / advanceHeadroom`).
+- `overflow`: `true` if text (after fitting and clamping) exceeds its box height or splits a word, if an in-flow child extends past the padding box, or if the text box exceeds the 16,384 px render limit (see [Limits](#limits)). A fitted text that still overflows did not fit at `min`.
+
+Rendering still draws overflowing boxes, so measure at the target render size and adjust the document. Pass the project canvas size as `canvas` when measuring at another size so `"<n>px"` lengths resolve against the project canvas. Because `measureLayout` does not inspect composition inputs, it treats image boxes as having the canvas's natural size; set explicit `width` and `height` on image boxes to measure them as drawn.
 
 ```ts
 import init, { WasmTextMeasurer } from "alpha2/wasm";
@@ -234,7 +277,7 @@ These are the documents the engine's golden images (`tests/golden/layout_*.png`)
 
 ### Title card
 
-A gradient backdrop with a bordered, rounded card in its middle: a radial-gradient icon beside a title, over a centred subtitle. The card's text color is set once, on the card.
+A gradient backdrop with a bordered, rounded card in its middle: a radial-gradient icon beside a title, over a centered subtitle. The card's text color is set once, on the card.
 
 ```ts
 import { box, layout, shape, text } from "alpha2/layout";

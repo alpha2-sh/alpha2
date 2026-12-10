@@ -103,7 +103,7 @@ A code is `layer.name`. The layers:
 
 An edit is one of `replace`, `rename_key`, `remove`, `insert` and `move` on a path, or `text` (an offset, a length and a replacement), the syntax recoveries' own kind.
 
-- `certain`: the document's meaning cannot change. Syntax recoveries, `1920.0` spelt `1920` where an integer belongs, a field written in another case or with other separators when exactly one field of the type matches (`sourceId` for `source_id`). With `fix: true` the engine applies these and diagnoses the result.
+- `certain`: the document's meaning cannot change. Syntax recoveries, `1920.0` spelled `1920` where an integer belongs, a field written in another case or with other separators when exactly one field of the type matches (`sourceId` for `source_id`). With `fix: true` the engine applies these and diagnoses the result.
 - `likely`: probably right and never applied by the engine: a close name, a field moved one level, a bare value wrapped in its tagged form, seconds written as ticks. A program may apply one after its own checks.
 
 Two certain fixes on one place are both left unapplied.

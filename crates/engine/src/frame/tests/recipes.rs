@@ -1,4 +1,4 @@
-//! The projects of `docs/recipes.md`: each loads and draws one frame alike on both renderers.
+//! The projects of `docs/recipes/`: each loads and draws one frame alike on both renderers.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;

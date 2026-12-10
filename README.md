@@ -71,11 +71,11 @@ engine.renderAt(0n); // draws the frame at time 0
 
 ### Native
 
-Native export runs `alpha2-host`, which renders on the GPU, or on the CPU where there is none, and decodes and encodes with FFmpeg 8: MP4 with H.264 video and AAC audio by default, and MOV, Matroska or WebM (VP9 or AV1 with Opus) when the output's extension or `container` says so, or the sound alone to one of those or to WAVE. Get it one of four ways:
+Native export runs `alpha2-host` (GPU or CPU rendering, FFmpeg 8 decode/encode: MP4 H.264/AAC by default, plus MOV, MKV, WebM with VP9/AV1/Opus, or audio-only including WAV). Get it one of four ways:
 
-- **Fetch** it for Node.js with `npx @alpha2-sh/node install`, which unpacks the release archive of the package's version into a cache where `@alpha2-sh/node` finds it. It checks the archive against the SHA-256 the published package pins for it, so a mirror cannot substitute one.
-- **Download** an archive from the [Releases page](https://github.com/alpha2-sh/alpha2/releases). `alpha2-<version>-<target>-bundled` carries its FFmpeg. Each archive has a build provenance attestation: `gh attestation verify <archive> --repo alpha2-sh/alpha2` checks it. On macOS a browser download is quarantined and the clients refuse it: run `xattr -dr com.apple.quarantine <unpacked dir>`, or download with `curl -LO`. To use a system FFmpeg 8 instead, build the host from source (`cargo install alpha2-host`).
-- **Build** the same archive from a clone, on the target platform (Git Bash on Windows). The script fetches the pinned FFmpeg build and writes the archives to `target/alpha2-native-release/archives/`.
+- **Node.js cache**: `npx @alpha2-sh/node install` fetches the version-pinned archive and verifies its SHA-256 checksum.
+- **Release archive**: download `alpha2-<version>-<target>-bundled` (includes FFmpeg) from the [Releases page](https://github.com/alpha2-sh/alpha2/releases). Verify provenance with `gh attestation verify <archive> --repo alpha2-sh/alpha2`. On macOS, clear browser quarantine with `xattr -dr com.apple.quarantine <unpacked dir>` or download with `curl -LO`.
+- **Build archive from source** (on the target platform; Git Bash on Windows) into `target/alpha2-native-release/archives/`:
 
   ```sh
   git clone https://github.com/alpha2-sh/alpha2.git
@@ -83,7 +83,7 @@ Native export runs `alpha2-host`, which renders on the GPU, or on the CPU where 
   scripts/build-native-release.sh bundled
   ```
 
-- **Install** with `cargo install alpha2-host`, which builds against the FFmpeg 8 on the machine.
+- **Cargo**: `cargo install alpha2-host` builds against a system FFmpeg 8.
 
 Then export from the command line:
 
@@ -137,6 +137,23 @@ Native exports encode on the GPU wherever the device and codec allow it. Hardwar
 - **Python**: 3.11.4 or later.
 - **React**: `@alpha2-sh/react` needs React 18 or later, `@alpha2-sh/editor/react` React 19.3 or a later 19.
 - **Rust**: 1.99 or later.
+
+## Documentation
+
+| Guide | Covers |
+| --- | --- |
+| [Keyframes and curves](docs/animation.md) | Animation modes, interpolation curves, motion paths, time curves, and motion blur (`settings.shutter`) |
+| [Layout generators](docs/layout.md) | CSS flexbox/grid layout trees, text fitting/clamping, text animators, images, and `measureLayout` |
+| [Recipes](docs/recipes/README.md) | Multi-node looks built from built-in effects, masks, transitions, and text animators |
+| [Runtime effects](docs/runtime-effects.md) | Custom WGSL effects, transitions, and generators registered at runtime |
+| [Diagnostics](docs/diagnostics.md) | `diagnose` report schema, error/warning codes, fixes, and plain-text output |
+| [Native host and CLI](docs/native.md) | Release archives, `alpha2-host` commands, `alpha2` media CLI, and FFmpeg/OpenH264 runtime |
+| [Host protocol](docs/host-protocol.md) | `alpha2-host serve` stdio JSON protocol, operations, and error codes |
+| [Mobile libraries](docs/mobile.md) | Shared iOS and Android API for export, still rendering, and preview |
+| [Plugin ABI](docs/plugin-abi.md) | Plugin manifests, C/Wasm ABI, host functions, and resource slots |
+| [Security](docs/security.md) | Threat model, SSRF rules, path/process containment, and cache permissions |
+| [Development](docs/development.md) | Building from source, running tests, and contributor workflow |
+| [Schemas](schema/README.md) | JSON Schemas, catalogs, and the Markdown [schema reference](schema/reference/README.md) |
 
 ## Security
 

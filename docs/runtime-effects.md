@@ -2,7 +2,7 @@
 
 A runtime effect is an effect, transition or generator a host registers at run time as WGSL, beside the built-in ones of [`schema/effects.v1.json`](../schema/effects.v1.json). A project names it as it names a built-in, by `id` and `version` in a [`ClipEffect`](../schema/reference/project/effects.md#clipeffect). The definition travels in the `effects` list of a host request ([Host protocol](host-protocol.md)), as an `EffectDefinition` of `alpha2/effects` in the browser and Node.js packages, or as an `EffectDef` of `alpha2-render` in Rust. Runtime effects draw on the GPU only: the CPU renderer refuses a project that draws one, with `EFFECT_ERROR`.
 
-Many looks need no runtime effect: [Recipes](recipes.md) builds colour grades, lighting, skin smoothing, stylized looks, wipes and band offsets from built-in effects and composition nodes, which draw on both renderers.
+Many looks need no runtime effect: [Recipes](recipes/README.md) builds color grades, lighting, skin smoothing, stylized looks, wipes and band offsets from built-in effects and composition nodes, which draw on both renderers.
 
 ## The definition
 
