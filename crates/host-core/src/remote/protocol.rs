@@ -67,6 +67,33 @@ pub(super) fn retry_after(value: &str, now: SystemTime) -> Option<Duration> {
     Some(at.duration_since(now).unwrap_or(Duration::ZERO))
 }
 
+fn is_leap_year(year: u64) -> bool {
+    (year.is_multiple_of(4) && !year.is_multiple_of(100)) || year.is_multiple_of(400)
+}
+
+fn days_in_month(year: u64, month: u64) -> u64 {
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if is_leap_year(year) => 29,
+        2 => 28,
+        _ => 0,
+    }
+}
+
+// Howard Hinnant's days_from_civil (Gregorian calendar days since 1970-01-01).
+fn days_from_civil(year: u64, month: u64, day: u64) -> Option<u64> {
+    let y = year.checked_sub(u64::from(month <= 2))?;
+    let era = y / 400;
+    let yoe = y % 400;
+    let shifted = if month > 2 { month - 3 } else { month + 9 };
+    let doy = (153 * shifted + 2) / 5 + day.checked_sub(1)?;
+    let doe = (yoe * 365 + yoe / 4).checked_sub(yoe / 100)?.checked_add(doy)?;
+    era.checked_mul(146_097)?
+        .checked_add(doe)?
+        .checked_sub(719_468)
+}
+
 /// An IMF-fixdate (RFC 9110 section 5.6.7), such as `Sun, 06 Nov 1994 08:49:37 GMT`.
 pub(super) fn http_date(value: &str) -> Option<SystemTime> {
     const MONTHS: [&str; 12] = [
@@ -76,39 +103,29 @@ pub(super) fn http_date(value: &str) -> Option<SystemTime> {
     let _weekday = parts.next()?.strip_suffix(',')?;
     let day: u64 = parts.next()?.parse().ok()?;
     let name = parts.next()?;
-    let month = MONTHS.iter().position(|month| *month == name)?;
+    let month = u64::try_from(MONTHS.iter().position(|month| *month == name)?).ok()? + 1;
     let year: u64 = parts.next()?.parse().ok()?;
     let mut clock = parts.next()?.split(':');
     let hour: u64 = clock.next()?.parse().ok()?;
     let minute: u64 = clock.next()?.parse().ok()?;
     let second: u64 = clock.next()?.parse().ok()?;
-    if parts.next()? != "GMT" || parts.next().is_some() || year < 1970 || !(1..=31).contains(&day) {
+    if clock.next().is_some() || parts.next()? != "GMT" || parts.next().is_some() {
         return None;
     }
-    let leap = |year: u64| {
-        (year.is_multiple_of(4) && !year.is_multiple_of(100)) || year.is_multiple_of(400)
-    };
-    let month_days = [
-        31,
-        if leap(year) { 29 } else { 28 },
-        31,
-        30,
-        31,
-        30,
-        31,
-        31,
-        30,
-        31,
-        30,
-        31,
-    ];
-    let days = (1970..year)
-        .map(|year| if leap(year) { 366 } else { 365 })
-        .sum::<u64>()
-        + month_days[..month].iter().sum::<u64>()
-        + day
-        - 1;
-    let seconds = ((days * 24 + hour) * 60 + minute) * 60 + second;
+    if !(1970..=9999).contains(&year) || hour >= 24 || minute >= 60 || second > 60 {
+        return None;
+    }
+    if !(1..=days_in_month(year, month)).contains(&day) {
+        return None;
+    }
+    let days = days_from_civil(year, month, day)?;
+    let seconds = days
+        .checked_mul(24)?
+        .checked_add(hour)?
+        .checked_mul(60)?
+        .checked_add(minute)?
+        .checked_mul(60)?
+        .checked_add(second)?;
     SystemTime::UNIX_EPOCH.checked_add(Duration::from_secs(seconds))
 }
 
@@ -325,5 +342,62 @@ mod tests {
             Some(Duration::from_secs(60))
         );
         assert_eq!(retry_after("soon", now), None);
+    }
+
+    #[test]
+    fn http_date_matches_golden_epochs_across_1970_to_9999() {
+        let epoch_secs = |date: &str| {
+            http_date(date)
+                .unwrap()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .unwrap()
+                .as_secs()
+        };
+        assert_eq!(epoch_secs("Thu, 01 Jan 1970 00:00:00 GMT"), 0);
+        assert_eq!(epoch_secs("Sun, 06 Nov 1994 08:49:37 GMT"), 784_111_777);
+        assert_eq!(epoch_secs("Tue, 29 Feb 2000 00:00:00 GMT"), 951_782_400);
+        assert_eq!(epoch_secs("Thu, 29 Feb 2024 12:34:56 GMT"), 1_709_210_096);
+        assert_eq!(
+            epoch_secs("Fri, 31 Dec 9999 23:59:59 GMT"),
+            253_402_300_799
+        );
+        assert_eq!(
+            epoch_secs("Tue, 30 Jun 2015 23:59:60 GMT"),
+            epoch_secs("Wed, 01 Jul 2015 00:00:00 GMT")
+        );
+    }
+
+    #[test]
+    fn http_date_rejects_out_of_range_and_malformed_dates() {
+        let max = u64::MAX;
+        assert_eq!(
+            http_date(&format!("Thu, 01 Jan {max} 00:00:00 GMT")),
+            None
+        );
+        assert_eq!(http_date("Thu, 01 Jan 999999999999 00:00:00 GMT"), None);
+        assert_eq!(http_date("Wed, 31 Dec 1969 23:59:59 GMT"), None);
+        assert_eq!(http_date("Sat, 01 Jan 10000 00:00:00 GMT"), None);
+        assert_eq!(
+            http_date(&format!("Thu, 01 Jan 2024 {max}:00:00 GMT")),
+            None
+        );
+        assert_eq!(
+            http_date(&format!("Thu, 01 Jan 2024 00:{max}:00 GMT")),
+            None
+        );
+        assert_eq!(
+            http_date(&format!("Thu, 01 Jan 2024 00:00:{max} GMT")),
+            None
+        );
+        assert_eq!(http_date("Thu, 01 Jan 2024 24:00:00 GMT"), None);
+        assert_eq!(http_date("Thu, 01 Jan 2024 00:60:00 GMT"), None);
+        assert_eq!(http_date("Thu, 01 Jan 2024 00:00:61 GMT"), None);
+        assert_eq!(http_date("Thu, 01 Jan 2024 12:34:56:99 GMT"), None);
+        assert_eq!(http_date("Sat, 31 Feb 2026 00:00:00 GMT"), None);
+        assert_eq!(http_date("Sat, 29 Feb 2025 00:00:00 GMT"), None);
+        assert_eq!(http_date("Mon, 29 Feb 2100 00:00:00 GMT"), None);
+        assert_eq!(http_date("Thu, 31 Apr 2024 00:00:00 GMT"), None);
+        assert_eq!(http_date("Thu, 00 Jan 2024 00:00:00 GMT"), None);
+        assert!(http_date("Thu, 29 Feb 2024 00:00:00 GMT").is_some());
     }
 }

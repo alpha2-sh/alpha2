@@ -111,7 +111,11 @@ impl RemoteReader {
         let (object, fetch) = (Arc::clone(&self.object), Arc::clone(&self.fetch));
         let spawned = std::thread::Builder::new()
             .name("alpha2-remote-fetch".into())
-            .spawn(move || run_job(&object, &fetch, generation, first, end));
+            .spawn(move || {
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    run_job(&object, &fetch, generation, first, end);
+                }));
+            });
         if let Err(error) = spawned {
             state.job = None;
             state.error = Some(RemoteError::new(
@@ -197,7 +201,38 @@ impl RemoteReader {
     }
 }
 
+struct JobGuard<'a> {
+    object: &'a RemoteObject,
+    fetch: &'a ReaderFetch,
+    generation: u64,
+    completed: bool,
+}
+
+impl Drop for JobGuard<'_> {
+    fn drop(&mut self) {
+        if self.completed {
+            return;
+        }
+        let mut state = self.fetch.state();
+        if state.generation == self.generation {
+            state.job = None;
+            state.error = Some(RemoteError::new(
+                RemoteFailure::Unreachable,
+                format!("{}: fetch worker panicked", self.object.shown),
+            ));
+        }
+        drop(state);
+        self.fetch.arrived.notify_all();
+    }
+}
+
 fn run_job(object: &RemoteObject, fetch: &ReaderFetch, generation: u64, first: u64, end: u64) {
+    let mut guard = JobGuard {
+        object,
+        fetch,
+        generation,
+        completed: false,
+    };
     let shared = &object.shared;
     let total = object.len();
     let mut known = Known::Facts(object.facts.clone());
@@ -257,6 +292,7 @@ fn run_job(object: &RemoteObject, fetch: &ReaderFetch, generation: u64, first: u
             Ok(_) => {}
         }
     }
+    guard.completed = true;
     drop(state);
     fetch.arrived.notify_all();
 }
@@ -450,5 +486,54 @@ impl Read for RemoteStream {
 impl Drop for RemoteStream {
     fn drop(&mut self) {
         self.stopped.store(true, Ordering::Release);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Cursor;
+    use std::time::{Duration, Instant};
+
+    use alpha2_media::CancelToken;
+
+    use super::*;
+    use crate::remote::{
+        MIN_CACHE_BYTES, RangeRequest, RangeResponse, RangeTransport, RemoteSession,
+        ResponseHeaders, TransportFailure,
+    };
+
+    struct PanicOnSecondBlock {
+        total: u64,
+    }
+
+    impl RangeTransport for PanicOnSecondBlock {
+        fn get(&self, request: &RangeRequest) -> Result<RangeResponse, TransportFailure> {
+            assert_eq!(request.first, 0, "injected transport panic");
+            let last = request.last.min(self.total - 1);
+            let len = usize::try_from(last - request.first + 1).unwrap();
+            Ok(RangeResponse {
+                status: 206,
+                headers: ResponseHeaders {
+                    content_range: Some(format!("bytes {}-{last}/{}", request.first, self.total)),
+                    etag: Some("\"v1\"".into()),
+                    ..ResponseHeaders::default()
+                },
+                body: Box::new(Cursor::new(vec![0u8; len])),
+            })
+        }
+    }
+
+    #[test]
+    fn transport_panic_in_run_job_unblocks_reader_immediately() {
+        let transport = Arc::new(PanicOnSecondBlock {
+            total: BLOCK_BYTES * 2,
+        });
+        let session = RemoteSession::new(transport, CancelToken::default(), MIN_CACHE_BYTES);
+        let object = session.open("https://media.example/clip.mp4").unwrap();
+        let mut reader = object.reader();
+        let started = Instant::now();
+        let error = reader.block(1, false).unwrap_err();
+        assert!(started.elapsed() < Duration::from_secs(1));
+        assert_eq!(error.failure, RemoteFailure::Unreachable);
     }
 }
