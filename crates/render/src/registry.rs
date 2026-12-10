@@ -79,6 +79,10 @@ fn on_compile_stack<T: Send>(make: impl FnOnce() -> T + Send) -> std::io::Result
 }
 
 #[cfg(target_arch = "wasm32")]
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "matches native thread-spawn Result signature"
+)]
 fn on_compile_stack<T>(make: impl FnOnce() -> T) -> std::io::Result<T> {
     Ok(make())
 }

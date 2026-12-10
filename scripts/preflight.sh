@@ -116,14 +116,31 @@ check_plugins_clippy() {
   (cd plugins && cargo clippy --locked --all-targets -- -D warnings)
 }
 check_plugins_clippy_wasm() {
-  (cd plugins && cargo clippy --locked --target wasm32-unknown-unknown \
-    -p alpha2-plugin-sdk -p alpha2-plugin-fixture-digest -p alpha2-plugin-fixture-scripted \
-    -p alpha2-plugin-fixture-supplied -p alpha2-plugin-beats -p alpha2-plugin-scenes \
-    -p alpha2-plugin-track \
-    -- -D warnings)
+  local packages=() crate
+  for crate in $(cargo metadata --locked --no-deps --format-version 1 \
+    --manifest-path plugins/Cargo.toml | node -e '
+    const metadata = JSON.parse(require("fs").readFileSync(0, "utf8"));
+    const members = new Set(metadata.workspace_members);
+    for (const crate of metadata.packages) {
+      if (!members.has(crate.id)) continue;
+      const isWasmCandidate = crate.name === "alpha2-plugin-sdk"
+        || crate.name.startsWith("alpha2-plugin-fixture-")
+        || crate.targets.some((t) => t.crate_types.includes("cdylib"));
+      if (isWasmCandidate && crate.metadata?.["alpha2-plugin"]?.wasm !== false)
+        console.log(crate.name);
+    }
+  '); do
+    packages+=(-p "$crate")
+  done
+  (cd plugins && \
+    CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS='-Ctarget-feature=+simd128,-relaxed-simd --cfg getrandom_backend="unsupported"' \
+    cargo clippy --locked --target wasm32-unknown-unknown \
+    "${packages[@]}" -- -D warnings)
 }
 check_wasm_clippy() {
-  cargo clippy -p alpha2-wasm -p alpha2-audio-worklet --target wasm32-unknown-unknown -- -D warnings
+  cargo clippy -p alpha2-wasm -p alpha2-compose-wasm -p alpha2-audio-worklet \
+    -p alpha2-extensions-web --target wasm32-unknown-unknown -- -D warnings
+  cargo clippy -p alpha2-extensions-pdf-web --target wasm32-unknown-unknown -- -D warnings
 }
 check_clippy_windows() {
   [ "$(uname -s)" = Linux ] || skip "the cross clippy runs on Linux; Windows runs platform-lint natively"

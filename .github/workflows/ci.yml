@@ -1013,19 +1013,19 @@ jobs:
   platform-lint:
     if: >-
       ${{ (!inputs.jobs || contains(format(',{0},', inputs.jobs), ',platform-lint,')) &&
-      (needs.changes.outputs.core_rust == 'true' || needs.changes.outputs.host_native == 'true') }}
+      (needs.changes.outputs.core_rust == 'true' || needs.changes.outputs.host_native == 'true' ||
+      needs.changes.outputs.mobile == 'true') }}
     needs: changes
     name: Platform lint (${{ matrix.target }})
-    runs-on: ${{ matrix.runner }}
+    runs-on: ${{ matrix.target == 'macos-arm64' && 'macos-26' || 'windows-2025' }}
     timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - target: macos-arm64
-            runner: macos-26
-          - target: win-x64
-            runner: windows-2025
+        target: >-
+          ${{ fromJSON((needs.changes.outputs.core_rust == 'true' ||
+          needs.changes.outputs.host_native == 'true') &&
+          '["macos-arm64","win-x64"]' || '["macos-arm64"]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup-rust
@@ -1065,7 +1065,9 @@ jobs:
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         run: >-
           cargo clippy -p alpha2-native -p alpha2-native-gpu -p alpha2-host -p alpha2-ffmpeg-bridge
-          -p alpha2-os -p alpha2-build-support --all-features --all-targets -- -D warnings
+          -p alpha2-os -p alpha2-build-support
+          ${{ runner.os == 'macOS' && '-p alpha2-apple-media -p alpha2-mobile' || '' }}
+          --all-features --all-targets -- -D warnings
       - id: native-features
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         run: scripts/preflight.sh native-features
@@ -1223,25 +1225,22 @@ jobs:
   platform-native:
     if: >-
       ${{ (!inputs.jobs || contains(format(',{0},', inputs.jobs), ',platform-native,')) &&
-      (needs.changes.outputs.core_rust == 'true' || needs.changes.outputs.host_native == 'true') }}
+      (needs.changes.outputs.core_rust == 'true' || needs.changes.outputs.host_native == 'true' ||
+      needs.changes.outputs.mobile == 'true') }}
     name: Native tests (${{ matrix.target }}, ${{ matrix.profile }}, software adapter)
     needs: changes
-    runs-on: ${{ matrix.runner }}
+    runs-on: ${{ matrix.target == 'macos-arm64' && 'macos-26' || 'windows-2025' }}
     timeout-minutes: 110
     strategy:
       fail-fast: false
       matrix:
-        target: [macos-arm64, win-x64]
+        target: >-
+          ${{ fromJSON((needs.changes.outputs.core_rust == 'true' ||
+          needs.changes.outputs.host_native == 'true') &&
+          '["macos-arm64","win-x64"]' || '["macos-arm64"]') }}
         profile: ${{ fromJSON(github.event_name == 'pull_request' && '["debug"]' || '["debug","release"]') }}
-        include:
-          - target: macos-arm64
-            runner: macos-26
-            require: openh264,c-compiler
-          - target: win-x64
-            runner: windows-2025
-            require: openh264,dxc
     env:
-      ALPHA2_REQUIRE: ${{ matrix.require }}
+      ALPHA2_REQUIRE: ${{ matrix.target == 'macos-arm64' && 'openh264,c-compiler' || 'openh264,dxc' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup-rust
@@ -1294,6 +1293,7 @@ jobs:
         run: >-
           cargo test --locked --all-features --no-fail-fast -p alpha2-os -p alpha2-build-support
           -p alpha2-ffmpeg-bridge -p alpha2-native -p alpha2-native-gpu -p alpha2-gpu -p alpha2-host
+          ${{ runner.os == 'macOS' && '-p alpha2-apple-media -p alpha2-mobile' || '' }}
           2>&1 | tee target/test-logs/debug.log
       - name: Native and host tests (release, strict GPU errors)
         id: release
@@ -1303,7 +1303,9 @@ jobs:
         run: >-
           cargo test --locked --release --all-features --no-fail-fast -p alpha2-os
           -p alpha2-build-support -p alpha2-ffmpeg-bridge -p alpha2-native -p alpha2-native-gpu
-          -p alpha2-gpu -p alpha2-host 2>&1 | tee target/test-logs/release.log
+          -p alpha2-gpu -p alpha2-host
+          ${{ runner.os == 'macOS' && '-p alpha2-apple-media -p alpha2-mobile' || '' }}
+          2>&1 | tee target/test-logs/release.log
       - name: H.264 goes through OpenH264, the same bytes twice
         id: openh264
         if: >-
