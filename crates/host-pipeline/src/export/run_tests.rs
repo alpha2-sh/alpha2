@@ -1266,7 +1266,7 @@ impl EncoderTargets for Targets {
         })
     }
 
-    fn finished(&mut self, buffer: &LentBuffer) -> Result<(), String> {
+    fn finished(&mut self, buffer: &LentBuffer) -> Result<(), (ErrorCode, String)> {
         self.finished += 1;
         let (luma, _) = &self.planes[&buffer.surface().addr()];
         let row = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
@@ -1303,7 +1303,7 @@ impl EncoderTargets for Targets {
                 submission_index: Some(submitted),
                 timeout: Some(std::time::Duration::from_secs(10)),
             })
-            .map_err(|error| error.to_string())?;
+            .map_err(|error| (ErrorCode::Alpha2Error, error.to_string()))?;
         let mapped = read.slice(..).get_mapped_range().expect("mapped");
         let middle = mapped[(SIZE / 2 * row + SIZE / 2) as usize];
         *self.luma.lock().expect("luma") = Some(middle);
@@ -2308,4 +2308,31 @@ fn a_request_after_a_seek_cancelled_before_its_first_frame_decodes_on_in_its_int
     let seen = watched.take_seen();
     assert!(!seen.contains(&Seen::Flush), "{seen:?}");
     assert!(!submitted(&seen).contains(&0), "{seen:?}");
+}
+
+#[test]
+fn export_error_preserves_engine_error_codes_in_source_chain() {
+    for (engine_error, expected) in [
+        (
+            EngineError::Render(alpha2_render::RenderError::GpuDeviceLost),
+            ErrorCode::GpuDeviceLost,
+        ),
+        (
+            EngineError::Render(alpha2_render::RenderError::GpuTimeout),
+            ErrorCode::GpuTimeout,
+        ),
+        (
+            EngineError::Render(alpha2_render::RenderError::ExternalTextureSync(Some(
+                alpha2_media::GpuFault::DeviceHung,
+            ))),
+            ErrorCode::GpuDeviceHung,
+        ),
+        (
+            EngineError::Render(alpha2_render::RenderError::UnknownEffect),
+            ErrorCode::EffectError,
+        ),
+    ] {
+        let error = ExportError::Engine(engine_error);
+        assert_eq!(ErrorCode::of(&error), Some(expected));
+    }
 }

@@ -575,7 +575,9 @@ fn extract(
         }
         RunError::Drive(alpha2_engine::extract::DriveError::Extractor(error)) => {
             Alpha2Error::Failed {
-                details: None,
+                details: error
+                    .details
+                    .map(|details| serde_json::Value::Object(details).to_string()),
                 code: error.code.unwrap_or("EXTRACTOR_FAILED").into(),
                 reason: error.message,
             }
@@ -1130,6 +1132,80 @@ mod tests {
             Err(Alpha2Error::Failed { code, reason, .. }) => {
                 assert_eq!(code, "INTERNAL");
                 assert!(reason.contains("no extractor"), "{reason}");
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn extractor_error_details_survive_as_json_in_alpha2_error() {
+        struct Detailed(Descriptor);
+        impl Engine for Detailed {
+            fn describe(&self) -> &Descriptor {
+                &self.0
+            }
+
+            fn begin(&mut self, _context: &RunContext) -> Result<(), ExtractorError> {
+                let mut details = serde_json::Map::new();
+                details.insert("slot".into(), serde_json::json!("weights"));
+                details.insert("reason".into(), serde_json::json!("corrupt"));
+                Err(
+                    ExtractorError::with_code("PLUGIN_RESOURCE_INVALID", "bad resource")
+                        .with_details(details),
+                )
+            }
+
+            fn pass(&mut self, _pass: &PassInfo) -> Result<(), ExtractorError> {
+                Ok(())
+            }
+
+            fn video(
+                &mut self,
+                _frame: &VideoInput,
+                _out: &mut Emitter,
+            ) -> Result<(), ExtractorError> {
+                Ok(())
+            }
+
+            fn audio(
+                &mut self,
+                _block: &AudioInput,
+                _out: &mut Emitter,
+            ) -> Result<(), ExtractorError> {
+                Ok(())
+            }
+
+            fn end(&mut self, _out: &mut Emitter) -> Result<(), ExtractorError> {
+                Ok(())
+            }
+        }
+        impl Run for Detailed {}
+
+        let descriptor: Descriptor = serde_json::from_str(&Mean::default().describe()).expect("d");
+        let handle = engine()
+            .start_extraction(
+                request(""),
+                Box::new(move |_| {
+                    Ok(RunExtractor {
+                        extractor: Box::new(Detailed(descriptor)),
+                    })
+                }),
+            )
+            .expect("started");
+        match outcome(handle) {
+            Err(Alpha2Error::Failed {
+                code,
+                reason,
+                details,
+            }) => {
+                assert_eq!(code, "PLUGIN_RESOURCE_INVALID");
+                assert_eq!(reason, "bad resource");
+                let parsed: serde_json::Value =
+                    serde_json::from_str(details.as_deref().expect("details")).expect("json");
+                assert_eq!(
+                    parsed,
+                    serde_json::json!({ "slot": "weights", "reason": "corrupt" })
+                );
             }
             other => panic!("{other:?}"),
         }

@@ -5,9 +5,9 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::Range;
 use std::sync::{Arc, Weak};
 
-use alpha2_engine::ExportStepTimings;
 use alpha2_engine::{
-    EngineProject, ExportPlaneStep, Exporter, FrameProvider, FramesWithText, TextTextures,
+    EngineError, EngineProject, ErrorCode, ExportPlaneStep, ExportStepTimings, Exporter,
+    FrameProvider, FramesWithText, TextTextures,
 };
 use alpha2_eval::FrameNeed;
 use alpha2_media::{
@@ -165,8 +165,8 @@ pub trait EncoderTargets {
     /// Waits until the GPU finished the frame rendered into `buffer`'s planes.
     ///
     /// # Errors
-    /// A wait that failed or ran out of time.
-    fn finished(&mut self, buffer: &LentBuffer) -> Result<(), String>;
+    /// A wait that failed or ran out of time, with its engine error code.
+    fn finished(&mut self, buffer: &LentBuffer) -> Result<(), (ErrorCode, String)>;
 }
 
 /// Why an export stopped.
@@ -189,7 +189,14 @@ pub enum ExportError {
         missing: Vec<SourceId>,
     },
     /// The engine failed to evaluate or render.
-    Render(String),
+    Engine(EngineError),
+    /// A lent encoder target failed outside the engine.
+    Render {
+        /// The failure's engine error code.
+        code: ErrorCode,
+        /// Why.
+        message: String,
+    },
     /// The encoder or output failed.
     Encode(EncodeError),
 }
@@ -209,13 +216,24 @@ impl std::fmt::Display for ExportError {
                     .collect::<Vec<_>>()
                     .join(", ")
             ),
-            Self::Render(reason) => write!(formatter, "{reason}"),
+            Self::Engine(error) => write!(formatter, "{error}"),
+            Self::Render { message, .. } => write!(formatter, "{message}"),
             Self::Encode(error) => write!(formatter, "{error}"),
         }
     }
 }
 
-impl std::error::Error for ExportError {}
+impl std::error::Error for ExportError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Engine(error) => Some(error),
+            Self::Encode(error) => Some(error),
+            Self::Cancelled | Self::Source { .. } | Self::Stalled { .. } | Self::Render { .. } => {
+                None
+            }
+        }
+    }
+}
 
 /// Prepared frames for whichever renderer runs.
 /// Decoded source frames prepared for one renderer, kept within a byte budget: what an export or a
@@ -599,7 +617,7 @@ pub fn export_video(
 ) -> Result<(), ExportError> {
     let size = exporter
         .render_size(snapshot)
-        .map_err(|error| ExportError::Render(error.to_string()))?;
+        .map_err(ExportError::Engine)?;
     let color = alpha2_engine::color_policy(&snapshot.project().settings.color);
     let mut store = SourceFrameCache::for_renderer(renderer, budget.bytes());
     let layout = exporter.pixels();
@@ -613,7 +631,7 @@ pub fn export_video(
         }
         let needs = exporter
             .prefetch_needs(snapshot, 1)
-            .map_err(|error| ExportError::Render(error.to_string()))?;
+            .map_err(ExportError::Engine)?;
         let Some(frame) = needs.first() else {
             return Ok(());
         };
@@ -635,7 +653,7 @@ pub fn export_video(
             };
             texts
                 .prepare_at(upload, snapshot, time, size)
-                .map_err(|error| ExportError::Render(error.to_string()))?;
+                .map_err(ExportError::Engine)?;
         }
         let provider = FramesWithText::new(store.provider(), texts);
         let lent = match (renderer, targets.as_deref_mut(), sink.lender()) {
@@ -739,7 +757,7 @@ fn render_lent(
             },
             &mut ExportStepTimings::default(),
         )
-        .map_err(|error| ExportError::Render(error.to_string()))?;
+        .map_err(ExportError::Engine)?;
     Ok(LentStep::Drawn(step, buffer))
 }
 
@@ -762,7 +780,7 @@ fn render_readback(
             exporter.render_next_into_planes(snapshot, renderer, provider, &mut targets, None)
         }
     }
-    .map_err(|error| ExportError::Render(error.to_string()))
+    .map_err(ExportError::Engine)
 }
 
 fn write_lent(
@@ -773,11 +791,14 @@ fn write_lent(
     buffer: LentBuffer,
 ) -> Result<(), ExportError> {
     let (Some(targets), Some(lender)) = (targets, sink.lender()) else {
-        return Err(ExportError::Render(
-            "a frame drawn into a lent buffer lost its lender".into(),
-        ));
+        return Err(ExportError::Render {
+            code: ErrorCode::Internal,
+            message: "a frame drawn into a lent buffer lost its lender".into(),
+        });
     };
-    targets.finished(&buffer).map_err(ExportError::Render)?;
+    targets
+        .finished(&buffer)
+        .map_err(|(code, message)| ExportError::Render { code, message })?;
     lender
         .write_lent(index, time, buffer)
         .map_err(ExportError::Encode)

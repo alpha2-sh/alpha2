@@ -464,7 +464,10 @@ mod apple {
             wrapped
         }
 
-        fn finished(&mut self, _buffer: &LentBuffer) -> Result<(), String> {
+        fn finished(
+            &mut self,
+            _buffer: &LentBuffer,
+        ) -> Result<(), (alpha2_engine::ErrorCode, String)> {
             let gpu = self.context.gpu();
             let submitted = gpu.submit(std::iter::empty());
             let timeout = alpha2_native_gpu::metal_wait_timeout();
@@ -476,12 +479,16 @@ mod apple {
                     self.in_place.fetch_add(1, Ordering::Relaxed);
                     Ok(())
                 }
-                Ok(wgpu::PollStatus::Poll) | Err(wgpu::PollError::Timeout) => Err(format!(
-                    "the render into an encoder buffer: {} (after {timeout:?})",
-                    alpha2_media::GPU_TIMEOUT_MESSAGE
+                Ok(wgpu::PollStatus::Poll) | Err(wgpu::PollError::Timeout) => Err((
+                    alpha2_engine::ErrorCode::GpuTimeout,
+                    format!(
+                        "the render into an encoder buffer: {} (after {timeout:?})",
+                        alpha2_media::GPU_TIMEOUT_MESSAGE
+                    ),
                 )),
-                Err(error) => Err(format!(
-                    "waiting for the render into an encoder buffer failed: {error}"
+                Err(error) => Err((
+                    alpha2_engine::ErrorCode::Alpha2Error,
+                    format!("waiting for the render into an encoder buffer failed: {error}"),
                 )),
             }
         }

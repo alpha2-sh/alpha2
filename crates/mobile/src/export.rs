@@ -564,13 +564,8 @@ fn attempt(
         },
     )
     .map_err(|error| match error {
-        ExportError::Cancelled => Failure::Other(Alpha2Error::Aborted),
         ExportError::Encode(error) => encode(error),
-        ExportError::Source { source, reason } => Failure::Other(failed(
-            "SOURCE_FAILED",
-            format!("source {source}: {reason}"),
-        )),
-        error => Failure::Other(failed("RENDER_FAILED", error.to_string())),
+        error => Failure::Other(export_error_to_alpha2(error)),
     })?;
     let decode_diagnostics = layer_diagnostics(sources.dropped_layers());
     drop(sources);
@@ -627,6 +622,19 @@ pub(crate) mod hooks {
     use std::sync::atomic::AtomicBool;
 
     pub(crate) static WITHHOLD_TARGETS: AtomicBool = AtomicBool::new(false);
+}
+
+pub(crate) fn export_error_to_alpha2(error: ExportError) -> Alpha2Error {
+    match error {
+        ExportError::Cancelled => Alpha2Error::Aborted,
+        ExportError::Encode(error) => error.into(),
+        ExportError::Source { source, reason } => {
+            failed("SOURCE_FAILED", format!("source {source}: {reason}"))
+        }
+        ExportError::Engine(error) => failed(error.code().as_str(), error.to_string()),
+        ExportError::Render { code, message } => failed(code.as_str(), message),
+        error @ ExportError::Stalled { .. } => failed("RENDER_FAILED", error.to_string()),
+    }
 }
 
 /// Waits while the session is paused; [`Alpha2Error::Aborted`] once the export is cancelled.
@@ -2227,6 +2235,40 @@ mod tests {
             );
             assert_eq!(opened(&encoders), (vec![], 0), "{refusal}");
             assert!(!output.exists() && !other.exists(), "{refusal}");
+        }
+    }
+
+    #[test]
+    fn export_error_preserves_gpu_and_engine_codes_in_alpha2_error() {
+        for (error, expected) in [
+            (
+                ExportError::Engine(EngineError::Render(
+                    alpha2_render::RenderError::GpuDeviceLost,
+                )),
+                "GPU_DEVICE_LOST",
+            ),
+            (
+                ExportError::Engine(EngineError::Render(alpha2_render::RenderError::GpuTimeout)),
+                "GPU_TIMEOUT",
+            ),
+            (
+                ExportError::Engine(EngineError::Render(
+                    alpha2_render::RenderError::UnknownEffect,
+                )),
+                "EFFECT_ERROR",
+            ),
+            (
+                ExportError::Render {
+                    code: ErrorCode::GpuTimeout,
+                    message: "timed out waiting on target".into(),
+                },
+                "GPU_TIMEOUT",
+            ),
+        ] {
+            match export_error_to_alpha2(error) {
+                Alpha2Error::Failed { code, .. } => assert_eq!(code, expected),
+                other => panic!("expected Failed({expected}), got {other:?}"),
+            }
         }
     }
 }
