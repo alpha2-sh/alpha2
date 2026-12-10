@@ -29,7 +29,7 @@ use objc2_core_audio_types::{
     AudioBuffer, AudioBufferList, AudioStreamBasicDescription, AudioStreamPacketDescription,
 };
 
-use crate::audio::{Converter, NO_INPUT_NOW, format_property};
+use crate::audio::{Converter, NO_INPUT_NOW, PARAM_ERROR, format_property};
 use crate::config::es_specific_info;
 use crate::sys::{self, code};
 
@@ -52,29 +52,61 @@ unsafe extern "C-unwind" fn feed(
     _descriptions: *mut *mut AudioStreamPacketDescription,
     user: *mut c_void,
 ) -> i32 {
-    // SAFETY: the user data is the session's `Feed`, borrowed for the converter call.
-    let feed = unsafe { &mut *user.cast::<Feed>() };
-    // SAFETY: the converter passes a valid packet count.
-    let asked = unsafe { packets.read() } as usize;
-    let frames = asked.min(feed.pending.len() / feed.channels.max(1));
-    if frames == 0 {
-        // SAFETY: as above.
-        unsafe { packets.write(0) };
-        return if feed.end { 0 } else { NO_INPUT_NOW };
-    }
-    feed.current = feed.pending.drain(..frames * feed.channels).collect();
-    // SAFETY: the converter passes a list with one buffer; linear PCM packets are frames.
-    unsafe {
-        packets.write(u32::try_from(frames).unwrap_or(0));
-        let list = buffers.as_ptr();
-        (*list).mNumberBuffers = 1;
-        (*list).mBuffers[0] = AudioBuffer {
-            mNumberChannels: u32::try_from(feed.channels).unwrap_or(0),
-            mDataByteSize: u32::try_from(feed.current.len() * 4).unwrap_or(u32::MAX),
-            mData: feed.current.as_mut_ptr().cast(),
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        // SAFETY: the user data is the session's `Feed`, borrowed for the converter call.
+        let Some(feed) = (unsafe { user.cast::<Feed>().as_mut() }) else {
+            return PARAM_ERROR;
         };
-    }
-    0
+        // SAFETY: the converter passes a valid packet count.
+        let asked = unsafe { packets.read() } as usize;
+        if feed.channels == 0 {
+            // SAFETY: the converter passes a valid packet count.
+            unsafe { packets.write(0) };
+            return PARAM_ERROR;
+        }
+        let frames = asked.min(feed.pending.len() / feed.channels);
+        if frames == 0 {
+            // SAFETY: the converter passes a valid packet count.
+            unsafe { packets.write(0) };
+            return if feed.end { 0 } else { NO_INPUT_NOW };
+        }
+        let Some(samples) = frames.checked_mul(feed.channels) else {
+            // SAFETY: the converter passes a valid packet count.
+            unsafe { packets.write(0) };
+            return PARAM_ERROR;
+        };
+        feed.current = feed.pending.drain(..samples).collect();
+        let Some(byte_size) = feed
+            .current
+            .len()
+            .checked_mul(size_of::<f32>())
+            .and_then(|bytes| u32::try_from(bytes).ok())
+        else {
+            // SAFETY: the converter passes a valid packet count.
+            unsafe { packets.write(0) };
+            return PARAM_ERROR;
+        };
+        let (Ok(packet_count), Ok(channel_count)) =
+            (u32::try_from(frames), u32::try_from(feed.channels))
+        else {
+            // SAFETY: the converter passes a valid packet count.
+            unsafe { packets.write(0) };
+            return PARAM_ERROR;
+        };
+        // SAFETY: the converter passes a list with one buffer; linear PCM packets are frames.
+        unsafe {
+            packets.write(packet_count);
+            let list = buffers.as_ptr();
+            (*list).mNumberBuffers = 1;
+            (*list).mBuffers[0] = AudioBuffer {
+                mNumberChannels: channel_count,
+                mDataByteSize: byte_size,
+                mData: feed.current.as_mut_ptr().cast(),
+            };
+        }
+        0
+    }))
+    .unwrap_or(PARAM_ERROR)
 }
 
 /// The `AudioChannelLabel`s of `speakers`, the surround pair as the plain surround pair unless
@@ -518,9 +550,12 @@ impl AudioToolboxEncoder {
             }
             let start = usize::try_from(description.mStartOffset).unwrap_or(0);
             let length = description.mDataByteSize as usize;
-            let data = self.packet.get(start..start + length).ok_or_else(|| {
-                EncodeError::Adapter(format!("{}: a packet past its buffer", self.name))
-            })?;
+            let data = start
+                .checked_add(length)
+                .and_then(|end| self.packet.get(start..end))
+                .ok_or_else(|| {
+                    EncodeError::Adapter(format!("{}: a packet past its buffer", self.name))
+                })?;
             self.out.push_back(EncodedPacket {
                 pts: self.next_pts,
                 dts: self.next_pts,

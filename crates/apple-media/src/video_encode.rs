@@ -40,16 +40,15 @@ use objc2_core_media::{
 };
 use objc2_core_video::{
     CVPixelBuffer, CVPixelBufferGetBaseAddressOfPlane, CVPixelBufferGetBytesPerRowOfPlane,
-    CVPixelBufferGetHeightOfPlane, CVPixelBufferGetWidthOfPlane, CVPixelBufferLockBaseAddress,
-    CVPixelBufferLockFlags, CVPixelBufferPool, CVPixelBufferUnlockBaseAddress,
-    kCVImageBufferColorPrimaries_ITU_R_709_2, kCVImageBufferColorPrimaries_ITU_R_2020,
-    kCVImageBufferColorPrimaries_P3_D65, kCVImageBufferColorPrimaries_SMPTE_C,
-    kCVImageBufferTransferFunction_ITU_R_709_2, kCVImageBufferTransferFunction_ITU_R_2100_HLG,
-    kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ, kCVImageBufferTransferFunction_sRGB,
-    kCVImageBufferYCbCrMatrix_ITU_R_601_4, kCVImageBufferYCbCrMatrix_ITU_R_709_2,
-    kCVImageBufferYCbCrMatrix_ITU_R_2020, kCVPixelBufferHeightKey,
-    kCVPixelBufferIOSurfacePropertiesKey, kCVPixelBufferMetalCompatibilityKey,
-    kCVPixelBufferPixelFormatTypeKey, kCVPixelBufferWidthKey,
+    CVPixelBufferGetHeightOfPlane, CVPixelBufferGetWidthOfPlane, CVPixelBufferLockFlags,
+    CVPixelBufferPool, kCVImageBufferColorPrimaries_ITU_R_709_2,
+    kCVImageBufferColorPrimaries_ITU_R_2020, kCVImageBufferColorPrimaries_P3_D65,
+    kCVImageBufferColorPrimaries_SMPTE_C, kCVImageBufferTransferFunction_ITU_R_709_2,
+    kCVImageBufferTransferFunction_ITU_R_2100_HLG, kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ,
+    kCVImageBufferTransferFunction_sRGB, kCVImageBufferYCbCrMatrix_ITU_R_601_4,
+    kCVImageBufferYCbCrMatrix_ITU_R_709_2, kCVImageBufferYCbCrMatrix_ITU_R_2020,
+    kCVPixelBufferHeightKey, kCVPixelBufferIOSurfacePropertiesKey,
+    kCVPixelBufferMetalCompatibilityKey, kCVPixelBufferPixelFormatTypeKey, kCVPixelBufferWidthKey,
 };
 use objc2_video_toolbox::{
     VTCompressionSession, VTCopyVideoEncoderList, VTEncodeInfoFlags, VTSessionSetProperty,
@@ -67,6 +66,7 @@ use objc2_video_toolbox::{
 };
 
 use crate::sys::{self, code, dictionary};
+use crate::video::PixelBufferLock;
 
 /// How long a receive that must wait blocks for a packet.
 const WAIT: Duration = Duration::from_millis(10);
@@ -279,38 +279,53 @@ unsafe extern "C-unwind" fn encoded(
     sample: *mut CMSampleBuffer,
 ) {
     // SAFETY: the refcon is the session's `Shared`, which outlives the session.
-    let shared = unsafe { &*refcon.cast::<Shared>() };
-    let mut outputs = shared
-        .outputs
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    // SAFETY: a non-null sample is live for the duration of the callback.
-    let sample = unsafe { sample.as_ref() };
-    if outputs.lost || status == sys::INVALID_SESSION {
-        // The frame is encoded again on the session that replaces this one.
-        outputs.lost = true;
-    } else {
-        if status != 0 {
-            outputs
-                .error
-                .get_or_insert_with(|| format!("encoding failed ({})", sys::status(status)));
-        } else if let Some(sample) = sample {
-            check_record(&mut outputs, sample, shared.record);
-            match packet(sample, shared) {
-                Ok(packet) => outputs.packets.push_back(packet),
-                Err(reason) => {
-                    outputs.error.get_or_insert(reason);
+    let Some(shared) = (unsafe { refcon.cast::<Shared>().as_ref() }) else {
+        return;
+    };
+    let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let mut outputs = shared
+            .outputs
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        // SAFETY: a non-null sample is live for the duration of the callback.
+        let sample = unsafe { sample.as_ref() };
+        if outputs.lost || status == sys::INVALID_SESSION {
+            outputs.lost = true;
+        } else {
+            if status != 0 {
+                outputs
+                    .error
+                    .get_or_insert_with(|| format!("encoding failed ({})", sys::status(status)));
+            } else if let Some(sample) = sample {
+                check_record(&mut outputs, sample, shared.record);
+                match packet(sample, shared) {
+                    Ok(packet) => outputs.packets.push_back(packet),
+                    Err(reason) => {
+                        outputs.error.get_or_insert(reason);
+                    }
                 }
             }
+            outputs.completed = outputs.completed.saturating_add(1);
         }
-        outputs.completed += 1;
+        #[cfg(test)]
+        shared
+            .callbacks
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        drop(outputs);
+        shared.ready.notify_all();
+    }));
+    if caught.is_err() {
+        let mut outputs = shared
+            .outputs
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        outputs
+            .error
+            .get_or_insert_with(|| "internal encode callback panic".into());
+        outputs.completed = outputs.completed.saturating_add(1);
+        drop(outputs);
+        shared.ready.notify_all();
     }
-    #[cfg(test)]
-    shared
-        .callbacks
-        .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-    drop(outputs);
-    shared.ready.notify_all();
 }
 
 /// A compression session, settled and invalidated when dropped.
@@ -397,8 +412,15 @@ fn color_tags(config: &VideoEncodeConfig) -> [&'static CFString; 3] {
 
 /// Row `y` of `plane`, `length` bytes.
 fn row(plane: &PlaneBuffer, y: usize, length: usize) -> Option<&[u8]> {
-    let start = y * plane.stride;
-    plane.bytes.get(start..start + length)
+    let start = y.checked_mul(plane.stride)?;
+    let end = start.checked_add(length)?;
+    plane.bytes.get(start..end)
+}
+
+fn row_mut(bytes: &mut [u8], stride: usize, y: usize, length: usize) -> Option<&mut [u8]> {
+    let start = y.checked_mul(stride)?;
+    let end = start.checked_add(length)?;
+    bytes.get_mut(start..end)
 }
 
 /// Sets the session's properties for `config`; returns the rate control it runs.
@@ -835,16 +857,13 @@ impl VideoToolboxEncoder {
         if planes.len() != expected {
             return Err(self.failed(&format!("{} planes, not {expected}", planes.len())));
         }
-        // SAFETY: the buffer is live; it is unlocked below.
-        let locked =
-            unsafe { CVPixelBufferLockBaseAddress(&buffer, CVPixelBufferLockFlags::empty()) };
-        if locked != 0 {
-            return Err(self.failed(&format!("the pool buffer could not be written ({locked})")));
-        }
-        let filled = self.copy_into(&buffer, planes);
-        // SAFETY: the buffer was locked above.
-        unsafe { CVPixelBufferUnlockBaseAddress(&buffer, CVPixelBufferLockFlags::empty()) };
-        filled.map(|()| buffer)
+        let lock =
+            PixelBufferLock::new(&buffer, CVPixelBufferLockFlags::empty()).map_err(|locked| {
+                self.failed(&format!("the pool buffer could not be written ({locked})"))
+            })?;
+        self.copy_into(&buffer, planes)?;
+        drop(lock);
+        Ok(buffer)
     }
 
     fn copy_into(&self, buffer: &CVPixelBuffer, planes: &[PlaneBuffer]) -> Result<(), EncodeError> {
@@ -856,20 +875,27 @@ impl VideoToolboxEncoder {
             if base.is_null() {
                 return Err(self.failed(&format!("pool buffer plane {index} has no memory")));
             }
+            let total = stride
+                .checked_mul(height)
+                .filter(|&len| len <= isize::MAX.cast_unsigned())
+                .ok_or_else(|| self.failed(&format!("pool buffer plane {index} size overflows")))?;
             // SAFETY: a locked plane holds `height` rows of `stride` bytes.
-            let bytes =
-                unsafe { std::slice::from_raw_parts_mut(base.cast::<u8>(), stride * height) };
+            let bytes = unsafe { std::slice::from_raw_parts_mut(base.cast::<u8>(), total) };
             Ok((bytes, stride, width, height))
         };
         let row = |plane, y, length| {
             row(plane, y, length).ok_or_else(|| self.failed("a plane is shorter than its rows"))
         };
+        let short_pool = || self.failed("pool buffer plane is shorter than its rows");
         let sample = if self.input == Input::Planar8 { 1 } else { 2 };
         // Luma, then interleaved chroma.
         let (luma, stride, width, height) = target(0)?;
+        let luma_row_bytes = width
+            .checked_mul(sample)
+            .ok_or_else(|| self.failed("pool buffer luma row overflows"))?;
         for y in 0..height.min(planes[0].height as usize) {
-            let source = row(&planes[0], y, width * sample)?;
-            let destination = &mut luma[y * stride..y * stride + width * sample];
+            let source = row(&planes[0], y, luma_row_bytes)?;
+            let destination = row_mut(luma, stride, y, luma_row_bytes).ok_or_else(short_pool)?;
             if self.input == Input::Planar10 {
                 let words = destination.as_chunks_mut::<2>().0.iter_mut();
                 for (out, word) in words.zip(source.as_chunks::<2>().0) {
@@ -880,10 +906,15 @@ impl VideoToolboxEncoder {
             }
         }
         let (chroma, stride, width, height) = target(1)?;
+        let chroma_row_bytes = width
+            .checked_mul(2)
+            .and_then(|columns| columns.checked_mul(sample))
+            .ok_or_else(|| self.failed("pool buffer chroma row overflows"))?;
         for y in 0..height {
-            let destination = &mut chroma[y * stride..y * stride + width * 2 * sample];
+            let destination =
+                row_mut(chroma, stride, y, chroma_row_bytes).ok_or_else(short_pool)?;
             match self.input {
-                Input::P010 => destination.copy_from_slice(row(&planes[1], y, width * 4)?),
+                Input::P010 => destination.copy_from_slice(row(&planes[1], y, chroma_row_bytes)?),
                 Input::Planar8 => {
                     let (u, v) = (row(&planes[1], y, width)?, row(&planes[2], y, width)?);
                     let pairs = destination.as_chunks_mut::<2>().0.iter_mut();
@@ -892,9 +923,12 @@ impl VideoToolboxEncoder {
                     }
                 }
                 Input::Planar10 => {
+                    let channel_bytes = width
+                        .checked_mul(2)
+                        .ok_or_else(|| self.failed("pool buffer chroma channel row overflows"))?;
                     let (u, v) = (
-                        row(&planes[1], y, width * 2)?,
-                        row(&planes[2], y, width * 2)?,
+                        row(&planes[1], y, channel_bytes)?,
+                        row(&planes[2], y, channel_bytes)?,
                     );
                     let samples = u.as_chunks::<2>().0.iter().zip(v.as_chunks::<2>().0);
                     for (pair, (u, v)) in destination.as_chunks_mut::<4>().0.iter_mut().zip(samples)

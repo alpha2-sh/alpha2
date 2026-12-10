@@ -35,6 +35,8 @@ use crate::sys::{self, code};
 /// What the input callback returns when it has no packet now: the converter stops and keeps its
 /// state for the next call.
 pub(crate) const NO_INPUT_NOW: i32 = code(*b"wait").cast_signed();
+// CoreAudio `kAudio_ParamError`.
+pub(crate) const PARAM_ERROR: i32 = -50;
 
 /// `kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked`.
 const FLOAT_PACKED: u32 = 1 | 8;
@@ -60,36 +62,45 @@ unsafe extern "C-unwind" fn feed(
     descriptions: *mut *mut AudioStreamPacketDescription,
     user: *mut c_void,
 ) -> i32 {
-    // SAFETY: the user data is the session's `Feed`, borrowed for the converter call.
-    let feed = unsafe { &mut *user.cast::<Feed>() };
-    let Some(packet) = feed.queued.pop_front() else {
-        // SAFETY: the converter passes valid pointers.
-        unsafe { packets.write(0) };
-        return if feed.end { 0 } else { NO_INPUT_NOW };
-    };
-    feed.current = packet;
-    let length = u32::try_from(feed.current.len()).unwrap_or(u32::MAX);
-    // SAFETY: the converter passes a list with one buffer and a valid packet count.
-    unsafe {
-        packets.write(1);
-        let list = buffers.as_ptr();
-        (*list).mNumberBuffers = 1;
-        (*list).mBuffers[0] = AudioBuffer {
-            mNumberChannels: feed.channels,
-            mDataByteSize: length,
-            mData: feed.current.as_mut_ptr().cast(),
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        // SAFETY: the user data is the session's `Feed`, borrowed for the converter call.
+        let Some(feed) = (unsafe { user.cast::<Feed>().as_mut() }) else {
+            return PARAM_ERROR;
         };
-    }
-    feed.description = AudioStreamPacketDescription {
-        mStartOffset: 0,
-        mVariableFramesInPacket: 0,
-        mDataByteSize: length,
-    };
-    if !descriptions.is_null() {
-        // SAFETY: a non-null pointer asks for this packet's description, which lives in `feed`.
-        unsafe { descriptions.write(&raw mut feed.description) };
-    }
-    0
+        let Some(packet) = feed.queued.pop_front() else {
+            // SAFETY: the converter passes valid pointers.
+            unsafe { packets.write(0) };
+            return if feed.end { 0 } else { NO_INPUT_NOW };
+        };
+        feed.current = packet;
+        let Ok(length) = u32::try_from(feed.current.len()) else {
+            // SAFETY: the converter passes valid pointers.
+            unsafe { packets.write(0) };
+            return PARAM_ERROR;
+        };
+        // SAFETY: the converter passes a list with one buffer and a valid packet count.
+        unsafe {
+            packets.write(1);
+            let list = buffers.as_ptr();
+            (*list).mNumberBuffers = 1;
+            (*list).mBuffers[0] = AudioBuffer {
+                mNumberChannels: feed.channels,
+                mDataByteSize: length,
+                mData: feed.current.as_mut_ptr().cast(),
+            };
+        }
+        feed.description = AudioStreamPacketDescription {
+            mStartOffset: 0,
+            mVariableFramesInPacket: 0,
+            mDataByteSize: length,
+        };
+        if !descriptions.is_null() {
+            // SAFETY: a non-null pointer asks for this packet's description, which lives in `feed`.
+            unsafe { descriptions.write(&raw mut feed.description) };
+        }
+        0
+    }))
+    .unwrap_or(PARAM_ERROR)
 }
 
 /// An `AudioToolbox` converter, disposed when dropped.

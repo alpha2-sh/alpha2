@@ -30,10 +30,11 @@ use objc2_core_media::{
     kCMFormatDescriptionExtension_SampleDescriptionExtensionAtoms,
 };
 use objc2_core_video::{
-    CVImageBuffer, CVPixelBuffer, CVPixelBufferGetBaseAddressOfPlane,
-    CVPixelBufferGetBytesPerRowOfPlane, CVPixelBufferGetExtendedPixels, CVPixelBufferGetHeight,
-    CVPixelBufferGetHeightOfPlane, CVPixelBufferGetIOSurface, CVPixelBufferGetPixelFormatType,
-    CVPixelBufferGetPlaneCount, CVPixelBufferGetWidth, CVPixelBufferLockBaseAddress,
+    CVImageBuffer, CVPixelBuffer, CVPixelBufferGetBaseAddress, CVPixelBufferGetBaseAddressOfPlane,
+    CVPixelBufferGetBytesPerRow, CVPixelBufferGetBytesPerRowOfPlane,
+    CVPixelBufferGetExtendedPixels, CVPixelBufferGetHeight, CVPixelBufferGetHeightOfPlane,
+    CVPixelBufferGetIOSurface, CVPixelBufferGetPixelFormatType, CVPixelBufferGetPlaneCount,
+    CVPixelBufferGetWidth, CVPixelBufferGetWidthOfPlane, CVPixelBufferLockBaseAddress,
     CVPixelBufferLockFlags, CVPixelBufferUnlockBaseAddress, kCVPixelBufferIOSurfacePropertiesKey,
     kCVPixelBufferMetalCompatibilityKey, kCVPixelBufferPixelFormatTypeKey,
 };
@@ -401,6 +402,116 @@ struct Region {
     visible: Rect,
 }
 
+pub(crate) struct PixelBufferLock<'a>(&'a CVPixelBuffer, CVPixelBufferLockFlags);
+
+impl<'a> PixelBufferLock<'a> {
+    pub(crate) fn new(
+        buffer: &'a CVPixelBuffer,
+        flags: CVPixelBufferLockFlags,
+    ) -> Result<Self, i32> {
+        // SAFETY: `buffer` is a live pixel buffer; `Drop` unlocks it with the same flags.
+        let status = unsafe { CVPixelBufferLockBaseAddress(buffer, flags) };
+        if status == 0 {
+            Ok(Self(buffer, flags))
+        } else {
+            Err(status)
+        }
+    }
+}
+
+impl Drop for PixelBufferLock<'_> {
+    fn drop(&mut self) {
+        // SAFETY: `new` locked `self.0` with `self.1` and this drops once.
+        unsafe { CVPixelBufferUnlockBaseAddress(self.0, self.1) };
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct PlaneBounds {
+    width: usize,
+    height: usize,
+    stride: usize,
+    extended: Extended,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct PlaneCopy {
+    columns: usize,
+    rows: usize,
+    offset: usize,
+    length: usize,
+    total: usize,
+}
+
+fn plane_copy(
+    index: usize,
+    region: Region,
+    plane: PlaneBounds,
+    shift: (u8, u8),
+    components: usize,
+    sample: usize,
+) -> Result<PlaneCopy, String> {
+    let unreadable = || format!("plane {index} of the picture is unreadable");
+    let scale_x = 1_usize
+        .checked_shl(u32::from(shift.0))
+        .ok_or_else(unreadable)?;
+    let scale_y = 1_usize
+        .checked_shl(u32::from(shift.1))
+        .ok_or_else(unreadable)?;
+    let columns = region.size.0.div_ceil(scale_x);
+    let rows = region.size.1.div_ceil(scale_y);
+    let before_x = region.before.0 >> shift.0;
+    let before_y = region.before.1 >> shift.1;
+    let ext_left = plane.extended.left >> shift.0;
+    let ext_right = plane.extended.right >> shift.0;
+    let ext_top = plane.extended.top >> shift.1;
+    let ext_bottom = plane.extended.bottom >> shift.1;
+    if columns == 0 || rows == 0 || before_x > ext_left || before_y > ext_top {
+        return Err(unreadable());
+    }
+    let avail_w = before_x
+        .checked_add(plane.width)
+        .and_then(|width| width.checked_add(ext_right))
+        .ok_or_else(unreadable)?;
+    let avail_h = before_y
+        .checked_add(plane.height)
+        .and_then(|height| height.checked_add(ext_bottom))
+        .ok_or_else(unreadable)?;
+    if columns > avail_w || rows > avail_h {
+        return Err(unreadable());
+    }
+    let pixel_bytes = components.checked_mul(sample).ok_or_else(unreadable)?;
+    let row = columns.checked_mul(pixel_bytes).ok_or_else(unreadable)?;
+    if row > plane.stride {
+        return Err(unreadable());
+    }
+    let before_x_bytes = before_x.checked_mul(pixel_bytes).ok_or_else(unreadable)?;
+    if before_x_bytes > plane.stride {
+        return Err(unreadable());
+    }
+    let offset = before_y
+        .checked_mul(plane.stride)
+        .and_then(|y_bytes| y_bytes.checked_add(before_x_bytes))
+        .ok_or_else(unreadable)?;
+    let length = plane
+        .stride
+        .checked_mul(rows - 1)
+        .and_then(|full_rows| full_rows.checked_add(row))
+        .ok_or_else(unreadable)?;
+    let total = plane.stride.checked_mul(rows).ok_or_else(unreadable)?;
+    let max_bytes = isize::MAX.cast_unsigned();
+    if offset > max_bytes || length > max_bytes || total > max_bytes {
+        return Err(unreadable());
+    }
+    Ok(PlaneCopy {
+        columns,
+        rows,
+        offset,
+        length,
+        total,
+    })
+}
+
 /// What to copy from a buffer of `size` with `extended` pixels: the SPS's coded picture when the
 /// extended pixels hold it, else the buffer's own pixels.
 ///
@@ -424,8 +535,15 @@ fn region(size: (usize, usize), extended: Extended, window: Option<Window>) -> R
         return own;
     };
     let reaches = |before: (usize, usize)| {
-        before.0 + size.0 + extended.right >= coded.0
-            && before.1 + size.1 + extended.bottom >= coded.1
+        let width = before
+            .0
+            .checked_add(size.0)
+            .and_then(|sum| sum.checked_add(extended.right));
+        let height = before
+            .1
+            .checked_add(size.1)
+            .and_then(|sum| sum.checked_add(extended.bottom));
+        width.is_some_and(|w| w >= coded.0) && height.is_some_and(|h| h >= coded.1)
     };
     let (x, y) = (visible.x as usize, visible.y as usize);
     let before = if size.0 <= coded.0 && size.1 <= coded.1 && reaches((0, 0)) {
@@ -446,7 +564,10 @@ fn region(size: (usize, usize), extended: Extended, window: Option<Window>) -> R
     }
 }
 
-fn picture_region(buffer: &CVPixelBuffer, window: Option<Window>) -> ((usize, usize), Region) {
+fn picture_region(
+    buffer: &CVPixelBuffer,
+    window: Option<Window>,
+) -> ((usize, usize), Extended, Region) {
     let (mut left, mut right, mut top, mut bottom) = (0, 0, 0, 0);
     // SAFETY: `buffer` is a live pixel buffer and the out pointers are valid.
     unsafe {
@@ -468,7 +589,7 @@ fn picture_region(buffer: &CVPixelBuffer, window: Option<Window>) -> ((usize, us
         top,
         bottom,
     };
-    (size, region(size, extended, window))
+    (size, extended, region(size, extended, window))
 }
 
 /// Copies a picture out of `buffer`, rows of each plane `stride` bytes apart. The last row's
@@ -482,57 +603,75 @@ fn copy_picture(buffer: &CVPixelBuffer, layout: &Layout) -> Result<Copied, Strin
             fourcc(layout.pixel_format)
         ));
     }
-    let (_, region) = picture_region(buffer, layout.window);
+    let (_, extended, region) = picture_region(buffer, layout.window);
     let (width, height) = region.size;
     let format = layout.format;
     let (shift_x, shift_y) = (format.chroma_shift_x, format.chroma_shift_y);
-    // SAFETY: `buffer` is a live pixel buffer; the lock is released below.
-    let locked = unsafe { CVPixelBufferLockBaseAddress(buffer, CVPixelBufferLockFlags::ReadOnly) };
-    if locked != 0 {
-        return Err(format!("the picture could not be read ({locked})"));
-    }
+    let _lock = PixelBufferLock::new(buffer, CVPixelBufferLockFlags::ReadOnly)
+        .map_err(|locked| format!("the picture could not be read ({locked})"))?;
     let sample = usize::from(format.bit_depth.div_ceil(8));
-    let planes = (0..CVPixelBufferGetPlaneCount(buffer))
+    let plane_count = CVPixelBufferGetPlaneCount(buffer);
+    let planar = plane_count > 0;
+    let count = if planar { plane_count } else { 1 };
+    let planes = (0..count)
         .map(|index| {
-            let base = CVPixelBufferGetBaseAddressOfPlane(buffer, index);
-            let stride = CVPixelBufferGetBytesPerRowOfPlane(buffer, index);
-            let (columns, rows, components, before) = if index == 0 {
-                (width, height, 1, region.before)
+            let (base, stride, plane_w, plane_h) = if planar {
+                (
+                    CVPixelBufferGetBaseAddressOfPlane(buffer, index),
+                    CVPixelBufferGetBytesPerRowOfPlane(buffer, index),
+                    CVPixelBufferGetWidthOfPlane(buffer, index),
+                    CVPixelBufferGetHeightOfPlane(buffer, index),
+                )
             } else {
                 (
-                    width.div_ceil(1 << shift_x),
-                    height.div_ceil(1 << shift_y),
-                    2,
-                    (region.before.0 >> shift_x, region.before.1 >> shift_y),
+                    CVPixelBufferGetBaseAddress(buffer),
+                    CVPixelBufferGetBytesPerRow(buffer),
+                    CVPixelBufferGetWidth(buffer),
+                    CVPixelBufferGetHeight(buffer),
                 )
             };
-            let row = columns * components * sample;
-            if base.is_null() || rows == 0 || row > stride {
+            if base.is_null() {
                 return Err(format!("plane {index} of the picture is unreadable"));
             }
-            let offset = before.1 * stride + before.0 * components * sample;
-            let length = stride * (rows - 1) + row;
-            // SAFETY: a locked plane holds its rows `stride` bytes apart from its base address,
-            // surrounded by the rows and columns of its extended pixels, which hold `before`.
-            let bytes = unsafe {
-                std::slice::from_raw_parts(base.cast::<u8>().sub(offset).cast_const(), length)
+            let (shift, components) = if index == 0 {
+                ((0, 0), 1)
+            } else {
+                ((shift_x, shift_y), 2)
             };
-            let mut copy = Vec::with_capacity(stride * rows);
+            let copy_spec = plane_copy(
+                index,
+                region,
+                PlaneBounds {
+                    width: plane_w,
+                    height: plane_h,
+                    stride,
+                    extended,
+                },
+                shift,
+                components,
+                sample,
+            )?;
+            // SAFETY: `plane_copy` verified bounds, offset, and length for the locked plane.
+            let bytes = unsafe {
+                std::slice::from_raw_parts(
+                    base.cast::<u8>().sub(copy_spec.offset).cast_const(),
+                    copy_spec.length,
+                )
+            };
+            let mut copy = Vec::with_capacity(copy_spec.total);
             copy.extend_from_slice(bytes);
-            copy.resize(stride * rows, 0);
+            copy.resize(copy_spec.total, 0);
             Ok(Plane {
                 bytes: Bytes::from(copy),
                 stride: u32::try_from(stride).unwrap_or(u32::MAX),
-                width: u32::try_from(columns).unwrap_or(u32::MAX),
-                height: u32::try_from(rows).unwrap_or(u32::MAX),
+                width: u32::try_from(copy_spec.columns).unwrap_or(u32::MAX),
+                height: u32::try_from(copy_spec.rows).unwrap_or(u32::MAX),
             })
         })
-        .collect::<Result<Vec<_>, _>>();
-    // SAFETY: the buffer was locked read-only above.
-    unsafe { CVPixelBufferUnlockBaseAddress(buffer, CVPixelBufferLockFlags::ReadOnly) };
+        .collect::<Result<Vec<_>, _>>()?;
     let dimension = |value: usize| u32::try_from(value).unwrap_or(u32::MAX);
     Ok(Copied {
-        planes: planes?,
+        planes,
         coded: (dimension(width), dimension(height)),
         visible: region.visible,
     })
@@ -549,41 +688,51 @@ unsafe extern "C-unwind" fn decoded(
     _duration: CMTime,
 ) {
     // SAFETY: the refcon is the session's `Outputs`, which outlives the session.
-    let outputs = unsafe { &*refcon.cast::<Mutex<Outputs>>() };
-    let mut outputs = outputs.lock().unwrap_or_else(PoisonError::into_inner);
-    if status != 0 {
-        outputs.error.get_or_insert(status);
-        return;
-    }
-    // SAFETY: a non-null image is a live pixel buffer for the duration of the callback.
-    let Some(buffer) = (unsafe { image.as_ref() }) else {
+    let Some(outputs) = (unsafe { refcon.cast::<Mutex<Outputs>>().as_ref() }) else {
         return;
     };
-    let pts = rescale(pts.value, pts.timescale, outputs.timescale);
-    let picture = if let Some((surface, coded, visible)) = surface(buffer, &outputs) {
-        Ok((BackendImage::Surface(Arc::new(surface)), coded, visible))
-    } else {
-        copy_picture(buffer, &outputs.layout).map(|copied| {
-            let image = BackendImage::Cpu {
-                format: outputs.layout.format,
-                planes: copied.planes,
-            };
-            (image, copied.coded, copied.visible)
-        })
-    };
-    match picture {
-        Ok((image, coded, visible)) => outputs.frames.push_back(BackendFrame {
-            pts,
-            image,
-            coded,
-            visible: Some(visible),
-            sample_aspect_ratio: None,
-            color: None,
-            chroma_location: None,
-        }),
-        Err(reason) => {
-            outputs.copy_error.get_or_insert(reason);
+    let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let mut outputs = outputs.lock().unwrap_or_else(PoisonError::into_inner);
+        if status != 0 {
+            outputs.error.get_or_insert(status);
+            return;
         }
+        // SAFETY: a non-null image is a live pixel buffer for the duration of the callback.
+        let Some(buffer) = (unsafe { image.as_ref() }) else {
+            return;
+        };
+        let pts = rescale(pts.value, pts.timescale, outputs.timescale);
+        let picture = if let Some((surface, coded, visible)) = surface(buffer, &outputs) {
+            Ok((BackendImage::Surface(Arc::new(surface)), coded, visible))
+        } else {
+            copy_picture(buffer, &outputs.layout).map(|copied| {
+                let image = BackendImage::Cpu {
+                    format: outputs.layout.format,
+                    planes: copied.planes,
+                };
+                (image, copied.coded, copied.visible)
+            })
+        };
+        match picture {
+            Ok((image, coded, visible)) => outputs.frames.push_back(BackendFrame {
+                pts,
+                image,
+                coded,
+                visible: Some(visible),
+                sample_aspect_ratio: None,
+                color: None,
+                chroma_location: None,
+            }),
+            Err(reason) => {
+                outputs.copy_error.get_or_insert(reason);
+            }
+        }
+    }));
+    if caught.is_err() {
+        let mut outputs = outputs.lock().unwrap_or_else(PoisonError::into_inner);
+        outputs
+            .copy_error
+            .get_or_insert_with(|| "internal decode callback panic".into());
     }
 }
 
@@ -596,7 +745,7 @@ fn surface(buffer: &CVPixelBuffer, outputs: &Outputs) -> Option<(AppleSurface, (
     {
         return None;
     }
-    let ((width, height), region) = picture_region(buffer, outputs.layout.window);
+    let ((width, height), _, region) = picture_region(buffer, outputs.layout.window);
     if !in_place((width, height), &region) {
         return None;
     }
@@ -606,13 +755,13 @@ fn surface(buffer: &CVPixelBuffer, outputs: &Outputs) -> Option<(AppleSurface, (
         (count < surfaces.cap).then_some(count + 1)
     })
     .ok()?;
-    let retained_bytes = (0..CVPixelBufferGetPlaneCount(buffer))
-        .map(|plane| {
-            CVPixelBufferGetBytesPerRowOfPlane(buffer, plane)
-                * CVPixelBufferGetHeightOfPlane(buffer, plane)
-        })
-        .sum::<usize>();
-    let retained_bytes = u64::try_from(retained_bytes).unwrap_or(u64::MAX);
+    let retained_bytes = (0..CVPixelBufferGetPlaneCount(buffer)).fold(0_u64, |total, plane| {
+        let stride =
+            u64::try_from(CVPixelBufferGetBytesPerRowOfPlane(buffer, plane)).unwrap_or(u64::MAX);
+        let height =
+            u64::try_from(CVPixelBufferGetHeightOfPlane(buffer, plane)).unwrap_or(u64::MAX);
+        total.saturating_add(stride.saturating_mul(height))
+    });
     let dimension = |value: usize| u32::try_from(value).unwrap_or(u32::MAX);
     let surface = AppleSurface {
         // SAFETY: a live pixel buffer for the duration of the callback.
@@ -626,9 +775,11 @@ fn surface(buffer: &CVPixelBuffer, outputs: &Outputs) -> Option<(AppleSurface, (
 
 fn in_place(size: (usize, usize), region: &Region) -> bool {
     let visible = region.visible;
+    let right = (visible.x as usize).checked_add(visible.width as usize);
+    let bottom = (visible.y as usize).checked_add(visible.height as usize);
     region.before == (0, 0)
-        && visible.x as usize + visible.width as usize <= size.0
-        && visible.y as usize + visible.height as usize <= size.1
+        && right.is_some_and(|right| right <= size.0)
+        && bottom.is_some_and(|bottom| bottom <= size.1)
 }
 
 const SURFACE_FORMATS: [u32; 4] = [
@@ -1218,7 +1369,10 @@ mod tests {
     use alpha2_media::DecodeError;
     use bytes::Bytes;
 
-    use super::{AppleVideo, Extended, Rect, Region, Window, in_place, picture, region};
+    use super::{
+        AppleVideo, Extended, PlaneBounds, PlaneCopy, Rect, Region, Window, in_place, picture,
+        plane_copy, region,
+    };
 
     fn corpus_video(name: &str) -> VideoTrack {
         let reader = alpha2_container::open(&corpus(name)).expect(name);
@@ -1397,5 +1551,182 @@ mod tests {
         };
         assert_eq!(region((64, 48), Extended::default(), Some(CROPPED)), own);
         assert_eq!(region((64, 48), extended(4, 4, 4, 4), None), own);
+    }
+
+    #[test]
+    fn region_overflow_falls_back_to_buffer_own_pixels() {
+        let own = Region {
+            before: (0, 0),
+            size: (120, 90),
+            visible: rect(0, 0, 120, 90),
+        };
+        assert_eq!(
+            region((120, 90), extended(0, usize::MAX, 0, 6), Some(CROPPED)),
+            own
+        );
+        assert_eq!(
+            region((120, 90), extended(8, 0, 6, usize::MAX), Some(CROPPED)),
+            own
+        );
+    }
+
+    #[test]
+    fn plane_copy_computes_valid_luma_and_chroma_layouts() {
+        let cropped = region((120, 90), extended(8, 0, 6, 0), Some(CROPPED));
+        let luma = plane_copy(
+            0,
+            cropped,
+            PlaneBounds {
+                width: 120,
+                height: 90,
+                stride: 128,
+                extended: extended(8, 0, 6, 0),
+            },
+            (0, 0),
+            1,
+            1,
+        );
+        assert_eq!(
+            luma,
+            Ok(PlaneCopy {
+                columns: 128,
+                rows: 96,
+                offset: 6 * 128 + 8,
+                length: 128 * 95 + 128,
+                total: 128 * 96,
+            })
+        );
+        let chroma = plane_copy(
+            1,
+            cropped,
+            PlaneBounds {
+                width: 60,
+                height: 45,
+                stride: 256,
+                extended: extended(8, 0, 6, 0),
+            },
+            (1, 1),
+            2,
+            2,
+        );
+        assert_eq!(
+            chroma,
+            Ok(PlaneCopy {
+                columns: 64,
+                rows: 48,
+                offset: 3 * 256 + 4 * 4,
+                length: 256 * 47 + 64 * 4,
+                total: 256 * 48,
+            })
+        );
+    }
+
+    #[test]
+    fn plane_copy_rejects_out_of_bounds_inputs() {
+        let base_region = Region {
+            before: (8, 6),
+            size: (128, 96),
+            visible: CROPPED.visible,
+        };
+        let valid_bounds = PlaneBounds {
+            width: 120,
+            height: 90,
+            stride: 128,
+            extended: extended(8, 0, 6, 0),
+        };
+        let invalid_bounds = [
+            PlaneBounds {
+                extended: extended(4, 0, 6, 0),
+                ..valid_bounds
+            },
+            PlaneBounds {
+                extended: extended(8, 0, 2, 0),
+                ..valid_bounds
+            },
+            PlaneBounds {
+                height: 80,
+                ..valid_bounds
+            },
+            PlaneBounds {
+                width: 100,
+                ..valid_bounds
+            },
+            PlaneBounds {
+                stride: 64,
+                ..valid_bounds
+            },
+        ];
+        for bounds in invalid_bounds {
+            assert!(plane_copy(0, base_region, bounds, (0, 0), 1, 1).is_err());
+        }
+        assert!(
+            plane_copy(
+                0,
+                Region {
+                    before: (0, 0),
+                    size: (128, 0),
+                    visible: rect(0, 0, 128, 0),
+                },
+                valid_bounds,
+                (0, 0),
+                1,
+                1,
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn plane_copy_rejects_arithmetic_overflow_inputs() {
+        let cases = [
+            (
+                Region {
+                    before: (0, 0),
+                    size: (usize::MAX, 2),
+                    visible: rect(0, 0, 1, 1),
+                },
+                PlaneBounds {
+                    width: usize::MAX,
+                    height: 2,
+                    stride: usize::MAX,
+                    extended: Extended::default(),
+                },
+                2,
+                2,
+            ),
+            (
+                Region {
+                    before: (0, 1),
+                    size: (1, 2),
+                    visible: rect(0, 0, 1, 1),
+                },
+                PlaneBounds {
+                    width: 1,
+                    height: 2,
+                    stride: isize::MAX.cast_unsigned(),
+                    extended: extended(0, 0, 1, 0),
+                },
+                1,
+                1,
+            ),
+            (
+                Region {
+                    before: (0, 2),
+                    size: (1, 2),
+                    visible: rect(0, 0, 1, 1),
+                },
+                PlaneBounds {
+                    width: 1,
+                    height: 2,
+                    stride: isize::MAX.cast_unsigned() / 2 + 1,
+                    extended: extended(0, 0, 2, 0),
+                },
+                1,
+                1,
+            ),
+        ];
+        for (region, bounds, components, sample) in cases {
+            assert!(plane_copy(0, region, bounds, (0, 0), components, sample).is_err());
+        }
     }
 }
