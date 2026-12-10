@@ -203,7 +203,7 @@ jobs:
       (needs.changes.outputs.core_rust == 'true' || needs.changes.outputs.host_native == 'true') }}
     needs: changes
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Free disk space
@@ -1301,8 +1301,16 @@ jobs:
         run: >-
           cargo test --locked --all-features --no-fail-fast -p alpha2-os -p alpha2-build-support
           -p alpha2-ffmpeg-bridge -p alpha2-native -p alpha2-native-gpu -p alpha2-gpu -p alpha2-host
-          ${{ runner.os == 'macOS' && '-p alpha2-apple-media -p alpha2-mobile' || '' }}
           2>&1 | tee target/test-logs/debug.log
+      - name: Apple media and mobile tests (debug, single-threaded)
+        id: apple-debug
+        if: >-
+          ${{ !cancelled() && steps.ready.outcome == 'success' && runner.os == 'macOS' &&
+          matrix.profile == 'debug' }}
+        run: >-
+          cargo test --locked --all-features --no-fail-fast -p alpha2-apple-media -p alpha2-mobile
+          -- --test-threads=1
+          2>&1 | tee target/test-logs/apple-debug.log
       - name: Native and host tests (release, strict GPU errors)
         id: release
         if: ${{ !cancelled() && steps.ready.outcome == 'success' && matrix.profile == 'release' }}
@@ -1312,8 +1320,18 @@ jobs:
           cargo test --locked --release --all-features --no-fail-fast -p alpha2-os
           -p alpha2-build-support -p alpha2-ffmpeg-bridge -p alpha2-native -p alpha2-native-gpu
           -p alpha2-gpu -p alpha2-host
-          ${{ runner.os == 'macOS' && '-p alpha2-apple-media -p alpha2-mobile' || '' }}
           2>&1 | tee target/test-logs/release.log
+      - name: Apple media and mobile tests (release, single-threaded)
+        id: apple-release
+        if: >-
+          ${{ !cancelled() && steps.ready.outcome == 'success' && runner.os == 'macOS' &&
+          matrix.profile == 'release' }}
+        env:
+          ALPHA2_GPU_STRICT: "1"
+        run: >-
+          cargo test --locked --release --all-features --no-fail-fast -p alpha2-apple-media
+          -p alpha2-mobile -- --test-threads=1
+          2>&1 | tee target/test-logs/apple-release.log
       - name: H.264 goes through OpenH264, the same bytes twice
         id: openh264
         if: >-

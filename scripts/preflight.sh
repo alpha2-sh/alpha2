@@ -153,7 +153,7 @@ check_clippy_macos() {
   [ "$(uname -s)" = Linux ] || skip "the cross clippy runs on Linux; a Mac runs platform-lint natively"
   target_installed aarch64-apple-darwin
   local excluded=(--exclude alpha2-python) crate
-  for crate in $(cargo tree -i wasmtime --target aarch64-apple-darwin --all-features \
+  for crate in $(cargo tree --workspace -i wasmtime --target aarch64-apple-darwin --all-features \
     -e normal,build,dev --prefix none | awk '$1 ~ /^alpha2/ { print $1 }' | sort -u); do
     excluded+=(--exclude "$crate")
   done

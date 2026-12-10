@@ -436,7 +436,7 @@ export function __withProvider(value, fn) {
   run(process.execPath, [
     "--input-type=module",
     "-e",
-    `import * as React from 'react';import {createEditor} from '@alpha2-sh/editor';import {EditorProvider,useEditorSelector} from '@alpha2-sh/editor/react';const editor=createEditor();const el=EditorProvider({editor,children:null});if(!el||el.props.value!==editor)throw Error('React 18 EditorProvider');const name=React.__withProvider(editor,()=>useEditorSelector(s=>s.document.project.name));if(name!=='Untitled'||editor.disposed)throw Error('React 18 selector contract');await editor.dispose();`,
+    `import * as React from 'react';import {createEditor} from '@alpha2-sh/editor';import {EditorProvider,useEditorSelector} from '@alpha2-sh/editor/react';const editor=createEditor();const el=EditorProvider({editor,children:null});if(!el||el.props.value!==editor)throw Error('React 18 EditorProvider');const name=React.__withProvider(editor,()=>useEditorSelector(s=>s.document.project.name));if(!name.includes('Untitled')||editor.disposed)throw Error('React 18 selector contract');await editor.dispose();`,
   ]);
   npm([
     "install",

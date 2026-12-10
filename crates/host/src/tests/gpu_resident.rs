@@ -282,7 +282,7 @@ fn a_resident_host_exports_again_after_a_gpu_resident_export_fails_midway() {
             directory.join(name),
             &mut |progress| match fail_at {
                 Some(frame) if progress.completed >= frame => {
-                    Err(HostError::new("TEST_FAILURE", "the export stops midway"))
+                    Err(HostError::new("INTERNAL", "the export stops midway"))
                 }
                 _ => Ok(()),
             },
