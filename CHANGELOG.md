@@ -4,6 +4,54 @@ All notable changes to this project are documented in this file.
 
 ## [0.11.0] - 2026-12-09
 
+### Breaking
+
+- `alpha2-host serve` `PluginPolicy::DEFAULT` changed from `origins: ManifestOnly, root: Any` to
+  fail-closed `origins: None, root: None`: explicit `--plugin-root` and `--plugin-origins` flags
+  are required to load local or remote plugins, `--plugin-origins manifest` is an explicit opt-in
+  for same-origin remote manifests, and local hash/length mismatch errors no longer disclose the
+  local file's actual SHA-256 digest or byte length.
+- Replaced `alpha2-host-core` with four acyclic crates: `alpha2-host-media`, `alpha2-host-plugins`,
+  `alpha2-host-protocol`, and `alpha2-host-pipeline`.
+- Gated `alpha2-gpu::validation_log` behind the opt-in `validation-log` feature (enabled only in
+  workspace dev-dependencies); default builds enforce `forbid(unsafe_code)`.
+- Mobile bindings (`alpha2-mobile`): `ExportRequest.include_audio` now defaults to `true`; all five
+  request records (`ExportRequest`, `StillsRequest`, `PlayerRequest`, `FramesRequest`,
+  `ExtractRequest`) separate `effect_assets` from `assets`; all non-standard mobile error codes
+  (`UNSUPPORTED`, `ENCODERS_REFUSED`, `DECODE_FAILED`, `OUTPUT_IO_FAILED`, `ENCODE_FAILED`,
+  `RENDER_FAILED`, `SOURCE_FAILED`, `AUDIO_RENDER_FAILED`, `ABORTED`) are unified onto canonical
+  `PROTOCOL_CODES`.
+- Merged `WebCpuRenderer` into `WebEffectRegistry` in `alpha2-wasm` (internal JS glue; the public
+  `alpha2` TypeScript API is unchanged).
+- Root `Cargo.toml` defines `default-members` covering the 46 SDK-free crates so default `cargo`
+  commands run without FFmpeg or Vulkan SDKs; full native builds use `--workspace`.
+
+### Security
+
+- `MediaTransport` validates permanent redirects (`301`/`308`) before caching and re-validates on
+  every cached lookup (including hop 0 and redirect cycle caps).
+- Plugin HTTPS fetches enforce `AddressRule` SSRF filtering (including RFC 6890/8215 NAT64
+  `64:ff9b::/96`, `64:ff9b:1::/48`, and discard `100::/64` blocks) with 30 s resolve, connect,
+  response-head, and per-read timeouts behind `--plugin-private-addresses` (default `refuse`),
+  fail-closed `PluginPolicy::DEFAULT`, and uniform hash/size mismatch errors without local digest
+  or byte-length disclosure across `alpha2-host`, `alpha2-host-plugins`, and `alpha2-mobile`.
+- Canonical `--plugin-root` and manifest directory confinement closes inside-root and outside-root
+  symlink escapes in both `alpha2-host` and `alpha2-mobile`; relative manifest references
+  containing `?` or `#` are rejected.
+- Hardened `alpha2_os::create_private_directory` on Unix (`symlink_metadata`, mode `0700` without
+  group/other bits, sticky-or-non-world-writable ancestor checks) and Windows (protected DACL for
+  current user, `SYSTEM`, and `Administrators`, reparse-point refusal, owner and `Everyone`/`Users`
+  write ACE checks), and pinned macOS ad-hoc signed native plugin copies with `--identifier` and an
+  atomic `.signed-sha256` sidecar verified before loading.
+- Replaced RFC 9110 `http_date()` parsing with an O(1) exact-calendar parser using checked
+  arithmetic, and added a panic guard around `RemoteReader::run_job`.
+- Switched WASM `emit` and `resource_size` hostcalls to zero-copy reads, added pre-copy length caps
+  on `resource_read` and `describe`, unlocked Cranelift JIT compilation, made native plugin
+  callbacks thread-safe (`Mutex<State>` and `Forward: Send`) with address-stable resource buffers,
+  and guaranteed `ProcessTransport` child process reaping.
+- Added `catch_unwind` across all four `extern "C-unwind"` callbacks in `alpha2-apple-media`, RAII
+  `PixelBufferLock`, and checked plane and extended-pixel bounds.
+
 ### Added
 
 - A `media` node of a composition takes a `time_map` in place of its `start`: `{ "keyframes",
@@ -211,11 +259,45 @@ All notable changes to this project are documented in this file.
   `TextStroke` and `TextShadow` are no longer `Copy`; `TextHighlight.color` is a `Paint`.
 - The wasm modules grow with the new effects, text and layout features: the main module by about
   964 KB, the compose module by about 783 KB.
+- Migrated browser `audio-layout.ts` parsing to Rust/WASM (`alpha2-container`), exposed
+  `remoteContentHash` (`remote_content_hash`) in `@alpha2-sh/node` and the Python client, added
+  `plugin_manifest` diagnostics across Python, browser WASM, and mobile, and generated TypeScript
+  `compose.v1` schema types (`compose-schema.ts`).
+- Encapsulated `alpha2-ffmpeg-bridge` behind `alpha2-native` (removing the direct dependency from
+  `alpha2-host`), decoupled `alpha2-apple-media` from `alpha2-engine` and `wgpu`, and pruned unused
+  runtime dependencies across workspace crates.
+- Decomposed large Rust (`compose`, `text`, `engine/audio`, `ffmpeg-bridge`, `host`) and TypeScript
+  (`alpha2/project`, `alpha2/mediabunny`, `node`) modules into focused submodules; migrated core
+  `@alpha2-sh/editor` browser runtime modules and `bridge` to strict TypeScript; adopted TypeScript
+  Project References (`composite` with `target/tsbuildinfo/`) so clean-checkout typecheck and
+  ESLint run without `dist/`, and widened `@alpha2-sh/editor` `peerDependencies.react` to `>=18`.
+- Unified workspace `clippy.toml` generation via `scripts/generate-clippy-configs.mjs` (adding
+  `crates/text/clippy.toml`), added macOS PR `alpha2-apple-media` and `alpha2-mobile` tests,
+  complete WASM clippy coverage, non-blocking PR advisory checks and Dependabot configuration,
+  expanded Valgrind (`alpha2-os`, `alpha2-native-gpu --lib`) and Miri (`alpha2-plugin-abi`,
+  `alpha2-plugin-sdk`, plugin fixtures) suites, upgraded fuzz targets (`OggS` audio prefix,
+  `compose_template`, `audio_worklet`), added `fuzz/deny.toml`, and aligned workspace lockfiles.
 
 ### Fixed
 
 - Lint reports keyframes no shown time reaches in the style of a text generator's runs
   (`text[i].style`), such as a keyed `font_scale`; it did not visit run styles.
+- Eliminated `alpha2-host serve` stdin reader deadlocks by failing requests immediately with
+  `RESOURCE_LIMIT` when queued bytes exceed 256 MiB, enqueuing zero-byte EOF and error frames
+  unconditionally, exiting cleanly on `Requests` drop, and bounding per-request `extract.ack`
+  queues (capacity 4, `MAX_EXTRACT_ACK_BYTES`).
+- Treated `GPU_DEVICE_HUNG` as a device fault in `alpha2-host` and migrated internal string error
+  tags to typed `HostPipelineError` while preserving merged failure classification details.
+- Made `Player::detach_window()` wait synchronously for native surface release with pre-detach
+  coalescing and stop-order safety.
+- Hardened `KeptSlot` mutex discard and pause lease release, `FramesHandle::cancel()` waking
+  `PauseGate`, non-panicking shader compile thread spawning, `RemoteReader` concurrent fetch cap,
+  and `EngineError::Text` / `TextError` `Error::source()` chains.
+- Set `Alpha2Error` fields (`name`, `code = "INVALID_INPUT"`, `fatal = false`, `path`, `problem`)
+  on errors thrown by `compose-wasm`, preserved typed `ExportError` in `alpha2-host-pipeline` and
+  `ExtractorError::details` JSON in `alpha2-mobile`, fixed `plugins/sdk` `testing::Instance`
+  Stacked Borrows violations under Miri, and fixed four latent bugs uncovered during the
+  `@alpha2-sh/editor` browser TypeScript migration.
 
 ## [0.10.0] - 2026-12-06
 

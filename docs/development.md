@@ -53,12 +53,13 @@ export PATH="$sdk/bin:$PATH"
 - `FFMPEG_PKG_CONFIG_PATH` matters most on macOS: without it the build finds a Homebrew FFmpeg and links that one without saying so. `otool -L target/debug/alpha2-host` shows which libraries a build loads.
 - Linux and macOS link FFmpeg dynamically through pkg-config by default. On Windows the build takes the libraries from `FFMPEG_LIBS_DIR` and links them statically unless `FFMPEG_LINK_MODE=dynamic` says otherwise, which the SDK's import libraries need.
 - To run, the test binaries and programs must find the SDK's shared libraries: on Linux through `LD_LIBRARY_PATH`, on Windows through `PATH`. On macOS the build writes the SDK's directory into each binary as an rpath, so nothing is needed.
-- The crates that do not link FFmpeg (the engine, the renderer, the wasm bindings) build without any of this.
+- The crates that do not link FFmpeg or the Vulkan SDK (46 crates listed in root `Cargo.toml`'s `default-members`: the engine, renderer, wasm bindings, host support crates, mobile, Python bindings and tests) build, check and lint without any of this (`cargo check`, `cargo test`, `npm run lint:rust:core`). Full native builds that include `alpha2-ffmpeg-bridge`, `alpha2-native`, `alpha2-native-gpu`, `alpha2-host` and `tests/alloc_budget` use `--workspace` or `npm run lint:rust`.
 
 ## Building
 
 ```sh
-cargo build --workspace                   # every crate, debug
+cargo check                               # 46 SDK-free default-members (no FFmpeg/Vulkan SDK needed)
+cargo build --workspace                   # every crate, debug (needs FFmpeg/Vulkan SDK)
 cargo build --release -p alpha2-host      # the project renderer
 npm ci
 npm run build                             # the wasm engine and the four npm packages
@@ -79,6 +80,9 @@ cargo test --workspace --no-default-features --no-fail-fast
 - `alpha2-test-watchdog` (`cargo build -p alpha2-test-support --bin alpha2-test-watchdog`) is a cargo test runner: with `CARGO_TARGET_<TRIPLE>_RUNNER` pointing at it, a test that runs longer than `ALPHA2_TEST_WATCHDOG_SECS` (600 by default, 0 turns it off) gets its name printed and every thread's stack (gdb or eu-stack, lldb or `sample`, cdb) before its binary is stopped, and cargo goes on with the next binary. CI runs the Rust tests through it.
 - The tests that time work are meant for release builds: run `cargo test --release --workspace --all-features` as well before trusting a timing failure or a pass.
 - `scripts/check-extension-features.sh` and `scripts/check-native-features.sh` build each extension format and each native feature alone, as a consumer that enables only one of them gets it.
+- `scripts/miri.sh` runs Miri (`cargo +nightly miri test`) across `alpha2-audio-worklet`, `alpha2-plugin-abi`, `alpha2-plugin-sdk` (`--features testing`), and the plugin fixtures (`alpha2-plugin-fixture-digest`, `alpha2-plugin-fixture-scripted`).
+- Valgrind in CI covers `alpha2-ffmpeg-bridge`, `alpha2-native`, and `alpha2-os` (`--lib --bins --tests`) plus `alpha2-native-gpu --lib`.
+- Fuzz targets live in `fuzz/` and run via `scripts/fuzz.sh` (including `container_audio` with `OggS` prefix coverage, `compose_template`, and `audio_worklet`). `fuzz/` has its own `fuzz/deny.toml` checked with `cargo deny --manifest-path fuzz/Cargo.toml check bans licenses sources`.
 - The plugin tests (Rust, Node, Python, the editor and the browser cases) pack the plugins they load. `scripts/pack-plugins.sh --fixtures <dir>` packs every first-party plugin and fixture once; with `ALPHA2_PLUGINS_DIR=<dir>` the tests take them from there. `--fast` (or `ALPHA2_PLUGINS_FAST=1`) packs without LTO into a target directory of its own, for tests only, never for publishing.
 
 ### GPU
@@ -200,20 +204,22 @@ Pausing for the background, memory warnings and Android foreground services are 
 ## Lint and format
 
 ```sh
-cargo fmt --check
-npm run lint:rust          # clippy on every crate and target, warnings as errors
+cargo fmt --all --check
+npm run lint:rust:core     # clippy on the 46 SDK-free default-members, warnings as errors
+npm run lint:rust          # clippy on every crate and target (--workspace), warnings as errors
+node scripts/generate-clippy-configs.mjs --check
 npm run lint
 npm run format:check
 npm run typecheck
 ```
 
-`npm run format` and `npm run lint:fix` apply the fixes. Prettier covers the JavaScript and TypeScript files only.
+`npm run format` and `npm run lint:fix` apply the fixes. Prettier covers the JavaScript and TypeScript files only. `scripts/generate-clippy-configs.mjs` generates every workspace `clippy.toml` from one source; `--check` verifies they are in sync.
 
-`npm run typecheck` also checks the harnesses in `scripts/` and the code of the browser test pages against the built packages, so it needs `npm run build` first.
+The JavaScript workspaces use TypeScript Project References (`composite` builds writing `tsBuildInfoFile` under `target/tsbuildinfo/` so incremental metadata never enters `dist/` or npm tarballs). Root `tsconfig.json`, `tsconfig.scripts.json` and ESLint resolve live TypeScript sources directly, so `npm run typecheck` (once wasm artifacts exist) and `npm run lint` run on a clean checkout without building `packages/js/*/dist/`.
 
 ## Before a push
 
-`scripts/preflight.sh quick` runs the checks CI's lint jobs run, under the same names, plus what this machine can check for other platforms: formatting, clippy on the workspace, `fuzz`, `plugins` and wasm, the Windows and macOS targets (`DOCS_RS=1`), Android when `ANDROID_NDK_HOME` names an NDK, `cargo check --no-default-features`, the schema and feature checks, cargo-deny, the TypeScript, ESLint and Prettier checks, the npm package check and ruff and mypy. `scripts/preflight.sh full` adds the Rust tests with both feature sets, the plugin and determinism tests, the minute-long plugin runs in release, `npm run build`, `npm run test:js`, pytest and the browser cases in Chrome (SwiftShader) and Firefox, with lavapipe, `ALPHA2_RENDERER=gpu` and `ALPHA2_GPU_ADAPTER=llvmpipe` as CI uses them. Run `full` before pushing a merge of more than a few commits. A check that needs something this machine lacks (a target, the NDK, the Python environment, a build) says so and is reported as skipped; `scripts/preflight.sh list` names the checks and `scripts/preflight.sh <check>...` runs some of them.
+`scripts/preflight.sh quick` runs the checks CI's lint jobs run, under the same names, plus what this machine can check for other platforms: formatting (`cargo fmt --all --check`), `scripts/generate-clippy-configs.mjs --check`, clippy on the workspace, `fuzz`, `plugins` and all wasm crates, the Windows and macOS targets (`DOCS_RS=1`), Android when `ANDROID_NDK_HOME` names an NDK, `cargo check --no-default-features`, the schema and feature checks, `cargo-deny` across root, `plugins/` and `fuzz/`, the TypeScript, ESLint and Prettier checks, the npm package check and ruff and mypy. `scripts/preflight.sh full` adds the Rust tests with both feature sets, the plugin and determinism tests, the minute-long plugin runs in release, `npm run build`, `npm run test:js`, pytest and the browser cases in Chrome (SwiftShader) and Firefox, with lavapipe, `ALPHA2_RENDERER=gpu` and `ALPHA2_GPU_ADAPTER=llvmpipe` as CI uses them. Run `full` before pushing a merge of more than a few commits. A check that needs something this machine lacks (a target, the NDK, the Python environment, a build) says so and is reported as skipped; `scripts/preflight.sh list` names the checks and `scripts/preflight.sh <check>...` runs some of them.
 
 ## CI
 

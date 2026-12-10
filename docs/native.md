@@ -207,6 +207,12 @@ Three more commands are diagnostics for support cases: `alpha2 probe-encoders [w
 
 The archives are the way to get the programs with the FFmpeg runtime alpha2 is released with.
 
+### Native crate layout
+
+- Host support logic is split into four acyclic crates: `alpha2-host-media` (media probing, encode/decode glue, remote range reader), `alpha2-host-plugins` (wasm and native plugin loading and worker isolation), `alpha2-host-protocol` (wire framing and request types), and `alpha2-host-pipeline` (export, still, audio and extraction pipelines).
+- `alpha2-host` accesses FFmpeg through `alpha2-native` and has no direct dependency on `alpha2-ffmpeg-bridge`.
+- `alpha2-gpu`'s `validation_log` module is gated behind the opt-in `validation-log` feature (enabled only in workspace dev-dependencies); default builds enforce `forbid(unsafe_code)`.
+
 ## FFmpeg and the LGPL
 
 The FFmpeg in the archives is FFmpeg 8 built as shared libraries under the LGPL 2.1 or later, with its GPL and nonfree components disabled. alpha2 links it dynamically, and the libraries of a `bundled` archive can be replaced with a build of the same FFmpeg release series (8.1.x) and the same configuration. In a macOS application that signs the host with library validation on, a replaced library loads only once it is signed with the same identity as the host, which means signing the application again ([`release/ffmpeg-lgpl/README.md`](https://github.com/alpha2-sh/alpha2/blob/main/release/ffmpeg-lgpl/README.md#signing-on-macos)). Another series, FFmpeg 8.0 among them, can change the layout of structures the hardware paths read while keeping the same library names.
