@@ -270,6 +270,7 @@ function abortReason(signal) {
  * output, the opened output (not yet finished), the stems' artifacts and the export report. Any
  * failure discards every output and is rethrown as an `ExportFailureError`; a cancellation
  * rethrows the abort reason.
+ * @returns {Promise<{ written: unknown, output: import("./exporter.js").OpenedExportOutput, stems: import("./exporter.js").StemArtifact[], result: Record<string, unknown> }>}
  */
 export async function exportAudioTimeline({
   engine,

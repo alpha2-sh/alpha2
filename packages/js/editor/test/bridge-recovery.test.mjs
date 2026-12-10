@@ -295,3 +295,16 @@ test(
     editor.dispose();
   },
 );
+
+test(
+  "bridge capabilities report memory as null before and after binding",
+  { skip },
+  async () => {
+    const { editor, bridge } = await session();
+    assert.equal(bridge.capabilities.memory, null);
+    await bridge.bindPreview(new FakeCanvas(64, 36));
+    assert.equal(bridge.capabilities.memory, null);
+    await bridge.dispose();
+    editor.dispose();
+  },
+);

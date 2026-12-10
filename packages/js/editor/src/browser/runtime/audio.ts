@@ -25,7 +25,7 @@ import {
 import type { AudioStreamFacts } from "alpha2/assets";
 import { MediabunnyAudioDecoder } from "alpha2/mediabunny";
 import type { AudioSpeaker, BrowserAudioBlock } from "alpha2/media";
-import type { AudioNodeRef, Project } from "alpha2/project";
+import type { AudioNodeRef } from "alpha2/project";
 import { EditorError } from "../../core/document.js";
 import type { AudioLevels, RuntimeAssets } from "../types.js";
 import type { MediaFile } from "./assets.js";
@@ -39,6 +39,15 @@ const PREFETCH_TICKS = 2n * TICKS_PER_SECOND;
 const KEEP_BEHIND_TICKS = PREFETCH_TICKS;
 /** How far that point moves forward before the source is trimmed again. */
 const TRIM_STEP_TICKS = PREFETCH_TICKS;
+
+export interface AudioProjectLike {
+  readonly settings: { readonly sample_rate: number };
+  readonly sources: readonly {
+    readonly id: string;
+    readonly kind: string;
+    readonly has_audio?: boolean;
+  }[];
+}
 
 export interface AudioAssetLike {
   readonly file?: MediaFile;
@@ -163,15 +172,12 @@ function laneKey(sourceId: string, stream: number | undefined): string {
  * track declares `has_audio`, so its clip on a video track is mixed without a separate audio clip.
  */
 export function audibleSources(
-  project: Project,
+  project: AudioProjectLike,
   library: AudioAssetLookup,
 ): { id: string; asset: AudioAssetLike }[] {
   const items: { id: string; asset: AudioAssetLike }[] = [];
   for (const source of project.sources) {
-    const hasAudio =
-      "has_audio" in source &&
-      (source as { has_audio?: boolean }).has_audio === true;
-    if (source.kind !== "audio" && !hasAudio) continue;
+    if (source.kind !== "audio" && source.has_audio !== true) continue;
     const asset = library.get(source.id);
     if (asset?.hasAudio || asset?.audioBuffer)
       items.push({ id: source.id, asset });
@@ -213,7 +219,7 @@ export class AudioWindowSupplier {
     this.#onError = onError ?? null;
   }
 
-  configure(engine: AudioSupplyEngine, project: Project): void {
+  configure(engine: AudioSupplyEngine, project: AudioProjectLike): void {
     this.#controller.abort(new DOMException("Project reloaded", "AbortError"));
     this.#controller = new AbortController();
     this.#engine = engine;
@@ -669,7 +675,7 @@ export class EngineAudioMixer {
    */
   async attach(
     engine: AudioMixEngine,
-    project: Project,
+    project: AudioProjectLike,
     supplier: AudioWindowSupplier,
     onUnderrun?: (() => void) | null,
     onError?: ((error: unknown) => void) | null,

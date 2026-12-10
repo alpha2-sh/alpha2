@@ -49,6 +49,7 @@ export function storageSupport() {
  * Returns `{ mode, destination, storageEstimate, abort, finish }`: `destination` is the sink's,
  * `abort` discards the file, and `finish(sinkOutput)` turns the finished output into artifact
  * fields.
+ * @returns {Promise<import("./exporter.js").OpenedExportOutput>}
  */
 export async function openExportOutput({
   jobId,
