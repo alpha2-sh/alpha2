@@ -799,7 +799,8 @@ fn only_a_frame_s_own_failure_falls_back_to_a_download() {
         protocol::gpu_timeout_tag()
     );
     let lost = protocol::code_tag("GPU_DEVICE_LOST", "the device was lost");
-    for message in [timeout, lost] {
+    let hung = protocol::code_tag("GPU_DEVICE_HUNG", "the device hung");
+    for message in [timeout, lost, hung] {
         assert!(
             matches!(SurfaceError::from(message.clone()), SurfaceError::Device(_)),
             "{message}"

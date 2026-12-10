@@ -216,11 +216,10 @@ pub fn is_cancelled(message: &str) -> bool {
     message.contains(&format!("{}CANCELLED] ", code_tag_open()))
 }
 
-/// A timed-out ([`gpu_timeout_tag`]) or lost device; nothing else on that device can stand in for
-/// the work.
 pub fn names_device_fault(message: &str) -> bool {
     message.contains(gpu_timeout_tag())
         || message.contains(&format!("{}GPU_DEVICE_LOST] ", code_tag_open()))
+        || message.contains(&format!("{}GPU_DEVICE_HUNG] ", code_tag_open()))
 }
 
 fn take_code_tag(mut message: String) -> (Option<&'static str>, String) {
@@ -401,15 +400,22 @@ impl HostError {
         let stage = crate::memory::take_stage(&message);
         let mut error = Self::classify_code(message);
         error.evidence = evidence;
-        if let Some(media) = media {
-            error.details = Some(media);
-        }
+        let mut details = match media {
+            Some(Value::Object(map)) => Some(map),
+            _ => None,
+        };
         if let Some(kept) = kept {
-            error.details = Some(json!({ "keptPath": kept }));
+            details
+                .get_or_insert_with(serde_json::Map::new)
+                .insert("keptPath".to_owned(), json!(kept));
         }
-        // A memory refusal's step, which its `failure.stage` repeats.
         if let Some(stage) = stage {
-            error.details = Some(json!({ "stage": stage.as_str() }));
+            details
+                .get_or_insert_with(serde_json::Map::new)
+                .insert("stage".to_owned(), json!(stage.as_str()));
+        }
+        if let Some(details) = details {
+            error.details = Some(Value::Object(details));
         }
         error
     }
@@ -619,4 +625,162 @@ pub fn codec_capabilities_json() -> Value {
             "encoder": capability.encoder_name,
         })).collect::<Vec<_>>(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    #[test]
+    fn classify_merges_media_kept_and_stage_details_without_overwriting() {
+        let failure = alpha2_media::SourceFailure {
+            code: "MEDIA_UNREACHABLE",
+            message: "remote read timed out".to_owned(),
+            url: Some("https://media.example/clip.mp4".to_owned()),
+            status: Some(503),
+            policy: None,
+            retry_after_ms: Some(1_500),
+        };
+        let media_only = source_failure(&failure);
+        let kept_path = Path::new("/tmp/kept-output.mp4");
+        let expected_kept = crate::host::written_path(kept_path);
+
+        let media_and_stage = HostError::classify(crate::memory::memory_limit_reached(&media_only));
+        assert_eq!(media_and_stage.code, "RESOURCE_LIMIT");
+        assert_eq!(media_and_stage.message, "remote read timed out");
+        assert_eq!(
+            media_and_stage.details,
+            Some(json!({
+                "url": "https://media.example/clip.mp4",
+                "status": 503,
+                "retryAfterMs": 1_500,
+                "stage": "memory-limit-reached",
+            }))
+        );
+
+        let all_three = HostError::classify(crate::memory::memory_limit_reached(
+            output_publish_failed(Some(kept_path), &media_only),
+        ));
+        assert_eq!(all_three.code, "RESOURCE_LIMIT");
+        assert_eq!(all_three.message, "remote read timed out");
+        assert_eq!(
+            all_three.details,
+            Some(json!({
+                "url": "https://media.example/clip.mp4",
+                "status": 503,
+                "retryAfterMs": 1_500,
+                "keptPath": expected_kept,
+                "stage": "memory-limit-reached",
+            }))
+        );
+
+        let kept_and_stage = HostError::classify(crate::memory::machine_memory_limit(
+            output_publish_failed(Some(kept_path), "publish failed"),
+        ));
+        assert_eq!(kept_and_stage.code, "RESOURCE_LIMIT");
+        assert_eq!(kept_and_stage.message, "publish failed");
+        assert_eq!(
+            kept_and_stage.details,
+            Some(json!({
+                "keptPath": expected_kept,
+                "stage": "machine-memory",
+            }))
+        );
+
+        let none = HostError::classify("plain failure".to_owned());
+        assert_eq!(none.code, "ALPHA2_ERROR");
+        assert_eq!(none.details, None);
+    }
+
+    #[test]
+    fn classify_code_precedence_pins_all_tag_rules() {
+        let standalone = [
+            (internal_tag(), "INTERNAL"),
+            (crate::memory::resource_limit_tag(), "RESOURCE_LIMIT"),
+            (copy_ineligible_tag(), "COPY_INELIGIBLE"),
+            (gpu_output_unavailable_tag(), "GPU_OUTPUT_UNAVAILABLE"),
+            (decode_stalled_tag(), "DECODE_STALLED"),
+            (encode_stalled_tag(), "ENCODE_STALLED"),
+            (gpu_timeout_tag(), "GPU_TIMEOUT"),
+        ];
+
+        for (i, (higher_tag, higher_code)) in standalone.iter().enumerate() {
+            for (lower_tag, _) in &standalone[i + 1..] {
+                for combined in [
+                    format!("{higher_tag}{lower_tag}detail"),
+                    format!("{lower_tag}{higher_tag}detail"),
+                ] {
+                    let error = HostError::classify(combined);
+                    assert_eq!(error.code, *higher_code);
+                    assert_eq!(error.message, "detail");
+                }
+            }
+
+            for combined in [
+                code_tag("GPU_DEVICE_LOST", format!("{higher_tag}detail")),
+                format!("{higher_tag}{}", code_tag("GPU_DEVICE_LOST", "detail")),
+            ] {
+                let error = HostError::classify(combined);
+                assert_eq!(error.code, *higher_code);
+                assert_eq!(error.message, "detail");
+            }
+        }
+
+        let first_code_wins = HostError::classify(format!(
+            "{}GPU_DEVICE_HUNG] {}IO_ERROR] detail",
+            code_tag_open(),
+            code_tag_open()
+        ));
+        assert_eq!(first_code_wins.code, "GPU_DEVICE_HUNG");
+        assert_eq!(first_code_wins.message, "detail");
+
+        let preserved =
+            HostError::classify(code_tag("IO_ERROR", code_tag("GPU_DEVICE_HUNG", "detail")));
+        assert_eq!(preserved.code, "GPU_DEVICE_HUNG");
+        assert_eq!(preserved.message, "detail");
+
+        let unknown_then_known = HostError::classify(format!(
+            "{}UNKNOWN_CODE] {}ENCODE_ERROR] detail",
+            code_tag_open(),
+            code_tag_open()
+        ));
+        assert_eq!(unknown_then_known.code, "ENCODE_ERROR");
+        assert_eq!(unknown_then_known.message, "detail");
+
+        let unknown_only = HostError::classify(format!("{}UNKNOWN_CODE] detail", code_tag_open()));
+        assert_eq!(unknown_only.code, "ALPHA2_ERROR");
+        assert_eq!(unknown_only.message, "detail");
+
+        for code in PROTOCOL_CODES {
+            let error = HostError::classify(code_tag(code, "detail"));
+            assert_eq!(error.code, code);
+            assert_eq!(error.message, "detail");
+        }
+
+        let with_phase_and_evidence = HostError::classify(crate::failure::evidence_tag(
+            "OUT_OF_MEMORY",
+            crate::failure::tag_phase(
+                crate::failure::ExportPhase::Render,
+                Some(7),
+                code_tag("GPU_DEVICE_HUNG", "hung"),
+            ),
+        ));
+        assert_eq!(with_phase_and_evidence.code, "GPU_DEVICE_HUNG");
+        assert_eq!(with_phase_and_evidence.evidence, Some("OUT_OF_MEMORY"));
+        assert_eq!(with_phase_and_evidence.message, "hung");
+
+        let untagged = HostError::classify("GPU_TIMEOUT GPU_DEVICE_LOST plain text".to_owned());
+        assert_eq!(untagged.code, "ALPHA2_ERROR");
+        assert_eq!(untagged.message, "GPU_TIMEOUT GPU_DEVICE_LOST plain text");
+    }
+
+    #[test]
+    fn names_device_fault_includes_timeout_lost_and_hung() {
+        assert!(names_device_fault(&format!("{}wait", gpu_timeout_tag())));
+        assert!(names_device_fault(&code_tag("GPU_DEVICE_LOST", "lost")));
+        assert!(names_device_fault(&code_tag("GPU_DEVICE_HUNG", "hung")));
+        assert!(!names_device_fault(&code_tag("ALPHA2_ERROR", "other")));
+        assert!(!names_device_fault("GPU_DEVICE_HUNG untagged"));
+    }
 }
