@@ -1,7 +1,7 @@
 [package]
 name = "alpha2-python"
 version.workspace = true
-description = "The native module of the alpha2 Python package: project validation, the engine's export policy, etc."
+description = "Native extension module for the alpha2 Python package: validation, compose, edits, and text measurement."
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true

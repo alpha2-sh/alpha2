@@ -1,7 +1,7 @@
 [package]
 name = "alpha2-apple-media"
 version.workspace = true
-description = "Apple media backend for alpha2: video through VideoToolbox and audio through AudioToolbox, behind the host-core decoder and encoder traits."
+description = "Apple VideoToolbox and AudioToolbox media backend implementing alpha2-host-media traits."
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true

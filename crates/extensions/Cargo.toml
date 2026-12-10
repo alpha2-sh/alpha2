@@ -1,7 +1,7 @@
 [package]
 name = "alpha2-extensions"
 version.workspace = true
-description = "Extension providers that supply frames of formats the host decoders do not read: SVG, animated images, Lottie, OpenEXR, image sequences, LaTeX math, PDF pages."
+description = "Extension frame providers for alpha2: SVG, animated images, Lottie, OpenEXR, image sequences, LaTeX, and PDF."
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true

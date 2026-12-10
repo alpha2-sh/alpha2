@@ -2,7 +2,7 @@
   "name": "@alpha2-sh/react",
   "version": "0.11.0",
   "license": "MIT",
-  "description": "A React canvas for the alpha2 browser player.",
+  "description": "React canvas component for the alpha2 media engine browser player.",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/alpha2-sh/alpha2.git",

@@ -1,7 +1,7 @@
 [package]
 name = "alpha2-host-pipeline"
 version.workspace = true
-description = "Engine-coupled host pipeline logic for native alpha2 hosts: decode cursors, audio windows, providers, project audio mixing, extraction, preview audio, and export orchestration."
+description = "Engine-coupled pipeline logic for native alpha2 hosts: decode cursors, providers, audio mixing, extraction, and export."
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true

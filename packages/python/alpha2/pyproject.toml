@@ -4,7 +4,7 @@ build-backend = "maturin"
 
 [project]
 name = "alpha2"
-description = "Python client for the alpha2 video engine: build, validate, and render project documents."
+description = "Python client for the alpha2 media engine: build, validate, and render timeline projects."
 readme = "README.md"
 license = "MIT"
 # build-wheels.sh writes the two notice files; git ignores them.
