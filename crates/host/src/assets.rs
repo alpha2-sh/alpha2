@@ -23,9 +23,9 @@ use alpha2_model::{
 use alpha2_time::MediaTime;
 use sha2::{Digest, Sha256};
 
-use alpha2_host_core::remote::SourceLocation;
-use alpha2_host_core::requests::MediaLocation;
-pub use alpha2_host_core::requests::ProxyRequest;
+use alpha2_host_media::remote::SourceLocation;
+use alpha2_host_protocol::requests::MediaLocation;
+pub use alpha2_host_protocol::requests::ProxyRequest;
 
 use crate::protocol::HostError;
 use crate::remote_media::{Located, RemoteInputs};
@@ -378,9 +378,9 @@ fn provider_original(
     {
         return Ok(Some(offline(path)));
     }
-    let bytes = match alpha2_host_core::providers::read_source(&location, provider) {
+    let bytes = match alpha2_host_pipeline::providers::read_source(&location, provider) {
         Ok(bytes) => bytes,
-        Err(alpha2_host_core::providers::SourceReadError::Remote(error)) => {
+        Err(alpha2_host_pipeline::providers::SourceReadError::Remote(error)) => {
             let url = location
                 .remote()
                 .map_or_else(String::new, |object| object.shown_url().to_owned());
@@ -489,7 +489,7 @@ fn sequence_original(
     hardware: &HardwareVideoDecode,
 ) -> Option<OriginalState> {
     let paths = resolver.sequence_frames(source)?;
-    if let Err(reason) = alpha2_host_core::providers::frame_files(locators, paths) {
+    if let Err(reason) = alpha2_host_pipeline::providers::frame_files(locators, paths) {
         return Some(OriginalState::Unsupported { reason });
     }
     let frames = locators.len();
@@ -748,7 +748,7 @@ pub static INJECT_HASH_CHUNK_DELAY_MS: std::sync::atomic::AtomicU64 =
     std::sync::atomic::AtomicU64::new(0);
 
 fn sha256(location: &SourceLocation) -> Result<String, ProbeFailure> {
-    let failed = |error: std::io::Error| match alpha2_host_core::remote::decode_error(&error) {
+    let failed = |error: std::io::Error| match alpha2_host_media::remote::decode_error(&error) {
         Some(error) => ProbeFailure::of(error),
         None => ProbeFailure::Unsupported(error.to_string()),
     };

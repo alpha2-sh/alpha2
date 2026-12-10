@@ -15,8 +15,8 @@ use crate::{WORKER_RETRY_INTERVAL, error_message};
 use alpha2_engine::{EngineProject, ExportFrameNeeds, Exporter};
 use alpha2_eval::FrameNeed;
 #[cfg(test)]
-pub use alpha2_host_core::cursor::{BackwardRun, MAX_SEQUENTIAL_DECODE_GAP};
-pub use alpha2_host_core::cursor::{
+pub use alpha2_host_pipeline::cursor::{BackwardRun, MAX_SEQUENTIAL_DECODE_GAP};
+pub use alpha2_host_pipeline::cursor::{
     CursorReads, DecodeCursorKey, backward_run, cursor_time, decode_cursor_key, decodes_on,
 };
 use alpha2_media::{CancelToken, DecodeError, DecodeRequest, DecodeRequestKind, SourceId};
@@ -374,7 +374,7 @@ pub struct DecodeWorker {
 
 #[derive(Clone)]
 pub struct DecodeWorkerConfig {
-    pub providers: Arc<alpha2_host_core::providers::ProviderMedia>,
+    pub providers: Arc<alpha2_host_pipeline::providers::ProviderMedia>,
     pub decoding: Arc<crate::recovery::ExportDecoding>,
     pub depth: usize,
     pub byte_budget: crate::memory::ByteBudget,
@@ -411,7 +411,7 @@ impl DecodeWorker {
     /// A source without an uploaded asset, or an OS refusal of the pool thread.
     pub fn spawn(
         project: &Project,
-        assets: &HashMap<String, alpha2_host_core::remote::SourceLocation>,
+        assets: &HashMap<String, alpha2_host_media::remote::SourceLocation>,
         config: &DecodeWorkerConfig,
         cancel: CancelToken,
         failure: PipelineFailure,
@@ -928,9 +928,9 @@ enum NextRead {
 }
 
 pub struct ExportDecodeState {
-    pub providers: Arc<alpha2_host_core::providers::ProviderMedia>,
+    pub providers: Arc<alpha2_host_pipeline::providers::ProviderMedia>,
     pub decoding: Arc<crate::recovery::ExportDecoding>,
-    pub paths: HashMap<SourceId, alpha2_host_core::remote::SourceLocation>,
+    pub paths: HashMap<SourceId, alpha2_host_media::remote::SourceLocation>,
     pub kinds: HashMap<SourceId, MediaKind>,
     /// The color each video source's project declares, which its frames carry.
     pub declared_colors: HashMap<SourceId, alpha2_media::ColorMetadata>,
@@ -998,7 +998,7 @@ pub struct ExportDecodeState {
 /// 1080p at 8-bit 4:2:0, until a window has measured it.
 const DEFAULT_REVERSE_FRAME_BYTES: u64 = 1920 * 1080 * 3 / 2;
 
-pub type ReverseWindow = alpha2_host_core::reverse_window::ReverseWindow<NativeVideoFrame>;
+pub type ReverseWindow = alpha2_host_media::reverse_window::ReverseWindow<NativeVideoFrame>;
 
 fn frame_bytes(frame: &NativeVideoFrame) -> u64 {
     frame.retained_bytes()
@@ -1016,7 +1016,7 @@ impl ExportDecodeState {
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn new(
         project: &Project,
-        assets: &HashMap<String, alpha2_host_core::remote::SourceLocation>,
+        assets: &HashMap<String, alpha2_host_media::remote::SourceLocation>,
     ) -> Result<Self, String> {
         Self::new_with_limits(
             project,
@@ -1029,7 +1029,7 @@ impl ExportDecodeState {
 
     pub fn new_with_limits(
         project: &Project,
-        assets: &HashMap<String, alpha2_host_core::remote::SourceLocation>,
+        assets: &HashMap<String, alpha2_host_media::remote::SourceLocation>,
         decoder_threads: i64,
         max_sessions: usize,
         max_reverse_cache_bytes: u64,
@@ -1056,7 +1056,7 @@ impl ExportDecodeState {
 
     pub fn new_with_limits_and_vulkan(
         project: &Project,
-        assets: &HashMap<String, alpha2_host_core::remote::SourceLocation>,
+        assets: &HashMap<String, alpha2_host_media::remote::SourceLocation>,
         decoder_threads: i64,
         max_sessions: usize,
         max_reverse_cache_bytes: u64,
@@ -1095,7 +1095,7 @@ impl ExportDecodeState {
             paths.insert(source.id.clone(), path.clone());
         }
         Ok(Self {
-            providers: alpha2_host_core::providers::ProviderMedia::none(),
+            providers: alpha2_host_pipeline::providers::ProviderMedia::none(),
             decoding: Arc::default(),
             paths,
             kinds,
@@ -1412,7 +1412,7 @@ impl ExportDecodeState {
     fn hardware_session(
         &self,
         source: &SourceId,
-        path: &alpha2_host_core::remote::SourceLocation,
+        path: &alpha2_host_media::remote::SourceLocation,
         decoder: NativeExportDecoder,
     ) -> Result<NativeExportDecoder, String> {
         if self.hardware_required && decoder.decodes_alpha_stream() {
@@ -1436,7 +1436,7 @@ impl ExportDecodeState {
     fn open_software(
         &self,
         source: &SourceId,
-        path: &alpha2_host_core::remote::SourceLocation,
+        path: &alpha2_host_media::remote::SourceLocation,
     ) -> Result<NativeExportDecoder, String> {
         let decoder = NativeExportDecoder::open_with_threads(path, self.decoder_threads)
             .map_err(error_message)?

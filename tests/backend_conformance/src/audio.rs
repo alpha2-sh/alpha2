@@ -214,7 +214,7 @@ pub fn audio_whole_source_meets_the_provider_contract(backend: &dyn Backend) -> 
     };
     let whole = whole_audio(&mut *decoder)?;
     let source = SourceId::new("surround").expect("id");
-    let mut sources = alpha2_host_core::DecodedAudioSources::new();
+    let mut sources = alpha2_host_media::DecodedAudioSources::new();
     sources.insert(source.clone(), whole);
     alpha2_provider_contract::check_audio_provider(&mut sources, &source, &contract, |_, _| {});
     Ok(())

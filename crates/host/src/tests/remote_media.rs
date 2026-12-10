@@ -449,7 +449,9 @@ fn a_busy_server_is_media_busy_with_its_delay() {
 
 #[test]
 fn shared_transport_refuses_301_to_disallowed_origin_on_repeated_reads() {
-    use alpha2_host_core::remote::{RangeRequest, RangeTransport, RefusalPolicy, TransportFailure};
+    use alpha2_host_media::remote::{
+        RangeRequest, RangeTransport, RefusalPolicy, TransportFailure,
+    };
 
     let (elsewhere, _) = serving(wav(1));
     let target = elsewhere.url(&format!("/tone.wav?{SECRET}"));

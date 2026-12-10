@@ -46,7 +46,7 @@ use alpha2_engine::{
     FramesWithText, QualityProfile, TextTextures,
 };
 use alpha2_gpu::CapabilityTier;
-use alpha2_host_core::remote::SourceLocation;
+use alpha2_host_media::remote::SourceLocation;
 use alpha2_media::{CancelToken, EncodeEvent};
 use alpha2_model::{MediaFingerprint, MediaKind, Project};
 use alpha2_native::{
@@ -137,7 +137,7 @@ pub struct Host {
     /// Behind a lock because export stages borrow the host from several threads; only the render
     /// loop takes it.
     pub texts: std::sync::Mutex<TextTextures>,
-    pub provider_files: alpha2_host_core::providers::ProviderFiles,
+    pub provider_files: alpha2_host_pipeline::providers::ProviderFiles,
     /// The current request's remote sources, read until it ends.
     pub remote: Option<crate::remote_media::RemoteInputs>,
     /// As the current export's conform probed them; `None` when not conformed here, so the decode
@@ -151,7 +151,7 @@ pub struct Host {
     pub failure: crate::failure::FailureContext,
     pub memory: crate::memory::MemoryPolicy,
     /// What the response to the current request carries besides its header.
-    pub reply_attachments: Vec<alpha2_host_core::host_frames::Attachment>,
+    pub reply_attachments: Vec<alpha2_host_protocol::host_frames::Attachment>,
     /// The current request's result-cache scope, new at each [`Self::begin_request`].
     pub(crate) cache_scope: u64,
 }
@@ -183,7 +183,7 @@ impl Drop for Host {
 
 struct ExportRequestFacts<'a> {
     project: &'a str,
-    assets: &'a HashMap<String, alpha2_host_core::requests::MediaLocation>,
+    assets: &'a HashMap<String, alpha2_host_protocol::requests::MediaLocation>,
     start_ticks: i64,
     end_ticks: i64,
     frame_rate: RateRequest,
@@ -264,7 +264,7 @@ impl Host {
             runtime_effects: HashMap::new(),
             held: Vec::new(),
             texts: std::sync::Mutex::new(TextTextures::new()),
-            provider_files: alpha2_host_core::providers::ProviderFiles::default(),
+            provider_files: alpha2_host_pipeline::providers::ProviderFiles::default(),
             remote: None,
             conformed_video_frames: None,
             largest_video_frames: std::sync::Mutex::new(None),
@@ -914,7 +914,7 @@ impl Host {
         } else {
             0
         };
-        let provider_files = alpha2_host_core::providers::ProviderFiles {
+        let provider_files = alpha2_host_pipeline::providers::ProviderFiles {
             originals: resolved.paths.clone(),
             frames: inputs.frames.clone(),
             fonts: Vec::new(),
@@ -1009,18 +1009,18 @@ impl Host {
     pub(crate) fn extract_media(
         &mut self,
         project: &str,
-        assets: &HashMap<String, alpha2_host_core::requests::MediaLocation>,
+        assets: &HashMap<String, alpha2_host_protocol::requests::MediaLocation>,
         proxies: &HashMap<String, Vec<ProxyRequest>>,
         frames: &HashMap<String, Vec<Option<PathBuf>>>,
-        resources: &HashMap<String, HashMap<String, alpha2_host_core::requests::MediaLocation>>,
+        resources: &HashMap<String, HashMap<String, alpha2_host_protocol::requests::MediaLocation>>,
         effect_assets: &HashMap<String, PathBuf>,
         font_files: &[PathBuf],
         media: crate::protocol::ExportMedia,
         source: Option<&alpha2_media::SourceId>,
-        remote_content_hash: alpha2_host_core::requests::RemoteContentHash,
+        remote_content_hash: alpha2_host_protocol::requests::RemoteContentHash,
     ) -> Result<
         (
-            HashMap<String, alpha2_host_core::remote::SourceLocation>,
+            HashMap<String, alpha2_host_media::remote::SourceLocation>,
             Option<MediaFingerprint>,
         ),
         HostError,
@@ -1088,8 +1088,8 @@ impl Host {
         &mut self,
         request: crate::render_cache::RenderCacheRequest,
         project: &str,
-        assets: &HashMap<String, alpha2_host_core::remote::SourceLocation>,
-        providers: &alpha2_host_core::providers::ProviderFiles,
+        assets: &HashMap<String, alpha2_host_media::remote::SourceLocation>,
+        providers: &alpha2_host_pipeline::providers::ProviderFiles,
         effect_assets: &HashMap<String, PathBuf>,
         font_files: &[PathBuf],
         effects: &[EffectRequest],
@@ -1116,17 +1116,17 @@ impl Host {
     /// Each resource's location: a file, or a remote object probed now.
     fn resource_locations(
         &self,
-        resources: &HashMap<String, HashMap<String, alpha2_host_core::requests::MediaLocation>>,
+        resources: &HashMap<String, HashMap<String, alpha2_host_protocol::requests::MediaLocation>>,
     ) -> Result<HashMap<String, HashMap<String, SourceLocation>>, HostError> {
         let mut located = HashMap::new();
         for (id, locators) in resources {
             let mut files = HashMap::new();
             for (locator, location) in locators {
                 let source = match location {
-                    alpha2_host_core::requests::MediaLocation::Path(path) => {
+                    alpha2_host_protocol::requests::MediaLocation::Path(path) => {
                         SourceLocation::File(path.clone())
                     }
-                    alpha2_host_core::requests::MediaLocation::Url(url) => {
+                    alpha2_host_protocol::requests::MediaLocation::Url(url) => {
                         let remote = self.remote.as_ref().ok_or_else(|| {
                             HostError::new(
                                 "INTERNAL",
@@ -1146,7 +1146,7 @@ impl Host {
     fn conform_export(
         &self,
         project: &str,
-        assets: &HashMap<String, alpha2_host_core::requests::MediaLocation>,
+        assets: &HashMap<String, alpha2_host_protocol::requests::MediaLocation>,
         proxies: &HashMap<String, Vec<ProxyRequest>>,
         frames: &HashMap<String, Vec<Option<PathBuf>>>,
         media: crate::protocol::ExportMedia,
@@ -1190,7 +1190,7 @@ impl Host {
     pub(crate) fn admit_render(
         &self,
         project: &Project,
-        assets: &HashMap<String, alpha2_host_core::remote::SourceLocation>,
+        assets: &HashMap<String, alpha2_host_media::remote::SourceLocation>,
         (size, pixels): (RenderSize, alpha2_media::PixelLayout),
         range: TimeRange,
     ) -> Result<(), String> {
@@ -1200,7 +1200,7 @@ impl Host {
             .largest_video_frames
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(largest);
-        let videos = alpha2_host_core::cursor::visual_decode_reads(project, range).decoder_peak;
+        let videos = alpha2_host_pipeline::cursor::visual_decode_reads(project, range).decoder_peak;
         // The threads a software session runs once fitted to its budget.
         let mut threads =
             alpha2_native::codec_thread_allocation(alpha2_native::CodecThreadRequest {
@@ -1546,8 +1546,8 @@ impl Host {
     fn render_cache_identity(
         &self,
         project: &str,
-        assets: &HashMap<String, alpha2_host_core::remote::SourceLocation>,
-        providers: &alpha2_host_core::providers::ProviderFiles,
+        assets: &HashMap<String, alpha2_host_media::remote::SourceLocation>,
+        providers: &alpha2_host_pipeline::providers::ProviderFiles,
         effect_assets: &HashMap<String, PathBuf>,
         font_files: &[PathBuf],
         effects: &[EffectRequest],
@@ -1920,9 +1920,9 @@ impl Host {
     fn render_stems(
         &self,
         project: &str,
-        assets: &HashMap<String, alpha2_host_core::remote::SourceLocation>,
+        assets: &HashMap<String, alpha2_host_media::remote::SourceLocation>,
         (start_ticks, end_ticks, frame_rate): (i64, i64, RateRequest),
-        stems: Vec<alpha2_host_core::requests::StemRequest>,
+        stems: Vec<alpha2_host_protocol::requests::StemRequest>,
         audio_quality: AudioQualityRequest,
         existing: ExistingOutput,
         cancel: &CancelToken,
@@ -1966,7 +1966,7 @@ impl Host {
     pub fn export(
         &mut self,
         project: &str,
-        assets: &HashMap<String, alpha2_host_core::remote::SourceLocation>,
+        assets: &HashMap<String, alpha2_host_media::remote::SourceLocation>,
         effect_assets: &HashMap<String, PathBuf>,
         effects: Vec<EffectRequest>,
         start_ticks: i64,
@@ -2038,7 +2038,7 @@ impl Host {
     fn export_once(
         &mut self,
         project: &str,
-        assets: &HashMap<String, alpha2_host_core::remote::SourceLocation>,
+        assets: &HashMap<String, alpha2_host_media::remote::SourceLocation>,
         effect_assets: &HashMap<String, PathBuf>,
         effects: Vec<EffectRequest>,
         start_ticks: i64,
@@ -3728,7 +3728,7 @@ thread_local! {
 /// missing size only costs that session the minimum worker count.
 pub(crate) fn max_video_source_frames(
     project: &Project,
-    assets: &HashMap<String, alpha2_host_core::remote::SourceLocation>,
+    assets: &HashMap<String, alpha2_host_media::remote::SourceLocation>,
     conformed: Option<&HashMap<String, crate::assets::VideoFrameSize>>,
 ) -> crate::assets::VideoFrameSize {
     project
@@ -3799,7 +3799,7 @@ pub(crate) fn normalize_export_audio(
     renderer: &mut AudioRenderer,
     snapshot: &EngineProject,
     project: &alpha2_model::Project,
-    assets: &HashMap<String, alpha2_host_core::remote::SourceLocation>,
+    assets: &HashMap<String, alpha2_host_media::remote::SourceLocation>,
     start_sample: i64,
     frames: usize,
     request: LoudnessRequest,
@@ -4034,7 +4034,7 @@ struct PreparedRequest {
     resolved: ResolvedMedia,
     selections: serde_json::Map<String, Value>,
     released: u64,
-    provider_files: alpha2_host_core::providers::ProviderFiles,
+    provider_files: alpha2_host_pipeline::providers::ProviderFiles,
 }
 
 const fn existing_output(overwrite: bool) -> ExistingOutput {
@@ -4128,7 +4128,7 @@ fn conform_answer(
     let remote = crate::remote_media::RemoteInputs::for_request(
         &assets,
         &HashMap::new(),
-        alpha2_host_core::remote::DEFAULT_CACHE_BYTES,
+        alpha2_host_media::remote::DEFAULT_CACHE_BYTES,
         remote_content_hash,
     )?;
     let resolved = request_media(
@@ -4164,7 +4164,7 @@ pub fn conform_hardware(policy: VideoDecodePolicy) -> HardwareVideoDecode {
 )]
 pub(crate) fn request_media(
     project: &str,
-    assets: &HashMap<String, alpha2_host_core::requests::MediaLocation>,
+    assets: &HashMap<String, alpha2_host_protocol::requests::MediaLocation>,
     proxies: &HashMap<String, Vec<ProxyRequest>>,
     frames: &HashMap<String, Vec<Option<PathBuf>>>,
     purpose: MediaPurpose,

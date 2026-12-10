@@ -134,16 +134,16 @@ fn in_process_of(video: &str, input: &Value) -> Vec<alpha2_model::DataSet> {
     );
     let renderer = alpha2_render::CpuRenderer::new(1);
     let decoder = alpha2_native::NativeDecoder::open(corpus(video)).expect("decoder");
-    let reader = alpha2_host_core::extract::VideoReader::new(
+    let reader = alpha2_host_pipeline::extract::VideoReader::new(
         decoder,
         SourceId::new("v").expect("id"),
         alpha2_media::CancelToken::default(),
     );
-    let mut supplier = alpha2_host_core::extract::ReaderSupplier::<
+    let mut supplier = alpha2_host_pipeline::extract::ReaderSupplier::<
         _,
         alpha2_native::NativeAudioDecoder,
     >::new(&renderer, Some(reader), None);
-    alpha2_host_core::extract::run(&project, request, &mut extractor, &mut supplier, None)
+    alpha2_host_pipeline::extract::run(&project, request, &mut extractor, &mut supplier, None)
         .expect("run")
 }
 
@@ -437,9 +437,9 @@ fn export_mix_from_zero(project: &Value, assets: &Value, frames: usize) -> Stere
     .expect("sources");
     let snapshot = alpha2_engine::EngineProject::new(project).expect("snapshot");
     let mut mix = StereoMix::default();
-    alpha2_host_core::render_project_audio(
+    alpha2_host_pipeline::render_project_audio(
         &snapshot,
-        &alpha2_host_core::ProjectAudioRequest {
+        &alpha2_host_pipeline::ProjectAudioRequest {
             channels: 2,
             start_sample: 0,
             total_frames: frames,

@@ -11,7 +11,7 @@ use alpha2_engine::extract::{
     AudioInput, Delivery, Direction, Emit, ExtractRequest, ExtractSession, FramePlace, Need,
     SessionError, Step, SuppliedAudio, SuppliedFrame, Supplier, VideoInput,
 };
-use alpha2_host_core::host_frames::Attachment;
+use alpha2_host_protocol::host_frames::Attachment;
 use alpha2_media::CancelToken;
 use alpha2_model::{MediaFingerprint, Project};
 use alpha2_time::MediaTime;
@@ -22,7 +22,7 @@ use crate::HostError;
 use crate::PROTOCOL_VERSION;
 use crate::host::Host;
 use crate::serve_io::Responder;
-pub use alpha2_host_core::requests::{ExtractHostRequest, PluginRequest};
+pub use alpha2_host_protocol::requests::{ExtractHostRequest, PluginRequest};
 
 /// How long a client may take to acknowledge a `pass`, `video` or `audio` step by default.
 pub const DEFAULT_STEP_TIMEOUT: Duration = Duration::from_secs(60);
@@ -44,8 +44,8 @@ impl ExtractOptions {
     /// The flags' defaults.
     pub const DEFAULT: Self = Self {
         step_timeout: Some(DEFAULT_STEP_TIMEOUT),
-        plugin_memory_bytes: alpha2_host_core::plugins::DEFAULT_MEMORY_BYTES,
-        plugin_call_deadline: alpha2_host_core::plugins::DEFAULT_CALL_DEADLINE,
+        plugin_memory_bytes: alpha2_host_plugins::DEFAULT_MEMORY_BYTES,
+        plugin_call_deadline: alpha2_host_plugins::DEFAULT_CALL_DEADLINE,
         plugins: &crate::plugin_policy::DEFAULT_POLICY,
     };
 }
@@ -404,7 +404,7 @@ fn run_client(
 }
 
 struct HostSupplier<'a> {
-    reader: alpha2_host_core::extract::ReaderSupplier<
+    reader: alpha2_host_pipeline::extract::ReaderSupplier<
         'a,
         alpha2_native::NativeDecoder,
         alpha2_native::NativeAudioDecoder,
@@ -414,20 +414,20 @@ struct HostSupplier<'a> {
 }
 
 type TimelineAudio =
-    alpha2_host_core::timeline_audio::TimelineAudioSupplier<crate::audio::WindowedAudioSources>;
+    alpha2_host_pipeline::timeline_audio::TimelineAudioSupplier<crate::audio::WindowedAudioSources>;
 
-fn timeline_audio_failure(error: alpha2_host_core::OfflineAudioError) -> String {
-    use alpha2_host_core::OfflineAudioError;
-    use alpha2_host_core::audio_windows::AudioWindowError;
+fn timeline_audio_failure(error: alpha2_host_pipeline::ProjectAudioError) -> String {
+    use alpha2_host_pipeline::ProjectAudioError;
+    use alpha2_host_pipeline::audio_windows::AudioWindowError;
     match error {
-        OfflineAudioError::Sources(error) => match error.downcast::<AudioWindowError>() {
+        ProjectAudioError::Sources(error) => match error.downcast::<AudioWindowError>() {
             Ok(error) => crate::audio::window_error_message(*error),
             Err(error) => error.to_string(),
         },
-        OfflineAudioError::MissingSources(sources) => crate::protocol::missing_input(format!(
+        ProjectAudioError::MissingSources(sources) => crate::protocol::missing_input(format!(
             "the timeline's audio mix is missing sources: {sources:?}"
         )),
-        OfflineAudioError::Engine(error) => crate::error_message(error),
+        ProjectAudioError::Engine(error) => crate::error_message(error),
         other => other.to_string(),
     }
 }
@@ -436,7 +436,7 @@ fn timeline_audio_failure(error: alpha2_host_core::OfflineAudioError) -> String 
 struct TimelineFrames<'a> {
     host: &'a mut Host,
     project: String,
-    assets: HashMap<String, alpha2_host_core::remote::SourceLocation>,
+    assets: HashMap<String, alpha2_host_media::remote::SourceLocation>,
     effect_assets: HashMap<String, PathBuf>,
     effects: Vec<crate::protocol::EffectRequest>,
     canvas: (u32, u32),
@@ -619,7 +619,7 @@ pub fn handle(
             })?;
             let decoder = alpha2_native::NativeDecoder::open(&path)
                 .map_err(|error| HostError::classify(error.to_string()))?;
-            Some(alpha2_host_core::extract::VideoReader::new(
+            Some(alpha2_host_pipeline::extract::VideoReader::new(
                 decoder,
                 id.clone(),
                 (*cancel).clone(),
@@ -635,7 +635,7 @@ pub fn handle(
             let decoder =
                 alpha2_native::NativeAudioDecoder::open_stream(&path, rate, request.input.stream)
                     .map_err(|error| HostError::classify(error.to_string()))?;
-            Some(alpha2_host_core::extract::AudioReader::new(
+            Some(alpha2_host_pipeline::extract::AudioReader::new(
                 decoder,
                 id.clone(),
                 rate,
@@ -679,7 +679,7 @@ pub fn handle(
         canvas,
     });
     let mut supplier = HostSupplier {
-        reader: alpha2_host_core::extract::ReaderSupplier::new(&renderer, video, audio),
+        reader: alpha2_host_pipeline::extract::ReaderSupplier::new(&renderer, video, audio),
         timeline,
         timeline_audio,
     };
@@ -722,8 +722,8 @@ pub fn handle(
     }))
 }
 
-fn plugin_error(error: alpha2_host_core::plugins::PluginError) -> HostError {
-    if error.code == alpha2_host_core::plugins::CANCELLED {
+fn plugin_error(error: alpha2_host_plugins::PluginError) -> HostError {
+    if error.code == alpha2_host_plugins::CANCELLED {
         return HostError::new(error.code, crate::protocol::cancelled(error.message));
     }
     let mut host = HostError::new(error.code, error.message);
@@ -732,7 +732,7 @@ fn plugin_error(error: alpha2_host_core::plugins::PluginError) -> HostError {
 }
 
 /// Whether `error` is a refusal by the resource root the operator set.
-fn resource_root_refusal(error: &alpha2_host_core::plugins::PluginError) -> bool {
+fn resource_root_refusal(error: &alpha2_host_plugins::PluginError) -> bool {
     error
         .details
         .as_ref()
@@ -748,8 +748,8 @@ fn load_plugin(
     request: &ExtractRequest,
     options: ExtractOptions,
     cancel: &CancelToken,
-) -> Result<alpha2_host_core::plugins::PluginExtractor, HostError> {
-    use alpha2_host_core::plugins;
+) -> Result<alpha2_host_plugins::PluginExtractor, HostError> {
+    use alpha2_host_plugins as plugins;
     let operator = options.plugins;
     operator.allows_plugins().map_err(plugin_error)?;
     if let Some((slot, path)) = plugin.supplied.iter().find(|(_, path)| !path.is_absolute()) {
@@ -845,7 +845,7 @@ fn run_plugin(
     };
     let failed = |error: ExtractorError| {
         let mut failure = match error.code {
-            Some(code @ alpha2_host_core::plugins::CANCELLED) => {
+            Some(code @ alpha2_host_plugins::CANCELLED) => {
                 HostError::new(code, crate::protocol::cancelled(error.message))
             }
             Some(code) => HostError::new(code, error.message),

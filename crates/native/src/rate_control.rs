@@ -4,7 +4,7 @@
 //! spelling (`h264_vulkan` takes `rc_mode`, NVENC `rc`, `MediaFoundation` `rate_control`), and
 //! every spelling lives here so the software and GPU-resident sinks agree.
 
-pub(crate) use alpha2_host_core::rate_control::{
+pub(crate) use alpha2_host_media::rate_control::{
     AppliedRateControl, RateControlMechanism, videotoolbox_quality,
 };
 use alpha2_media::{BitrateMode, VideoRateControl};

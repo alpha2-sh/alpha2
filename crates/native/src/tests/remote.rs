@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-use alpha2_host_core::remote::{
+use alpha2_host_media::remote::{
     MIN_CACHE_BYTES, RangeRequest, RangeResponse, RangeTransport, RemoteSession, ResponseHeaders,
     SourceLocation, TransportFailure,
 };

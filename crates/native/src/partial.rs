@@ -1,5 +1,5 @@
 //! The host-core transactional output, opened for an `FFmpeg` muxer.
-pub(crate) use alpha2_host_core::partial::*;
+pub(crate) use alpha2_host_media::partial::*;
 
 use alpha2_ffmpeg_bridge::{CreateOutputError, OutputFile};
 use alpha2_media::{Container, EncodeError};

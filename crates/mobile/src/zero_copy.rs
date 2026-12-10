@@ -11,8 +11,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use alpha2_gpu::GpuContext;
-use alpha2_host_core::export::{EncoderTargets, SurfaceImport};
-use alpha2_host_core::video_stream::VideoBackends;
+use alpha2_host_media::video_stream::VideoBackends;
+use alpha2_host_pipeline::export::{EncoderTargets, SurfaceImport};
 
 /// What a renderer whose device imports decoder surfaces decodes and imports with. Made with the
 /// renderer's own device, which the import requires.
@@ -88,8 +88,8 @@ mod android {
 
     use alpha2_android_media::{AndroidSurface, AndroidVideo, VideoOutput};
     use alpha2_gpu::GpuContext;
-    use alpha2_host_core::export::{GpuSource, SurfaceImport, prepare_gpu_planes};
-    use alpha2_host_core::video_stream::{FrameFacts, SurfaceLease};
+    use alpha2_host_media::video_stream::{FrameFacts, SurfaceLease};
+    use alpha2_host_pipeline::export::{GpuSource, SurfaceImport, prepare_gpu_planes};
     use alpha2_media::YuvFormat;
     use alpha2_native_gpu::{AhbImporter, AhbPlanes, NativePlaneLayout};
     use alpha2_render::{ColorPolicy, ExternalTextureLease, GpuVideoPlanes, RenderSize, Renderer};
@@ -216,11 +216,11 @@ mod apple {
 
     use alpha2_apple_media::{AppleSurface, AppleVideo, VideoOutput};
     use alpha2_gpu::GpuContext;
-    use alpha2_host_core::encode::LentBuffer;
-    use alpha2_host_core::export::{
+    use alpha2_host_media::encode::LentBuffer;
+    use alpha2_host_media::video_stream::{BackendImage, FrameFacts, StreamFrame, SurfaceLease};
+    use alpha2_host_pipeline::export::{
         EncoderTargets, GpuSource, LentPlanes, SurfaceImport, prepare_gpu, prepare_gpu_planes,
     };
-    use alpha2_host_core::video_stream::{BackendImage, FrameFacts, StreamFrame, SurfaceLease};
     use alpha2_media::YuvFormat;
     use alpha2_native_gpu::{
         MetalEncoderPlanes, MetalImportLease, NativePlaneLayout, SharedMetalContext,
@@ -493,10 +493,10 @@ mod apple {
 
         use alpha2_apple_media::AppleVideoEncoders;
         use alpha2_gpu::GpuContext;
-        use alpha2_host_core::encode::{
+        use alpha2_host_media::encode::{
             Lend, LentBuffer, VideoEncodeBackend, VideoEncodeConfig, VideoEncoders,
         };
-        use alpha2_host_core::export::EncoderTargets;
+        use alpha2_host_pipeline::export::EncoderTargets;
         use alpha2_media::{BitrateMode, ColorMetadata, PixelLayout, VideoRateControl};
         use alpha2_native_gpu::SharedMetalContext;
         use alpha2_render::RenderSize;

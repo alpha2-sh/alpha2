@@ -11,7 +11,7 @@ use crate::protocol::{
 };
 use crate::{PROTOCOL_VERSION, create_host_with, write_stdout};
 use alpha2_assets::MediaPurpose;
-use alpha2_host_core::requests::StemRequest;
+use alpha2_host_protocol::requests::StemRequest;
 use alpha2_media::{Container, ExportAudioCodec, VideoCodec};
 use serde_json::{Value, json};
 
@@ -23,10 +23,10 @@ pub fn usage() -> String {
 #[expect(clippy::struct_excessive_bools, reason = "one per flag")]
 pub struct ExportCliOptions {
     pub project: Option<PathBuf>,
-    pub assets: HashMap<String, alpha2_host_core::requests::MediaLocation>,
+    pub assets: HashMap<String, alpha2_host_protocol::requests::MediaLocation>,
     pub proxies: HashMap<String, Vec<ProxyRequest>>,
     pub frames: HashMap<String, Vec<Option<PathBuf>>>,
-    pub resources: HashMap<String, HashMap<String, alpha2_host_core::requests::MediaLocation>>,
+    pub resources: HashMap<String, HashMap<String, alpha2_host_protocol::requests::MediaLocation>>,
     pub media: ExportMedia,
     /// `None` for `export_original`.
     pub purpose: Option<MediaPurpose>,
@@ -59,7 +59,7 @@ pub struct ExportCliOptions {
     pub render_cache: Option<PathBuf>,
     pub render_cache_quota: Option<u64>,
     pub render_cache_backlog: Option<crate::render_cache::Backlog>,
-    pub remote_content_hash: alpha2_host_core::requests::RemoteContentHash,
+    pub remote_content_hash: alpha2_host_protocol::requests::RemoteContentHash,
 }
 
 /// Exits unsuccessfully when something blocks, so a script can check media before it exports.
@@ -75,7 +75,7 @@ pub fn conform_cli(args: Vec<String>) -> Result<(), HostError> {
     let remote = crate::remote_media::RemoteInputs::for_request(
         &options.assets,
         &options.resources,
-        alpha2_host_core::remote::DEFAULT_CACHE_BYTES,
+        alpha2_host_media::remote::DEFAULT_CACHE_BYTES,
         options.remote_content_hash,
     )?;
     let media = RequestMedia {
@@ -279,7 +279,7 @@ fn render_cache_request(
     match (directory, quota, backlog) {
         (Some(directory), quota, backlog) => crate::render_cache::RenderCacheRequest::new(
             directory,
-            quota.unwrap_or(alpha2_host_core::requests::DEFAULT_RENDER_CACHE_QUOTA_BYTES),
+            quota.unwrap_or(alpha2_host_protocol::requests::DEFAULT_RENDER_CACHE_QUOTA_BYTES),
             backlog.unwrap_or_default(),
         )
         .map(Some)
@@ -310,8 +310,8 @@ pub fn parse_export_args(args: Vec<String>) -> Result<ExportCliOptions, HostErro
             "--project" => options.project = Some(PathBuf::from(value(&mut args)?)),
             "--remote-content-hash" => {
                 options.remote_content_hash = match value(&mut args)?.as_str() {
-                    "skip" => alpha2_host_core::requests::RemoteContentHash::Skip,
-                    "verify" => alpha2_host_core::requests::RemoteContentHash::Verify,
+                    "skip" => alpha2_host_protocol::requests::RemoteContentHash::Skip,
+                    "verify" => alpha2_host_protocol::requests::RemoteContentHash::Verify,
                     other => {
                         return Err(HostError::invalid_input(format!(
                             "--remote-content-hash takes skip or verify, got {other}"
@@ -329,7 +329,7 @@ pub fn parse_export_args(args: Vec<String>) -> Result<ExportCliOptions, HostErro
                         "--asset must be <source-id>=<path>",
                     ));
                 }
-                let location = alpha2_host_core::requests::MediaLocation::parse(path)
+                let location = alpha2_host_protocol::requests::MediaLocation::parse(path)
                     .map_err(HostError::invalid_input)?;
                 options.assets.insert(id.to_owned(), location);
             }
@@ -359,7 +359,7 @@ pub fn parse_export_args(args: Vec<String>) -> Result<ExportCliOptions, HostErro
                 }
                 options.resources.entry(id).or_default().insert(
                     locator,
-                    alpha2_host_core::requests::MediaLocation::parse(&path)
+                    alpha2_host_protocol::requests::MediaLocation::parse(&path)
                         .map_err(HostError::invalid_input)?,
                 );
             }

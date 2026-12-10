@@ -82,7 +82,7 @@ impl Drop for HardwareOpen<'_> {
 /// source are idle, work of their own beats.
 pub struct ProviderHeartbeat<'a>(pub &'a Arc<WorkerHeartbeat>);
 
-impl alpha2_host_core::providers::ProviderWatch for ProviderHeartbeat<'_> {
+impl alpha2_host_pipeline::providers::ProviderWatch for ProviderHeartbeat<'_> {
     type Waiting = HeartbeatIdle;
 
     fn waiting(&self) -> HeartbeatIdle {
@@ -665,7 +665,7 @@ pub fn watch_request(
     let work = watch.heartbeat.begin_work();
     request_watches().push(Arc::clone(&watch));
     CURRENT_REQUEST.with(|current| current.replace(Some(Arc::clone(&watch))));
-    let core = alpha2_host_core::request_watch::watch_request(beat_request);
+    let core = alpha2_host_media::request_watch::watch_request(beat_request);
     let bands = {
         let heartbeat = Arc::clone(&watch.heartbeat);
         alpha2_render::report_band_progress(Arc::new(move || heartbeat.progressed()))
@@ -681,7 +681,7 @@ pub fn watch_request(
 pub struct RequestWatchGuard {
     watch: Arc<RequestWatch>,
     _work: HeartbeatWork,
-    _core: alpha2_host_core::request_watch::RequestWatchGuard,
+    _core: alpha2_host_media::request_watch::RequestWatchGuard,
     _bands: alpha2_render::BandProgress,
 }
 

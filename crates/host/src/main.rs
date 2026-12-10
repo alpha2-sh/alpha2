@@ -3,7 +3,7 @@
 //! # Process protocol v2
 //!
 //! `alpha2-host serve` exchanges frames over stdin and stdout, each a JSON header and binary
-//! attachments ([`alpha2_host_core::host_frames`]); the headers it writes are ASCII, with other
+//! attachments ([`alpha2_host_protocol::host_frames`]); the headers it writes are ASCII, with other
 //! characters escaped as `\uXXXX`. Every header contains `protocolVersion: 2`. `serve` owns stdout
 //! and writes the frames' magic, then its `ready` state, before reading input; a client may treat
 //! their absence within a bound as a start failure. The host reports
@@ -114,12 +114,12 @@ use crate::lifecycle::{DrainReason, Lifecycle, ServeOptions};
 use crate::protocol::{HostError, operation_from_header, parse_request, request_id_from_header};
 use crate::serve_io::{InputFrame, Requests, Responder};
 use alpha2_gpu::GpuDiagnostic;
-use alpha2_host_core::host_frames::Attachment;
+use alpha2_host_protocol::host_frames::Attachment;
 use alpha2_native::ffmpeg_runtime_identity;
 use alpha2_render::Renderer;
 use serde_json::{Value, json};
 
-use alpha2_host_core::requests::PROTOCOL_VERSION;
+use alpha2_host_protocol::requests::PROTOCOL_VERSION;
 const GPU_INIT_EXIT_CODE: u8 = 70;
 const DEFAULT_EXPORT_IN_FLIGHT_BYTES: u64 = 256 * 1024 * 1024;
 const DEFAULT_IN_FLIGHT_VIDEO_FRAMES: usize = 2;
@@ -305,7 +305,7 @@ fn run(host: &mut Option<Host>) -> Result<(), HostError> {
         }
         Some("export") => export_cli(args.collect(), host),
         Some("conform") => conform_cli(args.collect()),
-        Some(crate::plugin_policy::PLUGIN_WORKER) => alpha2_host_core::plugins::worker::main(),
+        Some(crate::plugin_policy::PLUGIN_WORKER) => alpha2_host_plugins::worker::main(),
         #[cfg(all(target_os = "linux", feature = "hwencode"))]
         Some("probe-gpu-encode") => probe_gpu_encode(args.collect()),
         #[cfg(all(target_os = "macos", feature = "hwencode"))]

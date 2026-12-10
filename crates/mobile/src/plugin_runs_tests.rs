@@ -69,7 +69,7 @@ fn packed(name: &str) -> Option<Packed> {
             .join("manifest.json");
         return match std::fs::read(&manifest) {
             Ok(bytes) => Some(Packed {
-                sha256: alpha2_host_core::plugins::sha256_hex(&bytes),
+                sha256: alpha2_host_plugins::sha256_hex(&bytes),
                 manifest,
                 made_here: None,
             }),

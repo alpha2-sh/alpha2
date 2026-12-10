@@ -31,11 +31,11 @@ use alpha2_engine::extract::{
     ExtractorError, InputSpec, Need, PassInfo, RunContext, SuppliedAudio, SuppliedFrame, Supplier,
     VideoInput, client_context_json, delivered_size, emit_from_json,
 };
-use alpha2_host_core::audio_stream::{AudioBackends, AudioStream, PcmOnly, WithPcm};
-use alpha2_host_core::audio_windows::WindowedAudioSources;
-use alpha2_host_core::extract::{AudioReader, ReaderSupplier, RunError, VideoReader, run};
-use alpha2_host_core::timeline_audio::TimelineAudioSupplier;
-use alpha2_host_core::video_stream::{DecodePreference, StreamOptions, VideoStream};
+use alpha2_host_media::audio_stream::{AudioBackends, AudioStream, PcmOnly, WithPcm};
+use alpha2_host_media::video_stream::{DecodePreference, StreamOptions, VideoStream};
+use alpha2_host_pipeline::audio_windows::WindowedAudioSources;
+use alpha2_host_pipeline::extract::{AudioReader, ReaderSupplier, RunError, VideoReader, run};
+use alpha2_host_pipeline::timeline_audio::TimelineAudioSupplier;
 use alpha2_media::{CancelToken, SourceId};
 use alpha2_model::{MediaFingerprint, Project};
 use alpha2_render::CpuRenderer;
@@ -308,7 +308,7 @@ impl TimelineFrames {
                             pts: time,
                             width: size.width,
                             height: size.height,
-                            rgba: alpha2_host_core::tools::unpremultiplied(pixels),
+                            rgba: alpha2_host_media::tools::unpremultiplied(pixels),
                         };
                         deliver.send(Ok(frame)).map_err(|_| Alpha2Error::Aborted)
                     })
@@ -319,7 +319,7 @@ impl TimelineFrames {
                         code: "INTERNAL".into(),
                         reason: format!(
                             "the timeline renderer panicked: {}",
-                            alpha2_host_core::panic_text(&*payload)
+                            alpha2_host_media::panic_text(&*payload)
                         ),
                     })
                 });
@@ -407,8 +407,8 @@ impl TimelineAudio {
             }
         };
         supplier.supply(need).map_err(|error| match error {
-            alpha2_host_core::OfflineAudioError::Sources(error) => error.to_string(),
-            alpha2_host_core::OfflineAudioError::MissingSources(sources) => {
+            alpha2_host_pipeline::ProjectAudioError::Sources(error) => error.to_string(),
+            alpha2_host_pipeline::ProjectAudioError::MissingSources(sources) => {
                 format!("the timeline's audio mix is missing sources: {sources:?}")
             }
             other => other.to_string(),
@@ -510,7 +510,7 @@ fn extract(
                 backends.as_ref(),
                 rate,
                 run_request.input.stream,
-                alpha2_host_core::recovery::DecodePolicy::default(),
+                alpha2_host_media::recovery::DecodePolicy::default(),
             )?;
             Some(AudioReader::new(stream, id.clone(), rate, cancel.clone()))
         }

@@ -20,7 +20,7 @@ pub(crate) fn avc_parameter_sets(record: &[u8]) -> Option<(Vec<&[u8]>, usize)> {
 /// The VPS, SPS and PPS of an `hvcC` record and its NAL length size. Other arrays (SEI) are
 /// skipped: a description built from them fails.
 pub(crate) fn hevc_parameter_sets(record: &[u8]) -> Option<(Vec<&[u8]>, usize)> {
-    let length_size = alpha2_host_core::parameter_sets::hevc_nal_length_size(record)?;
+    let length_size = alpha2_host_media::parameter_sets::hevc_nal_length_size(record)?;
     let arrays = *record.get(22)?;
     let mut sets = Vec::new();
     let mut at = 23;

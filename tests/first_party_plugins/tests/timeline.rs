@@ -8,13 +8,13 @@ use alpha2_engine::extract::{
     ExtractRequest, ExtractSession, Need, SuppliedAudio, SuppliedFrame, Supplier, drive,
 };
 use alpha2_first_party_plugins::{MANIFEST_SHA256, Packed, packed};
-use alpha2_host_core::audio_stream::{AudioStream, PcmOnly, WithPcm};
-use alpha2_host_core::audio_windows::{AudioWindowError, ByteBudget, WindowedAudioSources};
-use alpha2_host_core::extract::AudioReader;
-use alpha2_host_core::plugins::{LoadRequest, Policy, load, parse_manifest};
-use alpha2_host_core::recovery::DecodePolicy;
-use alpha2_host_core::timeline_audio::TimelineAudioSupplier;
-use alpha2_host_core::{ProjectAudioRequest, render_project_audio};
+use alpha2_host_media::audio_stream::{AudioStream, PcmOnly, WithPcm};
+use alpha2_host_media::recovery::DecodePolicy;
+use alpha2_host_pipeline::audio_windows::{AudioWindowError, ByteBudget, WindowedAudioSources};
+use alpha2_host_pipeline::extract::AudioReader;
+use alpha2_host_pipeline::timeline_audio::TimelineAudioSupplier;
+use alpha2_host_pipeline::{ProjectAudioRequest, render_project_audio};
+use alpha2_host_plugins::{LoadRequest, Policy, load, parse_manifest};
 use alpha2_media::{AudioBlock, AudioBlockSink, CancelToken, EncodeError, SourceId};
 use alpha2_model::{DataSet, DataValues, Project};
 use serde_json::{Value, json};

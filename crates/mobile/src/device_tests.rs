@@ -185,7 +185,7 @@ fn decoded_frames(
     wanted: &[u64],
     (width, height): (u32, u32),
 ) -> Vec<Frame> {
-    use alpha2_host_core::video_stream::{StreamOptions, VideoStream};
+    use alpha2_host_media::video_stream::{StreamOptions, VideoStream};
     use alpha2_media::{PixelFormat, YuvFormat};
     let decoders = crate::platform::current()
         .video_decoders()
@@ -235,9 +235,9 @@ fn decoded_frames(
 /// `tests/cases` file) with `assets`, its sources decoded by this device's decoders.
 fn rendered_frames(project: &str, assets: &[(&str, &str)], wanted: &[u64]) -> Vec<Frame> {
     use alpha2_engine::{EngineProject, Exporter, QualityProfile, TextTextures};
-    use alpha2_host_core::encode::PlaneBuffer;
-    use alpha2_host_core::export::{ExportRenderer, FrameBudget, StreamSources, VideoSink};
-    use alpha2_host_core::video_stream::DecodePreference;
+    use alpha2_host_media::encode::PlaneBuffer;
+    use alpha2_host_media::video_stream::DecodePreference;
+    use alpha2_host_pipeline::export::{ExportRenderer, FrameBudget, StreamSources, VideoSink};
 
     struct Collect<'a>(&'a [u64], Vec<Frame>);
     impl VideoSink for Collect<'_> {
@@ -290,7 +290,7 @@ fn rendered_frames(project: &str, assets: &[(&str, &str)], wanted: &[u64]) -> Ve
     ));
     let renderer = alpha2_render::CpuRenderer::new(2);
     let mut sink = Collect(wanted, Vec::new());
-    alpha2_host_core::export::export_video(
+    alpha2_host_pipeline::export::export_video(
         &snapshot,
         &mut exporter,
         (ExportRenderer::Cpu(&renderer), None),
@@ -346,12 +346,12 @@ fn channel_rms(path: &std::path::Path, (from, to): (f64, f64)) -> Vec<f64> {
     let decoders = crate::platform::current()
         .audio_decoders()
         .expect("this platform has audio decoders");
-    let mut stream = alpha2_host_core::audio_stream::AudioStream::open_file(
+    let mut stream = alpha2_host_media::audio_stream::AudioStream::open_file(
         path,
         decoders.as_ref(),
         48_000,
         None,
-        alpha2_host_core::DecodePolicy::default(),
+        alpha2_host_media::DecodePolicy::default(),
     )
     .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
     let cancel = alpha2_media::CancelToken::default();
@@ -814,8 +814,8 @@ fn hevc_depth_and_color(path: &std::path::Path) -> (u32, Option<alpha2_media::Co
         .find_map(|track| track.video.clone())
         .expect("video");
     assert_eq!(video.codec, alpha2_container::VideoCodec::Hevc);
-    let facts = alpha2_host_core::parameter_sets::sequence_facts(
-        alpha2_host_core::parameter_sets::ParameterSetCodec::Hevc,
+    let facts = alpha2_host_media::parameter_sets::sequence_facts(
+        alpha2_host_media::parameter_sets::ParameterSetCodec::Hevc,
         &video.codec_private,
     )
     .expect("an HEVC sequence parameter set");
@@ -3298,7 +3298,7 @@ fn a_preview_of_a_long_recording_ends_at_once_and_plays_from_windows() {
     use std::sync::atomic::Ordering;
     use std::time::{Duration, Instant};
 
-    use alpha2_host_core::audio_stream::INJECT_DECODE_DELAY_MS_PER_SECOND;
+    use alpha2_host_media::audio_stream::INJECT_DECODE_DELAY_MS_PER_SECOND;
 
     use crate::{Player, PlayerRequest};
 
@@ -3388,7 +3388,7 @@ fn updates_while_playing_cause_no_shortfall() {
     use std::sync::atomic::Ordering;
     use std::time::{Duration, Instant};
 
-    use alpha2_host_core::audio_stream::INJECT_DECODE_DELAY_MS_PER_SECOND;
+    use alpha2_host_media::audio_stream::INJECT_DECODE_DELAY_MS_PER_SECOND;
     use alpha2_test_support::{Capability, skip};
 
     use crate::{Player, PlayerRequest};
@@ -4522,11 +4522,11 @@ mod gpu_frames {
     use alpha2_android_media::{AndroidSurface, AndroidVideo, VideoOutput};
     use alpha2_engine::{EngineProject, Exporter, QualityProfile, TextTextures};
     use alpha2_gpu::GpuContext;
-    use alpha2_host_core::encode::PlaneBuffer;
-    use alpha2_host_core::export::{ExportRenderer, StreamSources, VideoSink, export_video};
-    use alpha2_host_core::video_stream::{
+    use alpha2_host_media::encode::PlaneBuffer;
+    use alpha2_host_media::video_stream::{
         BackendImage, DecodePreference, StreamOptions, VideoBackends, VideoStream,
     };
+    use alpha2_host_pipeline::export::{ExportRenderer, StreamSources, VideoSink, export_video};
     use alpha2_media::{CancelToken, EncodeError, PixelLayout, SourceId};
     use alpha2_native_gpu::{AhbImporter, reopen_for_ahb_import};
     use alpha2_render::Renderer;
@@ -4614,7 +4614,7 @@ mod gpu_frames {
         };
         match alpha2_android_media::MediaCodecVideo::open(
             &track,
-            alpha2_host_core::video_stream::BackendKind::Hardware,
+            alpha2_host_media::video_stream::BackendKind::Hardware,
             VideoOutput::ByteBuffers,
         ) {
             Ok(session) if session.component().starts_with("c2.goldfish.") => {
@@ -4909,7 +4909,7 @@ mod gpu_frames {
         name: &str,
         (width, height): (u32, u32),
         decoders: Arc<dyn VideoBackends>,
-        import: Option<Arc<dyn alpha2_host_core::export::SurfaceImport>>,
+        import: Option<Arc<dyn alpha2_host_pipeline::export::SurfaceImport>>,
     ) -> Vec<Vec<u8>> {
         struct Collect(Vec<Vec<u8>>);
         impl VideoSink for Collect {
@@ -4962,7 +4962,7 @@ mod gpu_frames {
             &mut sources,
             &mut sink,
             (
-                &alpha2_host_core::export::FrameBudget::new(1 << 30),
+                &alpha2_host_pipeline::export::FrameBudget::new(1 << 30),
                 &CancelToken::default(),
             ),
             &mut |_| Ok(()),

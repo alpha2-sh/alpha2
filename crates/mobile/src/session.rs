@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 
 use alpha2_engine::frame_store::DEFAULT_VIDEO_FRAME_BYTES;
-use alpha2_host_core::export::FrameBudget;
+use alpha2_host_pipeline::export::FrameBudget;
 use alpha2_media::CancelToken;
 use serde_json::{Value, json};
 
@@ -313,21 +313,21 @@ impl Alpha2 {
     /// The platform's video decoders, when it has any.
     pub(crate) fn video_backends(
         &self,
-    ) -> Option<Arc<dyn alpha2_host_core::video_stream::VideoBackends>> {
+    ) -> Option<Arc<dyn alpha2_host_media::video_stream::VideoBackends>> {
         self.platform.video_decoders()
     }
 
     /// The platform's audio decoders, when it has any.
     pub(crate) fn audio_backends(
         &self,
-    ) -> Option<Arc<dyn alpha2_host_core::audio_stream::AudioBackends>> {
+    ) -> Option<Arc<dyn alpha2_host_media::audio_stream::AudioBackends>> {
         self.platform.audio_decoders()
     }
 
     /// Which decoders the session's configuration allows.
     pub(crate) const fn decode_preference(
         &self,
-    ) -> alpha2_host_core::video_stream::DecodePreference {
+    ) -> alpha2_host_media::video_stream::DecodePreference {
         decode_preference(self.config.video_decode)
     }
 
@@ -622,8 +622,8 @@ impl PauseGate {
 /// The decode preference `mode` asks for.
 pub(crate) const fn decode_preference(
     mode: VideoDecodeMode,
-) -> alpha2_host_core::video_stream::DecodePreference {
-    use alpha2_host_core::video_stream::DecodePreference;
+) -> alpha2_host_media::video_stream::DecodePreference {
+    use alpha2_host_media::video_stream::DecodePreference;
     match mode {
         VideoDecodeMode::Auto => DecodePreference::Auto,
         VideoDecodeMode::Hardware => DecodePreference::Hardware,
@@ -877,7 +877,7 @@ mod tests {
         assert_eq!(stills[0]["frameTime"], 60_000);
         assert_eq!(stills[1]["frameTime"], 0);
         for name in ["late.png", "first.png"] {
-            let decoded = alpha2_host_core::stills::decode_still(
+            let decoded = alpha2_host_media::stills::decode_still(
                 &std::fs::read(directory.join(name)).expect("png"),
             )
             .expect("decodes");
@@ -899,7 +899,7 @@ mod tests {
         engine.memory_warning();
         assert_eq!(
             running.bytes(),
-            (before / 2).max(alpha2_host_core::export::MIN_FRAME_BYTES)
+            (before / 2).max(alpha2_host_pipeline::export::MIN_FRAME_BYTES)
         );
         let held = engine
             .budgets
@@ -954,12 +954,12 @@ mod tests {
     /// Encodes each frame into a one-byte packet at once and decodes nothing.
     mod fake_media {
         use alpha2_container::TrackInfo;
-        use alpha2_host_core::encode::{
+        use alpha2_host_media::encode::{
             AudioEncodeBackend, AudioEncodeConfig, AudioEncoders, EncodePoll, EncodedPacket,
             PlaneBuffer, VideoEncodeBackend, VideoEncodeConfig, VideoEncoders,
         };
-        use alpha2_host_core::rate_control::AppliedRateControl;
-        use alpha2_host_core::video_stream::{
+        use alpha2_host_media::rate_control::AppliedRateControl;
+        use alpha2_host_media::video_stream::{
             BackendError, BackendKind, Submit, VideoBackends, VideoDecodeBackend,
         };
         use alpha2_media::EncodeError;
@@ -977,11 +977,11 @@ mod tests {
             }
         }
 
-        impl alpha2_host_core::audio_stream::AudioBackends for Media {
+        impl alpha2_host_media::audio_stream::AudioBackends for Media {
             fn open(
                 &self,
                 _track: &TrackInfo,
-            ) -> Result<Box<dyn alpha2_host_core::audio_stream::AudioDecodeBackend>, BackendError>
+            ) -> Result<Box<dyn alpha2_host_media::audio_stream::AudioDecodeBackend>, BackendError>
             {
                 Err(BackendError::Unsupported("no decoders".into()))
             }

@@ -16,7 +16,7 @@ use crate::{
     DEFAULT_EXPORT_IN_FLIGHT_BYTES, DEFAULT_PROVIDER_SOURCE_BYTES, DEFAULT_REVERSE_CACHE_BYTES,
 };
 
-pub use alpha2_host_core::requests::MemoryRequest;
+pub use alpha2_host_protocol::requests::MemoryRequest;
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub enum BudgetSource {
@@ -63,7 +63,7 @@ pub struct Budget {
 
 /// What a budget may use, and how far `memory.scale` may be undone for one working set; a
 /// retry's scale asks for less in flight, not for an export that cannot run.
-pub use alpha2_host_core::audio_windows::ByteBudget;
+pub use alpha2_host_pipeline::audio_windows::ByteBudget;
 
 impl Budget {
     fn resolve(requested: Option<u64>, variable: &str, default: u64) -> Self {
@@ -179,7 +179,7 @@ impl MemoryPolicy {
                 return Err(format!("memory.{field} must be a positive byte count"));
             }
         }
-        let least = alpha2_host_core::remote::MIN_CACHE_BYTES;
+        let least = alpha2_host_media::remote::MIN_CACHE_BYTES;
         if request
             .remote_cache_bytes
             .is_some_and(|bytes| bytes < least)
@@ -226,7 +226,7 @@ impl MemoryPolicy {
             remote_cache: Budget::resolve(
                 request.remote_cache_bytes,
                 "ALPHA2_REMOTE_CACHE_BYTES",
-                alpha2_host_core::remote::DEFAULT_CACHE_BYTES,
+                alpha2_host_media::remote::DEFAULT_CACHE_BYTES,
             ),
             scale,
             machine: MachineMemory {
@@ -293,7 +293,7 @@ impl MemoryPolicy {
         MACHINE_BUDGET_FLOOR,
         MACHINE_BUDGET_FLOOR,
         MACHINE_BUDGET_FLOOR,
-        alpha2_host_core::remote::MIN_CACHE_BYTES,
+        alpha2_host_media::remote::MIN_CACHE_BYTES,
     ];
 
     fn budgets_mut(&mut self) -> [&mut Budget; 7] {
@@ -312,7 +312,7 @@ impl MemoryPolicy {
     pub fn remote_cache_bytes(&self) -> u64 {
         self.remote_cache
             .bytes
-            .max(alpha2_host_core::remote::MIN_CACHE_BYTES)
+            .max(alpha2_host_media::remote::MIN_CACHE_BYTES)
     }
 
     #[allow(
@@ -791,7 +791,7 @@ mod tests {
 
     #[test]
     fn a_remote_cache_is_at_least_its_least_block_budget() {
-        let least = alpha2_host_core::remote::MIN_CACHE_BYTES;
+        let least = alpha2_host_media::remote::MIN_CACHE_BYTES;
         let refused = MemoryPolicy::resolve(MemoryRequest {
             remote_cache_bytes: Some(least - 1),
             ..MemoryRequest::default()

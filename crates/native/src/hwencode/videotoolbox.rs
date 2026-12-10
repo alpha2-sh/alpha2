@@ -13,7 +13,7 @@
 use std::collections::HashMap;
 use std::sync::Mutex;
 
-use alpha2_host_core::probe_cache::{Keep, KeptAnswers, bounded_kept_probe};
+use alpha2_host_media::probe_cache::{Keep, KeptAnswers, bounded_kept_probe};
 use alpha2_media::{ColorMetadata, EncodeError};
 use alpha2_native_gpu::SharedMetalContext;
 use alpha2_time::MediaTime;

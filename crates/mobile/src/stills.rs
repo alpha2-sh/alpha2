@@ -6,10 +6,10 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use alpha2_engine::{EngineProject, ExportTextureStep, Exporter, FramesWithText, QualityProfile};
-use alpha2_host_core::export::{FrameBudget, SourceFrameCache, StreamSources};
-use alpha2_host_core::partial::{ExistingOutput, OutputTarget};
-use alpha2_host_core::providers::ProviderMedia;
-use alpha2_host_core::video_stream::{DecodePreference, VideoBackends};
+use alpha2_host_media::partial::{ExistingOutput, OutputTarget};
+use alpha2_host_media::video_stream::{DecodePreference, VideoBackends};
+use alpha2_host_pipeline::export::{FrameBudget, SourceFrameCache, StreamSources};
+use alpha2_host_pipeline::providers::ProviderMedia;
 use alpha2_media::CancelToken;
 use alpha2_model::Project;
 use alpha2_time::MediaTime;
@@ -54,14 +54,14 @@ pub(crate) fn render(
         |index, frame| {
             let (frame_time, size, pixels) = frame?;
             let still = &request.stills[index];
-            alpha2_host_core::write_png(
+            alpha2_host_media::write_png(
                 OutputTarget {
                     path: PathBuf::from(&still.output_path),
                     existing,
                 },
                 size.width,
                 size.height,
-                &alpha2_host_core::tools::unpremultiplied(pixels),
+                &alpha2_host_media::tools::unpremultiplied(pixels),
             )
             .map_err(Alpha2Error::from)?;
             answers[index] = json!({
@@ -135,8 +135,10 @@ pub(crate) fn render_each(
                 PROVIDER_SOURCE_BYTES,
             ));
             let gpu_frames = drawing.gpu_frames();
-            let video = gpu_frames
-                .map_or_else(|| video.clone(), |frames| Some(Arc::clone(&frames.decoders)));
+            let video = gpu_frames.map_or_else(
+                || video.clone(),
+                |frames| Some(Arc::clone(&frames.decoders)),
+            );
             let mut sources =
                 StreamSources::new(source_opener(&project, assets.clone(), video, preference))
                     .with_providers(providers);
@@ -185,7 +187,7 @@ fn frame_at(
     (size, color): (alpha2_render::RenderSize, alpha2_render::ColorPolicy),
     (cache, sources, texts): (
         &mut SourceFrameCache,
-        &mut dyn alpha2_host_core::export::SourceFrames,
+        &mut dyn alpha2_host_pipeline::export::SourceFrames,
         &mut alpha2_engine::TextTextures,
     ),
     budget: &FrameBudget,

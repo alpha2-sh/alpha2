@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use alpha2_backend_conformance::corpus;
 use alpha2_container::{TrackInfo, TrackKind};
-use alpha2_host_core::video_stream::{
+use alpha2_host_media::video_stream::{
     BackendFrame, BackendImage, BackendKind, Poll, StreamFrame, StreamOptions, VideoDecodeBackend,
     VideoStream,
 };

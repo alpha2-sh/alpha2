@@ -18,7 +18,9 @@ alpha2-eval = { path = "../crates/eval" }
 alpha2-extensions = { path = "../crates/extensions" }
 alpha2-geometry = { path = "../crates/geometry" }
 alpha2-gpu = { path = "../crates/gpu" }
-alpha2-host-core = { path = "../crates/host-core", default-features = false, features = ["requests", "wire-fuzz"] }
+alpha2-host-media = { path = "../crates/host-media", default-features = false }
+alpha2-host-plugins = { path = "../crates/host-plugins", default-features = false, features = ["wire-fuzz"] }
+alpha2-host-protocol = { path = "../crates/host-protocol", default-features = false, features = ["requests"] }
 alpha2-media = { path = "../crates/media" }
 alpha2-model = { path = "../crates/model" }
 alpha2-plugin-abi = { path = "../crates/plugin-abi" }

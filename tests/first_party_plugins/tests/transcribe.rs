@@ -8,7 +8,7 @@ use alpha2_engine::extract::{
     WASM_TARGET, drive,
 };
 use alpha2_first_party_plugins::{MANIFEST_SHA256, Packed, isolated, native_allowed, packed};
-use alpha2_host_core::plugins::{
+use alpha2_host_plugins::{
     LoadRequest, Policy, ResourceRoot, TARGET, codes, load, parse_manifest, sha256_hex,
 };
 use alpha2_media::CancelToken;

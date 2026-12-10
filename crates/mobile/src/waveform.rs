@@ -5,8 +5,8 @@ use std::sync::Arc;
 
 use alpha2_audio::{MAX_WAVEFORM_LEVELS, WaveformSummary};
 use alpha2_container::TrackKind;
-use alpha2_host_core::DecodePolicy;
-use alpha2_host_core::audio_stream::{AudioBackends, AudioStream, PcmOnly, WithPcm};
+use alpha2_host_media::DecodePolicy;
+use alpha2_host_media::audio_stream::{AudioBackends, AudioStream, PcmOnly, WithPcm};
 use alpha2_media::{CancelToken, DecodeError};
 
 use crate::error::Alpha2Error;

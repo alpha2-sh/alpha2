@@ -9,13 +9,14 @@ use crate::assets::ProxyRequest;
 use crate::protocol::HostError;
 
 pub struct RequestInputs<'a> {
-    pub assets: &'a HashMap<String, alpha2_host_core::requests::MediaLocation>,
+    pub assets: &'a HashMap<String, alpha2_host_protocol::requests::MediaLocation>,
     pub proxies: &'a HashMap<String, Vec<ProxyRequest>>,
     pub frames: &'a HashMap<String, Vec<Option<PathBuf>>>,
-    pub resources: &'a HashMap<String, HashMap<String, alpha2_host_core::requests::MediaLocation>>,
+    pub resources:
+        &'a HashMap<String, HashMap<String, alpha2_host_protocol::requests::MediaLocation>>,
     pub effect_assets: &'a HashMap<String, PathBuf>,
     pub font_files: &'a [PathBuf],
-    pub remote_content_hash: alpha2_host_core::requests::RemoteContentHash,
+    pub remote_content_hash: alpha2_host_protocol::requests::RemoteContentHash,
 }
 
 impl RequestInputs<'_> {

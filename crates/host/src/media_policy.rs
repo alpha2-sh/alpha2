@@ -4,10 +4,10 @@
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
-use alpha2_host_core::remote::{
+use alpha2_host_media::remote::{
     RefusalPolicy, RemoteError, RemoteFailure, TransportFailure, shown_url,
 };
-use alpha2_host_core::requests::MediaLocation;
+use alpha2_host_protocol::requests::MediaLocation;
 use serde_json::{Value, json};
 
 use crate::origin::Origin;

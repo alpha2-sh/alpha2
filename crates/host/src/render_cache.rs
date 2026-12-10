@@ -61,7 +61,7 @@ use alpha2_time::{FrameRate, MediaTime};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-pub use alpha2_host_core::requests::{Backlog, RenderCacheRequest};
+pub use alpha2_host_protocol::requests::{Backlog, RenderCacheRequest};
 
 const MAGIC: &[u8; 4] = b"A2RC";
 /// A new frame format alone keeps it: older frames stay counted and evicted by the quota, and are
@@ -165,10 +165,10 @@ impl SnapshotIdentity {
 
     /// A file by [`Self::add_file`]; a remote object by origin and path (not the query, so a new
     /// signature of the same object hits), validator and length, as this request's probe found it.
-    pub fn add_source(&mut self, label: &str, source: &alpha2_host_core::remote::SourceLocation) {
+    pub fn add_source(&mut self, label: &str, source: &alpha2_host_media::remote::SourceLocation) {
         match source {
-            alpha2_host_core::remote::SourceLocation::File(path) => self.add_file(label, path),
-            alpha2_host_core::remote::SourceLocation::Remote(object) => {
+            alpha2_host_media::remote::SourceLocation::File(path) => self.add_file(label, path),
+            alpha2_host_media::remote::SourceLocation::Remote(object) => {
                 self.add(label, object.shown_url().as_bytes());
                 self.add("validator", object.validator().as_bytes());
                 self.add("length", &object.len().to_le_bytes());

@@ -605,7 +605,7 @@ const DURATION_EXCEPTIONS: &[(&str, &str)] = &[(
 fn the_mobile_probe_agrees_with_the_hosts() {
     use crate::assets::{HardwareVideoDecode, fingerprint};
     use alpha2_assets::{FingerprintMatch, compare};
-    use alpha2_host_core::probe::{ProbedKind, probe_file};
+    use alpha2_host_media::probe::{ProbedKind, probe_file};
     let directory = alpha2_test_support::corpus("");
     let mut names = std::fs::read_dir(&directory)
         .expect("corpus")
@@ -667,7 +667,7 @@ fn the_phone_footage_probes_as_the_desktop_reads_it() {
     };
     let path = std::path::PathBuf::from(path);
     let mobile =
-        alpha2_host_core::probe::probe_file(&path, false, &alpha2_media::CancelToken::default())
+        alpha2_host_media::probe::probe_file(&path, false, &alpha2_media::CancelToken::default())
             .expect("probe");
     let desktop = fingerprint(&path, false, false, &HardwareVideoDecode::None).expect("desktop");
     assert_eq!(

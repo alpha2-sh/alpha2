@@ -15,8 +15,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Once, PoisonError};
 
 use alpha2_container::{Packet, TrackInfo, VideoCodec, VideoTrack};
-use alpha2_host_core::parameter_sets::{ParameterSetCodec, sequence_facts, vp9_format};
-use alpha2_host_core::video_stream::{
+use alpha2_host_media::parameter_sets::{ParameterSetCodec, sequence_facts, vp9_format};
+use alpha2_host_media::video_stream::{
     BackendError, BackendFrame, BackendImage, BackendKind, Poll, Submit, SurfaceLease,
     VideoBackends, VideoDecodeBackend,
 };
@@ -1365,7 +1365,7 @@ mod tests {
 
     use alpha2_backend_conformance::corpus;
     use alpha2_container::{TrackKind, VideoTrack};
-    use alpha2_host_core::video_stream::{BackendError, StreamOptions, VideoStream};
+    use alpha2_host_media::video_stream::{BackendError, StreamOptions, VideoStream};
     use alpha2_media::DecodeError;
     use bytes::Bytes;
 

@@ -17,16 +17,16 @@ use alpha2_engine::{
     EngineProject, FramesWithText, PlaybackClock, PlaybackPolicy, Player as FramePlayer,
     QualityProfile, StalePresentations, TextTextures,
 };
-use alpha2_host_core::audio_stream::AudioBackends;
-use alpha2_host_core::audio_stream::AudioStream;
-use alpha2_host_core::audio_windows::WindowedAudioSources;
-use alpha2_host_core::cursor::DecodeCursorKey;
-use alpha2_host_core::export::{
+use alpha2_host_media::audio_stream::AudioBackends;
+use alpha2_host_media::audio_stream::AudioStream;
+use alpha2_host_media::video_stream::{DecodePreference, VideoBackends};
+use alpha2_host_pipeline::audio_windows::WindowedAudioSources;
+use alpha2_host_pipeline::cursor::DecodeCursorKey;
+use alpha2_host_pipeline::export::{
     ExportRenderer, FrameBudget, SourceFrameCache, SourceStream, StreamSources,
 };
-use alpha2_host_core::preview_audio::{PreviewAudio, looped_sample};
-use alpha2_host_core::providers::ProviderMedia;
-use alpha2_host_core::video_stream::{DecodePreference, VideoBackends};
+use alpha2_host_pipeline::preview_audio::{PreviewAudio, looped_sample};
+use alpha2_host_pipeline::providers::ProviderMedia;
 use alpha2_media::{CancelToken, SourceId};
 use alpha2_model::{Project, ProviderSource};
 use alpha2_render::{RenderedTexture, Renderer, SurfacePresenter};
@@ -364,7 +364,10 @@ impl Seeks {
 }
 
 fn continues_decode(current: i64, new: i64) -> bool {
-    alpha2_host_core::cursor::decodes_on(MediaTime::from_ticks(current), MediaTime::from_ticks(new))
+    alpha2_host_pipeline::cursor::decodes_on(
+        MediaTime::from_ticks(current),
+        MediaTime::from_ticks(new),
+    )
 }
 
 /// A project's preview on an app window, drawn on a GPU device that presents to it whatever the
@@ -722,7 +725,7 @@ impl Showing {
                     .map(|index| index.source_reads(range, |_| true))
                     .unwrap_or_default();
                 (
-                    alpha2_host_core::cursor::visual_decode_reads(&project, range).decoder_peak,
+                    alpha2_host_pipeline::cursor::visual_decode_reads(&project, range).decoder_peak,
                     reads
                         .into_iter()
                         .map(|read| (read.source_id, read.clip_id, read.reader))
@@ -1073,7 +1076,7 @@ fn contained(shared: &Shared, body: impl FnOnce()) {
             shared,
             format!(
                 "the preview thread stopped: {}",
-                alpha2_host_core::panic_text(&*payload)
+                alpha2_host_media::panic_text(&*payload)
             ),
         );
         shared.playing.store(false, Ordering::Release);
@@ -1746,7 +1749,7 @@ impl State {
         self.index += 1;
         cache.follow(
             &session.budget,
-            alpha2_host_core::export::SourceFrames::held_bytes(&self.sources),
+            alpha2_host_pipeline::export::SourceFrames::held_bytes(&self.sources),
         );
         cache.keep_passed(passed_share(
             self.run.as_ref().map(|run| run.options),
@@ -2197,10 +2200,7 @@ mod tests {
             seek(3),
             Command::Pause,
         ];
-        assert_eq!(
-            names(&coalesce(commands)),
-            ["detach", "seek 3", "pause"]
-        );
+        assert_eq!(names(&coalesce(commands)), ["detach", "seek 3", "pause"]);
         let (detach_cmd, _rx) = detach();
         assert_eq!(
             names(&coalesce(vec![

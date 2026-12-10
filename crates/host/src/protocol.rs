@@ -3,7 +3,7 @@ use alpha2_native::{NativeVideoCodec, codec_capabilities, hardware_decode_capabi
 use serde::Serialize;
 use serde_json::{Value, json};
 
-pub use alpha2_host_core::requests::{
+pub use alpha2_host_protocol::requests::{
     AudioQualityRequest, ComposeRequest, ConformRequest, DiagnoseDocument, DiagnoseRequest,
     EditRequest, EffectRequest, ExportMedia, ExportRequest, LoudnessRequest,
     MAX_CONTROL_HEADER_BYTES, MAX_QUANTIZER, ProjectJson, RateRequest, Request, RequestError,

@@ -2,7 +2,7 @@
 
 //! A request header through the host's parsers, as `serve` reads one.
 
-use alpha2_host_core::requests::{
+use alpha2_host_protocol::requests::{
     PROTOCOL_VERSION, Request, operation_from_header, parse_cancel, parse_request, parse_status,
     request_id_from_header,
 };

@@ -6,8 +6,8 @@ use std::time::{Duration, Instant};
 
 use alpha2_audio::TransportState;
 use alpha2_engine::{AudioRenderer, AudioTap, EngineProject};
-use alpha2_host_core::remote::SourceLocation;
-use alpha2_host_core::requests::{AudioFileFormat, StemRequest};
+use alpha2_host_media::remote::SourceLocation;
+use alpha2_host_protocol::requests::{AudioFileFormat, StemRequest};
 use alpha2_media::{AudioBlockSink as _, CancelToken, Container, ExportAudioCodec, SpeakerLayout};
 use alpha2_model::Project;
 use alpha2_native::{

@@ -29,7 +29,7 @@ pub(crate) struct ExportJob {
         not(any(target_os = "android", target_vendor = "apple")),
         allow(dead_code)
     )]
-    pub budget: alpha2_host_core::export::FrameBudget,
+    pub budget: alpha2_host_pipeline::export::FrameBudget,
     #[cfg_attr(
         not(any(target_os = "android", target_vendor = "apple")),
         allow(dead_code)
@@ -48,12 +48,12 @@ pub(crate) trait Platform: Send + Sync {
     fn export(&self, job: ExportJob) -> Result<ExportOutcome, Alpha2Error>;
 
     /// The video decoders a preview reads sources with, when the platform has any.
-    fn video_decoders(&self) -> Option<Arc<dyn alpha2_host_core::video_stream::VideoBackends>> {
+    fn video_decoders(&self) -> Option<Arc<dyn alpha2_host_media::video_stream::VideoBackends>> {
         None
     }
 
     /// The audio decoders a preview reads sources with, when the platform has any.
-    fn audio_decoders(&self) -> Option<Arc<dyn alpha2_host_core::audio_stream::AudioBackends>> {
+    fn audio_decoders(&self) -> Option<Arc<dyn alpha2_host_media::audio_stream::AudioBackends>> {
         None
     }
 }
@@ -66,7 +66,7 @@ pub(crate) fn current() -> Arc<dyn Platform> {
             name: "android",
             media: crate::export::MediaBackends {
                 video_decoders: Arc::new(alpha2_android_media::AndroidVideo::default()),
-                audio_decoders: Arc::new(alpha2_host_core::audio_stream::WithPcm(
+                audio_decoders: Arc::new(alpha2_host_media::audio_stream::WithPcm(
                     alpha2_android_media::AndroidAudio,
                 )),
                 video_encoders: Arc::new(alpha2_android_media::AndroidVideoEncoders),
@@ -86,7 +86,7 @@ pub(crate) fn current() -> Arc<dyn Platform> {
             },
             media: crate::export::MediaBackends {
                 video_decoders: Arc::new(alpha2_apple_media::AppleVideo::default()),
-                audio_decoders: Arc::new(alpha2_host_core::audio_stream::WithPcm(
+                audio_decoders: Arc::new(alpha2_host_media::audio_stream::WithPcm(
                     alpha2_apple_media::AppleAudio,
                 )),
                 video_encoders: Arc::new(alpha2_apple_media::AppleVideoEncoders),
@@ -145,11 +145,11 @@ impl Platform for MediaPlatform {
         crate::export::export(&job, &self.media)
     }
 
-    fn video_decoders(&self) -> Option<Arc<dyn alpha2_host_core::video_stream::VideoBackends>> {
+    fn video_decoders(&self) -> Option<Arc<dyn alpha2_host_media::video_stream::VideoBackends>> {
         Some(Arc::clone(&self.media.video_decoders))
     }
 
-    fn audio_decoders(&self) -> Option<Arc<dyn alpha2_host_core::audio_stream::AudioBackends>> {
+    fn audio_decoders(&self) -> Option<Arc<dyn alpha2_host_media::audio_stream::AudioBackends>> {
         Some(Arc::clone(&self.media.audio_decoders))
     }
 }

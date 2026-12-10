@@ -43,7 +43,10 @@ alpha2-audio.workspace = true
 alpha2-engine = { workspace = true, features = ["wgpu-interop"] }
 alpha2-eval.workspace = true
 alpha2-gpu = { workspace = true, features = ["wgpu-interop"] }
-alpha2-host-core = { workspace = true, features = ["engine", "plugins", "providers", "requests"] }
+alpha2-host-media.workspace = true
+alpha2-host-pipeline = { workspace = true, features = ["providers"] }
+alpha2-host-plugins.workspace = true
+alpha2-host-protocol = { workspace = true, features = ["requests"] }
 alpha2-layout.workspace = true
 alpha2-media.workspace = true
 alpha2-model.workspace = true
@@ -67,7 +70,8 @@ wgpu.workspace = true
 
 [dev-dependencies]
 alpha2-engine = { workspace = true, features = ["extract-fixtures"] }
-alpha2-host-core = { workspace = true, features = ["probe", "test-hooks"] }
+alpha2-host-media = { workspace = true, features = ["probe", "test-hooks"] }
+alpha2-host-pipeline = { workspace = true, features = ["test-hooks"] }
 alpha2-test-support.workspace = true
 alpha2-gpu = { workspace = true, features = ["serial-acquisition", "validation-log"] }
 alpha2-provider-contract = { workspace = true, default-features = false }

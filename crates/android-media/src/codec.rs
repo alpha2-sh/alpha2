@@ -9,7 +9,7 @@
 use std::ffi::{CStr, CString, c_char, c_void};
 use std::ptr::{NonNull, null_mut};
 
-use alpha2_host_core::video_stream::BackendError;
+use alpha2_host_media::video_stream::BackendError;
 use ndk_sys as sys;
 
 /// `AMEDIACODEC_ERROR_INSUFFICIENT_RESOURCE` and `AMEDIACODEC_ERROR_RECLAIMED`: the system took

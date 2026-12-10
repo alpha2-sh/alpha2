@@ -4,7 +4,7 @@ use std::sync::OnceLock;
 
 use super::requests::{SERVE_CHILD, ServeChild};
 use super::*;
-use alpha2_host_core::plugins::{TARGET, sha256_hex};
+use alpha2_host_plugins::{TARGET, sha256_hex};
 use alpha2_test_support::plugins::Prepacked;
 
 const VIDEO: &str = "h264-bt709-copy.mp4";
@@ -49,7 +49,7 @@ fn built() -> &'static Path {
 #[ignore = "the plugin worker a test host starts for a native plugin"]
 fn plugin_worker_child() {
     if std::env::var_os(crate::plugin_policy::TEST_WORKER_ENV).is_some() {
-        alpha2_host_core::plugins::worker::main();
+        alpha2_host_plugins::worker::main();
     }
 }
 
@@ -952,7 +952,11 @@ fn a_request_fills_resource_slots_only_where_the_operator_allows() {
             request("default", json!({ "supplied": filled }), &["model"]),
         )],
     );
-    assert_eq!(answers[0]["error"]["code"], "PLUGIN_REFUSED", "{}", answers[0]);
+    assert_eq!(
+        answers[0]["error"]["code"], "PLUGIN_REFUSED",
+        "{}",
+        answers[0]
+    );
     assert!(
         answers[0]["error"]["message"]
             .as_str()

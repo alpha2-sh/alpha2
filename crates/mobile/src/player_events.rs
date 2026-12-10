@@ -72,8 +72,8 @@ pub struct AudioNodeLevels {
     pub rms: Vec<f32>,
 }
 
-impl From<&alpha2_host_core::preview_audio::BlockLevels> for AudioLevels {
-    fn from(block: &alpha2_host_core::preview_audio::BlockLevels) -> Self {
+impl From<&alpha2_host_pipeline::preview_audio::BlockLevels> for AudioLevels {
+    fn from(block: &alpha2_host_pipeline::preview_audio::BlockLevels) -> Self {
         Self {
             timeline_sample: block.start_sample,
             frames: u32::try_from(block.frames).unwrap_or(u32::MAX),
@@ -279,7 +279,7 @@ fn deliver(shared: &Shared) {
             Err(payload) => {
                 alpha2_os::diagnostic!(
                     "alpha2 preview: the player listener panicked: {}",
-                    alpha2_host_core::panic_text(&*payload)
+                    alpha2_host_media::panic_text(&*payload)
                 );
             }
         }

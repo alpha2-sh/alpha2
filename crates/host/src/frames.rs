@@ -773,9 +773,9 @@ pub struct SourceSupplyMetrics {
 pub struct NativeFrames {
     pub size: RenderSize,
     cache_scope: u64,
-    pub providers: std::sync::Arc<alpha2_host_core::providers::ProviderMedia>,
+    pub providers: std::sync::Arc<alpha2_host_pipeline::providers::ProviderMedia>,
     pub color: ColorPolicy,
-    pub paths: HashMap<SourceId, alpha2_host_core::remote::SourceLocation>,
+    pub paths: HashMap<SourceId, alpha2_host_media::remote::SourceLocation>,
     pub kinds: HashMap<SourceId, MediaKind>,
     pub declared_colors: HashMap<SourceId, alpha2_media::ColorMetadata>,
     pub decoders: HashMap<DecodeCursorKey, NativeDecoder>,
@@ -807,7 +807,7 @@ impl NativeFrames {
         size: RenderSize,
         cache_scope: u64,
         project: &Project,
-        assets: &HashMap<String, alpha2_host_core::remote::SourceLocation>,
+        assets: &HashMap<String, alpha2_host_media::remote::SourceLocation>,
         decoding: std::sync::Arc<crate::recovery::ExportDecoding>,
     ) -> Result<Self, String> {
         let mut paths = HashMap::new();
@@ -832,7 +832,7 @@ impl NativeFrames {
         Ok(Self {
             size,
             cache_scope,
-            providers: alpha2_host_core::providers::ProviderMedia::none(),
+            providers: alpha2_host_pipeline::providers::ProviderMedia::none(),
             color: alpha2_engine::color_policy(&project.settings.color),
             paths,
             kinds,
@@ -924,7 +924,7 @@ impl NativeFrames {
                     &cursor,
                     &shown,
                     self.supplied,
-                    None::<&alpha2_host_core::providers::Unwatched>,
+                    None::<&alpha2_host_pipeline::providers::Unwatched>,
                 )
                 .map_err(crate::providers::tagged)?
                 .map(Arc::new)

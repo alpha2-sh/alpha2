@@ -13,7 +13,7 @@
 //! Several runs join into one output ([`PacketCopy::join`]) when one MP4 sample description fits
 //! them all and decode times keep increasing across each join.
 
-use alpha2_host_core::remote::SourceLocation;
+use alpha2_host_media::remote::SourceLocation;
 
 use alpha2_ffmpeg_bridge::DemuxInput;
 use alpha2_media::{
@@ -625,8 +625,8 @@ pub fn check_yuv_transcode(
 fn stream_vui(
     codec_id: ffi::AVCodecID,
     extradata: &[u8],
-) -> Option<alpha2_host_core::parameter_sets::Vui> {
-    use alpha2_host_core::parameter_sets::{ParameterSetCodec, sequence_facts};
+) -> Option<alpha2_host_media::parameter_sets::Vui> {
+    use alpha2_host_media::parameter_sets::{ParameterSetCodec, sequence_facts};
     let codec = match codec_id {
         ffi::AV_CODEC_ID_H264 => ParameterSetCodec::H264,
         ffi::AV_CODEC_ID_HEVC => ParameterSetCodec::Hevc,

@@ -430,7 +430,7 @@ fn exported_audio(path: &Path) -> (u32, i64) {
         .and_then(|stream| stream.sample_rate)
         .expect("rate");
     let mut input =
-        crate::decode::open_input(&alpha2_host_core::remote::SourceLocation::from(path))
+        crate::decode::open_input(&alpha2_host_media::remote::SourceLocation::from(path))
             .expect("input");
     let time_base = input.streams()[index].time_base;
     assert_eq!(

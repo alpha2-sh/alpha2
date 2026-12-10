@@ -11,7 +11,7 @@ use crate::{
     MAX_IN_FLIGHT_VIDEO_FRAMES, MAX_REVERSE_HARDWARE_SURFACES,
 };
 
-pub use alpha2_host_core::requests::{ExportStrategy, VideoInputPolicy};
+pub use alpha2_host_protocol::requests::{ExportStrategy, VideoInputPolicy};
 
 /// `ALPHA2_GPU_TIMEOUT_MS` (default 30 s, enough for slow GPUs rendering large frames).
 pub fn configured_gpu_wait_timeout() -> std::time::Duration {
@@ -555,7 +555,7 @@ impl DecoderSessionLimit {
 pub struct DecoderSessionCount {
     pub sessions: usize,
     pub limit: DecoderSessionLimit,
-    /// Peak decoder cursors reading at once ([`alpha2_host_core::cursor::visual_decode_reads`]).
+    /// Peak decoder cursors reading at once ([`alpha2_host_pipeline::cursor::visual_decode_reads`]).
     pub peak: usize,
 }
 

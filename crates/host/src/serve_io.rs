@@ -1,4 +1,4 @@
-//! How `serve` reads and writes its frames ([`alpha2_host_core::host_frames`]).
+//! How `serve` reads and writes its frames ([`alpha2_host_protocol::host_frames`]).
 //!
 //! The `alpha2-requests` thread owns stdin: it answers each `cancel` and `status` request at once
 //! and queues every other frame for the request thread, so a cancel reaches a running export
@@ -10,7 +10,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::Duration;
 
-use alpha2_host_core::host_frames::{
+use alpha2_host_protocol::host_frames::{
     Attachment, FrameLimits, MAGIC, ReadFrame, frame_bytes, read_frame, split_attachments,
 };
 use serde::Serialize;
@@ -355,7 +355,7 @@ struct Declared {
     attachments: Value,
 }
 
-fn input_frame(frame: alpha2_host_core::host_frames::Frame) -> InputFrame {
+fn input_frame(frame: alpha2_host_protocol::host_frames::Frame) -> InputFrame {
     let Ok(header) = String::from_utf8(frame.header) else {
         return InputFrame::NotUtf8;
     };

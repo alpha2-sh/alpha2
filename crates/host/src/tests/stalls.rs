@@ -287,11 +287,11 @@ fn a_long_provider_open_that_keeps_decoding_is_not_a_stall() {
         ]}
     }))
     .expect("project");
-    let providers = Arc::new(alpha2_host_core::providers::ProviderMedia::new(
+    let providers = Arc::new(alpha2_host_pipeline::providers::ProviderMedia::new(
         &project,
-        alpha2_host_core::providers::ProviderFiles {
+        alpha2_host_pipeline::providers::ProviderFiles {
             originals,
-            ..alpha2_host_core::providers::ProviderFiles::default()
+            ..alpha2_host_pipeline::providers::ProviderFiles::default()
         },
         (256, 256),
         u64::MAX,
@@ -371,11 +371,11 @@ fn a_shard_stuck_inside_an_extension_provider_is_reported_there() {
         ]}
     }))
     .expect("project");
-    let providers = Arc::new(alpha2_host_core::providers::ProviderMedia::new(
+    let providers = Arc::new(alpha2_host_pipeline::providers::ProviderMedia::new(
         &project,
-        alpha2_host_core::providers::ProviderFiles {
+        alpha2_host_pipeline::providers::ProviderFiles {
             originals: HashMap::from([("animation".to_owned(), path.into())]),
-            ..alpha2_host_core::providers::ProviderFiles::default()
+            ..alpha2_host_pipeline::providers::ProviderFiles::default()
         },
         (16, 16),
         u64::MAX,
@@ -1061,7 +1061,7 @@ fn an_output_synced_while_written_publishes_although_one_whole_sync_would_stall(
         "output": output,
     });
     // 1 MiB between syncs, 100 ms per MiB flushed, under a 400 ms encoder stall limit.
-    *alpha2_host_core::partial::hooks::SLOW_SYNC
+    *alpha2_host_media::partial::hooks::SLOW_SYNC
         .lock()
         .expect("hook") = Some((output.clone(), 1 << 20, 100_000_000 / 1024));
     crate::encode::INJECT_ENCODE_STALL.set(Some((
@@ -1078,7 +1078,7 @@ fn an_output_synced_while_written_publishes_although_one_whole_sync_would_stall(
             )
         },
     );
-    *alpha2_host_core::partial::hooks::SLOW_SYNC
+    *alpha2_host_media::partial::hooks::SLOW_SYNC
         .lock()
         .expect("hook") = None;
     let result = result.unwrap_or_else(|error| panic!("{}: {}", error.code, error.message));

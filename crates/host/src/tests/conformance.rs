@@ -69,17 +69,17 @@ fn in_process(table: &Value, case: &Value) -> Value {
     let renderer = alpha2_render::CpuRenderer::new(1);
     let path = assets(case)["v"].as_str().expect("path").to_owned();
     let decoder = alpha2_native::NativeDecoder::open(PathBuf::from(path)).expect("decoder");
-    let reader = alpha2_host_core::extract::VideoReader::new(
+    let reader = alpha2_host_pipeline::extract::VideoReader::new(
         decoder,
         SourceId::new("v").expect("id"),
         alpha2_media::CancelToken::default(),
     );
-    let mut supplier = alpha2_host_core::extract::ReaderSupplier::<
+    let mut supplier = alpha2_host_pipeline::extract::ReaderSupplier::<
         _,
         alpha2_native::NativeAudioDecoder,
     >::new(&renderer, Some(reader), None);
     let sets =
-        alpha2_host_core::extract::run(&project, request, &mut extractor, &mut supplier, None)
+        alpha2_host_pipeline::extract::run(&project, request, &mut extractor, &mut supplier, None)
             .expect("run");
     serde_json::to_value(sets).expect("json")
 }

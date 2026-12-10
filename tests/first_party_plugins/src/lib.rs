@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Mutex, PoisonError};
 
-use alpha2_host_core::plugins::{
+use alpha2_host_plugins::{
     Fetch, Fetched, FramePath, Isolation, PluginError, Policy, WorkerCommand, worker,
 };
 use alpha2_test_support::plugins::Prepacked;

@@ -1,0 +1,50 @@
+[package]
+name = "alpha2-host-pipeline"
+version.workspace = true
+description = "Engine-coupled host pipeline logic for native alpha2 hosts: decode cursors, audio windows, providers, project audio mixing, extraction, preview audio, and export orchestration."
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+keywords = ["video", "audio", "host", "pipeline"]
+categories = ["multimedia::video", "multimedia::audio"]
+include = [
+  "/src/**",
+  "/README.md",
+  "/LICENSE.md",
+  "!/src/**/tests.rs",
+  "!/src/**/*_tests.rs",
+  "!/src/**/tests/**",
+]
+
+[features]
+default = []
+cpal-host = ["alpha2-host-media/cpal-host"]
+providers = ["dep:alpha2-extensions", "dep:bytemuck"]
+test-hooks = ["alpha2-host-media/test-hooks"]
+
+[dependencies]
+alpha2-audio.workspace = true
+alpha2-container.workspace = true
+alpha2-engine.workspace = true
+alpha2-eval.workspace = true
+alpha2-extensions = { workspace = true, optional = true }
+alpha2-host-media.workspace = true
+alpha2-media.workspace = true
+alpha2-model.workspace = true
+alpha2-os.workspace = true
+alpha2-render.workspace = true
+alpha2-time.workspace = true
+bytemuck = { version = "1.25.2", optional = true }
+bytes.workspace = true
+serde_json.workspace = true
+wgpu.workspace = true
+
+[dev-dependencies]
+alpha2-engine = { workspace = true, features = ["extract-fixtures"] }
+alpha2-gpu.workspace = true
+alpha2-test-support.workspace = true
+pollster.workspace = true
+
+[lints]
+workspace = true

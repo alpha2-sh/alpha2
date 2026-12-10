@@ -15,6 +15,16 @@ done
 for feature in hwdecode hwencode timeline cpal-host; do
   lint alpha2-native "$feature"
 done
+for feature in cpal-host probe; do
+  lint alpha2-host-media "$feature"
+done
+for feature in effect-requests requests; do
+  lint alpha2-host-protocol "$feature"
+done
+for feature in cpal-host providers; do
+  lint alpha2-host-pipeline "$feature"
+done
+lint alpha2-host-plugins wire-fuzz
 lint alpha2-native-gpu hwdevice
 for crate in alpha2-gpu alpha2-render alpha2-engine alpha2; do
   echo "$crate without wgpu-interop"

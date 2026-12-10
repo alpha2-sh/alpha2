@@ -618,7 +618,11 @@ fn current_user_sid() -> io::Result<Vec<u32>> {
     let mut copy = vec![0_u32; sid_len.div_ceil(4)];
     // SAFETY: `sid_ptr` is readable for `sid_len` bytes and `copy` has room for at least `sid_len` bytes.
     unsafe {
-        std::ptr::copy_nonoverlapping(sid_ptr.cast::<u8>(), copy.as_mut_ptr().cast::<u8>(), sid_len);
+        std::ptr::copy_nonoverlapping(
+            sid_ptr.cast::<u8>(),
+            copy.as_mut_ptr().cast::<u8>(),
+            sid_len,
+        );
     }
     Ok(copy)
 }

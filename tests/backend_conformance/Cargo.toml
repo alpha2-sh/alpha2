@@ -10,7 +10,7 @@ publish = false
 
 [dependencies]
 alpha2-container.workspace = true
-alpha2-host-core = { workspace = true, default-features = false }
+alpha2-host-media.workspace = true
 alpha2-media.workspace = true
 alpha2-provider-contract = { workspace = true, default-features = false }
 alpha2-time.workspace = true

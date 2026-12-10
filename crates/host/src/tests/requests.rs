@@ -347,7 +347,7 @@ fn a_request_is_read_without_a_tree_of_its_project() {
 
 #[test]
 fn a_frame_over_the_limit_is_skipped_and_the_next_is_read_whole() {
-    use alpha2_host_core::host_frames::frame_bytes;
+    use alpha2_host_protocol::host_frames::frame_bytes;
     let header_limit = crate::protocol::MAX_REQUEST_HEADER_BYTES as usize;
     let mut input = frame_bytes(&vec![b'x'; header_limit + 1], &[]).expect("frame");
     input.extend(frame_bytes(br#"{"next":1}"#, &[]).expect("frame"));
@@ -390,7 +390,7 @@ fn a_frame_over_the_limit_is_skipped_and_the_next_is_read_whole() {
 
 #[test]
 fn a_request_with_attachments_is_refused_by_its_id() {
-    use alpha2_host_core::host_frames::frame_bytes;
+    use alpha2_host_protocol::host_frames::frame_bytes;
     let input = frame_bytes(
         br#"{"protocolVersion":2,"requestId":"attached","operation":"compose","action":"templates","attachments":[{"type":"a/b","bytes":1}]}"#,
         &[b"x"],
@@ -1775,7 +1775,9 @@ pub(super) struct ServeChild {
 
 impl ServeChild {
     pub(super) fn start(test: &str, env: &[(&str, &str)]) -> Self {
-        use alpha2_host_core::host_frames::{FrameLimits, ReadFrame, read_frame, skip_to_magic};
+        use alpha2_host_protocol::host_frames::{
+            FrameLimits, ReadFrame, read_frame, skip_to_magic,
+        };
         let mut command = std::process::Command::new(std::env::current_exe().expect("test binary"));
         command
             .args([
@@ -1834,7 +1836,7 @@ impl ServeChild {
     pub(super) fn write(&mut self, header: &str) {
         let stdin = self.stdin.as_mut().expect("stdin open");
         let frame =
-            alpha2_host_core::host_frames::frame_bytes(header.as_bytes(), &[]).expect("frame");
+            alpha2_host_protocol::host_frames::frame_bytes(header.as_bytes(), &[]).expect("frame");
         stdin.write_all(&frame).expect("write");
         stdin.flush().expect("flush");
     }
@@ -3018,7 +3020,7 @@ fn a_terminated_host_whose_output_nobody_reads_exits_at_its_deadline() {
         .spawn()
         .expect("child");
     let mut stdin = child.stdin.take().expect("stdin");
-    let frame = alpha2_host_core::host_frames::frame_bytes(
+    let frame = alpha2_host_protocol::host_frames::frame_bytes(
         br#"{"protocolVersion":2,"requestId":"st","operation":"status"}"#,
         &[],
     )

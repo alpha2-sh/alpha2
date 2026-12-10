@@ -26,7 +26,10 @@ members = [
     "crates/build-support",
     "crates/ffmpeg-bridge",
     "crates/native",
-    "crates/host-core",
+    "crates/host-media",
+    "crates/host-plugins",
+    "crates/host-protocol",
+    "crates/host-pipeline",
     "crates/mobile",
     "crates/uniffi-bindgen",
     "crates/android-media",
@@ -91,7 +94,10 @@ alpha2-extensions = { version = "=0.11.0", path = "crates/extensions", default-f
 alpha2-build-support = { version = "=0.11.0", path = "crates/build-support" }
 alpha2-ffmpeg-bridge = { version = "=0.11.0", path = "crates/ffmpeg-bridge" }
 alpha2-native = { version = "=0.11.0", path = "crates/native" }
-alpha2-host-core = { version = "=0.11.0", path = "crates/host-core", default-features = false }
+alpha2-host-media = { version = "=0.11.0", path = "crates/host-media", default-features = false }
+alpha2-host-plugins = { version = "=0.11.0", path = "crates/host-plugins", default-features = false }
+alpha2-host-protocol = { version = "=0.11.0", path = "crates/host-protocol", default-features = false }
+alpha2-host-pipeline = { version = "=0.11.0", path = "crates/host-pipeline", default-features = false }
 alpha2-mobile = { version = "=0.11.0", path = "crates/mobile" }
 alpha2-android-media = { version = "=0.11.0", path = "crates/android-media" }
 alpha2-apple-media = { version = "=0.11.0", path = "crates/apple-media" }

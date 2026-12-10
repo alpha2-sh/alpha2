@@ -6,13 +6,14 @@ use std::sync::Arc;
 
 use alpha2_container::{MatroskaFlavor, MatroskaWriter, Mp4Flavor, Mp4Writer, WavWriter};
 use alpha2_engine::{AudioTap, EngineProject, MAX_AUDIO_TAPS, TapPoint};
-use alpha2_host_core::audio_file::{AudioFileEncoding, AudioFileSink};
-use alpha2_host_core::audio_windows::AudioWindowError;
-use alpha2_host_core::encode::AudioEncodeConfig;
-use alpha2_host_core::partial::{
+use alpha2_host_media::audio_file::{AudioFileEncoding, AudioFileSink};
+use alpha2_host_media::encode::AudioEncodeConfig;
+use alpha2_host_media::partial::{
     ExistingOutput, OutputTarget, PartialOutput, SeekNeed, output_key,
 };
-use alpha2_host_core::{LoudnessOutcome, LoudnessTarget, OfflineAudioError, ProjectAudioRequest};
+use alpha2_host_media::{LoudnessOutcome, LoudnessTarget};
+use alpha2_host_pipeline::audio_windows::AudioWindowError;
+use alpha2_host_pipeline::{ProjectAudioError, ProjectAudioRequest};
 use alpha2_media::{
     AudioBlock, AudioBlockSink, CancelToken, Container, ContainerError, EncodeError,
     ExportAudioCodec, ExportFormatRequest, SpeakerLayout,
@@ -341,26 +342,26 @@ pub(crate) fn mix(
     snapshot: &EngineProject,
     request: &ProjectAudioRequest<'_>,
     loudness: Option<LoudnessTarget>,
-    sources: &mut dyn alpha2_host_core::ProjectAudioSources,
+    sources: &mut dyn alpha2_host_pipeline::ProjectAudioSources,
     sinks: (&mut dyn AudioBlockSink, &mut [&mut dyn AudioBlockSink]),
     cancel: &CancelToken,
-) -> Result<Option<LoudnessOutcome>, OfflineAudioError> {
+) -> Result<Option<LoudnessOutcome>, ProjectAudioError> {
     match loudness {
-        Some(target) => alpha2_host_core::render_project_audio_normalized(
+        Some(target) => alpha2_host_pipeline::render_project_audio_normalized(
             snapshot, request, target, sources, sinks, cancel,
         )
         .map(Some),
-        None => alpha2_host_core::render_project_audio_with_taps(
+        None => alpha2_host_pipeline::render_project_audio_with_taps(
             snapshot, request, sources, sinks.0, sinks.1, cancel,
         )
         .map(|()| None),
     }
 }
 
-pub(crate) fn mix_error(error: OfflineAudioError) -> Alpha2Error {
+pub(crate) fn mix_error(error: ProjectAudioError) -> Alpha2Error {
     match error {
-        OfflineAudioError::Sink(error) => error.into(),
-        OfflineAudioError::Sources(error) => match error.downcast_ref::<AudioWindowError>() {
+        ProjectAudioError::Sink(error) => error.into(),
+        ProjectAudioError::Sources(error) => match error.downcast_ref::<AudioWindowError>() {
             Some(AudioWindowError::MissingInput(why)) => failed("MISSING_INPUT", why.clone()),
             Some(AudioWindowError::ResourceLimit(why)) => failed("RESOURCE_LIMIT", why.clone()),
             _ => failed("AUDIO_RENDER_FAILED", error.to_string()),

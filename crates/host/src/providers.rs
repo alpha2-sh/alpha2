@@ -36,7 +36,7 @@ pub fn check_resources<T>(
 
 /// A provider failure as the protocol answers it: tagged with its code when it has one.
 #[allow(clippy::needless_pass_by_value)] // Taken by `map_err`.
-pub fn tagged(error: alpha2_host_core::providers::ProviderError) -> String {
+pub fn tagged(error: alpha2_host_pipeline::providers::ProviderError) -> String {
     match error.code {
         Some(code) => crate::protocol::code_tag(code, error.message),
         None => error.message,

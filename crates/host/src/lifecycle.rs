@@ -62,7 +62,7 @@ impl ServeOptions {
                 extract.plugin_call_deadline = Duration::from_millis(millis);
             } else if flag == "--plugin-memory-limit" {
                 let bytes = number("bytes")?;
-                let most = alpha2_host_core::plugins::MAX_MEMORY_BYTES;
+                let most = alpha2_host_plugins::MAX_MEMORY_BYTES;
                 if bytes == 0 || bytes > most {
                     return Err(format!("{flag} takes bytes from 1 to {most}"));
                 }
@@ -635,7 +635,7 @@ mod tests {
     #[test]
     fn the_isolation_and_resource_root_flags_default_to_a_worker_and_no_supplied_files() {
         use crate::plugin_policy::PluginIsolation;
-        use alpha2_host_core::plugins::ResourceRoot;
+        use alpha2_host_plugins::ResourceRoot;
         let policy = |flags: &str| ServeOptions::from_args(args(flags)).map(|o| o.extract.plugins);
         let default = policy("").expect("default");
         assert_eq!(default.isolation, PluginIsolation::Process);

@@ -3,10 +3,10 @@
 
 use std::collections::HashMap;
 
-use alpha2_host_core::audio_windows::{AudioWindowError, OpenAudio};
-pub use alpha2_host_core::audio_windows::{ByteBudget, audio_block_bytes};
+use alpha2_host_pipeline::audio_windows::{AudioWindowError, OpenAudio};
+pub use alpha2_host_pipeline::audio_windows::{ByteBudget, audio_block_bytes};
 #[cfg(test)]
-pub use alpha2_host_core::audio_windows::{
+pub use alpha2_host_pipeline::audio_windows::{
     append_audio_block, merge_sample_ranges, pad_audio_window_to_declared_end,
 };
 use alpha2_model::Project;
@@ -14,7 +14,7 @@ use alpha2_native::NativeAudioDecoder;
 
 /// Windows over the desktop's `FFmpeg` audio decoders.
 pub type WindowedAudioSources =
-    alpha2_host_core::audio_windows::WindowedAudioSources<NativeAudioDecoder>;
+    alpha2_host_pipeline::audio_windows::WindowedAudioSources<NativeAudioDecoder>;
 
 /// A window filled to a sample ends at most one block past it.
 const AUDIO_DECODE_BLOCK_FRAMES: usize = 4_096;
@@ -25,7 +25,7 @@ const AUDIO_DECODE_BLOCK_FRAMES: usize = 4_096;
 /// Fails when a used source has no entry in `assets`.
 pub fn windowed_audio_sources(
     project: &Project,
-    assets: &HashMap<String, alpha2_host_core::remote::SourceLocation>,
+    assets: &HashMap<String, alpha2_host_media::remote::SourceLocation>,
     sample_rate: u32,
     byte_budget: impl Into<ByteBudget>,
     decoding: std::sync::Arc<crate::recovery::ExportDecoding>,
@@ -51,7 +51,7 @@ pub fn windowed_audio_sources(
 /// Opens a source's stream through the export's decode policy, in blocks of at most
 /// [`AUDIO_DECODE_BLOCK_FRAMES`].
 pub fn native_opener(
-    paths: HashMap<alpha2_media::SourceId, alpha2_host_core::remote::SourceLocation>,
+    paths: HashMap<alpha2_media::SourceId, alpha2_host_media::remote::SourceLocation>,
     sample_rate: u32,
     decoding: std::sync::Arc<crate::recovery::ExportDecoding>,
 ) -> OpenAudio<NativeAudioDecoder> {

@@ -63,7 +63,7 @@ impl<T: Send + 'static> Job<T> {
                             reason: format!(
                                 "the {} thread panicked: {}",
                                 job.what,
-                                alpha2_host_core::panic_text(&*payload)
+                                alpha2_host_media::panic_text(&*payload)
                             ),
                         })
                     });

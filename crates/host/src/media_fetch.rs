@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 use std::sync::{Mutex, PoisonError};
 
-use alpha2_host_core::remote::{
+use alpha2_host_media::remote::{
     BODY_IDLE_TIMEOUT, CONNECT_TIMEOUT, HEAD_TIMEOUT, RangeRequest, RangeResponse, RangeTransport,
     RefusalPolicy, ResponseHeaders, TransportFailure, shown_url,
 };

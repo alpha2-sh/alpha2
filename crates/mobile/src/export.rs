@@ -9,19 +9,22 @@ use alpha2_container::{MatroskaFlavor, MatroskaWriter, Mp4Flavor, Mp4Writer};
 use alpha2_engine::{
     EngineError, EngineProject, ErrorCode, Exporter, QualityProfile, TextTextures,
 };
-use alpha2_host_core::audio_stream::{AudioBackends, AudioStream};
-use alpha2_host_core::audio_windows::{AudioWindowError, OpenAudio, WindowedAudioSources};
-use alpha2_host_core::encode::{
+use alpha2_host_media::DecodePolicy;
+use alpha2_host_media::audio_stream::{AudioBackends, AudioStream};
+use alpha2_host_media::encode::{
     AudioEncodeConfig, AudioEncoders, EncodeSink, VideoEncodeConfig, VideoEncoders,
 };
-use alpha2_host_core::export::{
+use alpha2_host_media::partial::{OutputTarget, PartialOutput, SeekNeed};
+use alpha2_host_media::stills::{decode_still, still_format};
+use alpha2_host_media::video_stream::{
+    DecodePreference, StreamOptions, VideoBackends, VideoStream,
+};
+use alpha2_host_pipeline::ProjectAudioRequest;
+use alpha2_host_pipeline::audio_windows::{AudioWindowError, OpenAudio, WindowedAudioSources};
+use alpha2_host_pipeline::export::{
     ExportError, ExportRenderer, SourceStream, StreamSources, export_video,
 };
-use alpha2_host_core::partial::{OutputTarget, PartialOutput, SeekNeed};
-use alpha2_host_core::providers::{ProviderFiles, ProviderMedia};
-use alpha2_host_core::stills::{decode_still, still_format};
-use alpha2_host_core::video_stream::{DecodePreference, StreamOptions, VideoBackends, VideoStream};
-use alpha2_host_core::{DecodePolicy, ProjectAudioRequest};
+use alpha2_host_pipeline::providers::{ProviderFiles, ProviderMedia};
 use alpha2_media::{
     AudioBlock, AudioBlockSink, CancelToken, Container, EncodeError, SourceId, SpeakerLayout,
 };
@@ -401,9 +404,9 @@ fn attempt(
     let target = OutputTarget {
         path: output.clone(),
         existing: if request.overwrite {
-            alpha2_host_core::partial::ExistingOutput::Replace
+            alpha2_host_media::partial::ExistingOutput::Replace
         } else {
-            alpha2_host_core::partial::ExistingOutput::Refuse
+            alpha2_host_media::partial::ExistingOutput::Refuse
         },
     };
     let encode = |error: EncodeError| Failure::Other(error.into());
@@ -422,7 +425,7 @@ fn attempt(
         layout: exporter.pixels(),
         rate: video_rate.control,
         color: exporter.encoding().color,
-        keyframe_interval: u32::try_from(alpha2_host_core::encode_policy::keyframe_interval(rate))
+        keyframe_interval: u32::try_from(alpha2_host_media::encode_policy::keyframe_interval(rate))
             .unwrap_or(1),
         software,
     };
@@ -494,7 +497,7 @@ fn attempt(
             &job.cancel,
         )
         .map_err(|error| match error {
-            alpha2_host_core::OfflineAudioError::Sink(error) => encode(error),
+            alpha2_host_pipeline::ProjectAudioError::Sink(error) => encode(error),
             error => Failure::Other(export_audio::mix_error(error)),
         })?;
     }
@@ -512,11 +515,11 @@ fn attempt(
         |frames| Arc::clone(&frames.decoders),
     );
     // The limit sits above the peak of cursors reading at once, so it only catches a leak.
-    let alpha2_host_core::cursor::VisualDecodeReads {
+    let alpha2_host_pipeline::cursor::VisualDecodeReads {
         decoder_peak: peak,
         reads,
         ..
-    } = alpha2_host_core::cursor::visual_decode_reads(&project, range);
+    } = alpha2_host_pipeline::cursor::visual_decode_reads(&project, range);
     let mut sources = StreamSources::new(source_opener(
         &project,
         assets.clone(),
@@ -600,7 +603,7 @@ fn attempt(
         "width": size.width,
         "height": size.height,
         "bitDepth": pixels.bit_depth.bits(),
-        "loudness": loudness_outcome.as_ref().map(alpha2_host_core::LoudnessOutcome::to_json),
+        "loudness": loudness_outcome.as_ref().map(alpha2_host_media::LoudnessOutcome::to_json),
         "stems": stems,
     });
     Ok(ExportOutcome {
@@ -660,7 +663,7 @@ impl AudioBlockSink for Held<'_> {
 
 /// The desktop export report's `layerDropped` entries for `dropped`.
 fn layer_diagnostics(
-    dropped: &std::collections::BTreeMap<SourceId, alpha2_host_core::video_stream::DroppedLayer>,
+    dropped: &std::collections::BTreeMap<SourceId, alpha2_host_media::video_stream::DroppedLayer>,
 ) -> serde_json::Value {
     dropped
         .iter()
@@ -917,7 +920,7 @@ pub(crate) fn audio_opener(
 
 #[cfg(test)]
 mod tests {
-    use alpha2_host_core::encode::{AudioEncodeBackend, EncodePoll, VideoEncodeBackend};
+    use alpha2_host_media::encode::{AudioEncodeBackend, EncodePoll, VideoEncodeBackend};
 
     use super::*;
 
@@ -929,10 +932,10 @@ mod tests {
             &self,
             _track: &alpha2_container::TrackInfo,
         ) -> Result<
-            Box<dyn alpha2_host_core::audio_stream::AudioDecodeBackend>,
-            alpha2_host_core::video_stream::BackendError,
+            Box<dyn alpha2_host_media::audio_stream::AudioDecodeBackend>,
+            alpha2_host_media::video_stream::BackendError,
         > {
-            Err(alpha2_host_core::video_stream::BackendError::Unsupported(
+            Err(alpha2_host_media::video_stream::BackendError::Unsupported(
                 "PCM only".into(),
             ))
         }
@@ -1081,22 +1084,22 @@ mod tests {
         fn submit(
             &mut self,
             pts: i64,
-            _planes: &[alpha2_host_core::encode::PlaneBuffer],
+            _planes: &[alpha2_host_media::encode::PlaneBuffer],
             _keyframe: bool,
-        ) -> Result<alpha2_host_core::video_stream::Submit, EncodeError> {
+        ) -> Result<alpha2_host_media::video_stream::Submit, EncodeError> {
             if self.hardware && self.fails_at == Some(self.submitted) {
                 return Err(EncodeError::Adapter("the hardware session broke".into()));
             }
             self.submitted += 1;
             self.queued.push_back(pts);
-            Ok(alpha2_host_core::video_stream::Submit::Accepted)
+            Ok(alpha2_host_media::video_stream::Submit::Accepted)
         }
 
         fn receive(&mut self, _wait: bool) -> Result<EncodePoll, EncodeError> {
             Ok(match self.queued.pop_front() {
                 Some(pts) => {
                     self.given = true;
-                    EncodePoll::Packet(alpha2_host_core::encode::EncodedPacket {
+                    EncodePoll::Packet(alpha2_host_media::encode::EncodedPacket {
                         pts,
                         dts: pts,
                         keyframe: true,
@@ -1117,8 +1120,8 @@ mod tests {
             self.given.then(|| bytes::Bytes::from_static(&[1, 0, 0, 0]))
         }
 
-        fn applied_rate_control(&self) -> alpha2_host_core::rate_control::AppliedRateControl {
-            alpha2_host_core::rate_control::AppliedRateControl::Bitrate
+        fn applied_rate_control(&self) -> alpha2_host_media::rate_control::AppliedRateControl {
+            alpha2_host_media::rate_control::AppliedRateControl::Bitrate
         }
     }
 
@@ -1149,17 +1152,17 @@ mod tests {
             &mut self,
             pts: i64,
             _planes: &[Vec<f32>],
-        ) -> Result<alpha2_host_core::video_stream::Submit, EncodeError> {
+        ) -> Result<alpha2_host_media::video_stream::Submit, EncodeError> {
             if self.fails {
                 return Err(EncodeError::Adapter("the audio session broke".into()));
             }
             self.queued.push_back(pts);
-            Ok(alpha2_host_core::video_stream::Submit::Accepted)
+            Ok(alpha2_host_media::video_stream::Submit::Accepted)
         }
 
         fn receive(&mut self, _wait: bool) -> Result<EncodePoll, EncodeError> {
             Ok(match self.queued.pop_front() {
-                Some(pts) => EncodePoll::Packet(alpha2_host_core::encode::EncodedPacket {
+                Some(pts) => EncodePoll::Packet(alpha2_host_media::encode::EncodedPacket {
                     pts,
                     dts: pts,
                     keyframe: true,
@@ -1225,12 +1228,12 @@ mod tests {
         fn open(
             &self,
             _track: &alpha2_container::TrackInfo,
-            _kind: alpha2_host_core::video_stream::BackendKind,
+            _kind: alpha2_host_media::video_stream::BackendKind,
         ) -> Result<
-            Box<dyn alpha2_host_core::video_stream::VideoDecodeBackend>,
-            alpha2_host_core::video_stream::BackendError,
+            Box<dyn alpha2_host_media::video_stream::VideoDecodeBackend>,
+            alpha2_host_media::video_stream::BackendError,
         > {
-            Err(alpha2_host_core::video_stream::BackendError::Unsupported(
+            Err(alpha2_host_media::video_stream::BackendError::Unsupported(
                 "no decoders".into(),
             ))
         }
@@ -1314,12 +1317,12 @@ mod tests {
             cancel: CancelToken::default(),
             paused: Arc::default(),
             held: Arc::default(),
-            budget: alpha2_host_core::export::FrameBudget::new(1 << 30),
+            budget: alpha2_host_pipeline::export::FrameBudget::new(1 << 30),
             progress: Arc::new(crate::session::Progress::new(Arc::new(Quiet))),
         };
         let media = MediaBackends {
             video_decoders: Arc::new(NoDecoders),
-            audio_decoders: Arc::new(alpha2_host_core::audio_stream::WithPcm(NoDecoders)),
+            audio_decoders: Arc::new(alpha2_host_media::audio_stream::WithPcm(NoDecoders)),
             video_encoders: Arc::clone(encoders) as Arc<dyn VideoEncoders>,
             audio_encoders: Arc::clone(encoders) as Arc<dyn AudioEncoders>,
         };
@@ -1589,7 +1592,7 @@ mod tests {
 
     #[test]
     fn a_dropped_alpha_reads_as_the_desktop_reports_it() {
-        let dropped = alpha2_host_core::video_stream::DroppedLayer {
+        let dropped = alpha2_host_media::video_stream::DroppedLayer {
             code: "alpha-dropped",
             reason: "alpha in an HEVC auxiliary layer is not decoded".into(),
         };
@@ -1643,10 +1646,10 @@ mod tests {
         let encoders = Arc::new(Encoders::default());
         let target =
             std::env::temp_dir().join(format!("alpha2-mobile-{}-publish.mkv", std::process::id()));
-        alpha2_host_core::partial::hooks::FAIL_PUBLISH_TO
+        alpha2_host_media::partial::hooks::FAIL_PUBLISH_TO
             .with_borrow_mut(|fail| *fail = Some((target.clone(), 28)));
         let (output, outcome) = export_with(&encoders, "publish", &wav);
-        alpha2_host_core::partial::hooks::FAIL_PUBLISH_TO.with_borrow_mut(|fail| *fail = None);
+        alpha2_host_media::partial::hooks::FAIL_PUBLISH_TO.with_borrow_mut(|fail| *fail = None);
         let kept = match outcome {
             Err(Alpha2Error::OutputPublishFailed {
                 kept_path: Some(kept),

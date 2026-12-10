@@ -117,7 +117,7 @@ fn still_pixels(engine: &Alpha2, size: StillSize, time_ticks: i64, directory: &P
     .expect("JSON");
     assert_eq!(answer["stills"][0]["width"], size.width);
     assert_eq!(answer["stills"][0]["height"], size.height);
-    alpha2_host_core::stills::decode_still(&std::fs::read(output).expect("png"))
+    alpha2_host_media::stills::decode_still(&std::fs::read(output).expect("png"))
         .expect("decodes")
         .rgba
 }
@@ -185,7 +185,7 @@ fn a_frame_is_the_still_of_its_time_at_the_size() {
         panic!("{heard:?}");
     };
     assert_eq!(file.pixels, Vec::<u8>::new());
-    let png = alpha2_host_core::stills::decode_still(&std::fs::read(&written).expect("png"))
+    let png = alpha2_host_media::stills::decode_still(&std::fs::read(&written).expect("png"))
         .expect("decodes");
     assert!(png.rgba == still, "the PNG holds the same pixels");
     let (large, heard) = run(&engine, request(4096, vec![at(0)]));
@@ -461,9 +461,9 @@ fn source_pictures_are_drawn_on_the_kept_renderer() {
 #[test]
 fn a_source_picture_is_close_to_the_picture_an_extractor_is_given() {
     let file = tests_file("corpus/exif-orientation-6.jpg");
-    let still = alpha2_host_core::stills::decode_still(&std::fs::read(&file).expect("jpeg"))
+    let still = alpha2_host_media::stills::decode_still(&std::fs::read(&file).expect("jpeg"))
         .expect("decodes");
-    let given = alpha2_host_core::extract::present_for_extraction(
+    let given = alpha2_host_pipeline::extract::present_for_extraction(
         &alpha2_render::CpuRenderer::new(1),
         Arc::new(still.into_video_frame()),
         32,

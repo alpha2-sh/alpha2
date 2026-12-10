@@ -83,7 +83,7 @@ mod time_offset;
 
 pub(crate) fn sources<K: Eq + std::hash::Hash>(
     files: impl IntoIterator<Item = (K, PathBuf)>,
-) -> HashMap<K, alpha2_host_core::remote::SourceLocation> {
+) -> HashMap<K, alpha2_host_media::remote::SourceLocation> {
     files
         .into_iter()
         .map(|(id, path)| (id, path.into()))
@@ -92,7 +92,7 @@ pub(crate) fn sources<K: Eq + std::hash::Hash>(
 
 pub(crate) fn locations<K: Eq + std::hash::Hash + Clone>(
     files: &HashMap<K, PathBuf>,
-) -> HashMap<K, alpha2_host_core::remote::SourceLocation> {
+) -> HashMap<K, alpha2_host_media::remote::SourceLocation> {
     sources(files.clone())
 }
 
@@ -310,7 +310,7 @@ fn answers_of(output: &[u8]) -> Vec<Value> {
 /// The headers of what a child wrote to stdout after the frames' magic; libtest writes before it.
 fn child_messages(stdout: &[u8]) -> Vec<Value> {
     let mut stdout = stdout;
-    alpha2_host_core::host_frames::skip_to_magic(&mut stdout, usize::MAX)
+    alpha2_host_protocol::host_frames::skip_to_magic(&mut stdout, usize::MAX)
         .expect("a slice reads")
         .unwrap_or_else(|| panic!("no magic in {}", String::from_utf8_lossy(stdout)));
     crate::serve_io::messages_of(stdout)
@@ -669,7 +669,7 @@ fn stream_spans(path: &Path) -> ((i64, i64), (i64, i64)) {
 }
 
 fn decode_worker_config(
-    providers: Arc<alpha2_host_core::providers::ProviderMedia>,
+    providers: Arc<alpha2_host_pipeline::providers::ProviderMedia>,
     concurrency: usize,
 ) -> crate::decode::DecodeWorkerConfig {
     crate::decode::DecodeWorkerConfig {
@@ -712,7 +712,7 @@ fn decode_worker_over(
     .expect("video export project");
     let assets = HashMap::from([("video-source".to_owned(), asset)]);
     let mut config = decode_worker_config(
-        alpha2_host_core::providers::ProviderMedia::none(),
+        alpha2_host_pipeline::providers::ProviderMedia::none(),
         concurrency,
     );
     configure(&mut config);

@@ -3,7 +3,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use alpha2_host_core::probe::{ProbeError, probe_file};
+use alpha2_host_media::probe::{ProbeError, probe_file};
 use alpha2_media::CancelToken;
 use serde_json::{Value, json};
 

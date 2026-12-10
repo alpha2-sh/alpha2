@@ -1,0 +1,19 @@
+//! Engine-coupled pipeline logic shared by native alpha2 hosts: decode cursors, audio windows,
+//! providers, project audio mixing, extraction, preview audio, and export orchestration.
+
+pub mod audio_windows;
+pub mod cursor;
+pub mod export;
+pub mod extract;
+#[cfg(feature = "cpal-host")]
+pub mod preview_audio;
+mod project_audio;
+#[cfg(feature = "providers")]
+pub mod providers;
+mod threads;
+pub mod timeline_audio;
+
+pub use project_audio::{
+    ProjectAudioError, ProjectAudioRequest, ProjectAudioSources, render_project_audio,
+    render_project_audio_normalized, render_project_audio_with_taps,
+};

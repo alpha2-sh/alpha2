@@ -77,7 +77,7 @@ impl EncodeStageTimings {
     }
 }
 
-pub(crate) use alpha2_host_core::encode_watch::beat_encode_call;
+pub(crate) use alpha2_host_media::encode_watch::beat_encode_call;
 
 /// Runs `body`, an encoder or muxer call, adding its time to `total` and beating the watch.
 pub(crate) fn timed<T>(total: &mut Duration, body: impl FnOnce() -> T) -> T {

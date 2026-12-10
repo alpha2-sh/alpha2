@@ -14,7 +14,7 @@ use alpha2_engine::extract::fixtures::{Digest, video_input};
 use alpha2_engine::extract::{
     Direction, Extractor, FrameFrom, InputFrom, Pass, RequestInput, VideoFormat,
 };
-use alpha2_host_core::extract::{
+use alpha2_host_pipeline::extract::{
     ReaderSupplier, VideoReader, displayed_size, present_for_extraction,
 };
 use alpha2_media::{CancelToken, Decoder, SourceId};
@@ -118,9 +118,14 @@ fn digest(
     };
     let renderer = CpuRenderer::new(1);
     let mut supplier = ReaderSupplier::<Boxed, Boxed>::new(&renderer, Some(reader), None);
-    let sets =
-        alpha2_host_core::extract::run(&project(), request, &mut extractor, &mut supplier, None)
-            .map_err(|error| error.to_string())?;
+    let sets = alpha2_host_pipeline::extract::run(
+        &project(),
+        request,
+        &mut extractor,
+        &mut supplier,
+        None,
+    )
+    .map_err(|error| error.to_string())?;
     let DataValues::Scalars(samples) = &sets[0].values else {
         return Err("scalars".into());
     };
@@ -351,7 +356,7 @@ pub fn reader_audio_blocks_match_a_linear_decode(backend: &dyn Backend) -> Outco
             _ => {}
         }
     }
-    let mut reader = alpha2_host_core::extract::AudioReader::new(
+    let mut reader = alpha2_host_pipeline::extract::AudioReader::new(
         DecoderBox(open()?),
         SourceId::new("a").expect("id"),
         rate,

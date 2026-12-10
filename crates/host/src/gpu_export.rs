@@ -279,7 +279,7 @@ impl Host {
         &self,
         project: &alpha2_model::Project,
         snapshot: &EngineProject,
-        assets: &HashMap<String, alpha2_host_core::remote::SourceLocation>,
+        assets: &HashMap<String, alpha2_host_media::remote::SourceLocation>,
         range: TimeRange,
         rate: FrameRate,
         has_audio: bool,

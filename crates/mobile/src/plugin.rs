@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use alpha2_engine::extract::{ArtifactKind, Reference, WASM_TARGET, reference};
-use alpha2_host_core::plugins::{
+use alpha2_host_plugins::{
     Fetch, Fetched, LoadRequest, PluginError, PluginExtractor, Policy, ResourceRoot, codes, load,
     parse_manifest, sha256_hex,
 };
@@ -17,7 +17,7 @@ use crate::extract::{ExtractRequest, ExtractionHandle, Run, RunExtractor};
 use crate::session::Alpha2;
 
 fn plugin_error(error: PluginError) -> Alpha2Error {
-    if error.code == alpha2_host_core::plugins::CANCELLED {
+    if error.code == alpha2_host_plugins::CANCELLED {
         return Alpha2Error::Aborted;
     }
     Alpha2Error::Failed {
@@ -130,9 +130,7 @@ impl Plugin {
         if found != sha256.to_ascii_lowercase() {
             return Err(plugin_error(PluginError::new(
                 codes::HASH_MISMATCH,
-                format!(
-                    "the manifest at {manifest_path} does not match the SHA-256 the app pins"
-                ),
+                format!("the manifest at {manifest_path} does not match the SHA-256 the app pins"),
             )));
         }
         let text = String::from_utf8(bytes).map_err(|_| {
@@ -155,7 +153,10 @@ impl Plugin {
         Ok(Arc::new(Self {
             manifest,
             manifest_sha256: found,
-            directory: canonical.parent().map(Path::to_path_buf).unwrap_or_default(),
+            directory: canonical
+                .parent()
+                .map(Path::to_path_buf)
+                .unwrap_or_default(),
             supplied: slots,
             policy: Policy {
                 force_wasm: true,
@@ -317,7 +318,8 @@ mod tests {
 
     #[test]
     fn a_bundled_plugin_reads_only_paths_under_its_manifest() {
-        let dir = std::env::temp_dir().join(format!("alpha2-mobile-bundled-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("alpha2-mobile-bundled-{}", std::process::id()));
         let outside =
             std::env::temp_dir().join(format!("alpha2-mobile-outside-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);

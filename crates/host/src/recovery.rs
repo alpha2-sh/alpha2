@@ -142,7 +142,7 @@ macro_rules! configure {
         pub fn $name(
             mut decoder: $ty,
             source: &SourceId,
-            path: &alpha2_host_core::remote::SourceLocation,
+            path: &alpha2_host_media::remote::SourceLocation,
             decoding: &Arc<ExportDecoding>,
         ) -> $ty {
             decoder.set_decode_policy(decoding.policy);

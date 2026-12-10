@@ -6,8 +6,8 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use alpha2_engine::extract::delivered_size;
-use alpha2_host_core::partial::{ExistingOutput, OutputTarget};
-use alpha2_host_core::probe::ProbeError;
+use alpha2_host_media::partial::{ExistingOutput, OutputTarget};
+use alpha2_host_media::probe::ProbeError;
 use alpha2_media::{CancelToken, SourceId};
 use alpha2_model::{MediaKind, Project};
 use alpha2_time::MediaTime;
@@ -195,9 +195,9 @@ struct Session {
     gate: Arc<crate::session::PauseGate>,
     config: crate::EngineConfig,
     fonts: Vec<crate::session::LoadedFont>,
-    video: Option<Arc<dyn alpha2_host_core::video_stream::VideoBackends>>,
-    preference: alpha2_host_core::video_stream::DecodePreference,
-    budget: alpha2_host_core::export::FrameBudget,
+    video: Option<Arc<dyn alpha2_host_media::video_stream::VideoBackends>>,
+    preference: alpha2_host_media::video_stream::DecodePreference,
+    budget: alpha2_host_pipeline::export::FrameBudget,
 }
 
 impl Session {
@@ -299,7 +299,7 @@ impl Delivery<'_> {
         let made = picture.and_then(|(frame_time, (width, height), pixels)| {
             let pixels = match &entry.path {
                 Some(path) => {
-                    alpha2_host_core::write_png(
+                    alpha2_host_media::write_png(
                         OutputTarget {
                             path: PathBuf::from(path),
                             existing,
@@ -401,7 +401,7 @@ fn draw(
                     (
                         frame_time,
                         (size.width, size.height),
-                        alpha2_host_core::tools::unpremultiplied(pixels),
+                        alpha2_host_media::tools::unpremultiplied(pixels),
                     )
                 }),
             );
@@ -426,7 +426,7 @@ pub(crate) struct Shown {
 
 fn shown(path: &std::path::Path, cancel: &CancelToken) -> Result<Shown, Alpha2Error> {
     let probe =
-        alpha2_host_core::probe::probe_file(path, false, cancel).map_err(|error| match error {
+        alpha2_host_media::probe::probe_file(path, false, cancel).map_err(|error| match error {
             ProbeError::Cancelled => Alpha2Error::Aborted,
             ProbeError::Missing => {
                 crate::export::failed("MISSING_INPUT", format!("{}: no file", path.display()))

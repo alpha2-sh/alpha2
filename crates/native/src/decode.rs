@@ -1,6 +1,6 @@
 //! Container probing and the native audio/video decoders.
 
-use alpha2_host_core::remote::SourceLocation;
+use alpha2_host_media::remote::SourceLocation;
 use std::collections::VecDeque;
 use std::ffi::{CStr, CString};
 use std::io::Read;
@@ -11,8 +11,8 @@ use crate::recovery::{
     DecodeDiagnostics, DecodePolicy, FfmpegRecovery, Recovery, WorkBudget,
     audio_timestamp_in_range, submit_packet,
 };
-use alpha2_host_core::audio_timeline::SourceTimeline;
-use alpha2_host_core::{probe_still, still_format};
+use alpha2_host_media::audio_timeline::SourceTimeline;
+use alpha2_host_media::{probe_still, still_format};
 
 use crate::convert::{
     adapter_error, check_frame_size, codec_thread_budget, color_metadata, convert_video_frame,
@@ -2125,9 +2125,9 @@ fn session_dropped_layer(
     match alpha {
         Some(SourceAlpha::HevcAuxiliaryLayer) => dropped("alpha-dropped", HEVC_ALPHA_NOT_DECODED),
         None if parameters.codec_id == ffi::AV_CODEC_ID_HEVC
-            && alpha2_host_core::parameter_sets::hevc_layers(
+            && alpha2_host_media::parameter_sets::hevc_layers(
                 &alpha2_ffmpeg_bridge::codec_parameters_extradata(parameters),
-            ) == Some(alpha2_host_core::parameter_sets::HevcLayers::Extra) =>
+            ) == Some(alpha2_host_media::parameter_sets::HevcLayers::Extra) =>
         {
             dropped(
                 "extra-layers-dropped",
@@ -2156,9 +2156,9 @@ fn source_alpha(
     match parameters.codec_id {
         ffi::AV_CODEC_ID_VP9 if tagged() => return Some(SourceAlpha::Vp9SideData),
         ffi::AV_CODEC_ID_HEVC
-            if alpha2_host_core::parameter_sets::hevc_layers(
+            if alpha2_host_media::parameter_sets::hevc_layers(
                 &alpha2_ffmpeg_bridge::codec_parameters_extradata(parameters),
-            ) == Some(alpha2_host_core::parameter_sets::HevcLayers::AuxiliaryAlpha) =>
+            ) == Some(alpha2_host_media::parameter_sets::HevcLayers::AuxiliaryAlpha) =>
         {
             return Some(SourceAlpha::HevcAuxiliaryLayer);
         }
@@ -2243,11 +2243,11 @@ fn check_hardware_crop(
     }
     let extradata = alpha2_ffmpeg_bridge::codec_parameters_extradata(parameters);
     let codec = match parameters.codec_id {
-        ffi::AV_CODEC_ID_H264 => Some(alpha2_host_core::parameter_sets::ParameterSetCodec::H264),
-        ffi::AV_CODEC_ID_HEVC => Some(alpha2_host_core::parameter_sets::ParameterSetCodec::Hevc),
+        ffi::AV_CODEC_ID_H264 => Some(alpha2_host_media::parameter_sets::ParameterSetCodec::H264),
+        ffi::AV_CODEC_ID_HEVC => Some(alpha2_host_media::parameter_sets::ParameterSetCodec::Hevc),
         _ => None,
     };
-    match codec.and_then(|codec| alpha2_host_core::parameter_sets::leading_crop(codec, &extradata))
+    match codec.and_then(|codec| alpha2_host_media::parameter_sets::leading_crop(codec, &extradata))
     {
         Some((left, top)) if left > 0 || top > 0 => Err(HardwareOpenError::new(
             crate::video_frame::HardwareDecodeFallback::UnsupportedCrop,
@@ -2453,7 +2453,7 @@ pub(crate) fn open_input(source: &SourceLocation) -> Result<DemuxInput, DecodeEr
 
 /// A source reader's failure as the decode error it is.
 fn read_failure(error: &std::io::Error) -> DecodeError {
-    alpha2_host_core::remote::decode_error(error)
+    alpha2_host_media::remote::decode_error(error)
         .unwrap_or_else(|| DecodeError::Adapter(format!("the source could not be read: {error}")))
 }
 
@@ -2784,7 +2784,7 @@ pub(crate) fn probe_context(
 
 /// The desktop decoder behind the host's audio windows.
 #[cfg(feature = "timeline")]
-impl alpha2_host_core::audio_windows::WindowedAudioDecoder for NativeAudioDecoder {
+impl alpha2_host_pipeline::audio_windows::WindowedAudioDecoder for NativeAudioDecoder {
     fn channels(&self) -> usize {
         Self::channels(self)
     }

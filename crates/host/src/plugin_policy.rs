@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use alpha2_host_core::plugins::{PluginError, ResourceRoot, codes};
+use alpha2_host_plugins::{PluginError, ResourceRoot, codes};
 
 pub use crate::net_policy::PrivateAddresses;
 pub use crate::origin::Origin;
@@ -223,8 +223,8 @@ impl PluginPolicy {
     ///
     /// # Errors
     /// `PLUGIN_LOAD_FAILED` when this host cannot name its own program.
-    pub fn isolation(&self) -> Result<alpha2_host_core::plugins::Isolation, PluginError> {
-        use alpha2_host_core::plugins::{FramePath, Isolation, WorkerCommand};
+    pub fn isolation(&self) -> Result<alpha2_host_plugins::Isolation, PluginError> {
+        use alpha2_host_plugins::{FramePath, Isolation, WorkerCommand};
         Ok(match self.isolation {
             PluginIsolation::InProcess => Isolation::InProcess,
             PluginIsolation::Process => Isolation::Child(WorkerCommand {

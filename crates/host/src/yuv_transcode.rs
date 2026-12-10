@@ -10,7 +10,7 @@
 //! and chroma siting. Each picture is checked again as it arrives, since a stream may change
 //! mid-way; a picture that no longer qualifies is rendered instead.
 
-use alpha2_host_core::remote::SourceLocation;
+use alpha2_host_media::remote::SourceLocation;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 

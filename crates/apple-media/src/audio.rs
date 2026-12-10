@@ -12,8 +12,8 @@ use std::ffi::c_void;
 use std::ptr::{self, NonNull};
 
 use alpha2_container::{AudioCodec, AudioTrack, Packet, TrackInfo, vorbis_order};
-use alpha2_host_core::audio_stream::{AudioBackends, AudioDecodeBackend, AudioPoll, PcmChunk};
-use alpha2_host_core::video_stream::{BackendError, Submit};
+use alpha2_host_media::audio_stream::{AudioBackends, AudioDecodeBackend, AudioPoll, PcmChunk};
+use alpha2_host_media::video_stream::{BackendError, Submit};
 use alpha2_media::{Speaker, SpeakerLayout};
 use objc2_audio_toolbox::{
     AudioConverterDispose, AudioConverterFillComplexBuffer, AudioConverterGetProperty,
@@ -688,7 +688,7 @@ impl AudioToolboxAudio {
         let channels = channels as usize;
         let aac_seven = audio.codec == AudioCodec::Aac
             && channels == 8
-            && alpha2_host_core::aac::channel_configuration(&audio.codec_private) == Some(7);
+            && alpha2_host_media::aac::channel_configuration(&audio.codec_private) == Some(7);
         let ordered = match audio.codec {
             // FLAC's coded order is the stream's native order, whatever layout the decoder names.
             AudioCodec::Flac => Ok(Ordered::default()),

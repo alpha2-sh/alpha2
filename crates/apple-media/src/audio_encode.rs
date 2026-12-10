@@ -7,11 +7,11 @@ use std::collections::VecDeque;
 use std::ffi::c_void;
 use std::ptr::{self, NonNull};
 
-use alpha2_host_core::audio_frames::encoder_sample_rate;
-use alpha2_host_core::encode::{
+use alpha2_host_media::audio_frames::encoder_sample_rate;
+use alpha2_host_media::encode::{
     AudioEncodeBackend, AudioEncodeConfig, AudioEncoders, EncodePoll, EncodedPacket,
 };
-use alpha2_host_core::video_stream::Submit;
+use alpha2_host_media::video_stream::Submit;
 use alpha2_media::{
     AudioCodec, EncodeError, EncoderRefusal, OpenFailureKind, Speaker, SpeakerLayout,
 };

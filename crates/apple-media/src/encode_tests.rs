@@ -2,13 +2,13 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use alpha2_container::{Mp4Flavor, Mp4Writer, TrackKind};
-use alpha2_host_core::DecodePolicy;
-use alpha2_host_core::audio_stream::{AudioStream, WithPcm};
-use alpha2_host_core::encode::{
+use alpha2_host_media::DecodePolicy;
+use alpha2_host_media::audio_stream::{AudioStream, WithPcm};
+use alpha2_host_media::encode::{
     AudioEncodeConfig, AudioEncoders, EncodePoll, EncodeSink, Lend, LentBuffer, PlaneBuffer,
     VideoEncodeBackend, VideoEncodeConfig, VideoEncoders,
 };
-use alpha2_host_core::video_stream::{StreamOptions, Submit, VideoStream};
+use alpha2_host_media::video_stream::{StreamOptions, Submit, VideoStream};
 use alpha2_media::{
     AudioBlock, AudioBlockSink, AudioCodec, BitDepth, BitrateMode, CancelToken, ColorMetadata,
     PixelLayout, SpeakerLayout, VideoCodec, VideoRateControl,

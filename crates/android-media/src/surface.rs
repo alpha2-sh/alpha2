@@ -8,7 +8,7 @@ use std::ffi::c_void;
 use std::ptr::{NonNull, null_mut};
 use std::sync::Arc;
 
-use alpha2_host_core::video_stream::{BackendError, SurfaceLease};
+use alpha2_host_media::video_stream::{BackendError, SurfaceLease};
 use alpha2_media::Rect;
 use ndk_sys as sys;
 

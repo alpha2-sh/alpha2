@@ -6,12 +6,12 @@ use std::ffi::OsString;
 use std::fs::File;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime};
 
 use alpha2_engine::extract::{MAX_MANIFEST_BYTES, Reference, reference};
-use alpha2_host_core::plugins::{Fetch, Fetched, PluginError, codes, sha256_hex};
+use alpha2_host_plugins::{Fetch, Fetched, PluginError, codes, sha256_hex};
 use sha2::{Digest, Sha256};
 use ureq::unversioned::transport::DefaultConnector;
 
@@ -629,7 +629,7 @@ impl Fetcher {
         loop {
             if should_stop() {
                 return Err(PluginError::new(
-                    alpha2_host_core::plugins::CANCELLED,
+                    alpha2_host_plugins::CANCELLED,
                     format!("the download of {} was cancelled", shown_url(url)),
                 ));
             }
@@ -736,13 +736,14 @@ impl Fetch for Fetcher {
             std::process::id(),
             PARTIALS.fetch_add(1, Ordering::Relaxed)
         ));
-        let placed = write_native_copy(&partial, &file, bytes, sha256).and_then(|()| {
-            match std::fs::rename(&partial, &file) {
+        let placed =
+            write_native_copy(&partial, &file, bytes, sha256).and_then(|()| match std::fs::rename(
+                &partial, &file,
+            ) {
                 Ok(()) => Ok(()),
                 Err(_) if usable_native_copy(&file, sha256, size) => Ok(()),
                 Err(error) => Err(format!("{}: {error}", file.display())),
-            }
-        });
+            });
         if placed.is_err() {
             let _ = std::fs::remove_file(&partial);
         }
@@ -810,7 +811,10 @@ fn write_signed_digest(file: &Path, signed: &Path) -> Result<(), String> {
         .write(true)
         .create_new(true)
         .open(&partial)
-        .and_then(|mut out| out.write_all(digest.as_bytes()).and_then(|()| out.sync_all()))
+        .and_then(|mut out| {
+            out.write_all(digest.as_bytes())
+                .and_then(|()| out.sync_all())
+        })
         .map_err(|error| format!("{}: {error}", partial.display()))
         .and_then(|()| {
             std::fs::rename(&partial, &sidecar)
@@ -845,7 +849,12 @@ fn usable_native_copy(file: &Path, sha256: &str, size: u64) -> bool {
 
 /// Writes `bytes` to the new file `partial` and syncs it; on macOS also signs it ad hoc with
 /// `sha256` as its identifier and records the signed binary's digest beside `file`.
-fn write_native_copy(partial: &Path, file: &Path, bytes: &[u8], sha256: &str) -> Result<(), String> {
+fn write_native_copy(
+    partial: &Path,
+    file: &Path,
+    bytes: &[u8],
+    sha256: &str,
+) -> Result<(), String> {
     std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -1077,7 +1086,7 @@ mod tests {
                 .fetch("a.wasm", &"0".repeat(64), 256 << 20)
                 .expect_err("cancelled")
         });
-        assert_eq!(error.code, alpha2_host_core::plugins::CANCELLED, "{error}");
+        assert_eq!(error.code, alpha2_host_plugins::CANCELLED, "{error}");
         assert!(started.elapsed() < Duration::from_secs(10));
         assert_eq!(names(&cache.0), Vec::<String>::new());
     }
@@ -1202,8 +1211,8 @@ mod tests {
     fn a_manifest_longer_than_the_bound_is_refused() {
         let long = vec![b' '; MAX_MANIFEST_BYTES + 1];
         let download = Scripted::new(&[(MANIFEST, &long)]);
-        let error = manifest(MANIFEST, &"0".repeat(64), &download, manifest_policy())
-            .expect_err("refused");
+        let error =
+            manifest(MANIFEST, &"0".repeat(64), &download, manifest_policy()).expect_err("refused");
         assert_eq!(error.code, codes::FETCH_FAILED);
         assert!(error.message.contains("longer than"), "{error}");
     }
@@ -1274,7 +1283,8 @@ mod tests {
         let (local, asked) = fetch_with("/plugins/p", answers, manifest_policy(), cdn, b"x");
         assert_eq!(local.expect_err("refused").code, codes::REFUSED);
         assert_eq!(asked, Vec::<String>::new());
-        let (refused, asked) = fetch_with(MANIFEST, &[(URL, b"x")], &DEFAULT_POLICY, "a.wasm", b"x");
+        let (refused, asked) =
+            fetch_with(MANIFEST, &[(URL, b"x")], &DEFAULT_POLICY, "a.wasm", b"x");
         assert_eq!(refused.expect_err("refused").code, codes::REFUSED);
         assert_eq!(asked, Vec::<String>::new());
     }
@@ -1605,7 +1615,10 @@ mod tests {
         .expect("read");
         assert_eq!(
             (text.as_str(), base),
-            ("{}", Base::Directory(std::fs::canonicalize(&dir).expect("canonical")))
+            (
+                "{}",
+                Base::Directory(std::fs::canonicalize(&dir).expect("canonical"))
+            )
         );
         let wrong = manifest(
             path.to_str().expect("utf-8"),
@@ -1752,7 +1765,10 @@ mod tests {
             let ok = fetcher
                 .fetch("ok.wasm", &sha256_hex(b"ok"), 2)
                 .expect("inside artifact");
-            assert_eq!(ok.path, std::fs::canonicalize(&inside_wasm).expect("canonical"));
+            assert_eq!(
+                ok.path,
+                std::fs::canonicalize(&inside_wasm).expect("canonical")
+            );
             let escaped = fetcher
                 .fetch("escape.wasm", &sha256_hex(b"secret"), 6)
                 .expect_err("symlink escape refused");

@@ -55,7 +55,7 @@ pub(crate) fn report_panics() {
             );
             alpha2_os::diagnostic!(
                 "alpha2: panic at {location}: {}",
-                alpha2_host_core::panic_text(info.payload())
+                alpha2_host_media::panic_text(info.payload())
             );
             previous(info);
         }));

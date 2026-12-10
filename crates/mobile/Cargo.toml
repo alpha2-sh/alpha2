@@ -17,7 +17,7 @@ crate-type = ["lib", "staticlib", "cdylib"]
 default = ["compose"]
 compose = ["dep:alpha2-compose"]
 # Extractor plugins through wasmtime and the platform loader; adds megabytes, so apps opt in.
-plugins = ["alpha2-host-core/plugins"]
+plugins = ["dep:alpha2-host-plugins"]
 
 [dependencies]
 alpha2-assets.workspace = true
@@ -29,7 +29,10 @@ alpha2-engine.workspace = true
 alpha2-eval.workspace = true
 alpha2-extensions = { workspace = true, features = ["svg", "animated-image", "image-sequence", "lottie", "exr", "latex", "pdf"] }
 alpha2-gpu.workspace = true
-alpha2-host-core = { workspace = true, features = ["cpal-host", "effect-requests", "engine", "probe", "providers"] }
+alpha2-host-media = { workspace = true, features = ["cpal-host", "probe"] }
+alpha2-host-pipeline = { workspace = true, features = ["cpal-host", "providers"] }
+alpha2-host-plugins = { workspace = true, optional = true }
+alpha2-host-protocol = { workspace = true, features = ["effect-requests"] }
 alpha2-layout.workspace = true
 alpha2-media.workspace = true
 alpha2-model.workspace = true
@@ -45,7 +48,8 @@ uniffi = "=0.32.2"
 
 [dev-dependencies]
 alpha2-engine = { workspace = true, features = ["extract-fixtures"] }
-alpha2-host-core = { workspace = true, features = ["requests", "test-hooks"] }
+alpha2-host-media = { workspace = true, features = ["test-hooks"] }
+alpha2-host-protocol = { workspace = true, features = ["requests"] }
 alpha2-test-support.workspace = true
 bytes.workspace = true
 png.workspace = true

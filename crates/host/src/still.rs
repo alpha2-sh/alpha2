@@ -10,7 +10,7 @@ use std::sync::PoisonError;
 use std::time::{Duration, Instant};
 
 use alpha2_engine::{ExportTextureStep, Exporter, FrameProvider, FramesWithText, QualityProfile};
-use alpha2_host_core::host_frames::Attachment;
+use alpha2_host_protocol::host_frames::Attachment;
 use alpha2_media::CancelToken;
 use alpha2_native::{ExistingOutput, OutputTarget};
 use alpha2_render::RenderSize;
@@ -36,7 +36,7 @@ impl Host {
     pub(crate) fn render_stills(
         &mut self,
         project: &str,
-        assets: &HashMap<String, alpha2_host_core::remote::SourceLocation>,
+        assets: &HashMap<String, alpha2_host_media::remote::SourceLocation>,
         effect_assets: &HashMap<String, PathBuf>,
         effects: Vec<EffectRequest>,
         stills: &[StillEntry],
@@ -149,7 +149,7 @@ impl Host {
             };
             timings.render += render_started.elapsed();
             let write_started = Instant::now();
-            let straight = alpha2_host_core::tools::unpremultiplied(pixels);
+            let straight = alpha2_host_media::tools::unpremultiplied(pixels);
             let mut answer = json!({
                 "frameTime": frame_time.ticks(),
                 "width": size.width,
@@ -185,7 +185,7 @@ impl Host {
                 answer["output"] = json!(written_path(output));
                 answer["publish"] = crate::host::publish_json(Some(published));
             } else {
-                let png = alpha2_host_core::partial::png_bytes(size.width, size.height, &straight)
+                let png = alpha2_host_media::partial::png_bytes(size.width, size.height, &straight)
                     .map_err(|error| crate::protocol::code_tag("ENCODE_ERROR", error))?;
                 attached = attached.saturating_add(png.len() as u64);
                 if attached > MAX_RESPONSE_ATTACHMENT_BYTES {

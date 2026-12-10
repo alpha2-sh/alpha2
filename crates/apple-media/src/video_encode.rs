@@ -19,12 +19,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::Duration;
 
-use alpha2_host_core::encode::{
+use alpha2_host_media::encode::{
     EncodePoll, EncodedPacket, Lend, LentBuffer, PlaneBuffer, PoolLender, VideoEncodeBackend,
     VideoEncodeConfig, VideoEncoders,
 };
-use alpha2_host_core::rate_control::{AppliedRateControl, videotoolbox_quality};
-use alpha2_host_core::video_stream::Submit;
+use alpha2_host_media::rate_control::{AppliedRateControl, videotoolbox_quality};
+use alpha2_host_media::video_stream::Submit;
 use alpha2_media::{
     BitDepth, BitrateMode, Chroma, ColorMatrix, ColorPrimaries, ColorRange, EncodeError,
     EncoderRefusal, OpenFailureKind, PlaneLayout, TransferFunction, VideoCodec,
@@ -234,7 +234,7 @@ fn packet(sample: &CMSampleBuffer, shared: &Shared) -> Result<EncodedPacket, Str
         return Err(format!("reading a packet failed ({})", sys::status(status)));
     }
     if shared.strip_sei
-        && let Some(stripped) = alpha2_host_core::vt_sei::strip_bytes(&data)
+        && let Some(stripped) = alpha2_host_media::vt_sei::strip_bytes(&data)
     {
         data = stripped;
     }
@@ -723,7 +723,7 @@ impl VideoToolboxEncoder {
         encoder: &Listed,
     ) -> Result<Self, String> {
         let (time_base_num, time_base_den) =
-            alpha2_host_core::encode_policy::encoder_time_base(config.frame_rate, None)
+            alpha2_host_media::encode_policy::encoder_time_base(config.frame_rate, None)
                 .map_err(|error| error.to_string())?;
         let shared = Box::new(Shared {
             outputs: Mutex::new(Outputs::default()),

@@ -1,6 +1,6 @@
 #![no_main]
 
-use alpha2_host_core::plugins::wire::{
+use alpha2_host_plugins::wire::{
     ChildMessage, MAX_CHILD_FRAME_BYTES, parse_child, read_frame, skip_to_magic,
 };
 use libfuzzer_sys::fuzz_target;

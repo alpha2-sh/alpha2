@@ -16,7 +16,7 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use alpha2_gpu::GpuContext;
-use alpha2_host_core::probe_cache::{ChildProbeEnd, KeptAnswers};
+use alpha2_host_media::probe_cache::{ChildProbeEnd, KeptAnswers};
 use alpha2_native::{D3D12EncodeProbe, NativeVideoCodec};
 use alpha2_native_gpu::{D3D12EncodeCodec, SharedD3D12Context};
 use serde_json::{Value, json};
