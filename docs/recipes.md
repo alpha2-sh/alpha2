@@ -4,24 +4,24 @@ Looks that are built from several built-in effects, composition nodes, masks and
 
 Every fragment is cut from a whole project in [`tests/cases/recipes/`](../tests/cases/recipes/), named in the section. Those projects draw generated pictures, so they need no media unless the section says so, and the engine's tests load each one and draw it with the CPU and the GPU renderer. Fragments are composition nodes (see [Effects and compositions](../schema/reference/project/effects.md)), clip fields ([Timeline, tracks and clips](../schema/reference/project/timeline.md)) or text styles ([Text](../schema/reference/project/text.md)); times are ticks, 120,000 to the second. Every effect and parameter named here is described in [the effects reference](../schema/reference/effects/effects.md).
 
-Each section names the engine release a recipe needs. A host or engine of 0.10.0 refuses a document that uses a field or parameter added in 0.10.1, so a recipe marked 0.10.1 needs both the engine and the host at 0.10.1 or later.
+Each section names the engine release a recipe needs. A host or engine of 0.10.0 refuses a document that uses a field or parameter added in 0.11.0, so a recipe marked 0.11.0 needs both the engine and the host at 0.11.0 or later.
 
 | Recipe | Engine |
 |---|---|
-| [Colour adjustment chain](#colour-adjustment-chain) | 0.10.1; 0.10.0 without `shadows-highlights` and the grain's `response` |
-| [Skin smoothing inside face ellipses](#skin-smoothing-inside-face-ellipses) | 0.10.1 |
+| [Colour adjustment chain](#colour-adjustment-chain) | 0.11.0; 0.10.0 without `shadows-highlights` and the grain's `response` |
+| [Skin smoothing inside face ellipses](#skin-smoothing-inside-face-ellipses) | 0.11.0 |
 | [Directional light](#directional-light) | 0.10.0 |
 | [Gradient overlay](#gradient-overlay) | 0.10.0 |
 | [In and out wipe](#in-and-out-wipe) | 0.10.0 |
 | [Flash](#flash), [split screen](#split-screen), [colour map by LUT](#colour-map-by-lut), [swing and bounce](#swing-and-bounce) | 0.10.0 |
 | [Glowing edges, sketch, comic](#glowing-edges-sketch-comic) | 0.10.0 |
-| [Band offset](#band-offset) | 0.10.0 by displacement map; 0.10.1 by square wave |
-| [Coloured outer glow and bloom](#coloured-outer-glow-and-bloom) | outer glow 0.10.0; bloom 0.10.1 |
+| [Band offset](#band-offset) | 0.10.0 by displacement map; 0.11.0 by square wave |
+| [Coloured outer glow and bloom](#coloured-outer-glow-and-bloom) | outer glow 0.10.0; bloom 0.11.0 |
 | [Push, slide over, slide away, block dissolve, two-track fade](#push-slide-over-slide-away-block-dissolve-two-track-fade) | 0.10.0 |
 | [Mosaic](#mosaic) | 0.10.0 |
-| [Retimed split screen](#retimed-split-screen) | 0.10.1; 0.10.0 without the per-pane time maps |
-| [Text staggers and waves](#text-staggers-and-waves) | linear stagger and typewriter box 0.10.0; the others 0.10.1 |
-| [Caption shade and speaker label](#caption-shade-and-speaker-label) | 0.10.1 |
+| [Retimed split screen](#retimed-split-screen) | 0.11.0; 0.10.0 without the per-pane time maps |
+| [Text staggers and waves](#text-staggers-and-waves) | linear stagger and typewriter box 0.10.0; the others 0.11.0 |
+| [Caption shade and speaker label](#caption-shade-and-speaker-label) | 0.11.0 |
 
 Every built-in named here has a CPU kernel, so each recipe draws on the CPU renderer as well as on the GPU. A runtime (WGSL) effect does not ([Runtime effects](runtime-effects.md)); a look that can be built from built-ins is better built from them.
 
