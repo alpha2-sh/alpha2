@@ -2757,10 +2757,14 @@ test("every code the client makes is classified in the shared table", async () =
       "utf8",
     ),
   );
-  const source = await readFile(
-    new URL("../src/index.ts", import.meta.url),
-    "utf8",
-  );
+  const srcDir = new URL("../src/", import.meta.url);
+  const source = (
+    await Promise.all(
+      readdirSync(srcDir)
+        .filter((name) => name.endsWith(".ts"))
+        .map((name) => readFile(new URL(name, srcDir), "utf8")),
+    )
+  ).join("\n");
   const made = new Set(
     [
       ...source.matchAll(/new Alpha2HostError\(\s*"([A-Z_]+)"/g),
