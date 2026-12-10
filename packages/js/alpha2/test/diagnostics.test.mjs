@@ -9,6 +9,11 @@ import {
   diagnoseTemplate,
   lintTemplate,
 } from "../dist/compose.js";
+import {
+  diagnose,
+  diagnosePluginManifest,
+  documentKind,
+} from "../dist/diagnostics.js";
 import { diagnoseProject } from "../dist/project.js";
 import {
   missingCapability,
@@ -54,9 +59,11 @@ test("each surface case answers the engine's report", { skip }, async () => {
     const report =
       entry.document === "project"
         ? diagnoseProject(engine, entry.text, entry.options)
-        : entry.document === "spec"
-          ? diagnoseSpec(compose, entry.text, entry.options)
-          : diagnoseTemplate(compose, entry.text, entry.options);
+        : entry.document === "plugin_manifest"
+          ? diagnosePluginManifest(engine, entry.text, entry.options)
+          : entry.document === "spec"
+            ? diagnoseSpec(compose, entry.text, entry.options)
+            : diagnoseTemplate(compose, entry.text, entry.options);
     assert.deepEqual(report, entry.report, entry.name);
   }
 });
@@ -122,6 +129,93 @@ test(
     assert.throws(
       () => diagnoseTemplate(compose, template, { facts: {} }),
       /options/,
+    );
+  },
+);
+
+test("documentKind classifies projects, templates, plugin manifests and specs", () => {
+  assert.equal(documentKind({ schema_version: 1, timeline: {} }), "project");
+  assert.equal(documentKind('{"schema_version": 1, "timeline": {'), "project");
+  assert.equal(
+    documentKind('```json\n{"template": {"id": "a/b"}, '),
+    "template",
+  );
+  assert.equal(
+    documentKind({ abi: "alpha2-plugin/1", artifacts: [] }),
+    "plugin_manifest",
+  );
+  assert.equal(documentKind('{"abi": "alpha2-plugn/1", '), "plugin_manifest");
+  assert.equal(documentKind({ duration: 1, body: {} }), "spec");
+});
+
+test(
+  "plugin manifests are diagnosed directly and through unified diagnose dispatch",
+  { skip },
+  async () => {
+    const engine = await load("alpha2_wasm");
+    const compose = await load("alpha2_compose");
+    const manifestCorpus = JSON.parse(
+      readFileSync(
+        new URL(
+          "../../../../tests/cases/plugin-manifest-corpus.json",
+          import.meta.url,
+        ),
+        "utf8",
+      ),
+    );
+    const validManifest = manifestCorpus.find(
+      (entry) => entry.valid === true,
+    ).manifest;
+    const valid = diagnosePluginManifest(engine, validManifest);
+    assert.equal(valid.document, "plugin_manifest");
+    assert.equal(valid.valid, true);
+    assert.deepEqual(valid.diagnostics, []);
+
+    const unsupported = diagnosePluginManifest(
+      engine,
+      { abi: "alpha2-plugin/2" },
+      { text: true },
+    );
+    assert.equal(unsupported.document, "plugin_manifest");
+    assert.equal(unsupported.valid, false);
+    assert.equal(unsupported.diagnostics[0].code, "manifest.unsupported_abi");
+    assert.match(unsupported.text, /^plugin_manifest: invalid/);
+
+    const raw = JSON.stringify(validManifest);
+    const fixed = diagnosePluginManifest(engine, `${raw.slice(0, -1)},}`, {
+      fix: true,
+    });
+    assert.equal(fixed.valid, true);
+    assert.deepEqual(JSON.parse(fixed.fixed), validManifest);
+
+    assert.throws(
+      () => diagnosePluginManifest(engine, "{}", { fixes: true }),
+      (error) =>
+        error instanceof Error &&
+        error.name === "Alpha2Error" &&
+        error.code === "INVALID_INPUT" &&
+        error.fatal === false &&
+        /options/.test(error.message),
+    );
+
+    const both = {
+      diagnoseProject: engine.diagnoseProject,
+      diagnosePluginManifest: engine.diagnosePluginManifest,
+      composeDiagnose: compose.composeDiagnose,
+    };
+    assert.deepEqual(diagnose(both, validManifest), valid);
+    assert.equal(
+      diagnose(both, { duration: 1, body: { type: "color", color: "#336699" } })
+        .document,
+      "spec",
+    );
+    assert.equal(
+      diagnose(both, "{}", { kind: "plugin_manifest" }).document,
+      "plugin_manifest",
+    );
+    assert.throws(
+      () => diagnose(compose, validManifest),
+      /diagnosePluginManifest/,
     );
   },
 );

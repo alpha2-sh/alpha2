@@ -62,7 +62,7 @@ from .client import (
     still,
     stills,
 )
-from .diagnostics import diagnose_project
+from .diagnostics import diagnose_plugin_manifest, diagnose_project
 from .errors import (
     Alpha2AbortError,
     Alpha2ComposeError,
@@ -156,6 +156,7 @@ __all__ = [
     "conform",
     "constant",
     "cubic_bezier",
+    "diagnose_plugin_manifest",
     "diagnose_project",
     "diagnostics",
     "easing_points",

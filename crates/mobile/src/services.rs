@@ -537,6 +537,25 @@ pub fn lint_project(project_json: String) -> Result<String, Alpha2Error> {
     })
 }
 
+fn parse_diagnose_options(
+    options_json: &str,
+) -> Result<alpha2_model::DiagnoseOptions, Alpha2Error> {
+    if options_json.trim().is_empty() {
+        Ok(alpha2_model::DiagnoseOptions::default())
+    } else {
+        serde_json::from_str(options_json)
+            .map_err(|error| Alpha2Error::invalid(format!("options: {error}")))
+    }
+}
+
+fn serialize_report(report: &alpha2_diagnose::Report) -> Result<String, Alpha2Error> {
+    serde_json::to_string(report).map_err(|error| Alpha2Error::Failed {
+        details: None,
+        code: "INTERNAL".into(),
+        reason: error.to_string(),
+    })
+}
+
 /// Every problem in a project document given as text, as the diagnostics report's JSON (the
 /// browser module's `diagnoseProject`). `options_json` is `{fix?, text?, excerpt?, limit?}`, or
 /// empty for none.
@@ -545,18 +564,26 @@ pub fn lint_project(project_json: String) -> Result<String, Alpha2Error> {
 /// `InvalidInput` for options that do not parse.
 #[uniffi::export]
 pub fn diagnose_project(project_json: String, options_json: String) -> Result<String, Alpha2Error> {
-    let options = if options_json.trim().is_empty() {
-        alpha2_model::DiagnoseOptions::default()
-    } else {
-        serde_json::from_str(&options_json)
-            .map_err(|error| Alpha2Error::invalid(format!("options: {error}")))?
-    };
-    let report = alpha2_model::diagnose_project(&project_json, &options);
-    serde_json::to_string(&report).map_err(|error| Alpha2Error::Failed {
-        details: None,
-        code: "INTERNAL".into(),
-        reason: error.to_string(),
-    })
+    let options = parse_diagnose_options(&options_json)?;
+    serialize_report(&alpha2_model::diagnose_project(&project_json, &options))
+}
+
+/// Every problem in a plugin manifest given as text, as the diagnostics report's JSON (the
+/// browser module's `diagnosePluginManifest`). `options_json` is `{fix?, text?, excerpt?,
+/// limit?}`, or empty for none.
+///
+/// # Errors
+/// `InvalidInput` for options that do not parse.
+#[uniffi::export]
+pub fn diagnose_plugin_manifest(
+    manifest_json: String,
+    options_json: String,
+) -> Result<String, Alpha2Error> {
+    let options = parse_diagnose_options(&options_json)?;
+    serialize_report(&alpha2_engine::extract::diagnose_manifest(
+        &manifest_json,
+        &options,
+    ))
 }
 
 /// The engine's effect and transition authoring catalog, as JSON.

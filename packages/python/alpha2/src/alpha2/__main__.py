@@ -224,7 +224,7 @@ _DIAGNOSE_FAILED = 2
 
 def _diagnose(arguments: argparse.Namespace) -> int:
     from . import compose
-    from .diagnostics import Report, diagnose_project, document_kind
+    from .diagnostics import Report, diagnose_plugin_manifest, diagnose_project, document_kind
 
     command = "python -m alpha2 diagnose"
     if arguments.output is not None and not arguments.fix:
@@ -256,6 +256,11 @@ def _diagnose(arguments: argparse.Namespace) -> int:
                 print(f"{command}: --facts and --font are a spec's", file=sys.stderr)
                 return _DIAGNOSE_FAILED
             report = diagnose_project(text, **options)
+        elif kind == "plugin_manifest":
+            if facts is not None or arguments.font:
+                print(f"{command}: --facts and --font are a spec's", file=sys.stderr)
+                return _DIAGNOSE_FAILED
+            report = diagnose_plugin_manifest(text, **options)
         elif kind == "spec":
             report = compose.diagnose(
                 text, kind="spec", facts=facts, fonts=arguments.font, **options
@@ -369,7 +374,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     diagnose = commands.add_parser(
         "diagnose",
-        help="report every problem in a project, compose spec or template JSON file",
+        help="report every problem in a project, spec, template or plugin manifest JSON file",
         description="Prints every problem the engine finds in the document, each with its code, "
         "path, line, help and fixes, and exits 1 when it has an error (2 when it cannot be "
         "diagnosed). Text that is not quite JSON is read as far as it can be.",
@@ -377,9 +382,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     diagnose.add_argument("file", help="the document's JSON file")
     diagnose.add_argument(
         "--kind",
-        choices=["project", "spec", "template"],
+        choices=["project", "spec", "template", "plugin_manifest"],
         help="default: a project when it has schema_version and timeline, a template when it "
-        "has a template header, else a spec",
+        "has a template header, a plugin_manifest when it has abi or artifacts, else a spec",
     )
     diagnose.add_argument(
         "--fix",

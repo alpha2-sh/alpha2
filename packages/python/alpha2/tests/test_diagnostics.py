@@ -18,6 +18,8 @@ def surface_answer(case: dict[str, Any]) -> Any:
     options = json.dumps(case["options"])
     if case["document"] == "project":
         return json.loads(_native.diagnose_project_json(case["text"], options))
+    if case["document"] == "plugin_manifest":
+        return json.loads(_native.diagnose_plugin_manifest_json(case["text"], options))
     return json.loads(_native.compose_diagnose(case["document"], case["text"], options, []))
 
 
@@ -102,7 +104,33 @@ def test_the_kind_is_read_from_the_document() -> None:
     assert document_kind(json.dumps(corpus("builder-tutorial-project.json"))) == "project"
     assert document_kind('{"schema_version": 1, "timeline": {') == "project"
     assert document_kind('```json\n{"template": {"id": "a/b"}, ') == "template"
+    assert document_kind('{"abi": "alpha2-plugin/1", "artifacts": []}') == "plugin_manifest"
+    assert document_kind('{"abi": "alpha2-plugn/1", ') == "plugin_manifest"
     assert document_kind('{"duration": 1, "body": {}}') == "spec"
+
+
+def test_plugin_manifests_are_diagnosed_directly_and_through_dispatch() -> None:
+    cases = corpus("plugin-manifest-corpus.json")
+    valid_manifest = next(case["manifest"] for case in cases if case["valid"] is True)
+    report = alpha2.diagnose_plugin_manifest(valid_manifest)
+    assert report["document"] == "plugin_manifest"
+    assert report["valid"] is True and report["diagnostics"] == []
+    dispatched = alpha2.diagnostics.diagnose(valid_manifest)
+    assert dispatched == report
+
+    unsupported = alpha2.diagnose_plugin_manifest({"abi": "alpha2-plugin/2"}, text=True)
+    assert unsupported["document"] == "plugin_manifest" and unsupported["valid"] is False
+    assert unsupported["diagnostics"][0]["code"] == "manifest.unsupported_abi"
+    assert unsupported["text"].startswith("plugin_manifest: invalid")
+
+    raw = json.dumps(valid_manifest)
+    fixed = alpha2.diagnose_plugin_manifest(f"{raw[:-1]},}}", fix=True)
+    assert fixed["valid"] is True and json.loads(fixed["fixed"]) == valid_manifest
+
+    with pytest.raises(ValueError, match="options"):
+        _native.diagnose_plugin_manifest_json("{}", '{"fixx": true}')
+    with pytest.raises(ValueError, match="cannot be written as JSON"):
+        alpha2.diagnose_plugin_manifest({"abi": float("nan")})
 
 
 def run_cli(*arguments: str) -> subprocess.CompletedProcess[str]:
@@ -136,6 +164,15 @@ def test_the_command_line_prints_the_text_and_exits_one_on_an_error(tmp_path: Pa
     assert "shape.unknown_tag" in run_cli(str(spec)).stdout
     as_template = run_cli(str(spec), "--kind", "template")
     assert as_template.stdout.startswith("template: invalid"), as_template
+    manifest = tmp_path / "manifest.json"
+    manifest.write_text('{"abi": "alpha2-plugin/2"}', "utf-8")
+    diagnosed_manifest = run_cli(str(manifest))
+    assert diagnosed_manifest.returncode == 1
+    assert diagnosed_manifest.stdout.startswith("plugin_manifest: invalid"), diagnosed_manifest
+    assert "manifest.unsupported_abi" in diagnosed_manifest.stdout
+    explicit_manifest = run_cli(str(manifest), "--kind", "plugin_manifest", "--json")
+    assert explicit_manifest.returncode == 1
+    assert json.loads(explicit_manifest.stdout)["document"] == "plugin_manifest"
     assert run_cli(str(valid), "--output", str(output)).returncode == 2
     missing = run_cli(str(tmp_path / "none.json"))
     assert missing.returncode == 2 and "IO_ERROR" in missing.stderr

@@ -534,6 +534,7 @@ fn every_surface_case_is_answered_with_the_engines_report() {
         let options = case["options"].to_string();
         let answer = match case["document"].as_str().expect("document") {
             "project" => diagnose_project(document, options),
+            "plugin_manifest" => diagnose_plugin_manifest(document, options),
             #[cfg(feature = "compose")]
             "spec" => crate::compose::diagnose_spec(document, options, Vec::new()),
             #[cfg(feature = "compose")]
@@ -569,6 +570,55 @@ fn a_refused_project_lists_one_path_and_message_per_error() {
     );
     assert!(matches!(
         diagnose_project("{}".to_owned(), "{\"fixx\": true}".to_owned()),
+        Err(Alpha2Error::InvalidInput { .. })
+    ));
+}
+
+#[test]
+fn a_plugin_manifest_is_diagnosed_and_invalid_options_are_refused() {
+    let corpus: Vec<serde_json::Value> = serde_json::from_str(
+        &std::fs::read_to_string(tests_file("cases/plugin-manifest-corpus.json")).expect("corpus"),
+    )
+    .expect("JSON");
+    let valid_text = corpus
+        .iter()
+        .find(|case| case["valid"].as_bool() == Some(true))
+        .expect("valid case")["manifest"]
+        .to_string();
+    let valid = answers(&diagnose_plugin_manifest(valid_text.clone(), String::new()).expect("ok"));
+    assert_eq!(valid["document"], "plugin_manifest");
+    assert_eq!(valid["valid"], true);
+    assert_eq!(valid["diagnostics"], serde_json::json!([]));
+
+    let unsupported = answers(
+        &diagnose_plugin_manifest(
+            r#"{"abi": "alpha2-plugin/2"}"#.to_owned(),
+            r#"{"text": true}"#.to_owned(),
+        )
+        .expect("ok"),
+    );
+    assert_eq!(unsupported["document"], "plugin_manifest");
+    assert_eq!(unsupported["valid"], false);
+    assert_eq!(
+        unsupported["diagnostics"][0]["code"],
+        "manifest.unsupported_abi"
+    );
+    assert!(
+        unsupported["text"]
+            .as_str()
+            .expect("text")
+            .starts_with("plugin_manifest: invalid")
+    );
+
+    let with_trailing_comma = format!("{},}}", &valid_text[..valid_text.len() - 1]);
+    let fixed = answers(
+        &diagnose_plugin_manifest(with_trailing_comma, r#"{"fix": true}"#.to_owned()).expect("ok"),
+    );
+    assert_eq!(fixed["valid"], true);
+    assert!(fixed["fixed"].is_string());
+
+    assert!(matches!(
+        diagnose_plugin_manifest("{}".to_owned(), "{\"fixx\": true}".to_owned()),
         Err(Alpha2Error::InvalidInput { .. })
     ));
 }
