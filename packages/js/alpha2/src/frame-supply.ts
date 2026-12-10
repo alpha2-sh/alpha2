@@ -362,6 +362,7 @@ export interface PlaybackResult {
  * methods are probed per call; a source that needs a missing one makes `supply` reject.
  */
 export interface FrameSupplyEngine {
+  readonly renderer?: string;
   readonly deviceLost: boolean;
   readonly supportsExternalVideoFrame: boolean;
   frameNeeds(timeTicks: bigint): string;
@@ -584,6 +585,7 @@ export class FrameSupply {
       );
     this.#presentsDegraded =
       opaqueEngineFrames === "present-degraded" &&
+      engine.renderer !== "cpu" &&
       typeof engine.uploadDegradedVideoFrame === "function";
     this.#retainer = new FrameGenerationRetainer(
       (generation) => this.#engine.releaseFrameGeneration(generation),

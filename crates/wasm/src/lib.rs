@@ -21,6 +21,8 @@ mod captions;
 #[cfg(any(target_arch = "wasm32", test))]
 mod completion;
 #[cfg(target_arch = "wasm32")]
+mod cpu_backend;
+#[cfg(target_arch = "wasm32")]
 mod curves;
 #[cfg(target_arch = "wasm32")]
 mod diagnose;
@@ -62,5 +64,3 @@ mod time_curves;
 mod waveform;
 #[cfg(target_arch = "wasm32")]
 mod web;
-#[cfg(target_arch = "wasm32")]
-mod web_cpu;
