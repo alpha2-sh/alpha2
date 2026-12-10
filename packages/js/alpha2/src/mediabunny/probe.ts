@@ -1,0 +1,424 @@
+import {
+  ALL_FORMATS,
+  AudioSampleSink,
+  EncodedPacketSink,
+  Input,
+  type InputAudioTrack,
+  type InputVideoTrack,
+  type Source,
+  VideoSampleSink,
+} from "mediabunny";
+import { withinActiveTime } from "../active-clock.js";
+import type { AudioStreamFacts } from "../assets.js";
+import { readAudioSpeakers, speakersWithLfe } from "../audio-layout.js";
+import { type ChromaSiting, chromaSitingForStream } from "../chroma-siting.js";
+import type { ColorMetadata } from "../generated/project-schema.js";
+import {
+  DecodeUnavailableError,
+  decodeRefusalMessage,
+  isPlanarVideoFrame,
+  PlanarDecodeUnavailableError,
+  type TrackDecodeFacts,
+} from "../hdr-frames.js";
+import { type AudioSpeaker, isRangeReader } from "../media.js";
+import { mediaSource } from "../media-source.js";
+import {
+  bufferBytes,
+  byteLength,
+  byteReader,
+  type MediabunnyInput,
+} from "./shared.js";
+
+const DEFAULT_PROBE_TIMEOUT_MS = 5_000;
+const AUDIO_TRIAL_DECODE_MS = 2_000;
+
+/** -80 dBFS. */
+const SILENT_PLANE_RMS = 1e-4;
+
+export async function streamChromaSiting(
+  track: InputVideoTrack,
+  packets: EncodedPacketSink,
+): Promise<ChromaSiting> {
+  const config = await track.getDecoderConfig().catch(() => null);
+  const description = config?.description ?? undefined;
+  const first =
+    description === undefined
+      ? await packets.getFirstPacket().catch(() => null)
+      : null;
+  return chromaSitingForStream(
+    config?.codec ?? track.codec,
+    description,
+    first?.data,
+  );
+}
+
+function codecBitDepth(codec: string | null): number | undefined {
+  if (codec === null) return undefined;
+  const parts = codec.split(".");
+  const family = parts[0]?.toLowerCase();
+  if (family === "av01" || family === "vp09") {
+    const depth = Number(parts[3]?.replace(/\D/g, ""));
+    return Number.isInteger(depth) && depth > 0 ? depth : undefined;
+  }
+  if (family === "hvc1" || family === "hev1")
+    return parts[1]?.replace(/\D/g, "") === "2" ? 10 : 8;
+  if (family === "avc1" || family === "avc3") {
+    const profile = Number.parseInt(parts[1]?.slice(0, 2) ?? "", 16);
+    return profile === 110 || profile === 122 || profile === 244 ? 10 : 8;
+  }
+  return undefined;
+}
+
+/** The facts a refusal message names ({@link decodeRefusalMessage}), with `extra` over them. */
+export async function videoTrackFacts(
+  track: InputVideoTrack,
+  extra: Partial<TrackDecodeFacts> = {},
+): Promise<TrackDecodeFacts> {
+  const codec =
+    (await track.getCodecParameterString().catch(() => null)) ??
+    track.codec ??
+    null;
+  const space = await track.getColorSpace().catch(() => undefined);
+  const bitDepth = codecBitDepth(codec);
+  return {
+    kind: "video",
+    codec,
+    ...(bitDepth === undefined ? {} : { bitDepth }),
+    transfer: space?.transfer ?? null,
+    ...extra,
+  };
+}
+
+/** Rejects after `timeoutMs` of active time; a late value from `work` goes to `onLate`. */
+async function withinProbeTime<T>(
+  work: Promise<T>,
+  timeoutMs: number,
+  what: string,
+  onLate: (value: T) => void,
+): Promise<T> {
+  let timedOut = false;
+  work.then(
+    (value) => {
+      if (timedOut) onLate(value);
+    },
+    () => {},
+  );
+  return withinActiveTime(work, timeoutMs, () => {
+    timedOut = true;
+    return new Error(`${what} did not answer within ${timeoutMs} ms`);
+  });
+}
+
+async function firstFramePlanes(
+  track: InputVideoTrack,
+  hardwareAcceleration: "no-preference" | "prefer-software",
+  timeoutMs: number,
+): Promise<{ planar: boolean; format: VideoPixelFormat | null }> {
+  const first = await new EncodedPacketSink(track).getFirstPacket({
+    metadataOnly: true,
+  });
+  if (first === null) throw new Error("the video track has no packets");
+  const sink = new VideoSampleSink(track, { hardwareAcceleration });
+  const sample = await withinProbeTime(
+    sink.getSample(first.timestamp),
+    timeoutMs,
+    "the video decoder",
+    (late) => late?.close(),
+  );
+  if (sample === null) throw new Error("the video decoder gave no frame");
+  try {
+    const frame = sample.toVideoFrame();
+    try {
+      let planar = isPlanarVideoFrame(frame);
+      if (planar) {
+        try {
+          frame.allocationSize();
+        } catch {
+          planar = false;
+        }
+      }
+      return { planar, format: frame.format };
+    } finally {
+      frame.close();
+    }
+  } finally {
+    sample.close();
+  }
+}
+
+/**
+ * Whether this browser hands `resource`'s video over as planes the engine reads, for sources that
+ * need them (HDR, or a `declared` color). Resolves `"not-required"`, `"decoder"`, or `"software"`
+ * when only a software decoder gives planar frames. Each decode waits at most `timeoutMs`
+ * (default 5000). Rejects with {@link PlanarDecodeUnavailableError} when no readable frames
+ * decode, and with {@link DecodeUnavailableError} when there is no video track.
+ */
+export async function probePlanarDecode(
+  resource: MediabunnyInput,
+  options: { declared: ColorMetadata | null; timeoutMs?: number },
+): Promise<{ planes: "not-required" | "decoder" | "software" }> {
+  const timeoutMs = options.timeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS;
+  const name =
+    resource instanceof File || isRangeReader(resource)
+      ? (resource.name ?? "the video")
+      : "the video";
+  const source: Source = mediaSource(resource);
+  const input = new Input({ source, formats: ALL_FORMATS });
+  try {
+    const track = await input.getPrimaryVideoTrack();
+    if (track === null) {
+      const facts: TrackDecodeFacts = { kind: "video", codec: null };
+      throw new DecodeUnavailableError(`${name} has no video track`, facts);
+    }
+    const facts = await videoTrackFacts(track);
+    const hdr = facts.transfer === "pq" || facts.transfer === "hlg";
+    if (!hdr && options.declared === null) return { planes: "not-required" };
+    if (!(await track.canDecode()))
+      throw new PlanarDecodeUnavailableError(
+        decodeRefusalMessage(name, facts),
+        facts,
+      );
+    let decoded: { planar: boolean; format: VideoPixelFormat | null };
+    try {
+      decoded = await firstFramePlanes(track, "no-preference", timeoutMs);
+    } catch (cause) {
+      const refused = {
+        ...facts,
+        browserError: cause instanceof Error ? cause.message : String(cause),
+      };
+      throw new PlanarDecodeUnavailableError(
+        decodeRefusalMessage(name, refused),
+        refused,
+        { cause },
+      );
+    }
+    if (decoded.planar) return { planes: "decoder" };
+    const config = await track.getDecoderConfig();
+    const software =
+      typeof VideoDecoder !== "undefined" &&
+      config !== null &&
+      (
+        await VideoDecoder.isConfigSupported({
+          ...config,
+          hardwareAcceleration: "prefer-software",
+        })
+      ).supported === true;
+    if (software) {
+      const again = await firstFramePlanes(
+        track,
+        "prefer-software",
+        timeoutMs,
+      ).catch(() => undefined);
+      if (again?.planar === true) return { planes: "software" };
+    }
+    const refused: TrackDecodeFacts = {
+      ...facts,
+      frameFormat: decoded.format,
+      softwareDecoder: software ? "opaque" : "none",
+    };
+    throw new PlanarDecodeUnavailableError(
+      decodeRefusalMessage(name, refused),
+      refused,
+    );
+  } finally {
+    input.dispose();
+  }
+}
+
+export interface AudioTrialDecode {
+  readonly channels: number;
+  readonly sampleRate: number;
+  readonly planeRms: readonly number[];
+}
+
+/** An audio track this browser decodes, as measured by a trial decode. */
+export interface DecodableAudioTrack {
+  readonly channels: number;
+  readonly sampleRate: number;
+  readonly speakers: AudioSpeaker[] | null;
+  /** The decoder delivers one silent plane more than declared (an added LFE). */
+  readonly addedLfe: boolean;
+  readonly trial: AudioTrialDecode;
+}
+
+/** Resolves to null for a track with no packet; rejects on decoder error or timeout. */
+async function trialAudioDecode(
+  track: InputAudioTrack,
+): Promise<AudioTrialDecode | null> {
+  const samples = new AudioSampleSink(track).samples();
+  let settled = false;
+  try {
+    const first = await withinActiveTime(
+      samples.next(),
+      AUDIO_TRIAL_DECODE_MS,
+      () =>
+        new DOMException(
+          `the audio decoder gave nothing within ${AUDIO_TRIAL_DECODE_MS / 1000} s`,
+          "TimeoutError",
+        ),
+    );
+    settled = true;
+    if (first.done === true) return null;
+    const sample = first.value;
+    try {
+      const plane = new Float32Array(sample.numberOfFrames);
+      const planeRms = Array.from(
+        { length: sample.numberOfChannels },
+        (_, index) => {
+          sample.copyTo(plane, { planeIndex: index, format: "f32-planar" });
+          let sum = 0;
+          for (const value of plane) sum += value * value;
+          return Math.sqrt(sum / Math.max(1, plane.length));
+        },
+      );
+      return {
+        channels: sample.numberOfChannels,
+        sampleRate: sample.sampleRate,
+        planeRms,
+      };
+    } finally {
+      sample.close();
+    }
+  } finally {
+    // A decoder that never answered may never let the iterator end; leave it to input disposal.
+    if (settled) await samples.return(undefined);
+    else void samples.return(undefined).catch(() => {});
+  }
+}
+
+/**
+ * Whether this browser decodes `track`, by a trial decode of its first packet (Firefox's
+ * `canDecode()` says true for AAC layouts it then rejects), and the channel count, rate and
+ * speakers it delivers. A silent extra plane is taken as an added LFE (Edge decodes E-AC-3 5.0 as
+ * 5.1). Rejects with {@link DecodeUnavailableError} when the track does not decode as declared.
+ */
+export async function probeAudioDecode(
+  name: string,
+  track: InputAudioTrack,
+  declared: readonly AudioSpeaker[] | null,
+): Promise<DecodableAudioTrack> {
+  const codec =
+    (await track.getCodecParameterString().catch(() => null)) ??
+    track.codec ??
+    null;
+  const facts: TrackDecodeFacts = {
+    kind: "audio",
+    codec,
+    channels: track.numberOfChannels,
+    ...(declared === null ? {} : { layout: [...declared] }),
+  };
+  const refuse = (detail: string, cause?: unknown): DecodeUnavailableError =>
+    new DecodeUnavailableError(
+      decodeRefusalMessage(name, { ...facts, browserError: detail }),
+      { ...facts, browserError: detail },
+      cause === undefined ? undefined : { cause },
+    );
+  if (!(await track.canDecode().catch(() => false)))
+    throw refuse("the browser has no decoder for this audio");
+  let trial: AudioTrialDecode | null;
+  try {
+    trial = await trialAudioDecode(track);
+  } catch (error) {
+    throw refuse(
+      `the trial decode failed: ${String((error as Error)?.message ?? error)}`,
+      error,
+    );
+  }
+  if (trial === null)
+    return {
+      channels: track.numberOfChannels,
+      sampleRate: track.sampleRate,
+      speakers: declared === null ? null : [...declared],
+      addedLfe: false,
+      trial: {
+        channels: track.numberOfChannels,
+        sampleRate: track.sampleRate,
+        planeRms: [],
+      },
+    };
+  if (trial.channels === track.numberOfChannels)
+    return {
+      channels: trial.channels,
+      sampleRate: trial.sampleRate,
+      speakers: declared === null ? null : [...declared],
+      addedLfe: false,
+      trial,
+    };
+  const withLfe =
+    declared !== null && trial.channels === declared.length + 1
+      ? await speakersWithLfe(declared)
+      : null;
+  if (withLfe !== null && trial.planeRms[withLfe.lfePlane] <= SILENT_PLANE_RMS)
+    return {
+      channels: trial.channels,
+      sampleRate: trial.sampleRate,
+      speakers: withLfe.speakers,
+      addedLfe: true,
+      trial,
+    };
+  throw refuse(
+    `the decoder delivers ${trial.channels} channels for a source that declares ${track.numberOfChannels}`,
+  );
+}
+
+/**
+ * Every audio stream of `resource` in container order, as an `AssetEntry.audio_streams` lists
+ * them: a clip's `audio.stream` counts over these, and `default` marks the primary track. Empty
+ * without audio.
+ */
+export async function probeAudioStreams(
+  resource: MediabunnyInput,
+): Promise<AudioStreamFacts[]> {
+  const input = new Input({
+    source: mediaSource(resource),
+    formats: ALL_FORMATS,
+  });
+  try {
+    const tracks = await input.getAudioTracks();
+    const primary = await input.getPrimaryAudioTrack();
+    return await Promise.all(
+      tracks.map(async (track) => {
+        const language = await track.getLanguageCode();
+        const title = await track.getName();
+        return {
+          channels: track.numberOfChannels,
+          default: track === primary,
+          ...(track.codec === null ? {} : { codec: track.codec }),
+          ...(language === "und" ? {} : { language }),
+          ...(title ? { title } : {}),
+        };
+      }),
+    );
+  } finally {
+    input.dispose();
+  }
+}
+
+/** {@link probeAudioDecode} on the primary audio track; rejects with `Error` when there is none. */
+export async function probeAudioSource(
+  name: string,
+  resource: MediabunnyInput,
+): Promise<DecodableAudioTrack> {
+  const input = new Input({
+    source: mediaSource(resource),
+    formats: ALL_FORMATS,
+  });
+  try {
+    const track = await input.getPrimaryAudioTrack();
+    if (track === null) throw new Error("mediabunny input has no audio track");
+    const config = await track.getDecoderConfig();
+    const declared = await readAudioSpeakers(
+      byteReader(resource),
+      byteLength(resource),
+      track,
+      bufferBytes(config?.description),
+      () =>
+        new EncodedPacketSink(track)
+          .getFirstPacket()
+          .then((packet) => packet?.data ?? null),
+    );
+    return await probeAudioDecode(name, track, declared);
+  } finally {
+    input.dispose();
+  }
+}
