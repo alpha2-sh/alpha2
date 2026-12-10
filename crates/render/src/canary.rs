@@ -1,22 +1,4 @@
-//! Proof that the GPU ran a readback's submission.
-//!
-//! After two GPU hangs macOS ignores every later submission from the process, and `wgpu`'s Metal
-//! backend reports such command buffers as completed. Readbacks then map on time holding stale
-//! bytes. So each readback also copies sixteen CPU-written bytes (a tag and a fresh number) to
-//! the end of its staging buffer; if they are missing, the GPU did not run the work and the
-//! renderer refuses further work.
-//!
-//! Submissions with no readback (NV12 pack and repack) copy their canary into a small buffer of
-//! their own, checked at the next such submission ([`SubmissionCanaries`]) and by
-//! [`crate::Renderer::confirm_gpu_work`] at the end of an export.
-//!
-//! A canary is also missing when the GPU rejected the submission (failed allocation or
-//! validation). Natively the frame's error scopes catch that first. In a browser the error is
-//! reported later, and a missing canary after such a report fails only the frame.
-//!
-//! Canary buffers are pooled ([`CanaryBuffers`]) because browser `WebGPU` frees dropped buffers
-//! only at garbage collection. A source buffer returns to the pool only when its [`Canary`] is
-//! dropped, after the copy's submission, so the next `write_buffer` cannot overtake that copy.
+//! Submission canaries that verify the GPU executed readback and encode work.
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};

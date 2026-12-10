@@ -1,14 +1,4 @@
-//! The `OpenH264` video encoder behind the native sinks.
-//!
-//! Settings: High profile with CABAC, medium complexity, frame skipping off (a dropped frame breaks
-//! frame-exact export), a keyframe every two seconds, and a fixed slice count with as many threads
-//! and load balancing off. With load balancing on, multi-threaded output differs every run; off,
-//! two to eight threads give identical bytes. A quantizer is a true constant QP (`RC_OFF_MODE` with
-//! `iDLayerQp`); a bitrate uses the bitrate mode over the full QP range.
-//!
-//! `OpenH264` has no B-frames, so each frame is one packet with DTS equal to PTS and nothing pends
-//! at the end. Annex B output is rewritten length-prefixed, and `avcC` is built from the parameter
-//! sets written before the first picture.
+//! `OpenH264` software H.264 encoder for native export sinks.
 
 use std::collections::VecDeque;
 use std::ffi::c_int;

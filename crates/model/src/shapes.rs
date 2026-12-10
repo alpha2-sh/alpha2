@@ -96,13 +96,13 @@ pub enum ShapeGeometry {
     Path(PathGeometry),
 }
 
-/// A rectangle about its centre, turned clockwise about it. Its outline starts at the
+/// A rectangle about its center, turned clockwise about it. Its outline starts at the
 /// top-right corner and runs clockwise.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct RectangleGeometry {
-    /// Centre.
+    /// Center.
     pub center: AnimatedPoint,
     /// Full width and height before rotation: x a fraction of the picture's width, y of its
     /// height. Non-negative.
@@ -111,28 +111,28 @@ pub struct RectangleGeometry {
     /// rectangle.
     #[serde(default = "zero")]
     pub corner_radius: Animated<f32>,
-    /// Clockwise rotation about the centre, in degrees.
+    /// Clockwise rotation about the center, in degrees.
     #[serde(default = "zero")]
     pub rotation_degrees: Animated<f32>,
 }
 
-/// The ellipse inscribed in a size, turned clockwise about its centre. Its outline starts at
+/// The ellipse inscribed in a size, turned clockwise about its center. Its outline starts at
 /// the top and runs clockwise.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct EllipseGeometry {
-    /// Centre.
+    /// Center.
     pub center: AnimatedPoint,
     /// Full width and height before rotation: x a fraction of the picture's width, y of its
     /// height. Non-negative.
     pub size: Animated<Vec2>,
-    /// Clockwise rotation about the centre, in degrees.
+    /// Clockwise rotation about the center, in degrees.
     #[serde(default = "zero")]
     pub rotation_degrees: Animated<f32>,
 }
 
-/// A regular polygon or star, its first point straight up from the centre before rotation,
+/// A regular polygon or star, its first point straight up from the center before rotation,
 /// the rest clockwise.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -140,15 +140,15 @@ pub struct EllipseGeometry {
 pub struct PolystarGeometry {
     /// A polygon or a star.
     pub kind: PolystarKind,
-    /// Centre.
+    /// Center.
     pub center: AnimatedPoint,
     /// Number of points (polygon corners or star tips), from [`MIN_POLYSTAR_POINTS`] to
     /// [`MAX_POLYSTAR_POINTS`]. A fraction is dropped when drawn, as Lottie does, so an animated
     /// count changes one whole point at a time.
     pub points: Animated<f32>,
-    /// Distance of the points from the centre, as a fraction of the shorter side. Non-negative.
+    /// Distance of the points from the center, as a fraction of the shorter side. Non-negative.
     pub outer_radius: Animated<f32>,
-    /// A star's distance of its inner corners from the centre. Non-negative.
+    /// A star's distance of its inner corners from the center. Non-negative.
     #[serde(default = "zero")]
     pub inner_radius: Animated<f32>,
     /// How round the outer corners are, in `0..=1`: 0 sharp, 1 a smooth curve through them.
@@ -157,7 +157,7 @@ pub struct PolystarGeometry {
     /// How round a star's inner corners are, in `0..=1`.
     #[serde(default = "zero")]
     pub inner_roundness: Animated<f32>,
-    /// Clockwise rotation about the centre, in degrees.
+    /// Clockwise rotation about the center, in degrees.
     #[serde(default = "zero")]
     pub rotation_degrees: Animated<f32>,
 }
@@ -419,7 +419,7 @@ impl Default for ShapeTransform {
     }
 }
 
-/// A stroke along geometry, centred on its outline.
+/// A stroke along geometry, centered on its outline.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]

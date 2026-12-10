@@ -57,7 +57,7 @@ pub struct VideoSpec {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub loudness: Option<Loudness>,
     /// The part of each frame over which nodes marked `motion_blur` are averaged: the project's
-    /// `settings.shutter`. Default: 180 degrees centred on the frame time, 16 samples.
+    /// `settings.shutter`. Default: 180 degrees centered on the frame time, 16 samples.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shutter: Option<alpha2_model::Shutter>,
 }
@@ -206,7 +206,7 @@ pub enum Loudness {
     Target(crate::LoudnessTarget),
 }
 
-/// The transition between two neighbours of a sequence.
+/// The transition between two neighbors of a sequence.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
@@ -215,7 +215,7 @@ pub struct Transition {
     /// full effect id (`alpha2.transition.fade`).
     #[serde(rename = "type")]
     pub kind: String,
-    /// How long the neighbours overlap, in seconds.
+    /// How long the neighbors overlap, in seconds.
     pub duration: f64,
     /// The timing curve. Default linear.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -509,7 +509,7 @@ pub struct Sequence {
     pub id: Option<String>,
     /// The children, in play order.
     pub children: Vec<Node>,
-    /// What joins neighbours: a transition overlaps them by its duration, and their sound
+    /// What joins neighbors: a transition overlaps them by its duration, and their sound
     /// crosses over it. Default `none`. Only single pictures (media, text, color, layout) can
     /// transition into each other; anything else, or a part shorter than the transition,
     /// joins by crossfade.
@@ -1173,7 +1173,7 @@ impl<'de> Deserialize<'de> for BoxChild {
 pub enum Geometry {
     /// A rectangle, optionally with rounded corners.
     Rect {
-        /// Centre. Default `[0.5, 0.5]`.
+        /// Center. Default `[0.5, 0.5]`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         center: Option<Anim<[f32; 2]>>,
         /// Width and height. Default `[1, 1]`.
@@ -1188,7 +1188,7 @@ pub enum Geometry {
     },
     /// An ellipse.
     Ellipse {
-        /// Centre. Default `[0.5, 0.5]`.
+        /// Center. Default `[0.5, 0.5]`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         center: Option<Anim<[f32; 2]>>,
         /// Width and height. Default `[1, 1]`.
@@ -1200,12 +1200,12 @@ pub enum Geometry {
     },
     /// A regular polygon.
     Polygon {
-        /// Centre. Default `[0.5, 0.5]`.
+        /// Center. Default `[0.5, 0.5]`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         center: Option<Anim<[f32; 2]>>,
         /// Corners, 3 or more.
         points: u32,
-        /// Distance of the corners from the centre. Default 0.5.
+        /// Distance of the corners from the center. Default 0.5.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         radius: Option<Anim<f32>>,
         /// How round the corners are, 0..=1. Default 0.
@@ -1217,15 +1217,15 @@ pub enum Geometry {
     },
     /// A star.
     Star {
-        /// Centre. Default `[0.5, 0.5]`.
+        /// Center. Default `[0.5, 0.5]`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         center: Option<Anim<[f32; 2]>>,
         /// Tips, 3 or more.
         points: u32,
-        /// Distance of the tips from the centre. Default 0.5.
+        /// Distance of the tips from the center. Default 0.5.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         outer_radius: Option<Anim<f32>>,
-        /// Distance of the inner corners from the centre. Default 0.25.
+        /// Distance of the inner corners from the center. Default 0.25.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         inner_radius: Option<Anim<f32>>,
         /// Clockwise turn in degrees. Default 0.
@@ -1371,7 +1371,7 @@ pub struct Gradient {
     /// start. Default 180 for linear (downward), 0 for conic.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub angle: Option<f32>,
-    /// A radial or conic gradient's centre. Default `[0.5, 0.5]`.
+    /// A radial or conic gradient's center. Default `[0.5, 0.5]`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub center: Option<[f32; 2]>,
     /// A radial gradient's radius. Default 0.5.

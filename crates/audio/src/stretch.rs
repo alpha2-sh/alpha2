@@ -1,14 +1,4 @@
-//! Speed change that keeps pitch: waveform-similarity overlap-add (WSOLA).
-//!
-//! Grain `k` is written at output sample `k * hop` through a periodic Hann window twice the hop,
-//! so neighbours sum to one. It is read at the caller's source position for `k * hop`, shifted
-//! within the tolerance to best continue the previous grain. The search runs on the channel mean,
-//! coarse on sums of four samples, then at full rate.
-//!
-//! Offsets chain from grain to grain, so chains are cut into segments of
-//! [`STRETCH_SEGMENT_GRAINS`], each restarting from offset zero [`STRETCH_WARMUP_GRAINS`] grains
-//! early. Every output sample therefore depends only on its index, never on blocks or seeks.
-//! Sums run in a fixed order without FMA, so native and wasm agree bit for bit.
+//! Pitch-preserving WSOLA time-stretching with deterministic segmented grain offsets.
 
 use std::f32::consts::PI;
 

@@ -1013,7 +1013,7 @@ impl Interpolation {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 ///
-/// Omitted fields default to the source centred on the canvas, unscaled, unrotated and opaque.
+/// Omitted fields default to the source centered on the canvas, unscaled, unrotated and opaque.
 pub struct VisualProperties {
     /// Animated normalized canvas translation, along spatial curves where keyframes have
     /// tangents.

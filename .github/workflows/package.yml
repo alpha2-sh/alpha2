@@ -1,6 +1,5 @@
 name: package
 
-# Release packaging, shared by release.yml and ci.yml so CI fails where a release would.
 on:
   workflow_call:
     inputs:
@@ -218,7 +217,6 @@ jobs:
           retention-days: 7
           path: target/python-wheels/*.whl
 
-  # The install journeys start Docker containers, so they cannot run inside the package container.
   journeys:
     name: Install journeys (linux-x64)
     needs: package-linux-x64

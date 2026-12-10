@@ -865,7 +865,7 @@ impl Keyframes<'_> {
         self.check_held(property, times, &continued);
     }
 
-    /// Keyframe `i` affects values only strictly between its neighbours' times (open-ended for
+    /// Keyframe `i` affects values only strictly between its neighbors' times (open-ended for
     /// the first and last), so outside every shown tick it has no effect.
     fn check_held(&mut self, property: &str, times: &[MediaTime], reached_anyway: &[usize]) {
         for (index, time) in times.iter().enumerate() {

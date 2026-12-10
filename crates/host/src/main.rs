@@ -1,39 +1,11 @@
 //! Native project-rendering host and command-line entry point.
 //!
-//! # Process protocol v2
+//! `alpha2-host serve` exchanges protocol v2 framed messages (`JSON` header and binary
+//! attachments via [`alpha2_host_protocol::host_frames`]) over stdin and stdout; see
+//! `docs/host-protocol.md` for the wire contract and [`termination`] for signal handling.
 //!
-//! `alpha2-host serve` exchanges frames over stdin and stdout, each a JSON header and binary
-//! attachments ([`alpha2_host_protocol::host_frames`]); the headers it writes are ASCII, with other
-//! characters escaped as `\uXXXX`. Every header contains `protocolVersion: 2`. `serve` owns stdout
-//! and writes the frames' magic, then its `ready` state, before reading input; a client may treat
-//! their absence within a bound as a start failure. The host reports
-//! `{type: "state", state: "draining", reason}` when a new process would serve better
-//! ([`lifecycle`]), and answers what it did not start `HOST_RETIRING`.
-//!
-//! Requests carry a caller-unique `requestId` and an `operation`: `capabilities`, `conform` (which
-//! media each source would read, without rendering), `export`, `still` (frames to PNG, as an
-//! export draws them), `compose`, `edit`, `extract`, `cancel` or `status`. Responses are
-//! `{protocolVersion, requestId, ok: true, result, hostState}` or
-//! `{protocolVersion, requestId, ok: false, error: {code, message}, hostState}`. During an export
-//! the host may emit `{protocolVersion, type: "progress", requestId, phase, completed, total}`,
-//! with `phase` `frames` or, once every frame is encoded and the output is closing, `finalizing`.
-//! A failed export's error also carries `failure`: its class, step, frame, and diagnostics.
-//!
-//! Requests may be pipelined and must be correlated only by `requestId`: up to `--max-running` of
-//! them run at once on worker threads against one device, each answered as it ends. A host whose
-//! worker threads are stuck or whose device is lost drains and exits after its answers. End of
-//! stdin means no more requests: the host answers what it has read and exits.
-//!
-//! `{protocolVersion, requestId, operation: "cancel", target}` is answered at once with
-//! `result: {target, state}`: `running` when `target` is being handled (an export stops, removes
-//! its partial output and is answered `CANCELLED`), `pending` otherwise (`target` is answered
-//! `CANCELLED` without running when it arrives). `SIGTERM`, `SIGINT`, `SIGHUP`, a Windows console
-//! control event, and the exit of the parent process cancel the running export the same way, then
-//! the process exits; see [`termination`]. Assets and outputs are local paths.
-//!
-//! Runtime WGSL is executable GPU input. A remote or multi-tenant host must authenticate and
-//! authorize effect definitions before forwarding them; the engine validates definitions but does
-//! not decide who may register one.
+//! Runtime WGSL is executable GPU input: a remote or multi-tenant host must authenticate and
+//! authorize effect definitions before forwarding them.
 
 // A closed stderr must not panic the process: diagnostics go through `alpha2_os::diagnostic!`.
 #![cfg_attr(not(test), warn(clippy::print_stderr))]

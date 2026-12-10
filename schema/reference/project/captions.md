@@ -48,7 +48,7 @@ the highlight and timed runs pass it by, and it draws in the cue's style changed
 | `placement` | [`LabelPlacement`](#labelplacement) | optional |  | Where the label goes. Default `inline`. |
 | `style` | [`TextRunStyle`](text.md#textrunstyle) | optional |  | Changes to the cue's style for the label's characters, as a run's `style`. |
 | `text` | `string` | optional |  | The label, each `{speaker}` replaced by the cue's speaker: 1 to `MAX_SPEAKER_LABEL_BYTES` (256) bytes on one line. Default `"{speaker}: "`; an `inline` label is spaced from the text by its own characters. |
-| `when` | [`LabelWhen`](#labelwhen) | optional |  | Which cues are labelled. Default `always`. |
+| `when` | [`LabelWhen`](#labelwhen) | optional |  | Which cues are labeled. Default `always`. |
 
 ## LabelPlacement
 

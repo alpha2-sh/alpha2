@@ -1,34 +1,12 @@
-"""Shapes generators: vector shapes drawn from a content tree, like an After Effects or Lottie
-shape layer::
+"""Vector shape generators built from a content tree.
 
-    from alpha2.shapes import circle, fill, rect, shapes, stroke
-
-    badge = shapes(
-        rect((0.5, 0.5), (0.4, 0.2), corner_radius=0.02),
-        fill("#1e2230"),
-        stroke(0.004, "#ffb020", dash=[0.02, 0.01]),
-    )
-    project.generated(badge)
-
-Geometry accumulates in its group; a :func:`fill` or :func:`stroke` paints the geometry listed
-before it in the same group, and a :func:`trim` cuts it. A paint listed earlier is drawn on top of
-one listed later. Every value may be animated (:func:`alpha2.keyframes`, keyed in picture time);
-plain values are lifted to constants, and ``(x, y)`` tuples written ``{"x", "y"}``.
-
-Units, on the picture the shapes draw on (the canvas, or a layout box's content box):
-
-================================================== =========================================
-Field                                              Unit
-================================================== =========================================
-``center``, a transform's ``position``, vertices   per axis: x a fraction of the width, y of
-                                                   the height
-``size`` of a rectangle or an ellipse              per axis, as positions
-``corner_radius``, polystar radii, stroke ``width``a fraction of the shorter side
-and ``dash`` lengths
-================================================== =========================================
-
-So ``ellipse(center, (0.5, 0.5))`` is a circle only on a square picture: :func:`circle` takes the
-picture's size and gives the per-axis size of a round one.
+- Geometry accumulates in its group; :func:`fill` and :func:`stroke` paint preceding geometry, and
+  :func:`trim` cuts it. Earlier paints draw on top of later ones.
+- Values may be animated (:func:`alpha2.keyframes`, in picture time); plain values lift to
+  constants and ``(x, y)`` tuples become ``{"x", "y"}``.
+- ``center``, transform ``position``, vertices, and ``size`` use per-axis fractions of picture
+  width/height; ``corner_radius``, polystar radii, stroke ``width``, and ``dash`` use fractions of
+  the shorter side. Use :func:`circle` for a round ellipse on non-square pictures.
 """
 
 from __future__ import annotations

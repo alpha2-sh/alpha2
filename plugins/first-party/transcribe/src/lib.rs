@@ -1,15 +1,7 @@
-//! `alpha2.transcribe`: the words spoken in audio and their times, from a whisper.cpp model the
-//! caller supplies in the `model` slot, run on the GPU on Apple silicon and on the CPU elsewhere;
-//! native only.
+//! `alpha2.transcribe`: native speech-to-text extractor plugin backed by `whisper.cpp`.
 //!
-//! whisper.cpp transcribes 30 s windows of the 16 kHz mono audio, overlapping by 5 s, each in the
-//! `audio` call that completes it (the last in `end`). A word runs from the previous word's last
-//! spoken token to its own, as DTW-aligned token timestamps place them, less unvoiced frames at
-//! either end. Windows are joined at a word both heard near the middle of their overlap, else at
-//! that middle. A forward pass emits words as joins settle them; other passes, in `end`.
-//!
-//! Params: `language`, `auto` (the default; the first language detected holds) or ISO 639-1;
-//! `device`, `auto` (the default; the GPU where the build has one) or `cpu`.
+//! Consumes 16 kHz mono audio in overlapping 30 s windows using the caller-supplied `model`
+//! resource slot. Params: `language` (`auto` or ISO 639-1), `device` (`auto` or `cpu`).
 
 mod model;
 mod seam;

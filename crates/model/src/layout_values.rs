@@ -1,14 +1,4 @@
-//! The CSS value forms a layout reads: lengths, the four-side shorthand, grid track lists and
-//! grid lines.
-//!
-//! A JSON number is a fraction of the picture's shorter side. A string is CSS: `"12px"` is
-//! project canvas pixels, `"50%"` a percent of the parent's content box where allowed.
-//! Keywords inside these strings use CSS spelling (`min-content`, `auto-fill`); elsewhere
-//! layout keywords are `snake_case`. Whitespace is ASCII spaces. Unparsable strings are
-//! refused with the offending token and, where likely, the intended spelling.
-//!
-//! Each form serializes canonically (a number, `"<n>px"`, `"<n>%"`, the sides object, a track
-//! list as CSS) and round-trips.
+//! Parsing and canonical serialization of CSS-style layout lengths, sides, and grid tracks.
 
 use serde::de::{self, Deserializer, MapAccess, Visitor};
 use serde::ser::{SerializeStruct, Serializer};

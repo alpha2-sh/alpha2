@@ -1,14 +1,8 @@
-//! `alpha2.faces`: the faces in video, each in one of eight slots, with its box, eyes, nose tip
-//! and mouth corners (`faces`, points), whether the slot holds a face, the detector's score and
-//! the face's roll (`presence`, scalars), and with `contours` the face's outline (`ovalK`, points).
+//! `alpha2.faces`: face detection, tracking, and optional contour extractor plugin.
 //!
-//! Each frame goes through `YuNet` (the `detector.onnx` resource) in tract; with `contours`, each
-//! face found then goes through `MediaPipe`'s face landmark network (`landmarks.tflite`). At `end`,
-//! detections are linked into tracks and tracks laid into slots: a slot holds one face at a time
-//! and is reused once its track has ended, so the slot index is the face's identity.
-//!
-//! Params: `min_score` (0.7), `max_faces` (8), `smoothing` (0.5), `contours` (false). Another
-//! key, or a value outside the range the descriptor declares, fails `begin`.
+//! Runs `YuNet` (`detector.onnx`) and optional `MediaPipe` landmarks (`landmarks.tflite`) in
+//! `tract`, emitting slotted `faces`, `presence`, and `ovalK` data sets.
+//! Params: `min_score` (0.7), `max_faces` (8), `smoothing` (0.5), `contours` (false).
 
 mod detect;
 mod emit;

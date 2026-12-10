@@ -244,19 +244,12 @@ fn timing(left: &Keyframe<f32>, right: &Keyframe<f32>) -> Interpolation {
     }
 }
 
-/// The position keyframes that show what the `path` position `motion` shows over `range`, with
-/// lengths measured in a space `aspect` wide per unit high: the same path at the same speed.
-///
-/// Next to a cut, where the distance turns back or passes a vertex between two ticks, the result
-/// is off by at most the travel of one tick. Both sides of the result hold. A keyed position
-/// points the way it travels, so where the distance backs up, `orient: "path"` turns half a turn
-/// from what the path position shows. A constant `distance` gives a constant position.
+/// Converts a motion `path` into position keyframes over `range` at `aspect` width-per-height,
+/// with `hold` on both sides (constant `distance` yields a constant position).
 ///
 /// # Errors
-///
-/// [`CurveError::NotKeyed`] for a `distance` bound to data, [`CurveError::Empty`] for one without
-/// keyframes, and [`CurveError::TooManyKeys`] when the result would hold more than
-/// [`alpha2_model::MAX_KEYFRAMES`] keyframes.
+/// Returns [`CurveError::NotKeyed`] for data-bound `distance`, [`CurveError::Empty`] for empty
+/// keyframes, or [`CurveError::TooManyKeys`] above [`alpha2_model::MAX_KEYFRAMES`].
 pub fn path_to_keys(
     motion: &MotionPath,
     range: TimeRange,

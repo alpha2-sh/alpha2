@@ -742,18 +742,15 @@ impl WebEffectRegistry {
         .to_owned()
     }
 
-    /// Creates a worker-owned renderer for an `OffscreenCanvas`.
+    /// Creates a worker-owned renderer for an `OffscreenCanvas` (WebGPU first, then WebGL2).
     ///
-    /// Tries browser WebGPU first, then WebGL2. On WebGPU the device opens before the canvas is
-    /// bound, so a failure leaves the canvas free for another context kind (such as the CPU
-    /// renderer's 2D one). `options.softwareAdapter` is `"allow"` (default) or `"refuse"`;
-    /// refused, a software adapter (WebGPU fallback, `SwiftShader`, llvmpipe, WARP) is skipped
-    /// and the call rejects before binding the canvas if nothing else is offered.
+    /// `options.softwareAdapter` is `"allow"` (default) or `"refuse"`, which skips software
+    /// adapters before binding the canvas.
     ///
     /// # Errors
-    /// Rejects `GPU_INIT_FAILED` when no device opens or only a refused software adapter is
-    /// offered; `GPU_DEVICE_LOST` when the canvas's WebGL context is lost and not restored;
-    /// `INVALID_INPUT` for a canvas that takes no GPU surface or bad options.
+    /// - `GPU_INIT_FAILED`: no device opened or only a refused software adapter was offered.
+    /// - `GPU_DEVICE_LOST`: WebGL context was lost and not restored.
+    /// - `INVALID_INPUT`: canvas cannot take a GPU surface or options are invalid.
     #[wasm_bindgen(js_name = createForCanvas)]
     pub async fn create_for_canvas(
         canvas: web_sys::OffscreenCanvas,
@@ -1322,25 +1319,20 @@ impl WebEffectRegistry {
         .to_owned()
     }
 
-    /// Uploads a decoded frame's planar YCbCr samples as `VideoFrame.copyTo` writes them and
-    /// converts them with the engine's shader under the project's color pipeline. This is how
-    /// HDR (PQ or HLG) frames reach the engine, since texture copies go through the page's
-    /// color conversion.
+    /// Uploads planar YCbCr samples from `VideoFrame.copyTo` and converts them under the project's
+    /// color pipeline (preserving HDR PQ/HLG input).
     ///
-    /// `format` is a `WebCodecs` pixel format: `I420`, `I422`, or `I444` at 8, 10 (`P10`), or
-    /// 12 bits (`P12`), the same with alpha (`I420A`, `I420AP10`, ...), or `NV12`. Samples
-    /// above eight bits are 16-bit words with the value in the low bits. `layout` is
-    /// `[offset, stride]` per plane, `visible` is `[x, y, width, height]`, and `color` is the
-    /// frame's color metadata as project JSON. `chroma_siting` is `left`, `center`, `top-left`,
-    /// or `unspecified` (`WebCodecs` leaves it to the demuxer). `display_width` by
-    /// `display_height` is the visible rectangle's display size before rotation, which gives
-    /// the pixel aspect ratio. The frame is mirrored when `mirror` is set, then turned
-    /// clockwise by `rotation_degrees`.
+    /// - `format`: `WebCodecs` pixel format (`I420`, `I422`, `I444` at 8/10/12 bits, optional
+    ///   alpha `A`, or `NV12`; >8-bit samples are low-bit 16-bit words).
+    /// - `layout`: `[offset, stride]` per plane; `visible`: `[x, y, width, height]`.
+    /// - `color`: color metadata as project JSON; `chroma_siting`: `left`, `center`, `top-left`,
+    ///   or `unspecified`.
+    /// - `display_width` / `display_height`: pre-rotation display size (defines PAR); `mirror`
+    ///   applies before clockwise `rotation_degrees`.
     ///
     /// # Errors
-    /// Rejects (`INVALID_INPUT`) an unknown format or chroma siting, a layout or plane that does
-    /// not fit the data, a bad size or rotation, and an HDR frame the project's color pipeline
-    /// refuses.
+    /// Rejects with `INVALID_INPUT` for an unknown format or chroma siting, out-of-bounds plane
+    /// layout, invalid size or rotation, or HDR input refused by the project's color pipeline.
     #[wasm_bindgen(js_name = uploadYuvFrame)]
     #[allow(clippy::too_many_arguments)]
     pub fn upload_yuv_frame(
@@ -2072,20 +2064,14 @@ impl WebEffectRegistry {
         Ok(())
     }
 
-    /// Uploads project-rate planar audio for one source.
+    /// Uploads project-rate planar audio for one source, replacing overlapping windows and joining
+    /// adjacent same-speaker windows.
     ///
-    /// `start_sample` is the first sample's index in the source at the project rate. `layout`
-    /// names each plane's speaker: an array of `FFmpeg` channel names in plane order
-    /// (`["FC", "FL", "FR"]`, `"UNK"` for none), or a channel count for `FFmpeg`'s default
-    /// layout (3 is 2.1, 4 is 4.0); 1 to 24 planes. `samples` holds the planes end to end. An
-    /// upload replaces windows it overlaps and joins same-speaker windows it meets.
-    ///
-    /// The mixer reads a window only where it holds every sample a block needs, so a host
-    /// decoding past a source's end uploads zeros there. Alternatively pass `ends_source` with
-    /// an upload that runs to the source's end, so the source is silent after it.
-    ///
-    /// `stream` is the audio stream an `audioNeeds` entry names (absent for the default one);
-    /// each stream of a source is held apart.
+    /// - `start_sample`: first sample index in the source at the project rate.
+    /// - `layout`: 1 to 24 `FFmpeg` speaker names in plane order (`"UNK"` for unnamed), or a
+    ///   channel count for `FFmpeg`'s default layout.
+    /// - `samples`: concatenated planes; set `ends_source` when the upload reaches the source end.
+    /// - `stream`: optional audio stream index from `audioNeeds` (isolated per stream).
     #[wasm_bindgen(js_name = uploadAudioBlock)]
     #[allow(clippy::too_many_arguments)] // The JS API's positional arguments.
     pub fn upload_audio_block(
@@ -2305,20 +2291,16 @@ impl WebEffectRegistry {
         self.audio.sample_rate()
     }
 
-    /// Starts a deterministic export over a half-open timeline range.
+    /// Starts a deterministic offscreen export at [`QualityProfile::export`] over a half-open
+    /// timeline range.
     ///
-    /// Resets the audio renderer so export audio inherits no preview DSP state, and keeps it
-    /// exact until `endExport`. Until then, an audio block missing a source mixes silence and
-    /// advances nothing (`audioMissingSources` names them), so re-rendering it after upload
-    /// continues exactly.
-    ///
-    /// Renders offscreen at [`QualityProfile::export`], independent of the canvas. Frames are
-    /// packed with the chroma siting of `codec` (`h264`, `hevc`, `vp9`, `av1`;
-    /// [`alpha2_media::YuvEncoding::export`]).
+    /// Resets export audio state until `endExport` (blocks missing a source return silence without
+    /// advancing DSP state) and packs frames with the chroma siting of `codec` (`h264`, `hevc`,
+    /// `vp9`, `av1`; [`alpha2_media::YuvEncoding::export`]).
     ///
     /// # Errors
-    /// Returns an error without a loaded project, for an empty range, an invalid frame rate, or
-    /// an unknown codec.
+    /// Returns an error without a loaded project, for an empty range, invalid frame rate, or
+    /// unknown codec.
     #[wasm_bindgen(js_name = beginExport)]
     pub fn begin_export(
         &mut self,
@@ -2477,14 +2459,11 @@ impl WebEffectRegistry {
         gpu.begin_export_present(project, exporter, &mut self.texts)
     }
 
-    /// Starts one exact timeline timestamp offscreen at export quality: the stateless
-    /// counterpart of [`Self::export_frame`] for a JavaScript-scheduled exporter.
+    /// Starts one offscreen export frame at `time_ticks` and returns its readback handle for
+    /// pipelined JavaScript scheduling.
     ///
-    /// The readback promise is exposed separately so later frames can be submitted while
-    /// earlier mappings are in flight. Frames are packed for `codec` as [`Self::begin_export`]
-    /// does, in `pixels` (an `FFmpeg` pixel format: `yuva420p` keeps alpha and draws no
-    /// background, `yuv420p10le` is 10-bit; I420 when absent). Non-I420 layouts are packed into
-    /// tight planes with the `WebCodecs` `format` (`I420A`, `I420P10`).
+    /// Packs frames for `codec` in `pixels` (`yuva420p` for alpha, `yuv420p10le` for 10-bit, or
+    /// I420 when omitted).
     ///
     /// # Errors
     /// Returns an error without a loaded project, for an unknown codec or pixel format, or when

@@ -1,17 +1,4 @@
-//! Collects the validation messages `wgpu-hal` sends only to the `log` crate, so tests can report
-//! or fail on them.
-//!
-//! `wgpu-hal` logs Vulkan, GL and D3D12 debug messages inside `catch_unwind`, so a panicking
-//! logger is ignored and without a logger they are dropped. [`install`] makes this module the
-//! logger; it keeps `wgpu_hal` records at `Error` and `Warn` and echoes them to standard error.
-//!
-//! The D3D12 debug layer reaches `wgpu-hal` only with a debugger attached, but always stores
-//! messages in the device's `ID3D12InfoQueue`. Once installed, every adopted DX12 device's queue
-//! is read at each checkpoint and the debugger-route records are dropped to avoid duplicates.
-//! Watched devices are kept until process exit.
-//!
-//! Tests read their records with a [`Checkpoint`] or a [`TestTurn`], which reports or fails per
-//! `ALPHA2_VALIDATION_LOG` ([`ValidationMode`]). Intentional errors go through [`expect_errors`].
+//! Captures `wgpu-hal` and D3D12 debug-layer validation messages for test assertions.
 
 use std::fmt::Write as _;
 use std::io::Write as _;

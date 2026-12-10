@@ -322,10 +322,10 @@ pub struct LayoutNode {
     /// CSS `translate` writes them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub translate: Option<Animated<LayoutOffset>>,
-    /// Per-axis scale of the box and everything in it about its border-box centre, after layout.
+    /// Per-axis scale of the box and everything in it about its border-box center, after layout.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scale: Option<Animated<Vec2>>,
-    /// Clockwise rotation of the box and everything in it about its border-box centre, in
+    /// Clockwise rotation of the box and everything in it about its border-box center, in
     /// degrees, after layout.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rotation_degrees: Option<Animated<f32>>,
@@ -371,7 +371,7 @@ pub struct LayoutImage {
     pub fit: Option<ObjectFit>,
     /// Where the sized picture lies in the content box, as CSS `object-position` in fractions:
     /// the point at this fraction of the picture lies on the point at this fraction of the
-    /// content box. Keyed in picture time. Default `{ "x": 0.5, "y": 0.5 }`, centred.
+    /// content box. Keyed in picture time. Default `{ "x": 0.5, "y": 0.5 }`, centered.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub position: Option<Animated<Vec2>>,
 }

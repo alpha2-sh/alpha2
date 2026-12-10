@@ -1747,7 +1747,7 @@
             },
             {
               "name": "Transition",
-              "summary": "The transition between two neighbours of a sequence.",
+              "summary": "The transition between two neighbors of a sequence.",
               "refers_to": [
                 "Easing",
                 "Animated",

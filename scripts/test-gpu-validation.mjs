@@ -1,21 +1,5 @@
 #!/usr/bin/env node
-
-// Runs GPU test suites under a backend's API validation; fails on a failing test, a validation
-// problem, or a binary that ran on another adapter or backend.
-//
-//   node scripts/test-gpu-validation.mjs [--backend vulkan|metal|dx12|gl] [--shader-validation]
-//     [--gpu-based-validation] [--release] [--shard <i>/<n>] [-p <crate>]...
-//     [-- <test binary args>]
-//
-// Test binaries get `--test-threads=1 --show-output` unless arguments follow `--`, so every
-// test's device line is logged. ALPHA2_VALIDATION_LOG defaults to report.
-//
-// - vulkan: needs a 1.4 Khronos layer on VK_LAYER_PATH (fetch-vulkan-validation-layer.sh); any
-//   message not in `TEST_KNOWN` fails. The layer writes to stdout because it truncates its log
-//   file at every vkCreateInstance.
-// - metal: MTL_DEBUG_LAYER_ERROR_MODE=assert aborts on misuse.
-// - dx12: the D3D12 debug layer; needs the Graphics Tools feature.
-// - gl: Mesa's software rasterizer on Linux.
+// Usage: node scripts/test-gpu-validation.mjs [--backend vulkan|metal|dx12|gl] [--shader-validation] [--gpu-based-validation] [--release] [--shard <i>/<n>] [-p <crate>]... [-- <args>]
 
 import { spawnSync } from "node:child_process";
 import {

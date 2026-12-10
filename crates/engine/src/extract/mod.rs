@@ -1,15 +1,8 @@
-//! The extractor contract. Code outside the engine is supplied frames or audio and returns
-//! primitives that a project records as data sets.
+//! Extractor contract for producing project data sets from decoded frames or audio ahead of time.
 //!
-//! An extractor runs ahead of time over a range, never while a frame renders. The host drives an
-//! [`ExtractSession`]. It supplies each [`Need`] from its own decoders or renderer, hands each
-//! [`Delivery`] to the extractor, and passes the extractor's [`Emit`]s back for the session to
-//! validate. [`ExtractSession::finish`] returns sorted, validated data sets. Rust extractors
-//! implement [`Extractor`] and run through [`drive`]; other surfaces wrap the same step machine.
-//!
-//! Source frames are delivered display-oriented, contain-fit to at most `size` on the long edge
-//! ([`delivered_size`]), as straight-alpha sRGB `rgba8` or BT.709 `luma8` ([`luma8_from_rgba8`]).
-//! The module uses plain data only; the render path never calls it.
+//! Hosts drive [`ExtractSession`] (or [`drive`] with [`Extractor`]) by supplying each [`Need`]
+//! as contain-fit straight-alpha sRGB `rgba8` or BT.709 `luma8` frames ([`delivered_size`],
+//! [`luma8_from_rgba8`]) and validating each [`Emit`] into sorted data sets.
 //!
 //! # A minimal extractor
 //!
@@ -90,24 +83,17 @@
 //!
 //! # Limits
 //!
-//! - Outputs per descriptor: [`MAX_EXTRACTOR_OUTPUTS`]; passes per request:
-//!   [`MAX_EXTRACTOR_PASSES`].
-//! - A delivered frame's long edge when the descriptor names none: [`DEFAULT_MAX_SIZE`].
-//! - Frames per audio block: [`BLOCK_FRAMES_RANGE`], [`DEFAULT_BLOCK_FRAMES`] when unnamed.
-//! - Project-rate samples a timeline audio read mixes at once: [`TIMELINE_MIX_BLOCK`].
-//! - Plugin manifest size: [`MAX_MANIFEST_BYTES`]; artifacts and resources per manifest:
-//!   [`MAX_PLUGIN_ARTIFACTS`], [`MAX_PLUGIN_RESOURCES`]; file lengths:
+//! - Descriptor/session: [`MAX_EXTRACTOR_OUTPUTS`], [`MAX_EXTRACTOR_PASSES`], [`DEFAULT_MAX_SIZE`].
+//! - Audio blocks: [`BLOCK_FRAMES_RANGE`], [`DEFAULT_BLOCK_FRAMES`], [`TIMELINE_MIX_BLOCK`].
+//! - Plugin manifests: [`MAX_MANIFEST_BYTES`], [`MAX_PLUGIN_ARTIFACTS`], [`MAX_PLUGIN_RESOURCES`],
 //!   [`MAX_PLUGIN_ARTIFACT_BYTES`], [`MAX_PLUGIN_RESOURCE_BYTES`],
 //!   [`MAX_PLUGIN_RESOURCES_TOTAL_BYTES`].
-//! - Data sets per project: [`alpha2_model::MAX_DATA_SETS`]; channels per output:
-//!   [`alpha2_model::MAX_DATA_CHANNELS`].
-//! - Values, words and intervals per data set: [`alpha2_model::MAX_DATA_VALUES`],
-//!   [`alpha2_model::MAX_DATA_WORDS`], [`alpha2_model::MAX_DATA_INTERVALS`].
-//! - Data set ids, and labels, texts, speakers and channel names:
-//!   [`alpha2_model::MAX_DATA_ID_BYTES`], [`alpha2_model::MAX_DATA_LABEL_BYTES`].
-//! - Emitted values: [`alpha2_model::MAX_DATA_COORDINATE`] for points and similarity
-//!   translation, [`alpha2_model::MAX_DATA_SCALAR`] for scalars and interval scores, and for
-//!   similarity [`alpha2_model::MAX_DATA_ROTATION_DEGREES`] and [`alpha2_model::MAX_DATA_SCALE`].
+//! - Data sets: [`alpha2_model::MAX_DATA_SETS`], [`alpha2_model::MAX_DATA_CHANNELS`],
+//!   [`alpha2_model::MAX_DATA_VALUES`], [`alpha2_model::MAX_DATA_WORDS`],
+//!   [`alpha2_model::MAX_DATA_INTERVALS`], [`alpha2_model::MAX_DATA_ID_BYTES`],
+//!   [`alpha2_model::MAX_DATA_LABEL_BYTES`].
+//! - Emitted values: [`alpha2_model::MAX_DATA_COORDINATE`], [`alpha2_model::MAX_DATA_SCALAR`],
+//!   [`alpha2_model::MAX_DATA_ROTATION_DEGREES`], [`alpha2_model::MAX_DATA_SCALE`].
 
 mod descriptor;
 mod diagnose;

@@ -686,16 +686,12 @@ pub fn codec_thread_policy_for(
     } else if matches!(setting, Ok(Some(_))) {
         "explicit"
     } else {
-        // The encoder takes what is left after decode is sized to its demand, not an even share.
         "output-weighted"
     }
 }
 
 pub fn decoder_thread_policy(hardware_decode: bool, software_video_encoder: bool) -> &'static str {
     if hardware_decode {
-        // A device-resident session decodes nothing on the CPU, so it opens with a fixed count; a
-        // fallback from it takes the even share. On the pinned FFmpeg the count sizes no surface
-        // pool.
         "hardware-fixed"
     } else if software_video_encoder {
         "source-area"

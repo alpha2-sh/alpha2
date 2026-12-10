@@ -1,6 +1,5 @@
-//! Builds a plugin crate for wasm32 and native targets and writes an upload-ready directory: the
-//! artifacts, the resources, `manifest.json` with relative URLs, SHA-256 hashes and sizes, and the
-//! unlisted licence files under `licenses/` and `THIRD_PARTY_NOTICES.txt`.
+//! Packs a plugin crate (wasm32 and native artifacts, resources, `manifest.json`, and license
+//! files) into an upload-ready directory without uploading it.
 //!
 //! ```text
 //! cargo run -p alpha2-plugin-pack -- <plugin-dir> --out <dir> [--target <triple>]... [--no-native]
@@ -8,15 +7,8 @@
 //! cargo run -p alpha2-plugin-pack -- builds-wasm <plugin-dir>
 //! ```
 //!
-//! The plugin crate has `descriptor.json` at its root; files under `resources/` are copied, and
-//! `resources.json` lists entries written to the manifest as they are: resources hosted elsewhere
-//! (`name`, `url`, `sha256`, `bytes`) and slots the caller fills (`name`, `supplied`);
-//! `about.json`, when present, is written as the manifest's `about`. Native targets default to the
-//! host's. A crate whose `Cargo.toml` sets `[package.metadata.alpha2-plugin] wasm = false` is
-//! packed without a wasm artifact and refuses `--no-native`; `builds-wasm` prints `true` or `false`
-//! for a crate. `[package.metadata.alpha2-plugin.native-env]` lists variables set for the crate's
-//! native builds, a string each or `{ path = "..." }` for a file of the crate. `merge` joins packs
-//! of one plugin made on several machines. Nothing is uploaded.
+//! Reads `descriptor.json`, optional `resources/`, `resources.json`, `about.json`, and
+//! `[package.metadata.alpha2-plugin]` (`wasm`, `native-env`). `merge` combines per-target packs.
 
 mod check;
 mod merge;

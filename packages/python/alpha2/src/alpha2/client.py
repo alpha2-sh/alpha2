@@ -1,12 +1,7 @@
-"""The ``alpha2-host`` client: capabilities, conform and export on sidecar processes.
+"""Synchronous client for ``alpha2-host`` sidecar processes (capabilities, conform, export, stills, extract).
 
-Each client keeps up to ``concurrency`` ``alpha2-host serve`` processes and sends each one request
-at a time. A host serves request after request until it reports that it is draining or exits.
-Calls are synchronous: progress callbacks run on the calling thread, a ``cancel`` event or Ctrl-C
-cancels the request (removing partial output) before the call returns, and every failure is an
+Option dicts use snake_case; host reports preserve protocol camelCase. Failures raise
 :class:`~alpha2.Alpha2HostError`.
-
-Option dicts passed in use snake_case keys; host reports keep the protocol's camelCase keys.
 """
 
 from __future__ import annotations
@@ -115,8 +110,6 @@ _MAX_RESENDS = 3
 
 
 class _Unsent(Exception):
-    """The host exited before the request was written in full, so it never ran there."""
-
     def __init__(self, error: Alpha2HostError) -> None:
         super().__init__(error.message)
         self.error = error
@@ -258,7 +251,6 @@ ProgressCallback = Callable[[ExportProgress], object]
 
 
 def _marking_restart(on_progress: ProgressCallback | None) -> ProgressCallback | None:
-    """``on_progress`` with its next report marked ``restarted``."""
     if on_progress is None:
         return None
     pending = [True]
@@ -331,7 +323,6 @@ def _remote_media_flags(policy: object) -> list[str]:
 
 
 def _plugin_flags(policy: object) -> list[str]:
-    """The ``serve`` flags of a :class:`PluginHostPolicy`; ``INVALID_INPUT`` for a malformed one."""
     if policy is None:
         return []
     if not isinstance(policy, Mapping):
@@ -441,8 +432,6 @@ def resolve_host_binary(
 
 
 def _wheel_host_binary() -> Path | None:
-    """The wheel-installed ``alpha2-host``, only when it is this package's version (protocols
-    differ between versions)."""
     try:
         import alpha2_host  # type: ignore[import-not-found,unused-ignore]
     except ImportError:
@@ -454,8 +443,6 @@ def _wheel_host_binary() -> Path | None:
 
 
 class _Probe:
-    """One capability probe and the calls waiting for it."""
-
     def __init__(self) -> None:
         self.cancel = threading.Event()
         self.done = threading.Event()
@@ -465,7 +452,6 @@ class _Probe:
 
 
 def _project_problems(project: Mapping[str, Any]) -> list[str]:
-    """What the host's engine would refuse in ``project``, found before a host starts."""
     try:
         text = _project_json(project)
     except UnicodeError as error:
@@ -490,8 +476,6 @@ _URL_SCHEME = re.compile(r"[A-Za-z][A-Za-z0-9+.-]+:")
 
 
 def _absolute(text: str) -> str:
-    """``text`` with a relative path resolved against the working directory now, since a host
-    resolves one against the directory it started in. POSIX keeps ``..`` and links as they are."""
     if sys.platform == "win32":
         return text if _WINDOWS_ABSOLUTE.match(text) else os.path.abspath(text)
     return text if os.path.isabs(text) else os.path.join(os.getcwd(), text)
@@ -589,8 +573,6 @@ def _request_inputs(
     remote_content_hash: object = None,
     effect_resources: bool = True,
 ) -> dict[str, Any]:
-    """The render inputs of a request; every effect resource needs a path unless
-    ``effect_resources`` is false."""
     effect_payload = _path_record("effect_assets", effect_assets, "effect asset path")
     resources_payload: dict[str, dict[str, str]] = {}
     if resources is not None:
@@ -650,7 +632,6 @@ def _safe_integer(value: object) -> bool:
 
 
 def _quality(field: str, quality: object, keys: tuple[str, ...]) -> object:
-    """Refuses what the host would refuse, naming the field, before a process is started."""
     if quality is None:
         return None
     if isinstance(quality, str):
@@ -838,7 +819,6 @@ def _render_cache(cache: object) -> dict[str, Any] | None:
 
 
 def _frame_rate(value: object) -> dict[str, int]:
-    """A frame rate given as ``{"num", "den"}``, ``(num, den)`` or a whole number of frames."""
     if _safe_integer(value):
         value = {"num": value, "den": 1}
     elif isinstance(value, tuple) and len(value) == 2:
@@ -861,28 +841,18 @@ def _optional_name(field: str, value: object) -> str | None:
 
 
 class HostClient:
-    """Runs requests on ``alpha2-host`` sidecar processes.
+    """Thread-safe pool of up to ``concurrency`` reusable ``alpha2-host`` sidecar processes.
 
-    The client keeps up to ``concurrency`` hosts and reuses them, one request at a time each. A
-    host takes only requests that would start a host with its environment, modes included, so a
-    change to ``os.environ`` starts new hosts. :meth:`close`, or leaving a ``with`` block, ends
-    them; idle hosts never keep the interpreter from exiting. The binary is resolved now (see
-    :func:`resolve_host_binary`). ``video_decode`` and ``renderer`` (see :data:`RendererMode`) apply
-    to every request unless it names its own. A client is safe to share between threads.
-
-    ``plugins`` (a :class:`PluginHostPolicy`) is what the client's hosts allow plugins; unset, a
-    host runs wasm plugins only, from a local manifest or one on any ``https:`` origin.
-    ``remote_media`` (a :class:`RemoteMediaPolicy`) is where they may read ``https:`` media URLs
-    in ``assets`` and ``resources`` from; unset, they read none.
-
-    ``host_start_timeout`` is how many seconds a started host has to report that it is ready
-    (``None`` waits forever). A host held before it runs (Gatekeeper, antivirus, App Control) is
-    killed and the request fails with ``HOST_START_TIMEOUT``.
-
-    Raises ``ValueError`` for a ``concurrency`` that is not a positive integer or a
-    ``host_start_timeout`` that is not above zero, and :class:`~alpha2.Alpha2HostError` when
-    ``video_decode`` or ``renderer`` is not a mode or ``plugins`` or ``remote_media`` is malformed
-    (``INVALID_INPUT``), or the binary cannot be found.
+    - Resolves the host binary at construction (:func:`resolve_host_binary`); ``close()`` or
+      leaving a ``with`` block terminates pooled hosts.
+    - ``video_decode`` and ``renderer`` (:data:`RendererMode`) set per-client defaults.
+    - ``plugins`` (:class:`PluginHostPolicy`): defaults to wasm-only from local or ``https:``
+      manifests.
+    - ``remote_media`` (:class:`RemoteMediaPolicy`): defaults to no remote ``https:`` media.
+    - ``host_start_timeout``: startup deadline in seconds (``None`` waits forever; timeout raises
+      ``HOST_START_TIMEOUT``).
+    - Raises ``ValueError`` for invalid ``concurrency``/``host_start_timeout`` and
+      :class:`~alpha2.Alpha2HostError` for invalid modes/policies or a missing host binary.
     """
 
     def __init__(
@@ -1078,40 +1048,26 @@ class HostClient:
         on_progress: ProgressCallback | None = None,
         cancel: threading.Event | None = None,
     ) -> ExportResult:
-        """Renders and encodes ``project`` to ``output`` and returns the host's export result.
+        """Render and encode ``project`` to ``output`` and return :class:`~alpha2.results.ExportResult`.
 
-        ``assets`` maps source ids to files; missing, offline or mismatched media fails with
-        :class:`~alpha2.Alpha2ConformError`. The range is ``start_ticks`` to ``end_ticks`` (default:
-        the project's end), widened to the ``frame_rate`` grid (default: the project's). The
-        ``output`` extension (``.mp4``, ``.m4v``, ``.mov``, ``.mkv`` or ``.webm``) selects the
-        container and must agree with ``container`` if given; absent codecs use the container's
-        defaults. ``alpha`` keeps transparency (VP9 in WebM or Matroska, ``prores`` 4444 in MOV);
-        ``bit_depth`` 10 writes 10-bit video (HEVC, AV1, VP9, ``prores``).
-
-        ``stems`` (at most 32, needs ``include_audio``) also writes the signal of a track or bus
-        over the same range as an audio file of its own each; the result's ``stems`` reports them.
-        They are moved into place once ``output`` is, and a failed export leaves none.
-        :meth:`export_audio` writes the mix alone.
-
-        An existing ``output`` is refused unless ``overwrite`` is true, in which case it is replaced
-        only when the export completes. An ``output`` that is also an input is always refused.
-
-        ``on_progress`` receives each :class:`ExportProgress` on the calling thread; an exception
-        it raises fails the export with ``PROGRESS_CALLBACK_FAILED``. Setting ``cancel`` or Ctrl-C
-        cancels the export and removes the partial file; the call then raises
-        :class:`~alpha2.Alpha2AbortError` or re-raises the ``KeyboardInterrupt``.
-
-        Raises :class:`~alpha2.Alpha2ProjectValidationError` or an ``INVALID_INPUT``
-        :class:`~alpha2.Alpha2HostError` before a host starts when the project or request is
-        invalid, and :class:`~alpha2.Alpha2HostError` otherwise. Under the ``auto`` decode mode, a
-        hardware decoder stall (``DECODE_STALLED``) retries once with software decoding, restarting
-        progress. ``video_decode`` and ``renderer`` override the client's; a runtime WGSL effect
-        fails on the CPU renderer with ``EFFECT_ERROR``.
-
-        ``project`` may be a :class:`~alpha2.compose.Compiled` spec, whose ``assets``, ``fonts`` and
-        ``loudness`` become defaults.
-
-        Returns an :class:`~alpha2.results.ExportResult` with the host protocol's keys.
+        - ``project``: project dict or :class:`~alpha2.compose.Compiled` (supplies default
+          ``assets``, ``fonts``, and ``loudness``).
+        - ``assets``: source ID to path mapping (missing/mismatched media raises
+          :class:`~alpha2.Alpha2ConformError`).
+        - ``start_ticks`` / ``end_ticks`` / ``frame_rate``: export range widened to the frame grid.
+        - ``output`` / ``container`` / ``alpha`` / ``bit_depth``: extension (``.mp4``, ``.m4v``,
+          ``.mov``, ``.mkv``, ``.webm``) selects container; ``alpha`` uses VP9 or ProRes 4444;
+          ``bit_depth=10`` supports HEVC, AV1, VP9, and ProRes.
+        - ``stems``: up to 32 per-track/bus audio files (requires ``include_audio``), moved into
+          place atomically with ``output``.
+        - ``overwrite``: required to replace an existing ``output``; overwriting an input is
+          always refused.
+        - ``on_progress`` / ``cancel``: progress runs on the calling thread (callback exceptions
+          fail with ``PROGRESS_CALLBACK_FAILED``); ``cancel`` or Ctrl-C cleans up partial files
+          and raises :class:`~alpha2.Alpha2AbortError` or ``KeyboardInterrupt``.
+        - ``video_decode`` / ``renderer``: override client defaults; ``auto`` decode retries once
+          in software on ``DECODE_STALLED``.
+        - Raises :class:`~alpha2.Alpha2ProjectValidationError` or :class:`~alpha2.Alpha2HostError`.
         """
         from .compose import Compiled  # here: compose imports this module
 
@@ -1272,20 +1228,12 @@ class HostClient:
         on_progress: ProgressCallback | None = None,
         cancel: threading.Event | None = None,
     ) -> AudioExportResult:
-        """Writes the mix of ``project`` alone to ``output``, with no video, and returns the
-        host's result. The host opens no renderer, GPU device or video encoder for it, so it runs
-        on a machine without a GPU.
+        """Export only the audio mix of ``project`` to ``output`` without opening a GPU or renderer.
 
-        The ``output`` extension selects the container: ``.wav`` for PCM (``pcm-f32`` by default,
-        the mix's own samples; ``pcm-s24`` and ``pcm-s16`` round to the nearest integer, a tie to
-        the even one, and clip, without dither), or ``.mp4``, ``.m4a``, ``.mov``, ``.mkv`` or
-        ``.webm`` for one AAC or Opus stream. The range is the one :meth:`export` covers for the
-        same ``start_ticks``, ``end_ticks`` and ``frame_rate``, so the samples written are the
-        ones that export would encode. ``stems`` are as for :meth:`export`, written from the same
-        blocks: every file is completed first, then the stems are moved into place in the order
-        listed and ``output`` last. ``on_progress`` reports the phase ``samples``.
-
-        Everything else is as for :meth:`export`, without its decode retry.
+        - ``output`` extension selects container: ``.wav`` (``pcm-f32`` default, ``pcm-s24``,
+          ``pcm-s16``) or ``.mp4``/``.m4a``/``.mov``/``.mkv``/``.webm`` (AAC or Opus).
+        - ``start_ticks``, ``end_ticks``, ``frame_rate``, ``stems``, ``overwrite``, ``cancel``,
+          and ``on_progress`` (phase ``samples``) match :meth:`export`, without video decode retry.
         """
         from .compose import Compiled
 
@@ -1388,17 +1336,13 @@ class HostClient:
         renderer: RendererMode | None = None,
         cancel: threading.Event | None = None,
     ) -> StillResult:
-        """Renders frames of ``project`` to PNG images, each as an export renders that frame.
+        """Render 1 to 256 frames of ``project`` to 8-bit sRGB RGBA PNGs.
 
-        ``stills`` pairs 1 to 256 times (seconds, or exact :class:`~alpha2.Ticks`) with PNG paths,
-        or with ``None`` to get the PNG back as bytes. Each still is the frame-grid frame holding
-        its time (``frameTime`` in ticks), as 8-bit sRGB RGBA before video encoding. ``size``
-        (width, height, 1 to 16384 each) overrides the canvas size. ``alpha`` omits the project
-        background. ``overwrite`` works as in :meth:`export`.
-
-        Other options are :meth:`export`'s. Returns ``stills`` (``output``, ``frameTime``,
-        ``width``, ``height``, in request order; ``output`` is ``None`` and ``png`` holds the
-        image for a still without a path), ``renderer`` and ``timings``.
+        - ``stills``: sequence of ``(time, path_or_None)`` pairs (seconds or :class:`~alpha2.Ticks`);
+          ``None`` returns PNG bytes in the result's ``png`` field.
+        - ``size``: optional ``(width, height)`` override (1..16384 each); ``alpha`` omits project
+          background; other options match :meth:`export`.
+        - Returns ``{"stills", "renderer", "timings"}``.
         """
         from .compose import Compiled  # here: compose imports this module
 
@@ -1525,26 +1469,13 @@ class HostClient:
         on_progress: Callable[[ExtractProgress], object] | None = None,
         cancel: threading.Event | None = None,
     ) -> dict[str, Any]:
-        """Runs ``extractor`` (see :class:`alpha2.extract.Extractor`), or the plugin ``plugin``
-        names, over ``request``.
+        """Run a client-side ``extractor`` (:class:`alpha2.extract.Extractor`) or host ``plugin``.
 
-        The host decodes and presents the input. A client-side extractor gets it step by step; a
-        plugin runs inside the host, which fetches its manifest and files, checks them against
-        their pinned hashes and runs wasm sandboxed (native code only with ``allow_native``).
-        Returns ``{"dataSets", "timings"}`` with the data sets the session validated,
-        ``made_from`` set to the conformed original and, for a plugin, ``made_by.plugin`` naming
-        the artifact that ran.
-
-        The render inputs (``frames``, ``resources``, ``effect_assets``, ``fonts``, ``effects``)
-        are those of :meth:`stills`; a timeline input draws with them and needs a path for every
-        effect resource, a source input draws nothing.
-
-        A client-side extractor's ``request["params"]`` is checked against its
-        ``params_schema`` first. Raises with ``INVALID_EMIT`` for output the session refuses,
-        ``EXTRACTOR_FAILED`` when a step fails, ``EXTRACTOR_TIMEOUT`` when a client step takes
-        longer than the host's step timeout (begin and end have none), a ``PLUGIN_*`` code when
-        a plugin is refused, does not load, traps or runs past its limits, and
-        :class:`~alpha2.Alpha2AbortError` on ``cancel``.
+        - Returns ``{"dataSets", "timings"}`` with validated data sets and provenance.
+        - Render inputs (``frames``, ``resources``, ``effect_assets``, ``fonts``, ``effects``)
+          match :meth:`stills` and apply to timeline inputs only.
+        - Raises :class:`~alpha2.Alpha2HostError` (``INVALID_EMIT``, ``EXTRACTOR_FAILED``,
+          ``EXTRACTOR_TIMEOUT``, ``PLUGIN_*``) or :class:`~alpha2.Alpha2AbortError` on ``cancel``.
         """
         if (extractor is None) == (plugin is None):
             raise _invalid("extract runs either a client-side extractor or a plugin")
@@ -1642,7 +1573,6 @@ def _record_decode_stall(retry_error: Alpha2HostError, stall: Alpha2HostError) -
 
 
 def _utf8_tail(data: bytes, limit: int) -> str:
-    """The last at most ``limit`` bytes of ``data`` as text, from the first whole character."""
     start = max(0, len(data) - limit)
     while start < len(data) and data[start] & 0xC0 == 0x80:
         start += 1
@@ -1667,16 +1597,11 @@ def _ended(returncode: int | None) -> tuple[int | None, str | None]:
 
 @dataclass(frozen=True)
 class _HostModes:
-    """``None`` modes leave the host's default or its environment's."""
-
     video_decode: str | None
     renderer: str | None
     start_timeout: float | None = _host_start.DEFAULT_HOST_START_TIMEOUT
 
     def environment(self, cache_directory: str | None = None) -> dict[str, str]:
-        """The environment a host started now would get, with the modes and an absolute cache
-        directory (the client's, else the environment's). A host reads both at startup and would
-        resolve a relative directory against its own."""
         named = {
             variable: value
             for variable, value in (
@@ -1696,8 +1621,6 @@ class _HostModes:
 
 
 def _environment_key(environment: Mapping[str, str]) -> str:
-    """Keys a host by its whole environment and the OpenH264 install generation, since a host reads
-    its environment and looks for the library only once."""
     digest = hashlib.sha256()
     for name, value in sorted(environment.items()):
         digest.update(f"{name}={value}".encode("utf-8", "surrogateescape") + b"\0")
@@ -1705,12 +1628,6 @@ def _environment_key(environment: Mapping[str, str]) -> str:
 
 
 class _Host:
-    """One ``alpha2-host serve`` process of a pool.
-
-    The pool's lock guards ``owner``, ``ready``, ``available``, ``alive`` and ``input_closed``.
-    ``running`` belongs to the owner: whether a request it sent may still run there.
-    """
-
     def __init__(
         self,
         pool: _Pool,
@@ -1719,8 +1636,6 @@ class _Host:
         key: str,
         holder: list[_Host],
     ) -> None:
-        """Starts the process last and puts this host in ``holder`` at once, so an interrupt after
-        the spawn still leaves its caller the process to end."""
         self.pool = pool
         self.key = key
         self.oom_kills_at_spawn = _host_start.oom_kill_count()
@@ -1765,7 +1680,6 @@ class _Host:
         )
 
     def abandon(self) -> None:
-        """Ends a host whose threads did not all start, and closes what they would have closed."""
         self.kill()
         self.process.wait()
         self.close_input()
@@ -1793,16 +1707,12 @@ class _Host:
             return self._stderr_total
 
     def stderr_since(self, mark: int) -> str:
-        """The tail of what the host wrote to standard error after ``mark``."""
         with self._stderr_changed:
             count = min(self._stderr_total - mark, len(self._stderr))
             data = bytes(self._stderr[len(self._stderr) - count :]) if count > 0 else b""
         return _utf8_tail(data, STDERR_TAIL_BYTES)
 
     def settle_stderr(self) -> None:
-        """Waits, at most a second, until standard error is drained, so the diagnostics the host
-        wrote before an answer stay with it. Once the host has ended, that includes what it wrote
-        to standard output before its first frame."""
         deadline = time.monotonic() + _STDERR_SETTLE_SECONDS
         with self._stderr_changed:
             while time.monotonic() < deadline and self._readers[1].is_alive():
@@ -1844,7 +1754,6 @@ class _Host:
             pass
 
     def _write(self) -> None:
-        """Writes on its own thread so a host that does not read never blocks a caller."""
         stdin = self.process.stdin
         assert stdin is not None
         try:
@@ -1861,7 +1770,6 @@ class _Host:
             pass
 
     def _ended_unseen(self) -> bool:
-        """Mirrors ``#endedUnseen`` of the Node client."""
         if sys.platform != "win32":
             return False
         import _winapi
@@ -1886,21 +1794,17 @@ class _Host:
         self.exited.set()
 
     def send(self, framed: bytes) -> int:
-        """Queues a message for the host; only the thread that owns the host sends."""
         self._queued += 1
         self._writes.put(framed)
         return self._queued
 
     def wrote(self, sent: int) -> bool:
-        """Whether the message :meth:`send` numbered ``sent`` has been written in full."""
         return self._written >= sent
 
     def close_input(self) -> None:
         self._writes.put(None)
 
     def end_after_input(self) -> None:
-        """Terminates, then kills, a host that has not exited within the shutdown timeout of its
-        input closing."""
         try:
             self.process.wait(_HOST_SHUTDOWN_TIMEOUT)
             return
@@ -1925,8 +1829,6 @@ class _Host:
             pass
 
     def release_inherited(self, null: int) -> None:
-        """Points a forked child's copies of the pipe ends at ``null``, so the host sees the end of
-        its input when the parent closes its side. Never signals or waits on the parent's child."""
         for stream in (self.process.stdin, self.process.stdout, self.process.stderr):
             if stream is not None:
                 try:
@@ -1960,12 +1862,6 @@ def _error_from_host(error: dict[str, Any], stderr: str, phase: ExportPhase) -> 
 
 
 class _Pool:
-    """The hosts of one client: at most ``limit`` processes, each running one request at a time.
-
-    Host threads report messages and exits through :meth:`received` and :meth:`exited`, which keep
-    the pool's view of each host current; the request's own thread reads its events from a queue.
-    """
-
     def __init__(
         self,
         binary: Path,
@@ -1984,8 +1880,6 @@ class _Pool:
         _pools.add(self)
 
     def forget_after_fork(self, null: int) -> None:
-        """Gives a forked child a new lock and no hosts, since no thread feeds the inherited hosts
-        and a parent thread may have held the lock."""
         self._condition = threading.Condition()
         for host in self._hosts:
             host.release_inherited(null)
@@ -2032,7 +1926,6 @@ class _Pool:
             self._condition.notify_all()
 
     def _retire(self, host: _Host) -> None:
-        """Closes the input of a host that runs nothing; the pool's lock is held."""
         host.available = False
         if host.alive and not host.input_closed:
             host.input_closed = True
@@ -2057,10 +1950,6 @@ class _Pool:
         events: queue.Queue[tuple[str, Any]],
         cancel: threading.Event | None,
     ) -> Iterator[tuple[_Host, bool]]:
-        """An idle host started with the environment the request would start one with, else a new
-        one, ending an idle host of another environment to make room. Requests wait first come,
-        first served. Yields the host and whether it is new (not yet ``ready``). Leaving releases
-        the host, or ends it when its threads did not all start, whatever interrupted the lease."""
         environment = modes.environment(self.cache_directory)
         key = _environment_key(environment)
         ticket = object()
@@ -2164,7 +2053,6 @@ class _Pool:
             self._condition.notify_all()
 
     def _end(self, host: _Host, *, kill: bool = False) -> None:
-        """Ends a host that may be running a request, and returns once its process has exited."""
         with self._condition:
             host.available = False
             if not host.input_closed:
@@ -2202,7 +2090,6 @@ class _Pool:
         on_progress: ProgressCallback | None,
         extraction: _Extraction | None = None,
     ) -> tuple[Any, list[dict[str, Any]]]:
-        """The response's result, and its attachments with their ``data``."""
         if cancel is not None and cancel.is_set():
             raise Alpha2AbortError()
         request_id = f"python-{os.getpid()}-{int(time.time() * 1000)}-{next(_request_sequence)}"
@@ -2523,11 +2410,6 @@ class _Pool:
         request_id: str,
         sent: int,
     ) -> None:
-        """Cancels the request and waits for its answer, which comes after partial output is
-        removed, at most :data:`_CANCEL_TIMEOUT`; a host that does not answer is ended.
-
-        ``sent`` numbers the request's message, 0 when it was not sent.
-        """
         if not sent:
             with self._condition:
                 self._retire(host)
@@ -2558,8 +2440,6 @@ class _Pool:
 
 @dataclass(frozen=True)
 class _Extraction:
-    """How a request with a client-side extractor takes its steps and reports its passes."""
-
     extractor: Any
     on_progress: Callable[[ExtractProgress], object] | None
 
@@ -2571,7 +2451,6 @@ def _exit_error(
     oom_kills_before: int | None,
     phase: ExportPhase,
 ) -> Alpha2HostError:
-    """What a host's exit before its answer says, for the request it ran."""
     ended = describe_exit(code, signal_name)
     detail = tail.strip() or ended
     exit_options: dict[str, Any] = {
@@ -2654,7 +2533,6 @@ _quarantine_lock = threading.Lock()
 
 
 def _quarantine_check(binary: Path, *, again: bool = False) -> str | None:
-    """Cached per process; ``again`` checks afresh."""
     key = str(binary)
     with _quarantine_lock:
         if not again and key in _quarantine_checks:
@@ -2676,8 +2554,6 @@ _pools: weakref.WeakSet[_Pool] = weakref.WeakSet()
 
 
 def _after_fork_in_child() -> None:
-    """Makes inherited clients usable in a forked child without taking a lock a parent thread may
-    have held at the fork."""
     global _shared_lock, _quarantine_lock
     _shared_lock = threading.Lock()
     _quarantine_lock = threading.Lock()
@@ -2705,8 +2581,6 @@ if hasattr(os, "register_at_fork"):
 def _shared_client(
     host_path: PathLike | None, cache_directory: PathLike | None, concurrency: int
 ) -> HostClient:
-    """The shared client of a binary, cache directory and ``concurrency``; calls with different
-    modes share its bound."""
     if not _safe_integer(concurrency) or concurrency < 1:
         raise ValueError("concurrency must be a positive integer")
     binary = resolve_host_binary(host_path, cache_directory=cache_directory)

@@ -279,7 +279,7 @@ Nodes that arrange other nodes: in turn, over each other, in a grid, as one laye
 - [`adjustment`](compose/containers.md#adjustment): No picture of its own: its effects apply to everything under it.
 - [`box`](compose/containers.md#box) (also `BoxNode`): Boxes laid out by CSS flexbox or grid around text, shapes and any other node.
 - [`TransitionChoice`](compose/containers.md#transitionchoice): A sequence's transitions: none, the theme's, or one given.
-- [`Transition`](compose/containers.md#transition): The transition between two neighbours of a sequence.
+- [`Transition`](compose/containers.md#transition): The transition between two neighbors of a sequence.
 - [`GridLength`](compose/containers.md#gridlength): How long a grid of clips of different lengths lasts.
 - [`GroupTransform`](compose/containers.md#grouptransform): A group's movement, about `anchor`.
 - [`BoxChild`](compose/containers.md#boxchild): A box's child: a node, or `{"box": item fields, "node": node}` when it has item fields (size, flex or grid placement, `aspect_ratio`, `border_radius`, `margin`).

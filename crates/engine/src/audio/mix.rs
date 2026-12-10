@@ -20,19 +20,13 @@ use super::{AudioRenderStatus, AudioRenderer, ClipChain, Fill};
 impl AudioRenderer {
     /// Mixes `frames` samples starting at an absolute project-rate sample index.
     ///
-    /// A block that does not continue the previous one (see [`AudioContinuity`]) first resets
-    /// every processor and replays the settling history [`Self::audio_needs`] asks for, so its
-    /// output matches a fresh renderer's regardless of block size.
-    ///
-    /// Recursive effects settle over a finite horizon (32 exponential time constants plus
-    /// filter/feedback margins, capped at [`MAX_SETTLING_SECONDS`]), not bit-exactly. Each stage
-    /// joins the replay only at its own horizon, so a long reverb on one track replays only that
-    /// track.
+    /// Discontinuous blocks (see [`super::AudioContinuity`]) reset processors and replay the
+    /// settling horizon from [`Self::audio_needs`] (capped at [`super::MAX_SETTLING_SECONDS`])
+    /// per stage.
     ///
     /// # Errors
-    /// Returns [`EngineError::InvalidAudioConfiguration`] for a negative start, an oversized block,
-    /// or a span that does not fit in ticks, and an evaluation error when the snapshot cannot be
-    /// evaluated over the block's span.
+    /// Returns [`EngineError::InvalidAudioConfiguration`] for a negative start, oversized block,
+    /// or tick overflow, or an evaluation error for the block span.
     pub fn render(
         &mut self,
         snapshot: &EngineProject,

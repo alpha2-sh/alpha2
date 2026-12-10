@@ -161,7 +161,7 @@ pub enum Generator {
 ///
 /// Gradients interpolate premultiplied stops in linear light, so a gradient between two colors
 /// passes through their physical mix and a stop fading to transparent does not darken its
-/// neighbour. A bare color is read as a solid paint; paints are written back tagged.
+/// neighbor. A bare color is read as a solid paint; paints are written back tagged.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[cfg_attr(
@@ -198,7 +198,7 @@ pub enum Paint {
     RadialGradient {
         /// Where offset 0 lies.
         center: Vec2,
-        /// The distance of offset 1 from the centre, as a fraction of the picture's shorter side.
+        /// The distance of offset 1 from the center, as a fraction of the picture's shorter side.
         /// Positive.
         radius: f32,
         /// Two to [`MAX_GRADIENT_STOPS`] stops.

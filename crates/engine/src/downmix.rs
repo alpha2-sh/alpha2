@@ -1,16 +1,4 @@
-//! How a source's channels become the project's.
-//!
-//! Providers hand over the source's own channels and their speakers ([`SpeakerLayout`]); the
-//! engine folds them so the downmix is bit-identical on every platform.
-//!
-//! Coefficients follow ITU-R BS.775: center and surrounds reach the front pair at -3 dB, a back
-//! center splits at a further -3 dB, and LFE is dropped. Speakers BS.775 does not place follow
-//! `FFmpeg`: front-plane extras (left of center, wide, Lt/Rt, binaural) at unity, side
-//! surround/height/bottom at -3 dB, centered height/bottom as a back center, unnamed dropped.
-//! Nothing is normalized; the master limiter handles peaks. A mono project hears the average of
-//! the stereo fold, and a mono source feeds every project channel at unity.
-//!
-//! [`SpeakerLayout`]: alpha2_media::SpeakerLayout
+//! Deterministic ITU-R BS.775 and `FFmpeg`-compatible channel downmixing into project layout.
 
 use alpha2_audio::ChannelLayout;
 use alpha2_media::{MAX_AUDIO_CHANNELS, Speaker};

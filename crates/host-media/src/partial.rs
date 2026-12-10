@@ -1,24 +1,4 @@
-//! The partial file an output is written to until it is finished, and how a
-//! finished one is published.
-//!
-//! Every transactional output writes `<stem>.a2partial.<ext>` beside its final path and
-//! moves it into place only when it finishes. A process killed without unwinding leaves the
-//! partial behind, so liveness is decided by an exclusive advisory lock the writing export
-//! holds, which the OS drops when the process ends. An unheld partial is stale and gets
-//! replaced; a held one is refused.
-//!
-//! The claim probes the folder with `<stem>.a2probe1.<ext>` and `<stem>.a2probe2.<ext>`:
-//! whether a file can be rewritten at an earlier offset (MP4 index, WAV header) and whether a
-//! rename without replacing works. A folder that cannot rename is refused before rendering;
-//! one that cannot seek (an in-order FUSE mount) gets a staging file in the temporary
-//! directory, copied in once finished.
-//!
-//! A finished partial is synced, published by [`alpha2_os::publish_no_replace`] (or
-//! [`alpha2_os::publish_replace`]), and its folder synced. A finished render is never deleted: a
-//! failed publish moves it to `<stem>.a2kept.<ext>` ([`EncodeError::Publish`]).
-//!
-//! When the tag would make a name too long, every sibling becomes
-//! `<stem prefix>~<8 hex digits>.<tag>.<ext>`, the digits a hash of the final name.
+//! Transactional partial-file staging, advisory locking, and atomic output publishing.
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};

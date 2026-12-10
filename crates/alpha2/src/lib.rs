@@ -1,18 +1,10 @@
 //! Public Rust facade for the alpha2 media engine.
 //!
-//! This crate re-exports the platform-neutral project, timeline, rendering, playback and export
-//! APIs. Host-specific media I/O lives in `alpha2-native` or `alpha2-wasm`.
+//! Re-exports the platform-neutral project, timeline, rendering, playback, and export APIs;
+//! host-specific media I/O lives in `alpha2-native` or `alpha2-wasm`.
 //!
-//! The default API names no `wgpu` type. Open a device with [`GpuContext::request_product`],
-//! supply source frames as [`SourceView`]s through a [`FrameProvider`] (or upload them with
-//! [`Renderer::upload_rgba8`]), and receive [`RenderedTexture`]s and readbacks from [`Player`]
-//! and [`Exporter`].
-//!
-//! # `wgpu` interop
-//!
-//! The `wgpu-interop` feature exposes the items that adopt or hand out `wgpu` handles and
-//! re-exports `wgpu` as `alpha2::gpu::wgpu`. That surface follows `wgpu`'s major version; the
-//! rest of the API does not.
+//! The default API exposes no `wgpu` types. Enable `wgpu-interop` to adopt or hand out `wgpu`
+//! handles and re-export `wgpu` as `alpha2::gpu::wgpu`.
 
 /// Audio model and deterministic DSP primitives.
 pub use alpha2_audio as audio;

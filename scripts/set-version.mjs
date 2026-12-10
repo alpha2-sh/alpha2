@@ -1,7 +1,4 @@
-// Sets every npm, Cargo and Python version and pin, then updates the lock files. Packages pin each
-// other exactly because they only fit when built from one commit.
-//
-//   npm run version:set -- 0.2.0
+// Usage: node scripts/set-version.mjs <major.minor.patch[-prerelease]>
 import { execFileSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";

@@ -1698,19 +1698,12 @@ impl NativeDecoder {
         self.decoder_flushed = false;
     }
 
-    /// Seeks to `target` and returns the raw frame presented there: the last frame at or before its
-    /// presentation deadline ([`Self::presentation_deadline`]).
-    ///
-    /// The frame after it is kept for the next `decode_raw_next`. A stream starting after `target`
-    /// answers with its first frame, one ending before it with its last.
-    ///
-    /// The landing is checked, not trusted: MPEG-TS/PS index every packet as a keyframe, and an
-    /// open GOP's leading frames cannot decode from the I-frame. When the first decoded frame is
-    /// past the deadline and not the stream's first, the seek restarts 1 s, 2 s, 4 s, ... earlier.
+    /// Seeks to `target` and returns the last raw frame at or before
+    /// [`Self::presentation_deadline`], backing off exponentially if MPEG-TS/PS or open-GOP
+    /// seeking lands past the deadline.
     ///
     /// # Errors
-    /// Returns cancellation, seek, and decode failures, and [`DecodeError::OutOfRange`] for a
-    /// stream with no frame at all.
+    /// Returns cancellation, seek, decode, or [`DecodeError::OutOfRange`] (empty stream) errors.
     pub(crate) fn seek_raw(
         &mut self,
         target: MediaTime,

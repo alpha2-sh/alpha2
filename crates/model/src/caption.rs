@@ -67,7 +67,7 @@ pub struct SpeakerLabel {
     /// Changes to the cue's style for the label's characters, as a run's `style`.
     #[serde(default, skip_serializing_if = "is_plain_run_style")]
     pub style: crate::TextRunStyle,
-    /// Which cues are labelled. Default `always`.
+    /// Which cues are labeled. Default `always`.
     #[serde(default, skip_serializing_if = "LabelWhen::is_always")]
     pub when: LabelWhen,
 }
@@ -581,18 +581,11 @@ pub const WORD_PAUSE_TICKS: i64 = 72_000;
 /// Most cues a caption track derives from words, as many as one subtitle file holds.
 pub const MAX_DERIVED_CUES: usize = crate::MAX_CAPTION_FILE_CUES;
 
-/// Words grouped into cues that end at `max_chars` characters, a sentence's end, a pause longer
-/// than [`WORD_PAUSE_TICKS`], a change of speaker, or before the text would pass
-/// [`MAX_TEXT_CONTENT_BYTES`] or [`crate::MAX_TEXT_RUNS`] runs. Each cue has one run per word
-/// (with the separator that follows it), timed from the cue's start, so Timing selectors follow
-/// the speech. A word whose text trims to nothing is skipped.
+/// Groups start-ordered `words` into ordered, disjoint [`CaptionCue`]s with one timed run per word.
 ///
-/// Words are joined by a space, except between two characters of scripts written without word
-/// spaces (line breaking classes ID, CJ and SA of UAX #14).
-///
-/// `words` are in start order, each ending after it starts. Every cue is a valid explicit cue,
-/// and the cues are ordered and disjoint: where words overlap, each cue ends where the next
-/// starts, and of two cues with one start only the later is kept.
+/// Breaks cues at `max_chars`, sentence boundaries, pauses over [`WORD_PAUSE_TICKS`], speaker
+/// changes, or before exceeding [`MAX_TEXT_CONTENT_BYTES`] or [`crate::MAX_TEXT_RUNS`]. Joins
+/// words with spaces except between UAX #14 `ID`, `CJ`, and `SA` script characters.
 #[must_use]
 pub fn group_words(words: &[crate::DataWord], max_chars: u32) -> Vec<CaptionCue> {
     // Each cue being built: its start, end, speaker, words with their times, and its length in

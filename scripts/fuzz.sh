@@ -1,10 +1,5 @@
 #!/usr/bin/env bash
-# Runs fuzz targets in parallel with nightly cargo-fuzz, each for SECONDS (default 1800); all
-# targets by default. Seeds come from test files at run time and tests/corpus/hostile/<target>/*;
-# ALPHA2_FUZZ_SEEDS=<dir> adds <dir>/<target>/*. ALPHA2_FUZZ_TIMEOUT (s) and ALPHA2_FUZZ_RSS_MB
-# limits count as findings. ALPHA2_FUZZ_TOOLCHAIN replaces the pinned nightly.
-#
-#   scripts/fuzz.sh [SECONDS] [TARGET...]
+# Usage: scripts/fuzz.sh [SECONDS] [TARGET...]
 set -euo pipefail
 cd "$(dirname "$0")/.."
 

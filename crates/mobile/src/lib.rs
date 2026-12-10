@@ -1,17 +1,10 @@
-//! The alpha2 API for iOS and Android apps.
+//! UniFFI bindings for the alpha2 mobile API on iOS (Swift) and Android (Kotlin).
 //!
-//! Swift and Kotlin bindings are generated from this crate with uniffi. The shape follows the
-//! Node client: [`Alpha2::capabilities`], [`Alpha2::conform`], [`Alpha2::export`] and typed
-//! [`Alpha2Error`]s with a code. Projects and results cross as JSON, in the desktop host's shapes
-//! where it has the call.
+//! Mirrors the desktop host operations (`capabilities`, `conform`, `export`, `still`, `extract`)
+//! with JSON payloads and typed [`Alpha2Error`] codes; see `docs/mobile.md`.
 //!
-//! Long operations run on threads this library owns. uniffi futures cannot be cancelled, so an
-//! export returns an [`ExportHandle`] whose [`ExportHandle::cancel`] stops it and whose
-//! [`ExportHandle::outcome`] resolves with its outcome. Outputs are written inside the app's sandbox
-//! and published atomically; the app moves or shares them.
-//!
-//! On Android the app calls `Alpha2Android.init(context)` once before anything else; audio output
-//! and codec listing need the app context.
+//! Long operations return cancellable handles ([`ExportHandle`]). On Android, apps must call
+//! `Alpha2Android.init(context)` before use.
 
 // The scaffolding uniffi generates is the crate's FFI boundary, and exported functions receive
 // owned values from it.

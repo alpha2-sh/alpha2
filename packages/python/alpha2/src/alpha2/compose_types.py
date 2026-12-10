@@ -1337,7 +1337,7 @@ class GeometryRect(TypedDict):
     """A rectangle, optionally with rounded corners."""
 
     center: NotRequired[Anim2 | None]
-    """Centre. Default `[0.5, 0.5]`."""
+    """Center. Default `[0.5, 0.5]`."""
     corner_radius: NotRequired[Anim | None]
     """Corner radius. Default 0."""
     rotation: NotRequired[Anim | None]
@@ -1351,7 +1351,7 @@ class GeometryEllipse(TypedDict):
     """An ellipse."""
 
     center: NotRequired[Anim2 | None]
-    """Centre. Default `[0.5, 0.5]`."""
+    """Center. Default `[0.5, 0.5]`."""
     rotation: NotRequired[Anim | None]
     """Clockwise turn in degrees. Default 0."""
     shape: Literal["ellipse"]
@@ -1363,11 +1363,11 @@ class GeometryPolygon(TypedDict):
     """A regular polygon."""
 
     center: NotRequired[Anim2 | None]
-    """Centre. Default `[0.5, 0.5]`."""
+    """Center. Default `[0.5, 0.5]`."""
     points: int
     """Corners, 3 or more."""
     radius: NotRequired[Anim | None]
-    """Distance of the corners from the centre. Default 0.5."""
+    """Distance of the corners from the center. Default 0.5."""
     rotation: NotRequired[Anim | None]
     """Clockwise turn in degrees. Default 0."""
     roundness: NotRequired[Anim | None]
@@ -1379,11 +1379,11 @@ class GeometryStar(TypedDict):
     """A star."""
 
     center: NotRequired[Anim2 | None]
-    """Centre. Default `[0.5, 0.5]`."""
+    """Center. Default `[0.5, 0.5]`."""
     inner_radius: NotRequired[Anim | None]
-    """Distance of the inner corners from the centre. Default 0.25."""
+    """Distance of the inner corners from the center. Default 0.25."""
     outer_radius: NotRequired[Anim | None]
-    """Distance of the tips from the centre. Default 0.5."""
+    """Distance of the tips from the center. Default 0.5."""
     points: int
     """Tips, 3 or more."""
     rotation: NotRequired[Anim | None]
@@ -1413,7 +1413,7 @@ class Gradient(TypedDict):
     start. Default 180 for linear (downward), 0 for conic.
     """
     center: NotRequired[list[float] | None]
-    """A radial or conic gradient's centre. Default `[0.5, 0.5]`."""
+    """A radial or conic gradient's center. Default `[0.5, 0.5]`."""
     radius: NotRequired[float | None]
     """A radial gradient's radius. Default 0.5."""
     stops: list[Stop]
@@ -1578,7 +1578,7 @@ class NodeSequence(TypedDict):
     id: NotRequired[str | None]
     """The node's name, for other nodes to refer to."""
     transition: NotRequired[TransitionChoice | None]
-    """What joins neighbours: a transition overlaps them by its duration, and their sound
+    """What joins neighbors: a transition overlaps them by its duration, and their sound
     crosses over it. Default `none`. Only single pictures (media, text, color, layout) can
     transition into each other; anything else, or a part shorter than the transition,
     joins by crossfade.
@@ -2908,10 +2908,10 @@ ThemeToken: TypeAlias = Literal["text", "background", "surface", "panel", "accen
 
 
 class Transition(TypedDict):
-    """The transition between two neighbours of a sequence."""
+    """The transition between two neighbors of a sequence."""
 
     duration: float
-    """How long the neighbours overlap, in seconds."""
+    """How long the neighbors overlap, in seconds."""
     easing: NotRequired[Easing | None]
     """The timing curve. Default linear."""
     params: NotRequired[dict[str, Animated[EffectValue]]]

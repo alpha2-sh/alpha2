@@ -1,17 +1,4 @@
-//! GPU error tracking for a frame's work.
-//!
-//! An out-of-memory texture or invalid pass makes its whole submission rejected, and
-//! `queue.submit` does not say so; the error goes to an error scope or the uncaptured-error
-//! handler. Unchecked, the renderer would keep results never drawn, reuse failed allocations,
-//! and misread the missing readback canary as a device dropping work.
-//!
-//! Every renderer encoder therefore opens a [`FrameErrorScope`] that its submission closes.
-//! Natively scopes resolve at once and an error fails the frame ([`crate::RenderError::Gpu`]).
-//! In a browser scopes resolve only on the event loop, so the embedding reports uncaptured
-//! errors ([`GpuErrorReports::report`]) and the renderer drops kept state before its next frame.
-//!
-//! Either way, everything pooled before the error is distrusted
-//! ([`crate::retire::Retirement::doubt`]), since `wgpu` cannot say which object is invalid.
+//! Per-frame GPU error scopes and uncaptured-error reporting.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};

@@ -1,20 +1,4 @@
-//! Sources an extension provider supplies: SVG, animated images, Lottie, `OpenEXR`, and image
-//! sequences. Each opens when an export first shows it, and its frames enter the same upload path
-//! as decoded video (straight RGBA8, or premultiplied half-float RGBA for linear light). An image
-//! sequence reads each frame's file only when it shows that frame.
-//!
-//! An animated image has one decoder positioned on its next frame, so it is opened once per reader,
-//! like a video file: readers at unrelated times must not restart each other. The first reader
-//! opens the source and the rest are made from it, sharing the file and kept frames within one
-//! budget. Sources drawn at any time as cheaply are shared by their readers. Each open source has
-//! its own lock, and converting a frame happens outside every lock.
-//!
-//! Provider diagnostics are collected once per source for the host's report.
-//!
-//! The open sources share one byte budget. Past it, sources neither the current nor the previous
-//! frame showed close, least recently shown first. Those two frames' sources stay
-//! open even past the budget, because the current frame asks for its sources one at a time and
-//! closing the previous frame's would reopen them every frame.
+//! Extension-backed media providers (SVG, animated images, Lottie, `OpenEXR`, image sequences).
 
 use std::collections::HashMap;
 use std::path::PathBuf;

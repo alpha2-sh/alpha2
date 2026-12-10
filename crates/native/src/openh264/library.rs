@@ -1,19 +1,4 @@
-//! Finding, verifying and loading the `OpenH264` library.
-//!
-//! alpha2 ships no H.264 encoder. The user downloads Cisco's binary on request
-//! (`npx @alpha2-sh/node install --openh264`, `python -m alpha2 install --openh264`) into the
-//! shared host cache; nothing downloads it implicitly.
-//!
-//! Lookup order:
-//! 1. `ALPHA2_OPENH264_LIBRARY`, a path whose SHA-256 must be Cisco's unless
-//!    `ALPHA2_OPENH264_UNVERIFIED=1`. A set path that fails is an error, not a fallthrough.
-//! 2. The shared cache, `<cache>/openh264-<version>-<target>/<library>`, hash-verified.
-//! 3. A system package (provider `system`): `libopenh264.so.8` via the Linux loader, or on macOS
-//!    only absolute Homebrew/`MacPorts` paths ([`MACOS_SYSTEM_CANDIDATES`]), since `dlopen` of a
-//!    leaf name there also searches the working directory. None on Windows.
-//!
-//! An unverified library must still report a supported API version. `ALPHA2_OPENH264=0` disables it
-//! all, as Cisco's licence requires.
+//! Locating, hash-verifying, and loading the optional `OpenH264` shared library.
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};

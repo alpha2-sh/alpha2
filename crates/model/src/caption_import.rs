@@ -1,23 +1,4 @@
-//! SRT and WebVTT import: subtitle files to caption cues.
-//!
-//! A millisecond is exactly 120 ticks, so import is lossless. Markup that says who speaks or
-//! what a word is becomes the cue's speaker and runs: a WebVTT voice (`<v Name>`) sets the
-//! speaker and gives classes `voice` plus the voice's classes, `<c.a.b>` gives `a` and `b`,
-//! `<b>`, `<i>` and `<u>` (also in SRT) give `b`, `i` and `u` and draw bold, italic and
-//! underlined (a run style, as WebVTT applies CSS to them), and WebVTT inline timestamps
-//! split the text into runs timed from the cue's start. Other markup is dropped: SRT's other
-//! tags and `{\...}` overrides, WebVTT's `ruby`, `rt` and `lang` tags (text kept) and cue
-//! settings. WebVTT character references are decoded. A `<` in SRT that opens no tag is
-//! text. Blocks that do not parse are skipped and counted.
-//!
-//! A line ends at LF, CR or CRLF, as WebVTT defines; repeated CRs before an LF (line endings
-//! converted twice) end one line.
-//!
-//! Reading is linear in file size. Files over [`MAX_CAPTION_FILE_BYTES`] or with more than
-//! [`MAX_CAPTION_FILE_CUES`] cues are refused early. A block over [`MAX_CUE_BLOCK_BYTES`] or
-//! [`MAX_CUE_BLOCK_LINES`] is skipped without being held. One pass over a cue's markup gives both
-//! its text and its runs; a cue with more than [`MAX_OPEN_TAGS`] tags open, [`MAX_HELD_CLASSES`]
-//! classes held or [`MAX_TEXT_RUNS`] runs is imported as plain text.
+//! Lossless SRT and WebVTT subtitle import into caption cues.
 
 use std::cmp::Reverse;
 use std::collections::{BTreeSet, BinaryHeap};

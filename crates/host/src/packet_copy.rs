@@ -1,14 +1,4 @@
-//! Exports that copy their source's compressed video packets instead of rendering.
-//!
-//! The video is copied only when the engine says the range is its sources shown untouched
-//! ([`alpha2_engine::passthrough_plan`]) and the native side says the packets decode on their own
-//! into exactly the rendered frames ([`alpha2_native::plan_packet_copy`]). Audio does not decide
-//! this: untouched source audio over the whole file is copied too, anything else is mixed as a
-//! render mixes it and encoded beside the copied video.
-//!
-//! Planning and copying run on watched worker threads ([`crate::heartbeat::run_watched`]), so a
-//! read or write that never returns (a hard-mounted share) fails with `DECODE_STALLED` or
-//! `ENCODE_STALLED` and a termination's cancel is still answered.
+//! Watched host export path for copying compressed video packets without rendering.
 
 use std::cell::Cell;
 use std::collections::HashMap;

@@ -1,14 +1,5 @@
 #!/usr/bin/env bash
-# Builds the alpha2 Android library (AAR): the Rust library for arm64-v8a and x86_64 with 16 KB
-# pages, its uniffi Kotlin bindings, then the Gradle library in packages/android. Needs the
-# NDK (ANDROID_NDK_HOME), cargo-ndk, Gradle 8.11 or later on PATH, and the Android SDK
-# (ANDROID_HOME). PROFILE=debug builds unoptimized libraries. ALPHA2_NOTICES names the Rust crate
-# license notices (scripts/crate-licenses.mjs) the library ships in META-INF/alpha2/ beside
-# LICENSE.md and THIRD_PARTY_NOTICES.md.
-# ALPHA2_ANDROID_ABIS limits the ABIs built (default "arm64-v8a x86_64"), as an emulator test needs
-# only its own.
-#
-#   scripts/build-android.sh [--plugins] [gradle tasks...]   (default: :lib:assembleRelease)
+# Usage: scripts/build-android.sh [--plugins] [gradle tasks...]
 set -euo pipefail
 cd "$(dirname "$0")/.."
 

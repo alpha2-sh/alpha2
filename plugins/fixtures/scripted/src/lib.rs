@@ -1,24 +1,6 @@
-//! The `scripted` test extractor as a plugin. Its params hold the script: `per_delivery`, one list
-//! of emits per delivered frame in order, and `at_end`, emitted by `end`. Emits are spelled as in
-//! the host protocol's acknowledgements.
-//!
-//! For loader tests, a delivery index in `fail_at`, `panic_at`, `spin_at`, `hog_at` or `abort_at`
-//! makes that delivery fail, panic, never return, allocate without bound, or end the process; and
-//! `resource` names a resource whose UTF-8 text `end` emits as a word of `words`. As wasm, `flood`
-//! (`calls`, 0 for no end, and `ignore_refusal`) makes the second delivery call the host's `emit`
-//! that many times with one interval of `quiet`. As a native library, `park_thread: true` starts a
-//! thread at `begin` that runs the library's code until the process exits. `log` (`text`, `lines`)
-//! makes `begin` log `text` that many times, and `fail_message` sets the `fail_at` message.
-//! `path` names a resource whose path, as the host hands it out, `end` emits as a word of
-//! `words`, or `none` when the host gives none.
-//!
-//! As a native library, for isolation tests: a delivery index in `segv_at` makes that delivery
-//! write through a null pointer, in `write_input_at` write into its frame, in `sleep_at` sleep
-//! for good, and in `print_at` print to standard output first; `spawn_at` (`delivery`,
-//! `pid_file`, `then`) starts a long-lived process, writes its id to `pid_file`, then sleeps for
-//! good, or with `then` `abort` or `return` does that. `report` names a file `begin` writes this
-//! process's id and open descriptors to, and `stderr_lines` makes `begin` write that many lines to
-//! standard error.
+//! Scripted test extractor plugin driven by JSON params (`per_delivery`, `at_end`) plus fault and
+//! isolation hooks (`fail_at`, `panic_at`, `spin_at`, `hog_at`, `abort_at`, `segv_at`, `sleep_at`,
+//! `spawn_at`, `flood`, `resource`, `path`, `report`) for loader and sandbox tests.
 
 use alpha2_plugin_sdk::{Context, Emitter, Error, Extractor, Frame, Host};
 use serde_json::Value;

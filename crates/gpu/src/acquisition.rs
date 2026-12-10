@@ -1,15 +1,4 @@
-//! One device acquisition at a time in a process, for test harnesses.
-//!
-//! Parallel test threads that create instances, enumerate adapters and open devices at once can
-//! crash some Vulkan loaders and the NVIDIA EGL driver. Hosts acquire once on one thread, so the
-//! `serial-acquisition` feature (enabled by test dev-dependencies) serializes acquisitions only
-//! in tests. Without the feature the guard is free.
-//!
-//! Unloading drivers also races: a driver can leave per-thread data whose destructor lives in
-//! the unloaded library, so a thread exiting while the last instance drops can crash. The first
-//! turn therefore creates an instance on the first product backend that lives until process
-//! exit, keeping drivers and layers loaded. The instance builder keeps one more per backend set
-//! not yet covered, so GL/EGL libraries load only in processes that use GL.
+//! Serializes GPU device acquisition in tests and retains driver instances until process exit.
 
 /// While alive, keeps other threads out of acquisitions guarded by [`serialize_acquisition`].
 /// The holding thread may re-enter.

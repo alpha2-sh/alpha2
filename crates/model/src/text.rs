@@ -106,7 +106,7 @@ pub struct TextStyle {
     #[serde(default = "white_fill")]
     pub fill: Styled<Paint>,
     /// Baseline-to-baseline distance in font sizes, in `[0.5, 3]`. Each line's em box (0.8 font
-    /// sizes above the baseline, 0.2 below) is centred in a taller line.
+    /// sizes above the baseline, 0.2 below) is centered in a taller line.
     #[serde(default = "default_line_height")]
     pub line_height: f32,
     /// Space after each character, as a fraction of the font size, in `[-0.5, 1]`, added as CSS
@@ -158,7 +158,7 @@ pub struct TextStyle {
     #[serde(default = "default_position")]
     pub position: Vec2,
     /// The point of the text, background included, placed at `position`; `(0.5, 1)` is its
-    /// bottom centre. Each coordinate within [`MAX_TEXT_POSITION`].
+    /// bottom center. Each coordinate within [`MAX_TEXT_POSITION`].
     #[serde(default = "default_anchor")]
     pub anchor: Vec2,
     /// Bands around the glyphs, innermost first, each outside the one before. At most
@@ -192,7 +192,7 @@ pub struct TextStyle {
     pub animator_grouping: crate::AnimatorGrouping,
     /// Where in each group's box (the union of its characters' advances by their em boxes) the
     /// pivot lies, fractions from its left and top in `[0, 1]`, as CSS `transform-origin`
-    /// percentages: `(0.5, 0.5)`, the default, is its centre, `(0.5, 0.8)` its baseline's centre
+    /// percentages: `(0.5, 0.5)`, the default, is its center, `(0.5, 0.8)` its baseline's center
     /// on one line. Not animated.
     #[serde(
         default = "default_animator_pivot",
@@ -205,7 +205,7 @@ fn is_default<T: Default + PartialEq>(value: &T) -> bool {
     *value == T::default()
 }
 
-/// The centre of a group's box.
+/// The center of a group's box.
 pub(crate) const fn default_animator_pivot() -> Vec2 {
     Vec2::new(0.5, 0.5)
 }
@@ -432,7 +432,7 @@ impl FontSynthesis {
 pub enum TextAlign {
     /// Left.
     Start,
-    /// Centred.
+    /// Centered.
     #[default]
     Center,
     /// Right.
@@ -504,7 +504,7 @@ pub struct TextBackground {
     #[serde(default, skip_serializing_if = "is_zero_offset")]
     pub offset: Styled<Vec2>,
     /// The smallest box, as fractions of the font size, width and height each in `[0, 32]`, as
-    /// CSS `min-width` and `min-height`: a smaller padded box grows evenly about its centre.
+    /// CSS `min-width` and `min-height`: a smaller padded box grows evenly about its center.
     /// Default none.
     #[serde(default, skip_serializing_if = "is_default")]
     pub min_size: Vec2,
@@ -757,7 +757,7 @@ pub struct TextBoxBorder {
     pub width: Styled<f32>,
     /// Line color, bare or keyframed.
     pub color: Styled<Rgba>,
-    /// Dashes along the border's centre line; `None` draws it solid.
+    /// Dashes along the border's center line; `None` draws it solid.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dash: Option<TextDash>,
 }

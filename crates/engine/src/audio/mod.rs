@@ -1,18 +1,4 @@
-//! Project-driven audio mixing.
-//!
-//! [`AudioRenderer`] turns a project snapshot and host-decoded source blocks into one mixed,
-//! project-rate planar block. The host owns decode; this renderer owns gain, panning, fades,
-//! effects, bus summing, and limiting.
-//!
-//! Signal order per clip is fixed:
-//! source -> resample -> clip effects -> clip gain/fades -> pan -> track bus.
-//! Gain and fades come after the clip effects so a fade reaches true silence even when an effect
-//! has a tail.
-//!
-//! Tracks and buses sum into the bus their output and sends name, or into the master bus, each
-//! sum in the model's routing order. An effect with a sidechain reads that track's or bus's
-//! signal after its effects and before its fader, aligned with the effect's own input. A bus
-//! nothing writes in a block is neither cleared nor summed.
+//! Project-driven audio mixing, effects, bus routing, and master limiting.
 
 use std::collections::HashMap;
 

@@ -1,10 +1,5 @@
 #!/usr/bin/env node
-
-// Runs hardware-decoded GPU-resident exports and `alpha2 probe-hwdecode` behind the Khronos layer
-// with synchronization validation; fails on any hazard or unknown message.
-//
-// Needs a 1.4 layer (1.3.x crashes FFmpeg's video sessions) on VK_LAYER_PATH and LD_LIBRARY_PATH.
-// One log file per export, since the layer truncates the file it opens.
+// Usage: node scripts/test-vulkan-validation.mjs [--shard <i>/<n>]
 
 import { spawnSync } from "node:child_process";
 import {

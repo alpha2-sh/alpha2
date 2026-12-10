@@ -1080,7 +1080,7 @@ pub fn value_in_bounds(kind: DataKind, component: usize, value: f32) -> bool {
         }
 }
 
-/// Checks a word's own fields (order against its neighbours is checked by the caller).
+/// Checks a word's own fields (order against its neighbors is checked by the caller).
 #[must_use]
 pub fn valid_word(word: &DataWord) -> bool {
     word.start.ticks() >= 0
@@ -1090,7 +1090,7 @@ pub fn valid_word(word: &DataWord) -> bool {
         && word.speaker.as_deref().is_none_or(valid_label)
 }
 
-/// Checks an interval's own fields (order against its neighbours is checked by the caller).
+/// Checks an interval's own fields (order against its neighbors is checked by the caller).
 #[must_use]
 pub fn valid_interval(interval: &DataInterval) -> bool {
     interval.start.ticks() >= 0

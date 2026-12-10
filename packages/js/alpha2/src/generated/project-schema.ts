@@ -862,7 +862,7 @@ export interface Project {
    */
   readonly compositions?: readonly Composition[];
   /**
-   * Values derived from media, which properties and caption tracks can follow. At most 256.
+   * Values derived from media that properties and caption tracks can follow. At most 1024.
    *
    * @defaultValue `[]`
    */
@@ -1282,7 +1282,7 @@ export type AudioEffect =
        */
       readonly detector_filter?: DetectorFilter | null;
       /**
-       * Animated width of the knee centred on the threshold, in decibels from 0 (a hard
+       * Animated width of the knee centered on the threshold, in decibels from 0 (a hard
        * knee) to `MAX_KNEE_DB`.
        *
        * @defaultValue `{"mode":"constant","value":0}`
@@ -2406,7 +2406,7 @@ export type Detector = "peak" | "rms";
  */
 export interface DetectorFilter {
   /**
-   * Centre or corner frequency in hertz, within `EQ_FREQUENCY_RANGE_HZ`.
+   * Center or corner frequency in hertz, within `EQ_FREQUENCY_RANGE_HZ`.
    */
   readonly frequency_hz: number;
   /**
@@ -3079,7 +3079,7 @@ export interface LayoutImage {
   /**
    * Where the sized picture lies in the content box, as CSS `object-position` in fractions:
    * the point at this fraction of the picture lies on the point at this fraction of the
-   * content box. Keyed in picture time. Default `{ "x": 0.5, "y": 0.5 }`, centred.
+   * content box. Keyed in picture time. Default `{ "x": 0.5, "y": 0.5 }`, centered.
    */
   readonly position?: Animated<Vec2> | null;
 }
@@ -3344,7 +3344,7 @@ export interface LayoutNode {
    */
   readonly position?: Position | null;
   /**
-   * Clockwise rotation of the box and everything in it about its border-box centre, in
+   * Clockwise rotation of the box and everything in it about its border-box center, in
    * degrees, after layout.
    */
   readonly rotation_degrees?: Animated<number> | null;
@@ -3354,7 +3354,7 @@ export interface LayoutNode {
    */
   readonly row_gap?: Keyframed<LayoutSize> | null;
   /**
-   * Per-axis scale of the box and everything in it about its border-box centre, after layout.
+   * Per-axis scale of the box and everything in it about its border-box center, after layout.
    */
   readonly scale?: Animated<Vec2> | null;
   /**
@@ -4046,7 +4046,7 @@ export type Overflow = "visible" | "hidden";
  *
  * Gradients interpolate premultiplied stops in linear light, so a gradient between two colors
  * passes through their physical mix and a stop fading to transparent does not darken its
- * neighbour. A bare color is read as a solid paint; paints are written back tagged.
+ * neighbor. A bare color is read as a solid paint; paints are written back tagged.
  */
 export type Paint =
   | {
@@ -4089,7 +4089,7 @@ export type Paint =
        */
       readonly center: Vec2;
       /**
-       * The distance of offset 1 from the centre, as a fraction of the picture's shorter side.
+       * The distance of offset 1 from the center, as a fraction of the picture's shorter side.
        * Positive.
        */
       readonly radius: number;
@@ -4471,7 +4471,7 @@ export type SendTap = "post_fader" | "pre_fader";
 export type ShapeGeometry =
   | {
       /**
-       * Centre.
+       * Center.
        */
       readonly center: AnimatedPoint;
       /**
@@ -4482,7 +4482,7 @@ export type ShapeGeometry =
        */
       readonly corner_radius?: Animated<number>;
       /**
-       * Clockwise rotation about the centre, in degrees.
+       * Clockwise rotation about the center, in degrees.
        *
        * @defaultValue `{"mode":"constant","value":0}`
        */
@@ -4499,11 +4499,11 @@ export type ShapeGeometry =
     }
   | {
       /**
-       * Centre.
+       * Center.
        */
       readonly center: AnimatedPoint;
       /**
-       * Clockwise rotation about the centre, in degrees.
+       * Clockwise rotation about the center, in degrees.
        *
        * @defaultValue `{"mode":"constant","value":0}`
        */
@@ -4520,11 +4520,11 @@ export type ShapeGeometry =
     }
   | {
       /**
-       * Centre.
+       * Center.
        */
       readonly center: AnimatedPoint;
       /**
-       * A star's distance of its inner corners from the centre. Non-negative.
+       * A star's distance of its inner corners from the center. Non-negative.
        *
        * @defaultValue `{"mode":"constant","value":0}`
        */
@@ -4540,7 +4540,7 @@ export type ShapeGeometry =
        */
       readonly kind: PolystarKind;
       /**
-       * Distance of the points from the centre, as a fraction of the shorter side. Non-negative.
+       * Distance of the points from the center, as a fraction of the shorter side. Non-negative.
        */
       readonly outer_radius: Animated<number>;
       /**
@@ -4556,7 +4556,7 @@ export type ShapeGeometry =
        */
       readonly points: Animated<number>;
       /**
-       * Clockwise rotation about the centre, in degrees.
+       * Clockwise rotation about the center, in degrees.
        *
        * @defaultValue `{"mode":"constant","value":0}`
        */
@@ -4603,7 +4603,7 @@ export type ShapeItem =
     }
   | {
       /**
-       * Centre.
+       * Center.
        */
       readonly center: AnimatedPoint;
       /**
@@ -4614,7 +4614,7 @@ export type ShapeItem =
        */
       readonly corner_radius?: Animated<number>;
       /**
-       * Clockwise rotation about the centre, in degrees.
+       * Clockwise rotation about the center, in degrees.
        *
        * @defaultValue `{"mode":"constant","value":0}`
        */
@@ -4631,11 +4631,11 @@ export type ShapeItem =
     }
   | {
       /**
-       * Centre.
+       * Center.
        */
       readonly center: AnimatedPoint;
       /**
-       * Clockwise rotation about the centre, in degrees.
+       * Clockwise rotation about the center, in degrees.
        *
        * @defaultValue `{"mode":"constant","value":0}`
        */
@@ -4652,11 +4652,11 @@ export type ShapeItem =
     }
   | {
       /**
-       * Centre.
+       * Center.
        */
       readonly center: AnimatedPoint;
       /**
-       * A star's distance of its inner corners from the centre. Non-negative.
+       * A star's distance of its inner corners from the center. Non-negative.
        *
        * @defaultValue `{"mode":"constant","value":0}`
        */
@@ -4672,7 +4672,7 @@ export type ShapeItem =
        */
       readonly kind: PolystarKind;
       /**
-       * Distance of the points from the centre, as a fraction of the shorter side. Non-negative.
+       * Distance of the points from the center, as a fraction of the shorter side. Non-negative.
        */
       readonly outer_radius: Animated<number>;
       /**
@@ -4688,7 +4688,7 @@ export type ShapeItem =
        */
       readonly points: Animated<number>;
       /**
-       * Clockwise rotation about the centre, in degrees.
+       * Clockwise rotation about the center, in degrees.
        *
        * @defaultValue `{"mode":"constant","value":0}`
        */
@@ -4897,7 +4897,7 @@ export interface Shutter {
   readonly angle_degrees?: number;
   /**
    * Where the open interval starts relative to the frame time, 360 being one frame. Within
-   * `MAX_SHUTTER_PHASE_DEGREES` either way; -90 with an angle of 180 centres the interval on
+   * `MAX_SHUTTER_PHASE_DEGREES` either way; -90 with an angle of 180 centers the interval on
    * the frame time.
    *
    * @defaultValue `-90`
@@ -4938,7 +4938,7 @@ export interface SpeakerLabel {
    */
   readonly text?: string;
   /**
-   * Which cues are labelled. Default `always`.
+   * Which cues are labeled. Default `always`.
    */
   readonly when?: LabelWhen;
 }
@@ -5059,11 +5059,11 @@ export interface TextAnimatorProperties {
    */
   readonly reveal?: TextReveal | null;
   /**
-   * Turns the character about its centre, clockwise degrees.
+   * Turns the character about its center, clockwise degrees.
    */
   readonly rotation_degrees?: Animated<number> | null;
   /**
-   * Scales the character about its centre; 1 is none. Each axis in `[0, 10]`. The scales of
+   * Scales the character about its center; 1 is none. Each axis in `[0, 10]`. The scales of
    * several animators multiply, and the product is at most 10 on each axis.
    */
   readonly scale?: Animated<Vec2> | null;
@@ -5116,7 +5116,7 @@ export interface TextBackground {
   readonly follow?: TextBoxFollow;
   /**
    * The smallest box, as fractions of the font size, width and height each in `[0, 32]`, as
-   * CSS `min-width` and `min-height`: a smaller padded box grows evenly about its centre.
+   * CSS `min-width` and `min-height`: a smaller padded box grows evenly about its center.
    * Default none.
    */
   readonly min_size?: Vec2;
@@ -5179,7 +5179,7 @@ export interface TextBoxBorder {
    */
   readonly color: Styled<Rgba>;
   /**
-   * Dashes along the border's centre line; `None` draws it solid.
+   * Dashes along the border's center line; `None` draws it solid.
    */
   readonly dash?: TextDash | null;
   /**
@@ -5352,7 +5352,7 @@ export interface TextRunStyle {
    * bordered and painted as a text style's `background`, lengths in fractions of the run's
    * size, as CSS paints an inline box's background, padding and border. Its `extent` is
    * `line`, it does not bleed and it follows the layout; not with `background_color`. It
-   * moves nothing: padding paints over neighbours.
+   * moves nothing: padding paints over neighbors.
    */
   readonly background?: TextBackground | null;
   /**
@@ -5594,7 +5594,7 @@ export type TextSelector =
        */
       readonly based_on?: TextUnit;
       /**
-       * How alike neighbouring units move, in `[0, 1]`: 1 moves every unit together and 0
+       * How alike neighboring units move, in `[0, 1]`: 1 moves every unit together and 0
        * gives each its own sequence. Default 0.5.
        *
        * @defaultValue `0.5`
@@ -5708,7 +5708,7 @@ export interface TextStyle {
   readonly align?: TextAlign;
   /**
    * The point of the text, background included, placed at `position`; `(0.5, 1)` is its
-   * bottom centre. Each coordinate within `MAX_TEXT_POSITION`.
+   * bottom center. Each coordinate within `MAX_TEXT_POSITION`.
    *
    * @defaultValue `{"x":0.5,"y":1}`
    */
@@ -5720,7 +5720,7 @@ export interface TextStyle {
   /**
    * Where in each group's box (the union of its characters' advances by their em boxes) the
    * pivot lies, fractions from its left and top in `[0, 1]`, as CSS `transform-origin`
-   * percentages: `(0.5, 0.5)`, the default, is its centre, `(0.5, 0.8)` its baseline's centre
+   * percentages: `(0.5, 0.5)`, the default, is its center, `(0.5, 0.8)` its baseline's center
    * on one line. Not animated.
    */
   readonly animator_pivot?: Vec2;
@@ -5803,7 +5803,7 @@ export interface TextStyle {
   readonly line_clamp?: LineClamp | null;
   /**
    * Baseline-to-baseline distance in font sizes, in `[0.5, 3]`. Each line's em box (0.8 font
-   * sizes above the baseline, 0.2 below) is centred in a taller line.
+   * sizes above the baseline, 0.2 below) is centered in a taller line.
    *
    * @defaultValue `1.2`
    */
@@ -6304,7 +6304,7 @@ export interface VideoStreamShape {
 /**
  * Resolution-independent visual presentation controls for a clip.
  *
- * Omitted fields default to the source centred on the canvas, unscaled, unrotated and opaque.
+ * Omitted fields default to the source centered on the canvas, unscaled, unrotated and opaque.
  */
 export interface VisualProperties {
   /**

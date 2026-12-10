@@ -65,8 +65,6 @@ _MACHINES = {"amd64": "x86_64", "x64": "x86_64", "arm64": "aarch64"}
 
 @functools.cache
 def _linux_libc() -> tuple[str, str | None]:
-    """This Linux system's C library: ``("glibc", version)``, ``("musl", None)`` or
-    ``("unknown", None)``."""
     if sys.platform == "win32":
         return "unknown", None
     try:
@@ -80,7 +78,6 @@ def _linux_libc() -> tuple[str, str | None]:
 
 @functools.cache
 def _apple_silicon() -> bool:
-    """Detects Apple silicon even from an x86_64 Python under Rosetta."""
     try:
         completed = subprocess.run(
             ["/usr/sbin/sysctl", "-n", "hw.optional.arm64"],
@@ -94,11 +91,6 @@ def _apple_silicon() -> bool:
 
 
 def _this_machine() -> tuple[str, str]:
-    """``(sys.platform, machine)`` of this interpreter.
-
-    On Windows this is the interpreter's architecture, not the CPU's, so an x64 Python on ARM64
-    gets a host it can load.
-    """
     if sys.platform == "win32":
         name = sysconfig.get_platform()
         return sys.platform, {"win-amd64": "amd64", "win-arm64": "arm64"}.get(name, name)
@@ -187,7 +179,6 @@ def _install_target(version: str | None) -> str:
 
 
 def _is_store_python() -> bool:
-    """The Store Python's writes under ``%LOCALAPPDATA%`` are redirected to private storage."""
     return "WindowsApps" in Path(sys.prefix).parts or (
         "PythonSoftwareFoundation.Python." in sys.prefix
     )
@@ -272,8 +263,6 @@ def _pins_file() -> Traversable:
 
 
 def _pinned_archive_sha256(version: str, target: str) -> str | None:
-    """The pinned SHA-256, or ``None`` without a pins file. An unreadable pins file is an error,
-    so a damaged package never falls back to the mirror's checksums."""
     file = _pins_file()
     try:
         text = file.read_text(encoding="utf-8")
@@ -316,20 +305,15 @@ def install_host(
     on_progress: Callable[[int, int | None], None] | None = None,
     cancel: threading.Event | None = None,
 ) -> InstallResult:
-    """Downloads the native archive of this package's version for this platform.
+    """Download and atomically unpack the native archive for this package version and platform.
 
-    The archive comes from the GitHub release, or ``download_url`` (a mirror of
-    :data:`HOST_DOWNLOAD_URL`; default ``ALPHA2_HOST_DOWNLOAD_URL``). It is checked against the
-    SHA-256 the wheel pins, or the release's ``checksums.sha256`` when unpinned (a source checkout),
-    and unpacked into the cache atomically. An installed archive is reused unless ``force`` is set;
-    a copy in use is left intact.
-
-    Downloads honour ``HTTPS_PROXY``/``HTTP_PROXY``/``NO_PROXY`` and verify with the system's
-    certificate store (``certifi`` on Linux without one). Linux needs glibc
-    :data:`LINUX_GLIBC_FLOOR` or later; musl is refused. ``on_progress(received, total)`` reports
-    download progress (``total`` may be ``None``). Setting ``cancel`` stops the install.
-
-    Raises :class:`~alpha2.Alpha2HostInstallError`.
+    - ``download_url``: mirror URL (defaults to ``ALPHA2_HOST_DOWNLOAD_URL`` or
+      :data:`HOST_DOWNLOAD_URL`). Verified against the wheel's SHA-256 pin or ``checksums.sha256``.
+    - ``force``: re-download even if already installed (leaves running copies intact).
+    - ``on_progress(received, total)``: byte progress callback (``total`` may be ``None``).
+    - ``cancel``: event that aborts the install when set.
+    - Honors ``HTTPS_PROXY``/``HTTP_PROXY``/``NO_PROXY`` and system CA certificates; Linux requires
+      glibc >= :data:`LINUX_GLIBC_FLOOR`. Raises :class:`~alpha2.Alpha2HostInstallError`.
     """
     version = package_version()
     if version is None:
@@ -474,16 +458,13 @@ def install_openh264(
     on_progress: Callable[[int, int | None], None] | None = None,
     cancel: threading.Event | None = None,
 ) -> OpenH264InstallResult:
-    """Downloads Cisco's prebuilt OpenH264 library for this platform.
+    """Download Cisco's prebuilt OpenH264 software H.264 encoder for this platform.
 
-    ``alpha2-host`` uses it as the software H.264 encoder when no hardware encoder is available.
-    Cisco's patent licence covers the binary only when the user fetches it from Cisco, so nothing
-    else downloads it. It comes from :data:`OPENH264_DOWNLOAD_URL`, or ``download_url`` (default
-    ``ALPHA2_OPENH264_DOWNLOAD_URL``), and both the ``.bz2`` and the library are hash-checked. An
-    installed library is reused unless ``force`` is set. ``on_progress`` and ``cancel`` work as in
-    :func:`install_host`.
-
-    Raises :class:`~alpha2.Alpha2HostInstallError`.
+    - ``download_url``: mirror URL (defaults to ``ALPHA2_OPENH264_DOWNLOAD_URL`` or
+      :data:`OPENH264_DOWNLOAD_URL`); both the ``.bz2`` archive and unpacked library are
+      hash-checked.
+    - ``force``, ``on_progress``, and ``cancel`` behave as in :func:`install_host`.
+    - Raises :class:`~alpha2.Alpha2HostInstallError`.
     """
     target = _install_target(package_version())
     entry = _OPENH264_TARGETS.get(target)
@@ -575,8 +556,6 @@ _DAY_SECONDS = 24 * 60 * 60
 
 
 def _remove_stale(cache: Path, base: str) -> None:
-    """Removes staging directories and moved-aside copies older than a day; younger ones may
-    belong to a running install."""
     try:
         names = os.listdir(cache)
     except OSError:
@@ -606,8 +585,6 @@ def _rename(source: Path, destination: Path) -> None:
 
 
 def _rename_with_retry(source: Path, destination: Path) -> None:
-    """On Windows, retries for up to ten seconds because a scanner or indexer briefly holding a
-    fresh file makes the rename fail."""
     waited = 0.0
     attempt = 0
     while True:
@@ -627,9 +604,6 @@ def _rename_with_retry(source: Path, destination: Path) -> None:
 def _replace_directory(
     staged: Path, directory: Path, *, force: bool, is_installed: Callable[[], bool]
 ) -> bool:
-    """Returns ``False`` when a concurrent install got there first. An existing copy is replaced
-    when ``force`` is set or it is incomplete; it is renamed aside first so a copy in use stays
-    whole."""
     aside: Path | None = None
     if directory.exists() and (force or not is_installed()):
         aside = directory.with_name(f"{directory.name}.old-{secrets.token_hex(4)}")
@@ -673,8 +647,6 @@ _RELEASE_NOT_FOUND = "; the release may not be published yet, or not for this pl
 
 @functools.cache
 def _ssl_context() -> ssl.SSLContext:
-    """``truststore`` on macOS and Windows, so administrator-added roots work. On Linux, OpenSSL's
-    default store if there is one, else ``certifi``."""
     if sys.platform in ("darwin", "win32"):
         try:
             import truststore
@@ -700,7 +672,6 @@ def _non_empty_directory(path: str) -> bool:
 
 
 def _remedy(kind: str) -> str:
-    """What a failed download suggests, for the host archive (``host``) or OpenH264."""
     base, variable = (
         (HOST_DOWNLOAD_URL, "ALPHA2_HOST_DOWNLOAD_URL")
         if kind == "host"
@@ -774,7 +745,6 @@ def _download_file(
 
 
 def _extract(archive: Path, destination: Path) -> None:
-    """Refuses members that would land outside ``destination``; tar uses the ``data`` filter."""
     try:
         if archive.suffix == ".zip":
             with zipfile.ZipFile(archive) as bundle:

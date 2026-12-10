@@ -1,9 +1,5 @@
 #!/usr/bin/env node
-// Generates the TypeScript and Python project and compose types from the JSON schemas in schema/,
-// and the TypeScript table of built-in effects from schema/effects.v1.json.
-// `--check` writes nothing and fails when a committed file is stale.
-//
-//   node scripts/generate-project-types.mjs [--check]
+// Usage: node scripts/generate-project-types.mjs [--check]
 
 import { readFileSync, writeFileSync, mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";

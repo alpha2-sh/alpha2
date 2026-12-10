@@ -1,13 +1,5 @@
 #!/usr/bin/env node
-// Generates the fixtures a browser audio decoder's channel order is measured with.
-//
-//   FFMPEG_ENCODERS=<an ffmpeg with libopus and libvorbis> \
-//     node scripts/generate-decoder-order-fixtures.mjs
-//
-// In each fixture, FFmpeg-decoded plane k holds its own tone (93.75 Hz for the LFE, 375 * (k + 1)
-// Hz otherwise). Each file is encoded once to map inputs to planes, then again so plane k holds its
-// tone, and verified by decoding. Needs `ffmpeg` on PATH, FFMPEG_ENCODERS, python3 and
-// libfdk-aac.so.2; another FFmpeg may write other bytes that still measure the same order.
+// Usage: FFMPEG_ENCODERS=<ffmpeg-path> node scripts/generate-decoder-order-fixtures.mjs
 
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";

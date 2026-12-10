@@ -1,9 +1,5 @@
 #!/bin/sh
-# Fetches the pinned `ffmpeg` and `ffprobe` executables for a target (default: this machine) into
-# a shared cache, verifies them against release/ffmpeg-tools/manifest.toml and prints the
-# directory that holds both. Tests read them through ALPHA2_FFPROBE and ALPHA2_FFMPEG.
-#   fetch-ffmpeg-tools.sh [linux-x64|linux-arm64|macos-arm64|win-x64]
-# ALPHA2_FFMPEG_CACHE overrides the cache directory.
+# Usage: fetch-ffmpeg-tools.sh [linux-x64|linux-arm64|macos-arm64|win-x64]
 set -eu
 
 workspace=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)

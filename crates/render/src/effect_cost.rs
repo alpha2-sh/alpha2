@@ -1,17 +1,4 @@
-//! Worst-case GPU cost of one runtime effect invocation.
-//!
-//! [`crate::loop_bound`] and [`crate::call_budget`] bound an effect's shape, not its work: 1024
-//! iterations of texture reads and transcendentals fit in a few hundred bytes yet take seconds
-//! per frame. This counts texture reads, transcendental calls and other operators per pixel.
-//!
-//! The count is an upper bound. All loops of an invocation share one budget of
-//! [`MAX_LOOP_ITERATIONS`] iterations, so the cost is the costliest function's straight-line
-//! code plus the budget spent on the costliest iterations. A nested loop body is its own
-//! iteration; calls are inlined; both branch sides count.
-//!
-//! A loop is assumed to use the whole remaining budget unless it has a
-//! [`crate::loop_bound::proven_count`] (`for (var i = 0u; i < 64u; i++)`), which the rewrite
-//! enforces, and runs at most once per call (not nested, function not called from a loop).
+//! Static upper-bound GPU cost estimator for runtime WGSL effects.
 
 use crate::ShaderDiagnostics;
 use crate::call_budget::{declarations, declared_names, loops};

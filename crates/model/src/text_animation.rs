@@ -275,7 +275,7 @@ pub struct TextRunStyle {
     /// bordered and painted as a text style's `background`, lengths in fractions of the run's
     /// size, as CSS paints an inline box's background, padding and border. Its `extent` is
     /// `line`, it does not bleed and it follows the layout; not with `background_color`. It
-    /// moves nothing: padding paints over neighbours.
+    /// moves nothing: padding paints over neighbors.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub background: Option<crate::TextBackground>,
     /// Shadows of the run's glyphs in place of the text's, as CSS `text-shadow` set on an
@@ -618,7 +618,7 @@ pub enum TextSelector {
         /// `[0, MAX_WIGGLES_PER_SECOND]`; 0 holds them. Default 2.
         #[serde(default = "two")]
         wiggles_per_second: f32,
-        /// How alike neighbouring units move, in `[0, 1]`: 1 moves every unit together and 0
+        /// How alike neighboring units move, in `[0, 1]`: 1 moves every unit together and 0
         /// gives each its own sequence. Default 0.5.
         #[serde(default = "half")]
         correlation: f32,
@@ -789,11 +789,11 @@ pub struct TextAnimatorProperties {
     /// Moves the character, in font sizes, +y down.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub offset: Option<Animated<Vec2>>,
-    /// Scales the character about its centre; 1 is none. Each axis in `[0, 10]`. The scales of
+    /// Scales the character about its center; 1 is none. Each axis in `[0, 10]`. The scales of
     /// several animators multiply, and the product is at most 10 on each axis.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scale: Option<Animated<Vec2>>,
-    /// Turns the character about its centre, clockwise degrees.
+    /// Turns the character about its center, clockwise degrees.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rotation_degrees: Option<Animated<f32>>,
     /// The opacity a fully selected character takes, in `[0, 1]`.

@@ -952,7 +952,7 @@ class AudioEffectCompressor(TypedDict):
     detector_filter: NotRequired[DetectorFilter | None]
     """A filter before the detector."""
     knee_db: NotRequired[Animated[float]]
-    """Animated width of the knee centred on the threshold, in decibels from 0 (a hard
+    """Animated width of the knee centered on the threshold, in decibels from 0 (a hard
     knee) to `MAX_KNEE_DB`.
 
     Default: `{"mode":"constant","value":0}`.
@@ -1817,7 +1817,7 @@ class DetectorFilter(TypedDict):
     """
 
     frequency_hz: float
-    """Centre or corner frequency in hertz, within `EQ_FREQUENCY_RANGE_HZ`."""
+    """Center or corner frequency in hertz, within `EQ_FREQUENCY_RANGE_HZ`."""
     kind: EqBandKind
     """Filter shape. A peaking or shelving shape has a gain of 0 dB."""
     q: float
@@ -2338,7 +2338,7 @@ class LayoutImage(TypedDict):
     position: NotRequired[Animated[Vec2] | None]
     """Where the sized picture lies in the content box, as CSS `object-position` in fractions:
     the point at this fraction of the picture lies on the point at this fraction of the
-    content box. Keyed in picture time. Default `{ "x": 0.5, "y": 0.5 }`, centred.
+    content box. Keyed in picture time. Default `{ "x": 0.5, "y": 0.5 }`, centered.
     """
 
 
@@ -2518,7 +2518,7 @@ class LayoutNode(TypedDict):
     position: NotRequired[Position | None]
     """Whether the box is in its parent's flow. Default `relative`."""
     rotation_degrees: NotRequired[Animated[float] | None]
-    """Clockwise rotation of the box and everything in it about its border-box centre, in
+    """Clockwise rotation of the box and everything in it about its border-box center, in
     degrees, after layout.
     """
     row_gap: NotRequired[Keyframed[LayoutSize] | None]
@@ -2526,7 +2526,7 @@ class LayoutNode(TypedDict):
     least 0.
     """
     scale: NotRequired[Animated[Vec2] | None]
-    """Per-axis scale of the box and everything in it about its border-box centre, after layout."""
+    """Per-axis scale of the box and everything in it about its border-box center, after layout."""
     shadows: NotRequired[list[TextShadow] | None]
     """Shadows of the glyphs and strokes, as a text style's `shadows`. Inherited as a whole list
     (as CSS `text-shadow`); the root has none.
@@ -3099,7 +3099,7 @@ class PaintRadialGradient(TypedDict):
     center: Vec2
     """Where offset 0 lies."""
     radius: float
-    """The distance of offset 1 from the centre, as a fraction of the picture's shorter side.
+    """The distance of offset 1 from the center, as a fraction of the picture's shorter side.
     Positive.
     """
     spread: NotRequired[Spread]
@@ -3132,7 +3132,7 @@ Paint: TypeAlias = "PaintSolid | PaintLinearGradient | PaintRadialGradient | Pai
 
 Gradients interpolate premultiplied stops in linear light, so a gradient between two colors
 passes through their physical mix and a stop fading to transparent does not darken its
-neighbour. A bare color is read as a solid paint; paints are written back tagged.
+neighbor. A bare color is read as a solid paint; paints are written back tagged.
 """
 
 
@@ -3406,7 +3406,7 @@ class ShapeGeometryRectangle(TypedDict):
     """A rectangle, optionally with rounded corners."""
 
     center: AnimatedPoint
-    """Centre."""
+    """Center."""
     corner_radius: NotRequired[Animated[float]]
     """Corner radius, as a fraction of the shorter side. Non-negative; capped at half the
     rectangle.
@@ -3414,7 +3414,7 @@ class ShapeGeometryRectangle(TypedDict):
     Default: `{"mode":"constant","value":0}`.
     """
     rotation_degrees: NotRequired[Animated[float]]
-    """Clockwise rotation about the centre, in degrees.
+    """Clockwise rotation about the center, in degrees.
 
     Default: `{"mode":"constant","value":0}`.
     """
@@ -3429,9 +3429,9 @@ class ShapeGeometryEllipse(TypedDict):
     """An ellipse."""
 
     center: AnimatedPoint
-    """Centre."""
+    """Center."""
     rotation_degrees: NotRequired[Animated[float]]
-    """Clockwise rotation about the centre, in degrees.
+    """Clockwise rotation about the center, in degrees.
 
     Default: `{"mode":"constant","value":0}`.
     """
@@ -3446,9 +3446,9 @@ class ShapeGeometryPolystar(TypedDict):
     """A regular polygon or star."""
 
     center: AnimatedPoint
-    """Centre."""
+    """Center."""
     inner_radius: NotRequired[Animated[float]]
-    """A star's distance of its inner corners from the centre. Non-negative.
+    """A star's distance of its inner corners from the center. Non-negative.
 
     Default: `{"mode":"constant","value":0}`.
     """
@@ -3460,7 +3460,7 @@ class ShapeGeometryPolystar(TypedDict):
     kind: PolystarKind
     """A polygon or a star."""
     outer_radius: Animated[float]
-    """Distance of the points from the centre, as a fraction of the shorter side. Non-negative."""
+    """Distance of the points from the center, as a fraction of the shorter side. Non-negative."""
     outer_roundness: NotRequired[Animated[float]]
     """How round the outer corners are, in `0..=1`: 0 sharp, 1 a smooth curve through them.
 
@@ -3472,7 +3472,7 @@ class ShapeGeometryPolystar(TypedDict):
     count changes one whole point at a time.
     """
     rotation_degrees: NotRequired[Animated[float]]
-    """Clockwise rotation about the centre, in degrees.
+    """Clockwise rotation about the center, in degrees.
 
     Default: `{"mode":"constant","value":0}`.
     """
@@ -3507,7 +3507,7 @@ class ShapeItemRectangle(TypedDict):
     """A rectangle, optionally with rounded corners."""
 
     center: AnimatedPoint
-    """Centre."""
+    """Center."""
     corner_radius: NotRequired[Animated[float]]
     """Corner radius, as a fraction of the shorter side. Non-negative; capped at half the
     rectangle.
@@ -3515,7 +3515,7 @@ class ShapeItemRectangle(TypedDict):
     Default: `{"mode":"constant","value":0}`.
     """
     rotation_degrees: NotRequired[Animated[float]]
-    """Clockwise rotation about the centre, in degrees.
+    """Clockwise rotation about the center, in degrees.
 
     Default: `{"mode":"constant","value":0}`.
     """
@@ -3530,9 +3530,9 @@ class ShapeItemEllipse(TypedDict):
     """An ellipse."""
 
     center: AnimatedPoint
-    """Centre."""
+    """Center."""
     rotation_degrees: NotRequired[Animated[float]]
-    """Clockwise rotation about the centre, in degrees.
+    """Clockwise rotation about the center, in degrees.
 
     Default: `{"mode":"constant","value":0}`.
     """
@@ -3547,9 +3547,9 @@ class ShapeItemPolystar(TypedDict):
     """A regular polygon or star."""
 
     center: AnimatedPoint
-    """Centre."""
+    """Center."""
     inner_radius: NotRequired[Animated[float]]
-    """A star's distance of its inner corners from the centre. Non-negative.
+    """A star's distance of its inner corners from the center. Non-negative.
 
     Default: `{"mode":"constant","value":0}`.
     """
@@ -3561,7 +3561,7 @@ class ShapeItemPolystar(TypedDict):
     kind: PolystarKind
     """A polygon or a star."""
     outer_radius: Animated[float]
-    """Distance of the points from the centre, as a fraction of the shorter side. Non-negative."""
+    """Distance of the points from the center, as a fraction of the shorter side. Non-negative."""
     outer_roundness: NotRequired[Animated[float]]
     """How round the outer corners are, in `0..=1`: 0 sharp, 1 a smooth curve through them.
 
@@ -3573,7 +3573,7 @@ class ShapeItemPolystar(TypedDict):
     count changes one whole point at a time.
     """
     rotation_degrees: NotRequired[Animated[float]]
-    """Clockwise rotation about the centre, in degrees.
+    """Clockwise rotation about the center, in degrees.
 
     Default: `{"mode":"constant","value":0}`.
     """
@@ -3756,7 +3756,7 @@ class Shutter(TypedDict):
     """
     phase_degrees: NotRequired[float]
     """Where the open interval starts relative to the frame time, 360 being one frame. Within
-    `MAX_SHUTTER_PHASE_DEGREES` either way; -90 with an angle of 180 centres the interval on
+    `MAX_SHUTTER_PHASE_DEGREES` either way; -90 with an angle of 180 centers the interval on
     the frame time.
 
     Default: `-90`.
@@ -3789,7 +3789,7 @@ class SpeakerLabel(TypedDict):
     is spaced from the text by its own characters.
     """
     when: NotRequired[LabelWhen]
-    """Which cues are labelled. Default `always`."""
+    """Which cues are labeled. Default `always`."""
 
 
 Spread: TypeAlias = Literal["pad", "repeat", "reflect"]
@@ -3878,9 +3878,9 @@ class TextAnimatorProperties(TypedDict):
     `progress` of itself.
     """
     rotation_degrees: NotRequired[Animated[float] | None]
-    """Turns the character about its centre, clockwise degrees."""
+    """Turns the character about its center, clockwise degrees."""
     scale: NotRequired[Animated[Vec2] | None]
-    """Scales the character about its centre; 1 is none. Each axis in `[0, 10]`. The scales of
+    """Scales the character about its center; 1 is none. Each axis in `[0, 10]`. The scales of
     several animators multiply, and the product is at most 10 on each axis.
     """
     stroke: NotRequired[Keyframed[Rgba] | None]
@@ -3920,7 +3920,7 @@ class TextBackground(TypedDict):
     """What the boxes move with. Default `layout`."""
     min_size: NotRequired[Vec2]
     """The smallest box, as fractions of the font size, width and height each in `[0, 32]`, as
-    CSS `min-width` and `min-height`: a smaller padded box grows evenly about its centre.
+    CSS `min-width` and `min-height`: a smaller padded box grows evenly about its center.
     Default none.
     """
     offset: NotRequired[Styled[Vec2]]
@@ -3972,7 +3972,7 @@ class TextBoxBorder(TypedDict):
     color: Styled[Rgba]
     """Line color, bare or keyframed."""
     dash: NotRequired[TextDash | None]
-    """Dashes along the border's centre line; `None` draws it solid."""
+    """Dashes along the border's center line; `None` draws it solid."""
     width: Styled[float]
     """Width as a fraction of the font size, in `(0, 0.5]`, bare or keyframed."""
 
@@ -4099,7 +4099,7 @@ class TextRunStyle(TypedDict):
     bordered and painted as a text style's `background`, lengths in fractions of the run's
     size, as CSS paints an inline box's background, padding and border. Its `extent` is
     `line`, it does not bleed and it follows the layout; not with `background_color`. It
-    moves nothing: padding paints over neighbours.
+    moves nothing: padding paints over neighbors.
     """
     background_color: NotRequired[Rgba | None]
     """A box behind the run on each line, its advances wide and its em box tall, as CSS
@@ -4293,7 +4293,7 @@ class TextSelectorWiggly(TypedDict):
     Default: `"characters"`.
     """
     correlation: NotRequired[float]
-    """How alike neighbouring units move, in `[0, 1]`: 1 moves every unit together and 0
+    """How alike neighboring units move, in `[0, 1]`: 1 moves every unit together and 0
     gives each its own sequence. Default 0.5.
 
     Default: `0.5`.
@@ -4391,7 +4391,7 @@ class TextStyle(TypedDict):
     """
     anchor: NotRequired[Vec2]
     """The point of the text, background included, placed at `position`; `(0.5, 1)` is its
-    bottom centre. Each coordinate within `MAX_TEXT_POSITION`.
+    bottom center. Each coordinate within `MAX_TEXT_POSITION`.
 
     Default: `{"x":0.5,"y":1}`.
     """
@@ -4400,7 +4400,7 @@ class TextStyle(TypedDict):
     animator_pivot: NotRequired[Vec2]
     """Where in each group's box (the union of its characters' advances by their em boxes) the
     pivot lies, fractions from its left and top in `[0, 1]`, as CSS `transform-origin`
-    percentages: `(0.5, 0.5)`, the default, is its centre, `(0.5, 0.8)` its baseline's centre
+    percentages: `(0.5, 0.5)`, the default, is its center, `(0.5, 0.8)` its baseline's center
     on one line. Not animated.
     """
     animators: NotRequired[list[TextAnimator]]
@@ -4468,7 +4468,7 @@ class TextStyle(TypedDict):
     """Where lines are cut and what ends a cut line, as CSS `line-clamp`. `None` cuts nothing."""
     line_height: NotRequired[float]
     """Baseline-to-baseline distance in font sizes, in `[0.5, 3]`. Each line's em box (0.8 font
-    sizes above the baseline, 0.2 below) is centred in a taller line.
+    sizes above the baseline, 0.2 below) is centered in a taller line.
 
     Default: `1.2`.
     """
@@ -4837,7 +4837,7 @@ class VideoStreamShape(TypedDict):
 class VisualProperties(TypedDict):
     """Resolution-independent visual presentation controls for a clip.
 
-    Omitted fields default to the source centred on the canvas, unscaled, unrotated and opaque.
+    Omitted fields default to the source centered on the canvas, unscaled, unrotated and opaque.
     """
 
     anchor: NotRequired[Vec2]

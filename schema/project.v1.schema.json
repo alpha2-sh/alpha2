@@ -978,7 +978,7 @@
                 "mode": "constant",
                 "value": 0.0
               },
-              "description": "Animated width of the knee centred on the threshold, in decibels from 0 (a hard\nknee) to [`MAX_KNEE_DB`]."
+              "description": "Animated width of the knee centered on the threshold, in decibels from 0 (a hard\nknee) to [`MAX_KNEE_DB`]."
             },
             "lookahead_ms": {
               "default": 0.0,
@@ -2869,7 +2869,7 @@
       "description": "One static filter before a compressor's or expander's level detector, so that only a band\nof the detected signal drives the gain. A compressor with a high-pass here is a de-esser.",
       "properties": {
         "frequency_hz": {
-          "description": "Centre or corner frequency in hertz, within [`EQ_FREQUENCY_RANGE_HZ`].",
+          "description": "Center or corner frequency in hertz, within [`EQ_FREQUENCY_RANGE_HZ`].",
           "format": "float",
           "type": "number"
         },
@@ -3289,17 +3289,17 @@
         },
         {
           "const": "notch",
-          "description": "Removes the centre frequency and passes the rest.",
+          "description": "Removes the center frequency and passes the rest.",
           "type": "string"
         },
         {
           "const": "band_pass",
-          "description": "Passes the centre frequency at unity and falls away on both sides.",
+          "description": "Passes the center frequency at unity and falls away on both sides.",
           "type": "string"
         },
         {
           "const": "all_pass",
-          "description": "Passes every frequency at unity and turns the phase through 180 degrees at the centre.",
+          "description": "Passes every frequency at unity and turns the phase through 180 degrees at the center.",
           "type": "string"
         }
       ]
@@ -4958,7 +4958,7 @@
               "type": "null"
             }
           ],
-          "description": "Where the sized picture lies in the content box, as CSS `object-position` in fractions:\nthe point at this fraction of the picture lies on the point at this fraction of the\ncontent box. Keyed in picture time. Default `{ \"x\": 0.5, \"y\": 0.5 }`, centred."
+          "description": "Where the sized picture lies in the content box, as CSS `object-position` in fractions:\nthe point at this fraction of the picture lies on the point at this fraction of the\ncontent box. Keyed in picture time. Default `{ \"x\": 0.5, \"y\": 0.5 }`, centered."
         }
       },
       "required": [
@@ -5565,7 +5565,7 @@
               "type": "null"
             }
           ],
-          "description": "Clockwise rotation of the box and everything in it about its border-box centre, in\ndegrees, after layout."
+          "description": "Clockwise rotation of the box and everything in it about its border-box center, in\ndegrees, after layout."
         },
         "row_gap": {
           "anyOf": [
@@ -5587,7 +5587,7 @@
               "type": "null"
             }
           ],
-          "description": "Per-axis scale of the box and everything in it about its border-box centre, after layout."
+          "description": "Per-axis scale of the box and everything in it about its border-box center, after layout."
         },
         "shadows": {
           "description": "Shadows of the glyphs and strokes, as a text style's `shadows`. Inherited as a whole list\n(as CSS `text-shadow`); the root has none.",
@@ -6900,7 +6900,7 @@
       ]
     },
     "Paint": {
-      "description": "A color or gradient.\n\nGradients interpolate premultiplied stops in linear light, so a gradient between two colors\npasses through their physical mix and a stop fading to transparent does not darken its\nneighbour. A bare color is read as a solid paint; paints are written back tagged.",
+      "description": "A color or gradient.\n\nGradients interpolate premultiplied stops in linear light, so a gradient between two colors\npasses through their physical mix and a stop fading to transparent does not darken its\nneighbor. A bare color is read as a solid paint; paints are written back tagged.",
       "oneOf": [
         {
           "additionalProperties": false,
@@ -6968,7 +6968,7 @@
               "description": "Where offset 0 lies."
             },
             "radius": {
-              "description": "The distance of offset 1 from the centre, as a fraction of the picture's shorter side.\nPositive.",
+              "description": "The distance of offset 1 from the center, as a fraction of the picture's shorter side.\nPositive.",
               "format": "float",
               "type": "number"
             },
@@ -7632,7 +7632,7 @@
           "properties": {
             "center": {
               "$ref": "#/$defs/AnimatedPoint",
-              "description": "Centre."
+              "description": "Center."
             },
             "corner_radius": {
               "$ref": "#/$defs/Animated_float",
@@ -7648,7 +7648,7 @@
                 "mode": "constant",
                 "value": 0.0
               },
-              "description": "Clockwise rotation about the centre, in degrees."
+              "description": "Clockwise rotation about the center, in degrees."
             },
             "size": {
               "$ref": "#/$defs/Animated_Vec2",
@@ -7672,7 +7672,7 @@
           "properties": {
             "center": {
               "$ref": "#/$defs/AnimatedPoint",
-              "description": "Centre."
+              "description": "Center."
             },
             "rotation_degrees": {
               "$ref": "#/$defs/Animated_float",
@@ -7680,7 +7680,7 @@
                 "mode": "constant",
                 "value": 0.0
               },
-              "description": "Clockwise rotation about the centre, in degrees."
+              "description": "Clockwise rotation about the center, in degrees."
             },
             "size": {
               "$ref": "#/$defs/Animated_Vec2",
@@ -7704,7 +7704,7 @@
           "properties": {
             "center": {
               "$ref": "#/$defs/AnimatedPoint",
-              "description": "Centre."
+              "description": "Center."
             },
             "inner_radius": {
               "$ref": "#/$defs/Animated_float",
@@ -7712,7 +7712,7 @@
                 "mode": "constant",
                 "value": 0.0
               },
-              "description": "A star's distance of its inner corners from the centre. Non-negative."
+              "description": "A star's distance of its inner corners from the center. Non-negative."
             },
             "inner_roundness": {
               "$ref": "#/$defs/Animated_float",
@@ -7728,7 +7728,7 @@
             },
             "outer_radius": {
               "$ref": "#/$defs/Animated_float",
-              "description": "Distance of the points from the centre, as a fraction of the shorter side. Non-negative."
+              "description": "Distance of the points from the center, as a fraction of the shorter side. Non-negative."
             },
             "outer_roundness": {
               "$ref": "#/$defs/Animated_float",
@@ -7748,7 +7748,7 @@
                 "mode": "constant",
                 "value": 0.0
               },
-              "description": "Clockwise rotation about the centre, in degrees."
+              "description": "Clockwise rotation about the center, in degrees."
             },
             "type": {
               "const": "polystar",
@@ -7852,7 +7852,7 @@
           "properties": {
             "center": {
               "$ref": "#/$defs/AnimatedPoint",
-              "description": "Centre."
+              "description": "Center."
             },
             "corner_radius": {
               "$ref": "#/$defs/Animated_float",
@@ -7868,7 +7868,7 @@
                 "mode": "constant",
                 "value": 0.0
               },
-              "description": "Clockwise rotation about the centre, in degrees."
+              "description": "Clockwise rotation about the center, in degrees."
             },
             "size": {
               "$ref": "#/$defs/Animated_Vec2",
@@ -7892,7 +7892,7 @@
           "properties": {
             "center": {
               "$ref": "#/$defs/AnimatedPoint",
-              "description": "Centre."
+              "description": "Center."
             },
             "rotation_degrees": {
               "$ref": "#/$defs/Animated_float",
@@ -7900,7 +7900,7 @@
                 "mode": "constant",
                 "value": 0.0
               },
-              "description": "Clockwise rotation about the centre, in degrees."
+              "description": "Clockwise rotation about the center, in degrees."
             },
             "size": {
               "$ref": "#/$defs/Animated_Vec2",
@@ -7924,7 +7924,7 @@
           "properties": {
             "center": {
               "$ref": "#/$defs/AnimatedPoint",
-              "description": "Centre."
+              "description": "Center."
             },
             "inner_radius": {
               "$ref": "#/$defs/Animated_float",
@@ -7932,7 +7932,7 @@
                 "mode": "constant",
                 "value": 0.0
               },
-              "description": "A star's distance of its inner corners from the centre. Non-negative."
+              "description": "A star's distance of its inner corners from the center. Non-negative."
             },
             "inner_roundness": {
               "$ref": "#/$defs/Animated_float",
@@ -7948,7 +7948,7 @@
             },
             "outer_radius": {
               "$ref": "#/$defs/Animated_float",
-              "description": "Distance of the points from the centre, as a fraction of the shorter side. Non-negative."
+              "description": "Distance of the points from the center, as a fraction of the shorter side. Non-negative."
             },
             "outer_roundness": {
               "$ref": "#/$defs/Animated_float",
@@ -7968,7 +7968,7 @@
                 "mode": "constant",
                 "value": 0.0
               },
-              "description": "Clockwise rotation about the centre, in degrees."
+              "description": "Clockwise rotation about the center, in degrees."
             },
             "type": {
               "const": "polystar",
@@ -8239,7 +8239,7 @@
         },
         "phase_degrees": {
           "default": -90.0,
-          "description": "Where the open interval starts relative to the frame time, 360 being one frame. Within\n[`MAX_SHUTTER_PHASE_DEGREES`] either way; -90 with an angle of 180 centres the interval on\nthe frame time.",
+          "description": "Where the open interval starts relative to the frame time, 360 being one frame. Within\n[`MAX_SHUTTER_PHASE_DEGREES`] either way; -90 with an angle of 180 centers the interval on\nthe frame time.",
           "format": "float",
           "type": "number"
         },
@@ -8277,7 +8277,7 @@
         },
         "when": {
           "$ref": "#/$defs/LabelWhen",
-          "description": "Which cues are labelled. Default `always`."
+          "description": "Which cues are labeled. Default `always`."
         }
       },
       "type": "object"
@@ -8481,7 +8481,7 @@
         },
         {
           "const": "center",
-          "description": "Centred.",
+          "description": "Centered.",
           "type": "string"
         },
         {
@@ -8571,7 +8571,7 @@
               "type": "null"
             }
           ],
-          "description": "Turns the character about its centre, clockwise degrees."
+          "description": "Turns the character about its center, clockwise degrees."
         },
         "scale": {
           "anyOf": [
@@ -8582,7 +8582,7 @@
               "type": "null"
             }
           ],
-          "description": "Scales the character about its centre; 1 is none. Each axis in `[0, 10]`. The scales of\nseveral animators multiply, and the product is at most 10 on each axis."
+          "description": "Scales the character about its center; 1 is none. Each axis in `[0, 10]`. The scales of\nseveral animators multiply, and the product is at most 10 on each axis."
         },
         "stroke": {
           "anyOf": [
@@ -8660,7 +8660,7 @@
         },
         "min_size": {
           "$ref": "#/$defs/Vec2",
-          "description": "The smallest box, as fractions of the font size, width and height each in `[0, 32]`, as\nCSS `min-width` and `min-height`: a smaller padded box grows evenly about its centre.\nDefault none."
+          "description": "The smallest box, as fractions of the font size, width and height each in `[0, 32]`, as\nCSS `min-width` and `min-height`: a smaller padded box grows evenly about its center.\nDefault none."
         },
         "offset": {
           "$ref": "#/$defs/Styled_Vec2",
@@ -8725,7 +8725,7 @@
               "type": "null"
             }
           ],
-          "description": "Dashes along the border's centre line; `None` draws it solid."
+          "description": "Dashes along the border's center line; `None` draws it solid."
         },
         "width": {
           "$ref": "#/$defs/Styled_float",
@@ -8996,7 +8996,7 @@
               "type": "null"
             }
           ],
-          "description": "A box behind the run on each line over its advances and em box, padded, moved, rounded,\nbordered and painted as a text style's `background`, lengths in fractions of the run's\nsize, as CSS paints an inline box's background, padding and border. Its `extent` is\n`line`, it does not bleed and it follows the layout; not with `background_color`. It\nmoves nothing: padding paints over neighbours."
+          "description": "A box behind the run on each line over its advances and em box, padded, moved, rounded,\nbordered and painted as a text style's `background`, lengths in fractions of the run's\nsize, as CSS paints an inline box's background, padding and border. Its `extent` is\n`line`, it does not bleed and it follows the layout; not with `background_color`. It\nmoves nothing: padding paints over neighbors."
         },
         "background_color": {
           "anyOf": [
@@ -9352,7 +9352,7 @@
             },
             "correlation": {
               "default": 0.5,
-              "description": "How alike neighbouring units move, in `[0, 1]`: 1 moves every unit together and 0\ngives each its own sequence. Default 0.5.",
+              "description": "How alike neighboring units move, in `[0, 1]`: 1 moves every unit together and 0\ngives each its own sequence. Default 0.5.",
               "format": "float",
               "type": "number"
             },
@@ -9475,7 +9475,7 @@
             "x": 0.5,
             "y": 1.0
           },
-          "description": "The point of the text, background included, placed at `position`; `(0.5, 1)` is its\nbottom centre. Each coordinate within [`MAX_TEXT_POSITION`]."
+          "description": "The point of the text, background included, placed at `position`; `(0.5, 1)` is its\nbottom center. Each coordinate within [`MAX_TEXT_POSITION`]."
         },
         "animator_grouping": {
           "$ref": "#/$defs/AnimatorGrouping",
@@ -9483,7 +9483,7 @@
         },
         "animator_pivot": {
           "$ref": "#/$defs/Vec2",
-          "description": "Where in each group's box (the union of its characters' advances by their em boxes) the\npivot lies, fractions from its left and top in `[0, 1]`, as CSS `transform-origin`\npercentages: `(0.5, 0.5)`, the default, is its centre, `(0.5, 0.8)` its baseline's centre\non one line. Not animated."
+          "description": "Where in each group's box (the union of its characters' advances by their em boxes) the\npivot lies, fractions from its left and top in `[0, 1]`, as CSS `transform-origin`\npercentages: `(0.5, 0.5)`, the default, is its center, `(0.5, 0.8)` its baseline's center\non one line. Not animated."
         },
         "animators": {
           "description": "Per-character motion and color, applied in order, at most [`crate::MAX_TEXT_ANIMATORS`].\nKeyframes are in the holder's time (since a caption cue's start, or a text generator's\npicture time). They never re-break lines while they play; an animator whose advance\nfollows its scale makes the text wrap with room for its largest scale.",
@@ -9588,7 +9588,7 @@
         },
         "line_height": {
           "default": 1.2,
-          "description": "Baseline-to-baseline distance in font sizes, in `[0.5, 3]`. Each line's em box (0.8 font\nsizes above the baseline, 0.2 below) is centred in a taller line.",
+          "description": "Baseline-to-baseline distance in font sizes, in `[0.5, 3]`. Each line's em box (0.8 font\nsizes above the baseline, 0.2 below) is centered in a taller line.",
           "format": "float",
           "type": "number"
         },
@@ -10504,7 +10504,7 @@
     },
     "VisualProperties": {
       "additionalProperties": false,
-      "description": "Resolution-independent visual presentation controls for a clip.\n\nOmitted fields default to the source centred on the canvas, unscaled, unrotated and opaque.",
+      "description": "Resolution-independent visual presentation controls for a clip.\n\nOmitted fields default to the source centered on the canvas, unscaled, unrotated and opaque.",
       "properties": {
         "anchor": {
           "$ref": "#/$defs/Vec2",
@@ -10610,7 +10610,7 @@
     },
     "data": {
       "default": [],
-      "description": "Values derived from media, which properties and caption tracks can follow. At most 256.",
+      "description": "Values derived from media that properties and caption tracks can follow. At most 1024.",
       "items": {
         "$ref": "#/$defs/DataSet"
       },

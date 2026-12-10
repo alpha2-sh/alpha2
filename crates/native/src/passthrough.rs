@@ -1,17 +1,4 @@
-//! Copying a source's compressed video packets into an export unchanged.
-//!
-//! The engine decides the project side (one untouched clip covering the range,
-//! [`alpha2_engine::passthrough_plan`]); this decides whether the packets under that range decode
-//! on their own into exactly the rendered frames, and performs the copy.
-//!
-//! The test is on timestamps, not flags. The copy is one contiguous run in decode order starting at
-//! an IDR access unit (a keyframe flag alone does not promise independence), and its presentation
-//! times must be exactly the export's frame times, one packet each. A B picture whose reference
-//! lies outside the range puts an out-of-range presentation time in the run and is refused, as are
-//! off-grid frames, variable rates and duplicates.
-//!
-//! Several runs join into one output ([`PacketCopy::join`]) when one MP4 sample description fits
-//! them all and decode times keep increasing across each join.
+//! Validates and copies compressed source video packets into an export without re-encoding.
 
 use alpha2_host_media::remote::SourceLocation;
 

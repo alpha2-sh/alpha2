@@ -53,19 +53,11 @@ impl WideKey for TimeKeyframe {
     }
 }
 
-/// Adds a keyframe at `time`, inside the keyed range, to a time curve. The segment it falls in
-/// is cut as [`crate::curves::insert_key`] cuts a number's, and the new keyframe holds the
-/// source tick the curve shows at `time`. Between the keyframes the curve then names source
-/// times within one tick of those it named, since a keyframe holds a whole tick; handles are
-/// `f32` offsets, whole ticks up to 2^24 of them. A `time` with a keyframe changes nothing.
-///
-/// A `cubic_bezier` segment that turns back inside a part gives that part as a `value_bezier`.
+/// Inserts a keyframe into `curve` at `time` (within the keyed range), splitting the enclosing
+/// segment within 1 tick (no-op if a keyframe already exists at `time`).
 ///
 /// # Errors
-///
-/// [`CurveError::NotKeyed`] for a map that is not a curve, [`CurveError::OutsideKeys`] for a
-/// time before the first keyframe or after the last, whatever the curve does there, or
-/// [`CurveError::TooManyKeys`].
+/// Returns [`CurveError::NotKeyed`], [`CurveError::OutsideKeys`], or [`CurveError::TooManyKeys`].
 pub fn insert_time_key(curve: &mut TimeMap, time: MediaTime) -> Result<(), CurveError> {
     let TimeMap::Curve { keyframes, .. } = curve else {
         return Err(CurveError::NotKeyed);

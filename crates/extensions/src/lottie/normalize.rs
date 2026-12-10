@@ -1,20 +1,4 @@
-//! Rewrites an animation's JSON so velato can neither panic nor run away on it.
-//!
-//! velato 0.12 panics on some spec-valid input, rejects whole documents for one unknown layer
-//! type or modifier, and draws precompositions, mattes, repeaters, and polystars as deep and as
-//! often as the file says. Panics and unbounded recursion cannot be caught downstream, so they
-//! are handled here before velato reads anything.
-//!
-//! - Skippable features are rewritten and reported: unknown layer types become null layers,
-//!   zig-zag and no-style items are removed, a missing layer rotation gets the spec default, and
-//!   a multi-value scalar easing handle keeps its first value.
-//! - Unreadable input is refused with its location, as are documents past [`MAX_DRAWN`],
-//!   [`MAX_OFFSCREEN`], [`MAX_DRAWING`], [`MAX_NESTING`], [`MAX_REPEATER_COPIES`], or
-//!   [`MAX_POLYSTAR_POINTS`]. Counts follow what velato draws, including every precomposition
-//!   instance, matte, and repeater copy.
-//!
-//! velato's serde also accepts a shape `ty` given as velato's own variant number. Shapes are
-//! identified here only by name, so numbered types are refused rather than renamed.
+//! Normalizes and bounds Lottie JSON before handing it to `velato`.
 
 use std::collections::{BTreeMap, HashMap};
 

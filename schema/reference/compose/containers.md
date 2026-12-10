@@ -16,7 +16,7 @@ Children one after another, with transitions between them.
 | `enter` | [`Motion`](motion.md#motion)` \| null` | optional |  | How it comes in at its start. |
 | `exit` | [`Motion`](motion.md#motion)` \| null` | optional |  | How it goes out, ending at its end. |
 | `id` | `string \| null` | optional |  | The node's name, for other nodes to refer to. |
-| `transition` | [`TransitionChoice`](#transitionchoice)` \| null` | optional |  | What joins neighbours: a transition overlaps them by its duration, and their sound crosses over it. Default `none`. Only single pictures (media, text, color, layout) can transition into each other; anything else, or a part shorter than the transition, joins by crossfade. |
+| `transition` | [`TransitionChoice`](#transitionchoice)` \| null` | optional |  | What joins neighbors: a transition overlaps them by its duration, and their sound crosses over it. Default `none`. Only single pictures (media, text, color, layout) can transition into each other; anything else, or a part shorter than the transition, joins by crossfade. |
 
 ## stack
 
@@ -121,11 +121,11 @@ A sequence's transitions: none, the theme's, or one given.
 
 ## Transition
 
-The transition between two neighbours of a sequence.
+The transition between two neighbors of a sequence.
 
 | Field | Type | Required | Limits | Text |
 |---|---|---|---|---|
-| `duration` | `number` | required |  | How long the neighbours overlap, in seconds. |
+| `duration` | `number` | required |  | How long the neighbors overlap, in seconds. |
 | `easing` | [`Easing`](../project/animation.md#easing)` \| null` | optional |  | The timing curve. Default linear. |
 | `params` | `Record<string, `[`Animated`](../project/animation.md#animated)`<`[`EffectValue`](../project/effects.md#effectvalue)`>>` | optional |  | The effect's parameters by name. |
 | `type` | `string` | required |  | `crossfade`, a built-in transition's short name (`wipe-left`, `circle-open`, ...), or a full effect id (`alpha2.transition.fade`). |

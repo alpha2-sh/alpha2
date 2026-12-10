@@ -1,15 +1,4 @@
-//! The bitstream filter chain between a video encoder and the muxer.
-//!
-//! Some encoders (`FFmpeg` 8.1's D3D12 Video and Media Foundation ones) write no colour
-//! description into the coded stream. H.264, HEVC and AV1 go through
-//! `h264_metadata`, `hevc_metadata` or `av1_metadata`, which writes the colour into every sequence
-//! header and into the extradata.
-//!
-//! Encoders that put parameter sets in-band on every IDR and leave the extradata empty
-//! ([`EncodedVideoFilter::in_band`]) also go through `extract_extradata` with `remove=1`, which
-//! moves the parameter sets into `AV_PKT_DATA_NEW_EXTRADATA` so they end up only in the stream
-//! header (`hvc1` requires it); [`crate::mux::Muxer::open_deferred`] holds the header back until
-//! the first filtered packet.
+//! Bitstream filters that inject color metadata and extract out-of-band extradata before muxing.
 
 use std::ffi::CString;
 

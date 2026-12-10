@@ -376,7 +376,6 @@ pub struct AhbImporter {
     raw: Raw,
     queue_lock: Arc<QueueLock>,
     ten_bit: bool,
-    // Last, so the device outlives every object above.
     gpu: GpuContext,
 }
 

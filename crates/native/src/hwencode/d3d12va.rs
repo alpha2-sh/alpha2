@@ -1,17 +1,4 @@
-//! The D3D12VA backend: `FFmpeg`'s D3D12 Video encoders (`h264_d3d12va`, `hevc_d3d12va`,
-//! `av1_d3d12va`) on the renderer's shared D3D12 device.
-//!
-//! The renderer packs NV12 into its own `R8Unorm`/`Rg8Unorm` plane ring, and a raw D3D12 copy on
-//! the renderer's queue moves each frame into `FFmpeg`'s encoder-input pool (wgpu cannot render or
-//! copy into NV12). The copy signals the pool frame's fence, which the encode queue waits on.
-//!
-//! `FFmpeg` 8.1's D3D12VA encoders write neither extradata nor a colour description, so
-//! packets go through an [`EncodedVideoFilter`] and the muxer header waits for the
-//! first packet ([`Muxer::open_deferred`]).
-//!
-//! A device that reports encode support (`SharedD3D12Context::encode_support`) still gets one
-//! test encode per device and codec, since a session can fail at `CreateVideoEncoder` or write
-//! packets no decoder reads.
+//! D3D12VA hardware video encoding (`FFmpeg` `h264_d3d12va`, `hevc_d3d12va`, `av1_d3d12va`).
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::CStr;

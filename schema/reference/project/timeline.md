@@ -159,7 +159,7 @@ One keyframe of a `TimeMap::Curve`.
 
 Resolution-independent visual presentation controls for a clip.
 
-Omitted fields default to the source centred on the canvas, unscaled, unrotated and opaque.
+Omitted fields default to the source centered on the canvas, unscaled, unrotated and opaque.
 
 | Field | Type | Required | Limits | Text |
 |---|---|---|---|---|

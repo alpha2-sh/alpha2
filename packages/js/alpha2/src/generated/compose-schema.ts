@@ -191,7 +191,7 @@ export interface ComposeSpec {
   readonly overlays?: readonly Node[];
   /**
    * The part of each frame over which nodes marked `motion_blur` are averaged: the project's
-   * `settings.shutter`. Default: 180 degrees centred on the frame time, 16 samples.
+   * `settings.shutter`. Default: 180 degrees centered on the frame time, 16 samples.
    */
   readonly shutter?: Shutter | null;
   /**
@@ -1806,7 +1806,7 @@ export type GeneratorUse =
 export type Geometry =
   | {
       /**
-       * Centre. Default `[0.5, 0.5]`.
+       * Center. Default `[0.5, 0.5]`.
        */
       readonly center?: Anim2 | null;
       /**
@@ -1828,7 +1828,7 @@ export type Geometry =
     }
   | {
       /**
-       * Centre. Default `[0.5, 0.5]`.
+       * Center. Default `[0.5, 0.5]`.
        */
       readonly center?: Anim2 | null;
       /**
@@ -1846,7 +1846,7 @@ export type Geometry =
     }
   | {
       /**
-       * Centre. Default `[0.5, 0.5]`.
+       * Center. Default `[0.5, 0.5]`.
        */
       readonly center?: Anim2 | null;
       /**
@@ -1854,7 +1854,7 @@ export type Geometry =
        */
       readonly points: number;
       /**
-       * Distance of the corners from the centre. Default 0.5.
+       * Distance of the corners from the center. Default 0.5.
        */
       readonly radius?: Anim | null;
       /**
@@ -1872,15 +1872,15 @@ export type Geometry =
     }
   | {
       /**
-       * Centre. Default `[0.5, 0.5]`.
+       * Center. Default `[0.5, 0.5]`.
        */
       readonly center?: Anim2 | null;
       /**
-       * Distance of the inner corners from the centre. Default 0.25.
+       * Distance of the inner corners from the center. Default 0.25.
        */
       readonly inner_radius?: Anim | null;
       /**
-       * Distance of the tips from the centre. Default 0.5.
+       * Distance of the tips from the center. Default 0.5.
        */
       readonly outer_radius?: Anim | null;
       /**
@@ -1918,7 +1918,7 @@ export interface Gradient {
    */
   readonly angle?: number | null;
   /**
-   * A radial or conic gradient's centre. Default `[0.5, 0.5]`.
+   * A radial or conic gradient's center. Default `[0.5, 0.5]`.
    */
   readonly center?: readonly [number, number] | null;
   /**
@@ -2108,7 +2108,7 @@ export type MaskShape = {
 } & (
   | {
       /**
-       * Centre. Default `[0.5, 0.5]`.
+       * Center. Default `[0.5, 0.5]`.
        */
       readonly center?: Anim2 | null;
       /**
@@ -2130,7 +2130,7 @@ export type MaskShape = {
     }
   | {
       /**
-       * Centre. Default `[0.5, 0.5]`.
+       * Center. Default `[0.5, 0.5]`.
        */
       readonly center?: Anim2 | null;
       /**
@@ -2148,7 +2148,7 @@ export type MaskShape = {
     }
   | {
       /**
-       * Centre. Default `[0.5, 0.5]`.
+       * Center. Default `[0.5, 0.5]`.
        */
       readonly center?: Anim2 | null;
       /**
@@ -2156,7 +2156,7 @@ export type MaskShape = {
        */
       readonly points: number;
       /**
-       * Distance of the corners from the centre. Default 0.5.
+       * Distance of the corners from the center. Default 0.5.
        */
       readonly radius?: Anim | null;
       /**
@@ -2174,15 +2174,15 @@ export type MaskShape = {
     }
   | {
       /**
-       * Centre. Default `[0.5, 0.5]`.
+       * Center. Default `[0.5, 0.5]`.
        */
       readonly center?: Anim2 | null;
       /**
-       * Distance of the inner corners from the centre. Default 0.25.
+       * Distance of the inner corners from the center. Default 0.25.
        */
       readonly inner_radius?: Anim | null;
       /**
-       * Distance of the tips from the centre. Default 0.5.
+       * Distance of the tips from the center. Default 0.5.
        */
       readonly outer_radius?: Anim | null;
       /**
@@ -2292,7 +2292,7 @@ export type Node =
        */
       readonly id?: string | null;
       /**
-       * What joins neighbours: a transition overlaps them by its duration, and their sound
+       * What joins neighbors: a transition overlaps them by its duration, and their sound
        * crosses over it. Default `none`. Only single pictures (media, text, color, layout) can
        * transition into each other; anything else, or a part shorter than the transition,
        * joins by crossfade.
@@ -4518,11 +4518,11 @@ export interface ThemeLength {
 export type ThemeToken = "text" | "background" | "surface" | "panel" | "accent";
 
 /**
- * The transition between two neighbours of a sequence.
+ * The transition between two neighbors of a sequence.
  */
 export interface Transition {
   /**
-   * How long the neighbours overlap, in seconds.
+   * How long the neighbors overlap, in seconds.
    */
   readonly duration: number;
   /**

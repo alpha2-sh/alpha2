@@ -1,14 +1,4 @@
-//! Packs a frame into output [`PixelLayout`]s other than 8-bit 4:2:0: 10-bit codes, 4:2:2 and
-//! 4:4:4 chroma, and alpha planes.
-//!
-//! The CPU renderer packs here; the GPU renderer packs with layout-pack.wesl, which mirrors this
-//! coding ([`gpu_params`]) to within one code. 8-bit opaque 4:2:0 uses rgb-to-yuv420.wesl and
-//! `cpu::pack` instead.
-//!
-//! Opaque layouts keep premultiplied color, like the 8-bit pack. Layouts with alpha write
-//! straight color `rgb / a` (black at `a = 0`) and weight subsampled chroma taps by alpha so
-//! transparent pixels' undefined color never reaches an edge. Codes round to nearest even in
-//! IEEE arithmetic, so every platform matches.
+//! CPU and GPU parameter packing for 10-bit, 4:2:2, 4:4:4, and alpha [`PixelLayout`] outputs.
 
 use std::cell::Cell;
 

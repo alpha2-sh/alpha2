@@ -19,7 +19,7 @@ A whole video: a body, what is drawn over it, and what plays under it.
 | `loudness` | [`Loudness`](#loudness)` \| null` | optional |  | The loudness an export normalizes the mix to. Returned as an export option, not stored in the project. |
 | `name` | `string \| null` | optional |  | The project's name. Default `video`. |
 | `overlays` | [`Node`](#node)`[]` | optional |  | Nodes drawn over the body in order, placed by their own `at` (default 0) and lasting to the end unless they say otherwise. |
-| `shutter` | [`Shutter`](../project/document.md#shutter)` \| null` | optional |  | The part of each frame over which nodes marked `motion_blur` are averaged: the project's `settings.shutter`. Default: 180 degrees centred on the frame time, 16 samples. |
+| `shutter` | [`Shutter`](../project/document.md#shutter)` \| null` | optional |  | The part of each frame over which nodes marked `motion_blur` are averaged: the project's `settings.shutter`. Default: 180 degrees centered on the frame time, 16 samples. |
 | `theme` | [`ThemeChoice`](#themechoice) | default `"clean-dark"` |  | Fonts, colors, sizes and default timings. Default `clean-dark`. |
 
 ## Node

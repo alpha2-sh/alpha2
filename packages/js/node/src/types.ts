@@ -781,17 +781,12 @@ export interface ExportProjectRequest {
    */
   readonly inputPolicy?: InputPolicy;
   /**
-   * `render` (default) renders and encodes every frame.
-   *
-   * `prefer-copy` copies the sources' compressed packets when the range is untouched clips placed
-   * back to back (identity transform, no composition, mask, matte, caption, transition or retime),
-   * cut at IDR pictures, and each source is MP4/MOV H.264 or HEVC at the output size, BT.709
-   * limited 8-bit 4:2:0, square pixels, unmirrored, on the export's frame grid.
-   *
-   * A copy's audio is copied when it is the untouched source audio over the whole file, otherwise
-   * mixed and encoded with `audioCodec`. `videoQuality` does not apply to a copy. When the range
-   * does not qualify, `prefer-copy` renders and sets `copyIneligible`; `require-copy` fails with
-   * `COPY_INELIGIBLE`.
+   * Export encoding strategy (defaults to `render`).
+   * - `render`: renders and encodes every frame.
+   * - `prefer-copy`: stream-copies untouched, IDR-cut MP4/MOV H.264/HEVC clips (matching output
+   *   size, BT.709 limited 8-bit 4:2:0, square pixels, grid-aligned); falls back to render with
+   *   `copyIneligible` if ineligible. Untouched full-file audio is copied; otherwise mixed.
+   * - `require-copy`: like `prefer-copy`, but fails with `COPY_INELIGIBLE` instead of rendering.
    */
   readonly strategy?: ExportStrategy;
   /** Output video quality. Defaults to `high`. */

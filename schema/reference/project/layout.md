@@ -65,9 +65,9 @@ reversed directions and grid placement move them but do not change paint order.
 | `overflow` | [`Overflow`](#overflow)` \| null` | optional |  | Whether content past the padding box is drawn. Default `visible`. |
 | `padding` | [`Keyframed`](animation.md#keyframed)`<`[`Insets`](#insets)`> \| null` | optional |  | Space inside the border: a length, the CSS shorthand (`"8px 16px"`), or the sides object. Sides at least 0; default 0. |
 | `position` | [`Position`](#position)` \| null` | optional |  | Whether the box is in its parent's flow. Default `relative`. |
-| `rotation_degrees` | [`Animated`](animation.md#animated)`<number> \| null` | optional |  | Clockwise rotation of the box and everything in it about its border-box centre, in degrees, after layout. |
+| `rotation_degrees` | [`Animated`](animation.md#animated)`<number> \| null` | optional |  | Clockwise rotation of the box and everything in it about its border-box center, in degrees, after layout. |
 | `row_gap` | [`Keyframed`](animation.md#keyframed)`<`[`LayoutSize`](#layoutsize)`> \| null` | optional |  | Space between rows (or lines of a wrapping row flex container), in place of `gap`. At least 0. |
-| `scale` | [`Animated`](animation.md#animated)`<`[`Vec2`](animation.md#vec2)`> \| null` | optional |  | Per-axis scale of the box and everything in it about its border-box centre, after layout. |
+| `scale` | [`Animated`](animation.md#animated)`<`[`Vec2`](animation.md#vec2)`> \| null` | optional |  | Per-axis scale of the box and everything in it about its border-box center, after layout. |
 | `shadows` | [`TextShadow`](text.md#textshadow)`[] \| null` | optional | items <= 4 | Shadows of the glyphs and strokes, as a text style's `shadows`. Inherited as a whole list (as CSS `text-shadow`); the root has none. |
 | `shape` | [`LayoutShape`](#layoutshape)` \| null` | optional |  | Shapes drawn on a picture the size of the box's content box. Not with `children` or `text`. |
 | `strokes` | [`TextStroke`](text.md#textstroke)`[] \| null` | optional | items <= 8 | Bands around the glyphs, as a text style's `strokes`. Inherited as a whole list; the root has none. |
@@ -233,7 +233,7 @@ the natural aspect ratio when the other side is known.
 |---|---|---|---|---|
 | `fit` | [`ObjectFit`](#objectfit)` \| null` | optional |  | How the picture is sized in the content box. Default `fill`. |
 | `input` | `string` | required |  | The name of the input of the generator node that is shown: a key of its `inputs`. |
-| `position` | [`Animated`](animation.md#animated)`<`[`Vec2`](animation.md#vec2)`> \| null` | optional |  | Where the sized picture lies in the content box, as CSS `object-position` in fractions: the point at this fraction of the picture lies on the point at this fraction of the content box. Keyed in picture time. Default `{ "x": 0.5, "y": 0.5 }`, centred. |
+| `position` | [`Animated`](animation.md#animated)`<`[`Vec2`](animation.md#vec2)`> \| null` | optional |  | Where the sized picture lies in the content box, as CSS `object-position` in fractions: the point at this fraction of the picture lies on the point at this fraction of the content box. Keyed in picture time. Default `{ "x": 0.5, "y": 0.5 }`, centered. |
 
 ## ObjectFit
 

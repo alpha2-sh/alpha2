@@ -1215,24 +1215,11 @@ impl VulkanSubmissionBatch {
     }
 }
 
-/// Acquires every queued import for the renderer's next submission.
-///
-/// Each frame is acquired under its own lock from its current state: the barrier starts from
-/// its current layout and waits on the value `FFmpeg` last signalled. Batching all barriers
-/// under one lock would let an intervening decode (using a frame as a reference) move a frame
-/// on, so the batch would wait on a stale value.
-///
-/// The sampling submission's signal is staged under that same lock, before `FFmpeg` sees the
-/// frame again. Otherwise a decode referencing the frame could move it to its DPB layout while
-/// the renderer still samples it (VUID-vkCmdDraw-None-09600) and signal the frame's timeline
-/// from the decode queue out of order with the renderer, leaving `FFmpeg` waiting forever.
-///
-/// Only one frame lock is held at a time, so this cannot deadlock against a decode that locks
-/// several frames; the cost is one queue submission per imported frame.
+// Acquire and stage each frame's timeline signal under `FFmpeg`'s frame lock so an intervening
+// decode cannot transition the image to DPB layout mid-sample (VUID-vkCmdDraw-None-09600).
 fn flush_leases(leases: &[Arc<VulkanImportLease>]) -> Result<(), BridgeError> {
     for lease in leases {
         let mut access = lease.lock()?;
-        // Decided under the frame's lock, so a lease two flushes reach is acquired once.
         if lease.acquired.load(Ordering::Acquire) {
             continue;
         }
@@ -1244,7 +1231,6 @@ fn flush_leases(leases: &[Arc<VulkanImportLease>]) -> Result<(), BridgeError> {
             return Err(helper_error("import acquire", step, status));
         }
         lease.acquired.store(true, Ordering::Release);
-        // The acquire is submitted regardless of staging, so commit its state now.
         access.frame.commit();
         // SAFETY: staging records as the frame's timeline values the signals added to the
         // renderer's next submission, which samples this frame; the layouts stay those the

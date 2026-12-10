@@ -984,19 +984,11 @@ mod web {
             self.inner = TextRasterizer::empty();
         }
 
-        /// Where the text generator `generator_json` (`{ "type": "text", "text", "style" }`)
-        /// lies on a `width` by `height` canvas, as JSON `{ layout, content, ink, lineCount,
-        /// baselines, fontSize, truncated, overflow }`.
-        ///
-        /// Rectangles are `{ left, top, right, bottom }` in canvas fractions, before the clip's
-        /// transform; `ink` is `null` when nothing draws. `baselines` is `{ first, last }`, the
-        /// first and last alphabetic baselines as fractions of canvas height. `fontSize` is the
-        /// size drawn after `font_size_fit`. `truncated` says `line_clamp` cut lines, and
-        /// `overflow` that the drawn text splits a word or is taller than `max_height`. Measure
-        /// at the project canvas size, since another size can break lines elsewhere.
+        /// Measures a text generator on a `width` by `height` canvas; mirrors
+        /// [`alpha2_layout::json::measure_text_json`].
         ///
         /// # Errors
-        /// Rejects an invalid text generator, an empty canvas, and a measurer without fonts.
+        /// Rejects an invalid text generator, an empty canvas, or a measurer without fonts.
         pub fn measure(
             &self,
             generator_json: &str,
@@ -1006,18 +998,11 @@ mod web {
             measure_text_json(&self.inner, generator_json, width, height).map_err(measure_error)
         }
 
-        /// Where each line, word and cluster of the text generator `generator_json` lies on a
-        /// `width` by `height` canvas, as JSON `{ fontSize, layout, lines, words, clusters }`:
-        /// the static layout (no animator states), at the fitted size and after the clamp.
-        ///
-        /// Lines are `{ clusters: [first, end], box, em, baseline }`, words `{ clusters, boxes,
-        /// ink }` (a box per line), clusters `{ range: [start, end], run, word, line, space,
-        /// ellipsis, fontSize, baseline, box, ink }` with `range` in UTF-16 code units of the
-        /// text. Rectangles are `{ left, top, right, bottom }` in canvas fractions before the
-        /// clip's transform; `run`, `word` and `ink` may be `null`.
+        /// Returns static per-line, per-word, and per-cluster geometry JSON with UTF-16 ranges;
+        /// mirrors [`alpha2_layout::json::text_layout_json`].
         ///
         /// # Errors
-        /// Rejects an invalid text generator, an empty canvas, and a measurer without fonts.
+        /// Rejects an invalid text generator, an empty canvas, or a measurer without fonts.
         #[wasm_bindgen(js_name = layoutText)]
         pub fn layout_text(
             &self,
@@ -1035,21 +1020,12 @@ mod web {
             .map_err(measure_error)
         }
 
-        /// Where each node of the layout generator `generator_json` (`{ "type": "layout",
-        /// "root" }`) lies on a `width` by `height` picture at `time` (ticks), as JSON
-        /// `{ nodes }`.
-        ///
-        /// Nodes are in preorder as `{ at, border, content, overflow, lineCount, baselines,
-        /// fontSize, truncated }`, boxes `{ left, top, right, bottom }` in picture fractions
-        /// before the clip's transform and node visuals. `lineCount` and `fontSize` are `null`
-        /// for a node without text, and `baselines` (`{ first, last }`, fractions of picture
-        /// height) also for empty text. `truncated` says `line_clamp` cut its lines. `"<n>px"`
-        /// lengths are project canvas pixels (`canvasWidth` by `canvasHeight`, defaulting to the
-        /// picture size).
+        /// Measures each node of a layout generator on a `width` by `height` picture at `time`
+        /// (ticks); mirrors [`alpha2_layout::json::measure_layout_json`].
         ///
         /// # Errors
-        /// Rejects an invalid layout generator, an empty picture or canvas, a time that is not
-        /// whole ticks, and a measurer without fonts for a layout with text.
+        /// Rejects an invalid layout generator, an empty picture or canvas, a non-integer tick
+        /// time, or a measurer without fonts for a layout with text.
         #[wasm_bindgen(js_name = measureLayout)]
         pub fn measure_layout(
             &self,

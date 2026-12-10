@@ -1,6 +1,5 @@
-//! Builds an alpha2 extractor plugin from one [`Extractor`] implementation. It makes a core wasm
-//! module for `wasm32-unknown-unknown` and a C-ABI library for every other target, both speaking
-//! the `alpha2-plugin/1` ABI that `docs/plugin-abi.md` specifies.
+//! SDK for building `alpha2-plugin/1` extractor plugins (wasm32 or native C-ABI) from one
+//! [`Extractor`] implementation; see `docs/plugin-abi.md`.
 //!
 //! ```ignore
 //! struct Brightness;
@@ -22,8 +21,8 @@
 //! alpha2_plugin_sdk::export_extractor!(Brightness);
 //! ```
 //!
-//! A plugin must not depend on the bit pattern of a NaN: the same wasm module then gives the same
-//! values on every runtime.
+//! Plugins must not depend on NaN bit patterns so the same wasm module produces identical outputs
+//! across runtimes.
 
 mod emitter;
 mod runtime;

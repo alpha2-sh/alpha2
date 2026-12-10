@@ -1,19 +1,4 @@
-//! Which adapter a host renders on when a machine has several. The same rule applies on every
-//! OS and is decided once at host start.
-//!
-//! Under `auto` the adapters that render are ranked by:
-//! 1. how many of H.264, HEVC and AV1 the adapter encodes on the GPU,
-//! 2. whether it decodes on the GPU, when the decode policy allows it,
-//! 3. the high-performance order of the records.
-//!
-//! Capability leads because neither GPU of a hybrid machine is faster for every project: the
-//! discrete GPU renders heavy compositions faster, while an integrated GPU with a video encoder
-//! exports video-led projects faster at a fraction of the host CPU. `performance` takes the first
-//! hardware adapter in high-performance order. A number or name pins one adapter, and a pin that
-//! matches nothing is refused. Software adapters come last under every policy except a pin.
-//!
-//! The choice is a pure function over per-adapter records, so every policy is testable without a
-//! device.
+//! Pure GPU adapter selection policy (`auto`, `performance`, or pinned name/index).
 
 use crate::AdapterPolicy;
 

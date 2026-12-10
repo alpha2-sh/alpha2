@@ -1,17 +1,4 @@
-//! Splits one frame's GPU work into submissions that each stay under the watchdog budget.
-//!
-//! A GPU that cannot preempt a long draw resets the device when one submission exceeds the OS
-//! timeout. Each pass's time is predicted from its cost ([`crate::effect_cost`]), covered pixels
-//! and the device rate ([`alpha2_gpu::GpuRate`]); a pass that would push the command buffer past
-//! [`alpha2_gpu::submission_budget_ms`] starts a new submission, and a single pass over budget
-//! is drawn in scissored pieces, one submission each: horizontal bands, then tiles across them
-//! past [`MAX_BANDS`].
-//!
-//! A frame is at most [`MAX_FRAME_SUBMISSIONS`] submissions; a frame predicted past that gets
-//! longer submissions, spread evenly.
-//!
-//! Frames below [`PLANNING_THRESHOLD_UNIT_PIXELS`] stay one command buffer and need no rate.
-//! Splitting never changes pixels, only when the GPU starts each part.
+//! Splits frame GPU work into submissions within the watchdog time budget.
 
 use crate::composite::PixelRect;
 use crate::effect_cost::{ARITHMETIC_UNITS, EffectCost, FETCH_UNITS, TRANSCENDENTAL_UNITS};

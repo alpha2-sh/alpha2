@@ -106,7 +106,7 @@ pub(crate) struct ProjectWire {
     /// Master bus applied to the summed track audio.
     #[serde(default)]
     pub(crate) audio: MasterAudio,
-    /// Values derived from media, which properties and caption tracks can follow. At most 256.
+    /// Values derived from media that properties and caption tracks can follow. At most 1024.
     #[serde(default)]
     #[serde(deserialize_with = "crate::bounded::seq::<_, _, { crate::MAX_DATA_SETS }>")]
     #[cfg_attr(feature = "schema", schemars(length(max = crate::MAX_DATA_SETS)))]

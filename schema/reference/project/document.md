@@ -16,7 +16,7 @@ then decides whether a well-shaped document is valid.
 | `$schema` | `string \| null` | default `null` |  | The schema the document follows (`https://alpha2.sh/schema/project.v1.json`), for editors and validators. The engine does not read or keep it. |
 | `audio` | [`MasterAudio`](audio.md#masteraudio) | default `{"effects":[],"gain":{"mode":"constant","value":1},"limiter":{"release_ms":50,"threshold":1}}` |  | Master bus applied to the summed track audio. |
 | `compositions` | [`Composition`](effects.md#composition)`[]` | default `[]` | items <= 10000 | Composition graphs that clips show. |
-| `data` | [`DataSet`](data.md#dataset)`[]` | default `[]` | items <= 1024 | Values derived from media, which properties and caption tracks can follow. At most 256. |
+| `data` | [`DataSet`](data.md#dataset)`[]` | default `[]` | items <= 1024 | Values derived from media that properties and caption tracks can follow. At most 1024. |
 | `effect_resources` | [`EffectResource`](#effectresource)`[]` | default `[]` | items <= 10000 | Non-media resources referenced by effect invocations. |
 | `id` | [`ProjectId`](#projectid) | required |  | Stable identity of this project. |
 | `name` | `string` | required |  | Human-readable project name. It has no semantic meaning. |
@@ -66,7 +66,7 @@ time.
 | Field | Type | Required | Limits | Text |
 |---|---|---|---|---|
 | `angle_degrees` | `number` | default `180` |  | How long the shutter is open, 360 being one whole frame. Above 0, at most `MAX_SHUTTER_ANGLE_DEGREES` (720). |
-| `phase_degrees` | `number` | default `-90` |  | Where the open interval starts relative to the frame time, 360 being one frame. Within `MAX_SHUTTER_PHASE_DEGREES` (360) either way; -90 with an angle of 180 centres the interval on the frame time. |
+| `phase_degrees` | `number` | default `-90` |  | Where the open interval starts relative to the frame time, 360 being one frame. Within `MAX_SHUTTER_PHASE_DEGREES` (360) either way; -90 with an angle of 180 centers the interval on the frame time. |
 | `samples` | `integer` | default `16` | format uint32 | Most samples averaged: a power of two from `MIN_SHUTTER_SAMPLES` (2) to `MAX_SHUTTER_SAMPLES` (64). Slow motion uses fewer. |
 
 ## HdrSources

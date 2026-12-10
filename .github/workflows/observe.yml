@@ -167,7 +167,7 @@ jobs:
           node scripts/test-wgsl-browser.mjs --browser edge 2>&1 | tee target/test-logs/edge.log || status=1
           node scripts/test-wasm-browser.mjs --browser edge 2>&1 | tee -a target/test-logs/edge.log || status=1
           exit "$status"
-      - name: With no GPU in the browser, auto renders on the CPU (page and worker)
+      - name: Verify browser auto CPU fallback (page and worker)
         id: cpu-auto
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         continue-on-error: true

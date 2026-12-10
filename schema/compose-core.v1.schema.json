@@ -7936,7 +7936,7 @@
                   "type": "null"
                 }
               ],
-              "description": "Centre. Default `[0.5, 0.5]`."
+              "description": "Center. Default `[0.5, 0.5]`."
             },
             "corner_radius": {
               "anyOf": [
@@ -7994,7 +7994,7 @@
                   "type": "null"
                 }
               ],
-              "description": "Centre. Default `[0.5, 0.5]`."
+              "description": "Center. Default `[0.5, 0.5]`."
             },
             "rotation": {
               "anyOf": [
@@ -8041,7 +8041,7 @@
                   "type": "null"
                 }
               ],
-              "description": "Centre. Default `[0.5, 0.5]`."
+              "description": "Center. Default `[0.5, 0.5]`."
             },
             "points": {
               "description": "Corners, 3 or more.",
@@ -8059,7 +8059,7 @@
                   "type": "null"
                 }
               ],
-              "description": "Distance of the corners from the centre. Default 0.5."
+              "description": "Distance of the corners from the center. Default 0.5."
             },
             "rotation": {
               "anyOf": [
@@ -8107,7 +8107,7 @@
                   "type": "null"
                 }
               ],
-              "description": "Centre. Default `[0.5, 0.5]`."
+              "description": "Center. Default `[0.5, 0.5]`."
             },
             "inner_radius": {
               "anyOf": [
@@ -8118,7 +8118,7 @@
                   "type": "null"
                 }
               ],
-              "description": "Distance of the inner corners from the centre. Default 0.25."
+              "description": "Distance of the inner corners from the center. Default 0.25."
             },
             "outer_radius": {
               "anyOf": [
@@ -8129,7 +8129,7 @@
                   "type": "null"
                 }
               ],
-              "description": "Distance of the tips from the centre. Default 0.5."
+              "description": "Distance of the tips from the center. Default 0.5."
             },
             "points": {
               "description": "Tips, 3 or more.",
@@ -8194,7 +8194,7 @@
           ]
         },
         "center": {
-          "description": "A radial or conic gradient's centre. Default `[0.5, 0.5]`.",
+          "description": "A radial or conic gradient's center. Default `[0.5, 0.5]`.",
           "items": {
             "format": "float",
             "type": "number"
@@ -9069,7 +9069,7 @@
                   "type": "null"
                 }
               ],
-              "description": "Centre. Default `[0.5, 0.5]`."
+              "description": "Center. Default `[0.5, 0.5]`."
             },
             "corner_radius": {
               "anyOf": [
@@ -9126,7 +9126,7 @@
                   "type": "null"
                 }
               ],
-              "description": "Centre. Default `[0.5, 0.5]`."
+              "description": "Center. Default `[0.5, 0.5]`."
             },
             "rotation": {
               "anyOf": [
@@ -9172,7 +9172,7 @@
                   "type": "null"
                 }
               ],
-              "description": "Centre. Default `[0.5, 0.5]`."
+              "description": "Center. Default `[0.5, 0.5]`."
             },
             "points": {
               "description": "Corners, 3 or more.",
@@ -9190,7 +9190,7 @@
                   "type": "null"
                 }
               ],
-              "description": "Distance of the corners from the centre. Default 0.5."
+              "description": "Distance of the corners from the center. Default 0.5."
             },
             "rotation": {
               "anyOf": [
@@ -9237,7 +9237,7 @@
                   "type": "null"
                 }
               ],
-              "description": "Centre. Default `[0.5, 0.5]`."
+              "description": "Center. Default `[0.5, 0.5]`."
             },
             "inner_radius": {
               "anyOf": [
@@ -9248,7 +9248,7 @@
                   "type": "null"
                 }
               ],
-              "description": "Distance of the inner corners from the centre. Default 0.25."
+              "description": "Distance of the inner corners from the center. Default 0.25."
             },
             "outer_radius": {
               "anyOf": [
@@ -9259,7 +9259,7 @@
                   "type": "null"
                 }
               ],
-              "description": "Distance of the tips from the centre. Default 0.5."
+              "description": "Distance of the tips from the center. Default 0.5."
             },
             "points": {
               "description": "Tips, 3 or more.",
@@ -9534,7 +9534,7 @@
                   "type": "null"
                 }
               ],
-              "description": "What joins neighbours: a transition overlaps them by its duration, and their sound\ncrosses over it. Default `none`. Only single pictures (media, text, color, layout) can\ntransition into each other; anything else, or a part shorter than the transition,\njoins by crossfade."
+              "description": "What joins neighbors: a transition overlaps them by its duration, and their sound\ncrosses over it. Default `none`. Only single pictures (media, text, color, layout) can\ntransition into each other; anything else, or a part shorter than the transition,\njoins by crossfade."
             },
             "type": {
               "const": "sequence",
@@ -13187,7 +13187,7 @@
         },
         "phase_degrees": {
           "default": -90.0,
-          "description": "Where the open interval starts relative to the frame time, 360 being one frame. Within\n[`MAX_SHUTTER_PHASE_DEGREES`] either way; -90 with an angle of 180 centres the interval on\nthe frame time.",
+          "description": "Where the open interval starts relative to the frame time, 360 being one frame. Within\n[`MAX_SHUTTER_PHASE_DEGREES`] either way; -90 with an angle of 180 centers the interval on\nthe frame time.",
           "format": "float",
           "type": "number"
         },
@@ -13926,10 +13926,10 @@
     },
     "Transition": {
       "additionalProperties": false,
-      "description": "The transition between two neighbours of a sequence.",
+      "description": "The transition between two neighbors of a sequence.",
       "properties": {
         "duration": {
-          "description": "How long the neighbours overlap, in seconds.",
+          "description": "How long the neighbors overlap, in seconds.",
           "format": "double",
           "type": "number"
         },
@@ -14176,7 +14176,7 @@
           "type": "null"
         }
       ],
-      "description": "The part of each frame over which nodes marked `motion_blur` are averaged: the project's\n`settings.shutter`. Default: 180 degrees centred on the frame time, 16 samples."
+      "description": "The part of each frame over which nodes marked `motion_blur` are averaged: the project's\n`settings.shutter`. Default: 180 degrees centered on the frame time, 16 samples."
     },
     "theme": {
       "$ref": "#/$defs/ThemeChoice",

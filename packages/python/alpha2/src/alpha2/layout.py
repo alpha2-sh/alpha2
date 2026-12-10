@@ -1,27 +1,10 @@
-"""Layout generators: boxes laid out by CSS flexbox or grid around their text and shapes::
+"""CSS flexbox and grid layout generators for text and shapes.
 
-    from alpha2.layout import box, layout, text
-
-    card = layout(
-        box(
-            text("Hello", font_size="40px", line_height=1.4),
-            padding="12px 20px",
-            background="#1e2230",
-            border_radius="16px",
-            justify_content="center",
-            align_items="center",
-        )
-    )
-
-Props are the document's field names. Plain values become constants, a ``(top, right, bottom,
-left)`` tuple the sides object, an ``(x, y)`` tuple a vector, and one number ``scale`` both axes.
-A length number is a fraction of the picture's shorter side, ``"12px"`` is project canvas pixels,
-and ``"50%"`` is a percent of the parent's content box. Strings are not parsed here;
-:func:`alpha2.validate_project` reports invalid ones with the engine's message.
-
-Text style (``font_family``, ``font_size``, ``font_weight``, ``font_synthesis_weight``, ``fill``,
-``line_height``, ``letter_spacing``, ``text_align``, ``strokes``, ``shadows``) may be set on any
-box and is inherited. Keyframes in a layout are keyed in picture time (see :func:`alpha2.key`).
+- Props match document field names: plain values lift to constants, ``(top, right, bottom, left)``
+  becomes sides, ``(x, y)`` becomes a vector, and a single ``scale`` number sets both axes.
+- Length numbers are fractions of the shorter side, ``"12px"`` is canvas pixels, and ``"50%"`` is
+  parent content box percent. Strings are validated by :func:`alpha2.validate_project`.
+- Text style props inherit from ancestor boxes. Keyframes use picture time (see :func:`alpha2.key`).
 """
 
 from __future__ import annotations

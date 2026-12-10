@@ -1,20 +1,4 @@
-//! Composition graphs: a clip's picture built from connected nodes.
-//!
-//! A [`Composition`] is an acyclic graph of image operations stored once in the project. A
-//! clip refers to it with a [`ClipComposition`], which also maps the clip's timeline time to
-//! composition time. Every node outputs one image and names the nodes it takes inputs from;
-//! inputs may be left unconnected while a graph is being built.
-//!
-//! A [`NodeOp::Group`] node draws another composition, feeding its [`NodeOp::GroupInput`]
-//! nodes and setting its [`CompositionControl`]s per group node. A
-//! [`crate::MediaKind::Composition`] source shows one on the timeline or in a media node.
-//! Compositions may not use themselves. A composition is inlined wherever it is drawn, so
-//! nesting is bounded by [`MAX_COMPOSITION_DEPTH`] and total drawn nodes by
-//! [`MAX_INLINED_NODES`].
-//!
-//! Saving checks structure: names resolve, nothing depends on itself, values are in range.
-//! Rendering additionally requires every input reachable from the output to be connected.
-//! Nodes that do not reach the output are kept and ignored.
+//! Acyclic composition graphs for building a clip's image from connected nodes.
 
 use crate::animation::opaque;
 use crate::{

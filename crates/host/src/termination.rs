@@ -1,14 +1,4 @@
-//! Stopping a running request, by a `cancel` line or a request to terminate the process.
-//!
-//! A cancel stops the export at its next wait; the normal abort path removes the partial output,
-//! the request is answered `CANCELLED`, and the host serves the next. A cancel for a request not
-//! yet read or started is kept until that request arrives.
-//!
-//! `SIGTERM`, `SIGINT`, `SIGHUP`, a console control event, or the exit of the process that started
-//! `serve` cancels the running export the same way, and the process then exits with the signal's
-//! status. Ending in place would run no destructors: the partial output would stay on disk,
-//! decoder surfaces and encoder sessions would leak, and the caller would get no answer. A second
-//! signal of the same kind, or `SIGKILL`, still ends the process immediately.
+//! Request cancellation and graceful process termination on signals or parent exit.
 
 use std::collections::VecDeque;
 use std::io::Write;

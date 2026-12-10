@@ -106,20 +106,15 @@ fn reach(keys: &[TimeKeyframe]) -> Result<[MediaTime; 2], TimeCurveError> {
     Ok(reach.map(MediaTime))
 }
 
-/// The time curve of a speed that is linear between `points`, playing `source_start` at the
-/// first point's time, and the least and greatest source time it names between its points.
+/// Builds a time curve from piecewise-linear speed `points` starting at `source_start`, returning
+/// the curve and its `[min, max]` source-time bounds.
 ///
-/// Two points at one time are a jump in speed. The curve's ends are `linear`, so the first
-/// and last speeds go on outside the points. Each keyframe holds the integral of the speed
-/// from the first point, rounded down to a tick, so rounding does not add up; between
-/// keyframes the curve names a source time within one tick of that integral. A ramp is one
-/// unweighted `value_bezier` segment; one that covers more source time than its `f32` handles
-/// hold to a fraction of a tick is cut into equal parts, with a keyframe between them.
+/// Coincident timestamps represent step speed changes; ends extrapolate `linear`, and keyframes
+/// integrate speed within 1 tick (splitting long ramps so `f32` handles stay accurate).
 ///
 /// # Errors
-///
-/// [`TimeCurveError`]: points at fewer than two times or out of order, a speed that is not
-/// finite, or a curve with too many keyframes or beyond ticks.
+/// Returns [`TimeCurveError`] for fewer than two distinct times, out-of-order points, non-finite
+/// speeds, too many keyframes, or tick overflow.
 pub fn time_curve_from_speeds(
     source_start: MediaTime,
     points: &[SpeedPoint],
