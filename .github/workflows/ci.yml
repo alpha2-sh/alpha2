@@ -173,6 +173,9 @@ jobs:
       - id: metadata
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         run: scripts/preflight.sh metadata
+      - id: clippy-configs
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        run: scripts/preflight.sh clippy-configs
       - id: clippy
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         run: scripts/preflight.sh clippy
@@ -876,7 +879,7 @@ jobs:
         uses: ./.github/actions/ffmpeg-sdk
         with:
           target: linux-x64
-      - name: Bridge and native binding tests under valgrind
+      - name: Bridge, native, os and native-gpu binding tests under valgrind
         id: valgrind
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         env:
@@ -884,9 +887,14 @@ jobs:
           ALPHA2_TEST_DECODE_WORK_LIMIT_MS: "600000"
           # SVT-AV1 in the SDK's libavcodec reads uninitialized memory in its own threads.
           ALPHA2_TEST_SKIP_ENCODERS: libsvtav1
-        run: >-
-          cargo test -p alpha2-ffmpeg-bridge -p alpha2-native --features alpha2-ffmpeg-bridge/hwdevice
-          --lib --bins --tests --no-fail-fast 2>&1 | tee target/test-logs/valgrind.log
+        run: |
+          status=0
+          cargo test -p alpha2-ffmpeg-bridge -p alpha2-native -p alpha2-os \
+            --features alpha2-ffmpeg-bridge/hwdevice --lib --bins --tests --no-fail-fast \
+            2>&1 | tee target/test-logs/valgrind.log || status=1
+          cargo test -p alpha2-native-gpu --lib --no-fail-fast \
+            2>&1 | tee -a target/test-logs/valgrind.log || status=1
+          exit "$status"
       - name: GPU timeout configuration under ThreadSanitizer
         id: tsan
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
@@ -1568,10 +1576,11 @@ jobs:
       ${{ (!inputs.jobs || contains(format(',{0},', inputs.jobs), ',security,')) &&
       (needs.changes.outputs.core_rust == 'true' || needs.changes.outputs.host_native == 'true' ||
       needs.changes.outputs.wasm == 'true' || needs.changes.outputs.mobile == 'true' ||
-      needs.changes.outputs.plugins == 'true' || needs.changes.outputs.python == 'true') }}
+      needs.changes.outputs.plugins == 'true' || needs.changes.outputs.fuzz == 'true' ||
+      needs.changes.outputs.js == 'true' || needs.changes.outputs.python == 'true') }}
     needs: changes
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: EmbarkStudios/cargo-deny-action@3c6349835b2b7b196a839186cb8b78e02f7b5f25 # v2.1.1
@@ -1586,12 +1595,89 @@ jobs:
           manifest-path: plugins/Cargo.toml
           command: check
           command-arguments: bans licenses sources
+      - uses: EmbarkStudios/cargo-deny-action@3c6349835b2b7b196a839186cb8b78e02f7b5f25 # v2.1.1
+        id: deny-fuzz
+        if: ${{ !cancelled() }}
+        with:
+          manifest-path: fuzz/Cargo.toml
+          command: check
+          command-arguments: bans licenses sources
       - if: always()
         uses: ./.github/actions/test-report
         with:
           lane: security
           group: ci
           steps: ${{ toJSON(steps) }}
+      - name: Rust advisories (root)
+        id: advisories-root
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        uses: EmbarkStudios/cargo-deny-action@3c6349835b2b7b196a839186cb8b78e02f7b5f25 # v2.1.1
+        with:
+          command: check
+          command-arguments: advisories
+      - name: Rust advisories (plugins)
+        id: advisories-plugins
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        uses: EmbarkStudios/cargo-deny-action@3c6349835b2b7b196a839186cb8b78e02f7b5f25 # v2.1.1
+        with:
+          manifest-path: plugins/Cargo.toml
+          command: check
+          command-arguments: advisories
+      - name: Rust advisories (fuzz)
+        id: advisories-fuzz
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        uses: EmbarkStudios/cargo-deny-action@3c6349835b2b7b196a839186cb8b78e02f7b5f25 # v2.1.1
+        with:
+          manifest-path: fuzz/Cargo.toml
+          command: check
+          command-arguments: advisories
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        if: ${{ !cancelled() }}
+        with:
+          node-version: 22
+      - name: npm advisories
+        id: advisories-npm
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        run: npm audit --omit=dev --audit-level=moderate
+      - name: Python advisories
+        id: advisories-pip
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        run: |
+          pipx install uv==0.13.3
+          cd packages/python/alpha2
+          uv venv -q -p 3.11 .venv
+          uv pip install -q --group dev
+          uv pip freeze --python .venv > "$RUNNER_TEMP/python-reqs.txt"
+          uvx pip-audit -r "$RUNNER_TEMP/python-reqs.txt"
+      - name: Advisory warning summary
+        if: >-
+          ${{ !cancelled() && (steps.advisories-root.outcome == 'failure' ||
+          steps.advisories-plugins.outcome == 'failure' ||
+          steps.advisories-fuzz.outcome == 'failure' ||
+          steps.advisories-npm.outcome == 'failure' ||
+          steps.advisories-pip.outcome == 'failure') }}
+        env:
+          ROOT_OUTCOME: ${{ steps.advisories-root.outcome }}
+          PLUGINS_OUTCOME: ${{ steps.advisories-plugins.outcome }}
+          FUZZ_OUTCOME: ${{ steps.advisories-fuzz.outcome }}
+          NPM_OUTCOME: ${{ steps.advisories-npm.outcome }}
+          PIP_OUTCOME: ${{ steps.advisories-pip.outcome }}
+        run: |
+          {
+            echo "### Dependency advisories (non-blocking)"
+            echo ""
+            echo "One or more advisory checks reported warnings:"
+            [ "$ROOT_OUTCOME" = failure ] && echo "- \`cargo deny check advisories\` (root)"
+            [ "$PLUGINS_OUTCOME" = failure ] && echo "- \`cargo deny check advisories\` (plugins)"
+            [ "$FUZZ_OUTCOME" = failure ] && echo "- \`cargo deny check advisories\` (fuzz)"
+            [ "$NPM_OUTCOME" = failure ] && echo "- \`npm audit --omit=dev --audit-level=moderate\`"
+            [ "$PIP_OUTCOME" = failure ] && echo "- \`pip-audit\` (packages/python/alpha2)"
+          } >> "$GITHUB_STEP_SUMMARY"
 
   release-wasm:
     if: >-
