@@ -2,6 +2,13 @@ import { activeTimeout } from "alpha2/active-clock";
 
 // Keep the source's display aspect ratio; transparent padding belongs to the clip and takes part in
 // its transform and transition.
+/**
+ * @param {number} sourceWidth
+ * @param {number} sourceHeight
+ * @param {number} width
+ * @param {number} height
+ * @returns {[number, number, number, number]}
+ */
 export function containRect(sourceWidth, sourceHeight, width, height) {
   const scale = Math.min(width / sourceWidth, height / sourceHeight);
   const drawWidth = sourceWidth * scale;
@@ -26,6 +33,9 @@ export const MEDIA_LOAD_TIMEOUT_MS = 10_000;
  * Loads `video` and resolves once its first frame is available. Rejects with the element's error,
  * with a timeout after `timeoutMs` of active time (a frozen page does not count), or with
  * `signal`'s reason once it aborts. Its listeners are removed on every path.
+ * @param {HTMLVideoElement} video
+ * @param {{ signal?: AbortSignal, timeoutMs?: number }} [options]
+ * @returns {Promise<void>}
  */
 export function loadedOrFailed(
   video,

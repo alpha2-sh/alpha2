@@ -2,17 +2,39 @@
 // schedule, so no swapchain race can duplicate a frame and a missing source retries in place.
 
 import { ExportFormatError, resolveExportFormat } from "alpha2/containers";
+import type {
+  ExportAudioCodec,
+  ExportContainer,
+  ExportFormat,
+} from "alpha2/containers";
+import type { WasmCanvasRenderer } from "alpha2/effects";
 import {
   canEncodeInSoftware,
   canEncodeVideoTrack,
   MediabunnySink,
   videoEncoderProfiles,
 } from "alpha2/mediabunny";
+import type {
+  AppliedVideoRateControl,
+  ExportDestination,
+  MediabunnySinkOptions,
+  VideoEncoderLatencyMode,
+  VideoTrackEncoding,
+} from "alpha2/mediabunny";
+import type { ExportedFrame } from "alpha2/exporter";
+import type { BrowserAudioBlock } from "alpha2/media";
 import {
   engineVideoCodec,
   qualityLevels,
   resolveAudioBitrate,
   resolveVideoRateControl,
+} from "alpha2/rate-control";
+import type {
+  AudioQualityRequest,
+  BrowserVideoCodec,
+  EngineVideoCodec,
+  VideoQualityRequest,
+  VideoRateControl,
 } from "alpha2/rate-control";
 import {
   videoFrameFromI420,
@@ -24,7 +46,9 @@ import {
   ExportFailureError,
   withSecondaryFailure,
 } from "alpha2/export-failure";
+import type { ExportPhase } from "alpha2/export-failure";
 import { audibleSources } from "./audio.js";
+import type { AudioAssetLookup, AudioWindowSupplier } from "./audio.js";
 import {
   abortStems,
   chooseAudioCodec,
@@ -36,23 +60,281 @@ import { storageSupport } from "./output.js";
 import { estimatedStagingBytes, minimumExportWorkingSet } from "./staging.js";
 import { DEFAULT_IN_FLIGHT_BYTES } from "./budget.js";
 import { secondsToTicks } from "alpha2/project";
+import type { AudioNodeRef, Project } from "alpha2/project";
 import { raceAbort } from "alpha2/abort";
 import { ExportMetrics } from "alpha2/export-metrics";
+import type {
+  AacEncoderProbe,
+  EncodeLatency,
+  VideoLatencyProbe,
+} from "alpha2/export-metrics";
+import type { BrowserExportOptions, BrowserExportStem } from "../types.js";
 
 // Upper bounds on frames per stage; within them the byte budget decides.
 const MAX_IN_FLIGHT_READBACKS = 3;
 const MAX_PENDING_VIDEO_WRITES = 3;
 
+export interface VideoCodecDescriptor {
+  readonly value: BrowserVideoCodec;
+  readonly label: string;
+}
+
 /** The video codecs a browser export may request, with display labels. */
-export const VIDEO_CODECS = [
+export const VIDEO_CODECS: readonly VideoCodecDescriptor[] = [
   { value: "avc", label: "H.264 (AVC)" },
   { value: "hevc", label: "H.265 (HEVC)" },
   { value: "vp9", label: "VP9" },
   { value: "av1", label: "AV1" },
 ];
 
+export interface RationalFrameRate {
+  readonly num: number;
+  readonly den: number;
+}
+
+export interface ExportReadbackStep {
+  readonly index: number | bigint;
+  readonly timeTicks: string | number | bigint;
+  readonly format: string;
+  readonly width: number;
+  readonly height: number;
+  readonly pixels: Uint8Array;
+  readonly layout?: readonly {
+    readonly offset: number;
+    readonly stride: number;
+  }[];
+  readonly colorSpace?: VideoColorSpaceInit;
+}
+
+export type ExportRenderTicket =
+  | { readonly kind: "complete" }
+  | {
+      readonly kind: "waiting";
+      readonly timeTicks: string | number | bigint;
+      readonly missingSources: readonly string[];
+    }
+  | {
+      readonly kind: "rendered" | "frame";
+      readonly retainedBytes: number;
+      readonly readback: Promise<ExportReadbackStep>;
+    };
+
+export interface SourceTransferCounters {
+  readonly planarCopyFrames: number;
+  readonly planarCopyBytes: number;
+  readonly unreadableFrames: number;
+  readonly readbackRetries: number;
+  readonly redecodedFrames: number;
+}
+
+export interface ExportOutputStats {
+  readonly peakQueuedBytes: number;
+  readonly maxQueuedBytes: number;
+}
+
+export interface ExportStorageEstimate {
+  readonly quotaBytes: number;
+  readonly usageBytes: number;
+  readonly neededBytes: number;
+  readonly belowEstimate: boolean;
+}
+
+export interface OpenedExportOutput {
+  readonly mode: string;
+  readonly estimatedBytes: number;
+  readonly storageEstimate: ExportStorageEstimate | null;
+  readonly destination: ExportDestination;
+  stats(): ExportOutputStats | null;
+  abort(reason: unknown): Promise<void>;
+  finish(written: unknown): Promise<Record<string, unknown>>;
+}
+
+export interface ExportSinkLike {
+  readonly output: unknown;
+  readonly bytesWritten: number;
+  readonly appliedVideoRateControl?: AppliedVideoRateControl | null;
+  readonly videoLatencyMode?: VideoEncoderLatencyMode | null;
+  readonly videoLatencyProbe?: VideoLatencyProbe | null;
+  readonly aacPrimingProbe?: AacEncoderProbe | null;
+  readonly videoEncoderAcceleration?: string | null;
+  readonly videoCodecString?: string | null;
+  readonly videoEncodeLatencyMs?: EncodeLatency;
+  writeVideo(output: ExportedFrame): Promise<void>;
+  writeAudio(block: BrowserAudioBlock): Promise<void>;
+  finish(): Promise<unknown>;
+  abort(reason?: Error): Promise<void>;
+}
+
+export interface ExportDocumentSettings {
+  readonly width: number;
+  readonly height: number;
+  readonly fpsNum: number;
+  readonly fpsDen: number;
+  readonly sampleRate: number;
+}
+
+export interface ExportProgressUpdate {
+  readonly phase: "video" | "finalizing";
+  readonly ratio: number;
+  readonly frame?: number;
+  readonly frameCount?: number;
+}
+
+export interface StemArtifact {
+  readonly node: AudioNodeRef;
+  readonly tap: "post_fader" | "pre_fader";
+  readonly container: ExportContainer;
+  readonly audioCodec: ExportAudioCodec;
+  readonly [key: string]: unknown;
+}
+
+interface OpenedStem {
+  readonly stem: BrowserExportStem;
+  readonly encoding: {
+    readonly container: ExportContainer;
+    readonly codec: ExportAudioCodec;
+    readonly bitrate: number;
+    readonly encoded: {
+      readonly bitrate: number;
+      readonly sampleRate: number;
+    } | null;
+  };
+  readonly output: OpenedExportOutput;
+  readonly sink: {
+    writeAudio(block: BrowserAudioBlock): Promise<void>;
+    finish(): Promise<unknown>;
+    abort(reason?: Error): Promise<void>;
+    readonly output: unknown;
+    readonly bytesWritten: number;
+  };
+}
+
+export interface OpenOutputRequest {
+  readonly container: ExportContainer;
+  readonly durationSeconds: number;
+  readonly videoBitrate: number;
+  readonly audioBitrate: number;
+}
+
+export interface OpenStemOutputRequest extends OpenOutputRequest {
+  readonly index: number;
+  readonly stem: BrowserExportStem;
+}
+
+export interface ExportTimelineParams {
+  readonly supplyFrame: (
+    seconds: number,
+    missingSources: readonly string[],
+  ) => Promise<unknown>;
+  readonly renderFrame: () => ExportRenderTicket;
+  readonly sourceTransfer?: () => SourceTransferCounters;
+  readonly engine: Pick<
+    WasmCanvasRenderer,
+    | "beginExport"
+    | "exportProgress"
+    | "endExport"
+    | "setAudioTaps"
+    | "audioMaxBlock"
+    | "audioTapChannel"
+    | "renderAudio"
+    | "audioChannels"
+    | "audioMissingSources"
+  > & {
+    releaseIdleMemory?(): number;
+    diagnostics?(): string;
+  };
+  readonly project: Project | null;
+  readonly doc: { readonly settings: ExportDocumentSettings };
+  readonly library: AudioAssetLookup;
+  readonly audioSupplier: AudioWindowSupplier;
+  readonly range: { readonly start: number; readonly end: number };
+  readonly options: BrowserExportOptions;
+  readonly openOutput: (
+    request: OpenOutputRequest,
+  ) => Promise<OpenedExportOutput>;
+  readonly openStemOutput?: (
+    request: OpenStemOutputRequest,
+  ) => Promise<OpenedExportOutput>;
+  readonly onProgress?: (progress: ExportProgressUpdate) => void;
+  readonly signal?: AbortSignal;
+  readonly createSink?: (options: MediabunnySinkOptions) => ExportSinkLike;
+  readonly createStemSink?: (
+    options: Record<string, unknown>,
+  ) => OpenedStem["sink"];
+  readonly videoEncoder?: "default" | "software";
+  readonly onSoftwareEncoder?: (available: boolean) => void;
+}
+
+interface ExportMemoryMetrics {
+  inFlightByteBudget: number;
+  minimumWorkingSetBytes: number;
+  peakInFlightBytes: number;
+  budgetWaits: number;
+  idleBytesReleased: number;
+  scope: string;
+}
+
+interface ExportOutputMetrics {
+  mode: string;
+  bytes: number;
+  estimatedBytes: number;
+  peakQueuedBytes: number | null;
+  maxQueuedBytes: number | null;
+  storage: { opfs: boolean; savePicker: boolean; estimate: boolean };
+  storageEstimate: ExportStorageEstimate | null;
+}
+
+interface BrowserExportMetrics extends ExportMetrics {
+  audioDecodeMs: number;
+  audioMixMs: number;
+  audioEncodeMs: number;
+  packedBytesPerFrame: number;
+  sourcePlanarCopyFrames: number;
+  sourcePlanarCopyBytes: number;
+  sourceUnreadableFrames: number;
+  sourceReadbackRetries: number;
+  sourceRedecodedFrames: number;
+  audioBlocksInterleaved: number;
+  output: ExportOutputMetrics | null;
+  memory: ExportMemoryMetrics | null;
+}
+
+interface RendererPoolStats {
+  readonly activeBytes?: number;
+  readonly active_bytes?: number;
+  readonly highWaterBytes?: number;
+  readonly high_water_bytes?: number;
+  readonly created?: number;
+  readonly reused?: number;
+  readonly discarded?: number;
+  readonly evicted?: number;
+  readonly [key: string]: number | undefined;
+}
+
+interface RendererDiagnosticsSnapshot {
+  readonly gpu?: unknown;
+  readonly adapter?: { readonly backend?: string } | null;
+  readonly work?: Readonly<Record<string, number | undefined>>;
+  readonly sourceFrames?: {
+    readonly uploads?: number;
+    readonly physicalReuses?: number;
+  };
+  readonly textures?: RendererPoolStats;
+  readonly uploadTextures?: RendererPoolStats;
+  readonly readbackBuffers?: RendererPoolStats;
+  readonly uniformBuffers?: RendererPoolStats;
+  readonly bindGroups?: RendererPoolStats;
+  readonly [key: string]: unknown;
+}
+
+interface PerformanceMemoryInfo {
+  readonly usedJSHeapSize: number;
+  readonly totalJSHeapSize: number;
+  readonly jsHeapSizeLimit: number;
+}
+
 /** The engine's quality level names, lowest first. */
-export function qualityLevelNames() {
+export function qualityLevelNames(): readonly string[] {
   return qualityLevels(engineBinding);
 }
 
@@ -65,7 +347,13 @@ export function resolvedVideoRate({
   height,
   frameRate,
   quality,
-}) {
+}: {
+  readonly codec: EngineVideoCodec;
+  readonly width: number;
+  readonly height: number;
+  readonly frameRate: RationalFrameRate;
+  readonly quality: VideoQualityRequest;
+}): VideoRateControl {
   return resolveVideoRateControl(engineBinding, {
     codec,
     width,
@@ -87,11 +375,17 @@ export { chooseAudioCodec };
  * starts.
  */
 export async function probeEncoders(
-  width,
-  height,
-  { frameRate = { num: 30, den: 1 }, videoQuality = "high" } = {},
-) {
-  const results = {};
+  width: number,
+  height: number,
+  {
+    frameRate = { num: 30, den: 1 },
+    videoQuality = "high",
+  }: {
+    readonly frameRate?: RationalFrameRate;
+    readonly videoQuality?: VideoQualityRequest;
+  } = {},
+): Promise<Record<BrowserVideoCodec, boolean>> {
+  const results = {} as Record<BrowserVideoCodec, boolean>;
   for (const codec of VIDEO_CODECS)
     results[codec.value] =
       (await canEncodeVideoTrack(codec.value, {
@@ -139,7 +433,7 @@ export async function exportTimeline({
   createStemSink,
   videoEncoder = "default",
   onSoftwareEncoder,
-}) {
+}: ExportTimelineParams) {
   const started = performance.now();
   const diagnosticsBefore = rendererDiagnostics(engine);
   const transferBefore = sourceTransfer?.();
@@ -159,7 +453,7 @@ export async function exportTimeline({
   // encodes.
   const format = exportFormat(options);
   const container = format.container;
-  const audioQuality = options.audioQuality ?? "high";
+  const audioQuality: AudioQualityRequest = options.audioQuality ?? "high";
   const audioEncoding = wantsAudio
     ? await chooseAudioCodec(settings.sampleRate, audioQuality, {
         container,
@@ -169,7 +463,7 @@ export async function exportTimeline({
   const audioCodec = audioEncoding?.codec;
 
   const videoCodec = format.videoCodec;
-  const videoQuality = options.videoQuality ?? "high";
+  const videoQuality: VideoQualityRequest = options.videoQuality ?? "high";
   // Resolved by the engine, so `high` costs the same as on the native path.
   const videoRateControl = resolvedVideoRate({
     codec: engineVideoCodec(videoCodec),
@@ -197,8 +491,11 @@ export async function exportTimeline({
       ? undefined
       : resolveAudioBitrate(engineBinding, audioCodec, audioQuality);
   // Pipelined steps carry their own phase (`inPhase`); this is the main loop's.
-  const position = { phase: "prepare", frameIndex: undefined };
-  const enter = (phase, frameIndex) => {
+  const position: { phase: ExportPhase; frameIndex: number | undefined } = {
+    phase: "prepare",
+    frameIndex: undefined,
+  };
+  const enter = (phase: ExportPhase, frameIndex: number | undefined): void => {
     position.phase = phase;
     position.frameIndex = frameIndex;
   };
@@ -224,13 +521,13 @@ export async function exportTimeline({
     frameRate: rate,
     destination: output.destination,
     ...(videoEncoder === "software" && softwareEncoder
-      ? { videoHardwareAcceleration: "prefer-software" }
+      ? { videoHardwareAcceleration: "prefer-software" as const }
       : {}),
   });
 
   // Audio is written a window ahead of video so the file comes out interleaved.
-  let writeAudioThrough = async () => {};
-  let stems = [];
+  let writeAudioThrough: (seconds: number) => Promise<void> = async () => {};
+  let stems: OpenedStem[] = [];
 
   // Staged readbacks and queued encoder frames share one byte budget that must fit one of each.
   const budget = options.memory?.inFlightBytes ?? DEFAULT_IN_FLIGHT_BYTES;
@@ -292,7 +589,9 @@ export async function exportTimeline({
       engineVideoCodec(videoCodec),
     );
     // The engine's schedule, not the request, decides the frames and the audio start.
-    frameCount = JSON.parse(engine.exportProgress()).total;
+    frameCount = (
+      JSON.parse(engine.exportProgress()) as { readonly total: number }
+    ).total;
     if (wantsAudio)
       writeAudioThrough = exportAudioWriter({
         engine,
@@ -303,26 +602,30 @@ export async function exportTimeline({
         signal,
         metrics,
         enter,
+        onBlock: undefined,
       });
-    const pendingReadbacks = [];
-    const pendingWrites = [];
+    const pendingReadbacks: {
+      readback: Promise<ExportReadbackStep>;
+      retainedBytes: number;
+    }[] = [];
+    const pendingWrites: { write: Promise<void>; bytes: number }[] = [];
     let writeTail = Promise.resolve();
     // A cancel ends a wait at once, whatever the awaited work does.
-    const cancellable = (work) =>
+    const cancellable = <T>(work: Promise<T>): Promise<T> =>
       raceAbort(work, signal, undefined, abortReason);
     let pendingReadbackBytes = 0;
     let pendingEncodeBytes = 0;
     let produced = 0;
     try {
-      let waitingAt = null;
+      let waitingAt: string | number | bigint | null = null;
       let waits = 0;
       let exportComplete = false;
       // The first scheduled frame starts at or before the range start, so it is the time origin;
       // the raw range start would give the first sample a negative timestamp.
-      let originTicks = null;
+      let originTicks: number | null = null;
       // Idle renderer memory is released once per pressure episode, which ends when all drains.
       let pressured = false;
-      const inFlight = () => pendingReadbackBytes + pendingEncodeBytes;
+      const inFlight = (): number => pendingReadbackBytes + pendingEncodeBytes;
       while (!exportComplete || pendingReadbacks.length > 0) {
         while (
           !exportComplete &&
@@ -427,6 +730,7 @@ export async function exportTimeline({
         }
         metrics.samplePending(pendingReadbacks.length + pendingWrites.length);
         const pendingReadback = pendingReadbacks.shift();
+        if (!pendingReadback) continue;
         const readbackWaitStarted = performance.now();
         enter("readback", produced);
         const step = await cancellable(pendingReadback.readback);
@@ -442,7 +746,7 @@ export async function exportTimeline({
           Math.round(((ticks - originTicks) / 120_000) * 1_000_000),
           Math.round((1_000_000 * rate.den) / rate.num),
         );
-        const output = {
+        const videoOutput: ExportedFrame = {
           index: BigInt(step.index),
           timeTicks: BigInt(ticks - originTicks),
           frame,
@@ -456,14 +760,14 @@ export async function exportTimeline({
             metrics.encodeQueueWaitMs += performance.now() - encodeQueued;
             const writeStarted = performance.now();
             try {
-              await inPhase("encode", Number(output.index), () =>
-                sink.writeVideo(output),
+              await inPhase("encode", Number(videoOutput.index), () =>
+                sink.writeVideo(videoOutput),
               );
             } finally {
               metrics.videoWriteWaitMs += performance.now() - writeStarted;
             }
           },
-          (error) => {
+          (error: unknown) => {
             frame.close();
             throw error;
           },
@@ -489,6 +793,7 @@ export async function exportTimeline({
           (pendingWrites.length > 1 && inFlight() > budget)
         ) {
           const pendingWrite = pendingWrites.shift();
+          if (!pendingWrite) break;
           await cancellable(pendingWrite.write);
           pendingEncodeBytes -= pendingWrite.bytes;
         }
@@ -521,7 +826,7 @@ export async function exportTimeline({
     onProgress?.({ phase: "finalizing", ratio: FRAMES_SHARE });
     const finishStarted = performance.now();
     await sink.finish();
-    const stemArtifacts = await finishStems(stems);
+    const stemArtifacts = (await finishStems(stems)) as StemArtifact[];
     metrics.finishMs = performance.now() - finishStarted;
     const written = sink.output;
     if (written === null || sink.bytesWritten === 0)
@@ -616,7 +921,7 @@ export async function exportTimeline({
     // Discard first so a muxer that closes its stream on cancel cannot commit a partial file.
     const discarded = output.abort(error).then(
       () => null,
-      (abortError) => abortError,
+      (abortError: unknown) => abortError,
     );
     if (signal?.aborted) {
       await discarded;
@@ -666,7 +971,7 @@ export async function exportTimeline({
       failure = withSecondaryFailure(failure, {
         code: "UNKNOWN",
         phase: "cleanup",
-        message: String(discardError?.message ?? discardError),
+        message: errorMessageOf(discardError),
       });
     try {
       await sink.abort(
@@ -676,7 +981,7 @@ export async function exportTimeline({
       failure = withSecondaryFailure(failure, {
         code: "UNKNOWN",
         phase: "cleanup",
-        message: String(abortError?.message ?? abortError),
+        message: errorMessageOf(abortError),
       });
     }
     throw new ExportFailureError(failure, { cause: error });
@@ -687,10 +992,17 @@ const AUDIO_LEAD_SECONDS = 0.25;
 
 /** Share of the job progress the frames account for; finalizing is the rest. */
 const FRAMES_SHARE = 0.97;
-const errorPhases = new WeakMap();
+const errorPhases = new WeakMap<
+  object,
+  { readonly phase: ExportPhase; readonly frameIndex: number | undefined }
+>();
 
 /** Runs `step`, tagging a thrown error with its phase and frame unless already tagged. */
-async function inPhase(phase, frameIndex, step) {
+async function inPhase<T>(
+  phase: ExportPhase,
+  frameIndex: number | undefined,
+  step: () => Promise<T>,
+): Promise<T> {
   try {
     return await step();
   } catch (error) {
@@ -700,17 +1012,34 @@ async function inPhase(phase, frameIndex, step) {
   }
 }
 
-function phaseOfError(error) {
+function phaseOfError(
+  error: unknown,
+):
+  | { readonly phase: ExportPhase; readonly frameIndex: number | undefined }
+  | undefined {
   return typeof error === "object" && error !== null
     ? errorPhases.get(error)
     : undefined;
 }
 
+function errorMessageOf(error: unknown): string {
+  if (
+    typeof error === "object" &&
+    error !== null &&
+    "message" in error &&
+    (error as { message?: unknown }).message !== undefined
+  )
+    return String((error as { message?: unknown }).message);
+  return String(error);
+}
+
 /** The device's error log and the renderer's pooled GPU bytes; not its pass timings. */
-function deviceDiagnostics(engine) {
+function deviceDiagnostics(
+  engine: { diagnostics?(): string } | null | undefined,
+) {
   const diagnostics = rendererDiagnostics(engine);
   if (!diagnostics) return {};
-  const pool = (stats) =>
+  const pool = (stats: RendererPoolStats | undefined) =>
     stats && {
       activeBytes: stats.activeBytes ?? stats.active_bytes ?? null,
       highWaterBytes: stats.highWaterBytes ?? stats.high_water_bytes ?? null,
@@ -728,7 +1057,9 @@ function deviceDiagnostics(engine) {
   };
 }
 
-function rendererBackend(engine) {
+function rendererBackend(
+  engine: { diagnostics?(): string } | null | undefined,
+): "browser-webgpu" | "browser-webgl" | "unknown" {
   const backend = rendererDiagnostics(engine)?.adapter?.backend;
   if (backend === "BrowserWebGpu") return "browser-webgpu";
   if (typeof backend === "string") return "browser-webgl";
@@ -737,7 +1068,9 @@ function rendererBackend(engine) {
 
 /** Chrome's JS heap figures where reported; they exclude ArrayBuffers, wasm and GPU memory. */
 function jsHeap() {
-  const memory = globalThis.performance?.memory;
+  const memory = (
+    globalThis.performance as Performance & { memory?: PerformanceMemoryInfo }
+  )?.memory;
   return memory
     ? {
         usedBytes: memory.usedJSHeapSize,
@@ -748,7 +1081,9 @@ function jsHeap() {
 }
 
 function browserEnvironment() {
-  const navigator = globalThis.navigator;
+  const navigator = globalThis.navigator as
+    | (Navigator & { readonly deviceMemory?: number; readonly gpu?: unknown })
+    | undefined;
   return {
     userAgent: navigator?.userAgent ?? null,
     deviceMemoryGiB: navigator?.deviceMemory ?? null,
@@ -761,7 +1096,9 @@ function browserEnvironment() {
  * The shared browser export metrics (`ExportMetrics` in `alpha2/export-metrics`) plus the editor's
  * own: audio, source transfer, memory and output.
  */
-function browserExportMetrics(inFlightByteBudget) {
+function browserExportMetrics(
+  inFlightByteBudget: number,
+): BrowserExportMetrics {
   return Object.assign(
     new ExportMetrics({
       maxInFlightReadbacks: MAX_IN_FLIGHT_READBACKS,
@@ -779,14 +1116,19 @@ function browserExportMetrics(inFlightByteBudget) {
       sourceReadbackRetries: 0,
       sourceRedecodedFrames: 0,
       audioBlocksInterleaved: 0,
-      output: null,
-      memory: null,
+      output: null as ExportOutputMetrics | null,
+      memory: null as ExportMemoryMetrics | null,
     },
   );
 }
 
-function finishBrowserExportMetrics(metrics, encodeLatency, before, after) {
-  const result = {
+function finishBrowserExportMetrics(
+  metrics: BrowserExportMetrics,
+  encodeLatency: EncodeLatency | undefined,
+  before: RendererDiagnosticsSnapshot | null,
+  after: RendererDiagnosticsSnapshot | null,
+): Record<string, unknown> {
+  const result: Record<string, unknown> = {
     ...metrics.finish(encodeLatency),
     audioDecodeMs: metrics.audioDecodeMs,
     audioMixMs: metrics.audioMixMs,
@@ -803,7 +1145,7 @@ function finishBrowserExportMetrics(metrics, encodeLatency, before, after) {
     output: metrics.output,
   };
   if (before == null || after == null) return result;
-  const counters = [
+  const counters: readonly (readonly [string, string])[] = [
     ["graphNodes", "graphNodes"],
     ["graphPasses", "graphRenderPasses"],
     ["renderPasses", "renderPasses"],
@@ -858,37 +1200,52 @@ function finishBrowserExportMetrics(metrics, encodeLatency, before, after) {
   return result;
 }
 
+type PoolKey =
+  | "textures"
+  | "uploadTextures"
+  | "readbackBuffers"
+  | "uniformBuffers"
+  | "bindGroups";
+
 function appendPoolMetrics(
-  result,
-  input,
-  counterPrefix,
-  highWaterPrefix,
-  before,
-  after,
-) {
+  result: Record<string, unknown>,
+  input: PoolKey,
+  counterPrefix: string,
+  highWaterPrefix: string | null,
+  before: RendererDiagnosticsSnapshot,
+  after: RendererDiagnosticsSnapshot,
+): void {
+  const afterPool = after[input];
+  const beforePool = before[input];
   for (const counter of ["Created", "Reused", "Discarded", "Evicted"]) {
     const key = counter.toLowerCase();
-    if (after[input]?.[key] === undefined) continue;
+    const afterValue = afterPool?.[key];
+    if (afterValue === undefined) continue;
     result[`${counterPrefix}${counter}`] = Math.max(
       0,
-      after[input][key] - (before[input]?.[key] ?? 0),
+      afterValue - (beforePool?.[key] ?? 0),
     );
   }
   if (highWaterPrefix !== null)
-    result[`${highWaterPrefix}HighWaterBytes`] =
-      after[input]?.highWaterBytes ?? 0;
+    result[`${highWaterPrefix}HighWaterBytes`] = afterPool?.highWaterBytes ?? 0;
 }
 
-function rendererDiagnostics(engine) {
+function rendererDiagnostics(
+  engine: { diagnostics?(): string } | null | undefined,
+): RendererDiagnosticsSnapshot | null {
   if (typeof engine?.diagnostics !== "function") return null;
   try {
-    return JSON.parse(engine.diagnostics());
+    return JSON.parse(engine.diagnostics()) as RendererDiagnosticsSnapshot;
   } catch {
     return null;
   }
 }
 
-async function i420VideoFrame(step, timestamp, duration) {
+async function i420VideoFrame(
+  step: ExportReadbackStep,
+  timestamp: number,
+  duration: number,
+): Promise<VideoFrame> {
   if (step.format !== "I420" || step.width % 2 || step.height % 2) {
     throw new Error("wasm export returned an invalid I420 frame");
   }
@@ -928,7 +1285,7 @@ async function i420VideoFrame(step, timestamp, duration) {
  * as
  * `INVALID_INPUT`.
  */
-export function exportFormat(options) {
+export function exportFormat(options: BrowserExportOptions): ExportFormat {
   try {
     return resolveExportFormat({
       container: options.container ?? "mp4",
@@ -959,10 +1316,18 @@ export function exportFormat(options) {
  * codec at the export's size and rate, since a retry would meet the same browser.
  */
 export async function requireVideoEncoder(
-  codec,
-  { width, height, frameRate },
-  rate,
-) {
+  codec: BrowserVideoCodec,
+  {
+    width,
+    height,
+    frameRate,
+  }: {
+    readonly width: number;
+    readonly height: number;
+    readonly frameRate: RationalFrameRate;
+  },
+  rate: VideoRateControl,
+): Promise<VideoTrackEncoding> {
   const encoding = await canEncodeVideoTrack(codec, {
     width,
     height,
@@ -993,16 +1358,20 @@ export async function requireVideoEncoder(
   });
 }
 
-function exportFrameRate(override, settings) {
+function exportFrameRate(
+  override: RationalFrameRate | undefined,
+  settings: ExportDocumentSettings,
+): RationalFrameRate {
   return override
     ? { num: override.num, den: override.den }
     : { num: settings.fpsNum, den: settings.fpsDen };
 }
 
-function abortReason(signal) {
-  return signal.reason ?? new DOMException("Export cancelled", "AbortError");
+function abortReason(signal: AbortSignal): Error {
+  return (signal.reason ??
+    new DOMException("Export cancelled", "AbortError")) as Error;
 }
 
-function throwIfAborted(signal) {
+function throwIfAborted(signal?: AbortSignal): void {
   if (signal?.aborted) throw abortReason(signal);
 }

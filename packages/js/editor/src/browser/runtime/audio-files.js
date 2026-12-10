@@ -42,6 +42,9 @@ function invalidInput(message) {
  * of them (Safari before 26 has no AudioEncoder; Firefox on Linux has no AAC encoder for MOV) is
  * refused before rendering as `INVALID_INPUT`, since a retry would meet the same browser.
  *
+ * @param {number} sampleRate
+ * @param {import("alpha2/rate-control").AudioQualityRequest} audioQuality
+ * @param {{ container?: import("alpha2/containers").ExportContainer, codec?: import("alpha2/containers").ExportAudioCodec }} [options]
  * @returns {Promise<{ codec: "aac" | "opus", sampleRate: number }>}
  */
 export async function chooseAudioCodec(
@@ -166,6 +169,15 @@ function checkedStems(stems) {
  * before `beginExport`. Each stem is the signal of a track or bus, read before the master, in the
  * container it names (`mp4` when it names none). Resolves to the opened stems, in the order asked;
  * a refusal or a failed open discards those already opened.
+ * @param {{
+ *   engine: any,
+ *   stems?: readonly any[],
+ *   sampleRate: number,
+ *   audioQuality: any,
+ *   durationSeconds: number,
+ *   openStemOutput?: any,
+ *   createSink?: (options: any) => any,
+ * }} params
  */
 export async function openStems({
   engine,
