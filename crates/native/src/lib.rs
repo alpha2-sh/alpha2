@@ -54,6 +54,12 @@ mod video_backend;
 mod video_encode;
 mod video_frame;
 mod vt_sei;
+#[cfg(all(target_os = "windows", feature = "hwdevice"))]
+pub use alpha2_ffmpeg_bridge::D3D12FrameLease;
+#[cfg(all(target_os = "macos", feature = "hwdevice"))]
+pub use alpha2_ffmpeg_bridge::VideoToolboxFrameLease;
+#[cfg(all(target_os = "linux", feature = "hwdevice"))]
+pub use alpha2_ffmpeg_bridge::VulkanFrameLease;
 pub use alpha2_ffmpeg_bridge::Yuv420pFrameBuffer;
 pub use alpha2_host_media::encode_watch::{EncodeCallWatch, watch_encode_calls};
 #[cfg(feature = "cpal-host")]
@@ -79,12 +85,12 @@ pub use capabilities::{
     hybrid_encoders_use_hardware, no_video_encoder_message, probe_video_encoders,
     video_encoder_inventory, video_encoders_without_probing,
 };
-pub use convert::packed_frame;
 pub use convert::{
     CodecThreadAllocation, CodecThreadRequest, HARDWARE_DECODER_THREADS, codec_thread_allocation,
     codec_thread_budget, codec_thread_override, configured_codec_thread_override,
     decode_concurrency_ceiling, decode_concurrency_ceiling_for,
 };
+pub use convert::{native_gpu_fault_of, packed_frame};
 pub use decode::{
     DecodeStageTimings, DroppedLayer, NativeAudioDecoder, NativeDecoder, ProbeResult,
     SOURCE_DECODERS, SOURCE_SAMPLE_RATES, allow_every_decoder, alpha_dropped_reason,

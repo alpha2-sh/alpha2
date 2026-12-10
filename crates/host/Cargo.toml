@@ -26,7 +26,6 @@ hwdevice = [
   "alpha2-native/hwdevice",
   "dep:alpha2-native-gpu",
   "alpha2-native-gpu/hwdevice",
-  "dep:alpha2-ffmpeg-bridge",
 ]
 hwdecode = ["hwdevice", "alpha2-native/hwdecode"]
 hwencode = ["hwdevice", "alpha2-native/hwencode"]
@@ -53,7 +52,6 @@ alpha2-model.workspace = true
 alpha2-native = { workspace = true, features = ["timeline"] }
 alpha2-native-gpu = { workspace = true, optional = true }
 alpha2-os.workspace = true
-alpha2-ffmpeg-bridge = { workspace = true, optional = true }
 alpha2-render = { workspace = true, features = ["wgpu-interop"] }
 alpha2-time.workspace = true
 bytes.workspace = true

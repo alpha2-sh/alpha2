@@ -439,7 +439,6 @@ dependencies = [
  "alpha2-engine",
  "alpha2-eval",
  "alpha2-extensions",
- "alpha2-ffmpeg-bridge",
  "alpha2-gpu",
  "alpha2-host-media",
  "alpha2-host-pipeline",

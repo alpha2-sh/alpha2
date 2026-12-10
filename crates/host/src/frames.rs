@@ -7,17 +7,17 @@ use crate::decode::{
 };
 use crate::error_message;
 use alpha2_engine::{Following, FollowingFrame, FrameProvider};
-#[cfg(all(target_os = "windows", feature = "hwdecode"))]
-use alpha2_ffmpeg_bridge::D3D12FrameLease;
-#[cfg(all(target_os = "macos", feature = "hwdecode"))]
-use alpha2_ffmpeg_bridge::VideoToolboxFrameLease;
-#[cfg(all(target_os = "linux", feature = "hwdecode"))]
-use alpha2_ffmpeg_bridge::VulkanFrameLease;
 use alpha2_media::{
     CancelToken, DecodeEvent, DecodeRequest, DecodeRequestKind, DecodedVideoFrame, Decoder,
     PixelFormat, SourceId,
 };
 use alpha2_model::{MediaKind, Project};
+#[cfg(all(target_os = "windows", feature = "hwdecode"))]
+use alpha2_native::D3D12FrameLease;
+#[cfg(all(target_os = "macos", feature = "hwdecode"))]
+use alpha2_native::VideoToolboxFrameLease;
+#[cfg(all(target_os = "linux", feature = "hwdecode"))]
+use alpha2_native::VulkanFrameLease;
 use alpha2_native::{NativeDecoder, NativeVideoFrame};
 #[cfg(all(target_os = "windows", feature = "hwdecode"))]
 use alpha2_native_gpu::{D3D12CopyLease, SharedD3D12Context, SurfaceBudget, SurfaceReservation};

@@ -1,46 +1,28 @@
 use super::*;
 
-#[cfg(feature = "hwdevice")]
-const fn bridge_timeout() -> alpha2_ffmpeg_bridge::BridgeError {
-    alpha2_ffmpeg_bridge::BridgeError::NativeGpu(alpha2_ffmpeg_bridge::NativeGpuFailure {
-        backend: alpha2_ffmpeg_bridge::NativeGpuBackend::Vulkan,
-        operation: "encode copy slot",
-        step: "fence wait",
-        status: 2,
-        fault: Some(alpha2_media::GpuFault::Timeout),
-    })
-}
-
 #[test]
 fn a_gpu_wait_timeout_is_its_own_error_code() {
     assert_eq!(
         HostError::classify(error_message(alpha2_render::RenderError::GpuTimeout)).code,
         "GPU_TIMEOUT"
     );
-    #[cfg(feature = "hwdevice")]
     assert_eq!(
         HostError::classify(format!(
             "native export failed: {}",
-            error_message(bridge_timeout())
+            error_message(alpha2_media::EncodeError::Gpu {
+                fault: alpha2_media::GpuFault::Timeout,
+                message: "Vulkan encode copy slot (fence wait): timed out".to_owned(),
+            })
         ))
         .code,
         "GPU_TIMEOUT"
     );
 }
 
-#[cfg(feature = "hwdevice")]
 #[test]
 fn a_native_gpu_failure_is_classified_by_what_its_status_said() {
     use crate::failure::{ExportPhase, classify_failure, tag_phase};
-    use alpha2_ffmpeg_bridge::{BridgeError, NativeGpuBackend, NativeGpuFailure};
     use alpha2_media::GpuFault;
-    let failure = |backend, status, fault| NativeGpuFailure {
-        backend,
-        operation: "encode copy",
-        step: "queue submit",
-        status,
-        fault,
-    };
     let report = |message: String, phase| {
         let error = HostError::classify(message);
         let class = classify_failure(
@@ -54,43 +36,46 @@ fn a_native_gpu_failure_is_classified_by_what_its_status_said() {
         assert!(!error.message.contains("FFmpeg"), "{}", error.message);
         (error.code, class.code, class.resource)
     };
-    let lost = failure(NativeGpuBackend::Vulkan, -4, Some(GpuFault::DeviceLost));
-    let device_memory = failure(
-        NativeGpuBackend::D3D12,
-        0x8007_000E_u32.cast_signed(),
-        Some(GpuFault::DeviceMemory),
-    );
-    let host_memory = failure(NativeGpuBackend::Vulkan, -1, Some(GpuFault::HostMemory));
-    let timeout = failure(NativeGpuBackend::Metal, 0, Some(GpuFault::Timeout));
-    let unnamed = failure(NativeGpuBackend::Vulkan, -3, None);
-    let encode = |failure: NativeGpuFailure| alpha2_media::EncodeError::Gpu {
-        fault: failure.fault.expect("a fault"),
-        message: failure.to_string(),
+    let encode = |fault: GpuFault, message: &str| alpha2_media::EncodeError::Gpu {
+        fault,
+        message: message.to_owned(),
     };
 
-    assert_eq!(
-        report(
-            error_message(BridgeError::NativeGpu(lost)),
-            ExportPhase::Upload
+    for (fault, message, expected) in [
+        (
+            GpuFault::DeviceLost,
+            "Vulkan encode copy (queue submit): status -4",
+            ("GPU_DEVICE_LOST", "DEVICE_LOST", "gpu"),
         ),
-        ("GPU_DEVICE_LOST", "DEVICE_LOST", "gpu")
-    );
-    for (failure, expected) in [
-        (lost, ("GPU_DEVICE_LOST", "DEVICE_LOST", "gpu")),
-        (device_memory, ("ALPHA2_ERROR", "OUT_OF_MEMORY", "gpu")),
-        (host_memory, ("ALPHA2_ERROR", "ALLOCATION_FAILED", "cpu")),
-        (timeout, ("GPU_TIMEOUT", "GPU_TIMEOUT", "gpu")),
+        (
+            GpuFault::DeviceMemory,
+            "D3D12 encode copy (queue submit): out of device memory",
+            ("ALPHA2_ERROR", "OUT_OF_MEMORY", "gpu"),
+        ),
+        (
+            GpuFault::HostMemory,
+            "Vulkan encode copy (queue submit): out of host memory",
+            ("ALPHA2_ERROR", "ALLOCATION_FAILED", "cpu"),
+        ),
+        (
+            GpuFault::Timeout,
+            "Metal encode copy (queue submit): timed out",
+            ("GPU_TIMEOUT", "GPU_TIMEOUT", "gpu"),
+        ),
     ] {
         let message = tag_phase(
             ExportPhase::Encode,
             Some(3),
-            format!("native encode failed: {}", error_message(encode(failure))),
+            format!(
+                "native encode failed: {}",
+                error_message(encode(fault, message))
+            ),
         );
-        assert_eq!(report(message, ExportPhase::Encode), expected, "{failure}");
+        assert_eq!(report(message, ExportPhase::Encode), expected, "{fault:?}");
     }
     let decode = alpha2_media::DecodeError::Gpu {
         fault: GpuFault::DeviceMemory,
-        message: device_memory.to_string(),
+        message: "D3D12 decode copy (queue submit): out of device memory".to_owned(),
     };
     assert_eq!(
         report(error_message(decode), ExportPhase::Decode),
@@ -111,7 +96,9 @@ fn a_native_gpu_failure_is_classified_by_what_its_status_said() {
     );
     assert_eq!(
         report(
-            error_message(BridgeError::NativeGpu(unnamed)),
+            error_message(alpha2_media::DecodeError::Adapter(
+                "Vulkan encode copy (queue submit): status -3".to_owned(),
+            )),
             ExportPhase::Upload
         ),
         ("ALPHA2_ERROR", "UNKNOWN", "unknown")
@@ -290,9 +277,12 @@ fn gpu_timeouts_survive_the_production_error_conversion_and_context() {
         assert_eq!(error.code, "GPU_TIMEOUT");
         assert!(error.message.contains(alpha2_render::GPU_TIMEOUT_MESSAGE));
     }
-    #[cfg(feature = "hwdevice")]
     assert_eq!(
-        HostError::classify(error_message(bridge_timeout())).code,
+        HostError::classify(error_message(alpha2_media::EncodeError::Gpu {
+            fault: alpha2_media::GpuFault::Timeout,
+            message: "Vulkan encode copy slot (fence wait): timed out".to_owned(),
+        }))
+        .code,
         "GPU_TIMEOUT"
     );
     assert_eq!(

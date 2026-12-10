@@ -2402,27 +2402,8 @@ fn write_stdout(value: &Value) -> Result<(), HostError> {
     stdout.flush().map_err(HostError::io)
 }
 
-enum GpuCall {
-    Fault(alpha2_media::GpuFault),
-    /// A native interop helper's call whose status names no fault.
-    #[cfg_attr(not(feature = "hwdevice"), allow(dead_code))]
-    Failed,
-}
-
-fn gpu_call(error: &(dyn std::error::Error + 'static)) -> Option<GpuCall> {
-    #[cfg(feature = "hwdevice")]
-    {
-        let mut cause = Some(error);
-        while let Some(current) = cause {
-            if let Some(alpha2_ffmpeg_bridge::BridgeError::NativeGpu(failure)) =
-                current.downcast_ref::<alpha2_ffmpeg_bridge::BridgeError>()
-            {
-                return Some(failure.fault.map_or(GpuCall::Failed, GpuCall::Fault));
-            }
-            cause = current.source();
-        }
-    }
-    alpha2_engine::gpu_fault_of(error).map(GpuCall::Fault)
+fn gpu_fault(error: &(dyn std::error::Error + 'static)) -> Option<alpha2_media::GpuFault> {
+    alpha2_native::native_gpu_fault_of(error).or_else(|| alpha2_engine::gpu_fault_of(error))
 }
 
 /// Tags `error`'s text with the protocol code its type decides ([`alpha2_engine::ErrorCode`], an
@@ -2439,24 +2420,24 @@ fn error_message(error: impl std::error::Error + 'static) -> String {
         }
         cause = current.source();
     }
-    match gpu_call(&error) {
-        Some(GpuCall::Fault(GpuFault::Timeout)) => {
+    match gpu_fault(&error) {
+        Some(GpuFault::Timeout) => {
             return format!("{}{}", protocol::gpu_timeout_tag(), error);
         }
-        Some(GpuCall::Fault(GpuFault::DeviceLost)) => {
+        Some(GpuFault::DeviceLost) => {
             return protocol::code_tag("GPU_DEVICE_LOST", error.to_string());
         }
-        Some(GpuCall::Fault(GpuFault::DeviceHung)) => {
+        Some(GpuFault::DeviceHung) => {
             return protocol::code_tag("GPU_DEVICE_HUNG", error.to_string());
         }
         // Exhausted memory has no protocol code; the failure class carries it.
-        Some(GpuCall::Fault(GpuFault::DeviceMemory)) => {
+        Some(GpuFault::DeviceMemory) => {
             return failure::evidence_tag(
                 "OUT_OF_MEMORY",
                 protocol::code_tag("ALPHA2_ERROR", error.to_string()),
             );
         }
-        Some(GpuCall::Fault(GpuFault::HostMemory)) => {
+        Some(GpuFault::HostMemory) => {
             return failure::evidence_tag(
                 "ALLOCATION_FAILED",
                 protocol::code_tag("ALPHA2_ERROR", error.to_string()),

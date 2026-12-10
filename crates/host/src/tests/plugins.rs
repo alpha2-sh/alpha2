@@ -969,23 +969,20 @@ fn a_request_fills_resource_slots_only_where_the_operator_allows() {
         dir.display(),
         models.display()
     );
+    let both = ["model", "extra/a.txt"];
     let answers = run_with_flags(
         &flags,
         &[
             (
                 "wasm",
-                request(
-                    "wasm",
-                    json!({ "supplied": filled }),
-                    &["model", "extra/a.txt"],
-                ),
+                request("wasm", json!({ "supplied": filled }), &both),
             ),
             (
                 "native",
                 request(
                     "native",
                     json!({ "supplied": filled, "allow_native": true }),
-                    &["model", "extra/a.txt"],
+                    &both,
                 ),
             ),
             ("missing", request("missing", json!({}), &[])),
