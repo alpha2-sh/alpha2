@@ -307,6 +307,7 @@ impl ProcessTransport {
             (channel_ends(channel, &mut child), child.stderr.take())
         else {
             let _ = alpha2_os::kill_process_tree(&mut child);
+            let _ = child.wait();
             return Err(failed("the plugin worker has no pipes".to_owned()));
         };
         let log = Arc::new(Mutex::new(LogBudget::default()));
@@ -665,6 +666,11 @@ impl ProcessTransport {
         }
     }
 
+    #[cfg(test)]
+    pub(super) fn pid(&self) -> Option<u32> {
+        self.shared.lock().child.as_ref().map(Child::id)
+    }
+
     /// Asks the worker to end and leaves it to a reaper thread, which kills it past a grace.
     fn finish(&mut self) {
         let Some(mut input) = self.input.take() else {
@@ -678,14 +684,42 @@ impl ProcessTransport {
             (watch.child.take(), watch.job.take(), watch.killed.is_some())
         };
         self.shared.wake.notify_all();
-        let Some(mut child) = child else {
+        let Some(child) = child else {
             return;
         };
-        let reaped = std::thread::Builder::new()
-            .name("alpha2-plugin-reap".to_owned())
-            .spawn(move || reap(&mut child, job, !killed));
-        if let Err(error) = reaped {
-            alpha2_os::diagnostic!("plugin: the worker's reaper did not start: {error}");
+        spawn_reaper(child, job, !killed, |run| {
+            std::thread::Builder::new()
+                .name("alpha2-plugin-reap".to_owned())
+                .spawn(run)
+                .map(|_| ())
+        });
+    }
+}
+
+pub(super) fn spawn_reaper(
+    child: Child,
+    job: Option<alpha2_os::KillOnCloseJob>,
+    report: bool,
+    spawn: impl FnOnce(Box<dyn FnOnce() + Send>) -> std::io::Result<()>,
+) {
+    let target = Arc::new(Mutex::new(Some((child, job))));
+    let thread_target = Arc::clone(&target);
+    let reaped = spawn(Box::new(move || {
+        if let Some((mut child, job)) = thread_target
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+        {
+            reap(&mut child, job, report);
+        }
+    }));
+    if let Err(error) = reaped {
+        alpha2_os::diagnostic!("plugin: the worker's reaper did not start: {error}");
+        if let Some((mut child, _job)) =
+            target.lock().unwrap_or_else(PoisonError::into_inner).take()
+        {
+            let _ = alpha2_os::kill_process_tree(&mut child);
+            let _ = child.wait();
         }
     }
 }

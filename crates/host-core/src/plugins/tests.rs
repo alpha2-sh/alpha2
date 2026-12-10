@@ -1506,3 +1506,469 @@ fn a_read_failure_ends_the_call_whatever_the_plugin_returns() {
         );
     }
 }
+
+fn sleb128(mut value: i64, out: &mut Vec<u8>) {
+    loop {
+        let byte = u8::try_from(value & 0x7f).expect("seven bits");
+        value >>= 7;
+        let done = (value == 0 && (byte & 0x40) == 0) || (value == -1 && (byte & 0x40) != 0);
+        if done {
+            out.push(byte);
+            return;
+        }
+        out.push(byte | 0x80);
+    }
+}
+
+fn hostcall_module(describe: &[u8], pass: &[u8]) -> Vec<u8> {
+    const I32: u8 = 0x7f;
+    const I64: u8 = 0x7e;
+    let signatures: [(&[u8], &[u8]); 8] = [
+        (&[], &[I32]),
+        (&[I32, I32], &[I32]),
+        (&[I32, I32, I32], &[]),
+        (&[], &[I64]),
+        (&[I64, I32, I32, I32, I32, I32], &[I32]),
+        (&[I64, I64, I32, I32, I32, I32, I32], &[I32]),
+        (&[I32, I32], &[I64]),
+        (&[I32, I32, I32, I32], &[I32]),
+    ];
+    let mut types = vec![u8::try_from(signatures.len()).expect("few")];
+    for (params, results) in signatures {
+        types.push(0x60);
+        types.push(u8::try_from(params.len()).expect("few"));
+        types.extend_from_slice(params);
+        types.push(u8::try_from(results.len()).expect("few"));
+        types.extend_from_slice(results);
+    }
+    let host_imports: [(&str, u8); 3] = [("emit", 1), ("resource_size", 6), ("resource_read", 7)];
+    let mut imports = vec![u8::try_from(host_imports.len()).expect("few")];
+    for (name, ty) in host_imports {
+        imports.push(6);
+        imports.extend_from_slice(b"alpha2");
+        imports.push(u8::try_from(name.len()).expect("short"));
+        imports.extend_from_slice(name.as_bytes());
+        imports.push(0x00);
+        imports.push(ty);
+    }
+    let functions: [(&str, u8, &[u8]); 9] = [
+        ("alpha2_abi", 0, &[0x41, 0x01]),
+        ("alpha2_alloc", 1, &[0x41, 0x80, 0x08]),
+        ("alpha2_free", 2, &[]),
+        ("alpha2_describe", 3, describe),
+        ("alpha2_begin", 1, &[0x41, 0x00]),
+        ("alpha2_pass", 1, pass),
+        ("alpha2_video", 4, &[0x41, 0x00]),
+        ("alpha2_audio", 5, &[0x41, 0x00]),
+        ("alpha2_end", 0, &[0x41, 0x00]),
+    ];
+    let mut declared = vec![9];
+    let mut exports = vec![10, 6];
+    exports.extend_from_slice(b"memory");
+    exports.extend_from_slice(&[0x02, 0x00]);
+    let mut code = vec![9];
+    for (index, (name, ty, body)) in functions.iter().enumerate() {
+        declared.push(*ty);
+        exports.push(u8::try_from(name.len()).expect("short"));
+        exports.extend_from_slice(name.as_bytes());
+        exports.extend_from_slice(&[0x00, u8::try_from(index + host_imports.len()).expect("few")]);
+        leb128((body.len() + 2) as u64, &mut code);
+        code.push(0x00);
+        code.extend_from_slice(body);
+        code.push(0x0b);
+    }
+    module(&[
+        section(1, &types),
+        section(2, &imports),
+        section(3, &declared),
+        section(5, &[0x01, 0x00, 0x01]),
+        section(7, &exports),
+        section(10, &code),
+    ])
+}
+
+#[test]
+fn wasm_huge_len_hostcalls_and_describe_fail_cleanly_without_allocating() {
+    const HUGE_LEN: i64 = 100 << 20;
+
+    let mut emit_body = vec![0x41, 0x00, 0x41];
+    sleb128(HUGE_LEN, &mut emit_body);
+    emit_body.extend_from_slice(&[0x10, 0x00]);
+    let mut emit_transport =
+        instantiated(&hostcall_module(&[0x42, 0x00], &emit_body), 64 << 20).expect("loads");
+    let emit_err = emit_transport.pass(0, 0).expect_err("refused");
+    assert_eq!(emit_err.code, Some("INVALID_EMIT"), "{emit_err:?}");
+    assert!(
+        emit_err.message.contains("outside the module's memory"),
+        "{emit_err:?}"
+    );
+
+    let mut size_body = vec![0x41, 0x00, 0x41];
+    sleb128(HUGE_LEN, &mut size_body);
+    size_body.extend_from_slice(&[0x10, 0x01, 0x42, 0x7f, 0x52]);
+    let mut size_transport =
+        instantiated(&hostcall_module(&[0x42, 0x00], &size_body), 64 << 20).expect("loads");
+    assert_eq!(size_transport.pass(0, 0).expect("returns -1"), Vec::new());
+
+    let mut read_body = vec![0x41, 0x00, 0x41];
+    sleb128(HUGE_LEN, &mut read_body);
+    read_body.extend_from_slice(&[0x41, 0x00, 0x41, 0x10, 0x10, 0x02, 0x41, 0x01, 0x47]);
+    let read_bytes = hostcall_module(&[0x42, 0x00], &read_body);
+    let mut empty_read = instantiated(&read_bytes, 64 << 20).expect("loads");
+    assert_eq!(empty_read.pass(0, 0).expect("returns 1"), Vec::new());
+
+    let dir = scratch("wasm-huge-read");
+    let file = dir.join("r.bin");
+    std::fs::write(&file, b"ok").expect("write");
+    let mut set = resources::ResourceSet::default();
+    set.add_pinned(
+        "r",
+        resources::PinnedFile {
+            path: file,
+            sha256: sha256_hex(b"ok"),
+            bytes: 2,
+            local: true,
+        },
+    );
+    let reader = resources::ResourceReader::new(set, CancelToken::default());
+    assert_eq!(reader.max_name_len(), 1);
+    let mut populated_read = wasm::WasmTransport::new(
+        "test",
+        &read_bytes,
+        &sha256_hex(&read_bytes),
+        reader,
+        Vec::new(),
+        &Policy {
+            memory_bytes: 64 << 20,
+            ..Policy::default()
+        },
+        CancelToken::default(),
+    )
+    .expect("loads");
+    assert_eq!(populated_read.pass(0, 0).expect("returns 1"), Vec::new());
+    std::fs::remove_dir_all(&dir).expect("cleanup");
+
+    let mut describe_body = vec![0x42];
+    sleb128(((100_u64 << 20) << 32).cast_signed(), &mut describe_body);
+    let mut describe_transport =
+        instantiated(&hostcall_module(&describe_body, &[0x41, 0x00]), 64 << 20).expect("loads");
+    let describe_err = describe_transport.describe().expect_err("oversized");
+    assert_eq!(describe_err.code, codes::LOAD_FAILED, "{describe_err:?}");
+}
+
+#[test]
+fn four_threads_compile_distinct_wasm_modules_concurrently() {
+    let modules: Vec<Vec<u8>> = (0..4_i64)
+        .map(|id| {
+            let mut pass = vec![0x41];
+            sleb128(id, &mut pass);
+            pass.extend_from_slice(&[0x1a, 0x41, 0x00]);
+            abi_module(&pass, &[0x41, 0x00])
+        })
+        .collect();
+    let mut shared_pass = vec![0x41];
+    sleb128(99, &mut shared_pass);
+    shared_pass.extend_from_slice(&[0x1a, 0x41, 0x00]);
+    let shared_module = abi_module(&shared_pass, &[0x41, 0x00]);
+    let barrier = std::sync::Barrier::new(4);
+    std::thread::scope(|scope| {
+        for bytes in &modules {
+            let shared_module = &shared_module;
+            let barrier = &barrier;
+            scope.spawn(move || {
+                barrier.wait();
+                let mut distinct = instantiated(bytes, 64 << 20).expect("distinct compiles");
+                assert_eq!(distinct.pass(0, 0).expect("runs"), Vec::new());
+                barrier.wait();
+                let mut raced = instantiated(shared_module, 64 << 20).expect("shared compiles");
+                assert_eq!(raced.pass(0, 0).expect("runs"), Vec::new());
+            });
+        }
+    });
+}
+
+#[expect(
+    unsafe_code,
+    reason = "invokes C-ABI HostV1 callbacks from worker threads"
+)]
+fn dispatch_concurrent_host_callbacks(
+    host: &alpha2_plugin_abi::HostV1,
+    batch: &[u8],
+    entries: &[(String, Vec<u8>)],
+) {
+    use std::sync::Barrier;
+
+    struct SyncHost(*const alpha2_plugin_abi::HostV1);
+    // SAFETY: `HostV1` points to a heap-boxed `Mutex<State>` that outlives the scoped threads.
+    unsafe impl Send for SyncHost {}
+    // SAFETY: `HostV1` callbacks synchronize access to `State` through its `Mutex`.
+    unsafe impl Sync for SyncHost {}
+
+    let host = SyncHost(host);
+    let start = Barrier::new(4);
+    let loaded_all = Barrier::new(4);
+    std::thread::scope(|scope| {
+        for tid in 0..4_usize {
+            let host = &host;
+            let start = &start;
+            let loaded_all = &loaded_all;
+            scope.spawn(move || {
+                let message = format!("worker-{tid}");
+                let mut pinned_slices = Vec::new();
+                start.wait();
+                for step in 0..50_usize {
+                    // SAFETY: `host.0` points to the live `HostV1` table owned by the instance.
+                    let table = unsafe { &*host.0 };
+                    // SAFETY: `message` is valid for reads of `message.len()` bytes.
+                    unsafe { (table.log)(table.context, 0, message.as_ptr(), message.len()) };
+                    // SAFETY: `batch` is valid for reads of `batch.len()` bytes.
+                    let status =
+                        unsafe { (table.emit)(table.context, batch.as_ptr(), batch.len()) };
+                    assert_eq!(status, status::OK);
+                    if step < entries.len() {
+                        let (name, expected) = &entries[(step + tid * 6) % entries.len()];
+                        let mut len = 0_usize;
+                        // SAFETY: `name` is valid for reads and `len` is writable.
+                        let ptr = unsafe {
+                            (table.resource)(table.context, name.as_ptr(), name.len(), &raw mut len)
+                        };
+                        assert!(!ptr.is_null());
+                        assert_eq!(len, expected.len());
+                        pinned_slices.push((ptr, len, expected.as_slice()));
+                    }
+                }
+                loaded_all.wait();
+                for (ptr, len, expected) in pinned_slices {
+                    // SAFETY: cached `Box<[u8]>` outlives the instance and stays address-stable.
+                    let bytes = unsafe { std::slice::from_raw_parts(ptr, len) };
+                    assert_eq!(bytes, expected);
+                }
+            });
+        }
+    });
+}
+
+#[test]
+fn native_host_callbacks_are_safe_across_concurrent_threads() {
+    use std::sync::{Arc, Mutex, PoisonError};
+
+    struct CountingForward(Arc<Mutex<(usize, usize)>>);
+    impl native::Forward for CountingForward {
+        fn records(&mut self, _batch: &[u8]) {
+            self.0.lock().unwrap_or_else(PoisonError::into_inner).0 += 1;
+        }
+        fn refused(&mut self, _reason: &str) {}
+        fn log(&mut self, _level: u32, _message: &[u8]) {
+            self.0.lock().unwrap_or_else(PoisonError::into_inner).1 += 1;
+        }
+    }
+
+    let dir = scratch("native-concurrent");
+    let mut entries = Vec::new();
+    let mut set = resources::ResourceSet::default();
+    for idx in 0..24_usize {
+        let name = format!("res-{idx:02}");
+        let body = format!("payload-{idx:02}-{}", "x".repeat(idx + 8)).into_bytes();
+        let path = dir.join(&name);
+        std::fs::write(&path, &body).expect("write");
+        set.add_pinned(
+            &name,
+            resources::PinnedFile {
+                path,
+                sha256: sha256_hex(&body),
+                bytes: body.len() as u64,
+                local: true,
+            },
+        );
+        entries.push((name, body));
+    }
+
+    let mut batch = Vec::new();
+    alpha2_plugin_abi::records::encode(
+        &Record::Interval {
+            output: 0,
+            start: 0,
+            end: 1,
+            label: None,
+            score: None,
+        },
+        &mut batch,
+    );
+
+    let lib_path = &built().native[0];
+    let lib_sha = sha256_hex(&std::fs::read(lib_path).expect("native lib"));
+    let caps = vec![OutputCap {
+        name: "quiet".to_owned(),
+        items: 1000,
+    }];
+
+    for use_forward in [false, true] {
+        let counts = Arc::new(Mutex::new((0_usize, 0_usize)));
+        let forward: Option<Box<dyn native::Forward>> =
+            use_forward.then(|| Box::new(CountingForward(Arc::clone(&counts))) as _);
+        let instance = native::NativeInstance::new(
+            &lib_sha,
+            || Ok(lib_path.clone()),
+            resources::ResourceReader::new(set.clone(), CancelToken::default()),
+            caps.clone(),
+            forward,
+        )
+        .expect("native instance");
+        dispatch_concurrent_host_callbacks(instance.host_table(), &batch, &entries);
+        if use_forward {
+            assert_eq!(
+                *counts.lock().unwrap_or_else(PoisonError::into_inner),
+                (200, 200)
+            );
+        } else {
+            assert_eq!(
+                instance
+                    .state()
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .collected
+                    .records
+                    .len(),
+                200
+            );
+        }
+    }
+    std::fs::remove_dir_all(&dir).expect("cleanup");
+}
+
+#[test]
+#[ignore = "helper child for process reaping test"]
+fn sleep_for_reap_test() {
+    use std::io::Write as _;
+    if let Some(pid_file) = std::env::var_os("ALPHA2_TEST_REAP_BAD_HELLO") {
+        std::fs::write(pid_file, std::process::id().to_string()).expect("pid");
+        let mut out = alpha2_os::claim_stdout().expect("stdout");
+        out.write_all(&wire::MAGIC).expect("magic");
+        let hello = json!({ "wire": wire::WIRE_VERSION + 1, "host_core": "0.0.0" });
+        wire::write_frame(
+            &mut out,
+            wire::child::HELLO,
+            &[hello.to_string().as_bytes()],
+        )
+        .expect("hello");
+        std::thread::sleep(Duration::from_secs(30));
+    } else if std::env::var_os("ALPHA2_TEST_REAP_HELPER").is_some() {
+        std::thread::sleep(Duration::from_secs(30));
+    }
+}
+
+#[cfg(unix)]
+#[expect(unsafe_code, reason = "checks whether a child PID is reaped")]
+fn is_reaped(pid: u32) -> bool {
+    let pid = i32::try_from(pid).expect("pid");
+    // SAFETY: `kill(pid, 0)` checks process table existence without delivering a signal.
+    let rc = unsafe { libc::kill(pid, 0) };
+    rc == -1 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+}
+
+#[cfg(not(unix))]
+fn is_reaped(_pid: u32) -> bool {
+    true
+}
+
+fn wait_until_reaped(pid: u32, wait: Duration) -> bool {
+    let started = std::time::Instant::now();
+    while started.elapsed() < wait {
+        if is_reaped(pid) {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    is_reaped(pid)
+}
+
+#[test]
+fn process_transport_teardown_and_reaper_error_leave_zero_zombies() {
+    let mut cmd = Command::new(std::env::current_exe().expect("test binary"));
+    cmd.args([
+        "--exact",
+        "plugins::tests::sleep_for_reap_test",
+        "--ignored",
+        "--nocapture",
+        "--test-threads=1",
+    ])
+    .env("ALPHA2_TEST_REAP_HELPER", "1")
+    .stdin(std::process::Stdio::null())
+    .stdout(std::process::Stdio::null())
+    .stderr(std::process::Stdio::null());
+    alpha2_os::own_process_tree(&mut cmd);
+    let child = cmd.spawn().expect("helper child");
+    let pid = child.id();
+    process::spawn_reaper(child, None, false, |_| {
+        Err(std::io::Error::other("simulated thread exhaustion"))
+    });
+    assert!(
+        is_reaped(pid),
+        "child {pid} was not reaped inline on reaper spawn failure"
+    );
+
+    let worker_cmd = WorkerCommand {
+        program: std::env::current_exe().expect("test binary"),
+        args: [
+            "--exact",
+            "plugins::process_tests::run_as_worker",
+            "--ignored",
+            "--nocapture",
+            "--test-threads=1",
+        ]
+        .map(Into::into)
+        .to_vec(),
+        envs: vec![("ALPHA2_TEST_PLUGIN_WORKER".into(), "1".into())],
+        frames: FramePath::Shared,
+    };
+    let transport = process::ProcessTransport::spawn(
+        &worker_cmd,
+        &CancelToken::default(),
+        Duration::from_secs(10),
+    )
+    .expect("worker spawns");
+    let worker_pid = transport.pid().expect("worker pid");
+    drop(transport);
+    assert!(
+        wait_until_reaped(worker_pid, Duration::from_secs(5)),
+        "worker {worker_pid} remained alive or zombie after drop"
+    );
+
+    let dir = scratch("reap-bad-hello");
+    let pid_file = dir.join("pid");
+    let bad_cmd = WorkerCommand {
+        program: std::env::current_exe().expect("test binary"),
+        args: [
+            "--exact",
+            "plugins::tests::sleep_for_reap_test",
+            "--ignored",
+            "--nocapture",
+            "--test-threads=1",
+        ]
+        .map(Into::into)
+        .to_vec(),
+        envs: vec![(
+            "ALPHA2_TEST_REAP_BAD_HELLO".into(),
+            pid_file.clone().into_os_string(),
+        )],
+        frames: FramePath::Shared,
+    };
+    let err = process::ProcessTransport::spawn(
+        &bad_cmd,
+        &CancelToken::default(),
+        Duration::from_secs(10),
+    )
+    .err()
+    .expect("bad hello fails");
+    assert_eq!(err.code, codes::LOAD_FAILED, "{err:?}");
+    let bad_pid: u32 = std::fs::read_to_string(&pid_file)
+        .expect("pid file")
+        .trim()
+        .parse()
+        .expect("pid");
+    assert!(
+        wait_until_reaped(bad_pid, Duration::from_secs(5)),
+        "failed worker {bad_pid} remained alive or zombie"
+    );
+    std::fs::remove_dir_all(&dir).expect("cleanup");
+}

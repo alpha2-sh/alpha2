@@ -5,7 +5,6 @@
 
 #![allow(unsafe_code)]
 
-use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::mem::{offset_of, size_of};
@@ -24,7 +23,7 @@ use super::{
 };
 
 /// Where an instance's taken emits, refusals and logs go when another process checks them again.
-pub(super) trait Forward {
+pub(super) trait Forward: Send {
     /// A batch the instance took.
     fn records(&mut self, batch: &[u8]);
     /// Why the instance refused an emit of the running call.
@@ -51,7 +50,7 @@ pub(super) struct NativeInstance {
     table: PluginV1,
     instance: *mut c_void,
     // Boxed so the context pointer in the host table stays put; dropped after the instance.
-    host: Box<(HostV1, RefCell<State>)>,
+    host: Box<(HostV1, Mutex<State>)>,
 }
 
 /// Runs a native plugin in this process.
@@ -108,22 +107,23 @@ pub(super) struct AudioBlock {
 }
 
 /// # Safety
-/// `context` is the `RefCell<State>` [`NativeInstance::new`] put in the host table.
-unsafe fn state<'a>(context: *mut c_void) -> &'a RefCell<State> {
+/// `context` is the `Mutex<State>` [`NativeInstance::new`] put in the host table.
+unsafe fn state<'a>(context: *mut c_void) -> &'a Mutex<State> {
     // SAFETY: as documented; the box outlives every call.
-    unsafe { &*context.cast::<RefCell<State>>() }
+    unsafe { &*context.cast::<Mutex<State>>() }
 }
 
 unsafe extern "C" fn emit(context: *mut c_void, records: *const u8, len: usize) -> i32 {
     // SAFETY: the ABI's rules for the context and the records, borrowed for the call.
     let (state, batch) = unsafe { (state(context), borrowed(records, len)) };
     guarded(alpha2_plugin_abi::status::FAILED, || {
+        let mut state = state.lock().unwrap_or_else(PoisonError::into_inner);
         let State {
             collected,
             caps,
             forward,
             ..
-        } = &mut *state.borrow_mut();
+        } = &mut *state;
         let refused_before = collected.refusal.is_some();
         let status = collected.emit(batch, caps);
         if let Some(forward) = forward {
@@ -147,7 +147,7 @@ unsafe extern "C" fn resource(
     // SAFETY: the ABI's rules for the context and the name, borrowed for the call.
     let (state, name) = unsafe { (state(context), borrowed(name, name_len)) };
     guarded(std::ptr::null(), || {
-        let mut state = state.borrow_mut();
+        let mut state = state.lock().unwrap_or_else(PoisonError::into_inner);
         match std::str::from_utf8(name)
             .ok()
             .and_then(|name| state.reader.bytes(name))
@@ -172,7 +172,7 @@ unsafe extern "C" fn resource_path(
     // SAFETY: the ABI's rules for the context and the name, borrowed for the call.
     let (state, name) = unsafe { (state(context), borrowed(name, name_len)) };
     guarded(std::ptr::null(), || {
-        let mut state = state.borrow_mut();
+        let mut state = state.lock().unwrap_or_else(PoisonError::into_inner);
         match std::str::from_utf8(name)
             .ok()
             .and_then(|name| state.reader.path(name))
@@ -198,7 +198,11 @@ unsafe extern "C" fn fail(context: *mut c_void, message: *const u8, len: usize) 
         )
     };
     guarded((), || {
-        state.borrow_mut().collected.failure = Some(bounded_text(message, MAX_FAIL_BYTES));
+        state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .collected
+            .failure = Some(bounded_text(message, MAX_FAIL_BYTES));
     });
 }
 
@@ -212,7 +216,8 @@ unsafe extern "C" fn log(context: *mut c_void, level: u32, message: *const u8, l
         )
     };
     guarded((), || {
-        let State { log, forward, .. } = &mut *state.borrow_mut();
+        let mut state = state.lock().unwrap_or_else(PoisonError::into_inner);
+        let State { log, forward, .. } = &mut *state;
         match forward {
             Some(forward) => forward.log(level, &message[..message.len().min(MAX_LOG_BYTES)]),
             None => log.log(message),
@@ -306,7 +311,7 @@ impl NativeInstance {
                 log,
                 resource_path,
             },
-            RefCell::new(State {
+            Mutex::new(State {
                 collected: Collected::default(),
                 caps,
                 reader,
@@ -327,12 +332,17 @@ impl NativeInstance {
         })
     }
 
-    pub(super) fn state(&self) -> &RefCell<State> {
+    pub(super) fn state(&self) -> &Mutex<State> {
         &self.host.1
     }
 
+    #[cfg(test)]
+    pub(super) fn host_table(&self) -> &HostV1 {
+        &self.host.0
+    }
+
     fn start_call(&self) {
-        let mut state = self.host.1.borrow_mut();
+        let mut state = self.host.1.lock().unwrap_or_else(PoisonError::into_inner);
         state.reader.start_call(None);
         state.collected = Collected::default();
     }
@@ -413,7 +423,11 @@ impl NativeTransport {
     }
 
     fn outcome(&self, status: i32) -> Call {
-        let mut state = self.0.state().borrow_mut();
+        let mut state = self
+            .0
+            .state()
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         if let Some(failure) = state.reader.take_failure() {
             state.collected = Collected::default();
             return Err(failure.into_call_error());
@@ -464,7 +478,12 @@ impl Transport for NativeTransport {
     }
 
     fn supplied(&self) -> Vec<SuppliedFile> {
-        self.0.state().borrow().reader.supplied()
+        self.0
+            .state()
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .reader
+            .supplied()
     }
 }
 

@@ -1,10 +1,9 @@
 //! The worker process that runs one native plugin for its host.
 
-use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::fs::File;
 use std::io::{BufReader, BufWriter, Write};
-use std::rc::Rc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use alpha2_media::CancelToken;
 use alpha2_os::MappedRegion;
@@ -18,7 +17,7 @@ use super::{OutputCap, PluginError, codes, sha256_hex};
 const BROKEN_WIRE_EXIT: u8 = 3;
 const VIDEO_SHARED_BYTES: usize = 36;
 
-type Writer = Rc<RefCell<BufWriter<File>>>;
+type Writer = Arc<Mutex<BufWriter<File>>>;
 
 #[cfg(unix)]
 type Input = alpha2_os::DescriptorReader;
@@ -27,7 +26,8 @@ type Input = File;
 
 /// Writes a frame, or ends the process when the host is gone.
 fn send(writer: &Writer, tag: u8, parts: &[&[u8]]) {
-    if wire::write_frame(&mut *writer.borrow_mut(), tag, parts).is_err() {
+    let mut out = writer.lock().unwrap_or_else(PoisonError::into_inner);
+    if wire::write_frame(&mut *out, tag, parts).is_err() {
         alpha2_os::exit_without_handlers(BROKEN_WIRE_EXIT);
     }
 }
@@ -71,9 +71,9 @@ pub fn main() -> ! {
     let _ = alpha2_os::watch_parent();
     alpha2_os::disable_crash_dumps();
     alpha2_os::prefer_out_of_memory_kill();
-    let writer: Writer = Rc::new(RefCell::new(BufWriter::new(output)));
+    let writer: Writer = Arc::new(Mutex::new(BufWriter::new(output)));
     {
-        let mut out = writer.borrow_mut();
+        let mut out = writer.lock().unwrap_or_else(PoisonError::into_inner);
         let hello = serde_json::to_vec(&Hello {
             wire: wire::WIRE_VERSION,
             host_core: env!("CARGO_PKG_VERSION").to_owned(),
@@ -246,7 +246,7 @@ fn load(payload: &[u8], writer: &Writer) -> Result<NativeInstance, PluginError> 
         || Ok(load.library.clone()),
         ResourceReader::new(load.resources, CancelToken::default()),
         caps,
-        Some(Box::new(WireForward(Rc::clone(writer)))),
+        Some(Box::new(WireForward(Arc::clone(writer)))),
     )
 }
 
@@ -309,7 +309,10 @@ fn finish_call(
     status: i32,
 ) {
     let (read, failure, fail) = {
-        let mut state = plugin.state().borrow_mut();
+        let mut state = plugin
+            .state()
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         let read = state
             .reader
             .supplied()

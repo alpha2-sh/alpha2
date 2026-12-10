@@ -489,22 +489,25 @@ impl ResourceSet {
 /// read and latching the first failure for the call it happened in.
 pub(super) struct ResourceReader {
     set: ResourceSet,
+    max_name_len: usize,
     cancel: CancelToken,
     /// When the running call must have returned, and the deadline it was given.
     ends: Option<(Instant, Duration)>,
     /// Supplied files read, by name: SHA-256 and length.
     read: BTreeMap<String, (String, u64)>,
     /// Bytes handed to a native plugin, kept until the instance is destroyed.
-    kept: HashMap<String, Vec<u8>>,
+    kept: HashMap<String, Box<[u8]>>,
     /// Paths handed to a native plugin, by name, kept until the instance is destroyed.
-    paths: HashMap<String, String>,
+    paths: HashMap<String, Box<str>>,
     failure: Option<PluginError>,
 }
 
 impl ResourceReader {
     pub(super) fn new(set: ResourceSet, cancel: CancelToken) -> Self {
+        let max_name_len = set.entries.keys().map(String::len).max().unwrap_or(0);
         Self {
             set,
+            max_name_len,
             cancel,
             ends: None,
             read: BTreeMap::new(),
@@ -512,6 +515,10 @@ impl ResourceReader {
             paths: HashMap::new(),
             failure: None,
         }
+    }
+
+    pub(super) const fn max_name_len(&self) -> usize {
+        self.max_name_len
     }
 
     /// Starts a call that must return by `ends`, if it has a deadline.
@@ -714,9 +721,9 @@ impl ResourceReader {
                 self.latch(error);
                 return None;
             }
-            self.kept.insert(name.to_owned(), bytes);
+            self.kept.insert(name.to_owned(), bytes.into_boxed_slice());
         }
-        self.kept.get(name).map(Vec::as_slice)
+        self.kept.get(name).map(Box::as_ref)
     }
 
     /// The path of the supplied file, filled directory slot or directory under one named `name`,
@@ -726,17 +733,18 @@ impl ResourceReader {
             return None;
         }
         if self.paths.contains_key(name) {
-            return self.paths.get(name).map(String::as_str);
+            return self.paths.get(name).map(Box::as_ref);
         }
         let (path, files) = self.path_and_files(name)?;
-        let text = path.to_str()?.to_owned();
+        let text = path.to_str()?.to_owned().into_boxed_str();
         for file in files {
             if let Err(error) = self.read_through(&file, |_, _| true) {
                 self.latch(error);
                 return None;
             }
         }
-        Some(self.paths.entry(name.to_owned()).or_insert(text).as_str())
+        self.paths.insert(name.to_owned(), text);
+        self.paths.get(name).map(Box::as_ref)
     }
 
     /// The path `name` hands out and the supplied files under it.

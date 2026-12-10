@@ -6,7 +6,7 @@
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use alpha2_engine::extract::{AudioInput, ExtractorError};
+use alpha2_engine::extract::{AudioInput, ExtractorError, MAX_MANIFEST_BYTES};
 use alpha2_media::CancelToken;
 use alpha2_model::SuppliedFile;
 use alpha2_plugin_abi::wasm as names;
@@ -124,18 +124,29 @@ pub(super) fn check_module(module: &[u8]) -> Result<(), PluginError> {
 
 fn compiled(sha256: &str, bytes: &[u8]) -> Result<Module, PluginError> {
     static MODULES: Mutex<Vec<(String, Module)>> = Mutex::new(Vec::new());
+    {
+        let mut modules = MODULES
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(at) = modules.iter().position(|(hash, _)| hash == sha256) {
+            let kept = modules.remove(at);
+            let module = kept.1.clone();
+            modules.push(kept);
+            return Ok(module);
+        }
+    }
+    let module = Module::new(engine()?, bytes)
+        .map_err(|error| PluginError::new(codes::LOAD_FAILED, format!("wasmtime: {error}")))?;
     let mut modules = MODULES
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     if let Some(at) = modules.iter().position(|(hash, _)| hash == sha256) {
         let kept = modules.remove(at);
-        let module = kept.1.clone();
+        let cached = kept.1.clone();
         modules.push(kept);
-        return Ok(module);
+        return Ok(cached);
     }
-    let module = Module::new(engine()?, bytes)
-        .map_err(|error| PluginError::new(codes::LOAD_FAILED, format!("wasmtime: {error}")))?;
-    if modules.len() == KEPT_MODULES {
+    if modules.len() >= KEPT_MODULES {
         modules.remove(0);
     }
     modules.push((sha256.to_owned(), module.clone()));
@@ -254,16 +265,21 @@ fn linker() -> Result<Linker<State>, PluginError> {
                         "the plugin emitted after a refused emit",
                     ));
                 }
-                Ok(if let Some(batch) = read(&mut caller, ptr, len) {
-                    let State {
-                        collected, caps, ..
-                    } = caller.data_mut();
-                    collected.emit(&batch, caps)
-                } else {
+                let Some(memory) = memory(&mut caller) else {
                     caller.data_mut().collected.refusal =
                         Some("the records lie outside the module's memory".to_owned());
-                    alpha2_plugin_abi::status::FAILED
-                })
+                    return Ok(alpha2_plugin_abi::status::FAILED);
+                };
+                let (data, state) = memory.data_and_store_mut(&mut caller);
+                Ok(
+                    if let Some(batch) = span(ptr, len).and_then(|range| data.get(range)) {
+                        state.collected.emit(batch, &state.caps)
+                    } else {
+                        state.collected.refusal =
+                            Some("the records lie outside the module's memory".to_owned());
+                        alpha2_plugin_abi::status::FAILED
+                    },
+                )
             },
         )
         .map_err(failed)?;
@@ -272,9 +288,14 @@ fn linker() -> Result<Linker<State>, PluginError> {
             "alpha2",
             "resource_size",
             |mut caller: Caller<'_, State>, name: i32, len: i32| {
-                read(&mut caller, name, len)
-                    .and_then(|name| String::from_utf8(name).ok())
-                    .and_then(|name| caller.data_mut().reader.size(&name))
+                let Some(memory) = memory(&mut caller) else {
+                    return -1;
+                };
+                let (data, state) = memory.data_and_store_mut(&mut caller);
+                span(name, len)
+                    .and_then(|range| data.get(range))
+                    .and_then(|bytes| std::str::from_utf8(bytes).ok())
+                    .and_then(|name| state.reader.size(name))
                     .and_then(|bytes| i64::try_from(bytes).ok())
                     .unwrap_or(-1)
             },
@@ -285,6 +306,10 @@ fn linker() -> Result<Linker<State>, PluginError> {
             "alpha2",
             "resource_read",
             |mut caller: Caller<'_, State>, name: i32, len: i32, dst: i32, dst_len: i32| {
+                let max_name_len = caller.data().reader.max_name_len();
+                if !usize::try_from(len).is_ok_and(|len| len <= max_name_len) {
+                    return 1;
+                }
                 let Some(name) =
                     read(&mut caller, name, len).and_then(|name| String::from_utf8(name).ok())
                 else {
@@ -561,11 +586,20 @@ impl Transport for WasmTransport {
             .cast_unsigned();
         let start = usize::try_from(packed & 0xffff_ffff).unwrap_or(usize::MAX);
         let len = usize::try_from(packed >> 32).unwrap_or(usize::MAX);
+        if len > MAX_MANIFEST_BYTES {
+            return Err(PluginError::new(
+                codes::LOAD_FAILED,
+                format!(
+                    "the descriptor is {len} bytes; at most {MAX_MANIFEST_BYTES} bytes are allowed"
+                ),
+            ));
+        }
         let bytes = start
             .checked_add(len)
             .and_then(|end| self.memory.data(&self.store).get(start..end))
             .ok_or_else(|| failed("the descriptor lies outside the module's memory".to_owned()))?;
-        String::from_utf8(bytes.to_vec())
+        std::str::from_utf8(bytes)
+            .map(str::to_owned)
             .map_err(|_| failed("the descriptor is not UTF-8".to_owned()))
     }
 
