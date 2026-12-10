@@ -9,6 +9,7 @@ import {
   builtinTemplates,
   compileCompose,
   composeRequirements,
+  diagnoseSpec,
   lintTemplate,
   templateDataSchema,
 } from "../dist/compose.js";
@@ -94,14 +95,34 @@ test(
 
 test("compose errors name where the spec or data fails", { skip }, async () => {
   const wasm = await binding();
+  const isComposeAlpha2Error = (error, path, problemPattern) =>
+    error instanceof Error &&
+    error.name === "Alpha2Error" &&
+    error.code === "INVALID_INPUT" &&
+    error.fatal === false &&
+    error.path === path &&
+    typeof error.problem === "string" &&
+    (problemPattern === undefined || problemPattern.test(error.problem));
   assert.throws(
     () =>
       bindTemplate(wasm, template, { title: "x".repeat(13), photo: "a.png" }),
-    (error) => error.path === "data.title" && /at most 12/.test(error.problem),
+    (error) => isComposeAlpha2Error(error, "data.title", /at most 12/),
   );
   assert.throws(
     () => compileCompose(wasm, { body: { type: "nope" } }),
-    (error) => error.path === "spec.body.type",
+    (error) => isComposeAlpha2Error(error, "spec.body.type"),
+  );
+  assert.throws(
+    () => composeRequirements(wasm, { body: { type: "nope" } }),
+    (error) => isComposeAlpha2Error(error, "spec.body.type"),
+  );
+  assert.throws(
+    () => templateDataSchema(wasm, { template: { id: "bad" } }),
+    (error) => isComposeAlpha2Error(error, "template.template.id"),
+  );
+  assert.throws(
+    () => diagnoseSpec(wasm, "{}", { unknownOption: true }),
+    (error) => isComposeAlpha2Error(error, "options"),
   );
 });
 

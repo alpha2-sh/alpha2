@@ -6,12 +6,29 @@ use std::sync::Arc;
 use alpha2_compose::ComposeError;
 use wasm_bindgen::prelude::*;
 
-/// An `Error` whose message is `path: problem`, with `path` and `problem` as properties.
 fn refused(error: &ComposeError) -> JsValue {
     let thrown = js_sys::Error::new(&error.to_string());
-    // Setting a property on a fresh `Error` cannot fail.
-    let _ = js_sys::Reflect::set(&thrown, &"path".into(), &error.path.as_str().into());
-    let _ = js_sys::Reflect::set(&thrown, &"problem".into(), &error.message.as_str().into());
+    thrown.set_name("Alpha2Error");
+    let _ = js_sys::Reflect::set(
+        &thrown,
+        &JsValue::from_str("code"),
+        &JsValue::from_str("INVALID_INPUT"),
+    );
+    let _ = js_sys::Reflect::set(
+        &thrown,
+        &JsValue::from_str("fatal"),
+        &JsValue::from_bool(false),
+    );
+    let _ = js_sys::Reflect::set(
+        &thrown,
+        &JsValue::from_str("path"),
+        &JsValue::from_str(&error.path),
+    );
+    let _ = js_sys::Reflect::set(
+        &thrown,
+        &JsValue::from_str("problem"),
+        &JsValue::from_str(&error.message),
+    );
     thrown.into()
 }
 
