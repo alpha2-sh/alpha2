@@ -90,6 +90,11 @@ target_installed() {
     skip "rustup target add $1"
 }
 
+wasm_built() {
+  [ -d packages/js/alpha2/wasm ] ||
+    skip "needs the wasm artifacts built: npm run build:wasm --workspace alpha2 (or preflight.sh full)"
+}
+
 packages_built() {
   [ -d packages/js/alpha2/wasm ] && [ -d packages/js/alpha2/dist ] ||
     skip "needs the npm packages built: npm run build (or preflight.sh full)"
@@ -166,7 +171,7 @@ check_deny() {
 }
 check_js_format() { npm run format:check; }
 check_js_lint() { npm run lint; }
-check_js_typecheck() { packages_built && npm run typecheck; }
+check_js_typecheck() { wasm_built && npm run typecheck; }
 check_npm_package() { packages_built && npm run test:package; }
 check_python_lint() {
   python_env

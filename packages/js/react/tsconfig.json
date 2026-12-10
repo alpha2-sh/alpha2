@@ -1,10 +1,15 @@
 {
-  "extends": "../../../tsconfig.json",
+  "extends": "../../../tsconfig.base.json",
   "compilerOptions": {
+    "composite": true,
     "noEmit": false,
+    "declaration": true,
+    "declarationMap": true,
     "rootDir": "src",
     "outDir": "dist",
+    "tsBuildInfoFile": "../../../target/tsbuildinfo/react.tsbuildinfo",
     "lib": ["ES2022", "DOM"]
   },
-  "include": ["src/**/*.ts"]
+  "include": ["src/**/*.ts"],
+  "references": [{ "path": "../alpha2" }]
 }

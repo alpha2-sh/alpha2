@@ -21,7 +21,7 @@
   ],
   "scripts": {
     "build": "npm run build:wasm && npm run build:js",
-    "build:js": "node -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\" && tsc -p tsconfig.json && node scripts/copy-schema.mjs",
+    "build:js": "node -e \"const fs=require('node:fs');fs.rmSync('dist',{recursive:true,force:true});fs.rmSync('../../../target/tsbuildinfo/alpha2.tsbuildinfo',{force:true})\" && tsc -p tsconfig.json && node scripts/copy-schema.mjs",
     "build:wasm": "node scripts/build-wasm.mjs"
   },
   "exports": {

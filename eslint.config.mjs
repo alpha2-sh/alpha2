@@ -14,7 +14,13 @@ const unusedVars = {
 
 export default tseslint.config(
   {
-    ignores: ["**/dist/**", "**/wasm/**", "**/node_modules/**", "**/target/**"],
+    ignores: [
+      "**/dist/**",
+      "**/wasm/**",
+      "**/node_modules/**",
+      "**/target/**",
+      ".local/**",
+    ],
   },
   {
     files: ["packages/js/*/src/**/*.{ts,tsx}"],

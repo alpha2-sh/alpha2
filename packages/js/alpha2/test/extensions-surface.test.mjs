@@ -35,6 +35,8 @@ function typeErrors(source) {
   const file = join(packageDirectory, "test/glue-surface-check.ts");
   const options = {
     ...parsed.options,
+    composite: false,
+    incremental: false,
     noEmit: true,
     rootDir: packageDirectory,
   };

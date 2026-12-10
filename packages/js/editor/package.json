@@ -62,7 +62,7 @@
     }
   },
   "scripts": {
-    "build": "node -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\" && tsc -p tsconfig.json"
+    "build": "node -e \"const fs=require('node:fs');fs.rmSync('dist',{recursive:true,force:true});fs.rmSync('../../../target/tsbuildinfo/editor.tsbuildinfo',{force:true})\" && tsc -b tsconfig.json"
   },
   "peerDependencies": {
     "alpha2": "0.11.0",

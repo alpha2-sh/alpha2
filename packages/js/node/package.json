@@ -20,7 +20,7 @@
     "node": "^22.21.0 || >=24.5.0"
   },
   "scripts": {
-    "build": "node -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\" && tsc -p tsconfig.json",
+    "build": "node -e \"const fs=require('node:fs');fs.rmSync('dist',{recursive:true,force:true});fs.rmSync('../../../target/tsbuildinfo/node.tsbuildinfo',{force:true})\" && tsc -b tsconfig.json",
     "test": "npm run build && node --test test/*.test.mjs"
   },
   "bin": {
