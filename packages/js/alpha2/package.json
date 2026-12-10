@@ -235,6 +235,7 @@
     },
     "./wasm/alpha2_extensions_pdf_bg.wasm": "./wasm/alpha2_extensions_pdf_bg.wasm",
     "./schema/project.v1.d.ts": "./dist/generated/project-schema.d.ts",
+    "./schema/compose.v1.d.ts": "./dist/generated/compose-schema.d.ts",
     "./schema/*": "./schema/*"
   },
   "files": [

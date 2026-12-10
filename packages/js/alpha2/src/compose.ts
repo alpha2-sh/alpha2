@@ -8,7 +8,16 @@ import type {
   DiagnoseOptions,
   DiagnosticReport,
 } from "./diagnostics.js";
+import type {
+  ComposeSpec,
+  LoudnessTarget,
+  Node,
+  ThemeChoice,
+} from "./generated/compose-schema.js";
+import type { Project } from "./generated/project-schema.js";
 import { WasmModule, type WasmBindgenGlue } from "./wasm-module.js";
+
+export * from "./generated/compose-schema.js";
 
 /** The binding functions {@link loadCompose} returns. */
 export interface ComposeBinding {
@@ -40,8 +49,59 @@ export function loadCompose(wasmUrl?: string | URL): Promise<ComposeBinding> {
   return composeModule.load(wasmUrl);
 }
 
-/** A compose spec or template, as plain JSON data. */
-export type ComposeDocument = Readonly<Record<string, unknown>>;
+/** A compose template's `template` header. */
+export interface ComposeTemplateHeader {
+  readonly id: string;
+  readonly version: number;
+  readonly kind: "video" | "node";
+  readonly title?: string;
+  readonly description?: string;
+}
+
+/** One parameter declared in a {@link ComposeTemplate}'s `params`. */
+export interface ComposeTemplateParam {
+  readonly name: string;
+  readonly type:
+    | "text"
+    | "media"
+    | "audio"
+    | "number"
+    | "bool"
+    | "enum"
+    | "color"
+    | "font"
+    | "list"
+    | "node";
+  readonly title?: string;
+  readonly description?: string;
+  readonly default?: unknown;
+  readonly required?: boolean;
+  readonly min_chars?: number;
+  readonly max_chars?: number;
+  readonly multiline?: boolean;
+  readonly accept?: readonly string[];
+  readonly min?: number;
+  readonly max?: number;
+  readonly values?: readonly string[];
+  readonly min_items?: number;
+  readonly max_items?: number;
+  readonly item?: readonly ComposeTemplateParam[];
+  readonly [key: string]: unknown;
+}
+
+/** A compose video or node template document with a `template` header and `params`. */
+export interface ComposeTemplate {
+  readonly compose_version?: 1;
+  readonly template: ComposeTemplateHeader;
+  readonly params?: readonly ComposeTemplateParam[];
+  readonly body?: unknown;
+  readonly node?: unknown;
+  readonly [key: string]: unknown;
+}
+
+/** A compose spec, template, or plain JSON object representing one. */
+export type ComposeDocument =
+  ComposeSpec | ComposeTemplate | Readonly<Record<string, unknown>>;
 
 /** The media files a spec names, to gather facts about, and the caption texts it reads. */
 export interface ComposeRequirements {
@@ -72,16 +132,16 @@ export interface ComposeFacts {
 
 /** A compiled spec with its project, the file each media source reads, and notes. */
 export interface CompiledCompose {
-  readonly project: Readonly<Record<string, unknown>>;
+  readonly project: Project;
   readonly assets: Readonly<Record<string, string>>;
-  readonly loudness: unknown;
+  readonly loudness: LoudnessTarget | null;
   readonly warnings: readonly string[];
 }
 
 /** What binding takes besides the template and its data. */
 export interface BindOptions {
   /** A theme for a video template, replacing the one it names. */
-  readonly theme?: string | Readonly<Record<string, unknown>>;
+  readonly theme?: ThemeChoice | Readonly<Record<string, unknown>>;
   /** Node templates the document names, besides the built-in `alpha2/` ones. */
   readonly templates?: readonly ComposeDocument[];
 }
@@ -133,17 +193,29 @@ export function compileCompose(
  */
 export function bindTemplate(
   binding: ComposeBinding,
+  template: ComposeSpec,
+  data?: Readonly<Record<string, unknown>>,
+  options?: BindOptions,
+): ComposeSpec;
+export function bindTemplate(
+  binding: ComposeBinding,
+  template: ComposeDocument,
+  data?: Readonly<Record<string, unknown>>,
+  options?: BindOptions,
+): ComposeSpec | Node;
+export function bindTemplate(
+  binding: ComposeBinding,
   template: ComposeDocument,
   data: Readonly<Record<string, unknown>> = {},
   options: BindOptions = {},
-): Record<string, unknown> {
+): ComposeSpec | Node {
   return JSON.parse(
     binding.composeBind(
       JSON.stringify(template),
       JSON.stringify(data),
       JSON.stringify(options),
     ),
-  ) as Record<string, unknown>;
+  ) as ComposeSpec | Node;
 }
 
 /**
@@ -188,7 +260,7 @@ export interface SpecDiagnoseOptions extends DiagnoseOptions {
   /** Node templates the spec names, besides the built-in `alpha2/` ones. */
   readonly templates?: readonly ComposeDocument[];
   /** A theme replacing the one the spec names. */
-  readonly theme?: string | Readonly<Record<string, unknown>>;
+  readonly theme?: ThemeChoice | Readonly<Record<string, unknown>>;
 }
 
 /** What a template's diagnosis takes besides {@link DiagnoseOptions}. */
@@ -243,8 +315,6 @@ export function diagnoseTemplate(
 }
 
 /** The built-in `alpha2/` templates. */
-export function builtinTemplates(
-  binding: ComposeBinding,
-): Record<string, unknown>[] {
-  return JSON.parse(binding.composeTemplates()) as Record<string, unknown>[];
+export function builtinTemplates(binding: ComposeBinding): ComposeTemplate[] {
+  return JSON.parse(binding.composeTemplates()) as ComposeTemplate[];
 }

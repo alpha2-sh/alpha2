@@ -3508,7 +3508,7 @@ export interface MadeBy {
    *
    * @defaultValue `{}`
    */
-  readonly params?: Readonly<Record<string, never>>;
+  readonly params?: Readonly<Record<string, unknown>>;
   /**
    * The plugin that ran, when the extractor was one.
    */

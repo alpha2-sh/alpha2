@@ -29,6 +29,10 @@ const shapePath = join(
 );
 const pythonPath = join(root, "packages/python/alpha2/src/alpha2/types.py");
 const composeSchemaPath = join(root, "schema/compose.v1.schema.json");
+const composeOutPath = join(
+  root,
+  "packages/js/alpha2/src/generated/compose-schema.ts",
+);
 const effectsPath = join(root, "schema/effects.v1.json");
 const builtinEffectsPath = join(
   root,
@@ -70,7 +74,8 @@ const PRIMITIVE_ARGUMENTS = new Map([
 const schema = JSON.parse(readFileSync(schemaPath, "utf8"));
 const limits = JSON.parse(readFileSync(limitsPath, "utf8"));
 const typedSchema = withWidestSplit(schema, GENERICS);
-const defs = typedSchema.$defs ?? {};
+const composeSchema = JSON.parse(readFileSync(composeSchemaPath, "utf8"));
+const typedComposeSchema = withWidestSplit(composeSchema, GENERICS);
 
 function refName(ref) {
   const prefix = "#/$defs/";
@@ -83,15 +88,6 @@ function genericInstance(name) {
   if (split < 0) return undefined;
   const base = name.slice(0, split);
   return GENERICS.has(base) ? [base, name.slice(split + 1)] : undefined;
-}
-
-function argumentType(argument) {
-  if (argument in defs) return argument;
-  const primitive = PRIMITIVE_ARGUMENTS.get(argument);
-  if (primitive === undefined) {
-    throw new Error(`unknown generic argument ${argument}`);
-  }
-  return primitive;
 }
 
 function docText(text) {
@@ -150,174 +146,6 @@ function isIdentifier(name) {
   return /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(name);
 }
 
-/** While rendering a generic's body, `generic.argument` renders as `T`. */
-function render(node, generic) {
-  if (node === true) return "unknown";
-  if (typeof node !== "object" || node === null) {
-    throw new Error(`unsupported schema ${JSON.stringify(node)}`);
-  }
-  if (node.$ref !== undefined) {
-    const name = refName(node.$ref);
-    if (generic !== undefined && name === generic.argument) return "T";
-    if (generic !== undefined && WIDENED_IN_GENERICS.has(name)) {
-      return WIDENED_IN_GENERICS.get(name);
-    }
-    const instance = genericInstance(name);
-    if (instance !== undefined) {
-      const [base, argument] = instance;
-      if (generic !== undefined && argument === generic.argument) {
-        return `${base}<T>`;
-      }
-      return `${base}<${argumentType(argument)}>`;
-    }
-    if (!(name in defs)) throw new Error(`dangling $ref ${node.$ref}`);
-    return name;
-  }
-  if (node.const !== undefined) return JSON.stringify(node.const);
-  if (Array.isArray(node.enum)) {
-    return node.enum.map((value) => JSON.stringify(value)).join(" | ");
-  }
-  const variants = node.oneOf ?? node.anyOf;
-  if (Array.isArray(variants)) {
-    return variants
-      .map(
-        (variant) =>
-          `\n| ${render(documentedTag(variant), fieldsIgnoreValueType(variant) ? undefined : generic)}`,
-      )
-      .join("");
-  }
-  if (Array.isArray(node.type)) {
-    return node.type
-      .map((type) => render({ ...node, type }, generic))
-      .join(" | ");
-  }
-  if (
-    generic !== undefined &&
-    !(generic.argument in defs) &&
-    (node.format === generic.argument ||
-      (generic.argument === "string" &&
-        node.type === "string" &&
-        node.format === undefined))
-  ) {
-    return "T";
-  }
-  switch (node.type) {
-    case "null":
-      return "null";
-    case "boolean":
-      return "boolean";
-    case "string":
-      return "string";
-    case "integer":
-    case "number":
-      return "number";
-    case "array":
-      return renderArray(node, generic);
-    case "object":
-      return renderObject(node, generic);
-    default:
-      throw new Error(`unsupported schema ${JSON.stringify(node)}`);
-  }
-}
-
-function renderArray(node, generic) {
-  if (Array.isArray(node.prefixItems)) {
-    return `readonly [${node.prefixItems.map((item) => render(item, generic)).join(", ")}]`;
-  }
-  const item = render(node.items ?? true, generic);
-  if (
-    Number.isInteger(node.minItems) &&
-    node.minItems === node.maxItems &&
-    node.minItems <= 16
-  ) {
-    return `readonly [${Array(node.minItems).fill(item).join(", ")}]`;
-  }
-  return `readonly (${item})[]`;
-}
-
-function renderObject(node, generic) {
-  const properties = node.properties ?? {};
-  const required = new Set(node.required ?? []);
-  const names = Object.keys(properties);
-  if (names.length === 0) {
-    const values = node.additionalProperties;
-    if (typeof values === "object" && values !== null) {
-      return `Readonly<Record<string, ${render(values, generic)}>>`;
-    }
-    return "Readonly<Record<string, never>>";
-  }
-  if (node.additionalProperties !== false) {
-    throw new Error(
-      `object with properties must reject unknown fields: ${names.join(", ")}`,
-    );
-  }
-  const members = names.map((name) => {
-    const property = properties[name];
-    const key = isIdentifier(name) ? name : JSON.stringify(name);
-    const optional = required.has(name) ? "" : "?";
-    return `${docComment(schemaDoc(property), "  ")}  readonly ${key}${optional}: ${render(property, generic)};`;
-  });
-  return `{\n${members.join("\n")}\n}`;
-}
-
-function declaration(name, node, generic) {
-  const doc = docComment(schemaDoc({ description: node.description }));
-  const typeName = generic === undefined ? name : `${name}<T>`;
-  if (node.type === "object" && node.properties !== undefined) {
-    return `${doc}export interface ${typeName} ${renderObject(node, generic)}\n`;
-  }
-  return `${doc}export type ${typeName} = ${render(node, generic)};\n`;
-}
-
-const declarations = [];
-
-// Each generic is declared once, from an instance whose argument is a named type; every other
-// instance must render identically.
-const instances = new Map();
-for (const name of Object.keys(defs)) {
-  const instance = genericInstance(name);
-  if (instance === undefined) continue;
-  const [base, argument] = instance;
-  if (!instances.has(base)) instances.set(base, []);
-  instances.get(base).push({ name, argument });
-}
-const genericDeclarations = new Map();
-for (const [base, list] of instances) {
-  const template = list.find(({ argument }) => argument in defs);
-  if (template === undefined) {
-    throw new Error(`generic ${base} has no instance with a named argument`);
-  }
-  const text = declaration(base, defs[template.name], {
-    argument: template.argument,
-  });
-  for (const { name, argument } of list) {
-    const other = declaration(base, defs[name], { argument });
-    if (other !== text) {
-      throw new Error(`${name} is not an instance of ${base}<T>:\n${other}`);
-    }
-  }
-  genericDeclarations.set(base, text);
-}
-
-const rootDescription = schema.description;
-declarations.push(
-  declaration("Project", { ...schema, description: rootDescription }),
-);
-const ordered = [
-  ...Object.keys(defs).filter((name) => genericInstance(name) === undefined),
-  ...genericDeclarations.keys(),
-].sort();
-for (const name of ordered) {
-  declarations.push(
-    genericDeclarations.get(name) ?? declaration(name, defs[name]),
-  );
-}
-
-const constants = Object.entries(limits).map(
-  ([name, value]) =>
-    `/** Mirrors \`alpha2_model::${name}\`. */\nexport const ${name} = ${JSON.stringify(value)};\n`,
-);
-
 function enumValues(node) {
   if (
     Array.isArray(node.enum) &&
@@ -338,26 +166,296 @@ function enumValues(node) {
 const upperSnake = (name) =>
   name.replace(/([a-z0-9])([A-Z])/g, "$1_$2").toUpperCase();
 
-// String enumerations also exist at run time, in model order, for editor menus.
-const enumerations = Object.keys(defs)
-  .sort()
-  .flatMap((name) => {
-    const values = enumValues(defs[name]);
-    if (values === undefined) return [];
-    return [
-      `/** Every {@link ${name}}, in the model's order. */\n` +
-        `export const ${upperSnake(name)}_VALUES: readonly ${name}[] = ${JSON.stringify(values)};\n`,
-    ];
-  });
+/**
+ * @param {any} targetSchema
+ * @param {{ root: string, header: string, limits?: Record<string, any>, projectSchema?: any }} options
+ */
+function typescriptTypes(
+  targetSchema,
+  { root: rootName, header, limits: schemaLimits = {}, projectSchema },
+) {
+  const defs = targetSchema.$defs ?? {};
+  const projectDefs = projectSchema?.$defs ?? {};
+  const externalPrefix =
+    typeof projectSchema?.$id === "string"
+      ? `${projectSchema.$id}#/$defs/`
+      : undefined;
+  const importedProjectTypes = new Set();
 
-const source = [
-  "// Generated by scripts/generate-project-types.mjs from\n" +
+  function argumentType(argument, availableDefs, recordImport) {
+    if (argument in availableDefs) {
+      if (recordImport) importedProjectTypes.add(argument);
+      return argument;
+    }
+    const primitive = PRIMITIVE_ARGUMENTS.get(argument);
+    if (primitive === undefined) {
+      throw new Error(`unknown generic argument ${argument}`);
+    }
+    return primitive;
+  }
+
+  function renderRef(ref, generic) {
+    if (externalPrefix !== undefined && ref.startsWith(externalPrefix)) {
+      const name = ref.slice(externalPrefix.length);
+      if (!(name in projectDefs)) {
+        throw new Error(`dangling external $ref ${ref}`);
+      }
+      const instance = genericInstance(name);
+      if (instance !== undefined) {
+        const [base, argument] = instance;
+        importedProjectTypes.add(base);
+        return `${base}<${argumentType(argument, projectDefs, true)}>`;
+      }
+      importedProjectTypes.add(name);
+      return name;
+    }
+    const name = refName(ref);
+    if (generic !== undefined && name === generic.argument) return "T";
+    if (generic !== undefined && WIDENED_IN_GENERICS.has(name)) {
+      return WIDENED_IN_GENERICS.get(name);
+    }
+    const instance = genericInstance(name);
+    if (instance !== undefined) {
+      const [base, argument] = instance;
+      if (generic !== undefined && argument === generic.argument) {
+        return `${base}<T>`;
+      }
+      return `${base}<${argumentType(argument, defs, false)}>`;
+    }
+    if (!(name in defs)) throw new Error(`dangling $ref ${ref}`);
+    return name;
+  }
+
+  function render(node, generic, options = {}) {
+    if (node === true) return "unknown";
+    if (typeof node !== "object" || node === null) {
+      throw new Error(`unsupported schema ${JSON.stringify(node)}`);
+    }
+    if (node.$ref !== undefined) {
+      const referenced = renderRef(node.$ref, generic);
+      if (node.properties !== undefined) {
+        return `(${referenced} & ${renderObject({ ...node, $ref: undefined, additionalProperties: false }, generic)})`;
+      }
+      return referenced;
+    }
+    if (node.const !== undefined) return JSON.stringify(node.const);
+    if (Array.isArray(node.enum)) {
+      return node.enum.map((value) => JSON.stringify(value)).join(" | ");
+    }
+    const variants = node.oneOf ?? node.anyOf;
+    if (Array.isArray(variants)) {
+      const union = variants
+        .map(
+          (variant) =>
+            `\n| ${render(
+              documentedTag(variant),
+              fieldsIgnoreValueType(variant) ? undefined : generic,
+              node.properties !== undefined
+                ? { allowImplicitAdditional: true }
+                : {},
+            )}`,
+        )
+        .join("");
+      if (node.properties !== undefined) {
+        return `${renderObject(node, generic, { allowImplicitAdditional: true })} & (${union}\n)`;
+      }
+      return union;
+    }
+    if (Array.isArray(node.type)) {
+      return node.type
+        .map((type) => render({ ...node, type }, generic, options))
+        .join(" | ");
+    }
+    if (
+      generic !== undefined &&
+      !(generic.argument in defs) &&
+      (node.format === generic.argument ||
+        (generic.argument === "string" &&
+          node.type === "string" &&
+          node.format === undefined))
+    ) {
+      return "T";
+    }
+    switch (node.type) {
+      case "null":
+        return "null";
+      case "boolean":
+        return "boolean";
+      case "string":
+        return "string";
+      case "integer":
+      case "number":
+        return "number";
+      case "array":
+        return renderArray(node, generic);
+      case "object":
+        return renderObject(node, generic, options);
+      default:
+        throw new Error(`unsupported schema ${JSON.stringify(node)}`);
+    }
+  }
+
+  function renderArray(node, generic) {
+    if (Array.isArray(node.prefixItems)) {
+      return `readonly [${node.prefixItems.map((item) => render(item, generic)).join(", ")}]`;
+    }
+    const item = render(node.items ?? true, generic);
+    if (
+      Number.isInteger(node.minItems) &&
+      node.minItems === node.maxItems &&
+      node.minItems <= 16
+    ) {
+      return `readonly [${Array(node.minItems).fill(item).join(", ")}]`;
+    }
+    return `readonly (${item})[]`;
+  }
+
+  function renderObject(node, generic, options = {}) {
+    const properties = node.properties ?? {};
+    const required = new Set(node.required ?? []);
+    const names = Object.keys(properties);
+    if (names.length === 0) {
+      const values = node.additionalProperties;
+      if (typeof values === "object" && values !== null) {
+        return `Readonly<Record<string, ${render(values, generic)}>>`;
+      }
+      if (values === true || values === undefined) {
+        return "Readonly<Record<string, unknown>>";
+      }
+      return "Readonly<Record<string, never>>";
+    }
+    if (
+      node.additionalProperties !== false &&
+      node.additionalProperties !== true &&
+      !options.allowImplicitAdditional
+    ) {
+      throw new Error(
+        `object with properties must reject unknown fields: ${names.join(", ")}`,
+      );
+    }
+    const members = names.map((name) => {
+      const property = properties[name];
+      const key = isIdentifier(name) ? name : JSON.stringify(name);
+      const optional = required.has(name) ? "" : "?";
+      return `${docComment(schemaDoc(property), "  ")}  readonly ${key}${optional}: ${render(property, generic)};`;
+    });
+    if (node.additionalProperties === true) {
+      members.push("  readonly [key: string]: unknown;");
+    }
+    return `{\n${members.join("\n")}\n}`;
+  }
+
+  function declaration(name, node, generic) {
+    const doc = docComment(schemaDoc({ description: node.description }));
+    const typeName = generic === undefined ? name : `${name}<T>`;
+    if (
+      node.type === "object" &&
+      node.properties !== undefined &&
+      node.oneOf === undefined &&
+      node.anyOf === undefined &&
+      node.$ref === undefined
+    ) {
+      return `${doc}export interface ${typeName} ${renderObject(node, generic)}\n`;
+    }
+    return `${doc}export type ${typeName} = ${render(node, generic)};\n`;
+  }
+
+  const declarations = [];
+
+  const instances = new Map();
+  for (const name of Object.keys(defs)) {
+    const instance = genericInstance(name);
+    if (instance === undefined) continue;
+    const [base, argument] = instance;
+    if (!instances.has(base)) instances.set(base, []);
+    instances.get(base).push({ name, argument });
+  }
+  const genericDeclarations = new Map();
+  for (const [base, list] of instances) {
+    const template = list.find(({ argument }) => argument in defs);
+    if (template === undefined) {
+      throw new Error(`generic ${base} has no instance with a named argument`);
+    }
+    const text = declaration(base, defs[template.name], {
+      argument: template.argument,
+    });
+    for (const { name, argument } of list) {
+      const other = declaration(base, defs[name], { argument });
+      if (other !== text) {
+        throw new Error(`${name} is not an instance of ${base}<T>:\n${other}`);
+      }
+    }
+    genericDeclarations.set(base, text);
+  }
+
+  declarations.push(
+    declaration(rootName, {
+      ...targetSchema,
+      description: targetSchema.description,
+    }),
+  );
+  const ordered = [
+    ...Object.keys(defs).filter((name) => genericInstance(name) === undefined),
+    ...genericDeclarations.keys(),
+  ].sort();
+  for (const name of ordered) {
+    declarations.push(
+      genericDeclarations.get(name) ?? declaration(name, defs[name]),
+    );
+  }
+
+  const constants = Object.entries(schemaLimits).map(
+    ([name, value]) =>
+      `/** Mirrors \`alpha2_model::${name}\`. */\nexport const ${name} = ${JSON.stringify(value)};\n`,
+  );
+
+  const enumerations = Object.keys(defs)
+    .sort()
+    .flatMap((name) => {
+      const values = enumValues(defs[name]);
+      if (values === undefined) return [];
+      return [
+        `/** Every {@link ${name}}, in the model's order. */\n` +
+          `export const ${upperSnake(name)}_VALUES: readonly ${name}[] = ${JSON.stringify(values)};\n`,
+      ];
+    });
+
+  const imports =
+    importedProjectTypes.size === 0
+      ? []
+      : [
+          `import type {\n${[...importedProjectTypes]
+            .sort()
+            .map((name) => `  ${name},`)
+            .join("\n")}\n} from "./project-schema.js";\n`,
+        ];
+
+  return [
+    header,
+    ...imports,
+    ...constants,
+    ...enumerations,
+    ...declarations,
+  ].join("\n");
+}
+
+const source = typescriptTypes(typedSchema, {
+  root: "Project",
+  header:
+    "// Generated by scripts/generate-project-types.mjs from\n" +
     "// schema/project.v1.schema.json and schema/project-limits.v1.json.\n" +
     "// Do not edit; change the Rust model and run `npm run generate:schema`.\n",
-  ...constants,
-  ...enumerations,
-  ...declarations,
-].join("\n");
+  limits,
+});
+
+const composeSource = typescriptTypes(typedComposeSchema, {
+  root: "ComposeSpec",
+  header:
+    "// Generated by scripts/generate-project-types.mjs from\n" +
+    "// schema/compose.v1.schema.json.\n" +
+    "// Do not edit; change the Rust spec and run `npm run generate:schema`.\n",
+  projectSchema: typedSchema,
+});
 
 const SHAPE_KEYWORDS = new Set([
   "$ref",
@@ -502,21 +600,13 @@ const pythonEasingPresetsSource =
 
 const outputs = [
   [outPath, source],
+  [composeOutPath, composeSource],
   [easingPresetsOutPath, easingPresetsSource],
   [pythonEasingPresetsPath, pythonEasingPresetsSource],
   [builtinEffectsPath, builtinEffectsSource],
   [shapePath, shapeSource],
   [pythonPath, pythonProjectTypes(typedSchema, limits)],
-  [
-    pythonComposePath,
-    pythonComposeTypes(
-      withWidestSplit(
-        JSON.parse(readFileSync(composeSchemaPath, "utf8")),
-        GENERICS,
-      ),
-      typedSchema,
-    ),
-  ],
+  [pythonComposePath, pythonComposeTypes(typedComposeSchema, typedSchema)],
 ];
 let stale = false;
 for (const [path, text] of outputs) {
