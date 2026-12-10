@@ -64,7 +64,7 @@ mod gpu_encode;
 mod gpu_renderer;
 mod gpu_resident;
 mod hardware_decode;
-mod https_server;
+pub(crate) mod https_server;
 mod media_time_map;
 mod openh264;
 mod outputs;

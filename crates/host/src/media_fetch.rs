@@ -258,14 +258,23 @@ impl RangeTransport for MediaTransport {
                 .get(url)
                 .cloned()
         };
+        let too_many_redirects = || {
+            TransportFailure::Rejected(format!(
+                "{}: more than {MAX_REDIRECTS} redirects",
+                shown_url(&request.url)
+            ))
+        };
         let mut current = request.url.clone();
         self.policy.check(&current, RefusalPolicy::Origins)?;
-        for hop in 0..=MAX_REDIRECTS {
-            if let Some(moved) = permanent(&current) {
+        let mut hops = 0;
+        while hops <= MAX_REDIRECTS {
+            while let Some(moved) = permanent(&current) {
+                hops += 1;
+                if hops > MAX_REDIRECTS {
+                    return Err(too_many_redirects());
+                }
+                self.policy.check(&moved, RefusalPolicy::Redirect)?;
                 current = moved;
-            }
-            if hop > 0 {
-                self.policy.check(&current, RefusalPolicy::Redirect)?;
             }
             let response = self.send(&current, request)?;
             let status = response.status().as_u16();
@@ -277,6 +286,7 @@ impl RangeTransport for MediaTransport {
                     ))
                 })?;
                 let target = redirect_target(&current, &location);
+                self.policy.check(&target, RefusalPolicy::Redirect)?;
                 if matches!(status, 301 | 308) {
                     self.permanent
                         .lock()
@@ -284,6 +294,7 @@ impl RangeTransport for MediaTransport {
                         .insert(current.clone(), target.clone());
                 }
                 current = target;
+                hops += 1;
                 continue;
             }
             let headers = ResponseHeaders {
@@ -300,10 +311,7 @@ impl RangeTransport for MediaTransport {
                 body: Box::new(response.into_body().into_reader()),
             });
         }
-        Err(TransportFailure::Rejected(format!(
-            "{}: more than {MAX_REDIRECTS} redirects",
-            shown_url(&request.url)
-        )))
+        Err(too_many_redirects())
     }
 }
 
@@ -362,6 +370,158 @@ mod tests {
         assert_eq!(
             redirect_target(from, "other.mp4"),
             "https://a.example/media/other.mp4"
+        );
+    }
+
+    fn range_request(url: String) -> RangeRequest {
+        RangeRequest {
+            url,
+            first: 0,
+            last: 3,
+            precondition: None,
+        }
+    }
+
+    fn listed_policy(origins: &[&str]) -> MediaPolicy {
+        MediaPolicy {
+            origins: crate::media_policy::MediaOrigins::List(
+                origins
+                    .iter()
+                    .map(|origin| crate::origin::Origin::of_url(origin).expect("origin"))
+                    .collect(),
+            ),
+            private_addresses: PrivateAddresses::Allow,
+        }
+    }
+
+    #[test]
+    fn permanent_redirect_to_unlisted_origin_is_refused_on_repeated_calls() {
+        use crate::tests::https_server::{HttpsServer, TestRequest, TestResponse};
+
+        for status in [301_u16, 308] {
+            let unlisted = HttpsServer::start(|_: &TestRequest| TestResponse {
+                status: 200,
+                headers: Vec::new(),
+                body: b"secret".to_vec(),
+            });
+            trust_test_root(unlisted.root());
+            let target = unlisted.url("/secret.bin");
+            let listed = HttpsServer::start(move |_: &TestRequest| {
+                TestResponse::status(status).header("Location", &target)
+            });
+            trust_test_root(listed.root());
+
+            let transport = MediaTransport::new(listed_policy(&[&listed.origin()]));
+            let request = range_request(listed.url("/clip.mp4"));
+
+            for attempt in 1..=2 {
+                let err = match transport.get(&request) {
+                    Ok(_) => panic!("attempt {attempt} for {status} must be refused"),
+                    Err(err) => err,
+                };
+                assert!(
+                    matches!(
+                        err,
+                        TransportFailure::Refused {
+                            policy: RefusalPolicy::Redirect,
+                            ..
+                        }
+                    ),
+                    "attempt {attempt} for {status}: {err:?}"
+                );
+                assert_eq!(
+                    unlisted.connections(),
+                    0,
+                    "attempt {attempt} for {status} must not dial unlisted origin"
+                );
+            }
+            assert!(
+                transport
+                    .permanent
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .is_empty(),
+                "{status} refused redirect must not be cached"
+            );
+        }
+    }
+
+    #[test]
+    fn permanent_redirect_to_allowed_origin_is_cached_and_rechecked() {
+        use crate::tests::https_server::{HttpsServer, TestRequest, TestResponse};
+
+        let destination = HttpsServer::start(|_: &TestRequest| TestResponse {
+            status: 206,
+            headers: vec![("Content-Range".into(), "bytes 0-3/4".into())],
+            body: b"abcd".to_vec(),
+        });
+        trust_test_root(destination.root());
+        let target = destination.url("/clip.mp4");
+        let source = HttpsServer::start(move |_: &TestRequest| {
+            TestResponse::status(301).header("Location", &target)
+        });
+        trust_test_root(source.root());
+
+        let transport =
+            MediaTransport::new(listed_policy(&[&source.origin(), &destination.origin()]));
+        let request = range_request(source.url("/old.mp4"));
+
+        let first = transport.get(&request).expect("first call succeeds");
+        assert_eq!(first.status, 206);
+        assert_eq!(source.requests().len(), 1);
+        assert_eq!(destination.requests().len(), 1);
+
+        let second = transport.get(&request).expect("second call uses cache");
+        assert_eq!(second.status, 206);
+        assert_eq!(source.requests().len(), 1);
+        assert_eq!(destination.requests().len(), 2);
+
+        let unlisted_target = "https://unlisted.example/evil.mp4".to_owned();
+        transport
+            .permanent
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(source.url("/tampered.mp4"), unlisted_target);
+        let err = match transport.get(&range_request(source.url("/tampered.mp4"))) {
+            Ok(_) => panic!("cached unlisted target must be refused"),
+            Err(err) => err,
+        };
+        assert!(
+            matches!(
+                err,
+                TransportFailure::Refused {
+                    policy: RefusalPolicy::Redirect,
+                    ..
+                }
+            ),
+            "{err:?}"
+        );
+        assert_eq!(source.requests().len(), 1);
+    }
+
+    #[test]
+    fn cached_permanent_redirect_cycle_fails_with_too_many_redirects() {
+        let a = "https://a.example/one.mp4".to_owned();
+        let b = "https://a.example/two.mp4".to_owned();
+        let transport = MediaTransport::new(listed_policy(&["https://a.example"]));
+        {
+            let mut permanent = transport
+                .permanent
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            permanent.insert(a.clone(), b.clone());
+            permanent.insert(b, a.clone());
+        }
+        let err = match transport.get(&range_request(a)) {
+            Ok(_) => panic!("cycle must fail"),
+            Err(err) => err,
+        };
+        assert!(
+            matches!(
+                err,
+                TransportFailure::Rejected(ref message) if message.contains("more than 5 redirects")
+            ),
+            "{err:?}"
         );
     }
 }
