@@ -105,7 +105,7 @@ python_env() {
     skip "needs packages/python/alpha2/.venv: cd packages/python/alpha2 && uv venv -p 3.11 .venv && uv pip install --group dev && uv pip install --no-deps -e ."
 }
 
-check_fmt() { cargo fmt --check; }
+check_fmt() { cargo fmt --all --check; }
 check_fuzz_fmt() { cargo fmt --manifest-path fuzz/Cargo.toml --check; }
 check_plugins_fmt() { cargo fmt --manifest-path plugins/Cargo.toml --all --check; }
 check_metadata() { cargo metadata --locked --format-version 1 > /dev/null; }
