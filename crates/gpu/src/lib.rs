@@ -8,6 +8,8 @@
 //! documented only with the `wgpu-interop` feature, which also re-exports `wgpu` and follows its
 //! major version. Without the feature they are hidden and not part of the public API.
 
+#![cfg_attr(not(all(feature = "validation-log", windows)), forbid(unsafe_code))]
+
 mod acquisition;
 mod adapter_choice;
 mod adapter_pin;
@@ -17,6 +19,7 @@ mod diagnostic;
 mod error;
 mod instance;
 mod rate;
+#[cfg(feature = "validation-log")]
 pub mod validation_log;
 mod watchdog;
 

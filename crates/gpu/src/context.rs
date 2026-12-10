@@ -145,6 +145,7 @@ impl GpuContext {
         queue_lock: Option<Arc<dyn ExternalQueueLock>>,
     ) -> Self {
         let capabilities = Arc::new(Capabilities::from_device(&adapter, &device));
+        #[cfg(feature = "validation-log")]
         crate::validation_log::watch_device(&device, &capabilities.summary());
         let diagnostics = Arc::new(DiagnosticHook::new());
         install_device_callbacks(&device, &diagnostics);
@@ -503,6 +504,7 @@ impl GpuContext {
             .await
             .map_err(GpuError::device)?;
         let capabilities = Arc::new(Capabilities::from_device(&adapter, &device));
+        #[cfg(feature = "validation-log")]
         crate::validation_log::watch_device(&device, &capabilities.summary());
         let diagnostics = Arc::new(DiagnosticHook::new());
         install_device_callbacks(&device, &diagnostics);

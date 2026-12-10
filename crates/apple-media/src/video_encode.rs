@@ -20,10 +20,9 @@ use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::Duration;
 
 use alpha2_host_core::encode::{
-    EncodePoll, EncodedPacket, Lend, LentBuffer, PoolLender, VideoEncodeBackend, VideoEncodeConfig,
-    VideoEncoders,
+    EncodePoll, EncodedPacket, Lend, LentBuffer, PlaneBuffer, PoolLender, VideoEncodeBackend,
+    VideoEncodeConfig, VideoEncoders,
 };
-use alpha2_host_core::export::PlaneBuffer;
 use alpha2_host_core::rate_control::{AppliedRateControl, videotoolbox_quality};
 use alpha2_host_core::video_stream::Submit;
 use alpha2_media::{

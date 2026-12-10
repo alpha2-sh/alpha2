@@ -123,14 +123,12 @@ dependencies = [
  "alpha2-model",
  "alpha2-plugin-abi",
  "alpha2-render",
- "alpha2-shaders",
  "alpha2-text",
  "alpha2-time",
  "libm",
  "serde",
  "serde_json",
  "web-time",
- "wgpu",
 ]
 
 [[package]]
@@ -222,10 +220,8 @@ dependencies = [
 name = "alpha2-gpu"
 version = "0.11.0"
 dependencies = [
- "log",
  "web-time",
  "wgpu",
- "windows",
 ]
 
 [[package]]

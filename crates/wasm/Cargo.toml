@@ -31,7 +31,6 @@ alpha2-gpu = { workspace = true, features = ["wgpu-interop"] }
 alpha2-media.workspace = true
 alpha2-model.workspace = true
 alpha2-render = { workspace = true, features = ["wgpu-interop"] }
-alpha2-shaders.workspace = true
 alpha2-text.workspace = true
 alpha2-time.workspace = true
 bytes.workspace = true

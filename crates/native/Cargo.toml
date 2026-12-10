@@ -56,7 +56,7 @@ alpha2-container.workspace = true
 alpha2-reader-conformance.workspace = true
 alpha2-host-core = { workspace = true, features = ["test-hooks"] }
 alpha2-test-support.workspace = true
-alpha2-gpu = { workspace = true, features = ["serial-acquisition"] }
+alpha2-gpu = { workspace = true, features = ["serial-acquisition", "validation-log"] }
 alpha2-provider-contract = { workspace = true, default-features = false }
 alpha2-model.workspace = true
 image-webp = "0.2.4"

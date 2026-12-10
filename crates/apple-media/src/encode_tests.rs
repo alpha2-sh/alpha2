@@ -5,16 +5,15 @@ use alpha2_container::{Mp4Flavor, Mp4Writer, TrackKind};
 use alpha2_host_core::DecodePolicy;
 use alpha2_host_core::audio_stream::{AudioStream, WithPcm};
 use alpha2_host_core::encode::{
-    AudioEncodeConfig, AudioEncoders, EncodePoll, EncodeSink, Lend, LentBuffer, VideoEncodeBackend,
-    VideoEncodeConfig, VideoEncoders,
+    AudioEncodeConfig, AudioEncoders, EncodePoll, EncodeSink, Lend, LentBuffer, PlaneBuffer,
+    VideoEncodeBackend, VideoEncodeConfig, VideoEncoders,
 };
-use alpha2_host_core::export::{PlaneBuffer, VideoSink};
 use alpha2_host_core::video_stream::{StreamOptions, Submit, VideoStream};
 use alpha2_media::{
     AudioBlock, AudioBlockSink, AudioCodec, BitDepth, BitrateMode, CancelToken, ColorMetadata,
     PixelLayout, SpeakerLayout, VideoCodec, VideoRateControl,
 };
-use alpha2_time::{FrameRate, MediaTime};
+use alpha2_time::FrameRate;
 
 use crate::tests::tone_offset;
 use crate::video_encode::{MAX_IN_FLIGHT, VideoToolboxEncoder, codec_type, hooks, listed};
@@ -139,8 +138,7 @@ fn encode(
     let encoder = (name.to_owned(), hardware);
     let cancel = CancelToken::default();
     for index in 0..FRAMES {
-        let time = MediaTime::from_ticks(0);
-        sink.write_video(index, time, layout, &frame(index, layout))
+        sink.write_frame(index, &frame(index, layout))
             .map_err(|error| error.to_string())?;
     }
     for block in tone_blocks() {
