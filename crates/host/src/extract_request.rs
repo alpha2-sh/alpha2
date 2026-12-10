@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, TrySendError};
 use std::sync::{Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -56,22 +56,80 @@ impl Default for ExtractOptions {
     }
 }
 
-/// The acknowledgements of running extract requests, by request id; the request reader routes
-/// each `extract.ack` here as it does a `cancel`.
-fn acks() -> &'static Mutex<HashMap<String, Sender<String>>> {
-    static ACKS: OnceLock<Mutex<HashMap<String, Sender<String>>>> = OnceLock::new();
-    ACKS.get_or_init(Mutex::default)
+pub const MAX_EXTRACT_ACK_BYTES: usize = alpha2_model::MAX_PROJECT_JSON_BYTES;
+const EXTRACT_ACK_CHANNEL_CAPACITY: usize = 4;
+
+type AckMessage = Result<String, HostError>;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AckRouteOutcome {
+    Delivered,
+    TooLarge,
+    Full,
+    Unknown,
 }
 
-/// Hands an `extract.ack` header to its request; an ack for no running request is dropped.
-pub fn route_ack(request_id: &str, header: String) {
-    let routes = acks().lock().unwrap_or_else(PoisonError::into_inner);
-    if let Some(route) = routes.get(request_id) {
-        let _ = route.send(header);
+#[derive(Default)]
+struct AckRoutes {
+    routes: HashMap<String, SyncSender<AckMessage>>,
+    closed: bool,
+}
+
+impl AckRoutes {
+    fn register(&mut self, request_id: &str) -> Receiver<AckMessage> {
+        let (sender, receiver) = std::sync::mpsc::sync_channel(EXTRACT_ACK_CHANNEL_CAPACITY);
+        if !self.closed {
+            self.routes.insert(request_id.to_owned(), sender);
+        }
+        receiver
+    }
+
+    fn route_ack(&self, request_id: &str, header: String) -> AckRouteOutcome {
+        if header.len() > MAX_EXTRACT_ACK_BYTES {
+            let bytes = header.len();
+            drop(header);
+            if let Some(route) = self.routes.get(request_id) {
+                let _ = route.try_send(Err(HostError::new(
+                    "RESOURCE_LIMIT",
+                    format!(
+                        "extract.ack header is {bytes} bytes, more than the {MAX_EXTRACT_ACK_BYTES} allowed"
+                    ),
+                )));
+            }
+            return AckRouteOutcome::TooLarge;
+        }
+        let Some(route) = self.routes.get(request_id) else {
+            return AckRouteOutcome::Unknown;
+        };
+        match route.try_send(Ok(header)) {
+            Ok(()) => AckRouteOutcome::Delivered,
+            Err(TrySendError::Full(_)) => AckRouteOutcome::Full,
+            Err(TrySendError::Disconnected(_)) => AckRouteOutcome::Unknown,
+        }
+    }
+
+    fn remove(&mut self, request_id: &str) {
+        self.routes.remove(request_id);
+    }
+
+    fn close(&mut self) {
+        self.closed = true;
+        self.routes.clear();
     }
 }
 
-/// Removes a request's route when its run ends.
+fn acks() -> &'static Mutex<AckRoutes> {
+    static ACKS: OnceLock<Mutex<AckRoutes>> = OnceLock::new();
+    ACKS.get_or_init(Mutex::default)
+}
+
+pub fn route_ack(request_id: &str, header: String) -> AckRouteOutcome {
+    acks()
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .route_ack(request_id, header)
+}
+
 struct AckRoute(String);
 
 impl Drop for AckRoute {
@@ -83,22 +141,18 @@ impl Drop for AckRoute {
     }
 }
 
-/// Set once the input has ended: no acknowledgement can arrive, so new routes start closed.
-static ACKS_CLOSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-/// Closes every route, so a run waiting on an acknowledgement sees its route close.
 pub fn close_ack_routes() {
-    let mut routes = acks().lock().unwrap_or_else(PoisonError::into_inner);
-    ACKS_CLOSED.store(true, std::sync::atomic::Ordering::Release);
-    routes.clear();
+    acks()
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .close();
 }
 
-fn register(request_id: &str) -> (AckRoute, Receiver<String>) {
-    let (sender, receiver) = std::sync::mpsc::channel();
-    let mut routes = acks().lock().unwrap_or_else(PoisonError::into_inner);
-    if !ACKS_CLOSED.load(std::sync::atomic::Ordering::Acquire) {
-        routes.insert(request_id.to_owned(), sender);
-    }
+fn register(request_id: &str) -> (AckRoute, Receiver<AckMessage>) {
+    let receiver = acks()
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .register(request_id);
     (AckRoute(request_id.to_owned()), receiver)
 }
 
@@ -122,7 +176,7 @@ struct AckError {
 struct Client<'a> {
     out: &'a Responder,
     request_id: &'a str,
-    acks: Receiver<String>,
+    acks: Receiver<AckMessage>,
     seq: u64,
     timeout: Option<Duration>,
     cancel: &'a CancelToken,
@@ -163,7 +217,7 @@ impl Client<'_> {
                     .min(Duration::from_millis(100))
             });
             match self.acks.recv_timeout(wait) {
-                Ok(header) => {
+                Ok(Ok(header)) => {
                     let ack: Ack = serde_json::from_str(&header).map_err(|error| {
                         HostError::new("INVALID_REQUEST", format!("invalid extract.ack: {error}"))
                     })?;
@@ -187,6 +241,7 @@ impl Client<'_> {
                         })
                         .collect();
                 }
+                Ok(Err(error)) => return Err(error),
                 Err(RecvTimeoutError::Timeout) => {
                     if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
                         return Err(HostError::new(
@@ -869,5 +924,47 @@ pub fn original_fingerprint(
     match &catalog.entry(source)?.original {
         alpha2_assets::OriginalState::Online { fingerprint } => Some(fingerprint.clone()),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ack_routes_bound_channel_depth_and_payload_size() {
+        let mut routes = AckRoutes::default();
+        let receiver = routes.register("active");
+
+        for index in 0..100 {
+            let outcome = routes.route_ack("active", format!(r#"{{"seq":{index}}}"#));
+            if index < EXTRACT_ACK_CHANNEL_CAPACITY {
+                assert_eq!(outcome, AckRouteOutcome::Delivered, "index {index}");
+            } else {
+                assert_eq!(outcome, AckRouteOutcome::Full, "index {index}");
+            }
+        }
+
+        let mut delivered = Vec::new();
+        while let Ok(message) = receiver.try_recv() {
+            delivered.push(message.expect("delivered header"));
+        }
+        assert_eq!(delivered.len(), EXTRACT_ACK_CHANNEL_CAPACITY);
+
+        let oversized = "x".repeat(MAX_EXTRACT_ACK_BYTES + 1);
+        assert_eq!(
+            routes.route_ack("active", oversized),
+            AckRouteOutcome::TooLarge
+        );
+        let error = receiver
+            .try_recv()
+            .expect("oversized notification")
+            .expect_err("RESOURCE_LIMIT error");
+        assert_eq!(error.code, "RESOURCE_LIMIT");
+
+        assert_eq!(
+            routes.route_ack("missing", r#"{"seq":1}"#.to_owned()),
+            AckRouteOutcome::Unknown
+        );
     }
 }

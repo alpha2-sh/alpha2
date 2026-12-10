@@ -568,3 +568,143 @@ fn a_source_read_at_a_frame_rate_gets_the_frame_shown_at_each_grid_time() {
         assert_eq!(gridded, expected, "{video}");
     }
 }
+
+#[test]
+fn pipelined_requests_past_the_queue_limit_do_not_deadlock_an_extract_or_cancel() {
+    let _gpu = gpu_test_lock();
+    let mut serving = ServeChild::start(
+        SERVE_CHILD,
+        &[("ALPHA2_TEST_SERVE_ARGS", "--max-running 1")],
+    );
+    serving.write(&extract("x", 40_000));
+    let begin = loop {
+        let message = serving.message(Duration::from_secs(60));
+        if message["type"] == "extract.step" && message["step"] == "begin" {
+            break message;
+        }
+    };
+
+    let pad = "p".repeat(96 * 1024 * 1024);
+    for id in ["pad-1", "pad-2", "pad-3"] {
+        serving.write(&format!(
+            r#"{{"protocolVersion":2,"requestId":"{id}","operation":"compose","action":"templates","pad":"{pad}"}}"#
+        ));
+    }
+    serving.write(&format!(
+        r#"{{"protocolVersion":2,"requestId":"overflow-export","operation":"export","pad":"{pad}"}}"#
+    ));
+    serving.write(&format!(
+        r#"{{"protocolVersion":2,"requestId":"overflow-compose","operation":"compose","action":"templates","pad":"{pad}"}}"#
+    ));
+    drop(pad);
+
+    serving.write(
+        &json!({
+            "protocolVersion": 2,
+            "operation": "extract.ack",
+            "requestId": "x",
+            "seq": begin["seq"],
+            "emits": []
+        })
+        .to_string(),
+    );
+    serving.write(
+        r#"{"protocolVersion":2,"requestId":"cancel-pad","operation":"cancel","target":"pad-2"}"#,
+    );
+
+    let mut answers = std::collections::HashMap::new();
+    while !answers.contains_key("x")
+        || !answers.contains_key("overflow-export")
+        || !answers.contains_key("overflow-compose")
+        || !answers.contains_key("cancel-pad")
+    {
+        let (message, attachments) = serving.message_with_attachments(Duration::from_secs(120));
+        if message["type"] == "extract.step" {
+            answer_step(&mut serving, "x", &message, &attachments);
+        } else if message.get("ok").is_some() {
+            let id = message["requestId"].as_str().unwrap_or_default().to_owned();
+            answers.insert(id, message);
+        }
+    }
+
+    assert_eq!(answers["x"]["ok"], true, "{}", answers["x"]);
+    assert_eq!(
+        answers["overflow-export"]["error"]["code"], "RESOURCE_LIMIT",
+        "{}",
+        answers["overflow-export"]
+    );
+    assert_eq!(
+        answers["overflow-export"]["error"]["message"], "queued request bytes exceed limit",
+        "{}",
+        answers["overflow-export"]
+    );
+    assert_eq!(
+        answers["overflow-export"]["error"]["failure"]["hostCode"], "RESOURCE_LIMIT",
+        "{}",
+        answers["overflow-export"]
+    );
+    assert_eq!(
+        answers["overflow-compose"]["error"]["code"], "RESOURCE_LIMIT",
+        "{}",
+        answers["overflow-compose"]
+    );
+    assert!(
+        answers["overflow-compose"]["error"]
+            .get("failure")
+            .is_none()
+    );
+    assert_eq!(
+        answers["cancel-pad"]["ok"], true,
+        "{}",
+        answers["cancel-pad"]
+    );
+    assert_eq!(answers["cancel-pad"]["result"]["target"], "pad-2");
+    assert_eq!(serving.finish(), Some(0));
+}
+
+#[test]
+fn spamming_extract_acks_on_serve_does_not_block_or_break_cancellation() {
+    let _gpu = gpu_test_lock();
+    let mut serving = ServeChild::start(
+        SERVE_CHILD,
+        &[("ALPHA2_TEST_SERVE_ARGS", "--max-running 1")],
+    );
+    serving.write(&extract("x", 40_000));
+    loop {
+        let message = serving.message(Duration::from_secs(60));
+        if message["type"] == "extract.step" && message["step"] == "begin" {
+            break;
+        }
+    }
+
+    for seq in 10_000..10_100 {
+        serving.write(
+            &json!({
+                "protocolVersion": 2,
+                "operation": "extract.ack",
+                "requestId": "x",
+                "seq": seq,
+                "emits": []
+            })
+            .to_string(),
+        );
+    }
+    serving
+        .write(r#"{"protocolVersion":2,"requestId":"cancel-x","operation":"cancel","target":"x"}"#);
+
+    let mut answers = std::collections::HashMap::new();
+    while !answers.contains_key("x") || !answers.contains_key("cancel-x") {
+        let message = serving.message(Duration::from_secs(60));
+        if message.get("ok").is_some() {
+            let id = message["requestId"].as_str().unwrap_or_default().to_owned();
+            answers.insert(id, message);
+        }
+    }
+    assert_eq!(answers["cancel-x"]["ok"], true, "{}", answers["cancel-x"]);
+    assert_eq!(
+        answers["x"]["error"]["code"], "CANCELLED",
+        "{}",
+        answers["x"]
+    );
+    assert_eq!(serving.finish(), Some(0));
+}

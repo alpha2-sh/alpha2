@@ -853,10 +853,13 @@ fn a_drain_between_the_dispatchers_reads_is_not_missed() {
     serving.create = no_gpu;
     serving.pause_between_reads = true;
     let (sender, requests) = crate::serve_io::request_queue();
-    assert!(sender.send(crate::serve_io::InputFrame::Request {
-        header: templates(BETWEEN_READS_REQUEST),
-        attachments: Ok(Vec::new()),
-    }));
+    assert!(matches!(
+        sender.try_send(crate::serve_io::InputFrame::Request {
+            header: templates(BETWEEN_READS_REQUEST),
+            attachments: Ok(Vec::new()),
+        }),
+        crate::serve_io::SendOutcome::Sent
+    ));
     let output = crate::serve_io::Captured::default();
     let out = output.responder();
     let (done, served) = mpsc::channel();

@@ -23,8 +23,6 @@ use crate::protocol::{
     MAX_RESPONSE_HEADER_BYTES, parse_cancel, parse_status,
 };
 
-/// Past this the reader stops reading until a request is taken, so a cancel behind that much
-/// queued input is read late.
 const MAX_QUEUED_BYTES: usize = 256 * 1024 * 1024;
 
 const REQUEST_LIMITS: FrameLimits = FrameLimits {
@@ -231,9 +229,21 @@ impl InputFrame {
 }
 
 #[derive(Default)]
+struct QueueState {
+    bytes: usize,
+    closed: bool,
+}
+
+#[derive(Default)]
 struct Queued {
-    bytes: Mutex<usize>,
+    state: Mutex<QueueState>,
     taken: Condvar,
+}
+
+pub(crate) enum SendOutcome {
+    Sent,
+    Closed,
+    QueueFull(InputFrame),
 }
 
 pub(crate) struct FrameSender {
@@ -259,25 +269,47 @@ pub(crate) fn request_queue() -> (FrameSender, Requests) {
 }
 
 impl FrameSender {
-    /// Waits while the queue holds more than [`MAX_QUEUED_BYTES`]. Returns `false` when the
-    /// request thread is gone.
-    pub(crate) fn send(&self, frame: InputFrame) -> bool {
+    pub(crate) fn is_closed(&self) -> bool {
+        self.queued
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .closed
+    }
+
+    pub(crate) fn try_send(&self, frame: InputFrame) -> SendOutcome {
         let bytes = frame.queued_bytes();
-        let mut queued = self
+        let mut state = self
             .queued
-            .bytes
+            .state
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        while *queued > 0 && queued.saturating_add(bytes) > MAX_QUEUED_BYTES {
-            queued = self
-                .queued
-                .taken
-                .wait(queued)
-                .unwrap_or_else(PoisonError::into_inner);
+        if state.closed {
+            return SendOutcome::Closed;
         }
-        *queued += bytes;
-        drop(queued);
-        self.sender.send(frame).is_ok()
+        if bytes > 0 && state.bytes > 0 && state.bytes.saturating_add(bytes) > MAX_QUEUED_BYTES {
+            return SendOutcome::QueueFull(frame);
+        }
+        state.bytes = state.bytes.saturating_add(bytes);
+        if self.sender.send(frame).is_err() {
+            state.bytes = state.bytes.saturating_sub(bytes);
+            state.closed = true;
+            return SendOutcome::Closed;
+        }
+        SendOutcome::Sent
+    }
+}
+
+impl Drop for Requests {
+    fn drop(&mut self) {
+        let mut state = self
+            .queued
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        state.closed = true;
+        drop(state);
+        self.queued.taken.notify_all();
     }
 }
 
@@ -304,12 +336,13 @@ impl Requests {
     }
 
     fn taken(&self, frame: InputFrame) -> InputFrame {
-        let mut queued = self
+        let mut state = self
             .queued
-            .bytes
+            .state
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        *queued = queued.saturating_sub(frame.queued_bytes());
+        state.bytes = state.bytes.saturating_sub(frame.queued_bytes());
+        drop(state);
         self.queued.taken.notify_all();
         frame
     }
@@ -351,6 +384,9 @@ pub(crate) fn read_requests(
     lifecycle: &Lifecycle,
 ) {
     loop {
+        if frames.is_closed() {
+            return;
+        }
         let frame = match read_frame(input, REQUEST_LIMITS) {
             Ok(ReadFrame::Frame(frame)) => input_frame(frame),
             Ok(ReadFrame::TooLarge {
@@ -358,54 +394,88 @@ pub(crate) fn read_requests(
                 attachment_bytes,
             }) => InputFrame::TooLarge(u64::from(header_bytes) + u64::from(attachment_bytes)),
             Ok(ReadFrame::End) => {
-                // No acknowledgement can arrive any more.
                 crate::extract_request::close_ack_routes();
-                frames.send(InputFrame::End);
+                let _ = frames.try_send(InputFrame::End);
                 return;
             }
             Err(error) => {
                 crate::extract_request::close_ack_routes();
-                frames.send(InputFrame::Failed(HostError::new(
+                let _ = frames.try_send(InputFrame::Failed(HostError::new(
                     "IO_ERROR",
                     format!("reading requests failed: {error}"),
                 )));
                 return;
             }
         };
-        // Acknowledgements go to their running extract request, never the request queue.
-        if let InputFrame::Request {
-            header,
-            attachments: Ok(attachments),
-        } = &frame
-            && attachments.is_empty()
-            && crate::protocol::operation_from_header(header).as_deref() == Some("extract.ack")
-        {
-            let request_id = crate::protocol::request_id_from_header(header);
-            crate::extract_request::route_ack(&request_id, header.clone());
-            continue;
-        }
-        if let InputFrame::Request {
-            header,
-            attachments: Ok(attachments),
-        } = &frame
-            && attachments.is_empty()
-            && header.len() <= MAX_CONTROL_HEADER_BYTES
-        {
-            let answer = match crate::protocol::operation_from_header(header).as_deref() {
-                Some("cancel") => Some(cancel_answer(header)),
-                Some("status") => Some(status_answer(header, lifecycle)),
-                _ => None,
-            };
-            if let Some(mut answer) = answer {
-                answer["hostState"] = json!(lifecycle.state().as_str());
-                let _ = out.send(&answer);
-                continue;
-            }
-        }
-        if !frames.send(frame) {
+        if frames.is_closed() {
             return;
         }
+        let frame = match frame {
+            InputFrame::Request {
+                header,
+                attachments: Ok(attachments),
+            } if attachments.is_empty() => {
+                match crate::protocol::operation_from_header(&header).as_deref() {
+                    Some("extract.ack") => {
+                        let request_id = crate::protocol::request_id_from_header(&header);
+                        let _ = crate::extract_request::route_ack(&request_id, header);
+                        continue;
+                    }
+                    Some("cancel") if header.len() <= MAX_CONTROL_HEADER_BYTES => {
+                        let mut answer = cancel_answer(&header);
+                        answer["hostState"] = json!(lifecycle.state().as_str());
+                        let _ = out.send(&answer);
+                        continue;
+                    }
+                    Some("status") if header.len() <= MAX_CONTROL_HEADER_BYTES => {
+                        let mut answer = status_answer(&header, lifecycle);
+                        answer["hostState"] = json!(lifecycle.state().as_str());
+                        let _ = out.send(&answer);
+                        continue;
+                    }
+                    _ => InputFrame::Request {
+                        header,
+                        attachments: Ok(attachments),
+                    },
+                }
+            }
+            other => other,
+        };
+        match frames.try_send(frame) {
+            SendOutcome::Sent => {}
+            SendOutcome::Closed => return,
+            SendOutcome::QueueFull(frame) => {
+                let answer = queue_full_answer(&frame, lifecycle);
+                let _ = out.send(&answer);
+            }
+        }
     }
+}
+
+fn queue_full_answer(frame: &InputFrame, lifecycle: &Lifecycle) -> Value {
+    let (request_id, is_export) = match frame {
+        InputFrame::Request { header, .. } => (
+            crate::protocol::request_id_from_header(header),
+            crate::protocol::operation_from_header(header).as_deref() == Some("export"),
+        ),
+        InputFrame::TooLarge(_) | InputFrame::NotUtf8 | InputFrame::End | InputFrame::Failed(_) => {
+            ("unknown".to_owned(), false)
+        }
+    };
+    let error = HostError::new("RESOURCE_LIMIT", "queued request bytes exceed limit");
+    let error = if is_export {
+        let failure = crate::failure::startup_failure_json(error.code, &error.message, None);
+        error.with_failure(failure)
+    } else {
+        error
+    };
+    json!({
+        "protocolVersion": PROTOCOL_VERSION,
+        "requestId": request_id,
+        "ok": false,
+        "error": error,
+        "hostState": lifecycle.state().as_str(),
+    })
 }
 
 fn cancel_answer(header: &str) -> Value {
@@ -471,7 +541,7 @@ fn read_requests_guarded(
     }));
     if let Err(payload) = read {
         crate::extract_request::close_ack_routes();
-        frames.send(InputFrame::Failed(HostError::new(
+        let _ = frames.try_send(InputFrame::Failed(HostError::new(
             "INTERNAL",
             format!(
                 "the request reader panicked: {}",
@@ -567,5 +637,170 @@ impl Write for Captured {
 
     fn flush(&mut self) -> std::io::Result<()> {
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::VecDeque;
+    use std::sync::mpsc;
+
+    struct ChannelReader {
+        rx: mpsc::Receiver<Vec<u8>>,
+        buffer: VecDeque<u8>,
+    }
+
+    impl Read for ChannelReader {
+        fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+            while self.buffer.is_empty() {
+                match self.rx.recv() {
+                    Ok(chunk) => self.buffer.extend(chunk),
+                    Err(_) => return Ok(0),
+                }
+            }
+            let count = out.len().min(self.buffer.len());
+            for slot in out.iter_mut().take(count) {
+                *slot = self.buffer.pop_front().expect("buffered byte");
+            }
+            Ok(count)
+        }
+    }
+
+    #[test]
+    fn dropping_requests_exits_an_active_reader_thread() {
+        let (chunk_tx, chunk_rx) = mpsc::channel();
+        let (frame_tx, requests) = request_queue();
+        let captured = Captured::default();
+        let out = Arc::new(captured.responder());
+        let lifecycle = Arc::new(Lifecycle::new(crate::lifecycle::SoftLimits::OFF));
+        let reader_out = Arc::clone(&out);
+        let reader_lifecycle = Arc::clone(&lifecycle);
+        let (done_tx, done_rx) = mpsc::channel();
+
+        let handle = std::thread::spawn(move || {
+            let mut input = ChannelReader {
+                rx: chunk_rx,
+                buffer: VecDeque::new(),
+            };
+            read_requests(&mut input, &frame_tx, &reader_out, &reader_lifecycle);
+            let _ = done_tx.send(frame_tx.is_closed());
+        });
+
+        let first = frame_bytes(
+            br#"{"protocolVersion":2,"requestId":"r1","operation":"capabilities"}"#,
+            &[],
+        )
+        .expect("frame");
+        chunk_tx.send(first).expect("send first");
+        assert!(matches!(requests.next(), InputFrame::Request { .. }));
+
+        drop(requests);
+
+        let second = frame_bytes(
+            br#"{"protocolVersion":2,"requestId":"s1","operation":"status"}"#,
+            &[],
+        )
+        .expect("frame");
+        let _ = chunk_tx.send(second);
+
+        let closed = done_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("reader exits after Requests is dropped");
+        assert!(closed);
+        handle.join().expect("reader thread joined");
+        assert_eq!(captured.bytes(), b"");
+    }
+
+    #[test]
+    fn a_single_frame_over_the_queue_limit_does_not_block_eof() {
+        let attachment_len = MAX_QUEUED_BYTES - 1024;
+        let header = format!(
+            r#"{{"protocolVersion":2,"requestId":"big","operation":"compose","attachments":[{{"type":"application/octet-stream","bytes":{attachment_len}}}],"pad":"{}"}}"#,
+            "x".repeat(2 * 1024 * 1024)
+        );
+        let attachment = vec![0_u8; attachment_len];
+        let input = frame_bytes(header.as_bytes(), &[&attachment]).expect("frame");
+        assert!(header.len() + attachment.len() > MAX_QUEUED_BYTES);
+
+        let (frame_tx, requests) = request_queue();
+        let captured = Captured::default();
+        let out = Arc::new(captured.responder());
+        let lifecycle = Arc::new(Lifecycle::new(crate::lifecycle::SoftLimits::OFF));
+        let (done_tx, done_rx) = mpsc::channel();
+        let handle = std::thread::spawn(move || {
+            let mut cursor = std::io::Cursor::new(input);
+            read_requests(&mut cursor, &frame_tx, &out, &lifecycle);
+            let _ = done_tx.send(());
+        });
+
+        done_rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("EOF must not block behind a single >256 MiB frame");
+        handle.join().expect("reader thread joined");
+
+        assert!(matches!(requests.next(), InputFrame::Request { .. }));
+        assert!(matches!(requests.next(), InputFrame::End));
+        assert_eq!(captured.bytes(), b"");
+    }
+
+    #[test]
+    fn queue_overflow_emits_resource_limit_and_keeps_reading_controls() {
+        let padded = |id: &str, operation: &str, pad_bytes: usize| {
+            let header = format!(
+                r#"{{"protocolVersion":2,"requestId":"{id}","operation":"{operation}","pad":"{}"}}"#,
+                "a".repeat(pad_bytes)
+            );
+            frame_bytes(header.as_bytes(), &[]).expect("frame")
+        };
+        let mut input = Vec::new();
+        input.extend(padded("q1", "compose", 100 * 1024 * 1024));
+        input.extend(padded("q2", "compose", 100 * 1024 * 1024));
+        input.extend(padded("overflow-compose", "compose", 80 * 1024 * 1024));
+        input.extend(padded("overflow-export", "export", 80 * 1024 * 1024));
+        input.extend(
+            frame_bytes(
+                br#"{"protocolVersion":2,"requestId":"st","operation":"status"}"#,
+                &[],
+            )
+            .expect("frame"),
+        );
+
+        let (frame_tx, requests) = request_queue();
+        let captured = Captured::default();
+        let out = captured.responder();
+        let lifecycle = Lifecycle::new(crate::lifecycle::SoftLimits::OFF);
+        let mut cursor = std::io::Cursor::new(input);
+        read_requests(&mut cursor, &frame_tx, &out, &lifecycle);
+
+        let messages = messages_of(&captured.bytes());
+        assert_eq!(messages.len(), 3, "{messages:?}");
+
+        assert_eq!(messages[0].0["requestId"], "overflow-compose");
+        assert_eq!(messages[0].0["ok"], false);
+        assert_eq!(messages[0].0["hostState"], "ready");
+        assert_eq!(messages[0].0["error"]["code"], "RESOURCE_LIMIT");
+        assert_eq!(
+            messages[0].0["error"]["message"],
+            "queued request bytes exceed limit"
+        );
+        assert!(messages[0].0["error"].get("failure").is_none());
+
+        assert_eq!(messages[1].0["requestId"], "overflow-export");
+        assert_eq!(messages[1].0["ok"], false);
+        assert_eq!(messages[1].0["hostState"], "ready");
+        assert_eq!(messages[1].0["error"]["code"], "RESOURCE_LIMIT");
+        assert_eq!(
+            messages[1].0["error"]["failure"]["hostCode"],
+            "RESOURCE_LIMIT"
+        );
+
+        assert_eq!(messages[2].0["requestId"], "st");
+        assert_eq!(messages[2].0["ok"], true);
+        assert_eq!(messages[2].0["hostState"], "ready");
+
+        assert!(matches!(requests.next(), InputFrame::Request { .. }));
+        assert!(matches!(requests.next(), InputFrame::Request { .. }));
+        assert!(matches!(requests.next(), InputFrame::End));
     }
 }
