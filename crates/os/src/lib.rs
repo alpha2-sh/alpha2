@@ -641,17 +641,21 @@ pub fn host_cache_directory_from(
 
 /// Creates `path` and its missing parents for files only this user may change.
 ///
-/// On Unix new directories get mode 0700, and a directory is refused when another user owns it or
-/// group or others can write it.
+/// On Unix new directories get mode 0700, symlinks and non-directories are refused, a directory is
+/// refused when another user owns it or group or others have any permission, and ancestor
+/// directories must not be world-writable unless the sticky bit is set. On Windows new directories
+/// receive a protected DACL granting access only to the current user, `SYSTEM` and
+/// `Administrators`, and existing directories must not be reparse points, must be owned by the
+/// current user or `Administrators`, and must not grant write access to `Everyone` or `Users`.
 ///
 /// # Errors
 /// When a directory cannot be created, or the existing one is refused (`PermissionDenied`).
 pub fn create_private_directory(path: &Path) -> io::Result<()> {
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     {
         platform::create_private_directory(path)
     }
-    #[cfg(not(unix))]
+    #[cfg(not(any(unix, windows)))]
     {
         std::fs::create_dir_all(path)
     }
@@ -1354,5 +1358,94 @@ mod tests {
             "NTFS answers FileIdInfo, so the 64-bit index is not used"
         );
         fs::remove_dir_all(&directory).expect("cleanup");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn private_directory_checks_mode_symlinks_and_ancestors() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let base = scratch("private-dir");
+        let _ = fs::remove_dir_all(&base);
+        let fresh = base.join("cache");
+        create_private_directory(&fresh).expect("fresh under sticky /tmp");
+        let mode = fs::symlink_metadata(&fresh)
+            .expect("meta")
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o700);
+        create_private_directory(&fresh).expect("idempotent on 0700 dir");
+
+        for bad_mode in [0o750, 0o770, 0o777] {
+            let dir = base.join(format!("mode-{bad_mode:o}"));
+            fs::create_dir_all(&dir).expect("dir");
+            fs::set_permissions(&dir, fs::Permissions::from_mode(bad_mode)).expect("chmod");
+            let err = create_private_directory(&dir).expect_err("refused");
+            assert_eq!(err.kind(), io::ErrorKind::PermissionDenied, "{bad_mode:o}");
+        }
+
+        let target = base.join("real");
+        create_private_directory(&target).expect("target");
+        let link = base.join("link");
+        std::os::unix::fs::symlink(&target, &link).expect("symlink");
+        let err = create_private_directory(&link).expect_err("symlink refused");
+        assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+
+        let regular = base.join("file");
+        fs::write(&regular, b"x").expect("file");
+        let err = create_private_directory(&regular).expect_err("file refused");
+        assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+
+        let unsafe_parent = base.join("world-writable");
+        fs::create_dir_all(&unsafe_parent).expect("parent");
+        fs::set_permissions(&unsafe_parent, fs::Permissions::from_mode(0o777)).expect("chmod");
+        let child = unsafe_parent.join("child");
+        let err = create_private_directory(&child).expect_err("world-writable ancestor refused");
+        assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+
+        fs::set_permissions(&unsafe_parent, fs::Permissions::from_mode(0o1777)).expect("sticky");
+        create_private_directory(&child).expect("sticky ancestor accepted");
+
+        fs::remove_dir_all(&base).expect("cleanup");
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn private_directory_enforces_dacl_and_refuses_reparse_points() {
+        let base = scratch("private-dir-win");
+        let _ = fs::remove_dir_all(&base);
+        let fresh = base.join("cache");
+        create_private_directory(&fresh).expect("fresh private dir");
+        create_private_directory(&fresh).expect("idempotent on private dir");
+
+        let regular = base.join("file");
+        fs::write(&regular, b"x").expect("file");
+        let err = create_private_directory(&regular).expect_err("file refused");
+        assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+
+        let junction = base.join("junction");
+        let status = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&junction)
+            .arg(&fresh)
+            .status()
+            .expect("mklink");
+        assert!(status.success(), "mklink /J failed: {status}");
+        let err = create_private_directory(&junction).expect_err("junction refused");
+        assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+
+        let shared = base.join("shared");
+        create_private_directory(&shared).expect("shared");
+        let status = std::process::Command::new("icacls")
+            .arg(&shared)
+            .args(["/grant", "*S-1-1-0:(OI)(CI)M"])
+            .status()
+            .expect("icacls");
+        assert!(status.success(), "icacls failed: {status}");
+        let err = create_private_directory(&shared).expect_err("world-writable refused");
+        assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+
+        let _ = fs::remove_dir(&junction);
+        let _ = fs::remove_dir_all(&base);
     }
 }

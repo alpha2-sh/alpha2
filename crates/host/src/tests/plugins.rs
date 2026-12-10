@@ -952,11 +952,7 @@ fn a_request_fills_resource_slots_only_where_the_operator_allows() {
             request("default", json!({ "supplied": filled }), &["model"]),
         )],
     );
-    assert_eq!(
-        answers[0]["error"]["code"], "PLUGIN_REFUSED",
-        "{}",
-        answers[0]
-    );
+    assert_eq!(answers[0]["error"]["code"], "PLUGIN_REFUSED", "{}", answers[0]);
     assert!(
         answers[0]["error"]["message"]
             .as_str()

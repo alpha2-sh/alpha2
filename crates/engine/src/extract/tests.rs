@@ -1067,6 +1067,23 @@ fn a_manifest_finds_its_artifacts_by_target_and_kind() {
     );
 }
 
+#[test]
+fn relative_references_refuse_query_and_fragment_while_https_keeps_them() {
+    for refused in [
+        "a?/../../etc/passwd",
+        "a#../../etc/passwd",
+        "a.wasm?v=1",
+        "a.wasm#frag",
+    ] {
+        assert!(reference(refused).is_err(), "{refused}");
+    }
+    assert_eq!(
+        reference("https://example.com/a.wasm?token=1#frag"),
+        Ok(Reference::Https("https://example.com/a.wasm?token=1#frag"))
+    );
+    assert_eq!(reference("x/a.wasm"), Ok(Reference::Relative("x/a.wasm")));
+}
+
 /// The project with source `v` fingerprinted at `duration` ticks.
 fn project_with_duration(duration: i64) -> Project {
     let mut project = project();

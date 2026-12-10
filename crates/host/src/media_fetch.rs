@@ -267,9 +267,8 @@ mod tests {
             let request = range_request(listed.url("/clip.mp4"));
 
             for attempt in 1..=2 {
-                let err = match transport.get(&request) {
-                    Ok(_) => panic!("attempt {attempt} for {status} must be refused"),
-                    Err(err) => err,
+                let Err(err) = transport.get(&request) else {
+                    panic!("attempt {attempt} for {status} must be refused");
                 };
                 assert!(
                     matches!(
@@ -334,9 +333,8 @@ mod tests {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .insert(source.url("/tampered.mp4"), unlisted_target);
-        let err = match transport.get(&range_request(source.url("/tampered.mp4"))) {
-            Ok(_) => panic!("cached unlisted target must be refused"),
-            Err(err) => err,
+        let Err(err) = transport.get(&range_request(source.url("/tampered.mp4"))) else {
+            panic!("cached unlisted target must be refused");
         };
         assert!(
             matches!(
@@ -364,9 +362,8 @@ mod tests {
             permanent.insert(a.clone(), b.clone());
             permanent.insert(b, a.clone());
         }
-        let err = match transport.get(&range_request(a)) {
-            Ok(_) => panic!("cycle must fail"),
-            Err(err) => err,
+        let Err(err) = transport.get(&range_request(a)) else {
+            panic!("cycle must fail");
         };
         assert!(
             matches!(

@@ -286,18 +286,21 @@ impl PluginPolicy {
         }
     }
 
-    /// Checks the path of a local manifest before it is read.
+    /// Checks the path of a local manifest before it is read and returns its canonical path.
     ///
     /// # Errors
-    /// `PLUGIN_REFUSED` naming `--plugin-root`.
-    pub fn check_manifest_path(&self, path: &Path) -> Result<(), PluginError> {
+    /// `PLUGIN_REFUSED` naming `--plugin-root`, or `PLUGIN_FETCH_FAILED` when the path cannot be
+    /// resolved under `--plugin-root any`.
+    pub fn check_manifest_path(&self, path: &Path) -> Result<PathBuf, PluginError> {
         match &self.root {
-            Root::Any => Ok(()),
+            Root::Any => std::fs::canonicalize(path).map_err(|error| {
+                PluginError::new(codes::FETCH_FAILED, format!("{}: {error}", path.display()))
+            }),
             Root::None => Err(refused(
                 "this host was started with --plugin-root none, so it reads no local manifest",
             )),
             Root::Dir(root) => match std::fs::canonicalize(path) {
-                Ok(resolved) if resolved.starts_with(root) => Ok(()),
+                Ok(resolved) if resolved.starts_with(root) => Ok(resolved),
                 _ => Err(refused(format!(
                     "{}: not under the directory this host was started with in --plugin-root",
                     path.display()

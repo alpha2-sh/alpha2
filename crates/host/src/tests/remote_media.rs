@@ -471,9 +471,8 @@ fn shared_transport_refuses_301_to_disallowed_origin_on_repeated_reads() {
         precondition: None,
     };
     for attempt in 1..=2 {
-        let error = match transport.get(&request) {
-            Ok(_) => panic!("attempt {attempt} must refuse 301 to unlisted origin"),
-            Err(error) => error,
+        let Err(error) = transport.get(&request) else {
+            panic!("attempt {attempt} must refuse 301 to unlisted origin");
         };
         assert!(
             matches!(

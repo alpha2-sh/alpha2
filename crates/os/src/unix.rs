@@ -126,11 +126,52 @@ pub(crate) fn same_file_at(a: &Path, b: &Path) -> io::Result<bool> {
 /// The Unix side of [`crate::create_private_directory`].
 pub(crate) fn create_private_directory(path: &Path) -> io::Result<()> {
     use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+
+    let absolute = std::path::absolute(path)?;
+    match fs::symlink_metadata(&absolute) {
+        Ok(metadata) => {
+            if metadata.file_type().is_symlink() || !metadata.is_dir() {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "the path is a symlink or not a directory",
+                ));
+            }
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+
+    for ancestor in absolute.ancestors().skip(1) {
+        if ancestor.as_os_str().is_empty() {
+            continue;
+        }
+        match fs::metadata(ancestor) {
+            Ok(metadata) => {
+                let mode = metadata.permissions().mode();
+                if (mode & 0o002) != 0 && (mode & 0o1000) == 0 {
+                    return Err(io::Error::new(
+                        io::ErrorKind::PermissionDenied,
+                        "an ancestor directory is world-writable without the sticky bit",
+                    ));
+                }
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+    }
+
     fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
-        .create(path)?;
-    let metadata = fs::metadata(path)?;
+        .create(&absolute)?;
+
+    let metadata = fs::symlink_metadata(&absolute)?;
+    if metadata.file_type().is_symlink() || !metadata.is_dir() {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "the path is a symlink or not a directory",
+        ));
+    }
     // SAFETY: `geteuid` takes no arguments and cannot fail.
     let user = unsafe { libc::geteuid() };
     if metadata.uid() != user {
@@ -139,11 +180,23 @@ pub(crate) fn create_private_directory(path: &Path) -> io::Result<()> {
             "the directory belongs to another user",
         ));
     }
-    if metadata.permissions().mode() & 0o022 != 0 {
+    if metadata.permissions().mode() & 0o077 != 0 {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
-            "group or others can write the directory",
+            "group or others have permissions on the directory",
         ));
+    }
+    for ancestor in absolute.ancestors().skip(1) {
+        if ancestor.as_os_str().is_empty() {
+            continue;
+        }
+        let mode = fs::metadata(ancestor)?.permissions().mode();
+        if (mode & 0o002) != 0 && (mode & 0o1000) == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "an ancestor directory is world-writable without the sticky bit",
+            ));
+        }
     }
     Ok(())
 }

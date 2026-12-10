@@ -690,8 +690,8 @@ fn scheme(url: &str) -> Option<&str> {
 /// Reads a manifest's `url` as a path under the manifest's directory or an `https:` URL.
 ///
 /// # Errors
-/// For any other scheme, an absolute or drive-prefixed path, a backslash or NUL, and a path whose
-/// `..` segments climb above the manifest's directory.
+/// For any other scheme, an absolute or drive-prefixed path, a backslash, NUL, `?` or `#`, and a
+/// path whose `..` segments climb above the manifest's directory.
 pub fn reference(url: &str) -> Result<Reference<'_>, String> {
     let refused = |why: &str| Err(format!("{url}: {why}"));
     if url.is_empty() {
@@ -705,15 +705,14 @@ pub fn reference(url: &str) -> Result<Reference<'_>, String> {
         Some(_) => return refused("only https: URLs and paths under the manifest are allowed"),
         None => {}
     }
-    if url.contains(['\\', '\0']) {
-        return refused("a path takes neither backslashes nor NUL");
+    if url.contains(['\\', '\0', '?', '#']) {
+        return refused("a path takes neither backslashes, NUL, ? nor #");
     }
     if url.starts_with('/') {
         return refused("an absolute path is not under the manifest");
     }
-    let path = url.split(['?', '#']).next().unwrap_or_default();
     let mut depth = 0_usize;
-    for segment in path.split('/') {
+    for segment in url.split('/') {
         match segment {
             "" | "." => {}
             ".." => {

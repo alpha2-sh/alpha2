@@ -243,10 +243,18 @@ impl Base {
         let refused = |why: String| PluginError::new(codes::LOAD_FAILED, redacted(url, &why));
         match reference(url).map_err(refused)? {
             Reference::Https(url) => Ok(Location::Url(url.to_owned())),
-            Reference::Relative(path) => Ok(match self {
-                Base::Url(base) => Location::Url(join_url(base, path)),
-                Base::Directory(directory) => Location::Path(directory.join(path)),
-            }),
+            Reference::Relative(path) => match self {
+                Base::Url(base) => Ok(Location::Url(join_url(base, path))),
+                Base::Directory(directory) => {
+                    if path.contains(['?', '#']) {
+                        return Err(PluginError::new(
+                            codes::LOAD_FAILED,
+                            format!("{}: a local path takes neither ? nor #", shown_url(url)),
+                        ));
+                    }
+                    Ok(Location::Path(directory.join(path)))
+                }
+            },
         }
     }
 }
@@ -354,10 +362,10 @@ pub fn manifest(
             (bytes, Base::Url(url))
         }
         Location::Path(path) => {
-            policy.check_manifest_path(&path)?;
+            let canonical = policy.check_manifest_path(&path)?;
             let failed =
                 |error: std::io::Error| fetch_failed(format!("{}: {error}", path.display()));
-            let file = File::open(&path).map_err(failed)?;
+            let file = File::open(&canonical).map_err(failed)?;
             if !file.metadata().map_err(failed)?.is_file() {
                 return Err(fetch_failed(format!(
                     "{}: not a regular file",
@@ -367,7 +375,10 @@ pub fn manifest(
             let bytes = read_bounded(file, limit)
                 .map_err(failed)?
                 .ok_or_else(|| too_long(&path.display().to_string()))?;
-            let directory = path.parent().map(Path::to_path_buf).unwrap_or_default();
+            let directory = canonical
+                .parent()
+                .map(Path::to_path_buf)
+                .unwrap_or_default();
             (bytes, Base::Directory(directory))
         }
     };
@@ -647,7 +658,35 @@ impl Fetcher {
 impl Fetch for Fetcher {
     fn fetch(&mut self, url: &str, sha256: &str, bytes: u64) -> Result<Fetched, PluginError> {
         Ok(match self.base.resolve(url)? {
-            Location::Path(path) => Fetched { path, local: true },
+            Location::Path(path) => {
+                let canonical = std::fs::canonicalize(&path)
+                    .map_err(|error| fetch_failed(format!("{}: {error}", path.display())))?;
+                if let Base::Directory(directory) = &self.base {
+                    let base_dir =
+                        std::fs::canonicalize(directory).unwrap_or_else(|_| directory.clone());
+                    if !canonical.starts_with(&base_dir) {
+                        return Err(PluginError::new(
+                            codes::REFUSED,
+                            format!("{url}: resolves outside the manifest's directory"),
+                        ));
+                    }
+                }
+                if let crate::plugin_policy::Root::Dir(root) = &self.policy.root
+                    && !canonical.starts_with(root)
+                {
+                    return Err(PluginError::new(
+                        codes::REFUSED,
+                        format!(
+                            "{url}: resolves outside the directory this host was started with in \
+                             --plugin-root"
+                        ),
+                    ));
+                }
+                Fetched {
+                    path: canonical,
+                    local: true,
+                }
+            }
             Location::Url(url) => {
                 let origin = Origin::of_url(&url);
                 if !origin
@@ -697,7 +736,7 @@ impl Fetch for Fetcher {
             std::process::id(),
             PARTIALS.fetch_add(1, Ordering::Relaxed)
         ));
-        let placed = write_native_copy(&partial, bytes).and_then(|()| {
+        let placed = write_native_copy(&partial, &file, bytes, sha256).and_then(|()| {
             match std::fs::rename(&partial, &file) {
                 Ok(()) => Ok(()),
                 Err(_) if usable_native_copy(&file, sha256, size) => Ok(()),
@@ -712,11 +751,88 @@ impl Fetch for Fetcher {
     }
 }
 
+fn signed_digest_path(file: &Path) -> PathBuf {
+    let mut name = file.as_os_str().to_os_string();
+    name.push(".signed-sha256");
+    PathBuf::from(name)
+}
+
+fn sha256_file(file: &Path) -> std::io::Result<String> {
+    let mut reader = File::open(file)?;
+    let mut hasher = Sha256::new();
+    let mut buffer = vec![0; CHUNK_BYTES];
+    loop {
+        let n = reader.read(&mut buffer)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buffer[..n]);
+    }
+    Ok(hex(&hasher.finalize()))
+}
+
+fn verify_signed_digest(file: &Path) -> bool {
+    let Ok(meta) = std::fs::symlink_metadata(file) else {
+        return false;
+    };
+    if !meta.file_type().is_file() {
+        return false;
+    }
+    let sidecar = signed_digest_path(file);
+    let Ok(sidecar_meta) = std::fs::symlink_metadata(&sidecar) else {
+        return false;
+    };
+    if !sidecar_meta.file_type().is_file() {
+        return false;
+    }
+    let Ok(expected) = std::fs::read_to_string(&sidecar) else {
+        return false;
+    };
+    let expected = expected.trim();
+    if expected.len() != 64 || !expected.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return false;
+    }
+    sha256_file(file).is_ok_and(|actual| actual == expected)
+}
+
+fn write_signed_digest(file: &Path, signed: &Path) -> Result<(), String> {
+    let digest = sha256_file(signed).map_err(|error| format!("{}: {error}", signed.display()))?;
+    let sidecar = signed_digest_path(file);
+    let partial = file.with_file_name(format!(
+        "{}.{}.{}.signed-sha256.partial",
+        file.file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("native"),
+        std::process::id(),
+        PARTIALS.fetch_add(1, Ordering::Relaxed)
+    ));
+    let written = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&partial)
+        .and_then(|mut out| out.write_all(digest.as_bytes()).and_then(|()| out.sync_all()))
+        .map_err(|error| format!("{}: {error}", partial.display()))
+        .and_then(|()| {
+            std::fs::rename(&partial, &sidecar)
+                .map_err(|error| format!("{}: {error}", sidecar.display()))
+        });
+    if written.is_err() {
+        let _ = std::fs::remove_file(&partial);
+    }
+    written
+}
+
 /// Whether the copy at `file` may load: it holds the pinned bytes, or on macOS, where signing
-/// changes them, its ad hoc signature verifies.
+/// changes them, its signed SHA-256 sidecar and ad hoc signature verify.
 fn usable_native_copy(file: &Path, sha256: &str, size: u64) -> bool {
+    let Ok(meta) = std::fs::symlink_metadata(file) else {
+        return false;
+    };
+    if !meta.file_type().is_file() {
+        return false;
+    }
     if cfg!(target_os = "macos") {
-        file.is_file()
+        verify_signed_digest(file)
             && std::process::Command::new("/usr/bin/codesign")
                 .arg("--verify")
                 .arg(file)
@@ -727,9 +843,9 @@ fn usable_native_copy(file: &Path, sha256: &str, size: u64) -> bool {
     }
 }
 
-/// Writes `bytes` to the new file `partial` and syncs it; on macOS also signs it ad hoc, which
-/// the loader requires of a library that is not notarized.
-fn write_native_copy(partial: &Path, bytes: &[u8]) -> Result<(), String> {
+/// Writes `bytes` to the new file `partial` and syncs it; on macOS also signs it ad hoc with
+/// `sha256` as its identifier and records the signed binary's digest beside `file`.
+fn write_native_copy(partial: &Path, file: &Path, bytes: &[u8], sha256: &str) -> Result<(), String> {
     std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -738,13 +854,14 @@ fn write_native_copy(partial: &Path, bytes: &[u8]) -> Result<(), String> {
         .map_err(|error| format!("{}: {error}", partial.display()))?;
     if cfg!(target_os = "macos") {
         let status = std::process::Command::new("/usr/bin/codesign")
-            .args(["--force", "--sign", "-"])
+            .args(["--force", "--sign", "-", "--identifier", sha256])
             .arg(partial)
             .status()
             .map_err(|error| format!("codesign: {error}"))?;
         if !status.success() {
             return Err(format!("codesign failed for {}", partial.display()));
         }
+        write_signed_digest(file, partial)?;
     }
     Ok(())
 }
@@ -1486,7 +1603,10 @@ mod tests {
             any_root,
         )
         .expect("read");
-        assert_eq!((text.as_str(), base), ("{}", Base::Directory(dir.clone())));
+        assert_eq!(
+            (text.as_str(), base),
+            ("{}", Base::Directory(std::fs::canonicalize(&dir).expect("canonical")))
+        );
         let wrong = manifest(
             path.to_str().expect("utf-8"),
             &"0".repeat(64),
@@ -1592,5 +1712,123 @@ mod tests {
         .expect("allowed with --plugin-private-addresses allow");
         assert_eq!(allowed.0, "{}");
         assert_eq!(server.connections(), 1);
+    }
+
+    #[test]
+    fn local_manifest_and_artifact_symlinks_cannot_escape_root() {
+        let root = Scratch::new("symlink-root");
+        let plugin = root.0.join("plugin");
+        let outside = Scratch::new("symlink-outside");
+        std::fs::create_dir_all(&plugin).expect("plugin dir");
+        std::fs::create_dir_all(&outside.0).expect("outside dir");
+        let manifest_path = plugin.join("manifest.json");
+        std::fs::write(&manifest_path, b"{}").expect("manifest");
+        let inside_wasm = plugin.join("ok.wasm");
+        std::fs::write(&inside_wasm, b"ok").expect("ok");
+        let secret = outside.0.join("secret.bin");
+        std::fs::write(&secret, b"secret").expect("secret");
+
+        let rooted = policy(&[("--plugin-root", root.0.to_str().expect("utf-8"))]);
+        let download = Arc::new(Scripted::default());
+
+        #[cfg(unix)]
+        {
+            let outside_link = outside.0.join("manifest.json");
+            std::os::unix::fs::symlink(&manifest_path, &outside_link).expect("outside symlink");
+            let (_, base) = manifest(
+                outside_link.to_str().expect("utf-8"),
+                &sha256_hex(b"{}"),
+                &*download,
+                rooted,
+            )
+            .expect("canonical target is inside root");
+            assert_eq!(
+                base,
+                Base::Directory(std::fs::canonicalize(&plugin).expect("canonical plugin"))
+            );
+
+            std::os::unix::fs::symlink(&secret, plugin.join("escape.wasm")).expect("escape");
+            let mut fetcher = Fetcher::new(base, None, download.clone(), rooted);
+            let ok = fetcher
+                .fetch("ok.wasm", &sha256_hex(b"ok"), 2)
+                .expect("inside artifact");
+            assert_eq!(ok.path, std::fs::canonicalize(&inside_wasm).expect("canonical"));
+            let escaped = fetcher
+                .fetch("escape.wasm", &sha256_hex(b"secret"), 6)
+                .expect_err("symlink escape refused");
+            assert_eq!(escaped.code, codes::REFUSED, "{escaped}");
+        }
+
+        let mut fetcher = Fetcher::new(
+            Base::Directory(std::fs::canonicalize(&plugin).expect("canonical")),
+            None,
+            download,
+            rooted,
+        );
+        for bad in ["a?/../../secret", "a#../../secret"] {
+            let err = fetcher.fetch(bad, &sha256_hex(b"x"), 1).expect_err(bad);
+            assert_eq!(err.code, codes::LOAD_FAILED, "{bad}: {err}");
+        }
+    }
+
+    #[test]
+    fn signed_digest_sidecar_detects_tampering_and_symlinks() {
+        let dir = Scratch::new("signed-digest");
+        std::fs::create_dir_all(&dir.0).expect("dir");
+        let binary = dir.0.join("deadbeef.dylib");
+        let partial = dir.0.join("deadbeef.partial");
+        std::fs::write(&partial, b"signed-binary").expect("partial");
+        write_signed_digest(&binary, &partial).expect("sidecar");
+        std::fs::rename(&partial, &binary).expect("rename");
+        assert!(verify_signed_digest(&binary));
+
+        std::fs::write(&binary, b"tampered-binary").expect("tamper");
+        assert!(!verify_signed_digest(&binary));
+
+        #[cfg(unix)]
+        {
+            let other = dir.0.join("other.dylib");
+            std::fs::write(&other, b"signed-binary").expect("other");
+            std::fs::remove_file(&binary).expect("remove");
+            std::os::unix::fs::symlink(&other, &binary).expect("symlink");
+            assert!(!verify_signed_digest(&binary));
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_native_copy_rejects_attacker_replaced_adhoc_signed_binary() {
+        let cache = Scratch::new("macos-native-tamper");
+        let plugin = Scratch::new("macos-native-plugin");
+        std::fs::create_dir_all(&plugin.0).expect("dir");
+        let genuine = std::fs::read("/usr/bin/true").expect("genuine Mach-O");
+        let impostor = std::fs::read("/usr/bin/false").expect("impostor Mach-O");
+        assert_ne!(genuine, impostor);
+        let pinned = sha256_hex(&genuine);
+        let source = plugin.0.join("libplugin.dylib");
+        let mut fetcher = Fetcher::new(
+            Base::Directory(plugin.0.clone()),
+            Some(cache.0.clone()),
+            Arc::new(Scripted::default()),
+            &DEFAULT_POLICY,
+        );
+        let copy = fetcher
+            .prepare_native(&source, &genuine, &pinned)
+            .expect("prepared");
+        assert!(usable_native_copy(&copy, &pinned, genuine.len() as u64));
+
+        std::fs::write(&copy, &impostor).expect("replace");
+        let status = std::process::Command::new("/usr/bin/codesign")
+            .args(["--force", "--sign", "-", "--identifier", &pinned])
+            .arg(&copy)
+            .status()
+            .expect("codesign");
+        assert!(status.success());
+        assert!(!usable_native_copy(&copy, &pinned, genuine.len() as u64));
+
+        let restored = fetcher
+            .prepare_native(&source, &genuine, &pinned)
+            .expect("restored");
+        assert!(usable_native_copy(&restored, &pinned, genuine.len() as u64));
     }
 }

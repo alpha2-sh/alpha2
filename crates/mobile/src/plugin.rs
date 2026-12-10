@@ -40,18 +40,34 @@ struct Bundled(PathBuf);
 
 impl Fetch for Bundled {
     fn fetch(&mut self, url: &str, _sha256: &str, _bytes: u64) -> Result<Fetched, PluginError> {
-        match reference(url) {
-            Ok(Reference::Relative(path)) => Ok(Fetched {
-                path: self.0.join(path),
-                local: true,
-            }),
-            _ => Err(PluginError::new(
+        let rel = match reference(url) {
+            Ok(Reference::Relative(path)) if !path.contains(['?', '#']) => path,
+            _ => {
+                return Err(PluginError::new(
+                    codes::FETCH_FAILED,
+                    format!(
+                        "{url}: apps bundle their plugins, so only paths under the manifest are \
+                         read"
+                    ),
+                ));
+            }
+        };
+        let joined = self.0.join(rel);
+        let canonical = std::fs::canonicalize(&joined)
+            .map_err(|error| PluginError::new(codes::FETCH_FAILED, format!("{url}: {error}")))?;
+        let base = std::fs::canonicalize(&self.0).unwrap_or_else(|_| self.0.clone());
+        if !canonical.starts_with(&base) {
+            return Err(PluginError::new(
                 codes::FETCH_FAILED,
                 format!(
                     "{url}: apps bundle their plugins, so only paths under the manifest are read"
                 ),
-            )),
+            ));
         }
+        Ok(Fetched {
+            path: canonical,
+            local: true,
+        })
     }
 }
 
@@ -98,7 +114,13 @@ impl Plugin {
             slots.insert(slot, path);
         }
         let path = PathBuf::from(&manifest_path);
-        let bytes = std::fs::read(&path).map_err(|error| {
+        let canonical = std::fs::canonicalize(&path).map_err(|error| {
+            plugin_error(PluginError::new(
+                codes::FETCH_FAILED,
+                format!("{manifest_path}: {error}"),
+            ))
+        })?;
+        let bytes = std::fs::read(&canonical).map_err(|error| {
             plugin_error(PluginError::new(
                 codes::FETCH_FAILED,
                 format!("{manifest_path}: {error}"),
@@ -133,7 +155,7 @@ impl Plugin {
         Ok(Arc::new(Self {
             manifest,
             manifest_sha256: found,
-            directory: path.parent().map(Path::to_path_buf).unwrap_or_default(),
+            directory: canonical.parent().map(Path::to_path_buf).unwrap_or_default(),
             supplied: slots,
             policy: Policy {
                 force_wasm: true,
@@ -295,17 +317,32 @@ mod tests {
 
     #[test]
     fn a_bundled_plugin_reads_only_paths_under_its_manifest() {
-        let mut bundled = Bundled(PathBuf::from("/app/plugin"));
+        let dir = std::env::temp_dir().join(format!("alpha2-mobile-bundled-{}", std::process::id()));
+        let outside =
+            std::env::temp_dir().join(format!("alpha2-mobile-outside-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&outside);
+        std::fs::create_dir_all(dir.join("x86_64")).expect("dir");
+        std::fs::create_dir_all(&outside).expect("outside");
+        let inside_file = dir.join("x86_64/a.so");
+        std::fs::write(&inside_file, b"ok").expect("file");
+        let secret = outside.join("secret.bin");
+        std::fs::write(&secret, b"secret").expect("secret");
+        let canonical_dir = std::fs::canonicalize(&dir).expect("canonical dir");
+        let canonical_file = std::fs::canonicalize(&inside_file).expect("canonical file");
+        let mut bundled = Bundled(canonical_dir);
         assert_eq!(
             bundled.fetch("x86_64/a.so", "", 0),
             Ok(Fetched {
-                path: PathBuf::from("/app/plugin/x86_64/a.so"),
+                path: canonical_file,
                 local: true,
             })
         );
         for refused in [
             "../x",
             "a/../../x",
+            "a?/../../secret",
+            "a#../../secret",
             "/etc/hostname",
             "file:///etc/hostname",
             "https://example.com/a.wasm",
@@ -315,5 +352,18 @@ mod tests {
                 codes::FETCH_FAILED
             );
         }
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&secret, dir.join("escape.bin")).expect("symlink");
+            assert_eq!(
+                bundled
+                    .fetch("escape.bin", "", 0)
+                    .expect_err("symlink escape")
+                    .code,
+                codes::FETCH_FAILED
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&outside);
     }
 }

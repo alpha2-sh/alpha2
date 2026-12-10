@@ -556,3 +556,375 @@ pub(crate) fn file_version(path: &Path) -> Option<String> {
         fixed.dwFileVersionLS & 0xffff
     ))
 }
+
+struct OwnedHandle(HANDLE);
+
+impl Drop for OwnedHandle {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            // SAFETY: `self.0` is an owned Win32 handle closed once on drop.
+            unsafe { windows_sys::Win32::Foundation::CloseHandle(self.0) };
+        }
+    }
+}
+
+fn current_user_sid() -> io::Result<Vec<u32>> {
+    use windows_sys::Win32::Foundation::ERROR_INSUFFICIENT_BUFFER;
+    use windows_sys::Win32::Security::{
+        GetLengthSid, GetTokenInformation, TOKEN_QUERY, TOKEN_USER, TokenUser,
+    };
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+
+    let mut raw_token: HANDLE = std::ptr::null_mut();
+    // SAFETY: `GetCurrentProcess` returns a valid pseudo-handle and `raw_token` outlives the call.
+    if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &raw mut raw_token) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let token = OwnedHandle(raw_token);
+
+    let mut needed = 0_u32;
+    // SAFETY: null buffer queries the required byte size for `TokenUser`.
+    let queried = unsafe {
+        GetTokenInformation(token.0, TokenUser, std::ptr::null_mut(), 0, &raw mut needed)
+    };
+    if queried == 0 {
+        let error = io::Error::last_os_error();
+        if error.raw_os_error() != Some(ERROR_INSUFFICIENT_BUFFER.cast_signed()) {
+            return Err(error);
+        }
+    }
+    let mut storage = vec![0_u64; usize::try_from(needed).unwrap_or(0).div_ceil(8).max(1)];
+    let storage_bytes = u32::try_from(storage.len() * std::mem::size_of::<u64>()).unwrap_or(0);
+    // SAFETY: `storage` is 8-byte aligned and holds `storage_bytes` writable bytes.
+    if unsafe {
+        GetTokenInformation(
+            token.0,
+            TokenUser,
+            storage.as_mut_ptr().cast(),
+            storage_bytes,
+            &raw mut needed,
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `GetTokenInformation(TokenUser)` initializes a `TOKEN_USER` at the start of `storage`.
+    let sid_ptr = unsafe { (*storage.as_ptr().cast::<TOKEN_USER>()).User.Sid };
+    // SAFETY: `sid_ptr` points into `storage` at a valid SID returned by Windows.
+    let sid_len = usize::try_from(unsafe { GetLengthSid(sid_ptr) }).unwrap_or(0);
+    if sid_len == 0 {
+        return Err(io::Error::other("current user SID has zero length"));
+    }
+    let mut copy = vec![0_u32; sid_len.div_ceil(4)];
+    // SAFETY: `sid_ptr` is readable for `sid_len` bytes and `copy` has room for at least `sid_len` bytes.
+    unsafe {
+        std::ptr::copy_nonoverlapping(sid_ptr.cast::<u8>(), copy.as_mut_ptr().cast::<u8>(), sid_len);
+    }
+    Ok(copy)
+}
+
+fn well_known_sid(
+    kind: windows_sys::Win32::Security::WELL_KNOWN_SID_TYPE,
+) -> io::Result<[u32; 17]> {
+    use windows_sys::Win32::Security::{CreateWellKnownSid, SECURITY_MAX_SID_SIZE};
+
+    let mut buffer = [0_u32; 17];
+    let mut size = SECURITY_MAX_SID_SIZE;
+    // SAFETY: `buffer` holds `SECURITY_MAX_SID_SIZE` (68) bytes and is 4-byte aligned.
+    if unsafe {
+        CreateWellKnownSid(
+            kind,
+            std::ptr::null_mut(),
+            buffer.as_mut_ptr().cast(),
+            &raw mut size,
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(buffer)
+}
+
+fn verify_dacl(
+    sd: &mut [u64],
+    world_sid: &[u32; 17],
+    builtin_users_sid: &[u32; 17],
+) -> io::Result<()> {
+    use windows_sys::Win32::Foundation::{GENERIC_ALL, GENERIC_WRITE};
+    use windows_sys::Win32::Security::{
+        ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, ACL_SIZE_INFORMATION, AclSizeInformation, EqualSid,
+        GetAce, GetAclInformation, GetSecurityDescriptorDacl, PSID,
+    };
+    use windows_sys::Win32::Storage::FileSystem::{
+        DELETE, FILE_APPEND_DATA, FILE_DELETE_CHILD, FILE_WRITE_ATTRIBUTES, FILE_WRITE_DATA,
+        FILE_WRITE_EA, WRITE_DAC, WRITE_OWNER,
+    };
+
+    const ACCESS_ALLOWED_ACE_TYPE: u8 = 0;
+    const WRITE_RIGHTS: u32 = FILE_WRITE_DATA
+        | FILE_APPEND_DATA
+        | FILE_WRITE_EA
+        | FILE_WRITE_ATTRIBUTES
+        | FILE_DELETE_CHILD
+        | DELETE
+        | WRITE_DAC
+        | WRITE_OWNER
+        | GENERIC_WRITE
+        | GENERIC_ALL;
+
+    let mut dacl_present = 0;
+    let mut dacl: *mut ACL = std::ptr::null_mut();
+    let mut dacl_defaulted = 0;
+    // SAFETY: `sd` holds a valid security descriptor; `dacl` borrows from `sd`.
+    if unsafe {
+        GetSecurityDescriptorDacl(
+            sd.as_mut_ptr().cast(),
+            &raw mut dacl_present,
+            &raw mut dacl,
+            &raw mut dacl_defaulted,
+        )
+    } == 0
+        || dacl_present == 0
+        || dacl.is_null()
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "the directory has no DACL",
+        ));
+    }
+
+    // SAFETY: an all-zero `ACL_SIZE_INFORMATION` is valid and overwritten by `GetAclInformation`.
+    let mut size_info: ACL_SIZE_INFORMATION = unsafe { std::mem::zeroed() };
+    let info_len = u32::try_from(std::mem::size_of::<ACL_SIZE_INFORMATION>()).unwrap_or(0);
+    // SAFETY: `dacl` points into `sd` and `size_info` matches `AclSizeInformation`.
+    if unsafe {
+        GetAclInformation(
+            dacl,
+            (&raw mut size_info).cast(),
+            info_len,
+            AclSizeInformation,
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+
+    for index in 0..size_info.AceCount {
+        let mut ace_ptr: *mut std::ffi::c_void = std::ptr::null_mut();
+        // SAFETY: `index < size_info.AceCount` for valid `dacl`.
+        if unsafe { GetAce(dacl, index, &raw mut ace_ptr) } == 0 || ace_ptr.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: every ACE in a valid ACL begins with an `ACE_HEADER`.
+        let header = unsafe { &*ace_ptr.cast::<ACE_HEADER>() };
+        if header.AceType == ACCESS_ALLOWED_ACE_TYPE {
+            // SAFETY: an ACE with `ACCESS_ALLOWED_ACE_TYPE` has layout `ACCESS_ALLOWED_ACE`.
+            let ace = unsafe { &*ace_ptr.cast::<ACCESS_ALLOWED_ACE>() };
+            let ace_sid: PSID = std::ptr::addr_of!(ace.SidStart).cast_mut().cast();
+            // SAFETY: `ace_sid`, `world_sid`, and `builtin_users_sid` are valid Windows SIDs.
+            let broad_principal = unsafe {
+                EqualSid(ace_sid, world_sid.as_ptr().cast_mut().cast()) != 0
+                    || EqualSid(ace_sid, builtin_users_sid.as_ptr().cast_mut().cast()) != 0
+            };
+            if broad_principal && (ace.Mask & WRITE_RIGHTS) != 0 {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "Everyone or Users can write the directory",
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn verify_private_directory(
+    wide: &[u16],
+    self_sid: &[u32],
+    admin_sid: &[u32; 17],
+    world_sid: &[u32; 17],
+    builtin_users_sid: &[u32; 17],
+) -> io::Result<()> {
+    use windows_sys::Win32::Foundation::ERROR_INSUFFICIENT_BUFFER;
+    use windows_sys::Win32::Security::{
+        DACL_SECURITY_INFORMATION, EqualSid, GetFileSecurityW, GetSecurityDescriptorOwner,
+        OWNER_SECURITY_INFORMATION, PSID,
+    };
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, GetFileAttributesW,
+        INVALID_FILE_ATTRIBUTES,
+    };
+
+    // SAFETY: `wide` is a NUL-terminated UTF-16 path.
+    let attrs = unsafe { GetFileAttributesW(wide.as_ptr()) };
+    if attrs == INVALID_FILE_ATTRIBUTES {
+        return Err(io::Error::last_os_error());
+    }
+    if (attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "the directory is a reparse point",
+        ));
+    }
+    if (attrs & FILE_ATTRIBUTE_DIRECTORY) == 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "the path is not a directory",
+        ));
+    }
+
+    let requested = OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION;
+    let mut needed = 0_u32;
+    // SAFETY: null buffer queries the required security descriptor size for `wide`.
+    let queried = unsafe {
+        GetFileSecurityW(
+            wide.as_ptr(),
+            requested,
+            std::ptr::null_mut(),
+            0,
+            &raw mut needed,
+        )
+    };
+    if queried == 0 {
+        let error = io::Error::last_os_error();
+        if error.raw_os_error() != Some(ERROR_INSUFFICIENT_BUFFER.cast_signed()) {
+            return Err(error);
+        }
+    }
+    let mut sd = vec![0_u64; usize::try_from(needed).unwrap_or(0).div_ceil(8).max(1)];
+    let sd_bytes = u32::try_from(sd.len() * std::mem::size_of::<u64>()).unwrap_or(0);
+    // SAFETY: `sd` is 8-byte aligned and writable for `sd_bytes` bytes.
+    if unsafe {
+        GetFileSecurityW(
+            wide.as_ptr(),
+            requested,
+            sd.as_mut_ptr().cast(),
+            sd_bytes,
+            &raw mut needed,
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+
+    let mut owner: PSID = std::ptr::null_mut();
+    let mut owner_defaulted = 0;
+    // SAFETY: `sd` holds a valid self-relative security descriptor returned by `GetFileSecurityW`.
+    if unsafe {
+        GetSecurityDescriptorOwner(
+            sd.as_mut_ptr().cast(),
+            &raw mut owner,
+            &raw mut owner_defaulted,
+        )
+    } == 0
+        || owner.is_null()
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "the directory owner cannot be read",
+        ));
+    }
+    // SAFETY: `owner`, `self_sid`, and `admin_sid` are valid Windows SIDs.
+    let allowed_owner = unsafe {
+        EqualSid(owner, self_sid.as_ptr().cast_mut().cast()) != 0
+            || EqualSid(owner, admin_sid.as_ptr().cast_mut().cast()) != 0
+    };
+    if !allowed_owner {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "the directory belongs to another user",
+        ));
+    }
+    verify_dacl(&mut sd, world_sid, builtin_users_sid)
+}
+
+pub(crate) fn create_private_directory(path: &Path) -> io::Result<()> {
+    use windows_sys::Win32::Foundation::ERROR_ALREADY_EXISTS;
+    use windows_sys::Win32::Security::{
+        ACCESS_ALLOWED_ACE, ACL, ACL_REVISION, AddAccessAllowedAceEx, CONTAINER_INHERIT_ACE,
+        GetLengthSid, InitializeAcl, InitializeSecurityDescriptor, OBJECT_INHERIT_ACE,
+        SE_DACL_PROTECTED, SECURITY_ATTRIBUTES, SECURITY_DESCRIPTOR, SetSecurityDescriptorControl,
+        SetSecurityDescriptorDacl, WinBuiltinAdministratorsSid, WinBuiltinUsersSid,
+        WinLocalSystemSid, WinWorldSid,
+    };
+    use windows_sys::Win32::Storage::FileSystem::{CreateDirectoryW, FILE_ALL_ACCESS};
+
+    const SECURITY_DESCRIPTOR_REVISION: u32 = 1;
+
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent)?;
+    }
+
+    let self_sid = current_user_sid()?;
+    let system_sid = well_known_sid(WinLocalSystemSid)?;
+    let admin_sid = well_known_sid(WinBuiltinAdministratorsSid)?;
+    let world_sid = well_known_sid(WinWorldSid)?;
+    let builtin_users_sid = well_known_sid(WinBuiltinUsersSid)?;
+
+    let sids = [
+        self_sid.as_ptr().cast_mut().cast(),
+        system_sid.as_ptr().cast_mut().cast(),
+        admin_sid.as_ptr().cast_mut().cast(),
+    ];
+    let mut acl_bytes = std::mem::size_of::<ACL>();
+    for sid in sids {
+        // SAFETY: each element in `sids` points to a valid SID buffer kept alive across the loop.
+        let sid_len = usize::try_from(unsafe { GetLengthSid(sid) }).unwrap_or(0);
+        acl_bytes +=
+            std::mem::size_of::<ACCESS_ALLOWED_ACE>() - std::mem::size_of::<u32>() + sid_len;
+    }
+    acl_bytes = (acl_bytes + 3) & !3;
+    let mut acl_buf = vec![0_u32; acl_bytes / 4];
+    let acl_ptr = acl_buf.as_mut_ptr().cast::<ACL>();
+    let acl_len = u32::try_from(acl_bytes).unwrap_or(0);
+
+    // SAFETY: `acl_buf` is 4-byte aligned and holds `acl_len` writable bytes.
+    if unsafe { InitializeAcl(acl_ptr, acl_len, ACL_REVISION) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let inherit = OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE;
+    for sid in sids {
+        // SAFETY: `acl_ptr` was sized for all three ACEs and `sid` is a valid SID.
+        if unsafe { AddAccessAllowedAceEx(acl_ptr, ACL_REVISION, inherit, FILE_ALL_ACCESS, sid) }
+            == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+    }
+
+    // SAFETY: an all-zero `SECURITY_DESCRIPTOR` is valid before `InitializeSecurityDescriptor`.
+    let mut sd: SECURITY_DESCRIPTOR = unsafe { std::mem::zeroed() };
+    // SAFETY: `sd` is a valid writable `SECURITY_DESCRIPTOR`.
+    if unsafe { InitializeSecurityDescriptor((&raw mut sd).cast(), SECURITY_DESCRIPTOR_REVISION) }
+        == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `sd` and `acl_ptr` are valid and both outlive the `CreateDirectoryW` call below.
+    if unsafe { SetSecurityDescriptorDacl((&raw mut sd).cast(), 1, acl_ptr, 0) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `sd` is an initialized security descriptor.
+    if unsafe {
+        SetSecurityDescriptorControl((&raw mut sd).cast(), SE_DACL_PROTECTED, SE_DACL_PROTECTED)
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+
+    let sa = SECURITY_ATTRIBUTES {
+        nLength: u32::try_from(std::mem::size_of::<SECURITY_ATTRIBUTES>()).unwrap_or(0),
+        lpSecurityDescriptor: (&raw mut sd).cast(),
+        bInheritHandle: 0,
+    };
+    let wide = verbatim(path)?;
+    // SAFETY: `wide` is NUL-terminated and `sa` references live `sd` and `acl_buf`.
+    if unsafe { CreateDirectoryW(wide.as_ptr(), &raw const sa) } == 0 {
+        let error = io::Error::last_os_error();
+        if error.raw_os_error() != Some(ERROR_ALREADY_EXISTS.cast_signed()) {
+            return Err(error);
+        }
+    }
+    verify_private_directory(&wide, &self_sid, &admin_sid, &world_sid, &builtin_users_sid)
+}

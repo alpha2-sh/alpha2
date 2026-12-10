@@ -29,7 +29,19 @@ pub fn corpus(name: &str) -> PathBuf {
 pub fn scratch_dir(name: &str) -> ScratchDir {
     let path = std::env::temp_dir().join(format!("alpha2-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&path);
-    std::fs::create_dir_all(&path).expect("scratch directory");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&path)
+            .expect("scratch directory");
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::create_dir_all(&path).expect("scratch directory");
+    }
     ScratchDir(path)
 }
 
