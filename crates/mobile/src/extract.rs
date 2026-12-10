@@ -132,7 +132,7 @@ pub trait Extractor: Send + Sync {
 }
 
 /// What to extract.
-#[derive(Clone, Debug, uniffi::Record)]
+#[derive(Clone, Debug, Default, uniffi::Record)]
 pub struct ExtractRequest {
     /// The project document.
     pub project_json: String,
@@ -146,6 +146,9 @@ pub struct ExtractRequest {
     /// [`crate::StillsRequest::effects_json`]; timeline frames draw them.
     #[uniffi(default = None)]
     pub effects_json: Option<String>,
+    /// Effect resource files in the app's sandbox, by resource ID; timeline frames draw them.
+    #[uniffi(default)]
+    pub effect_assets: HashMap<String, String>,
 }
 
 /// Calls the app's extractor as the engine's.
@@ -245,7 +248,7 @@ impl TimelineFrames {
     fn start(
         session: &Alpha2,
         project: &Project,
-        assets: HashMap<String, String>,
+        (assets, effect_assets): (HashMap<String, String>, HashMap<String, String>),
         effects_json: Option<String>,
         (width, height): (u32, u32),
         cancel: CancelToken,
@@ -262,6 +265,7 @@ impl TimelineFrames {
             overwrite: false,
             effects_json,
             size: Some(crate::StillSize { width, height }),
+            effect_assets,
         };
         let kept = session.kept();
         let config = session.engine_config().clone();
@@ -528,7 +532,7 @@ fn extract(
             Some(TimelineFrames::start(
                 session,
                 &project,
-                request.assets.clone(),
+                (request.assets.clone(), request.effect_assets.clone()),
                 request.effects_json.clone(),
                 delivered,
                 cancel.clone(),
@@ -595,7 +599,7 @@ fn extract(
         }
         RunError::Drive(error) => Alpha2Error::Failed {
             details: None,
-            code: "SOURCE_FAILED".into(),
+            code: "ALPHA2_ERROR".into(),
             reason: error.to_string(),
         },
     })
@@ -917,6 +921,7 @@ mod tests {
             assets: HashMap::new(),
             made_from_json: None,
             effects_json: None,
+            effect_assets: HashMap::new(),
         }
     }
 

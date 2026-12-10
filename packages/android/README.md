@@ -72,7 +72,7 @@ val request = ExportRequest(
     container = null, // from the output's extension: mp4, mov, mkv or webm
     videoCodec = null, // the container's default
     audioCodec = null,
-    includeAudio = true,
+    includeAudio = true, // true when unset
     startTicks = null, // 0
     endTicks = null, // where the timeline ends
 )
@@ -86,7 +86,7 @@ val outcome = engine.export(request, progress).use { handle -> handle.outcome() 
 val report = JSONObject(outcome.reportJson)
 ```
 
-- Paths are files inside the app's sandbox. `assets` maps each source id to its file (and effect resources by resource id), `frames` an image sequence's frame files by source id, and `resources` the files an SVG or Lottie source names outside itself, by source id and locator.
+- Paths are files inside the app's sandbox. `assets` maps each source id to its file, `effectAssets` maps each effect resource id (such as a 3D LUT `.cube` file) to its file, `frames` an image sequence's frame files by source id, and `resources` the files an SVG or Lottie source names outside itself, by source id and locator. `StillsRequest`, `FramesRequest`, `PlayerRequest` and `ExtractRequest` take `effectAssets` too.
 - The output is written beside its path and moved into place when it is complete; the app moves or shares it from there. An existing file is refused unless `overwrite` is true.
 - `export` checks the project and the request and returns an `ExportHandle` at once; the export runs on a library thread. `outcome()` suspends until it ends and can be awaited once; a second call fails with `InvalidInput`. `handle.cancel()` stops it, leaves no file behind, and `outcome()` then throws `Alpha2Exception.Aborted`. `isFinished()` and `isHeld()` (held by `pause`) report its state.
 - `onProgress` runs on a library thread: keep it short. If it throws, the export stops with nothing written and `outcome()` throws `Failed` with code `PROGRESS_CALLBACK_FAILED`.
@@ -171,16 +171,16 @@ Every failing call throws an `Alpha2Exception`, one subclass per kind:
 | --- | --- | --- |
 | `InvalidInput` | `INVALID_INPUT` | `problems`, one line each: an invalid project or request, or an outcome awaited twice |
 | `EditRefused` | `INVALID_INPUT` | `refusal` (`unknown_data`, `empty_target`, `in_transition` and the others the host protocol lists), `reason` |
-| `Unsupported` | `UNSUPPORTED` | `reason`: what this device or build cannot do |
-| `EncodersRefused` | `ENCODERS_REFUSED` | `reason`, `refusals`: each encoder tried (`encoder`, `hardwareAccelerated`, `kind`: `absent`, `busy`, `unsuitable` or `unknown`, `reason`) |
+| `Unsupported` | `INVALID_INPUT` | `reason`: what this device or build cannot do |
+| `EncodersRefused` | `ENCODER_BUSY` or `ENCODE_ERROR` | `reason`, `refusals`: each encoder tried (`encoder`, `hardwareAccelerated`, `kind`: `absent`, `busy`, `unsuitable` or `unknown`, `reason`) |
 | `GpuInitFailed` | `GPU_INIT_FAILED` | `reason`, under `RendererMode.GPU` |
 | `OutputPublishFailed` | `OUTPUT_PUBLISH_FAILED` | `reason`, `keptPath`: the finished file kept beside the output, which the app then owns |
-| `Aborted` | `ABORTED` | cancelled |
+| `Aborted` | `CANCELLED` | cancelled |
 | `Failed` | `code` | `code`, `reason`, `details`: a JSON object for codes that carry one, such as `PLUGIN_RESOURCE_INVALID` (`{ "slot", "reason" }`), else `null` |
 
-`ConformFailed` (`CONFORM_FAILED`, with `reason` and `reportJson`) is part of the type, but no call of this release throws it: a source with no file in `assets` fails with `MISSING_INPUT`, and a file that does not open or decode with `SOURCE_FAILED` or `DECODE_FAILED`.
+`ConformFailed` (`CONFORM_FAILED`, with `reason` and `reportJson`) is part of the type, but no call of this release throws it: a source with no file in `assets` fails with `MISSING_INPUT`, and a file that does not open or decode with `INVALID_INPUT` or `ALPHA2_ERROR`.
 
-`Failed` carries the other codes: `DECODE_FAILED`, `ENCODE_FAILED`, `RENDER_FAILED`, `AUDIO_RENDER_FAILED`, `SOURCE_FAILED` (a source that could not be read during the export), `MISSING_INPUT`, `OUTPUT_IN_USE`, `OUTPUT_IO_FAILED`, `RESOURCE_LIMIT` (including a library thread that could not start), `PROGRESS_CALLBACK_FAILED`, `EFFECT_ERROR` (a runtime effect that did not compile or run), `INCOMPLETE_COMPOSITION` (a composition with an unconnected output or input), `INTERNAL` (a library thread panicked: a defect), and for extractions `EXTRACTOR_FAILED`, `INVALID_EMIT`, the extractor's own codes and the `PLUGIN_*` codes.
+`Failed` carries the other canonical protocol codes: `ENCODE_ERROR`, `IO_ERROR`, `OUTPUT_IN_USE`, `MISSING_INPUT`, `INVALID_INPUT`, `INVALID_REQUEST`, `DECODE_STALLED`, `GPU_DEVICE_LOST`, `GPU_DEVICE_HUNG`, `GPU_TIMEOUT`, `RESOURCE_LIMIT` (including a library thread that could not start), `PROGRESS_CALLBACK_FAILED`, `EFFECT_ERROR` (a runtime effect that did not compile or run), `INCOMPLETE_COMPOSITION` (a composition with an unconnected output or input), `INTERNAL` (a library thread panicked or hit an internal defect), `ALPHA2_ERROR`, and for extractions `EXTRACTOR_FAILED`, `INVALID_EMIT`, the extractor's own codes and the `PLUGIN_*` codes.
 
 ## License
 

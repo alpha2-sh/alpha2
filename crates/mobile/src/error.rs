@@ -43,13 +43,13 @@ pub enum Alpha2Error {
         /// The conform report, as JSON.
         report_json: String,
     },
-    /// This device or build cannot do what was asked (`UNSUPPORTED`).
+    /// This device or build cannot do what was asked (`INVALID_INPUT`).
     #[error("{reason}")]
     Unsupported {
         /// What is missing.
         reason: String,
     },
-    /// No encoder here would encode the requested codec (`ENCODERS_REFUSED`).
+    /// No encoder here would encode the requested codec (`ENCODER_BUSY` or `ENCODE_ERROR`).
     #[error("{reason}")]
     EncodersRefused {
         /// The summary.
@@ -83,10 +83,10 @@ pub enum Alpha2Error {
         /// What went wrong.
         reason: String,
     },
-    /// The call was cancelled (`ABORTED`).
-    #[error("alpha2 export was aborted")]
+    /// The call was cancelled (`CANCELLED`).
+    #[error("alpha2 operation was cancelled")]
     Aborted,
-    /// Any other failure, with its code (`DECODE_FAILED`, `OUTPUT_PUBLISH_FAILED`, ...).
+    /// Any other failure, with its protocol code (`ENCODE_ERROR`, `IO_ERROR`, `ALPHA2_ERROR`, ...).
     #[error("{reason}")]
     Failed {
         /// The engine's error code.
@@ -104,13 +104,20 @@ impl Alpha2Error {
     #[must_use]
     pub fn code(&self) -> &str {
         match self {
-            Self::InvalidInput { .. } | Self::EditRefused { .. } => "INVALID_INPUT",
+            Self::InvalidInput { .. } | Self::EditRefused { .. } | Self::Unsupported { .. } => {
+                "INVALID_INPUT"
+            }
             Self::ConformFailed { .. } => "CONFORM_FAILED",
-            Self::Unsupported { .. } => "UNSUPPORTED",
-            Self::EncodersRefused { .. } => "ENCODERS_REFUSED",
+            Self::EncodersRefused { refusals, .. } => {
+                if refusals.iter().any(|refusal| refusal.kind == "busy") {
+                    "ENCODER_BUSY"
+                } else {
+                    "ENCODE_ERROR"
+                }
+            }
             Self::GpuInitFailed { .. } => "GPU_INIT_FAILED",
             Self::OutputPublishFailed { .. } => "OUTPUT_PUBLISH_FAILED",
-            Self::Aborted => "ABORTED",
+            Self::Aborted => "CANCELLED",
             Self::Failed { code, .. } => code,
         }
     }
@@ -122,14 +129,34 @@ impl Alpha2Error {
     }
 }
 
+const fn gpu_fault_code(fault: alpha2_media::GpuFault) -> Option<&'static str> {
+    match fault {
+        alpha2_media::GpuFault::Timeout => Some("GPU_TIMEOUT"),
+        alpha2_media::GpuFault::DeviceLost => Some("GPU_DEVICE_LOST"),
+        alpha2_media::GpuFault::DeviceHung => Some("GPU_DEVICE_HUNG"),
+        _ => None,
+    }
+}
+
 impl From<DecodeError> for Alpha2Error {
     fn from(error: DecodeError) -> Self {
         match error {
             DecodeError::Cancelled => Self::Aborted,
             DecodeError::Unsupported(reason) => Self::Unsupported { reason },
+            DecodeError::OutOfRange => Self::invalid(DecodeError::OutOfRange.to_string()),
+            DecodeError::Source(failure) => Self::Failed {
+                details: None,
+                code: failure.code.into(),
+                reason: failure.message,
+            },
+            DecodeError::Gpu { fault, message } => Self::Failed {
+                details: None,
+                code: gpu_fault_code(fault).unwrap_or("ALPHA2_ERROR").into(),
+                reason: message,
+            },
             error => Self::Failed {
                 details: None,
-                code: "DECODE_FAILED".into(),
+                code: "ALPHA2_ERROR".into(),
                 reason: error.to_string(),
             },
         }
@@ -155,14 +182,276 @@ impl From<EncodeError> for Alpha2Error {
             },
             EncodeError::Output(reason) => Self::Failed {
                 details: None,
-                code: "OUTPUT_IO_FAILED".into(),
+                code: "IO_ERROR".into(),
                 reason,
+            },
+            EncodeError::Gpu { fault, message } => Self::Failed {
+                details: None,
+                code: gpu_fault_code(fault).unwrap_or("ENCODE_ERROR").into(),
+                reason: message,
             },
             error => Self::Failed {
                 details: None,
-                code: "ENCODE_FAILED".into(),
+                code: "ENCODE_ERROR".into(),
                 reason: error.to_string(),
             },
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+    use std::path::Path;
+
+    use alpha2_media::{GpuFault, OpenFailureKind, SourceFailure};
+    use serde_json::Value;
+
+    use super::*;
+
+    fn allowed_codes() -> (BTreeSet<String>, BTreeSet<String>) {
+        let table: Value =
+            serde_json::from_str(include_str!("../../../tests/cases/failure-classes.json"))
+                .expect("tests/cases/failure-classes.json");
+        let protocol = table["protocol"]
+            .as_object()
+            .expect("protocol codes")
+            .keys()
+            .cloned()
+            .collect::<BTreeSet<_>>();
+        let node = table["node"].as_object().expect("node codes");
+        assert!(
+            node.contains_key("PROGRESS_CALLBACK_FAILED"),
+            "PROGRESS_CALLBACK_FAILED must exist in failure-classes.json"
+        );
+        let mut allowed = protocol.clone();
+        allowed.insert("PROGRESS_CALLBACK_FAILED".to_owned());
+        (protocol, allowed)
+    }
+
+    fn assert_protocol_codes(samples: &[(Alpha2Error, &str)]) {
+        let (protocol, _) = allowed_codes();
+        for (error, expected) in samples {
+            assert_eq!(error.code(), *expected, "{error:?}");
+            assert!(
+                protocol.contains(error.code()),
+                "{} is not in failure-classes.json protocol codes",
+                error.code()
+            );
+        }
+    }
+
+    #[test]
+    fn every_alpha2_error_variant_uses_a_canonical_protocol_code() {
+        assert_protocol_codes(&[
+            (
+                Alpha2Error::InvalidInput {
+                    problems: vec!["bad".into()],
+                },
+                "INVALID_INPUT",
+            ),
+            (
+                Alpha2Error::EditRefused {
+                    refusal: "empty_target".into(),
+                    reason: "empty".into(),
+                },
+                "INVALID_INPUT",
+            ),
+            (
+                Alpha2Error::ConformFailed {
+                    reason: "not ready".into(),
+                    report_json: "{}".into(),
+                },
+                "CONFORM_FAILED",
+            ),
+            (
+                Alpha2Error::Unsupported {
+                    reason: "no decoder".into(),
+                },
+                "INVALID_INPUT",
+            ),
+            (
+                Alpha2Error::EncodersRefused {
+                    reason: "busy".into(),
+                    refusals: vec![EncoderRefusalRecord {
+                        encoder: "hw".into(),
+                        hardware_accelerated: true,
+                        kind: "busy".into(),
+                        reason: "in use".into(),
+                    }],
+                },
+                "ENCODER_BUSY",
+            ),
+            (
+                Alpha2Error::EncodersRefused {
+                    reason: "none".into(),
+                    refusals: vec![EncoderRefusalRecord {
+                        encoder: "sw".into(),
+                        hardware_accelerated: false,
+                        kind: "absent".into(),
+                        reason: "missing".into(),
+                    }],
+                },
+                "ENCODE_ERROR",
+            ),
+            (
+                Alpha2Error::GpuInitFailed {
+                    reason: "no adapter".into(),
+                },
+                "GPU_INIT_FAILED",
+            ),
+            (
+                Alpha2Error::OutputPublishFailed {
+                    reason: "rename failed".into(),
+                    kept_path: None,
+                },
+                "OUTPUT_PUBLISH_FAILED",
+            ),
+            (Alpha2Error::Aborted, "CANCELLED"),
+        ]);
+    }
+
+    #[test]
+    fn decode_and_encode_conversions_use_canonical_protocol_codes() {
+        assert_protocol_codes(&[
+            (Alpha2Error::from(DecodeError::Cancelled), "CANCELLED"),
+            (
+                Alpha2Error::from(DecodeError::Unsupported("codec".into())),
+                "INVALID_INPUT",
+            ),
+            (Alpha2Error::from(DecodeError::OutOfRange), "INVALID_INPUT"),
+            (
+                Alpha2Error::from(DecodeError::Adapter("corrupt".into())),
+                "ALPHA2_ERROR",
+            ),
+            (
+                Alpha2Error::from(DecodeError::Gpu {
+                    fault: GpuFault::Timeout,
+                    message: "timeout".into(),
+                }),
+                "GPU_TIMEOUT",
+            ),
+            (
+                Alpha2Error::from(DecodeError::Gpu {
+                    fault: GpuFault::DeviceLost,
+                    message: "lost".into(),
+                }),
+                "GPU_DEVICE_LOST",
+            ),
+            (
+                Alpha2Error::from(DecodeError::Source(SourceFailure {
+                    code: "MEDIA_UNREACHABLE",
+                    message: "offline".into(),
+                    url: None,
+                    status: None,
+                    retry_after_ms: None,
+                    policy: None,
+                })),
+                "MEDIA_UNREACHABLE",
+            ),
+            (Alpha2Error::from(EncodeError::Cancelled), "CANCELLED"),
+            (
+                Alpha2Error::from(EncodeError::Output("disk full".into())),
+                "IO_ERROR",
+            ),
+            (
+                Alpha2Error::from(EncodeError::OutputInUse("locked".into())),
+                "OUTPUT_IN_USE",
+            ),
+            (
+                Alpha2Error::from(EncodeError::Adapter("encoder".into())),
+                "ENCODE_ERROR",
+            ),
+            (
+                Alpha2Error::from(EncodeError::Gpu {
+                    fault: GpuFault::DeviceHung,
+                    message: "hung".into(),
+                }),
+                "GPU_DEVICE_HUNG",
+            ),
+            (
+                Alpha2Error::from(EncodeError::EncodersRefused {
+                    message: "busy".into(),
+                    refusals: vec![EncoderRefusal {
+                        encoder: "hw".into(),
+                        hardware_accelerated: true,
+                        kind: OpenFailureKind::Busy,
+                        reason: "busy".into(),
+                    }],
+                }),
+                "ENCODER_BUSY",
+            ),
+        ]);
+    }
+
+    fn extract_quoted_after(line: &str, needle: &str) -> Option<String> {
+        let rest = line.split_once(needle)?.1.trim_start();
+        let rest = rest.strip_prefix('"')?;
+        let end = rest.find('"')?;
+        Some(rest[..end].to_owned())
+    }
+
+    #[test]
+    fn every_error_code_literal_in_mobile_source_exists_in_failure_classes() {
+        let (_, allowed) = allowed_codes();
+        let src_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut found = BTreeSet::new();
+        for entry in std::fs::read_dir(&src_dir).expect("read crates/mobile/src") {
+            let path = entry.expect("entry").path();
+            if path.extension().and_then(|ext| ext.to_str()) != Some("rs") {
+                continue;
+            }
+            let text = std::fs::read_to_string(&path).expect("read source");
+            let code_body = text.split("#[cfg(test)]").next().unwrap_or(&text);
+            let lines = code_body.lines().collect::<Vec<_>>();
+            for (index, line) in lines.iter().enumerate() {
+                let trimmed = line.trim();
+                if trimmed.starts_with("//") {
+                    continue;
+                }
+                for needle in ["code: ", "failed(", "with_code("] {
+                    if let Some(code) = extract_quoted_after(trimmed, needle)
+                        && !code.is_empty()
+                        && code
+                            .chars()
+                            .all(|ch| ch.is_ascii_uppercase() || ch.is_ascii_digit() || ch == '_')
+                    {
+                        found.insert((
+                            path.file_name().unwrap().to_string_lossy().into_owned(),
+                            index + 1,
+                            code,
+                        ));
+                    }
+                }
+                if (trimmed.ends_with("failed(") || trimmed.ends_with("with_code("))
+                    && let Some(next) = lines.get(index + 1)
+                {
+                    let next = next.trim();
+                    if let Some(rest) = next.strip_prefix('"')
+                        && let Some(end) = rest.find('"')
+                    {
+                        let code = &rest[..end];
+                        if !code.is_empty()
+                            && code.chars().all(|ch| {
+                                ch.is_ascii_uppercase() || ch.is_ascii_digit() || ch == '_'
+                            })
+                        {
+                            found.insert((
+                                path.file_name().unwrap().to_string_lossy().into_owned(),
+                                index + 2,
+                                code.to_owned(),
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        assert!(!found.is_empty(), "expected error code literals in mobile");
+        for (file, line, code) in found {
+            assert!(
+                allowed.contains(&code),
+                "{file}:{line}: error code `{code}` is not in tests/cases/failure-classes.json"
+            );
         }
     }
 }

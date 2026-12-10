@@ -66,8 +66,7 @@ const PREVIEW_PROVIDER_BYTES: u64 = 256 << 20;
 pub struct PlayerRequest {
     /// The project, as project JSON.
     pub project_json: String,
-    /// Media file paths in the app's sandbox, by source ID, and effect resource files by
-    /// resource ID.
+    /// Media file paths in the app's sandbox, by source ID.
     pub assets: HashMap<String, String>,
     /// Each image sequence's frame files, by source ID; an empty path where it has a gap.
     pub frames: HashMap<String, Vec<String>>,
@@ -87,6 +86,9 @@ pub struct PlayerRequest {
     /// An update without one keeps the scale in use; [`Player::set_preview_scale`] changes it too.
     #[uniffi(default = None)]
     pub preview_scale: Option<f32>,
+    /// Effect resource files in the app's sandbox, by resource ID.
+    #[uniffi(default)]
+    pub effect_assets: HashMap<String, String>,
 }
 
 /// How [`Player::play_with`] plays.
@@ -1939,6 +1941,14 @@ fn asset_paths(request: &PlayerRequest) -> HashMap<String, PathBuf> {
         .collect()
 }
 
+fn effect_asset_paths(request: &PlayerRequest) -> HashMap<String, PathBuf> {
+    request
+        .effect_assets
+        .iter()
+        .map(|(id, path)| (id.clone(), PathBuf::from(path)))
+        .collect()
+}
+
 fn text_textures(fonts: &[LoadedFont], shared: &Shared) -> TextTextures {
     crate::export::text_textures(fonts).unwrap_or_else(|error| {
         record(shared, error.to_string());
@@ -2023,13 +2033,13 @@ fn register_resources(
     showing: &Showing,
     shared: &Shared,
 ) {
-    let assets = asset_paths(&showing.request);
+    let effect_assets = effect_asset_paths(&showing.request);
     let wanted = showing
         .project
         .effect_resources
         .iter()
         .map(|resource| {
-            let path = assets.get(resource.id.as_str());
+            let path = effect_assets.get(resource.id.as_str());
             (resource.id.as_str(), format!("{resource:?} {path:?}"))
         })
         .collect::<HashMap<_, _>>();
@@ -2046,7 +2056,7 @@ fn register_resources(
         .iter()
         .filter(|resource| !registered.contains_key(resource.id.as_str()))
         .collect::<Vec<_>>();
-    for resource in crate::export::read_resources(unregistered, &assets) {
+    for resource in crate::export::read_resources(unregistered, &effect_assets) {
         let read = resource.and_then(|(id, data)| {
             renderer
                 .register_lut3d(id, &data)
@@ -2390,7 +2400,7 @@ mod tests {
         Showing::new(
             PlayerRequest {
                 project_json: project.to_string(),
-                assets: path
+                effect_assets: path
                     .map(|path| ("grade".to_owned(), path.to_string_lossy().into_owned()))
                     .into_iter()
                     .collect(),

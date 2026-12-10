@@ -125,6 +125,7 @@ fn run(
                 assets,
                 made_from_json: None,
                 effects_json: None,
+                effect_assets: HashMap::new(),
             },
             plugin,
         )

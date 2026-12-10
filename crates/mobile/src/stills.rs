@@ -5,7 +5,9 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use alpha2_engine::{EngineProject, ExportTextureStep, Exporter, FramesWithText, QualityProfile};
+use alpha2_engine::{
+    EngineProject, ErrorCode, ExportTextureStep, Exporter, FramesWithText, QualityProfile,
+};
 use alpha2_host_media::partial::{ExistingOutput, OutputTarget};
 use alpha2_host_media::video_stream::{DecodePreference, VideoBackends};
 use alpha2_host_pipeline::export::{FrameBudget, SourceFrameCache, StreamSources};
@@ -116,13 +118,18 @@ pub(crate) fn render_each(
         .iter()
         .map(|(id, path)| (id.clone(), PathBuf::from(path)))
         .collect::<HashMap<_, _>>();
+    let effect_assets = request
+        .effect_assets
+        .iter()
+        .map(|(id, path)| (id.clone(), PathBuf::from(path)))
+        .collect::<HashMap<_, _>>();
     let mut pending = times.into_iter();
     let mut retry = None;
     let mut step = 0u64;
     let mut opened_in = None;
     loop {
         let drawn = kept.with((gate, cancel), config, |kept| {
-            kept.prepare((&project, &snapshot), &assets, effects.clone())?;
+            kept.prepare((&project, &snapshot), &effect_assets, effects.clone())?;
             if opened_in.is_none() {
                 opened_in = kept.opened_for_this_job();
             }
@@ -203,10 +210,10 @@ fn frame_at(
     .with_background(!alpha);
     let frame_time = exporter
         .pending_time()
-        .ok_or_else(|| failed("RENDER_FAILED", "a still has no frame"))?;
+        .ok_or_else(|| failed("INTERNAL", "a still has no frame"))?;
     let needs = exporter
         .prefetch_needs(snapshot, 1)
-        .map_err(|error| failed("RENDER_FAILED", error.to_string()))?;
+        .map_err(|error| failed(error.code().as_str(), error.to_string()))?;
     let needs = needs.first().map_or(&[][..], |frame| &frame.needs[..]);
     cache.follow(budget, sources.held_bytes());
     cache
@@ -218,7 +225,7 @@ fn frame_at(
             sources,
             cancel,
         )
-        .map_err(|error| failed("SOURCE_FAILED", error.to_string()))?;
+        .map_err(crate::export::export_error_to_alpha2)?;
     let pixels = draw(
         drawing,
         &mut exporter,
@@ -240,7 +247,7 @@ fn draw(
     (time, size): (MediaTime, alpha2_render::RenderSize),
 ) -> Result<Vec<u8>, Alpha2Error> {
     let text_failed =
-        |error: alpha2_engine::EngineError| failed("RENDER_FAILED", error.to_string());
+        |error: alpha2_engine::EngineError| failed(error.code().as_str(), error.to_string());
     match drawing {
         Drawing::Gpu(renderer, _) => {
             texts
@@ -248,9 +255,12 @@ fn draw(
                 .map_err(text_failed)?;
             let frames = FramesWithText::new(cache.provider(), texts);
             let texture = rendered(exporter.render_next_texture(snapshot, &**renderer, &frames))?;
-            renderer
-                .read_rgba8(&texture)
-                .map_err(|error| failed("RENDER_FAILED", error.to_string()))
+            renderer.read_rgba8(&texture).map_err(|error| {
+                failed(
+                    ErrorCode::of(&error).map_or("ALPHA2_ERROR", ErrorCode::as_str),
+                    error.to_string(),
+                )
+            })
         }
         Drawing::Cpu(renderer, _) => {
             texts
@@ -268,7 +278,7 @@ fn draw(
 fn rendered<I>(
     step: Result<ExportTextureStep<I>, alpha2_engine::EngineError>,
 ) -> Result<I, Alpha2Error> {
-    match step.map_err(|error| failed("RENDER_FAILED", error.to_string()))? {
+    match step.map_err(|error| failed(error.code().as_str(), error.to_string()))? {
         ExportTextureStep::Rendered { texture, .. } => Ok(texture),
         ExportTextureStep::Waiting {
             missing_sources, ..
@@ -276,6 +286,6 @@ fn rendered<I>(
             "MISSING_INPUT",
             format!("the still is missing sources: {missing_sources:?}"),
         )),
-        ExportTextureStep::Complete => Err(failed("RENDER_FAILED", "a still rendered no frame")),
+        ExportTextureStep::Complete => Err(failed("INTERNAL", "a still rendered no frame")),
     }
 }

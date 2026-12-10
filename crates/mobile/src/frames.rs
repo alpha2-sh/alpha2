@@ -47,7 +47,7 @@ pub enum FramesFrom {
 pub struct FramesRequest {
     /// The project, as project JSON.
     pub project_json: String,
-    /// Media file paths in the app's sandbox by source ID, and effect resource files by ID.
+    /// Media file paths in the app's sandbox by source ID.
     pub assets: HashMap<String, String>,
     /// The timeline or one source.
     pub from: FramesFrom,
@@ -67,6 +67,9 @@ pub struct FramesRequest {
     /// Replace files already at the entries' paths instead of refusing.
     #[uniffi(default)]
     pub overwrite: bool,
+    /// Effect resource files in the app's sandbox, by resource ID.
+    #[uniffi(default)]
+    pub effect_assets: HashMap<String, String>,
 }
 
 /// One picture [`Alpha2::frames`] made.
@@ -364,6 +367,7 @@ fn timeline(
         overwrite: request.overwrite,
         effects_json: request.effects_json.clone(),
         size: Some(StillSize { width, height }),
+        effect_assets: request.effect_assets.clone(),
     };
     let times = time_order(request)
         .into_iter()
@@ -431,7 +435,7 @@ fn shown(path: &std::path::Path, cancel: &CancelToken) -> Result<Shown, Alpha2Er
             ProbeError::Missing => {
                 crate::export::failed("MISSING_INPUT", format!("{}: no file", path.display()))
             }
-            other => crate::export::failed("SOURCE_FAILED", format!("{}: {other}", path.display())),
+            other => crate::export::failed("INVALID_INPUT", format!("{}: {other}", path.display())),
         })?;
     let video = probe
         .fingerprint
@@ -440,7 +444,7 @@ fn shown(path: &std::path::Path, cancel: &CancelToken) -> Result<Shown, Alpha2Er
         .and_then(|streams| streams.video.as_ref())
         .ok_or_else(|| {
             crate::export::failed(
-                "SOURCE_FAILED",
+                "INVALID_INPUT",
                 format!("{}: no picture to read", path.display()),
             )
         })?;

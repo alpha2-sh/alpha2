@@ -856,7 +856,7 @@ fn an_hlg_project_exports_to_ten_bit_hevc_and_eight_bits_stay_eight() {
         );
         let report = match report {
             Err(crate::Alpha2Error::Failed { code, reason, .. })
-                if code == "SOURCE_FAILED" && reason.contains(NO_DECODER) =>
+                if code == "ALPHA2_ERROR" && reason.contains(NO_DECODER) =>
             {
                 alpha2_test_support::skip!(
                     alpha2_test_support::Capability::HardwareVideoDecode,
@@ -1340,7 +1340,7 @@ fn graded_still_mean(engine: &Alpha2, ticks: i64) -> [f64; 3] {
     engine
         .stills(crate::StillsRequest {
             project_json: graded_project(),
-            assets: HashMap::from([(
+            effect_assets: HashMap::from([(
                 "grade".to_owned(),
                 grade_file().to_string_lossy().into_owned(),
             )]),
@@ -1413,7 +1413,7 @@ fn open_without_the_grade(player: &crate::Player, wait: &dyn Fn(u64, &dyn Fn() -
 fn graded_request(with_lut: bool) -> crate::PlayerRequest {
     crate::PlayerRequest {
         project_json: graded_project(),
-        assets: if with_lut {
+        effect_assets: if with_lut {
             HashMap::from([(
                 "grade".to_owned(),
                 grade_file().to_string_lossy().into_owned(),

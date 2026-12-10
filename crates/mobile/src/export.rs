@@ -120,11 +120,11 @@ fn writer(
 
 pub(crate) fn read_resources<'a>(
     resources: impl IntoIterator<Item = &'a alpha2_model::EffectResource> + 'a,
-    assets: &'a HashMap<String, PathBuf>,
+    effect_assets: &'a HashMap<String, PathBuf>,
 ) -> impl Iterator<Item = Result<(&'a str, alpha2_render::Lut3dData), String>> + 'a {
     resources.into_iter().map(|resource| {
         let id = resource.id.as_str();
-        let path = assets
+        let path = effect_assets
             .get(id)
             .ok_or_else(|| format!("effect resource {id} has no asset path"))?;
         let text = std::fs::read_to_string(path)
@@ -138,14 +138,17 @@ pub(crate) fn read_resources<'a>(
 /// Registers the project's effect resources (3D LUTs) from their asset files with `drawing`.
 pub(crate) fn register_resources(
     project: &Project,
-    assets: &HashMap<String, PathBuf>,
+    effect_assets: &HashMap<String, PathBuf>,
     drawing: &mut Drawing,
 ) -> Result<(), Alpha2Error> {
-    for resource in read_resources(&project.effect_resources, assets) {
+    for resource in read_resources(&project.effect_resources, effect_assets) {
         let (id, data) = resource.map_err(Alpha2Error::invalid)?;
-        drawing
-            .register_lut3d(id, &data)
-            .map_err(|reason| failed("RENDER_FAILED", reason))?;
+        drawing.register_lut3d(id, &data).map_err(|error| {
+            failed(
+                ErrorCode::of(&error).map_or("ALPHA2_ERROR", ErrorCode::as_str),
+                error.to_string(),
+            )
+        })?;
     }
     Ok(())
 }
@@ -199,7 +202,7 @@ impl Drawing {
                 // The CPU renderer has the built-in effects; the GPU one compiles them here.
                 renderer.register_builtins().map_err(|diagnostics| {
                     failed(
-                        "RENDER_FAILED",
+                        "INTERNAL",
                         format!("built-in effects failed to compile: {diagnostics:?}"),
                     )
                 })?;
@@ -262,12 +265,11 @@ impl Drawing {
         &mut self,
         id: &str,
         data: &alpha2_render::Lut3dData,
-    ) -> Result<(), String> {
+    ) -> Result<(), alpha2_render::RenderError> {
         match self {
             Self::Gpu(renderer, _) => renderer.register_lut3d(id, data),
             Self::Cpu(renderer, _) => renderer.register_lut3d(id, data),
         }
-        .map_err(|error| error.to_string())
     }
 
     pub(crate) fn unregister_resource(&self, id: &str) {
@@ -357,10 +359,7 @@ fn attempt(
     )
     .map_err(|error| match &error {
         // A composition that cannot draw fails with the engine's code, as on the desktop.
-        EngineError::Evaluate(_) => failed(
-            ErrorCode::of(&error).map_or("RENDER_FAILED", ErrorCode::as_str),
-            error.to_string(),
-        ),
+        EngineError::Evaluate(_) => failed(error.code().as_str(), error.to_string()),
         _ => Alpha2Error::invalid(error.to_string()),
     })?
     .with_pixels(pixels);
@@ -378,11 +377,16 @@ fn attempt(
         .iter()
         .map(|(id, path)| (id.clone(), PathBuf::from(path)))
         .collect::<HashMap<_, _>>();
+    let effect_assets = request
+        .effect_assets
+        .iter()
+        .map(|(id, path)| (id.clone(), PathBuf::from(path)))
+        .collect::<HashMap<_, _>>();
 
     hold(job)?;
     let mut drawing = Drawing::open(job.config.renderer, job.config.video_frames, None)?;
     export_options::check_intermediate(pixels, drawing.intermediate_format())?;
-    register_resources(&project, &assets, &mut drawing)?;
+    register_resources(&project, &effect_assets, &mut drawing)?;
     let mut runtime = crate::effects::RuntimeEffects::default();
     runtime.apply(drawing.effect_registry(), effects);
     runtime.check(&snapshot)?;
@@ -473,7 +477,7 @@ fn attempt(
     if let Some(sources) = audio_sources.as_mut() {
         let window = exporter
             .audio_window(settings.sample_rate)
-            .map_err(|error| failed("RENDER_FAILED", error.to_string()))?;
+            .map_err(|error| failed(error.code().as_str(), error.to_string()))?;
         let taps = stems.taps();
         let mut tap_sinks = stems.sinks();
         loudness_outcome = export_audio::mix(
@@ -629,11 +633,11 @@ pub(crate) fn export_error_to_alpha2(error: ExportError) -> Alpha2Error {
         ExportError::Cancelled => Alpha2Error::Aborted,
         ExportError::Encode(error) => error.into(),
         ExportError::Source { source, reason } => {
-            failed("SOURCE_FAILED", format!("source {source}: {reason}"))
+            failed("ALPHA2_ERROR", format!("source {source}: {reason}"))
         }
         ExportError::Engine(error) => failed(error.code().as_str(), error.to_string()),
         ExportError::Render { code, message } => failed(code.as_str(), message),
-        error @ ExportError::Stalled { .. } => failed("RENDER_FAILED", error.to_string()),
+        error @ ExportError::Stalled { .. } => failed("DECODE_STALLED", error.to_string()),
     }
 }
 
@@ -1645,7 +1649,7 @@ mod tests {
         let (output, outcome) = export_with(&encoders, "audio", &wav);
         assert!(
             matches!(&outcome, Err(Alpha2Error::Failed { code, reason, .. })
-                if code == "ENCODE_FAILED" && reason.contains("audio session")),
+                if code == "ENCODE_ERROR" && reason.contains("audio session")),
             "{outcome:?}"
         );
         assert_eq!(opened(&encoders), (vec![false], 1));

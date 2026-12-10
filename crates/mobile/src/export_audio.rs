@@ -360,13 +360,20 @@ pub(crate) fn mix(
 
 pub(crate) fn mix_error(error: ProjectAudioError) -> Alpha2Error {
     match error {
+        ProjectAudioError::InvalidInput => Alpha2Error::invalid(error.to_string()),
         ProjectAudioError::Sink(error) => error.into(),
-        ProjectAudioError::Sources(error) => match error.downcast_ref::<AudioWindowError>() {
-            Some(AudioWindowError::MissingInput(why)) => failed("MISSING_INPUT", why.clone()),
-            Some(AudioWindowError::ResourceLimit(why)) => failed("RESOURCE_LIMIT", why.clone()),
-            _ => failed("AUDIO_RENDER_FAILED", error.to_string()),
+        ProjectAudioError::Engine(error) => failed(error.code().as_str(), error.to_string()),
+        ProjectAudioError::MissingSources(_) => failed("MISSING_INPUT", error.to_string()),
+        ProjectAudioError::Sources(error) => match error.downcast::<AudioWindowError>() {
+            Ok(window) => match *window {
+                AudioWindowError::MissingInput(why) => failed("MISSING_INPUT", why),
+                AudioWindowError::ResourceLimit(why) => failed("RESOURCE_LIMIT", why),
+                AudioWindowError::Decode(decode) => decode.into(),
+                AudioWindowError::Broken(why) => failed("INTERNAL", why),
+            },
+            Err(error) => failed("ALPHA2_ERROR", error.to_string()),
         },
-        error => failed("AUDIO_RENDER_FAILED", error.to_string()),
+        other => failed("ALPHA2_ERROR", other.to_string()),
     }
 }
 
@@ -423,7 +430,7 @@ pub(crate) fn export_without_video(
     let effective = alpha2_engine::export_effective_range(range, rate)
         .map_err(|error| Alpha2Error::invalid(error.to_string()))?;
     let window = alpha2_engine::export_audio_window(effective, settings.sample_rate)
-        .map_err(|error| failed("RENDER_FAILED", error.to_string()))?;
+        .map_err(|error| failed(error.code().as_str(), error.to_string()))?;
     let assets = request
         .assets
         .iter()

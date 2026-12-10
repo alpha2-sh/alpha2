@@ -31,14 +31,14 @@ impl KeptRenderer {
     pub(crate) fn prepare(
         &mut self,
         (project, snapshot): (&Project, &EngineProject),
-        assets: &HashMap<String, PathBuf>,
+        effect_assets: &HashMap<String, PathBuf>,
         effects: EffectSet,
     ) -> Result<(), Alpha2Error> {
         let wanted = project
             .effect_resources
             .iter()
             .map(|resource| {
-                let path = assets.get(resource.id.as_str());
+                let path = effect_assets.get(resource.id.as_str());
                 let file = path.map(|path| file_identity(path));
                 (
                     resource.id.as_str(),
@@ -59,11 +59,15 @@ impl KeptRenderer {
             .iter()
             .filter(|resource| !self.resources.contains_key(resource.id.as_str()))
             .collect::<Vec<_>>();
-        for resource in read_resources(unregistered, assets) {
+        for resource in read_resources(unregistered, effect_assets) {
             let (id, data) = resource.map_err(Alpha2Error::invalid)?;
-            self.drawing
-                .register_lut3d(id, &data)
-                .map_err(|reason| failed("RENDER_FAILED", reason))?;
+            self.drawing.register_lut3d(id, &data).map_err(|error| {
+                failed(
+                    alpha2_engine::ErrorCode::of(&error)
+                        .map_or("ALPHA2_ERROR", alpha2_engine::ErrorCode::as_str),
+                    error.to_string(),
+                )
+            })?;
             self.resources.insert(id.to_owned(), wanted[id].clone());
         }
         self.effects.apply(self.drawing.effect_registry(), effects);
