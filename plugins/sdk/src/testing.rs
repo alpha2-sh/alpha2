@@ -40,12 +40,16 @@ struct State {
     handed: Vec<String>,
 }
 
+struct HostSlot {
+    table: HostV1,
+    state: RefCell<State>,
+}
+
 /// A plugin instance on a test host.
 pub struct Instance {
     table: PluginV1,
     handle: *mut c_void,
-    // Boxed so the host table's context pointer stays put.
-    host: Box<(HostV1, RefCell<State>)>,
+    host: *mut HostSlot,
 }
 
 /// Borrows `len` bytes at `ptr`.
@@ -195,8 +199,8 @@ impl Instance {
             offered,
             handed: Vec::new(),
         });
-        let mut host = Box::new((
-            HostV1 {
+        let host = Box::into_raw(Box::new(HostSlot {
+            table: HostV1 {
                 abi: ABI_MAJOR,
                 size: u32::try_from(size).expect("a small table"),
                 context: std::ptr::null_mut(),
@@ -207,11 +211,18 @@ impl Instance {
                 resource_path,
             },
             state,
-        ));
-        host.0.context = (&raw const host.1).cast_mut().cast();
+        }));
+        // SAFETY: `host` is a newly allocated, live `HostSlot` with no active references.
+        unsafe {
+            (*host).table.context = (&raw mut (*host).state).cast();
+        }
         // SAFETY: the host table outlives the instance, which `Drop` destroys first.
-        let handle = unsafe { (table.create)(&raw const host.0) };
-        assert!(!handle.is_null(), "create returned null");
+        let handle = unsafe { (table.create)(&raw const (*host).table) };
+        if handle.is_null() {
+            // SAFETY: `create` returned null, so no instance holds `host`.
+            unsafe { drop(Box::from_raw(host)) };
+            panic!("create returned null");
+        }
         Self {
             table,
             handle,
@@ -292,13 +303,17 @@ impl Instance {
 
     /// What the plugin has sent so far, taken out of the host.
     pub fn take(&mut self) -> Received {
-        std::mem::take(&mut self.host.1.borrow_mut().received)
+        // SAFETY: `host` is live for `Self`'s lifetime and no host callback is running.
+        let state = unsafe { &(*self.host).state };
+        std::mem::take(&mut state.borrow_mut().received)
     }
 }
 
 impl Drop for Instance {
     fn drop(&mut self) {
-        // SAFETY: the instance is live and destroyed once.
-        unsafe { (self.table.destroy)(self.handle) }
+        // SAFETY: the instance is live and destroyed once, before `host` is freed.
+        unsafe { (self.table.destroy)(self.handle) };
+        // SAFETY: `host` came from `Box::into_raw` and the plugin has been destroyed.
+        unsafe { drop(Box::from_raw(self.host)) };
     }
 }

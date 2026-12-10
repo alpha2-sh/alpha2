@@ -33,6 +33,8 @@ mod runtime;
 pub mod native;
 #[cfg(all(feature = "testing", not(target_arch = "wasm32")))]
 pub mod testing;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests;
 #[doc(hidden)]
 #[cfg(target_arch = "wasm32")]
 pub mod wasm;
