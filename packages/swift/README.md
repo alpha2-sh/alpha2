@@ -102,7 +102,7 @@ Results are JSON strings. Conform's are the desktop host's shapes; the others ar
 
 ## Preview
 
-A `Player` plays a project into a `CAMetalLayer` at the project's rate, with its sound, on a library thread of its own. Every call returns at once.
+A `Player` plays a project into a `CAMetalLayer` at the project's rate, with its sound, on a library thread of its own. Most calls return at once; `detachWindow()` waits synchronously for the preview thread to release the native surface before returning, and `end()` waits for the thread to stop.
 
 ```swift
 let player = try Player(engine: engine, request: PlayerRequest(
@@ -116,7 +116,7 @@ player.detachWindow()
 player.end() // or release the player
 ```
 
-- `attach(layer:width:height:)` replaces any layer attached before and keeps its own reference to it until it is detached or replaced; `resize(width:height:)` follows a size change.
+- `attach(layer:width:height:)` replaces any layer attached before and keeps its own reference to it until it is detached or replaced; `detachWindow()` waits synchronously for the preview thread to release the native surface before returning, and `resize(width:height:)` follows a size change.
 - `PlayerRequest`'s optional `shutterSamples` caps the shutter samples the preview averages a clip or transform node marked `motion_blur` from: 8 when absent, at most 64.
 - `PlayerRequest`'s optional `previewScale` is the size the preview renders at relative to the project's, in (0, 8]: 0.5 when absent. `try player.setPreviewScale(scale:)` changes it on the open player and draws again; the frames prepared at the old size are dropped. An update that leaves `previewScale` out keeps the scale in use. A scale outside the range throws `InvalidInput`.
 - `try player.update(request:)` shows a new `PlayerRequest` (an edited project, its files and effects) on the open player at the same position, playing or paused. A playing preview hears the new project once the sound already mixed ahead (about a fifth of a second) has played, without a gap; a changed sample rate restarts the output. A source whose file or declared color did not change keeps its decoders and frames, an unchanged effect keeps its compiled shader, and an effect resource is read again only when its declaration or file changes. A request that does not load throws and leaves the player as it was. A frame that fails to draw (a runtime effect that did not compile) is not presented, and `lastError()` says why.

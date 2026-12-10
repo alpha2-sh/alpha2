@@ -1,15 +1,16 @@
 //! Real-time preview of a project on a window, decoded, rendered and presented on a library thread.
 //!
-//! Calls return at once and run on that thread in order. A seek or resize that a later one of its
-//! kind replaces before the thread reaches it is skipped. Nothing is drawn without an attached
-//! window or while the session is paused for the background. A window, resize, seek or update sent
-//! while paused takes effect, with one frame drawn, when the session resumes.
+//! Most calls return at once and run on that thread in order; [`Player::detach_window`] and
+//! [`Player::end`] wait for the preview thread to release the window or stop. A seek or resize
+//! that a later one of its kind replaces before the thread reaches it is skipped. Nothing is drawn
+//! without an attached window or while the session is paused for the background. A window, resize,
+//! seek or update sent while paused takes effect, with one frame drawn, when the session resumes.
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use alpha2_engine::{
@@ -43,6 +44,9 @@ pub(crate) const PRESENT_REFUSED: &str = "the GPU cannot present to this window"
 
 /// How often a preview held in the background with a frame to draw checks for the app's return.
 const PAUSED_POLL: Duration = Duration::from_millis(50);
+
+// Below Android's 5 s main-thread ANR limit during SurfaceHolder.surfaceDestroyed.
+const DETACH_WAIT: Duration = Duration::from_secs(4);
 
 /// How long the heard audio may stand still, with samples waiting for the device, before the
 /// preview takes the output for stopped and keeps time by the wall clock.
@@ -175,7 +179,7 @@ enum Command {
         width: u32,
         height: u32,
     },
-    Detach,
+    Detach(SyncSender<()>),
     Resize {
         width: u32,
         height: u32,
@@ -205,6 +209,7 @@ fn check_scale(scale: f32) -> Result<(), Alpha2Error> {
 
 fn coalesce(commands: Vec<Command>) -> Vec<Command> {
     let last = |kind: fn(&Command) -> bool| commands.iter().rposition(kind);
+    let last_detach = last(|command| matches!(command, Command::Detach(_)));
     let last_seek = last(|command| matches!(command, Command::Seek { .. }));
     let last_resize = last(|command| matches!(command, Command::Resize { .. }));
     let last_update = last(|command| matches!(command, Command::Update(..)));
@@ -213,16 +218,45 @@ fn coalesce(commands: Vec<Command>) -> Vec<Command> {
     commands
         .into_iter()
         .enumerate()
-        .filter(|(index, command)| match command {
-            Command::Seek { .. } => Some(*index) == last_seek,
-            Command::Resize { .. } => Some(*index) == last_resize,
-            Command::Update(..) => Some(*index) == last_update,
-            Command::AudioLevels(..) => Some(*index) == last_levels,
-            Command::PreviewScale(..) => Some(*index) == last_scale,
-            _ => true,
+        .filter(|(index, command)| {
+            if last_detach.is_some_and(|detach| *index < detach)
+                && matches!(
+                    command,
+                    Command::Attach { .. }
+                        | Command::Resize { .. }
+                        | Command::Seek { .. }
+                        | Command::Play(_)
+                )
+            {
+                return false;
+            }
+            match command {
+                Command::Seek { .. } => Some(*index) == last_seek,
+                Command::Resize { .. } => Some(*index) == last_resize,
+                Command::Update(..) => Some(*index) == last_update,
+                Command::AudioLevels(..) => Some(*index) == last_levels,
+                Command::PreviewScale(..) => Some(*index) == last_scale,
+                _ => true,
+            }
         })
         .map(|(_, command)| command)
         .collect()
+}
+
+#[cfg(test)]
+struct TestSurface {
+    dropped: Arc<AtomicBool>,
+    delay_before_drop: Duration,
+}
+
+#[cfg(test)]
+impl Drop for TestSurface {
+    fn drop(&mut self) {
+        if !self.delay_before_drop.is_zero() {
+            std::thread::sleep(self.delay_before_drop);
+        }
+        self.dropped.store(true, Ordering::Release);
+    }
 }
 
 /// What the preview thread reports back, and the tokens that stop its work.
@@ -244,11 +278,36 @@ struct Shared {
     /// Set when the player ends: work stops at its next check and no further command runs.
     stop: CancelToken,
     seeks: Mutex<Seeks>,
+    exited: Mutex<bool>,
+    exited_cv: Condvar,
+    #[cfg(test)]
+    test_surface: Mutex<Option<TestSurface>>,
 }
 
 impl Shared {
     fn seeks(&self) -> std::sync::MutexGuard<'_, Seeks> {
         self.seeks.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn render_token(&self) -> CancelToken {
+        let token = self.seeks().token.clone();
+        if self.stop.is_cancelled() {
+            token.cancel();
+        }
+        token
+    }
+
+    fn mark_exited(&self) {
+        *self.exited.lock().unwrap_or_else(PoisonError::into_inner) = true;
+        self.exited_cv.notify_all();
+    }
+
+    fn wait_exited(&self, timeout: Duration) {
+        let exited = self.exited.lock().unwrap_or_else(PoisonError::into_inner);
+        let _ = self
+            .exited_cv
+            .wait_timeout_while(exited, timeout, |done| !*done)
+            .unwrap_or_else(PoisonError::into_inner);
     }
 }
 
@@ -274,6 +333,11 @@ impl Seeks {
     fn stop_for_update(&mut self) -> CancelToken {
         self.requested += 1;
         self.stop_in_flight()
+    }
+
+    fn stop_for_detach(&mut self) {
+        self.requested += 1;
+        let _ = self.stop_in_flight();
     }
 
     fn stop_in_flight(&mut self) -> CancelToken {
@@ -323,42 +387,7 @@ impl Player {
     /// [`Alpha2Error::InvalidInput`] for a project that does not load.
     #[uniffi::constructor]
     pub fn new(engine: Arc<Alpha2>, request: PlayerRequest) -> Result<Arc<Self>, Alpha2Error> {
-        let showing = Showing::new(request, engine.fonts(), 0)?;
-        let session = Session {
-            video: engine.video_backends(),
-            audio: engine.audio_backends(),
-            preference: engine.decode_preference(),
-            gpu_frames: engine.gpu_frames_allowed(),
-            paused: engine.pause_gate(),
-            budget: engine.frame_budget(PREVIEW_FRAME_BYTES),
-        };
-        let (commands, receive) = mpsc::channel();
-        let shared = Arc::new(Shared::default());
-        shared
-            .content_end
-            .store(showing.end.ticks(), Ordering::Release);
-        let given = Mutex::new(Arc::clone(&showing.snapshot));
-        let thread_shared = Arc::clone(&shared);
-        let thread = std::thread::Builder::new()
-            .name("alpha2-preview".into())
-            .spawn(move || {
-                contained(&thread_shared, || {
-                    run(&session, showing, &receive, &thread_shared);
-                });
-            })
-            .map_err(|error| Alpha2Error::Failed {
-                details: None,
-                code: "RESOURCE_LIMIT".into(),
-                reason: format!("cannot start the preview thread: {error}"),
-            })?;
-        Ok(Arc::new(Self {
-            engine,
-            commands: Mutex::new(Some(commands)),
-            revisions: AtomicU64::new(0),
-            shared,
-            given,
-            thread: Mutex::new(Some(thread)),
-        }))
+        Self::spawn(engine, request, Arc::new(Shared::default()))
     }
 
     /// Shows `request` instead of what the player shows now, as a browser preview's `loadProject`
@@ -404,9 +433,23 @@ impl Player {
         Ok(())
     }
 
-    /// Stops drawing and lets the window go; call before the app's surface is destroyed.
+    /// Stops drawing and waits for the preview thread to release the native surface before
+    /// returning; call before the app's surface is destroyed (for example in Android
+    /// `SurfaceHolder.Callback.surfaceDestroyed`).
     pub fn detach_window(&self) {
-        self.send(Command::Detach);
+        self.shared.seeks().stop_for_detach();
+        let (tx, rx) = mpsc::sync_channel(1);
+        let sent = {
+            let commands = self.commands.lock().unwrap_or_else(PoisonError::into_inner);
+            commands
+                .as_ref()
+                .is_some_and(|sender| sender.send(Command::Detach(tx)).is_ok())
+        };
+        if sent {
+            let _ = rx.recv_timeout(DETACH_WAIT);
+        } else {
+            self.shared.wait_exited(DETACH_WAIT);
+        }
     }
 
     /// The attached window's new size.
@@ -539,6 +582,55 @@ impl Player {
 }
 
 impl Player {
+    fn spawn(
+        engine: Arc<Alpha2>,
+        request: PlayerRequest,
+        shared: Arc<Shared>,
+    ) -> Result<Arc<Self>, Alpha2Error> {
+        let showing = Showing::new(request, engine.fonts(), 0)?;
+        let session = Session {
+            video: engine.video_backends(),
+            audio: engine.audio_backends(),
+            preference: engine.decode_preference(),
+            gpu_frames: engine.gpu_frames_allowed(),
+            paused: engine.pause_gate(),
+            budget: engine.frame_budget(PREVIEW_FRAME_BYTES),
+        };
+        let (commands, receive) = mpsc::channel();
+        shared
+            .content_end
+            .store(showing.end.ticks(), Ordering::Release);
+        let given = Mutex::new(Arc::clone(&showing.snapshot));
+        let thread_shared = Arc::clone(&shared);
+        let thread = std::thread::Builder::new()
+            .name("alpha2-preview".into())
+            .spawn(move || {
+                struct ExitGuard(Arc<Shared>);
+                impl Drop for ExitGuard {
+                    fn drop(&mut self) {
+                        self.0.mark_exited();
+                    }
+                }
+                let _exit = ExitGuard(Arc::clone(&thread_shared));
+                contained(&thread_shared, || {
+                    run(&session, showing, &receive, &thread_shared);
+                });
+            })
+            .map_err(|error| Alpha2Error::Failed {
+                details: None,
+                code: "RESOURCE_LIMIT".into(),
+                reason: format!("cannot start the preview thread: {error}"),
+            })?;
+        Ok(Arc::new(Self {
+            engine,
+            commands: Mutex::new(Some(commands)),
+            revisions: AtomicU64::new(0),
+            shared,
+            given,
+            thread: Mutex::new(Some(thread)),
+        }))
+    }
+
     #[cfg(all(test, any(target_os = "android", target_os = "ios")))]
     pub(crate) fn shown_revision(&self) -> u64 {
         self.shared.revision.load(Ordering::Acquire)
@@ -865,11 +957,16 @@ fn apply_queued(
     queued.extend(commands.try_iter());
     for command in coalesce(queued) {
         if shared.stop.is_cancelled() {
+            state.release_surface();
             return false;
         }
         state.apply(command, session, shared);
     }
-    !shared.stop.is_cancelled()
+    if shared.stop.is_cancelled() {
+        state.release_surface();
+        return false;
+    }
+    true
 }
 
 /// The preview thread: carries out commands, and renders while playing.
@@ -933,7 +1030,8 @@ fn run(session: &Session, showing: Showing, commands: &Receiver<Command>, shared
                 state.play_frame(last, frame_length, shared);
                 if !drawn {
                     state.position = last;
-                    state.show(session, shared, &shared.stop);
+                    let token = shared.render_token();
+                    state.show(session, shared, &token);
                 }
                 state.pause_at(last, shared);
                 shared.events.post(PlayerEvent::Ended {
@@ -961,7 +1059,8 @@ fn run(session: &Session, showing: Showing, commands: &Receiver<Command>, shared
         if state.played_frame != Some(frame) {
             state.play_frame(time, frame_length, shared);
             state.position = time;
-            state.show(session, shared, &shared.stop);
+            let token = shared.render_token();
+            state.show(session, shared, &token);
         }
         std::thread::sleep(state.until_next_frame(frame));
     }
@@ -1018,6 +1117,8 @@ struct State {
     dropped_named: HashSet<SourceId>,
     resources: HashMap<String, String>,
     effects: RuntimeEffects,
+    #[cfg(test)]
+    test_surface: Option<TestSurface>,
 }
 
 /// Tells an audio output that stopped taking samples from one that is playing.
@@ -1161,6 +1262,25 @@ impl State {
             dropped_named: HashSet::new(),
             resources: HashMap::new(),
             effects: RuntimeEffects::default(),
+            #[cfg(test)]
+            test_surface: shared
+                .test_surface
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take(),
+        }
+    }
+
+    fn release_surface(&mut self) {
+        if let Some(deferred) = self.deferred.as_mut() {
+            deferred.window = None;
+        }
+        if let Some(output) = self.output.as_mut() {
+            output.surface = None;
+        }
+        #[cfg(test)]
+        {
+            self.test_surface = None;
         }
     }
 
@@ -1250,7 +1370,8 @@ impl State {
             output.resize(width, height);
         }
         self.frames.reset();
-        self.show(session, shared, &shared.stop);
+        let token = shared.render_token();
+        self.show(session, shared, &token);
     }
 
     /// The work held back for the resume while the session is paused, `None` when it is not.
@@ -1298,7 +1419,8 @@ impl State {
             Ok(()) => {
                 // A new window shows the frame at the position at once.
                 self.frames.reset();
-                self.show(session, shared, &shared.stop);
+                let token = shared.render_token();
+                self.show(session, shared, &token);
             }
             Err(error) => record(shared, error),
         }
@@ -1421,13 +1543,8 @@ impl State {
                 }
                 None => self.attach(window, (width, height), session, shared),
             },
-            Command::Detach => {
-                if let Some(deferred) = self.deferred.as_mut() {
-                    deferred.window = None;
-                }
-                if let Some(output) = self.output.as_mut() {
-                    output.surface = None;
-                }
+            Command::Detach(ack) => {
+                self.release_surface();
                 if self.run.is_some() {
                     self.position = self.clock_time();
                     self.run = None;
@@ -1439,6 +1556,7 @@ impl State {
                         position_ticks: self.position.ticks(),
                     });
                 }
+                let _ = ack.try_send(());
             }
             Command::Resize { width, height } => match self.defer(session) {
                 Some(Deferred {
@@ -1451,7 +1569,8 @@ impl State {
                         output.resize(width, height);
                     }
                     self.frames.reset();
-                    self.show(session, shared, &shared.stop);
+                    let token = shared.render_token();
+                    self.show(session, shared, &token);
                 }
             },
             Command::Seek { ticks, number } => {
@@ -1483,7 +1602,8 @@ impl State {
                 }
                 self.frames = FramePlayer::new(self.quality).unwrap_or_default();
                 if !self.playing() {
-                    self.show(session, shared, &shared.stop);
+                    let token = shared.render_token();
+                    self.show(session, shared, &token);
                 }
             }
             Command::AudioLevels(enabled) => {
@@ -1496,7 +1616,8 @@ impl State {
                 let playing = shared.playing.load(Ordering::Acquire);
                 let time = self.clock_time().min(self.showing.end);
                 self.pause_at(time, shared);
-                self.show(session, shared, &shared.stop);
+                let token = shared.render_token();
+                self.show(session, shared, &token);
                 if playing {
                     shared.events.post(PlayerEvent::Paused {
                         position_ticks: time.ticks(),
@@ -1650,6 +1771,10 @@ impl State {
             .frames
             .render_at(snapshot, &output.renderer, &provider, time)
             .map_err(|error| self.effects.explain(&error))?;
+        if cancel.is_cancelled() {
+            cache.unpin();
+            return Ok(());
+        }
         // A frame the window did not take (not ready, occluded, being rebuilt) is dropped.
         let presented = match frame.texture {
             Some(texture) => output.present(texture)?,
@@ -1962,7 +2087,7 @@ mod tests {
             .iter()
             .map(|command| match command {
                 Command::Attach { width, .. } => format!("attach {width}"),
-                Command::Detach => "detach".into(),
+                Command::Detach(_) => "detach".into(),
                 Command::Resize { width, .. } => format!("resize {width}"),
                 Command::Seek { ticks, .. } => format!("seek {ticks}"),
                 Command::Update(showing, _) => format!("update {}", showing.revision),
@@ -2054,29 +2179,36 @@ mod tests {
         Command::Resize { width, height: 1 }
     }
 
+    fn detach() -> (Command, Receiver<()>) {
+        let (tx, rx) = mpsc::sync_channel(1);
+        (Command::Detach(tx), rx)
+    }
+
     #[test]
     fn coalescing_keeps_the_last_seek_and_resize_and_the_order_of_the_rest() {
+        let (detach_cmd, _rx) = detach();
         let commands = vec![
             seek(1),
             resize(10),
             Command::Play(PlayOptions::default()),
             seek(2),
             resize(20),
-            Command::Detach,
+            detach_cmd,
             seek(3),
             Command::Pause,
         ];
         assert_eq!(
             names(&coalesce(commands)),
-            ["play", "resize 20", "detach", "seek 3", "pause"]
+            ["detach", "seek 3", "pause"]
         );
+        let (detach_cmd, _rx) = detach();
         assert_eq!(
             names(&coalesce(vec![
                 Command::Play(PlayOptions::default()),
                 Command::Pause,
-                Command::Detach
+                detach_cmd
             ])),
-            ["play", "pause", "detach"]
+            ["pause", "detach"]
         );
         assert_eq!(names(&coalesce(vec![seek(4)])), ["seek 4"]);
         assert_eq!(
@@ -2087,6 +2219,105 @@ mod tests {
             ])),
             ["pause", "levels false"]
         );
+    }
+
+    #[test]
+    fn queued_seek_and_resize_ahead_of_detach_are_coalesced_away() {
+        let (first_detach, first_rx) = detach();
+        let (second_detach, second_rx) = detach();
+        let coalesced = coalesce(vec![
+            seek(10),
+            resize(100),
+            Command::Play(PlayOptions::default()),
+            first_detach,
+            seek(20),
+            resize(200),
+            second_detach,
+            seek(30),
+            resize(300),
+        ]);
+        assert_eq!(
+            names(&coalesced),
+            ["detach", "detach", "seek 30", "resize 300"]
+        );
+        assert_eq!(first_rx.try_recv(), Err(mpsc::TryRecvError::Empty));
+        assert_eq!(second_rx.try_recv(), Err(mpsc::TryRecvError::Empty));
+    }
+
+    fn player_with_surface(delay_before_drop: Duration) -> (Arc<Player>, Arc<AtomicBool>) {
+        let engine = Alpha2::new(crate::EngineConfig::default());
+        let dropped = Arc::new(AtomicBool::new(false));
+        let shared = Arc::new(Shared::default());
+        *shared.test_surface.lock().expect("test surface") = Some(TestSurface {
+            dropped: Arc::clone(&dropped),
+            delay_before_drop,
+        });
+        let player = Player::spawn(
+            engine,
+            PlayerRequest {
+                project_json: project_json(&[]),
+                ..PlayerRequest::default()
+            },
+            shared,
+        )
+        .expect("player");
+        (player, dropped)
+    }
+
+    #[test]
+    fn detach_window_does_not_return_until_surface_is_dropped() {
+        let (player, dropped) = player_with_surface(Duration::from_millis(80));
+        let started = Instant::now();
+        player.detach_window();
+        assert!(dropped.load(Ordering::Acquire));
+        assert!(started.elapsed() >= Duration::from_millis(70));
+        player.end();
+    }
+
+    #[test]
+    fn concurrent_detach_window_and_end_never_deadlock_and_drop_surface_before_detach_returns() {
+        for iteration in 0..20 {
+            let (player, dropped) = player_with_surface(Duration::from_millis(10));
+            if iteration % 2 == 0 {
+                player.seek(1_000);
+                player.resize(32, 32);
+            }
+            let barrier = Arc::new(std::sync::Barrier::new(2));
+            let (done_tx, done_rx) = mpsc::channel();
+            let detach_thread = {
+                let (player, dropped, barrier, done_tx) = (
+                    Arc::clone(&player),
+                    Arc::clone(&dropped),
+                    Arc::clone(&barrier),
+                    done_tx.clone(),
+                );
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    player.detach_window();
+                    assert!(
+                        dropped.load(Ordering::Acquire),
+                        "detach_window returned before surface dropped on iteration {iteration}"
+                    );
+                    let _ = done_tx.send("detach");
+                })
+            };
+            let end_thread = {
+                let (player, barrier, done_tx) = (Arc::clone(&player), barrier, done_tx);
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    player.end();
+                    let _ = done_tx.send("end");
+                })
+            };
+            for _ in 0..2 {
+                done_rx
+                    .recv_timeout(Duration::from_secs(5))
+                    .expect("concurrent detach_window and end deadlocked");
+            }
+            detach_thread.join().expect("detach thread");
+            end_thread.join().expect("end thread");
+            assert!(dropped.load(Ordering::Acquire));
+        }
     }
 
     fn project_json(sources: &[(&str, &str)]) -> String {
