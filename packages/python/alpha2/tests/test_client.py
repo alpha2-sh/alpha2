@@ -3412,3 +3412,86 @@ def test_extract_sends_the_render_inputs_and_only_a_timeline_input_needs_every_e
     assert requests[0]["effectAssets"] == {}
     assert requests[1]["effectAssets"] == {"grade": os.path.abspath("/media/grade.cube")}
     assert {"frames", "resources", "effects", "fonts"} <= requests[1].keys()
+
+
+def test_remote_content_hash_is_sent_only_when_set_and_invalid_values_are_refused(
+    tmp_path: Path, fake_host: FakeHost
+) -> None:
+    log = tmp_path / "log"
+    client = HostClient(host_path=fake_host(tmp_path / "host", paths_host(log)))
+    project = project_document()
+    descriptor = {
+        "id": "example.levels",
+        "version": 1,
+        "input": {"media": "video", "from": ["source"], "format": "rgba8"},
+        "params_schema": {"type": "object"},
+        "outputs": [],
+    }
+
+    class Extractor:
+        def describe(self) -> dict[str, Any]:
+            return descriptor
+
+    extract_request = {
+        "extractor": "example.levels",
+        "version": 1,
+        "input": {"from": "source", "source_id": "clip-a", "range": {"start": 0, "end": 1}},
+        "outputs": {},
+    }
+    try:
+        client.conform(project)
+        client.conform(project, remote_content_hash="verify")
+        client.export(**export_args(tmp_path / "out.mp4"))
+        client.export(**export_args(tmp_path / "out-verify.mp4"), remote_content_hash="verify")
+        audio_args = export_args(tmp_path / "mix.wav")
+        client.export_audio(
+            audio_args.pop("project"),
+            audio_args.pop("output"),
+            **audio_args,
+            remote_content_hash="skip",
+        )
+        client.still(project, 0, tmp_path / "frame.png")
+        client.still(project, 0, tmp_path / "frame-verify.png", remote_content_hash="verify")
+        client.extract(project, extract_request, Extractor())
+        client.extract(project, extract_request, Extractor(), remote_content_hash="verify")
+        for bad in ("always", "", True):
+            for call in (
+                lambda bad=bad: client.conform(project, remote_content_hash=bad),
+                lambda bad=bad: client.export(
+                    **export_args(tmp_path / "bad.mp4"),
+                    remote_content_hash=bad,
+                ),
+                lambda bad=bad: client.still(
+                    project, 0, tmp_path / "bad.png", remote_content_hash=bad
+                ),
+                lambda bad=bad: client.extract(
+                    project,
+                    extract_request,
+                    Extractor(),
+                    remote_content_hash=bad,
+                ),
+            ):
+                with pytest.raises(Alpha2HostError) as caught:
+                    call()
+                assert caught.value.code == "INVALID_INPUT"
+    finally:
+        client.close()
+    requests = [
+        line["request"]
+        for line in map(json.loads, lines_in(log))
+        if line.get("request") is not None
+    ]
+    assert [
+        (request["operation"], "remoteContentHash" in request, request.get("remoteContentHash"))
+        for request in requests
+    ] == [
+        ("conform", False, None),
+        ("conform", True, "verify"),
+        ("export", False, None),
+        ("export", True, "verify"),
+        ("export", True, "skip"),
+        ("still", False, None),
+        ("still", True, "verify"),
+        ("extract", False, None),
+        ("extract", True, "verify"),
+    ]

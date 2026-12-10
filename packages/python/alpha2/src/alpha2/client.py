@@ -73,6 +73,7 @@ __all__ = [
     "LoudnessTarget",
     "MemoryBudget",
     "ProxyFile",
+    "RemoteContentHash",
     "RenderCacheOptions",
     "RendererMode",
     "VideoDecodeMode",
@@ -93,6 +94,9 @@ RendererMode = Literal["auto", "gpu", "cpu"]
 hardware GPU if present, otherwise the CPU renderer (never a software GPU adapter). "gpu" uses any
 adapter, software included, and fails with ``GPU_INIT_FAILED`` without one; "cpu" opens no graphics
 driver."""
+
+RemoteContentHash = Literal["skip", "verify"]
+"""Whether a remote original whose project records ``content_sha256`` is read whole and hashed."""
 
 _RENDERER_MODES = ("auto", "gpu", "cpu")
 
@@ -563,6 +567,14 @@ def _frames_payload(frames: object) -> dict[str, list[str | None]]:
     return payload
 
 
+def _remote_content_hash(value: object) -> str | None:
+    if value is None:
+        return None
+    if not isinstance(value, str) or value not in ("skip", "verify"):
+        raise _invalid('remote_content_hash must be "skip" or "verify"')
+    return value
+
+
 def _request_inputs(
     project: Mapping[str, Any],
     assets: object,
@@ -574,6 +586,7 @@ def _request_inputs(
     fonts: object,
     effects: object,
     *,
+    remote_content_hash: object = None,
     effect_resources: bool = True,
 ) -> dict[str, Any]:
     """The render inputs of a request; every effect resource needs a path unless
@@ -591,6 +604,7 @@ def _request_inputs(
         raise _invalid("effects must be a list of effect definitions")
     if media not in ("original", "proxies"):
         raise _invalid('media must be "original" or "proxies"')
+    hash_policy = _remote_content_hash(remote_content_hash)
     font_paths: list[str] = []
     if fonts is not None:
         if isinstance(fonts, (str, bytes, os.PathLike)) or not isinstance(fonts, Sequence):
@@ -605,7 +619,7 @@ def _request_inputs(
             raise Alpha2HostError(
                 "MISSING_INPUT", f"missing effect asset path for resource {resource['id']}"
             )
-    return {
+    payload: dict[str, Any] = {
         "project": project,
         "assets": _media_record("assets", assets, "asset path"),
         "proxies": _proxies_payload(proxies),
@@ -616,6 +630,9 @@ def _request_inputs(
         "fonts": font_paths,
         "effects": list(effects or []),
     }
+    if hash_policy is not None:
+        payload["remoteContentHash"] = hash_policy
+    return payload
 
 
 def _flag(field: str, value: object) -> bool:
@@ -991,6 +1008,7 @@ class HostClient:
         assets: Mapping[str, PathLike] | None = None,
         proxies: Mapping[str, Sequence[ProxyFile]] | None = None,
         frames: Mapping[str, Sequence[PathLike | None]] | None = None,
+        remote_content_hash: RemoteContentHash | None = None,
         purpose: str = "export_original",
         cancel: threading.Event | None = None,
     ) -> dict[str, Any]:
@@ -1004,13 +1022,16 @@ class HostClient:
         problems = _project_problems(project)
         if problems:
             raise Alpha2ProjectValidationError(problems)
-        payload = {
+        hash_policy = _remote_content_hash(remote_content_hash)
+        payload: dict[str, Any] = {
             "project": project,
             "assets": _media_record("assets", assets, "asset path"),
             "proxies": _proxies_payload(proxies),
             "frames": _frames_payload(frames),
             "purpose": purpose,
         }
+        if hash_policy is not None:
+            payload["remoteContentHash"] = hash_policy
         return self._pool.request(  # type: ignore[no-any-return]
             "conform",
             payload,
@@ -1029,6 +1050,7 @@ class HostClient:
         frames: Mapping[str, Sequence[PathLike | None]] | None = None,
         resources: Mapping[str, Mapping[str, PathLike]] | None = None,
         media: Literal["original", "proxies"] = "original",
+        remote_content_hash: RemoteContentHash | None = None,
         effect_assets: Mapping[str, PathLike] | None = None,
         fonts: Sequence[PathLike] | None = None,
         effects: Sequence[Mapping[str, Any]] | None = None,
@@ -1121,7 +1143,16 @@ class HostClient:
         )
         memory_payload = _memory(memory)
         inputs = _request_inputs(
-            project, assets, proxies, frames, resources, media, effect_assets, fonts, effects
+            project,
+            assets,
+            proxies,
+            frames,
+            resources,
+            media,
+            effect_assets,
+            fonts,
+            effects,
+            remote_content_hash=remote_content_hash,
         )
         _check_video_decode("video_decode", video_decode)
         _check_renderer("renderer", renderer)
@@ -1226,6 +1257,7 @@ class HostClient:
         frames: Mapping[str, Sequence[PathLike | None]] | None = None,
         resources: Mapping[str, Mapping[str, PathLike]] | None = None,
         media: Literal["original", "proxies"] = "original",
+        remote_content_hash: RemoteContentHash | None = None,
         start_ticks: int = 0,
         end_ticks: int | None = None,
         frame_rate: Mapping[str, int] | tuple[int, int] | int | None = None,
@@ -1293,6 +1325,7 @@ class HostClient:
             None,
             None,
             None,
+            remote_content_hash=remote_content_hash,
             effect_resources=False,
         )
         _check_video_decode("video_decode", video_decode)
@@ -1344,6 +1377,7 @@ class HostClient:
         frames: Mapping[str, Sequence[PathLike | None]] | None = None,
         resources: Mapping[str, Mapping[str, PathLike]] | None = None,
         media: Literal["original", "proxies"] = "original",
+        remote_content_hash: RemoteContentHash | None = None,
         effect_assets: Mapping[str, PathLike] | None = None,
         fonts: Sequence[PathLike] | None = None,
         effects: Sequence[Mapping[str, Any]] | None = None,
@@ -1407,7 +1441,16 @@ class HostClient:
             entries.append({"time": at, "output": absolute})
         payload: dict[str, Any] = {
             **_request_inputs(
-                project, assets, proxies, frames, resources, media, effect_assets, fonts, effects
+                project,
+                assets,
+                proxies,
+                frames,
+                resources,
+                media,
+                effect_assets,
+                fonts,
+                effects,
+                remote_content_hash=remote_content_hash,
             ),
             "stills": entries,
             "alpha": _flag("alpha", alpha),
@@ -1475,6 +1518,7 @@ class HostClient:
         frames: Mapping[str, Sequence[PathLike | None]] | None = None,
         resources: Mapping[str, Mapping[str, PathLike]] | None = None,
         media: Literal["original", "proxies"] = "original",
+        remote_content_hash: RemoteContentHash | None = None,
         effect_assets: Mapping[str, PathLike] | None = None,
         fonts: Sequence[PathLike] | None = None,
         effects: Sequence[Mapping[str, Any]] | None = None,
@@ -1550,6 +1594,7 @@ class HostClient:
             effect_assets,
             fonts,
             effects,
+            remote_content_hash=remote_content_hash,
             effect_resources=from_timeline,
         )
         payload = {**inputs, "request": dict(request), **runs}

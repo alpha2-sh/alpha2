@@ -177,6 +177,9 @@ export interface RemoteMediaPolicy {
   readonly privateAddresses?: "refuse" | "allow";
 }
 
+/** Whether a remote original whose project records `content_sha256` is read whole and hashed. */
+export type RemoteContentHash = "skip" | "verify";
+
 function remoteMediaFlags(policy: RemoteMediaPolicy | undefined): string[] {
   if (policy === undefined) return [];
   const invalid = (message: string) =>
@@ -947,6 +950,11 @@ export interface ExportProjectRequest {
   >;
   /** `original` (default) or `proxies` (fresh proxies where available); see result `media`. */
   readonly media?: "original" | "proxies";
+  /**
+   * Whether a remote original whose project records `content_sha256` is read whole and hashed
+   * (`"skip"` by default).
+   */
+  readonly remoteContentHash?: RemoteContentHash;
   /** A file path per effect resource id (LUT files and the like). */
   readonly effectAssets?: Readonly<Record<string, string>>;
   /** Font files for all text, in fallback order. A project that shows text fails without them. */
@@ -1519,6 +1527,11 @@ export interface ConformRequest {
   readonly assets?: Readonly<Record<string, string>>;
   readonly proxies?: Readonly<Record<string, readonly ProxyFile[]>>;
   readonly frames?: Readonly<Record<string, readonly (string | null)[]>>;
+  /**
+   * Whether a remote original whose project records `content_sha256` is read whole and hashed
+   * (`"skip"` by default).
+   */
+  readonly remoteContentHash?: RemoteContentHash;
   /** Defaults to `export_original`. */
   readonly purpose?: MediaPurpose;
   readonly signal?: AbortSignal;
@@ -1851,6 +1864,9 @@ export class Alpha2NodeClient {
           assets: mediaRecord(request.assets),
           proxies: proxiesPayload(request.proxies),
           frames: framesPayload(request.frames),
+          ...(request.remoteContentHash === undefined
+            ? {}
+            : { remoteContentHash: request.remoteContentHash }),
           purpose: request.purpose ?? "export_original",
         },
         { videoDecode: this.#videoDecode, renderer: this.#renderer },
@@ -2277,6 +2293,11 @@ export interface ExtractRequest {
   readonly resources?: ExportProjectRequest["resources"];
   /** Read proxies (where fresh) instead of originals; `made_from` is the original's either way. */
   readonly media?: "original" | "proxies";
+  /**
+   * Whether a remote original whose project records `content_sha256` is read whole and hashed
+   * (`"skip"` by default).
+   */
+  readonly remoteContentHash?: RemoteContentHash;
   readonly effectAssets?: ExportProjectRequest["effectAssets"];
   /** Fonts for timeline input that draws text. */
   readonly fonts?: readonly string[];
@@ -2494,6 +2515,7 @@ type RenderInputs = Pick<
   | "frames"
   | "resources"
   | "media"
+  | "remoteContentHash"
   | "effectAssets"
   | "fonts"
   | "effects"
@@ -2552,6 +2574,9 @@ function renderInputsPayload(request: RenderInputs): Record<string, unknown> {
       ]),
     ),
     media: request.media ?? "original",
+    ...(request.remoteContentHash === undefined
+      ? {}
+      : { remoteContentHash: request.remoteContentHash }),
     effectAssets: pathRecord(request.effectAssets),
     fonts: (request.fonts ?? []).map(absolutePath),
     effects: request.effects ?? [],
@@ -2861,12 +2886,25 @@ function validateExportRequest(
 }
 
 function validateMediaPaths(
-  request: Pick<ConformRequest, "assets" | "proxies" | "frames">,
+  request: Pick<
+    ConformRequest,
+    "assets" | "proxies" | "frames" | "remoteContentHash"
+  >,
   assetsRequired: boolean,
 ): void {
   if (assetsRequired && request.assets === undefined)
     invalidShape("assets must map source ids to paths");
   checkPathRecord("assets", request.assets, "asset path");
+  if (
+    request.remoteContentHash !== undefined &&
+    request.remoteContentHash !== "skip" &&
+    request.remoteContentHash !== "verify"
+  ) {
+    throw new Alpha2HostError(
+      "INVALID_INPUT",
+      'remoteContentHash must be "skip" or "verify"',
+    );
+  }
   if (request.proxies !== undefined) {
     if (!isRecord(request.proxies))
       invalidShape("proxies must map source ids to lists of proxy files");
