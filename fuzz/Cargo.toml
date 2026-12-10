@@ -9,6 +9,7 @@ cargo-fuzz = true
 
 [dependencies]
 alpha2-audio = { path = "../crates/audio" }
+alpha2-audio-worklet = { path = "../crates/audio-worklet" }
 alpha2-compose = { path = "../crates/compose" }
 alpha2-container = { path = "../crates/container" }
 alpha2-diagnose = { path = "../crates/diagnose" }
@@ -292,6 +293,20 @@ bench = false
 [[bin]]
 name = "diagnose_spec"
 path = "fuzz_targets/diagnose_spec.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "compose_template"
+path = "fuzz_targets/compose_template.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "audio_worklet"
+path = "fuzz_targets/audio_worklet.rs"
 test = false
 doc = false
 bench = false

@@ -5,13 +5,14 @@ use std::io::Cursor;
 use libfuzzer_sys::fuzz_target;
 
 /// Magic bytes that steer arbitrary input to each audio demuxer past format sniffing.
-const PREFIXES: [&[u8]; 6] = [
+const PREFIXES: [&[u8]; 7] = [
     b"",
     b"RIFF\x00\x00\x00\x00WAVE",
     b"fLaC",
     b"ID3\x04\x00\x00\x00\x00\x00\x00",
     b"\xff\xf1",
     b"\xff\xfb",
+    b"OggS",
 ];
 
 // Files come from users, so a demuxer answers or refuses any bytes without panicking, hanging or
