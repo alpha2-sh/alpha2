@@ -360,12 +360,11 @@ pub(crate) fn mix(
 pub(crate) fn mix_error(error: OfflineAudioError) -> Alpha2Error {
     match error {
         OfflineAudioError::Sink(error) => error.into(),
-        OfflineAudioError::Sources(AudioWindowError::MissingInput(why)) => {
-            failed("MISSING_INPUT", why)
-        }
-        OfflineAudioError::Sources(AudioWindowError::ResourceLimit(why)) => {
-            failed("RESOURCE_LIMIT", why)
-        }
+        OfflineAudioError::Sources(error) => match error.downcast_ref::<AudioWindowError>() {
+            Some(AudioWindowError::MissingInput(why)) => failed("MISSING_INPUT", why.clone()),
+            Some(AudioWindowError::ResourceLimit(why)) => failed("RESOURCE_LIMIT", why.clone()),
+            _ => failed("AUDIO_RENDER_FAILED", error.to_string()),
+        },
         error => failed("AUDIO_RENDER_FAILED", error.to_string()),
     }
 }

@@ -91,10 +91,10 @@ impl ProjectAudioSources for Peaked {
         &mut self,
         needs: &[alpha2_engine::AudioNeed],
         cancel: &CancelToken,
-    ) -> Result<(), crate::audio_windows::AudioWindowError> {
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         let prepared = self.0.prepare(needs, cancel);
         self.1.store(self.0.peak_bytes(), Ordering::Relaxed);
-        prepared
+        prepared.map_err(Into::into)
     }
 }
 

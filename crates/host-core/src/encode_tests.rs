@@ -885,12 +885,12 @@ fn a_lent_buffer_dropped_unsubmitted_gives_its_slot_back() {
 fn a_sink_lends_only_when_its_encoder_does() {
     let log = Log::default();
     let mut plain = sink(&log, false);
-    assert!(crate::export::VideoSink::lender(&mut plain).is_none());
+    assert!(VideoSink::lender(&mut plain).is_none());
     assert!(plain.lend().is_err());
     let video = Video {
         lends: true,
         ..Video::default()
     };
     let mut lending = sink_of(&log, video, None, CancelToken::default());
-    assert!(crate::export::VideoSink::lender(&mut lending).is_some());
+    assert!(VideoSink::lender(&mut lending).is_some());
 }

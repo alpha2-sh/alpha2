@@ -608,7 +608,7 @@ impl<D: WindowedAudioDecoder> crate::audio_host::ProjectAudioSources for Windowe
         &mut self,
         needs: &[alpha2_engine::AudioNeed],
         cancel: &CancelToken,
-    ) -> Result<(), AudioWindowError> {
-        Self::prepare(self, needs, cancel)
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        Self::prepare(self, needs, cancel).map_err(Into::into)
     }
 }

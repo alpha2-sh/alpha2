@@ -855,8 +855,56 @@ impl EncodeSink {
     }
 }
 
-#[cfg(feature = "engine")]
-impl crate::export::VideoSink for EncodeSink {
+/// Where rendered pictures go: the video encoder.
+pub trait VideoSink {
+    /// Takes frame `index` at `time`, packed as `layout` in one buffer per plane.
+    ///
+    /// # Errors
+    /// An encoder or output failure.
+    fn write_video(
+        &mut self,
+        index: u64,
+        time: alpha2_time::MediaTime,
+        layout: PixelLayout,
+        planes: &[PlaneBuffer],
+    ) -> Result<(), EncodeError>;
+
+    /// Finishes the frames the encoder holds, before the export waits. The default does nothing.
+    ///
+    /// # Errors
+    /// An encoder or output failure.
+    fn settle(&mut self) -> Result<(), EncodeError> {
+        Ok(())
+    }
+
+    /// The encoder's buffers to render frames into, when it lends them. The default lends none.
+    fn lender(&mut self) -> Option<&mut dyn SinkLender> {
+        None
+    }
+}
+
+/// A sink whose encoder lends its input buffers: the renderer draws a frame into one, and the
+/// sink encodes it.
+pub trait SinkLender {
+    /// A buffer for the next frame, waiting while the encoder is busy.
+    ///
+    /// # Errors
+    /// An encoder failure, or an encoder that stays busy.
+    fn lend(&mut self) -> Result<LentBuffer, EncodeError>;
+
+    /// Encodes frame `index` at `time`, drawn into `buffer`.
+    ///
+    /// # Errors
+    /// An encoder or output failure.
+    fn write_lent(
+        &mut self,
+        index: u64,
+        time: alpha2_time::MediaTime,
+        buffer: LentBuffer,
+    ) -> Result<(), EncodeError>;
+}
+
+impl VideoSink for EncodeSink {
     fn write_video(
         &mut self,
         index: u64,
@@ -871,7 +919,7 @@ impl crate::export::VideoSink for EncodeSink {
         Self::settle(self)
     }
 
-    fn lender(&mut self) -> Option<&mut dyn crate::export::SinkLender> {
+    fn lender(&mut self) -> Option<&mut dyn SinkLender> {
         if self.video.lender().is_some() {
             Some(self)
         } else {
@@ -880,8 +928,7 @@ impl crate::export::VideoSink for EncodeSink {
     }
 }
 
-#[cfg(feature = "engine")]
-impl crate::export::SinkLender for EncodeSink {
+impl SinkLender for EncodeSink {
     fn lend(&mut self) -> Result<LentBuffer, EncodeError> {
         Self::lend(self)
     }

@@ -130,16 +130,18 @@ fn offline_inputs_must_be_exactly_the_graphs_buses() {
         let mut graph = AudioGraph::new(layout, buses);
         let inputs = (0..planes).map(|_| plane()).collect::<Vec<_>>();
         let mut sink = CollectSink::default();
-        assert_eq!(
-            render_offline(
-                &mut graph,
-                48_000,
-                &inputs,
-                &[64],
-                &mut sink,
-                &CancelToken::default(),
+        assert!(
+            matches!(
+                render_offline(
+                    &mut graph,
+                    48_000,
+                    &inputs,
+                    &[64],
+                    &mut sink,
+                    &CancelToken::default(),
+                ),
+                Err(OfflineAudioError::InvalidInput)
             ),
-            Err(OfflineAudioError::InvalidInput),
             "{name}"
         );
         assert!(!sink.finished, "{name}: nothing is committed");
@@ -478,7 +480,7 @@ fn project_audio_rejects_empty_schedules_and_cancels_cleanly() {
     let mut sources = decoded(1.0, 48_000);
     let mut sink = CollectSink::default();
     for (frames, blocks) in [(0_usize, &[128_usize][..]), (256, &[][..]), (256, &[0][..])] {
-        assert_eq!(
+        assert!(matches!(
             render_project_audio(
                 &snapshot,
                 &ProjectAudioRequest {
@@ -493,12 +495,12 @@ fn project_audio_rejects_empty_schedules_and_cancels_cleanly() {
                 &CancelToken::default(),
             ),
             Err(OfflineAudioError::InvalidInput)
-        );
+        ));
     }
 
     let cancel = CancelToken::default();
     cancel.cancel();
-    assert_eq!(
+    assert!(matches!(
         render_project_audio(
             &snapshot,
             &ProjectAudioRequest {
@@ -513,7 +515,7 @@ fn project_audio_rejects_empty_schedules_and_cancels_cleanly() {
             &cancel,
         ),
         Err(OfflineAudioError::Sink(EncodeError::Cancelled))
-    );
+    ));
     assert!(!sink.finished);
 }
 
@@ -722,15 +724,17 @@ fn a_tap_is_written_beside_the_mix_block_for_block() {
     );
 
     let mut unpaired = CollectSink::default();
-    assert_eq!(
-        render_project_audio(
-            &snapshot,
-            &request,
-            &mut decoded(1.0, 48_000),
-            &mut unpaired,
-            &CancelToken::default(),
+    assert!(
+        matches!(
+            render_project_audio(
+                &snapshot,
+                &request,
+                &mut decoded(1.0, 48_000),
+                &mut unpaired,
+                &CancelToken::default(),
+            ),
+            Err(OfflineAudioError::InvalidInput)
         ),
-        Err(OfflineAudioError::InvalidInput),
         "a tap without its sink"
     );
     let absent = [AudioTap {
@@ -928,7 +932,7 @@ impl ProjectAudioSources for CancelOnPrepare {
         &mut self,
         _needs: &[alpha2_engine::AudioNeed],
         _cancel: &CancelToken,
-    ) -> Result<(), crate::audio_windows::AudioWindowError> {
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         self.1.cancel();
         Ok(())
     }
@@ -948,10 +952,10 @@ fn a_cancel_in_the_first_pass_writes_nothing() {
         (&mut sink, &mut []),
         &cancel,
     );
-    assert_eq!(
+    assert!(matches!(
         outcome,
         Err(OfflineAudioError::Sink(EncodeError::Cancelled))
-    );
+    ));
     assert!(sink.starts.is_empty() && !sink.finished);
 
     let mut sink = CollectSink::default();

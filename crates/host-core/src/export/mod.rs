@@ -5,11 +5,10 @@ mod budget;
 mod prepare;
 mod run;
 
-pub use crate::encode::PlaneBuffer;
+pub use crate::encode::{PlaneBuffer, SinkLender, VideoSink};
 pub use budget::{FrameBudget, MIN_FRAME_BYTES};
 pub use prepare::{GpuSource, SurfaceImport, prepare_cpu, prepare_gpu, prepare_gpu_planes};
 pub use run::{
-    EncoderTargets, ExportError, ExportRenderer, LentPlanes, MAX_EXPORT_REFILLS, SinkLender,
-    SourceFrame, SourceFrameCache, SourceFrames, SourceStream, StreamSources, SurfaceFrame,
-    VideoSink, export_video,
+    EncoderTargets, ExportError, ExportRenderer, LentPlanes, MAX_EXPORT_REFILLS, SourceFrame,
+    SourceFrameCache, SourceFrames, SourceStream, StreamSources, SurfaceFrame, export_video,
 };

@@ -418,8 +418,12 @@ type TimelineAudio =
 
 fn timeline_audio_failure(error: alpha2_host_core::OfflineAudioError) -> String {
     use alpha2_host_core::OfflineAudioError;
+    use alpha2_host_core::audio_windows::AudioWindowError;
     match error {
-        OfflineAudioError::Sources(error) => crate::audio::window_error_message(error),
+        OfflineAudioError::Sources(error) => match error.downcast::<AudioWindowError>() {
+            Ok(error) => crate::audio::window_error_message(*error),
+            Err(error) => error.to_string(),
+        },
         OfflineAudioError::MissingSources(sources) => crate::protocol::missing_input(format!(
             "the timeline's audio mix is missing sources: {sources:?}"
         )),

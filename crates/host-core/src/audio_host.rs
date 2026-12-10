@@ -9,7 +9,7 @@ use alpha2_media::{
 use alpha2_time::{MediaTime, TICKS_PER_SECOND};
 
 /// Native offline-render failure.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug)]
 #[non_exhaustive]
 pub enum OfflineAudioError {
     /// Input channel count or length is invalid.
@@ -23,7 +23,7 @@ pub enum OfflineAudioError {
     MissingSources(Vec<SourceId>),
     /// The sources could not make ready what a block reads.
     #[cfg(feature = "engine")]
-    Sources(crate::audio_windows::AudioWindowError),
+    Sources(Box<dyn std::error::Error + Send + Sync>),
 }
 
 impl std::fmt::Display for OfflineAudioError {
@@ -53,7 +53,7 @@ impl std::error::Error for OfflineAudioError {
             #[cfg(feature = "engine")]
             Self::Engine(error) => Some(error),
             #[cfg(feature = "engine")]
-            Self::Sources(error) => Some(error),
+            Self::Sources(error) => Some(&**error),
             _ => None,
         }
     }
@@ -120,7 +120,7 @@ impl AudioBlockProvider for DecodedAudioSources {
 }
 
 /// The audio a project mix reads: decoded whole ([`DecodedAudioSources`]), or held in windows a
-/// host fills as the mix reaches them ([`crate::audio_windows::WindowedAudioSources`]).
+/// host fills as the mix reaches them.
 #[cfg(feature = "engine")]
 pub trait ProjectAudioSources: AudioBlockProvider {
     /// Makes ready what `needs` reads, before the block that reads it renders. Audio decoded
@@ -132,7 +132,7 @@ pub trait ProjectAudioSources: AudioBlockProvider {
         &mut self,
         _needs: &[alpha2_engine::AudioNeed],
         _cancel: &CancelToken,
-    ) -> Result<(), crate::audio_windows::AudioWindowError> {
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         Ok(())
     }
 }

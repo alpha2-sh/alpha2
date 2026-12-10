@@ -101,6 +101,6 @@ fn a_project_range_after_sample_zero_is_written_from_the_files_first_sample() {
     );
     let written = std::fs::metadata(&path).map(|metadata| metadata.len());
     let _ = std::fs::remove_file(&path);
-    assert_eq!(rendered, Ok(()));
+    assert!(rendered.is_ok(), "{rendered:?}");
     assert!(written.expect("the WAV file") >= 4_800 * 2 * 4);
 }

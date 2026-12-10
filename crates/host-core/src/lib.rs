@@ -31,6 +31,7 @@ pub mod export_policy;
 #[cfg(feature = "engine")]
 pub mod extract;
 pub mod host_frames;
+pub mod panic_text;
 pub mod parameter_sets;
 pub mod partial;
 #[cfg(feature = "plugins")]
@@ -79,7 +80,7 @@ pub use recovery::{
     Recovery, VideoRecoveryGap, watch_decode_progress,
 };
 pub use stills::{DecodedStill, StillFormat, StillInfo, decode_still, probe_still, still_format};
-pub use threads::panic_text;
+pub use panic_text::panic_text;
 pub use tools::{
     FrameScore, THUMBNAIL_LUMA_RANGE, choose_thumbnail, downscale_frame, resize_rgba, score_frame,
 };

@@ -21,7 +21,7 @@ use alpha2_time::MediaTime;
 use super::budget::FrameBudget;
 use super::prepare::{GpuSource, SurfaceImport, prepare_cpu, prepare_gpu};
 use crate::cursor::{CursorReads, DecodeCursorKey, decode_cursor_key};
-use crate::encode::{LentBuffer, PlaneBuffer};
+use crate::encode::{LentBuffer, PlaneBuffer, SinkLender, VideoSink};
 use crate::video_stream::{BackendImage, DroppedLayer, FrameFacts, StreamFrame, SurfaceLease};
 use alpha2_engine::frame_store::{FramePair, FrameStore, StoredFrame, WorkingSetOverBudget};
 
@@ -140,55 +140,6 @@ pub trait SourceFrames {
     fn held_bytes(&self) -> u64 {
         0
     }
-}
-
-/// Where rendered pictures go: the video encoder.
-pub trait VideoSink {
-    /// Takes frame `index` at `time`, packed as `layout` in one buffer per plane.
-    ///
-    /// # Errors
-    /// An encoder or output failure.
-    fn write_video(
-        &mut self,
-        index: u64,
-        time: MediaTime,
-        layout: PixelLayout,
-        planes: &[PlaneBuffer],
-    ) -> Result<(), EncodeError>;
-
-    /// Finishes the frames the encoder holds, before the export waits. The default does nothing.
-    ///
-    /// # Errors
-    /// An encoder or output failure.
-    fn settle(&mut self) -> Result<(), EncodeError> {
-        Ok(())
-    }
-
-    /// The encoder's buffers to render frames into, when it lends them. The default lends none.
-    fn lender(&mut self) -> Option<&mut dyn SinkLender> {
-        None
-    }
-}
-
-/// A sink whose encoder lends its input buffers: the renderer draws a frame into one, and the
-/// sink encodes it.
-pub trait SinkLender {
-    /// A buffer for the next frame, waiting while the encoder is busy.
-    ///
-    /// # Errors
-    /// An encoder failure, or an encoder that stays busy.
-    fn lend(&mut self) -> Result<LentBuffer, EncodeError>;
-
-    /// Encodes frame `index` at `time`, drawn into `buffer`.
-    ///
-    /// # Errors
-    /// An encoder or output failure.
-    fn write_lent(
-        &mut self,
-        index: u64,
-        time: MediaTime,
-        buffer: LentBuffer,
-    ) -> Result<(), EncodeError>;
 }
 
 /// The luma and chroma render targets of a lent buffer, as the NV12 pack writes them.
