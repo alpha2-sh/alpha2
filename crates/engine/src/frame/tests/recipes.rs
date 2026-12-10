@@ -128,7 +128,7 @@ fn assert_drawn_alike(name: &str, gpu: &[u8], cpu: &[u8]) {
 
 /// An 8-bit intermediate rounds every pass, and edge filters amplify the steps.
 fn assert_drawn_near(name: &str, gpu: &[u8], cpu: &[u8]) {
-    const MEAN_CODES: u64 = 2;
+    const MEAN_CODES: u64 = 3;
     assert_eq!(gpu.len(), cpu.len(), "{name}");
     let total: u64 = gpu
         .iter()

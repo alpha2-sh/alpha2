@@ -3276,6 +3276,13 @@
                     "value": 24
                   }
                 },
+                "angle": {
+                  "mode": "constant",
+                  "value": {
+                    "type": "float",
+                    "value": 0
+                  }
+                },
                 "ink": {
                   "mode": "constant",
                   "value": {

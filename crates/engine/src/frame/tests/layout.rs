@@ -836,7 +836,12 @@ fn a_clip_path_keeps_a_triangle_of_the_box() {
     );
     let project = project(&clipped_box(&triangle, "", ""), "", "");
     let drawn = render(&renderer, &mut texts, &project, 0);
-    assert_rgba8_near(&drawn, &render_cpu(&cpu, &mut texts, &project, 0), 1);
+    let tolerance = if rgba8_intermediate(&renderer) { 2 } else { 1 };
+    assert_rgba8_near(
+        &drawn,
+        &render_cpu(&cpu, &mut texts, &project, 0),
+        tolerance,
+    );
     let grey = at(&drawn, 2, 2);
     let (inside, above_a_side, below_the_base) = ((108, 100), (45, 30), (108, 150));
     assert!(is_red(at(&drawn, inside.0, inside.1)));

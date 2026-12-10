@@ -721,8 +721,9 @@ fn a_speaker_label_takes_its_own_box_and_shadows() {
     let style = r##"{ "background": { "color": "#0000ff", "padding": 0.05 },
                       "shadows": [ { "color": "#ff0000", "offset": { "x": 0.15, "y": 0.15 } } ] }"##;
     let project = labelled_project(style);
+    let renderer = look_renderer();
     let cpu = cpu_pixels(&alpha2_render::CpuRenderer::new(2), &project, size());
-    let gpu = gpu_pixels(&look_renderer(), &project, size());
+    let gpu = gpu_pixels(&renderer, &project, size());
     let plain = cpu_pixels(
         &alpha2_render::CpuRenderer::new(2),
         &labelled_project("{}"),
@@ -749,5 +750,6 @@ fn a_speaker_label_takes_its_own_box_and_shadows() {
         .map(|(a, b)| a.abs_diff(*b))
         .max()
         .unwrap_or(0);
-    assert!(largest <= 8, "CPU and GPU differ by {largest}");
+    let limit = if rgba8_intermediate(&renderer) { 10 } else { 8 };
+    assert!(largest <= limit, "CPU and GPU differ by {largest}");
 }

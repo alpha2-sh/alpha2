@@ -227,6 +227,7 @@ const EFFECTS = [
     {
       params: {
         cells: float(24),
+        angle: float(0),
         ink: color([0.1, 0.2, 0.7, 1]),
         paper: color([1, 0.9, 0.6, 1]),
       },

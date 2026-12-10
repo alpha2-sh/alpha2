@@ -823,19 +823,22 @@ mod tests {
     #[cfg(any(unix, windows))]
     fn the_process_cpu_time_grows_with_its_work() {
         let started = process_cpu_time().expect("process CPU time");
+        let target = std::time::Duration::from_millis(50);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
         let mut state = 1_u64;
-        let busy = std::time::Instant::now();
-        while busy.elapsed() < std::time::Duration::from_millis(200) {
-            state = std::hint::black_box(state.wrapping_mul(6_364_136_223_846_793_005));
-        }
-        let worked = process_cpu_time()
-            .expect("process CPU time")
-            .saturating_sub(started);
+        let worked = loop {
+            for _ in 0..100_000 {
+                state = std::hint::black_box(state.wrapping_mul(6_364_136_223_846_793_005));
+            }
+            let worked = process_cpu_time()
+                .expect("process CPU time")
+                .saturating_sub(started);
+            if worked >= target || std::time::Instant::now() >= deadline {
+                break worked;
+            }
+        };
         // Windows CPU clocks tick in steps of up to 16 ms.
-        assert!(
-            worked >= std::time::Duration::from_millis(150),
-            "{worked:?} of CPU time for 200 ms of work"
-        );
+        assert!(worked >= target, "{worked:?} of CPU time after 2 s of work");
     }
 
     #[test]

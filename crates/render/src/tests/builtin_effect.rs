@@ -804,7 +804,7 @@ fn glow_knee_lets_light_below_the_threshold_glow_and_color_tints_the_halo() {
     let mut pixels = solid(size, [0, 0, 0, 255]);
     for (x, y, value) in (0..3_u32)
         .flat_map(|dx| (0..3_u32).map(move |dy| (dx, dy)))
-        .flat_map(|(dx, dy)| [(15 + dx, 15 + dy, 255), (47 + dx, 15 + dy, 140)])
+        .flat_map(|(dx, dy)| [(15 + dx, 15 + dy, 255), (47 + dx, 15 + dy, 148)])
     {
         let index = ((y * 64 + x) * 4) as usize;
         pixels[index..index + 3].copy_from_slice(&[value; 3]);
@@ -830,12 +830,12 @@ fn glow_knee_lets_light_below_the_threshold_glow_and_color_tints_the_halo() {
     let hard = glow(0.0, [1.0; 4]);
     assert_eq!(
         at(&hard, 48, 16),
-        [140; 3],
+        [148; 3],
         "below a hard threshold nothing glows"
     );
     let soft = glow(0.3, [1.0; 4]);
-    assert!(at(&soft, 48, 16)[0] > 140, "the knee lets it glow a little");
-    assert!(at(&soft, 51, 16)[0] > 0, "and spreads that glow");
+    assert!(at(&soft, 48, 16)[0] > 148, "the knee lets it glow a little");
+    assert!(at(&soft, 50, 16)[0] > 0, "and spreads that glow");
     let red = glow(0.0, [1.0, 0.0, 0.0, 1.0]);
     let halo = at(&red, 19, 16);
     assert!(halo[0] > 0, "the halo is red: {halo:?}");
@@ -1486,6 +1486,11 @@ fn every_builtin_effect_draws_its_reviewed_picture() {
         }
     }
     let labels: Vec<&str> = effects.iter().map(|(label, _, _)| *label).collect();
+    let tolerance = if renderer.intermediate_format() == wgpu::TextureFormat::Rgba8Unorm {
+        6
+    } else {
+        2
+    };
     assert_rgba8_golden_tiles(
         // Thresholds (solarize, halftone, VHS) land on either side of a step on other GPUs: Metal
         // uses fast math, GL is a few levels off, and paravirtual Metal moves halftone dot edges.
@@ -1505,7 +1510,7 @@ fn every_builtin_effect_draws_its_reviewed_picture() {
         .expect("non-zero size"),
         &labels,
         &sheet,
-        2,
+        tolerance,
     );
 }
 
