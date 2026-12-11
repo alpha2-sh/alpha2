@@ -32,7 +32,7 @@ import {
 } from "./extractor.js";
 import type { MadeByPlugin, Project } from "./generated/project-schema.js";
 import {
-  type AudioResamplerBinding,
+  type AudioDecoderBinding,
   type MediabunnyAudioDecoder,
   type MediabunnyInput,
 } from "./mediabunny.js";
@@ -152,7 +152,7 @@ export interface RunProcessorRequest {
   /** The media file of each source the request reads. */
   readonly media?: Readonly<Record<string, MediabunnyInput>>;
   /** Resamples source audio to the rate the processor reads. */
-  readonly audioBinding?: AudioResamplerBinding;
+  readonly audioBinding?: AudioDecoderBinding;
   /** Draws the timeline at `time` (ticks), `width` x `height`, for a timeline input. */
   readonly timelineFrame?: (
     time: bigint,

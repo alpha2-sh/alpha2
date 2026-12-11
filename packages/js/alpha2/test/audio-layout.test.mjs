@@ -31,8 +31,9 @@ const skip =
     suiteOf(import.meta.url),
     "the packaged wasm is not built",
   );
+let wasm = null;
 if (wasmBuilt) {
-  const wasm = await import(
+  wasm = await import(
     pathToFileURL(join(wasmDirectory, "alpha2_wasm.js")).href
   );
   wasm.initSync({
@@ -110,11 +111,11 @@ function fmt(channels, mask, formatTag = 0xfffe) {
   return bytes;
 }
 
-test("a channel mask names its speakers in bit order", { skip }, async () => {
-  assert.deepEqual(await speakersOfMask(0x7n), ["FL", "FR", "FC"]);
-  assert.deepEqual(await speakersOfMask(0x33n), ["FL", "FR", "BL", "BR"]);
+test("a channel mask names its speakers in bit order", { skip }, () => {
+  assert.deepEqual(speakersOfMask(wasm, 0x7n), ["FL", "FR", "FC"]);
+  assert.deepEqual(speakersOfMask(wasm, 0x33n), ["FL", "FR", "BL", "BR"]);
   // Past bit 31 are FFmpeg's extra speakers.
-  assert.deepEqual(await speakersOfMask((1n << 20n) | (1n << 35n)), [
+  assert.deepEqual(speakersOfMask(wasm, (1n << 20n) | (1n << 35n)), [
     "UNK",
     "LFE2",
   ]);
@@ -123,66 +124,66 @@ test("a channel mask names its speakers in bit order", { skip }, async () => {
 test(
   "a WAVE file declares a layout by an extensible format's channel mask of its channel count",
   { skip },
-  async () => {
-    assert.deepEqual(await wavSpeakers(fmt(3, 0x7), 3), ["FL", "FR", "FC"]);
-    assert.deepEqual(await wavSpeakers(fmt(4, 0x33), 4), [
+  () => {
+    assert.deepEqual(wavSpeakers(wasm, fmt(3, 0x7), 3), ["FL", "FR", "FC"]);
+    assert.deepEqual(wavSpeakers(wasm, fmt(4, 0x33), 4), [
       "FL",
       "FR",
       "BL",
       "BR",
     ]);
     // FFmpeg's RIFF demuxer ignores a mask of another count.
-    assert.equal(await wavSpeakers(fmt(4, 0x7), 4), null);
-    assert.equal(await wavSpeakers(fmt(2, 0), 2), null);
-    assert.equal(await wavSpeakers(fmt(2, 0x3, 1), 2), null);
+    assert.equal(wavSpeakers(wasm, fmt(4, 0x7), 4), null);
+    assert.equal(wavSpeakers(wasm, fmt(2, 0), 2), null);
+    assert.equal(wavSpeakers(wasm, fmt(2, 0x3, 1), 2), null);
   },
 );
 
 test(
   "a QuickTime chan box declares a layout as FFmpeg's mov_chan reads it",
   { skip },
-  async () => {
+  () => {
     // kAudioChannelLayoutTag_MPEG_3_0_B
-    assert.deepEqual(await movChanSpeakers(chan((114 << 16) | 3), 3), [
+    assert.deepEqual(movChanSpeakers(wasm, chan((114 << 16) | 3), 3), [
       "FC",
       "FL",
       "FR",
     ]);
-    assert.deepEqual(await movChanSpeakers(chan((108 << 16) | 4), 4), [
+    assert.deepEqual(movChanSpeakers(wasm, chan((108 << 16) | 4), 4), [
       "FL",
       "FR",
       "BL",
       "BR",
     ]);
-    assert.equal(await movChanSpeakers(chan((114 << 16) | 3), 4), null);
-    assert.equal(await movChanSpeakers(chan((147 << 16) | 0), 2), null);
-    assert.equal(await movChanSpeakers(chan((190 << 16) | 2), 2), null);
-    assert.equal(await movChanSpeakers(chan((107 << 16) | 4), 4), null);
-    assert.deepEqual(await movChanSpeakers(chan(0x10000, 0x7), 3), [
+    assert.equal(movChanSpeakers(wasm, chan((114 << 16) | 3), 4), null);
+    assert.equal(movChanSpeakers(wasm, chan((147 << 16) | 0), 2), null);
+    assert.equal(movChanSpeakers(wasm, chan((190 << 16) | 2), 2), null);
+    assert.equal(movChanSpeakers(wasm, chan((107 << 16) | 4), 4), null);
+    assert.deepEqual(movChanSpeakers(wasm, chan(0x10000, 0x7), 3), [
       "FL",
       "FR",
       "FC",
     ]);
-    assert.equal(await movChanSpeakers(chan(0x10000, 0x7), 2), null);
-    assert.deepEqual(await movChanSpeakers(chan(0, 0, [3, 1, 2]), 3), [
+    assert.equal(movChanSpeakers(wasm, chan(0x10000, 0x7), 2), null);
+    assert.deepEqual(movChanSpeakers(wasm, chan(0, 0, [3, 1, 2]), 3), [
       "FC",
       "FL",
       "FR",
     ]);
-    assert.deepEqual(await movChanSpeakers(chan(0, 0, [35, 36, 37, 99]), 4), [
+    assert.deepEqual(movChanSpeakers(wasm, chan(0, 0, [35, 36, 37, 99]), 4), [
       "WL",
       "WR",
       "LFE2",
       "UNK",
     ]);
-    assert.equal(await movChanSpeakers(chan(0, 0, [3, 1]), 3), null, "too few");
+    assert.equal(movChanSpeakers(wasm, chan(0, 0, [3, 1]), 3), null, "too few");
   },
 );
 
 test(
   "a codec's own header lays its planes out as FFmpeg's decoder delivers them",
   { skip },
-  async () => {
+  () => {
     for (const [configuration, channels, speakers] of [
       [1, 1, ["FC"]],
       [3, 3, ["FL", "FR", "FC"]],
@@ -202,23 +203,23 @@ test(
       [14, 8, ["FL", "FR", "FC", "LFE", "BL", "BR", "TFL", "TFR"]],
     ]) {
       const config = audioSpecificConfig(2, 3, configuration);
-      assert.equal(await aacChannelConfiguration(config), configuration);
-      assert.deepEqual(await codecSpeakers("aac", config, channels), speakers);
+      assert.equal(aacChannelConfiguration(wasm, config), configuration);
+      assert.deepEqual(codecSpeakers(wasm, "aac", config, channels), speakers);
     }
     assert.equal(
-      await aacChannelConfiguration(audioSpecificConfig(42, 15, 5)),
+      aacChannelConfiguration(wasm, audioSpecificConfig(42, 15, 5)),
       5,
     );
     assert.equal(
-      await codecSpeakers("aac", audioSpecificConfig(2, 3, 0), 6),
+      codecSpeakers(wasm, "aac", audioSpecificConfig(2, 3, 0), 6),
       null,
     );
     assert.deepEqual(
-      await codecSpeakers("aac", audioSpecificConfig(2, 3, 0), 2),
+      codecSpeakers(wasm, "aac", audioSpecificConfig(2, 3, 0), 2),
       ["FL", "FR"],
     );
-    assert.deepEqual(await codecSpeakers("aac", null, 3), ["FL", "FR", "FC"]);
-    assert.deepEqual(await codecSpeakers("aac", null, 8), [
+    assert.deepEqual(codecSpeakers(wasm, "aac", null, 3), ["FL", "FR", "FC"]);
+    assert.deepEqual(codecSpeakers(wasm, "aac", null, 8), [
       "FL",
       "FR",
       "FC",
@@ -228,13 +229,13 @@ test(
       "SL",
       "SR",
     ]);
-    assert.equal(await codecSpeakers("aac", null, 7), null);
-    assert.deepEqual(await codecSpeakers("opus", opusHead(3, 1), 3), [
+    assert.equal(codecSpeakers(wasm, "aac", null, 7), null);
+    assert.deepEqual(codecSpeakers(wasm, "opus", opusHead(3, 1), 3), [
       "FL",
       "FR",
       "FC",
     ]);
-    assert.deepEqual(await codecSpeakers("opus", opusHead(6, 1), 6), [
+    assert.deepEqual(codecSpeakers(wasm, "opus", opusHead(6, 1), 6), [
       "FL",
       "FR",
       "FC",
@@ -242,13 +243,13 @@ test(
       "BL",
       "BR",
     ]);
-    assert.deepEqual(await codecSpeakers("opus", opusHead(2, 0), 2), [
+    assert.deepEqual(codecSpeakers(wasm, "opus", opusHead(2, 0), 2), [
       "FL",
       "FR",
     ]);
-    assert.equal(await codecSpeakers("opus", opusHead(4, 2), 4), null);
-    assert.equal(await codecSpeakers("opus", opusHead(4, 0), 4), null);
-    assert.deepEqual(await codecSpeakers("vorbis", null, 7), [
+    assert.equal(codecSpeakers(wasm, "opus", opusHead(4, 2), 4), null);
+    assert.equal(codecSpeakers(wasm, "opus", opusHead(4, 0), 4), null);
+    assert.deepEqual(codecSpeakers(wasm, "vorbis", null, 7), [
       "FL",
       "FR",
       "FC",
@@ -257,22 +258,22 @@ test(
       "SL",
       "SR",
     ]);
-    assert.deepEqual(await codecSpeakers("flac", null, 5), [
+    assert.deepEqual(codecSpeakers(wasm, "flac", null, 5), [
       "FL",
       "FR",
       "FC",
       "SL",
       "SR",
     ]);
-    assert.deepEqual(await codecSpeakers("flac", null, 4), [
+    assert.deepEqual(codecSpeakers(wasm, "flac", null, 4), [
       "FL",
       "FR",
       "BL",
       "BR",
     ]);
-    assert.deepEqual(await codecSpeakers("mp3", null, 1), ["FC"]);
-    assert.equal(await codecSpeakers("ac3", null, 6), null);
-    assert.equal(await codecSpeakers("vorbis", null, 9), null);
+    assert.deepEqual(codecSpeakers(wasm, "mp3", null, 1), ["FC"]);
+    assert.equal(codecSpeakers(wasm, "ac3", null, 6), null);
+    assert.equal(codecSpeakers(wasm, "vorbis", null, 9), null);
   },
 );
 
@@ -306,43 +307,43 @@ function pceConfig({
 test(
   "an AAC program config element lays its planes out as FFmpeg's decoder assigns them",
   { skip },
-  async () => {
+  () => {
     // FFmpeg's encoder writes quad this way.
-    assert.deepEqual(await aacSpeakers(pceConfig({ front: "C", back: "C" })), [
+    assert.deepEqual(aacSpeakers(wasm, pceConfig({ front: "C", back: "C" })), [
       "FL",
       "FR",
       "BL",
       "BR",
     ]);
     assert.deepEqual(
-      await aacSpeakers(pceConfig({ front: "SC", back: "C", lfe: 1 })),
+      aacSpeakers(wasm, pceConfig({ front: "SC", back: "C", lfe: 1 })),
       ["FL", "FR", "FC", "LFE", "BL", "BR"],
     );
     assert.deepEqual(
-      await aacSpeakers(pceConfig({ front: "SC", back: "CS" })),
+      aacSpeakers(wasm, pceConfig({ front: "SC", back: "CS" })),
       ["FL", "FR", "FC", "BL", "BR", "BC"],
     );
     assert.deepEqual(
-      await aacSpeakers(pceConfig({ front: "SC", back: "CC", lfe: 1 })),
+      aacSpeakers(wasm, pceConfig({ front: "SC", back: "CC", lfe: 1 })),
       ["FL", "FR", "FC", "LFE", "BL", "BR", "SL", "SR"],
     );
     assert.deepEqual(
-      await aacSpeakers(pceConfig({ front: "SC", cc: 1, comment: "alpha2" })),
+      aacSpeakers(wasm, pceConfig({ front: "SC", cc: 1, comment: "alpha2" })),
       ["FL", "FR", "FC"],
     );
     // FFmpeg cannot assign a front SCE after a pair, or side elements.
-    assert.equal(await aacSpeakers(pceConfig({ front: "CS", lfe: 1 })), null);
+    assert.equal(aacSpeakers(wasm, pceConfig({ front: "CS", lfe: 1 })), null);
     assert.equal(
-      await aacSpeakers(pceConfig({ front: "SC", side: "C" })),
+      aacSpeakers(wasm, pceConfig({ front: "SC", side: "C" })),
       null,
     );
     assert.equal(
-      await codecSpeakers("aac", pceConfig({ front: "CS", lfe: 1 }), 4),
+      codecSpeakers(wasm, "aac", pceConfig({ front: "CS", lfe: 1 }), 4),
       null,
     );
     const truncated = pceConfig({ front: "SC", back: "C" }).subarray(0, 5);
-    assert.equal(await aacSpeakers(truncated), undefined);
-    assert.equal(await codecSpeakers("aac", truncated, 5), null);
+    assert.equal(aacSpeakers(wasm, truncated), undefined);
+    assert.equal(codecSpeakers(wasm, "aac", truncated, 5), null);
     const psConfig = new BitWriter()
       .put(29, 5)
       .put(6, 4)
@@ -351,8 +352,8 @@ test(
       .put(2, 5)
       .put(0, 3)
       .bytes();
-    assert.deepEqual(await aacSpeakers(psConfig), ["FL", "FR"]);
-    assert.deepEqual(await codecSpeakers("aac", psConfig, 2), ["FL", "FR"]);
+    assert.deepEqual(aacSpeakers(wasm, psConfig), ["FL", "FR"]);
+    assert.deepEqual(codecSpeakers(wasm, "aac", psConfig, 2), ["FL", "FR"]);
   },
 );
 
@@ -363,13 +364,13 @@ function chnl(configuration, rest) {
 test(
   "an ISO chnl box declares a layout as FFmpeg's ff_mov_read_chnl reads it",
   { skip },
-  async () => {
-    assert.deepEqual(await chnlSpeakers(chnl(3, [0, 0, 0, 0, 0, 0, 0, 0]), 3), [
+  () => {
+    assert.deepEqual(chnlSpeakers(wasm, chnl(3, [0, 0, 0, 0, 0, 0, 0, 0]), 3), [
       "FC",
       "FL",
       "FR",
     ]);
-    assert.deepEqual(await chnlSpeakers(chnl(6, [0, 0, 0, 0, 0, 0, 0, 0]), 6), [
+    assert.deepEqual(chnlSpeakers(wasm, chnl(6, [0, 0, 0, 0, 0, 0, 0, 0]), 6), [
       "FC",
       "FL",
       "FR",
@@ -379,40 +380,40 @@ test(
     ]);
     // Bit n is the configuration's channel n.
     assert.deepEqual(
-      await chnlSpeakers(chnl(6, [0, 0, 0, 0, 0, 0, 0, 0b100000]), 5),
+      chnlSpeakers(wasm, chnl(6, [0, 0, 0, 0, 0, 0, 0, 0b100000]), 5),
       ["FC", "FL", "FR", "SL", "SR"],
     );
     assert.equal(
-      await chnlSpeakers(chnl(3, [0, 0, 0, 0, 0, 0, 0, 0]), 4),
+      chnlSpeakers(wasm, chnl(3, [0, 0, 0, 0, 0, 0, 0, 0]), 4),
       null,
     );
     assert.equal(
-      await chnlSpeakers(chnl(8, [0, 0, 0, 0, 0, 0, 0, 0]), 2),
+      chnlSpeakers(wasm, chnl(8, [0, 0, 0, 0, 0, 0, 0, 0]), 2),
       null,
     );
     assert.equal(
-      await chnlSpeakers(chnl(3, [0, 0, 0, 0, 0, 0, 0, 0b1000]), 2),
+      chnlSpeakers(wasm, chnl(3, [0, 0, 0, 0, 0, 0, 0, 0b1000]), 2),
       null,
     );
     // Position 126 is explicit and names no speaker.
-    assert.deepEqual(await chnlSpeakers(chnl(0, [0, 1, 8, 9]), 4), [
+    assert.deepEqual(chnlSpeakers(wasm, chnl(0, [0, 1, 8, 9]), 4), [
       "FL",
       "FR",
       "BL",
       "BR",
     ]);
-    assert.deepEqual(await chnlSpeakers(chnl(0, [126, 0, 0, 0, 2, 50]), 3), [
+    assert.deepEqual(chnlSpeakers(wasm, chnl(0, [126, 0, 0, 0, 2, 50]), 3), [
       "UNK",
       "FC",
       "UNK",
     ]);
-    assert.equal(await chnlSpeakers(chnl(0, [0, 1]), 3), null, "truncated");
+    assert.equal(chnlSpeakers(wasm, chnl(0, [0, 1]), 3), null, "truncated");
     assert.equal(
-      await chnlSpeakers(chnl(0, [127, 127]), 2),
+      chnlSpeakers(wasm, chnl(0, [127, 127]), 2),
       null,
       "no named speaker",
     );
-    assert.equal(await chnlSpeakers(Uint8Array.of(2, 0, 0, 1), 2), null);
+    assert.equal(chnlSpeakers(wasm, Uint8Array.of(2, 0, 0, 1), 2), null);
   },
 );
 
@@ -461,8 +462,8 @@ function ac3Frame(mode, lfe) {
 test(
   "an AC-3 or E-AC-3 frame lays its planes out as FFmpeg's decoder does",
   { skip },
-  async () => {
-    assert.deepEqual(await ac3Speakers(ac3Frame(7, true)), [
+  () => {
+    assert.deepEqual(ac3Speakers(wasm, ac3Frame(7, true)), [
       "FL",
       "FR",
       "FC",
@@ -470,13 +471,13 @@ test(
       "SL",
       "SR",
     ]);
-    assert.deepEqual(await ac3Speakers(ac3Frame(4, false)), ["FL", "FR", "BC"]);
+    assert.deepEqual(ac3Speakers(wasm, ac3Frame(4, false)), ["FL", "FR", "BC"]);
     assert.deepEqual(
-      await ac3Speakers(ac3Frame(0, false)),
+      ac3Speakers(wasm, ac3Frame(0, false)),
       ["FL", "FR"],
       "dual mono",
     );
-    assert.deepEqual(await codecSpeakers("ac3", null, 6, ac3Frame(7, true)), [
+    assert.deepEqual(codecSpeakers(wasm, "ac3", null, 6, ac3Frame(7, true)), [
       "FL",
       "FR",
       "FC",
@@ -492,7 +493,7 @@ test(
       channelMap: 1 << 9,
     });
     const packet = Uint8Array.of(...independent, ...backPair);
-    assert.deepEqual(await ac3Speakers(packet), [
+    assert.deepEqual(ac3Speakers(wasm, packet), [
       "FL",
       "FR",
       "FC",
@@ -502,7 +503,7 @@ test(
       "SL",
       "SR",
     ]);
-    assert.deepEqual(await codecSpeakers("eac3", null, 8, packet), [
+    assert.deepEqual(codecSpeakers(wasm, "eac3", null, 8, packet), [
       "FL",
       "FR",
       "FC",
@@ -519,17 +520,17 @@ test(
       blocks: 2,
     });
     assert.deepEqual(
-      await ac3Speakers(Uint8Array.of(...independent, ...otherBlocks)),
+      ac3Speakers(wasm, Uint8Array.of(...independent, ...otherBlocks)),
       ["FL", "FR", "FC", "LFE", "SL", "SR"],
     );
     const unmapped = eac3Frame({ dependent: true, mode: 2 });
     assert.equal(
-      (await ac3Speakers(Uint8Array.of(...independent, ...unmapped))).length,
+      ac3Speakers(wasm, Uint8Array.of(...independent, ...unmapped)).length,
       6,
     );
-    assert.equal(await ac3Speakers(backPair), undefined);
-    assert.equal(await codecSpeakers("eac3", null, 2, backPair), null);
-    assert.equal(await codecSpeakers("ac3", null, 5, ac3Frame(7, true)), null);
+    assert.equal(ac3Speakers(wasm, backPair), undefined);
+    assert.equal(codecSpeakers(wasm, "eac3", null, 2, backPair), null);
+    assert.equal(codecSpeakers(wasm, "ac3", null, 5, ac3Frame(7, true)), null);
   },
 );
 
@@ -552,8 +553,8 @@ function dtsFrame({ mode = 9, lfe = 1, extension = null } = {}) {
 test(
   "a DTS core lays its planes out as FFmpeg's decoder does",
   { skip },
-  async () => {
-    assert.deepEqual(await dtsSpeakers(dtsFrame()), [
+  () => {
+    assert.deepEqual(dtsSpeakers(wasm, dtsFrame()), [
       "FL",
       "FR",
       "FC",
@@ -561,13 +562,13 @@ test(
       "SL",
       "SR",
     ]);
-    assert.deepEqual(await dtsSpeakers(dtsFrame({ mode: 7, lfe: 0 })), [
+    assert.deepEqual(dtsSpeakers(wasm, dtsFrame({ mode: 7, lfe: 0 })), [
       "FL",
       "FR",
       "FC",
       "BC",
     ]);
-    assert.deepEqual(await dtsSpeakers(dtsFrame({ extension: 2 })), [
+    assert.deepEqual(dtsSpeakers(wasm, dtsFrame({ extension: 2 })), [
       "FL",
       "FR",
       "FC",
@@ -576,7 +577,7 @@ test(
       "SR",
     ]);
     const swapped = dtsFrame().map((_, at, frame) => frame[at ^ 1]);
-    assert.deepEqual(await dtsSpeakers(swapped), [
+    assert.deepEqual(dtsSpeakers(wasm, swapped), [
       "FL",
       "FR",
       "FC",
@@ -584,7 +585,7 @@ test(
       "SL",
       "SR",
     ]);
-    assert.deepEqual(await codecSpeakers("dts", null, 6, dtsFrame()), [
+    assert.deepEqual(codecSpeakers(wasm, "dts", null, 6, dtsFrame()), [
       "FL",
       "FR",
       "FC",
@@ -592,8 +593,8 @@ test(
       "SL",
       "SR",
     ]);
-    assert.equal(await dtsSpeakers(dtsFrame({ extension: 0 })), null);
-    assert.equal(await dtsSpeakers(dtsFrame({ extension: 6 })), null);
+    assert.equal(dtsSpeakers(wasm, dtsFrame({ extension: 0 })), null);
+    assert.equal(dtsSpeakers(wasm, dtsFrame({ extension: 6 })), null);
     const substream = Uint8Array.of(
       ...dtsFrame(),
       0x64,
@@ -605,10 +606,11 @@ test(
       0,
       0,
     );
-    assert.equal(await dtsSpeakers(substream), null);
-    assert.equal(await dtsSpeakers(dtsFrame({ lfe: 3 })), null);
+    assert.equal(dtsSpeakers(wasm, substream), null);
+    assert.equal(dtsSpeakers(wasm, dtsFrame({ lfe: 3 })), null);
     assert.equal(
-      await dtsSpeakers(
+      dtsSpeakers(
+        wasm,
         Uint8Array.of(0x64, 0x58, 0x20, 0x25, ...new Uint8Array(60)),
       ),
       null,
@@ -659,6 +661,7 @@ const reader = (bytes) => async (offset, length) =>
 
 function flacSpeakers(file, description = null, channels = 4) {
   return readAudioSpeakers(
+    wasm,
     reader(file),
     file.length,
     { id: 1, codec: "flac", numberOfChannels: channels },
@@ -753,11 +756,18 @@ test(
     wav.set(fmt(4, 0x107), 20);
     const track = (codec) => ({ id: 1, codec, numberOfChannels: 4 });
     assert.deepEqual(
-      await readAudioSpeakers(reader(wav), wav.length, track("pcm-s16"), null),
+      await readAudioSpeakers(
+        wasm,
+        reader(wav),
+        wav.length,
+        track("pcm-s16"),
+        null,
+      ),
       ["FL", "FR", "FC", "BC"],
     );
     assert.equal(
       await readAudioSpeakers(
+        wasm,
         reader(wav),
         wav.length,
         track("aac"),
@@ -772,6 +782,7 @@ test(
     };
     assert.deepEqual(
       await readAudioSpeakers(
+        wasm,
         reader(wav),
         wav.length,
         track("ac3"),
@@ -782,6 +793,7 @@ test(
     );
     assert.equal(asked, 1);
     await readAudioSpeakers(
+      wasm,
       reader(wav),
       wav.length,
       track("pcm-s16"),
@@ -835,6 +847,7 @@ test(
     );
     assert.equal(
       await readAudioSpeakers(
+        wasm,
         blobReader(truncatedEntry),
         truncatedEntry.length,
         pcm,
@@ -852,12 +865,13 @@ test(
     );
     assert.deepEqual(
       await readAudioSpeakers(
+        wasm,
         blobReader(shortHeader),
         shortHeader.length,
         pcm,
         null,
       ),
-      await movChanSpeakers(chan((114 << 16) | 3), 3),
+      movChanSpeakers(wasm, chan((114 << 16) | 3), 3),
     );
   },
 );
@@ -889,7 +903,13 @@ test(
         length += length < moovAt ? 997 : 1
       ) {
         const prefix = bytes.slice(0, length);
-        await readAudioSpeakers(blobReader(prefix), prefix.length, track, null);
+        await readAudioSpeakers(
+          wasm,
+          blobReader(prefix),
+          prefix.length,
+          track,
+          null,
+        );
       }
     }
   },

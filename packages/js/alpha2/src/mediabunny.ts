@@ -6,6 +6,8 @@ export type {
 } from "./export-metrics.js";
 export type { RangeReader } from "./media.js";
 export type {
+  AudioDecoderBinding,
+  AudioLayoutBinding,
   AudioResampler,
   AudioResamplerBinding,
   MediabunnyInput,

@@ -227,7 +227,7 @@ const visual = {
 | `alpha2/assets` | Media identity, proxies and conform reports. |
 | `alpha2/frame-supply` | `FrameSupply`: decodes and uploads the frames a time needs. |
 | `alpha2/media` | Decoder contracts, `WebCodecsVideoDecoder`, `DecoderRefillCoordinator`. |
-| `alpha2/mediabunny` | Decoders, an MP4, MOV, MKV and WebM sink, and a sink for files of sound alone (those and WAVE), on mediabunny (an optional dependency). |
+| `alpha2/mediabunny` | Decoders, audio probing (`probeAudioSource`, `probeAudioDecode`, taking the engine binding the application already loaded from `alpha2/wasm`), an MP4, MOV, MKV and WebM sink, and a sink for files of sound alone (those and WAVE), on mediabunny (an optional dependency). |
 | `alpha2/hdr-frames`, `alpha2/video-frames` | Uploading planar and HDR `VideoFrame`s; `VideoFrame`s from exported I420 planes. |
 | `alpha2/player`, `alpha2/worker` | `Alpha2Player` and the render worker. |
 | `alpha2/renderer-choice`, `alpha2/gpu-recovery` | Making the renderer a mode asks for; what a host does after a GPU loss. |

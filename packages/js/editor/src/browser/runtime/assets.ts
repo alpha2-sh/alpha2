@@ -246,6 +246,7 @@ export type LibraryAsset =
 
 export interface AssetLibraryOptions {
   hdrWithoutPlanes?: HdrWithoutPlanesPolicy;
+  wasmUrl?: string | URL;
 }
 
 export interface ImportFilesResult {
@@ -268,6 +269,7 @@ interface ThumbnailOrientation {
 export class AssetLibrary {
   #assets = new Map<string, LibraryAsset>();
   #hdrWithoutPlanes: HdrWithoutPlanesPolicy;
+  #wasmUrl?: string | URL;
   #urls: string[] = [];
   #rasterizer = new OffscreenTextRasterizer();
   #textVersion = 1n;
@@ -278,7 +280,10 @@ export class AssetLibrary {
    * `"preview-degraded"` imports it with `planarDecode: "unavailable"` for a tone-mapped preview
    * that the bridge refuses to export.
    */
-  constructor({ hdrWithoutPlanes = "refuse" }: AssetLibraryOptions = {}) {
+  constructor({
+    hdrWithoutPlanes = "refuse",
+    wasmUrl,
+  }: AssetLibraryOptions = {}) {
     if (
       hdrWithoutPlanes !== "refuse" &&
       hdrWithoutPlanes !== "preview-degraded"
@@ -287,6 +292,7 @@ export class AssetLibrary {
         'hdrWithoutPlanes must be "refuse" or "preview-degraded"',
       );
     this.#hdrWithoutPlanes = hdrWithoutPlanes;
+    this.#wasmUrl = wasmUrl;
   }
 
   get map(): Map<string, LibraryAsset> {
@@ -482,7 +488,7 @@ export class AssetLibrary {
     let probe: VideoProbe | null = null;
     try {
       // Probe the container first: browsers type by extension, so an audio-only .webm is `video/*`.
-      probe = kind === "video" ? await probeVideo(file) : null;
+      probe = kind === "video" ? await probeVideo(file, this.#wasmUrl) : null;
       if (probe && !probe.video && probe.hasAudio) as = "audio";
       const reference = this.#matchingReference(file, as);
       const asset =
@@ -693,7 +699,10 @@ export class AssetLibrary {
     file: MediaFile,
     reference: MissingAsset | undefined = undefined,
   ): Promise<AudioAsset> {
-    const { duration, decodable, facts } = await probeAudio(file);
+    const { duration, decodable, facts } = await probeAudio(
+      file,
+      this.#wasmUrl,
+    );
     const audioStreams = await probeAudioStreams(file).catch(() => null);
     const asset: AudioAsset = {
       id: reference?.id ?? uid("src"),
@@ -881,7 +890,10 @@ function mediaKindForFile(file: MediaFile): "image" | "video" | "audio" | null {
  * declaration, and whether WebCodecs decodes it, or null without a video track) and whether it
  * has audio. Null when the demuxer cannot read the container.
  */
-export async function probeVideo(file: MediaFile): Promise<VideoProbe | null> {
+export async function probeVideo(
+  file: MediaFile,
+  wasmUrl?: string | URL,
+): Promise<VideoProbe | null> {
   const input = new Input({
     source: mediaSource(file),
     formats: ALL_FORMATS,
@@ -908,7 +920,7 @@ export async function probeVideo(file: MediaFile): Promise<VideoProbe | null> {
         facts: await videoTrackFacts(track),
       };
     }
-    const audioDecode = audio ? await audioDecoding(file) : null;
+    const audioDecode = audio ? await audioDecoding(file, wasmUrl) : null;
     const audioStreams = audio
       ? await probeAudioStreams(file).catch(() => null)
       : [];
@@ -998,9 +1010,12 @@ async function containerDuration(file: MediaFile): Promise<number | null> {
  */
 export async function audioDecoding(
   file: MediaFile,
+  wasmUrl?: string | URL,
 ): Promise<{ decodable: boolean; facts: TrackDecodeFacts | null }> {
+  const { loadEngineWasm } = await import("./wasm.js");
+  const binding = await loadEngineWasm(wasmUrl);
   try {
-    await probeAudioSource(file.name, file);
+    await probeAudioSource(file.name, file, binding);
     return { decodable: true, facts: null };
   } catch (error) {
     if (error instanceof DecodeUnavailableError)
@@ -1013,7 +1028,10 @@ export async function audioDecoding(
  * An audio file's duration and whether this browser can decode it (with facts when not). Files it
  * cannot decode still import; the document records the audio for native hosts and other browsers.
  */
-async function probeAudio(file: MediaFile): Promise<{
+async function probeAudio(
+  file: MediaFile,
+  wasmUrl?: string | URL,
+): Promise<{
   duration: number;
   decodable: boolean;
   facts: TrackDecodeFacts | null;
@@ -1025,7 +1043,7 @@ async function probeAudio(file: MediaFile): Promise<{
   try {
     const track = await input.getPrimaryAudioTrack();
     if (!track) throw new Error("media has no audio track");
-    const { decodable, facts } = await audioDecoding(file);
+    const { decodable, facts } = await audioDecoding(file, wasmUrl);
     const duration =
       (await track.getDurationFromMetadata().catch(() => null)) ??
       (decodable ? await track.computeDuration() : 0);

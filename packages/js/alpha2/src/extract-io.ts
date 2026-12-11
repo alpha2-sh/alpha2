@@ -25,7 +25,7 @@ import {
 import { microsecondsToTicks, readVideoOrientation } from "./media.js";
 import { mediaSource } from "./media-source.js";
 import {
-  type AudioResamplerBinding,
+  type AudioDecoderBinding,
   MediabunnyAudioDecoder,
   type MediabunnyInput,
   streamChromaSiting,
@@ -293,7 +293,7 @@ export interface SessionNeed {
 
 export interface SessionMediaProviders {
   readonly media?: Readonly<Record<string, MediabunnyInput>>;
-  readonly audioBinding?: AudioResamplerBinding;
+  readonly audioBinding?: AudioDecoderBinding;
   readonly timelineFrame?: (
     time: bigint,
     width: number,

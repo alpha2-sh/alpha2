@@ -7,7 +7,6 @@
  * `FFmpeg`'s default for the channel count.
  */
 import type { AudioSpeaker } from "./media.js";
-import { WasmModule, type WasmBindgenGlue } from "./wasm-module.js";
 
 /**
  * Reads `length` bytes of the source at `offset`. Resolves with fewer bytes (possibly none) when
@@ -18,7 +17,8 @@ export type ByteReader = (
   length: number,
 ) => Promise<Uint8Array>;
 
-interface AudioLayoutWasmBinding {
+/** The part of `alpha2/wasm` audio speaker-layout and decoder-order helpers call. */
+export interface AudioLayoutBinding {
   audioSpeakersOfMask(mask: bigint): string[];
   audioSpeakersWithLfe(speakers: string[]): string | undefined;
   wavAudioSpeakers(fmt: Uint8Array, channels: number): string[] | undefined;
@@ -65,10 +65,6 @@ interface AudioLayoutWasmBinding {
     packet: Uint8Array | undefined,
   ): string | undefined;
 }
-
-const engineWasm = new WasmModule<AudioLayoutWasmBinding & WasmBindgenGlue>(
-  () => import("alpha2/wasm"),
-);
 
 const MAX_MOOV_BYTES = 64 * 1024 * 1024;
 
@@ -154,7 +150,7 @@ async function flacVorbisComment(
 }
 
 async function flacContainerSpeakers(
-  wasm: AudioLayoutWasmBinding,
+  wasm: AudioLayoutBinding,
   read: ByteReader,
   description: Uint8Array | null,
   channels: number,
@@ -185,7 +181,7 @@ async function flacContainerSpeakers(
 }
 
 async function movSpeakers(
-  wasm: AudioLayoutWasmBinding,
+  wasm: AudioLayoutBinding,
   read: ByteReader,
   size: number,
   track: number,
@@ -197,9 +193,11 @@ async function movSpeakers(
 }
 
 /** Speakers of a native-order channel mask in bit order (`av_channel_layout_from_mask`). */
-export async function speakersOfMask(mask: bigint): Promise<AudioSpeaker[]> {
-  const wasm = await engineWasm.load();
-  return wasm.audioSpeakersOfMask(mask) as AudioSpeaker[];
+export function speakersOfMask(
+  binding: AudioLayoutBinding,
+  mask: bigint,
+): AudioSpeaker[] {
+  return binding.audioSpeakersOfMask(mask) as AudioSpeaker[];
 }
 
 /**
@@ -207,11 +205,11 @@ export async function speakersOfMask(mask: bigint): Promise<AudioSpeaker[]> {
  * silent LFE (a WebCodecs decoder does for E-AC-3 5.0). `null` when there is already an LFE or the
  * list is not native-order named speakers.
  */
-export async function speakersWithLfe(
+export function speakersWithLfe(
+  binding: AudioLayoutBinding,
   speakers: readonly AudioSpeaker[],
-): Promise<{ speakers: AudioSpeaker[]; lfePlane: number } | null> {
-  const wasm = await engineWasm.load();
-  const raw = wasm.audioSpeakersWithLfe([...speakers]);
+): { speakers: AudioSpeaker[]; lfePlane: number } | null {
+  const raw = binding.audioSpeakersWithLfe([...speakers]);
   return raw === undefined
     ? null
     : (JSON.parse(raw) as { speakers: AudioSpeaker[]; lfePlane: number });
@@ -221,53 +219,53 @@ export async function speakersWithLfe(
  * Speakers of a `WAVE_FORMAT_EXTENSIBLE` channel mask in a `fmt ` chunk payload, as `FFmpeg`'s RIFF
  * demuxer reads it.
  */
-export async function wavSpeakers(
+export function wavSpeakers(
+  binding: AudioLayoutBinding,
   fmt: Uint8Array,
   channels: number,
-): Promise<AudioSpeaker[] | null> {
-  const wasm = await engineWasm.load();
-  return asSpeakers(wasm.wavAudioSpeakers(fmt, channels));
+): AudioSpeaker[] | null {
+  return asSpeakers(binding.wavAudioSpeakers(fmt, channels));
 }
 
 /**
  * Speakers a QuickTime `chan` payload (after version and flags) declares, per `ff_mov_read_chan`.
  */
-export async function movChanSpeakers(
+export function movChanSpeakers(
+  binding: AudioLayoutBinding,
   chan: Uint8Array,
   channels: number,
-): Promise<AudioSpeaker[] | null> {
-  const wasm = await engineWasm.load();
-  return asSpeakers(wasm.movChanAudioSpeakers(chan, channels));
+): AudioSpeaker[] | null {
+  return asSpeakers(binding.movChanAudioSpeakers(chan, channels));
 }
 
 /**
  * Speakers an ISO `chnl` payload (after version and flags) declares, per `ff_mov_read_chnl`.
  */
-export async function chnlSpeakers(
+export function chnlSpeakers(
+  binding: AudioLayoutBinding,
   chnl: Uint8Array,
   channels: number,
-): Promise<AudioSpeaker[] | null> {
-  const wasm = await engineWasm.load();
-  return asSpeakers(wasm.chnlAudioSpeakers(chnl, channels));
+): AudioSpeaker[] | null {
+  return asSpeakers(binding.chnlAudioSpeakers(chnl, channels));
 }
 
 /** AAC channel configuration, or `null` when truncated or 0 (defers to a PCE). */
-export async function aacChannelConfiguration(
+export function aacChannelConfiguration(
+  binding: AudioLayoutBinding,
   config: Uint8Array,
-): Promise<number | null> {
-  const wasm = await engineWasm.load();
-  return wasm.aacChannelConfiguration(config) ?? null;
+): number | null {
+  return binding.aacChannelConfiguration(config) ?? null;
 }
 
 /**
  * Speakers of an `AudioSpecificConfig` as `ff_aac_output_configure` orders them. `null` when the
  * layout stays unspecified; `undefined` when `FFmpeg` would not decode the config.
  */
-export async function aacSpeakers(
+export function aacSpeakers(
+  binding: AudioLayoutBinding,
   config: Uint8Array,
-): Promise<AudioSpeaker[] | null | undefined> {
-  const wasm = await engineWasm.load();
-  const raw = wasm.aacAudioSpeakers(config);
+): AudioSpeaker[] | null | undefined {
+  const raw = binding.aacAudioSpeakers(config);
   return raw === undefined
     ? undefined
     : (JSON.parse(raw) as AudioSpeaker[] | null);
@@ -277,35 +275,35 @@ export async function aacSpeakers(
  * Speakers `FFmpeg`'s AC-3 or E-AC-3 decoder produces for a packet, including channels added by an
  * E-AC-3 dependent frame. `undefined` when the packet does not start with a decodable frame.
  */
-export async function ac3Speakers(
+export function ac3Speakers(
+  binding: AudioLayoutBinding,
   packet: Uint8Array,
-): Promise<AudioSpeaker[] | undefined> {
-  const wasm = await engineWasm.load();
-  return wasm.ac3AudioSpeakers(packet) as AudioSpeaker[] | undefined;
+): AudioSpeaker[] | undefined {
+  return binding.ac3AudioSpeakers(packet) as AudioSpeaker[] | undefined;
 }
 
 /**
  * Speakers of a core-only DTS packet. `null` for anything beyond a 16-bit core.
  */
-export async function dtsSpeakers(
+export function dtsSpeakers(
+  binding: AudioLayoutBinding,
   packet: Uint8Array,
-): Promise<AudioSpeaker[] | null> {
-  const wasm = await engineWasm.load();
-  return asSpeakers(wasm.dtsAudioSpeakers(packet));
+): AudioSpeaker[] | null {
+  return asSpeakers(binding.dtsAudioSpeakers(packet));
 }
 
 /**
  * Speakers a codec's own headers declare, in `FFmpeg`'s decoder plane order.
  */
-export async function codecSpeakers(
+export function codecSpeakers(
+  binding: AudioLayoutBinding,
   codec: string | null,
   description: Uint8Array | null,
   channels: number,
   packet: Uint8Array | null = null,
-): Promise<AudioSpeaker[] | null> {
-  const wasm = await engineWasm.load();
+): AudioSpeaker[] | null {
   return asSpeakers(
-    wasm.codecAudioSpeakers(
+    binding.codecAudioSpeakers(
       codec ?? undefined,
       description ?? undefined,
       channels,
@@ -315,15 +313,15 @@ export async function codecSpeakers(
 }
 
 /** Fixture key for the stream property that decides browser decoder plane order. */
-export async function decoderOrderKeyFromWasm(
+export function decoderOrderKeyFromWasm(
+  binding: AudioLayoutBinding,
   codec: string | null,
   description: Uint8Array | null,
   channels: number,
   packet: Uint8Array | null = null,
-): Promise<string | null> {
-  const wasm = await engineWasm.load();
+): string | null {
   return (
-    wasm.decoderOrderKey(
+    binding.decoderOrderKey(
       codec ?? undefined,
       description ?? undefined,
       channels,
@@ -342,6 +340,7 @@ export async function decoderOrderKeyFromWasm(
  * Rejects only when `read` or `firstPacket` rejects; malformed bytes resolve to `null`.
  */
 export async function readAudioSpeakers(
+  binding: AudioLayoutBinding,
   read: ByteReader,
   size: number,
   track: {
@@ -352,7 +351,6 @@ export async function readAudioSpeakers(
   description: Uint8Array | null,
   firstPacket: () => Promise<Uint8Array | null> = () => Promise.resolve(null),
 ): Promise<AudioSpeaker[] | null> {
-  const wasm = await engineWasm.load();
   const channels = track.numberOfChannels;
   const codec = track.codec;
   const pcm =
@@ -360,8 +358,8 @@ export async function readAudioSpeakers(
     (codec.startsWith("pcm-") || codec === "ulaw" || codec === "alaw");
   if (codec === "flac") {
     const speakers =
-      (await flacContainerSpeakers(wasm, read, description, channels)) ??
-      (await movSpeakers(wasm, read, size, track.id, channels));
+      (await flacContainerSpeakers(binding, read, description, channels)) ??
+      (await movSpeakers(binding, read, size, track.id, channels));
     if (speakers !== null) return speakers;
   }
   if (!pcm) {
@@ -369,7 +367,7 @@ export async function readAudioSpeakers(
       codec === "ac3" || codec === "eac3" || codec === "dts"
         ? await firstPacket()
         : null;
-    const raw = wasm.decoderAudioLayout(
+    const raw = binding.decoderAudioLayout(
       codec ?? undefined,
       description ?? undefined,
       channels,
@@ -387,6 +385,6 @@ export async function readAudioSpeakers(
     }
   }
   const fmt = await wavFmt(read);
-  if (fmt !== null) return asSpeakers(wasm.wavAudioSpeakers(fmt, channels));
-  return movSpeakers(wasm, read, size, track.id, channels);
+  if (fmt !== null) return asSpeakers(binding.wavAudioSpeakers(fmt, channels));
+  return movSpeakers(binding, read, size, track.id, channels);
 }

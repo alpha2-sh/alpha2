@@ -33,7 +33,7 @@ export type {
 export { collectEmits, schemaProblem } from "./extractor.js";
 import type { DataSet, Project } from "./generated/project-schema.js";
 import {
-  type AudioResamplerBinding,
+  type AudioDecoderBinding,
   MediabunnyAudioDecoder,
   type MediabunnyInput,
 } from "./mediabunny.js";
@@ -117,7 +117,7 @@ export interface RunExtractorRequest {
   /** The media file of each source the request reads. */
   readonly media?: Readonly<Record<string, MediabunnyInput>>;
   /** Resamples source audio to the rate the extractor reads. */
-  readonly audioBinding?: AudioResamplerBinding;
+  readonly audioBinding?: AudioDecoderBinding;
   /**
    * Draws the timeline at `time` (ticks), `width` x `height`, for a timeline input; the CPU
    * renderer's `readRgbaAt` does, once the frames it shows are uploaded.
@@ -244,7 +244,7 @@ const INTERPOLATION_MARGIN_SAMPLES = 2;
 export function mediaAudioSupply(
   engine: AudioSupplyEngine,
   media: Readonly<Record<string, MediabunnyInput>>,
-  binding: AudioResamplerBinding,
+  binding: AudioDecoderBinding,
   signal?: AbortSignal,
 ): { readonly supply: TimelineAudioSupply; close(): void } {
   const decoders = new Map<string, MediabunnyAudioDecoder>();

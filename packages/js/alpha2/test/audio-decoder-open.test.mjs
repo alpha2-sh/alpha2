@@ -84,25 +84,33 @@ const refusedWith = (facts) => (error) => {
   return true;
 };
 
-test("a track that cannot decode is refused at open with facts", async () => {
-  mode = "fail";
-  await assert.rejects(
-    MediabunnyAudioDecoder.open(
-      "audio",
-      await corpus("audio-eac3-5.0.mp4"),
-      {},
-    ),
-    refusedWith({
-      kind: "audio",
-      channels: 5,
-      layout: ["FL", "FR", "FC", "SL", "SR"],
-    }),
-  );
-  await assert.rejects(
-    MediabunnyAudioDecoder.open("audio", await corpus("audio-aac-3.0.mp4"), {}),
-    refusedWith({ kind: "audio", channels: 3, layout: ["FL", "FR", "FC"] }),
-  );
-});
+test(
+  "a track that cannot decode is refused at open with facts",
+  { skip: needsWasm },
+  async () => {
+    mode = "fail";
+    await assert.rejects(
+      MediabunnyAudioDecoder.open(
+        "audio",
+        await corpus("audio-eac3-5.0.mp4"),
+        binding,
+      ),
+      refusedWith({
+        kind: "audio",
+        channels: 5,
+        layout: ["FL", "FR", "FC", "SL", "SR"],
+      }),
+    );
+    await assert.rejects(
+      MediabunnyAudioDecoder.open(
+        "audio",
+        await corpus("audio-aac-3.0.mp4"),
+        binding,
+      ),
+      refusedWith({ kind: "audio", channels: 3, layout: ["FL", "FR", "FC"] }),
+    );
+  },
+);
 
 test(
   "a declared 5.0 decoded as 5.1 with a silent LFE is adopted",
@@ -137,21 +145,25 @@ test(
   },
 );
 
-test("another channel count change is refused at open", async () => {
-  for (const changed of ["loud-lfe", "seven"]) {
-    mode = changed;
-    await assert.rejects(
-      MediabunnyAudioDecoder.open(
-        "audio",
-        await corpus("audio-eac3-5.0.mp4"),
-        {},
-      ),
-      (error) =>
-        refusedWith({ channels: 5 })(error) &&
-        /delivers (6|7) channels for a source that declares 5/.test(
-          error.facts.browserError,
+test(
+  "another channel count change is refused at open",
+  { skip: needsWasm },
+  async () => {
+    for (const changed of ["loud-lfe", "seven"]) {
+      mode = changed;
+      await assert.rejects(
+        MediabunnyAudioDecoder.open(
+          "audio",
+          await corpus("audio-eac3-5.0.mp4"),
+          binding,
         ),
-      changed,
-    );
-  }
-});
+        (error) =>
+          refusedWith({ channels: 5 })(error) &&
+          /delivers (6|7) channels for a source that declares 5/.test(
+            error.facts.browserError,
+          ),
+        changed,
+      );
+    }
+  },
+);
