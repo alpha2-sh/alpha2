@@ -10,7 +10,11 @@ import {
 } from "mediabunny";
 import { withinActiveTime } from "../active-clock.js";
 import type { AudioStreamFacts } from "../assets.js";
-import { readAudioSpeakers, speakersWithLfe } from "../audio-layout.js";
+import {
+  type AudioLayoutBinding,
+  readAudioSpeakers,
+  speakersWithLfe,
+} from "../audio-layout.js";
 import { type ChromaSiting, chromaSitingForStream } from "../chroma-siting.js";
 import type { ColorMetadata } from "../generated/project-schema.js";
 import {
@@ -289,13 +293,15 @@ async function trialAudioDecode(
 /**
  * Whether this browser decodes `track`, by a trial decode of its first packet (Firefox's
  * `canDecode()` says true for AAC layouts it then rejects), and the channel count, rate and
- * speakers it delivers. A silent extra plane is taken as an added LFE (Edge decodes E-AC-3 5.0 as
- * 5.1). Rejects with {@link DecodeUnavailableError} when the track does not decode as declared.
+ * speakers it delivers. Pass the loaded `alpha2/wasm` exports as `binding`. A silent extra plane
+ * is taken as an added LFE (Edge decodes E-AC-3 5.0 as 5.1). Rejects with
+ * {@link DecodeUnavailableError} when the track does not decode as declared.
  */
 export async function probeAudioDecode(
   name: string,
   track: InputAudioTrack,
   declared: readonly AudioSpeaker[] | null,
+  binding: AudioLayoutBinding,
 ): Promise<DecodableAudioTrack> {
   const codec =
     (await track.getCodecParameterString().catch(() => null)) ??
@@ -346,7 +352,7 @@ export async function probeAudioDecode(
     };
   const withLfe =
     declared !== null && trial.channels === declared.length + 1
-      ? await speakersWithLfe(declared)
+      ? speakersWithLfe(binding, declared)
       : null;
   if (withLfe !== null && trial.planeRms[withLfe.lfePlane] <= SILENT_PLANE_RMS)
     return {
@@ -394,10 +400,14 @@ export async function probeAudioStreams(
   }
 }
 
-/** {@link probeAudioDecode} on the primary audio track; rejects with `Error` when there is none. */
+/**
+ * {@link probeAudioDecode} on the primary audio track, using the loaded `alpha2/wasm` exports in
+ * `binding`; rejects with `Error` when there is none.
+ */
 export async function probeAudioSource(
   name: string,
   resource: MediabunnyInput,
+  binding: AudioLayoutBinding,
 ): Promise<DecodableAudioTrack> {
   const input = new Input({
     source: mediaSource(resource),
@@ -408,6 +418,7 @@ export async function probeAudioSource(
     if (track === null) throw new Error("mediabunny input has no audio track");
     const config = await track.getDecoderConfig();
     const declared = await readAudioSpeakers(
+      binding,
       byteReader(resource),
       byteLength(resource),
       track,
@@ -417,7 +428,7 @@ export async function probeAudioSource(
           .getFirstPacket()
           .then((packet) => packet?.data ?? null),
     );
-    return await probeAudioDecode(name, track, declared);
+    return await probeAudioDecode(name, track, declared, binding);
   } finally {
     input.dispose();
   }

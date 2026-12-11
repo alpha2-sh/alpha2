@@ -9,7 +9,10 @@
  */
 import { ALL_FORMATS, AudioSampleSink, BufferSource, Input } from "mediabunny";
 
-import { decoderOrderKeyFromWasm } from "./audio-layout.js";
+import {
+  type AudioLayoutBinding,
+  decoderOrderKeyFromWasm,
+} from "./audio-layout.js";
 
 /**
  * A short 48 kHz file whose plane `k`, in `FFmpeg`'s order, holds only tone `tones[k]`. Written by
@@ -60,12 +63,13 @@ const TONE_DOMINANCE = 10;
  * Keys without a fixture are assumed to decode in `FFmpeg`'s order.
  */
 export function decoderOrderKey(
+  binding: AudioLayoutBinding,
   codec: string | null,
   description: Uint8Array | null,
   channels: number,
   packet: Uint8Array | null = null,
-): Promise<string | null> {
-  return decoderOrderKeyFromWasm(codec, description, channels, packet);
+): string | null {
+  return decoderOrderKeyFromWasm(binding, codec, description, channels, packet);
 }
 
 /** Fixture for a {@link decoderOrderKey} key, or `null`. */

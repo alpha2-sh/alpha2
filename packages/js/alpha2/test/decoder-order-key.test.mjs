@@ -26,8 +26,9 @@ const skip =
     suiteOf(import.meta.url),
     "the packaged wasm is not built",
   );
+let wasm = null;
 if (wasmBuilt) {
-  const wasm = await import(
+  wasm = await import(
     pathToFileURL(join(wasmDirectory, "alpha2_wasm.js")).href
   );
   wasm.initSync({
@@ -84,7 +85,7 @@ async function streamOf(fixture) {
 test(
   "an AAC stream is keyed by its channel configuration, ADTS header or program config element",
   { skip },
-  async () => {
+  () => {
     for (const [configuration, channels] of [
       [3, 3],
       [6, 6],
@@ -94,18 +95,18 @@ test(
       [14, 8],
     ])
       assert.equal(
-        await decoderOrderKey("aac", asc(configuration), channels),
+        decoderOrderKey(wasm, "aac", asc(configuration), channels),
         `aac:${configuration}`,
       );
-    assert.equal(await decoderOrderKey("aac", null, 6), "aac:adts:6");
-    assert.equal(await decoderOrderKey("aac", null, 8), "aac:adts:7");
-    assert.equal(await decoderOrderKey("aac", null, 7), null);
+    assert.equal(decoderOrderKey(wasm, "aac", null, 6), "aac:adts:6");
+    assert.equal(decoderOrderKey(wasm, "aac", null, 8), "aac:adts:7");
+    assert.equal(decoderOrderKey(wasm, "aac", null, 7), null);
     assert.equal(
-      await decoderOrderKey("aac", Uint8Array.of(0x11, 0x80), 6),
+      decoderOrderKey(wasm, "aac", Uint8Array.of(0x11, 0x80), 6),
       null,
     );
-    assert.equal(await decoderOrderKey("aac", asc(2), 2), null);
-    assert.equal(await decoderOrderKey("aac", null, 2), null);
+    assert.equal(decoderOrderKey(wasm, "aac", asc(2), 2), null);
+    assert.equal(decoderOrderKey(wasm, "aac", null, 2), null);
   },
 );
 
@@ -113,24 +114,24 @@ test(
   "Opus mapping family 1 and Vorbis are keyed by channel count, AC-3 by its frame's speakers",
   { skip },
   async () => {
-    assert.equal(await decoderOrderKey("opus", opusHead(6, 1), 6), "opus:1:6");
-    assert.equal(await decoderOrderKey("opus", opusHead(6, 255), 6), null);
-    assert.equal(await decoderOrderKey("opus", opusHead(2, 0), 2), null);
-    assert.equal(await decoderOrderKey("opus", null, 6), null);
-    assert.equal(await decoderOrderKey("vorbis", null, 3), "vorbis:3");
+    assert.equal(decoderOrderKey(wasm, "opus", opusHead(6, 1), 6), "opus:1:6");
+    assert.equal(decoderOrderKey(wasm, "opus", opusHead(6, 255), 6), null);
+    assert.equal(decoderOrderKey(wasm, "opus", opusHead(2, 0), 2), null);
+    assert.equal(decoderOrderKey(wasm, "opus", null, 6), null);
+    assert.equal(decoderOrderKey(wasm, "vorbis", null, 3), "vorbis:3");
     const { packet } = await streamOf(FIXTURES["ac3:FL FR FC LFE SL SR"]);
     assert.equal(
-      await decoderOrderKey("ac3", null, 6, packet),
+      decoderOrderKey(wasm, "ac3", null, 6, packet),
       "ac3:FL FR FC LFE SL SR",
     );
-    assert.equal(await decoderOrderKey("ac3", null, 6), null);
+    assert.equal(decoderOrderKey(wasm, "ac3", null, 6), null);
     assert.equal(
-      await decoderOrderKey("ac3", null, 6, new Uint8Array(8)),
+      decoderOrderKey(wasm, "ac3", null, 6, new Uint8Array(8)),
       null,
     );
-    assert.equal(await decoderOrderKey("flac", null, 6), null);
-    assert.equal(await decoderOrderKey("pcm-s16", null, 6), null);
-    assert.equal(await decoderOrderKey("dts", null, 6, packet), null);
+    assert.equal(decoderOrderKey(wasm, "flac", null, 6), null);
+    assert.equal(decoderOrderKey(wasm, "pcm-s16", null, 6), null);
+    assert.equal(decoderOrderKey(wasm, "dts", null, 6, packet), null);
   },
 );
 
@@ -154,7 +155,8 @@ test(
     for (const [key, fixture] of Object.entries(FIXTURES)) {
       const stream = await streamOf(fixture);
       assert.equal(
-        await decoderOrderKey(
+        decoderOrderKey(
+          wasm,
           stream.codec,
           stream.description,
           stream.channels,

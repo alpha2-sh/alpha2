@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { DECODE_REFUSAL_SKIP, LUMA_AT } from "./page.mjs";
+import { DECODE_REFUSAL_SKIP, IMPORT_LOSS_SKIP, LUMA_AT } from "./page.mjs";
 
 const lumaAt = new Function(`${LUMA_AT}; return lumaAt;`)();
 
@@ -108,4 +108,39 @@ test("the engine's DECODE_UNAVAILABLE skips only when WebCodecs refuses the code
     (await throwing(refusal("video", "vp8"))).capability,
     "webcodecs-video",
   );
+});
+
+test("video-import skip applies only to errors tagged during an upload call", async () => {
+  const { duringVideoImport, importLossSkip } = new Function(
+    `${IMPORT_LOSS_SKIP}; return { duringVideoImport, importLossSkip };`,
+  )();
+  const laterHang = Object.assign(new Error("GPU device hung: draw"), {
+    code: "GPU_DEVICE_HUNG",
+  });
+  assert.equal(importLossSkip(true, laterHang), null);
+
+  let tagged;
+  try {
+    await duringVideoImport(() => {
+      throw Object.assign(new Error("GPU device hung: upload"), {
+        code: "GPU_DEVICE_HUNG",
+      });
+    });
+  } catch (error) {
+    tagged = error;
+  }
+  assert.equal(importLossSkip(true, tagged)?.capability, "webgpu-video-import");
+  assert.equal(importLossSkip(false, tagged), null);
+
+  let preLost;
+  try {
+    await duringVideoImport(() => {
+      throw Object.assign(new Error("device was lost"), {
+        beforeImport: true,
+      });
+    });
+  } catch (error) {
+    preLost = error;
+  }
+  assert.equal(importLossSkip(true, preLost), null);
 });

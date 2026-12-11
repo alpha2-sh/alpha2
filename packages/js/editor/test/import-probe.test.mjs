@@ -15,9 +15,10 @@ import {
   registerDecoder,
 } from "mediabunny";
 
-import { wasmDirectory, wasmSkip } from "./support/wasm.mjs";
+import { testUnless, wasmDirectory, wasmSkip } from "./support/wasm.mjs";
 
 const skip = wasmSkip(import.meta.url);
+const audioTest = testUnless(skip);
 if (!skip) {
   const wasm = await import(
     pathToFileURL(join(wasmDirectory, "alpha2_wasm.js")).href
@@ -101,22 +102,25 @@ const { AssetLibrary } = await import("../dist/browser/runtime/assets.js");
 const file = async (name, as, type) =>
   new File([await readFile(new URL(name, corpus))], as, { type });
 
-test("a video whose element reports no end records the container's length", async () => {
-  // A WebM written in chunks by MediaRecorder has no Duration, so Chrome reports +Infinity.
-  element = { duration: Infinity, videoWidth: 64, videoHeight: 36 };
-  const library = new AssetLibrary();
-  const asset = await library.importFile(
-    await file("h264-bt709-copy.mp4", "recording.mp4", "video/mp4"),
-  );
-  assert.equal(asset.kind, "video");
-  assert.ok(
-    Number.isFinite(asset.duration) && asset.duration > 0.5,
-    `duration ${asset.duration}`,
-  );
-  library.dispose();
-});
+audioTest(
+  "a video whose element reports no end records the container's length",
+  async () => {
+    // A WebM written in chunks by MediaRecorder has no Duration, so Chrome reports +Infinity.
+    element = { duration: Infinity, videoWidth: 64, videoHeight: 36 };
+    const library = new AssetLibrary();
+    const asset = await library.importFile(
+      await file("h264-bt709-copy.mp4", "recording.mp4", "video/mp4"),
+    );
+    assert.equal(asset.kind, "video");
+    assert.ok(
+      Number.isFinite(asset.duration) && asset.duration > 0.5,
+      `duration ${asset.duration}`,
+    );
+    library.dispose();
+  },
+);
 
-test("sound alone in a video container imports as audio", async () => {
+audioTest("sound alone in a video container imports as audio", async () => {
   // The browser types by extension: an AAC voice-over saved as .mp4 is `video/mp4`.
   element = { duration: 1, videoWidth: 0, videoHeight: 0 };
   const library = new AssetLibrary();
@@ -210,67 +214,79 @@ const pipelineError = {
   message: "PipelineStatus::PIPELINE_ERROR_DECODE: VDA Error 4",
 };
 
-test("a video the media element refuses imports when WebCodecs decodes it", async () => {
-  element = {
-    duration: NaN,
-    videoWidth: 0,
-    videoHeight: 0,
-    error: pipelineError,
-  };
-  const bytes = await readFile(new URL("h264-bt709-copy.mp4", corpus));
-  const input = new Input({
-    source: new BufferSource(bytes),
-    formats: ALL_FORMATS,
-  });
-  const track = await input.getPrimaryVideoTrack();
-  const expected = {
-    width: track.displayWidth,
-    height: track.displayHeight,
-    duration: await input.computeDuration(),
-  };
-  input.dispose();
-  const library = new AssetLibrary();
-  drawn.length = 0;
-  const asset = await withVideoDecoder("decodes", async () =>
-    library.importFile(new File([bytes], "trimmed.mp4", { type: "video/mp4" })),
-  );
-  assert.equal(asset.kind, "video");
-  assert.equal(asset.video, null, "no media element to fall back on");
-  assert.equal(drawn.length, 1, "a thumbnail of the decoded picture");
-  assert.ok(drawn[0] instanceof TestVideoFrame && drawn[0].closed);
-  assert.deepEqual(
-    { width: asset.width, height: asset.height, duration: asset.duration },
-    expected,
-  );
-  library.dispose();
-});
+audioTest(
+  "a video the media element refuses imports when WebCodecs decodes it",
+  async () => {
+    element = {
+      duration: NaN,
+      videoWidth: 0,
+      videoHeight: 0,
+      error: pipelineError,
+    };
+    const bytes = await readFile(new URL("h264-bt709-copy.mp4", corpus));
+    const input = new Input({
+      source: new BufferSource(bytes),
+      formats: ALL_FORMATS,
+    });
+    const track = await input.getPrimaryVideoTrack();
+    const expected = {
+      width: track.displayWidth,
+      height: track.displayHeight,
+      duration: await input.computeDuration(),
+    };
+    input.dispose();
+    const library = new AssetLibrary();
+    drawn.length = 0;
+    const asset = await withVideoDecoder("decodes", async () =>
+      library.importFile(
+        new File([bytes], "trimmed.mp4", { type: "video/mp4" }),
+      ),
+    );
+    assert.equal(asset.kind, "video");
+    assert.equal(asset.video, null, "no media element to fall back on");
+    assert.equal(drawn.length, 1, "a thumbnail of the decoded picture");
+    assert.ok(drawn[0] instanceof TestVideoFrame && drawn[0].closed);
+    assert.deepEqual(
+      { width: asset.width, height: asset.height, duration: asset.duration },
+      expected,
+    );
+    library.dispose();
+  },
+);
 
-test("media error text is not shown to the user, and a video this browser cannot decode is unsupported with DECODE_UNAVAILABLE", async () => {
-  element = {
-    duration: NaN,
-    videoWidth: 0,
-    videoHeight: 0,
-    error: pipelineError,
-  };
-  const library = new AssetLibrary();
-  const imported = await file("h264-bt709-copy.mp4", "broken.mp4", "video/mp4");
-  await withVideoDecoder("unsupported", () =>
-    assert.rejects(library.importFile(imported), (error) => {
-      assert.equal(error.code, "unsupported_media");
-      assert.match(
-        error.message,
-        /^Cannot read broken\.mp4 as video: this browser cannot decode H\.264 video/,
-      );
-      assert.doesNotMatch(error.message, /PIPELINE|VDA/);
-      assert.equal(error.cause.code, "DECODE_UNAVAILABLE");
-      assert.equal(error.cause.facts.kind, "video");
-      assert.match(error.cause.facts.codec, /^avc1\./);
-      assert.equal(error.cause.cause, pipelineError);
-      return true;
-    }),
-  );
-  library.dispose();
-});
+audioTest(
+  "media error text is not shown to the user, and a video this browser cannot decode is unsupported with DECODE_UNAVAILABLE",
+  async () => {
+    element = {
+      duration: NaN,
+      videoWidth: 0,
+      videoHeight: 0,
+      error: pipelineError,
+    };
+    const library = new AssetLibrary();
+    const imported = await file(
+      "h264-bt709-copy.mp4",
+      "broken.mp4",
+      "video/mp4",
+    );
+    await withVideoDecoder("unsupported", () =>
+      assert.rejects(library.importFile(imported), (error) => {
+        assert.equal(error.code, "unsupported_media");
+        assert.match(
+          error.message,
+          /^Cannot read broken\.mp4 as video: this browser cannot decode H\.264 video/,
+        );
+        assert.doesNotMatch(error.message, /PIPELINE|VDA/);
+        assert.equal(error.cause.code, "DECODE_UNAVAILABLE");
+        assert.equal(error.cause.facts.kind, "video");
+        assert.match(error.cause.facts.codec, /^avc1\./);
+        assert.equal(error.cause.cause, pipelineError);
+        return true;
+      }),
+    );
+    library.dispose();
+  },
+);
 
 test("hdr source without planes is refused at import with a typed cause", async () => {
   // Chrome on a Mac decodes some HLG streams only to opaque hardware frames with no software
@@ -318,53 +334,59 @@ test("an hdr source without planes imports for a degraded preview when the libra
   library.dispose();
 });
 
-test("a video the media element refuses and WebCodecs claims but cannot decode is refused naming both", async () => {
-  element = {
-    duration: NaN,
-    videoWidth: 0,
-    videoHeight: 0,
-    error: pipelineError,
-  };
-  const library = new AssetLibrary();
-  const imported = await file(
-    "h264-bt709-copy.mp4",
-    "damaged.mp4",
-    "video/mp4",
-  );
-  await withVideoDecoder("fails", () =>
-    assert.rejects(
-      library.importFile(imported),
-      (error) =>
-        error.code === "unreadable_media" &&
-        !/PIPELINE_ERROR_DECODE/.test(error.message) &&
-        /WebCodecs failed too/.test(error.message),
-    ),
-  );
-  library.dispose();
-});
+audioTest(
+  "a video the media element refuses and WebCodecs claims but cannot decode is refused naming both",
+  async () => {
+    element = {
+      duration: NaN,
+      videoWidth: 0,
+      videoHeight: 0,
+      error: pipelineError,
+    };
+    const library = new AssetLibrary();
+    const imported = await file(
+      "h264-bt709-copy.mp4",
+      "damaged.mp4",
+      "video/mp4",
+    );
+    await withVideoDecoder("fails", () =>
+      assert.rejects(
+        library.importFile(imported),
+        (error) =>
+          error.code === "unreadable_media" &&
+          !/PIPELINE_ERROR_DECODE/.test(error.message) &&
+          /WebCodecs failed too/.test(error.message),
+      ),
+    );
+    library.dispose();
+  },
+);
 
-test("an import whose decode is aborted rejects with the abort's reason", async () => {
-  element = {
-    duration: NaN,
-    videoWidth: 0,
-    videoHeight: 0,
-    error: pipelineError,
-  };
-  const library = new AssetLibrary();
-  const imported = await file(
-    "h264-bt709-copy.mp4",
-    "trimmed.mp4",
-    "video/mp4",
-  );
-  const reason = new Error("import cancelled");
-  await withVideoDecoder("decodes", () =>
-    assert.rejects(
-      library.importFile(imported, { signal: AbortSignal.abort(reason) }),
-      (error) => error === reason,
-    ),
-  );
-  library.dispose();
-});
+audioTest(
+  "an import whose decode is aborted rejects with the abort's reason",
+  async () => {
+    element = {
+      duration: NaN,
+      videoWidth: 0,
+      videoHeight: 0,
+      error: pipelineError,
+    };
+    const library = new AssetLibrary();
+    const imported = await file(
+      "h264-bt709-copy.mp4",
+      "trimmed.mp4",
+      "video/mp4",
+    );
+    const reason = new Error("import cancelled");
+    await withVideoDecoder("decodes", () =>
+      assert.rejects(
+        library.importFile(imported, { signal: AbortSignal.abort(reason) }),
+        (error) => error === reason,
+      ),
+    );
+    library.dispose();
+  },
+);
 
 const within = (promise, ms) =>
   Promise.race([
@@ -377,54 +399,71 @@ const within = (promise, ms) =>
     ),
   ]);
 
-test("an import whose media element never loads is cancelled at once by its signal", async () => {
-  element = { duration: 1, videoWidth: 64, videoHeight: 36, silent: true };
-  const library = new AssetLibrary();
-  const imported = await file("h264-bt709-copy.mp4", "stuck.mp4", "video/mp4");
-  const controller = new AbortController();
-  const reason = new Error("import cancelled");
-  const importing = withVideoDecoder("decodes", () =>
-    library.importFile(imported, { signal: controller.signal }),
-  );
-  await new Promise((resolve) => setTimeout(resolve, 50));
-  controller.abort(reason);
-  const outcome = await within(importing, 1000);
-  assert.equal(outcome.state, "rejected");
-  assert.equal(outcome.error, reason);
-  library.dispose();
-});
+audioTest(
+  "an import whose media element never loads is cancelled at once by its signal",
+  async () => {
+    element = { duration: 1, videoWidth: 64, videoHeight: 36, silent: true };
+    const library = new AssetLibrary();
+    const imported = await file(
+      "h264-bt709-copy.mp4",
+      "stuck.mp4",
+      "video/mp4",
+    );
+    const controller = new AbortController();
+    const reason = new Error("import cancelled");
+    const importing = withVideoDecoder("decodes", () =>
+      library.importFile(imported, { signal: controller.signal }),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    controller.abort(reason);
+    const outcome = await within(importing, 1000);
+    assert.equal(outcome.state, "rejected");
+    assert.equal(outcome.error, reason);
+    library.dispose();
+  },
+);
 
-test("an import whose media element never loads goes on through the decoder after the load deadline", async () => {
-  element = { duration: 1, videoWidth: 64, videoHeight: 36, silent: true };
-  made.length = 0;
-  const library = new AssetLibrary();
-  const imported = await file("h264-bt709-copy.mp4", "stuck.mp4", "video/mp4");
-  const outcome = await within(
-    withVideoDecoder("decodes", () => library.importFile(imported)),
-    15_000,
-  );
-  assert.equal(outcome.state, "resolved");
-  assert.equal(outcome.value.kind, "video");
-  assert.equal(outcome.value.video, null);
-  assert.equal(made[0].src, undefined, "the element was unloaded");
-  library.dispose();
-});
+audioTest(
+  "an import whose media element never loads goes on through the decoder after the load deadline",
+  async () => {
+    element = { duration: 1, videoWidth: 64, videoHeight: 36, silent: true };
+    made.length = 0;
+    const library = new AssetLibrary();
+    const imported = await file(
+      "h264-bt709-copy.mp4",
+      "stuck.mp4",
+      "video/mp4",
+    );
+    const outcome = await within(
+      withVideoDecoder("decodes", () => library.importFile(imported)),
+      15_000,
+    );
+    assert.equal(outcome.state, "resolved");
+    assert.equal(outcome.value.kind, "video");
+    assert.equal(outcome.value.video, null);
+    assert.equal(made[0].src, undefined, "the element was unloaded");
+    library.dispose();
+  },
+);
 
-test("a thumbnail whose element never loads is left out after the load deadline", async () => {
-  element = {
-    duration: 1,
-    videoWidth: 64,
-    videoHeight: 36,
-    clone: "silent",
-  };
-  const library = new AssetLibrary();
-  const imported = await file("h264-bt709-copy.mp4", "clip.mp4", "video/mp4");
-  const outcome = await within(
-    withVideoDecoder("decodes", () => library.importFile(imported)),
-    15_000,
-  );
-  assert.equal(outcome.state, "resolved");
-  assert.equal(outcome.value.thumbnail, null);
-  assert.ok(outcome.value.video, "the element itself loaded");
-  library.dispose();
-});
+audioTest(
+  "a thumbnail whose element never loads is left out after the load deadline",
+  async () => {
+    element = {
+      duration: 1,
+      videoWidth: 64,
+      videoHeight: 36,
+      clone: "silent",
+    };
+    const library = new AssetLibrary();
+    const imported = await file("h264-bt709-copy.mp4", "clip.mp4", "video/mp4");
+    const outcome = await within(
+      withVideoDecoder("decodes", () => library.importFile(imported)),
+      15_000,
+    );
+    assert.equal(outcome.state, "resolved");
+    assert.equal(outcome.value.thumbnail, null);
+    assert.ok(outcome.value.video, "the element itself loaded");
+    library.dispose();
+  },
+);

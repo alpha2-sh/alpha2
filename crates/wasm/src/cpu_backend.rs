@@ -349,7 +349,7 @@ impl CpuState {
         media_time_ticks: i64,
         format: alpha2_media::YuvFormat,
         coded: RenderSize,
-        data: &[u8],
+        data: Vec<u8>,
         planes: [(usize, usize, u32); 4],
         color: ColorMetadata,
         presentation: SourcePresentation,
@@ -362,7 +362,7 @@ impl CpuState {
             .renderer
             .present_yuv(
                 Arc::new(UploadedPlanes {
-                    data: data.to_vec(),
+                    data,
                     format,
                     size: coded,
                     planes,
@@ -391,7 +391,7 @@ impl CpuState {
         time: Option<i64>,
         width: u32,
         height: u32,
-        pixels: &[u8],
+        pixels: Vec<u8>,
         premultiplied: bool,
         output_width: u32,
         output_height: u32,
@@ -402,7 +402,7 @@ impl CpuState {
             RenderSize::new(output_width, output_height).map_err(|error| typed_error(&error))?;
         let frame = self.rgba_source(
             size,
-            pixels.to_vec(),
+            pixels,
             if premultiplied {
                 SourceAlpha::Premultiplied
             } else {

@@ -30,7 +30,7 @@ import { mediaSource } from "../media-source.js";
 import { type DecodableAudioTrack, probeAudioDecode } from "./probe.js";
 import {
   type AudioResampler,
-  type AudioResamplerBinding,
+  type AudioDecoderBinding,
   bufferBytes,
   byteLength,
   byteReader,
@@ -82,7 +82,7 @@ export class MediabunnyAudioDecoder implements BrowserAudioDecoder {
   readonly #preroll: number;
   /** Matroska `CodecDelay` in seconds, which mediabunny does not subtract. */
   readonly #delay: number;
-  readonly #binding: AudioResamplerBinding;
+  readonly #binding: AudioDecoderBinding;
   readonly #facts: TrackDecodeFacts;
   readonly #stallTimeoutMs: number;
   #resampler?: { targetRate: number; resampler: AudioResampler };
@@ -99,7 +99,7 @@ export class MediabunnyAudioDecoder implements BrowserAudioDecoder {
     grid: AudioFrameGrid | undefined,
     preroll: number,
     delay: number,
-    binding: AudioResamplerBinding,
+    binding: AudioDecoderBinding,
     facts: TrackDecodeFacts,
     stallTimeoutMs: number,
   ) {
@@ -130,7 +130,7 @@ export class MediabunnyAudioDecoder implements BrowserAudioDecoder {
   static async open(
     sourceId: string,
     resource: MediabunnyInput,
-    binding: AudioResamplerBinding,
+    binding: AudioDecoderBinding,
     options: {
       readonly stream?: number;
       readonly stallTimeoutMs?: number;
@@ -178,19 +178,21 @@ export class MediabunnyAudioDecoder implements BrowserAudioDecoder {
           .getFirstPacket()
           .then((packet) => packet?.data ?? null));
       const declared = await readAudioSpeakers(
+        binding,
         byteReader(resource),
         byteLength(resource),
         track,
         description,
         readFirstPacket,
       );
-      decodable = await probeAudioDecode(sourceId, track, declared);
+      decodable = await probeAudioDecode(sourceId, track, declared, binding);
       speakers = decodable.speakers;
       // The measured order does not cover an added LFE, which the decoder puts in native order.
       planeOrder = decodable.addedLfe
         ? null
         : await decoderPlaneOrder(
-            await decoderOrderKey(
+            decoderOrderKey(
+              binding,
               track.codec,
               description,
               track.numberOfChannels,

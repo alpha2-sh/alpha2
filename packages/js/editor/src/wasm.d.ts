@@ -16,6 +16,61 @@ declare module "alpha2/wasm" {
     frameRateDen: number,
     level: string,
   ): string;
+  export function audioSpeakersOfMask(mask: bigint): string[];
+  export function audioSpeakersWithLfe(speakers: string[]): string | undefined;
+  export function wavAudioSpeakers(
+    fmt: Uint8Array,
+    channels: number,
+  ): string[] | undefined;
+  export function movChanAudioSpeakers(
+    chan: Uint8Array,
+    channels: number,
+  ): string[] | undefined;
+  export function chnlAudioSpeakers(
+    chnl: Uint8Array,
+    channels: number,
+  ): string[] | undefined;
+  export function mp4MoovAudioSpeakers(
+    moov: Uint8Array,
+    trackId: number,
+    channels: number,
+  ): string[] | undefined;
+  export function flacCommentAudioSpeakers(
+    block: Uint8Array,
+    channels: number,
+  ): string[] | undefined;
+  export function flacDescriptionAudioSpeakers(
+    description: Uint8Array,
+    channels: number,
+  ): string[] | undefined;
+  export function aacChannelConfiguration(
+    config: Uint8Array,
+  ): number | undefined;
+  export function aacProgramConfigElements(
+    config: Uint8Array,
+  ): string | undefined;
+  export function aacAudioSpeakers(config: Uint8Array): string | undefined;
+  export function ac3AudioSpeakers(packet: Uint8Array): string[] | undefined;
+  export function dtsAudioSpeakers(packet: Uint8Array): string[] | undefined;
+  export function opusMappingFamily(description?: Uint8Array): number;
+  export function codecAudioSpeakers(
+    codec: string | undefined,
+    description: Uint8Array | undefined,
+    channels: number,
+    packet: Uint8Array | undefined,
+  ): string[] | undefined;
+  export function decoderAudioLayout(
+    codec: string | undefined,
+    description: Uint8Array | undefined,
+    channels: number,
+    packet: Uint8Array | undefined,
+  ): string | undefined;
+  export function decoderOrderKey(
+    codec: string | undefined,
+    description: Uint8Array | undefined,
+    channels: number,
+    packet: Uint8Array | undefined,
+  ): string | undefined;
   export const AudioResampler: import("alpha2/mediabunny").AudioResamplerBinding["AudioResampler"];
   export const ExtractSession: import("alpha2/extract").ExtractBinding["ExtractSession"];
   export class WasmTextMeasurer {

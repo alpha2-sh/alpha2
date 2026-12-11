@@ -573,7 +573,7 @@ export function createMediaAdapter({
         },
       };
     }
-    const library = new AssetLibrary({ hdrWithoutPlanes });
+    const library = new AssetLibrary({ hdrWithoutPlanes, wasmUrl });
     try {
       const runtime = file.name.toLowerCase().endsWith(".cube")
         ? await library.importEffectResource(file, "lut3d")
@@ -984,7 +984,10 @@ export function createBrowserBridge(
           runtime.audioBuffer
         )
           continue;
-        const fresh = await audioDecoding(runtime.file).catch(() => null);
+        const fresh = await audioDecoding(
+          runtime.file,
+          runtimeAssets.wasmUrl,
+        ).catch(() => null);
         if (!fresh) continue;
         runtime.audioDecodable = fresh.decodable;
         if (fresh.decodable) delete runtime.audioDecodeFacts;

@@ -1,5 +1,5 @@
 import type { EncodedPacketSink, InputTrack } from "mediabunny";
-import type { ByteReader } from "../audio-layout.js";
+import type { AudioLayoutBinding, ByteReader } from "../audio-layout.js";
 import {
   isRangeReader,
   type RangeReader,
@@ -21,6 +21,11 @@ export interface AudioResamplerBinding {
     targetRate: number,
   ) => AudioResampler;
 }
+
+/** The part of `alpha2/wasm` the audio adapter parses layouts and resamples with. */
+export type AudioDecoderBinding = AudioResamplerBinding & AudioLayoutBinding;
+
+export type { AudioLayoutBinding };
 
 /**
  * One `alpha2/wasm` `AudioResampler`. Source positions are at the source rate, outputs at the

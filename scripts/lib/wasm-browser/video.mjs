@@ -100,9 +100,9 @@ project.settings.width = 64;
 project.settings.height = 64;
 engine.loadProject(JSON.stringify(project));
 const pixels = new Uint8Array(128 * 64 * 4).fill(255);
-const upload = () => engine.uploadVideoFrame("video-source", 0n,
-  new VideoFrame(pixels, { format: "RGBA", codedWidth: 128, codedHeight: 64, timestamp: 0 }));
-upload();
+const upload = () => duringVideoImport(() => engine.uploadVideoFrame("video-source", 0n,
+  new VideoFrame(pixels, { format: "RGBA", codedWidth: 128, codedHeight: 64, timestamp: 0 })));
+await upload();
 engine.uploadRgbaImage("still-extra", 128, 64, pixels);
 engine.uploadAudioBlock("audio-extra", 0n, 48000, 2, new Float32Array(2048));
 const exported = async () => {
@@ -119,7 +119,7 @@ project.settings.width = 128;
 engine.loadProject(JSON.stringify(project));
 const retained = engine.uploadedFrameCount;
 const needsUpload = await exported();
-upload();
+await upload();
 const resized = await exported();
 const luma = resized.kind === "rendered"
   ? Array.from({ length: 64 }, (_, row) => Array.from(resized.pixels.subarray(
@@ -248,10 +248,8 @@ const measure = async (upload) => {
   document.body.append(canvas);
   const engine = await WebEffectRegistry.createForHtmlCanvas(canvas);
   engine.loadProject(project);
-  const lostBefore = engine.deviceLost;
-  await upload(engine, frame.clone());
-  // A loss before the import fails the case rather than skipping it.
-  if (lostBefore) throw Object.assign(new Error("the device was lost before the upload"), { beforeImport: true });
+  if (engine.deviceLost) throw Object.assign(new Error("the device was lost before the upload"), { beforeImport: true });
+  await duringVideoImport(() => upload(engine, frame.clone()));
   const ticket = engine.beginExportAt(0n, "h264");
   let rendered;
   try {
@@ -365,7 +363,7 @@ const exported = async (upload) => {
   document.body.append(canvas);
   const engine = await WebEffectRegistry.createForHtmlCanvas(canvas);
   engine.loadProject(project);
-  await upload(engine);
+  await duringVideoImport(() => upload(engine));
   const ticket = engine.beginExportAt(0n, "h264");
   const rendered = ticket.kind === "rendered" ? await ticket.readback : ticket;
   if (rendered.kind !== "rendered") throw new Error("the frame did not render: " + rendered.kind);
@@ -434,11 +432,11 @@ const copied = cpu
       timestamp: 0, layout: planes, colorSpace: frame.colorSpace.toJSON(),
     })
   : frame;
-device.queue.copyExternalImageToTexture(
+await duringVideoImport(() => device.queue.copyExternalImageToTexture(
   { source: copied, flipY: false },
   { texture, colorSpace: "srgb", premultipliedAlpha: false },
   [width, height],
-);
+));
 const row = Math.ceil((width * 4) / 256) * 256;
 const buffer = device.createBuffer({ size: row * height, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
 const encoder = device.createCommandEncoder();

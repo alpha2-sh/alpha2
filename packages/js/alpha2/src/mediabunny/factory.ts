@@ -5,15 +5,15 @@ import {
   type OptionalMediaAdapterFactory,
 } from "../media.js";
 import { MediabunnyAudioDecoder } from "./audio-decoder.js";
-import type { AudioResamplerBinding } from "./shared.js";
+import type { AudioDecoderBinding } from "./shared.js";
 import { MediabunnyVideoDecoder } from "./video-decoder.js";
 
 /** Kept in an optional subpath so core APIs never load mediabunny. */
 export class MediabunnyAdapterFactory implements OptionalMediaAdapterFactory {
-  readonly #audioResampler?: AudioResamplerBinding;
+  readonly #audioBinding?: AudioDecoderBinding;
 
-  constructor(audioResampler?: AudioResamplerBinding) {
-    this.#audioResampler = audioResampler;
+  constructor(audioBinding?: AudioDecoderBinding) {
+    this.#audioBinding = audioBinding;
   }
 
   /**
@@ -53,10 +53,10 @@ export class MediabunnyAdapterFactory implements OptionalMediaAdapterFactory {
       throw new TypeError(
         "mediabunny input must be a Blob, ArrayBuffer view or range reader",
       );
-    if (this.#audioResampler === undefined)
+    if (this.#audioBinding === undefined)
       throw new TypeError(
         "mediabunny audio needs alpha2/wasm: pass it to the MediabunnyAdapterFactory",
       );
-    return MediabunnyAudioDecoder.open(sourceId, input, this.#audioResampler);
+    return MediabunnyAudioDecoder.open(sourceId, input, this.#audioBinding);
   }
 }
