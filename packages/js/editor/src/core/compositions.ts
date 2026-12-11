@@ -454,8 +454,12 @@ function inputsOf(op: CompositionNode["op"]): string[] {
     case "effect":
       return [
         op.input,
-        ...effectInputNames(op).map((name) => op.inputs![name]),
+        ...namedInputNames(op).map((name) => op.inputs![name]),
       ].filter((id): id is string => id != null);
+    case "generator":
+      return namedInputNames(op)
+        .map((name) => op.inputs![name])
+        .filter((id): id is string => id != null);
     case "transform":
     case "shape_mask":
     case "time_offset":
@@ -560,8 +564,8 @@ function drawn(
 }
 
 /**
- * A node input as graph commands name it: `input`, `from`, `to`, `matte`, an effect's named input
- * as `inputs.<name>`, or a merge layer's or group port's index.
+ * A node input as graph commands name it: `input`, `from`, `to`, `matte`, an effect or
+ * generator's named input as `inputs.<name>`, or a merge layer's or group port's index.
  */
 export type InputKey =
   | "input"
@@ -573,21 +577,32 @@ export type InputKey =
   | `inputs.${string}`
   | number;
 
-/** A name an effect node may give a named input, as the model requires. */
-const EFFECT_INPUT_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
+const NAMED_INPUT_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
-/** The name of the effect input `key` names, or `undefined` for any other key. */
-function effectInputName(key: InputKey): string | undefined {
+function namedInputName(key: InputKey): string | undefined {
   return typeof key === "string" && key.startsWith("inputs.")
     ? key.slice("inputs.".length)
     : undefined;
 }
 
-/** An effect node's named inputs, in name order, as the model keeps them. */
-function effectInputNames(
-  op: Extract<CompositionNode["op"], { type: "effect" }>,
+function namedInputNames(
+  op: Extract<CompositionNode["op"], { type: "effect" | "generator" }>,
 ): string[] {
   return Object.keys(op.inputs ?? {}).sort();
+}
+
+function generatorImageInputs(
+  generator: Extract<CompositionNode["op"], { type: "generator" }>["generator"],
+): Set<string> {
+  const shown = new Set<string>();
+  if (generator.type !== "layout") return shown;
+  const pending = [generator.root];
+  while (pending.length) {
+    const box = pending.pop()!;
+    if (box.image != null) shown.add(box.image.input);
+    for (const child of box.children ?? []) pending.push(child);
+  }
+  return shown;
 }
 
 /** The input keys of a node's operation, in order. */
@@ -596,8 +611,10 @@ export function inputKeys(op: CompositionNode["op"]): InputKey[] {
     case "effect":
       return [
         "input",
-        ...effectInputNames(op).map((name) => `inputs.${name}` as const),
+        ...namedInputNames(op).map((name) => `inputs.${name}` as const),
       ];
+    case "generator":
+      return namedInputNames(op).map((name) => `inputs.${name}` as const);
     case "transform":
     case "shape_mask":
     case "time_offset":
@@ -618,15 +635,22 @@ export function inputKeys(op: CompositionNode["op"]): InputKey[] {
 }
 
 /**
- * The inputs drawing `node` reads: only its pass-through input (the first) when bypassed, and not
- * a key mix's unconnected mask.
+ * The inputs drawing `node` reads: only its pass-through input when bypassed (none for a
+ * generator), and not a key mix's unconnected mask or a generator's inputs no image box shows.
  */
 export function neededInputs(node: CompositionNode): InputKey[] {
   const keys = inputKeys(node.op);
-  if (node.bypass) return keys.slice(0, 1);
-  return node.op.type === "key_mix" && node.op.mask == null
-    ? keys.filter((key) => key !== "mask")
-    : keys;
+  if (node.bypass) return node.op.type === "generator" ? [] : keys.slice(0, 1);
+  if (node.op.type === "key_mix" && node.op.mask == null)
+    return keys.filter((key) => key !== "mask");
+  if (node.op.type === "generator") {
+    const shown = generatorImageInputs(node.op.generator);
+    return keys.filter((key) => {
+      const name = namedInputName(key);
+      return name === undefined || shown.has(name);
+    });
+  }
+  return keys;
 }
 
 /** What each composition's output reads, as alpha2-model's `CompositionReads`. */
@@ -736,9 +760,9 @@ export function inputOf(
       : op.type === "group"
         ? (op.inputs?.[key] ?? undefined)
         : undefined;
-  const name = effectInputName(key);
+  const name = namedInputName(key);
   if (name !== undefined)
-    return op.type === "effect"
+    return op.type === "effect" || op.type === "generator"
       ? Object.hasOwn(op.inputs ?? {}, name)
         ? (op.inputs![name] ?? undefined)
         : undefined
@@ -747,20 +771,26 @@ export function inputOf(
   return typeof value === "string" ? value : undefined;
 }
 
-/** Whether `op` has or can take input `key`; effect nodes take any well-formed `inputs.<name>`. */
+/**
+ * Whether `op` has or can take input `key`; effect and generator nodes take any well-formed
+ * `inputs.<name>`.
+ */
 export function acceptsInput(
   op: CompositionNode["op"],
   key: InputKey,
 ): boolean {
-  const name = effectInputName(key);
+  const name = namedInputName(key);
   if (name !== undefined)
-    return op.type === "effect" && EFFECT_INPUT_NAME.test(name);
+    return (
+      (op.type === "effect" || op.type === "generator") &&
+      NAMED_INPUT_NAME.test(name)
+    );
   return inputKeys(op).includes(key);
 }
 
 /**
- * `op` with input `key` reading `node` (`null` disconnects it, keeping an effect's named input,
- * which is added if absent). Throws when `op` cannot take input `key`.
+ * `op` with input `key` reading `node` (`null` disconnects it, keeping a named input, which is
+ * added if absent). Throws when `op` cannot take input `key`.
  */
 export function withInput<O extends CompositionNode["op"]>(
   op: O,
@@ -777,8 +807,8 @@ function opWithInput(
 ): CompositionNode["op"] {
   if (!acceptsInput(op, key))
     throw new Error(`A ${op.type} node has no input ${String(key)}`);
-  const name = effectInputName(key);
-  if (name !== undefined && op.type === "effect")
+  const name = namedInputName(key);
+  if (name !== undefined && (op.type === "effect" || op.type === "generator"))
     return { ...op, inputs: { ...(op.inputs ?? {}), [name]: node } };
   if (typeof key === "number" && op.type === "merge")
     return {
@@ -798,14 +828,18 @@ function opWithInput(
 }
 
 /**
- * `op` without its effect input `name`, dropping `inputs` when none remain. Other operations are
+ * `op` without its named input `name`, dropping `inputs` when none remain. Other operations are
  * returned unchanged.
  */
 export function withoutEffectInput<O extends CompositionNode["op"]>(
   op: O,
   name: string,
 ): O {
-  if (op.type !== "effect" || !Object.hasOwn(op.inputs ?? {}, name)) return op;
+  if (
+    (op.type !== "effect" && op.type !== "generator") ||
+    !Object.hasOwn(op.inputs ?? {}, name)
+  )
+    return op;
   const { [name]: _removed, ...rest } = op.inputs!;
   const { inputs: _inputs, ...without } = op;
   return (

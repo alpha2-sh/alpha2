@@ -264,3 +264,46 @@ test("keyframe helpers refuse a data-bound value with data_bound", () => {
       error.entityId === "a",
   );
 });
+
+test("dataValue emits measure when given and omits it when undefined", () => {
+  const without = dataValue({
+    data: "track",
+    channel: "face",
+    via: { clip: "c" },
+    space: "canvas",
+  });
+  assert.deepEqual(without, {
+    mode: "data",
+    data: "track",
+    channel: "face",
+    via: { clip: "c" },
+    space: "canvas",
+  });
+  assert.equal("measure" in without, false);
+  const extent = dataValue({
+    data: "track",
+    channel: "face",
+    via: { clip: "c" },
+    space: "canvas",
+    measure: "extent",
+  });
+  assert.deepEqual(extent, {
+    mode: "data",
+    data: "track",
+    channel: "face",
+    via: { clip: "c" },
+    space: "canvas",
+    measure: "extent",
+  });
+  const editor = createEditor({ document: document([points("track")]) });
+  const bound = editor.dispatch({
+    type: "clip.update",
+    id: "d",
+    patch: { visual: { scale: extent } },
+  });
+  assert.equal(bound.ok, true, bound.error?.message);
+  assert.equal(
+    editor.query().clips.get("d").clip.visual.scale.measure,
+    "extent",
+  );
+});
