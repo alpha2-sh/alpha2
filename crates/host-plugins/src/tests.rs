@@ -2855,10 +2855,10 @@ fn check_audio_gain_runtime(
     assert_eq!(
         audio_summary.get("audio"),
         Some(&OutputSummary::Audio {
-            sample_rate: Some(48_000),
-            channels: Some(2),
+            sample_rate: 48_000,
+            channels: 2,
             frames: 1920,
-            first_sample: Some(0),
+            range_start_sample: 0,
         }),
         "{label}"
     );
@@ -2913,10 +2913,9 @@ fn check_matte_box_runtime(
     assert_eq!(
         matte_summary.get("matte"),
         Some(&OutputSummary::VideoMatte {
-            width: Some(256),
-            height: Some(256),
+            width: 256,
+            height: 256,
             frames: 2,
-            first_time: Some(MediaTime(0)),
         }),
         "{label}"
     );

@@ -9,7 +9,8 @@ use crate::extract::{
 };
 
 use super::{
-    MediaSink, OutputSummary, ProcessEmit, ProcessEmitError, ProcessRequest, ProcessSession,
+    MediaSink, OutputSummary, ProcessEmit, ProcessEmitError, ProcessEmitMeta, ProcessRequest,
+    ProcessSession,
 };
 
 #[derive(Default)]
@@ -308,11 +309,444 @@ fn validates_matte_dimensions_max_size_and_monotonic_delivered_times() {
     assert_eq!(
         summary.get("matte"),
         Some(&OutputSummary::VideoMatte {
-            width: Some(32),
-            height: Some(32),
+            width: 32,
+            height: 32,
             frames: 2,
-            first_time: Some(MediaTime(0)),
         })
     );
     assert_eq!(sink.masks.len(), 2);
+}
+
+#[test]
+fn refuses_odd_matte_dimensions_and_accepts_even_4x4() {
+    let request = ProcessRequest {
+        processor: "com.example.matte".into(),
+        version: 1,
+        params: serde_json::Map::new(),
+        input: serde_json::from_value(json!({
+            "from": "timeline",
+            "range": { "start": 0, "end": 4000 }
+        }))
+        .expect("input"),
+        outputs: BTreeSet::from(["matte".to_owned()]),
+    };
+    let mut session =
+        ProcessSession::new(&project(), &matte_descriptor(), request).expect("session");
+    assert!(matches!(session.next(), Step::PassBoundary { pass: 0, .. }));
+    let Step::Need(Need::TimelineFrame { time, .. }) = session.next() else {
+        panic!("expected frame need");
+    };
+    session
+        .supply_video(SuppliedFrame {
+            pts: time,
+            width: 64,
+            height: 64,
+            rgba: vec![255; 64 * 64 * 4],
+        })
+        .expect("supply");
+    assert!(matches!(session.next(), Step::Deliver(_)));
+    let mut sink = RecordingSink::default();
+
+    for (width, height) in [(3, 3), (4, 3), (3, 4)] {
+        let odd = ProcessEmit::MaskFrame {
+            output: "matte".into(),
+            time,
+            width,
+            height,
+            format: MaskFormat::Luma8,
+            data: vec![0; (width * height) as usize],
+        };
+        assert!(
+            matches!(
+                session.emit(&[odd], &mut sink),
+                Err(ProcessEmitError::Session(SessionError::InvalidEmit { .. }))
+            ),
+            "odd {width}x{height} should be refused"
+        );
+    }
+
+    let even = ProcessEmit::MaskFrame {
+        output: "matte".into(),
+        time,
+        width: 4,
+        height: 4,
+        format: MaskFormat::Luma8,
+        data: vec![200; 16],
+    };
+    session.emit(&[even], &mut sink).expect("4x4 accepted");
+    assert_eq!(session.next(), Step::Done);
+    let summary = session.finish().expect("finish");
+    assert_eq!(
+        summary.get("matte"),
+        Some(&OutputSummary::VideoMatte {
+            width: 4,
+            height: 4,
+            frames: 1,
+        })
+    );
+}
+
+fn audio_block(start_sample: i64, frames: u32, channels: u32) -> ProcessEmit {
+    ProcessEmit::AudioBlock {
+        output: "audio".into(),
+        start_sample,
+        frames,
+        rate: 48_000,
+        channels,
+        samples: vec![0.25; (frames * channels) as usize],
+    }
+}
+
+#[test]
+fn enforces_audio_range_bounds_and_in_pass_delivered_end() {
+    let request: ProcessRequest = serde_json::from_value(json!({
+        "processor": "com.example.gain",
+        "version": 1,
+        "input": { "from": "timeline", "range": { "start": 120_000, "end": 122_400 } },
+        "outputs": ["audio"]
+    }))
+    .expect("request");
+    let mut session =
+        ProcessSession::new(&project(), &audio_descriptor(), request).expect("session");
+    assert_eq!(session.range_start_sample(48_000), 48_000);
+    assert!(matches!(session.next(), Step::PassBoundary { pass: 0, .. }));
+
+    let Step::Need(Need::TimelineAudio {
+        start_sample,
+        frames,
+        ..
+    }) = session.next()
+    else {
+        panic!("expected first audio need");
+    };
+    assert_eq!((start_sample, frames), (48_000, 480));
+    session
+        .supply_audio(SuppliedAudio {
+            channels: 2,
+            samples: vec![0.1; (frames * 2) as usize],
+        })
+        .expect("supply 1");
+    assert!(matches!(session.next(), Step::Deliver(_)));
+
+    let mut sink = RecordingSink::default();
+    for bad in [
+        audio_block(47_999, 4, 2),
+        audio_block(48_478, 4, 2),
+        audio_block(48_000, 4, 1),
+    ] {
+        assert!(matches!(
+            session.emit(&[bad], &mut sink),
+            Err(ProcessEmitError::Session(SessionError::InvalidEmit { .. }))
+        ));
+    }
+
+    session
+        .emit(&[audio_block(48_000, 480, 2)], &mut sink)
+        .expect("first block");
+
+    let Step::Need(Need::TimelineAudio {
+        start_sample,
+        frames,
+        ..
+    }) = session.next()
+    else {
+        panic!("expected second audio need");
+    };
+    assert_eq!((start_sample, frames), (48_480, 480));
+    session
+        .supply_audio(SuppliedAudio {
+            channels: 2,
+            samples: vec![0.1; (frames * 2) as usize],
+        })
+        .expect("supply 2");
+    assert!(matches!(session.next(), Step::Deliver(_)));
+    assert_eq!(session.next(), Step::Done);
+
+    assert!(matches!(
+        session.emit(&[audio_block(48_480, 481, 2)], &mut sink),
+        Err(ProcessEmitError::Session(SessionError::InvalidEmit { .. }))
+    ));
+    session
+        .emit(&[audio_block(48_480, 480, 2)], &mut sink)
+        .expect("exact range end accepted");
+
+    let summary = session.finish().expect("finish");
+    assert_eq!(
+        summary.get("audio"),
+        Some(&OutputSummary::Audio {
+            sample_rate: 48_000,
+            channels: 2,
+            frames: 960,
+            range_start_sample: 48_000,
+        })
+    );
+}
+
+#[test]
+fn finish_fails_empty_requested_output_and_allows_empty_unrequested_output() {
+    let multi_desc: Descriptor = serde_json::from_value(json!({
+        "id": "com.example.multi",
+        "version": 1,
+        "input": {
+            "media": "audio",
+            "from": ["timeline"],
+            "format": "f32",
+            "sample_rate": 48_000,
+            "channels": "source",
+            "block_frames": 480
+        },
+        "outputs": [
+            {
+                "name": "vocals",
+                "kind": "audio",
+                "format": "f32",
+                "sample_rate": 48_000,
+                "channels": "source"
+            },
+            {
+                "name": "drums",
+                "kind": "audio",
+                "format": "f32",
+                "sample_rate": 48_000,
+                "channels": "source"
+            }
+        ]
+    }))
+    .expect("descriptor");
+
+    let drive_audio = |outputs: BTreeSet<String>, emit_vocals: bool| {
+        let request = ProcessRequest {
+            processor: "com.example.multi".into(),
+            version: 1,
+            params: serde_json::Map::new(),
+            input: serde_json::from_value(json!({
+                "from": "timeline",
+                "range": { "start": 0, "end": 1200 }
+            }))
+            .expect("input"),
+            outputs,
+        };
+        let mut session = ProcessSession::new(&project(), &multi_desc, request).expect("session");
+        assert!(matches!(session.next(), Step::PassBoundary { pass: 0, .. }));
+        let Step::Need(Need::TimelineAudio { frames, .. }) = session.next() else {
+            panic!("expected audio need");
+        };
+        session
+            .supply_audio(SuppliedAudio {
+                channels: 2,
+                samples: vec![0.1; (frames * 2) as usize],
+            })
+            .expect("supply");
+        assert!(matches!(session.next(), Step::Deliver(_)));
+        let mut sink = RecordingSink::default();
+        if emit_vocals {
+            session
+                .emit(
+                    &[ProcessEmit::AudioBlock {
+                        output: "vocals".into(),
+                        start_sample: 0,
+                        frames: 480,
+                        rate: 48_000,
+                        channels: 2,
+                        samples: vec![0.1; 960],
+                    }],
+                    &mut sink,
+                )
+                .expect("emit vocals");
+        }
+        assert_eq!(session.next(), Step::Done);
+        session.finish()
+    };
+
+    let only_vocals = drive_audio(BTreeSet::from(["vocals".to_owned()]), true);
+    assert!(only_vocals.is_ok(), "unrequested empty output must succeed");
+
+    let missing_drums = drive_audio(
+        BTreeSet::from(["vocals".to_owned(), "drums".to_owned()]),
+        true,
+    );
+    assert_eq!(
+        missing_drums,
+        Err(SessionError::EmptyOutput("drums".to_owned()))
+    );
+
+    let missing_all = drive_audio(BTreeSet::from(["vocals".to_owned()]), false);
+    assert_eq!(
+        missing_all,
+        Err(SessionError::EmptyOutput("vocals".to_owned()))
+    );
+}
+
+#[test]
+fn finish_fails_empty_requested_matte_output() {
+    let request = ProcessRequest {
+        processor: "com.example.matte".into(),
+        version: 1,
+        params: serde_json::Map::new(),
+        input: serde_json::from_value(json!({
+            "from": "timeline",
+            "range": { "start": 0, "end": 4000 }
+        }))
+        .expect("input"),
+        outputs: BTreeSet::from(["matte".to_owned()]),
+    };
+    let mut session =
+        ProcessSession::new(&project(), &matte_descriptor(), request).expect("session");
+    assert!(matches!(session.next(), Step::PassBoundary { pass: 0, .. }));
+    let Step::Need(Need::TimelineFrame { time, .. }) = session.next() else {
+        panic!("expected frame need");
+    };
+    session
+        .supply_video(SuppliedFrame {
+            pts: time,
+            width: 64,
+            height: 64,
+            rgba: vec![255; 64 * 64 * 4],
+        })
+        .expect("supply");
+    assert!(matches!(session.next(), Step::Deliver(_)));
+    assert_eq!(session.next(), Step::Done);
+    assert_eq!(
+        session.finish(),
+        Err(SessionError::EmptyOutput("matte".to_owned()))
+    );
+}
+
+#[test]
+fn check_emit_validates_metadata_without_payload() {
+    let multi_desc: Descriptor = serde_json::from_value(json!({
+        "id": "com.example.matte_pair",
+        "version": 1,
+        "input": {
+            "media": "video",
+            "from": ["timeline"],
+            "format": "rgba8",
+            "max_size": 256
+        },
+        "outputs": [
+            { "name": "fg", "kind": "video_matte", "format": "luma8", "max_size": 128 },
+            { "name": "bg", "kind": "video_matte", "format": "luma8", "max_size": 128 }
+        ]
+    }))
+    .expect("descriptor");
+    let request = ProcessRequest {
+        processor: "com.example.matte_pair".into(),
+        version: 1,
+        params: serde_json::Map::new(),
+        input: serde_json::from_value(json!({
+            "from": "timeline",
+            "range": { "start": 0, "end": 4000 }
+        }))
+        .expect("input"),
+        outputs: BTreeSet::from(["fg".to_owned()]),
+    };
+    let mut session = ProcessSession::new(&project(), &multi_desc, request).expect("session");
+    assert!(matches!(session.next(), Step::PassBoundary { pass: 0, .. }));
+    let Step::Need(Need::TimelineFrame { time, .. }) = session.next() else {
+        panic!("expected frame need");
+    };
+    session
+        .supply_video(SuppliedFrame {
+            pts: time,
+            width: 64,
+            height: 64,
+            rgba: vec![0; 64 * 64 * 4],
+        })
+        .expect("supply");
+    assert!(matches!(session.next(), Step::Deliver(_)));
+
+    assert!(matches!(
+        session.check_emit(ProcessEmitMeta::MaskFrame {
+            output: "bg",
+            time,
+            width: 5,
+            height: 5,
+            format: MaskFormat::Luma8,
+            byte_len: 25,
+        }),
+        Err(SessionError::InvalidEmit { .. })
+    ));
+
+    assert_eq!(
+        session.check_emit(ProcessEmitMeta::MaskFrame {
+            output: "bg",
+            time,
+            width: 8,
+            height: 8,
+            format: MaskFormat::Luma8,
+            byte_len: 64,
+        }),
+        Ok(false)
+    );
+    assert_eq!(
+        session.check_emit(ProcessEmitMeta::MaskFrame {
+            output: "fg",
+            time,
+            width: 8,
+            height: 8,
+            format: MaskFormat::Luma8,
+            byte_len: 64,
+        }),
+        Ok(true)
+    );
+    assert_eq!(session.next(), Step::Done);
+    let summary = session.finish().expect("finish");
+    assert_eq!(summary.len(), 1);
+    assert_eq!(
+        summary.get("fg"),
+        Some(&OutputSummary::VideoMatte {
+            width: 8,
+            height: 8,
+            frames: 1,
+        })
+    );
+}
+
+#[test]
+fn rejects_audio_exceeding_riff_limit_within_long_range() {
+    let request: ProcessRequest = serde_json::from_value(json!({
+        "processor": "com.example.gain",
+        "version": 1,
+        "input": {
+            "from": "timeline",
+            "range": { "start": 0, "end": 1_800_000_000 },
+            "passes": [{ "start": 1_799_999_999, "direction": "backward" }]
+        },
+        "outputs": ["audio"]
+    }))
+    .expect("request");
+    let mut session =
+        ProcessSession::new(&project(), &audio_descriptor(), request).expect("session");
+    assert!(matches!(session.next(), Step::PassBoundary { pass: 0, .. }));
+    let Step::Need(Need::TimelineAudio {
+        start_sample,
+        frames,
+        ..
+    }) = session.next()
+    else {
+        panic!("expected audio need");
+    };
+    session
+        .supply_audio(SuppliedAudio {
+            channels: 2,
+            samples: vec![0.0; (frames * 2) as usize],
+        })
+        .expect("supply");
+    assert!(matches!(session.next(), Step::Deliver(_)));
+    let mut sink = RecordingSink::default();
+    let over_riff = ProcessEmit::AudioBlock {
+        output: "audio".into(),
+        start_sample,
+        frames: 4,
+        rate: 48_000,
+        channels: 2,
+        samples: vec![0.0; 8],
+    };
+    let err = session
+        .emit(&[over_riff], &mut sink)
+        .expect_err("over RIFF limit must fail");
+    let ProcessEmitError::Session(SessionError::InvalidEmit { reason, .. }) = err else {
+        panic!("expected InvalidEmit, got {err:?}");
+    };
+    assert!(reason.contains("RIFF"), "expected RIFF error, got {reason}");
 }

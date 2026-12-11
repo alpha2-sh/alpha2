@@ -94,9 +94,9 @@ pub enum Record {
         output: u16,
         /// Ticks on the input's clock.
         time: i64,
-        /// Width in pixels.
+        /// Width in pixels (must be even and non-zero for session validation).
         width: u32,
-        /// Height in pixels.
+        /// Height in pixels (must be even and non-zero for session validation).
         height: u32,
         /// Pixel format, a [`mask_format`] constant.
         format: u32,

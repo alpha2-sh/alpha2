@@ -187,7 +187,7 @@ In `alpha2-plugin-sdk`, native plugins combine optional `params.device` (`"auto"
 | `log` | `level` (`0` debug, `1` info, `2` warn), `message` | Emits UTF-8 diagnostic (2,048 bytes/line, 64 KiB/run, then one truncation notice). |
 
 - Resource read failures (post-load pinned hash change -> `PLUGIN_HASH_MISMATCH`, mid-run supplied file change -> `PLUGIN_FETCH_FAILED`, directory file > `max_bytes` -> `PLUGIN_RESOURCE_INVALID`, timeout/cancel) return nothing and fail the call regardless of plugin return code. Reading and hashing count against the call deadline.
-- In-pass emits may not exceed the pass's delivered timestamp; `end` may emit anywhere in the range. All standard extraction validation rules apply.
+- In-pass emits may not exceed the pass's delivered timestamp (or delivered sample end for `audio_block`); `end` may emit anywhere in the range. All standard extraction validation rules apply. Every requested processor output must receive at least one frame or non-empty audio block, or the run fails with `EXTRACTOR_FAILED`.
 
 ## Native artifacts
 
@@ -255,7 +255,7 @@ Traps fail with `PLUGIN_TRAPPED`; exceeding memory, table, or time bounds fails 
 
 - Sample component counts match output kind (`2` per channel for `points`, `1` for `scalars`, `4` for `similarity`). Bit `i % 32` of mask `i / 32` marks value `i` lost (float ignored); padding bits past `count` must be `0`.
 - Texts are UTF-8. Speaker or label length `0xFFFFFFFF` denotes absence (word `text` is required). Interval `flags` bit 0 indicates `score` is present; other bits must be `0`.
-- Tags `1`-`3` are valid only for `extractor` outputs; tags `4` (`audio_block`) and `5` (`mask_frame`) are valid only for `processor` outputs matching `audio` or `video_matte`. `audio_block` is bounded to `<= 65,536` frames and `<= 8` channels per record, requires finite samples, constant `rate` and `channels`, and monotonic `start_sample`. `mask_frame` requires `format == 0` (`luma8`, `0` background to `255` foreground), constant dimensions across the output, and `<= 2048 * 2048` (`4,194,304`) pixels per frame.
+- Tags `1`-`3` are valid only for `extractor` outputs; tags `4` (`audio_block`) and `5` (`mask_frame`) are valid only for `processor` outputs matching `audio` or `video_matte`. `audio_block` is bounded to `<= 65,536` frames and `<= 8` channels per record, requires finite samples, constant `rate` and `channels`, monotonic `start_sample`, and samples inside the request range (in a pass, not past the delivered end). Derived WAV outputs begin at the request range start in samples, padding any leading gap with silence. `mask_frame` requires `format == 0` (`luma8`, `0` background to `255` foreground), even non-zero `width` and `height`, constant dimensions across the output, and `<= 2048 * 2048` (`4,194,304`) pixels per frame. Derived matte outputs are positioned relative to the request range start.
 - Unknown tags, nonzero reserved bytes, length mismatches, non-UTF-8 text, > 256 values/sample, > 256-byte text, or exceeding dataset/media caps (`MAX_DATA_VALUES`, `MAX_DATA_WORDS`, `MAX_DATA_INTERVALS`) reject the whole batch (`INVALID_EMIT`). A wasm plugin calling `emit` again after a refusal traps and ends with `INVALID_EMIT`.
 
 ### Fixed slots
