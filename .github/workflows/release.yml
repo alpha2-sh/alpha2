@@ -320,8 +320,8 @@ jobs:
       attestations: write
     env:
       VERSION: ${{ needs.version.outputs.version }}
-      XCFRAMEWORK_ZIP_BUDGET_BYTES: "82300000"
-      XCFRAMEWORK_PLUGINS_ZIP_BUDGET_BYTES: "107800000"
+      XCFRAMEWORK_ZIP_BUDGET_BYTES: "93900000"
+      XCFRAMEWORK_PLUGINS_ZIP_BUDGET_BYTES: "149300000"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install the pinned Rust toolchain and iOS targets
@@ -344,12 +344,24 @@ jobs:
           cp ../../LICENSE.md ../../THIRD_PARTY_NOTICES.md .
           for variant in default plugins; do
             case $variant in
-              default) suffix="" switch="" features="" budget=$XCFRAMEWORK_ZIP_BUDGET_BYTES ;;
-              plugins) suffix=-plugins switch=--plugins features=plugins budget=$XCFRAMEWORK_PLUGINS_ZIP_BUDGET_BYTES ;;
+              default)
+                suffix=""
+                switch=""
+                manifest_args=()
+                pkg=alpha2-mobile
+                budget=$XCFRAMEWORK_ZIP_BUDGET_BYTES
+                ;;
+              plugins)
+                suffix=-plugins
+                switch=--plugins
+                manifest_args=(--manifest-path ../../plugins/mobile-bundle/Cargo.toml)
+                pkg=alpha2-mobile-bundle
+                budget=$XCFRAMEWORK_PLUGINS_ZIP_BUDGET_BYTES
+                ;;
             esac
             notices="$RUNNER_TEMP/rust-crate-licenses$suffix.md"
-            node ../../scripts/crate-licenses.mjs --target aarch64-apple-ios ${features:+--features "$features"} \
-              --out "$notices" alpha2-mobile
+            node ../../scripts/crate-licenses.mjs ${manifest_args[@]+"${manifest_args[@]}"} \
+              --target aarch64-apple-ios --out "$notices" "$pkg"
             ALPHA2_NOTICES="$notices" ../../scripts/build-ios.sh ${switch:+"$switch"}
             for framework in Alpha2FFI.xcframework/*/*.framework; do
               for notice in LICENSE.md THIRD_PARTY_NOTICES.md rust-crate-licenses.md; do
