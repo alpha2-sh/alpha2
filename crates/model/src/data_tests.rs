@@ -1518,3 +1518,113 @@ fn a_mask_path_follows_one_points_channel_per_vertex() {
         "masks": [{ "shape": { "type": "path", "path": through_node } }] } });
     load(&on_a_node).expect("a shape mask node's path follows data through a media node");
 }
+
+fn group_chain_project(depth: usize, repeats: usize, clip_count: usize, bad_clip: bool) -> Value {
+    let mut project = with_data(vec![scalars("level", &source("source-a"))]);
+    let mut compositions = Vec::with_capacity(depth);
+    for level in (0..depth).rev() {
+        let id = format!("c{level}");
+        if level + 1 == depth {
+            compositions.push(json!({
+                "id": id,
+                "output": "move",
+                "nodes": [
+                    { "id": "clip", "op": { "type": "clip" } },
+                    { "id": "move", "op": { "type": "transform", "input": "clip", "transform": {
+                        "rotation_degrees": { "mode": "data", "data": "level", "channel": "rms",
+                                              "via": { "node": "clip" } }
+                    } } }
+                ]
+            }));
+        } else {
+            let target = format!("c{}", level + 1);
+            let node_count = if level == 0 { repeats } else { 1 };
+            let nodes: Vec<Value> = (0..node_count)
+                .map(|index| {
+                    json!({
+                        "id": format!("g{index}"),
+                        "op": { "type": "group", "composition": target }
+                    })
+                })
+                .collect();
+            compositions.push(json!({ "id": id, "output": "g0", "nodes": nodes }));
+        }
+    }
+    project["compositions"] = Value::Array(compositions);
+    let clips: Vec<Value> = (0..clip_count)
+        .map(|index| {
+            let start = i64::try_from(index).expect("index") * 4_000;
+            let source_id = if bad_clip && index + 1 == clip_count {
+                "other"
+            } else {
+                "source-a"
+            };
+            json!({
+                "id": format!("clip-{index}"),
+                "source_id": source_id,
+                "timeline_range": { "start": start, "end": start + 4_000 },
+                "source_range": { "start": 0, "end": 4_000 },
+                "composition": { "id": "c0" }
+            })
+        })
+        .collect();
+    project["timeline"]["tracks"][0]["clips"] = Value::Array(clips);
+    project
+}
+
+#[test]
+fn shown_by_deduplicates_group_targets_and_scales_linearly() {
+    let depth = 16;
+    let clip_count = 64;
+    for repeats in [10, 200] {
+        let project =
+            load(&group_chain_project(depth, repeats, clip_count, false)).expect("validates");
+        let mut calls = 0_usize;
+        let mut inserts = 0_usize;
+        let shown = crate::data_places::compute_shown_by(&project, |count| {
+            calls += 1;
+            inserts += count;
+        });
+        assert_eq!(calls, depth - 1);
+        assert_eq!(inserts, (depth - 1) * clip_count);
+        let leaf = crate::CompositionId::new(format!("c{}", depth - 1)).expect("id");
+        assert_eq!(shown[&leaf].len(), clip_count);
+    }
+
+    let (_, problem) = binding_problem(&group_chain_project(depth, 50, 8, true));
+    assert_eq!(
+        problem,
+        BindingProblem::ClipShowsOtherSource(crate::ClipId::new("clip-7").expect("id"))
+    );
+
+    let build_fan = |children: usize| -> Project {
+        let mut project = with_data(vec![scalars("level", &source("source-a"))]);
+        let mut compositions = Vec::with_capacity(children + 1);
+        let nodes: Vec<Value> = (0..children)
+            .map(|index| {
+                json!({
+                    "id": format!("g{index}"),
+                    "op": { "type": "group", "composition": format!("leaf-{index}") }
+                })
+            })
+            .collect();
+        compositions.push(json!({ "id": "root", "output": "g0", "nodes": nodes }));
+        for index in 0..children {
+            compositions.push(json!({
+                "id": format!("leaf-{index}"),
+                "output": "clip",
+                "nodes": [{ "id": "clip", "op": { "type": "clip" } }]
+            }));
+        }
+        project["compositions"] = Value::Array(compositions);
+        project["timeline"]["tracks"][0]["clips"][0]["composition"] = json!({ "id": "root" });
+        load(&project).expect("validates")
+    };
+
+    for children in [20, 100] {
+        let project = build_fan(children);
+        let mut calls = 0_usize;
+        let _ = crate::data_places::compute_shown_by(&project, |_| calls += 1);
+        assert_eq!(calls, children);
+    }
+}

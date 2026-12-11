@@ -64,7 +64,6 @@ impl CpuKernel for Grid {
     }
 }
 
-/// Mirrors `radial-lines.wgsl`.
 struct RadialLines;
 
 struct Lines {
@@ -79,7 +78,6 @@ struct Lines {
     length_jitter: f32,
 }
 
-/// Mirrors `radial_lines_edge`.
 fn radial_lines_edge(distance: f32, across: [f32; 2]) -> f32 {
     let half = [0.5 * across[0], 0.5 * across[1]];
     let low = (half[0] - half[1]).abs();
@@ -100,7 +98,6 @@ fn radial_lines_edge(distance: f32, across: [f32; 2]) -> f32 {
     }
 }
 
-/// Mirrors `radial_lines_taper`.
 fn radial_lines_taper(beyond: f32, footprint: f32) -> f32 {
     let half = 0.5 * footprint;
     if beyond >= half {
@@ -113,7 +110,6 @@ fn radial_lines_taper(beyond: f32, footprint: f32) -> f32 {
 }
 
 impl Lines {
-    /// Mirrors `radial_line`.
     #[expect(
         clippy::cast_possible_truncation,
         clippy::cast_sign_loss,

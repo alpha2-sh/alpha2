@@ -121,6 +121,108 @@ fn a_bounded_picture_composites_as_the_picture_on_the_gpu() {
 }
 
 #[test]
+fn a_turned_bounded_picture_cutting_opaque_content_clips_and_matches_inside() {
+    let cut = IRect::new(20, 16, 60, 40);
+    let card = framed_card();
+    let gpu_pixels = {
+        let _lock = gpu_test_lock();
+        let renderer = Renderer::new(gpu());
+        let scope = renderer
+            .gpu
+            .device()
+            .push_error_scope(wgpu::ErrorFilter::Validation);
+        let texture = rgba_image_texture(&renderer, size(), &card);
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let mut graph = RenderGraph::new(size());
+        let source = graph.add_source(SourceView::from_wgpu(&view));
+        let picture = graph
+            .add_composite(vec![layer(source, identity())])
+            .expect("picture");
+        let kept = graph.add_bounded(picture, cut).expect("bounded");
+        let output = graph
+            .add_composite(vec![layer(kept, turned())])
+            .expect("composite");
+        graph.set_output(output).expect("output");
+        let out = read_rgba8(&renderer, &renderer.execute_graph(&graph).expect("draws"));
+        assert!(pollster::block_on(scope.pop()).is_none());
+        out
+    };
+    let cpu_source = CpuSource::image(Arc::new(
+        CpuImage::from_premultiplied_rgba8(size(), &card).expect("picture"),
+    ));
+    let cpu_pixels = {
+        let mut graph = RenderGraph::new(size());
+        let source = graph.add_source(SourceView::cpu(&cpu_source));
+        let picture = graph
+            .add_composite(vec![layer(source, identity())])
+            .expect("picture");
+        let kept = graph.add_bounded(picture, cut).expect("bounded");
+        let output = graph
+            .add_composite(vec![layer(kept, turned())])
+            .expect("composite");
+        graph.set_output(output).expect("output");
+        CpuRenderer::new(2)
+            .execute_graph(&graph)
+            .expect("draws")
+            .read_rgba8()
+    };
+    let unbounded_cpu = {
+        let mut graph = RenderGraph::new(size());
+        let source = graph.add_source(SourceView::cpu(&cpu_source));
+        composited(&mut graph, source, turned(), false);
+        CpuRenderer::new(2)
+            .execute_graph(&graph)
+            .expect("draws")
+            .read_rgba8()
+    };
+    assert_ne!(cpu_pixels, unbounded_cpu);
+
+    let (width, height) = (size().width as usize, size().height as usize);
+    let alpha_at = |pixels: &[u8], x: usize, y: usize| pixels[(y * width + x) * 4 + 3];
+    let uniform_neighborhood = |x: usize, y: usize, target: u8| {
+        if x == 0 || y == 0 || x + 1 >= width || y + 1 >= height {
+            return false;
+        }
+        (y - 1..=y + 1)
+            .all(|ny| (x - 1..=x + 1).all(|nx| alpha_at(&cpu_pixels, nx, ny).abs_diff(target) <= 1))
+    };
+
+    let mut interior = 0_usize;
+    let mut exterior = 0_usize;
+    let mut edge_diffs = 0_usize;
+    for y in 0..height {
+        for x in 0..width {
+            let offset = (y * width + x) * 4;
+            let got = &gpu_pixels[offset..offset + 4];
+            let expected = &cpu_pixels[offset..offset + 4];
+            if uniform_neighborhood(x, y, 204) {
+                interior += 1;
+                for channel in 0..4 {
+                    assert!(
+                        got[channel].abs_diff(expected[channel]) <= 2,
+                        "interior ({x}, {y}) channel {channel}: gpu {} vs cpu {}",
+                        got[channel],
+                        expected[channel]
+                    );
+                }
+            } else if uniform_neighborhood(x, y, 0) {
+                exterior += 1;
+                assert_eq!(
+                    got,
+                    &[0, 0, 0, 0],
+                    "exterior ({x}, {y}) must be transparent"
+                );
+            } else if got.iter().zip(expected).any(|(a, b)| a.abs_diff(*b) > 2) {
+                edge_diffs += 1;
+            }
+        }
+    }
+    assert!(interior > 200, "interior pixels: {interior}");
+    assert!(exterior > 2000, "exterior pixels: {exterior}");
+    assert!(edge_diffs > 0, "cut edge shows clamp vs bilinear ramp");
+}
+
+#[test]
 fn a_bounded_picture_composites_as_the_same_bits_on_the_cpu() {
     let source = CpuSource::image(Arc::new(
         CpuImage::from_premultiplied_rgba8(size(), &framed_card()).expect("picture"),

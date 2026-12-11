@@ -8,8 +8,9 @@ use super::{
 };
 use crate::cpu::image::PixelBox;
 use crate::cpu::kernels::{
-    builtin_hash, builtin_hash3, builtin_interval_coverage, builtin_smoothstep, builtin_unit,
-    builtin_value_noise, fract, fwidth_fine, mix, mix4, pcg, smoothstep,
+    builtin_hash, builtin_hash3, builtin_interval_coverage, builtin_premultiply,
+    builtin_smoothstep, builtin_unit, builtin_value_noise, fract, fwidth_fine, mix, mix4, pcg,
+    smoothstep,
 };
 
 /// The kernel for the built-in `id` (version 1), if this module has it.
@@ -399,6 +400,8 @@ impl CpuKernel for Halftone {
         let color = context.choice("mode") == 1;
         let ink_color = context.vec4("ink");
         let paper = context.vec4("paper");
+        let ink_premul = builtin_premultiply(ink_color);
+        let paper_premul = builtin_premultiply(paper);
         #[expect(clippy::float_cmp, reason = "the defaults draw as before")]
         let classic = color || (ink_color == [0.0, 0.0, 0.0, 1.0] && paper == [1.0; 4]);
         let size = context.size;
@@ -417,8 +420,9 @@ impl CpuKernel for Halftone {
             if !classic {
                 let radius = (1.0 - gray(rgb)).sqrt() * 0.7071;
                 let ink = 1.0 - saturate(0.5 + (from_center - radius) / width);
-                let printed = mix4(paper, ink_color, ink);
-                return output([printed[0], printed[1], printed[2]], src[3] * printed[3]);
+                let printed = mix4(paper_premul, ink_premul, ink);
+                let alpha = saturate(src[3]);
+                return printed.map(|value| saturate(value) * alpha);
             }
             let dots = if color {
                 rgb.map(|value| saturate(0.5 - (from_center - value.sqrt() * 0.7071) / width))
@@ -739,7 +743,6 @@ const fn ghost(along: f32, radius: f32, weight: f32, tint: [f32; 3]) -> Ghost {
     }
 }
 
-/// Mirrors the ghosts of lens-flare.wgsl, in its order.
 const LENS_FLARE_GHOSTS: [Ghost; 8] = [
     ghost(0.35, 0.1, 0.3, [1.0, 0.8, 0.5]),
     ghost(0.65, 0.2, 0.15, [0.6, 1.0, 0.7]),
@@ -751,7 +754,6 @@ const LENS_FLARE_GHOSTS: [Ghost; 8] = [
     ghost(2.9, 0.56, 0.06, [0.7, 0.6, 1.0]),
 ];
 
-/// Mirrors `lens_flare_ghost`.
 fn lens_flare_ghost(
     p: [f32; 2],
     axis: [f32; 2],
@@ -767,7 +769,6 @@ fn lens_flare_ghost(
     weight * (1.0 - builtin_smoothstep(radius * 0.5, radius, distance))
 }
 
-/// lens-flare.wgsl.
 struct LensFlare;
 
 impl CpuKernel for LensFlare {
@@ -817,7 +818,6 @@ impl CpuKernel for LensFlare {
     }
 }
 
-/// light-sweep.wgsl.
 struct LightSweep;
 
 impl CpuKernel for LightSweep {

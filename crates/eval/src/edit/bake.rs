@@ -325,18 +325,19 @@ fn key_times(
     window: TimeRange,
     composition: Option<&alpha2_model::Composition>,
     linear: bool,
-) -> Vec<i64> {
+    at: &str,
+) -> Result<Vec<i64>, EditError> {
     let Some(set) = project.data.iter().find(|set| set.id == binding.data) else {
-        return Vec::new();
+        return Ok(Vec::new());
     };
     let Some(samples) = set.values.samples() else {
-        return Vec::new();
+        return Ok(Vec::new());
     };
     if let Some(composition) = composition {
         match composition_reader(project, composition, binding) {
             Ok(Reader::Mapped(map)) => {
                 let window = mapped_window(project, composition, map);
-                return mapped_key_times(project, map, &samples.times, window, linear);
+                return mapped_key_times(project, map, &samples.times, window, linear, at);
             }
             Ok(Reader::Shown(clip)) => {
                 let through = DataBinding {
@@ -347,17 +348,21 @@ fn key_times(
                 let timeline = SampleContext::timeline(project, &index);
                 let reference = clip.composition.as_ref().expect("a clip showing it");
                 let start = clip.timeline_range.start();
-                return key_times(
+                let mut times: Vec<i64> = key_times(
                     project,
                     &through,
                     &timeline,
                     clip.timeline_range,
                     None,
                     linear,
-                )
+                    at,
+                )?
                 .into_iter()
                 .filter_map(|time| Some(reference.local_time(start, MediaTime(time))?.ticks()))
                 .collect();
+                times.sort_unstable();
+                times.dedup();
+                return Ok(times);
             }
             Ok(Reader::Started | Reader::Other) | Err(()) => {}
         }
@@ -371,14 +376,14 @@ fn key_times(
                 ) if &node.id == via => Some(start.ticks()),
                 _ => None,
             });
-        return start.map_or_else(Vec::new, |start| {
+        return Ok(start.map_or_else(Vec::new, |start| {
             samples
                 .times
                 .iter()
                 .map(|time| time.ticks() - start)
                 .filter(|time| *time >= 0)
                 .collect()
-        });
+        }));
     }
     let (start, end) = (window.start().ticks(), window.end().ticks());
     let mut times = vec![start];
@@ -413,7 +418,7 @@ fn key_times(
     }
     times.sort_unstable();
     times.dedup();
-    times
+    Ok(times)
 }
 
 enum Reader<'a> {
@@ -518,13 +523,21 @@ fn mapped_window(
     (0, keyed.max(shown).saturating_add(1))
 }
 
+fn too_many_keyframes(at: &str) -> EditError {
+    EditError::TooManyKeyframes {
+        of: at.to_owned(),
+        maximum: alpha2_model::MAX_KEYFRAMES,
+    }
+}
+
 fn mapped_key_times(
     project: &Project,
     map: &alpha2_model::NodeTimeMap,
     samples: &[MediaTime],
     (start, end): (i64, i64),
     linear: bool,
-) -> Vec<i64> {
+    at: &str,
+) -> Result<Vec<i64>, EditError> {
     let curve = crate::TimeCurve {
         keys: &map.keyframes,
         before: map.before,
@@ -536,34 +549,56 @@ fn mapped_key_times(
             .ticks()
     };
     let index_at = |tick: i64| samples.partition_point(|sample| sample.ticks() <= shown(tick));
-    let cuts = curve
-        .cuts(start, end, crate::retime::MAX_STRETCHES)
-        .unwrap_or_else(|| vec![start]);
-    let mut times = vec![start];
+    let Some(cuts) = curve.cuts(start, end, crate::retime::MAX_STRETCHES) else {
+        return Err(too_many_keyframes(at));
+    };
+    let mut times = Vec::new();
     for (position, &run_start) in cuts.iter().enumerate() {
         let run_end = cuts.get(position + 1).copied().unwrap_or(end).min(end);
         times.push(run_start);
-        let mut at = run_start;
-        while at < run_end {
-            let current = index_at(at);
+        if times.len() > alpha2_model::MAX_KEYFRAMES {
+            return Err(too_many_keyframes(at));
+        }
+        let mut cursor = run_start;
+        while cursor < run_end {
+            let current = index_at(cursor);
             let next =
-                crate::retime::first_reached(at + 1, run_end, |tick| index_at(tick) != current);
+                crate::retime::first_reached(cursor + 1, run_end, |tick| index_at(tick) != current);
             if next >= run_end {
                 break;
             }
             times.push(next);
-            at = next;
+            if times.len() > alpha2_model::MAX_KEYFRAMES {
+                return Err(too_many_keyframes(at));
+            }
+            cursor = next;
         }
     }
     if linear {
         let rate = project.settings.frame_rate;
-        let mut frame = rate.frame_at_or_before(MediaTime(start)).unwrap_or(0);
-        while let Some(time) = rate.frame_start(frame).filter(|time| time.ticks() < end) {
-            if curve.motion_at(time.ticks()) == Motion::Bend {
-                times.push(time.ticks());
+        let mut bent = Vec::new();
+        for (position, &run_start) in cuts.iter().enumerate() {
+            let run_end = cuts.get(position + 1).copied().unwrap_or(end).min(end);
+            let is_bent = curve.motion_at(run_start) == Motion::Bend
+                || (run_start + 1 < run_end && curve.motion_at(run_start + 1) == Motion::Bend);
+            if !is_bent {
+                continue;
             }
-            frame += 1;
+            let mut frame = rate.frame_at_or_before(MediaTime(run_start)).unwrap_or(0);
+            while let Some(time) = rate
+                .frame_start(frame)
+                .filter(|time| time.ticks() < run_end)
+            {
+                if time.ticks() >= run_start && curve.motion_at(time.ticks()) == Motion::Bend {
+                    bent.push(time.ticks());
+                    if bent.len() > alpha2_model::MAX_KEYFRAMES {
+                        return Err(too_many_keyframes(at));
+                    }
+                }
+                frame += 1;
+            }
         }
+        times.extend(bent);
         let jumps: Vec<i64> = times
             .iter()
             .map(|change| change - 1)
@@ -576,7 +611,10 @@ fn mapped_key_times(
     times.retain(|tick| (start..end).contains(tick));
     times.sort_unstable();
     times.dedup();
-    times
+    if times.len() > alpha2_model::MAX_KEYFRAMES {
+        return Err(too_many_keyframes(at));
+    }
+    Ok(times)
 }
 
 fn line_breaks(
@@ -666,7 +704,7 @@ fn bake_slot(
     } else {
         Interpolation::Hold
     };
-    let mut times = key_times(project, &binding, &context, window, composition, linear);
+    let mut times = key_times(project, &binding, &context, window, composition, linear, at)?;
     if times.is_empty() {
         times.push(window.start().ticks());
     }

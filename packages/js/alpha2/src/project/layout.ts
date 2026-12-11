@@ -50,10 +50,11 @@ import {
 import { EFFECT_BINDING_NAME } from "./effects.js";
 import {
   invalidRunStyle,
+  textFillSharesStructure,
   validAnimatorPivot,
   validFontWeight,
   validTextAnimators,
-  validTextFill,
+  validTextFillValues,
   validTextShadows,
   validTextStrokes,
   type FontSelection,
@@ -65,7 +66,7 @@ const LAYOUT_PROBLEM = {
   tooDeep: "nests nodes too deeply",
   tooManyTexts: "has more text nodes than a layout may hold",
   tooManyIsolated:
-    "has more nodes with opacity, transforms, or hidden overflow than a layout may hold",
+    "has more nodes with opacity, transforms, blend mode, clip path, or hidden overflow than a layout may hold",
   mixedContent: "has more than one of children, text, and shape",
   displayOnLeaf: "sets display on a node with text or shape content",
   containerFieldOnLeaf:
@@ -744,8 +745,13 @@ function layoutStyleIssue(
     },
   );
   if (size) return size;
-  if (present(node.fill) && !validTextFill(node.fill)) {
-    return outOfRange("fill");
+  if (present(node.fill)) {
+    if (!validTextFillValues(node.fill)) {
+      return outOfRange("fill");
+    }
+    if (!textFillSharesStructure(node.fill)) {
+      return { at: `${at}.fill`, problem: LAYOUT_PROBLEM.paintKeyframesDiffer };
+    }
   }
   const lineHeight = node.line_height;
   if (

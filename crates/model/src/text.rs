@@ -671,7 +671,7 @@ impl TextBackground {
     pub(crate) fn is_valid(&self) -> bool {
         let offset = |axis: f32| axis.abs() <= MAX_TEXT_BOX_OFFSET;
         let min_size = |side: f32| (0.0..=MAX_TEXT_BOX_MIN_SIZE).contains(&side);
-        self.color.valid(Paint::is_valid)
+        self.color.valid_paint()
             && self
                 .offset
                 .valid(|value| offset(value.x) && offset(value.y))
@@ -982,7 +982,7 @@ impl TextStyle {
             .is_none_or(|family| !family.is_empty() && family.len() <= MAX_FONT_FAMILY_BYTES)
             && self.font_size > 0.0
             && self.font_size <= max_font_size
-            && self.fill.valid(Paint::is_valid)
+            && self.fill.valid_paint()
             && LINE_HEIGHT_RANGE.contains(&self.line_height)
             && LETTER_SPACING_RANGE.contains(&self.letter_spacing)
             && FONT_WEIGHT_RANGE.contains(&self.font_weight)

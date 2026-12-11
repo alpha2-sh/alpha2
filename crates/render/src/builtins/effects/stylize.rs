@@ -39,7 +39,7 @@ pub(in crate::builtins) fn definitions() -> Vec<EffectDef> {
                      picture), 1 is a circle; between blends the two.",
                 ),
                 color("color", [0.0, 0.0, 0.0, 1.0]).describe(
-                    "Colour the outside fades toward, its alpha a strength; black darkens as \
+                    "Color the outside fades toward, its alpha a strength; black darkens as \
                      without it.",
                 ),
             ],
@@ -148,10 +148,10 @@ pub(in crate::builtins) fn definitions() -> Vec<EffectDef> {
                      the dots up in rows and columns, 45 on diagonals.",
                 ),
                 color("ink", [0.0, 0.0, 0.0, 1.0]).describe(
-                    "Colour of the dots in `mono` mode; its alpha is the dots' opacity.",
+                    "Color of the dots in `mono` mode; its alpha is the dots' opacity.",
                 ),
                 color("paper", [1.0, 1.0, 1.0, 1.0]).describe(
-                    "Colour between the dots in `mono` mode; alpha 0 leaves only the dots.",
+                    "Color between the dots in `mono` mode; alpha 0 leaves only the dots.",
                 ),
             ],
         )
@@ -516,7 +516,7 @@ pub(crate) fn glint_definition() -> EffectDef {
                 ),
                 color("color", [1.0, 1.0, 1.0, 1.0]).describe(
                     "Tint of the streaks, its alpha a strength; white keeps the picture's own \
-                     colours.",
+                     colors.",
                 ),
             ],
         )

@@ -8,7 +8,7 @@ use crate::{
     MediaKind, MediaSource, ModelError, NodeOp, Project, TrackKind, VisualProperties,
 };
 use alpha2_media::SourceId;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::sync::OnceLock;
 
 /// The clock a value's keyframes are on.
@@ -601,44 +601,8 @@ impl<'a> Places<'a> {
     }
 
     fn shown_by(&self) -> &HashMap<&'a CompositionId, Vec<&'a Clip>> {
-        self.shown_by.get_or_init(|| {
-            let clips: Vec<&Clip> = self
-                .project
-                .timeline
-                .tracks
-                .iter()
-                .flat_map(|track| &track.clips)
-                .collect();
-            let mut shown: HashMap<&CompositionId, BTreeSet<usize>> = HashMap::new();
-            for (index, clip) in clips.iter().enumerate() {
-                if let Some(composition) = &clip.composition {
-                    shown.entry(&composition.id).or_default().insert(index);
-                }
-            }
-            loop {
-                let mut grown = false;
-                for composition in &self.project.compositions {
-                    let Some(outer) = shown.get(&composition.id).cloned() else {
-                        continue;
-                    };
-                    for node in &composition.nodes {
-                        if let NodeOp::Group { composition, .. } = &node.op {
-                            let inner = shown.entry(composition).or_default();
-                            let before = inner.len();
-                            inner.extend(&outer);
-                            grown |= inner.len() > before;
-                        }
-                    }
-                }
-                if !grown {
-                    break;
-                }
-            }
-            shown
-                .into_iter()
-                .map(|(id, indices)| (id, indices.into_iter().map(|index| clips[index]).collect()))
-                .collect()
-        })
+        self.shown_by
+            .get_or_init(|| compute_shown_by(self.project, |_| {}))
     }
 
     fn check_correction(
@@ -826,4 +790,88 @@ impl FollowGraph {
         }
         (component, depth)
     }
+}
+
+pub(crate) fn compute_shown_by(
+    project: &Project,
+    mut on_extend: impl FnMut(usize),
+) -> HashMap<&CompositionId, Vec<&Clip>> {
+    let clips: Vec<&Clip> = project
+        .timeline
+        .tracks
+        .iter()
+        .flat_map(|track| &track.clips)
+        .collect();
+    let count = project.compositions.len();
+    let comp_index: HashMap<&CompositionId, usize> = project
+        .compositions
+        .iter()
+        .enumerate()
+        .map(|(index, composition)| (&composition.id, index))
+        .collect();
+    let targets: Vec<Vec<usize>> = project
+        .compositions
+        .iter()
+        .map(|composition| {
+            let mut children: Vec<usize> = composition
+                .nodes
+                .iter()
+                .filter_map(|node| match &node.op {
+                    NodeOp::Group { composition, .. } => comp_index.get(composition).copied(),
+                    _ => None,
+                })
+                .collect();
+            children.sort_unstable();
+            children.dedup();
+            children
+        })
+        .collect();
+    let mut shown: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); count];
+    let mut queue = VecDeque::new();
+    let mut queued = vec![false; count];
+    for (index, clip) in clips.iter().enumerate() {
+        if let Some(composition) = &clip.composition
+            && let Some(&target) = comp_index.get(&composition.id)
+        {
+            shown[target].insert(index);
+            if !queued[target] {
+                queued[target] = true;
+                queue.push_back(target);
+            }
+        }
+    }
+    while let Some(parent) = queue.pop_front() {
+        queued[parent] = false;
+        for &child in &targets[parent] {
+            if child == parent {
+                continue;
+            }
+            let (outer, inner) = if parent < child {
+                let (left, right) = shown.split_at_mut(child);
+                (&left[parent], &mut right[0])
+            } else {
+                let (left, right) = shown.split_at_mut(parent);
+                (&right[0], &mut left[child])
+            };
+            on_extend(outer.len());
+            let before = inner.len();
+            inner.extend(outer.iter().copied());
+            if inner.len() > before && !queued[child] {
+                queued[child] = true;
+                queue.push_back(child);
+            }
+        }
+    }
+    project
+        .compositions
+        .iter()
+        .zip(shown)
+        .filter(|(_, indices)| !indices.is_empty())
+        .map(|(composition, indices)| {
+            (
+                &composition.id,
+                indices.into_iter().map(|index| clips[index]).collect(),
+            )
+        })
+        .collect()
 }

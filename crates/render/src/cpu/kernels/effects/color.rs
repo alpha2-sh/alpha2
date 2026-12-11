@@ -542,7 +542,6 @@ impl CpuKernel for Fill {
     }
 }
 
-/// shadows-highlights.wgsl.
 struct ShadowsHighlights;
 
 impl CpuKernel for ShadowsHighlights {

@@ -341,7 +341,6 @@ impl CpuKernel for WaveWarp {
     }
 }
 
-/// `wave_warp_shape` and `wave_warp_level` in wave-warp.wgsl.
 struct WaveShape {
     wave: u32,
     half: f32,
@@ -392,7 +391,6 @@ impl WaveShape {
     }
 }
 
-/// `wave_warp_saw_integral`.
 fn saw_integral(x: f32) -> f32 {
     let g = fract(x + 0.5);
     g * g - g
@@ -768,7 +766,6 @@ impl CpuKernel for Tile {
     }
 }
 
-/// Mirrors `FRACTURE_JITTER`.
 const FRACTURE_JITTER: f32 = 0.6;
 
 #[derive(Copy, Clone)]
@@ -778,7 +775,6 @@ struct Shard {
     key: u32,
 }
 
-/// Mirrors `fracture_site`.
 fn fracture_site(neighbour: [f32; 2], cell: [f32; 2], within: [f32; 2], seed: u32) -> Shard {
     let first = builtin_hash3(
         builtin_cell(cell[0] + neighbour[0]),
@@ -796,11 +792,9 @@ fn fracture_site(neighbour: [f32; 2], cell: [f32; 2], within: [f32; 2], seed: u3
     }
 }
 
-/// fracture.wgsl.
 struct Fracture;
 
 impl Fracture {
-    /// Mirrors `fracture_shard`.
     fn shard(
         context: &KernelContext<'_>,
         uv: [f32; 2],

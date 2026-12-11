@@ -5032,7 +5032,7 @@
     },
     "LayoutNode": {
       "additionalProperties": false,
-      "description": "One box of a layout tree.\n\nA box lays its children out by flexbox (the default) or grid. It is a container with\nchildren, a leaf with text, shape or image content, and empty otherwise (a spacer or\ndecoration).\nEach box draws background, then border, then content. Boxes draw in document order;\nreversed directions and grid placement move them but do not change paint order.",
+      "description": "One box of a layout tree.\n\nA box lays its children out by flexbox (the default) or grid. It is a container with\nchildren, a leaf with text, shape or image content, and empty otherwise (a spacer or\ndecoration).\nEach box draws background, then border, then content. Boxes draw in document order;\nreversed directions and grid placement move them but do not change paint order.\nA layout tree holds at most [`MAX_LAYOUT_NODES`] nodes, [`MAX_LAYOUT_DEPTH`] deep, with at most\n[`MAX_LAYOUT_TEXTS`] text nodes and [`MAX_LAYOUT_ISOLATED`] isolated nodes (opacity, transform,\nblend mode, clip path, or hidden overflow).",
       "properties": {
         "align_content": {
           "anyOf": [
@@ -8694,7 +8694,7 @@
               "type": "null"
             }
           ],
-          "description": "How far the strokes of a fully selected character reach together, in font sizes, as After\nEffects' Stroke Width: the outermost stroke's extent, each stroke scaled in proportion; in\n`[0, MAX_TEXT_STROKE_EXTENT]`. A character without strokes is unchanged."
+          "description": "How far the strokes of a fully selected character reach together, in font sizes, as After\nEffects' Stroke Width: the outermost stroke's extent, each stroke scaled in proportion; in\n`[0, 0.5]`. A character without strokes is unchanged."
         },
         "tracking": {
           "anyOf": [
@@ -9360,7 +9360,7 @@
               "type": "integer"
             },
             "step": {
-              "description": "Units from one selected unit to the next, in `[1, MAX_NTH_STEP]`.",
+              "description": "Units from one selected unit to the next, in `[1, 4096]`.",
               "format": "uint32",
               "maximum": 4294967295,
               "minimum": 0,
@@ -9492,7 +9492,7 @@
             },
             "wiggles_per_second": {
               "default": 2.0,
-              "description": "How many new random values a second each unit moves through, in\n`[0, MAX_WIGGLES_PER_SECOND]`; 0 holds them. Default 2.",
+              "description": "How many new random values a second each unit moves through, in `[0, 100]`; 0 holds\nthem. Default 2.",
               "format": "float",
               "type": "number"
             }

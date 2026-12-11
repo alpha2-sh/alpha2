@@ -117,16 +117,22 @@ pub(crate) fn point(animation: &AnimatedPoint, at: &str) -> Checked {
 
 pub(crate) fn validate_paint(paint: &Animated<Paint>, at: &str) -> Checked {
     animated(paint, at, Paint::is_valid)?;
-    if let Animated::Keyframes { keyframes, .. } = paint {
-        let first = paint_structure(&keyframes[0]);
-        if keyframes[1..]
-            .iter()
-            .any(|keyframe| paint_structure(keyframe) != first)
-        {
-            return Err(ValueIssue::new(at, ValueProblem::PaintKeyframesDiffer));
-        }
+    if let Animated::Keyframes { keyframes, .. } = paint
+        && !paints_share_structure(keyframes)
+    {
+        return Err(ValueIssue::new(at, ValueProblem::PaintKeyframesDiffer));
     }
     Ok(())
+}
+
+pub(crate) fn paints_share_structure(keyframes: &[Keyframe<Paint>]) -> bool {
+    let Some(first) = keyframes.first() else {
+        return true;
+    };
+    let expected = paint_structure(first);
+    keyframes[1..]
+        .iter()
+        .all(|keyframe| paint_structure(keyframe) == expected)
 }
 
 /// What two paint keyframes must share to interpolate: kind, stop count, and spread.

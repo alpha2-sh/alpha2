@@ -350,10 +350,7 @@ impl TextRunStyle {
             && self
                 .letter_spacing
                 .is_none_or(|spacing| crate::LETTER_SPACING_RANGE.contains(&spacing))
-            && self
-                .fill
-                .as_ref()
-                .is_none_or(|fill| fill.valid(Paint::is_valid))
+            && self.fill.as_ref().is_none_or(crate::Styled::valid_paint)
             && self
                 .strokes
                 .as_deref()
@@ -568,7 +565,7 @@ pub enum TextSelector {
         /// What it counts: characters (the default), non-space characters, words, or lines.
         #[serde(default)]
         based_on: TextUnit,
-        /// Units from one selected unit to the next, in `[1, MAX_NTH_STEP]`.
+        /// Units from one selected unit to the next, in `[1, 4096]`.
         step: u32,
         /// The index of the first selected unit, below `step`. Default 0.
         #[serde(default)]
@@ -614,8 +611,8 @@ pub enum TextSelector {
         /// The largest selection, in `[-1, 1]`. Default 1.
         #[serde(default = "one")]
         max_amount: Animated<f32>,
-        /// How many new random values a second each unit moves through, in
-        /// `[0, MAX_WIGGLES_PER_SECOND]`; 0 holds them. Default 2.
+        /// How many new random values a second each unit moves through, in `[0, 100]`; 0 holds
+        /// them. Default 2.
         #[serde(default = "two")]
         wiggles_per_second: f32,
         /// How alike neighboring units move, in `[0, 1]`: 1 moves every unit together and 0
@@ -807,7 +804,7 @@ pub struct TextAnimatorProperties {
     pub stroke: Option<Animated<Rgba>>,
     /// How far the strokes of a fully selected character reach together, in font sizes, as After
     /// Effects' Stroke Width: the outermost stroke's extent, each stroke scaled in proportion; in
-    /// `[0, MAX_TEXT_STROKE_EXTENT]`. A character without strokes is unchanged.
+    /// `[0, 0.5]`. A character without strokes is unchanged.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stroke_width: Option<Animated<f32>>,
     /// Space added after the character, in font sizes, in `[-0.5, 1]`, as letter spacing adds

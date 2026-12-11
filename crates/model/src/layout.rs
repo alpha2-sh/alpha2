@@ -32,7 +32,8 @@ pub const MAX_LAYOUT_NODES: usize = 256;
 pub const MAX_LAYOUT_DEPTH: usize = 16;
 /// Most nodes with text in one layout tree.
 pub const MAX_LAYOUT_TEXTS: usize = 256;
-/// Most isolated nodes (with a visual field or hidden overflow) in one layout tree.
+/// Most isolated nodes (with a visual field, blend mode, clip path, or hidden overflow) in one
+/// layout tree.
 pub const MAX_LAYOUT_ISOLATED: usize = 64;
 /// Largest font size of a layout's text, as a fraction of the picture's shorter side.
 pub const MAX_LAYOUT_FONT_SIZE: f32 = 1.0;
@@ -94,6 +95,9 @@ pub struct LayoutTextStyle {
 /// decoration).
 /// Each box draws background, then border, then content. Boxes draw in document order;
 /// reversed directions and grid placement move them but do not change paint order.
+/// A layout tree holds at most [`MAX_LAYOUT_NODES`] nodes, [`MAX_LAYOUT_DEPTH`] deep, with at most
+/// [`MAX_LAYOUT_TEXTS`] text nodes and [`MAX_LAYOUT_ISOLATED`] isolated nodes (opacity, transform,
+/// blend mode, clip path, or hidden overflow).
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
@@ -610,7 +614,8 @@ pub enum LayoutProblem {
     TooDeep,
     /// More than [`MAX_LAYOUT_TEXTS`] nodes with text.
     TooManyTexts,
-    /// More than [`MAX_LAYOUT_ISOLATED`] nodes with a visual field or hidden overflow.
+    /// More than [`MAX_LAYOUT_ISOLATED`] nodes with a visual field, blend mode, clip path, or
+    /// hidden overflow.
     TooManyIsolated,
     /// A node with more than one of children, text, and shape.
     MixedContent,
@@ -694,7 +699,8 @@ impl fmt::Display for LayoutProblem {
             Self::TooDeep => "nests nodes too deeply",
             Self::TooManyTexts => "has more text nodes than a layout may hold",
             Self::TooManyIsolated => {
-                "has more nodes with opacity, transforms, or hidden overflow than a layout may hold"
+                "has more nodes with opacity, transforms, blend mode, clip path, or hidden overflow \
+                 than a layout may hold"
             }
             Self::MixedContent => "has more than one of children, text, and shape",
             Self::DisplayOnLeaf => "sets display on a node with text or shape content",
@@ -1156,12 +1162,11 @@ fn validate_style(node: &LayoutNode, at: &str, shorter_side: Option<f32>) -> Lay
             value.value().is_finite() && value.value() > 0.0 && fraction <= MAX_LAYOUT_FONT_SIZE
         })
     })?;
-    if node
-        .fill
-        .as_ref()
-        .is_some_and(|fill| !fill.valid(Paint::is_valid))
-    {
-        return out_of_range("fill");
+    if let Some(fill) = &node.fill {
+        if !fill.valid(Paint::is_valid) {
+            return out_of_range("fill");
+        }
+        validate_paint(fill.animation(), &format!("{at}.fill"))?;
     }
     if node
         .line_height

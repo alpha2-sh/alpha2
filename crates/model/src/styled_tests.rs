@@ -109,3 +109,78 @@ fn every_sides_object_with_a_mode_key_is_read_tagged() {
         .expect_err("not a sides object");
     assert!(error.to_string().contains("value"), "{error}");
 }
+
+#[test]
+fn keyed_style_paints_require_matching_structure() {
+    let solid = json!({ "type": "solid", "color": "#ff0000" });
+    let solid_other = json!({ "type": "solid", "color": "#0000ff" });
+    let linear_pad = json!({
+        "type": "linear_gradient",
+        "start": { "x": 0.0, "y": 0.0 },
+        "end": { "x": 1.0, "y": 0.0 },
+        "spread": "pad",
+        "stops": [
+            { "offset": 0.0, "color": "#ff0000" },
+            { "offset": 1.0, "color": "#0000ff" },
+        ],
+    });
+    let linear_reflect = json!({
+        "type": "linear_gradient",
+        "start": { "x": 0.0, "y": 0.0 },
+        "end": { "x": 1.0, "y": 0.0 },
+        "spread": "reflect",
+        "stops": [
+            { "offset": 0.0, "color": "#ff0000" },
+            { "offset": 1.0, "color": "#0000ff" },
+        ],
+    });
+    let linear_three = json!({
+        "type": "linear_gradient",
+        "start": { "x": 0.0, "y": 0.0 },
+        "end": { "x": 1.0, "y": 0.0 },
+        "spread": "pad",
+        "stops": [
+            { "offset": 0.0, "color": "#ff0000" },
+            { "offset": 0.5, "color": "#00ff00" },
+            { "offset": 1.0, "color": "#0000ff" },
+        ],
+    });
+
+    assert!(
+        read::<Paint>(keyed(&solid, &solid_other))
+            .expect("solid pair")
+            .valid_paint()
+    );
+    assert!(
+        read::<Paint>(keyed(&linear_pad, &linear_pad))
+            .expect("matching gradient pair")
+            .valid_paint()
+    );
+    for (label, first, second) in [
+        ("solid to gradient", &solid, &linear_pad),
+        ("different spread", &linear_pad, &linear_reflect),
+        ("different stop count", &linear_pad, &linear_three),
+    ] {
+        let mismatched = read::<Paint>(keyed(first, second)).expect(label);
+        assert!(!mismatched.valid_paint(), "{label}");
+    }
+
+    let mismatched_fill = keyed(&solid, &linear_pad);
+    let style: crate::TextStyle = serde_json::from_value(json!({
+        "fill": mismatched_fill
+    }))
+    .expect("parses");
+    assert!(!style.is_valid(1.0));
+
+    let run_style: crate::TextRunStyle = serde_json::from_value(json!({
+        "fill": mismatched_fill
+    }))
+    .expect("parses");
+    assert!(!run_style.is_valid());
+
+    let background: crate::TextBackground = serde_json::from_value(json!({
+        "color": mismatched_fill
+    }))
+    .expect("parses");
+    assert!(!background.is_valid());
+}

@@ -390,7 +390,7 @@ out does nothing.
 | `rotation_degrees` | [`Animated`](animation.md#animated)`<number> \| null` | optional |  | Turns the character about its center, clockwise degrees. |
 | `scale` | [`Animated`](animation.md#animated)`<`[`Vec2`](animation.md#vec2)`> \| null` | optional |  | Scales the character about its center; 1 is none. Each axis in `[0, 10]`. The scales of several animators multiply, and the product is at most 10 on each axis. |
 | `stroke` | [`Keyframed`](animation.md#keyframed)`<`[`Rgba`](animation.md#rgba)`> \| null` | optional |  | The color every stroke of a fully selected character takes. |
-| `stroke_width` | [`Animated`](animation.md#animated)`<number> \| null` | optional |  | How far the strokes of a fully selected character reach together, in font sizes, as After Effects' Stroke Width: the outermost stroke's extent, each stroke scaled in proportion; in `[0, MAX_TEXT_STROKE_EXTENT]`. A character without strokes is unchanged. |
+| `stroke_width` | [`Animated`](animation.md#animated)`<number> \| null` | optional |  | How far the strokes of a fully selected character reach together, in font sizes, as After Effects' Stroke Width: the outermost stroke's extent, each stroke scaled in proportion; in `[0, 0.5]`. A character without strokes is unchanged. |
 | `tracking` | [`Animated`](animation.md#animated)`<number> \| null` | optional |  | Space added after the character, in font sizes, in `[-0.5, 1]`, as letter spacing adds it. Lines are not re-broken. |
 
 ## TextSelector
@@ -441,7 +441,7 @@ Every `step`th unit from `offset`, as CSS `:nth-child(an+b)` with units counted 
 | `amount` | [`Animated`](animation.md#animated)`<number>` | default `{"mode":"constant","value":1}` |  | The selection of each selected unit, in `[0, 1]`. Default 1. |
 | `based_on` | [`TextUnit`](#textunit) | default `"characters"` |  | What it counts: characters (the default), non-space characters, words, or lines. |
 | `offset` | `integer` | default `0` | format uint32 | The index of the first selected unit, below `step`. Default 0. |
-| `step` | `integer` | required | format uint32 | Units from one selected unit to the next, in `[1, MAX_NTH_STEP]`. |
+| `step` | `integer` | required | format uint32 | Units from one selected unit to the next, in `[1, 4096]`. |
 
 ### type: "wave"
 
@@ -474,7 +474,7 @@ Effects' Wiggly selector: smooth value noise over the unit index and time, drawn
 | `seed` | `integer` | default `0` | format uint32 | Draws a different noise. Default 0. |
 | `spatial_phase` | [`Animated`](animation.md#animated)`<number>` | default `{"mode":"constant","value":0}` |  | Moves the units across the noise, in units of uncorrelated distance. Default 0. |
 | `temporal_phase` | [`Animated`](animation.md#animated)`<number>` | default `{"mode":"constant","value":0}` |  | Moves every unit along its sequence, in wiggles. Default 0. |
-| `wiggles_per_second` | `number` | default `2` |  | How many new random values a second each unit moves through, in `[0, MAX_WIGGLES_PER_SECOND]`; 0 holds them. Default 2. |
+| `wiggles_per_second` | `number` | default `2` |  | How many new random values a second each unit moves through, in `[0, 100]`; 0 holds them. Default 2. |
 
 ## RangeShape
 

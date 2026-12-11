@@ -165,10 +165,10 @@ pub(in crate::builtins) fn definitions() -> Vec<EffectDef> {
                     &["sine", "square", "triangle", "sawtooth", "noise"],
                 )
                 .describe(
-                    "Shape of the wave, as After Effects' Wave Warp offers: `square` shifts \
-                     whole half-wavelength bands one way then the other, `sawtooth` ramps and \
-                     drops back, `noise` shifts each half-wavelength band by its own random \
-                     amount. Band edges are smoothed over one pixel.",
+                    "Shape of the wave: `square` shifts whole half-wavelength bands one way then \
+                     the other, `sawtooth` ramps and drops back, `noise` shifts each \
+                     half-wavelength band by its own random amount. Band edges are smoothed over \
+                     one pixel.",
                 ),
             ],
         )

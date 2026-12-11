@@ -1710,7 +1710,7 @@
             0.0,
             1.0
           ],
-          "description": "Colour the outside fades toward, its alpha a strength; black darkens as without it.",
+          "description": "Color the outside fades toward, its alpha a strength; black darkens as without it.",
           "enumValues": [],
           "label": "Color",
           "max": null,
@@ -1792,7 +1792,7 @@
             1.0,
             1.0
           ],
-          "description": "Tint of the glow added back, its alpha a strength; white keeps the picture's own colours.",
+          "description": "Tint of the glow added back, its alpha a strength; white keeps the picture's own colors.",
           "enumValues": [],
           "label": "Color",
           "max": null,
@@ -2213,7 +2213,7 @@
             0.0,
             1.0
           ],
-          "description": "Colour of the dots in `mono` mode; its alpha is the dots' opacity.",
+          "description": "Color of the dots in `mono` mode; its alpha is the dots' opacity.",
           "enumValues": [],
           "label": "Ink",
           "max": null,
@@ -2231,7 +2231,7 @@
             1.0,
             1.0
           ],
-          "description": "Colour between the dots in `mono` mode; alpha 0 leaves only the dots.",
+          "description": "Color between the dots in `mono` mode; alpha 0 leaves only the dots.",
           "enumValues": [],
           "label": "Paper",
           "max": null,
@@ -2776,7 +2776,7 @@
             1.0,
             1.0
           ],
-          "description": "Tint of the streaks, its alpha a strength; white keeps the picture's own colours.",
+          "description": "Tint of the streaks, its alpha a strength; white keeps the picture's own colors.",
           "enumValues": [],
           "label": "Color",
           "max": null,
@@ -3393,7 +3393,7 @@
         {
           "animatable": false,
           "default": 0,
-          "description": "Shape of the wave, as After Effects' Wave Warp offers: `square` shifts whole half-wavelength bands one way then the other, `sawtooth` ramps and drops back, `noise` shifts each half-wavelength band by its own random amount. Band edges are smoothed over one pixel.",
+          "description": "Shape of the wave: `square` shifts whole half-wavelength bands one way then the other, `sawtooth` ramps and drops back, `noise` shifts each half-wavelength band by its own random amount. Band edges are smoothed over one pixel.",
           "enumValues": [
             "sine",
             "square",

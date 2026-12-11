@@ -449,8 +449,8 @@ function animatedPathIssue(
 }
 
 // Paint keyframes must share kind, stop count and gradient spread.
-function paintStructure(paint: unknown): string {
-  const record = isRecord(paint) ? paint : {};
+export function paintStructure(paint: unknown): string {
+  const record = isRecord(paint) && "type" in paint ? paint : { type: "solid" };
   const stops = Array.isArray(record.stops) ? record.stops.length : 1;
   const spread =
     record.type === "linear_gradient" || record.type === "radial_gradient"

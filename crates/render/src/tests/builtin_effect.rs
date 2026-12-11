@@ -619,6 +619,27 @@ fn halftone_prints_ink_on_paper() {
         [0, 0, 0, 0],
         "transparent paper where it is light"
     );
+
+    let transparent_white = render_builtin_effect(
+        &renderer,
+        "alpha2.effect.halftone",
+        size,
+        &pixels,
+        &EffectParams::new()
+            .with("cells", ParamValue::Float(10.0))
+            .with("angle", ParamValue::Float(0.0))
+            .with("ink", ParamValue::Color([1.0, 0.0, 0.0, 1.0]))
+            .with("paper", ParamValue::Color([1.0, 1.0, 1.0, 0.0])),
+    );
+    for chunk in transparent_white.as_chunks::<4>().0 {
+        if chunk[3] > 0 {
+            assert_eq!(
+                (chunk[1], chunk[2]),
+                (0, 0),
+                "transparent white paper must not tint dot edges: {chunk:?}"
+            );
+        }
+    }
 }
 
 #[test]

@@ -58,6 +58,7 @@ import {
   validScalarAnimation,
   validVec2,
 } from "./primitives.js";
+import { paintStructure } from "./shapes.js";
 
 /** Mirrors the `position` and `anchor` check of `TextStyle::is_valid`. */
 function textPosition(value: unknown): boolean {
@@ -647,10 +648,21 @@ function keyedStyleValue(value: unknown): boolean {
   return isRecord(value) && "mode" in value;
 }
 
-export function validTextFill(fill: unknown): boolean {
+export function validTextFillValues(fill: unknown): boolean {
   return validStyled(fill, (paint) =>
     isRecord(paint) && "type" in paint ? validPaint(paint) : validRgba(paint),
   );
+}
+
+export function textFillSharesStructure(fill: unknown): boolean {
+  const values = styledValues(fill);
+  if (values === undefined || values.length <= 1) return true;
+  const first = paintStructure(values[0]);
+  return values.every((paint) => paintStructure(paint) === first);
+}
+
+export function validTextFill(fill: unknown): boolean {
+  return validTextFillValues(fill) && textFillSharesStructure(fill);
 }
 
 /** Mirrors `valid_strokes`. */
