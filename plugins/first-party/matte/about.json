@@ -1,0 +1,7 @@
+{
+  "name": "Matte",
+  "summary": "Separates the foreground subject from the background as a soft full-range grayscale matte.",
+  "author": "alpha2",
+  "homepage": "https://github.com/alpha2-sh/alpha2/tree/main/plugins#readme",
+  "license": "MIT"
+}
