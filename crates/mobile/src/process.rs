@@ -1,7 +1,7 @@
-//! Runs processor plugins over source or timeline media, streaming derived audio to 32-bit float
-//! WAV files and derived video mattes to full-range H.264 MP4 files.
+//! Runs processor plugins over source or timeline media, writing derived WAV and matte MP4 files.
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::fmt::Write as _;
 use std::fs::{File, OpenOptions};
 use std::io::{BufWriter, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -16,34 +16,31 @@ use alpha2_engine::extract::{
     Delivery, Descriptor, ExtractorError, MaskFormat, Need, OutputSpec, PassInfo, RequestInput,
     SessionError, Step, Supplier,
 };
-#[cfg(feature = "plugins")]
 use alpha2_engine::process::ProcessRequest as EngineProcessRequest;
 use alpha2_engine::process::{
-    MediaSink, ProcessDriveError, ProcessEmit, ProcessEmitError, ProcessEmitter, ProcessSession,
-    Processor,
+    MediaSink, OutputSummary, ProcessDriveError, ProcessEmit, ProcessEmitError, ProcessEmitter,
+    ProcessSession, Processor, range_start_sample,
 };
 use alpha2_host_media::encode::{
     EncodePoll, EncodedPacket, PlaneBuffer, VideoEncodeBackend, VideoEncodeConfig, VideoEncoders,
 };
-use alpha2_host_media::partial::{OutputTarget, PartialOutput, SeekNeed, output_key};
+use alpha2_host_media::partial::{
+    ExistingOutput, OutputTarget, PartialOutput, SeekNeed, output_key,
+};
 use alpha2_host_media::probe::{ProbeError, sha256};
 use alpha2_host_media::video_stream::Submit;
 use alpha2_media::{
     BitrateMode, CancelToken, ColorMatrix, ColorMetadata, ColorPrimaries, ColorRange, DynamicRange,
     EncodeError, Orientation, PixelLayout, TransferFunction, VideoRateControl,
 };
-#[cfg(feature = "plugins")]
 use alpha2_model::{MediaFingerprint, Project};
-#[cfg(feature = "plugins")]
 use alpha2_render::CpuRenderer;
 use alpha2_time::{FrameRate, MediaTime, TICKS_PER_SECOND};
 use serde_json::{Value, json};
 
 use crate::error::Alpha2Error;
-#[cfg(feature = "plugins")]
 use crate::extract::{MediaInputs, open_supplier};
 use crate::job::Job;
-#[cfg(feature = "plugins")]
 use crate::session::Alpha2;
 use crate::session::{PauseGate, ProgressFailure};
 
@@ -89,6 +86,9 @@ pub struct ProcessRequest {
     /// Effect resource files in the app's sandbox, by resource ID; timeline frames draw them.
     #[uniffi(default)]
     pub effect_assets: HashMap<String, String>,
+    /// Replace existing regular files at output paths instead of refusing.
+    #[uniffi(default = false)]
+    pub overwrite: bool,
 }
 
 /// One progress report of a processor run.
@@ -153,13 +153,11 @@ impl ProcessHandle {
     }
 }
 
-#[cfg_attr(not(feature = "plugins"), allow(dead_code))]
 struct ProgressReporter {
     callback: Option<Arc<dyn ProcessProgress>>,
     failure: Mutex<Option<String>>,
 }
 
-#[cfg_attr(not(feature = "plugins"), allow(dead_code))]
 impl ProgressReporter {
     const fn new(callback: Option<Arc<dyn ProcessProgress>>) -> Self {
         Self {
@@ -243,13 +241,12 @@ fn wav_float_header(sample_rate: u32, channels: u16, data_bytes: u32) -> [u8; 44
     header
 }
 
-#[cfg_attr(not(feature = "plugins"), allow(dead_code))]
 pub(crate) struct FloatWavSink {
     writer: Option<BufWriter<File>>,
     partial: PartialOutput,
     sample_rate: u32,
     channels: u16,
-    first_sample: Option<i64>,
+    origin_sample: i64,
     next_sample: Option<i64>,
     frames_written: u64,
     data_bytes: u32,
@@ -257,12 +254,12 @@ pub(crate) struct FloatWavSink {
     complete: bool,
 }
 
-#[cfg_attr(not(feature = "plugins"), allow(dead_code))]
 impl FloatWavSink {
     pub(crate) fn create(
         path: impl Into<OutputTarget>,
         sample_rate: u32,
         channels: u16,
+        origin_sample: i64,
     ) -> Result<Self, EncodeError> {
         if !alpha2_model::SAMPLE_RATE_RANGE.contains(&sample_rate) {
             return Err(EncodeError::Adapter(format!(
@@ -273,6 +270,9 @@ impl FloatWavSink {
             return Err(EncodeError::Adapter(format!(
                 "unsupported channel count {channels}"
             )));
+        }
+        if origin_sample < 0 {
+            return Err(EncodeError::InvalidTimestamp);
         }
         let target = path.into();
         let partial = PartialOutput::claim(&target, SeekNeed::Required)?;
@@ -291,7 +291,7 @@ impl FloatWavSink {
             partial,
             sample_rate,
             channels,
-            first_sample: None,
+            origin_sample,
             next_sample: None,
             frames_written: 0,
             data_bytes: 0,
@@ -318,7 +318,7 @@ impl FloatWavSink {
                 "audio block sample rate or channel count changed".into(),
             ));
         }
-        if start_sample < 0 {
+        if start_sample < self.origin_sample {
             return Err(EncodeError::InvalidTimestamp);
         }
         let frame_count = frames as usize;
@@ -349,9 +349,8 @@ impl FloatWavSink {
         if frames == 0 {
             return Ok(());
         }
-        let origin = *self.first_sample.get_or_insert(start_sample);
-        let target_offset =
-            u64::try_from(start_sample - origin).map_err(|_| EncodeError::InvalidTimestamp)?;
+        let target_offset = u64::try_from(start_sample - self.origin_sample)
+            .map_err(|_| EncodeError::InvalidTimestamp)?;
         let gap_frames = target_offset.saturating_sub(self.frames_written);
         let added_frames = gap_frames
             .checked_add(u64::from(frames))
@@ -407,7 +406,7 @@ impl FloatWavSink {
         self.partial.wrote(u64::from(added_bytes))
     }
 
-    pub(crate) fn finish(
+    pub(crate) fn seal_report(
         &mut self,
         cancel: &CancelToken,
     ) -> Result<EncodedFileReport, EncodeError> {
@@ -434,13 +433,27 @@ impl FloatWavSink {
         let (bytes, sha256) = hash_file(self.partial.write_path(), cancel)
             .map_err(|error| self.partial.explain(error))?;
         debug_assert_eq!(bytes, WAV_HEADER_BYTES + u64::from(self.data_bytes));
-        self.partial.finish(cancel)?;
-        self.complete = true;
         Ok(EncodedFileReport {
             bytes,
             sha256,
             frames: self.frames_written,
         })
+    }
+
+    pub(crate) fn publish(&mut self, cancel: &CancelToken) -> Result<(), EncodeError> {
+        self.partial.finish(cancel)?;
+        self.complete = true;
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn finish(
+        &mut self,
+        cancel: &CancelToken,
+    ) -> Result<EncodedFileReport, EncodeError> {
+        let report = self.seal_report(cancel)?;
+        self.publish(cancel)?;
+        Ok(report)
     }
 
     pub(crate) fn abort(&mut self) -> Result<(), EncodeError> {
@@ -516,7 +529,6 @@ impl DrainStall {
     }
 }
 
-#[cfg_attr(not(feature = "plugins"), allow(dead_code))]
 pub(crate) struct MobileMatteSink {
     writer: Option<Mp4Writer>,
     partial: PartialOutput,
@@ -536,7 +548,6 @@ pub(crate) struct MobileMatteSink {
     complete: bool,
 }
 
-#[cfg_attr(not(feature = "plugins"), allow(dead_code))]
 impl MobileMatteSink {
     pub(crate) fn create(
         path: impl Into<OutputTarget>,
@@ -666,7 +677,11 @@ impl MobileMatteSink {
         Ok(())
     }
 
-    pub(crate) fn finish(
+    pub(crate) const fn codec_name(&self) -> &'static str {
+        self.config.codec.as_str()
+    }
+
+    pub(crate) fn seal_report(
         &mut self,
         cancel: &CancelToken,
     ) -> Result<EncodedFileReport, EncodeError> {
@@ -711,13 +726,27 @@ impl MobileMatteSink {
         Box::new(writer).finish().map_err(EncodeError::from)?;
         let (bytes, sha256) = hash_file(self.partial.write_path(), cancel)
             .map_err(|error| self.partial.explain(error))?;
-        self.partial.finish(cancel)?;
-        self.complete = true;
         Ok(EncodedFileReport {
             bytes,
             sha256,
             frames: self.frames_written,
         })
+    }
+
+    pub(crate) fn publish(&mut self, cancel: &CancelToken) -> Result<(), EncodeError> {
+        self.partial.finish(cancel)?;
+        self.complete = true;
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn finish(
+        &mut self,
+        cancel: &CancelToken,
+    ) -> Result<EncodedFileReport, EncodeError> {
+        let report = self.seal_report(cancel)?;
+        self.publish(cancel)?;
+        Ok(report)
     }
 
     pub(crate) fn abort(&mut self) -> Result<(), EncodeError> {
@@ -841,11 +870,60 @@ impl Drop for MobileMatteSink {
     }
 }
 
-#[cfg_attr(not(feature = "plugins"), allow(dead_code))]
+const fn existing_output(overwrite: bool) -> ExistingOutput {
+    if overwrite {
+        ExistingOutput::Replace
+    } else {
+        ExistingOutput::Refuse
+    }
+}
+
+fn session_finish_error(error: SessionError) -> Alpha2Error {
+    match error {
+        SessionError::EmptyOutput(_) => Alpha2Error::Failed {
+            details: None,
+            code: "EXTRACTOR_FAILED".into(),
+            reason: error.to_string(),
+        },
+        other => Alpha2Error::Failed {
+            details: None,
+            code: "INVALID_EMIT".into(),
+            reason: other.to_string(),
+        },
+    }
+}
+
+fn after_published(mut error: Alpha2Error, published: &[PathBuf]) -> Alpha2Error {
+    if published.is_empty() {
+        return error;
+    }
+    let listed = published
+        .iter()
+        .map(|path| path.display().to_string())
+        .collect::<Vec<_>>()
+        .join(", ");
+    match &mut error {
+        Alpha2Error::OutputPublishFailed { reason, .. }
+        | Alpha2Error::Failed { reason, .. }
+        | Alpha2Error::Unsupported { reason }
+        | Alpha2Error::EncodersRefused { reason, .. }
+        | Alpha2Error::GpuInitFailed { reason }
+        | Alpha2Error::ConformFailed { reason, .. }
+        | Alpha2Error::EditRefused { reason, .. } => {
+            let _ = write!(reason, "; already in place: {listed}");
+        }
+        Alpha2Error::InvalidInput { problems } => {
+            problems.push(format!("already in place: {listed}"));
+        }
+        Alpha2Error::Aborted => {}
+    }
+    error
+}
+
 enum OutputSinkState {
     Audio {
         path: PathBuf,
-        default_rate: u32,
+        range_start: MediaTime,
         sink: Option<Box<FloatWavSink>>,
         sample_rate: Option<u32>,
         channels: Option<u32>,
@@ -861,22 +939,164 @@ enum OutputSinkState {
     },
 }
 
-#[cfg_attr(not(feature = "plugins"), allow(dead_code))]
+enum SealedSink {
+    Audio {
+        path: PathBuf,
+        sink: Box<FloatWavSink>,
+        report: EncodedFileReport,
+        sample_rate: u32,
+        channels: u32,
+    },
+    VideoMatte {
+        path: PathBuf,
+        sink: Box<MobileMatteSink>,
+        report: EncodedFileReport,
+        width: u32,
+        height: u32,
+    },
+}
+
+impl SealedSink {
+    fn path(&self) -> &Path {
+        match self {
+            Self::Audio { path, .. } | Self::VideoMatte { path, .. } => path,
+        }
+    }
+
+    fn abort(&mut self) {
+        match self {
+            Self::Audio { sink, .. } => {
+                let _ = sink.abort();
+            }
+            Self::VideoMatte { sink, .. } => {
+                let _ = sink.abort();
+            }
+        }
+    }
+
+    fn publish(mut self, cancel: &CancelToken) -> Result<Value, Alpha2Error> {
+        match &mut self {
+            Self::Audio {
+                path,
+                sink,
+                report,
+                sample_rate,
+                channels,
+            } => {
+                sink.publish(cancel).map_err(Alpha2Error::from)?;
+                Ok(json!({
+                    "kind": "audio",
+                    "path": path.to_string_lossy(),
+                    "sha256": report.sha256,
+                    "bytes": report.bytes,
+                    "sampleRate": *sample_rate,
+                    "channels": *channels,
+                    "frames": report.frames,
+                }))
+            }
+            Self::VideoMatte {
+                path,
+                sink,
+                report,
+                width,
+                height,
+            } => {
+                sink.publish(cancel).map_err(Alpha2Error::from)?;
+                Ok(json!({
+                    "kind": "video_matte",
+                    "path": path.to_string_lossy(),
+                    "sha256": report.sha256,
+                    "bytes": report.bytes,
+                    "codec": sink.codec_name(),
+                    "width": *width,
+                    "height": *height,
+                    "frames": report.frames,
+                }))
+            }
+        }
+    }
+}
+
+struct SealedSinks<'a> {
+    sealed: Vec<(String, SealedSink)>,
+    cancel: &'a CancelToken,
+}
+
+impl SealedSinks<'_> {
+    fn abort_all(&mut self) {
+        for (_, sink) in &mut self.sealed {
+            sink.abort();
+        }
+        self.sealed.clear();
+    }
+
+    fn publish_all(
+        mut self,
+        summaries: &BTreeMap<String, OutputSummary>,
+    ) -> Result<serde_json::Map<String, Value>, Alpha2Error> {
+        if self.cancel.is_cancelled() {
+            self.abort_all();
+            return Err(Alpha2Error::Aborted);
+        }
+        let mut results = serde_json::Map::new();
+        let mut published = Vec::new();
+        let mut pending = std::mem::take(&mut self.sealed).into_iter();
+        while let Some((name, sink)) = pending.next() {
+            let path = sink.path().to_path_buf();
+            match sink.publish(self.cancel) {
+                Ok(entry) => {
+                    published.push(path);
+                    results.insert(name, entry);
+                }
+                Err(error) => {
+                    for (_, mut leftover) in pending {
+                        leftover.abort();
+                    }
+                    return Err(after_published(error, &published));
+                }
+            }
+        }
+        if results.len() != summaries.len() {
+            return Err(Alpha2Error::Failed {
+                details: None,
+                code: "INTERNAL".into(),
+                reason: "published outputs did not match session summary".into(),
+            });
+        }
+        Ok(results)
+    }
+}
+
+fn abort_state(state: &mut OutputSinkState) {
+    match state {
+        OutputSinkState::Audio { sink, .. } => {
+            if let Some(mut sink) = sink.take() {
+                let _ = sink.abort();
+            }
+        }
+        OutputSinkState::VideoMatte { sink, .. } => {
+            if let Some(mut sink) = sink.take() {
+                let _ = sink.abort();
+            }
+        }
+    }
+}
+
 struct MobileMediaSinks<'a> {
     outputs: BTreeMap<String, OutputSinkState>,
+    existing: ExistingOutput,
     video_encoders: Option<Arc<dyn VideoEncoders>>,
     cancel: &'a CancelToken,
     last_error: Option<Alpha2Error>,
 }
 
-#[cfg_attr(not(feature = "plugins"), allow(dead_code))]
 impl<'a> MobileMediaSinks<'a> {
     fn new(
         descriptor: &Descriptor,
         requested: &BTreeMap<String, PathBuf>,
-        default_sample_rate: u32,
         frame_rate: FrameRate,
-        range_start: i64,
+        range_start: MediaTime,
+        existing: ExistingOutput,
         video_encoders: Option<Arc<dyn VideoEncoders>>,
         cancel: &'a CancelToken,
     ) -> Result<Self, Alpha2Error> {
@@ -888,9 +1108,9 @@ impl<'a> MobileMediaSinks<'a> {
                 .find(|output| output.name() == name)
                 .ok_or_else(|| Alpha2Error::invalid(format!("undeclared output {name}")))?;
             let state = match spec {
-                OutputSpec::Audio { sample_rate, .. } => OutputSinkState::Audio {
+                OutputSpec::Audio { .. } => OutputSinkState::Audio {
                     path: path.clone(),
-                    default_rate: sample_rate.unwrap_or(default_sample_rate),
+                    range_start,
                     sink: None,
                     sample_rate: None,
                     channels: None,
@@ -898,7 +1118,7 @@ impl<'a> MobileMediaSinks<'a> {
                 OutputSpec::VideoMatte { .. } => OutputSinkState::VideoMatte {
                     path: path.clone(),
                     frame_rate,
-                    range_start,
+                    range_start: range_start.ticks(),
                     origin_ticks: None,
                     sink: None,
                     width: None,
@@ -914,6 +1134,7 @@ impl<'a> MobileMediaSinks<'a> {
         }
         Ok(Self {
             outputs,
+            existing,
             video_encoders,
             cancel,
             last_error: None,
@@ -930,111 +1151,72 @@ impl<'a> MobileMediaSinks<'a> {
 
     fn abort_all(&mut self) {
         for state in self.outputs.values_mut() {
-            match state {
-                OutputSinkState::Audio { sink, .. } => {
-                    if let Some(mut sink) = sink.take() {
-                        let _ = sink.abort();
-                    }
-                }
-                OutputSinkState::VideoMatte { sink, .. } => {
-                    if let Some(mut sink) = sink.take() {
-                        let _ = sink.abort();
-                    }
-                }
-            }
+            abort_state(state);
         }
     }
 
-    fn finish_all(mut self) -> Result<serde_json::Map<String, Value>, Alpha2Error> {
-        let mut results = serde_json::Map::new();
+    fn seal_all(mut self) -> Result<SealedSinks<'a>, Alpha2Error> {
+        let mut sealed = Vec::new();
         let outputs = std::mem::take(&mut self.outputs);
         let mut remaining = outputs.into_iter();
         while let Some((name, state)) = remaining.next() {
             let outcome = match state {
                 OutputSinkState::Audio {
                     path,
-                    default_rate,
-                    sink,
-                    sample_rate,
-                    channels,
-                } => {
-                    let rate = sample_rate.unwrap_or(default_rate);
-                    let ch = channels.unwrap_or(1);
-                    let mut sink = match sink {
-                        Some(sink) => *sink,
-                        None => FloatWavSink::create(
-                            OutputTarget::replacing(&path),
-                            rate,
-                            u16::try_from(ch).unwrap_or(1),
-                        )
-                        .map_err(Alpha2Error::from)?,
-                    };
-                    sink.finish(self.cancel)
-                        .map_err(Alpha2Error::from)
-                        .map(|report| {
-                            json!({
-                                "kind": "audio",
-                                "path": path.to_string_lossy(),
-                                "sha256": report.sha256,
-                                "bytes": report.bytes,
-                                "sampleRate": rate,
-                                "channels": ch,
-                                "frames": report.frames,
-                            })
+                    sink: Some(mut sink),
+                    sample_rate: Some(sample_rate),
+                    channels: Some(channels),
+                    ..
+                } => sink
+                    .seal_report(self.cancel)
+                    .map_err(Alpha2Error::from)
+                    .map(|report| {
+                        Some(SealedSink::Audio {
+                            path,
+                            sink,
+                            report,
+                            sample_rate,
+                            channels,
                         })
-                }
+                    }),
                 OutputSinkState::VideoMatte {
                     path,
-                    sink,
-                    width,
-                    height,
+                    sink: Some(mut sink),
+                    width: Some(width),
+                    height: Some(height),
                     ..
-                } => match (sink, width, height) {
-                    (Some(mut sink), Some(width), Some(height)) => sink
-                        .finish(self.cancel)
-                        .map_err(Alpha2Error::from)
-                        .map(|report| {
-                            json!({
-                                "kind": "video_matte",
-                                "path": path.to_string_lossy(),
-                                "sha256": report.sha256,
-                                "bytes": report.bytes,
-                                "width": width,
-                                "height": height,
-                                "frames": report.frames,
-                            })
-                        }),
-                    _ => Err(Alpha2Error::Failed {
-                        details: None,
-                        code: "EXTRACTOR_FAILED".into(),
-                        reason: format!("processor emitted no frames for output {name}"),
+                } => sink
+                    .seal_report(self.cancel)
+                    .map_err(Alpha2Error::from)
+                    .map(|report| {
+                        Some(SealedSink::VideoMatte {
+                            path,
+                            sink,
+                            report,
+                            width,
+                            height,
+                        })
                     }),
-                },
+                OutputSinkState::Audio { .. } | OutputSinkState::VideoMatte { .. } => Ok(None),
             };
             match outcome {
-                Ok(entry) => {
-                    results.insert(name, entry);
-                }
+                Ok(Some(entry)) => sealed.push((name, entry)),
+                Ok(None) => {}
                 Err(error) => {
+                    for (_, mut entry) in sealed {
+                        entry.abort();
+                    }
                     for (_, mut leftover) in remaining {
-                        match &mut leftover {
-                            OutputSinkState::Audio { sink, .. } => {
-                                if let Some(mut sink) = sink.take() {
-                                    let _ = sink.abort();
-                                }
-                            }
-                            OutputSinkState::VideoMatte { sink, .. } => {
-                                if let Some(mut sink) = sink.take() {
-                                    let _ = sink.abort();
-                                }
-                            }
-                        }
+                        abort_state(&mut leftover);
                     }
                     return Err(error);
                 }
             }
         }
-        Ok(results)
+        Ok(SealedSinks {
+            sealed,
+            cancel: self.cancel,
+        })
     }
 }
 
@@ -1050,6 +1232,7 @@ impl MediaSink for MobileMediaSinks<'_> {
     ) -> Result<(), String> {
         let Self {
             outputs,
+            existing,
             cancel,
             last_error,
             ..
@@ -1061,10 +1244,10 @@ impl MediaSink for MobileMediaSinks<'_> {
         };
         let Some(OutputSinkState::Audio {
             path,
+            range_start,
             sink,
             sample_rate,
             channels: stored_channels,
-            ..
         }) = outputs.get_mut(output)
         else {
             return Err(format!("unknown audio output {output}"));
@@ -1074,11 +1257,20 @@ impl MediaSink for MobileMediaSinks<'_> {
                 "unsupported channel count {channels}"
             )))
         })?;
-        let wav_sink = if let Some(existing) = sink {
-            existing
+        let wav_sink = if let Some(existing_sink) = sink {
+            existing_sink
         } else {
-            let created = FloatWavSink::create(OutputTarget::replacing(&*path), rate, ch_u16)
-                .map_err(|error| stash(Alpha2Error::from(error)))?;
+            let origin = range_start_sample(*range_start, rate);
+            let created = FloatWavSink::create(
+                OutputTarget {
+                    path: path.clone(),
+                    existing: *existing,
+                },
+                rate,
+                ch_u16,
+                origin,
+            )
+            .map_err(|error| stash(Alpha2Error::from(error)))?;
             *sample_rate = Some(rate);
             *stored_channels = Some(channels);
             sink.insert(Box::new(created))
@@ -1099,6 +1291,7 @@ impl MediaSink for MobileMediaSinks<'_> {
     ) -> Result<(), String> {
         let Self {
             outputs,
+            existing,
             video_encoders,
             cancel,
             last_error,
@@ -1120,8 +1313,8 @@ impl MediaSink for MobileMediaSinks<'_> {
         else {
             return Err(format!("unknown video_matte output {output}"));
         };
-        let matte_sink = if let Some(existing) = sink {
-            existing
+        let matte_sink = if let Some(existing_sink) = sink {
+            existing_sink
         } else {
             let Some(encoders) = video_encoders.as_deref() else {
                 return Err(stash(Alpha2Error::Unsupported {
@@ -1129,7 +1322,10 @@ impl MediaSink for MobileMediaSinks<'_> {
                 }));
             };
             let created = MobileMatteSink::create(
-                OutputTarget::replacing(&*path),
+                OutputTarget {
+                    path: path.clone(),
+                    existing: *existing,
+                },
                 width,
                 height,
                 *frame_rate,
@@ -1148,7 +1344,6 @@ impl MediaSink for MobileMediaSinks<'_> {
     }
 }
 
-#[cfg_attr(not(feature = "plugins"), allow(dead_code))]
 #[derive(Debug)]
 struct ProcessRunJson {
     processor: Option<String>,
@@ -1157,7 +1352,6 @@ struct ProcessRunJson {
     input: RequestInput,
 }
 
-#[cfg_attr(not(feature = "plugins"), allow(dead_code))]
 impl ProcessRunJson {
     fn parse(text: &str) -> Result<Self, Alpha2Error> {
         let value: Value = serde_json::from_str(text)
@@ -1210,7 +1404,6 @@ impl ProcessRunJson {
     }
 }
 
-#[cfg_attr(not(feature = "plugins"), allow(dead_code))]
 fn validate_outputs(
     outputs: &HashMap<String, String>,
 ) -> Result<BTreeMap<String, PathBuf>, Alpha2Error> {
@@ -1241,7 +1434,59 @@ fn validate_outputs(
     Ok(resolved)
 }
 
-#[cfg_attr(not(feature = "plugins"), allow(dead_code))]
+fn sorted_entries(map: &HashMap<String, String>) -> Vec<(&String, &String)> {
+    let mut entries: Vec<_> = map.iter().collect();
+    entries.sort_by(|a, b| a.0.cmp(b.0));
+    entries
+}
+
+fn refuse_input_outputs(
+    outputs: &BTreeMap<String, PathBuf>,
+    assets: &HashMap<String, String>,
+    effect_assets: &HashMap<String, String>,
+    supplied: &BTreeMap<String, PathBuf>,
+) -> Result<(), Alpha2Error> {
+    let mut inputs: Vec<(String, &Path)> = Vec::new();
+    for (id, path) in sorted_entries(assets) {
+        inputs.push((format!("the asset {id:?}"), Path::new(path)));
+    }
+    for (id, path) in sorted_entries(effect_assets) {
+        inputs.push((format!("the effect asset {id:?}"), Path::new(path)));
+    }
+    for (slot, path) in supplied {
+        inputs.push((format!("the supplied resource {slot:?}"), path.as_path()));
+    }
+    for output in outputs.values() {
+        if std::fs::symlink_metadata(output).is_err() {
+            continue;
+        }
+        let output_canonical = std::fs::canonicalize(output).ok();
+        for (name, input) in &inputs {
+            if alpha2_os::same_file_at(output, input).map_err(|error| Alpha2Error::Failed {
+                details: None,
+                code: "IO_ERROR".into(),
+                reason: error.to_string(),
+            })? {
+                return Err(Alpha2Error::invalid(format!(
+                    "the output {} is {name}: write it elsewhere",
+                    output.display()
+                )));
+            }
+            if input.is_dir()
+                && let (Some(out_path), Ok(dir_path)) =
+                    (output_canonical.as_ref(), std::fs::canonicalize(input))
+                && out_path.starts_with(&dir_path)
+            {
+                return Err(Alpha2Error::invalid(format!(
+                    "the output {} lies inside {name}: write it elsewhere",
+                    output.display()
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
 fn emit_into(
     session: &mut ProcessSession,
     emits: &[ProcessEmit],
@@ -1264,7 +1509,6 @@ fn emit_into(
     })
 }
 
-#[cfg_attr(not(feature = "plugins"), allow(dead_code))]
 fn processor_error(error: ExtractorError) -> Alpha2Error {
     if error.code == Some("CANCELLED") {
         return Alpha2Error::Aborted;
@@ -1278,7 +1522,6 @@ fn processor_error(error: ExtractorError) -> Alpha2Error {
     }
 }
 
-#[cfg_attr(not(feature = "plugins"), allow(dead_code))]
 fn run_processor(
     mut session: ProcessSession,
     supplier: &mut dyn Supplier,
@@ -1287,7 +1530,7 @@ fn run_processor(
     progress: &ProgressReporter,
     gate: &PauseGate,
     cancel: &CancelToken,
-) -> Result<(), Alpha2Error> {
+) -> Result<ProcessSession, Alpha2Error> {
     let internal = |error: SessionError| Alpha2Error::Failed {
         details: None,
         code: "INTERNAL".into(),
@@ -1378,19 +1621,9 @@ fn run_processor(
         processor.discard();
         return Err(error);
     }
-    if let Err(error) = session.finish() {
-        processor.discard();
-        return Err(Alpha2Error::Failed {
-            details: None,
-            code: "INVALID_EMIT".into(),
-            reason: error.to_string(),
-        });
-    }
-    progress.report(&session, cancel);
-    Ok(())
+    Ok(session)
 }
 
-#[cfg(feature = "plugins")]
 struct ProcessExecution<'a> {
     session: &'a Alpha2,
     request: &'a ProcessRequest,
@@ -1403,7 +1636,38 @@ struct ProcessExecution<'a> {
     cancel: &'a CancelToken,
 }
 
-#[cfg(feature = "plugins")]
+fn finish_process_run(
+    mut session: ProcessSession,
+    sinks: MobileMediaSinks<'_>,
+    loaded: &mut alpha2_host_plugins::PluginProcessor,
+    reporter: &ProgressReporter,
+    cancel: &CancelToken,
+) -> Result<serde_json::Map<String, Value>, Alpha2Error> {
+    let mut sealed = match sinks.seal_all() {
+        Ok(sealed) => sealed,
+        Err(error) => {
+            loaded.discard();
+            return Err(error);
+        }
+    };
+    let summaries = match session.finish() {
+        Ok(summaries) => summaries,
+        Err(error) => {
+            loaded.discard();
+            sealed.abort_all();
+            return Err(session_finish_error(error));
+        }
+    };
+    reporter.report(&session, cancel);
+    match sealed.publish_all(&summaries) {
+        Ok(entries) => Ok(entries),
+        Err(error) => {
+            loaded.discard();
+            Err(error)
+        }
+    }
+}
+
 fn execute_process_plugin(exec: ProcessExecution<'_>) -> Result<String, Alpha2Error> {
     use alpha2_host_plugins::{LoadRequest, load_processor};
 
@@ -1466,13 +1730,13 @@ fn execute_process_plugin(exec: ProcessExecution<'_>) -> Result<String, Alpha2Er
     let mut sinks = MobileMediaSinks::new(
         &descriptor,
         outputs,
-        project.settings.sample_rate,
         frame_rate,
-        run.input.range.start().ticks(),
+        run.input.range.start(),
+        existing_output(request.overwrite),
         session.video_encoders(),
         cancel,
     )?;
-    if let Err(error) = run_processor(
+    let process_session = match run_processor(
         process_session,
         &mut supplier,
         &mut loaded,
@@ -1481,17 +1745,14 @@ fn execute_process_plugin(exec: ProcessExecution<'_>) -> Result<String, Alpha2Er
         gate,
         cancel,
     ) {
-        loaded.discard();
-        sinks.abort_all();
-        return Err(error);
-    }
-    let output_entries = match sinks.finish_all() {
-        Ok(entries) => entries,
+        Ok(session) => session,
         Err(error) => {
             loaded.discard();
+            sinks.abort_all();
             return Err(error);
         }
     };
+    let output_entries = finish_process_run(process_session, sinks, &mut loaded, reporter, cancel)?;
     Ok(process_outcome_json(
         &descriptor,
         &run.params,
@@ -1501,7 +1762,6 @@ fn execute_process_plugin(exec: ProcessExecution<'_>) -> Result<String, Alpha2Er
     ))
 }
 
-#[cfg(feature = "plugins")]
 fn process_outcome_json(
     descriptor: &Descriptor,
     params: &serde_json::Map<String, Value>,
@@ -1514,12 +1774,7 @@ fn process_outcome_json(
         "version": descriptor.version,
         "params": params,
         "input": made_from,
-        "plugin": {
-            "version": plugin_made_by.version,
-            "manifestSha256": plugin_made_by.manifest_sha256,
-            "artifactSha256": plugin_made_by.artifact_sha256,
-            "supplied": plugin_made_by.supplied,
-        },
+        "plugin": plugin_made_by,
     });
     json!({
         "outputs": output_entries,
@@ -1528,16 +1783,20 @@ fn process_outcome_json(
     .to_string()
 }
 
-#[cfg(feature = "plugins")]
 #[uniffi::export]
 impl Alpha2 {
-    /// Starts processor `plugin` over `request` on a library thread, streaming derived audio to
-    /// 32-bit float WAV and video mattes to full-range H.264 MP4 files under `request.outputs`.
+    /// Starts processor `plugin` over `request` on a library thread, writing derived audio to
+    /// 32-bit float WAV and video mattes to full-range MP4 files under `request.outputs`.
+    ///
+    /// Each `video_matte` output entry reports the codec used (`"h264"` on mobile); other hosts
+    /// may write a different codec. Outputs publish only after every requested output finishes,
+    /// and existing destinations fail unless `request.overwrite` is `true`.
     ///
     /// # Errors
-    /// [`Alpha2Error::InvalidInput`] for an invalid project, request, or output path;
-    /// `PLUGIN_LOAD_FAILED` when `plugin` is not a processor. Everything later, including
-    /// `PLUGIN_*` and sink errors, is the handle's [`ProcessHandle::outcome`] result.
+    /// [`Alpha2Error::InvalidInput`] for an invalid project, request, or output path (including
+    /// an output matching an input or supplied resource); `PLUGIN_LOAD_FAILED` when `plugin` is
+    /// not a processor. Everything later, including `PLUGIN_*`, `EXTRACTOR_FAILED`, `IO_ERROR`,
+    /// and sink errors, is the handle's [`ProcessHandle::outcome`] result.
     pub fn process_plugin(
         self: Arc<Self>,
         request: ProcessRequest,
@@ -1561,6 +1820,12 @@ impl Alpha2 {
             return Err(Alpha2Error::InvalidInput { problems });
         }
         let outputs = validate_outputs(&request.outputs)?;
+        refuse_input_outputs(
+            &outputs,
+            &request.assets,
+            &request.effect_assets,
+            plugin.supplied(),
+        )?;
         let run = ProcessRunJson::parse(&request.request_json)?;
         let made_from: Option<MediaFingerprint> = request
             .made_from_json
@@ -1646,7 +1911,7 @@ pub(crate) mod tests {
         let path = dir.join("out.wav");
         let cancel = CancelToken::default();
         let mut sink =
-            FloatWavSink::create(OutputTarget::replacing(&path), 48_000, 2).expect("create");
+            FloatWavSink::create(OutputTarget::replacing(&path), 48_000, 2, 100).expect("create");
         sink.write_block(100, 2, 48_000, 2, &[0.25, 0.5, -0.25, -0.5], &cancel)
             .expect("first block");
         sink.write_block(105, 1, 48_000, 2, &[0.75, -0.75], &cancel)
@@ -1675,10 +1940,14 @@ pub(crate) mod tests {
         let path = dir.join("refused.wav");
         let cancel = CancelToken::default();
         let mut sink =
-            FloatWavSink::create(OutputTarget::replacing(&path), 48_000, 1).expect("create");
+            FloatWavSink::create(OutputTarget::replacing(&path), 48_000, 1, 10).expect("create");
         sink.write_block(10, 4, 48_000, 1, &[0.1, 0.2, 0.3, 0.4], &cancel)
             .expect("initial");
 
+        assert!(matches!(
+            sink.write_block(9, 1, 48_000, 1, &[0.5], &cancel),
+            Err(EncodeError::InvalidTimestamp)
+        ));
         assert!(matches!(
             sink.write_block(13, 1, 48_000, 1, &[0.5], &cancel),
             Err(EncodeError::InvalidTimestamp)
@@ -1715,26 +1984,34 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn float_wav_sink_discards_partial_on_cancel_and_writes_empty_wav_on_zero_blocks() {
-        let dir = scratch_dir("wav-empty-cancel");
-        let empty_path = dir.join("empty.wav");
+    fn float_wav_sink_discards_partial_on_cancel_and_pads_from_range_start() {
+        let dir = scratch_dir("wav-origin-cancel");
+        let padded_path = dir.join("padded.wav");
         let cancel = CancelToken::default();
-        let mut empty =
-            FloatWavSink::create(OutputTarget::replacing(&empty_path), 48_000, 1).expect("create");
-        let report = empty.finish(&cancel).expect("finish empty");
-        assert_eq!(report.frames, 0);
-        assert_eq!(report.bytes, 44);
-        assert_eq!(report.sha256, sha256(&empty_path, &cancel).expect("hash"));
+        let mut padded = FloatWavSink::create(OutputTarget::from(&padded_path), 48_000, 1, 48_000)
+            .expect("create");
+        padded
+            .write_block(48_480, 4, 48_000, 1, &[0.25, 0.5, 0.75, 1.0], &cancel)
+            .expect("write offset block");
+        let report = padded.finish(&cancel).expect("finish");
+        assert_eq!(report.frames, 484);
+        assert_eq!(report.bytes, 44 + 484 * 4);
+        let (_, channels, rate, samples) = read_wav_f32(&padded_path);
+        assert_eq!(channels, 1);
+        assert_eq!(rate, 48_000);
+        assert_eq!(samples.len(), 484);
+        assert!(samples[..480].iter().all(|&sample| sample == 0.0));
+        assert_eq!(&samples[480..], &[0.25, 0.5, 0.75, 1.0]);
 
         let cancelled_path = dir.join("cancelled.wav");
         let cancelled_token = CancelToken::default();
-        let mut sink = FloatWavSink::create(OutputTarget::replacing(&cancelled_path), 48_000, 1)
+        let mut sink = FloatWavSink::create(OutputTarget::replacing(&cancelled_path), 48_000, 1, 0)
             .expect("create");
         sink.write_block(0, 2, 48_000, 1, &[0.1, 0.2], &cancelled_token)
             .expect("write");
         cancelled_token.cancel();
         assert!(matches!(
-            sink.finish(&cancelled_token),
+            sink.seal_report(&cancelled_token),
             Err(EncodeError::Cancelled)
         ));
         assert!(!cancelled_path.exists());
@@ -1979,5 +2256,510 @@ pub(crate) mod tests {
             ]))
             .is_err()
         );
+    }
+
+    fn two_audio_descriptor() -> Descriptor {
+        serde_json::from_value(json!({
+            "id": "com.example.stems",
+            "version": 1,
+            "input": {
+                "media": "audio",
+                "from": ["timeline"],
+                "format": "f32",
+                "sample_rate": 48_000,
+                "channels": "source",
+                "block_frames": 480
+            },
+            "outputs": [
+                {
+                    "name": "a",
+                    "kind": "audio",
+                    "format": "f32",
+                    "sample_rate": 48_000,
+                    "channels": "source"
+                },
+                {
+                    "name": "b",
+                    "kind": "audio",
+                    "format": "f32",
+                    "sample_rate": 48_000,
+                    "channels": "source"
+                }
+            ]
+        }))
+        .expect("descriptor")
+    }
+
+    fn partial_files(dir: &Path) -> Vec<PathBuf> {
+        std::fs::read_dir(dir)
+            .expect("read_dir")
+            .filter_map(Result::ok)
+            .map(|entry| entry.path())
+            .filter(|path| {
+                let name = path
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .unwrap_or("");
+                name != "a.wav" && name != "b.wav"
+            })
+            .collect()
+    }
+
+    #[test]
+    fn second_sink_seal_failure_leaves_neither_file_and_keeps_existing_first() {
+        let dir = scratch_dir("seal-fail");
+        let first = dir.join("a.wav");
+        let second = dir.join("b.wav");
+        std::fs::write(&first, b"keep-first").expect("pre-existing first");
+        let cancel = CancelToken::default();
+        let outputs = BTreeMap::from([
+            ("a".to_owned(), first.clone()),
+            ("b".to_owned(), second.clone()),
+        ]);
+        let mut sinks = MobileMediaSinks::new(
+            &two_audio_descriptor(),
+            &outputs,
+            FrameRate::new(30, 1).expect("fps"),
+            MediaTime(0),
+            ExistingOutput::Replace,
+            None,
+            &cancel,
+        )
+        .expect("sinks");
+
+        sinks
+            .audio_block("a", 0, 16, 48_000, 1, &[0.25; 16])
+            .expect("write a");
+        let a_partials = partial_files(&dir);
+        assert_eq!(a_partials.len(), 1);
+        sinks
+            .audio_block("b", 0, 16, 48_000, 1, &[0.5; 16])
+            .expect("write b");
+
+        let b_partials: Vec<PathBuf> = partial_files(&dir)
+            .into_iter()
+            .filter(|path| !a_partials.contains(path))
+            .collect();
+        assert_eq!(b_partials.len(), 1);
+        std::fs::remove_file(&b_partials[0]).expect("remove b partial");
+
+        let err = sinks
+            .seal_all()
+            .err()
+            .expect("second sink failing during seal must fail");
+        assert_ne!(err.code(), "CANCELLED");
+        assert_eq!(std::fs::read(&first).expect("first"), b"keep-first");
+        assert!(!second.exists());
+        assert_eq!(partial_files(&dir).len(), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cancel_before_publish_leaves_neither_file_and_keeps_existing_first() {
+        let dir = scratch_dir("cancel-between");
+        let first = dir.join("a.wav");
+        let second = dir.join("b.wav");
+        std::fs::write(&first, b"keep-first").expect("pre-existing first");
+        let cancel = CancelToken::default();
+        let outputs = BTreeMap::from([
+            ("a".to_owned(), first.clone()),
+            ("b".to_owned(), second.clone()),
+        ]);
+        let mut sinks = MobileMediaSinks::new(
+            &two_audio_descriptor(),
+            &outputs,
+            FrameRate::new(30, 1).expect("fps"),
+            MediaTime(0),
+            ExistingOutput::Replace,
+            None,
+            &cancel,
+        )
+        .expect("sinks");
+
+        sinks
+            .audio_block("a", 0, 16, 48_000, 1, &[0.25; 16])
+            .expect("write a");
+        sinks
+            .audio_block("b", 0, 16, 48_000, 1, &[0.5; 16])
+            .expect("write b");
+
+        let sealed = sinks.seal_all().expect("seal both");
+        assert_eq!(std::fs::read(&first).expect("first"), b"keep-first");
+        assert!(!second.exists());
+
+        cancel.cancel();
+        let summaries = BTreeMap::from([
+            (
+                "a".to_owned(),
+                OutputSummary::Audio {
+                    sample_rate: 48_000,
+                    channels: 1,
+                    frames: 16,
+                    range_start_sample: 0,
+                },
+            ),
+            (
+                "b".to_owned(),
+                OutputSummary::Audio {
+                    sample_rate: 48_000,
+                    channels: 1,
+                    frames: 16,
+                    range_start_sample: 0,
+                },
+            ),
+        ]);
+        let err = sealed
+            .publish_all(&summaries)
+            .expect_err("cancel before publish must fail");
+        assert_eq!(err.code(), "CANCELLED");
+        assert_eq!(std::fs::read(&first).expect("first"), b"keep-first");
+        assert!(!second.exists());
+        assert_eq!(partial_files(&dir).len(), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rename_failure_reports_outputs_already_in_place() {
+        let dir = scratch_dir("rename-fail");
+        let first = dir.join("a.wav");
+        let second = dir.join("b.wav");
+        let cancel = CancelToken::default();
+        let outputs = BTreeMap::from([
+            ("a".to_owned(), first.clone()),
+            ("b".to_owned(), second.clone()),
+        ]);
+        let mut sinks = MobileMediaSinks::new(
+            &two_audio_descriptor(),
+            &outputs,
+            FrameRate::new(30, 1).expect("fps"),
+            MediaTime(0),
+            ExistingOutput::Replace,
+            None,
+            &cancel,
+        )
+        .expect("sinks");
+
+        sinks
+            .audio_block("a", 0, 16, 48_000, 1, &[0.25; 16])
+            .expect("write a");
+        sinks
+            .audio_block("b", 0, 16, 48_000, 1, &[0.5; 16])
+            .expect("write b");
+
+        let sealed = sinks.seal_all().expect("seal both");
+        std::fs::create_dir(&second).expect("block second destination");
+        let summaries = BTreeMap::from([
+            (
+                "a".to_owned(),
+                OutputSummary::Audio {
+                    sample_rate: 48_000,
+                    channels: 1,
+                    frames: 16,
+                    range_start_sample: 0,
+                },
+            ),
+            (
+                "b".to_owned(),
+                OutputSummary::Audio {
+                    sample_rate: 48_000,
+                    channels: 1,
+                    frames: 16,
+                    range_start_sample: 0,
+                },
+            ),
+        ]);
+        let err = sealed
+            .publish_all(&summaries)
+            .expect_err("second publish over directory must fail");
+        let text = err.to_string();
+        assert!(
+            text.contains("already in place") && text.contains(&first.display().to_string()),
+            "{text}"
+        );
+        assert!(first.exists());
+        assert!(partial_files(&dir).iter().all(|path| {
+            !path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.contains("a2partial"))
+        }));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    struct SilentProcessor(Descriptor);
+
+    impl Processor for SilentProcessor {
+        fn describe(&self) -> &Descriptor {
+            &self.0
+        }
+        fn begin(
+            &mut self,
+            _context: &alpha2_engine::extract::RunContext,
+        ) -> Result<(), ExtractorError> {
+            Ok(())
+        }
+        fn pass(&mut self, _pass: &PassInfo) -> Result<(), ExtractorError> {
+            Ok(())
+        }
+        fn video(
+            &mut self,
+            _frame: &alpha2_engine::extract::VideoInput,
+            _out: &mut ProcessEmitter,
+        ) -> Result<(), ExtractorError> {
+            Ok(())
+        }
+        fn audio(
+            &mut self,
+            _block: &alpha2_engine::extract::AudioInput,
+            _out: &mut ProcessEmitter,
+        ) -> Result<(), ExtractorError> {
+            Ok(())
+        }
+        fn end(&mut self, _emit: &mut ProcessEmitter) -> Result<(), ExtractorError> {
+            Ok(())
+        }
+    }
+
+    struct SilentSupplier;
+
+    impl Supplier for SilentSupplier {
+        fn audio(&mut self, need: &Need) -> Result<alpha2_engine::extract::SuppliedAudio, String> {
+            let Need::TimelineAudio { frames, .. } = *need else {
+                return Err("unexpected need".into());
+            };
+            Ok(alpha2_engine::extract::SuppliedAudio {
+                channels: 2,
+                samples: vec![0.0_f32; (frames as usize) * 2],
+            })
+        }
+        fn frame(
+            &mut self,
+            _need: &Need,
+        ) -> Result<Option<alpha2_engine::extract::SuppliedFrame>, String> {
+            Err("unexpected video need".into())
+        }
+    }
+
+    #[test]
+    fn empty_audio_output_fails_session_finish_and_writes_nothing() {
+        use std::collections::BTreeSet;
+
+        let dir = scratch_dir("empty-audio");
+        let out_wav = dir.join("empty.wav");
+        let project: Project = serde_json::from_value(json!({
+            "id": "p",
+            "name": "P",
+            "schema_version": 1,
+            "settings": {
+                "frame_rate": { "num": 30, "den": 1 },
+                "width": 64,
+                "height": 64,
+                "sample_rate": 48_000,
+            },
+            "sources": [],
+            "timeline": { "tracks": [] }
+        }))
+        .expect("project");
+        let descriptor = two_audio_descriptor();
+        let req = EngineProcessRequest {
+            processor: descriptor.id.clone(),
+            version: descriptor.version,
+            params: serde_json::Map::new(),
+            input: serde_json::from_value(json!({
+                "from": "timeline",
+                "range": { "start": 0, "end": 12_000 }
+            }))
+            .expect("input"),
+            outputs: BTreeSet::from(["a".to_owned()]),
+        };
+        let session = ProcessSession::new(&project, &descriptor, req).expect("session");
+        let cancel = CancelToken::default();
+        let outputs = BTreeMap::from([("a".to_owned(), out_wav.clone())]);
+        let mut sinks = MobileMediaSinks::new(
+            &descriptor,
+            &outputs,
+            project.settings.frame_rate,
+            MediaTime(0),
+            ExistingOutput::Refuse,
+            None,
+            &cancel,
+        )
+        .expect("sinks");
+        let mut supplier = SilentSupplier;
+        let mut processor = SilentProcessor(descriptor);
+        let reporter = ProgressReporter::new(None);
+        let gate = PauseGate::default();
+        let mut session = run_processor(
+            session,
+            &mut supplier,
+            &mut processor,
+            &mut sinks,
+            &reporter,
+            &gate,
+            &cancel,
+        )
+        .expect("run finishes before session verdict");
+        let mut sealed = sinks.seal_all().expect("seal");
+        let err = session
+            .finish()
+            .map_err(session_finish_error)
+            .expect_err("empty audio must fail finish");
+        sealed.abort_all();
+        assert_eq!(err.code(), "EXTRACTOR_FAILED");
+        assert!(!out_wav.exists());
+        assert_eq!(partial_files(&dir).len(), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn mobile_sinks_honors_overwrite_and_range_start_padding() {
+        let dir = scratch_dir("overwrite-range");
+        let existing_wav = dir.join("existing.wav");
+        std::fs::write(&existing_wav, b"keep-me").expect("existing");
+        let cancel = CancelToken::default();
+        let outputs = BTreeMap::from([("a".to_owned(), existing_wav.clone())]);
+        let range_start = MediaTime(120_000);
+        let origin = range_start_sample(range_start, 48_000);
+        assert_eq!(origin, 48_000);
+
+        let mut refuse_sinks = MobileMediaSinks::new(
+            &two_audio_descriptor(),
+            &outputs,
+            FrameRate::new(30, 1).expect("fps"),
+            range_start,
+            ExistingOutput::Refuse,
+            None,
+            &cancel,
+        )
+        .expect("sinks");
+        assert!(
+            refuse_sinks
+                .audio_block("a", origin, 8, 48_000, 1, &[0.25; 8])
+                .is_err()
+        );
+        let err = refuse_sinks.take_error("fallback".into());
+        assert_eq!(err.code(), "IO_ERROR");
+        assert_eq!(std::fs::read(&existing_wav).expect("kept"), b"keep-me");
+
+        let mut replace_sinks = MobileMediaSinks::new(
+            &two_audio_descriptor(),
+            &outputs,
+            FrameRate::new(30, 1).expect("fps"),
+            range_start,
+            ExistingOutput::Replace,
+            None,
+            &cancel,
+        )
+        .expect("sinks");
+        replace_sinks
+            .audio_block("a", origin + 480, 16, 48_000, 1, &[0.5; 16])
+            .expect("write offset block");
+        let sealed = replace_sinks.seal_all().expect("seal");
+        let summaries = BTreeMap::from([(
+            "a".to_owned(),
+            OutputSummary::Audio {
+                sample_rate: 48_000,
+                channels: 1,
+                frames: 16,
+                range_start_sample: origin,
+            },
+        )]);
+        let entries = sealed.publish_all(&summaries).expect("publish");
+        assert_eq!(entries["a"]["frames"], json!(496));
+        let (_, _, _, samples) = read_wav_f32(&existing_wav);
+        assert_eq!(samples.len(), 496);
+        assert!(samples[..480].iter().all(|&sample| sample == 0.0));
+        assert!(
+            samples[480..]
+                .iter()
+                .all(|&sample| (sample - 0.5).abs() < 1e-6)
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn matte_sink_reports_h264_codec_in_published_entry() {
+        let dir = scratch_dir("matte-codec");
+        let matte_path = dir.join("matte.mp4");
+        let cancel = CancelToken::default();
+        let (encoders, _) = RecordingVideoEncoders::new();
+        let matte_desc: Descriptor = serde_json::from_value(json!({
+            "id": "com.example.matte",
+            "version": 1,
+            "input": { "media": "video", "from": ["timeline"], "format": "rgba8" },
+            "outputs": [{ "name": "matte", "kind": "video_matte", "format": "luma8" }]
+        }))
+        .expect("matte descriptor");
+        let matte_outputs = BTreeMap::from([("matte".to_owned(), matte_path)]);
+        let mut matte_sinks = MobileMediaSinks::new(
+            &matte_desc,
+            &matte_outputs,
+            FrameRate::new(30, 1).expect("fps"),
+            MediaTime(0),
+            ExistingOutput::Refuse,
+            Some(Arc::new(encoders)),
+            &cancel,
+        )
+        .expect("matte sinks");
+        matte_sinks
+            .mask_frame(
+                "matte",
+                MediaTime(0),
+                64,
+                64,
+                MaskFormat::Luma8,
+                &[128; 64 * 64],
+            )
+            .expect("mask frame");
+        let sealed_matte = matte_sinks.seal_all().expect("seal matte");
+        let matte_summaries = BTreeMap::from([(
+            "matte".to_owned(),
+            OutputSummary::VideoMatte {
+                width: 64,
+                height: 64,
+                frames: 1,
+            },
+        )]);
+        let matte_entries = sealed_matte
+            .publish_all(&matte_summaries)
+            .expect("publish matte");
+        assert_eq!(matte_entries["matte"]["codec"], json!("h264"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn refuse_input_outputs_blocks_assets_effect_assets_and_supplied_paths() {
+        let dir = scratch_dir("input-collision");
+        let asset_file = dir.join("source.wav");
+        let effect_file = dir.join("lut.cube");
+        let supplied_file = dir.join("weights.bin");
+        let supplied_dir = dir.join("model-dir");
+        let inside_supplied = supplied_dir.join("nested.wav");
+        std::fs::create_dir_all(&supplied_dir).expect("supplied dir");
+        std::fs::write(&asset_file, b"asset").expect("asset");
+        std::fs::write(&effect_file, b"lut").expect("lut");
+        std::fs::write(&supplied_file, b"weights").expect("weights");
+        std::fs::write(&inside_supplied, b"nested").expect("nested");
+
+        let assets = HashMap::from([("a".to_owned(), asset_file.to_string_lossy().into_owned())]);
+        let effect_assets =
+            HashMap::from([("lut".to_owned(), effect_file.to_string_lossy().into_owned())]);
+        let supplied = BTreeMap::from([
+            ("weights".to_owned(), supplied_file.clone()),
+            ("dir".to_owned(), supplied_dir),
+        ]);
+
+        for colliding in [&asset_file, &effect_file, &supplied_file, &inside_supplied] {
+            let outputs = BTreeMap::from([("audio".to_owned(), colliding.clone())]);
+            let err = refuse_input_outputs(&outputs, &assets, &effect_assets, &supplied)
+                .expect_err("colliding output must be refused");
+            assert_eq!(err.code(), "INVALID_INPUT", "{err:?}");
+        }
+
+        let clean_out = dir.join("derived.wav");
+        let outputs = BTreeMap::from([("audio".to_owned(), clean_out)]);
+        refuse_input_outputs(&outputs, &assets, &effect_assets, &supplied)
+            .expect("distinct output accepted");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

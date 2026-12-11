@@ -7,7 +7,7 @@ use std::time::Duration;
 use alpha2_engine::extract::ArtifactKind;
 use alpha2_host_plugins::{Isolation, Policy, TARGET, parse_manifest, select, sha256_hex};
 use alpha2_mobile_bundle::{
-    Alpha2, EngineConfig, ExtractRequest, Plugin, ProcessRequest, RendererMode,
+    Alpha2, EngineConfig, ExtractRequest, Plugin, ProcessRequest, RendererMode, SelectedArtifact,
     StaticPluginRegistry,
 };
 use alpha2_time::TICKS_PER_SECOND;
@@ -313,6 +313,13 @@ fn all_eight_linked_plugins_register_and_load_bundled_as_staticlib() {
         .unwrap_or_else(|error| panic!("{} failed load_bundled: {error}", spec.id));
         assert_eq!(plugin.id(), spec.id);
         assert_eq!(plugin.kind(), spec.kind);
+        assert_eq!(
+            plugin.selected_artifact(),
+            SelectedArtifact {
+                target: TARGET.to_owned(),
+                kind: "staticlib".to_owned(),
+            }
+        );
     }
 }
 
@@ -336,6 +343,8 @@ fn linked_extractor_runs_via_staticlib_not_wasm() {
         HashMap::new(),
     )
     .expect("beats loads");
+    assert_eq!(beats.selected_artifact().kind, "staticlib");
+    assert_eq!(beats.selected_artifact().target, TARGET);
 
     let clicks_wav = temp.path().join("clicks.wav");
     write_pcm16_wav(&clicks_wav, AUDIO_RATE, &click_samples(2));
@@ -402,6 +411,8 @@ fn linked_processor_runs_via_staticlib_not_wasm() {
         HashMap::new(),
     )
     .expect("denoise loads");
+    assert_eq!(denoise.selected_artifact().kind, "staticlib");
+    assert_eq!(denoise.selected_artifact().target, TARGET);
 
     let input_wav = temp.path().join("noisy.wav");
     let noisy: Vec<i16> = (0..4_800)
@@ -427,6 +438,7 @@ fn linked_processor_runs_via_staticlib_not_wasm() {
                 made_from_json: None,
                 effects_json: None,
                 effect_assets: HashMap::new(),
+                overwrite: false,
             },
             denoise,
             None,
@@ -442,9 +454,9 @@ fn linked_processor_runs_via_staticlib_not_wasm() {
         .expect("process succeeded");
     let result: Value = serde_json::from_str(&process_json).expect("process json");
     assert_eq!(result["madeBy"]["processor"], "alpha2.denoise");
-    assert_eq!(result["madeBy"]["plugin"]["manifestSha256"], denoise_sha);
+    assert_eq!(result["madeBy"]["plugin"]["manifest_sha256"], denoise_sha);
     assert_eq!(
-        result["madeBy"]["plugin"]["artifactSha256"].as_str(),
+        result["madeBy"]["plugin"]["artifact_sha256"].as_str(),
         Some(EMPTY_SHA256)
     );
     let audio = &result["outputs"]["audio"];

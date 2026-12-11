@@ -42,6 +42,7 @@ mod plugin;
 #[cfg(all(test, feature = "plugins"))]
 mod plugin_runs_tests;
 mod probe;
+#[cfg(feature = "plugins")]
 mod process;
 mod services;
 mod session;
@@ -76,8 +77,11 @@ pub use player_events::{AudioLevels, AudioNodeLevels, PlayerEvent, PlayerListene
 #[cfg(feature = "linked-plugins")]
 pub use plugin::LinkedPluginEntry;
 #[cfg(feature = "plugins")]
-pub use plugin::{Plugin, PluginV1, StaticPluginRegistry, register_static_plugin};
+pub use plugin::{
+    Plugin, PluginV1, SelectedArtifact, StaticPluginRegistry, register_static_plugin,
+};
 pub use probe::{ProbeHandle, ProbeRequest};
+#[cfg(feature = "plugins")]
 pub use process::{ProcessHandle, ProcessProgress, ProcessProgressEvent, ProcessRequest};
 pub use services::TextUnit;
 pub use session::{

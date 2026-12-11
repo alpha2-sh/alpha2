@@ -394,6 +394,31 @@ mod tests {
     }
 
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    fn strip_trailing_mod_tests(text: &str) -> &str {
+        let mut offset = 0;
+        let mut prev_cfg_test = false;
+        let mut cfg_offset = 0;
+        for line in text.split_inclusive('\n') {
+            let trimmed = line.trim();
+            if line.starts_with("#[cfg(") && line.contains("test") {
+                prev_cfg_test = true;
+                cfg_offset = offset;
+            } else if prev_cfg_test
+                && !line.starts_with(char::is_whitespace)
+                && (trimmed.starts_with("mod tests {")
+                    || trimmed.starts_with("pub(crate) mod tests {")
+                    || trimmed.starts_with("pub mod tests {"))
+            {
+                return &text[..cfg_offset];
+            } else if !trimmed.starts_with("#[") {
+                prev_cfg_test = false;
+            }
+            offset += line.len();
+        }
+        text
+    }
+
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     #[test]
     fn every_error_code_literal_in_mobile_source_exists_in_failure_classes() {
         let (_, allowed) = allowed_codes();
@@ -404,8 +429,15 @@ mod tests {
             if path.extension().and_then(|ext| ext.to_str()) != Some("rs") {
                 continue;
             }
+            let file_name = path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or_default();
+            if file_name.ends_with("_tests.rs") || file_name == "extract_cases.rs" {
+                continue;
+            }
             let text = std::fs::read_to_string(&path).expect("read source");
-            let code_body = text.split("#[cfg(test)]").next().unwrap_or(&text);
+            let code_body = strip_trailing_mod_tests(&text);
             let lines = code_body.lines().collect::<Vec<_>>();
             for (index, line) in lines.iter().enumerate() {
                 let trimmed = line.trim();
