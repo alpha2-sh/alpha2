@@ -1,0 +1,74 @@
+{
+  "id": "alpha2.denoise",
+  "version": 1,
+  "input": {
+    "media": "audio",
+    "from": ["source", "timeline"],
+    "format": "f32",
+    "sample_rate": 48000,
+    "channels": "source",
+    "block_frames": 480
+  },
+  "params_schema": {
+    "type": "object",
+    "properties": {
+      "quality": {
+        "type": "string",
+        "enum": ["high", "fast"],
+        "title": "Quality",
+        "description": "High runs DeepFilterNet3 for broadcast-grade speech enhancement; fast runs embedded RNNoise with zero model download.",
+        "default": "high",
+        "x-alpha2-order": 1
+      },
+      "strength": {
+        "type": "number",
+        "minimum": 0,
+        "maximum": 1,
+        "title": "Strength",
+        "description": "Blend between the original audio (0%) and the denoised output (100%).",
+        "default": 1.0,
+        "x-alpha2-display": "percent",
+        "x-alpha2-step": 0.05,
+        "x-alpha2-order": 2
+      },
+      "attenuation_limit_db": {
+        "type": "number",
+        "minimum": 6,
+        "maximum": 100,
+        "title": "Attenuation limit",
+        "description": "Maximum noise attenuation in decibels for high quality mode; 100 leaves attenuation uncapped.",
+        "default": 100,
+        "x-alpha2-unit": "dB",
+        "x-alpha2-group": "High quality",
+        "x-alpha2-advanced": true,
+        "x-alpha2-step": 1,
+        "x-alpha2-order": 3
+      },
+      "vad_grace_ms": {
+        "type": "number",
+        "minimum": 0,
+        "maximum": 500,
+        "title": "Voice grace period",
+        "description": "Milliseconds to hold speech open after voice activity drops before releasing smoothly in fast quality mode.",
+        "default": 0,
+        "x-alpha2-unit": "ms",
+        "x-alpha2-group": "Fast quality",
+        "x-alpha2-advanced": true,
+        "x-alpha2-step": 10,
+        "x-alpha2-order": 4
+      }
+    },
+    "additionalProperties": false
+  },
+  "outputs": [
+    {
+      "name": "audio",
+      "kind": "audio",
+      "format": "f32",
+      "sample_rate": 48000,
+      "channels": "source",
+      "label": "Denoised audio",
+      "description": "48 kHz denoised audio matching the input channel layout and exact sample count."
+    }
+  ]
+}

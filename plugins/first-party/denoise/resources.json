@@ -1,0 +1,17 @@
+[
+  {
+    "name": "enc.onnx",
+    "lazy": true,
+    "when": { "quality": ["high"] }
+  },
+  {
+    "name": "erb_dec.onnx",
+    "lazy": true,
+    "when": { "quality": ["high"] }
+  },
+  {
+    "name": "df_dec.onnx",
+    "lazy": true,
+    "when": { "quality": ["high"] }
+  }
+]
