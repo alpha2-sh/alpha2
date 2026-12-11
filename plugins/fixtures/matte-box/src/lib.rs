@@ -38,7 +38,13 @@ pub struct MatteBox {
 }
 
 #[cfg(target_arch = "wasm32")]
-fn flood_masks(time: i64, width: u32, height: u32, pattern: &[u8], calls: u64) -> Result<(), Error> {
+fn flood_masks(
+    time: i64,
+    width: u32,
+    height: u32,
+    pattern: &[u8],
+    calls: u64,
+) -> Result<(), Error> {
     use alpha2_plugin_sdk::abi::records::{Record, encode, mask_format};
 
     #[link(wasm_import_module = "alpha2")]

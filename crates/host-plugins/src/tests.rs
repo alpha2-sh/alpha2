@@ -669,14 +669,19 @@ fn a_mismatch_describes_a_downloaded_file_by_name_alone() {
     let pinned = sha256_hex(b"pinned");
     for bytes in [&b"pinnex"[..], b"pinned!"] {
         let actual = sha256_hex(bytes);
-        let mismatch = verify(bytes, &pinned, 6, "https://example.com/a.wasm").expect_err("mismatch");
+        let mismatch =
+            verify(bytes, &pinned, 6, "https://example.com/a.wasm").expect_err("mismatch");
         assert_eq!(mismatch.code, codes::HASH_MISMATCH);
         assert_eq!(
             mismatch.message,
             "https://example.com/a.wasm does not match the length and SHA-256 the manifest pins"
         );
         assert!(!mismatch.message.contains(&actual), "{}", mismatch.message);
-        assert!(!mismatch.message.contains("7 bytes"), "{}", mismatch.message);
+        assert!(
+            !mismatch.message.contains("7 bytes"),
+            "{}",
+            mismatch.message
+        );
     }
     assert!(verify(b"pinned", &pinned, 6, "a.wasm").is_ok());
 }
@@ -985,7 +990,11 @@ fn collected_refuses_incompatible_record_kind_and_enforces_call_byte_budget() {
     assert_eq!(wrong_kind.records.len(), 0);
     let err = wrong_kind.outcome(status::OK).expect_err("refused");
     assert_eq!(err.code, Some("INVALID_EMIT"));
-    assert!(err.message.contains("incompatible record"), "{}", err.message);
+    assert!(
+        err.message.contains("incompatible record"),
+        "{}",
+        err.message
+    );
 
     let matte_caps = [OutputCap {
         name: "matte".to_owned(),
@@ -1010,7 +1019,11 @@ fn collected_refuses_incompatible_record_kind_and_enforces_call_byte_budget() {
     assert!(bounded.bytes <= budget);
     let over = bounded.outcome(status::OK).expect_err("over budget");
     assert_eq!(over.code, Some("INVALID_EMIT"));
-    assert!(over.message.contains("bytes in one call"), "{}", over.message);
+    assert!(
+        over.message.contains("bytes in one call"),
+        "{}",
+        over.message
+    );
 }
 
 #[test]

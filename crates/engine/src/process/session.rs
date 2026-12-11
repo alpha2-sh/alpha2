@@ -467,10 +467,15 @@ impl ProcessSession {
         }
         let mut next_states = self.states.clone();
         for (index, emit) in emits.iter().enumerate() {
-            validate_emit(&self.descriptor, &self.stepper, emit.meta(), &mut next_states)
-                .map_err(|reason| {
-                    ProcessEmitError::Session(SessionError::InvalidEmit { index, reason })
-                })?;
+            validate_emit(
+                &self.descriptor,
+                &self.stepper,
+                emit.meta(),
+                &mut next_states,
+            )
+            .map_err(|reason| {
+                ProcessEmitError::Session(SessionError::InvalidEmit { index, reason })
+            })?;
         }
         self.states = next_states;
         for emit in emits {
@@ -681,7 +686,9 @@ fn validate_audio_emit(
     }
     let max_channels = u32::try_from(alpha2_media::MAX_AUDIO_CHANNELS).unwrap_or(u32::MAX);
     if channels == 0 || channels > max_channels {
-        return Err(format!("output {name}: channel count {channels} is invalid"));
+        return Err(format!(
+            "output {name}: channel count {channels} is invalid"
+        ));
     }
     if spec_channels == AudioChannels::Mono && channels != 1 {
         return Err(format!(
@@ -827,7 +834,10 @@ fn validate_mask_emit(
             "output {name}: mask frame byte count {byte_len} does not equal width * height"
         ));
     }
-    if state.size.is_some_and(|previous| previous != (width, height)) {
+    if state
+        .size
+        .is_some_and(|previous| previous != (width, height))
+    {
         return Err(format!("output {name}: mask frame dimensions changed"));
     }
     if time.ticks() < 0 {
