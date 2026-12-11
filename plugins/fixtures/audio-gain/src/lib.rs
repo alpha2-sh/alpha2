@@ -12,30 +12,74 @@ const GAIN: NumberParam = NumberParam {
 /// The audio-gain test processor.
 pub struct AudioGain {
     gain: f32,
+    skip_leading_samples: u64,
+    emit_nothing: bool,
+    fail_at: Option<u64>,
+    skipped: u64,
+    delivered: u64,
 }
 
 impl Processor for AudioGain {
     const DESCRIPTOR: &'static str = include_str!("../descriptor.json");
 
     fn begin(context: &Context, _host: &Host) -> Result<Self, Error> {
-        let [gain] = context.number_params("alpha2.test.audio_gain", &[GAIN])?;
+        let skip_leading_samples = match context.params.get("skip_leading_samples") {
+            Some(value) => value.as_u64().unwrap_or(0),
+            None => 0,
+        };
+        let emit_nothing = match context.params.get("emit_nothing") {
+            Some(value) => value.as_bool().unwrap_or(false),
+            None => false,
+        };
+        let fail_at = match context.params.get("fail_at") {
+            Some(value) => value.as_u64(),
+            None => None,
+        };
+        let mut numbers = context.clone();
+        numbers.params.remove("skip_leading_samples");
+        numbers.params.remove("emit_nothing");
+        numbers.params.remove("fail_at");
+        let [gain] = numbers.number_params("alpha2.test.audio_gain", &[GAIN])?;
         #[expect(clippy::cast_possible_truncation, reason = "gain is in 0.0..=4.0")]
-        Ok(Self { gain: gain as f32 })
+        Ok(Self {
+            gain: gain as f32,
+            skip_leading_samples,
+            emit_nothing,
+            fail_at,
+            skipped: 0,
+            delivered: 0,
+        })
     }
 
     fn audio(&mut self, block: &Audio<'_>, out: &mut Emitter) -> Result<(), Error> {
-        let scaled: Vec<f32> = block
-            .samples
-            .iter()
-            .map(|&sample| sample * self.gain)
-            .collect();
-        out.audio_block(
-            "audio",
-            block.start_sample,
-            block.rate,
-            block.channels,
-            &scaled,
-        );
+        let delivery = self.delivered;
+        self.delivered += 1;
+        if self.fail_at == Some(delivery) {
+            return Err(Error(format!("audio-gain failed at delivery {delivery}")));
+        }
+        if self.emit_nothing {
+            return Ok(());
+        }
+        let frames = block.frames as usize;
+        let channels = block.channels as usize;
+        let skip_remaining = self.skip_leading_samples.saturating_sub(self.skipped);
+        let skip_here = usize::try_from(skip_remaining)
+            .unwrap_or(frames)
+            .min(frames);
+        self.skipped = self.skipped.saturating_add(skip_here as u64);
+        let keep = frames - skip_here;
+        if keep == 0 {
+            return Ok(());
+        }
+        let mut scaled = Vec::with_capacity(keep * channels);
+        for ch in 0..channels {
+            let plane_start = ch * frames + skip_here;
+            for &sample in &block.samples[plane_start..plane_start + keep] {
+                scaled.push(sample * self.gain);
+            }
+        }
+        let start_sample = block.start_sample + i64::try_from(skip_here).unwrap_or(0);
+        out.audio_block("audio", start_sample, block.rate, block.channels, &scaled);
         Ok(())
     }
 }

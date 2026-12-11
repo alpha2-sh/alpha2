@@ -53,6 +53,17 @@ pub struct MatteEncodeConfig {
     pub frame_rate: FrameRate,
 }
 
+/// Byte length, SHA-256 digest, and frame count of a sealed partial file before publish.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SealedFileReport {
+    /// Final file length in bytes.
+    pub bytes: u64,
+    /// Lowercase hex SHA-256 of the finalized file.
+    pub sha256: String,
+    /// Video frames or audio sample frames written.
+    pub frames: u64,
+}
+
 /// Metadata reported when a transactional media sink finishes and publishes its output file.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct EncodedFileReport {
@@ -246,13 +257,13 @@ impl NativeMatteEncodeSink {
             .map_err(|error| self.partial.explain(error))
     }
 
-    /// Flushes the encoder, closes and hashes the MP4 file, and atomically publishes it.
+    /// Flushes the encoder, closes and hashes the partial MP4 file without publishing it.
     ///
     /// # Errors
-    /// Returns an error on cancellation, empty stream, codec/muxer failure, or publish failure.
-    pub fn finish(&mut self, cancel: &CancelToken) -> Result<EncodedFileReport, EncodeError> {
+    /// Returns an error on cancellation, empty stream, codec/muxer failure, or hashing failure.
+    pub fn seal_report(&mut self, cancel: &CancelToken) -> Result<SealedFileReport, EncodeError> {
         if cancel.is_cancelled() {
-            self.abort()?;
+            let _ = self.abort();
             return Err(EncodeError::Cancelled);
         }
         if self.frames_written == 0 {
@@ -265,13 +276,39 @@ impl NativeMatteEncodeSink {
             .map_err(|error| self.partial.explain(error))?;
         let (bytes, sha256) = hash_file_sha256(self.partial.write_path())
             .map_err(|error| self.partial.explain(error))?;
-        let publish = self.partial.finish(cancel)?;
-        self.published = Some(publish);
-        self.complete = true;
-        Ok(EncodedFileReport {
+        if cancel.is_cancelled() {
+            let _ = self.abort();
+            return Err(EncodeError::Cancelled);
+        }
+        Ok(SealedFileReport {
             bytes,
             sha256,
             frames: self.frames_written,
+        })
+    }
+
+    /// Moves the sealed MP4 file into place.
+    ///
+    /// # Errors
+    /// Returns an error on cancellation or publish failure.
+    pub fn publish(&mut self, cancel: &CancelToken) -> Result<PublishReport, EncodeError> {
+        let publish = self.partial.finish(cancel)?;
+        self.published = Some(publish);
+        self.complete = true;
+        Ok(publish)
+    }
+
+    /// Flushes the encoder, closes and hashes the MP4 file, and atomically publishes it.
+    ///
+    /// # Errors
+    /// Returns an error on cancellation, empty stream, codec/muxer failure, or publish failure.
+    pub fn finish(&mut self, cancel: &CancelToken) -> Result<EncodedFileReport, EncodeError> {
+        let sealed = self.seal_report(cancel)?;
+        let publish = self.publish(cancel)?;
+        Ok(EncodedFileReport {
+            bytes: sealed.bytes,
+            sha256: sealed.sha256,
+            frames: sealed.frames,
             publish,
         })
     }

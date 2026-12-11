@@ -1101,6 +1101,32 @@ impl NativeWavEncodeSink {
         Ok(report)
     }
 
+    /// Seals and hashes the partial WAV file without publishing it.
+    ///
+    /// # Errors
+    /// Returns an error on cancellation, seal failure, or hashing failure.
+    pub fn seal_report(
+        &mut self,
+        cancel: &CancelToken,
+    ) -> Result<crate::SealedFileReport, EncodeError> {
+        if cancel.is_cancelled() {
+            let _ = self.abort_audio();
+            return Err(EncodeError::Cancelled);
+        }
+        self.seal()?;
+        let (bytes, sha256) = crate::matte_encode::hash_file_sha256(self.partial.write_path())
+            .map_err(|error| self.partial.explain(error))?;
+        if cancel.is_cancelled() {
+            let _ = self.abort_audio();
+            return Err(EncodeError::Cancelled);
+        }
+        Ok(crate::SealedFileReport {
+            bytes,
+            sha256,
+            frames: self.frames_written,
+        })
+    }
+
     /// Seals, hashes, and atomically publishes the WAV file, reporting its byte length and SHA-256.
     ///
     /// # Errors
@@ -1109,18 +1135,12 @@ impl NativeWavEncodeSink {
         &mut self,
         cancel: &CancelToken,
     ) -> Result<crate::EncodedFileReport, EncodeError> {
-        if cancel.is_cancelled() {
-            self.abort_audio()?;
-            return Err(EncodeError::Cancelled);
-        }
-        self.seal()?;
-        let (bytes, sha256) = crate::matte_encode::hash_file_sha256(self.partial.write_path())
-            .map_err(|error| self.partial.explain(error))?;
+        let sealed = self.seal_report(cancel)?;
         let publish = self.publish(cancel)?;
         Ok(crate::EncodedFileReport {
-            bytes,
-            sha256,
-            frames: self.frames_written,
+            bytes: sealed.bytes,
+            sha256: sealed.sha256,
+            frames: sealed.frames,
             publish,
         })
     }

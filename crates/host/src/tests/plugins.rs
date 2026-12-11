@@ -1935,3 +1935,107 @@ fn process_plugin_refuses_input_collision_and_honors_overwrite() {
 
     host.shutdown_plugin_workers();
 }
+
+#[test]
+fn process_plugin_fails_empty_audio_output_and_pads_leading_silence_from_range_start() {
+    use crate::serve_io::Responder;
+    use alpha2_media::{CancelToken, DecodeEvent, Decoder};
+    use alpha2_native::NativeAudioDecoder;
+
+    let _gpu = gpu_test_lock();
+    let dir = scratch_directory("process-empty-and-origin");
+    let gain_root = dir.join("audio-gain");
+    let (gain_manifest, gain_sha) =
+        plugin_dir_with_kind(&gain_root, "audio-gain", "processor", false, true);
+    let input_wav = dir.join("input.wav");
+    write_stereo_test_wav(&input_wav);
+
+    let audio_project = json!({
+        "schema_version": 1,
+        "id": "p",
+        "name": "P",
+        "settings": {
+            "width": 64,
+            "height": 64,
+            "frame_rate": { "num": 30, "den": 1 },
+            "sample_rate": 48_000
+        },
+        "sources": [{ "id": "a", "kind": "audio", "locator": "input.wav", "has_audio": true }],
+        "timeline": { "tracks": [] }
+    });
+
+    let out = Responder::new(Box::new(std::io::sink()));
+    let options = leaked_native_options(false);
+    let mut host = test_cpu_host();
+
+    let empty_out = dir.join("empty.wav");
+    let empty_req = parse_process_request(
+        &json!({
+            "protocolVersion": 2,
+            "requestId": "proc-empty-audio",
+            "operation": "processPlugin",
+            "project": audio_project,
+            "assets": { "a": input_wav },
+            "plugin": {
+                "manifest": gain_manifest,
+                "sha256": gain_sha,
+                "allow_native": true
+            },
+            "input": {
+                "from": "source",
+                "source_id": "a",
+                "range": { "start": 0, "end": 12_000 }
+            },
+            "params": { "gain": 0.5, "emit_nothing": true },
+            "outputs": { "audio": empty_out }
+        })
+        .to_string(),
+    );
+    let empty_err = crate::process_request::handle(&mut host, empty_req, &out, options)
+        .expect_err("empty audio output must fail");
+    assert_eq!(empty_err.code, "EXTRACTOR_FAILED", "{empty_err:?}");
+    assert!(!empty_out.exists(), "empty audio must write nothing");
+
+    let padded_out = dir.join("padded.wav");
+    let padded_req = parse_process_request(
+        &json!({
+            "protocolVersion": 2,
+            "requestId": "proc-padded-audio",
+            "operation": "processPlugin",
+            "project": audio_project,
+            "assets": { "a": input_wav },
+            "plugin": {
+                "manifest": gain_manifest,
+                "sha256": gain_sha,
+                "allow_native": true
+            },
+            "input": {
+                "from": "source",
+                "source_id": "a",
+                "range": { "start": 2_400, "end": 12_000 }
+            },
+            "params": { "gain": 0.5, "skip_leading_samples": 480 },
+            "outputs": { "audio": padded_out }
+        })
+        .to_string(),
+    );
+    let result = crate::process_request::handle(&mut host, padded_req, &out, options)
+        .expect("padded audio run");
+    assert_eq!(result["outputs"]["audio"]["frames"], json!(3840));
+
+    let cancel = CancelToken::default();
+    let mut decoder = NativeAudioDecoder::open(&padded_out, 48_000).expect("open padded wav");
+    let mut left = Vec::new();
+    loop {
+        match decoder.decode_next(&cancel).expect("decode") {
+            DecodeEvent::Audio(block) => left.extend_from_slice(&block.channels[0]),
+            DecodeEvent::EndOfStream => break,
+            DecodeEvent::Video(_) | DecodeEvent::Retry => {}
+        }
+    }
+    assert_eq!(left.len(), 3840);
+    assert!(left[..480].iter().all(|&s| s == 0.0));
+    assert!(left[480..].iter().any(|&s| s.abs() > 1e-4));
+
+    host.shutdown_plugin_workers();
+}
