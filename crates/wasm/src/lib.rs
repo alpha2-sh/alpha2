@@ -51,6 +51,8 @@ mod playback;
 #[cfg(target_arch = "wasm32")]
 mod present;
 #[cfg(target_arch = "wasm32")]
+mod process;
+#[cfg(target_arch = "wasm32")]
 mod project_audio;
 #[cfg(target_arch = "wasm32")]
 mod project_cache;

@@ -7,8 +7,8 @@ use std::sync::Arc;
 
 use alpha2_engine::extract::{
     AudioChannels, Delivery, Descriptor, Direction, Emit, ExtractRequest, ExtractSession,
-    FrameFrom, Need, SessionError, Step, SuppliedAudio, SuppliedFrame, TimelineAudioRead,
-    client_context_json, emit_from_json, mono_downmix, present_for_extraction,
+    FrameFrom, Need, RunContext, SessionError, Step, SuppliedAudio, SuppliedFrame,
+    TimelineAudioRead, client_context_json, emit_from_json, mono_downmix, present_for_extraction,
 };
 use alpha2_media::{
     ColorMetadata, DecodedVideoFrame, Orientation, PixelFormat, Plane, Rect, SampleAspectRatio,
@@ -22,23 +22,54 @@ use wasm_bindgen::prelude::*;
 
 use crate::web::{chroma_siting_named, invalid_input, rotation_from_degrees, webcodecs_yuv_format};
 
-fn refused(error: impl std::fmt::Display) -> JsValue {
+pub(crate) fn refused(error: impl std::fmt::Display) -> JsValue {
     invalid_input(error.to_string())
 }
 
-/// One extraction run.
-#[wasm_bindgen(js_name = ExtractSession)]
-pub struct WebExtractSession {
-    session: Option<ExtractSession>,
+pub(crate) trait StepSession {
+    fn context(&self) -> RunContext;
+    fn next_step(&mut self) -> Step;
+    fn supply_video(&mut self, frame: SuppliedFrame) -> Result<(), SessionError>;
+    fn supply_end(&mut self) -> Result<(), SessionError>;
+    fn supply_audio(&mut self, block: SuppliedAudio) -> Result<(), SessionError>;
+    fn progress_json(&self) -> Value;
+}
+
+impl StepSession for ExtractSession {
+    fn context(&self) -> RunContext {
+        Self::context(self)
+    }
+
+    fn next_step(&mut self) -> Step {
+        self.next()
+    }
+
+    fn supply_video(&mut self, frame: SuppliedFrame) -> Result<(), SessionError> {
+        Self::supply_video(self, frame)
+    }
+
+    fn supply_end(&mut self) -> Result<(), SessionError> {
+        Self::supply_end(self)
+    }
+
+    fn supply_audio(&mut self, block: SuppliedAudio) -> Result<(), SessionError> {
+        Self::supply_audio(self, block)
+    }
+
+    fn progress_json(&self) -> Value {
+        alpha2_engine::extract::progress_json(self)
+    }
+}
+
+pub(crate) struct WebSessionDriver<S> {
+    session: Option<S>,
     renderer: CpuRenderer,
-    /// The delivery `next` handed out last, until the next call.
     delivered: Option<Delivery>,
-    /// The need `next` handed out last, until it is answered.
     need: Option<Need>,
-    /// The project's canvas, which timeline frames are delivered from.
     canvas: (u32, u32),
     project_rate: u32,
     timeline_audio: Option<TimelineAudioRead>,
+    finished_message: &'static str,
 }
 
 fn direction_name(direction: Direction) -> &'static str {
@@ -90,25 +121,14 @@ fn need_json(need: &Need, canvas: (u32, u32)) -> Value {
     }
 }
 
-#[wasm_bindgen(js_class = ExtractSession)]
-impl WebExtractSession {
-    /// A run of the extractor `descriptor` describes over `project`, as `request` asks, all JSON.
-    ///
-    /// # Errors
-    /// `INVALID_INPUT` for a project, descriptor or request that does not parse or is refused.
-    #[wasm_bindgen(constructor)]
-    pub fn new(
-        project: &str,
-        descriptor: &str,
-        request: &str,
-    ) -> Result<WebExtractSession, JsValue> {
-        let project = Project::from_json(project).map_err(refused)?;
-        let canvas = (project.settings.width, project.settings.height);
-        let project_rate = project.settings.sample_rate;
-        let descriptor: Descriptor = serde_json::from_str(descriptor).map_err(refused)?;
-        let request: ExtractRequest = serde_json::from_str(request).map_err(refused)?;
-        let session = ExtractSession::new(&project, &descriptor, request).map_err(refused)?;
-        Ok(Self {
+impl<S: StepSession> WebSessionDriver<S> {
+    pub(crate) fn new(
+        session: S,
+        canvas: (u32, u32),
+        project_rate: u32,
+        finished_message: &'static str,
+    ) -> Self {
+        Self {
             session: Some(session),
             renderer: CpuRenderer::new(1),
             delivered: None,
@@ -116,35 +136,27 @@ impl WebExtractSession {
             canvas,
             project_rate,
             timeline_audio: None,
-        })
+            finished_message,
+        }
     }
 
-    fn session(&mut self) -> Result<&mut ExtractSession, JsValue> {
-        self.session
-            .as_mut()
-            .ok_or_else(|| invalid_input("the extraction has finished"))
+    pub(crate) fn session(&mut self) -> Result<&mut S, JsValue> {
+        let message = self.finished_message;
+        self.session.as_mut().ok_or_else(|| invalid_input(message))
     }
 
-    /// What `begin` is told as JSON, with the range, passes, clock and delivered video or audio.
-    ///
-    /// # Errors
-    /// After `finish`.
-    pub fn context(&mut self) -> Result<String, JsValue> {
+    pub(crate) fn take_session(&mut self) -> Result<S, JsValue> {
+        let message = self.finished_message;
+        self.session.take().ok_or_else(|| invalid_input(message))
+    }
+
+    pub(crate) fn context(&mut self) -> Result<String, JsValue> {
         let context = self.session()?.context();
         Ok(client_context_json(&context).to_string())
     }
 
-    /// The next thing to do, as JSON: `{ step: "need", need: { ... } }`, `{ step: "pass", pass,
-    /// direction }`, `{ step: "video", time, width, height, format }` (bytes from
-    /// [`Self::video_bytes`]), `{ step: "audio", start, startSample, frames, rate, channels }`
-    /// (samples from [`Self::audio_samples`]) or `{ step: "done" }`. A `timeline_audio` need
-    /// carries its `tap` (`{ node, tap }`, or `null` for the master output) and is answered
-    /// through [`Self::timeline_mix_wanted`].
-    ///
-    /// # Errors
-    /// After `finish`; `INVALID_INPUT` for a timeline audio rate the mix cannot be converted to.
-    pub fn next(&mut self) -> Result<String, JsValue> {
-        let step = self.session()?.next();
+    pub(crate) fn next(&mut self) -> Result<String, JsValue> {
+        let step = self.session()?.next_step();
         self.delivered = None;
         self.need = None;
         let json = match step {
@@ -188,34 +200,25 @@ impl WebExtractSession {
         Ok(json.to_string())
     }
 
-    /// The pixels of the video delivery `next` handed out.
-    #[wasm_bindgen(js_name = videoBytes)]
-    #[must_use]
-    pub fn video_bytes(&self) -> Vec<u8> {
+    pub(crate) fn video_bytes(&self) -> Vec<u8> {
         match &self.delivered {
             Some(Delivery::Video(frame)) => frame.bytes.clone(),
             _ => Vec::new(),
         }
     }
 
-    /// The planar samples of the audio delivery `next` handed out.
-    #[wasm_bindgen(js_name = audioSamples)]
-    #[must_use]
-    pub fn audio_samples(&self) -> Vec<f32> {
+    pub(crate) fn audio_samples(&self) -> Vec<f32> {
         match &self.delivered {
             Some(Delivery::Audio(block)) => block.samples.clone(),
             _ => Vec::new(),
         }
     }
 
-    /// Answers a source-frame need with a decoded frame's planes, as `VideoFrame.copyTo` writes
-    /// them (the arguments of `uploadYuvFrame`), presented at the delivered size.
-    ///
-    /// # Errors
-    /// `INVALID_INPUT` for planes that do not fit their format, or an unasked supply.
-    #[wasm_bindgen(js_name = supplyYuvFrame)]
-    #[allow(clippy::too_many_arguments, clippy::needless_pass_by_value)]
-    pub fn supply_yuv_frame(
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "mirrors VideoFrame.copyTo plane metadata from wasm boundary"
+    )]
+    pub(crate) fn supply_yuv_frame(
         &mut self,
         pts_ticks: i64,
         format: &str,
@@ -295,13 +298,7 @@ impl WebExtractSession {
         self.session()?.supply_video(supplied).map_err(refused)
     }
 
-    /// Answers a frame need with straight-alpha sRGB RGBA8 pixels already at the delivered size,
-    /// such as a rendered timeline frame.
-    ///
-    /// # Errors
-    /// `INVALID_INPUT` for a supply the session did not ask for or of the wrong size.
-    #[wasm_bindgen(js_name = supplyRgbaFrame)]
-    pub fn supply_rgba_frame(
+    pub(crate) fn supply_rgba_frame(
         &mut self,
         pts_ticks: i64,
         width: u32,
@@ -318,29 +315,15 @@ impl WebExtractSession {
             .map_err(refused)
     }
 
-    /// Answers a source-frame need when the source has no such frame.
-    ///
-    /// # Errors
-    /// `INVALID_INPUT` when the session did not ask for a source frame.
-    #[wasm_bindgen(js_name = supplyEnd)]
-    pub fn supply_end(&mut self) -> Result<(), JsValue> {
+    pub(crate) fn supply_end(&mut self) -> Result<(), JsValue> {
         self.session()?.supply_end().map_err(refused)
     }
 
-    /// Answers an audio need: `channels` planes of the asked frame count, channel after channel.
-    /// For a mono need, several channels are mixed down by `speakers` (a JSON array of `FFmpeg`
-    /// channel names, such as `["FL","FR"]`) as the native hosts mix them.
-    ///
-    /// # Errors
-    /// `INVALID_INPUT` for a supply the session did not ask for or of the wrong length, or
-    /// channels that cannot be mixed down.
-    #[wasm_bindgen(js_name = supplyAudio)]
-    #[allow(clippy::needless_pass_by_value)]
-    pub fn supply_audio(
+    pub(crate) fn supply_audio(
         &mut self,
         channels: u32,
         samples: Vec<f32>,
-        speakers: Option<String>,
+        speakers: Option<&str>,
     ) -> Result<(), JsValue> {
         let mono = matches!(
             self.need,
@@ -351,7 +334,6 @@ impl WebExtractSession {
         );
         let supplied = if mono && channels > 1 {
             let names: Vec<String> = speakers
-                .as_deref()
                 .map(serde_json::from_str)
                 .transpose()
                 .map_err(refused)?
@@ -379,14 +361,7 @@ impl WebExtractSession {
         self.session()?.supply_audio(supplied).map_err(refused)
     }
 
-    /// The next block of the project's mix the outstanding timeline audio need reads, as JSON
-    /// `{ startSample, frames }` at the project rate, for [`Self::supply_timeline_mix`]; `null`
-    /// once [`Self::supply_timeline_audio`] can answer the need. The mix is stereo, under exact
-    /// continuity and without an export's loudness normalization gain: the master output, or
-    /// the need's `tap`.
-    #[wasm_bindgen(js_name = timelineMixWanted)]
-    #[must_use]
-    pub fn timeline_mix_wanted(&self) -> String {
+    pub(crate) fn timeline_mix_wanted(&self) -> String {
         let wanted = match (&self.need, &self.timeline_audio) {
             (Some(Need::TimelineAudio { .. }), Some(read)) => read.wanted(),
             _ => None,
@@ -399,18 +374,212 @@ impl WebExtractSession {
             .to_string()
     }
 
-    /// Takes the block [`Self::timeline_mix_wanted`] named: its left and right planes.
-    ///
-    /// # Errors
-    /// `INVALID_INPUT` when no block is wanted or the planes are not its length.
-    #[wasm_bindgen(js_name = supplyTimelineMix)]
-    pub fn supply_timeline_mix(&mut self, left: &[f32], right: &[f32]) -> Result<(), JsValue> {
+    pub(crate) fn supply_timeline_mix(
+        &mut self,
+        left: &[f32],
+        right: &[f32],
+    ) -> Result<(), JsValue> {
         match (&self.need, &mut self.timeline_audio) {
             (Some(Need::TimelineAudio { .. }), Some(read)) => {
                 read.push(left, right).map_err(invalid_input)
             }
             _ => Err(invalid_input("the session does not want timeline audio")),
         }
+    }
+
+    pub(crate) fn supply_timeline_audio(&mut self) -> Result<(), JsValue> {
+        let supplied = match (&self.need, &mut self.timeline_audio) {
+            (Some(Need::TimelineAudio { .. }), Some(read)) => {
+                read.finish().map_err(invalid_input)?
+            }
+            _ => return Err(invalid_input("the session does not want timeline audio")),
+        };
+        self.session()?.supply_audio(supplied).map_err(refused)
+    }
+
+    pub(crate) fn progress(&mut self) -> Result<String, JsValue> {
+        Ok(self.session()?.progress_json().to_string())
+    }
+}
+
+/// One extraction run.
+#[wasm_bindgen(js_name = ExtractSession)]
+pub struct WebExtractSession {
+    driver: WebSessionDriver<ExtractSession>,
+}
+
+#[wasm_bindgen(js_class = ExtractSession)]
+impl WebExtractSession {
+    /// A run of the extractor `descriptor` describes over `project`, as `request` asks, all JSON.
+    ///
+    /// # Errors
+    /// `INVALID_INPUT` for a project, descriptor or request that does not parse or is refused.
+    #[wasm_bindgen(constructor)]
+    pub fn new(
+        project: &str,
+        descriptor: &str,
+        request: &str,
+    ) -> Result<WebExtractSession, JsValue> {
+        let project = Project::from_json(project).map_err(refused)?;
+        let canvas = (project.settings.width, project.settings.height);
+        let project_rate = project.settings.sample_rate;
+        let descriptor: Descriptor = serde_json::from_str(descriptor).map_err(refused)?;
+        let request: ExtractRequest = serde_json::from_str(request).map_err(refused)?;
+        let session = ExtractSession::new(&project, &descriptor, request).map_err(refused)?;
+        Ok(Self {
+            driver: WebSessionDriver::new(
+                session,
+                canvas,
+                project_rate,
+                "the extraction has finished",
+            ),
+        })
+    }
+
+    /// What `begin` is told as JSON, with the range, passes, clock and delivered video or audio.
+    ///
+    /// # Errors
+    /// After `finish`.
+    pub fn context(&mut self) -> Result<String, JsValue> {
+        self.driver.context()
+    }
+
+    /// The next thing to do, as JSON: `{ step: "need", need: { ... } }`, `{ step: "pass", pass,
+    /// direction }`, `{ step: "video", time, width, height, format }` (bytes from
+    /// [`Self::video_bytes`]), `{ step: "audio", start, startSample, frames, rate, channels }`
+    /// (samples from [`Self::audio_samples`]) or `{ step: "done" }`. A `timeline_audio` need
+    /// carries its `tap` (`{ node, tap }`, or `null` for the master output) and is answered
+    /// through [`Self::timeline_mix_wanted`].
+    ///
+    /// # Errors
+    /// After `finish`; `INVALID_INPUT` for a timeline audio rate the mix cannot be converted to.
+    pub fn next(&mut self) -> Result<String, JsValue> {
+        self.driver.next()
+    }
+
+    /// The pixels of the video delivery `next` handed out.
+    #[wasm_bindgen(js_name = videoBytes)]
+    #[must_use]
+    pub fn video_bytes(&self) -> Vec<u8> {
+        self.driver.video_bytes()
+    }
+
+    /// The planar samples of the audio delivery `next` handed out.
+    #[wasm_bindgen(js_name = audioSamples)]
+    #[must_use]
+    pub fn audio_samples(&self) -> Vec<f32> {
+        self.driver.audio_samples()
+    }
+
+    /// Answers a source-frame need with a decoded frame's planes, as `VideoFrame.copyTo` writes
+    /// them (the arguments of `uploadYuvFrame`), presented at the delivered size.
+    ///
+    /// # Errors
+    /// `INVALID_INPUT` for planes that do not fit their format, or an unasked supply.
+    #[wasm_bindgen(js_name = supplyYuvFrame)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "mirrors VideoFrame.copyTo plane metadata from wasm boundary"
+    )]
+    pub fn supply_yuv_frame(
+        &mut self,
+        pts_ticks: i64,
+        format: &str,
+        coded_width: u32,
+        coded_height: u32,
+        data: Vec<u8>,
+        layout: &[u32],
+        visible: &[u32],
+        display_width: u32,
+        display_height: u32,
+        color: &str,
+        chroma_siting: &str,
+        rotation_degrees: u32,
+        mirror: bool,
+    ) -> Result<(), JsValue> {
+        self.driver.supply_yuv_frame(
+            pts_ticks,
+            format,
+            coded_width,
+            coded_height,
+            data,
+            layout,
+            visible,
+            display_width,
+            display_height,
+            color,
+            chroma_siting,
+            rotation_degrees,
+            mirror,
+        )
+    }
+
+    /// Answers a frame need with straight-alpha sRGB RGBA8 pixels already at the delivered size,
+    /// such as a rendered timeline frame.
+    ///
+    /// # Errors
+    /// `INVALID_INPUT` for a supply the session did not ask for or of the wrong size.
+    #[wasm_bindgen(js_name = supplyRgbaFrame)]
+    pub fn supply_rgba_frame(
+        &mut self,
+        pts_ticks: i64,
+        width: u32,
+        height: u32,
+        rgba: Vec<u8>,
+    ) -> Result<(), JsValue> {
+        self.driver
+            .supply_rgba_frame(pts_ticks, width, height, rgba)
+    }
+
+    /// Answers a source-frame need when the source has no such frame.
+    ///
+    /// # Errors
+    /// `INVALID_INPUT` when the session did not ask for a source frame.
+    #[wasm_bindgen(js_name = supplyEnd)]
+    pub fn supply_end(&mut self) -> Result<(), JsValue> {
+        self.driver.supply_end()
+    }
+
+    /// Answers an audio need: `channels` planes of the asked frame count, channel after channel.
+    /// For a mono need, several channels are mixed down by `speakers` (a JSON array of `FFmpeg`
+    /// channel names, such as `["FL","FR"]`) as the native hosts mix them.
+    ///
+    /// # Errors
+    /// `INVALID_INPUT` for a supply the session did not ask for or of the wrong length, or
+    /// channels that cannot be mixed down.
+    #[wasm_bindgen(js_name = supplyAudio)]
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "wasm_bindgen requires owned Option<String> across the JS boundary"
+    )]
+    pub fn supply_audio(
+        &mut self,
+        channels: u32,
+        samples: Vec<f32>,
+        speakers: Option<String>,
+    ) -> Result<(), JsValue> {
+        self.driver
+            .supply_audio(channels, samples, speakers.as_deref())
+    }
+
+    /// The next block of the project's mix the outstanding timeline audio need reads, as JSON
+    /// `{ startSample, frames }` at the project rate, for [`Self::supply_timeline_mix`]; `null`
+    /// once [`Self::supply_timeline_audio`] can answer the need. The mix is stereo, under exact
+    /// continuity and without an export's loudness normalization gain: the master output, or
+    /// the need's `tap`.
+    #[wasm_bindgen(js_name = timelineMixWanted)]
+    #[must_use]
+    pub fn timeline_mix_wanted(&self) -> String {
+        self.driver.timeline_mix_wanted()
+    }
+
+    /// Takes the block [`Self::timeline_mix_wanted`] named: its left and right planes.
+    ///
+    /// # Errors
+    /// `INVALID_INPUT` when no block is wanted or the planes are not its length.
+    #[wasm_bindgen(js_name = supplyTimelineMix)]
+    pub fn supply_timeline_mix(&mut self, left: &[f32], right: &[f32]) -> Result<(), JsValue> {
+        self.driver.supply_timeline_mix(left, right)
     }
 
     /// Answers a timeline audio need from the blocks of the mix supplied for it, at the need's
@@ -421,13 +590,7 @@ impl WebExtractSession {
     /// still names a block.
     #[wasm_bindgen(js_name = supplyTimelineAudio)]
     pub fn supply_timeline_audio(&mut self) -> Result<(), JsValue> {
-        let supplied = match (&self.need, &mut self.timeline_audio) {
-            (Some(Need::TimelineAudio { .. }), Some(read)) => {
-                read.finish().map_err(invalid_input)?
-            }
-            _ => return Err(invalid_input("the session does not want timeline audio")),
-        };
-        self.session()?.supply_audio(supplied).map_err(refused)
+        self.driver.supply_timeline_audio()
     }
 
     /// Takes the extractor's emits for the last delivery or `end`, in the host protocol's JSON.
@@ -445,10 +608,13 @@ impl WebExtractSession {
                 emit_from_json(value).map_err(|reason| invalid_emit(index, &reason))
             })
             .collect::<Result<Vec<Emit>, _>>()?;
-        self.session()?.emit(&emits).map_err(|error| match error {
-            SessionError::InvalidEmit { index, reason } => invalid_emit(index, &reason),
-            other => invalid_emit(0, &other.to_string()),
-        })
+        self.driver
+            .session()?
+            .emit(&emits)
+            .map_err(|error| match error {
+                SessionError::InvalidEmit { index, reason } => invalid_emit(index, &reason),
+                other => invalid_emit(0, &other.to_string()),
+            })
     }
 
     /// The run's progress as JSON: `{ stage, pass, completed, total, covered, span }`.
@@ -456,7 +622,7 @@ impl WebExtractSession {
     /// # Errors
     /// After `finish`.
     pub fn progress(&mut self) -> Result<String, JsValue> {
-        Ok(alpha2_engine::extract::progress_json(self.session()?).to_string())
+        self.driver.progress()
     }
 
     /// The data sets, JSON; `made_from` (a fingerprint's JSON, or empty) is recorded on every
@@ -470,10 +636,7 @@ impl WebExtractSession {
             .map(|text| serde_json::from_str(&text))
             .transpose()
             .map_err(|error| invalid_input(format!("invalid made_from: {error}")))?;
-        let mut session = self
-            .session
-            .take()
-            .ok_or_else(|| invalid_input("the extraction has finished"))?;
+        let mut session = self.driver.take_session()?;
         let mut sets = session
             .finish()
             .map_err(|error| invalid_emit(0, &error.to_string()))?;
@@ -486,8 +649,7 @@ impl WebExtractSession {
     }
 }
 
-/// `INVALID_EMIT`, with `details` `{ index, reason }` as the native host answers it.
-fn invalid_emit(index: usize, reason: &str) -> JsValue {
+pub(crate) fn invalid_emit(index: usize, reason: &str) -> JsValue {
     let error: JsValue = crate::error::BindingError::new(
         crate::error::Code::InvalidEmit,
         format!("emit {index} is invalid: {reason}"),
