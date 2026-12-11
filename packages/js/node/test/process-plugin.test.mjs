@@ -149,6 +149,7 @@ test("processPlugin serializes wire payload, routes progress, and parses outputs
         frames: 30,
         width: 256,
         height: 256,
+        codec: "vp9",
       },
     },
     madeBy: {
@@ -162,9 +163,8 @@ test("processPlugin serializes wire payload, routes progress, and parses outputs
       },
       plugin: {
         version: "1.0.0",
-        manifestSha256: "c".repeat(64),
-        artifactSha256: "d".repeat(64),
-        supplied: [],
+        manifest_sha256: "c".repeat(64),
+        artifact_sha256: "d".repeat(64),
       },
     },
   };
@@ -198,6 +198,7 @@ test("processPlugin serializes wire payload, routes progress, and parses outputs
         audio: "out/denoised.wav",
         matte: "out/matte.mp4",
       },
+      overwrite: true,
       onProgress: (report) => {
         events.push(report);
       },
@@ -241,6 +242,7 @@ test("processPlugin serializes wire payload, routes progress, and parses outputs
       audio: resolve(host.directory, "out/denoised.wav"),
       matte: resolve(host.directory, "out/matte.mp4"),
     });
+    assert.equal(sent.overwrite, true);
     assert.deepEqual(sent.params, { quality: "fast" });
     assert.deepEqual(sent.input, {
       from: "source",
@@ -252,9 +254,9 @@ test("processPlugin serializes wire payload, routes progress, and parses outputs
   }
 });
 
-test("processPlugin defaults params to {} and refuses invalid outputs or plugin shape", async () => {
+test("processPlugin defaults params to {} and overwrite to false, and refuses invalid inputs", async () => {
   const host = await startFakeHost(`
-    respond(request, { ok: true, result: { outputs: {}, madeBy: { processor: "p", version: 1, params: {}, input: {}, plugin: { version: "1.0.0", manifestSha256: "0", artifactSha256: "0", supplied: [] } } } });
+    respond(request, { ok: true, result: { outputs: {}, madeBy: { processor: "p", version: 1, params: {}, input: {}, plugin: { version: "1.0.0", manifest_sha256: "0", artifact_sha256: "0" } } } });
   `);
   process.chdir(host.directory);
   const client = new Alpha2NodeClient({ hostPath: process.execPath });
@@ -271,6 +273,7 @@ test("processPlugin defaults params to {} and refuses invalid outputs or plugin 
     const [sent] = await host.requests();
     assert.equal(sent.plugin.manifest, "https://plugins.test/manifest.json");
     assert.deepEqual(sent.params, {});
+    assert.equal(sent.overwrite, false);
 
     await assert.rejects(
       client.processPlugin({
@@ -293,6 +296,20 @@ test("processPlugin defaults params to {} and refuses invalid outputs or plugin 
         outputs: { audio: "out.wav" },
       }),
       { code: "INVALID_INPUT", message: /plugin/ },
+    );
+
+    await assert.rejects(
+      client.processPlugin({
+        project: PROJECT,
+        plugin: {
+          manifest: "https://plugins.test/m.json",
+          sha256: "e".repeat(64),
+        },
+        input: { from: "source", range: { start: 0, end: 1 } },
+        outputs: { audio: "out.wav" },
+        overwrite: "yes",
+      }),
+      { code: "INVALID_INPUT", message: /overwrite/ },
     );
   } finally {
     await client.close();

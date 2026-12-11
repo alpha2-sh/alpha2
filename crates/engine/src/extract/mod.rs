@@ -143,6 +143,6 @@ pub use session::{
     GpuPreference, Need, PassProgress, RequestError, RunContext, SessionError, Stage, Step,
     SuppliedAudio, SuppliedFrame, VideoInput,
 };
-pub(crate) use session::{InputStepper, validate_descriptor};
+pub(crate) use session::{InputStepper, samples_ceil, validate_descriptor};
 pub use timeline_audio::{TIMELINE_MIX_BLOCK, TimelineAudioRead};
 pub use wire::{client_context_json, emit_from_json, progress_json};

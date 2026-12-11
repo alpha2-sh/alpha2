@@ -1289,8 +1289,18 @@ fn process_plugin_audio_gain_writes_verified_float_wav() {
         );
         assert_eq!(response["result"]["madeBy"]["version"], 1);
         assert_eq!(
-            response["result"]["madeBy"]["plugin"]["manifestSha256"],
+            response["result"]["madeBy"]["plugin"]["manifest_sha256"],
             sha256
+        );
+        assert!(
+            response["result"]["madeBy"]["plugin"]["artifact_sha256"]
+                .as_str()
+                .is_some_and(|hex| hex.len() == 64)
+        );
+        assert!(
+            response["result"]["madeBy"]["plugin"]
+                .get("manifestSha256")
+                .is_none()
         );
 
         let (left, right) = decode_stereo_wav_channels(&out_wav);
@@ -1515,6 +1525,7 @@ fn process_plugin_matte_box_round_trips_full_range_through_luma_matte_cpu_and_gp
     );
     let entry = &response["result"]["outputs"]["matte"];
     assert_eq!(entry["kind"], "video_matte");
+    assert_eq!(entry["codec"], "vp9");
     assert_eq!(entry["width"], 256);
     assert_eq!(entry["height"], 256);
     let mp4_bytes = std::fs::read(&matte_mp4).expect("matte mp4");
@@ -2095,4 +2106,572 @@ fn host_plugin_gpu_probe_is_skipped_when_disallowed_or_wasm_and_cached_on_native
     run_digest(&mut native_host, "native-auto-2", true, native_auto)
         .expect("second native run with cached probe");
     assert_eq!(native_calls.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn process_plugin_refuses_input_collision_and_honors_overwrite() {
+    use crate::serve_io::Responder;
+
+    let _gpu = gpu_test_lock();
+    let dir = scratch_directory("process-output-rules");
+    let gain_root = dir.join("audio-gain");
+    let (gain_manifest, gain_sha) =
+        plugin_dir_with_kind(&gain_root, "audio-gain", "processor", false, true);
+    let input_wav = dir.join("input.wav");
+    write_stereo_test_wav(&input_wav);
+    let original_input = std::fs::read(&input_wav).expect("input bytes");
+
+    let supplied_file = dir.join("supplied.bin");
+    std::fs::write(&supplied_file, b"supplied-sentinel").expect("supplied file");
+
+    let build_req = |output: &Path, overwrite: Option<bool>, supplied: Value| {
+        let mut req = json!({
+            "protocolVersion": 2,
+            "requestId": "proc-rules",
+            "operation": "processPlugin",
+            "project": audio_only_project_json(),
+            "assets": { "a": input_wav },
+            "plugin": {
+                "manifest": gain_manifest,
+                "sha256": gain_sha,
+                "allow_native": true,
+                "supplied": supplied
+            },
+            "input": { "from": "source", "source_id": "a", "range": { "start": 0, "end": 12_000 } },
+            "params": { "gain": 0.5 },
+            "outputs": { "audio": output }
+        });
+        if let Some(flag) = overwrite {
+            req["overwrite"] = json!(flag);
+        }
+        parse_process_request(&req.to_string())
+    };
+
+    let out = Responder::new(Box::new(std::io::sink()));
+    let options = leaked_native_options(false);
+    let mut host = test_cpu_host();
+
+    let asset_err = crate::process_request::handle(
+        &mut host,
+        build_req(&input_wav, Some(true), json!({})),
+        &out,
+        options,
+    )
+    .expect_err("output equal to asset must fail");
+    assert_eq!(asset_err.code, "INVALID_REQUEST", "{asset_err:?}");
+    assert_eq!(std::fs::read(&input_wav).expect("input"), original_input);
+
+    let supplied_err = crate::process_request::handle(
+        &mut host,
+        build_req(
+            &supplied_file,
+            Some(true),
+            json!({ "model": supplied_file }),
+        ),
+        &out,
+        options,
+    )
+    .expect_err("output equal to supplied file must fail");
+    assert_eq!(supplied_err.code, "INVALID_REQUEST", "{supplied_err:?}");
+    assert_eq!(
+        std::fs::read(&supplied_file).expect("supplied"),
+        b"supplied-sentinel"
+    );
+
+    let existing_out = dir.join("existing.wav");
+    std::fs::write(&existing_out, b"keep-me").expect("existing");
+    let no_overwrite = crate::process_request::handle(
+        &mut host,
+        build_req(&existing_out, None, json!({})),
+        &out,
+        options,
+    )
+    .expect_err("existing output without overwrite must fail");
+    assert_eq!(no_overwrite.code, "IO_ERROR", "{no_overwrite:?}");
+    assert!(
+        no_overwrite.message.contains("refusing to overwrite"),
+        "{no_overwrite:?}"
+    );
+    assert_eq!(std::fs::read(&existing_out).expect("existing"), b"keep-me");
+
+    let replaced = crate::process_request::handle(
+        &mut host,
+        build_req(&existing_out, Some(true), json!({})),
+        &out,
+        options,
+    )
+    .expect("overwrite true replaces existing output");
+    assert_eq!(replaced["outputs"]["audio"]["kind"], "audio");
+    let replaced_bytes = std::fs::read(&existing_out).expect("replaced");
+    assert_ne!(replaced_bytes, b"keep-me");
+    assert!(replaced_bytes.starts_with(b"RIFF"));
+
+    host.shutdown_plugin_workers();
+}
+
+#[test]
+fn process_plugin_fails_empty_audio_output_and_pads_leading_silence_from_range_start() {
+    use crate::serve_io::Responder;
+    use alpha2_media::{CancelToken, DecodeEvent, Decoder};
+    use alpha2_native::NativeAudioDecoder;
+
+    let _gpu = gpu_test_lock();
+    let dir = scratch_directory("process-empty-and-origin");
+    let gain_root = dir.join("audio-gain");
+    let (gain_manifest, gain_sha) =
+        plugin_dir_with_kind(&gain_root, "audio-gain", "processor", false, true);
+    let input_wav = dir.join("input.wav");
+    write_stereo_test_wav(&input_wav);
+
+    let audio_project = json!({
+        "schema_version": 1,
+        "id": "p",
+        "name": "P",
+        "settings": {
+            "width": 64,
+            "height": 64,
+            "frame_rate": { "num": 30, "den": 1 },
+            "sample_rate": 48_000
+        },
+        "sources": [{ "id": "a", "kind": "audio", "locator": "input.wav", "has_audio": true }],
+        "timeline": { "tracks": [] }
+    });
+
+    let out = Responder::new(Box::new(std::io::sink()));
+    let options = leaked_native_options(false);
+    let mut host = test_cpu_host();
+
+    let empty_out = dir.join("empty.wav");
+    let empty_req = parse_process_request(
+        &json!({
+            "protocolVersion": 2,
+            "requestId": "proc-empty-audio",
+            "operation": "processPlugin",
+            "project": audio_project,
+            "assets": { "a": input_wav },
+            "plugin": {
+                "manifest": gain_manifest,
+                "sha256": gain_sha,
+                "allow_native": true
+            },
+            "input": {
+                "from": "source",
+                "source_id": "a",
+                "range": { "start": 0, "end": 12_000 }
+            },
+            "params": { "gain": 0.5, "emit_nothing": true },
+            "outputs": { "audio": empty_out }
+        })
+        .to_string(),
+    );
+    let empty_err = crate::process_request::handle(&mut host, empty_req, &out, options)
+        .expect_err("empty audio output must fail");
+    assert_eq!(empty_err.code, "EXTRACTOR_FAILED", "{empty_err:?}");
+    assert!(!empty_out.exists(), "empty audio must write nothing");
+
+    let padded_out = dir.join("padded.wav");
+    let padded_req = parse_process_request(
+        &json!({
+            "protocolVersion": 2,
+            "requestId": "proc-padded-audio",
+            "operation": "processPlugin",
+            "project": audio_project,
+            "assets": { "a": input_wav },
+            "plugin": {
+                "manifest": gain_manifest,
+                "sha256": gain_sha,
+                "allow_native": true
+            },
+            "input": {
+                "from": "source",
+                "source_id": "a",
+                "range": { "start": 2_400, "end": 12_000 }
+            },
+            "params": { "gain": 0.5, "skip_leading_samples": 480 },
+            "outputs": { "audio": padded_out }
+        })
+        .to_string(),
+    );
+    let result = crate::process_request::handle(&mut host, padded_req, &out, options)
+        .expect("padded audio run");
+    assert_eq!(result["outputs"]["audio"]["frames"], json!(3840));
+
+    let cancel = CancelToken::default();
+    let mut decoder = NativeAudioDecoder::open(&padded_out, 48_000).expect("open padded wav");
+    let mut left = Vec::new();
+    loop {
+        match decoder.decode_next(&cancel).expect("decode") {
+            DecodeEvent::Audio(block) => left.extend_from_slice(&block.channels[0]),
+            DecodeEvent::EndOfStream => break,
+            DecodeEvent::Video(_) | DecodeEvent::Retry => {}
+        }
+    }
+    assert_eq!(left.len(), 3840);
+    assert!(left[..480].iter().all(|&s| s == 0.0));
+    assert!(left[480..].iter().any(|&s| s.abs() > 1e-4));
+
+    host.shutdown_plugin_workers();
+}
+
+struct CancelOnPassProgress {
+    request_id: String,
+    buffer: Vec<u8>,
+    seen_pass: usize,
+    cancel_after_passes: usize,
+}
+
+impl CancelOnPassProgress {
+    fn new(request_id: &str, cancel_after_passes: usize) -> Self {
+        Self {
+            request_id: request_id.to_owned(),
+            buffer: Vec::new(),
+            seen_pass: 0,
+            cancel_after_passes,
+        }
+    }
+}
+
+impl std::io::Write for CancelOnPassProgress {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.buffer.extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        let text = String::from_utf8_lossy(&self.buffer);
+        if text.contains("\"stage\":\"pass\"") {
+            self.seen_pass += 1;
+            if self.seen_pass >= self.cancel_after_passes {
+                crate::termination::terminations().cancel_request(&self.request_id);
+            }
+        }
+        self.buffer.clear();
+        Ok(())
+    }
+}
+
+fn has_partial_files(dir: &Path) -> bool {
+    std::fs::read_dir(dir)
+        .expect("read_dir")
+        .filter_map(Result::ok)
+        .any(|entry| {
+            entry
+                .file_name()
+                .to_str()
+                .is_some_and(|name| name.contains("a2partial"))
+        })
+}
+
+fn ffprobe_video_codec(path: &Path) -> Option<String> {
+    let output = std::process::Command::new("ffprobe")
+        .args([
+            "-v",
+            "error",
+            "-select_streams",
+            "v:0",
+            "-show_entries",
+            "stream=codec_name",
+            "-of",
+            "default=nw=1:nk=1",
+        ])
+        .arg(path)
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    Some(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+}
+
+fn audio_only_project_json() -> Value {
+    json!({
+        "schema_version": 1,
+        "id": "p",
+        "name": "P",
+        "settings": {
+            "width": 64,
+            "height": 64,
+            "frame_rate": { "num": 30, "den": 1 },
+            "sample_rate": 48_000
+        },
+        "sources": [{ "id": "a", "kind": "audio", "locator": "input.wav", "has_audio": true }],
+        "timeline": { "tracks": [] }
+    })
+}
+
+#[test]
+fn process_plugin_handle_round_trips_matte_and_audio_with_codec_and_model_made_by() {
+    use crate::serve_io::Responder;
+    use alpha2_media::{CancelToken, ColorRange, DecodeEvent, Decoder};
+    use alpha2_model::MadeByPlugin;
+    use alpha2_native::NativeDecoder;
+
+    let _gpu = gpu_test_lock();
+    let dir = scratch_directory("process-handle-ok");
+    let (matte_manifest, matte_sha) = plugin_dir_with_kind(
+        &dir.join("matte-box"),
+        "matte-box",
+        "processor",
+        false,
+        true,
+    );
+    let (gain_manifest, gain_sha) = plugin_dir_with_kind(
+        &dir.join("audio-gain"),
+        "audio-gain",
+        "processor",
+        false,
+        true,
+    );
+    let input_wav = dir.join("input.wav");
+    write_stereo_test_wav(&input_wav);
+
+    let options = leaked_native_options(false);
+    let mut host = test_cpu_host();
+    let sink_out = Responder::new(Box::new(std::io::sink()));
+
+    let matte_dir = dir.join("matte-ok");
+    std::fs::create_dir_all(&matte_dir).expect("matte-ok dir");
+    let matte_mp4 = matte_dir.join("matte.mp4");
+    let matte_req = parse_process_request(
+        &json!({
+            "protocolVersion": 2,
+            "requestId": "handle-matte-ok",
+            "operation": "processPlugin",
+            "project": project(),
+            "assets": { "v": corpus(VIDEO) },
+            "plugin": { "manifest": matte_manifest, "sha256": matte_sha, "allow_native": true },
+            "input": { "from": "source", "source_id": "v", "range": { "start": 0, "end": 12_000 }, "size": 128 },
+            "params": {},
+            "outputs": { "matte": matte_mp4 }
+        })
+        .to_string(),
+    );
+    let matte_answer = crate::process_request::handle(&mut host, matte_req, &sink_out, options)
+        .expect("matte-box handle ok");
+    let reported_codec = matte_answer["outputs"]["matte"]["codec"]
+        .as_str()
+        .expect("codec string");
+    assert!(matches!(reported_codec, "vp9" | "h264" | "av1"));
+    let parsed_plugin: MadeByPlugin =
+        serde_json::from_value(matte_answer["madeBy"]["plugin"].clone())
+            .expect("madeBy.plugin matches model MadeByPlugin");
+    assert_eq!(parsed_plugin.manifest_sha256, matte_sha);
+    assert_eq!(parsed_plugin.artifact_sha256.len(), 64);
+    if let Some(probed) = ffprobe_video_codec(&matte_mp4) {
+        assert_eq!(probed, reported_codec, "ffprobe codec must match reported");
+    }
+
+    let cancel = CancelToken::default();
+    let mut reader = NativeDecoder::open(&matte_mp4).expect("decode matte");
+    let frame = loop {
+        match reader.decode_next(&cancel).expect("frame") {
+            DecodeEvent::Video(frame) => break frame,
+            DecodeEvent::EndOfStream => panic!("no matte frames"),
+            DecodeEvent::Audio(_) | DecodeEvent::Retry => {}
+        }
+    };
+    assert_eq!(frame.color.expect("color").range, ColorRange::Full);
+    let y = &frame.planes[0];
+    assert_eq!(y.bytes[16 * y.stride as usize + 16], 0);
+    assert_eq!(y.bytes[112 * y.stride as usize + 128], 255);
+    assert!(!has_partial_files(&matte_dir));
+
+    let audio_dir = dir.join("audio-ok");
+    std::fs::create_dir_all(&audio_dir).expect("audio-ok dir");
+    let audio_wav = audio_dir.join("out.wav");
+    let audio_req = parse_process_request(
+        &json!({
+            "protocolVersion": 2,
+            "requestId": "handle-audio-ok",
+            "operation": "processPlugin",
+            "project": audio_only_project_json(),
+            "assets": { "a": input_wav },
+            "plugin": { "manifest": gain_manifest, "sha256": gain_sha, "allow_native": true },
+            "input": { "from": "source", "source_id": "a", "range": { "start": 0, "end": 12_000 } },
+            "params": { "gain": 0.25 },
+            "outputs": { "audio": audio_wav }
+        })
+        .to_string(),
+    );
+    let audio_answer = crate::process_request::handle(&mut host, audio_req, &sink_out, options)
+        .expect("audio-gain handle ok");
+    let audio_plugin: MadeByPlugin =
+        serde_json::from_value(audio_answer["madeBy"]["plugin"].clone())
+            .expect("audio madeBy.plugin matches model MadeByPlugin");
+    assert_eq!(audio_plugin.manifest_sha256, gain_sha);
+    let (left, right) = decode_stereo_wav_channels(&audio_wav);
+    assert_eq!(left.len(), 4800);
+    assert!((left[100] - 0.2).abs() < 1e-5);
+    assert!((right[100] + 0.1).abs() < 1e-5);
+    assert!(!has_partial_files(&audio_dir));
+
+    host.shutdown_plugin_workers();
+}
+
+fn assert_handle_cancelled(
+    host: &mut crate::host::Host,
+    req_id: &str,
+    request: alpha2_host_protocol::requests::ProcessPluginHostRequest,
+    options: crate::extract_request::ExtractOptions,
+) {
+    use crate::serve_io::Responder;
+
+    let guard = crate::termination::terminations().begin_request(req_id);
+    let cancel_out = Responder::new(Box::new(CancelOnPassProgress::new(req_id, 2)));
+    let err = crate::process_request::handle(host, request, &cancel_out, options)
+        .expect_err("cancelled request");
+    drop(guard);
+    assert_eq!(err.code, "CANCELLED", "{err:?}");
+}
+
+fn build_handle_matte_req(
+    id: &str,
+    manifest: &Path,
+    sha: &str,
+    end: i64,
+    params: &Value,
+    output: &Path,
+) -> alpha2_host_protocol::requests::ProcessPluginHostRequest {
+    parse_process_request(
+        &json!({
+            "protocolVersion": 2,
+            "requestId": id,
+            "operation": "processPlugin",
+            "project": project(),
+            "assets": { "v": corpus(VIDEO) },
+            "plugin": { "manifest": manifest, "sha256": sha, "allow_native": true },
+            "input": { "from": "source", "source_id": "v", "range": { "start": 0, "end": end }, "size": 128 },
+            "params": params,
+            "outputs": { "matte": output }
+        })
+        .to_string(),
+    )
+}
+
+fn build_handle_audio_req(
+    id: &str,
+    input_wav: &Path,
+    manifest: &Path,
+    sha: &str,
+    end: i64,
+    params: &Value,
+    output: &Path,
+) -> alpha2_host_protocol::requests::ProcessPluginHostRequest {
+    parse_process_request(
+        &json!({
+            "protocolVersion": 2,
+            "requestId": id,
+            "operation": "processPlugin",
+            "project": audio_only_project_json(),
+            "assets": { "a": input_wav },
+            "plugin": { "manifest": manifest, "sha256": sha, "allow_native": true },
+            "input": { "from": "source", "source_id": "a", "range": { "start": 0, "end": end } },
+            "params": params,
+            "outputs": { "audio": output }
+        })
+        .to_string(),
+    )
+}
+
+#[test]
+fn process_plugin_handle_cleans_up_on_plugin_failure_and_cancel() {
+    use crate::serve_io::Responder;
+
+    let _gpu = gpu_test_lock();
+    let dir = scratch_directory("process-handle-fail-cancel");
+    let (matte_manifest, matte_sha) = plugin_dir_with_kind(
+        &dir.join("matte-box"),
+        "matte-box",
+        "processor",
+        false,
+        true,
+    );
+    let (gain_manifest, gain_sha) = plugin_dir_with_kind(
+        &dir.join("audio-gain"),
+        "audio-gain",
+        "processor",
+        false,
+        true,
+    );
+    let input_wav = dir.join("input.wav");
+    write_stereo_test_wav(&input_wav);
+
+    let options = leaked_native_options(false);
+    let mut host = test_cpu_host();
+    let sink_out = Responder::new(Box::new(std::io::sink()));
+
+    let fail_dir = dir.join("fail");
+    let cancel_dir = dir.join("cancel");
+    std::fs::create_dir_all(&fail_dir).expect("fail dir");
+    std::fs::create_dir_all(&cancel_dir).expect("cancel dir");
+
+    let fail_matte = fail_dir.join("matte.mp4");
+    let matte_err = crate::process_request::handle(
+        &mut host,
+        build_handle_matte_req(
+            "handle-matte-fail",
+            &matte_manifest,
+            &matte_sha,
+            12_000,
+            &json!({ "fail_at": 1 }),
+            &fail_matte,
+        ),
+        &sink_out,
+        options,
+    )
+    .expect_err("matte failure");
+    assert_eq!(matte_err.code, "EXTRACTOR_FAILED", "{matte_err:?}");
+
+    let fail_audio = fail_dir.join("audio.wav");
+    let audio_err = crate::process_request::handle(
+        &mut host,
+        build_handle_audio_req(
+            "handle-audio-fail",
+            &input_wav,
+            &gain_manifest,
+            &gain_sha,
+            12_000,
+            &json!({ "gain": 0.5, "fail_at": 1 }),
+            &fail_audio,
+        ),
+        &sink_out,
+        options,
+    )
+    .expect_err("audio failure");
+    assert_eq!(audio_err.code, "EXTRACTOR_FAILED", "{audio_err:?}");
+    assert!(!fail_matte.exists() && !fail_audio.exists() && !has_partial_files(&fail_dir));
+
+    let cancel_matte = cancel_dir.join("matte.mp4");
+    assert_handle_cancelled(
+        &mut host,
+        "handle-matte-cancel",
+        build_handle_matte_req(
+            "handle-matte-cancel",
+            &matte_manifest,
+            &matte_sha,
+            24_000,
+            &json!({}),
+            &cancel_matte,
+        ),
+        options,
+    );
+
+    let cancel_audio = cancel_dir.join("audio.wav");
+    assert_handle_cancelled(
+        &mut host,
+        "handle-audio-cancel",
+        build_handle_audio_req(
+            "handle-audio-cancel",
+            &input_wav,
+            &gain_manifest,
+            &gain_sha,
+            24_000,
+            &json!({ "gain": 0.5 }),
+            &cancel_audio,
+        ),
+        options,
+    );
+    assert!(!cancel_matte.exists() && !cancel_audio.exists() && !has_partial_files(&cancel_dir));
+
+    host.shutdown_plugin_workers();
 }

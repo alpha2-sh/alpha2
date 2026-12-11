@@ -314,6 +314,8 @@ pub enum SessionError {
     },
     /// `finish` before the run is done, or a time emitted twice.
     InvalidResult(String),
+    /// A requested media output received no frames or audio samples.
+    EmptyOutput(String),
 }
 
 impl fmt::Display for SessionError {
@@ -324,6 +326,9 @@ impl fmt::Display for SessionError {
                 write!(formatter, "invalid emit {index}: {reason}")
             }
             Self::InvalidResult(why) => write!(formatter, "invalid result: {why}"),
+            Self::EmptyOutput(output) => {
+                write!(formatter, "processor emitted no output for {output}")
+            }
         }
     }
 }
@@ -584,6 +589,7 @@ pub(crate) struct InputStepper {
     phase: Phase,
     progress: Vec<PassProgress>,
     delivered: Option<MediaTime>,
+    delivered_audio: Option<(i64, i64, u32)>,
     delivered_pts: HashSet<MediaTime>,
     delivered_audio_channels: Option<u32>,
 }
@@ -874,6 +880,7 @@ impl InputStepper {
             passes,
             phase: Phase::BeforePass(0),
             delivered: None,
+            delivered_audio: None,
             delivered_pts: HashSet::new(),
             delivered_audio_channels: None,
         };
@@ -963,6 +970,10 @@ impl InputStepper {
         self.delivered
     }
 
+    pub(crate) const fn delivered_audio(&self) -> Option<(i64, i64, u32)> {
+        self.delivered_audio
+    }
+
     pub(crate) const fn delivered_pts(&self) -> &HashSet<MediaTime> {
         &self.delivered_pts
     }
@@ -979,7 +990,7 @@ impl InputStepper {
         self.phase = Phase::Finished;
     }
 
-    fn sample_span(&self, rate: u32) -> (i64, i64) {
+    pub(crate) fn sample_span(&self, rate: u32) -> (i64, i64) {
         let range = self.range();
         (
             samples_ceil(range.start(), rate),
@@ -1047,6 +1058,7 @@ impl InputStepper {
                 Phase::BeforePass(pass) if pass >= self.passes.len() => {
                     self.phase = Phase::Done;
                     self.delivered = None;
+                    self.delivered_audio = None;
                     return Step::Done;
                 }
                 Phase::BeforePass(pass) => {
@@ -1055,6 +1067,7 @@ impl InputStepper {
                         position: None,
                     });
                     self.delivered = None;
+                    self.delivered_audio = None;
                     return Step::PassBoundary {
                         pass,
                         direction: self.passes[pass].direction,
@@ -1411,6 +1424,7 @@ impl InputStepper {
             Direction::Forward => samples_to_ticks_ceil(end_sample, rate),
             Direction::Backward => alpha2_media::sample_ticks_floor(start_sample, rate),
         }));
+        self.delivered_audio = Some((start_sample, end_sample, rate));
         self.delivered_audio_channels = Some(block.channels);
         let next = match direction {
             Direction::Forward => end_sample,
@@ -1861,7 +1875,7 @@ fn tap_of_a_node_the_project_has(
 }
 
 /// The first sample starting at or after `time` at `rate`.
-fn samples_ceil(time: MediaTime, rate: u32) -> i64 {
+pub(crate) fn samples_ceil(time: MediaTime, rate: u32) -> i64 {
     let numerator = i128::from(time.ticks()) * i128::from(rate);
     let denominator = i128::from(TICKS_PER_SECOND);
     let samples =

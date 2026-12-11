@@ -67,7 +67,6 @@ impl Fetch for Packed {
     fn fetch(&mut self, url: &str, _sha256: &str, _bytes: u64) -> Result<Fetched, PluginError> {
         Ok(Fetched {
             path: packed(self.0).join(url),
-            local: true,
         })
     }
 }

@@ -47,7 +47,8 @@ extern "C" {
 /* The length of an absent speaker or label. */
 #define ALPHA2_RECORD_ABSENT 0xFFFFFFFFu
 
-/* Format of an ALPHA2_RECORD_MASK_FRAME: one byte per pixel, full range 0..=255. */
+/* Format of an ALPHA2_RECORD_MASK_FRAME: one byte per pixel, full range 0..=255, even non-zero
+ * width and height. */
 #define ALPHA2_MASK_LUMA8 0u
 
 /* Both tables grow within /1 only by fields appended at their end. Each side sets size to the

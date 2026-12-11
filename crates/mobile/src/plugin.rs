@@ -107,7 +107,7 @@ impl Fetch for Bundled {
             }
             _ => resolve_under(&self.directory, rel, url)?,
         };
-        Ok(Fetched { path, local: true })
+        Ok(Fetched { path })
     }
 }
 
@@ -680,7 +680,6 @@ mod tests {
             bundled.fetch("x86_64/a.so", "", 0),
             Ok(Fetched {
                 path: canonical_file,
-                local: true,
             })
         );
         for refused in [
@@ -733,14 +732,12 @@ mod tests {
             bundled.fetch("aarch64-linux-android/libalpha2_plugin_demo.so", "", 0),
             Ok(Fetched {
                 path: std::fs::canonicalize(&flat_so).expect("flat so"),
-                local: true,
             })
         );
         assert_eq!(
             bundled.fetch("model.bin", "", 0),
             Ok(Fetched {
                 path: std::fs::canonicalize(&resource).expect("resource"),
-                local: true,
             })
         );
         assert_eq!(

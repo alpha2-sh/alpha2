@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import test from "node:test";
 
+import { validateProject } from "alpha2/project";
 import { Alpha2NodeClient } from "../../dist/index.js";
 import { executable } from "../../../../../scripts/lib/cargo-target.mjs";
 import { prepackedPlugin } from "../../../../../scripts/lib/prepacked-plugins.mjs";
@@ -376,7 +377,7 @@ function hostTriple() {
 }
 
 function fixtureFiles(name, triple) {
-  const library = `alpha2_plugin_fixture_${name}`;
+  const library = `alpha2_plugin_fixture_${name.replaceAll("-", "_")}`;
   const prepacked = prepackedPlugin(`fixtures/${name}`);
   const prepackedFiles = [
     prepacked?.artifact("wasm"),
@@ -420,12 +421,15 @@ function fixtureFiles(name, triple) {
 }
 
 /** Writes fixture `name` as a plugin directory; returns the manifest's path and hash. */
-async function pluginDir(name, { wasm = true, native = false } = {}) {
+async function pluginDir(
+  name,
+  { wasm = true, native = false, kind = "extractor", parent } = {},
+) {
   const plugins = join(root, "plugins");
   const triple = hostTriple();
   const [wasmFile, nativeFile] = fixtureFiles(name, triple);
-  const dir = await mkdtemp(join(tmpdir(), `alpha2-plugin-${name}-`));
-  const library = `alpha2_plugin_fixture_${name}`;
+  const dir = await mkdtemp(join(parent ?? tmpdir(), `alpha2-plugin-${name}-`));
+  const library = `alpha2_plugin_fixture_${name.replaceAll("-", "_")}`;
   const artifacts = [];
   const place = async (from, url, target, type) => {
     const bytes = await readFile(from);
@@ -442,22 +446,23 @@ async function pluginDir(name, { wasm = true, native = false } = {}) {
       triple,
       "cdylib",
     );
-  const descriptor = JSON.parse(
-    await readFile(join(plugins, "fixtures", name, "descriptor.json"), "utf8"),
-  );
+  const descriptorText = (
+    await readFile(join(plugins, "fixtures", name, "descriptor.json"), "utf8")
+  ).trim();
+  const descriptor = JSON.parse(descriptorText);
   const slots = await readFile(
     join(plugins, "fixtures", name, "resources.json"),
     "utf8",
   ).then(JSON.parse, () => undefined);
-  const text = JSON.stringify({
+  const head = JSON.stringify({
     id: descriptor.id,
     version: "0.1.0",
     abi: "alpha2-plugin/1",
-    kind: "extractor",
+    kind,
     artifacts,
     ...(slots === undefined ? {} : { resources: slots }),
-    descriptor,
   });
+  const text = `${head.slice(0, -1)},"descriptor":${descriptorText}}`;
   await writeFile(join(dir, "manifest.json"), text);
   return {
     dir,
@@ -805,5 +810,175 @@ test("an extraction reads a project with a LUT: a source input without it, the t
     assert.notDeepEqual(graded.dataSets[0].values, plain.dataSets[0].values);
   } finally {
     await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("processPlugin runs audio-gain and matte-box over a non-zero start range", async () => {
+  const workDir = await mkdtemp(join(tmpdir(), "alpha2-node-process-e2e-"));
+  const audioPlugin = await pluginDir("audio-gain", {
+    kind: "processor",
+    parent: workDir,
+  });
+  const mattePlugin = await pluginDir("matte-box", {
+    kind: "processor",
+    parent: workDir,
+  });
+  const pluginClient = new Alpha2NodeClient({
+    hostPath,
+    plugins: { root: workDir },
+  });
+  const media = join(root, "tests", "corpus", "h264-bt709-copy.mp4");
+  const processProject = {
+    ...project,
+    sources: [{ id: "v", kind: "video", locator: "v.mp4", has_audio: true }],
+  };
+  const range = { start: 60_000, end: 120_000 };
+  const audioPath = join(workDir, "audio-gain.wav");
+  const mattePath = join(workDir, "matte-box.mp4");
+  try {
+    const audioProgress = [];
+    const audioResult = await pluginClient.processPlugin({
+      project: processProject,
+      assets: { v: media },
+      plugin: { manifest: audioPlugin.manifest, sha256: audioPlugin.sha256 },
+      input: { from: "source", source_id: "v", range },
+      params: { gain: 0.5 },
+      outputs: { audio: audioPath },
+      onProgress: (report) => audioProgress.push(report),
+    });
+    assert.ok(audioProgress.length > 0);
+    const audioOut = audioResult.outputs.audio;
+    assert.equal(audioOut.kind, "audio");
+    assert.equal(audioOut.sampleRate, 48_000);
+    assert.equal(audioOut.channels, 2);
+    assert.ok(
+      audioOut.frames >= 23_000 && audioOut.frames <= 25_000,
+      `expected ~0.5 s at 48 kHz, got ${audioOut.frames} frames`,
+    );
+    assert.equal(audioResult.madeBy.processor, "alpha2.test.audio_gain");
+    assert.equal(audioResult.madeBy.plugin.version, "0.1.0");
+    assert.equal(audioResult.madeBy.plugin.manifest_sha256, audioPlugin.sha256);
+    assert.match(audioResult.madeBy.plugin.artifact_sha256, /^[0-9a-f]{64}$/);
+    const wavBytes = await readFile(audioPath);
+    assert.equal(wavBytes.length, audioOut.bytes);
+    assert.equal(
+      createHash("sha256").update(wavBytes).digest("hex"),
+      audioOut.sha256,
+    );
+    assert.equal(wavBytes.subarray(0, 4).toString("ascii"), "RIFF");
+    assert.equal(wavBytes.subarray(8, 12).toString("ascii"), "WAVE");
+    assert.equal(wavBytes.readUInt16LE(20), 3);
+    assert.equal(wavBytes.readUInt16LE(22), 2);
+    assert.equal(wavBytes.readUInt32LE(24), 48_000);
+    const dataOffset = wavBytes.indexOf(Buffer.from("data", "ascii"), 12);
+    assert.ok(dataOffset >= 36);
+    const dataBytes = wavBytes.readUInt32LE(dataOffset + 4);
+    assert.equal(dataBytes, audioOut.frames * 2 * 4);
+    let nonZero = 0;
+    for (
+      let offset = dataOffset + 8;
+      offset + 4 <= dataOffset + 8 + dataBytes;
+      offset += 4
+    ) {
+      if (Math.abs(wavBytes.readFloatLE(offset)) > 1e-6) nonZero++;
+    }
+    assert.ok(nonZero > 0, "expected non-zero audio samples");
+
+    await assert.rejects(
+      pluginClient.processPlugin({
+        project: processProject,
+        assets: { v: media },
+        plugin: { manifest: audioPlugin.manifest, sha256: audioPlugin.sha256 },
+        input: { from: "source", source_id: "v", range },
+        params: { gain: 0.25 },
+        outputs: { audio: audioPath },
+      }),
+      (error) =>
+        error.code === "IO_ERROR" &&
+        error.message.includes("refusing to overwrite"),
+    );
+    const overwritten = await pluginClient.processPlugin({
+      project: processProject,
+      assets: { v: media },
+      plugin: { manifest: audioPlugin.manifest, sha256: audioPlugin.sha256 },
+      input: { from: "source", source_id: "v", range },
+      params: { gain: 0.25 },
+      outputs: { audio: audioPath },
+      overwrite: true,
+    });
+    assert.notEqual(overwritten.outputs.audio.sha256, audioOut.sha256);
+
+    const matteResult = await pluginClient.processPlugin({
+      project,
+      assets: { v: media },
+      plugin: { manifest: mattePlugin.manifest, sha256: mattePlugin.sha256 },
+      input: { from: "source", source_id: "v", range, size: 128 },
+      outputs: { matte: mattePath },
+    });
+    const matteOut = matteResult.outputs.matte;
+    assert.equal(matteOut.kind, "video_matte");
+    assert.equal(matteOut.width, 256);
+    assert.equal(matteOut.height, 256);
+    assert.ok(matteOut.frames >= 10 && matteOut.frames <= 20);
+    assert.ok(
+      ["vp9", "h264", "av1"].includes(matteOut.codec),
+      `unexpected matte codec: ${matteOut.codec}`,
+    );
+    assert.equal(matteResult.madeBy.processor, "alpha2.test.matte_box");
+    assert.equal(matteResult.madeBy.plugin.manifest_sha256, mattePlugin.sha256);
+    assert.match(matteResult.madeBy.plugin.artifact_sha256, /^[0-9a-f]{64}$/);
+    const matteBytes = await readFile(mattePath);
+    assert.equal(matteBytes.length, matteOut.bytes);
+    assert.equal(
+      createHash("sha256").update(matteBytes).digest("hex"),
+      matteOut.sha256,
+    );
+    assert.equal(matteBytes.subarray(4, 8).toString("ascii"), "ftyp");
+
+    const derivedProject = {
+      ...project,
+      sources: [
+        ...project.sources,
+        {
+          id: "matte",
+          kind: "video",
+          locator: "matte-box.mp4",
+          made_by: {
+            processor: matteResult.madeBy.processor,
+            version: matteResult.madeBy.version,
+            output: "matte",
+            source_id: "v",
+            range,
+            params: matteResult.madeBy.params,
+            plugin: matteResult.madeBy.plugin,
+          },
+        },
+      ],
+    };
+    assert.deepEqual(validateProject(derivedProject), []);
+    const readBack = await client.extract(
+      {
+        project: derivedProject,
+        assets: { v: media, matte: mattePath },
+        request: {
+          extractor: "alpha2.test.digest",
+          version: 1,
+          input: {
+            from: "source",
+            source_id: "matte",
+            range: { start: 0, end: 60_000 },
+            size: 64,
+          },
+          outputs: { digest: "matte-frames" },
+        },
+      },
+      digest({ media: "video", from: ["source"], format: "luma8" }),
+    );
+    const [matteSet] = readBack.dataSets;
+    assert.ok(matteSet.times.length >= 10);
+    assert.equal(matteSet.times[0], 0);
+  } finally {
+    await pluginClient.close();
+    await rm(workDir, { recursive: true, force: true });
   }
 });

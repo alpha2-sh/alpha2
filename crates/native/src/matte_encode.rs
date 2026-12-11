@@ -53,6 +53,17 @@ pub struct MatteEncodeConfig {
     pub frame_rate: FrameRate,
 }
 
+/// Byte length, SHA-256 digest, and frame count of a sealed partial file before publish.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SealedFileReport {
+    /// Final file length in bytes.
+    pub bytes: u64,
+    /// Lowercase hex SHA-256 of the finalized file.
+    pub sha256: String,
+    /// Video frames or audio sample frames written.
+    pub frames: u64,
+}
+
 /// Metadata reported when a transactional media sink finishes and publishes its output file.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct EncodedFileReport {
@@ -77,6 +88,7 @@ pub struct NativeMatteEncodeSink {
     published: Option<PublishReport>,
     encoder: TaggedVideoEncoder,
     encoder_name: String,
+    codec_name: &'static str,
     stream_index: i32,
     encoder_time_base: AVRational,
     frame_units: i64,
@@ -125,7 +137,7 @@ impl NativeMatteEncodeSink {
         let global_header =
             output.oformat().flags & i32::try_from(ffi::AVFMT_GLOBALHEADER).unwrap_or(0) != 0;
 
-        let (encoder, encoder_name) =
+        let (encoder, encoder_name, codec_name) =
             open_matte_encoder(config, width_i32, height_i32, global_header)?;
         let encoder_time_base = encoder.time_base();
         let stream_index;
@@ -155,6 +167,7 @@ impl NativeMatteEncodeSink {
             published: None,
             encoder,
             encoder_name,
+            codec_name,
             stream_index,
             encoder_time_base,
             frame_units: crate::mux::frame_units(config.frame_rate, encoder_time_base),
@@ -173,6 +186,12 @@ impl NativeMatteEncodeSink {
     #[must_use]
     pub fn encoder_name(&self) -> &str {
         &self.encoder_name
+    }
+
+    /// Canonical codec name (`"vp9"`, `"h264"`, or `"av1"`) opened for this sink.
+    #[must_use]
+    pub const fn codec_name(&self) -> &'static str {
+        self.codec_name
     }
 
     /// Matte frames written so far.
@@ -246,13 +265,13 @@ impl NativeMatteEncodeSink {
             .map_err(|error| self.partial.explain(error))
     }
 
-    /// Flushes the encoder, closes and hashes the MP4 file, and atomically publishes it.
+    /// Flushes the encoder, closes and hashes the partial MP4 file without publishing it.
     ///
     /// # Errors
-    /// Returns an error on cancellation, empty stream, codec/muxer failure, or publish failure.
-    pub fn finish(&mut self, cancel: &CancelToken) -> Result<EncodedFileReport, EncodeError> {
+    /// Returns an error on cancellation, empty stream, codec/muxer failure, or hashing failure.
+    pub fn seal_report(&mut self, cancel: &CancelToken) -> Result<SealedFileReport, EncodeError> {
         if cancel.is_cancelled() {
-            self.abort()?;
+            let _ = self.abort();
             return Err(EncodeError::Cancelled);
         }
         if self.frames_written == 0 {
@@ -265,13 +284,39 @@ impl NativeMatteEncodeSink {
             .map_err(|error| self.partial.explain(error))?;
         let (bytes, sha256) = hash_file_sha256(self.partial.write_path())
             .map_err(|error| self.partial.explain(error))?;
-        let publish = self.partial.finish(cancel)?;
-        self.published = Some(publish);
-        self.complete = true;
-        Ok(EncodedFileReport {
+        if cancel.is_cancelled() {
+            let _ = self.abort();
+            return Err(EncodeError::Cancelled);
+        }
+        Ok(SealedFileReport {
             bytes,
             sha256,
             frames: self.frames_written,
+        })
+    }
+
+    /// Moves the sealed MP4 file into place.
+    ///
+    /// # Errors
+    /// Returns an error on cancellation or publish failure.
+    pub fn publish(&mut self, cancel: &CancelToken) -> Result<PublishReport, EncodeError> {
+        let publish = self.partial.finish(cancel)?;
+        self.published = Some(publish);
+        self.complete = true;
+        Ok(publish)
+    }
+
+    /// Flushes the encoder, closes and hashes the MP4 file, and atomically publishes it.
+    ///
+    /// # Errors
+    /// Returns an error on cancellation, empty stream, codec/muxer failure, or publish failure.
+    pub fn finish(&mut self, cancel: &CancelToken) -> Result<EncodedFileReport, EncodeError> {
+        let sealed = self.seal_report(cancel)?;
+        let publish = self.publish(cancel)?;
+        Ok(EncodedFileReport {
+            bytes: sealed.bytes,
+            sha256: sealed.sha256,
+            frames: sealed.frames,
             publish,
         })
     }
@@ -364,7 +409,7 @@ fn open_matte_encoder(
     width: i32,
     height: i32,
     global_header: bool,
-) -> Result<(TaggedVideoEncoder, String), EncodeError> {
+) -> Result<(TaggedVideoEncoder, String, &'static str), EncodeError> {
     if let Some(vp9) = AVCodec::find_encoder_by_name(c"libvpx-vp9") {
         let mut encoder = EncoderContext::from(AVCodecContext::new(&vp9));
         encoder.set_width(width);
@@ -400,11 +445,14 @@ fn open_matte_encoder(
             .map_err(encode_adapter_error)?;
         reject_unused_encode_options(unused)?;
         let tagged = TaggedVideoEncoder::new(VideoEncoderBackend::Ffmpeg(encoder), MATTE_COLOR)?;
-        return Ok((tagged, "libvpx-vp9".to_owned()));
+        return Ok((tagged, "libvpx-vp9".to_owned(), "vp9"));
     }
 
     let mut last_error = None;
-    for codec in [NativeVideoCodec::H264, NativeVideoCodec::Av1] {
+    for (codec, codec_name) in [
+        (NativeVideoCodec::H264, "h264"),
+        (NativeVideoCodec::Av1, "av1"),
+    ] {
         let video_config = VideoEncodeConfig {
             width: config.width,
             height: config.height,
@@ -429,7 +477,9 @@ fn open_matte_encoder(
             width,
             height,
         }) {
-            Ok((encoder, selection)) => return Ok((encoder, selection.encoder_name)),
+            Ok((encoder, selection)) => {
+                return Ok((encoder, selection.encoder_name, codec_name));
+            }
             Err(error) => last_error = Some(error),
         }
     }
@@ -487,6 +537,7 @@ mod tests {
         let cancel = CancelToken::default();
         let mut sink = NativeMatteEncodeSink::create(&path, config).expect("create sink");
         assert_eq!(sink.encoder_name(), "libvpx-vp9");
+        assert_eq!(sink.codec_name(), "vp9");
 
         let mut luma = vec![0_u8; 256 * 256];
         for y in 64..160 {

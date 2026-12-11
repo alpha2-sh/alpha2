@@ -24,31 +24,43 @@ pub struct Scripted {
     spawn_at: Option<(u64, String, String)>,
     resource: Option<String>,
     path: Option<String>,
-    flood: Option<(u64, bool)>,
+    flood: Option<(u64, bool, bool)>,
     delivered: u64,
 }
 
-/// Calls the host's `emit` `calls` times (0 for no end) with one interval of `quiet`, stopping at
-/// a refusal unless `ignore_refusal`.
 #[cfg(target_arch = "wasm32")]
-fn flood(calls: u64, ignore_refusal: bool) -> Result<(), Error> {
-    use alpha2_plugin_sdk::abi::records::{Record, encode};
+fn flood(calls: u64, ignore_refusal: bool, mask: bool) -> Result<(), Error> {
+    use alpha2_plugin_sdk::abi::records::{Record, encode, mask_format};
 
     #[link(wasm_import_module = "alpha2")]
     unsafe extern "C" {
         fn emit(ptr: *const u8, len: usize) -> i32;
     }
     let mut record = Vec::new();
-    encode(
-        &Record::Interval {
-            output: 4,
-            start: 0,
-            end: 4_000,
-            label: None,
-            score: None,
-        },
-        &mut record,
-    );
+    if mask {
+        encode(
+            &Record::MaskFrame {
+                output: 4,
+                time: 0,
+                width: 4,
+                height: 4,
+                format: mask_format::LUMA8,
+                data: vec![255; 16],
+            },
+            &mut record,
+        );
+    } else {
+        encode(
+            &Record::Interval {
+                output: 4,
+                start: 0,
+                end: 4_000,
+                label: None,
+                score: None,
+            },
+            &mut record,
+        );
+    }
     let mut sent = 0;
     while calls == 0 || sent < calls {
         sent += 1;
@@ -62,7 +74,7 @@ fn flood(calls: u64, ignore_refusal: bool) -> Result<(), Error> {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn flood(_calls: u64, _ignore_refusal: bool) -> Result<(), Error> {
+fn flood(_calls: u64, _ignore_refusal: bool, _mask: bool) -> Result<(), Error> {
     Err("flood runs only as wasm".into())
 }
 
@@ -260,6 +272,7 @@ impl Extractor for Scripted {
                         .get("ignore_refusal")
                         .and_then(Value::as_bool)
                         .unwrap_or(false),
+                    flood.get("kind").and_then(Value::as_str) == Some("mask"),
                 )
             }),
             delivered: 0,
@@ -314,8 +327,8 @@ impl Extractor for Scripted {
                 std::hint::black_box(delivery);
             }
         }
-        if let Some((calls, ignore_refusal)) = self.flood.filter(|_| delivery == 1) {
-            flood(calls, ignore_refusal)?;
+        if let Some((calls, ignore_refusal, mask)) = self.flood.filter(|_| delivery == 1) {
+            flood(calls, ignore_refusal, mask)?;
         }
         if self.hog_at == Some(delivery) {
             let mut held = Vec::new();

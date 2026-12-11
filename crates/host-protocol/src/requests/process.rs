@@ -61,6 +61,9 @@ pub struct ProcessPluginHostRequest {
     pub params: serde_json::Map<String, serde_json::Value>,
     /// Absolute output file path for each requested output name.
     pub outputs: BTreeMap<String, PathBuf>,
+    /// Replace existing regular output files; refused when `false`.
+    #[serde(default)]
+    pub overwrite: bool,
 }
 
 impl ProcessPluginHostRequest {

@@ -359,7 +359,7 @@ export function validateStillsRequest(request: StillsRequest): void {
   checkRenderer("renderer", request.renderer);
 }
 
-function checkOverwrite(overwrite: unknown): void {
+export function checkOverwrite(overwrite: unknown): void {
   if (overwrite !== undefined && typeof overwrite !== "boolean")
     throw new Alpha2HostError(
       "INVALID_INPUT",

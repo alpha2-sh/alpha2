@@ -95,6 +95,9 @@ impl Emitter {
     /// One planar block of an `audio` output (`channels` planes of `samples.len() / channels`
     /// frames).
     ///
+    /// Samples must lie inside the request range at `rate` (and in a pass, not past the delivered
+    /// end). Derived WAV files begin at the request range start.
+    ///
     /// # Panics
     /// When `channels` is zero, `samples.len()` is not a multiple of `channels`, or the frame
     /// count overflows `u32`.
@@ -130,6 +133,9 @@ impl Emitter {
 
     /// One full-range `luma8` frame of a `video_matte` output (`width * height` tightly packed
     /// bytes, rows top first).
+    ///
+    /// `width` and `height` must be even and non-zero. Derived mattes are positioned from the
+    /// request range start.
     ///
     /// # Panics
     /// When `luma.len()` is not `width * height`.

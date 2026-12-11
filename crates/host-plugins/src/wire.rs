@@ -1,21 +1,35 @@
 //! The wire between a host and the worker process that runs a native plugin for it.
 
 use std::io::{self, Read, Write};
+use std::mem::size_of;
 
 use alpha2_model::SuppliedFile;
+use alpha2_plugin_abi::records::{
+    AUDIO_BLOCK_HEADER_BYTES, DEFAULT_MAX_AUDIO_CHANNELS, DEFAULT_MAX_AUDIO_FRAMES,
+    DEFAULT_MAX_MASK_PIXELS, MASK_FRAME_HEADER_BYTES, RECORD_HEADER_BYTES,
+};
 use serde::{Deserialize, Serialize};
 
-use super::{CANCELLED, PLUGIN_CODES, PluginError};
+use super::{CANCELLED, OutputCap, PLUGIN_CODES, PluginError};
 
 /// What the worker writes before its first frame.
 pub const MAGIC: [u8; 8] = *b"A2PLUGW\n";
 /// The version of this wire, which a host and its worker must share.
-pub const WIRE_VERSION: u32 = 4;
+pub const WIRE_VERSION: u32 = 5;
 /// The most bytes a host reads looking for [`MAGIC`]: text a test harness or a loader printed
 /// before the worker ran.
 pub const MAX_PREAMBLE_BYTES: usize = 4096;
-/// The longest frame a worker writes.
-pub const MAX_CHILD_FRAME_BYTES: usize = 4 << 20;
+const MAX_AUDIO_RECORD_BYTES: usize = RECORD_HEADER_BYTES
+    + AUDIO_BLOCK_HEADER_BYTES
+    + DEFAULT_MAX_AUDIO_FRAMES * DEFAULT_MAX_AUDIO_CHANNELS * size_of::<f32>();
+const MAX_MASK_RECORD_BYTES: usize =
+    RECORD_HEADER_BYTES + MASK_FRAME_HEADER_BYTES + DEFAULT_MAX_MASK_PIXELS;
+/// The longest frame a worker writes: enough for the largest legal emit record.
+pub const MAX_CHILD_FRAME_BYTES: usize = if MAX_MASK_RECORD_BYTES > MAX_AUDIO_RECORD_BYTES {
+    MAX_MASK_RECORD_BYTES
+} else {
+    MAX_AUDIO_RECORD_BYTES
+};
 const MAX_HEADER_BYTES: usize = 4096;
 /// The longest frame a host writes: a delivered RGBA frame of the largest size, and its fields.
 #[expect(
@@ -437,8 +451,7 @@ pub(super) struct Load {
     pub(super) sha256: String,
     /// Whether the library file holds the pinned bytes, which the worker checks before loading.
     pub(super) check: bool,
-    /// The descriptor's outputs and the items each takes in one call.
-    pub(super) caps: Vec<(String, usize)>,
+    pub(super) caps: Vec<OutputCap>,
     /// What the run may read.
     pub(super) resources: super::resources::ResourceSet,
 }

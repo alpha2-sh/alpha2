@@ -9,6 +9,13 @@
   },
   "params_schema": {
     "type": "object",
+    "properties": {
+      "width": { "type": "integer", "minimum": 1, "maximum": 2048, "default": 256 },
+      "height": { "type": "integer", "minimum": 1, "maximum": 2048, "default": 256 },
+      "flood_calls": { "type": "integer", "minimum": 0, "default": 0 },
+      "fail_at": { "type": "integer", "minimum": 0 },
+      "emit_nothing": { "type": "boolean", "default": false }
+    },
     "additionalProperties": false
   },
   "outputs": [
@@ -16,7 +23,7 @@
       "name": "matte",
       "kind": "video_matte",
       "format": "luma8",
-      "max_size": 256
+      "max_size": 2048
     }
   ]
 }

@@ -682,10 +682,7 @@ impl Fetch for Fetcher {
                         ),
                     ));
                 }
-                Fetched {
-                    path: canonical,
-                    local: true,
-                }
+                Fetched { path: canonical }
             }
             Location::Url(url) => {
                 let origin = Origin::of_url(&url);
@@ -699,7 +696,6 @@ impl Fetch for Fetcher {
                 }
                 Fetched {
                     path: self.cached(&url, sha256, bytes)?,
-                    local: false,
                 }
             }
         })
@@ -997,7 +993,6 @@ mod tests {
             .fetch("a.wasm", &pinned, body.len() as u64)
             .expect("fetched");
         assert_eq!(fetched.path, cache.0.join(format!("{pinned}.wasm")));
-        assert!(!fetched.local);
         assert_eq!(names(&cache.0), [format!("{pinned}.wasm")]);
         // A hit needs no download.
         let again = fetcher(&cache.0, b"")
