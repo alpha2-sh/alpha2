@@ -4,7 +4,9 @@ Nested reports (``performance``, ``color``, ``media``, ...) stay plain dicts bec
 the host.
 """
 
-from typing import Any, Literal, NotRequired, TypedDict
+from typing import Any, Literal, NotRequired, TypeAlias, TypedDict
+
+from .types import MadeByPlugin
 
 VideoPipeline = Literal["readback", "gpu-resident", "packet-copy"]
 """How an export's frames reached the encoder: read back from the GPU, rendered into the encoder's
@@ -287,15 +289,11 @@ class ProcessOutputResult(TypedDict):
     channels: NotRequired[int]
     width: NotRequired[int]
     height: NotRequired[int]
+    codec: NotRequired[Literal["vp9", "h264", "av1"]]
 
 
-class ProcessMadeByPlugin(TypedDict):
-    """Plugin build provenance for a ``processPlugin`` run."""
-
-    version: str
-    manifestSha256: str
-    artifactSha256: str
-    supplied: list[Any]
+ProcessMadeByPlugin: TypeAlias = MadeByPlugin
+"""Plugin build provenance for a ``processPlugin`` run, in the project model's shape."""
 
 
 class ProcessMadeBy(TypedDict):

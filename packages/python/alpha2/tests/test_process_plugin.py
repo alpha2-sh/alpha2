@@ -109,6 +109,7 @@ def test_process_plugin_sends_wire_payload_routes_progress_and_parses_result(
                 "frames": 30,
                 "width": 256,
                 "height": 256,
+                "codec": "vp9",
             },
         },
         "madeBy": {
@@ -122,9 +123,8 @@ def test_process_plugin_sends_wire_payload_routes_progress_and_parses_result(
             },
             "plugin": {
                 "version": "1.0.0",
-                "manifestSha256": "c" * 64,
-                "artifactSha256": "d" * 64,
-                "supplied": [],
+                "manifest_sha256": "c" * 64,
+                "artifact_sha256": "d" * 64,
             },
         },
     }
@@ -181,6 +181,7 @@ def test_process_plugin_sends_wire_payload_routes_progress_and_parses_result(
             },
             params={"quality": "fast"},
             assets={"clip-a": "media/clip.mp4"},
+            overwrite=True,
             on_progress=events.append,
         )
         assert result == result_fixture
@@ -216,6 +217,7 @@ def test_process_plugin_sends_wire_payload_routes_progress_and_parses_result(
             "audio": os.path.abspath("out/denoised.wav"),
             "matte": os.path.abspath("out/matte.mp4"),
         }
+        assert sent["overwrite"] is True
         assert sent["params"] == {"quality": "fast"}
         assert sent["input"] == {
             "from": "source",
@@ -254,6 +256,16 @@ def test_process_plugin_validates_inputs_before_starting_host(
                 {"audio": tmp_path / "out.wav"},
             )
         assert bad_plugin.value.code == "INVALID_INPUT"
+
+        with pytest.raises(Alpha2HostError) as bad_overwrite:
+            client.process_plugin(
+                project_document(),
+                {"manifest": "https://plugins.test/m.json", "sha256": "e" * 64},
+                {"from": "source", "source_id": "clip-a", "range": {"start": 0, "end": 1}},
+                {"audio": tmp_path / "out.wav"},
+                overwrite="yes",  # type: ignore[arg-type]
+            )
+        assert bad_overwrite.value.code == "INVALID_INPUT"
         assert not log.exists()
     finally:
         client.close()

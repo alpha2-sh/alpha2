@@ -115,6 +115,25 @@ export const refused: AudioExportProjectRequest = { ...base, includeVideo: false
   assert.match(errors[0], /'videoCodec' does not exist/);
 });
 
+test("processPlugin request and result carry overwrite, matte codec, and model madeBy.plugin", () => {
+  assert.deepEqual(
+    typeErrors(`
+import type { MadeByPlugin } from "alpha2/project";
+import type { ProcessPluginRequest, ProcessPluginResult } from "../dist/index.js";
+
+declare const request: ProcessPluginRequest;
+declare const result: ProcessPluginResult;
+const overwrite: boolean | undefined = request.overwrite;
+const codec: "vp9" | "h264" | "av1" | undefined = result.outputs.matte?.codec;
+const plugin: MadeByPlugin = result.madeBy.plugin;
+const manifestSha: string = plugin.manifest_sha256;
+const artifactSha: string = plugin.artifact_sha256;
+export { overwrite, codec, plugin, manifestSha, artifactSha };
+`),
+    [],
+  );
+});
+
 test("a declared shape mismatch is reported", () => {
   const errors = typeErrors(`
 import type { NativeExportResult } from "../dist/index.js";

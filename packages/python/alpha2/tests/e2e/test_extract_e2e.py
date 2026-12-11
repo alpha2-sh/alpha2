@@ -17,7 +17,7 @@ from typing import Any
 import pytest
 from conftest import ROOT, prepacked_plugin, require_or_skip
 
-from alpha2 import Alpha2AbortError, Alpha2HostError, HostClient
+from alpha2 import Alpha2AbortError, Alpha2HostError, HostClient, ProcessProgress, validate_project
 from alpha2.client import ExtractPlugin
 from alpha2.extract import Emitter, ExtractAudio, ExtractFrame, ExtractProgress
 
@@ -344,7 +344,7 @@ def fixture_files(name: str, triple: str) -> tuple[Path, Path]:
             check=True,
             env=env,
         )  # fmt: skip
-    library = f"alpha2_plugin_fixture_{name}"
+    library = f"alpha2_plugin_fixture_{name.replace('-', '_')}"
     if "windows" in triple:
         file = f"{library}.dll"
     elif "apple" in triple:
@@ -357,12 +357,14 @@ def fixture_files(name: str, triple: str) -> tuple[Path, Path]:
     )
 
 
-def plugin_dir(tmp: Path, name: str, *, wasm: bool = True, native: bool = False) -> tuple[str, str]:
+def plugin_dir(
+    tmp: Path, name: str, *, wasm: bool = True, native: bool = False, kind: str = "extractor"
+) -> tuple[str, str]:
     """Builds fixture ``name`` and writes it as a plugin directory: the manifest's path and hash."""
     plugins = ROOT / "plugins"
     triple = host_triple()
     wasm_file, native_file = fixture_files(name, triple)
-    library = f"alpha2_plugin_fixture_{name}"
+    library = f"alpha2_plugin_fixture_{name.replace('-', '_')}"
     artifacts = []
 
     def place(source: Path, url: str, target: str, kind: str) -> None:
@@ -380,7 +382,7 @@ def plugin_dir(tmp: Path, name: str, *, wasm: bool = True, native: bool = False)
         place(native_file, f"{triple}/{native_file.name}", triple, "cdylib")
     descriptor = json.loads((plugins / "fixtures" / name / "descriptor.json").read_text())
     manifest: dict[str, Any] = {
-        "id": descriptor["id"], "version": "0.1.0", "abi": "alpha2-plugin/1", "kind": "extractor",
+        "id": descriptor["id"], "version": "0.1.0", "abi": "alpha2-plugin/1", "kind": kind,
         "artifacts": artifacts,
     }  # fmt: skip
     slots = plugins / "fixtures" / name / "resources.json"
@@ -633,3 +635,146 @@ def test_a_project_with_a_lut_extracts_its_source_without_it_and_its_timeline_wi
     plain = run("timeline", effect_assets={"grade": identity})
     assert len(graded["dataSets"][0]["times"]) == len(plain["dataSets"][0]["times"])
     assert graded["dataSets"][0]["values"] != plain["dataSets"][0]["values"]
+
+
+def test_process_plugin_runs_audio_gain_and_matte_box_over_nonzero_start_range(
+    client: HostClient, tmp_path: Path
+) -> None:
+    audio_dir = tmp_path / "audio-gain"
+    matte_dir = tmp_path / "matte-box"
+    audio_dir.mkdir()
+    matte_dir.mkdir()
+    audio_manifest, audio_sha = plugin_dir(audio_dir, "audio-gain", kind="processor")
+    matte_manifest, matte_sha = plugin_dir(matte_dir, "matte-box", kind="processor")
+    media = ROOT / "tests" / "corpus" / "h264-bt709-copy.mp4"
+    process_project = {
+        **PROJECT,
+        "sources": [{"id": "v", "kind": "video", "locator": "v.mp4", "has_audio": True}],
+    }
+    range_spec = {"start": 60_000, "end": 120_000}
+    audio_path = tmp_path / "audio-gain.wav"
+    matte_path = tmp_path / "matte-box.mp4"
+
+    with HostClient(host_path=HOST, plugins={"root": tmp_path}) as plugin_client:
+        progress: list[ProcessProgress] = []
+        audio_result = plugin_client.process_plugin(
+            process_project,
+            {"manifest": audio_manifest, "sha256": audio_sha},
+            {"from": "source", "source_id": "v", "range": range_spec},
+            {"audio": audio_path},
+            params={"gain": 0.5},
+            assets={"v": media},
+            on_progress=progress.append,
+        )
+        assert progress
+        audio_out = audio_result["outputs"]["audio"]
+        assert audio_out["kind"] == "audio"
+        assert audio_out["sampleRate"] == 48_000
+        assert audio_out["channels"] == 2
+        assert 23_000 <= audio_out["frames"] <= 25_000
+        assert audio_result["madeBy"]["processor"] == "alpha2.test.audio_gain"
+        assert audio_result["madeBy"]["plugin"]["version"] == "0.1.0"
+        assert audio_result["madeBy"]["plugin"]["manifest_sha256"] == audio_sha
+        assert len(audio_result["madeBy"]["plugin"]["artifact_sha256"]) == 64
+
+        wav_bytes = audio_path.read_bytes()
+        assert len(wav_bytes) == audio_out["bytes"]
+        assert hashlib.sha256(wav_bytes).hexdigest() == audio_out["sha256"]
+        assert wav_bytes[:4] == b"RIFF"
+        assert wav_bytes[8:12] == b"WAVE"
+        audio_format, channels, sample_rate = struct.unpack_from("<HHI", wav_bytes, 20)
+        assert (audio_format, channels, sample_rate) == (3, 2, 48_000)
+        data_offset = wav_bytes.find(b"data", 12)
+        assert data_offset >= 36
+        (data_bytes,) = struct.unpack_from("<I", wav_bytes, data_offset + 4)
+        assert data_bytes == audio_out["frames"] * 2 * 4
+        sample_count = data_bytes // 4
+        samples = struct.unpack_from(f"<{sample_count}f", wav_bytes, data_offset + 8)
+        assert any(abs(sample) > 1e-6 for sample in samples)
+
+        with pytest.raises(Alpha2HostError) as exists:
+            plugin_client.process_plugin(
+                process_project,
+                {"manifest": audio_manifest, "sha256": audio_sha},
+                {"from": "source", "source_id": "v", "range": range_spec},
+                {"audio": audio_path},
+                params={"gain": 0.25},
+                assets={"v": media},
+            )
+        assert exists.value.code == "IO_ERROR"
+        assert "refusing to overwrite" in str(exists.value)
+
+        overwritten = plugin_client.process_plugin(
+            process_project,
+            {"manifest": audio_manifest, "sha256": audio_sha},
+            {"from": "source", "source_id": "v", "range": range_spec},
+            {"audio": audio_path},
+            params={"gain": 0.25},
+            assets={"v": media},
+            overwrite=True,
+        )
+        assert overwritten["outputs"]["audio"]["sha256"] != audio_out["sha256"]
+
+        matte_result = plugin_client.process_plugin(
+            PROJECT,
+            {"manifest": matte_manifest, "sha256": matte_sha},
+            {"from": "source", "source_id": "v", "range": range_spec, "size": 128},
+            {"matte": matte_path},
+            assets={"v": media},
+        )
+        matte_out = matte_result["outputs"]["matte"]
+        assert matte_out["kind"] == "video_matte"
+        assert matte_out["width"] == 256
+        assert matte_out["height"] == 256
+        assert 10 <= matte_out["frames"] <= 20
+        assert matte_out["codec"] in ("vp9", "h264", "av1")
+        assert matte_result["madeBy"]["processor"] == "alpha2.test.matte_box"
+        assert matte_result["madeBy"]["plugin"]["manifest_sha256"] == matte_sha
+        assert len(matte_result["madeBy"]["plugin"]["artifact_sha256"]) == 64
+
+        matte_bytes = matte_path.read_bytes()
+        assert len(matte_bytes) == matte_out["bytes"]
+        assert hashlib.sha256(matte_bytes).hexdigest() == matte_out["sha256"]
+        assert matte_bytes[4:8] == b"ftyp"
+
+        derived_project = {
+            **PROJECT,
+            "sources": [
+                *PROJECT["sources"],
+                {
+                    "id": "matte",
+                    "kind": "video",
+                    "locator": "matte-box.mp4",
+                    "made_by": {
+                        "processor": matte_result["madeBy"]["processor"],
+                        "version": matte_result["madeBy"]["version"],
+                        "output": "matte",
+                        "source_id": "v",
+                        "range": range_spec,
+                        "params": matte_result["madeBy"]["params"],
+                        "plugin": matte_result["madeBy"]["plugin"],
+                    },
+                },
+            ],
+        }
+        assert validate_project(derived_project) == []
+        extractor = Digest({"media": "video", "from": ["source"], "format": "luma8"})
+        read_back = client.extract(
+            derived_project,
+            {
+                "extractor": "alpha2.test.digest",
+                "version": 1,
+                "input": {
+                    "from": "source",
+                    "source_id": "matte",
+                    "range": {"start": 0, "end": 60_000},
+                    "size": 64,
+                },
+                "outputs": {"digest": "matte-frames"},
+            },
+            extractor,
+            assets={"v": media, "matte": matte_path},
+        )
+        (matte_set,) = read_back["dataSets"]
+        assert len(matte_set["times"]) >= 10
+        assert matte_set["times"][0] == 0

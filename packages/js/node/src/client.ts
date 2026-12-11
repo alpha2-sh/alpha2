@@ -33,6 +33,7 @@ import {
   URL_SCHEME,
   absolutePath,
   checkHostStartTimeout,
+  checkOverwrite,
   checkRenderer,
   checkVideoDecode,
   framesPayload,
@@ -589,6 +590,7 @@ export class Alpha2NodeClient {
       assetsRequired: false,
       effectResources: request.input.from === "timeline",
     });
+    checkOverwrite(request.overwrite);
     const plugin = pluginPayload(request.plugin);
     if (
       request.params !== undefined &&
@@ -620,6 +622,7 @@ export class Alpha2NodeClient {
         input: request.input,
         params: request.params ?? {},
         outputs,
+        overwrite: request.overwrite ?? false,
       },
       { videoDecode: this.#videoDecode, renderer: this.#renderer },
       request.signal,

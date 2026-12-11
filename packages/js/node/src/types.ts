@@ -7,7 +7,12 @@ import type {
 import type { CapabilityReport } from "alpha2";
 import type { DiagnoseOptions } from "alpha2/diagnostics";
 import type { BuiltinEffectCatalog, EffectDefinition } from "alpha2/effects";
-import type { FrameRate, MediaFingerprint, Project } from "alpha2/project";
+import type {
+  FrameRate,
+  MadeByPlugin,
+  MediaFingerprint,
+  Project,
+} from "alpha2/project";
 
 import type { ExtractProgress, ExtractRun } from "./extract.js";
 import type { ProgressPhase } from "./protocol.js";
@@ -1385,6 +1390,8 @@ export interface ProcessOutputResult {
   readonly channels?: number;
   readonly width?: number;
   readonly height?: number;
+  /** The video codec the host encoded a `video_matte` output with. */
+  readonly codec?: "vp9" | "h264" | "av1";
 }
 
 /** Provenance returned by {@link Alpha2NodeClient.processPlugin}. */
@@ -1393,12 +1400,7 @@ export interface ProcessMadeBy {
   readonly version: number;
   readonly params: Readonly<Record<string, unknown>>;
   readonly input: Readonly<Record<string, unknown>>;
-  readonly plugin: {
-    readonly version: string;
-    readonly manifestSha256: string;
-    readonly artifactSha256: string;
-    readonly supplied: readonly unknown[];
-  };
+  readonly plugin: MadeByPlugin;
 }
 
 /** Result of {@link Alpha2NodeClient.processPlugin}. */
@@ -1428,6 +1430,10 @@ export interface ProcessPluginRequest {
   readonly params?: Readonly<Record<string, unknown>>;
   /** Output name to target file path on the host filesystem. */
   readonly outputs: Readonly<Record<string, string>>;
+  /**
+   * Replace existing output files. Defaults to `false`; overwriting an input is always refused.
+   */
+  readonly overwrite?: boolean;
   readonly signal?: AbortSignal;
   readonly onProgress?: (progress: ProcessProgress) => void | Promise<void>;
 }

@@ -294,10 +294,19 @@ with alpha2.HostClient() as client:
   by default, or `"native"`), `"origins"` (`"none"` or the `https:` origins manifests and files
   may come from), `"root"` (the directory local manifests must lie under, or `"none"`),
   `"isolation"` (`"process"` by default: a native artifact runs in a worker process per run, so a
-  crash or a hang fails the request and not the host; or `"in-process"`) and `"resource_root"`
-  (where supplied files may lie: `"none"` by default, `"any"` or a directory). Only under
-  `"mode": "native"` does a request's `"allow_native": True` let a native artifact run, with the
-  host's rights.
+  crash or a hang fails the request and not the host; or `"in-process"`), `"resource_root"`
+  (where supplied files may lie: `"none"` by default, `"any"` or a directory), `"gpu"` (`"auto"`
+  by default, `"off"` to deny native plugin GPU access, or `"force"`), and `"warm_workers"`
+  (`True` by default on multi-request hosts; `False` disposes each isolated native worker after
+  its run). Only under `"mode": "native"` does a request's `"allow_native": True` let a native
+  artifact run, with the host's rights.
+- `HostClient.process_plugin(project, plugin, input, outputs, *, params=..., assets=..., overwrite=False, on_progress=..., cancel=...)`
+  runs a processor plugin inside the host and writes each requested derived-media output (`audio`
+  as WAV, `video_matte` as MP4) to its path in `outputs`. Existing outputs are refused unless
+  `overwrite=True` is set, and overwriting an input is always refused; multiple outputs publish
+  only once every sink succeeds. Each output reports its `path`, `sha256`, `bytes`, `frames`,
+  media parameters, and `codec` (`"vp9"`, `"h264"`, or `"av1"`) for `video_matte`;
+  `result["madeBy"]["plugin"]` is in the project model's `MadeByPlugin` shape.
 - An `https:` URL in `assets` or `resources` is read by range by the host, which must be allowed to:
   `HostClient(remote_media={"origins": ["https://media.example"]})` passes `--media-origins` to
   every host it starts (`"none"` by default), and `"private_addresses": "allow"` lets it reach a

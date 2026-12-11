@@ -1,7 +1,8 @@
 """Synchronous client for ``alpha2-host`` sidecar processes.
 
-Exposes capabilities, conform, export, stills, and extract. Option dicts use snake_case; host
-reports preserve protocol camelCase. Failures raise :class:`~alpha2.Alpha2HostError`.
+Exposes capabilities, conform, export, stills, extract, and process_plugin. Option dicts use
+snake_case; host reports preserve protocol camelCase. Failures raise
+:class:`~alpha2.Alpha2HostError`.
 """
 
 from __future__ import annotations
@@ -1558,12 +1559,15 @@ class HostClient:
         effect_assets: Mapping[str, PathLike] | None = None,
         fonts: Sequence[PathLike] | None = None,
         effects: Sequence[Mapping[str, Any]] | None = None,
+        overwrite: bool = False,
         on_progress: Callable[[ProcessProgress], object] | None = None,
         cancel: threading.Event | None = None,
     ) -> ProcessPluginResult:
         """Run a processor ``plugin`` inside the host, writing derived media files to ``outputs``.
 
         - Returns ``{"outputs", "madeBy"}`` with per-output file metadata and plugin provenance.
+        - ``overwrite``: required to replace existing files in ``outputs``; overwriting an input is
+          always refused.
         - Render inputs (``frames``, ``resources``, ``effect_assets``, ``fonts``, ``effects``)
           match :meth:`extract` and apply to timeline inputs only.
         - Raises :class:`~alpha2.Alpha2HostError` or :class:`~alpha2.Alpha2AbortError` on
@@ -1607,6 +1611,7 @@ class HostClient:
             "input": dict(input),
             "params": dict(params) if params is not None else {},
             "outputs": resolved_outputs,
+            "overwrite": _flag("overwrite", overwrite),
         }
         return self._pool.request(  # type: ignore[no-any-return]
             "processPlugin",
