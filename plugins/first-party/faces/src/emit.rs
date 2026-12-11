@@ -3,7 +3,7 @@
 use alpha2_plugin_sdk::{Emitter, MAX_DATA_COORDINATE, MAX_DATA_VALUES};
 
 use crate::detect::{Detection, LANDMARKS};
-use crate::mesh::OUTLINE_POINTS;
+use crate::mesh::{OUTLINE_POINTS, Outline};
 use crate::track::{SLOTS, Sample, Track};
 
 pub const POINTS_PER_SLOT: usize = 2 + LANDMARKS;
@@ -13,6 +13,19 @@ const NEVER_HELD_PLACE: [f32; 2] = [0.5, 0.5];
 pub const OUTLINE_OUTPUTS: [&str; SLOTS] = [
     "oval0", "oval1", "oval2", "oval3", "oval4", "oval5", "oval6", "oval7",
 ];
+
+pub struct EmittedTrack {
+    pub slot: usize,
+    pub track: Track,
+    pub outlines: Option<Vec<Outline>>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct SlotEntry {
+    sample: usize,
+    track: usize,
+    point: usize,
+}
 
 fn round(value: f32) -> f32 {
     #[expect(clippy::cast_possible_truncation, reason = "rounded to four decimals")]
@@ -30,56 +43,47 @@ pub fn clockwise_roll_degrees(face: &Detection, width: f32, height: f32) -> f32 
     libm::atan2f((left[1] - right[1]) * height, (left[0] - right[0]) * width).to_degrees()
 }
 
-fn detections_by_slot(
-    samples: usize,
-    tracks: &[Track],
-    slots: &[Option<usize>],
-) -> Vec<Vec<Option<Detection>>> {
-    let mut table = vec![vec![None; samples]; SLOTS];
-    for (track, slot) in tracks.iter().zip(slots) {
-        if let Some(slot) = slot {
-            for &(index, face) in &track.points {
-                table[*slot][index] = Some(face);
-            }
+fn entries_by_slot(emitted: &[EmittedTrack]) -> [Vec<SlotEntry>; SLOTS] {
+    let mut slots: [Vec<SlotEntry>; SLOTS] = std::array::from_fn(|_| Vec::new());
+    for (track_idx, item) in emitted.iter().enumerate() {
+        let entries = &mut slots[item.slot];
+        for (point_idx, point) in item.track.points.iter().enumerate() {
+            entries.push(SlotEntry {
+                sample: point.sample,
+                track: track_idx,
+                point: point_idx,
+            });
         }
     }
-    table
+    for entries in &mut slots {
+        entries.sort_by_key(|entry| entry.sample);
+    }
+    slots
 }
 
-fn nearest_in_time(column: &[Option<Detection>], samples: &[Sample]) -> Vec<Option<Detection>> {
-    let mut before: Vec<Option<usize>> = Vec::with_capacity(column.len());
-    let mut last = None;
-    for (index, face) in column.iter().enumerate() {
-        if face.is_some() {
-            last = Some(index);
+fn nearest_entry(
+    entries: &[SlotEntry],
+    cursor: usize,
+    sample_index: usize,
+    samples: &[Sample],
+) -> Option<SlotEntry> {
+    let before = cursor
+        .checked_sub(1)
+        .and_then(|idx| entries.get(idx))
+        .copied();
+    let after = entries.get(cursor).copied();
+    match (before, after) {
+        (Some(b), Some(a)) => {
+            let time = samples[sample_index].time;
+            if time - samples[b.sample].time <= samples[a.sample].time - time {
+                Some(b)
+            } else {
+                Some(a)
+            }
         }
-        before.push(last);
+        (Some(only), None) | (None, Some(only)) => Some(only),
+        (None, None) => None,
     }
-    let mut after = vec![None; column.len()];
-    let mut next = None;
-    for index in (0..column.len()).rev() {
-        if column[index].is_some() {
-            next = Some(index);
-        }
-        after[index] = next;
-    }
-    (0..column.len())
-        .map(|index| {
-            let pick = match (before[index], after[index]) {
-                (Some(b), Some(a)) => {
-                    let time = samples[index].time;
-                    if time - samples[b].time <= samples[a].time - time {
-                        b
-                    } else {
-                        a
-                    }
-                }
-                (Some(only), None) | (None, Some(only)) => only,
-                (None, None) => return None,
-            };
-            column[pick]
-        })
-        .collect()
 }
 
 fn samples_per_emitted(samples: usize) -> usize {
@@ -90,16 +94,12 @@ fn samples_per_emitted(samples: usize) -> usize {
 pub fn emit(
     out: &mut Emitter,
     samples: &[Sample],
-    tracks: &[Track],
-    slots: &[Option<usize>],
+    emitted: &[EmittedTrack],
     frame: (f32, f32),
     outlines: bool,
 ) {
-    let table = detections_by_slot(samples.len(), tracks, slots);
-    let places: Vec<Vec<Option<Detection>>> = table
-        .iter()
-        .map(|column| nearest_in_time(column, samples))
-        .collect();
+    let slot_entries = entries_by_slot(emitted);
+    let mut cursors = [0usize; SLOTS];
     let mut points = Vec::with_capacity(SLOTS * POINTS_PER_SLOT * 2);
     let mut scalars = Vec::with_capacity(SLOTS * SCALARS_PER_SLOT);
     let mut outline = Vec::with_capacity(OUTLINE_POINTS * 2);
@@ -107,25 +107,41 @@ pub fn emit(
         points.clear();
         scalars.clear();
         for slot in 0..SLOTS {
-            let present = table[slot][index];
-            let place = present.or(places[slot][index]);
-            let center = place.map_or(NEVER_HELD_PLACE, |face| face.center);
-            let size = present.map_or([0.0, 0.0], |face| face.size);
+            let entries = &slot_entries[slot];
+            let cursor = &mut cursors[slot];
+            while entries
+                .get(*cursor)
+                .is_some_and(|entry| entry.sample < index)
+            {
+                *cursor += 1;
+            }
+            let present = entries
+                .get(*cursor)
+                .filter(|entry| entry.sample == index)
+                .copied();
+            let place = present.or_else(|| nearest_entry(entries, *cursor, index, samples));
+            let present_face = present.map(|e| emitted[e.track].track.points[e.point].detection);
+            let place_face = place.map(|e| emitted[e.track].track.points[e.point].detection);
+            let center = place_face.map_or(NEVER_HELD_PLACE, |face| face.center);
+            let size = present_face.map_or([0.0, 0.0], |face| face.size);
             points.extend(center.iter().chain(&size).map(|&v| Some(coordinate(v))));
             for landmark in 0..LANDMARKS {
-                let at = place.map_or(NEVER_HELD_PLACE, |face| face.landmarks[landmark]);
+                let at = place_face.map_or(NEVER_HELD_PLACE, |face| face.landmarks[landmark]);
                 points.extend(at.iter().map(|&v| Some(coordinate(v))));
             }
-            let roll = place.map_or(0.0, |face| clockwise_roll_degrees(&face, frame.0, frame.1));
+            let roll =
+                place_face.map_or(0.0, |face| clockwise_roll_degrees(&face, frame.0, frame.1));
             scalars.extend([
-                Some(if present.is_some() { 1.0 } else { 0.0 }),
-                Some(round(present.map_or(0.0, |face| face.score))),
+                Some(if present_face.is_some() { 1.0 } else { 0.0 }),
+                Some(round(present_face.map_or(0.0, |face| face.score))),
                 Some(round(roll)),
             ]);
             if outlines {
                 outline.clear();
                 let collapsed = [center; OUTLINE_POINTS];
-                let held = present.and_then(|face| face.outline).unwrap_or(collapsed);
+                let held = present
+                    .and_then(|e| emitted[e.track].outlines.as_ref().map(|v| v[e.point]))
+                    .unwrap_or(collapsed);
                 outline.extend(held.iter().flatten().map(|&v| Some(coordinate(v))));
                 out.sample(OUTLINE_OUTPUTS[slot], samples[index].time, &outline);
             }
@@ -160,7 +176,6 @@ mod tests {
                 [0.55, 0.6],
             ],
             score: 0.9,
-            outline: None,
         };
         assert!(clockwise_roll_degrees(&face, 100.0, 100.0).abs() < 1e-4);
         face.landmarks[1] = [0.6, 0.7];
@@ -184,5 +199,41 @@ mod tests {
             );
         }
         assert_eq!(samples_per_emitted(1000), 1);
+    }
+
+    #[test]
+    fn slot_index_tables_hold_only_emitted_track_points() {
+        let face = Detection {
+            center: [0.5, 0.5],
+            size: [0.1, 0.1],
+            landmarks: [[0.5, 0.5]; LANDMARKS],
+            score: 0.9,
+        };
+        let emitted = vec![EmittedTrack {
+            slot: 0,
+            track: Track {
+                points: vec![
+                    crate::track::TrackPoint {
+                        sample: 0,
+                        face: 0,
+                        detection: face,
+                    },
+                    crate::track::TrackPoint {
+                        sample: 999,
+                        face: 0,
+                        detection: face,
+                    },
+                ],
+            },
+            outlines: None,
+        }];
+        let entries = entries_by_slot(&emitted);
+        let held_bytes: usize = entries
+            .iter()
+            .map(|slot| slot.len() * size_of::<SlotEntry>())
+            .sum();
+        assert_eq!(entries[0].len(), 2);
+        assert!(entries[1..].iter().all(Vec::is_empty));
+        assert!(held_bytes < size_of::<Outline>());
     }
 }

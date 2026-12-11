@@ -155,7 +155,6 @@ mod tests {
             size: [side, side],
             landmarks,
             score: 0.9,
-            outline: None,
         }
     }
 

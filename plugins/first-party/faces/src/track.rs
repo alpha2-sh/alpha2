@@ -3,12 +3,12 @@
 use alpha2_plugin_sdk::TICKS_PER_SECOND;
 
 use crate::detect::{Detection, LANDMARKS};
-use crate::mesh::OUTLINE_POINTS;
+use crate::mesh::Outline;
 
 pub const MAX_GAP_TICKS: i64 = TICKS_PER_SECOND;
 pub const SLOTS: usize = 8;
-const OUTLINE_AT: usize = 2 * (2 + LANDMARKS);
-const VALUES_PER_DETECTION: usize = OUTLINE_AT + 2 * OUTLINE_POINTS;
+pub const MAX_DETECTIONS_PER_FRAME: usize = SLOTS * 2;
+const BASE_VALUES: usize = 2 * (2 + LANDMARKS);
 const MIN_CUTOFF_HZ_UNSMOOTHED: f32 = 4.0;
 const MIN_CUTOFF_HZ_FULLY_SMOOTHED: f32 = 0.2;
 const CUTOFF_HZ_PER_FACE_HEIGHT_PER_SECOND: f32 = 1.0;
@@ -20,20 +20,31 @@ pub struct Sample {
     pub faces: Vec<Detection>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TrackPoint {
+    pub sample: usize,
+    pub face: usize,
+    pub detection: Detection,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Track {
-    pub points: Vec<(usize, Detection)>,
+    pub points: Vec<TrackPoint>,
 }
 
 impl Track {
-    fn last(&self) -> &(usize, Detection) {
+    fn last(&self) -> &TrackPoint {
         &self.points[self.points.len() - 1]
     }
 
     fn mean_score(&self) -> f32 {
         #[expect(clippy::cast_precision_loss, reason = "a few thousand detections")]
         let count = self.points.len() as f32;
-        self.points.iter().map(|(_, face)| face.score).sum::<f32>() / count
+        self.points
+            .iter()
+            .map(|point| point.detection.score)
+            .sum::<f32>()
+            / count
     }
 }
 
@@ -49,11 +60,13 @@ pub fn link(samples: &[Sample], aspect: f32) -> Vec<Track> {
     let mut tracks: Vec<Track> = Vec::new();
     let mut active: Vec<usize> = Vec::new();
     for (index, sample) in samples.iter().enumerate() {
-        active.retain(|&track| sample.time - samples[tracks[track].last().0].time <= MAX_GAP_TICKS);
+        active.retain(|&track| {
+            sample.time - samples[tracks[track].last().sample].time <= MAX_GAP_TICKS
+        });
         let mut pairs: Vec<(f32, usize, usize)> = Vec::new();
         for (slot, &track) in active.iter().enumerate() {
             for (face_index, face) in sample.faces.iter().enumerate() {
-                let overlap = tracks[track].last().1.iou(face);
+                let overlap = tracks[track].last().detection.iou(face);
                 if overlap > 0.0 {
                     pairs.push((overlap, slot, face_index));
                 }
@@ -66,14 +79,16 @@ pub fn link(samples: &[Sample], aspect: f32) -> Vec<Track> {
             if !track_taken[slot] && !face_taken[face_index] {
                 track_taken[slot] = true;
                 face_taken[face_index] = true;
-                tracks[active[slot]]
-                    .points
-                    .push((index, sample.faces[face_index]));
+                tracks[active[slot]].points.push(TrackPoint {
+                    sample: index,
+                    face: face_index,
+                    detection: sample.faces[face_index],
+                });
             }
         }
         let mut near: Vec<(f32, usize, usize)> = Vec::new();
         for (slot, &track) in active.iter().enumerate() {
-            let last = &tracks[track].last().1;
+            let last = &tracks[track].last().detection;
             for (face_index, face) in sample.faces.iter().enumerate() {
                 let apart = distance_in_frame_heights(last, face, aspect);
                 if apart < last.size[1].max(face.size[1]) {
@@ -86,16 +101,22 @@ pub fn link(samples: &[Sample], aspect: f32) -> Vec<Track> {
             if !track_taken[slot] && !face_taken[face_index] {
                 track_taken[slot] = true;
                 face_taken[face_index] = true;
-                tracks[active[slot]]
-                    .points
-                    .push((index, sample.faces[face_index]));
+                tracks[active[slot]].points.push(TrackPoint {
+                    sample: index,
+                    face: face_index,
+                    detection: sample.faces[face_index],
+                });
             }
         }
         for (face_index, face) in sample.faces.iter().enumerate() {
             if !face_taken[face_index] {
                 active.push(tracks.len());
                 tracks.push(Track {
-                    points: vec![(index, *face)],
+                    points: vec![TrackPoint {
+                        sample: index,
+                        face: face_index,
+                        detection: *face,
+                    }],
                 });
             }
         }
@@ -108,7 +129,7 @@ pub fn link(samples: &[Sample], aspect: f32) -> Vec<Track> {
 
 #[must_use]
 pub fn slots(tracks: &[Track], max_faces: usize) -> Vec<Option<usize>> {
-    let span = |track: &Track| (track.points[0].0, track.last().0);
+    let span = |track: &Track| (track.points[0].sample, track.last().sample);
     let mut by_score: Vec<usize> = (0..tracks.len()).collect();
     by_score.sort_by(|&a, &b| {
         tracks[b]
@@ -155,20 +176,17 @@ pub fn slots(tracks: &[Track], max_faces: usize) -> Vec<Option<usize>> {
     assigned
 }
 
-fn values(face: &Detection) -> [f32; VALUES_PER_DETECTION] {
-    let mut out = [0.0; VALUES_PER_DETECTION];
+fn values(face: &Detection) -> [f32; BASE_VALUES] {
+    let mut out = [0.0; BASE_VALUES];
     out[..2].copy_from_slice(&face.center);
     out[2..4].copy_from_slice(&face.size);
     for (index, landmark) in face.landmarks.iter().enumerate() {
         out[4 + 2 * index..6 + 2 * index].copy_from_slice(landmark);
     }
-    for (index, point) in face.outline.iter().flatten().enumerate() {
-        out[OUTLINE_AT + 2 * index..OUTLINE_AT + 2 + 2 * index].copy_from_slice(point);
-    }
     out
 }
 
-fn with_values(face: &Detection, values: &[f32; VALUES_PER_DETECTION]) -> Detection {
+fn with_values(face: &Detection, values: &[f32; BASE_VALUES]) -> Detection {
     let mut landmarks = [[0.0; 2]; LANDMARKS];
     for (index, landmark) in landmarks.iter_mut().enumerate() {
         *landmark = [values[4 + 2 * index], values[5 + 2 * index]];
@@ -178,14 +196,6 @@ fn with_values(face: &Detection, values: &[f32; VALUES_PER_DETECTION]) -> Detect
         size: [values[2], values[3]],
         landmarks,
         score: face.score,
-        outline: face.outline.map(|_| {
-            std::array::from_fn(|index| {
-                [
-                    values[OUTLINE_AT + 2 * index],
-                    values[OUTLINE_AT + 1 + 2 * index],
-                ]
-            })
-        }),
     }
 }
 
@@ -195,7 +205,12 @@ fn alpha(cutoff_hz: f32, seconds: f32) -> f32 {
 }
 
 /// The one-euro filter of Casiez, Roussel and Vogel (CHI 2012).
-fn one_euro(points: &mut [(i64, [f32; VALUES_PER_DETECTION])], min_cutoff_hz: f32, aspect: f32) {
+fn one_euro(
+    points: &mut [(i64, [f32; BASE_VALUES])],
+    mut outlines: Option<&mut [Outline]>,
+    min_cutoff_hz: f32,
+    aspect: f32,
+) {
     let mut speed = 0.0;
     for index in 1..points.len() {
         let (before, rest) = points.split_at_mut(index);
@@ -219,36 +234,79 @@ fn one_euro(points: &mut [(i64, [f32; VALUES_PER_DETECTION])], min_cutoff_hz: f3
         for (value, &old) in current.iter_mut().zip(previous.iter()) {
             *value = old + weight * (*value - old);
         }
+        if let Some(track_outlines) = outlines.as_deref_mut() {
+            let (prev_outlines, next_outlines) = track_outlines.split_at_mut(index);
+            let prev = &prev_outlines[index - 1];
+            let curr = &mut next_outlines[0];
+            for (point, old) in curr.iter_mut().zip(prev.iter()) {
+                point[0] = old[0] + weight * (point[0] - old[0]);
+                point[1] = old[1] + weight * (point[1] - old[1]);
+            }
+        }
     }
 }
 
 #[must_use]
-pub fn smooth(track: &Track, samples: &[Sample], smoothing: f32, aspect: f32) -> Track {
+pub fn smooth(
+    track: &Track,
+    samples: &[Sample],
+    outlines: Option<&[Vec<Outline>]>,
+    smoothing: f32,
+    aspect: f32,
+) -> (Track, Option<Vec<Outline>>) {
+    let mut track_outlines: Option<Vec<Outline>> = outlines.map(|by_sample| {
+        track
+            .points
+            .iter()
+            .map(|point| by_sample[point.sample][point.face])
+            .collect()
+    });
     if smoothing <= 0.0 || track.points.len() < 3 {
-        return track.clone();
+        return (track.clone(), track_outlines);
     }
     let min_cutoff_hz = MIN_CUTOFF_HZ_UNSMOOTHED
         * libm::powf(
             MIN_CUTOFF_HZ_FULLY_SMOOTHED / MIN_CUTOFF_HZ_UNSMOOTHED,
             smoothing,
         );
-    let mut points: Vec<(i64, [f32; VALUES_PER_DETECTION])> = track
+    let mut points: Vec<(i64, [f32; BASE_VALUES])> = track
         .points
         .iter()
-        .map(|(index, face)| (samples[*index].time, values(face)))
+        .map(|point| (samples[point.sample].time, values(&point.detection)))
         .collect();
-    one_euro(&mut points, min_cutoff_hz, aspect);
+    one_euro(
+        &mut points,
+        track_outlines.as_deref_mut(),
+        min_cutoff_hz,
+        aspect,
+    );
     points.reverse();
-    one_euro(&mut points, min_cutoff_hz, aspect);
+    if let Some(list) = track_outlines.as_mut() {
+        list.reverse();
+    }
+    one_euro(
+        &mut points,
+        track_outlines.as_deref_mut(),
+        min_cutoff_hz,
+        aspect,
+    );
     points.reverse();
-    Track {
+    if let Some(list) = track_outlines.as_mut() {
+        list.reverse();
+    }
+    let smoothed = Track {
         points: track
             .points
             .iter()
             .zip(&points)
-            .map(|((index, face), (_, smoothed))| (*index, with_values(face, smoothed)))
+            .map(|(point, (_, smoothed))| TrackPoint {
+                sample: point.sample,
+                face: point.face,
+                detection: with_values(&point.detection, smoothed),
+            })
             .collect(),
-    }
+    };
+    (smoothed, track_outlines)
 }
 
 #[cfg(test)]
@@ -267,7 +325,6 @@ mod tests {
             size: [0.1, 0.1],
             landmarks: [[x, y]; LANDMARKS],
             score,
-            outline: None,
         }
     }
 
@@ -324,9 +381,58 @@ mod tests {
         assert_eq!(tracks.len(), 2);
         for track in &tracks {
             assert_eq!(track.points.len(), 20);
-            let y = track.points[0].1.center[1];
-            assert!(track.points.iter().all(|(_, face)| face.center[1] == y));
+            let y = track.points[0].detection.center[1];
+            assert!(
+                track
+                    .points
+                    .iter()
+                    .all(|point| point.detection.center[1] == y)
+            );
         }
+    }
+
+    #[test]
+    fn alternating_scores_with_max_faces_one_keeps_one_unbroken_track() {
+        let scores = [
+            (0.93_f32, 0.92_f32),
+            (0.91, 0.93),
+            (0.94, 0.90),
+            (0.91, 0.93),
+            (0.95, 0.91),
+            (0.90, 0.92),
+            (0.94, 0.91),
+            (0.91, 0.93),
+            (0.94, 0.90),
+            (0.92, 0.93),
+        ];
+        let samples: Vec<Sample> = scores
+            .iter()
+            .enumerate()
+            .map(|(step, &(score_a, score_b))| {
+                let mut faces = vec![face(0.2, 0.5, score_a), face(0.8, 0.5, score_b)];
+                faces.sort_by(|a, b| b.score.total_cmp(&a.score));
+                faces.truncate(MAX_DETECTIONS_PER_FRAME);
+                at(step as i64, faces)
+            })
+            .collect();
+        let tracks = link(&samples, 16.0 / 9.0);
+        assert_eq!(tracks.len(), 2);
+        let assigned = slots(&tracks, 1);
+        let kept: Vec<&Track> = tracks
+            .iter()
+            .zip(&assigned)
+            .filter_map(|(track, slot)| slot.map(|_| track))
+            .collect();
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].points.len(), scores.len());
+        let indices: Vec<usize> = kept[0].points.iter().map(|point| point.sample).collect();
+        assert_eq!(indices, (0..scores.len()).collect::<Vec<_>>());
+        assert!(
+            kept[0]
+                .points
+                .iter()
+                .all(|point| point.detection.center[0] == 0.2)
+        );
     }
 
     #[test]
@@ -334,11 +440,10 @@ mod tests {
         let tracks: Vec<Track> = (0..9)
             .map(|index| Track {
                 points: (0..5)
-                    .map(|step| {
-                        (
-                            step,
-                            face(0.1 * index as f32, 0.5, 0.95 - 0.01 * index as f32),
-                        )
+                    .map(|step| TrackPoint {
+                        sample: step,
+                        face: index,
+                        detection: face(0.1 * index as f32, 0.5, 0.95 - 0.01 * index as f32),
                     })
                     .collect(),
             })
@@ -352,7 +457,11 @@ mod tests {
     fn slots_are_reused_after_a_track_ends_and_crowds_drop_the_weakest() {
         let track = |from: usize, to: usize, score: f32| Track {
             points: (from..=to)
-                .map(|index| (index, face(0.5, 0.5, score)))
+                .map(|index| TrackPoint {
+                    sample: index,
+                    face: 0,
+                    detection: face(0.5, 0.5, score),
+                })
                 .collect(),
         };
         let tracks = vec![
@@ -376,12 +485,13 @@ mod tests {
             .map(|(step, &offset)| at(step as i64, vec![face(0.5 + offset, 0.5, 0.9)]))
             .collect();
         let tracks = link(&samples, 1.0);
-        let smoothed = smooth(&tracks[0], &samples, 1.0, 1.0);
+        let (smoothed, outlines) = smooth(&tracks[0], &samples, None, 1.0, 1.0);
+        assert!(outlines.is_none());
         let spread = |track: &Track| {
             let xs: Vec<f32> = track
                 .points
                 .iter()
-                .map(|(_, face)| face.center[0])
+                .map(|point| point.detection.center[0])
                 .collect();
             xs.iter().fold(f32::MIN, |a, &b| a.max(b)) - xs.iter().fold(f32::MAX, |a, &b| a.min(b))
         };
@@ -393,12 +503,12 @@ mod tests {
         let steady: Vec<Sample> = (0..10)
             .map(|step| at(step, vec![face(0.3, 0.6, 0.9)]))
             .collect();
-        let still = smooth(&link(&steady, 1.0)[0], &steady, 1.0, 1.0);
+        let (still, _) = smooth(&link(&steady, 1.0)[0], &steady, None, 1.0, 1.0);
         assert!(
             still
                 .points
                 .iter()
-                .all(|(_, face)| face.center == [0.3, 0.6])
+                .all(|point| point.detection.center == [0.3, 0.6])
         );
     }
 
@@ -411,47 +521,40 @@ mod tests {
                 0.005 * (index % 5) as f32 - 0.01,
             ]
         };
-        let traced = |shift: f32| {
-            let mut traced = face(0.5 + shift, 0.4 - shift, 0.9);
-            traced.outline = Some(std::array::from_fn(|index| {
+        let mut samples = Vec::with_capacity(jitter.len());
+        let mut outlines_by_sample = Vec::with_capacity(jitter.len());
+        for (step, &shift) in jitter.iter().enumerate() {
+            let traced = face(0.5 + shift, 0.4 - shift, 0.9);
+            let outline: Outline = std::array::from_fn(|index| {
                 let [x, y] = offset(index);
                 [traced.center[0] + x, traced.center[1] + y]
-            }));
-            traced
-        };
-        let samples: Vec<Sample> = jitter
-            .iter()
-            .enumerate()
-            .map(|(step, &shift)| at(step as i64, vec![traced(shift)]))
-            .collect();
+            });
+            samples.push(at(step as i64, vec![traced]));
+            outlines_by_sample.push(vec![outline]);
+        }
         let track = &link(&samples, 1.0)[0];
-        let smoothed = smooth(track, &samples, 0.7, 1.0);
-        let untraced = Track {
-            points: track
-                .points
-                .iter()
-                .map(|&(index, face)| {
-                    let outline = None;
-                    (index, Detection { outline, ..face })
-                })
-                .collect(),
-        };
-        let smoothed_untraced = smooth(&untraced, &samples, 0.7, 1.0);
-        for ((_, with), (_, without)) in smoothed.points.iter().zip(&smoothed_untraced.points) {
-            assert_eq!(
-                Detection {
-                    outline: None,
-                    ..*with
-                },
-                *without
-            );
-            let outline = with.outline.expect("an outline");
-            for (index, point) in outline.iter().enumerate() {
+        let (smoothed, smoothed_outlines) =
+            smooth(track, &samples, Some(&outlines_by_sample), 0.7, 1.0);
+        let (smoothed_untraced, no_outlines) = smooth(track, &samples, None, 0.7, 1.0);
+        assert!(no_outlines.is_none());
+        let smoothed_outlines = smoothed_outlines.expect("smoothed outlines");
+        assert_eq!(smoothed.points, smoothed_untraced.points);
+        for (point, outline) in smoothed.points.iter().zip(&smoothed_outlines) {
+            for (index, coord) in outline.iter().enumerate() {
                 let [x, y] = offset(index);
-                assert!((point[0] - with.center[0] - x).abs() < 1e-5, "{point:?}");
-                assert!((point[1] - with.center[1] - y).abs() < 1e-5, "{point:?}");
+                assert!(
+                    (coord[0] - point.detection.center[0] - x).abs() < 1e-5,
+                    "{coord:?}"
+                );
+                assert!(
+                    (coord[1] - point.detection.center[1] - y).abs() < 1e-5,
+                    "{coord:?}"
+                );
             }
         }
-        assert_ne!(smoothed.points[1].1.center, track.points[1].1.center);
+        assert_ne!(
+            smoothed.points[1].detection.center,
+            track.points[1].detection.center
+        );
     }
 }

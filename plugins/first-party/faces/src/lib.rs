@@ -20,8 +20,9 @@ use tract_onnx::prelude::{IntoRunnable, TractError, TractResult, TypedModel};
 use tract_onnx::tract_core::runtime::Runnable;
 
 use detect::{Detection, Detector};
-use mesh::Mesh;
-use track::{Sample, Track};
+use emit::EmittedTrack;
+use mesh::{Mesh, Outline};
+use track::{MAX_DETECTIONS_PER_FRAME, Sample};
 
 const ID: &str = "alpha2.faces";
 const CONTOURS: &str = "contours";
@@ -56,6 +57,7 @@ pub struct Faces {
     smoothing: f32,
     mesh: Option<Mesh>,
     detections: BTreeMap<i64, Vec<Detection>>,
+    outlines: BTreeMap<i64, Vec<Outline>>,
     frame_size: Option<(u32, u32)>,
 }
 
@@ -100,6 +102,7 @@ impl Extractor for Faces {
             smoothing: smoothing as f32,
             mesh,
             detections: BTreeMap::new(),
+            outlines: BTreeMap::new(),
             frame_size: None,
         })
     }
@@ -119,9 +122,10 @@ impl Extractor for Faces {
         );
         self.detector.emit_warning(out);
         let mut faces = detected.map_err(|error| Error(format!("the detector failed: {error}")))?;
-        faces.truncate(self.most);
+        faces.truncate(MAX_DETECTIONS_PER_FRAME);
         if let Some(mesh) = &mut self.mesh {
-            for face in &mut faces {
+            let mut frame_outlines = Vec::with_capacity(faces.len());
+            for face in &faces {
                 let outlined = mesh.outline(
                     frame.data,
                     frame.width as usize,
@@ -131,8 +135,9 @@ impl Extractor for Faces {
                 mesh.emit_warning(out);
                 let outline = outlined
                     .map_err(|error| Error(format!("the landmark model failed: {error}")))?;
-                face.outline = Some(outline);
+                frame_outlines.push(outline);
             }
+            self.outlines.insert(frame.time, frame_outlines);
         }
         self.frame_size.get_or_insert((frame.width, frame.height));
         self.detections.insert(frame.time, faces);
@@ -146,24 +151,38 @@ impl Extractor for Faces {
         #[expect(clippy::cast_precision_loss, reason = "frame sides of at most 960")]
         let (width, height) = (width as f32, height as f32);
         let aspect = width / height;
-        let samples: Vec<Sample> = std::mem::take(&mut self.detections)
-            .into_iter()
-            .map(|(time, faces)| Sample { time, faces })
-            .collect();
+        let has_outlines = self.mesh.is_some();
+        let raw_detections = std::mem::take(&mut self.detections);
+        let mut raw_outlines = std::mem::take(&mut self.outlines);
+        let mut samples = Vec::with_capacity(raw_detections.len());
+        let mut outlines_by_sample = has_outlines.then(|| Vec::with_capacity(raw_detections.len()));
+        for (time, faces) in raw_detections {
+            if let Some(list) = outlines_by_sample.as_mut() {
+                list.push(raw_outlines.remove(&time).unwrap_or_default());
+            }
+            samples.push(Sample { time, faces });
+        }
         let tracks = track::link(&samples, aspect);
         let slots = track::slots(&tracks, self.most);
-        let smoothed: Vec<Track> = tracks
-            .iter()
-            .map(|track| track::smooth(track, &samples, self.smoothing, aspect))
-            .collect();
-        emit::emit(
-            out,
-            &samples,
-            &smoothed,
-            &slots,
-            (width, height),
-            self.mesh.is_some(),
-        );
+        let mut emitted = Vec::new();
+        for (track, slot) in tracks.iter().zip(&slots) {
+            let Some(slot) = *slot else {
+                continue;
+            };
+            let (smoothed, track_outlines) = track::smooth(
+                track,
+                &samples,
+                outlines_by_sample.as_deref(),
+                self.smoothing,
+                aspect,
+            );
+            emitted.push(EmittedTrack {
+                slot,
+                track: smoothed,
+                outlines: track_outlines,
+            });
+        }
+        emit::emit(out, &samples, &emitted, (width, height), has_outlines);
         Ok(())
     }
 }
@@ -350,5 +369,52 @@ mod tests {
             );
             assert_eq!(plugin.take().logs, Vec::new());
         }
+    }
+
+    #[test]
+    fn without_contours_held_frame_state_excludes_outlines() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("resources")
+            .join("detector.onnx");
+        let detector = Detector::load(
+            &std::fs::read(path).expect("detector model"),
+            ExecutionMode::Cpu,
+        )
+        .expect("detector loads");
+        let mut faces = Faces {
+            detector,
+            min_score: 0.7,
+            most: 8,
+            smoothing: 0.5,
+            mesh: None,
+            detections: BTreeMap::new(),
+            outlines: BTreeMap::new(),
+            frame_size: None,
+        };
+        let mut emitter = Emitter::default();
+        let blank = vec![0_u8; 64 * 64 * 4];
+        for index in 0..4_i64 {
+            let frame = Frame {
+                time: index * 4_000,
+                width: 64,
+                height: 64,
+                format: VideoFormat::Rgba8,
+                data: &blank,
+            };
+            faces.video(&frame, &mut emitter).expect("video succeeds");
+        }
+        assert!(faces.outlines.is_empty());
+        let held_per_frame = size_of::<(i64, Vec<Detection>)>()
+            + faces
+                .detections
+                .values()
+                .map(|list| list.len() * size_of::<Detection>())
+                .sum::<usize>()
+                / faces.detections.len();
+        assert!(
+            held_per_frame < size_of::<Outline>(),
+            "held_per_frame={held_per_frame}, outline={}",
+            size_of::<Outline>()
+        );
     }
 }
