@@ -2,7 +2,7 @@
 //! files) into an upload-ready directory without uploading it.
 //!
 //! ```text
-//! cargo run -p alpha2-plugin-pack -- <plugin-dir> --out <dir> [--target <triple>]... [--no-native]
+//! cargo run -p alpha2-plugin-pack -- <plugin-dir> --out <dir> [--target <triple>]... [--staticlib-entry <triple>]... [--no-native]
 //! cargo run -p alpha2-plugin-pack -- merge <pack-dir> <pack-dir>... --out <dir>
 //! cargo run -p alpha2-plugin-pack -- builds-wasm <plugin-dir>
 //! ```
@@ -25,9 +25,11 @@ const WASM_RUSTFLAGS: [&str; 3] = [
     "--cfg",
     "getrandom_backend=\"unsupported\"",
 ];
+const ANDROID_16KB_PAGE_RUSTFLAGS: [&str; 2] = ["-C", "link-arg=-Wl,-z,max-page-size=16384"];
+pub(crate) const EMPTY_SHA256: &str =
+    "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
 
-const USAGE: &str =
-    "usage: alpha2-plugin-pack <plugin-dir> --out <dir> [--target <triple>]... [--no-native]
+const USAGE: &str = "usage: alpha2-plugin-pack <plugin-dir> --out <dir> [--target <triple>]... [--staticlib-entry <triple>]... [--no-native]
        alpha2-plugin-pack merge <pack-dir> <pack-dir>... --out <dir>
        alpha2-plugin-pack builds-wasm <plugin-dir>";
 
@@ -35,6 +37,7 @@ struct Options {
     plugin: PathBuf,
     out: PathBuf,
     targets: Vec<String>,
+    staticlib_targets: Vec<String>,
     native: bool,
 }
 
@@ -75,11 +78,13 @@ fn job() -> Result<Job, String> {
 }
 
 fn options(mut args: impl Iterator<Item = String>) -> Result<Options, String> {
-    let (mut plugin, mut out, mut targets, mut native) = (None, None, Vec::new(), true);
+    let (mut plugin, mut out, mut targets, mut staticlib_targets, mut native) =
+        (None, None, Vec::new(), Vec::new(), true);
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--out" => out = args.next().map(PathBuf::from),
             "--target" => targets.push(args.next().ok_or(USAGE)?),
+            "--staticlib-entry" => staticlib_targets.push(args.next().ok_or(USAGE)?),
             "--no-native" => native = false,
             _ if plugin.is_none() && !arg.starts_with('-') => plugin = Some(PathBuf::from(arg)),
             _ => return Err(USAGE.to_owned()),
@@ -89,6 +94,7 @@ fn options(mut args: impl Iterator<Item = String>) -> Result<Options, String> {
         plugin: plugin.ok_or(USAGE)?,
         out: out.ok_or(USAGE)?,
         targets,
+        staticlib_targets,
         native,
     })
 }
@@ -201,23 +207,36 @@ fn native_file(library: &str, target: &str) -> String {
     }
 }
 
-fn build(
-    manifest: &Path,
+fn staticlib_entry(library: &str, target: &str) -> Result<Value, String> {
+    if target.is_empty()
+        || target == "wasm32"
+        || target.contains(['/', '\\'])
+        || target.contains("..")
+        || target.chars().any(char::is_whitespace)
+    {
+        return Err(format!("invalid --staticlib-entry target: {target:?}"));
+    }
+    Ok(json!({
+        "target": target,
+        "type": "staticlib",
+        "url": format!("{target}/lib{library}.a"),
+        "sha256": EMPTY_SHA256,
+        "bytes": 0,
+    }))
+}
+
+fn rustflags_for(
     target: &str,
     wasm: bool,
     prefixes: &[(PathBuf, String)],
-    env: &[(String, String)],
-) -> Result<(), String> {
-    let mut command = cargo();
-    command.args(["build", "--release", "--target", target, "--manifest-path"]);
-    command.arg(manifest);
-    let mut rustflags: Vec<String> = Vec::new();
+) -> Result<(Vec<String>, Vec<String>), String> {
+    let mut rustflags = Vec::new();
     if wasm {
         // Relaxed SIMD results differ between runtimes; the target never enables threads. A
         // plugin has no randomness, so getrandom reports it unsupported instead of importing it.
         rustflags.extend(WASM_RUSTFLAGS.map(str::to_owned));
-    } else {
-        command.envs(env.iter().map(|(name, value)| (name, value)));
+    } else if target.contains("android") {
+        rustflags.extend(ANDROID_16KB_PAGE_RUSTFLAGS.map(str::to_owned));
     }
     let mut cflags = Vec::new();
     for (from, to) in prefixes {
@@ -229,6 +248,23 @@ fn build(
             cflags.push(format!("-ffile-prefix-map={from}={to}"));
         }
     }
+    Ok((rustflags, cflags))
+}
+
+fn build(
+    manifest: &Path,
+    target: &str,
+    wasm: bool,
+    prefixes: &[(PathBuf, String)],
+    env: &[(String, String)],
+) -> Result<(), String> {
+    let mut command = cargo();
+    command.args(["build", "--release", "--target", target, "--manifest-path"]);
+    command.arg(manifest);
+    if !wasm {
+        command.envs(env.iter().map(|(name, value)| (name, value)));
+    }
+    let (rustflags, cflags) = rustflags_for(target, wasm, prefixes)?;
     command.env("CARGO_ENCODED_RUSTFLAGS", rustflags.join("\u{1f}"));
     if !wasm && !target.contains("msvc") {
         for variable in ["CFLAGS", "CXXFLAGS"] {
@@ -338,6 +374,18 @@ fn package<'a>(metadata: &'a Value, manifest_path: &Path) -> Result<&'a Value, S
         .ok_or_else(|| "cargo metadata does not list the plugin crate".to_owned())
 }
 
+fn staticlib_entries(library: &str, targets: &[String]) -> Result<Vec<Value>, String> {
+    let mut seen = std::collections::HashSet::new();
+    let mut entries = Vec::with_capacity(targets.len());
+    for target in targets {
+        if !seen.insert(target.as_str()) {
+            return Err(format!("duplicate --staticlib-entry target: {target}"));
+        }
+        entries.push(staticlib_entry(library, target)?);
+    }
+    Ok(entries)
+}
+
 fn pack(options: &Options) -> Result<PathBuf, String> {
     let manifest_path = options.plugin.join("Cargo.toml");
     let metadata = metadata(&manifest_path)?;
@@ -362,13 +410,14 @@ fn pack(options: &Options) -> Result<PathBuf, String> {
 
     let wasm = builds_wasm(package)?;
     let native_env = native_env(package, &options.plugin)?;
-    if !wasm && !options.native {
+    if !wasm && !options.native && options.staticlib_targets.is_empty() {
         return Err(format!(
             "{} is native only (package.metadata.alpha2-plugin.wasm = false): --no-native leaves \
              nothing to pack",
             package["name"].as_str().unwrap_or_default()
         ));
     }
+    let staticlib = staticlib_entries(&library, &options.staticlib_targets)?;
 
     let prefixes = path_prefixes(&metadata, &target_dir)?;
     std::fs::create_dir_all(&options.out).map_err(|error| error.to_string())?;
@@ -402,6 +451,7 @@ fn pack(options: &Options) -> Result<PathBuf, String> {
         entry["type"] = json!("cdylib");
         artifacts.push(entry);
     }
+    artifacts.extend(staticlib);
 
     let resources = resources(&options.plugin, &options.out)?;
     notices::copy_plugin_licences(&options.plugin, &options.out)?;
@@ -555,12 +605,70 @@ mod tests {
             plugin,
             out: out.clone(),
             targets: Vec::new(),
+            staticlib_targets: Vec::new(),
             native: false,
         })
         .expect_err("refused");
         assert!(error.contains("native only"), "{error}");
         assert!(!out.exists(), "nothing written");
         std::fs::remove_dir_all(&scratch).expect("scratch removed");
+    }
+
+    #[test]
+    fn android_targets_inject_16kb_page_alignment_rustflags() {
+        let (android, _) =
+            rustflags_for("aarch64-linux-android", false, &[]).expect("android rustflags");
+        assert_eq!(android, ["-C", "link-arg=-Wl,-z,max-page-size=16384"]);
+
+        let (android_x86, _) =
+            rustflags_for("x86_64-linux-android", false, &[]).expect("android x86 rustflags");
+        assert_eq!(android_x86, ["-C", "link-arg=-Wl,-z,max-page-size=16384"]);
+
+        let (linux, _) =
+            rustflags_for("x86_64-unknown-linux-gnu", false, &[]).expect("linux rustflags");
+        assert!(linux.is_empty(), "{linux:?}");
+
+        let (wasm, _) = rustflags_for("wasm32-unknown-unknown", true, &[]).expect("wasm rustflags");
+        assert!(!wasm.iter().any(|flag| flag.contains("max-page-size")));
+    }
+
+    #[test]
+    fn staticlib_entry_parses_options_and_validates_target_names() {
+        let parsed = options(
+            [
+                "plugin",
+                "--out",
+                "dist",
+                "--no-native",
+                "--staticlib-entry",
+                "aarch64-apple-ios",
+                "--staticlib-entry",
+                "aarch64-apple-ios-sim",
+            ]
+            .into_iter()
+            .map(str::to_owned),
+        )
+        .expect("options");
+        assert!(!parsed.native);
+        assert_eq!(
+            parsed.staticlib_targets,
+            ["aarch64-apple-ios", "aarch64-apple-ios-sim"]
+        );
+
+        let entry =
+            staticlib_entry("alpha2_plugin_beats", "aarch64-apple-ios").expect("staticlib entry");
+        assert_eq!(entry["target"], "aarch64-apple-ios");
+        assert_eq!(entry["type"], "staticlib");
+        assert_eq!(entry["url"], "aarch64-apple-ios/libalpha2_plugin_beats.a");
+        assert_eq!(entry["sha256"], EMPTY_SHA256);
+        assert_eq!(entry["bytes"], 0);
+
+        for invalid in ["", "wasm32", "../ios", "ios/arm64", "ios arm64"] {
+            assert!(
+                staticlib_entry("alpha2_plugin_beats", invalid).is_err(),
+                "{invalid}"
+            );
+        }
     }
 
     #[test]

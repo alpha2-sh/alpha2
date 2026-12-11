@@ -5,11 +5,11 @@
 
 #![allow(unsafe_code)]
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::ffi::c_void;
 use std::mem::{offset_of, size_of};
 use std::path::PathBuf;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Mutex, OnceLock, PoisonError, RwLock};
 
 use alpha2_engine::extract::AudioInput;
 use alpha2_plugin_abi::{ABI_MAJOR, HostV1, NATIVE_ENTRY, PluginV1};
@@ -55,6 +55,69 @@ pub(super) struct NativeInstance {
 
 /// Runs a native plugin in this process.
 pub(super) struct NativeTransport(NativeInstance);
+
+/// Registry of statically linked native plugins keyed by `(id, target)`.
+#[derive(Debug, Default)]
+pub struct StaticPluginRegistry {
+    entries: RwLock<BTreeMap<(String, String), PluginV1>>,
+}
+
+impl StaticPluginRegistry {
+    /// An empty registry.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            entries: RwLock::new(BTreeMap::new()),
+        }
+    }
+
+    /// The process-wide registry consulted when loading `staticlib` artifacts.
+    #[must_use]
+    pub fn global() -> &'static Self {
+        static REGISTRY: OnceLock<StaticPluginRegistry> = OnceLock::new();
+        REGISTRY.get_or_init(Self::new)
+    }
+
+    /// Registers `table` for plugin `id` and Rust target triple `target`.
+    pub fn register(&self, id: impl Into<String>, target: impl Into<String>, table: PluginV1) {
+        self.entries
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert((id.into(), target.into()), table);
+    }
+
+    /// Registers `table` for plugin `id` on [`super::TARGET`].
+    pub fn register_current_target(&self, id: impl Into<String>, table: PluginV1) {
+        self.register(id, super::TARGET, table);
+    }
+
+    /// Removes and returns the table registered for `(id, target)`, if any.
+    pub fn unregister(&self, id: &str, target: &str) -> Option<PluginV1> {
+        self.entries
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&(id.to_owned(), target.to_owned()))
+    }
+
+    /// The table registered for `(id, target)`, if any.
+    #[must_use]
+    pub fn get(&self, id: &str, target: &str) -> Option<PluginV1> {
+        self.entries
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&(id.to_owned(), target.to_owned()))
+            .copied()
+    }
+
+    /// Whether a table is registered for `(id, target)`.
+    #[must_use]
+    pub fn contains(&self, id: &str, target: &str) -> bool {
+        self.entries
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains_key(&(id.to_owned(), target.to_owned()))
+    }
+}
 
 /// Libraries this process loaded, by artifact SHA-256.
 static LOADED: Mutex<Option<HashMap<String, &'static libloading::Library>>> = Mutex::new(None);
@@ -107,7 +170,7 @@ pub(super) struct AudioBlock {
 }
 
 /// # Safety
-/// `context` is the `Mutex<State>` [`NativeInstance::new`] put in the host table.
+/// `context` is the `Mutex<State>` [`NativeInstance::create`] put in the host table.
 unsafe fn state<'a>(context: *mut c_void) -> &'a Mutex<State> {
     // SAFETY: as documented; the box outlives every call.
     unsafe { &*context.cast::<Mutex<State>>() }
@@ -300,6 +363,26 @@ impl NativeInstance {
         let table = unsafe { entry() };
         // SAFETY: a non-null table is static, and the library is never unloaded.
         let table = unsafe { checked(table) }?;
+        Self::create(table, reader, caps, forward)
+    }
+
+    pub(super) fn from_table(
+        table: PluginV1,
+        reader: ResourceReader,
+        caps: Vec<OutputCap>,
+        forward: Option<Box<dyn Forward>>,
+    ) -> Result<Self, PluginError> {
+        // SAFETY: `table` is a complete `PluginV1` value on the stack, valid for reads.
+        let table = unsafe { checked(&raw const table) }?;
+        Self::create(table, reader, caps, forward)
+    }
+
+    fn create(
+        table: PluginV1,
+        reader: ResourceReader,
+        caps: Vec<OutputCap>,
+        forward: Option<Box<dyn Forward>>,
+    ) -> Result<Self, PluginError> {
         let mut host = Box::new((
             HostV1 {
                 abi: ABI_MAJOR,
@@ -323,7 +406,10 @@ impl NativeInstance {
         // SAFETY: the host table outlives the instance, which `Drop` destroys first.
         let instance = unsafe { (table.create)(&raw const host.0) };
         if instance.is_null() {
-            return Err(failed("the plugin could not create an instance".to_owned()));
+            return Err(PluginError::new(
+                codes::LOAD_FAILED,
+                "the plugin could not create an instance",
+            ));
         }
         Ok(Self {
             table,

@@ -40,6 +40,14 @@ use alpha2_plugin_abi::{direction, status, video_format};
 use alpha2_time::MediaTime;
 use sha2::{Digest, Sha256};
 
+pub use alpha2_plugin_abi::{HostV1, PluginV1};
+pub use native::StaticPluginRegistry;
+
+/// Registers a statically linked native plugin table for [`TARGET`] in the global registry.
+pub fn register_static_plugin(id: impl Into<String>, table: PluginV1) {
+    StaticPluginRegistry::global().register_current_target(id, table);
+}
+
 /// The error codes plugins fail with, the same on every surface.
 pub mod codes {
     /// A manifest, artifact or resource could not be fetched.
@@ -274,7 +282,8 @@ impl Default for Policy {
 /// The Rust target triple this build runs on, as manifests name native artifacts.
 pub const TARGET: &str = env!("ALPHA2_HOST_PLUGINS_TARGET");
 
-/// Picks the native artifact for `target` when the policy allows native code, else the wasm one.
+/// Picks a native artifact for `target` (a dynamic library, or a registered static library) when
+/// the policy allows native code, else the wasm one.
 ///
 /// # Errors
 /// `PLUGIN_NATIVE_REFUSED` when only a native artifact runs here and native code is not allowed,
@@ -284,7 +293,15 @@ pub fn select<'m>(
     policy: &Policy,
     target: &str,
 ) -> Result<&'m PluginArtifact, PluginError> {
-    let native = manifest.artifact(target, ArtifactKind::Cdylib);
+    let cdylib = manifest.artifact(target, ArtifactKind::Cdylib);
+    let staticlib = manifest
+        .artifact(target, ArtifactKind::Staticlib)
+        .filter(|_| StaticPluginRegistry::global().contains(&manifest.id, target));
+    let native = if matches!(policy.isolation, Isolation::InProcess) {
+        staticlib.or(cdylib)
+    } else {
+        cdylib.or(staticlib)
+    };
     let wasm = manifest.artifact(WASM_TARGET, ArtifactKind::Wasm);
     match (native, wasm) {
         (Some(native), _) if policy.allow_native && !policy.force_wasm => Ok(native),
@@ -704,18 +721,28 @@ pub fn load(
     }
     let slots_context = resources.context();
     stopped()?;
-    let (path, bytes) = read_verified(fetch, &artifact.url, &artifact.sha256, artifact.bytes)?;
     let caps = output_caps(&manifest.descriptor);
-    let native = artifact.kind == ArtifactKind::Cdylib;
-    let isolated = native && matches!(policy.isolation, Isolation::Child(_));
-    let mut transport = transport(
-        manifest,
-        artifact,
-        (&path, &bytes),
-        resources,
-        caps,
-        (policy, fetch, cancel),
-    )?;
+    let native = matches!(
+        artifact.kind,
+        ArtifactKind::Cdylib | ArtifactKind::Staticlib
+    );
+    let isolated =
+        artifact.kind == ArtifactKind::Cdylib && matches!(policy.isolation, Isolation::Child(_));
+    let mut transport: Box<dyn Transport> = match artifact.kind {
+        ArtifactKind::Staticlib => static_transport(manifest, artifact, resources, caps, cancel)?,
+        ArtifactKind::Wasm | ArtifactKind::Cdylib => {
+            let (path, bytes) =
+                read_verified(fetch, &artifact.url, &artifact.sha256, artifact.bytes)?;
+            file_transport(
+                manifest,
+                artifact,
+                (&path, &bytes),
+                resources,
+                caps,
+                (policy, fetch, cancel),
+            )?
+        }
+    };
     let described: Descriptor = serde_json::from_str(&transport.describe()?).map_err(|error| {
         PluginError::new(
             codes::DESCRIPTOR_MISMATCH,
@@ -747,8 +774,35 @@ pub fn load(
     })
 }
 
-/// The transport that runs `artifact`, whose checked file is `path` holding `bytes`.
-fn transport(
+fn static_transport(
+    manifest: &PluginManifest,
+    artifact: &PluginArtifact,
+    resources: resources::ResourceSet,
+    caps: Vec<OutputCap>,
+    cancel: &CancelToken,
+) -> Result<Box<dyn Transport>, PluginError> {
+    let table = StaticPluginRegistry::global()
+        .get(&manifest.id, &artifact.target)
+        .ok_or_else(|| {
+            PluginError::new(
+                codes::NO_ARTIFACT,
+                format!(
+                    "{} has no registered static plugin for {}",
+                    manifest.id, artifact.target
+                ),
+            )
+        })?;
+    Ok(Box::new(native::NativeTransport::new(
+        native::NativeInstance::from_table(
+            table,
+            resources::ResourceReader::new(resources, cancel.clone()),
+            caps,
+            None,
+        )?,
+    )))
+}
+
+fn file_transport(
     manifest: &PluginManifest,
     artifact: &PluginArtifact,
     (path, bytes): (&Path, &[u8]),

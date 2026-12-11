@@ -18,3 +18,4 @@ workspace = true
 [features]
 # An in-process host that drives a native plugin table, for plugin tests.
 testing = []
+staticlib-only = []

@@ -1976,3 +1976,432 @@ fn process_transport_teardown_and_reaper_error_leave_zero_zombies() {
     );
     std::fs::remove_dir_all(&dir).expect("cleanup");
 }
+
+#[expect(
+    unsafe_code,
+    reason = "defines a minimal in-process C-ABI PluginV1 table for staticlib unit tests"
+)]
+mod static_fixture {
+    use std::ffi::c_void;
+
+    use alpha2_plugin_abi::records::{Record, encode};
+    use alpha2_plugin_abi::{ABI_MAJOR, HostV1, PluginV1, status};
+
+    pub(super) const DESCRIPTOR: &str = r#"{
+        "id": "alpha2.test.static",
+        "version": 1,
+        "input": { "media": "video", "from": ["source"], "format": "rgba8", "max_size": 960 },
+        "params_schema": { "type": "object" },
+        "outputs": [
+            { "name": "levels", "kind": "scalars", "interpolation": "linear", "channels": ["count"] },
+            { "name": "notes", "kind": "words" }
+        ]
+    }"#;
+
+    struct Instance {
+        host: HostV1,
+        frames: u32,
+        resource_note: Option<String>,
+    }
+
+    unsafe extern "C" fn describe(len: *mut usize) -> *const u8 {
+        if !len.is_null() {
+            // SAFETY: host passes a writable length pointer.
+            unsafe { len.write(DESCRIPTOR.len()) };
+        }
+        DESCRIPTOR.as_ptr()
+    }
+
+    unsafe extern "C" fn create(host: *const HostV1) -> *mut c_void {
+        if host.is_null() {
+            return std::ptr::null_mut();
+        }
+        // SAFETY: host passes a valid `HostV1` table that outlives this instance.
+        let host = unsafe { *host };
+        Box::into_raw(Box::new(Instance {
+            host,
+            frames: 0,
+            resource_note: None,
+        }))
+        .cast()
+    }
+
+    unsafe extern "C" fn destroy(instance: *mut c_void) {
+        if !instance.is_null() {
+            // SAFETY: `instance` came from `create` and is destroyed once.
+            unsafe { drop(Box::from_raw(instance.cast::<Instance>())) };
+        }
+    }
+
+    unsafe extern "C" fn begin(instance: *mut c_void, _context: *const u8, _len: usize) -> i32 {
+        // SAFETY: `instance` is a live `Instance` created by `create`.
+        let state = unsafe { &mut *instance.cast::<Instance>() };
+        let name = b"greeting";
+        let mut len = 0;
+        // SAFETY: `state.host` is valid until `destroy` and `len` is writable.
+        let ptr = unsafe {
+            (state.host.resource)(state.host.context, name.as_ptr(), name.len(), &raw mut len)
+        };
+        if !ptr.is_null() {
+            // SAFETY: host keeps returned resource bytes alive until `destroy`.
+            let bytes = unsafe { std::slice::from_raw_parts(ptr, len) };
+            state.resource_note = Some(String::from_utf8_lossy(bytes).into_owned());
+        }
+        status::OK
+    }
+
+    unsafe extern "C" fn pass(_instance: *mut c_void, _pass: u32, _direction: u32) -> i32 {
+        status::OK
+    }
+
+    unsafe extern "C" fn video(
+        instance: *mut c_void,
+        time: i64,
+        _width: u32,
+        _height: u32,
+        _format: u32,
+        _data: *const u8,
+        _len: usize,
+    ) -> i32 {
+        // SAFETY: `instance` is a live `Instance` created by `create`.
+        let state = unsafe { &mut *instance.cast::<Instance>() };
+        state.frames += 1;
+        let mut batch = Vec::new();
+        encode(
+            &Record::Sample {
+                output: 0,
+                time,
+                values: vec![Some(f32::from(u16::try_from(state.frames).unwrap_or(0)))],
+            },
+            &mut batch,
+        );
+        // SAFETY: `state.host` is valid until `destroy` and `batch` is borrowed for the call.
+        unsafe { (state.host.emit)(state.host.context, batch.as_ptr(), batch.len()) }
+    }
+
+    unsafe extern "C" fn audio(
+        _instance: *mut c_void,
+        _start: i64,
+        _start_sample: i64,
+        _frames: u32,
+        _rate: u32,
+        _channels: u32,
+        _samples: *const f32,
+        _count: usize,
+    ) -> i32 {
+        status::OK
+    }
+
+    unsafe extern "C" fn end(instance: *mut c_void) -> i32 {
+        // SAFETY: `instance` is a live `Instance` created by `create`.
+        let state = unsafe { &mut *instance.cast::<Instance>() };
+        let Some(text) = state.resource_note.take() else {
+            return status::OK;
+        };
+        let mut batch = Vec::new();
+        encode(
+            &Record::Word {
+                output: 1,
+                start: 0,
+                end: 4_000,
+                text,
+                speaker: None,
+            },
+            &mut batch,
+        );
+        // SAFETY: `state.host` is valid until `destroy` and `batch` is borrowed for the call.
+        unsafe { (state.host.emit)(state.host.context, batch.as_ptr(), batch.len()) }
+    }
+
+    pub(super) unsafe extern "C" fn null_create(_host: *const HostV1) -> *mut c_void {
+        std::ptr::null_mut()
+    }
+
+    pub(super) fn table() -> PluginV1 {
+        PluginV1 {
+            abi: ABI_MAJOR,
+            size: u32::try_from(size_of::<PluginV1>()).expect("PluginV1 fits u32"),
+            describe,
+            create,
+            destroy,
+            begin,
+            pass,
+            video,
+            audio,
+            end,
+        }
+    }
+}
+
+struct RegisteredStatic {
+    id: String,
+    target: String,
+}
+
+impl RegisteredStatic {
+    fn new(id: &str, target: &str, table: PluginV1) -> Self {
+        StaticPluginRegistry::global().register(id, target, table);
+        Self {
+            id: id.to_owned(),
+            target: target.to_owned(),
+        }
+    }
+}
+
+impl Drop for RegisteredStatic {
+    fn drop(&mut self) {
+        let _ = StaticPluginRegistry::global().unregister(&self.id, &self.target);
+    }
+}
+
+fn static_manifest(id: &str, target: &str, include_wasm: bool) -> Value {
+    let mut descriptor: Value = serde_json::from_str(static_fixture::DESCRIPTOR).expect("json");
+    descriptor["id"] = json!(id);
+    let mut artifacts = Vec::new();
+    if include_wasm {
+        let mut wasm = entry(&built().wasm[0]);
+        wasm["target"] = json!("wasm32");
+        wasm["type"] = json!("wasm");
+        artifacts.push(wasm);
+    }
+    artifacts.push(json!({
+        "target": target,
+        "type": "staticlib",
+        "url": format!("{target}/libalpha2_plugin_static.a"),
+        "sha256": sha256_hex(b""),
+        "bytes": 0,
+    }));
+    json!({
+        "id": id,
+        "version": "1.0.0",
+        "abi": "alpha2-plugin/1",
+        "kind": "extractor",
+        "artifacts": artifacts,
+        "descriptor": descriptor,
+    })
+}
+
+#[test]
+fn static_plugin_registry_tracks_entries_by_id_and_target() {
+    let registry = StaticPluginRegistry::new();
+    let table = static_fixture::table();
+    assert!(!registry.contains("alpha2.demo", "aarch64-apple-ios"));
+    assert!(registry.get("alpha2.demo", "aarch64-apple-ios").is_none());
+
+    registry.register("alpha2.demo", "aarch64-apple-ios", table);
+    assert!(registry.contains("alpha2.demo", "aarch64-apple-ios"));
+    assert!(!registry.contains("alpha2.demo", "aarch64-apple-ios-sim"));
+    assert_eq!(
+        registry
+            .get("alpha2.demo", "aarch64-apple-ios")
+            .expect("registered")
+            .abi,
+        alpha2_plugin_abi::ABI_MAJOR
+    );
+
+    assert!(
+        registry
+            .unregister("alpha2.demo", "aarch64-apple-ios")
+            .is_some()
+    );
+    assert!(!registry.contains("alpha2.demo", "aarch64-apple-ios"));
+}
+
+#[test]
+fn native_instance_from_table_validates_table_header_and_create() {
+    let empty_reader = || {
+        resources::ResourceReader::new(resources::ResourceSet::default(), CancelToken::default())
+    };
+    let mut wrong_abi = static_fixture::table();
+    wrong_abi.abi = alpha2_plugin_abi::ABI_MAJOR + 1;
+    let err = native::NativeInstance::from_table(wrong_abi, empty_reader(), Vec::new(), None)
+        .err()
+        .expect("wrong abi");
+    assert_eq!(err.code, codes::ABI_UNSUPPORTED);
+
+    let mut short = static_fixture::table();
+    short.size = 8;
+    let err = native::NativeInstance::from_table(short, empty_reader(), Vec::new(), None)
+        .err()
+        .expect("short size");
+    assert_eq!(err.code, codes::LOAD_FAILED);
+
+    let mut failing = static_fixture::table();
+    failing.create = static_fixture::null_create;
+    let err = native::NativeInstance::from_table(failing, empty_reader(), Vec::new(), None)
+        .err()
+        .expect("null create");
+    assert_eq!(err.code, codes::LOAD_FAILED);
+}
+
+#[test]
+fn staticlib_selection_respects_registration_allow_native_and_force_wasm() {
+    const ID: &str = "alpha2.test.static.select";
+    const IOS: &str = "aarch64-apple-ios";
+    let both = parse_manifest(&static_manifest(ID, IOS, true).to_string()).expect("manifest");
+    let static_only =
+        parse_manifest(&static_manifest(ID, IOS, false).to_string()).expect("manifest");
+
+    assert_eq!(
+        select(&both, &native_allowed(), IOS)
+            .expect("unregistered falls back to wasm")
+            .kind,
+        ArtifactKind::Wasm
+    );
+    assert_eq!(
+        select(&static_only, &native_allowed(), IOS)
+            .expect_err("unregistered static only")
+            .code,
+        codes::NO_ARTIFACT
+    );
+
+    let _guard = RegisteredStatic::new(ID, IOS, static_fixture::table());
+    assert_eq!(
+        select(&both, &Policy::default(), IOS)
+            .expect("native disallowed picks wasm")
+            .kind,
+        ArtifactKind::Wasm
+    );
+    assert_eq!(
+        select(&static_only, &Policy::default(), IOS)
+            .expect_err("native disallowed refuses static only")
+            .code,
+        codes::NATIVE_REFUSED
+    );
+    assert_eq!(
+        select(&both, &native_allowed(), IOS)
+            .expect("native allowed picks staticlib")
+            .kind,
+        ArtifactKind::Staticlib
+    );
+    assert_eq!(
+        select(
+            &both,
+            &Policy {
+                force_wasm: true,
+                ..native_allowed()
+            },
+            IOS
+        )
+        .expect("force wasm picks wasm")
+        .kind,
+        ArtifactKind::Wasm
+    );
+    assert_eq!(
+        select(
+            &static_only,
+            &Policy {
+                force_wasm: true,
+                ..native_allowed()
+            },
+            IOS
+        )
+        .expect_err("force wasm without wasm")
+        .code,
+        codes::NO_ARTIFACT
+    );
+}
+
+#[test]
+fn staticlib_loads_from_registry_checks_descriptor_and_resources_without_fetching_artifact() {
+    struct ResourceOnlyFetch {
+        dir: PathBuf,
+        artifact_url: String,
+    }
+
+    impl Fetch for ResourceOnlyFetch {
+        fn fetch(&mut self, url: &str, _sha256: &str, _bytes: u64) -> Result<Fetched, PluginError> {
+            assert_ne!(
+                url, self.artifact_url,
+                "staticlib artifact must not be fetched from disk"
+            );
+            Ok(Fetched {
+                path: self.dir.join(url),
+                local: true,
+            })
+        }
+    }
+
+    let _guard = RegisteredStatic::new("alpha2.test.static", TARGET, static_fixture::table());
+    let dir = scratch("staticlib-load");
+    let greeting = dir.join("greeting.txt");
+    std::fs::write(&greeting, b"hello static").expect("greeting");
+
+    let mut manifest_json = static_manifest("alpha2.test.static", TARGET, false);
+    manifest_json["resources"] = json!([{
+        "name": "greeting",
+        "url": "greeting.txt",
+        "sha256": sha256_hex(b"hello static"),
+        "bytes": 12,
+    }]);
+    let parsed = parse_manifest(&manifest_json.to_string()).expect("manifest");
+    let artifact_url = format!("{TARGET}/libalpha2_plugin_static.a");
+    let mut fetch = ResourceOnlyFetch {
+        dir: dir.clone(),
+        artifact_url: artifact_url.clone(),
+    };
+    let mut plugin = load(
+        LoadRequest {
+            manifest: &parsed,
+            manifest_sha256: MANIFEST_SHA256,
+            params: &serde_json::Map::new(),
+            supplied: &BTreeMap::new(),
+        },
+        &native_allowed(),
+        &mut fetch,
+        &CancelToken::default(),
+    )
+    .expect("loads from static registry");
+    assert!(!plugin.calls_are_bounded());
+    assert_eq!(plugin.made_by().version, "1.0.0");
+    assert_eq!(plugin.made_by().artifact_sha256, sha256_hex(b""));
+
+    let sets = run(&mut plugin, &json!({})).expect("runs static plugin");
+    let words = sets
+        .iter()
+        .find(|set| set.id.as_str() == "set-notes")
+        .expect("notes");
+    assert!(format!("{words:?}").contains("hello static"), "{words:?}");
+
+    let mut bad_resource = manifest_json.clone();
+    bad_resource["resources"][0]["sha256"] = json!("0".repeat(64));
+    let bad_resource = parse_manifest(&bad_resource.to_string()).expect("manifest");
+    let err = load(
+        LoadRequest {
+            manifest: &bad_resource,
+            manifest_sha256: MANIFEST_SHA256,
+            params: &serde_json::Map::new(),
+            supplied: &BTreeMap::new(),
+        },
+        &native_allowed(),
+        &mut ResourceOnlyFetch {
+            dir: dir.clone(),
+            artifact_url: artifact_url.clone(),
+        },
+        &CancelToken::default(),
+    )
+    .expect_err("hash mismatch");
+    assert_eq!(err.code, codes::HASH_MISMATCH);
+
+    let mut bad_descriptor = manifest_json;
+    bad_descriptor["descriptor"]["input"]["max_size"] = json!(320);
+    let bad_descriptor = parse_manifest(&bad_descriptor.to_string()).expect("manifest");
+    let err = load(
+        LoadRequest {
+            manifest: &bad_descriptor,
+            manifest_sha256: MANIFEST_SHA256,
+            params: &serde_json::Map::new(),
+            supplied: &BTreeMap::new(),
+        },
+        &native_allowed(),
+        &mut ResourceOnlyFetch {
+            dir: dir.clone(),
+            artifact_url,
+        },
+        &CancelToken::default(),
+    )
+    .expect_err("descriptor mismatch");
+    assert_eq!(err.code, codes::DESCRIPTOR_MISMATCH);
+
+    std::fs::remove_dir_all(&dir).expect("cleanup");
+}

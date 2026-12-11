@@ -1457,3 +1457,47 @@ mod testing_harness {
         let _ = unsafe { Instance::new(&raw const failing, HashMap::new()) };
     }
 }
+
+mod exported_macro {
+    use super::DefaultExtractor;
+
+    crate::export_extractor!(DefaultExtractor);
+}
+
+#[cfg(feature = "staticlib-only")]
+mod exported_macro_second {
+    use super::ProbeExtractor;
+
+    crate::export_extractor!(ProbeExtractor);
+}
+
+#[test]
+fn export_extractor_exposes_plugin_table_and_native_symbol() {
+    let plugin = exported_macro::plugin_table();
+    assert_eq!(plugin.abi, ABI_MAJOR);
+    assert_eq!(plugin.size as usize, size_of::<PluginV1>());
+
+    let mut len = 0;
+    // SAFETY: `describe` returns static UTF-8 descriptor bytes and writes the length to `len`.
+    let ptr = unsafe { (plugin.describe)(&raw mut len) };
+    // SAFETY: `ptr` points to `FIVE_OUTPUTS_DESCRIPTOR` of length `len`.
+    let bytes = unsafe { std::slice::from_raw_parts(ptr, len) };
+    assert_eq!(bytes, FIVE_OUTPUTS_DESCRIPTOR.as_bytes());
+
+    let mock = MockHost::full();
+    // SAFETY: `mock` owns a live `HostV1` table that outlives `instance`.
+    let instance = unsafe { (plugin.create)(mock.ptr()) };
+    assert!(!instance.is_null());
+    // SAFETY: `instance` came from `create` and is destroyed once.
+    unsafe { (plugin.destroy)(instance) };
+
+    #[cfg(not(any(feature = "staticlib-only", target_os = "ios")))]
+    assert!(std::ptr::eq(exported_macro::alpha2_plugin_v1(), plugin));
+
+    #[cfg(feature = "staticlib-only")]
+    {
+        let second = exported_macro_second::plugin_table();
+        assert_eq!(second.abi, ABI_MAJOR);
+        assert!(!std::ptr::eq(plugin, second));
+    }
+}

@@ -1,16 +1,19 @@
 //! Runs plugins an app bundles, a manifest and its files inside the app, checked against their
 //! pinned hashes. App stores forbid downloading code, so nothing is fetched and every URL in the
-//! manifest must be relative to it. Only a plugin's sandboxed wasm artifact runs.
+//! manifest must be relative to it. [`Plugin::load`] runs only wasm; [`Plugin::load_bundled`] also
+//! runs bundled Android `cdylib` and statically linked iOS `staticlib` artifacts.
 
 use std::collections::{BTreeMap, HashMap};
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use alpha2_engine::extract::{ArtifactKind, Reference, WASM_TARGET, reference};
+use alpha2_engine::extract::{ArtifactKind, PluginManifest, Reference, WASM_TARGET, reference};
 use alpha2_host_plugins::{
-    Fetch, Fetched, LoadRequest, PluginError, PluginExtractor, Policy, ResourceRoot, codes, load,
-    parse_manifest, sha256_hex,
+    Fetch, Fetched, Isolation, LoadRequest, PluginError, PluginExtractor, Policy, ResourceRoot,
+    TARGET, codes, load, parse_manifest, select, sha256_hex,
 };
+pub use alpha2_host_plugins::{PluginV1, StaticPluginRegistry, register_static_plugin};
 
 use crate::error::Alpha2Error;
 use crate::extract::{ExtractRequest, ExtractionHandle, Run, RunExtractor};
@@ -35,48 +38,270 @@ impl Run for PluginExtractor {
     }
 }
 
-/// Files beside the manifest.
-struct Bundled(PathBuf);
+fn relative_url(url: &str) -> Result<&str, PluginError> {
+    match reference(url) {
+        Ok(Reference::Relative(path)) if !path.contains(['?', '#']) => Ok(path),
+        _ => Err(PluginError::new(
+            codes::FETCH_FAILED,
+            format!("{url}: apps bundle their plugins, so only paths under the manifest are read"),
+        )),
+    }
+}
+
+fn resolve_under(base: &Path, rel: &str, url: &str) -> Result<PathBuf, PluginError> {
+    let joined = base.join(rel);
+    let canonical = std::fs::canonicalize(&joined)
+        .map_err(|error| PluginError::new(codes::FETCH_FAILED, format!("{url}: {error}")))?;
+    let canonical_base = std::fs::canonicalize(base).unwrap_or_else(|_| base.to_path_buf());
+    if !canonical.starts_with(&canonical_base) {
+        return Err(PluginError::new(
+            codes::FETCH_FAILED,
+            format!("{url}: apps bundle their plugins, so only paths under the manifest are read"),
+        ));
+    }
+    Ok(canonical)
+}
+
+fn resolve_native_under(native_dir: &Path, rel: &str, url: &str) -> Result<PathBuf, PluginError> {
+    match resolve_under(native_dir, rel, url) {
+        Ok(path) => Ok(path),
+        Err(first_error) => {
+            let Some(file_name) = Path::new(rel).file_name().and_then(OsStr::to_str) else {
+                return Err(first_error);
+            };
+            if file_name == rel {
+                return Err(first_error);
+            }
+            resolve_under(native_dir, file_name, url)
+        }
+    }
+}
+
+struct Bundled {
+    directory: PathBuf,
+    native_dir: Option<PathBuf>,
+    native_artifact_url: Option<String>,
+}
+
+#[cfg(test)]
+impl Bundled {
+    const fn manifest_only(directory: PathBuf) -> Self {
+        Self {
+            directory,
+            native_dir: None,
+            native_artifact_url: None,
+        }
+    }
+}
 
 impl Fetch for Bundled {
     fn fetch(&mut self, url: &str, _sha256: &str, _bytes: u64) -> Result<Fetched, PluginError> {
-        let rel = match reference(url) {
-            Ok(Reference::Relative(path)) if !path.contains(['?', '#']) => path,
-            _ => {
-                return Err(PluginError::new(
-                    codes::FETCH_FAILED,
-                    format!(
-                        "{url}: apps bundle their plugins, so only paths under the manifest are \
-                         read"
-                    ),
-                ));
+        let rel = relative_url(url)?;
+        let path = match (&self.native_dir, self.native_artifact_url.as_deref()) {
+            (Some(native_dir), Some(native_url)) if native_url == url => {
+                resolve_native_under(native_dir, rel, url)?
             }
+            _ => resolve_under(&self.directory, rel, url)?,
         };
-        let joined = self.0.join(rel);
-        let canonical = std::fs::canonicalize(&joined)
-            .map_err(|error| PluginError::new(codes::FETCH_FAILED, format!("{url}: {error}")))?;
-        let base = std::fs::canonicalize(&self.0).unwrap_or_else(|_| self.0.clone());
-        if !canonical.starts_with(&base) {
-            return Err(PluginError::new(
-                codes::FETCH_FAILED,
-                format!(
-                    "{url}: apps bundle their plugins, so only paths under the manifest are read"
-                ),
-            ));
-        }
-        Ok(Fetched {
-            path: canonical,
-            local: true,
-        })
+        Ok(Fetched { path, local: true })
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BundledPlatform {
+    Android,
+    Ios,
+    Host,
+}
+
+impl BundledPlatform {
+    const fn current() -> Self {
+        if cfg!(target_os = "android") {
+            Self::Android
+        } else if cfg!(target_os = "ios") {
+            Self::Ios
+        } else {
+            Self::Host
+        }
+    }
+}
+
+fn wasm_policy() -> Policy {
+    Policy {
+        force_wasm: true,
+        resource_root: ResourceRoot::Any,
+        ..Policy::default()
+    }
+}
+
+fn native_policy() -> Policy {
+    Policy {
+        allow_native: true,
+        force_wasm: false,
+        isolation: Isolation::InProcess,
+        resource_root: ResourceRoot::Any,
+        ..Policy::default()
+    }
+}
+
+fn cdylib_available(url: &str, manifest_dir: &Path, native_dir: Option<&Path>) -> bool {
+    let Ok(rel) = relative_url(url) else {
+        return false;
+    };
+    match native_dir {
+        Some(dir) => resolve_native_under(dir, rel, url).is_ok(),
+        None => resolve_under(manifest_dir, rel, url).is_ok(),
+    }
+}
+
+fn no_artifact_error(manifest: &PluginManifest, target: &str) -> PluginError {
+    let offered = manifest
+        .artifacts
+        .iter()
+        .map(|artifact| format!("{} ({:?})", artifact.target, artifact.kind).to_lowercase())
+        .collect::<Vec<_>>();
+    PluginError::new(
+        codes::NO_ARTIFACT,
+        format!(
+            "{} has no artifact for {target} and no wasm artifact; it offers {}",
+            manifest.id,
+            offered.join(", ")
+        ),
+    )
+}
+
+fn select_bundled_policy(
+    manifest: &PluginManifest,
+    target: &str,
+    platform: BundledPlatform,
+    manifest_dir: &Path,
+    native_dir: Option<&Path>,
+) -> Result<(Policy, Option<String>), PluginError> {
+    let has_wasm = manifest.artifact(WASM_TARGET, ArtifactKind::Wasm).is_some();
+    let has_staticlib = manifest.artifact(target, ArtifactKind::Staticlib).is_some()
+        && StaticPluginRegistry::global().contains(&manifest.id, target);
+    let cdylib = manifest.artifact(target, ArtifactKind::Cdylib);
+
+    match platform {
+        BundledPlatform::Ios => {
+            if has_staticlib {
+                Ok((native_policy(), None))
+            } else if has_wasm {
+                Ok((wasm_policy(), None))
+            } else if cdylib.is_some() {
+                Err(PluginError::new(
+                    codes::NATIVE_REFUSED,
+                    format!(
+                        "{} has only a dynamic native artifact for {target}; iOS runs staticlib \
+                         or wasm plugins",
+                        manifest.id
+                    ),
+                ))
+            } else {
+                Err(no_artifact_error(manifest, target))
+            }
+        }
+        BundledPlatform::Android => {
+            if let Some(artifact) = cdylib {
+                if cdylib_available(&artifact.url, manifest_dir, native_dir) || !has_wasm {
+                    return Ok((native_policy(), Some(artifact.url.clone())));
+                }
+                return Ok((wasm_policy(), None));
+            }
+            if has_staticlib {
+                Ok((native_policy(), None))
+            } else if has_wasm {
+                Ok((wasm_policy(), None))
+            } else {
+                Err(no_artifact_error(manifest, target))
+            }
+        }
+        BundledPlatform::Host => {
+            if has_staticlib {
+                return Ok((native_policy(), None));
+            }
+            if let Some(artifact) = cdylib {
+                if cdylib_available(&artifact.url, manifest_dir, native_dir) || !has_wasm {
+                    return Ok((native_policy(), Some(artifact.url.clone())));
+                }
+                return Ok((wasm_policy(), None));
+            }
+            if has_wasm {
+                Ok((wasm_policy(), None))
+            } else {
+                Err(no_artifact_error(manifest, target))
+            }
+        }
+    }
+}
+
+fn parse_supplied(
+    supplied: HashMap<String, String>,
+) -> Result<BTreeMap<String, PathBuf>, Alpha2Error> {
+    let mut slots = BTreeMap::new();
+    for (slot, path) in supplied {
+        let path = PathBuf::from(path);
+        if !path.is_absolute() {
+            return Err(Alpha2Error::Failed {
+                code: "INVALID_REQUEST".into(),
+                reason: format!(
+                    "supplied.{slot} is not an absolute path: {}",
+                    path.display()
+                ),
+                details: None,
+            });
+        }
+        slots.insert(slot, path);
+    }
+    Ok(slots)
+}
+
+fn read_manifest(
+    manifest_path: &str,
+    sha256: &str,
+) -> Result<(PluginManifest, String, PathBuf), Alpha2Error> {
+    let path = PathBuf::from(manifest_path);
+    let canonical = std::fs::canonicalize(&path).map_err(|error| {
+        plugin_error(PluginError::new(
+            codes::FETCH_FAILED,
+            format!("{manifest_path}: {error}"),
+        ))
+    })?;
+    let bytes = std::fs::read(&canonical).map_err(|error| {
+        plugin_error(PluginError::new(
+            codes::FETCH_FAILED,
+            format!("{manifest_path}: {error}"),
+        ))
+    })?;
+    let found = sha256_hex(&bytes);
+    if found != sha256.to_ascii_lowercase() {
+        return Err(plugin_error(PluginError::new(
+            codes::HASH_MISMATCH,
+            format!("the manifest at {manifest_path} does not match the SHA-256 the app pins"),
+        )));
+    }
+    let text = String::from_utf8(bytes).map_err(|_| {
+        plugin_error(PluginError::new(
+            codes::LOAD_FAILED,
+            "the manifest is not UTF-8",
+        ))
+    })?;
+    let manifest = parse_manifest(&text).map_err(plugin_error)?;
+    let directory = canonical
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_default();
+    Ok((manifest, found, directory))
 }
 
 /// A bundled plugin, checked and ready to run.
 #[derive(uniffi::Object)]
 pub struct Plugin {
-    manifest: alpha2_engine::extract::PluginManifest,
+    manifest: PluginManifest,
     manifest_sha256: String,
     directory: PathBuf,
+    native_dir: Option<PathBuf>,
+    native_artifact_url: Option<String>,
     supplied: BTreeMap<String, PathBuf>,
     policy: Policy,
 }
@@ -98,48 +323,8 @@ impl Plugin {
         sha256: String,
         supplied: HashMap<String, String>,
     ) -> Result<Arc<Self>, Alpha2Error> {
-        let mut slots = BTreeMap::new();
-        for (slot, path) in supplied {
-            let path = PathBuf::from(path);
-            if !path.is_absolute() {
-                return Err(Alpha2Error::Failed {
-                    code: "INVALID_REQUEST".into(),
-                    reason: format!(
-                        "supplied.{slot} is not an absolute path: {}",
-                        path.display()
-                    ),
-                    details: None,
-                });
-            }
-            slots.insert(slot, path);
-        }
-        let path = PathBuf::from(&manifest_path);
-        let canonical = std::fs::canonicalize(&path).map_err(|error| {
-            plugin_error(PluginError::new(
-                codes::FETCH_FAILED,
-                format!("{manifest_path}: {error}"),
-            ))
-        })?;
-        let bytes = std::fs::read(&canonical).map_err(|error| {
-            plugin_error(PluginError::new(
-                codes::FETCH_FAILED,
-                format!("{manifest_path}: {error}"),
-            ))
-        })?;
-        let found = sha256_hex(&bytes);
-        if found != sha256.to_ascii_lowercase() {
-            return Err(plugin_error(PluginError::new(
-                codes::HASH_MISMATCH,
-                format!("the manifest at {manifest_path} does not match the SHA-256 the app pins"),
-            )));
-        }
-        let text = String::from_utf8(bytes).map_err(|_| {
-            plugin_error(PluginError::new(
-                codes::LOAD_FAILED,
-                "the manifest is not UTF-8",
-            ))
-        })?;
-        let manifest = parse_manifest(&text).map_err(plugin_error)?;
+        let slots = parse_supplied(supplied)?;
+        let (manifest, found, directory) = read_manifest(&manifest_path, &sha256)?;
         if manifest.artifact(WASM_TARGET, ArtifactKind::Wasm).is_none() {
             return Err(plugin_error(PluginError::new(
                 codes::NATIVE_REFUSED,
@@ -153,16 +338,69 @@ impl Plugin {
         Ok(Arc::new(Self {
             manifest,
             manifest_sha256: found,
-            directory: canonical
-                .parent()
-                .map(Path::to_path_buf)
-                .unwrap_or_default(),
+            directory,
+            native_dir: None,
+            native_artifact_url: None,
             supplied: slots,
-            policy: Policy {
-                force_wasm: true,
-                resource_root: ResourceRoot::Any,
-                ..Policy::default()
-            },
+            policy: wasm_policy(),
+        }))
+    }
+
+    /// The bundled plugin at `manifest_path` (SHA-256 `sha256`), allowing bundled native execution
+    /// on Android (`cdylib` resolved under `native_dir`, typically `nativeLibraryDir`) and iOS
+    /// (`staticlib` resolved from [`StaticPluginRegistry`]), falling back to `wasm32` when no
+    /// native artifact is bundled.
+    ///
+    /// # Errors
+    /// `INVALID_REQUEST` for a relative `native_dir` or `supplied` path, `PLUGIN_FETCH_FAILED` for
+    /// an unreadable manifest or `native_dir`, `PLUGIN_HASH_MISMATCH`, `PLUGIN_ABI_UNSUPPORTED`,
+    /// `PLUGIN_LOAD_FAILED`, `PLUGIN_NATIVE_REFUSED`, or `PLUGIN_NO_ARTIFACT`.
+    #[uniffi::constructor]
+    pub fn load_bundled(
+        manifest_path: String,
+        sha256: String,
+        native_dir: Option<String>,
+        supplied: HashMap<String, String>,
+    ) -> Result<Arc<Self>, Alpha2Error> {
+        let slots = parse_supplied(supplied)?;
+        let canonical_native_dir = match native_dir {
+            Some(dir) => {
+                let path = PathBuf::from(&dir);
+                if !path.is_absolute() {
+                    return Err(Alpha2Error::Failed {
+                        code: "INVALID_REQUEST".into(),
+                        reason: format!("native_dir is not an absolute path: {}", path.display()),
+                        details: None,
+                    });
+                }
+                let canonical = std::fs::canonicalize(&path).map_err(|error| {
+                    plugin_error(PluginError::new(
+                        codes::FETCH_FAILED,
+                        format!("{dir}: {error}"),
+                    ))
+                })?;
+                Some(canonical)
+            }
+            None => None,
+        };
+        let (manifest, found, directory) = read_manifest(&manifest_path, &sha256)?;
+        let (policy, native_artifact_url) = select_bundled_policy(
+            &manifest,
+            TARGET,
+            BundledPlatform::current(),
+            &directory,
+            canonical_native_dir.as_deref(),
+        )
+        .map_err(plugin_error)?;
+        let _ = select(&manifest, &policy, TARGET).map_err(plugin_error)?;
+        Ok(Arc::new(Self {
+            manifest,
+            manifest_sha256: found,
+            directory,
+            native_dir: canonical_native_dir,
+            native_artifact_url,
+            supplied: slots,
+            policy,
         }))
     }
 
@@ -206,7 +444,11 @@ impl Alpha2 {
         self.start_extraction(
             request,
             Box::new(move |cancel| {
-                let mut bundled = Bundled(plugin.directory.clone());
+                let mut bundled = Bundled {
+                    directory: plugin.directory.clone(),
+                    native_dir: plugin.native_dir.clone(),
+                    native_artifact_url: plugin.native_artifact_url.clone(),
+                };
                 let extractor = load(
                     LoadRequest {
                         manifest: &plugin.manifest,
@@ -231,20 +473,30 @@ impl Alpha2 {
 mod tests {
     use super::*;
 
-    #[test]
-    fn a_loaded_plugin_gives_its_about_and_output_labels_for_interfaces() {
+    fn scratch_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("alpha2-mobile-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("dir");
+        dir
+    }
+
+    fn corpus_manifest(name: &str) -> serde_json::Value {
         let corpus: Vec<serde_json::Value> = serde_json::from_str(include_str!(
             "../../../tests/cases/plugin-manifest-corpus.json"
         ))
         .expect("corpus");
-        let dir = std::env::temp_dir().join(format!("alpha2-mobile-about-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).expect("dir");
+        corpus
+            .iter()
+            .find(|case| case["name"] == name)
+            .expect("case")["manifest"]
+            .clone()
+    }
+
+    #[test]
+    fn a_loaded_plugin_gives_its_about_and_output_labels_for_interfaces() {
+        let dir = scratch_dir("about");
         let load = |name: &str| {
-            let case = corpus
-                .iter()
-                .find(|case| case["name"] == name)
-                .expect("case");
-            let text = case["manifest"].to_string();
+            let text = corpus_manifest(name).to_string();
             let path = dir.join(format!("{name}.json"));
             std::fs::write(&path, &text).expect("manifest");
             Plugin::load(
@@ -268,15 +520,7 @@ mod tests {
 
     #[test]
     fn a_native_plugin_is_refused_on_mobile() {
-        let corpus: Vec<serde_json::Value> = serde_json::from_str(include_str!(
-            "../../../tests/cases/plugin-manifest-corpus.json"
-        ))
-        .expect("corpus");
-        let mut manifest = corpus
-            .iter()
-            .find(|case| case["name"] == "complete")
-            .expect("case")["manifest"]
-            .clone();
+        let mut manifest = corpus_manifest("complete");
         manifest["artifacts"]
             .as_array_mut()
             .expect("artifacts")
@@ -317,22 +561,46 @@ mod tests {
     }
 
     #[test]
+    fn load_bundled_refuses_relative_native_dir_and_missing_native_dir() {
+        let refused = Plugin::load_bundled(
+            "/nowhere/manifest.json".to_owned(),
+            String::new(),
+            Some("jniLibs/arm64-v8a".to_owned()),
+            HashMap::new(),
+        )
+        .err()
+        .expect("relative native_dir refused");
+        assert_eq!(refused.code(), "INVALID_REQUEST");
+        assert!(refused.to_string().contains("native_dir"), "{refused}");
+
+        let missing = std::env::temp_dir().join(format!(
+            "alpha2-mobile-missing-native-dir-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&missing);
+        let refused = Plugin::load_bundled(
+            "/nowhere/manifest.json".to_owned(),
+            String::new(),
+            Some(missing.to_string_lossy().into_owned()),
+            HashMap::new(),
+        )
+        .err()
+        .expect("missing native_dir refused");
+        assert_eq!(refused.code(), codes::FETCH_FAILED);
+    }
+
+    #[test]
     fn a_bundled_plugin_reads_only_paths_under_its_manifest() {
-        let dir =
-            std::env::temp_dir().join(format!("alpha2-mobile-bundled-{}", std::process::id()));
-        let outside =
-            std::env::temp_dir().join(format!("alpha2-mobile-outside-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        let _ = std::fs::remove_dir_all(&outside);
+        let dir = scratch_dir("bundled");
+        let outside = scratch_dir("outside");
         std::fs::create_dir_all(dir.join("x86_64")).expect("dir");
-        std::fs::create_dir_all(&outside).expect("outside");
         let inside_file = dir.join("x86_64/a.so");
         std::fs::write(&inside_file, b"ok").expect("file");
         let secret = outside.join("secret.bin");
         std::fs::write(&secret, b"secret").expect("secret");
         let canonical_dir = std::fs::canonicalize(&dir).expect("canonical dir");
         let canonical_file = std::fs::canonicalize(&inside_file).expect("canonical file");
-        let mut bundled = Bundled(canonical_dir);
+        let mut bundled = Bundled::manifest_only(canonical_dir);
         assert_eq!(
             bundled.fetch("x86_64/a.so", "", 0),
             Ok(Fetched {
@@ -367,5 +635,258 @@ mod tests {
         }
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_dir_all(&outside);
+    }
+
+    #[test]
+    fn bundled_native_dir_resolves_flat_jni_libs_and_blocks_escapes_and_https() {
+        let manifest_dir = scratch_dir("native-manifest");
+        let native_dir = scratch_dir("native-libs");
+        let outside = scratch_dir("native-outside");
+        let resource = manifest_dir.join("model.bin");
+        std::fs::write(&resource, b"weights").expect("resource");
+        let flat_so = native_dir.join("libalpha2_plugin_demo.so");
+        std::fs::write(&flat_so, b"elf").expect("so");
+        let secret = outside.join("secret.so");
+        std::fs::write(&secret, b"secret").expect("secret");
+
+        let mut bundled = Bundled {
+            directory: std::fs::canonicalize(&manifest_dir).expect("manifest dir"),
+            native_dir: Some(std::fs::canonicalize(&native_dir).expect("native dir")),
+            native_artifact_url: Some("aarch64-linux-android/libalpha2_plugin_demo.so".to_owned()),
+        };
+        assert_eq!(
+            bundled.fetch("aarch64-linux-android/libalpha2_plugin_demo.so", "", 0),
+            Ok(Fetched {
+                path: std::fs::canonicalize(&flat_so).expect("flat so"),
+                local: true,
+            })
+        );
+        assert_eq!(
+            bundled.fetch("model.bin", "", 0),
+            Ok(Fetched {
+                path: std::fs::canonicalize(&resource).expect("resource"),
+                local: true,
+            })
+        );
+        assert_eq!(
+            bundled
+                .fetch("https://example.com/libalpha2_plugin_demo.so", "", 0)
+                .expect_err("https refused")
+                .code,
+            codes::FETCH_FAILED
+        );
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&secret, native_dir.join("libescape.so")).expect("symlink");
+            let mut escape = Bundled {
+                directory: std::fs::canonicalize(&manifest_dir).expect("manifest dir"),
+                native_dir: Some(std::fs::canonicalize(&native_dir).expect("native dir")),
+                native_artifact_url: Some("aarch64-linux-android/libescape.so".to_owned()),
+            };
+            assert_eq!(
+                escape
+                    .fetch("aarch64-linux-android/libescape.so", "", 0)
+                    .expect_err("symlink escape")
+                    .code,
+                codes::FETCH_FAILED
+            );
+        }
+        let _ = std::fs::remove_dir_all(&manifest_dir);
+        let _ = std::fs::remove_dir_all(&native_dir);
+        let _ = std::fs::remove_dir_all(&outside);
+    }
+
+    fn stub_table() -> PluginV1 {
+        unsafe extern "C" fn stub_describe(_: *mut usize) -> *const u8 {
+            std::ptr::null()
+        }
+        unsafe extern "C" fn stub_create(
+            _: *const alpha2_host_plugins::HostV1,
+        ) -> *mut std::ffi::c_void {
+            std::ptr::null_mut()
+        }
+        unsafe extern "C" fn stub_destroy(_: *mut std::ffi::c_void) {}
+        unsafe extern "C" fn stub_begin(_: *mut std::ffi::c_void, _: *const u8, _: usize) -> i32 {
+            0
+        }
+        unsafe extern "C" fn stub_pass(_: *mut std::ffi::c_void, _: u32, _: u32) -> i32 {
+            0
+        }
+        unsafe extern "C" fn stub_video(
+            _: *mut std::ffi::c_void,
+            _: i64,
+            _: u32,
+            _: u32,
+            _: u32,
+            _: *const u8,
+            _: usize,
+        ) -> i32 {
+            0
+        }
+        unsafe extern "C" fn stub_audio(
+            _: *mut std::ffi::c_void,
+            _: i64,
+            _: i64,
+            _: u32,
+            _: u32,
+            _: u32,
+            _: *const f32,
+            _: usize,
+        ) -> i32 {
+            0
+        }
+        unsafe extern "C" fn stub_end(_: *mut std::ffi::c_void) -> i32 {
+            0
+        }
+        PluginV1 {
+            abi: 1,
+            size: u32::try_from(size_of::<PluginV1>()).expect("size"),
+            describe: stub_describe,
+            create: stub_create,
+            destroy: stub_destroy,
+            begin: stub_begin,
+            pass: stub_pass,
+            video: stub_video,
+            audio: stub_audio,
+            end: stub_end,
+        }
+    }
+
+    #[test]
+    fn android_bundled_policy_selection_and_wasm_fallback() {
+        const ANDROID: &str = "aarch64-linux-android";
+        let manifest_dir = scratch_dir("policy-android-manifest");
+        let native_dir = scratch_dir("policy-android-native");
+
+        let mut base = corpus_manifest("complete");
+        base["id"] = serde_json::json!("alpha2.test.mobile.android");
+        base["descriptor"]["id"] = serde_json::json!("alpha2.test.mobile.android");
+        let wasm_entry = base["artifacts"]
+            .as_array()
+            .expect("artifacts")
+            .iter()
+            .find(|artifact| artifact["type"] == "wasm")
+            .expect("wasm")
+            .clone();
+        let android_cdylib = serde_json::json!({
+            "target": ANDROID,
+            "type": "cdylib",
+            "url": format!("{ANDROID}/libalpha2_plugin_demo.so"),
+            "sha256": sha256_hex(b"elf"),
+            "bytes": 3,
+        });
+
+        let mut android_both = base;
+        android_both["artifacts"] = serde_json::json!([wasm_entry, android_cdylib]);
+        let android_both = parse_manifest(&android_both.to_string()).expect("manifest");
+
+        let (policy, native_url) = select_bundled_policy(
+            &android_both,
+            ANDROID,
+            BundledPlatform::Android,
+            &manifest_dir,
+            Some(&native_dir),
+        )
+        .expect("missing so falls back to wasm");
+        assert!(policy.force_wasm);
+        assert!(!policy.allow_native);
+        assert_eq!(native_url, None);
+
+        std::fs::write(native_dir.join("libalpha2_plugin_demo.so"), b"elf").expect("so");
+        let (policy, native_url) = select_bundled_policy(
+            &android_both,
+            ANDROID,
+            BundledPlatform::Android,
+            &manifest_dir,
+            Some(&native_dir),
+        )
+        .expect("present so selects native");
+        assert!(policy.allow_native);
+        assert!(!policy.force_wasm);
+        assert_eq!(policy.isolation, Isolation::InProcess);
+        assert_eq!(
+            native_url.as_deref(),
+            Some("aarch64-linux-android/libalpha2_plugin_demo.so")
+        );
+
+        let _ = std::fs::remove_dir_all(&manifest_dir);
+        let _ = std::fs::remove_dir_all(&native_dir);
+    }
+
+    #[test]
+    fn ios_bundled_policy_selection_and_wasm_fallback() {
+        const IOS: &str = "aarch64-apple-ios";
+        let manifest_dir = scratch_dir("policy-ios-manifest");
+
+        let mut base = corpus_manifest("complete");
+        base["id"] = serde_json::json!("alpha2.test.mobile.ios");
+        base["descriptor"]["id"] = serde_json::json!("alpha2.test.mobile.ios");
+        let wasm_entry = base["artifacts"]
+            .as_array()
+            .expect("artifacts")
+            .iter()
+            .find(|artifact| artifact["type"] == "wasm")
+            .expect("wasm")
+            .clone();
+        let ios_staticlib = serde_json::json!({
+            "target": IOS,
+            "type": "staticlib",
+            "url": format!("{IOS}/libalpha2_plugin_demo.a"),
+            "sha256": sha256_hex(b""),
+            "bytes": 0,
+        });
+
+        let mut ios_both = base.clone();
+        ios_both["artifacts"] = serde_json::json!([wasm_entry, ios_staticlib.clone()]);
+        let ios_both = parse_manifest(&ios_both.to_string()).expect("manifest");
+
+        let (policy, _) =
+            select_bundled_policy(&ios_both, IOS, BundledPlatform::Ios, &manifest_dir, None)
+                .expect("unregistered staticlib falls back to wasm");
+        assert!(policy.force_wasm);
+        assert!(!policy.allow_native);
+
+        let mut ios_only = base.clone();
+        ios_only["artifacts"] = serde_json::json!([ios_staticlib]);
+        let ios_only = parse_manifest(&ios_only.to_string()).expect("manifest");
+        assert_eq!(
+            select_bundled_policy(&ios_only, IOS, BundledPlatform::Ios, &manifest_dir, None)
+                .expect_err("unregistered staticlib without wasm")
+                .code,
+            codes::NO_ARTIFACT
+        );
+
+        let mut ios_cdylib_only = base;
+        ios_cdylib_only["artifacts"] = serde_json::json!([{
+            "target": IOS,
+            "type": "cdylib",
+            "url": format!("{IOS}/libalpha2_plugin_demo.dylib"),
+            "sha256": sha256_hex(b"dylib"),
+            "bytes": 5,
+        }]);
+        let ios_cdylib_only = parse_manifest(&ios_cdylib_only.to_string()).expect("manifest");
+        assert_eq!(
+            select_bundled_policy(
+                &ios_cdylib_only,
+                IOS,
+                BundledPlatform::Ios,
+                &manifest_dir,
+                None,
+            )
+            .expect_err("cdylib refused on iOS")
+            .code,
+            codes::NATIVE_REFUSED
+        );
+
+        StaticPluginRegistry::global().register("alpha2.test.mobile.ios", IOS, stub_table());
+        let (policy, native_url) =
+            select_bundled_policy(&ios_both, IOS, BundledPlatform::Ios, &manifest_dir, None)
+                .expect("registered staticlib selects native");
+        let _ = StaticPluginRegistry::global().unregister("alpha2.test.mobile.ios", IOS);
+        assert!(policy.allow_native);
+        assert!(!policy.force_wasm);
+        assert_eq!(native_url, None);
+
+        let _ = std::fs::remove_dir_all(&manifest_dir);
     }
 }

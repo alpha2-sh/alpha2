@@ -73,7 +73,7 @@ pub use frames::{
 pub use player::{PlayOptions, Player, PlayerRequest};
 pub use player_events::{AudioLevels, AudioNodeLevels, PlayerEvent, PlayerListener};
 #[cfg(feature = "plugins")]
-pub use plugin::Plugin;
+pub use plugin::{Plugin, PluginV1, StaticPluginRegistry, register_static_plugin};
 pub use probe::{ProbeHandle, ProbeRequest};
 pub use services::TextUnit;
 pub use session::{

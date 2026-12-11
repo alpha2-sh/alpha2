@@ -6,13 +6,22 @@ use std::path::{Path, PathBuf};
 use serde_json::value::RawValue;
 use serde_json::{Value, json};
 
-use crate::{manifest_text, read, sha256};
+use crate::{EMPTY_SHA256, manifest_text, read, sha256};
 
 const MANIFEST: &str = "manifest.json";
 const NOTICES: &str = "THIRD_PARTY_NOTICES.txt";
 const LICENCES: &str = "licenses";
 const WASM_TARGET: &str = "wasm32";
 const SHARED_FIELDS: [&str; 6] = ["id", "version", "abi", "kind", "resources", "about"];
+
+fn is_staticlib_metadata(entry: &Value) -> bool {
+    entry["type"].as_str() == Some("staticlib")
+        && entry["bytes"].as_u64() == Some(0)
+        && entry["sha256"].as_str() == Some(EMPTY_SHA256)
+        && entry["url"]
+            .as_str()
+            .is_some_and(|url| !url.starts_with("https:"))
+}
 
 struct Pack {
     dir: PathBuf,
@@ -61,7 +70,11 @@ impl Pack {
         if url.starts_with("https:") {
             return Ok(None);
         }
-        let bytes = read(&self.dir.join(url))?;
+        let path = self.dir.join(url);
+        if !path.exists() && is_staticlib_metadata(entry) {
+            return Ok(None);
+        }
+        let bytes = read(&path)?;
         if u64::try_from(bytes.len()).ok() != entry["bytes"].as_u64()
             || Some(sha256(&bytes).as_str()) != entry["sha256"].as_str()
         {
@@ -102,6 +115,55 @@ fn write(out: &Path, relative: &str, bytes: &[u8]) -> Result<(), String> {
             .map_err(|error| format!("{}: {error}", parent.display()))?;
     }
     std::fs::write(&path, bytes).map_err(|error| format!("{}: {error}", path.display()))
+}
+
+fn append_natives(
+    pack: &Pack,
+    artifacts: &mut Vec<Value>,
+    added: &mut Vec<(String, Vec<u8>)>,
+) -> Result<(), String> {
+    for artifact in pack.natives() {
+        let target = artifact["target"].as_str().unwrap_or_default();
+        let kind = artifact["type"].as_str().unwrap_or_default();
+        if artifacts
+            .iter()
+            .any(|known| known["target"] == target && known["type"] == kind)
+        {
+            return Err(format!(
+                "{}: another pack has a {target} artifact already",
+                pack.dir.display()
+            ));
+        }
+        if artifacts
+            .iter()
+            .any(|known| known["url"] == artifact["url"])
+        {
+            return Err(format!(
+                "{}: another pack has a file at {} already",
+                pack.dir.display(),
+                artifact["url"]
+            ));
+        }
+        match pack.check(artifact)? {
+            Some(bytes) => {
+                artifacts.push(artifact.clone());
+                added.push((
+                    artifact["url"].as_str().unwrap_or_default().to_owned(),
+                    bytes,
+                ));
+            }
+            None if is_staticlib_metadata(artifact) => {
+                artifacts.push(artifact.clone());
+            }
+            None => {
+                return Err(format!(
+                    "{}: a native artifact is hosted elsewhere",
+                    pack.dir.display()
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Writes the first pack to `out` with the native artifacts of the others added; returns the
@@ -153,36 +215,7 @@ pub fn merge(inputs: &[PathBuf], out: &Path) -> Result<PathBuf, String> {
         {
             return Err(differs(name));
         }
-        for artifact in pack.natives() {
-            let target = artifact["target"].as_str().unwrap_or_default();
-            if artifacts.iter().any(|known| known["target"] == target) {
-                return Err(format!(
-                    "{}: another pack has a {target} artifact already",
-                    pack.dir.display()
-                ));
-            }
-            if artifacts
-                .iter()
-                .any(|known| known["url"] == artifact["url"])
-            {
-                return Err(format!(
-                    "{}: another pack has a file at {} already",
-                    pack.dir.display(),
-                    artifact["url"]
-                ));
-            }
-            let bytes = pack.check(artifact)?.ok_or_else(|| {
-                format!(
-                    "{}: a native artifact is hosted elsewhere",
-                    pack.dir.display()
-                )
-            })?;
-            artifacts.push(artifact.clone());
-            added.push((
-                artifact["url"].as_str().unwrap_or_default().to_owned(),
-                bytes,
-            ));
-        }
+        append_natives(&pack, &mut artifacts, &mut added)?;
     }
 
     for entry in base.entries("artifacts").chain(base.entries("resources")) {
@@ -198,7 +231,8 @@ pub fn merge(inputs: &[PathBuf], out: &Path) -> Result<PathBuf, String> {
     }
     artifacts.sort_by_key(|artifact| {
         let target = artifact["target"].as_str().unwrap_or_default().to_owned();
-        (target != WASM_TARGET, target)
+        let kind = artifact["type"].as_str().unwrap_or_default().to_owned();
+        (target != WASM_TARGET, target, kind)
     });
     let mut manifest = base.manifest;
     manifest["artifacts"] = json!(artifacts);
@@ -451,5 +485,70 @@ mod tests {
         write(&out, "stale", b"stale").expect("stale");
         let error = merge(&inputs, &out).expect_err("refused");
         assert!(error.contains("is not empty"), "{error}");
+    }
+
+    #[test]
+    fn staticlib_metadata_entries_merge_without_archive_files() {
+        let scratch = Scratch::new("staticlib");
+        let lin = pack(
+            &scratch.0.join("lin"),
+            "x86_64-unknown-linux-gnu",
+            b"wasm lin",
+            "1.0.0",
+        );
+        let ios_dir = scratch.0.join("ios");
+        let mut resource = entry(&ios_dir, "resources/model.onnx", b"model");
+        resource["name"] = json!("model.onnx");
+        write(&ios_dir, "licenses/model/LICENSE", b"model licence").expect("licence");
+        write(&ios_dir, NOTICES, b"notices").expect("notices");
+        let ios_manifest = json!({
+            "id": "alpha2.test",
+            "version": "1.0.0",
+            "abi": "alpha2-plugin/1",
+            "kind": "extractor",
+            "artifacts": [
+                {
+                    "target": "aarch64-apple-ios",
+                    "type": "staticlib",
+                    "url": "aarch64-apple-ios/libalpha2_test.a",
+                    "sha256": EMPTY_SHA256,
+                    "bytes": 0,
+                },
+                {
+                    "target": "aarch64-apple-ios-sim",
+                    "type": "staticlib",
+                    "url": "aarch64-apple-ios-sim/libalpha2_test.a",
+                    "sha256": EMPTY_SHA256,
+                    "bytes": 0,
+                }
+            ],
+            "resources": [resource, { "name": "weights", "supplied": { "shape": "file" } }],
+            "about": { "name": "Test" },
+        });
+        let text = manifest_text(ios_manifest, DESCRIPTOR).expect("manifest");
+        write(&ios_dir, MANIFEST, text.as_bytes()).expect("manifest");
+
+        let out = scratch.0.join("out");
+        merge(&[lin, ios_dir], &out).expect("merge");
+        let merged = Pack::read(&out).expect("merged pack checks");
+        let entries: Vec<(&str, &str)> = merged
+            .entries("artifacts")
+            .map(|artifact| {
+                (
+                    artifact["target"].as_str().expect("target"),
+                    artifact["type"].as_str().expect("type"),
+                )
+            })
+            .collect();
+        assert_eq!(
+            entries,
+            [
+                (WASM_TARGET, "wasm"),
+                ("aarch64-apple-ios", "staticlib"),
+                ("aarch64-apple-ios-sim", "staticlib"),
+                ("x86_64-unknown-linux-gnu", "cdylib"),
+            ]
+        );
+        assert!(!out.join("aarch64-apple-ios/libalpha2_test.a").exists());
     }
 }

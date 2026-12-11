@@ -346,18 +346,42 @@ pub struct Audio<'a> {
     pub samples: &'a [f32],
 }
 
-/// Generates the plugin's exports for `$extractor`, the `alpha2_plugin_v1` table on native targets
-/// and the `alpha2_*` functions on wasm32. Use it once per plugin crate.
+#[doc(hidden)]
+#[cfg(not(feature = "staticlib-only"))]
+#[macro_export]
+macro_rules! __export_native_symbol {
+    ($table:ident) => {
+        /// The plugin's C-ABI function table entry.
+        #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
+        #[unsafe(no_mangle)]
+        pub extern "C" fn alpha2_plugin_v1() -> *const $crate::abi::PluginV1 {
+            ::core::ptr::from_ref($table())
+        }
+    };
+}
+
+#[doc(hidden)]
+#[cfg(feature = "staticlib-only")]
+#[macro_export]
+macro_rules! __export_native_symbol {
+    ($table:ident) => {};
+}
+
+/// Generates the plugin's exports for `$extractor`: `plugin_table()` and (outside iOS and
+/// `staticlib-only`) `alpha2_plugin_v1` on native targets, and `alpha2_*` on wasm32. Use it once
+/// per plugin crate.
 #[macro_export]
 macro_rules! export_extractor {
     ($extractor:ty) => {
         /// The plugin's function table.
         #[cfg(not(target_arch = "wasm32"))]
-        #[unsafe(no_mangle)]
-        pub extern "C" fn alpha2_plugin_v1() -> *const $crate::abi::PluginV1 {
+        #[must_use]
+        pub fn plugin_table() -> &'static $crate::abi::PluginV1 {
             static TABLE: $crate::abi::PluginV1 = $crate::native::table::<$extractor>();
-            &raw const TABLE
+            &TABLE
         }
+
+        $crate::__export_native_symbol!(plugin_table);
 
         #[cfg(target_arch = "wasm32")]
         const _: () = {
