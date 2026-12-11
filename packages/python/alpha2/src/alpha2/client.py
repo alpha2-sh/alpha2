@@ -1,7 +1,7 @@
-"""Synchronous client for ``alpha2-host`` sidecar processes (capabilities, conform, export, stills, extract).
+"""Synchronous client for ``alpha2-host`` sidecar processes.
 
-Option dicts use snake_case; host reports preserve protocol camelCase. Failures raise
-:class:`~alpha2.Alpha2HostError`.
+Exposes capabilities, conform, export, stills, and extract. Option dicts use snake_case; host
+reports preserve protocol camelCase. Failures raise :class:`~alpha2.Alpha2HostError`.
 """
 
 from __future__ import annotations
@@ -1048,7 +1048,7 @@ class HostClient:
         on_progress: ProgressCallback | None = None,
         cancel: threading.Event | None = None,
     ) -> ExportResult:
-        """Render and encode ``project`` to ``output`` and return :class:`~alpha2.results.ExportResult`.
+        """Render and encode ``project`` to ``output`` as :class:`~alpha2.results.ExportResult`.
 
         - ``project``: project dict or :class:`~alpha2.compose.Compiled` (supplies default
           ``assets``, ``fonts``, and ``loudness``).
@@ -1338,8 +1338,8 @@ class HostClient:
     ) -> StillResult:
         """Render 1 to 256 frames of ``project`` to 8-bit sRGB RGBA PNGs.
 
-        - ``stills``: sequence of ``(time, path_or_None)`` pairs (seconds or :class:`~alpha2.Ticks`);
-          ``None`` returns PNG bytes in the result's ``png`` field.
+        - ``stills``: sequence of ``(time, path_or_None)`` pairs (seconds or
+          :class:`~alpha2.Ticks`); ``None`` returns PNG bytes in the result's ``png`` field.
         - ``size``: optional ``(width, height)`` override (1..16384 each); ``alpha`` omits project
           background; other options match :meth:`export`.
         - Returns ``{"stills", "renderer", "timings"}``.

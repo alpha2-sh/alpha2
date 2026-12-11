@@ -1453,7 +1453,8 @@ def compile(  # noqa: A001 - the module's verb, as `re.compile`
 ) -> Compiled:
     """Compile ``spec`` into a :class:`Compiled` project.
 
-    - ``facts``: pre-gathered media/text facts; missing entries are fetched via :func:`gather_facts`.
+    - ``facts``: pre-gathered media/text facts; missing entries are fetched via
+      :func:`gather_facts`.
     - ``fonts``: font paths used for layout measurement and forwarded via :attr:`Compiled.fonts`.
     - ``templates``: extra ``owner/name`` templates alongside :data:`TEMPLATES` (bind first with
       :func:`bind`).

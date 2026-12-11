@@ -1,4 +1,4 @@
-//! UniFFI bindings for the alpha2 mobile API on iOS (Swift) and Android (Kotlin).
+//! `UniFFI` bindings for the alpha2 mobile API on iOS (Swift) and Android (Kotlin).
 //!
 //! Mirrors the desktop host operations (`capabilities`, `conform`, `export`, `still`, `extract`)
 //! with JSON payloads and typed [`Alpha2Error`] codes; see `docs/mobile.md`.
