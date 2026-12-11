@@ -589,7 +589,7 @@ pub fn set_stream_codec_tag(stream: &mut rsmpeg::avformat::AVStreamMut<'_>, tag:
 }
 
 /// Replaces a stream's display matrix (MP4's `tkhd` matrix) with `display`'s rotation and flip, as
-/// [`display_rotation`] reads it back.
+/// [`crate::display_rotation`] reads it back.
 ///
 /// # Errors
 /// When the side data cannot be allocated.

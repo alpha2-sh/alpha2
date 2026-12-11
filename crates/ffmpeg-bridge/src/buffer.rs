@@ -84,9 +84,9 @@ pub(crate) const fn size_of<T>() -> usize {
 
 /// A reusable `FFmpeg` YUV420P frame the caller writes into directly.
 ///
-/// Avoids [`yuv420p_frame`]'s per-frame allocation and copy. [`Yuv420pFrameBuffer::begin_write`]
-/// returns plane memory only once `FFmpeg` no longer shares the buffer; a shared buffer is left to
-/// its holder and replaced by zeroed memory, without the old picture.
+/// Avoids [`crate::yuv420p_frame`]'s per-frame allocation and copy.
+/// [`Yuv420pFrameBuffer::begin_write`] returns plane memory once `FFmpeg` stops sharing the
+/// buffer; a shared buffer stays with its holder and is replaced by zeroed memory.
 pub struct Yuv420pFrameBuffer {
     frame: AVFrame,
     width: usize,

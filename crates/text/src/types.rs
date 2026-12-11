@@ -123,9 +123,9 @@ pub struct TextRasterRequest {
     /// Draws the background into [`TextRasterResult::background`] instead of under the glyphs,
     /// so a caller can draw something (a shadow) between them.
     pub split_background: bool,
-    /// Preferred family, matched against any [`font_family_names`] entry after NFC and
+    /// Preferred family, matched against any [`crate::font_family_names`] entry after NFC and
     /// lowercasing; the fallback stack fills missing glyphs. An unknown family keeps the fallback
-    /// order and is listed by [`TextRasterizer::unmatched_families`].
+    /// order and is listed by [`crate::TextRasterizer::unmatched_families`].
     pub font_family: Option<String>,
     /// Space after each grapheme cluster, like CSS `letter-spacing`, in `[-0.5, 1]` font sizes.
     /// Not applied after a line's last cluster or within cursive scripts. Non-zero values disable
@@ -136,8 +136,8 @@ pub struct TextRasterRequest {
     pub font_weight: u16,
     /// CSS `font-synthesis-weight: auto`: at a weight of 600 or more, the outlines of a face whose
     /// weights (its `wght` axis, or its own weight) stay under 600 are emboldened by
-    /// [`SYNTHETIC_BOLD_OFFSET`] on each side. Advances do not change, so neither do lines nor
-    /// the layout. Color and bitmap glyphs are drawn as they are.
+    /// [`crate::SYNTHETIC_BOLD_OFFSET`] on each side. Advances do not change, so neither do lines
+    /// nor the layout. Color and bitmap glyphs are drawn as they are.
     pub synthesize_bold: bool,
     /// Where lines are cut, as CSS `line-clamp` cuts them; `None` keeps every line.
     pub clamp: Option<TextClamp>,
@@ -145,9 +145,10 @@ pub struct TextRasterRequest {
     /// overlap, on character boundaries, at most [`MAX_TEXT_SPANS`]. Text outside every span
     /// takes the request's values; an empty list draws as the request alone.
     pub spans: Vec<TextSpan>,
-    /// The most an animation can widen a cluster's advance ([`ClusterState::advance_scale`]),
-    /// in `[1, MAX_CLUSTER_SCALE]`: lines wrap at `max_width` over it and align in `max_width`, so
-    /// a line pushed apart that far still fits. 1 wraps at `max_width`.
+    /// The most an animation can widen a cluster's advance
+    /// ([`crate::ClusterState::advance_scale`]), in `[1, MAX_CLUSTER_SCALE]`: lines wrap at
+    /// `max_width` over it and align in `max_width`, so a line pushed apart that far still fits.
+    /// 1 wraps at `max_width`.
     pub advance_headroom: f32,
     /// The units whose clusters an animated raster scales and turns about one pivot.
     pub animator_grouping: ClusterGrouping,
@@ -237,8 +238,8 @@ pub struct TextSpan {
 /// Most bytes in a [`TextClamp::ellipsis`].
 pub const MAX_ELLIPSIS_BYTES: usize = 256;
 
-/// Lines past the clamp point ([`line_limit`]) are discarded, as CSS `line-clamp` discards them.
-/// A cut text's last line ends with the ellipsis, one more cluster ([`ClusterInfo::ellipsis`]).
+/// Lines past [`line_limit`] are discarded, as CSS `line-clamp` discards them. A cut text's last
+/// line ends with the ellipsis cluster ([`crate::ClusterInfo::ellipsis`]).
 #[derive(Clone, Debug, PartialEq)]
 pub struct TextClamp {
     /// Most lines, at least 1, as CSS `max-lines`; `None` sets no count.
@@ -526,9 +527,9 @@ pub struct TextRasterResult {
     pub bleed: Vec<[f32; 4]>,
 }
 
-/// Text geometry from [`TextRasterizer::measure`]. Rectangles are `[left, top, right, bottom]`
-/// in pixels from the layout box's top-left, which sits at ([`TextTexture::layout_x`],
-/// [`TextTexture::layout_y`]) in the rasterized texture.
+/// Text geometry from [`crate::TextRasterizer::measure`]. Rectangles are
+/// `[left, top, right, bottom]` in pixels from the layout box's top-left, which sits at
+/// ([`TextTexture::layout_x`], [`TextTexture::layout_y`]) in the rasterized texture.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TextMeasure {
     /// The wrap width, else the widest line, rounded up.
@@ -553,8 +554,8 @@ pub struct TextMeasure {
     pub truncated: bool,
 }
 
-/// Text shaped once ([`TextRasterizer::shape`]) so lines can be broken at any width without
-/// reshaping.
+/// Text shaped once ([`crate::TextRasterizer::shape`]) to break lines at any width without
+/// reshaping it again.
 #[derive(Clone, Debug)]
 pub struct ShapedText {
     pub(crate) paragraphs: Vec<Vec<Cluster>>,

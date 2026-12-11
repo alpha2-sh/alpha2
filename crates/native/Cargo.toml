@@ -33,6 +33,7 @@ timeline = ["dep:alpha2-engine", "dep:alpha2-host-pipeline"]
 [[bin]]
 name = "alpha2"
 path = "src/main.rs"
+doc = false
 
 [dependencies]
 alpha2-engine = { workspace = true, optional = true }

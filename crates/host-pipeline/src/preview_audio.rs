@@ -177,7 +177,7 @@ impl<S: ProjectAudioSources> Mixer<S> {
         Ok(())
     }
 
-    /// The mix of `frames` frames, at most [`MIX_BLOCK`], from project sample `at`.
+    /// The mix of `frames` frames, at most 1,024, from project sample `at`.
     ///
     /// # Errors
     /// What making the sources ready or rendering met, or a cancel by `cancel`.

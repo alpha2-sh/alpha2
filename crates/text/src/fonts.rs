@@ -112,8 +112,8 @@ pub(crate) fn weight_order(weights: &[(u16, u16)], desired: u16) -> Vec<usize> {
     order
 }
 
-/// Checks that `bytes` hold an OpenType face at `face_index`, as [`TextRasterizer::add_font`]
-/// would, so a host can reject a file at import.
+/// Checks that `bytes` hold an OpenType face at `face_index`, as
+/// [`crate::TextRasterizer::add_font`] would, so a host can reject a file at import.
 ///
 /// Fonts are untrusted input: a collection may hold 256 faces, a glyph may expand to 1,024
 /// simple glyphs through its components, and a color glyph's painting may visit 16,384 paints.
