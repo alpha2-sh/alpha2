@@ -1,0 +1,12 @@
+[
+  {
+    "name": "tracker.onnx",
+    "lazy": true,
+    "when": { "mode": ["track"] }
+  },
+  {
+    "name": "detector.onnx",
+    "lazy": true,
+    "when": { "mode": ["detect"] }
+  }
+]
