@@ -11,7 +11,7 @@ categories = ["multimedia::video", "api-bindings"]
 publish = false
 
 [lib]
-crate-type = ["lib", "staticlib", "cdylib"]
+crate-type = ["lib"]
 
 [features]
 default = ["compose"]
