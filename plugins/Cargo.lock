@@ -23,7 +23,7 @@ version = "0.11.0"
 
 [[package]]
 name = "alpha2-plugin-beats"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "alpha2-plugin-abi",
  "alpha2-plugin-sdk",
@@ -160,7 +160,7 @@ dependencies = [
 
 [[package]]
 name = "alpha2-plugin-scenes"
-version = "1.0.1"
+version = "1.0.2"
 dependencies = [
  "alpha2-plugin-abi",
  "alpha2-plugin-sdk",
@@ -178,7 +178,7 @@ dependencies = [
 
 [[package]]
 name = "alpha2-plugin-silence"
-version = "1.2.0"
+version = "1.2.1"
 dependencies = [
  "alpha2-plugin-abi",
  "alpha2-plugin-sdk",
@@ -188,7 +188,7 @@ dependencies = [
 
 [[package]]
 name = "alpha2-plugin-track"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "alpha2-plugin-abi",
  "alpha2-plugin-sdk",
@@ -198,7 +198,7 @@ dependencies = [
 
 [[package]]
 name = "alpha2-plugin-transcribe"
-version = "1.2.0"
+version = "1.2.1"
 dependencies = [
  "alpha2-plugin-abi",
  "alpha2-plugin-sdk",
