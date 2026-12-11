@@ -263,6 +263,10 @@ fn halftone_ink_and_paper_match() {
                 Tolerance::Unstable,
             ),
             (
+                halftone(0, [0.8, 0.1, 0.1, 1.0], [1.0, 1.0, 1.0, 0.0]),
+                Tolerance::Unstable,
+            ),
+            (
                 halftone(0, [1.0, 1.0, 1.0, 0.5], [0.1, 0.1, 0.1, 1.0]),
                 Tolerance::Unstable,
             ),

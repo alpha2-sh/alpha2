@@ -18,6 +18,6 @@ fn effect(uv: vec2f, src: vec4f) -> vec4f {
     if params.mode == 1u || classic {
         return builtin_output(select(vec3f(1.0 - ink), dots, params.mode == 1u), src.a);
     }
-    let printed = mix(params.paper, params.ink, ink);
-    return builtin_output(printed.rgb, src.a * printed.a);
+    let printed = mix(builtin_premultiply(params.paper), builtin_premultiply(params.ink), ink);
+    return clamp(printed, vec4f(0.0), vec4f(1.0)) * clamp(src.a, 0.0, 1.0);
 }

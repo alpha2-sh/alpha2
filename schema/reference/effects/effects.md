@@ -401,7 +401,7 @@ Darkens the picture toward its edges and corners by scaling its sRGB-encoded col
 | `softness` | Softness | `float` | 0.01 to 1 | 0.01 | `0.45` | normalized | yes |  | Half the width of the fade from untouched to fully darkened, in the same unit as `radius`: small values give a hard edge. |
 | `center` | Center | `vec2` | -0.5 to 1.5 | 0.01 | `[0.5,0.5]` | normalized | yes |  | The vignette's centre in picture fractions, (0, 0) top-left and (1, 1) bottom-right; distances are measured from it. |
 | `roundness` | Roundness | `float` | 0 to 1 | 0.01 | `0` | normalized | yes |  | Shape of the vignette: 0 follows the picture's aspect (oval on a wide picture), 1 is a circle; between blends the two. |
-| `color` | Color | `color` |  |  | `[0,0,0,1]` | color | yes |  | Colour the outside fades toward, its alpha a strength; black darkens as without it. |
+| `color` | Color | `color` |  |  | `[0,0,0,1]` | color | yes |  | Color the outside fades toward, its alpha a strength; black darkens as without it. |
 
 ## alpha2.effect.glow
 
@@ -415,7 +415,7 @@ Adds a soft glow around the bright parts: what each sRGB-encoded channel has abo
 | `intensity` | Intensity | `float` | 0 to 3 | 0.01 | `0.8` | normalized | yes |  | Strength of the glow added back: 0 adds nothing, higher values brighten it, clipped at white. |
 | `radius` | Radius | `float` | 0 to 0.06 | 0.001 | `0.012` | normalized | yes |  | Twice the standard deviation of the glow's blur, as a fraction of the picture's shorter side; 0 adds the bright parts unblurred. |
 | `knee` | Knee | `float` | 0 to 1 | 0.01 | `0` | normalized | yes |  | Width of brightness over which the glow fades in around `threshold`, starting half of it below; 0 is a hard threshold. |
-| `color` | Color | `color` |  |  | `[1,1,1,1]` | color | yes |  | Tint of the glow added back, its alpha a strength; white keeps the picture's own colours. |
+| `color` | Color | `color` |  |  | `[1,1,1,1]` | color | yes |  | Tint of the glow added back, its alpha a strength; white keeps the picture's own colors. |
 
 ## alpha2.effect.film-grain
 
@@ -495,8 +495,8 @@ Redraws the picture as a printed grid of round dots, each sized by the color at 
 | `mode` | Mode | `enum` |  |  | `0` | enum | no | `mono` (0), `color` (1) | `mono` draws black dots on white paper, larger where the picture is darker; `color` draws red, green and blue dots on black, each larger where its channel is brighter. |
 | `cells` | Cells | `float` | 10 to 400 | 1 | `80` | normalized | yes |  | Number of dot cells across the picture's width; fewer cells give larger dots. |
 | `angle` | Angle | `float` | -90 to 90 | 1 | `45` | degrees | yes |  | Rotation of the dot grid in degrees, counter-clockwise on screen: 0 lines the dots up in rows and columns, 45 on diagonals. |
-| `ink` | Ink | `color` |  |  | `[0,0,0,1]` | color | yes |  | Colour of the dots in `mono` mode; its alpha is the dots' opacity. |
-| `paper` | Paper | `color` |  |  | `[1,1,1,1]` | color | yes |  | Colour between the dots in `mono` mode; alpha 0 leaves only the dots. |
+| `ink` | Ink | `color` |  |  | `[0,0,0,1]` | color | yes |  | Color of the dots in `mono` mode; its alpha is the dots' opacity. |
+| `paper` | Paper | `color` |  |  | `[1,1,1,1]` | color | yes |  | Color between the dots in `mono` mode; alpha 0 leaves only the dots. |
 
 ## alpha2.effect.emboss
 
@@ -600,7 +600,7 @@ Adds star-shaped streaks of light across the bright parts, like a star filter on
 | `length` | Length | `float` | 0 to 0.5 | 0.001 | `0.15` | normalized | yes |  | Twice the standard deviation of each streak's falloff, as a fraction of the picture's shorter side; 0 adds the bright parts without streaks. |
 | `angle` | Angle | `float` | -360 to 360 | 1 | `0` | degrees | yes |  | Direction of the first pair of streaks in degrees, counter-clockwise on screen from horizontal: 0 is horizontal, 45 a diagonal. |
 | `intensity` | Intensity | `float` | 0 to 10 | 0.01 | `2` | normalized | yes |  | Strength of the streaks added back: 0 adds nothing, higher values brighten them, clipped at white. |
-| `color` | Color | `color` |  |  | `[1,1,1,1]` | color | yes |  | Tint of the streaks, its alpha a strength; white keeps the picture's own colours. |
+| `color` | Color | `color` |  |  | `[1,1,1,1]` | color | yes |  | Tint of the streaks, its alpha a strength; white keeps the picture's own colors. |
 
 ## alpha2.effect.lens-flare
 
@@ -708,7 +708,7 @@ Bends the picture with a wave travelling in one direction, shifting pixels acros
 | `speed` | Speed | `float` | -10 to 10 | 0.05 | `0` | normalized | yes |  | Wave cycles per second: positive moves the crests toward `angle`, negative the other way, 0 holds them still. |
 | `phase` | Phase | `float` | -360 to 360 | 1 | `0` | degrees | yes |  | Shifts the wave by part of a cycle, in degrees (360 is one wavelength); positive moves the crests back against `angle`. |
 | `edge` | Edge | `enum` |  |  | `1` | enum | no | `transparent` (0), `clamp` (1), `repeat` (2), `mirror` (3) | What shows where the effect reads beyond the picture's edges: `transparent` leaves it clear, `clamp` stretches the edge pixels outward, `repeat` tiles the picture and `mirror` tiles it with every other copy flipped. |
-| `wave` | Wave | `enum` |  |  | `0` | enum | no | `sine` (0), `square` (1), `triangle` (2), `sawtooth` (3), `noise` (4) | Shape of the wave, as After Effects' Wave Warp offers: `square` shifts whole half-wavelength bands one way then the other, `sawtooth` ramps and drops back, `noise` shifts each half-wavelength band by its own random amount. Band edges are smoothed over one pixel. |
+| `wave` | Wave | `enum` |  |  | `0` | enum | no | `sine` (0), `square` (1), `triangle` (2), `sawtooth` (3), `noise` (4) | Shape of the wave: `square` shifts whole half-wavelength bands one way then the other, `sawtooth` ramps and drops back, `noise` shifts each half-wavelength band by its own random amount. Band edges are smoothed over one pixel. |
 
 ## alpha2.effect.ripple
 

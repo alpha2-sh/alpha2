@@ -585,6 +585,10 @@ impl<'a> RenderGraph<'a> {
     ///
     /// The GPU then stores only `bounds` while composite layers alone read the node, so a
     /// picture that covers a small part of the canvas holds its own size, not the canvas.
+    /// When a composite layer scales or rotates the node, the compact GPU path antialiases the
+    /// rectangle's edge with clamp sampling while the full-size and CPU paths bilinearly sample
+    /// transparent pixels outside `bounds`, so callers that want identical edges must leave a
+    /// transparent margin inside `bounds` around opaque content.
     ///
     /// # Errors
     /// [`GraphError::InvalidDependency`] unless `source` is earlier, or

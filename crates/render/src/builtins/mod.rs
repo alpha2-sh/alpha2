@@ -297,7 +297,7 @@ pub fn glow_definition() -> EffectDef {
             ),
             color("color", [1.0, 1.0, 1.0, 1.0]).describe(
                 "Tint of the glow added back, its alpha a strength; white keeps the picture's \
-                 own colours.",
+                 own colors.",
             ),
         ],
         resources: Vec::new(),
