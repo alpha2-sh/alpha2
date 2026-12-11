@@ -15,12 +15,11 @@ import {
   TICKS_PER_SECOND,
 } from "./extract-io.js";
 import type {
-  ExtractBinding,
   TimelineAudio,
   TimelineFrame,
+  WasmStepSession,
 } from "./extract.js";
 import {
-  type AudioOutputSpec,
   type ExtractContext,
   type ExtractSourceDecode,
   type ProcessEmitter,
@@ -28,7 +27,6 @@ import {
   type ProcessProgress,
   type ProcessRun,
   schemaProblem,
-  type VideoMatteOutputSpec,
 } from "./extractor.js";
 import type { MadeByPlugin, Project } from "./generated/project-schema.js";
 import {
@@ -37,7 +35,7 @@ import {
   type MediabunnyInput,
 } from "./mediabunny.js";
 import { PluginError } from "./plugin-manifest.js";
-import { type LoadedPlugin, MASK_FORMAT_LUMA8 } from "./plugins.js";
+import { type LoadedPlugin } from "./plugins.js";
 import {
   type AudioWavResult,
   AudioWavWriter,
@@ -82,9 +80,45 @@ const FULL_RANGE_COLOR_SPACE: VideoColorSpaceInit = {
   fullRange: true,
 };
 
+/** The wasm `ProcessSession`, driven push style. */
+export interface WasmProcessSession extends WasmStepSession {
+  rangeStartSample(rate: number): bigint;
+  rangeEndSample(rate: number): bigint;
+  checkAudioBlock(
+    output: string,
+    startSample: bigint,
+    frames: number,
+    rate: number,
+    channels: number,
+    sampleCount: number,
+    allFinite: boolean,
+  ): boolean;
+  checkMaskFrame(
+    output: string,
+    timeTicks: bigint,
+    width: number,
+    height: number,
+    format: number,
+    byteLen: number,
+  ): boolean;
+  finish(): string;
+}
+
+/** The part of the `alpha2/wasm` module {@link runProcessor} uses. */
+export interface ProcessBinding {
+  readonly ProcessSession: new (
+    project: string,
+    descriptor: string,
+    request: string,
+  ) => WasmProcessSession;
+}
+
+/** Canonical video codec name reported for a `video_matte` output. */
+export type MatteCodec = "h264" | "vp9" | "av1";
+
 /** One candidate WebCodecs configuration tried by {@link MatteVideoWriter}. */
 export interface MatteCodecCandidate {
-  readonly containerCodec: Extract<VideoCodec, "avc" | "vp9">;
+  readonly containerCodec: Extract<VideoCodec, "avc" | "vp9" | "av1">;
   readonly codecString: string;
 }
 
@@ -95,6 +129,12 @@ const DEFAULT_MATTE_CODECS: readonly MatteCodecCandidate[] = [
   { containerCodec: "avc", codecString: "avc1.42001f" },
   { containerCodec: "vp9", codecString: "vp09.00.31.08" },
 ];
+
+function matteCodecName(
+  containerCodec: MatteCodecCandidate["containerCodec"],
+): MatteCodec {
+  return containerCodec === "avc" ? "h264" : containerCodec;
+}
 
 /** One full-range `luma8` mask frame accepted by {@link MatteVideoWriter}. */
 export interface MatteVideoFrame {
@@ -110,8 +150,8 @@ export interface MatteVideoFrame {
 export interface MatteVideoWriterOptions {
   /** Output frame rate used for default frame duration and bitrate scaling; defaults to 30 fps. */
   readonly frameRate?: { readonly num: number; readonly den: number };
-  /** Maximum width or height declared by the processor's `video_matte` output spec. */
-  readonly maxSize?: number;
+  /** Request range start in engine ticks (120,000 per second); timestamps are rebased from this origin. */
+  readonly rangeStart?: number;
   /** Frames between keyframes; defaults to {@link MATTE_KEYFRAME_INTERVAL} (15). */
   readonly keyframeInterval?: number;
   /** Target video bitrate in bits per second; derived from frame area and rate when omitted. */
@@ -125,6 +165,7 @@ export interface MatteVideoResult {
   readonly blob: Blob;
   readonly sha256: string;
   readonly bytes: number;
+  readonly codec: MatteCodec;
   readonly width: number;
   readonly height: number;
   readonly frames: number;
@@ -146,7 +187,7 @@ export interface BrowserProcessMadeBy {
 
 /** What {@link runProcessor} runs over. */
 export interface RunProcessorRequest {
-  readonly binding: ExtractBinding;
+  readonly binding: ProcessBinding;
   readonly project: Project;
   readonly request: ProcessRun;
   /** The media file of each source the request reads. */
@@ -213,14 +254,14 @@ function taggedMetadata(
 }
 
 /**
- * Encodes full-range `luma8` matte frames into a full-range BT.709 `I420` MP4 `Blob` using
- * WebCodecs `VideoEncoder` (H.264/AVC with VP9 fallback) and `mediabunny` muxing.
+ * Encodes validated full-range `luma8` matte frames into a full-range BT.709 `I420` MP4 `Blob`
+ * using WebCodecs `VideoEncoder` (H.264/AVC with VP9 fallback) and `mediabunny` muxing.
  */
 export class MatteVideoWriter {
   readonly #fps: number;
   readonly #frameDurationUs: number;
   readonly #frameDurationSec: number;
-  readonly #maxSize: number | undefined;
+  readonly #rangeStart: number;
   readonly #keyframeInterval: number;
   readonly #bitrateOverride: number | undefined;
   readonly #candidates: readonly MatteCodecCandidate[];
@@ -228,10 +269,12 @@ export class MatteVideoWriter {
   #output: Output | undefined;
   #target: BufferTarget | undefined;
   #packetSource: EncodedVideoPacketSource | undefined;
+  #codec: MatteCodec | undefined;
   #muxQueue: Promise<void> = Promise.resolve();
   #encodeError: Error | undefined;
   #width: number | undefined;
   #height: number | undefined;
+  #originTicks: number | undefined;
   #lastTime: number | undefined;
   #frames = 0;
   #finished = false;
@@ -241,7 +284,10 @@ export class MatteVideoWriter {
     this.#fps = resolveFps(options.frameRate);
     this.#frameDurationSec = 1 / this.#fps;
     this.#frameDurationUs = Math.max(1, Math.round(1_000_000 / this.#fps));
-    this.#maxSize = options.maxSize;
+    const rangeStart = options.rangeStart ?? 0;
+    if (!Number.isSafeInteger(rangeStart))
+      throw new RangeError("rangeStart must be an integer tick count");
+    this.#rangeStart = rangeStart;
     this.#keyframeInterval =
       options.keyframeInterval ?? MATTE_KEYFRAME_INTERVAL;
     if (
@@ -253,47 +299,18 @@ export class MatteVideoWriter {
     this.#candidates = options.codecCandidates ?? DEFAULT_MATTE_CODECS;
   }
 
-  /** Validates `frame` synchronously before encoding; throws {@link PluginError} on invalid input. */
-  validateFrame(frame: MatteVideoFrame): void {
+  #throwEncodeError(): void {
+    if (this.#encodeError !== undefined) throw this.#encodeError;
+  }
+
+  /** Encodes and muxes one full-range `luma8` matte frame. */
+  async writeFrame(frame: MatteVideoFrame): Promise<void> {
     if (this.#finished || this.#aborted)
       throw new PluginError("INVALID_EMIT", "matte writer is already closed");
-    if (frame.format !== MASK_FORMAT_LUMA8)
-      throw new PluginError(
-        "INVALID_EMIT",
-        `unknown mask frame format ${frame.format}`,
-      );
-    if (!Number.isSafeInteger(frame.time))
-      throw new PluginError(
-        "INVALID_EMIT",
-        "mask frame time must be an integer tick count",
-      );
     if (this.#lastTime !== undefined && frame.time <= this.#lastTime)
       throw new PluginError(
         "INVALID_EMIT",
         `mask frame time ${frame.time} is not strictly after ${this.#lastTime}`,
-      );
-    if (
-      !Number.isSafeInteger(frame.width) ||
-      frame.width < 1 ||
-      !Number.isSafeInteger(frame.height) ||
-      frame.height < 1
-    )
-      throw new PluginError(
-        "INVALID_EMIT",
-        `mask frame size ${frame.width}x${frame.height} must be positive integers`,
-      );
-    if (
-      this.#maxSize !== undefined &&
-      (frame.width > this.#maxSize || frame.height > this.#maxSize)
-    )
-      throw new PluginError(
-        "INVALID_EMIT",
-        `mask frame size ${frame.width}x${frame.height} exceeds max_size ${this.#maxSize}`,
-      );
-    if (frame.data.byteLength !== frame.width * frame.height)
-      throw new PluginError(
-        "INVALID_EMIT",
-        `mask frame byte count ${frame.data.byteLength} does not equal ${frame.width} * ${frame.height}`,
       );
     if (
       this.#width !== undefined &&
@@ -303,15 +320,6 @@ export class MatteVideoWriter {
         "INVALID_EMIT",
         `mask frame size ${frame.width}x${frame.height} differs from ${this.#width}x${this.#height}`,
       );
-  }
-
-  #throwEncodeError(): void {
-    if (this.#encodeError !== undefined) throw this.#encodeError;
-  }
-
-  /** Encodes and muxes one full-range `luma8` matte frame. */
-  async writeFrame(frame: MatteVideoFrame): Promise<void> {
-    this.validateFrame(frame);
     this.#throwEncodeError();
     const packed = packLuma8ToI420(frame.data, frame.width, frame.height);
     if (this.#encoder === undefined) {
@@ -334,7 +342,13 @@ export class MatteVideoWriter {
       });
       this.#throwEncodeError();
     }
-    const timestampUs = Math.round((frame.time * 1_000_000) / TICKS_PER_SECOND);
+    const origin =
+      this.#originTicks ??
+      (this.#originTicks = Math.min(this.#rangeStart, frame.time));
+    const relativeTicks = Math.max(0, frame.time - origin);
+    const timestampUs = Math.round(
+      (relativeTicks * 1_000_000) / TICKS_PER_SECOND,
+    );
     const videoFrame = new VideoFrame(
       packed.data,
       matteVideoFrameInit(
@@ -368,13 +382,14 @@ export class MatteVideoWriter {
       this.#frames === 0 ||
       this.#width === undefined ||
       this.#height === undefined ||
+      this.#codec === undefined ||
       this.#encoder === undefined ||
       this.#output === undefined ||
       this.#target === undefined ||
       this.#packetSource === undefined
     )
       throw new PluginError(
-        "INVALID_EMIT",
+        "EXTRACTOR_FAILED",
         "matte processor emitted no mask frames",
       );
     this.#finished = true;
@@ -406,6 +421,7 @@ export class MatteVideoWriter {
       blob: new Blob([buffer], { type: "video/mp4" }),
       sha256,
       bytes: buffer.byteLength,
+      codec: this.#codec,
       width: this.#width,
       height: this.#height,
       frames: this.#frames,
@@ -419,16 +435,12 @@ export class MatteVideoWriter {
       try {
         if (this.#encoder.state !== "closed") this.#encoder.close();
       } catch {
-        // Ignore close failures during error teardown.
+        // WebCodecs close throws when the codec is already closed after an error.
       }
       this.#encoder = undefined;
     }
     if (this.#output !== undefined && this.#output.state === "started") {
-      try {
-        await this.#output.cancel();
-      } catch {
-        // Ignore muxer cancel failures during teardown.
-      }
+      await this.#output.cancel().catch(() => undefined);
     }
     this.#output = undefined;
   }
@@ -486,6 +498,10 @@ export class MatteVideoWriter {
     );
     output.addVideoTrack(packetSource, { frameRate: this.#fps });
     await output.start();
+    this.#target = target;
+    this.#output = output;
+    this.#packetSource = packetSource;
+    this.#codec = matteCodecName(chosen.candidate.containerCodec);
     const encoder = new VideoEncoder({
       output: (chunk, metadata) => {
         const bytes = new Uint8Array(chunk.byteLength);
@@ -501,16 +517,18 @@ export class MatteVideoWriter {
           durationSec,
         );
         const meta = taggedMetadata(metadata);
-        this.#muxQueue = this.#muxQueue.then(
-          () => packetSource.add(packet, meta),
-          (cause) => {
+        this.#muxQueue = this.#muxQueue
+          .then(() => {
+            if (this.#encodeError !== undefined) return;
+            return packetSource.add(packet, meta);
+          })
+          .catch((cause) => {
             this.#encodeError ??= new PluginError(
               "ENCODE_ERROR",
               `matte MP4 muxing failed: ${cause instanceof Error ? cause.message : String(cause)}`,
               { cause },
             );
-          },
-        );
+          });
       },
       error: (cause) => {
         this.#encodeError ??= new PluginError(
@@ -521,9 +539,6 @@ export class MatteVideoWriter {
       },
     });
     encoder.configure(chosen.config);
-    this.#target = target;
-    this.#output = output;
-    this.#packetSource = packetSource;
     this.#encoder = encoder;
   }
 }
@@ -534,10 +549,30 @@ function isLoadedPlugin(
   return "processor" in target && typeof target.processor === "function";
 }
 
-async function runStep<T>(call: () => T | Promise<T>): Promise<T> {
+function requireSafeInt(value: number, what: string): bigint {
+  if (!Number.isSafeInteger(value))
+    throw new PluginError("INVALID_EMIT", `${what} must be an integer`);
+  return BigInt(value);
+}
+
+function requireUint32(value: number, what: string): number {
+  if (!Number.isSafeInteger(value) || value < 0 || value > 0xffff_ffff)
+    throw new PluginError(
+      "INVALID_EMIT",
+      `${what} must be a non-negative 32-bit integer`,
+    );
+  return value;
+}
+
+async function runStep<T>(
+  call: () => T | Promise<T>,
+  signal?: AbortSignal,
+): Promise<T> {
   try {
     return await call();
   } catch (cause) {
+    if (signal?.aborted === true)
+      throw coded("ABORTED", "the processor run was cancelled", cause);
     if (
       cause instanceof Error &&
       typeof (cause as { code?: unknown }).code === "string"
@@ -550,8 +585,9 @@ async function runStep<T>(call: () => T | Promise<T>): Promise<T> {
 
 /**
  * Runs a loaded `kind: "processor"` plugin (or custom {@link Processor}) over `request.request` in
- * the browser, routing `AudioBlock` emits to 32-bit float WAV `Blob`s and `MaskFrame` emits to
- * full-range BT.709 `luma8` matte MP4 `Blob`s.
+ * the browser, validating emits through the engine's `ProcessSession` and routing `AudioBlock`
+ * emits to 32-bit float WAV `Blob`s and `MaskFrame` emits to full-range BT.709 `luma8` matte MP4
+ * `Blob`s.
  */
 export async function runProcessor(
   request: RunProcessorRequest,
@@ -559,7 +595,10 @@ export async function runProcessor(
 ): Promise<ProcessResult> {
   const started = performance.now();
   const processor = isLoadedPlugin(target)
-    ? target.processor(request.request.params)
+    ? target.processor(
+        request.request.params,
+        request.signal === undefined ? undefined : { signal: request.signal },
+      )
     : target;
   const descriptor = processor.describe();
   if (
@@ -576,63 +615,22 @@ export async function runProcessor(
   const problem = schemaProblem(descriptor.params_schema, params);
   if (problem !== undefined)
     throw coded("INVALID_INPUT", `invalid params: ${problem}`);
-  const specByName = new Map<string, AudioOutputSpec | VideoMatteOutputSpec>();
-  for (const output of descriptor.outputs) specByName.set(output.name, output);
   const wantedNames =
     request.request.outputs ?? descriptor.outputs.map((output) => output.name);
   if (wantedNames.length === 0)
     throw coded("INVALID_INPUT", "outputs must select at least one output");
-  for (const name of wantedNames)
-    if (!specByName.has(name))
-      throw coded(
-        "INVALID_INPUT",
-        `processor ${descriptor.id} declares no output ${name}`,
-      );
-  const wantedSet = new Set(wantedNames);
   const frameRate =
     request.request.input.frame_rate ?? request.project.settings?.frame_rate;
-  const audioWriters = new Map<string, AudioWavWriter>();
-  const matteWriters = new Map<string, MatteVideoWriter>();
-  for (const name of wantedSet) {
-    const spec = specByName.get(name);
-    if (spec === undefined) continue;
-    if (spec.kind === "audio") {
-      audioWriters.set(
-        name,
-        new AudioWavWriter({
-          ...(spec.sample_rate === undefined
-            ? {}
-            : { sampleRate: spec.sample_rate }),
-          ...(spec.channels === "mono" ? { channels: 1 } : {}),
-        }),
-      );
-    } else {
-      matteWriters.set(
-        name,
-        new MatteVideoWriter({
-          ...(frameRate === undefined ? {} : { frameRate }),
-          ...(spec.max_size === undefined ? {} : { maxSize: spec.max_size }),
-        }),
-      );
-    }
-  }
-  const sessionDescriptor = {
-    id: descriptor.id,
-    version: descriptor.version,
-    input: descriptor.input,
-    params_schema: descriptor.params_schema,
-    outputs: [{ name: "_process", kind: "intervals" as const }],
-  };
   const sessionRequest = {
-    extractor: descriptor.id,
+    processor: descriptor.id,
     version: descriptor.version,
     params,
     input: request.request.input,
-    outputs: { _process: "_process" },
+    outputs: wantedNames,
   };
-  const session = new request.binding.ExtractSession(
+  const session = new request.binding.ProcessSession(
     JSON.stringify(request.project),
-    JSON.stringify(sessionDescriptor),
+    JSON.stringify(descriptor),
     JSON.stringify(sessionRequest),
   );
   const report = (): void => {
@@ -646,6 +644,8 @@ export async function runProcessor(
     if (request.signal?.aborted === true)
       throw coded("ABORTED", "the processor run was cancelled");
   };
+  const audioWriters = new Map<string, AudioWavWriter>();
+  const matteWriters = new Map<string, MatteVideoWriter>();
   const pendingMatteWrites: {
     readonly writer: MatteVideoWriter;
     readonly frame: MatteVideoFrame;
@@ -656,55 +656,92 @@ export async function runProcessor(
       if (next !== undefined) await next.writer.writeFrame(next.frame);
     }
   };
-  const out: ProcessEmitter = {
-    audioBlock(output, startSample, frames, rate, channels, samples) {
-      const spec = specByName.get(output);
-      if (spec === undefined)
-        throw new PluginError(
-          "INVALID_EMIT",
-          `processor emitted to undeclared output ${output}`,
-        );
-      if (spec.kind !== "audio")
-        throw new PluginError(
-          "INVALID_EMIT",
-          `output ${output} is ${spec.kind}, not audio`,
-        );
-      audioWriters
-        .get(output)
-        ?.writeBlock({ startSample, frames, rate, channels, samples });
-    },
-    maskFrame(output, time, width, height, format, data) {
-      const spec = specByName.get(output);
-      if (spec === undefined)
-        throw new PluginError(
-          "INVALID_EMIT",
-          `processor emitted to undeclared output ${output}`,
-        );
-      if (spec.kind !== "video_matte")
-        throw new PluginError(
-          "INVALID_EMIT",
-          `output ${output} is ${spec.kind}, not video_matte`,
-        );
-      const writer = matteWriters.get(output);
-      if (writer === undefined) return;
-      const frame: MatteVideoFrame = {
-        time,
-        width,
-        height,
-        format,
-        data: data.slice(),
-      };
-      writer.validateFrame(frame);
-      pendingMatteWrites.push({ writer, frame });
-    },
-  };
   const sources = new Map<string, SourceFrames>();
   const audio = new Map<string, MediabunnyAudioDecoder>();
   let completed = false;
   try {
     const context = JSON.parse(session.context()) as ExtractContext;
+    const out: ProcessEmitter = {
+      audioBlock(output, startSample, frames, rate, channels, samples) {
+        const startSampleBig = requireSafeInt(
+          startSample,
+          "audio block startSample",
+        );
+        const framesU32 = requireUint32(frames, "audio block frames");
+        const rateU32 = requireUint32(rate, "audio block rate");
+        const channelsU32 = requireUint32(channels, "audio block channels");
+        let allFinite = true;
+        for (let index = 0; index < samples.length; index += 1) {
+          if (!Number.isFinite(samples[index])) {
+            allFinite = false;
+            break;
+          }
+        }
+        const keep = session.checkAudioBlock(
+          output,
+          startSampleBig,
+          framesU32,
+          rateU32,
+          channelsU32,
+          samples.length,
+          allFinite,
+        );
+        if (!keep || framesU32 === 0) return;
+        let writer = audioWriters.get(output);
+        if (writer === undefined) {
+          const originSample = Number(session.rangeStartSample(rateU32));
+          const endSample = Number(session.rangeEndSample(rateU32));
+          writer = new AudioWavWriter({
+            originSample,
+            maxFrames: Math.max(0, endSample - originSample),
+          });
+          audioWriters.set(output, writer);
+        }
+        writer.writeBlock({
+          startSample,
+          frames: framesU32,
+          rate: rateU32,
+          channels: channelsU32,
+          samples,
+        });
+      },
+      maskFrame(output, time, width, height, format, data) {
+        const timeBig = requireSafeInt(time, "mask frame time");
+        const widthU32 = requireUint32(width, "mask frame width");
+        const heightU32 = requireUint32(height, "mask frame height");
+        const formatU32 = requireUint32(format, "mask frame format");
+        const keep = session.checkMaskFrame(
+          output,
+          timeBig,
+          widthU32,
+          heightU32,
+          formatU32,
+          data.byteLength,
+        );
+        if (!keep) return;
+        let writer = matteWriters.get(output);
+        if (writer === undefined) {
+          writer = new MatteVideoWriter({
+            ...(frameRate === undefined ? {} : { frameRate }),
+            rangeStart: context.range.start,
+          });
+          matteWriters.set(output, writer);
+        }
+        pendingMatteWrites.push({
+          writer,
+          frame: {
+            time,
+            width: widthU32,
+            height: heightU32,
+            format: formatU32,
+            data: data.slice(),
+          },
+        });
+      },
+    };
     report();
-    await runStep(() => processor.begin?.(context));
+    stopIfAborted();
+    await runStep(() => processor.begin?.(context), request.signal);
     for (;;) {
       stopIfAborted();
       const next = JSON.parse(session.next()) as {
@@ -737,51 +774,56 @@ export async function runProcessor(
       if (next.step === "pass") {
         report();
         const pass = next.pass ?? 0;
-        await runStep(() =>
-          processor.pass?.({
-            pass,
-            direction: next.direction === "backward" ? "backward" : "forward",
-          }),
+        await runStep(
+          () =>
+            processor.pass?.({
+              pass,
+              direction: next.direction === "backward" ? "backward" : "forward",
+            }),
+          request.signal,
         );
       } else if (next.step === "video") {
         const data = session.videoBytes();
-        await runStep(() =>
-          processor.video?.(
-            {
-              time: next.time ?? 0,
-              width: next.width ?? 0,
-              height: next.height ?? 0,
-              format: next.format === "luma8" ? "luma8" : "rgba8",
-              data,
-            },
-            out,
-          ),
+        await runStep(
+          () =>
+            processor.video?.(
+              {
+                time: next.time ?? 0,
+                width: next.width ?? 0,
+                height: next.height ?? 0,
+                format: next.format === "luma8" ? "luma8" : "rgba8",
+                data,
+              },
+              out,
+            ),
+          request.signal,
         );
         await flushMatteWrites();
       } else {
         const samples = session.audioSamples();
-        await runStep(() =>
-          processor.audio?.(
-            {
-              start: next.start ?? 0,
-              startSample: next.startSample ?? 0,
-              frames: next.frames ?? 0,
-              rate: next.rate ?? 0,
-              channels: next.channels ?? 0,
-              samples,
-            },
-            out,
-          ),
+        await runStep(
+          () =>
+            processor.audio?.(
+              {
+                start: next.start ?? 0,
+                startSample: next.startSample ?? 0,
+                frames: next.frames ?? 0,
+                rate: next.rate ?? 0,
+                channels: next.channels ?? 0,
+                samples,
+              },
+              out,
+            ),
+          request.signal,
         );
         await flushMatteWrites();
       }
-      session.emit("[]");
       if (next.step !== "pass") report();
     }
     report();
-    await runStep(() => processor.end?.(out));
+    await runStep(() => processor.end?.(out), request.signal);
     await flushMatteWrites();
-    session.emit("[]");
+    session.finish();
     const outputs: Record<string, BrowserProcessOutput> = {};
     for (const [name, writer] of audioWriters)
       outputs[name] = { kind: "audio", ...writer.finish() };

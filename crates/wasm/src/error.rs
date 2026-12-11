@@ -22,6 +22,8 @@ pub(crate) enum Code {
     /// An extractor emitted a value the session refuses.
     #[cfg(target_arch = "wasm32")]
     InvalidEmit,
+    #[cfg(target_arch = "wasm32")]
+    ExtractorFailed,
 }
 
 impl Code {
@@ -54,7 +56,7 @@ impl Code {
     ];
     /// Every code the binding makes.
     #[cfg(all(test, target_arch = "wasm32"))]
-    pub(crate) const ALL: [Self; 15] = [
+    pub(crate) const ALL: [Self; 16] = [
         Self::Engine(ErrorCode::ALL[0]),
         Self::Engine(ErrorCode::ALL[1]),
         Self::Engine(ErrorCode::ALL[2]),
@@ -70,6 +72,7 @@ impl Code {
         Self::GpuInitFailed,
         Self::PlanarDecodeUnavailable,
         Self::InvalidEmit,
+        Self::ExtractorFailed,
     ];
 
     /// The code as `Alpha2Error.code` spells it.
@@ -82,6 +85,8 @@ impl Code {
             Self::PlanarDecodeUnavailable => "PLANAR_DECODE_UNAVAILABLE",
             #[cfg(target_arch = "wasm32")]
             Self::InvalidEmit => "INVALID_EMIT",
+            #[cfg(target_arch = "wasm32")]
+            Self::ExtractorFailed => "EXTRACTOR_FAILED",
         }
     }
 
@@ -213,7 +218,7 @@ mod tests {
                 | Code::GpuInitFailed
                 | Code::PlanarDecodeUnavailable => {}
                 #[cfg(target_arch = "wasm32")]
-                Code::InvalidEmit => {}
+                Code::InvalidEmit | Code::ExtractorFailed => {}
             }
             let name = code.as_str();
             assert!(
@@ -223,7 +228,7 @@ mod tests {
         }
         assert_eq!(
             Code::ALL.len(),
-            ErrorCode::ALL.len() + if cfg!(target_arch = "wasm32") { 5 } else { 4 }
+            ErrorCode::ALL.len() + if cfg!(target_arch = "wasm32") { 6 } else { 4 }
         );
     }
 

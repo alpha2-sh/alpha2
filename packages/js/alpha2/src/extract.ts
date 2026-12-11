@@ -38,8 +38,8 @@ import {
   type MediabunnyInput,
 } from "./mediabunny.js";
 
-/** The wasm `ExtractSession`, driven push style. */
-export interface WasmExtractSession {
+/** Stepping and input-supply methods shared by wasm `ExtractSession` and `ProcessSession`. */
+export interface WasmStepSession {
   context(): string;
   next(): string;
   videoBytes(): Uint8Array;
@@ -70,10 +70,14 @@ export interface WasmExtractSession {
   timelineMixWanted(): string;
   supplyTimelineMix(left: Float32Array, right: Float32Array): void;
   supplyTimelineAudio(): void;
-  emit(emits: string): void;
   progress(): string;
-  finish(madeFrom?: string): string;
   free(): void;
+}
+
+/** The wasm `ExtractSession`, driven push style. */
+export interface WasmExtractSession extends WasmStepSession {
+  emit(emits: string): void;
+  finish(madeFrom?: string): string;
 }
 
 /** The part of the `alpha2/wasm` module {@link runExtractor} uses. */

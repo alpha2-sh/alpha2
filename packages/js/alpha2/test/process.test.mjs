@@ -1,6 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import { existsSync, readFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+
+import { ALL_FORMATS, BlobSource, EncodedPacketSink, Input } from "mediabunny";
 
 import {
   DEFAULT_MAX_AUDIO_CHANNELS,
@@ -21,6 +26,75 @@ import {
   packLuma8ToI420,
   runProcessor,
 } from "../dist/process.js";
+import { recordSkip, suiteOf } from "../../../../scripts/lib/capabilities.mjs";
+import { prepackedPlugin } from "../../../../scripts/lib/prepacked-plugins.mjs";
+
+const root = resolve(import.meta.dirname, "..", "..", "..", "..");
+const wasmDirectory = join(resolve(import.meta.dirname, ".."), "wasm");
+
+let cachedWasm;
+
+async function packagedWasmOrNull() {
+  if (cachedWasm !== undefined) return cachedWasm;
+  if (!existsSync(join(wasmDirectory, "alpha2_wasm_bg.wasm"))) {
+    cachedWasm = null;
+    return null;
+  }
+  const wasm = await import(
+    pathToFileURL(join(wasmDirectory, "alpha2_wasm.js")).href
+  );
+  wasm.initSync({
+    module: readFileSync(join(wasmDirectory, "alpha2_wasm_bg.wasm")),
+  });
+  cachedWasm = wasm;
+  return wasm;
+}
+
+const skipWithoutWasm = (t) =>
+  t.skip(
+    recordSkip({
+      suite: suiteOf(import.meta.url),
+      test: t.name,
+      capability: "wasm",
+      reason: "the packaged wasm is not built",
+    }),
+  );
+
+function packedFixtureOrNull(name) {
+  const fromEnv = prepackedPlugin(`fixtures/${name}`, { native: false });
+  if (fromEnv !== undefined) return fromEnv;
+  const fallbackDir = join(
+    root,
+    "plugins",
+    "target",
+    "browser-fixtures",
+    "fixtures",
+    name,
+  );
+  const manifest = join(fallbackDir, "manifest.json");
+  if (!existsSync(manifest)) return undefined;
+  return prepackedPlugin(`fixtures/${name}`, {
+    native: false,
+    env: {
+      ALPHA2_PLUGINS_DIR: join(root, "plugins", "target", "browser-fixtures"),
+    },
+  });
+}
+
+async function loadPackedFixture(name) {
+  const packed = packedFixtureOrNull(name);
+  if (packed === undefined) return null;
+  const baseUrl = `https://fixtures.test/${name}/`;
+  const plugin = await loadPlugin(`${baseUrl}manifest.json`, packed.sha256, {
+    fetch: async (url) => {
+      const relative = new URL(url).pathname.slice(`/${name}/`.length);
+      const filePath = join(packed.dir, relative);
+      if (!existsSync(filePath)) return new Response(null, { status: 404 });
+      return new Response(readFileSync(filePath));
+    },
+  });
+  return { plugin, packed };
+}
 
 function sha256(bytes) {
   return createHash("sha256").update(bytes).digest("hex");
@@ -57,6 +131,139 @@ const CONTEXT = {
   video: null,
   audio: null,
 };
+
+const BASE_PROJECT = {
+  schema_version: 1,
+  id: "process-test",
+  name: "Process Test",
+  settings: {
+    width: 320,
+    height: 180,
+    frame_rate: { num: 30, den: 1 },
+    sample_rate: 48_000,
+  },
+  sources: [
+    {
+      id: "clip",
+      kind: "video",
+      locator: "clip.mp4",
+      has_audio: true,
+    },
+  ],
+  timeline: { tracks: [] },
+};
+
+function installFakeWebCodecs({
+  acceptCodec = (codec) => codec.startsWith("vp09"),
+} = {}) {
+  const prevEncoder = globalThis.VideoEncoder;
+  const prevFrame = globalThis.VideoFrame;
+  const encodedCalls = [];
+  const probedCodecs = [];
+  const createdFrames = [];
+
+  class FakeVideoFrame {
+    constructor(data, init) {
+      this.data = data;
+      this.init = init;
+      this.closed = false;
+      createdFrames.push(this);
+    }
+    close() {
+      this.closed = true;
+    }
+  }
+
+  class FakeVideoEncoder {
+    constructor({ output }) {
+      this.#output = output;
+      this.state = "unconfigured";
+      this.encodeQueueSize = 0;
+    }
+    #output;
+    static async isConfigSupported(config) {
+      probedCodecs.push(config.codec);
+      if (acceptCodec(config.codec)) return { supported: true, config };
+      return { supported: false };
+    }
+    configure(config) {
+      this.config = config;
+      this.state = "configured";
+    }
+    encode(frame, options) {
+      encodedCalls.push({
+        timestamp: frame.init.timestamp,
+        duration: frame.init.duration,
+        fullRange: frame.init.colorSpace.fullRange,
+        keyFrame: options?.keyFrame === true,
+      });
+      const isAvc = this.config.codec.startsWith("avc1");
+      const payload = isAvc
+        ? new Uint8Array([0x00, 0x00, 0x00, 0x04, 0x65, 0x88, 0x84, 0x21])
+        : new Uint8Array([0x82, 0x49, 0x83, 0x42, 0x00, 0x00, 0x00, 0x00]);
+      const description = isAvc
+        ? new Uint8Array([
+            0x01, 0x64, 0x00, 0x1f, 0xff, 0xe1, 0x00, 0x04, 0x67, 0x64, 0x00,
+            0x1f, 0x01, 0x00, 0x02, 0x68, 0xee,
+          ])
+        : undefined;
+      const chunk = {
+        type: options?.keyFrame ? "key" : "delta",
+        timestamp: frame.init.timestamp,
+        duration: frame.init.duration ?? 33_333,
+        byteLength: payload.byteLength,
+        copyTo(dest) {
+          new Uint8Array(
+            dest.buffer ?? dest,
+            dest.byteOffset ?? 0,
+            payload.byteLength,
+          ).set(payload);
+        },
+      };
+      this.#output(chunk, {
+        decoderConfig: {
+          codec: this.config.codec,
+          codedWidth: this.config.width,
+          codedHeight: this.config.height,
+          ...(description === undefined ? {} : { description }),
+        },
+      });
+    }
+    async flush() {}
+    close() {
+      this.state = "closed";
+    }
+  }
+
+  globalThis.VideoFrame = FakeVideoFrame;
+  globalThis.VideoEncoder = FakeVideoEncoder;
+  return {
+    encodedCalls,
+    probedCodecs,
+    createdFrames,
+    restore() {
+      globalThis.VideoEncoder = prevEncoder;
+      globalThis.VideoFrame = prevFrame;
+    },
+  };
+}
+
+async function readMp4FirstPacketTimestamp(blob) {
+  const input = new Input({
+    source: new BlobSource(blob),
+    formats: ALL_FORMATS,
+  });
+  try {
+    const track = await input.getPrimaryVideoTrack();
+    assert.ok(track !== null);
+    const sink = new EncodedPacketSink(track);
+    const first = await sink.getFirstPacket();
+    assert.ok(first !== null);
+    return first.timestamp;
+  } finally {
+    input.dispose();
+  }
+}
 
 async function buildWasmPlugin({
   kind = "extractor",
@@ -399,6 +606,178 @@ test("lazy resources are skipped at loadPlugin, resolved per run, cached, and ab
   ]);
 });
 
+test("shared lazy resource download survives one caller aborting and aborts only when all callers abort", async () => {
+  const modelBytes = new TextEncoder().encode("SHARED_LAZY_MODEL");
+  const descriptor = {
+    id: "alpha2.test.lazy_abort",
+    version: 1,
+    input: {
+      media: "audio",
+      from: ["timeline"],
+      format: "f32",
+      sample_rate: 48_000,
+      channels: "source",
+      block_frames: 480,
+    },
+    params_schema: {
+      type: "object",
+      properties: {
+        quality: { type: "string", enum: ["fast", "high"], default: "high" },
+      },
+    },
+    outputs: [
+      {
+        name: "audio",
+        kind: "audio",
+        format: "f32",
+        sample_rate: 48_000,
+        channels: "source",
+      },
+    ],
+  };
+
+  const { manifestSha, allFiles } = await buildWasmPlugin({
+    kind: "processor",
+    descriptor,
+    extraResources: [
+      {
+        name: "high.bin",
+        url: "resources/high.bin",
+        sha256: sha256(modelBytes),
+        bytes: modelBytes.byteLength,
+        lazy: true,
+        when: { quality: ["high"] },
+      },
+    ],
+    files: {
+      "resources/high.bin": modelBytes,
+    },
+  });
+
+  const makeDeferredFetch = () => {
+    let fetchCount = 0;
+    const signals = [];
+    const gates = [];
+    const fetcher = async (url, init) => {
+      const path = new URL(url).pathname.slice(1);
+      if (path !== "resources/high.bin") return new Response(allFiles[path]);
+      fetchCount += 1;
+      const signal = init?.signal;
+      signals.push(signal);
+      return await new Promise((resolve, reject) => {
+        const onAbort = () =>
+          reject(
+            signal.reason ??
+              new DOMException("The operation was aborted.", "AbortError"),
+          );
+        if (signal?.aborted) {
+          onAbort();
+          return;
+        }
+        signal?.addEventListener("abort", onAbort, { once: true });
+        gates.push(() => {
+          signal?.removeEventListener("abort", onAbort);
+          resolve(new Response(modelBytes));
+        });
+      });
+    };
+    return {
+      fetcher,
+      get fetchCount() {
+        return fetchCount;
+      },
+      signals,
+      gates,
+    };
+  };
+
+  const one = makeDeferredFetch();
+  const plugin1 = await loadPlugin(
+    "https://plugins.test/manifest.json",
+    manifestSha,
+    { fetch: one.fetcher },
+  );
+  const firstAbort = new AbortController();
+  const secondAbort = new AbortController();
+  const p1 = plugin1.prefetch(
+    { quality: "high" },
+    { signal: firstAbort.signal },
+  );
+  const p2 = plugin1.prefetch(
+    { quality: "high" },
+    { signal: secondAbort.signal },
+  );
+  assert.equal(one.fetchCount, 1);
+  assert.equal(one.signals[0]?.aborted, false);
+
+  firstAbort.abort();
+  await assert.rejects(p1, (error) => error?.name === "AbortError");
+  assert.equal(one.signals[0]?.aborted, false);
+
+  one.gates[0]();
+  await p2;
+  assert.equal(one.fetchCount, 1);
+
+  const two = makeDeferredFetch();
+  const plugin2 = await loadPlugin(
+    "https://plugins.test/manifest.json",
+    manifestSha,
+    { fetch: two.fetcher },
+  );
+  const a1 = new AbortController();
+  const a2 = new AbortController();
+  const q1 = plugin2.prefetch({ quality: "high" }, { signal: a1.signal });
+  const q2 = plugin2.prefetch({ quality: "high" }, { signal: a2.signal });
+  assert.equal(two.fetchCount, 1);
+  a1.abort();
+  await assert.rejects(q1, (error) => error?.name === "AbortError");
+  assert.equal(two.signals[0]?.aborted, false);
+  a2.abort();
+  await assert.rejects(q2, (error) => error?.name === "AbortError");
+  assert.equal(two.signals[0]?.aborted, true);
+
+  const retry = plugin2.prefetch({ quality: "high" });
+  assert.equal(two.fetchCount, 2);
+  two.gates[1]();
+  await retry;
+
+  const wasm = await packagedWasmOrNull();
+  if (wasm !== null) {
+    const three = makeDeferredFetch();
+    const plugin3 = await loadPlugin(
+      "https://plugins.test/manifest.json",
+      manifestSha,
+      { fetch: three.fetcher },
+    );
+    const runAbort = new AbortController();
+    const runPromise = runProcessor(
+      {
+        binding: wasm,
+        project: BASE_PROJECT,
+        request: {
+          params: { quality: "high" },
+          input: {
+            from: "timeline",
+            range: { start: 0, end: 12_000 },
+          },
+        },
+        timelineAudio: (_start, frames) => ({
+          left: new Float32Array(frames),
+          right: new Float32Array(frames),
+        }),
+        signal: runAbort.signal,
+      },
+      plugin3,
+    );
+    await Promise.resolve();
+    assert.equal(three.fetchCount, 1);
+    assert.equal(three.signals[0]?.aborted, false);
+    runAbort.abort();
+    await assert.rejects(runPromise, { code: "ABORTED" });
+    assert.equal(three.signals[0]?.aborted, true);
+  }
+});
+
 test("extractors refuse media emits and processor plugins refuse extractor handles", async () => {
   const extractorDesc = {
     id: "alpha2.test.bad-emit",
@@ -506,7 +885,7 @@ test("extractors refuse media emits and processor plugins refuse extractor handl
   });
 });
 
-test("AudioWavWriter writes valid 32-bit IEEE float RIFF WAV and enforces all invariants", async () => {
+test("AudioWavWriter writes valid 32-bit IEEE float RIFF WAV, pads from originSample, and enforces bounds", async () => {
   const result = encodeFloat32WavBlob([
     {
       startSample: 0,
@@ -551,6 +930,28 @@ test("AudioWavWriter writes valid 32-bit IEEE float RIFF WAV and enforces all in
   );
   assert.deepEqual(interleaved, [0.5, 1.25, -0.5, -1.25, 0.25, -0.75]);
 
+  const padded = encodeFloat32WavBlob(
+    [
+      {
+        startSample: 480_002,
+        frames: 2,
+        rate: 48_000,
+        channels: 1,
+        samples: new Float32Array([0.5, -0.25]),
+      },
+    ],
+    { originSample: 480_000, maxFrames: 4 },
+  );
+  assert.equal(padded.frames, 4);
+  const paddedBytes = new Uint8Array(await padded.blob.arrayBuffer());
+  const paddedView = new DataView(paddedBytes.buffer);
+  assert.deepEqual(
+    Array.from({ length: 4 }, (_, i) =>
+      paddedView.getFloat32(44 + i * 4, true),
+    ),
+    [0, 0, 0.5, -0.25],
+  );
+
   const overlap = new AudioWavWriter();
   overlap.writeBlock({
     startSample: 0,
@@ -571,25 +972,22 @@ test("AudioWavWriter writes valid 32-bit IEEE float RIFF WAV and enforces all in
     { code: "INVALID_EMIT", message: /overlaps/ },
   );
 
-  for (const bad of [
-    Number.NaN,
-    Number.POSITIVE_INFINITY,
-    Number.NEGATIVE_INFINITY,
-  ]) {
-    assert.throws(
-      () =>
-        encodeFloat32WavBlob([
+  assert.throws(
+    () =>
+      encodeFloat32WavBlob(
+        [
           {
-            startSample: 0,
+            startSample: 500_000_000,
             frames: 1,
             rate: 48_000,
             channels: 1,
-            samples: new Float32Array([bad]),
+            samples: new Float32Array([0.5]),
           },
-        ]),
-      { code: "INVALID_EMIT", message: /not finite/ },
-    );
-  }
+        ],
+        { originSample: 0, maxFrames: 48_000 },
+      ),
+    { code: "RESOURCE_LIMIT" },
+  );
 
   assert.throws(
     () =>
@@ -608,22 +1006,9 @@ test("AudioWavWriter writes valid 32-bit IEEE float RIFF WAV and enforces all in
     { code: "RESOURCE_LIMIT" },
   );
 
-  assert.throws(
-    () =>
-      encodeFloat32WavBlob(
-        [
-          {
-            startSample: 0,
-            frames: 1,
-            rate: 44_100,
-            channels: 1,
-            samples: new Float32Array(1),
-          },
-        ],
-        { sampleRate: 48_000 },
-      ),
-    { code: "INVALID_EMIT", message: /differs from expected 48000/ },
-  );
+  assert.throws(() => new AudioWavWriter().finish(), {
+    code: "EXTRACTOR_FAILED",
+  });
 });
 
 test("packLuma8ToI420 and matteVideoFrameInit pack full-range luma8 with neutral chroma", () => {
@@ -667,85 +1052,20 @@ test("packLuma8ToI420 and matteVideoFrameInit pack full-range luma8 with neutral
   assert.equal(oddInit.colorSpace?.fullRange, true);
 });
 
-test("MatteVideoWriter tags fullRange, enforces keyint 15, falls back to VP9, and muxes MP4", async () => {
-  const prevEncoder = globalThis.VideoEncoder;
-  const prevFrame = globalThis.VideoFrame;
-  const encodedCalls = [];
-  const probedCodecs = [];
-  const createdFrames = [];
-
-  class FakeVideoFrame {
-    constructor(data, init) {
-      this.data = data;
-      this.init = init;
-      this.closed = false;
-      createdFrames.push(this);
-    }
-    close() {
-      this.closed = true;
-    }
-  }
-
-  class FakeVideoEncoder {
-    constructor({ output }) {
-      this.#output = output;
-      this.state = "unconfigured";
-      this.encodeQueueSize = 0;
-    }
-    #output;
-    static async isConfigSupported(config) {
-      probedCodecs.push(config.codec);
-      if (config.codec.startsWith("vp09")) return { supported: true, config };
-      return { supported: false };
-    }
-    configure(config) {
-      this.config = config;
-      this.state = "configured";
-    }
-    encode(frame, options) {
-      encodedCalls.push({
-        timestamp: frame.init.timestamp,
-        fullRange: frame.init.colorSpace.fullRange,
-        keyFrame: options?.keyFrame === true,
-      });
-      const payload = new Uint8Array([
-        0x82, 0x49, 0x83, 0x42, 0x00, 0x00, 0x00, 0x00,
-      ]);
-      const chunk = {
-        type: options?.keyFrame ? "key" : "delta",
-        timestamp: frame.init.timestamp,
-        duration: frame.init.duration ?? 33_333,
-        byteLength: payload.byteLength,
-        copyTo(dest) {
-          new Uint8Array(
-            dest.buffer ?? dest,
-            dest.byteOffset ?? 0,
-            payload.byteLength,
-          ).set(payload);
-        },
-      };
-      this.#output(chunk, {
-        decoderConfig: {
-          codec: this.config.codec,
-          codedWidth: this.config.width,
-          codedHeight: this.config.height,
-        },
-      });
-    }
-    async flush() {}
-    close() {
-      this.state = "closed";
-    }
-  }
-
-  globalThis.VideoFrame = FakeVideoFrame;
-  globalThis.VideoEncoder = FakeVideoEncoder;
+test("MatteVideoWriter rebases timestamps from rangeStart, reports codec, enforces keyint 15, and muxes MP4", async () => {
+  const fake = installFakeWebCodecs({
+    acceptCodec: (codec) => codec.startsWith("vp09"),
+  });
   try {
-    const writer = new MatteVideoWriter({ frameRate: { num: 30, den: 1 } });
+    const rangeStart = 1_200_000;
+    const writer = new MatteVideoWriter({
+      frameRate: { num: 30, den: 1 },
+      rangeStart,
+    });
     const luma = new Uint8Array(16).fill(255);
     for (let index = 0; index < MATTE_KEYFRAME_INTERVAL + 1; index += 1) {
       await writer.writeFrame({
-        time: index * 4000,
+        time: rangeStart + index * 4000,
         width: 4,
         height: 4,
         format: MASK_FORMAT_LUMA8,
@@ -756,155 +1076,604 @@ test("MatteVideoWriter tags fullRange, enforces keyint 15, falls back to VP9, an
     assert.equal(result.width, 4);
     assert.equal(result.height, 4);
     assert.equal(result.frames, MATTE_KEYFRAME_INTERVAL + 1);
-    assert.ok(probedCodecs.some((c) => c.startsWith("avc1")));
-    assert.ok(probedCodecs.at(-1)?.startsWith("vp09"));
-    assert.equal(encodedCalls[0].keyFrame, true);
-    assert.equal(encodedCalls[1].keyFrame, false);
-    assert.equal(encodedCalls[MATTE_KEYFRAME_INTERVAL].keyFrame, true);
-    assert.ok(encodedCalls.every((c) => c.fullRange === true));
-    assert.ok(createdFrames.every((f) => f.closed));
+    assert.equal(result.codec, "vp9");
+    assert.ok(fake.probedCodecs.some((c) => c.startsWith("avc1")));
+    assert.ok(fake.probedCodecs.at(-1)?.startsWith("vp09"));
+    assert.equal(fake.encodedCalls[0].timestamp, 0);
+    assert.equal(fake.encodedCalls[1].timestamp, 33_333);
+    assert.equal(fake.encodedCalls[0].keyFrame, true);
+    assert.equal(fake.encodedCalls[1].keyFrame, false);
+    assert.equal(fake.encodedCalls[MATTE_KEYFRAME_INTERVAL].keyFrame, true);
+    assert.ok(fake.encodedCalls.every((c) => c.fullRange === true));
+    assert.ok(fake.createdFrames.every((f) => f.closed));
     const mp4 = new Uint8Array(await result.blob.arrayBuffer());
     assert.equal(mp4.byteLength, result.bytes);
     assert.equal(result.sha256, sha256(mp4));
     assert.equal(new TextDecoder().decode(mp4.subarray(4, 8)), "ftyp");
+    assert.equal(await readMp4FirstPacketTimestamp(result.blob), 0);
+
+    await assert.rejects(() => new MatteVideoWriter().finish(), {
+      code: "EXTRACTOR_FAILED",
+    });
   } finally {
-    globalThis.VideoEncoder = prevEncoder;
-    globalThis.VideoFrame = prevFrame;
+    fake.restore();
   }
 });
 
-test("runProcessor drives a WASM audio processor and returns WAV blob and provenance", async () => {
-  const descriptor = {
-    id: "alpha2.test.gain",
-    version: 1,
-    input: {
-      media: "audio",
-      from: ["source"],
-      format: "f32",
-      sample_rate: 48_000,
-      channels: "source",
-      block_frames: 480,
+test("ExtractSession and ProcessSession produce identical delivery sequences for video and audio", async (t) => {
+  const wasm = await packagedWasmOrNull();
+  if (wasm === null) return skipWithoutWasm(t);
+
+  const stepBoth = (kind, input, makeExtractDesc, makeProcessDesc) => {
+    const projectJson = JSON.stringify(BASE_PROJECT);
+    const extractSession = new wasm.ExtractSession(
+      projectJson,
+      JSON.stringify(makeExtractDesc()),
+      JSON.stringify({
+        extractor: "alpha2.test.parity",
+        version: 1,
+        input,
+        outputs: { out: "out" },
+      }),
+    );
+    const processSession = new wasm.ProcessSession(
+      projectJson,
+      JSON.stringify(makeProcessDesc()),
+      JSON.stringify({
+        processor: "alpha2.test.parity",
+        version: 1,
+        input,
+        outputs: ["out"],
+      }),
+    );
+    try {
+      const extractCtx = JSON.parse(extractSession.context());
+      const processCtx = JSON.parse(processSession.context());
+      assert.deepEqual(processCtx, extractCtx);
+
+      const collect = (session, isExtract) => {
+        const events = [JSON.parse(session.progress())];
+        for (;;) {
+          const step = JSON.parse(session.next());
+          if (step.step === "done") {
+            events.push({
+              step: "done",
+              progress: JSON.parse(session.progress()),
+            });
+            break;
+          }
+          if (step.step === "need") {
+            events.push({ step: "need", need: step.need });
+            if (step.need.need === "timeline_frame") {
+              const rgba = new Uint8Array(
+                step.need.width * step.need.height * 4,
+              );
+              rgba.fill((step.need.time / 4000) & 0xff);
+              session.supplyRgbaFrame(
+                BigInt(step.need.time),
+                step.need.width,
+                step.need.height,
+                rgba,
+              );
+            } else if (step.need.need === "timeline_audio") {
+              for (;;) {
+                const wanted = JSON.parse(session.timelineMixWanted());
+                if (wanted === null) break;
+                const left = new Float32Array(wanted.frames).fill(0.25);
+                const right = new Float32Array(wanted.frames).fill(-0.25);
+                session.supplyTimelineMix(left, right);
+              }
+              session.supplyTimelineAudio();
+            }
+            continue;
+          }
+          if (step.step === "pass") {
+            events.push({ step, progress: JSON.parse(session.progress()) });
+          } else if (step.step === "video") {
+            const bytes = session.videoBytes();
+            events.push({
+              step,
+              bytesSha: sha256(bytes),
+              progress: JSON.parse(session.progress()),
+            });
+          } else if (step.step === "audio") {
+            const samples = session.audioSamples();
+            events.push({
+              step,
+              samplesSha: sha256(
+                new Uint8Array(
+                  samples.buffer,
+                  samples.byteOffset,
+                  samples.byteLength,
+                ),
+              ),
+              progress: JSON.parse(session.progress()),
+            });
+          }
+          if (isExtract) session.emit("[]");
+        }
+        return events;
+      };
+
+      const extractEvents = collect(extractSession, true);
+      const processEvents = collect(processSession, false);
+      assert.deepEqual(processEvents, extractEvents, kind);
+    } finally {
+      extractSession.free();
+      processSession.free();
+    }
+  };
+
+  stepBoth(
+    "timeline-video",
+    {
+      from: "timeline",
+      range: { start: 1_200_000, end: 1_220_000 },
+      size: 64,
+      frame_rate: { num: 30, den: 1 },
     },
-    params_schema: {
-      type: "object",
-      properties: { gain: { type: "number", default: 1.0 } },
+    () => ({
+      id: "alpha2.test.parity",
+      version: 1,
+      input: {
+        media: "video",
+        from: ["timeline"],
+        format: "rgba8",
+        max_size: 128,
+      },
+      params_schema: { type: "object" },
+      outputs: [{ name: "out", kind: "scalars", channels: ["a"] }],
+    }),
+    () => ({
+      id: "alpha2.test.parity",
+      version: 1,
+      input: {
+        media: "video",
+        from: ["timeline"],
+        format: "rgba8",
+        max_size: 128,
+      },
+      params_schema: { type: "object" },
+      outputs: [
+        { name: "out", kind: "video_matte", format: "luma8", max_size: 128 },
+      ],
+    }),
+  );
+
+  stepBoth(
+    "timeline-audio",
+    {
+      from: "timeline",
+      range: { start: 1_200_000, end: 1_212_000 },
     },
-    outputs: [
-      {
-        name: "audio",
-        kind: "audio",
+    () => ({
+      id: "alpha2.test.parity",
+      version: 1,
+      input: {
+        media: "audio",
+        from: ["timeline"],
         format: "f32",
         sample_rate: 48_000,
         channels: "source",
+        block_frames: 1024,
       },
-    ],
-  };
-  const audioBlockRecord = new Uint8Array(
-    record(
-      4,
-      0,
-      fields((w) => {
-        w.i64(0);
-        w.u32(2);
-        w.u32(48_000);
-        w.u32(1);
-        w.f32(0.25);
-        w.f32(0.75);
-      }),
-    ),
+      params_schema: { type: "object" },
+      outputs: [{ name: "out", kind: "scalars", channels: ["a"] }],
+    }),
+    () => ({
+      id: "alpha2.test.parity",
+      version: 1,
+      input: {
+        media: "audio",
+        from: ["timeline"],
+        format: "f32",
+        sample_rate: 48_000,
+        channels: "source",
+        block_frames: 1024,
+      },
+      params_schema: { type: "object" },
+      outputs: [
+        {
+          name: "out",
+          kind: "audio",
+          format: "f32",
+          sample_rate: 48_000,
+          channels: "source",
+        },
+      ],
+    }),
   );
-  const escaped = [...audioBlockRecord]
-    .map((b) => `\\${b.toString(16).padStart(2, "0")}`)
-    .join("");
-  const { manifestSha, allFiles } = await buildWasmPlugin({
-    kind: "processor",
-    descriptor,
-    fieldsWat: `(data (i32.const 131072) "${escaped}")`,
-    audio: `(drop (call $emit (i32.const 131072) (i32.const ${audioBlockRecord.byteLength}))) i32.const 0`,
-  });
-  const plugin = await loadPlugin(
-    "https://plugins.test/manifest.json",
-    manifestSha,
-    {
-      fetch: async (url) =>
-        new Response(allFiles[new URL(url).pathname.slice(1)]),
-    },
-  );
+});
 
-  const steps = [
-    { step: "pass", pass: 0, direction: "forward" },
+test("runProcessor drives fixture audio-gain and matte-box through wasm ProcessSession over a 10 s range", async (t) => {
+  const wasm = await packagedWasmOrNull();
+  if (wasm === null) return skipWithoutWasm(t);
+
+  const audioFixture = await loadPackedFixture("audio-gain");
+  const matteFixture = await loadPackedFixture("matte-box");
+  if (audioFixture === null || matteFixture === null) {
+    return t.skip(
+      recordSkip({
+        suite: suiteOf(import.meta.url),
+        test: t.name,
+        capability: "plugin-fixtures",
+        reason: "packed fixture plugins are not available",
+      }),
+    );
+  }
+
+  const audioProgress = [];
+  const audioResult = await runProcessor(
     {
-      step: "audio",
-      start: 0,
-      startSample: 0,
-      frames: 2,
-      rate: 48_000,
-      channels: 1,
-    },
-    { step: "done" },
-  ];
-  const fakeBinding = {
-    ExtractSession: class {
-      #index = 0;
-      context() {
-        return JSON.stringify(CONTEXT);
-      }
-      next() {
-        return JSON.stringify(steps[this.#index++] ?? { step: "done" });
-      }
-      audioSamples() {
-        return new Float32Array([0.5, 1.5]);
-      }
-      videoBytes() {
-        return new Uint8Array();
-      }
-      emit() {}
-      progress() {
-        return JSON.stringify({
-          stage: this.#index === 0 ? "begin" : "pass",
-          pass: 0,
-          completed: this.#index,
-          total: 1,
-          covered: this.#index > 1 ? 120_000 : 0,
-          span: 120_000,
-        });
-      }
-      finish() {
-        return "[]";
-      }
-      free() {}
-    },
-  };
-  const progress = [];
-  const result = await runProcessor(
-    {
-      binding: fakeBinding,
-      project: { settings: { frame_rate: { num: 30, den: 1 } } },
+      binding: wasm,
+      project: BASE_PROJECT,
       request: {
-        params: { gain: 0.5 },
+        params: { gain: 0.5, skip_leading_samples: 480 },
         input: {
-          from: "source",
-          source_id: "clip",
-          range: { start: 0, end: 120_000 },
+          from: "timeline",
+          range: { start: 1_200_000, end: 1_212_000 },
         },
       },
-      onProgress: (p) => progress.push(p),
+      timelineAudio: (_start, frames) => ({
+        left: new Float32Array(frames).fill(0.8),
+        right: new Float32Array(frames).fill(-0.4),
+      }),
+      onProgress: (p) => audioProgress.push(p),
     },
-    plugin,
+    audioFixture.plugin,
   );
-  assert.ok(progress.length >= 2);
-  assert.ok(progress.every((p) => p.phase === "process"));
-  assert.equal(result.madeBy.processor, "alpha2.test.gain");
-  assert.equal(result.madeBy.version, 1);
-  assert.deepEqual(result.madeBy.params, { gain: 0.5 });
-  assert.equal(result.madeBy.plugin?.manifest_sha256, manifestSha);
-  const out = result.outputs.audio;
-  assert.equal(out.kind, "audio");
-  assert.equal(out.frames, 2);
-  assert.equal(out.sampleRate, 48_000);
-  assert.equal(out.channels, 1);
-  assert.equal(out.bytes, 44 + 8);
-  const wavBytes = new Uint8Array(await out.blob.arrayBuffer());
-  assert.equal(out.sha256, sha256(wavBytes));
-  assert.equal(new DataView(wavBytes.buffer).getUint16(20, true), 3);
+  assert.ok(audioProgress.length >= 2);
+  assert.ok(audioProgress.every((p) => p.phase === "process"));
+  assert.equal(audioResult.madeBy.processor, "alpha2.test.audio_gain");
+  assert.equal(
+    audioResult.madeBy.plugin?.manifest_sha256,
+    audioFixture.packed.sha256,
+  );
+  assert.match(
+    audioResult.madeBy.plugin?.artifact_sha256 ?? "",
+    /^[0-9a-f]{64}$/,
+  );
+  const audioOut = audioResult.outputs.audio;
+  assert.equal(audioOut.kind, "audio");
+  assert.equal(audioOut.sampleRate, 48_000);
+  assert.equal(audioOut.channels, 2);
+  assert.equal(audioOut.frames, 4800);
+  const wavBytes = new Uint8Array(await audioOut.blob.arrayBuffer());
+  assert.equal(audioOut.sha256, sha256(wavBytes));
+  const wavView = new DataView(wavBytes.buffer);
+  for (let frame = 0; frame < 480; frame += 1) {
+    assert.equal(wavView.getFloat32(44 + frame * 8, true), 0);
+    assert.equal(wavView.getFloat32(44 + frame * 8 + 4, true), 0);
+  }
+  assert.ok(Math.abs(wavView.getFloat32(44 + 480 * 8, true) - 0.4) < 1e-5);
+  assert.ok(Math.abs(wavView.getFloat32(44 + 480 * 8 + 4, true) + 0.2) < 1e-5);
+
+  await assert.rejects(
+    runProcessor(
+      {
+        binding: wasm,
+        project: BASE_PROJECT,
+        request: {
+          params: { emit_nothing: true },
+          input: {
+            from: "timeline",
+            range: { start: 1_200_000, end: 1_212_000 },
+          },
+        },
+        timelineAudio: (_start, frames) => ({
+          left: new Float32Array(frames).fill(0.5),
+          right: new Float32Array(frames).fill(0.5),
+        }),
+      },
+      audioFixture.plugin,
+    ),
+    { code: "EXTRACTOR_FAILED" },
+  );
+
+  const fake = installFakeWebCodecs({
+    acceptCodec: (codec) => codec.startsWith("avc1"),
+  });
+  try {
+    const matteResult = await runProcessor(
+      {
+        binding: wasm,
+        project: BASE_PROJECT,
+        request: {
+          input: {
+            from: "timeline",
+            range: { start: 1_200_000, end: 1_220_000 },
+            size: 64,
+            frame_rate: { num: 30, den: 1 },
+          },
+        },
+        timelineFrame: (_time, width, height) => ({
+          width,
+          height,
+          rgba: new Uint8Array(width * height * 4),
+        }),
+      },
+      matteFixture.plugin,
+    );
+    assert.equal(matteResult.madeBy.processor, "alpha2.test.matte_box");
+    assert.equal(
+      matteResult.madeBy.plugin?.manifest_sha256,
+      matteFixture.packed.sha256,
+    );
+    const matteOut = matteResult.outputs.matte;
+    assert.equal(matteOut.kind, "video_matte");
+    assert.equal(matteOut.codec, "h264");
+    assert.equal(matteOut.width, 256);
+    assert.equal(matteOut.height, 256);
+    assert.equal(matteOut.frames, 5);
+    assert.equal(fake.encodedCalls[0].timestamp, 0);
+    assert.equal(fake.encodedCalls[1].timestamp, 33_333);
+    assert.equal(await readMp4FirstPacketTimestamp(matteOut.blob), 0);
+
+    await assert.rejects(
+      runProcessor(
+        {
+          binding: wasm,
+          project: BASE_PROJECT,
+          request: {
+            params: { width: 255, height: 256 },
+            input: {
+              from: "timeline",
+              range: { start: 1_200_000, end: 1_208_000 },
+              size: 64,
+              frame_rate: { num: 30, den: 1 },
+            },
+          },
+          timelineFrame: (_time, width, height) => ({
+            width,
+            height,
+            rgba: new Uint8Array(width * height * 4),
+          }),
+        },
+        matteFixture.plugin,
+      ),
+      { code: "INVALID_EMIT" },
+    );
+
+    await assert.rejects(
+      runProcessor(
+        {
+          binding: wasm,
+          project: BASE_PROJECT,
+          request: {
+            params: { emit_nothing: true },
+            input: {
+              from: "timeline",
+              range: { start: 1_200_000, end: 1_208_000 },
+              size: 64,
+              frame_rate: { num: 30, den: 1 },
+            },
+          },
+          timelineFrame: (_time, width, height) => ({
+            width,
+            height,
+            rgba: new Uint8Array(width * height * 4),
+          }),
+        },
+        matteFixture.plugin,
+      ),
+      { code: "EXTRACTOR_FAILED" },
+    );
+  } finally {
+    fake.restore();
+  }
+});
+
+test("runProcessor enforces ProcessSession emit rules with host error codes", async (t) => {
+  const wasm = await packagedWasmOrNull();
+  if (wasm === null) return skipWithoutWasm(t);
+
+  const fake = installFakeWebCodecs();
+  try {
+    const videoDescriptor = {
+      id: "alpha2.test.video_rules",
+      version: 1,
+      input: {
+        media: "video",
+        from: ["timeline"],
+        format: "rgba8",
+        max_size: 64,
+      },
+      params_schema: { type: "object" },
+      outputs: [
+        { name: "matte", kind: "video_matte", format: "luma8", max_size: 64 },
+        { name: "extra", kind: "video_matte", format: "luma8", max_size: 64 },
+      ],
+    };
+    const videoReq = (outputs = ["matte"]) => ({
+      binding: wasm,
+      project: BASE_PROJECT,
+      request: {
+        input: {
+          from: "timeline",
+          range: { start: 1_200_000, end: 1_208_000 },
+          size: 64,
+          frame_rate: { num: 30, den: 1 },
+        },
+        outputs,
+      },
+      timelineFrame: (_time, width, height) => ({
+        width,
+        height,
+        rgba: new Uint8Array(width * height * 4),
+      }),
+    });
+
+    await assert.rejects(
+      runProcessor(videoReq(), {
+        describe: () => videoDescriptor,
+        video(frame, out) {
+          out.maskFrame(
+            "matte",
+            frame.time,
+            3,
+            3,
+            MASK_FORMAT_LUMA8,
+            new Uint8Array(9),
+          );
+        },
+      }),
+      { code: "INVALID_EMIT" },
+    );
+
+    await assert.rejects(
+      runProcessor(videoReq(), {
+        describe: () => videoDescriptor,
+        video(frame, out) {
+          out.maskFrame(
+            "matte",
+            frame.time + 1000,
+            4,
+            4,
+            MASK_FORMAT_LUMA8,
+            new Uint8Array(16),
+          );
+        },
+      }),
+      { code: "INVALID_EMIT" },
+    );
+
+    await assert.rejects(
+      runProcessor(videoReq(["matte"]), {
+        describe: () => videoDescriptor,
+        video(frame, out) {
+          out.maskFrame(
+            "matte",
+            frame.time,
+            4,
+            4,
+            MASK_FORMAT_LUMA8,
+            new Uint8Array(16),
+          );
+          out.maskFrame(
+            "extra",
+            frame.time,
+            3,
+            3,
+            MASK_FORMAT_LUMA8,
+            new Uint8Array(9),
+          );
+        },
+      }),
+      { code: "INVALID_EMIT" },
+    );
+
+    const discardedValid = await runProcessor(videoReq(["matte"]), {
+      describe: () => videoDescriptor,
+      video(frame, out) {
+        out.maskFrame(
+          "matte",
+          frame.time,
+          4,
+          4,
+          MASK_FORMAT_LUMA8,
+          new Uint8Array(16),
+        );
+        out.maskFrame(
+          "extra",
+          frame.time,
+          4,
+          4,
+          MASK_FORMAT_LUMA8,
+          new Uint8Array(16),
+        );
+      },
+    });
+    assert.deepEqual(Object.keys(discardedValid.outputs), ["matte"]);
+
+    const audioDescriptor = {
+      id: "alpha2.test.audio_rules",
+      version: 1,
+      input: {
+        media: "audio",
+        from: ["timeline"],
+        format: "f32",
+        sample_rate: 48_000,
+        channels: "source",
+        block_frames: 480,
+      },
+      params_schema: { type: "object" },
+      outputs: [
+        {
+          name: "audio",
+          kind: "audio",
+          format: "f32",
+          sample_rate: 48_000,
+          channels: "source",
+        },
+      ],
+    };
+    const audioReq = {
+      binding: wasm,
+      project: BASE_PROJECT,
+      request: {
+        input: {
+          from: "timeline",
+          range: { start: 1_200_000, end: 1_202_400 },
+        },
+      },
+      timelineAudio: (_start, frames) => ({
+        left: new Float32Array(frames).fill(0.25),
+        right: new Float32Array(frames).fill(-0.25),
+      }),
+    };
+
+    await assert.rejects(
+      runProcessor(audioReq, {
+        describe: () => audioDescriptor,
+        audio(block, out) {
+          out.audioBlock(
+            "audio",
+            block.startSample - 1,
+            block.frames,
+            block.rate,
+            block.channels,
+            block.samples,
+          );
+        },
+      }),
+      { code: "INVALID_EMIT" },
+    );
+
+    await assert.rejects(
+      runProcessor(audioReq, {
+        describe: () => audioDescriptor,
+        end(out) {
+          out.audioBlock("audio", 480_950, 20, 48_000, 2, new Float32Array(40));
+        },
+      }),
+      { code: "INVALID_EMIT" },
+    );
+
+    await assert.rejects(
+      runProcessor(audioReq, {
+        describe: () => audioDescriptor,
+        audio(block, out) {
+          out.audioBlock(
+            "audio",
+            block.startSample,
+            block.frames,
+            block.rate,
+            1,
+            new Float32Array(block.frames),
+          );
+        },
+      }),
+      { code: "INVALID_EMIT" },
+    );
+
+    await assert.rejects(
+      runProcessor(audioReq, {
+        describe: () => audioDescriptor,
+        audio() {},
+      }),
+      { code: "EXTRACTOR_FAILED" },
+    );
+  } finally {
+    fake.restore();
+  }
 });

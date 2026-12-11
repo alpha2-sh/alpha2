@@ -10,6 +10,7 @@ import {
   extractUnsendableEmit,
   pluginConformance,
   pluginDigest,
+  pluginProcess,
 } from "./extract.mjs";
 import {
   editorApplyEdit,
@@ -153,6 +154,7 @@ export const cases = {
   "extract-timeline-quality": extractTimelineQuality,
   "plugin-digest": pluginDigest,
   "plugin-conformance": pluginConformance,
+  "plugin-process": pluginProcess,
   "plugin-editor-extract": pluginEditorExtract,
   "plugin-editor-timeline": pluginEditorTimeline,
   "plugin-editor-timeline-audio": pluginEditorTimelineAudio,
