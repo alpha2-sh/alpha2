@@ -82,6 +82,7 @@ describe("classifyChangedPaths", () => {
       "plugins/first-party/silence/src/lib.rs",
       "tests/first_party_plugins/src/lib.rs",
       "scripts/pack-plugins.sh",
+      "scripts/lib/prepacked-plugins.mjs",
     ]) {
       assert.deepEqual(
         classifyChangedPaths([file]),
@@ -97,6 +98,8 @@ describe("classifyChangedPaths", () => {
       "crates/native/src/lib.rs",
       "crates/native-gpu/src/lib.rs",
       "crates/ffmpeg-bridge/src/lib.rs",
+      "scripts/fixtures/gpu-export-host.mjs",
+      "scripts/lib/parity-tolerance.mjs",
     ]) {
       assert.deepEqual(
         classifyChangedPaths([file]),
@@ -182,14 +185,22 @@ describe("classifyChangedPaths", () => {
   });
 
   it("propagates core_rust changes across all runtime domains except packaging", () => {
-    assert.deepEqual(classifyChangedPaths(["crates/render/src/lib.rs"]), {
-      ...allAreas(true),
-      packaging: false,
-    });
-    assert.deepEqual(classifyChangedPaths(["crates/model/src/project.rs"]), {
-      ...allAreas(true),
-      packaging: false,
-    });
+    for (const file of [
+      "crates/render/src/lib.rs",
+      "crates/model/src/project.rs",
+      "scripts/lib/schema-reference.mjs",
+      "scripts/lib/reference-groups.mjs",
+      "scripts/lib/reference-set.mjs",
+    ]) {
+      assert.deepEqual(
+        classifyChangedPaths([file]),
+        {
+          ...allAreas(true),
+          packaging: false,
+        },
+        file,
+      );
+    }
     assert.deepEqual(classifyChangedPaths(["Cargo.lock"]), allAreas(true));
   });
 

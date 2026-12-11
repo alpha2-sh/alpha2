@@ -51,6 +51,7 @@ gpu_env() {
         ALPHA2_GPU_ADAPTER="${ALPHA2_GPU_ADAPTER:-llvmpipe}" && break
     done
   fi
+  return 0
 }
 
 plugin_fixtures() {

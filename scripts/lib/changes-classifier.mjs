@@ -61,6 +61,7 @@ const CORE_RUST_EXACT = new Set([
   "scripts/set-version.mjs",
   "scripts/crate-licenses.mjs",
   "scripts/lib/cargo-target.mjs",
+  "scripts/lib/schema-reference.mjs",
 ]);
 
 const HOST_NATIVE_CRATES = new Set([
@@ -92,6 +93,8 @@ const HOST_NATIVE_SCRIPTS_EXACT = new Set([
   "scripts/test-host-cli-parity.mjs",
   "scripts/macos-gui-run.sh",
   "scripts/run-with-gpu-display.sh",
+  "scripts/fixtures/gpu-export-host.mjs",
+  "scripts/lib/parity-tolerance.mjs",
 ]);
 
 const WASM_SCRIPTS_EXACT = new Set([
@@ -202,7 +205,8 @@ export function classifyChangedPaths(paths) {
       CORE_RUST_EXACT.has(path) ||
       path.startsWith(".cargo/") ||
       path.startsWith("schema/") ||
-      path.startsWith("scripts/generate-")
+      path.startsWith("scripts/generate-") ||
+      path.startsWith("scripts/lib/reference-")
     ) {
       areas.core_rust = true;
       known = true;
@@ -275,7 +279,11 @@ export function classifyChangedPaths(paths) {
       known = true;
     }
 
-    if (path.startsWith("plugins/") || path === "scripts/pack-plugins.sh") {
+    if (
+      path.startsWith("plugins/") ||
+      path === "scripts/pack-plugins.sh" ||
+      path === "scripts/lib/prepacked-plugins.mjs"
+    ) {
       areas.plugins = true;
       known = true;
     }

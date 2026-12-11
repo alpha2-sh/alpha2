@@ -1069,8 +1069,9 @@ jobs:
         id: clippy
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         run: >-
-          cargo clippy -p alpha2-native -p alpha2-native-gpu -p alpha2-host -p alpha2-ffmpeg-bridge
-          -p alpha2-os -p alpha2-build-support
+          cargo clippy -p alpha2-native -p alpha2-native-gpu -p alpha2-host
+          -p alpha2-host-media -p alpha2-host-pipeline -p alpha2-host-plugins
+          -p alpha2-host-protocol -p alpha2-ffmpeg-bridge -p alpha2-os -p alpha2-build-support
           ${{ runner.os == 'macOS' && '-p alpha2-apple-media -p alpha2-mobile' || '' }}
           --all-features --all-targets -- -D warnings
       - id: native-features
@@ -1081,7 +1082,9 @@ jobs:
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         run: >-
           cargo "+$MSRV" check -p alpha2-native -p alpha2-native-gpu -p alpha2-host
-          -p alpha2-ffmpeg-bridge -p alpha2-os -p alpha2-build-support --all-targets --all-features
+          -p alpha2-host-media -p alpha2-host-pipeline -p alpha2-host-plugins
+          -p alpha2-host-protocol -p alpha2-ffmpeg-bridge -p alpha2-os -p alpha2-build-support
+          --all-targets --all-features
       - name: The benches build
         id: benches
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
@@ -1296,6 +1299,7 @@ jobs:
         run: >-
           cargo test --locked --all-features --no-fail-fast -p alpha2-os -p alpha2-build-support
           -p alpha2-ffmpeg-bridge -p alpha2-native -p alpha2-native-gpu -p alpha2-gpu -p alpha2-host
+          -p alpha2-host-media -p alpha2-host-pipeline -p alpha2-host-plugins -p alpha2-host-protocol
           2>&1 | tee target/test-logs/debug.log
       - name: Apple media and mobile tests (debug, single-threaded)
         id: apple-debug
@@ -1314,7 +1318,8 @@ jobs:
         run: >-
           cargo test --locked --release --all-features --no-fail-fast -p alpha2-os
           -p alpha2-build-support -p alpha2-ffmpeg-bridge -p alpha2-native -p alpha2-native-gpu
-          -p alpha2-gpu -p alpha2-host
+          -p alpha2-gpu -p alpha2-host -p alpha2-host-media -p alpha2-host-pipeline
+          -p alpha2-host-plugins -p alpha2-host-protocol
           2>&1 | tee target/test-logs/release.log
       - name: Apple media and mobile tests (release, single-threaded)
         id: apple-release
