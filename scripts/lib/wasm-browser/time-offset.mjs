@@ -32,7 +32,7 @@ const drawn = async (output, timeTicks) => {
   engine.loadProject(project(output));
   const needs = JSON.parse(engine.frameNeeds(timeTicks)).map((need) => [need.readerId ?? null, need.mediaTimeTicks]);
   const asked = [];
-  await new FrameSupply(engine).supply(timeTicks, {
+  await duringVideoImport(() => new FrameSupply(engine).supply(timeTicks, {
     width, height,
     liveSourceIds: new Set(["s"]),
     getLayer: () => ({ id: "s", kind: "video" }),
@@ -49,7 +49,7 @@ const drawn = async (output, timeTicks) => {
       };
     },
     isCurrent: () => true,
-  });
+  }));
   const ticket = engine.beginExportAt(timeTicks, "h264");
   const rendered = ticket.kind === "rendered" ? await ticket.readback : ticket;
   if (rendered.kind !== "rendered") throw new Error("the frame did not render: " + JSON.stringify(ticket));

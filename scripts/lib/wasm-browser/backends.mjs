@@ -151,14 +151,14 @@ const frame = (texel) => {
 const worstDifference = (a, b) => Math.max(...a.map((value, index) => Math.abs(value - b[index])));
 load("video", "video");
 const square = async (hidden) => {
-  engine.uploadPresentedVideoFrame("video", 0n, frame((x, y) =>
-    x >= 4 && x < 12 && y >= 3 && y < 9 ? [255, 255, 255, 255] : [hidden, hidden, hidden, 0]), 64, 48, 0, false);
+  await duringVideoImport(() => engine.uploadPresentedVideoFrame("video", 0n, frame((x, y) =>
+    x >= 4 && x < 12 && y >= 3 && y < 9 ? [255, 255, 255, 255] : [hidden, hidden, hidden, 0]), 64, 48, 0, false));
   return exported();
 };
 const overBlack = await square(0);
 const overWhite = await square(255);
 const edges = overBlack.filter((value) => value > 20 && value < 230).length;
-engine.uploadPresentedVideoFrame("video", 0n, frame(() => [255, 255, 255, 128]), 64, 48, 0, false);
+await duringVideoImport(() => engine.uploadPresentedVideoFrame("video", 0n, frame(() => [255, 255, 255, 128]), 64, 48, 0, false));
 const halfFrame = await exported();
 load("still", "image");
 engine.uploadRgbaImage("still", 64, 48, new Uint8Array(64 * 48 * 4).fill(128));
@@ -182,7 +182,7 @@ if (${rejectVideoFrame}) {
   copies.failure = failure && { code: failure.code, fatal: failure.fatal };
   fellBack &&= failure?.code === "INVALID_INPUT" && failure.fatal === false &&
     refused.format === null && engine.uploadedFrameCount === kept;
-  engine.uploadPresentedVideoFrame("video", 1n, frame(() => [0, 0, 0, 255]), 64, 48, 0, false);
+  await duringVideoImport(() => engine.uploadPresentedVideoFrame("video", 1n, frame(() => [0, 0, 0, 255]), 64, 48, 0, false));
   fellBack &&= engine.uploadedFrameCount === kept + 1 && copies.videoFrame === 1;
 }
 report({
@@ -251,17 +251,17 @@ const before = engine.videoFrameCopy;
 const worst = {};
 for (const [name, texel] of Object.entries(pictures)) {
   const rotation = name === "corner" ? 90 : 0;
-  engine.uploadPresentedVideoFrame("video", 0n, frame(texel), 64, 48, rotation, false);
+  await duringVideoImport(() => engine.uploadPresentedVideoFrame("video", 0n, frame(texel), 64, 48, rotation, false));
   const sent = await exported();
   const bitmap = await createImageBitmap(frame(texel), { premultiplyAlpha: "none", resizeWidth: 16, resizeHeight: 12 });
-  engine.uploadPresentedImageBitmap("video", 0n, bitmap, 64, 48, rotation, false);
+  await duringVideoImport(() => engine.uploadPresentedImageBitmap("video", 0n, bitmap, 64, 48, rotation, false));
   const drawn = await exported();
   worst[name] = Math.max(...sent.map((value, index) => Math.abs(value - drawn[index])));
 }
 const mode = engine.videoFrameCopy;
 const drawsBefore = draws;
 const handed = frame(pictures.half);
-await uploadPresentedFrame(engine, "video", 0n, handed, 64, 48, 0, false);
+await duringVideoImport(() => uploadPresentedFrame(engine, "video", 0n, handed, 64, 48, 0, false));
 const helperDraws = draws - drawsBefore;
 // Firefox refuses every VideoFrame; Chrome and Safari take them.
 const expected = ${webgl ? '["canvas"]' : rejectVideoFrame ? '["bitmap"]' : '["direct", "bitmap"]'};

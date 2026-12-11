@@ -2,7 +2,7 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 
-import { documentKind } from "./document-kind.js";
+import { documentKind } from "alpha2/diagnostics";
 import type { DiagnoseDocument } from "./index.js";
 import {
   Alpha2HostInstallError,
