@@ -189,9 +189,10 @@ const described = (error) => {
   return stack.includes(message) ? stack : stack ? message + "\\n" + stack : message;
 };
 // Losses during VideoFrame import (headless Chrome, SwiftShader) or refused copies (Windows WARP)
-// are the browser's; a loss before any import is the engine's.
+// are the browser's; a loss before any import is the engine's. Under slow SwiftShader contention,
+// the same import loss can cross half the watchdog and classify as GPU device hung.
 const importUnavailable = (error) =>
-  /external Instance reference no longer exists|device was lost|Device was destroyed|Failed to copy content from video element/i.test(String(error?.message ?? error));
+  /external Instance reference no longer exists|device was lost|Device was destroyed|GPU device hung|Failed to copy content from video element/i.test(String(error?.message ?? error));
 ${LUMA_AT}
 // A positive control: a canvas cleared to one colour without the engine and captured the same way.
 // A blank control skips the case (presentation-capture), and with a working control a blank
