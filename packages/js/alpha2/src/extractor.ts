@@ -82,6 +82,22 @@ export interface ExtractorDescriptor extends PluginDescriptor {
   readonly outputs: readonly DataOutputSpec[];
 }
 
+/** What a processor reads and emits; the same object `describe()` returns on every surface. */
+export interface ProcessorDescriptor extends PluginDescriptor {
+  readonly outputs: readonly (AudioOutputSpec | VideoMatteOutputSpec)[];
+}
+
+/** Input selection shared by extractor and processor runs. */
+export type PluginRunInput = ExtractRun["input"];
+
+/** One processor run: params, the input read, and optional output name subset. */
+export interface ProcessRun {
+  readonly params?: Readonly<Record<string, unknown>>;
+  readonly input: PluginRunInput;
+  /** Output names to collect; defaults to every output the descriptor declares. */
+  readonly outputs?: readonly string[];
+}
+
 /** One run: the descriptor's id and version, its params, the input read and the data set ids. */
 export interface ExtractRun {
   readonly extractor: string;
@@ -193,6 +209,54 @@ export interface Extractor {
    * ended. A plugin's extractor (`LoadedPlugin.extractor`) has it; an app's own has none.
    */
   madeByPlugin?(): MadeByPlugin;
+}
+
+/** Where a processor's derived media blocks and mask frames go. */
+export interface ProcessEmitter {
+  /** A planar `f32` audio block for an `audio` output. */
+  audioBlock(
+    output: string,
+    startSample: number,
+    frames: number,
+    rate: number,
+    channels: number,
+    samples: Float32Array,
+  ): void;
+  /** A full-range `luma8` mask frame for a `video_matte` output. */
+  maskFrame(
+    output: string,
+    time: number,
+    width: number,
+    height: number,
+    format: number,
+    data: Uint8Array,
+  ): void;
+}
+
+/** A client-side media processor. Every callback may return a promise; the host waits for it. */
+export interface Processor {
+  describe(): ProcessorDescriptor;
+  begin?(context: ExtractContext): void | Promise<void>;
+  pass?(pass: {
+    readonly pass: number;
+    readonly direction: "forward" | "backward";
+  }): void | Promise<void>;
+  video?(frame: ExtractFrame, out: ProcessEmitter): void | Promise<void>;
+  audio?(block: ExtractAudio, out: ProcessEmitter): void | Promise<void>;
+  end?(out: ProcessEmitter): void | Promise<void>;
+  /** The plugin build that ran, read once the run has ended. */
+  madeByPlugin?(): MadeByPlugin;
+}
+
+/** Progress of a processor run, mirroring {@link ExtractProgress} with phase `"process"`. */
+export interface ProcessProgress {
+  readonly phase: "process";
+  readonly stage: "begin" | "pass" | "end";
+  readonly pass: number;
+  readonly completed: number;
+  readonly total: number | null;
+  readonly covered: number;
+  readonly span: number;
 }
 
 /**

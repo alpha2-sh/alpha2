@@ -59,10 +59,14 @@ import type {
   DiagnoseRequest,
   ExportProgressCallback,
   ExportProjectRequest,
+  ExtractPlugin,
   ExtractRequest,
   HostCapabilities,
   NativeAudioExportResult,
   NativeExportResult,
+  ProcessPluginRequest,
+  ProcessPluginResult,
+  ProcessProgress,
   RendererMode,
   ReturnedStillFrame,
   StillRequest,
@@ -534,36 +538,7 @@ export class Alpha2NodeClient {
         );
       runs = { descriptor };
     } else {
-      if (!nonEmptyString(plugin?.manifest) || !nonEmptyString(plugin?.sha256))
-        invalidShape(
-          "request.plugin needs its manifest and the manifest's sha256",
-        );
-      const supplied = plugin.supplied ?? {};
-      if (
-        typeof supplied !== "object" ||
-        supplied === null ||
-        Array.isArray(supplied) ||
-        !Object.values(supplied).every(nonEmptyString)
-      )
-        invalidShape(
-          "request.plugin.supplied maps resource slots to file or directory paths",
-        );
-      runs = {
-        plugin: {
-          manifest: URL_SCHEME.test(plugin.manifest)
-            ? plugin.manifest
-            : absolutePath(plugin.manifest),
-          sha256: plugin.sha256,
-          allow_native: plugin.allowNative ?? false,
-          force_wasm: plugin.forceWasm ?? false,
-          supplied: Object.fromEntries(
-            Object.entries(supplied).map(([slot, path]) => [
-              slot,
-              absolutePath(path),
-            ]),
-          ),
-        },
-      };
+      runs = { plugin: pluginPayload(plugin) };
     }
     const onProgress = request.onProgress;
     const answer = await this.#request(
@@ -591,6 +566,70 @@ export class Alpha2NodeClient {
     return answer.result as ExtractResult;
   }
 
+  /**
+   * Runs the processor plugin `request.plugin` inside the host over `request.input`, writing each
+   * named derived-media output to its target path in `request.outputs`.
+   *
+   * Rejects with {@link Alpha2ProjectValidationError} or `INVALID_INPUT` for invalid inputs,
+   * `INVALID_EMIT` for invalid plugin media records, a `PLUGIN_*` code when the plugin fails to
+   * load or run, and {@link Alpha2AbortError} on `request.signal`.
+   */
+  async processPlugin(
+    request: ProcessPluginRequest,
+  ): Promise<ProcessPluginResult> {
+    const problems = projectProblems(request.project);
+    if (problems.length > 0) throw new Alpha2ProjectValidationError(problems);
+    if (
+      typeof request.input !== "object" ||
+      request.input === null ||
+      Array.isArray(request.input)
+    )
+      invalidShape("request.input must be an object");
+    validateRenderInputs(request, {
+      assetsRequired: false,
+      effectResources: request.input.from === "timeline",
+    });
+    const plugin = pluginPayload(request.plugin);
+    if (
+      request.params !== undefined &&
+      (typeof request.params !== "object" ||
+        request.params === null ||
+        Array.isArray(request.params))
+    )
+      invalidShape("request.params must be an object");
+    if (
+      typeof request.outputs !== "object" ||
+      request.outputs === null ||
+      Array.isArray(request.outputs)
+    )
+      invalidShape("request.outputs must map output names to file paths");
+    const entries = Object.entries(request.outputs);
+    if (entries.length === 0)
+      invalidShape("request.outputs must name at least one output path");
+    const outputs: Record<string, string> = {};
+    for (const [name, path] of entries) {
+      if (!nonEmptyString(name) || !nonEmptyString(path))
+        invalidShape("request.outputs must map non-empty names to file paths");
+      outputs[name] = absolutePath(path);
+    }
+    const answer = await this.#request(
+      "processPlugin",
+      {
+        ...renderInputsPayload(request),
+        plugin,
+        input: request.input,
+        params: request.params ?? {},
+        outputs,
+      },
+      { videoDecode: this.#videoDecode, renderer: this.#renderer },
+      request.signal,
+      undefined,
+      undefined,
+      request.onProgress,
+    );
+    return answer.result as ProcessPluginResult;
+  }
+
   async #request(
     operation:
       | "capabilities"
@@ -600,12 +639,14 @@ export class Alpha2NodeClient {
       | "compose"
       | "edit"
       | "diagnose"
-      | "extract",
+      | "extract"
+      | "processPlugin",
     payload: Readonly<Record<string, unknown>>,
     modes: HostModes,
     signal?: AbortSignal,
     onProgress?: ExportProgressCallback,
     extraction?: Extraction,
+    onProcessProgress?: (progress: ProcessProgress) => void | Promise<void>,
   ): Promise<HostAnswer> {
     if (signal?.aborted) throw new Alpha2AbortError();
     const requestId = `node-${process.pid}-${Date.now()}-${nextRequestSequence++}`;
@@ -633,8 +674,40 @@ export class Alpha2NodeClient {
       signal,
       onProgress,
       extraction,
+      onProcessProgress,
     );
   }
+}
+
+function pluginPayload(
+  plugin: ExtractPlugin | undefined,
+): Readonly<Record<string, unknown>> {
+  if (!nonEmptyString(plugin?.manifest) || !nonEmptyString(plugin?.sha256))
+    invalidShape("request.plugin needs its manifest and the manifest's sha256");
+  const supplied = plugin.supplied ?? {};
+  if (
+    typeof supplied !== "object" ||
+    supplied === null ||
+    Array.isArray(supplied) ||
+    !Object.values(supplied).every(nonEmptyString)
+  )
+    invalidShape(
+      "request.plugin.supplied maps resource slots to file or directory paths",
+    );
+  return {
+    manifest: URL_SCHEME.test(plugin.manifest)
+      ? plugin.manifest
+      : absolutePath(plugin.manifest),
+    sha256: plugin.sha256,
+    allow_native: plugin.allowNative ?? false,
+    force_wasm: plugin.forceWasm ?? false,
+    supplied: Object.fromEntries(
+      Object.entries(supplied).map(([slot, path]) => [
+        slot,
+        absolutePath(path),
+      ]),
+    ),
+  };
 }
 
 /** Puts each returned PNG on its frame in place of the host's attachment index. */

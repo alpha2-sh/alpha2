@@ -53,6 +53,7 @@ from .client import (
     QUALITY_LEVELS,
     ExportProgress,
     HostClient,
+    ProcessProgress,
     Stem,
     capabilities,
     conform,
@@ -85,13 +86,17 @@ from .install import (
     install_openh264,
 )
 from .measure import LayoutBounds, NodeBounds, TextBounds, TextMeasurer
-from .protocol import PROTOCOL_VERSION
+from .protocol import PROTOCOL_VERSION, ProgressPhase
 from .results import (
     AdapterCandidate,
     AdapterChoice,
     AudioExportResult,
     ExportedStem,
     ExportResult,
+    ProcessMadeBy,
+    ProcessMadeByPlugin,
+    ProcessOutputResult,
+    ProcessPluginResult,
     PublishReport,
     StillResult,
     VideoEncoderFallback,
@@ -141,6 +146,12 @@ __all__ = [
     "LayoutBounds",
     "NodeBounds",
     "OpenH264InstallResult",
+    "ProcessMadeBy",
+    "ProcessMadeByPlugin",
+    "ProcessOutputResult",
+    "ProcessPluginResult",
+    "ProcessProgress",
+    "ProgressPhase",
     "ProjectBuilder",
     "PublishReport",
     "Stem",

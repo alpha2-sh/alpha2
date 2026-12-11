@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import json
 import re
-from typing import Any
+from typing import Any, Literal
 
 __all__ = [
     "HOST_STATES",
     "PROTOCOL_VERSION",
     "UNREAD_REQUEST_ID",
+    "ProgressPhase",
     "create_cancel",
     "create_request",
     "create_status",
@@ -19,6 +20,8 @@ __all__ = [
     "parse_host_message",
     "windows_policy_blocked",
 ]
+
+ProgressPhase = Literal["frames", "samples", "finalizing", "extract", "process"]
 
 PROTOCOL_VERSION = 2
 
@@ -105,15 +108,17 @@ def parse_host_message(header: str) -> dict[str, Any]:
         return value
     if kind == "progress":
         extract = value.get("phase") == "extract"
+        process = value.get("phase") == "process"
+        staged = extract or process
         total = value.get("total")
         if (
             not isinstance(value.get("requestId"), str)
             or not _safe_count(value.get("completed"))
-            or not (_safe_count(total) or (extract and total is None))
+            or not (_safe_count(total) or (staged and total is None))
             or (total is not None and value["completed"] > total)
             or (
                 "phase" in value
-                and value["phase"] not in ("frames", "samples", "finalizing", "extract")
+                and value["phase"] not in ("frames", "samples", "finalizing", "extract", "process")
             )
             or (
                 extract
@@ -123,6 +128,20 @@ def parse_host_message(header: str) -> dict[str, Any]:
                     and _safe_count(value.get("covered"))
                     and _safe_count(value.get("span"))
                     and value["covered"] <= value["span"]
+                )
+            )
+            or (
+                process
+                and not (
+                    ("stage" not in value or value.get("stage") in ("begin", "pass", "end"))
+                    and ("pass" not in value or _safe_count(value.get("pass")))
+                    and ("covered" not in value or _safe_count(value.get("covered")))
+                    and ("span" not in value or _safe_count(value.get("span")))
+                    and (
+                        "covered" not in value
+                        or "span" not in value
+                        or value["covered"] <= value["span"]
+                    )
                 )
             )
         ):

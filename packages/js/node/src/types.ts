@@ -1329,7 +1329,7 @@ export interface ExtractRequest {
   readonly onProgress?: (progress: ExtractProgress) => void | Promise<void>;
 }
 
-/** A plugin for {@link Alpha2NodeClient.extract}, by manifest. */
+/** A plugin for {@link Alpha2NodeClient.extract} or {@link Alpha2NodeClient.processPlugin}. */
 export interface ExtractPlugin {
   /** An `https:` URL, a `file:` URL or a path on the host's file system. */
   readonly manifest: string;
@@ -1345,6 +1345,75 @@ export interface ExtractPlugin {
    * `plugins.resourceRoot`.
    */
   readonly supplied?: Readonly<Record<string, string>>;
+}
+
+/** Progress report of a `processPlugin` run. */
+export interface ProcessProgress {
+  readonly phase: "process";
+  readonly stage?: "begin" | "pass" | "end";
+  readonly pass?: number;
+  readonly completed: number;
+  readonly total: number | null;
+  readonly covered?: number;
+  readonly span?: number;
+}
+
+/** One derived media file produced by {@link Alpha2NodeClient.processPlugin}. */
+export interface ProcessOutputResult {
+  readonly kind: "audio" | "video_matte";
+  readonly path: string;
+  readonly sha256: string;
+  readonly bytes: number;
+  readonly frames: number;
+  readonly sampleRate?: number;
+  readonly channels?: number;
+  readonly width?: number;
+  readonly height?: number;
+}
+
+/** Provenance returned by {@link Alpha2NodeClient.processPlugin}. */
+export interface ProcessMadeBy {
+  readonly processor: string;
+  readonly version: number;
+  readonly params: Readonly<Record<string, unknown>>;
+  readonly input: Readonly<Record<string, unknown>>;
+  readonly plugin: {
+    readonly version: string;
+    readonly manifestSha256: string;
+    readonly artifactSha256: string;
+    readonly supplied: readonly unknown[];
+  };
+}
+
+/** Result of {@link Alpha2NodeClient.processPlugin}. */
+export interface ProcessPluginResult {
+  readonly outputs: Readonly<Record<string, ProcessOutputResult>>;
+  readonly madeBy: ProcessMadeBy;
+  readonly timings?: Readonly<Record<string, number>>;
+}
+
+/** A `processPlugin` request for {@link Alpha2NodeClient.processPlugin}. */
+export interface ProcessPluginRequest {
+  readonly project: Project;
+  /** Source id to media path. */
+  readonly assets?: Readonly<Record<string, string>>;
+  readonly proxies?: Readonly<Record<string, readonly ProxyFile[]>>;
+  readonly frames?: ExportProjectRequest["frames"];
+  readonly resources?: ExportProjectRequest["resources"];
+  /** Read proxies (where fresh) instead of originals. */
+  readonly media?: "original" | "proxies";
+  readonly remoteContentHash?: RemoteContentHash;
+  readonly effectAssets?: ExportProjectRequest["effectAssets"];
+  /** Fonts for timeline input that draws text. */
+  readonly fonts?: readonly string[];
+  readonly effects?: ExportProjectRequest["effects"];
+  readonly plugin: ExtractPlugin;
+  readonly input: ExtractRun["input"];
+  readonly params?: Readonly<Record<string, unknown>>;
+  /** Output name to target file path on the host filesystem. */
+  readonly outputs: Readonly<Record<string, string>>;
+  readonly signal?: AbortSignal;
+  readonly onProgress?: (progress: ProcessProgress) => void | Promise<void>;
 }
 
 /** The document kinds {@link Alpha2NodeClient.diagnose} reads. */

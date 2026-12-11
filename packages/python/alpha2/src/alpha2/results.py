@@ -273,3 +273,44 @@ class StillResult(TypedDict):
     decodeDiagnostics: list[Any]
     unmatchedFontFamilies: list[str]
     """As :attr:`ExportResult.unmatchedFontFamilies`."""
+
+
+class ProcessOutputResult(TypedDict):
+    """One derived media file produced by :meth:`alpha2.HostClient.process_plugin`."""
+
+    kind: Literal["audio", "video_matte"]
+    path: str
+    sha256: str
+    bytes: int
+    frames: int
+    sampleRate: NotRequired[int]
+    channels: NotRequired[int]
+    width: NotRequired[int]
+    height: NotRequired[int]
+
+
+class ProcessMadeByPlugin(TypedDict):
+    """Plugin build provenance for a ``processPlugin`` run."""
+
+    version: str
+    manifestSha256: str
+    artifactSha256: str
+    supplied: list[Any]
+
+
+class ProcessMadeBy(TypedDict):
+    """Provenance returned by :meth:`alpha2.HostClient.process_plugin`."""
+
+    processor: str
+    version: int
+    params: dict[str, Any]
+    input: dict[str, Any]
+    plugin: ProcessMadeByPlugin
+
+
+class ProcessPluginResult(TypedDict):
+    """The result of :meth:`alpha2.HostClient.process_plugin`."""
+
+    outputs: dict[str, ProcessOutputResult]
+    madeBy: ProcessMadeBy
+    timings: NotRequired[dict[str, float]]

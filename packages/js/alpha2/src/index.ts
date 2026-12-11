@@ -19,6 +19,7 @@ export * from "./loudness.js";
 export * from "./media.js";
 export * from "./paint.js";
 export * from "./player.js";
+export * from "./process-media.js";
 export * from "./project.js";
 export * from "./rate-control.js";
 export * from "./renderer-choice.js";
@@ -27,4 +28,24 @@ export * from "./text.js";
 export * from "./waveform.js";
 export * from "./worker.js";
 export type * from "./capabilities.js";
+export type {
+  AudioOutputSpec,
+  PluginRunInput,
+  ProcessEmitter,
+  Processor,
+  ProcessorDescriptor,
+  ProcessProgress,
+  ProcessRun,
+  VideoMatteOutputSpec,
+} from "./extractor.js";
+export type {
+  BrowserProcessMadeBy,
+  BrowserProcessOutput,
+  MatteCodecCandidate,
+  MatteVideoFrame,
+  MatteVideoResult,
+  MatteVideoWriterOptions,
+  ProcessResult,
+  RunProcessorRequest,
+} from "./process.js";
 export * from "./diagnostics.js";

@@ -37,7 +37,7 @@ from .errors import (
     Alpha2ProjectValidationError,
     ExportPhase,
 )
-from .extract import ExtractProgress, schema_problem, take_step
+from .extract import ExtractProgress, ProcessProgress, schema_problem, take_step
 from .install import (
     cached_host_binary,
     host_cache_directory,
@@ -55,7 +55,7 @@ from .protocol import (
     ntstatus_name,
     windows_policy_blocked,
 )
-from .results import AudioExportResult, ExportResult, StillResult
+from .results import AudioExportResult, ExportResult, ProcessPluginResult, StillResult
 
 if TYPE_CHECKING:
     from .compose import Compiled
@@ -67,6 +67,7 @@ __all__ = [
     "HostClient",
     "LoudnessTarget",
     "MemoryBudget",
+    "ProcessProgress",
     "ProxyFile",
     "RemoteContentHash",
     "RenderCacheOptions",
@@ -1490,29 +1491,7 @@ class HostClient:
                 raise _invalid(f"invalid params: {problem}")
             runs = {"descriptor": descriptor}
         else:
-            assert plugin is not None
-            manifest, sha256 = plugin.get("manifest"), plugin.get("sha256")
-            if not isinstance(manifest, str) or not manifest or not isinstance(sha256, str):
-                raise _invalid("plugin needs its manifest and the manifest's sha256")
-            supplied = plugin.get("supplied", {})
-            if not isinstance(supplied, Mapping) or not all(
-                isinstance(slot, str)
-                and isinstance(path, (str, os.PathLike))
-                and os.fspath(path) != ""
-                for slot, path in supplied.items()
-            ):
-                raise _invalid("plugin.supplied maps resource slots to file or directory paths")
-            runs = {
-                "plugin": {
-                    "manifest": manifest if _URL_SCHEME.match(manifest) else _absolute(manifest),
-                    "sha256": sha256,
-                    "allow_native": bool(plugin.get("allow_native", False)),
-                    "force_wasm": bool(plugin.get("force_wasm", False)),
-                    "supplied": {
-                        slot: _absolute(os.fspath(path)) for slot, path in supplied.items()
-                    },
-                }
-            }
+            runs = {"plugin": _plugin_payload(plugin)}
         read = request.get("input")
         from_timeline = isinstance(read, Mapping) and read.get("from") == "timeline"
         inputs = _request_inputs(
@@ -1536,6 +1515,83 @@ class HostClient:
             cancel,
             None,
             _Extraction(extractor, on_progress),
+        )
+
+    def process_plugin(
+        self,
+        project: Mapping[str, Any],
+        plugin: ExtractPlugin,
+        input: Mapping[str, Any],
+        outputs: Mapping[str, PathLike],
+        *,
+        params: Mapping[str, Any] | None = None,
+        assets: Mapping[str, PathLike] | None = None,
+        proxies: Mapping[str, Sequence[ProxyFile]] | None = None,
+        frames: Mapping[str, Sequence[PathLike | None]] | None = None,
+        resources: Mapping[str, Mapping[str, PathLike]] | None = None,
+        media: Literal["original", "proxies"] = "original",
+        remote_content_hash: RemoteContentHash | None = None,
+        effect_assets: Mapping[str, PathLike] | None = None,
+        fonts: Sequence[PathLike] | None = None,
+        effects: Sequence[Mapping[str, Any]] | None = None,
+        on_progress: Callable[[ProcessProgress], object] | None = None,
+        cancel: threading.Event | None = None,
+    ) -> ProcessPluginResult:
+        """Run a processor ``plugin`` inside the host, writing derived media files to ``outputs``.
+
+        - Returns ``{"outputs", "madeBy"}`` with per-output file metadata and plugin provenance.
+        - Render inputs (``frames``, ``resources``, ``effect_assets``, ``fonts``, ``effects``)
+          match :meth:`extract` and apply to timeline inputs only.
+        - Raises :class:`~alpha2.Alpha2HostError` or :class:`~alpha2.Alpha2AbortError` on
+          ``cancel``.
+        """
+        problems = _project_problems(project)
+        if problems:
+            raise Alpha2ProjectValidationError(problems)
+        if not isinstance(input, Mapping):
+            raise _invalid("input must be a mapping")
+        if params is not None and not isinstance(params, Mapping):
+            raise _invalid("params must be a mapping")
+        if not isinstance(outputs, Mapping) or len(outputs) == 0:
+            raise _invalid("outputs must map at least one output name to a file path")
+        resolved_outputs: dict[str, str] = {}
+        for name, path in outputs.items():
+            if not isinstance(name, str) or not name or not isinstance(path, (str, os.PathLike)):
+                raise _invalid("outputs must map non-empty names to file paths")
+            text_path = os.fspath(path)
+            if not text_path:
+                raise _invalid("outputs must map non-empty names to file paths")
+            resolved_outputs[name] = _absolute(text_path)
+        plugin_data = _plugin_payload(plugin)
+        from_timeline = input.get("from") == "timeline"
+        inputs = _request_inputs(
+            project,
+            assets,
+            proxies,
+            frames,
+            resources,
+            media,
+            effect_assets,
+            fonts,
+            effects,
+            remote_content_hash=remote_content_hash,
+            effect_resources=from_timeline,
+        )
+        payload = {
+            **inputs,
+            "plugin": plugin_data,
+            "input": dict(input),
+            "params": dict(params) if params is not None else {},
+            "outputs": resolved_outputs,
+        }
+        return self._pool.request(  # type: ignore[no-any-return]
+            "processPlugin",
+            payload,
+            _HostModes(self.video_decode, self.renderer, self.host_start_timeout),
+            cancel,
+            None,
+            None,
+            on_progress,
         )
 
     def close(self) -> None:
@@ -2076,9 +2132,16 @@ class _Pool:
         cancel: threading.Event | None,
         on_progress: ProgressCallback | None,
         extraction: _Extraction | None = None,
+        on_process_progress: Callable[[ProcessProgress], object] | None = None,
     ) -> Any:
         return self.request_with_attachments(
-            operation, payload, modes, cancel, on_progress, extraction
+            operation,
+            payload,
+            modes,
+            cancel,
+            on_progress,
+            extraction,
+            on_process_progress,
         )[0]
 
     def request_with_attachments(
@@ -2089,6 +2152,7 @@ class _Pool:
         cancel: threading.Event | None,
         on_progress: ProgressCallback | None,
         extraction: _Extraction | None = None,
+        on_process_progress: Callable[[ProcessProgress], object] | None = None,
     ) -> tuple[Any, list[dict[str, Any]]]:
         if cancel is not None and cancel.is_set():
             raise Alpha2AbortError()
@@ -2121,6 +2185,7 @@ class _Pool:
                         cancel,
                         on_progress,
                         extraction,
+                        on_process_progress,
                     )
             except _Unsent as unsent:
                 if resends >= _MAX_RESENDS:
@@ -2142,6 +2207,7 @@ class _Pool:
         cancel: threading.Event | None,
         on_progress: ProgressCallback | None,
         extraction: _Extraction | None = None,
+        on_process_progress: Callable[[ProcessProgress], object] | None = None,
     ) -> tuple[Any, list[dict[str, Any]]]:
         binary = self.binary
         last_phase: str | None = None
@@ -2314,6 +2380,32 @@ class _Pool:
                             cancelled = True
                             break
                     continue
+                if message.get("type") == "progress" and message.get("phase") == "process":
+                    if message["requestId"] != request_id:
+                        continue
+                    if on_process_progress is not None:
+                        try:
+                            on_process_progress(
+                                ProcessProgress(
+                                    completed=message["completed"],
+                                    total=message["total"],
+                                    stage=message.get("stage"),
+                                    pass_index=message.get("pass"),
+                                    covered=message.get("covered"),
+                                    span=message.get("span"),
+                                )
+                            )
+                        except Exception as cause:  # noqa: BLE001 - reported as the request's failure
+                            error = Alpha2HostError(
+                                "PROGRESS_CALLBACK_FAILED",
+                                "on_progress callback raised",
+                                phase=phase_now(),
+                            )
+                            error.__cause__ = cause
+                            outcome = (False, error)
+                            cancelled = True
+                            break
+                    continue
                 if message.get("type") == "progress":
                     if message["requestId"] != request_id:
                         continue
@@ -2436,6 +2528,27 @@ class _Pool:
             if "ok" in value and value["requestId"] in (request_id, UNREAD_REQUEST_ID):
                 return
         self._end(host)
+
+
+def _plugin_payload(plugin: ExtractPlugin | None) -> dict[str, Any]:
+    if not isinstance(plugin, Mapping):
+        raise _invalid("plugin needs its manifest and the manifest's sha256")
+    manifest, sha256 = plugin.get("manifest"), plugin.get("sha256")
+    if not isinstance(manifest, str) or not manifest or not isinstance(sha256, str) or not sha256:
+        raise _invalid("plugin needs its manifest and the manifest's sha256")
+    supplied = plugin.get("supplied", {})
+    if not isinstance(supplied, Mapping) or not all(
+        isinstance(slot, str) and isinstance(path, (str, os.PathLike)) and os.fspath(path) != ""
+        for slot, path in supplied.items()
+    ):
+        raise _invalid("plugin.supplied maps resource slots to file or directory paths")
+    return {
+        "manifest": manifest if _URL_SCHEME.match(manifest) else _absolute(manifest),
+        "sha256": sha256,
+        "allow_native": bool(plugin.get("allow_native", False)),
+        "force_wasm": bool(plugin.get("force_wasm", False)),
+        "supplied": {slot: _absolute(os.fspath(path)) for slot, path in supplied.items()},
+    }
 
 
 @dataclass(frozen=True)

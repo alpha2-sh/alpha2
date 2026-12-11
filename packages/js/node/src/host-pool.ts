@@ -40,6 +40,7 @@ import {
 import { quarantineRefusal } from "./quarantine.js";
 import type {
   ExportProgressCallback,
+  ProcessProgress,
   RendererMode,
   VideoDecodeMode,
 } from "./types.js";
@@ -182,10 +183,18 @@ export class HostPool {
     signal?: AbortSignal,
     onProgress?: ExportProgressCallback,
     extraction?: Extraction,
+    onProcessProgress?: (progress: ProcessProgress) => void | Promise<void>,
   ): Promise<HostAnswer> {
     for (let resends = 0; ;) {
       const outcome = await this.#acquire(modes, signal, (host) =>
-        host.run(frame, requestId, signal, onProgress, extraction),
+        host.run(
+          frame,
+          requestId,
+          signal,
+          onProgress,
+          extraction,
+          onProcessProgress,
+        ),
       );
       if (outcome.kind === "result") return outcome.answer;
       if (outcome.error !== undefined) {
@@ -408,6 +417,7 @@ class Host {
     signal: AbortSignal | undefined,
     onProgress: ExportProgressCallback | undefined,
     extraction?: Extraction,
+    onProcessProgress?: (progress: ProcessProgress) => void | Promise<void>,
   ): Promise<RunOutcome> {
     const wire = this.#wire;
     if (this.#retired || wire === undefined) {
@@ -547,6 +557,35 @@ class Host {
                   total: message.total,
                   covered: message.covered ?? 0,
                   span: message.span ?? 0,
+                }),
+              );
+            } catch (cause) {
+              callbackFailed(
+                new Alpha2HostError(
+                  "PROGRESS_CALLBACK_FAILED",
+                  "onProgress callback threw",
+                  { cause, phase: phase() },
+                ),
+              );
+            }
+            return;
+          }
+          if (message.phase === "process") {
+            if (onProcessProgress === undefined) return;
+            try {
+              track(
+                onProcessProgress({
+                  phase: "process",
+                  ...(message.stage === undefined
+                    ? {}
+                    : { stage: message.stage }),
+                  ...(message.pass === undefined ? {} : { pass: message.pass }),
+                  completed: message.completed,
+                  total: message.total,
+                  ...(message.covered === undefined
+                    ? {}
+                    : { covered: message.covered }),
+                  ...(message.span === undefined ? {} : { span: message.span }),
                 }),
               );
             } catch (cause) {
