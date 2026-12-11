@@ -85,7 +85,7 @@ if (encode.h264.status !== "available") console.warn(encode.h264.reason, encode.
 - `renderer` (`auto`, `gpu`, `cpu`; falls back to `ALPHA2_RENDERER`, then `auto`):
   - `auto`: hardware GPU if available, otherwise CPU (never software GPU adapters).
   - `gpu`: hardware GPU, or a software adapter pinned via `ALPHA2_GPU_ADAPTER`; otherwise fails with `GPU_INIT_FAILED`.
-  - `cpu`: CPU renderer without opening a graphics driver (runtime WGSL effects fail with `EFFECT_ERROR`).
+  - `cpu`: renders on the CPU without opening a graphics driver (runtime WGSL effects fail with `EFFECT_ERROR`; for native plugins, also set `plugins.gpu: "off"` to disable plugin GPU access).
 - Results and capabilities report `renderer`, `rendererReason`, `softwareAdapter`, and `rendererThreads` (on CPU).
 
 ## Extract data

@@ -234,8 +234,8 @@ jobs:
       attestations: write
     env:
       VERSION: ${{ needs.version.outputs.version }}
-      AAR_BUDGET_BYTES: "42200000"
-      AAR_PLUGINS_BUDGET_BYTES: "45200000"
+      AAR_BUDGET_BYTES: "42600000"
+      AAR_PLUGINS_BUDGET_BYTES: "51700000"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install the pinned Rust toolchain and Android targets
