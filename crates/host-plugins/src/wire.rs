@@ -27,7 +27,7 @@ pub const MAX_HOST_FRAME_BYTES: usize =
 
 /// Tags of frames a host writes.
 pub mod host {
-    /// JSON [`super::Load`].
+    /// JSON load payload.
     pub const LOAD: u8 = 1;
     /// Empty.
     pub const DESCRIBE: u8 = 2;
@@ -91,7 +91,7 @@ pub mod child {
 pub struct Hello {
     /// [`WIRE_VERSION`].
     pub wire: u32,
-    /// The version of the `alpha2-host-core` the worker was built with.
+    /// The version of `alpha2-host-plugins` the worker was built with.
     pub host_core: String,
 }
 

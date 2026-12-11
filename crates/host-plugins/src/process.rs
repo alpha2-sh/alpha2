@@ -790,8 +790,8 @@ impl ProcessTransport {
                     worker.shared.lock().kill(Killed::Wire);
                 }
                 Err(failed(format!(
-                    "the plugin worker is another build (wire {}, alpha2-host-core {}); this \
-                     host speaks wire {} as alpha2-host-core {}",
+                    "the plugin worker is another build (wire {}, alpha2-host-plugins {}); this \
+                     host speaks wire {} as alpha2-host-plugins {}",
                     hello.wire,
                     hello.host_core,
                     wire::WIRE_VERSION,
