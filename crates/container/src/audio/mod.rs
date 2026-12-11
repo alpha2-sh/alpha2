@@ -25,6 +25,8 @@ mod wav_write;
 pub use wav_write::{WavWriter, wave_channel_layout};
 
 #[cfg(test)]
+mod layout_tests;
+#[cfg(test)]
 mod tests;
 
 /// The id of the one track of an audio-only file.
