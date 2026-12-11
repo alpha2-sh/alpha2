@@ -1,9 +1,4 @@
-import {
-  MAX_SAMPLE_RATE,
-  MIN_SAMPLE_RATE,
-} from "./generated/project-schema.js";
 import { PluginError } from "./plugin-manifest.js";
-import { DEFAULT_MAX_AUDIO_CHANNELS } from "./plugins.js";
 import { Sha256 } from "./sha256.js";
 
 const WAV_HEADER_BYTES = 44;
@@ -27,10 +22,10 @@ export interface AudioWavBlock {
 
 /** Configuration for {@link AudioWavWriter}. */
 export interface AudioWavWriterOptions {
-  /** Expected sample rate in Hz; blocks with another rate are refused. */
-  readonly sampleRate?: number;
-  /** Expected channel count; blocks with another count are refused. */
-  readonly channels?: number;
+  /** First sample index of the WAV output; leading gaps before the first block are zero-filled. */
+  readonly originSample?: number;
+  /** Maximum total frames in the WAV output, bounding in-memory silence and sample storage. */
+  readonly maxFrames?: number;
   /** Maximum total WAV size in bytes, at most 4 GiB (`0xffff_ffff`). */
   readonly maxBytes?: number;
 }
@@ -74,11 +69,12 @@ function wavHeader(
 }
 
 /**
- * Accumulates planar `f32` audio blocks into a 32-bit IEEE float RIFF WAVE `Blob`, enforcing
- * monotonic non-overlapping `startSample`, constant rate and channels, finite samples, and the
+ * Accumulates validated planar `f32` audio blocks into a 32-bit IEEE float RIFF WAVE `Blob`,
+ * padding leading and interior gaps with silence from `originSample` within `maxFrames` and the
  * 4 GiB RIFF cap.
  */
 export class AudioWavWriter {
+  readonly #maxFrames: number | undefined;
   readonly #maxBytes: number;
   readonly #chunks: Uint8Array<ArrayBuffer>[] = [];
   #sampleRate: number | undefined;
@@ -99,83 +95,43 @@ export class AudioWavWriter {
         `maxBytes must be an integer from ${WAV_HEADER_BYTES} to ${RIFF_MAX_BYTES}`,
       );
     this.#maxBytes = maxBytes;
-    if (options.sampleRate !== undefined) {
+    if (options.originSample !== undefined) {
       if (
-        !Number.isSafeInteger(options.sampleRate) ||
-        options.sampleRate < MIN_SAMPLE_RATE ||
-        options.sampleRate > MAX_SAMPLE_RATE
+        !Number.isSafeInteger(options.originSample) ||
+        options.originSample < 0
       )
-        throw new RangeError("sampleRate out of range");
-      this.#sampleRate = options.sampleRate;
+        throw new RangeError("originSample must be a non-negative integer");
+      this.#nextSample = options.originSample;
     }
-    if (options.channels !== undefined) {
-      if (
-        !Number.isSafeInteger(options.channels) ||
-        options.channels < 1 ||
-        options.channels > DEFAULT_MAX_AUDIO_CHANNELS
-      )
-        throw new RangeError("channels out of range");
-      this.#channels = options.channels;
+    if (options.maxFrames !== undefined) {
+      if (!Number.isSafeInteger(options.maxFrames) || options.maxFrames < 0)
+        throw new RangeError("maxFrames must be a non-negative integer");
+      this.#maxFrames = options.maxFrames;
     }
   }
 
-  /** Appends one planar `f32` block, throwing {@link PluginError} on invalid emits or cap overflow. */
+  /** Appends one planar `f32` block, throwing {@link PluginError} on cap overflow or closed state. */
   writeBlock(block: AudioWavBlock): void {
     if (this.#finished)
       throw new PluginError("INVALID_EMIT", "audio writer is already finished");
     const { startSample, frames, rate, channels, samples } = block;
-    if (!Number.isSafeInteger(startSample) || startSample < 0)
-      throw new PluginError(
-        "INVALID_EMIT",
-        "audio block startSample must be a non-negative integer",
-      );
-    if (!Number.isSafeInteger(frames) || frames < 0)
-      throw new PluginError(
-        "INVALID_EMIT",
-        "audio block frames must be a non-negative integer",
-      );
-    if (
-      !Number.isSafeInteger(rate) ||
-      rate < MIN_SAMPLE_RATE ||
-      rate > MAX_SAMPLE_RATE
-    )
-      throw new PluginError(
-        "INVALID_EMIT",
-        `audio block rate ${rate} is invalid`,
-      );
-    if (
-      !Number.isSafeInteger(channels) ||
-      channels < 1 ||
-      channels > DEFAULT_MAX_AUDIO_CHANNELS
-    )
-      throw new PluginError(
-        "INVALID_EMIT",
-        `audio block channels ${channels} is invalid`,
-      );
-    if (samples.length !== frames * channels)
-      throw new PluginError(
-        "INVALID_EMIT",
-        `audio block sample count ${samples.length} does not equal ${frames} * ${channels}`,
-      );
-    if (this.#sampleRate === undefined) this.#sampleRate = rate;
-    else if (this.#sampleRate !== rate)
-      throw new PluginError(
-        "INVALID_EMIT",
-        `audio block rate ${rate} differs from expected ${this.#sampleRate}`,
-      );
-    if (this.#channels === undefined) this.#channels = channels;
-    else if (this.#channels !== channels)
-      throw new PluginError(
-        "INVALID_EMIT",
-        `audio block channels ${channels} differs from expected ${this.#channels}`,
-      );
-    if (this.#nextSample === undefined) this.#nextSample = startSample;
-    else if (startSample < this.#nextSample)
+    this.#sampleRate ??= rate;
+    this.#channels ??= channels;
+    this.#nextSample ??= startSample;
+    const gap = startSample - this.#nextSample;
+    if (gap < 0)
       throw new PluginError(
         "INVALID_EMIT",
         `audio block startSample ${startSample} overlaps previous end ${this.#nextSample}`,
       );
-    const gap = startSample - this.#nextSample;
+    if (
+      this.#maxFrames !== undefined &&
+      this.#frames + gap + frames > this.#maxFrames
+    )
+      throw new PluginError(
+        "RESOURCE_LIMIT",
+        `audio WAV output exceeds the ${this.#maxFrames}-frame limit`,
+      );
     const gapBytes = gap * channels * 4;
     const blockBytes = frames * channels * 4;
     if (
@@ -186,12 +142,6 @@ export class AudioWavWriter {
         "RESOURCE_LIMIT",
         `audio WAV output exceeds the ${this.#maxBytes}-byte limit`,
       );
-    for (let index = 0; index < samples.length; index += 1)
-      if (!Number.isFinite(samples[index]))
-        throw new PluginError(
-          "INVALID_EMIT",
-          `audio block sample ${index} is not finite`,
-        );
     if (gapBytes > 0) {
       this.#chunks.push(new Uint8Array(gapBytes));
       this.#dataBytes += gapBytes;
@@ -218,9 +168,13 @@ export class AudioWavWriter {
   finish(): AudioWavResult {
     if (this.#finished)
       throw new PluginError("INVALID_EMIT", "audio writer is already finished");
-    if (this.#sampleRate === undefined || this.#channels === undefined)
+    if (
+      this.#sampleRate === undefined ||
+      this.#channels === undefined ||
+      this.#frames === 0
+    )
       throw new PluginError(
-        "INVALID_EMIT",
+        "EXTRACTOR_FAILED",
         "audio processor emitted no audio blocks",
       );
     this.#finished = true;

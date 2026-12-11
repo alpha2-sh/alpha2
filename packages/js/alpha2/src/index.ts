@@ -42,11 +42,14 @@ export type {
 export type {
   BrowserProcessMadeBy,
   BrowserProcessOutput,
+  MatteCodec,
   MatteCodecCandidate,
   MatteVideoFrame,
   MatteVideoResult,
   MatteVideoWriterOptions,
+  ProcessBinding,
   ProcessResult,
   RunProcessorRequest,
+  WasmProcessSession,
 } from "./process.js";
 export * from "./diagnostics.js";

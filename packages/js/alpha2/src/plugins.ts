@@ -1144,10 +1144,17 @@ export interface PluginParts {
   readonly memoryBytes: number;
 }
 
+interface InFlightLazyResource {
+  readonly controller: AbortController;
+  readonly promise: Promise<Uint8Array<ArrayBuffer>>;
+  waiters: number;
+  readonly progressListeners: Set<(progress: PluginLoadProgress) => void>;
+}
+
 interface LazyFetchState {
   readonly fetch?: typeof fetch;
   readonly onProgress?: (progress: PluginLoadProgress) => void;
-  readonly inFlight: Map<string, Promise<Uint8Array<ArrayBuffer>>>;
+  readonly inFlight: Map<string, InFlightLazyResource>;
 }
 
 const partsOf = new WeakMap<LoadedPlugin, PluginParts>();
@@ -1209,6 +1216,16 @@ function stateFor(
   return state;
 }
 
+function abortReasonOf(signal: AbortSignal): Error {
+  if (signal.reason instanceof Error) return signal.reason;
+  return new DOMException(
+    signal.reason === undefined
+      ? "The operation was aborted."
+      : String(signal.reason),
+    "AbortError",
+  );
+}
+
 async function ensureLazyResources(
   parts: PluginParts,
   params: Readonly<Record<string, unknown>>,
@@ -1224,29 +1241,86 @@ async function ensureLazyResources(
   const fetcher =
     options.fetch ?? state.fetch ?? globalThis.fetch.bind(globalThis);
   const onProgress = options.onProgress ?? state.onProgress;
-  const fetchOptions: LoadPluginOptions = {
-    ...(options.signal === undefined ? {} : { signal: options.signal }),
-    ...(onProgress === undefined ? {} : { onProgress }),
-  };
   const base = new URL(parts.manifestBaseUrl);
   for (const resource of matched) {
     if (parts.resources.has(resource.name)) continue;
-    let pending = state.inFlight.get(resource.name);
-    if (pending === undefined) {
-      pending = verified(fetcher, base, resource, fetchOptions).then(
+    if (options.signal?.aborted === true) throw abortReasonOf(options.signal);
+    let entry = state.inFlight.get(resource.name);
+    if (entry === undefined) {
+      const controller = new AbortController();
+      const progressListeners = new Set<
+        (progress: PluginLoadProgress) => void
+      >();
+      const emitProgress = (progress: PluginLoadProgress): void => {
+        for (const listener of progressListeners) listener(progress);
+      };
+      const created: InFlightLazyResource = {
+        controller,
+        waiters: 0,
+        progressListeners,
+        promise: verified(fetcher, base, resource, {
+          signal: controller.signal,
+          onProgress: emitProgress,
+        }).then(
+          (bytes) => {
+            parts.resources.set(resource.name, bytes);
+            if (state.inFlight.get(resource.name) === created)
+              state.inFlight.delete(resource.name);
+            return bytes;
+          },
+          (error) => {
+            if (state.inFlight.get(resource.name) === created)
+              state.inFlight.delete(resource.name);
+            throw error;
+          },
+        ),
+      };
+      void created.promise.catch(() => undefined);
+      state.inFlight.set(resource.name, created);
+      entry = created;
+    }
+    const active = entry;
+    active.waiters += 1;
+    if (onProgress !== undefined) active.progressListeners.add(onProgress);
+    await new Promise<Uint8Array<ArrayBuffer>>((resolve, reject) => {
+      let settled = false;
+      const cleanup = (): void => {
+        options.signal?.removeEventListener("abort", onAbort);
+        if (onProgress !== undefined)
+          active.progressListeners.delete(onProgress);
+        active.waiters -= 1;
+      };
+      const onAbort = (): void => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        if (active.waiters === 0 && !parts.resources.has(resource.name)) {
+          if (state.inFlight.get(resource.name) === active)
+            state.inFlight.delete(resource.name);
+          active.controller.abort();
+        }
+        reject(abortReasonOf(options.signal!));
+      };
+      if (options.signal?.aborted === true) {
+        onAbort();
+        return;
+      }
+      options.signal?.addEventListener("abort", onAbort, { once: true });
+      active.promise.then(
         (bytes) => {
-          parts.resources.set(resource.name, bytes);
-          state.inFlight.delete(resource.name);
-          return bytes;
+          if (settled) return;
+          settled = true;
+          cleanup();
+          resolve(bytes);
         },
-        (error) => {
-          state.inFlight.delete(resource.name);
-          throw error;
+        (error: unknown) => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          reject(error instanceof Error ? error : new Error(String(error)));
         },
       );
-      state.inFlight.set(resource.name, pending);
-    }
-    await pending;
+    });
   }
   return matched;
 }

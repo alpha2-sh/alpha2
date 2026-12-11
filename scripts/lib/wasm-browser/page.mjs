@@ -129,6 +129,7 @@ export const IMPORTS = {
   "alpha2/edit": "/packages/js/alpha2/dist/edit.js",
   "alpha2/extract": "/packages/js/alpha2/dist/extract.js",
   "alpha2/plugins": "/packages/js/alpha2/dist/plugins.js",
+  "alpha2/process": "/packages/js/alpha2/dist/process.js",
   "alpha2/extensions": "/packages/js/alpha2/dist/extensions.js",
   "alpha2/frame-supply": "/packages/js/alpha2/dist/frame-supply.js",
   "alpha2/hdr-frames": "/packages/js/alpha2/dist/hdr-frames.js",

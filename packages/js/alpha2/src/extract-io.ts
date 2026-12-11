@@ -34,7 +34,7 @@ import {
 import type {
   TimelineAudio,
   TimelineFrame,
-  WasmExtractSession,
+  WasmStepSession,
 } from "./extract.js";
 
 export const TICKS_PER_SECOND = 120_000;
@@ -206,10 +206,7 @@ export class SourceFrames {
     return sample;
   }
 
-  async supply(
-    session: WasmExtractSession,
-    sample: VideoSample,
-  ): Promise<void> {
+  async supply(session: WasmStepSession, sample: VideoSample): Promise<void> {
     const frame = sample.toVideoFrame();
     sample.close();
     let planes: PlanarYuvFrame;
@@ -304,7 +301,7 @@ export interface SessionMediaProviders {
 }
 
 export async function supplySessionNeed(
-  session: WasmExtractSession,
+  session: WasmStepSession,
   need: SessionNeed,
   providers: SessionMediaProviders,
   sources: Map<string, SourceFrames>,
