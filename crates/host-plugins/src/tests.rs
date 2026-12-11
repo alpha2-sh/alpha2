@@ -150,7 +150,6 @@ impl Fetch for Local {
     fn fetch(&mut self, url: &str, _sha256: &str, _bytes: u64) -> Result<Fetched, PluginError> {
         Ok(Fetched {
             path: built().dir.join(url),
-            local: true,
         })
     }
 }
@@ -670,25 +669,16 @@ fn a_mismatch_describes_a_downloaded_file_by_name_alone() {
     let pinned = sha256_hex(b"pinned");
     for bytes in [&b"pinnex"[..], b"pinned!"] {
         let actual = sha256_hex(bytes);
-        let remote =
-            verify(bytes, &pinned, 6, "https://example.com/a.wasm", false).expect_err("mismatch");
-        assert_eq!(remote.code, codes::HASH_MISMATCH);
+        let mismatch = verify(bytes, &pinned, 6, "https://example.com/a.wasm").expect_err("mismatch");
+        assert_eq!(mismatch.code, codes::HASH_MISMATCH);
         assert_eq!(
-            remote.message,
+            mismatch.message,
             "https://example.com/a.wasm does not match the length and SHA-256 the manifest pins"
         );
-        assert!(!remote.message.contains(&actual), "{}", remote.message);
-        let local = verify(bytes, &pinned, 6, "a.wasm", true).expect_err("mismatch");
-        assert_eq!(local.code, codes::HASH_MISMATCH);
-        assert_eq!(
-            local.message,
-            "a.wasm does not match the length and SHA-256 the manifest pins"
-        );
-        assert!(!local.message.contains(&actual), "{}", local.message);
-        assert!(!local.message.contains("7 bytes"), "{}", local.message);
+        assert!(!mismatch.message.contains(&actual), "{}", mismatch.message);
+        assert!(!mismatch.message.contains("7 bytes"), "{}", mismatch.message);
     }
-    assert!(verify(b"pinned", &pinned, 6, "a.wasm", false).is_ok());
-    assert!(verify(b"pinned", &pinned, 6, "a.wasm", true).is_ok());
+    assert!(verify(b"pinned", &pinned, 6, "a.wasm").is_ok());
 }
 
 /// A wasm section: its id, then its body's length and the body.
@@ -1126,7 +1116,6 @@ impl Fetch for Bare {
     fn fetch(&mut self, _: &str, _: &str, _: u64) -> Result<Fetched, PluginError> {
         Ok(Fetched {
             path: self.0.clone(),
-            local: true,
         })
     }
 }
@@ -1704,7 +1693,6 @@ fn wasm_huge_len_hostcalls_and_describe_fail_cleanly_without_allocating() {
             path: file,
             sha256: sha256_hex(b"ok"),
             bytes: 2,
-            local: true,
         },
     );
     let reader = resources::ResourceReader::new(set, CancelToken::default());
@@ -1854,7 +1842,6 @@ fn native_host_callbacks_are_safe_across_concurrent_threads() {
                 path,
                 sha256: sha256_hex(&body),
                 bytes: body.len() as u64,
-                local: true,
             },
         );
         entries.push((name, body));
@@ -2391,7 +2378,6 @@ fn staticlib_loads_from_registry_checks_descriptor_and_resources_without_fetchin
             );
             Ok(Fetched {
                 path: self.dir.join(url),
-                local: true,
             })
         }
     }
@@ -2609,7 +2595,6 @@ impl Fetch for CountingFetch {
         self.fetched.push(url.to_owned());
         Ok(Fetched {
             path: self.root.join(url),
-            local: true,
         })
     }
 }

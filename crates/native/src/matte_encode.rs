@@ -88,6 +88,7 @@ pub struct NativeMatteEncodeSink {
     published: Option<PublishReport>,
     encoder: TaggedVideoEncoder,
     encoder_name: String,
+    codec_name: &'static str,
     stream_index: i32,
     encoder_time_base: AVRational,
     frame_units: i64,
@@ -136,7 +137,7 @@ impl NativeMatteEncodeSink {
         let global_header =
             output.oformat().flags & i32::try_from(ffi::AVFMT_GLOBALHEADER).unwrap_or(0) != 0;
 
-        let (encoder, encoder_name) =
+        let (encoder, encoder_name, codec_name) =
             open_matte_encoder(config, width_i32, height_i32, global_header)?;
         let encoder_time_base = encoder.time_base();
         let stream_index;
@@ -166,6 +167,7 @@ impl NativeMatteEncodeSink {
             published: None,
             encoder,
             encoder_name,
+            codec_name,
             stream_index,
             encoder_time_base,
             frame_units: crate::mux::frame_units(config.frame_rate, encoder_time_base),
@@ -184,6 +186,12 @@ impl NativeMatteEncodeSink {
     #[must_use]
     pub fn encoder_name(&self) -> &str {
         &self.encoder_name
+    }
+
+    /// Canonical codec name (`"vp9"`, `"h264"`, or `"av1"`) opened for this sink.
+    #[must_use]
+    pub const fn codec_name(&self) -> &'static str {
+        self.codec_name
     }
 
     /// Matte frames written so far.
@@ -401,7 +409,7 @@ fn open_matte_encoder(
     width: i32,
     height: i32,
     global_header: bool,
-) -> Result<(TaggedVideoEncoder, String), EncodeError> {
+) -> Result<(TaggedVideoEncoder, String, &'static str), EncodeError> {
     if let Some(vp9) = AVCodec::find_encoder_by_name(c"libvpx-vp9") {
         let mut encoder = EncoderContext::from(AVCodecContext::new(&vp9));
         encoder.set_width(width);
@@ -437,11 +445,14 @@ fn open_matte_encoder(
             .map_err(encode_adapter_error)?;
         reject_unused_encode_options(unused)?;
         let tagged = TaggedVideoEncoder::new(VideoEncoderBackend::Ffmpeg(encoder), MATTE_COLOR)?;
-        return Ok((tagged, "libvpx-vp9".to_owned()));
+        return Ok((tagged, "libvpx-vp9".to_owned(), "vp9"));
     }
 
     let mut last_error = None;
-    for codec in [NativeVideoCodec::H264, NativeVideoCodec::Av1] {
+    for (codec, codec_name) in [
+        (NativeVideoCodec::H264, "h264"),
+        (NativeVideoCodec::Av1, "av1"),
+    ] {
         let video_config = VideoEncodeConfig {
             width: config.width,
             height: config.height,
@@ -466,7 +477,9 @@ fn open_matte_encoder(
             width,
             height,
         }) {
-            Ok((encoder, selection)) => return Ok((encoder, selection.encoder_name)),
+            Ok((encoder, selection)) => {
+                return Ok((encoder, selection.encoder_name, codec_name));
+            }
             Err(error) => last_error = Some(error),
         }
     }
@@ -524,6 +537,7 @@ mod tests {
         let cancel = CancelToken::default();
         let mut sink = NativeMatteEncodeSink::create(&path, config).expect("create sink");
         assert_eq!(sink.encoder_name(), "libvpx-vp9");
+        assert_eq!(sink.codec_name(), "vp9");
 
         let mut luma = vec![0_u8; 256 * 256];
         for y in 64..160 {

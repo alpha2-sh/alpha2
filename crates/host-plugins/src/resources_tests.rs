@@ -517,7 +517,6 @@ fn a_pinned_file_replaced_after_the_load_checked_it_fails_where_it_is_read() {
             path: vocab.clone(),
             sha256: sha256_hex(b"{}"),
             bytes: 2,
-            local: true,
         },
     );
     let mut reader = ResourceReader::new(set, CancelToken::default());
@@ -529,7 +528,6 @@ fn a_pinned_file_replaced_after_the_load_checked_it_fails_where_it_is_read() {
             path: vocab.clone(),
             sha256: sha256_hex(b"{}"),
             bytes: 2,
-            local: true,
         },
     );
     write(&vocab, b"[]");

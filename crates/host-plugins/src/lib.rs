@@ -454,14 +454,7 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
 
 /// # Errors
 /// `PLUGIN_HASH_MISMATCH` when `bytes` are not the `size` bytes with the pinned `sha256`.
-pub fn verify(
-    bytes: &[u8],
-    sha256: &str,
-    size: u64,
-    what: &str,
-    local: bool,
-) -> Result<(), PluginError> {
-    let _ = local;
+pub fn verify(bytes: &[u8], sha256: &str, size: u64, what: &str) -> Result<(), PluginError> {
     if bytes.len() as u64 == size && sha256_hex(bytes) == sha256 {
         return Ok(());
     }
@@ -476,9 +469,6 @@ pub fn verify(
 pub struct Fetched {
     /// Where its bytes are.
     pub path: PathBuf,
-    /// A local file the caller named; false for a download, whose content a mismatch message
-    /// must not describe.
-    pub local: bool,
 }
 
 /// Where a plugin's files come from.
@@ -516,7 +506,7 @@ fn check_pinned(
     sha256: &str,
     size: u64,
 ) -> Result<resources::PinnedFile, PluginError> {
-    let Fetched { path, local } = fetch.fetch(url, sha256, size)?;
+    let Fetched { path } = fetch.fetch(url, sha256, size)?;
     let resources::Hashed {
         sha256: found,
         bytes: total,
@@ -532,7 +522,6 @@ fn check_pinned(
         path,
         sha256: sha256.to_owned(),
         bytes: size,
-        local,
     })
 }
 
@@ -553,7 +542,7 @@ fn read_verified(
     size: u64,
 ) -> Result<(PathBuf, Vec<u8>), PluginError> {
     use std::io::Read;
-    let Fetched { path, local } = fetch.fetch(url, sha256, size)?;
+    let Fetched { path } = fetch.fetch(url, sha256, size)?;
     let failed = |error: std::io::Error| {
         PluginError::new(codes::FETCH_FAILED, format!("{}: {error}", path.display()))
     };
@@ -569,7 +558,7 @@ fn read_verified(
             format!("{url} does not match the length and SHA-256 the manifest pins"),
         ));
     }
-    verify(&bytes, sha256, size, url, local)?;
+    verify(&bytes, sha256, size, url)?;
     Ok((path, bytes))
 }
 

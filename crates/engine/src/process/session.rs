@@ -376,7 +376,10 @@ impl ProcessSession {
     }
 
     /// The next step. Calling it again before supplying an outstanding need repeats the need.
-    #[allow(clippy::should_implement_trait)]
+    #[expect(
+        clippy::should_implement_trait,
+        reason = "step machine matches ExtractSession::next"
+    )]
     pub fn next(&mut self) -> Step {
         self.stepper.next()
     }

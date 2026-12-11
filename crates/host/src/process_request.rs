@@ -168,6 +168,7 @@ impl SealedSink {
                     "path": path.to_string_lossy(),
                     "sha256": report.sha256,
                     "bytes": report.bytes,
+                    "codec": sink.codec_name(),
                     "width": *width,
                     "height": *height,
                     "frames": report.frames,
@@ -527,7 +528,10 @@ impl MediaSink for HostMediaSinks<'_> {
 ///
 /// # Errors
 /// Returns a [`HostError`] if validation, plugin loading, decoding, processing, or encoding fails.
-#[allow(clippy::too_many_lines)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "validates request, prepares media readers, runs session, and executes three-stage publish"
+)]
 pub fn handle(
     host: &mut Host,
     request: ProcessPluginHostRequest,
@@ -734,12 +738,7 @@ pub fn handle(
         "version": descriptor.version,
         "params": params,
         "input": original,
-        "plugin": {
-            "version": plugin_made_by.version,
-            "manifestSha256": plugin_made_by.manifest_sha256,
-            "artifactSha256": plugin_made_by.artifact_sha256,
-            "supplied": plugin_made_by.supplied,
-        },
+        "plugin": plugin_made_by,
     });
     let total = started.elapsed();
     Ok(json!({

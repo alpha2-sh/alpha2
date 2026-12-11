@@ -23,8 +23,6 @@ pub(super) struct PinnedFile {
     pub(super) path: PathBuf,
     pub(super) sha256: String,
     pub(super) bytes: u64,
-    /// A local file the caller named.
-    pub(super) local: bool,
 }
 
 /// A file of a filled slot, as the enumeration found it.
@@ -600,7 +598,6 @@ impl ResourceReader {
             Some(Entry::Pinned(pinned)) => {
                 let (sha256, bytes) = self.stream(&pinned.path, pinned.bytes, sink)?;
                 if bytes != pinned.bytes || sha256 != pinned.sha256 {
-                    let _ = pinned.local;
                     return Err(PluginError::new(
                         codes::HASH_MISMATCH,
                         format!(
