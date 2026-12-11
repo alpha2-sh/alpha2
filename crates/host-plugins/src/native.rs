@@ -75,7 +75,22 @@ impl StaticPluginRegistry {
     #[must_use]
     pub fn global() -> &'static Self {
         static REGISTRY: OnceLock<StaticPluginRegistry> = OnceLock::new();
-        REGISTRY.get_or_init(Self::new)
+        REGISTRY.get_or_init(Self::init_global)
+    }
+
+    fn init_global() -> Self {
+        #[cfg(feature = "linked-plugins")]
+        {
+            let registry = Self::new();
+            for &(id, table) in super::linked_plugins() {
+                registry.register_current_target(id, *table());
+            }
+            registry
+        }
+        #[cfg(not(feature = "linked-plugins"))]
+        {
+            Self::new()
+        }
     }
 
     /// Registers `table` for plugin `id` and Rust target triple `target`.

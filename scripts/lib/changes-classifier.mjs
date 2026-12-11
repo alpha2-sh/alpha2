@@ -273,7 +273,8 @@ export function classifyChangedPaths(paths) {
     if (
       MOBILE_SCRIPTS_EXACT.has(path) ||
       path.startsWith("packages/android/") ||
-      path.startsWith("packages/swift/")
+      path.startsWith("packages/swift/") ||
+      path.startsWith("plugins/mobile-bundle/")
     ) {
       areas.mobile = true;
       known = true;

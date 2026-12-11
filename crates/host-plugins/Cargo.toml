@@ -21,6 +21,8 @@ include = [
 [features]
 default = []
 wire-fuzz = []
+linked-plugins = []
+linked-plugins-empty = []
 
 [dependencies]
 alpha2-engine.workspace = true

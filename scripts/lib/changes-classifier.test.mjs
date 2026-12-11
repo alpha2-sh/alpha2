@@ -92,6 +92,19 @@ describe("classifyChangedPaths", () => {
     }
   });
 
+  it("maps plugins/mobile-bundle changes to mobile and plugins", () => {
+    assert.deepEqual(
+      classifyChangedPaths(["plugins/mobile-bundle/src/lib.rs"]),
+      expected({
+        mobile: true,
+        plugins: true,
+        e2e: true,
+        browser: true,
+        native: true,
+      }),
+    );
+  });
+
   it("maps host_native crates without triggering wasm, mobile, fuzz, plugins, or js", () => {
     for (const file of [
       "crates/host/src/main.rs",

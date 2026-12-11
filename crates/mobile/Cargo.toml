@@ -18,6 +18,8 @@ default = ["compose"]
 compose = ["dep:alpha2-compose"]
 # Extractor plugins through wasmtime and the platform loader; adds megabytes, so apps opt in.
 plugins = ["dep:alpha2-host-plugins"]
+linked-plugins = ["plugins", "alpha2-host-plugins/linked-plugins"]
+linked-plugins-empty = ["alpha2-host-plugins?/linked-plugins-empty"]
 
 [dependencies]
 alpha2-assets.workspace = true

@@ -11,6 +11,8 @@ use std::sync::{Arc, OnceLock};
 use alpha2_engine::extract::{
     ArtifactKind, PluginKind, PluginManifest, Reference, WASM_TARGET, reference,
 };
+#[cfg(feature = "linked-plugins")]
+pub use alpha2_host_plugins::LinkedPluginEntry;
 use alpha2_host_plugins::{
     Fetch, Fetched, GpuEnvironment, GpuPolicy, GpuProbe, Isolation, LoadRequest, PluginError,
     PluginExtractor, Policy, ResourceRoot, TARGET, codes, load, parse_manifest, select, sha256_hex,
@@ -158,6 +160,18 @@ fn native_policy() -> Policy {
     }
 }
 
+fn ios_native_policy() -> Policy {
+    Policy {
+        allow_native: true,
+        force_wasm: false,
+        isolation: Isolation::InProcess,
+        resource_root: ResourceRoot::Any,
+        gpu_policy: GpuPolicy::Off,
+        gpu: GpuProbe::fixed(GpuEnvironment::unavailable()),
+        ..Policy::default()
+    }
+}
+
 fn cdylib_available(url: &str, manifest_dir: &Path, native_dir: Option<&Path>) -> bool {
     let Ok(rel) = relative_url(url) else {
         return false;
@@ -199,7 +213,7 @@ fn select_bundled_policy(
     match platform {
         BundledPlatform::Ios => {
             if has_staticlib {
-                Ok((native_policy(), None))
+                Ok((ios_native_policy(), None))
             } else if has_wasm {
                 Ok((wasm_policy(), None))
             } else if cdylib.is_some() {
@@ -946,6 +960,8 @@ mod tests {
         let _ = StaticPluginRegistry::global().unregister("alpha2.test.mobile.ios", IOS);
         assert!(policy.allow_native);
         assert!(!policy.force_wasm);
+        assert_eq!(policy.gpu_policy, GpuPolicy::Off);
+        assert_eq!(policy.gpu.get(), GpuEnvironment::unavailable());
         assert_eq!(native_url, None);
 
         let _ = std::fs::remove_dir_all(&manifest_dir);

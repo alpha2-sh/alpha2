@@ -6,8 +6,8 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
 
 LINT=(
-  fmt fuzz-fmt plugins-fmt metadata clippy-configs
-  clippy clippy-native fuzz-clippy plugins-clippy plugins-clippy-wasm wasm-clippy
+  fmt fuzz-fmt plugins-fmt bundle-fmt metadata clippy-configs
+  clippy clippy-native fuzz-clippy plugins-clippy plugins-clippy-wasm bundle-clippy wasm-clippy
   clippy-windows clippy-macos clippy-android check-no-default-features
   schema extension-features native-features deny
   js-format js-lint
@@ -109,11 +109,15 @@ python_env() {
 check_fmt() { cargo fmt --all --check; }
 check_fuzz_fmt() { cargo fmt --manifest-path fuzz/Cargo.toml --check; }
 check_plugins_fmt() { cargo fmt --manifest-path plugins/Cargo.toml --all --check; }
+check_bundle_fmt() { cargo fmt --manifest-path plugins/mobile-bundle/Cargo.toml --check; }
 check_metadata() { cargo metadata --locked --format-version 1 > /dev/null; }
 check_clippy_configs() { node scripts/generate-clippy-configs.mjs --check; }
 check_clippy() { ffmpeg_env && npm run lint:rust; }
 check_clippy_native() { ffmpeg_env && cargo clippy -p alpha2-native --all-targets -- -D warnings; }
 check_fuzz_clippy() { cargo clippy --manifest-path fuzz/Cargo.toml --locked --bins -- -D warnings; }
+check_bundle_clippy() {
+  cargo clippy --manifest-path plugins/mobile-bundle/Cargo.toml --locked --all-targets -- -D warnings
+}
 check_plugins_clippy() {
   (cd plugins && cargo clippy --locked --all-targets -- -D warnings)
 }
@@ -188,6 +192,7 @@ check_deny() {
   command -v cargo-deny > /dev/null || skip "cargo install cargo-deny --locked"
   cargo deny check
   cargo deny --manifest-path plugins/Cargo.toml check
+  cargo deny --manifest-path plugins/mobile-bundle/Cargo.toml check
   cargo deny --manifest-path fuzz/Cargo.toml check bans licenses sources
 }
 check_js_format() { npm run format:check; }
