@@ -14,7 +14,7 @@ mod yolox;
 use std::collections::BTreeMap;
 
 use alpha2_plugin_sdk::{
-    Context, DeviceChoice, Direction, Emitter, Error, Extractor, Frame, GpuWorkload, Host,
+    Context, Direction, Emitter, Error, ExecutionMode, Extractor, Frame, GpuWorkload, Host,
     NumberParam, Range, VideoFormat,
 };
 
@@ -22,7 +22,7 @@ use coco::NUM_CLASSES;
 use smooth::smooth_boxes;
 use track::{Sample, Track};
 use vit::{PassState, TrackedBox, VitTracker};
-use yolox::{Detection, ModelDevice, YoloxDetector};
+use yolox::{Detection, YoloxDetector};
 
 const ID: &str = "alpha2.object";
 const MIN_REGION_SIDE: f64 = 0.02;
@@ -251,18 +251,11 @@ fn begin_detect(
             "params.region is only valid when params.mode is \"track\"".to_owned(),
         ));
     }
-    let device = match (
-        DeviceChoice::resolve(
-            param_device,
-            context.gpu.as_ref(),
-            GpuWorkload::CompactVision,
-        )?,
+    let device = ExecutionMode::resolve(
         param_device,
-    ) {
-        (DeviceChoice::Cpu, _) => ModelDevice::Cpu,
-        (DeviceChoice::Gpu, Some("gpu")) => ModelDevice::GpuRequired,
-        (DeviceChoice::Gpu, _) => ModelDevice::GpuAuto,
-    };
+        context.gpu.as_ref(),
+        GpuWorkload::CompactVision,
+    )?;
     let max_objects = MAX_OBJECTS.value(context.params.get(MAX_OBJECTS.key))?;
     if max_objects.fract() != 0.0 {
         return Err(Error(
@@ -273,8 +266,9 @@ fn begin_detect(
     let bytes = host
         .resource("detector.onnx")
         .ok_or("no resource named detector.onnx")?;
-    let detector = YoloxDetector::load(&bytes, device, Some(host))
+    let mut detector = YoloxDetector::load(&bytes, device)
         .map_err(|error| Error(format!("detector.onnx does not load: {error}")))?;
+    detector.log_warning(host);
     Ok(Backend::Detect {
         detector,
         max_objects: max_objects as usize,
@@ -334,7 +328,7 @@ impl Extractor for Object {
         Ok(())
     }
 
-    fn video(&mut self, frame: &Frame<'_>, _out: &mut Emitter) -> Result<(), Error> {
+    fn video(&mut self, frame: &Frame<'_>, out: &mut Emitter) -> Result<(), Error> {
         if frame.format != VideoFormat::Rgba8 {
             return Err("frames must be rgba8".into());
         }
@@ -355,15 +349,16 @@ impl Extractor for Object {
                 if detections.contains_key(&frame.time) {
                     return Ok(());
                 }
-                let found = detector
-                    .detect(
-                        frame.data,
-                        width,
-                        height,
-                        self.confidence,
-                        allowed_classes.as_ref(),
-                    )
-                    .map_err(|error| Error(format!("the detector failed: {error}")))?;
+                let detected = detector.detect(
+                    frame.data,
+                    width,
+                    height,
+                    self.confidence,
+                    allowed_classes.as_ref(),
+                );
+                detector.emit_warning(out);
+                let found =
+                    detected.map_err(|error| Error(format!("the detector failed: {error}")))?;
                 detections.insert(frame.time, found);
             }
             Backend::Track {

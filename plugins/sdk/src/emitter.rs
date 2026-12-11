@@ -6,6 +6,7 @@ use alpha2_plugin_abi::records::{Record, encode, mask_format};
 pub struct Emitter {
     outputs: Vec<String>,
     pub(crate) records: Vec<u8>,
+    pub(crate) logs: Vec<(u32, String)>,
     pub(crate) unknown: Option<String>,
 }
 
@@ -19,7 +20,13 @@ impl Emitter {
 
     pub(crate) fn clear(&mut self) {
         self.records.clear();
+        self.logs.clear();
         self.unknown = None;
+    }
+
+    /// Queues a diagnostic at an [`alpha2_plugin_abi::log_level`] for when the step returns.
+    pub fn log(&mut self, level: u32, message: &str) {
+        self.logs.push((level, message.to_owned()));
     }
 
     fn index(&mut self, output: &str) -> Option<u16> {

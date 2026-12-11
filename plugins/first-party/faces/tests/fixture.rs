@@ -13,8 +13,8 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 use alpha2_plugin_abi::records::Record;
-use alpha2_plugin_abi::status;
-use alpha2_plugin_sdk::testing::Instance;
+use alpha2_plugin_abi::{log_level, status};
+use alpha2_plugin_sdk::testing::{Instance, fail_gpu_first_inference};
 use alpha2_plugin_sdk::{AdapterClass, GpuBackend, GpuHints, GpuPreference};
 use serde_json::{Value, json};
 
@@ -141,14 +141,15 @@ fn run(frames: &[Picture], params: &Value) -> Timeline {
 }
 
 fn run_records(frames: &[Picture], params: &Value) -> (Vec<Record>, Timeline) {
-    run_records_with_gpu(frames, params, None)
+    let (records, timeline, _) = run_records_with_gpu_and_logs(frames, params, None);
+    (records, timeline)
 }
 
-fn run_records_with_gpu(
+fn run_records_with_gpu_and_logs(
     frames: &[Picture],
     params: &Value,
     gpu: Option<GpuHints>,
-) -> (Vec<Record>, Timeline) {
+) -> (Vec<Record>, Timeline, Vec<(u32, String)>) {
     let mut plugin = instance();
     plugin.set_gpu(gpu);
     let size = frames
@@ -158,6 +159,7 @@ fn run_records_with_gpu(
         .unwrap_or(0);
     let begun = plugin.begin(&context(frames.len(), size, params));
     assert_eq!(begun, status::OK, "{:?}", plugin.take().failure);
+    let mut logs = plugin.take().logs;
     assert_eq!(plugin.pass(0, 0), status::OK);
     for (index, frame) in frames.iter().enumerate() {
         let time = index as i64 * FRAME_TICKS;
@@ -169,10 +171,14 @@ fn run_records_with_gpu(
             &frame.rgba,
         );
         assert_eq!(delivered, status::OK, "{:?}", plugin.take().failure);
-        assert!(plugin.take().records.is_empty(), "values wait for the end");
+        let received = plugin.take();
+        logs.extend(received.logs);
+        assert!(received.records.is_empty(), "values wait for the end");
     }
     assert_eq!(plugin.end(), status::OK, "{:?}", plugin.take().failure);
-    let records = plugin.take().records;
+    let received = plugin.take();
+    logs.extend(received.logs);
+    let records = received.records;
     let mut points: Vec<(i64, Vec<f32>)> = Vec::new();
     let mut scalars: Vec<(i64, Vec<f32>)> = Vec::new();
     let mut outlines: HashMap<(usize, i64), Vec<[f32; 2]>> = HashMap::new();
@@ -233,7 +239,7 @@ fn run_records_with_gpu(
         })
         .collect();
     assert!(outlines.is_empty(), "outlines only at the faces' times");
-    (records, timeline)
+    (records, timeline, logs)
 }
 
 fn near(a: [f32; 2], b: [f32; 2], tolerance: f32) -> bool {
@@ -549,49 +555,72 @@ fn an_empty_slot_outline_sits_at_its_centre_between_faces() {
     }
 }
 
-fn hardware_gpu_available() -> bool {
-    let contains_software = |value: &str| {
-        let lower = value.to_ascii_lowercase();
-        lower.contains("lvp")
-            || lower.contains("llvmpipe")
-            || lower.contains("lavapipe")
-            || lower.contains("swiftshader")
-            || lower.contains("warp")
-            || lower.contains("basic render")
-    };
-    if std::env::var("ALPHA2_RENDERER").is_ok_and(|value| value.eq_ignore_ascii_case("cpu")) {
-        return false;
-    }
-    for var in ["VK_ICD_FILENAMES", "VK_DRIVER_FILES", "ALPHA2_GPU_ADAPTER"] {
-        if std::env::var(var).is_ok_and(|value| contains_software(&value)) {
-            return false;
-        }
-    }
-    #[cfg(target_os = "linux")]
-    {
-        let has_nvidia = std::path::Path::new("/dev/nvidiactl").exists();
-        let has_render_node = std::fs::read_dir("/dev/dri").is_ok_and(|entries| {
-            entries.flatten().any(|entry| {
-                entry
-                    .file_name()
-                    .to_str()
-                    .is_some_and(|name| name.starts_with("renderD"))
-            })
-        });
-        if !has_nvidia && !has_render_node {
-            return false;
-        }
-    }
-    #[cfg(target_os = "windows")]
-    if std::env::var_os("CI").is_some() {
-        return false;
-    }
-    true
+#[test]
+fn first_inference_gpu_failure_falls_back_to_cpu_under_auto_and_fails_under_gpu() {
+    let picture = photo("one-face.jpg");
+    let seq = vec![picture.clone(), picture];
+    let cpu = run(&seq, &json!({ "contours": false, "device": "cpu" }));
+    let gpu_hints = Some(GpuHints {
+        allowed: true,
+        preference: GpuPreference::Auto,
+        adapter_class: AdapterClass::Discrete,
+        backend: GpuBackend::Vulkan,
+    });
+
+    let _fault = fail_gpu_first_inference("simulated first-inference driver error");
+    let (_, auto_timeline, logs) = run_records_with_gpu_and_logs(
+        &seq,
+        &json!({ "contours": false, "device": "auto" }),
+        gpu_hints,
+    );
+    assert_eq!(auto_timeline, cpu);
+    let warnings: Vec<&str> = logs
+        .iter()
+        .filter(|(level, _)| *level == log_level::WARN)
+        .map(|(_, message)| message.as_str())
+        .collect();
+    assert_eq!(warnings.len(), 1, "{logs:?}");
+    assert!(
+        warnings[0].contains("GPU inference failed") && warnings[0].contains("falling back to CPU"),
+        "{warnings:?}"
+    );
+
+    let mut forced = instance();
+    forced.set_gpu(gpu_hints);
+    assert_eq!(
+        forced.begin(&context(
+            1,
+            seq[0].width.max(seq[0].height),
+            &json!({ "contours": false, "device": "gpu" }),
+        )),
+        status::OK,
+        "{:?}",
+        forced.take().failure
+    );
+    assert_eq!(forced.pass(0, 0), status::OK);
+    assert_eq!(
+        forced.video(
+            0,
+            seq[0].width as u32,
+            seq[0].height as u32,
+            RGBA8,
+            &seq[0].rgba,
+        ),
+        status::FAILED
+    );
+    let failure = forced.take().failure.expect("failure message");
+    assert!(
+        failure.contains("simulated first-inference driver error"),
+        "{failure}"
+    );
 }
 
+#[cfg(feature = "gpu")]
 #[test]
 fn gpu_matches_cpu_for_detector_and_face_mesh_contours() {
-    if !hardware_gpu_available() {
+    if !alpha2_plugin_gpu_test_support::require_hardware_gpu(
+        "alpha2_plugin_faces::gpu_matches_cpu_for_detector_and_face_mesh_contours",
+    ) {
         return;
     }
     let gpu_hints = Some(GpuHints {
@@ -603,12 +632,12 @@ fn gpu_matches_cpu_for_detector_and_face_mesh_contours() {
     for name in ["one-face.jpg", "four-faces.jpg"] {
         let picture = photo(name);
         for contours in [false, true] {
-            let (_, cpu) = run_records_with_gpu(
+            let (_, cpu, _) = run_records_with_gpu_and_logs(
                 std::slice::from_ref(&picture),
                 &json!({ "contours": contours, "device": "cpu" }),
                 None,
             );
-            let (_, gpu) = run_records_with_gpu(
+            let (_, gpu, _) = run_records_with_gpu_and_logs(
                 std::slice::from_ref(&picture),
                 &json!({ "contours": contours, "device": "gpu" }),
                 gpu_hints,
@@ -658,10 +687,14 @@ fn gpu_matches_cpu_for_detector_and_face_mesh_contours() {
             }
         }
     }
-    let (_, auto_timeline) = run_records_with_gpu(
+    let (_, auto_timeline, auto_logs) = run_records_with_gpu_and_logs(
         &[photo("one-face.jpg")],
         &json!({ "contours": true, "device": "auto" }),
         gpu_hints,
     );
     assert_eq!(auto_timeline[0].1[0].present, 1.0);
+    assert!(
+        auto_logs.iter().all(|(level, _)| *level != log_level::WARN),
+        "auto leg fell back to CPU: {auto_logs:?}"
+    );
 }

@@ -42,7 +42,10 @@ pub mod wasm;
 pub use alpha2_plugin_abi as abi;
 pub use alpha2_plugin_abi::log_level;
 pub use emitter::Emitter;
-pub use gpu::{AdapterClass, DeviceChoice, GpuBackend, GpuHints, GpuPreference, GpuWorkload};
+pub use gpu::{
+    AdapterClass, DeviceChoice, ExecutionMode, FallbackRunner, GpuBackend, GpuHints, GpuPreference,
+    GpuWorkload, probe_gpu,
+};
 pub use runtime::Host;
 #[doc(hidden)]
 pub use runtime::Runtime;
@@ -195,6 +198,8 @@ impl std::fmt::Display for Error {
         f.write_str(&self.0)
     }
 }
+
+impl std::error::Error for Error {}
 
 /// Mirrors `alpha2_time::TICKS_PER_SECOND`.
 pub const TICKS_PER_SECOND: i64 = 120_000;

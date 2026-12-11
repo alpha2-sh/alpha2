@@ -12,8 +12,8 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 use alpha2_plugin_abi::records::{Record, mask_format};
-use alpha2_plugin_abi::{status, video_format};
-use alpha2_plugin_sdk::testing::Instance;
+use alpha2_plugin_abi::{log_level, status, video_format};
+use alpha2_plugin_sdk::testing::{Instance, fail_gpu_first_inference, fail_gpu_prepare};
 use alpha2_plugin_sdk::{AdapterClass, GpuBackend, GpuHints, GpuPreference};
 use serde_json::{Value, json};
 
@@ -103,15 +103,15 @@ struct MatteFrame {
 }
 
 fn run(frames: &[Picture], params: &Value, resources: &[&str]) -> Vec<MatteFrame> {
-    run_with_gpu(frames, params, resources, None)
+    run_with_gpu_and_logs(frames, params, resources, None).0
 }
 
-fn run_with_gpu(
+fn run_with_gpu_and_logs(
     frames: &[Picture],
     params: &Value,
     resources: &[&str],
     gpu: Option<GpuHints>,
-) -> Vec<MatteFrame> {
+) -> (Vec<MatteFrame>, Vec<(u32, String)>) {
     let mut plugin = instance(resources);
     plugin.set_gpu(gpu);
     let size = frames
@@ -125,6 +125,7 @@ fn run_with_gpu(
         "{:?}",
         plugin.take().failure
     );
+    let mut logs = plugin.take().logs;
     assert_eq!(plugin.pass(0, 0), status::OK);
 
     let mut out = Vec::with_capacity(frames.len());
@@ -142,7 +143,9 @@ fn run_with_gpu(
             "{:?}",
             plugin.take().failure
         );
-        for record in plugin.take().records {
+        let received = plugin.take();
+        logs.extend(received.logs);
+        for record in received.records {
             let Record::MaskFrame {
                 output,
                 time: rec_time,
@@ -165,8 +168,10 @@ fn run_with_gpu(
         }
     }
     assert_eq!(plugin.end(), status::OK, "{:?}", plugin.take().failure);
-    assert_eq!(plugin.take().records, Vec::new());
-    out
+    let received = plugin.take();
+    logs.extend(received.logs);
+    assert_eq!(received.records, Vec::new());
+    (out, logs)
 }
 
 fn sample(frame: &MatteFrame, u: f32, v: f32) -> u8 {
@@ -297,49 +302,120 @@ fn repeated_runs_on_identical_sequence_are_deterministic() {
     }
 }
 
-fn hardware_gpu_available() -> bool {
-    let contains_software = |value: &str| {
-        let lower = value.to_ascii_lowercase();
-        lower.contains("lvp")
-            || lower.contains("llvmpipe")
-            || lower.contains("lavapipe")
-            || lower.contains("swiftshader")
-            || lower.contains("warp")
-            || lower.contains("basic render")
-    };
-    if std::env::var("ALPHA2_RENDERER").is_ok_and(|value| value.eq_ignore_ascii_case("cpu")) {
-        return false;
+#[test]
+fn first_inference_gpu_failure_falls_back_to_cpu_under_auto_and_fails_under_gpu() {
+    let picture = photo("one-face.jpg");
+    let seq = vec![picture.clone(), picture];
+    let resources = ["person_landscape.tflite"];
+    let cpu = run(
+        &seq,
+        &json!({ "quality": "fast", "device": "cpu" }),
+        &resources,
+    );
+    let gpu_hints = Some(GpuHints {
+        allowed: true,
+        preference: GpuPreference::Auto,
+        adapter_class: AdapterClass::Discrete,
+        backend: GpuBackend::Vulkan,
+    });
+
+    let _fault = fail_gpu_first_inference("simulated first-inference driver error");
+    let (auto_frames, logs) = run_with_gpu_and_logs(
+        &seq,
+        &json!({ "quality": "fast", "device": "auto" }),
+        &resources,
+        gpu_hints,
+    );
+    assert_eq!(auto_frames.len(), cpu.len());
+    for (a, b) in auto_frames.iter().zip(&cpu) {
+        assert_eq!((a.width, a.height), (b.width, b.height));
+        assert_eq!(a.luma, b.luma);
     }
-    for var in ["VK_ICD_FILENAMES", "VK_DRIVER_FILES", "ALPHA2_GPU_ADAPTER"] {
-        if std::env::var(var).is_ok_and(|value| contains_software(&value)) {
-            return false;
-        }
-    }
-    #[cfg(target_os = "linux")]
-    {
-        let has_nvidia = std::path::Path::new("/dev/nvidiactl").exists();
-        let has_render_node = std::fs::read_dir("/dev/dri").is_ok_and(|entries| {
-            entries.flatten().any(|entry| {
-                entry
-                    .file_name()
-                    .to_str()
-                    .is_some_and(|name| name.starts_with("renderD"))
-            })
-        });
-        if !has_nvidia && !has_render_node {
-            return false;
-        }
-    }
-    #[cfg(target_os = "windows")]
-    if std::env::var_os("CI").is_some() {
-        return false;
-    }
-    true
+    let warnings: Vec<&str> = logs
+        .iter()
+        .filter(|(level, _)| *level == log_level::WARN)
+        .map(|(_, message)| message.as_str())
+        .collect();
+    assert_eq!(warnings.len(), 1, "{logs:?}");
+    assert!(
+        warnings[0].contains("GPU inference failed") && warnings[0].contains("falling back to CPU"),
+        "{warnings:?}"
+    );
+
+    let mut forced = instance(&resources);
+    forced.set_gpu(gpu_hints);
+    assert_eq!(
+        forced.begin(&context(
+            1,
+            seq[0].width.max(seq[0].height),
+            &json!({ "quality": "fast", "device": "gpu" }),
+        )),
+        status::OK,
+        "{:?}",
+        forced.take().failure
+    );
+    assert_eq!(forced.pass(0, 0), status::OK);
+    assert_eq!(
+        forced.video(
+            0,
+            seq[0].width as u32,
+            seq[0].height as u32,
+            video_format::RGBA8,
+            &seq[0].rgba,
+        ),
+        status::FAILED
+    );
+    let failure = forced.take().failure.expect("failure message");
+    assert!(
+        failure.contains("simulated first-inference driver error"),
+        "{failure}"
+    );
 }
 
 #[test]
+fn auto_quality_preparation_fallback_logs_warning_at_first_frame() {
+    let picture = photo("one-face.jpg");
+    let resources = ["person_square.tflite", "person_landscape.tflite"];
+    let cpu = run(
+        std::slice::from_ref(&picture),
+        &json!({ "quality": "auto", "device": "cpu" }),
+        &resources,
+    );
+    let gpu_hints = Some(GpuHints {
+        allowed: true,
+        preference: GpuPreference::Auto,
+        adapter_class: AdapterClass::Discrete,
+        backend: GpuBackend::Vulkan,
+    });
+
+    let _fault = fail_gpu_prepare("simulated prepare failure");
+    let (auto_frames, logs) = run_with_gpu_and_logs(
+        std::slice::from_ref(&picture),
+        &json!({ "quality": "auto", "device": "auto" }),
+        &resources,
+        gpu_hints,
+    );
+    assert_eq!(auto_frames.len(), 1);
+    assert_eq!(auto_frames[0].luma, cpu[0].luma);
+    let warnings: Vec<&str> = logs
+        .iter()
+        .filter(|(level, _)| *level == log_level::WARN)
+        .map(|(_, message)| message.as_str())
+        .collect();
+    assert_eq!(warnings.len(), 1, "{logs:?}");
+    assert!(
+        warnings[0].contains("GPU model preparation failed")
+            && warnings[0].contains("falling back to CPU"),
+        "{warnings:?}"
+    );
+}
+
+#[cfg(feature = "gpu")]
+#[test]
 fn gpu_matches_cpu_within_tight_luma_tolerance_across_fast_and_balanced() {
-    if !hardware_gpu_available() {
+    if !alpha2_plugin_gpu_test_support::require_hardware_gpu(
+        "alpha2_plugin_matte::gpu_matches_cpu_within_tight_luma_tolerance_across_fast_and_balanced",
+    ) {
         return;
     }
     let gpu_hints = Some(GpuHints {
@@ -354,13 +430,13 @@ fn gpu_matches_cpu_within_tight_luma_tolerance_across_fast_and_balanced() {
             ("fast", "person_landscape.tflite"),
             ("balanced", "person_square.tflite"),
         ] {
-            let cpu = run_with_gpu(
+            let (cpu, _) = run_with_gpu_and_logs(
                 std::slice::from_ref(&picture),
                 &json!({ "quality": quality, "device": "cpu" }),
                 &[resource],
                 None,
             );
-            let gpu = run_with_gpu(
+            let (gpu, _) = run_with_gpu_and_logs(
                 std::slice::from_ref(&picture),
                 &json!({ "quality": quality, "device": "gpu" }),
                 &[resource],
@@ -382,11 +458,15 @@ fn gpu_matches_cpu_within_tight_luma_tolerance_across_fast_and_balanced() {
             );
         }
     }
-    let auto_frames = run_with_gpu(
+    let (auto_frames, auto_logs) = run_with_gpu_and_logs(
         &[photo("one-face.jpg")],
         &json!({ "quality": "auto", "device": "auto" }),
         &["person_square.tflite", "person_landscape.tflite"],
         gpu_hints,
     );
     assert_eq!((auto_frames[0].width, auto_frames[0].height), (256, 256));
+    assert!(
+        auto_logs.iter().all(|(level, _)| *level != log_level::WARN),
+        "auto leg fell back to CPU: {auto_logs:?}"
+    );
 }

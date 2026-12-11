@@ -12,29 +12,21 @@ mod track;
 
 use std::collections::BTreeMap;
 
-#[cfg(not(target_arch = "wasm32"))]
-use alpha2_plugin_sdk::log_level;
 use alpha2_plugin_sdk::{
-    Context, DeviceChoice, Emitter, Error, Extractor, Frame, GpuWorkload, Host, NumberParam,
-    VideoFormat,
+    Context, Emitter, Error, ExecutionMode, Extractor, FallbackRunner, Frame, GpuWorkload, Host,
+    NumberParam, VideoFormat, probe_gpu,
 };
 use tract_onnx::prelude::{IntoRunnable, TractError, TractResult, TypedModel};
 use tract_onnx::tract_core::runtime::Runnable;
 
 use detect::{Detection, Detector};
-use mesh::Mesh;
-use track::{Sample, Track};
+use emit::EmittedTrack;
+use mesh::{Mesh, Outline};
+use track::{MAX_DETECTIONS_PER_FRAME, Sample};
 
 const ID: &str = "alpha2.faces";
 const CONTOURS: &str = "contours";
 const DEVICE: &str = "device";
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ModelDevice {
-    Cpu,
-    GpuAuto,
-    GpuRequired,
-}
 
 const PARAMS: [NumberParam; 3] = [
     NumberParam {
@@ -65,6 +57,7 @@ pub struct Faces {
     smoothing: f32,
     mesh: Option<Mesh>,
     detections: BTreeMap<i64, Vec<Detection>>,
+    outlines: BTreeMap<i64, Vec<Outline>>,
     frame_size: Option<(u32, u32)>,
 }
 
@@ -79,20 +72,21 @@ impl Extractor for Faces {
                 "params.max_faces must be a whole number from 1 to 8".into(),
             ));
         }
-        let device = probe_gpu(device, host)?;
+        let device = probe_gpu_for_faces(device, host)?;
         let bytes = host
             .resource("detector.onnx")
             .ok_or("no resource named detector.onnx")?;
-        let detector = Detector::load(&bytes, device, Some(host))
+        let mut detector = Detector::load(&bytes, device)
             .map_err(|error| Error(format!("detector.onnx does not load: {error}")))?;
+        detector.log_warning(host);
         let mesh = if contours {
             let bytes = host
                 .resource("landmarks.tflite")
                 .ok_or("no resource named landmarks.tflite")?;
-            Some(
-                Mesh::load(&bytes, device, Some(host))
-                    .map_err(|error| Error(format!("landmarks.tflite does not load: {error}")))?,
-            )
+            let mut loaded = Mesh::load(&bytes, device)
+                .map_err(|error| Error(format!("landmarks.tflite does not load: {error}")))?;
+            loaded.log_warning(host);
+            Some(loaded)
         } else {
             None
         };
@@ -108,39 +102,42 @@ impl Extractor for Faces {
             smoothing: smoothing as f32,
             mesh,
             detections: BTreeMap::new(),
+            outlines: BTreeMap::new(),
             frame_size: None,
         })
     }
 
-    fn video(&mut self, frame: &Frame<'_>, _out: &mut Emitter) -> Result<(), Error> {
+    fn video(&mut self, frame: &Frame<'_>, out: &mut Emitter) -> Result<(), Error> {
         if frame.format != VideoFormat::Rgba8 {
             return Err("frames must be rgba8".into());
         }
         if self.detections.contains_key(&frame.time) {
             return Ok(());
         }
-        let mut faces = self
-            .detector
-            .detect(
-                frame.data,
-                frame.width as usize,
-                frame.height as usize,
-                self.min_score,
-            )
-            .map_err(|error| Error(format!("the detector failed: {error}")))?;
-        faces.truncate(self.most);
-        if let Some(mesh) = &self.mesh {
-            for face in &mut faces {
-                let outline = mesh
-                    .outline(
-                        frame.data,
-                        frame.width as usize,
-                        frame.height as usize,
-                        face,
-                    )
+        let detected = self.detector.detect(
+            frame.data,
+            frame.width as usize,
+            frame.height as usize,
+            self.min_score,
+        );
+        self.detector.emit_warning(out);
+        let mut faces = detected.map_err(|error| Error(format!("the detector failed: {error}")))?;
+        faces.truncate(MAX_DETECTIONS_PER_FRAME);
+        if let Some(mesh) = &mut self.mesh {
+            let mut frame_outlines = Vec::with_capacity(faces.len());
+            for face in &faces {
+                let outlined = mesh.outline(
+                    frame.data,
+                    frame.width as usize,
+                    frame.height as usize,
+                    face,
+                );
+                mesh.emit_warning(out);
+                let outline = outlined
                     .map_err(|error| Error(format!("the landmark model failed: {error}")))?;
-                face.outline = Some(outline);
+                frame_outlines.push(outline);
             }
+            self.outlines.insert(frame.time, frame_outlines);
         }
         self.frame_size.get_or_insert((frame.width, frame.height));
         self.detections.insert(frame.time, faces);
@@ -154,29 +151,43 @@ impl Extractor for Faces {
         #[expect(clippy::cast_precision_loss, reason = "frame sides of at most 960")]
         let (width, height) = (width as f32, height as f32);
         let aspect = width / height;
-        let samples: Vec<Sample> = std::mem::take(&mut self.detections)
-            .into_iter()
-            .map(|(time, faces)| Sample { time, faces })
-            .collect();
+        let has_outlines = self.mesh.is_some();
+        let raw_detections = std::mem::take(&mut self.detections);
+        let mut raw_outlines = std::mem::take(&mut self.outlines);
+        let mut samples = Vec::with_capacity(raw_detections.len());
+        let mut outlines_by_sample = has_outlines.then(|| Vec::with_capacity(raw_detections.len()));
+        for (time, faces) in raw_detections {
+            if let Some(list) = outlines_by_sample.as_mut() {
+                list.push(raw_outlines.remove(&time).unwrap_or_default());
+            }
+            samples.push(Sample { time, faces });
+        }
         let tracks = track::link(&samples, aspect);
         let slots = track::slots(&tracks, self.most);
-        let smoothed: Vec<Track> = tracks
-            .iter()
-            .map(|track| track::smooth(track, &samples, self.smoothing, aspect))
-            .collect();
-        emit::emit(
-            out,
-            &samples,
-            &smoothed,
-            &slots,
-            (width, height),
-            self.mesh.is_some(),
-        );
+        let mut emitted = Vec::new();
+        for (track, slot) in tracks.iter().zip(&slots) {
+            let Some(slot) = *slot else {
+                continue;
+            };
+            let (smoothed, track_outlines) = track::smooth(
+                track,
+                &samples,
+                outlines_by_sample.as_deref(),
+                self.smoothing,
+                aspect,
+            );
+            emitted.push(EmittedTrack {
+                slot,
+                track: smoothed,
+                outlines: track_outlines,
+            });
+        }
+        emit::emit(out, &samples, &emitted, (width, height), has_outlines);
         Ok(())
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]
 fn prepare_wgpu(model: TypedModel) -> TractResult<Box<dyn Runnable>> {
     tract_wgpu::try_wgpu_context()?;
     let runtime = tract_onnx::tract_core::runtime::runtime_for_name("wgpu")?
@@ -186,92 +197,48 @@ fn prepare_wgpu(model: TypedModel) -> TractResult<Box<dyn Runnable>> {
 
 pub(crate) fn prepare_runnable(
     model: TypedModel,
-    device: ModelDevice,
-    host: Option<&Host>,
+    device: ExecutionMode,
     label: &str,
-) -> TractResult<Box<dyn Runnable>> {
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        match device {
-            ModelDevice::Cpu => Ok(Box::new(model.into_optimized()?.into_runnable()?)),
-            ModelDevice::GpuRequired => prepare_wgpu(model),
-            ModelDevice::GpuAuto => {
-                let fallback = model.clone();
-                match prepare_wgpu(model) {
-                    Ok(runnable) => Ok(runnable),
-                    Err(error) => {
-                        if let Some(host) = host {
-                            host.log(
-                                log_level::WARN,
-                                &format!(
-                                    "{label}: GPU model preparation failed ({error}); falling back to CPU"
-                                ),
-                            );
-                        }
-                        Ok(Box::new(fallback.into_optimized()?.into_runnable()?))
-                    }
-                }
-            }
+) -> TractResult<FallbackRunner<Box<dyn Runnable>, TractError>> {
+    #[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]
+    let prepare_gpu = {
+        let gpu_model = (device != ExecutionMode::Cpu).then(|| model.clone());
+        move || {
+            let gpu_model =
+                gpu_model.ok_or_else(|| TractError::msg("GPU model was not prepared"))?;
+            prepare_wgpu(gpu_model)
         }
-    }
-    #[cfg(target_arch = "wasm32")]
-    {
-        let _ = (host, label);
-        match device {
-            ModelDevice::GpuRequired => Err(TractError::msg("wgpu is unavailable on wasm32")),
-            ModelDevice::Cpu | ModelDevice::GpuAuto => {
-                Ok(Box::new(model.into_optimized()?.into_runnable()?))
-            }
-        }
-    }
-}
-
-fn probe_gpu(device: ModelDevice, host: &Host) -> Result<ModelDevice, Error> {
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        match device {
-            ModelDevice::Cpu => Ok(ModelDevice::Cpu),
-            ModelDevice::GpuAuto => match tract_wgpu::try_wgpu_context() {
-                Ok(_) => Ok(ModelDevice::GpuAuto),
-                Err(error) => {
-                    host.log(
-                        log_level::WARN,
-                        &format!("{ID}: GPU initialization failed ({error}); falling back to CPU"),
-                    );
-                    Ok(ModelDevice::Cpu)
-                }
-            },
-            ModelDevice::GpuRequired => {
-                tract_wgpu::try_wgpu_context()
-                    .map_err(|error| Error(format!("GPU initialization failed: {error}")))?;
-                Ok(ModelDevice::GpuRequired)
-            }
-        }
-    }
-    #[cfg(target_arch = "wasm32")]
-    {
-        let _ = host;
-        match device {
-            ModelDevice::GpuRequired => Err(Error::new("wgpu is unavailable on wasm32")),
-            ModelDevice::Cpu | ModelDevice::GpuAuto => Ok(ModelDevice::Cpu),
-        }
-    }
-}
-
-fn parse_non_number_params(context: &Context) -> Result<(bool, ModelDevice, Context), Error> {
-    let param_device = context.device_param()?;
-    let device = match (
-        DeviceChoice::resolve(
-            param_device,
-            context.gpu.as_ref(),
-            GpuWorkload::CompactVision,
-        )?,
-        param_device,
-    ) {
-        (DeviceChoice::Cpu, _) => ModelDevice::Cpu,
-        (DeviceChoice::Gpu, Some("gpu")) => ModelDevice::GpuRequired,
-        (DeviceChoice::Gpu, _) => ModelDevice::GpuAuto,
     };
+    #[cfg(not(all(feature = "gpu", not(target_arch = "wasm32"))))]
+    let prepare_gpu = || -> TractResult<Box<dyn Runnable>> {
+        Err(TractError::msg("wgpu support is not enabled in this build"))
+    };
+    let fallback_cpu = move || -> TractResult<Box<dyn Runnable>> {
+        Ok(Box::new(model.into_optimized()?.into_runnable()?))
+    };
+    FallbackRunner::prepare(device, label, prepare_gpu, fallback_cpu)
+}
+
+fn probe_gpu_for_faces(device: ExecutionMode, host: &Host) -> Result<ExecutionMode, Error> {
+    #[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]
+    {
+        probe_gpu(device, ID, host, tract_wgpu::try_wgpu_context)
+    }
+    #[cfg(not(all(feature = "gpu", not(target_arch = "wasm32"))))]
+    {
+        probe_gpu(device, ID, host, || -> Result<(), &'static str> {
+            Err("wgpu support is not enabled in this build")
+        })
+    }
+}
+
+fn parse_non_number_params(context: &Context) -> Result<(bool, ExecutionMode, Context), Error> {
+    let param_device = context.device_param()?;
+    let device = ExecutionMode::resolve(
+        param_device,
+        context.gpu.as_ref(),
+        GpuWorkload::CompactVision,
+    )?;
     let mut numbers = context.clone();
     numbers.params.remove(DEVICE);
     let contours = match numbers.params.remove(CONTOURS) {
@@ -402,5 +369,52 @@ mod tests {
             );
             assert_eq!(plugin.take().logs, Vec::new());
         }
+    }
+
+    #[test]
+    fn without_contours_held_frame_state_excludes_outlines() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("resources")
+            .join("detector.onnx");
+        let detector = Detector::load(
+            &std::fs::read(path).expect("detector model"),
+            ExecutionMode::Cpu,
+        )
+        .expect("detector loads");
+        let mut faces = Faces {
+            detector,
+            min_score: 0.7,
+            most: 8,
+            smoothing: 0.5,
+            mesh: None,
+            detections: BTreeMap::new(),
+            outlines: BTreeMap::new(),
+            frame_size: None,
+        };
+        let mut emitter = Emitter::default();
+        let blank = vec![0_u8; 64 * 64 * 4];
+        for index in 0..4_i64 {
+            let frame = Frame {
+                time: index * 4_000,
+                width: 64,
+                height: 64,
+                format: VideoFormat::Rgba8,
+                data: &blank,
+            };
+            faces.video(&frame, &mut emitter).expect("video succeeds");
+        }
+        assert!(faces.outlines.is_empty());
+        let held_per_frame = size_of::<(i64, Vec<Detection>)>()
+            + faces
+                .detections
+                .values()
+                .map(|list| list.len() * size_of::<Detection>())
+                .sum::<usize>()
+                / faces.detections.len();
+        assert!(
+            held_per_frame < size_of::<Outline>(),
+            "held_per_frame={held_per_frame}, outline={}",
+            size_of::<Outline>()
+        );
     }
 }

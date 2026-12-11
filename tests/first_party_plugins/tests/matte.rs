@@ -521,6 +521,9 @@ fn run_as_worker() {
 fn native_gpu_matches_cpu_and_reuses_warm_worker() {
     let gpu = probed_gpu();
     if !gpu.allowed {
+        eprintln!(
+            "skipping native_gpu_matches_cpu_and_reuses_warm_worker: no hardware GPU available"
+        );
         return;
     }
     let pool = WorkerPool::new();

@@ -278,7 +278,7 @@ Run `alpha2.denoise` with `processPlugin` in `"high"` quality (DeepFilterNet3, l
 }
 ```
 
-For fast local denoising with zero model downloads, switch `params` to `{"quality": "fast", "strength": 0.9, "vad_grace_ms": 100}` (do not pass `attenuation_limit_db` in `"fast"` mode or `vad_grace_ms` in `"high"` mode).
+For fast local denoising with zero model downloads, switch `params` to `{"quality": "fast", "strength": 0.9, "vad_grace_ms": 100}` (`vad_grace_ms: 0` disables the voice gate; a positive value enables a -20 dB floor voice gate with that hold time; do not pass `attenuation_limit_db` in `"fast"` mode or `vad_grace_ms` in `"high"` mode).
 
 Mute the original video clip's audio and place the derived WAV on an aligned audio track:
 

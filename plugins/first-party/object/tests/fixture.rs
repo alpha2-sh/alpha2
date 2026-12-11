@@ -12,8 +12,8 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 use alpha2_plugin_abi::records::Record;
-use alpha2_plugin_abi::status;
-use alpha2_plugin_sdk::testing::Instance;
+use alpha2_plugin_abi::{log_level, status};
+use alpha2_plugin_sdk::testing::{Instance, fail_gpu_first_inference};
 use alpha2_plugin_sdk::{AdapterClass, GpuBackend, GpuHints, GpuPreference};
 use serde_json::{Value, json};
 
@@ -231,15 +231,15 @@ fn decode_records(records: Vec<Record>) -> RunOutput {
 }
 
 fn run_single_pass(resources: &[&str], frames: &[Picture], params: &Value) -> RunOutput {
-    run_single_pass_with_gpu(resources, frames, params, None)
+    run_single_pass_with_gpu_and_logs(resources, frames, params, None).0
 }
 
-fn run_single_pass_with_gpu(
+fn run_single_pass_with_gpu_and_logs(
     resources: &[&str],
     frames: &[Picture],
     params: &Value,
     gpu: Option<GpuHints>,
-) -> RunOutput {
+) -> (RunOutput, Vec<(u32, String)>) {
     let mut plugin = instance_with(resources);
     plugin.set_gpu(gpu);
     let size = frames
@@ -255,6 +255,7 @@ fn run_single_pass_with_gpu(
         "{:?}",
         plugin.take().failure
     );
+    let mut logs = plugin.take().logs;
     assert_eq!(plugin.pass(0, 0), status::OK);
     for (index, frame) in frames.iter().enumerate() {
         let time = index as i64 * FRAME_TICKS;
@@ -270,10 +271,14 @@ fn run_single_pass_with_gpu(
             "{:?}",
             plugin.take().failure
         );
-        assert!(plugin.take().records.is_empty(), "records wait for end");
+        let received = plugin.take();
+        logs.extend(received.logs);
+        assert!(received.records.is_empty(), "records wait for end");
     }
     assert_eq!(plugin.end(), status::OK, "{:?}", plugin.take().failure);
-    decode_records(plugin.take().records)
+    let received = plugin.take();
+    logs.extend(received.logs);
+    (decode_records(received.records), logs)
 }
 
 fn assert_empty(slot: &Slot) {
@@ -646,49 +651,80 @@ fn detect_mode_holds_nearest_center_and_clears_class_id_when_absent() {
     }
 }
 
-fn hardware_gpu_available() -> bool {
-    let contains_software = |value: &str| {
-        let lower = value.to_ascii_lowercase();
-        lower.contains("lvp")
-            || lower.contains("llvmpipe")
-            || lower.contains("lavapipe")
-            || lower.contains("swiftshader")
-            || lower.contains("warp")
-            || lower.contains("basic render")
-    };
-    if std::env::var("ALPHA2_RENDERER").is_ok_and(|value| value.eq_ignore_ascii_case("cpu")) {
-        return false;
-    }
-    for var in ["VK_ICD_FILENAMES", "VK_DRIVER_FILES", "ALPHA2_GPU_ADAPTER"] {
-        if std::env::var(var).is_ok_and(|value| contains_software(&value)) {
-            return false;
-        }
-    }
-    #[cfg(target_os = "linux")]
-    {
-        let has_nvidia = std::path::Path::new("/dev/nvidiactl").exists();
-        let has_render_node = std::fs::read_dir("/dev/dri").is_ok_and(|entries| {
-            entries.flatten().any(|entry| {
-                entry
-                    .file_name()
-                    .to_str()
-                    .is_some_and(|name| name.starts_with("renderD"))
-            })
-        });
-        if !has_nvidia && !has_render_node {
-            return false;
-        }
-    }
-    #[cfg(target_os = "windows")]
-    if std::env::var_os("CI").is_some() {
-        return false;
-    }
-    true
+#[test]
+fn detect_mode_first_inference_gpu_failure_falls_back_to_cpu_under_auto_and_fails_under_gpu() {
+    let picture = photo("one-face.jpg");
+    let seq = vec![picture.clone(), picture];
+    let cpu = run_single_pass(
+        &["detector.onnx"],
+        &seq,
+        &json!({ "mode": "detect", "device": "cpu" }),
+    );
+    let gpu_hints = Some(GpuHints {
+        allowed: true,
+        preference: GpuPreference::Auto,
+        adapter_class: AdapterClass::Discrete,
+        backend: GpuBackend::Vulkan,
+    });
+
+    let _fault = fail_gpu_first_inference("simulated first-inference driver error");
+    let (auto_out, logs) = run_single_pass_with_gpu_and_logs(
+        &["detector.onnx"],
+        &seq,
+        &json!({ "mode": "detect", "device": "auto" }),
+        gpu_hints,
+    );
+    assert_eq!(auto_out.timeline, cpu.timeline);
+    assert_eq!(auto_out.appearances, cpu.appearances);
+    let warnings: Vec<&str> = logs
+        .iter()
+        .filter(|(level, _)| *level == log_level::WARN)
+        .map(|(_, message)| message.as_str())
+        .collect();
+    assert_eq!(warnings.len(), 1, "{logs:?}");
+    assert!(
+        warnings[0].contains("GPU inference failed") && warnings[0].contains("falling back to CPU"),
+        "{warnings:?}"
+    );
+
+    let mut forced = instance_with(&["detector.onnx"]);
+    forced.set_gpu(gpu_hints);
+    let passes = json!([{ "start": 0, "direction": "forward" }]);
+    assert_eq!(
+        forced.begin(&context(
+            FRAME_TICKS,
+            &passes,
+            seq[0].width.max(seq[0].height),
+            &json!({ "mode": "detect", "device": "gpu" }),
+        )),
+        status::OK,
+        "{:?}",
+        forced.take().failure
+    );
+    assert_eq!(forced.pass(0, 0), status::OK);
+    assert_eq!(
+        forced.video(
+            0,
+            seq[0].width as u32,
+            seq[0].height as u32,
+            RGBA8,
+            &seq[0].rgba,
+        ),
+        status::FAILED
+    );
+    let failure = forced.take().failure.expect("failure message");
+    assert!(
+        failure.contains("simulated first-inference driver error"),
+        "{failure}"
+    );
 }
 
+#[cfg(feature = "gpu")]
 #[test]
 fn detect_mode_gpu_matches_cpu_within_tight_tolerance() {
-    if !hardware_gpu_available() {
+    if !alpha2_plugin_gpu_test_support::require_hardware_gpu(
+        "alpha2_plugin_object::detect_mode_gpu_matches_cpu_within_tight_tolerance",
+    ) {
         return;
     }
     let gpu_hints = Some(GpuHints {
@@ -699,13 +735,13 @@ fn detect_mode_gpu_matches_cpu_within_tight_tolerance() {
     });
     for name in ["one-face.jpg", "four-faces.jpg"] {
         let picture = photo(name);
-        let cpu = run_single_pass_with_gpu(
+        let (cpu, _) = run_single_pass_with_gpu_and_logs(
             &["detector.onnx"],
             std::slice::from_ref(&picture),
             &json!({ "mode": "detect", "device": "cpu" }),
             None,
         );
-        let gpu = run_single_pass_with_gpu(
+        let (gpu, _) = run_single_pass_with_gpu_and_logs(
             &["detector.onnx"],
             std::slice::from_ref(&picture),
             &json!({ "mode": "detect", "device": "gpu" }),
@@ -750,11 +786,15 @@ fn detect_mode_gpu_matches_cpu_within_tight_tolerance() {
         let gpu_labels: Vec<_> = gpu.appearances.iter().map(|a| &a.label).collect();
         assert_eq!(cpu_labels, gpu_labels, "{name}");
     }
-    let auto_out = run_single_pass_with_gpu(
+    let (auto_out, auto_logs) = run_single_pass_with_gpu_and_logs(
         &["detector.onnx"],
         &[photo("one-face.jpg")],
         &json!({ "mode": "detect", "device": "auto" }),
         gpu_hints,
     );
     assert_eq!(auto_out.timeline[0].1[0].present, 1.0);
+    assert!(
+        auto_logs.iter().all(|(level, _)| *level != log_level::WARN),
+        "auto leg fell back to CPU: {auto_logs:?}"
+    );
 }

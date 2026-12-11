@@ -385,3 +385,31 @@ impl Drop for Instance {
         unsafe { drop(Box::from_raw(self.host)) };
     }
 }
+
+/// RAII guard that injects a GPU failure on the current thread for fallback tests.
+pub struct GpuFaultGuard {
+    previous: Option<crate::gpu::GpuTestFault>,
+}
+
+impl Drop for GpuFaultGuard {
+    fn drop(&mut self) {
+        crate::gpu::set_test_fault(self.previous.take());
+    }
+}
+
+/// Injects a GPU preparation error on the current thread until the returned guard drops.
+#[must_use]
+pub fn fail_gpu_prepare(message: impl Into<String>) -> GpuFaultGuard {
+    let previous =
+        crate::gpu::set_test_fault(Some(crate::gpu::GpuTestFault::Prepare(message.into())));
+    GpuFaultGuard { previous }
+}
+
+/// Injects a first-inference GPU error on the current thread until the returned guard drops.
+#[must_use]
+pub fn fail_gpu_first_inference(message: impl Into<String>) -> GpuFaultGuard {
+    let previous = crate::gpu::set_test_fault(Some(crate::gpu::GpuTestFault::FirstInference(
+        message.into(),
+    )));
+    GpuFaultGuard { previous }
+}

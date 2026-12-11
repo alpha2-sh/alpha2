@@ -1,19 +1,10 @@
 //! Multi-object detector backed by `YOLOX-Nano` (`detector.onnx`).
 
-use alpha2_plugin_sdk::Host;
-#[cfg(not(target_arch = "wasm32"))]
-use alpha2_plugin_sdk::log_level;
+use alpha2_plugin_sdk::{Emitter, ExecutionMode, FallbackRunner, Host};
 use tract_onnx::prelude::*;
 use tract_onnx::tract_core::runtime::Runnable;
 
 use crate::coco::NUM_CLASSES;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ModelDevice {
-    Cpu,
-    GpuAuto,
-    GpuRequired,
-}
 
 pub const SIDE: usize = 416;
 const PAD_VALUE: f32 = 114.0;
@@ -47,10 +38,10 @@ impl Detection {
 }
 
 pub struct YoloxDetector {
-    model: Box<dyn Runnable>,
+    model: FallbackRunner<Box<dyn Runnable>, TractError>,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]
 fn prepare_wgpu(model: TypedModel) -> TractResult<Box<dyn Runnable>> {
     tract_wgpu::try_wgpu_context()?;
     let runtime = tract_onnx::tract_core::runtime::runtime_for_name("wgpu")?
@@ -60,54 +51,44 @@ fn prepare_wgpu(model: TypedModel) -> TractResult<Box<dyn Runnable>> {
 
 fn prepare_runnable(
     model: TypedModel,
-    device: ModelDevice,
-    host: Option<&Host>,
-) -> TractResult<Box<dyn Runnable>> {
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        match device {
-            ModelDevice::Cpu => Ok(Box::new(model.into_optimized()?.into_runnable()?)),
-            ModelDevice::GpuRequired => prepare_wgpu(model),
-            ModelDevice::GpuAuto => {
-                let fallback = model.clone();
-                match prepare_wgpu(model) {
-                    Ok(runnable) => Ok(runnable),
-                    Err(error) => {
-                        if let Some(host) = host {
-                            host.log(
-                                log_level::WARN,
-                                &format!(
-                                    "alpha2.object: GPU model preparation failed ({error}); falling back to CPU"
-                                ),
-                            );
-                        }
-                        Ok(Box::new(fallback.into_optimized()?.into_runnable()?))
-                    }
-                }
-            }
+    device: ExecutionMode,
+) -> TractResult<FallbackRunner<Box<dyn Runnable>, TractError>> {
+    #[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]
+    let prepare_gpu = {
+        let gpu_model = (device != ExecutionMode::Cpu).then(|| model.clone());
+        move || {
+            let gpu_model =
+                gpu_model.ok_or_else(|| TractError::msg("GPU model was not prepared"))?;
+            prepare_wgpu(gpu_model)
         }
-    }
-    #[cfg(target_arch = "wasm32")]
-    {
-        let _ = host;
-        match device {
-            ModelDevice::GpuRequired => Err(TractError::msg("wgpu is unavailable on wasm32")),
-            ModelDevice::Cpu | ModelDevice::GpuAuto => {
-                Ok(Box::new(model.into_optimized()?.into_runnable()?))
-            }
-        }
-    }
+    };
+    #[cfg(not(all(feature = "gpu", not(target_arch = "wasm32"))))]
+    let prepare_gpu = || -> TractResult<Box<dyn Runnable>> {
+        Err(TractError::msg("wgpu support is not enabled in this build"))
+    };
+    let fallback_cpu = move || -> TractResult<Box<dyn Runnable>> {
+        Ok(Box::new(model.into_optimized()?.into_runnable()?))
+    };
+    FallbackRunner::prepare(device, "alpha2.object", prepare_gpu, fallback_cpu)
 }
 
 impl YoloxDetector {
-    pub fn load(bytes: &[u8], device: ModelDevice, host: Option<&Host>) -> TractResult<Self> {
+    pub fn load(bytes: &[u8], device: ExecutionMode) -> TractResult<Self> {
         let model = tract_onnx::onnx()
             .model_for_read(&mut &*bytes)?
             .with_input_fact(0, f32::fact([1, 3, SIDE, SIDE]).into())?
             .into_typed()?
             .into_decluttered()?;
-        let model = prepare_runnable(model, device, host)?;
+        let model = prepare_runnable(model, device)?;
         Ok(Self { model })
+    }
+
+    pub fn log_warning(&mut self, host: &Host) {
+        self.model.log_warning(host);
+    }
+
+    pub fn emit_warning(&mut self, out: &mut Emitter) {
+        self.model.emit_warning(out);
     }
 
     #[expect(
@@ -115,7 +96,7 @@ impl YoloxDetector {
         reason = "frame dimensions and anchor indices fit inside f32"
     )]
     pub fn detect(
-        &self,
+        &mut self,
         rgba: &[u8],
         width: usize,
         height: usize,
@@ -126,7 +107,8 @@ impl YoloxDetector {
             return Err(TractError::msg("the frame is not width x height RGBA"));
         }
         let (input, scale) = letterbox_top_left(rgba, width, height)?;
-        let outputs = self.model.run(tvec!(input.into_tvalue()))?;
+        let input = input.into_tvalue();
+        let outputs = self.model.run(|model| model.run(tvec!(input.clone())))?;
         if outputs.is_empty() {
             return Err(TractError::msg("detector.onnx produced no outputs"));
         }

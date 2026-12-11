@@ -1808,3 +1808,193 @@ fn export_extractor_exposes_plugin_table_and_native_symbol() {
         assert!(!std::ptr::eq(plugin, second));
     }
 }
+
+#[derive(Debug)]
+struct FakeRunnable {
+    name: &'static str,
+    fail_on_call: Option<usize>,
+    calls: usize,
+}
+
+impl FakeRunnable {
+    fn invoke(&mut self) -> Result<&'static str, Error> {
+        self.calls += 1;
+        if self.fail_on_call == Some(self.calls) {
+            Err(Error::new(format!(
+                "{} failed on call {}",
+                self.name, self.calls
+            )))
+        } else {
+            Ok(self.name)
+        }
+    }
+}
+
+#[test]
+fn fallback_runner_rebuilds_cpu_on_first_inference_error_under_auto() {
+    use std::rc::Rc;
+
+    use crate::{ExecutionMode, FallbackRunner};
+
+    let cpu_builds = Rc::new(AtomicUsize::new(0));
+    let cpu_builds_ref = Rc::clone(&cpu_builds);
+    let mut runner = FallbackRunner::prepare(
+        ExecutionMode::GpuAuto,
+        "alpha2.test",
+        || {
+            Ok(FakeRunnable {
+                name: "gpu",
+                fail_on_call: Some(1),
+                calls: 0,
+            })
+        },
+        move || {
+            cpu_builds_ref.fetch_add(1, Ordering::Relaxed);
+            Ok(FakeRunnable {
+                name: "cpu",
+                fail_on_call: None,
+                calls: 0,
+            })
+        },
+    )
+    .expect("prepare succeeds");
+
+    assert!(!runner.is_cpu());
+    assert_eq!(runner.take_warning(), None);
+
+    let first = runner
+        .run(FakeRunnable::invoke)
+        .expect("first call falls back to CPU");
+    assert_eq!(first, "cpu");
+    assert!(runner.is_cpu());
+    assert_eq!(cpu_builds.load(Ordering::Relaxed), 1);
+    let warning = runner.take_warning().expect("fallback warning queued");
+    assert!(warning.contains("alpha2.test"), "{warning}");
+    assert!(warning.contains("GPU inference failed"), "{warning}");
+    assert_eq!(runner.take_warning(), None);
+
+    let second = runner
+        .run(FakeRunnable::invoke)
+        .expect("second call stays on CPU");
+    assert_eq!(second, "cpu");
+    assert_eq!(cpu_builds.load(Ordering::Relaxed), 1);
+    assert_eq!(runner.take_warning(), None);
+}
+
+#[test]
+fn fallback_runner_returns_later_gpu_error_after_one_success_and_never_falls_back_when_required() {
+    use std::rc::Rc;
+
+    use crate::{ExecutionMode, FallbackRunner};
+
+    let cpu_builds = Rc::new(AtomicUsize::new(0));
+    let cpu_builds_ref = Rc::clone(&cpu_builds);
+    let mut auto = FallbackRunner::prepare(
+        ExecutionMode::GpuAuto,
+        "alpha2.test",
+        || {
+            Ok(FakeRunnable {
+                name: "gpu",
+                fail_on_call: Some(2),
+                calls: 0,
+            })
+        },
+        move || {
+            cpu_builds_ref.fetch_add(1, Ordering::Relaxed);
+            Ok(FakeRunnable {
+                name: "cpu",
+                fail_on_call: None,
+                calls: 0,
+            })
+        },
+    )
+    .expect("prepare succeeds");
+
+    assert_eq!(
+        auto.run(FakeRunnable::invoke)
+            .expect("first succeeds on GPU"),
+        "gpu"
+    );
+    let err = auto
+        .run(FakeRunnable::invoke)
+        .expect_err("second call error is returned without fallback");
+    assert!(err.0.contains("gpu failed on call 2"), "{err}");
+    assert_eq!(cpu_builds.load(Ordering::Relaxed), 0);
+    assert_eq!(auto.take_warning(), None);
+
+    let mut required = FallbackRunner::prepare(
+        ExecutionMode::GpuRequired,
+        "alpha2.test",
+        || {
+            Ok(FakeRunnable {
+                name: "gpu",
+                fail_on_call: Some(1),
+                calls: 0,
+            })
+        },
+        || {
+            Ok(FakeRunnable {
+                name: "cpu",
+                fail_on_call: None,
+                calls: 0,
+            })
+        },
+    )
+    .expect("prepare succeeds");
+    let err = required
+        .run(FakeRunnable::invoke)
+        .expect_err("required GPU fails on first error");
+    assert!(err.0.contains("gpu failed on call 1"), "{err}");
+    assert_eq!(required.take_warning(), None);
+}
+
+#[test]
+fn emitter_log_forwards_step_warnings_to_host() {
+    struct LoggingStepExtractor;
+
+    impl Extractor for LoggingStepExtractor {
+        const DESCRIPTOR: &'static str = FIVE_OUTPUTS_DESCRIPTOR;
+
+        fn begin(_context: &Context, _host: &Host) -> Result<Self, Error> {
+            Ok(Self)
+        }
+
+        fn video(&mut self, _frame: &Frame<'_>, out: &mut Emitter) -> Result<(), Error> {
+            out.log(log_level::WARN, "step-fallback-warn");
+            Ok(())
+        }
+    }
+
+    let plugin = table::<LoggingStepExtractor>();
+    let mock = MockHost::full();
+    // SAFETY: `mock` owns a live `HostV1` table that outlives `instance`.
+    let instance = unsafe { (plugin.create)(mock.ptr()) };
+    assert!(!instance.is_null());
+    // SAFETY: `instance` is live and `MINIMAL_CONTEXT` is valid UTF-8.
+    assert_eq!(
+        unsafe { (plugin.begin)(instance, MINIMAL_CONTEXT.as_ptr(), MINIMAL_CONTEXT.len()) },
+        status::OK
+    );
+    let pixels = [0_u8; 4];
+    // SAFETY: `instance` is live and `pixels` holds one RGBA8 pixel.
+    assert_eq!(
+        unsafe {
+            (plugin.video)(
+                instance,
+                0,
+                1,
+                1,
+                video_format::RGBA8,
+                pixels.as_ptr(),
+                pixels.len(),
+            )
+        },
+        status::OK
+    );
+    assert_eq!(
+        mock.state().logs,
+        vec![(log_level::WARN, "step-fallback-warn".to_owned())]
+    );
+    // SAFETY: `instance` came from `create` and is destroyed once.
+    unsafe { (plugin.destroy)(instance) };
+}

@@ -27,7 +27,7 @@
         "minimum": 1,
         "maximum": 8,
         "title": "Most faces",
-        "description": "The most faces followed at once; the least certain are left out.",
+        "description": "Maximum simultaneous tracked faces to emit (1-8); after linking, the tracks with the highest mean confidence keep the slots.",
         "default": 8,
         "x-alpha2-order": 2
       },

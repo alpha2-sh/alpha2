@@ -1,0 +1,15 @@
+[package]
+name = "alpha2-plugin-gpu-test-support"
+description = "Hardware wgpu adapter probe for first-party plugin GPU tests."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+pollster = "1.0.3"
+wgpu = "30.0.2"
+
+[lints]
+workspace = true

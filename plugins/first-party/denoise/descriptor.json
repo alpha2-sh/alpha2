@@ -50,7 +50,7 @@
         "minimum": 0,
         "maximum": 500,
         "title": "Voice grace period",
-        "description": "Milliseconds to hold speech open after voice activity drops before releasing smoothly in fast quality mode.",
+        "description": "Fast quality mode only. 0 disables the voice gate; a positive value enables a -20 dB floor voice gate with this hold time in milliseconds after voice activity drops.",
         "default": 0,
         "x-alpha2-unit": "ms",
         "x-alpha2-group": "Fast quality",

@@ -10,6 +10,10 @@ publish.workspace = true
 [lib]
 crate-type = ["cdylib", "rlib"]
 
+[features]
+default = ["gpu"]
+gpu = ["dep:tract-wgpu"]
+
 [dependencies]
 alpha2-plugin-sdk.workspace = true
 libm = "0.2.16"
@@ -18,10 +22,11 @@ tract-onnx = { version = "0.23.11", default-features = false }
 tract-tflite = { version = "0.23.11", default-features = false }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-tract-wgpu = "0.23.11"
+tract-wgpu = { version = "0.23.11", optional = true }
 
 [dev-dependencies]
 alpha2-plugin-abi.workspace = true
+alpha2-plugin-gpu-test-support.workspace = true
 alpha2-plugin-sdk = { workspace = true, features = ["testing"] }
 zune-core = "0.5.3"
 zune-jpeg = "0.5.15"

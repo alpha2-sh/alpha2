@@ -18,4 +18,9 @@ pub trait MatteBackend {
         height: usize,
         out: &mut [f32],
     ) -> Result<(), Error>;
+
+    /// Takes any queued fallback warning message from preparation or inference.
+    fn take_warning(&mut self) -> Option<String> {
+        None
+    }
 }
