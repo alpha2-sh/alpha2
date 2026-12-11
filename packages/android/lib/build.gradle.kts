@@ -4,6 +4,8 @@ plugins {
     kotlin("android")
 }
 
+val alpha2Plugins = providers.gradleProperty("alpha2Plugins").orNull == "true"
+
 android {
     namespace = "sh.alpha2"
     compileSdk = 36
@@ -19,6 +21,11 @@ android {
     sourceSets["main"].resources.srcDir("build/notices")
     sourceSets["androidTest"].assets.srcDirs("../../../tests/cases", "../../../tests/fonts")
     sourceSets["androidTest"].assets.srcDir("build/test-corpus")
+    if (alpha2Plugins) {
+        sourceSets["androidTest"].kotlin.srcDir("src/androidTestPlugins/kotlin")
+        sourceSets["androidTest"].jniLibs.srcDir("build/test-plugins/jniLibs")
+        sourceSets["androidTest"].assets.srcDir("build/test-plugins/assets")
+    }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
@@ -26,6 +33,14 @@ android {
     kotlinOptions { jvmTarget = "17" }
     // Native libraries stay uncompressed and 16 KB aligned in the APK.
     packaging { jniLibs { useLegacyPackaging = false } }
+}
+
+if (alpha2Plugins) {
+    androidComponents {
+        onVariants { variant ->
+            variant.androidTest?.packaging?.jniLibs?.useLegacyPackaging?.set(true)
+        }
+    }
 }
 
 dependencies {
