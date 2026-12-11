@@ -35,14 +35,16 @@ use alpha2_engine::extract::{
 use alpha2_engine::process::{ProcessEmitter, Processor};
 use alpha2_media::CancelToken;
 use alpha2_model::{
-    DataInterval, DataWord, MAX_DATA_CHANNELS, MAX_DATA_LABEL_BYTES, MadeByPlugin, SuppliedFile,
+    DataInterval, DataKind, DataWord, MAX_DATA_CHANNELS, MAX_DATA_LABEL_BYTES, MadeByPlugin,
+    SuppliedFile,
 };
 use alpha2_plugin_abi::records::{
-    DEFAULT_MAX_AUDIO_CHANNELS, DEFAULT_MAX_AUDIO_FRAMES, DEFAULT_MAX_MASK_PIXELS, Limits, Record,
-    mask_format, records,
+    AUDIO_BLOCK, DEFAULT_MAX_AUDIO_CHANNELS, DEFAULT_MAX_AUDIO_FRAMES, DEFAULT_MAX_MASK_PIXELS,
+    INTERVAL, Limits, MASK_FRAME, Record, SAMPLE, WORD, decode_body, mask_format, split_record,
 };
 use alpha2_plugin_abi::{direction, status, video_format};
 use alpha2_time::MediaTime;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 pub use alpha2_engine::extract::{AdapterClass, GpuBackend, GpuHints, GpuPreference};
@@ -656,14 +658,58 @@ trait Transport {
     }
 }
 
-/// The most items a declared output takes in one call.
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct OutputCap {
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
+pub(crate) enum OutputKind {
+    Sample,
+    Word,
+    Interval,
+    Audio,
+    VideoMatte,
+}
+
+impl OutputKind {
+    const fn accepts_tag(self, tag: u8) -> bool {
+        match self {
+            Self::Sample => tag == SAMPLE,
+            Self::Word => tag == WORD,
+            Self::Interval => tag == INTERVAL,
+            Self::Audio => tag == AUDIO_BLOCK,
+            Self::VideoMatte => tag == MASK_FRAME,
+        }
+    }
+
+    const fn label(self) -> &'static str {
+        match self {
+            Self::Sample => "sample",
+            Self::Word => "word",
+            Self::Interval => "interval",
+            Self::Audio => "audio",
+            Self::VideoMatte => "video_matte",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+pub(crate) struct OutputCap {
     name: String,
     items: usize,
+    kind: OutputKind,
 }
 
 const MAX_MEDIA_RECORDS_PER_CALL: usize = 65_536;
+const MAX_CALL_EMIT_BYTES: usize = 256 << 20;
+
+fn output_kind(output: &OutputSpec) -> OutputKind {
+    match output {
+        OutputSpec::Data(data) => match data.kind {
+            DataKind::Points | DataKind::Scalars | DataKind::Similarity => OutputKind::Sample,
+            DataKind::Words => OutputKind::Word,
+            DataKind::Intervals => OutputKind::Interval,
+        },
+        OutputSpec::Audio { .. } => OutputKind::Audio,
+        OutputSpec::VideoMatte { .. } => OutputKind::VideoMatte,
+    }
+}
 
 fn output_caps(descriptor: &Descriptor) -> Vec<OutputCap> {
     descriptor
@@ -676,6 +722,7 @@ fn output_caps(descriptor: &Descriptor) -> Vec<OutputCap> {
             } else {
                 output.max_items()
             },
+            kind: output_kind(output),
         })
         .collect()
 }
@@ -696,6 +743,7 @@ struct Collected {
     records: Vec<Record>,
     /// Records each output took in this call, by output index.
     counts: Vec<usize>,
+    bytes: usize,
     /// Why an emit of this call was refused; later emits of the call are refused at once.
     refusal: Option<String>,
     failure: Option<String>,
@@ -725,39 +773,98 @@ impl Collected {
         }
     }
 
+    fn refuse(&mut self, start: usize, start_bytes: usize, reason: String) -> i32 {
+        for added in self.records.drain(start..) {
+            if let Some(count) = self.counts.get_mut(usize::from(added.output())) {
+                *count = count.saturating_sub(1);
+            }
+        }
+        self.bytes = start_bytes;
+        self.refusal = Some(reason);
+        status::FAILED
+    }
+
     /// Takes a batch whole, or refuses it and keeps nothing of it.
     fn emit(&mut self, batch: &[u8], caps: &[OutputCap]) -> i32 {
+        self.emit_with_budget(batch, caps, MAX_CALL_EMIT_BYTES)
+    }
+
+    fn emit_with_budget(&mut self, batch: &[u8], caps: &[OutputCap], byte_budget: usize) -> i32 {
         if self.refusal.is_some() {
             return status::FAILED;
         }
         let start = self.records.len();
+        let start_bytes = self.bytes;
         self.counts.resize(caps.len(), 0);
-        for record in records(batch, RECORD_LIMITS) {
-            let refusal = match record {
-                Err(error) => Some(error.to_string()),
-                Ok(record) => {
-                    let output = usize::from(record.output());
-                    match (caps.get(output), self.counts.get_mut(output)) {
-                        (Some(cap), Some(count)) if *count < cap.items => {
-                            *count += 1;
-                            self.records.push(record);
-                            None
-                        }
-                        (Some(cap), _) => Some(format!(
-                            "the plugin emitted more than {} items to output {} in one call",
-                            cap.items, cap.name
-                        )),
-                        _ => Some(format!(
-                            "the plugin emitted to output {output}, which it does not declare"
-                        )),
-                    }
-                }
+        let mut rest = batch;
+        let mut index = 0_usize;
+        while !rest.is_empty() {
+            let (header, body, next_rest) = match split_record(rest, index) {
+                Ok(parts) => parts,
+                Err(error) => return self.refuse(start, start_bytes, error.to_string()),
             };
-            if let Some(reason) = refusal {
-                self.records.truncate(start);
-                self.refusal = Some(reason);
-                return status::FAILED;
+            if !matches!(
+                header.tag,
+                SAMPLE | WORD | INTERVAL | AUDIO_BLOCK | MASK_FRAME
+            ) {
+                return self.refuse(
+                    start,
+                    start_bytes,
+                    format!("record {index}: unknown record tag"),
+                );
             }
+            let output = usize::from(header.output);
+            let Some(cap) = caps.get(output) else {
+                return self.refuse(
+                    start,
+                    start_bytes,
+                    format!("the plugin emitted to output {output}, which it does not declare"),
+                );
+            };
+            if !cap.kind.accepts_tag(header.tag) {
+                return self.refuse(
+                    start,
+                    start_bytes,
+                    format!(
+                        "the plugin emitted an incompatible record to {} output {}",
+                        cap.kind.label(),
+                        cap.name
+                    ),
+                );
+            }
+            if self.counts[output] >= cap.items {
+                return self.refuse(
+                    start,
+                    start_bytes,
+                    format!(
+                        "the plugin emitted more than {} items to output {} in one call",
+                        cap.items, cap.name
+                    ),
+                );
+            }
+            let Some(next_bytes) = self.bytes.checked_add(header.body_len) else {
+                return self.refuse(
+                    start,
+                    start_bytes,
+                    format!("the plugin emitted more than {byte_budget} bytes in one call"),
+                );
+            };
+            if next_bytes > byte_budget {
+                return self.refuse(
+                    start,
+                    start_bytes,
+                    format!("the plugin emitted more than {byte_budget} bytes in one call"),
+                );
+            }
+            let record = match decode_body(header, body, index, RECORD_LIMITS) {
+                Ok(record) => record,
+                Err(error) => return self.refuse(start, start_bytes, error.to_string()),
+            };
+            self.counts[output] += 1;
+            self.bytes = next_bytes;
+            self.records.push(record);
+            rest = next_rest;
+            index += 1;
         }
         status::OK
     }
@@ -1158,10 +1265,7 @@ fn file_transport(
                         library,
                         sha256: artifact.sha256.clone(),
                         check: !cfg!(target_os = "macos"),
-                        caps: caps
-                            .iter()
-                            .map(|cap| (cap.name.clone(), cap.items))
-                            .collect(),
+                        caps: caps.clone(),
                         resources,
                     },
                     caps,

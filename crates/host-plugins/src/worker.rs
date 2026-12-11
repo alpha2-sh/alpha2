@@ -12,7 +12,7 @@ use alpha2_plugin_abi::video_format;
 use super::native::{AudioBlock, Forward, NativeInstance};
 use super::resources::ResourceReader;
 use super::wire::{self, Failure, Hello, Load, child, host};
-use super::{OutputCap, PluginError, codes, sha256_hex};
+use super::{PluginError, codes, sha256_hex};
 
 const BROKEN_WIRE_EXIT: u8 = 3;
 const VIDEO_SHARED_BYTES: usize = 36;
@@ -247,16 +247,11 @@ fn load(payload: &[u8], writer: &Writer) -> Result<NativeInstance, PluginError> 
             ));
         }
     }
-    let caps = load
-        .caps
-        .into_iter()
-        .map(|(name, items)| OutputCap { name, items })
-        .collect();
     NativeInstance::new(
         &load.sha256,
         || Ok(load.library.clone()),
         ResourceReader::new(load.resources, CancelToken::default()),
-        caps,
+        load.caps,
         Some(Box::new(WireForward(Arc::clone(writer)))),
     )
 }

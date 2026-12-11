@@ -372,10 +372,10 @@ fn fast_mode_fetches_zero_onnx_models_and_matches_between_wasm_and_native() {
     assert_eq!(
         wasm_run.summary.get("audio"),
         Some(&OutputSummary::Audio {
-            sample_rate: Some(48_000),
-            channels: Some(1),
+            sample_rate: 48_000,
+            channels: 1,
             frames: sample_count as u64,
-            first_sample: Some(0),
+            range_start_sample: 0,
         })
     );
     assert_eq!(wasm_run.sink.planes[0].len(), sample_count);
@@ -432,10 +432,10 @@ fn high_mode_fetches_all_onnx_models_and_matches_between_wasm_and_native() {
     assert_eq!(
         wasm_run.summary.get("audio"),
         Some(&OutputSummary::Audio {
-            sample_rate: Some(48_000),
-            channels: Some(1),
+            sample_rate: 48_000,
+            channels: 1,
             frames: sample_count as u64,
-            first_sample: Some(0),
+            range_start_sample: 0,
         })
     );
     assert_eq!(wasm_run.sink.planes[0].len(), sample_count);

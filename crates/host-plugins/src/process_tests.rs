@@ -714,6 +714,31 @@ fn record_runs_cut_a_batch_at_record_boundaries_within_a_frame() {
     assert_eq!(runs.iter().map(|run| records(run).len()).sum::<usize>(), 9);
 }
 
+#[test]
+fn max_mask_record_fits_within_child_wire_frame() {
+    let mut batch = Vec::new();
+    alpha2_plugin_abi::records::encode(
+        &alpha2_plugin_abi::records::Record::MaskFrame {
+            output: 0,
+            time: 0,
+            width: 2048,
+            height: 2048,
+            format: alpha2_plugin_abi::records::mask_format::LUMA8,
+            data: vec![0x80; alpha2_plugin_abi::records::DEFAULT_MAX_MASK_PIXELS],
+        },
+        &mut batch,
+    );
+    let runs = wire::record_runs(&batch);
+    assert_eq!(runs.len(), 1);
+    assert!(runs[0].len() <= wire::MAX_CHILD_FRAME_BYTES);
+    let mut framed = Vec::new();
+    wire::write_frame(&mut framed, wire::child::RECORDS, &[runs[0]]).expect("write frame");
+    let frame = wire::read_frame(&mut framed.as_slice(), wire::MAX_CHILD_FRAME_BYTES)
+        .expect("max mask frame fits wire limit");
+    assert_eq!(frame.tag, wire::child::RECORDS);
+    assert_eq!(frame.payload.len(), batch.len());
+}
+
 const TIMED_FRAMES: u32 = 100;
 
 fn ms_per_frame(
@@ -879,10 +904,7 @@ fn digest_load() -> (wire::Load, Vec<OutputCap>) {
         library,
         sha256,
         check: false,
-        caps: caps
-            .iter()
-            .map(|cap| (cap.name.clone(), cap.items))
-            .collect(),
+        caps: caps.clone(),
         resources: resources::ResourceSet::default(),
     };
     (load, caps)

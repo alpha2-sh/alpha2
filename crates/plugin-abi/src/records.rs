@@ -25,6 +25,13 @@ pub mod mask_format {
     pub const LUMA8: u32 = 0;
 }
 
+/// Byte length of the common emit record header.
+pub const RECORD_HEADER_BYTES: usize = 8;
+/// Byte length of a [`Record::AudioBlock`] body header before its samples.
+pub const AUDIO_BLOCK_HEADER_BYTES: usize = 20;
+/// Byte length of a [`Record::MaskFrame`] body header before its pixels.
+pub const MASK_FRAME_HEADER_BYTES: usize = 20;
+
 /// Default frame cap for [`Limits::max_audio_frames`].
 pub const DEFAULT_MAX_AUDIO_FRAMES: usize = 65_536;
 /// Default channel cap for [`Limits::max_audio_channels`].
@@ -324,37 +331,83 @@ impl Iterator for Records<'_> {
     }
 }
 
+/// Header of one encoded record, parsed without allocating its body.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RecordHeader {
+    /// Record kind tag ([`SAMPLE`], [`WORD`], [`INTERVAL`], [`AUDIO_BLOCK`], or [`MASK_FRAME`]).
+    pub tag: u8,
+    /// Index in the descriptor's `outputs`.
+    pub output: u16,
+    /// Length of the record body in bytes.
+    pub body_len: usize,
+}
+
+/// Splits one encoded record from the front of `rest` into its header, body slice, and remaining
+/// bytes without allocating.
+///
+/// # Errors
+/// Returns [`RecordError`] when the header is truncated, its reserved byte is nonzero, or the
+/// body extends past `rest`.
+pub fn split_record(
+    rest: &[u8],
+    index: usize,
+) -> Result<(RecordHeader, &[u8], &[u8]), RecordError> {
+    let fail = |reason| RecordError { index, reason };
+    let mut header = Reader(rest);
+    let tag = header.u8().ok_or(fail("the header ends early"))?;
+    let reserved = header.u8().ok_or(fail("the header ends early"))?;
+    let output = header.u16().ok_or(fail("the header ends early"))?;
+    let body_len = header.u32().ok_or(fail("the header ends early"))? as usize;
+    if reserved != 0 {
+        return Err(fail("the reserved header byte is not 0"));
+    }
+    let body = header
+        .take(body_len)
+        .ok_or(fail("the body is shorter than its length"))?;
+    Ok((
+        RecordHeader {
+            tag,
+            output,
+            body_len,
+        },
+        body,
+        header.0,
+    ))
+}
+
+/// Decodes a record body previously split by [`split_record`].
+///
+/// # Errors
+/// Returns [`RecordError`] when the tag is unknown, a field is truncated or trailing, text is not
+/// UTF-8, or a field exceeds `limits`.
+pub fn decode_body(
+    header: RecordHeader,
+    body: &[u8],
+    index: usize,
+    limits: Limits,
+) -> Result<Record, RecordError> {
+    let fail = |reason| RecordError { index, reason };
+    let mut reader = Reader(body);
+    let record = match header.tag {
+        SAMPLE => reader.sample(header.output, limits),
+        WORD => reader.word(header.output, limits),
+        INTERVAL => reader.interval(header.output, limits),
+        AUDIO_BLOCK => reader.audio_block(header.output, limits),
+        MASK_FRAME => reader.mask_frame(header.output, limits),
+        _ => Err("unknown record tag"),
+    }
+    .map_err(fail)?;
+    if !reader.0.is_empty() {
+        return Err(fail("the body is longer than its fields"));
+    }
+    Ok(record)
+}
+
 impl Records<'_> {
     fn read(&mut self) -> Result<Record, RecordError> {
-        let index = self.index;
-        let fail = |reason| RecordError { index, reason };
-        let mut header = Reader(self.rest);
-        let tag = header.u8().ok_or(fail("the header ends early"))?;
-        let reserved = header.u8().ok_or(fail("the header ends early"))?;
-        let output = header.u16().ok_or(fail("the header ends early"))?;
-        let size = header.u32().ok_or(fail("the header ends early"))? as usize;
-        if reserved != 0 {
-            return Err(fail("the reserved header byte is not 0"));
-        }
-        let body = header
-            .take(size)
-            .ok_or(fail("the body is shorter than its length"))?;
-        self.rest = header.0;
-        let mut body = Reader(body);
-        let limits = self.limits;
-        let record = match tag {
-            SAMPLE => body.sample(output, limits),
-            WORD => body.word(output, limits),
-            INTERVAL => body.interval(output, limits),
-            AUDIO_BLOCK => body.audio_block(output, limits),
-            MASK_FRAME => body.mask_frame(output, limits),
-            _ => Err("unknown record tag"),
-        }
-        .map_err(fail)?;
-        if !body.0.is_empty() {
-            return Err(fail("the body is longer than its fields"));
-        }
-        Ok(record)
+        let (header, body, rest) = split_record(self.rest, self.index)?;
+        self.rest = rest;
+        decode_body(header, body, self.index, self.limits)
     }
 }
 

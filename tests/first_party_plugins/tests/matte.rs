@@ -228,10 +228,9 @@ fn run_matte(policy: &Policy, params: &Value) -> (Vec<String>, Vec<MatteOutput>)
     assert_eq!(
         summary.get("matte"),
         Some(&OutputSummary::VideoMatte {
-            width: Some(expected_size.0),
-            height: Some(expected_size.1),
+            width: expected_size.0,
+            height: expected_size.1,
             frames: u64::try_from(FRAMES).expect("positive"),
-            first_time: Some(MediaTime(0)),
         })
     );
 

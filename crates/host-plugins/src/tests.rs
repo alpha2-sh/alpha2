@@ -905,6 +905,7 @@ fn a_batch_past_a_cap_is_refused_whole_and_so_is_every_later_one() {
     let caps = [OutputCap {
         name: "quiet".to_owned(),
         items: 2,
+        kind: OutputKind::Interval,
     }];
     let interval = |output: u16| Record::Interval {
         output,
@@ -947,6 +948,11 @@ fn a_batch_past_a_cap_is_refused_whole_and_so_is_every_later_one() {
         collected.emit(&batch(&[interval(1)]), &caps),
         status::FAILED
     );
+    let word_caps = [OutputCap {
+        name: "words".to_owned(),
+        items: 2,
+        kind: OutputKind::Word,
+    }];
     let long = batch(&[Record::Word {
         output: 0,
         start: 0,
@@ -955,13 +961,66 @@ fn a_batch_past_a_cap_is_refused_whole_and_so_is_every_later_one() {
         speaker: None,
     }]);
     let mut fresh = Collected::default();
-    assert_eq!(fresh.emit(&long, &caps), status::FAILED);
+    assert_eq!(fresh.emit(&long, &word_caps), status::FAILED);
     assert!(
         fresh
             .refusal
             .as_deref()
             .is_some_and(|reason| reason.contains("longer"))
     );
+}
+
+#[test]
+fn collected_refuses_incompatible_record_kind_and_enforces_call_byte_budget() {
+    let data_caps = [OutputCap {
+        name: "quiet".to_owned(),
+        items: 100,
+        kind: OutputKind::Interval,
+    }];
+    let mut mask_batch = Vec::new();
+    alpha2_plugin_abi::records::encode(
+        &Record::MaskFrame {
+            output: 0,
+            time: 0,
+            width: 2048,
+            height: 2048,
+            format: mask_format::LUMA8,
+            data: vec![0; DEFAULT_MAX_MASK_PIXELS],
+        },
+        &mut mask_batch,
+    );
+    let mut wrong_kind = Collected::default();
+    assert_eq!(wrong_kind.emit(&mask_batch, &data_caps), status::FAILED);
+    assert_eq!(wrong_kind.bytes, 0);
+    assert_eq!(wrong_kind.records.len(), 0);
+    let err = wrong_kind.outcome(status::OK).expect_err("refused");
+    assert_eq!(err.code, Some("INVALID_EMIT"));
+    assert!(err.message.contains("incompatible record"), "{}", err.message);
+
+    let matte_caps = [OutputCap {
+        name: "matte".to_owned(),
+        items: MAX_MEDIA_RECORDS_PER_CALL,
+        kind: OutputKind::VideoMatte,
+    }];
+    let budget = 3 * (DEFAULT_MAX_MASK_PIXELS + 20) + 100;
+    let mut bounded = Collected::default();
+    for _ in 0..3 {
+        assert_eq!(
+            bounded.emit_with_budget(&mask_batch, &matte_caps, budget),
+            status::OK
+        );
+    }
+    assert_eq!(bounded.records.len(), 3);
+    assert!(bounded.bytes <= budget);
+    assert_eq!(
+        bounded.emit_with_budget(&mask_batch, &matte_caps, budget),
+        status::FAILED
+    );
+    assert_eq!(bounded.records.len(), 3);
+    assert!(bounded.bytes <= budget);
+    let over = bounded.outcome(status::OK).expect_err("over budget");
+    assert_eq!(over.code, Some("INVALID_EMIT"));
+    assert!(over.message.contains("bytes in one call"), "{}", over.message);
 }
 
 #[test]
@@ -1818,6 +1877,7 @@ fn native_host_callbacks_are_safe_across_concurrent_threads() {
     let caps = vec![OutputCap {
         name: "quiet".to_owned(),
         items: 1000,
+        kind: OutputKind::Interval,
     }];
 
     for use_forward in [false, true] {
@@ -2976,6 +3036,137 @@ fn processors_run_across_wasm_in_process_and_isolated_worker() {
         check_audio_gain_runtime(label, &audio_manifest, &project, &policy);
         check_matte_box_runtime(label, &matte_manifest, &project, &policy);
     }
+}
+
+#[test]
+fn wasm_mask_flood_stops_at_call_byte_budget_and_wrong_kind_fails_at_once() {
+    use alpha2_engine::process::{
+        ProcessDriveError, ProcessRequest, ProcessSession, drive as drive_processor,
+    };
+    use std::collections::BTreeSet;
+
+    let policy = Policy {
+        call_deadline: Duration::from_secs(60),
+        ..Policy::default()
+    };
+
+    let wrong_params = json!({ "flood": { "calls": 1, "kind": "mask" } });
+    let mut scripted = loaded(&manifest(1, true, false), &wrong_params, &policy).expect("scripted");
+    let Err(alpha2_engine::extract::DriveError::Extractor(error)) =
+        run(&mut scripted, &wrong_params)
+    else {
+        panic!("mask to data output must be refused");
+    };
+    assert_eq!(error.code, Some("INVALID_EMIT"), "{}", error.message);
+    assert!(
+        error.message.contains("incompatible record"),
+        "{}",
+        error.message
+    );
+
+    let project = minimal_timeline_project();
+    let matte_manifest =
+        parse_manifest(&fixture_manifest_with_kind(5, "processor", true, false).to_string())
+            .expect("matte-box manifest");
+    let flood_params = json!({
+        "width": 2048,
+        "height": 2048,
+        "flood_calls": 100
+    })
+    .as_object()
+    .cloned()
+    .expect("obj");
+    let mut proc = load_processor(
+        LoadRequest {
+            manifest: &matte_manifest,
+            manifest_sha256: MANIFEST_SHA256,
+            params: &flood_params,
+            supplied: &BTreeMap::new(),
+        },
+        &policy,
+        &mut Local,
+        &CancelToken::default(),
+    )
+    .expect("matte-box loads");
+    let req = ProcessRequest {
+        processor: "alpha2.test.matte_box".into(),
+        version: 1,
+        params: flood_params,
+        input: serde_json::from_value(json!({
+            "from": "timeline",
+            "range": { "start": 0, "end": 4000 }
+        }))
+        .expect("input"),
+        outputs: BTreeSet::from(["matte".to_owned()]),
+    };
+    let session = ProcessSession::new(&project, &matte_manifest.descriptor, req).expect("session");
+    let mut sink = CollectMediaSink::default();
+    let Err(ProcessDriveError::Processor(error)) =
+        drive_processor(session, &mut proc, &mut TimelineTestSupplier, &mut sink)
+    else {
+        panic!("mask flood past call budget must fail");
+    };
+    assert_eq!(error.code, Some("INVALID_EMIT"), "{}", error.message);
+    assert!(
+        error.message.contains("bytes in one call"),
+        "{}",
+        error.message
+    );
+    assert_eq!(sink.masks.len(), 0);
+}
+
+#[test]
+fn max_size_mask_frame_passes_through_isolated_native_worker() {
+    use alpha2_engine::process::{
+        OutputSummary, ProcessRequest, ProcessSession, drive as drive_processor,
+    };
+    use std::collections::BTreeSet;
+
+    let project = minimal_timeline_project();
+    let matte_manifest =
+        parse_manifest(&fixture_manifest_with_kind(5, "processor", false, true).to_string())
+            .expect("matte-box manifest");
+    let params = json!({ "width": 2048, "height": 2048 })
+        .as_object()
+        .cloned()
+        .expect("obj");
+    let mut proc = load_processor(
+        LoadRequest {
+            manifest: &matte_manifest,
+            manifest_sha256: MANIFEST_SHA256,
+            params: &params,
+            supplied: &BTreeMap::new(),
+        },
+        &super::process_tests::isolated(),
+        &mut Local,
+        &CancelToken::default(),
+    )
+    .expect("matte-box loads in worker");
+    let req = ProcessRequest {
+        processor: "alpha2.test.matte_box".into(),
+        version: 1,
+        params,
+        input: serde_json::from_value(json!({
+            "from": "timeline",
+            "range": { "start": 0, "end": 4000 }
+        }))
+        .expect("input"),
+        outputs: BTreeSet::from(["matte".to_owned()]),
+    };
+    let session = ProcessSession::new(&project, &matte_manifest.descriptor, req).expect("session");
+    let mut sink = CollectMediaSink::default();
+    let summary =
+        drive_processor(session, &mut proc, &mut TimelineTestSupplier, &mut sink).expect("drive");
+    assert_eq!(
+        summary.get("matte"),
+        Some(&OutputSummary::VideoMatte {
+            width: 2048,
+            height: 2048,
+            frames: 1,
+        })
+    );
+    assert_eq!(sink.masks.len(), 1);
+    assert_eq!(sink.masks[0].3.len(), DEFAULT_MAX_MASK_PIXELS);
 }
 
 #[test]
