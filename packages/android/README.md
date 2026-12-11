@@ -6,7 +6,7 @@ Mobile is a preview in this release and is not published to Maven; take the AAR 
 
 ## Install
 
-Each [GitHub release](https://github.com/alpha2-sh/alpha2/releases) publishes `alpha2-android-<version>.aar` (without extractor plugins) and `alpha2-android-<version>-plugins.aar` (built with `--plugins` for wasm extractor plugins). Verify against `checksums.sha256` and the build provenance attestation:
+Each [GitHub release](https://github.com/alpha2-sh/alpha2/releases) publishes `alpha2-android-<version>.aar` (without plugins) and `alpha2-android-<version>-plugins.aar` (built with `--plugins` for bundled wasm and native plugins). Verify against `checksums.sha256` and the build provenance attestation:
 
 ```sh
 grep -F alpha2-android-<version>.aar checksums.sha256 | sha256sum -c
@@ -26,11 +26,11 @@ dependencies {
 - Requires Android 10 (API 29) or later on `arm64-v8a` or `x86_64`.
 - Native libraries are linked for 16 KB page sizes, and the AAR bundles R8 keep rules for JNA and `sh.alpha2`.
 - `META-INF/alpha2/` contains `LICENSE.md`, `THIRD_PARTY_NOTICES.md`, and Rust crate licenses (when built with `ALPHA2_NOTICES`).
-- Compose is built in. Plugins (`Plugin.load`, `Plugin.loadBundled`, `extractPlugin`, `processPlugin`) require the `-plugins` AAR. For bundled native Android `.so` plugins, package them as `lib*.so` under `jniLibs/<abi>/`, enable native library extraction (`packaging { jniLibs { useLegacyPackaging = true } }` in Gradle or `android:extractNativeLibs="true"` in `AndroidManifest.xml`) so `applicationInfo.nativeLibraryDir` holds extracted files, and check `plugin.selectedArtifact()` (`target`, `kind`) to confirm `"cdylib"` rather than wasm fallback. Copy `content:` URIs from the Storage Access Framework into app storage before passing paths in `supplied`.
+- Compose is built in. Plugins (`Plugin.load(manifestPath, sha256, supplied)`, `Plugin.loadBundled(manifestPath, sha256, nativeDir, supplied)`, `extractPlugin(request, plugin)`, `processPlugin(request, plugin, progress)`) require the `-plugins` AAR. For bundled native Android `.so` plugins, package them as `lib*.so` under `jniLibs/<abi>/`, enable native library extraction (`packaging { jniLibs { useLegacyPackaging = true } }` in Gradle or `android:extractNativeLibs="true"` in `AndroidManifest.xml`) so `applicationInfo.nativeLibraryDir` holds extracted files, and check `plugin.selectedArtifact()` (`target`, `kind`) to confirm `"cdylib"` rather than wasm fallback; see [Derived media and bundled plugins](https://github.com/alpha2-sh/alpha2/blob/main/docs/mobile.md#derived-media-and-bundled-plugins). Copy `content:` URIs from the Storage Access Framework into app storage before passing paths in `supplied`.
 
 ### Build from source
 
-Run `scripts/build-android.sh` (pass `--plugins` for wasm plugins) from the repository root to produce `packages/android/lib/build/outputs/aar/lib-release.aar`. Unstripped symbols stay in `lib/build/native/`. Set `PROFILE=debug` for unoptimized builds or `ALPHA2_ANDROID_ABIS=x86_64` for emulator-only builds. See [Development](https://github.com/alpha2-sh/alpha2/blob/main/docs/development.md#mobile-targets) for NDK, `cargo-ndk`, Gradle, and test setup.
+Run `scripts/build-android.sh` (pass `--plugins` for bundled plugins) from the repository root to produce `packages/android/lib/build/outputs/aar/lib-release.aar`. Unstripped symbols stay in `lib/build/native/`. Set `PROFILE=debug` for unoptimized builds or `ALPHA2_ANDROID_ABIS=x86_64` for emulator-only builds. See [Development](https://github.com/alpha2-sh/alpha2/blob/main/docs/development.md#mobile-targets) for NDK, `cargo-ndk`, Gradle, and test setup.
 
 ## Quickstart
 
