@@ -1,0 +1,681 @@
+//! Serves the `processPlugin` operation, streaming processor plugin outputs to derived WAV and
+//! full-range matte MP4 files.
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::time::Instant;
+
+use alpha2_engine::extract::{
+    Delivery, Descriptor, ExtractorError, InputSpec, MaskFormat, Need, OutputSpec, PassInfo,
+    SessionError, Step, Supplier,
+};
+use alpha2_engine::process::{
+    MediaSink, ProcessDriveError, ProcessEmitError, ProcessEmitter, ProcessRequest, ProcessSession,
+    Processor,
+};
+use alpha2_host_protocol::requests::ProcessPluginHostRequest;
+use alpha2_media::{AudioBlock, AudioBlockSink, CancelToken, EncodeError, SpeakerLayout};
+use alpha2_model::Project;
+use alpha2_native::{MatteEncodeConfig, NativeMatteEncodeSink, NativeWavEncodeSink, OutputTarget};
+use alpha2_time::{FrameRate, MediaTime};
+use serde_json::{Value, json};
+
+use crate::HostError;
+use crate::PROTOCOL_VERSION;
+use crate::error::HostPipelineError;
+use crate::extract_request::{
+    ExtractOptions, HostSupplier, TimelineAudio, TimelineFrames, extract_media_step, invalid_emit,
+    load_plugin_with, timeline_audio_failure,
+};
+use crate::host::Host;
+use crate::serve_io::Responder;
+
+const SILENCE_GAP_CHUNK_FRAMES: usize = 4096;
+
+fn progress_message(request_id: &str, session: &ProcessSession) -> Value {
+    let mut message = alpha2_engine::process::progress_json(session);
+    message["protocolVersion"] = json!(PROTOCOL_VERSION);
+    message["type"] = json!("progress");
+    message["requestId"] = json!(request_id);
+    message["phase"] = json!("process");
+    message
+}
+
+fn encode_error(error: EncodeError) -> HostError {
+    match error {
+        EncodeError::Cancelled => HostError::new("CANCELLED", "the processor run was cancelled"),
+        other => HostError::from(HostPipelineError::from_error(other)),
+    }
+}
+
+enum OutputSinkState {
+    Audio {
+        path: PathBuf,
+        default_rate: u32,
+        sink: Option<Box<NativeWavEncodeSink>>,
+        first_sample: Option<i64>,
+        sample_rate: Option<u32>,
+        channels: Option<u32>,
+    },
+    VideoMatte {
+        path: PathBuf,
+        frame_rate: FrameRate,
+        range_start: i64,
+        origin_ticks: Option<i64>,
+        sink: Option<Box<NativeMatteEncodeSink>>,
+        width: Option<u32>,
+        height: Option<u32>,
+    },
+}
+
+struct HostMediaSinks<'a> {
+    outputs: BTreeMap<String, OutputSinkState>,
+    cancel: &'a CancelToken,
+    last_error: Option<HostError>,
+}
+
+impl<'a> HostMediaSinks<'a> {
+    fn new(
+        descriptor: &Descriptor,
+        requested: &BTreeMap<String, PathBuf>,
+        default_sample_rate: u32,
+        frame_rate: FrameRate,
+        range_start: i64,
+        cancel: &'a CancelToken,
+    ) -> Result<Self, HostError> {
+        let mut outputs = BTreeMap::new();
+        for (name, path) in requested {
+            let spec = descriptor
+                .outputs
+                .iter()
+                .find(|output| output.name() == name)
+                .ok_or_else(|| {
+                    HostError::new("INVALID_REQUEST", format!("undeclared output {name}"))
+                })?;
+            let state = match spec {
+                OutputSpec::Audio { sample_rate, .. } => OutputSinkState::Audio {
+                    path: path.clone(),
+                    default_rate: sample_rate.unwrap_or(default_sample_rate),
+                    sink: None,
+                    first_sample: None,
+                    sample_rate: None,
+                    channels: None,
+                },
+                OutputSpec::VideoMatte { .. } => OutputSinkState::VideoMatte {
+                    path: path.clone(),
+                    frame_rate,
+                    range_start,
+                    origin_ticks: None,
+                    sink: None,
+                    width: None,
+                    height: None,
+                },
+                OutputSpec::Data(_) => {
+                    return Err(HostError::new(
+                        "INVALID_REQUEST",
+                        format!("output {name} is not a derived media output"),
+                    ));
+                }
+            };
+            outputs.insert(name.clone(), state);
+        }
+        Ok(Self {
+            outputs,
+            cancel,
+            last_error: None,
+        })
+    }
+
+    fn take_error(&mut self, fallback: String) -> HostError {
+        self.last_error
+            .take()
+            .unwrap_or_else(|| HostError::new("ENCODE_ERROR", fallback))
+    }
+
+    fn abort_all(&mut self) {
+        for state in self.outputs.values_mut() {
+            match state {
+                OutputSinkState::Audio { sink, .. } => {
+                    if let Some(mut sink) = sink.take() {
+                        let _ = sink.abort_audio();
+                    }
+                }
+                OutputSinkState::VideoMatte { sink, .. } => {
+                    if let Some(mut sink) = sink.take() {
+                        let _ = sink.abort();
+                    }
+                }
+            }
+        }
+    }
+
+    fn finish_all(mut self) -> Result<serde_json::Map<String, Value>, HostError> {
+        let mut results = serde_json::Map::new();
+        let outputs = std::mem::take(&mut self.outputs);
+        let mut remaining = outputs.into_iter();
+        while let Some((name, state)) = remaining.next() {
+            let outcome = match state {
+                OutputSinkState::Audio {
+                    path,
+                    default_rate,
+                    sink,
+                    sample_rate,
+                    channels,
+                    ..
+                } => {
+                    let rate = sample_rate.unwrap_or(default_rate);
+                    let ch = channels.unwrap_or(1);
+                    let mut sink = match sink {
+                        Some(sink) => *sink,
+                        None => NativeWavEncodeSink::create(
+                            OutputTarget::replacing(&path),
+                            rate,
+                            u16::try_from(ch).unwrap_or(1),
+                        )
+                        .map_err(encode_error)?,
+                    };
+                    sink.finish_report(self.cancel)
+                        .map_err(encode_error)
+                        .map(|report| {
+                            json!({
+                                "kind": "audio",
+                                "path": path.to_string_lossy(),
+                                "sha256": report.sha256,
+                                "bytes": report.bytes,
+                                "sampleRate": rate,
+                                "channels": ch,
+                                "frames": report.frames,
+                            })
+                        })
+                }
+                OutputSinkState::VideoMatte {
+                    path,
+                    sink,
+                    width,
+                    height,
+                    ..
+                } => match (sink, width, height) {
+                    (Some(mut sink), Some(width), Some(height)) => sink
+                        .finish(self.cancel)
+                        .map_err(encode_error)
+                        .map(|report| {
+                            json!({
+                                "kind": "video_matte",
+                                "path": path.to_string_lossy(),
+                                "sha256": report.sha256,
+                                "bytes": report.bytes,
+                                "width": width,
+                                "height": height,
+                                "frames": report.frames,
+                            })
+                        }),
+                    _ => Err(HostError::new(
+                        "EXTRACTOR_FAILED",
+                        format!("processor emitted no frames for output {name}"),
+                    )),
+                },
+            };
+            match outcome {
+                Ok(entry) => {
+                    results.insert(name, entry);
+                }
+                Err(error) => {
+                    for (_, mut leftover) in remaining {
+                        match &mut leftover {
+                            OutputSinkState::Audio { sink, .. } => {
+                                if let Some(mut sink) = sink.take() {
+                                    let _ = sink.abort_audio();
+                                }
+                            }
+                            OutputSinkState::VideoMatte { sink, .. } => {
+                                if let Some(mut sink) = sink.take() {
+                                    let _ = sink.abort();
+                                }
+                            }
+                        }
+                    }
+                    return Err(error);
+                }
+            }
+        }
+        Ok(results)
+    }
+}
+
+impl MediaSink for HostMediaSinks<'_> {
+    fn audio_block(
+        &mut self,
+        output: &str,
+        start_sample: i64,
+        frames: u32,
+        rate: u32,
+        channels: u32,
+        samples: &[f32],
+    ) -> Result<(), String> {
+        let Self {
+            outputs,
+            cancel,
+            last_error,
+        } = self;
+        let mut stash = |error: HostError| {
+            let message = error.message.clone();
+            *last_error = Some(error);
+            message
+        };
+        let Some(OutputSinkState::Audio {
+            path,
+            sink,
+            first_sample,
+            sample_rate,
+            channels: stored_channels,
+            ..
+        }) = outputs.get_mut(output)
+        else {
+            return Err(format!("unknown audio output {output}"));
+        };
+        let channel_count = usize::try_from(channels).unwrap_or(0);
+        let speakers = SpeakerLayout::default_for(channel_count)
+            .ok_or_else(|| format!("unsupported channel count {channels}"))?;
+        let wav_sink = if let Some(existing) = sink {
+            existing
+        } else {
+            let created = NativeWavEncodeSink::create_with_speakers(
+                OutputTarget::replacing(&*path),
+                rate,
+                speakers,
+            )
+            .map_err(|error| stash(encode_error(error)))?;
+            *sample_rate = Some(rate);
+            *stored_channels = Some(channels);
+            *first_sample = Some(start_sample);
+            sink.insert(Box::new(created))
+        };
+        let origin = first_sample.unwrap_or(start_sample);
+        let target_offset = u64::try_from(start_sample.saturating_sub(origin)).unwrap_or(0);
+        while wav_sink.frames_written() < target_offset {
+            let written = wav_sink.frames_written();
+            let gap = usize::try_from(target_offset - written)
+                .unwrap_or(SILENCE_GAP_CHUNK_FRAMES)
+                .min(SILENCE_GAP_CHUNK_FRAMES);
+            let silence = AudioBlock {
+                start_sample: i64::try_from(written).unwrap_or(i64::MAX),
+                sample_rate: rate,
+                speakers,
+                channels: vec![vec![0.0_f32; gap]; channel_count],
+            };
+            wav_sink
+                .write_audio(&silence, cancel)
+                .map_err(|error| stash(encode_error(error)))?;
+        }
+        let frame_count = frames as usize;
+        let mut planes = Vec::with_capacity(channel_count);
+        for ch in 0..channel_count {
+            let offset = ch * frame_count;
+            planes.push(samples[offset..offset + frame_count].to_vec());
+        }
+        let block = AudioBlock {
+            start_sample: i64::try_from(wav_sink.frames_written()).unwrap_or(i64::MAX),
+            sample_rate: rate,
+            speakers,
+            channels: planes,
+        };
+        wav_sink
+            .write_audio(&block, cancel)
+            .map_err(|error| stash(encode_error(error)))
+    }
+
+    fn mask_frame(
+        &mut self,
+        output: &str,
+        time: MediaTime,
+        width: u32,
+        height: u32,
+        _format: MaskFormat,
+        data: &[u8],
+    ) -> Result<(), String> {
+        let Self {
+            outputs,
+            cancel,
+            last_error,
+        } = self;
+        let mut stash = |error: HostError| {
+            let message = error.message.clone();
+            *last_error = Some(error);
+            message
+        };
+        let Some(OutputSinkState::VideoMatte {
+            path,
+            frame_rate,
+            range_start,
+            origin_ticks,
+            sink,
+            width: stored_width,
+            height: stored_height,
+        }) = outputs.get_mut(output)
+        else {
+            return Err(format!("unknown video_matte output {output}"));
+        };
+        let matte_sink = if let Some(existing) = sink {
+            existing
+        } else {
+            let created = NativeMatteEncodeSink::create(
+                OutputTarget::replacing(&*path),
+                MatteEncodeConfig {
+                    width,
+                    height,
+                    frame_rate: *frame_rate,
+                },
+            )
+            .map_err(|error| stash(encode_error(error)))?;
+            *stored_width = Some(width);
+            *stored_height = Some(height);
+            sink.insert(Box::new(created))
+        };
+        let origin = *origin_ticks.get_or_insert((*range_start).min(time.ticks()));
+        let pts = MediaTime(time.ticks().saturating_sub(origin));
+        matte_sink
+            .write_luma8(pts, data, cancel)
+            .map_err(|error| stash(encode_error(error)))
+    }
+}
+
+/// Answers a `processPlugin` request by running a processor plugin and writing its derived outputs.
+///
+/// # Errors
+/// Returns a [`HostError`] if validation, plugin loading, decoding, processing, or encoding fails.
+#[allow(clippy::too_many_lines)]
+pub fn handle(
+    host: &mut Host,
+    request: ProcessPluginHostRequest,
+    out: &Responder,
+    options: ExtractOptions,
+) -> Result<Value, HostError> {
+    let started = Instant::now();
+    request.check()?;
+    let ProcessPluginHostRequest {
+        request_id,
+        project,
+        assets,
+        proxies,
+        frames,
+        resources,
+        media,
+        effect_assets,
+        font_files,
+        effects,
+        plugin,
+        input,
+        params,
+        outputs,
+        remote_content_hash,
+        ..
+    } = request;
+
+    let cancel = crate::termination::export_cancel();
+    let mut loaded = load_plugin_with(
+        &plugin,
+        &params,
+        options,
+        &cancel,
+        alpha2_host_plugins::load_processor,
+    )?;
+    let descriptor = loaded.describe().clone();
+    let parsed = Project::from_json(project.text())
+        .map_err(|error| HostError::from(HostPipelineError::from_error(error)))?;
+    let process_request = ProcessRequest {
+        processor: descriptor.id.clone(),
+        version: descriptor.version,
+        params: params.clone(),
+        input: input.clone(),
+        outputs: outputs.keys().cloned().collect(),
+    };
+    let session = ProcessSession::new(&parsed, &descriptor, process_request).map_err(|error| {
+        HostError::new(
+            "INVALID_REQUEST",
+            format!("invalid processPlugin request: {error}"),
+        )
+    })?;
+    let (paths, original) = host.extract_media(
+        project.text(),
+        &assets,
+        &proxies,
+        &frames,
+        &resources,
+        &effect_assets,
+        &font_files,
+        media,
+        input.source_id.as_ref(),
+        remote_content_hash,
+    )?;
+    let renderer = alpha2_render::CpuRenderer::new(1);
+    let source = input.source_id.clone();
+    let path = |id: &alpha2_media::SourceId| paths.get(id.as_str()).cloned();
+    let video = match (&source, &descriptor.input) {
+        (Some(id), InputSpec::Video { .. }) => {
+            let path = path(id).ok_or_else(|| {
+                HostError::new("MISSING_INPUT", format!("no media for source {id}"))
+            })?;
+            let decoder = alpha2_native::NativeDecoder::open(&path)
+                .map_err(|error| HostError::from(HostPipelineError::from_error(error)))?;
+            Some(alpha2_host_pipeline::extract::VideoReader::new(
+                decoder,
+                id.clone(),
+                (*cancel).clone(),
+            ))
+        }
+        _ => None,
+    };
+    let audio = match (&source, session.context().audio) {
+        (Some(id), Some((rate, _, _))) => {
+            let path = path(id).ok_or_else(|| {
+                HostError::new("MISSING_INPUT", format!("no media for source {id}"))
+            })?;
+            let decoder = alpha2_native::NativeAudioDecoder::open_stream(&path, rate, input.stream)
+                .map_err(|error| HostError::from(HostPipelineError::from_error(error)))?;
+            Some(alpha2_host_pipeline::extract::AudioReader::new(
+                decoder,
+                id.clone(),
+                rate,
+                (*cancel).clone(),
+            ))
+        }
+        _ => None,
+    };
+    let timeline_audio = match (&source, session.context().audio) {
+        (None, Some((rate, _, _))) => {
+            let sources = crate::audio::windowed_audio_sources(
+                &parsed,
+                &paths,
+                parsed.settings.sample_rate,
+                host.memory.audio_window.byte_budget(),
+                host.failure.decoding(),
+            )
+            .map_err(HostError::from)?;
+            let snapshot = alpha2_engine::EngineProject::new(parsed.clone())
+                .map_err(|error| HostError::from(HostPipelineError::from_error(error)))?;
+            Some(
+                TimelineAudio::new(
+                    snapshot,
+                    input.audio_tap().as_ref(),
+                    rate,
+                    sources,
+                    (*cancel).clone(),
+                )
+                .map_err(|error| HostError::from(timeline_audio_failure(error)))?,
+            )
+        }
+        _ => None,
+    };
+    let canvas = (parsed.settings.width, parsed.settings.height);
+    let timeline = source.is_none().then(|| TimelineFrames {
+        host: &mut *host,
+        project: project.text().to_owned(),
+        assets: paths.clone(),
+        effect_assets: effect_assets.clone(),
+        effects,
+        canvas,
+    });
+    let mut supplier = HostSupplier {
+        reader: alpha2_host_pipeline::extract::ReaderSupplier::new(&renderer, video, audio),
+        timeline,
+        timeline_audio,
+        last_error: None,
+    };
+    let frame_rate = session
+        .context()
+        .frame_rate
+        .unwrap_or(parsed.settings.frame_rate);
+    let mut sinks = HostMediaSinks::new(
+        &descriptor,
+        &outputs,
+        parsed.settings.sample_rate,
+        frame_rate,
+        input.range.start().ticks(),
+        &cancel,
+    )?;
+    let run_result = run_processor(
+        session,
+        &mut supplier,
+        (!loaded.calls_are_bounded(), &mut loaded),
+        &mut sinks,
+        out,
+        &request_id,
+        &cancel,
+    );
+    if let Err(error) = run_result {
+        sinks.abort_all();
+        return Err(error);
+    }
+    let output_entries = sinks.finish_all()?;
+    let plugin_made_by = loaded.made_by();
+    let made_by = json!({
+        "processor": descriptor.id,
+        "version": descriptor.version,
+        "params": params,
+        "input": original,
+        "plugin": {
+            "version": plugin_made_by.version,
+            "manifestSha256": plugin_made_by.manifest_sha256,
+            "artifactSha256": plugin_made_by.artifact_sha256,
+            "supplied": plugin_made_by.supplied,
+        },
+    });
+    let total = started.elapsed();
+    Ok(json!({
+        "outputs": output_entries,
+        "madeBy": made_by,
+        "timings": {
+            "totalMs": total.as_secs_f64() * 1_000.0,
+        },
+    }))
+}
+
+fn emit_into(
+    session: &mut ProcessSession,
+    emits: &[alpha2_engine::process::ProcessEmit],
+    sinks: &mut HostMediaSinks<'_>,
+) -> Result<(), HostError> {
+    session.emit(emits, sinks).map_err(|error| match error {
+        ProcessEmitError::Session(SessionError::InvalidEmit { index, reason }) => {
+            invalid_emit(index, &reason)
+        }
+        ProcessEmitError::Session(other) => HostError::new("INVALID_EMIT", other.to_string()),
+        ProcessEmitError::Sink(message) => sinks.take_error(message),
+    })
+}
+
+fn run_processor(
+    mut session: ProcessSession,
+    supplier: &mut HostSupplier<'_>,
+    (unbounded, processor): (bool, &mut dyn Processor),
+    sinks: &mut HostMediaSinks<'_>,
+    out: &Responder,
+    request_id: &str,
+    cancel: &CancelToken,
+) -> Result<(), HostError> {
+    let call = || {
+        if unbounded {
+            crate::heartbeat::request_step(crate::heartbeat::RequestSide::Plugin, "plugin call");
+            None
+        } else {
+            crate::heartbeat::request_idle()
+        }
+    };
+    let failed = |error: ExtractorError| {
+        let mut failure = match error.code {
+            Some(code) => HostError::new(code, error.message),
+            None => HostError::new(
+                "EXTRACTOR_FAILED",
+                format!("the processor failed: {}", error.message),
+            ),
+        };
+        failure.details = error.details.map(Value::Object);
+        failure
+    };
+    let internal = |error: SessionError| HostError::new("INTERNAL", error.to_string());
+    out.send(&progress_message(request_id, &session))?;
+    let called = call();
+    processor.begin(&session.context()).map_err(failed)?;
+    drop(called);
+    loop {
+        if cancel.is_cancelled() {
+            return Err(HostError::new(
+                "CANCELLED",
+                "the processor run was cancelled",
+            ));
+        }
+        match session.next() {
+            Step::Need(need) => match &need {
+                Need::SourceFrame { .. } | Need::TimelineFrame { .. } => {
+                    extract_media_step();
+                    alpha2_engine::process::supply_frame(&mut session, &need, processor, supplier)
+                        .map_err(|error| match error {
+                            ProcessDriveError::Supplier(message) => {
+                                supplier.take_host_error(message)
+                            }
+                            ProcessDriveError::Session(error) => internal(error),
+                            other => HostError::new("INTERNAL", other.to_string()),
+                        })?;
+                }
+                Need::SourceAudio { .. } | Need::TimelineAudio { .. } => {
+                    extract_media_step();
+                    let block = supplier
+                        .audio(&need)
+                        .map_err(|message| supplier.take_host_error(message))?;
+                    session.supply_audio(block).map_err(internal)?;
+                }
+            },
+            Step::PassBoundary { pass, direction } => {
+                out.send(&progress_message(request_id, &session))?;
+                let called = call();
+                processor
+                    .pass(&PassInfo { pass, direction })
+                    .map_err(failed)?;
+                drop(called);
+            }
+            Step::Deliver(delivery) => {
+                let mut emitter = ProcessEmitter::default();
+                let called = call();
+                match &delivery {
+                    Delivery::Video(frame) => processor.video(frame, &mut emitter),
+                    Delivery::Audio(block) => processor.audio(block, &mut emitter),
+                }
+                .map_err(failed)?;
+                drop(called);
+                emit_into(&mut session, emitter.emits(), sinks)?;
+                out.send(&progress_message(request_id, &session))?;
+            }
+            Step::Done => break,
+        }
+    }
+    out.send(&progress_message(request_id, &session))?;
+    let mut emitter = ProcessEmitter::default();
+    let called = call();
+    processor.end(&mut emitter).map_err(failed)?;
+    drop(called);
+    emit_into(&mut session, emitter.emits(), sinks)?;
+    session
+        .finish()
+        .map_err(|error| HostError::new("INVALID_EMIT", error.to_string()))?;
+    Ok(())
+}

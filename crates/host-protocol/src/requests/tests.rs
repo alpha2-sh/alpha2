@@ -29,3 +29,58 @@ fn a_loudness_target_without_a_ceiling_takes_the_one_every_host_takes() {
         alpha2_host_media::LoudnessTarget::new(-61.0, -1.0).expect_err("out of range")
     );
 }
+
+#[test]
+fn process_plugin_request_checks_outputs_and_paths() {
+    let abs = std::env::temp_dir().join("out.wav");
+    let valid = serde_json::json!({
+        "protocolVersion": 2,
+        "requestId": "proc-1",
+        "operation": "processPlugin",
+        "project": { "schema_version": 1, "id": "p", "name": "P", "settings": {}, "sources": [], "timeline": { "tracks": [] } },
+        "assets": {},
+        "plugin": { "manifest": "/tmp/manifest.json", "sha256": "00" },
+        "input": { "from": "timeline", "range": { "start": 0, "end": 4000 } },
+        "params": { "gain": 0.5 },
+        "outputs": { "audio": abs }
+    });
+    let parsed = parse_request(&valid.to_string()).expect("valid processPlugin");
+    assert!(matches!(parsed, Request::ProcessPlugin(_)));
+    assert_eq!(parsed.request_id(), "proc-1");
+
+    let mut empty = valid.clone();
+    empty["outputs"] = serde_json::json!({});
+    assert_eq!(
+        parse_request(&empty.to_string())
+            .err()
+            .map(|error| error.code),
+        Some("INVALID_REQUEST")
+    );
+
+    let mut relative = valid.clone();
+    relative["outputs"] = serde_json::json!({ "audio": "relative.wav" });
+    assert_eq!(
+        parse_request(&relative.to_string())
+            .err()
+            .map(|error| error.code),
+        Some("INVALID_REQUEST")
+    );
+
+    let mut url = valid.clone();
+    url["outputs"] = serde_json::json!({ "audio": "https://example.com/out.wav" });
+    assert_eq!(
+        parse_request(&url.to_string())
+            .err()
+            .map(|error| error.code),
+        Some("INVALID_REQUEST")
+    );
+
+    let mut duplicate = valid.clone();
+    duplicate["outputs"] = serde_json::json!({ "a": abs, "b": abs });
+    assert_eq!(
+        parse_request(&duplicate.to_string())
+            .err()
+            .map(|error| error.code),
+        Some("INVALID_REQUEST")
+    );
+}

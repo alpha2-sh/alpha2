@@ -149,9 +149,9 @@ impl Host {
             Request::Compose(compose) => crate::compose_request::answer(&compose),
             Request::Edit(edit) => crate::compose_request::answer_edit(&edit),
             Request::Diagnose(diagnose) => crate::diagnose_request::answer(&diagnose),
-            Request::Extract(_) => Err(HostError::new(
+            Request::Extract(_) | Request::ProcessPlugin(_) => Err(HostError::new(
                 "INTERNAL",
-                "an extract request runs on its own worker",
+                "a plugin request runs on its own worker",
             )),
         }
     }

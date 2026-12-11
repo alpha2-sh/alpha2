@@ -1,0 +1,22 @@
+{
+  "id": "alpha2.test.matte_box",
+  "version": 1,
+  "input": {
+    "media": "video",
+    "from": ["source", "timeline"],
+    "format": "rgba8",
+    "max_size": 960
+  },
+  "params_schema": {
+    "type": "object",
+    "additionalProperties": false
+  },
+  "outputs": [
+    {
+      "name": "matte",
+      "kind": "video_matte",
+      "format": "luma8",
+      "max_size": 256
+    }
+  ]
+}

@@ -28,6 +28,12 @@ fn built() -> &'static Path {
                     "alpha2-plugin-fixture-scripted",
                     "-p",
                     "alpha2-plugin-fixture-supplied",
+                    "-p",
+                    "alpha2-plugin-fixture-lazy-mode",
+                    "-p",
+                    "alpha2-plugin-fixture-audio-gain",
+                    "-p",
+                    "alpha2-plugin-fixture-matte-box",
                 ])
                 .env_remove("CARGO_TARGET_DIR")
                 .env(
@@ -73,7 +79,7 @@ fn fixture_files(name: &str) -> (PathBuf, PathBuf) {
         })
         .unwrap_or_else(|| {
             let target_dir = built();
-            let library = format!("alpha2_plugin_fixture_{name}");
+            let library = format!("alpha2_plugin_fixture_{}", name.replace('-', "_"));
             (
                 target_dir.join(format!("wasm32-unknown-unknown/release/{library}.wasm")),
                 target_dir
@@ -84,11 +90,21 @@ fn fixture_files(name: &str) -> (PathBuf, PathBuf) {
         })
 }
 
-/// Writes fixture `name` (`digest`, `scripted` or `supplied`) into `dir` as a plugin directory with
-/// relative URLs, offering wasm, native or both, and returns the manifest's path and SHA-256.
+/// Writes fixture `name` into `dir` as a plugin directory with relative URLs, offering wasm,
+/// native or both, and returns the manifest's path and SHA-256.
 fn plugin_dir(dir: &Path, name: &str, wasm: bool, native: bool) -> (PathBuf, String) {
+    plugin_dir_with_kind(dir, name, "extractor", wasm, native)
+}
+
+fn plugin_dir_with_kind(
+    dir: &Path,
+    name: &str,
+    kind: &str,
+    wasm: bool,
+    native: bool,
+) -> (PathBuf, String) {
     let (wasm_path, native_path) = fixture_files(name);
-    let library = format!("alpha2_plugin_fixture_{name}");
+    let library = format!("alpha2_plugin_fixture_{}", name.replace('-', "_"));
     let mut artifacts = Vec::new();
     let mut place = |from: PathBuf, url: String, target: &str, kind: &str| {
         let bytes =
@@ -123,7 +139,7 @@ fn plugin_dir(dir: &Path, name: &str, wasm: bool, native: bool) -> (PathBuf, Str
     )
     .expect("json");
     let mut manifest = json!({ "id": descriptor["id"], "version": "0.1.0", "abi": "alpha2-plugin/1",
-                               "kind": "extractor", "artifacts": artifacts, "descriptor": descriptor });
+                               "kind": kind, "artifacts": artifacts, "descriptor": descriptor });
     let slots = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join(format!("../../plugins/fixtures/{name}/resources.json"));
     if let Ok(slots) = std::fs::read(slots) {
@@ -1101,5 +1117,416 @@ fn a_native_plugin_in_a_worker_digests_the_timeline_frames_a_wasm_one_does() {
         "{digests:?}"
     );
     assert_eq!(digests[0], digests[1]);
+    assert_eq!(serving.finish(), Some(0));
+}
+
+fn answer_with_progress(serving: &ServeChild, id: &str) -> (Value, Vec<Value>) {
+    let mut progress = Vec::new();
+    loop {
+        let message = serving.message(Duration::from_secs(120));
+        if message["requestId"] != id {
+            continue;
+        }
+        if message["type"] == "progress" {
+            progress.push(message);
+            continue;
+        }
+        if message.get("ok").is_some() {
+            return (message, progress);
+        }
+    }
+}
+
+fn decode_stereo_wav_channels(path: &Path) -> (Vec<f32>, Vec<f32>) {
+    use alpha2_media::{CancelToken, DecodeEvent, Decoder};
+    use alpha2_native::NativeAudioDecoder;
+
+    let mut decoder = NativeAudioDecoder::open_stream(path, 48_000, None).expect("open out wav");
+    let cancel = CancelToken::default();
+    let mut left = Vec::new();
+    let mut right = Vec::new();
+    loop {
+        match decoder.decode_next(&cancel).expect("decode") {
+            DecodeEvent::Audio(block) => {
+                left.extend_from_slice(&block.channels[0]);
+                right.extend_from_slice(&block.channels[1]);
+            }
+            DecodeEvent::EndOfStream => return (left, right),
+            DecodeEvent::Video(_) | DecodeEvent::Retry => {}
+        }
+    }
+}
+
+fn write_stereo_test_wav(path: &Path) {
+    use alpha2_media::{AudioBlock, AudioBlockSink, CancelToken, SpeakerLayout};
+    use alpha2_native::NativeWavEncodeSink;
+
+    let cancel = CancelToken::default();
+    let speakers = SpeakerLayout::default_for(2).expect("stereo");
+    let mut sink = NativeWavEncodeSink::create_with_speakers(path, 48_000, speakers).expect("wav");
+    let block = AudioBlock {
+        start_sample: 0,
+        sample_rate: 48_000,
+        speakers,
+        channels: vec![vec![0.8_f32; 4800], vec![-0.4_f32; 4800]],
+    };
+    sink.write_audio(&block, &cancel).expect("write");
+    sink.finish_audio(&cancel).expect("finish");
+}
+
+#[test]
+fn process_plugin_audio_gain_writes_verified_float_wav() {
+    let _gpu = gpu_test_lock();
+    let dir = scratch_directory("process-audio-gain");
+    let plugin_root = dir.join("plugin");
+    let (manifest, sha256) =
+        plugin_dir_with_kind(&plugin_root, "audio-gain", "processor", true, true);
+
+    let input_wav = dir.join("input.wav");
+    write_stereo_test_wav(&input_wav);
+
+    let serve_args = format!("--plugins native --plugin-root {}", plugin_root.display());
+    let mut serving = ServeChild::start(
+        SERVE_CHILD,
+        &[
+            (
+                "ALPHA2_PLUGIN_CACHE",
+                dir.join("cache").to_str().expect("utf-8"),
+            ),
+            ("ALPHA2_TEST_SERVE_ARGS", &serve_args),
+        ],
+    );
+
+    let project = json!({
+        "schema_version": 1,
+        "id": "p",
+        "name": "P",
+        "settings": {
+            "width": 64,
+            "height": 64,
+            "frame_rate": { "num": 30, "den": 1 },
+            "sample_rate": 48_000
+        },
+        "sources": [{ "id": "a", "kind": "audio", "locator": "input.wav", "has_audio": true }],
+        "timeline": { "tracks": [] }
+    });
+
+    for (id, allow_native) in [("wasm", false), ("native", true)] {
+        let out_wav = dir.join(format!("out-{id}.wav"));
+        let request = json!({
+            "protocolVersion": 2,
+            "requestId": id,
+            "operation": "processPlugin",
+            "project": project,
+            "assets": { "a": input_wav },
+            "plugin": {
+                "manifest": manifest,
+                "sha256": sha256,
+                "allow_native": allow_native
+            },
+            "input": {
+                "from": "source",
+                "source_id": "a",
+                "range": { "start": 0, "end": 12_000 }
+            },
+            "params": { "gain": 0.25 },
+            "outputs": { "audio": out_wav }
+        });
+        serving.write(&request.to_string());
+        let (response, progress) = answer_with_progress(&serving, id);
+        assert_eq!(response["ok"], true, "{response}");
+        assert!(
+            progress.iter().any(|event| event["phase"] == "process"),
+            "{progress:?}"
+        );
+        let entry = &response["result"]["outputs"]["audio"];
+        assert_eq!(entry["kind"], "audio");
+        assert_eq!(entry["sampleRate"], 48_000);
+        assert_eq!(entry["channels"], 2);
+        assert_eq!(entry["frames"], 4800);
+        let bytes = std::fs::read(&out_wav).expect("output wav");
+        assert_eq!(entry["bytes"], bytes.len() as u64);
+        assert_eq!(entry["sha256"], sha256_hex(&bytes));
+        assert_eq!(
+            response["result"]["madeBy"]["processor"],
+            "alpha2.test.audio_gain"
+        );
+        assert_eq!(response["result"]["madeBy"]["version"], 1);
+        assert_eq!(
+            response["result"]["madeBy"]["plugin"]["manifestSha256"],
+            sha256
+        );
+
+        let (left, right) = decode_stereo_wav_channels(&out_wav);
+        assert_eq!(left.len(), 4800, "{id}");
+        assert_eq!(right.len(), 4800, "{id}");
+        assert!((left[100] - 0.2).abs() < 1e-5, "{id}: {}", left[100]);
+        assert!((right[100] + 0.1).abs() < 1e-5, "{id}: {}", right[100]);
+    }
+    assert_eq!(serving.finish(), Some(0));
+}
+
+#[derive(Debug)]
+struct MatteTestYuvPlanes {
+    frame: alpha2_media::DecodedVideoFrame,
+    format: alpha2_media::YuvFormat,
+    size: alpha2_render::RenderSize,
+}
+
+impl alpha2_render::YuvPlanes for MatteTestYuvPlanes {
+    fn frame(&self) -> alpha2_render::YuvFrame<'_> {
+        crate::frames::yuv_source(&self.frame, self.format, self.size)
+    }
+}
+
+struct MatteOneCpuFrame(alpha2_render::CpuSource);
+
+impl alpha2_engine::FrameProvider for MatteOneCpuFrame {
+    fn texture_for(
+        &self,
+        _source_id: &alpha2_media::SourceId,
+        _time: alpha2_time::MediaTime,
+    ) -> Option<alpha2_render::SourceView<'_>> {
+        Some(alpha2_render::SourceView::cpu(&self.0))
+    }
+}
+
+fn matte_comp_project_json() -> serde_json::Value {
+    json!({
+        "schema_version": 1,
+        "id": "matte-comp",
+        "name": "Matte Comp",
+        "settings": {
+            "width": 256,
+            "height": 256,
+            "frame_rate": { "num": 30, "den": 1 },
+            "sample_rate": 48_000
+        },
+        "sources": [
+            { "id": "matte_src", "kind": "video", "locator": "matte.mp4" },
+            {
+                "id": "red_src",
+                "kind": "generated",
+                "generator": {
+                    "type": "fill",
+                    "paint": {
+                        "type": "solid",
+                        "color": { "red": 1.0, "green": 0.0, "blue": 0.0, "alpha": 1.0 }
+                    }
+                }
+            }
+        ],
+        "timeline": {
+            "tracks": [
+                {
+                    "id": "t_matte",
+                    "name": "Matte",
+                    "kind": "video",
+                    "clips": [{
+                        "id": "matte_clip",
+                        "source_id": "matte_src",
+                        "timeline_range": { "start": 0, "end": 12_000 },
+                        "source_range": { "start": 0, "end": 12_000 }
+                    }]
+                },
+                {
+                    "id": "t_fg",
+                    "name": "FG",
+                    "kind": "video",
+                    "clips": [{
+                        "id": "red_clip",
+                        "source_id": "red_src",
+                        "timeline_range": { "start": 0, "end": 12_000 },
+                        "source_range": { "start": 0, "end": 12_000 },
+                        "matte": { "source": "matte_clip", "mode": "luma" }
+                    }]
+                }
+            ]
+        }
+    })
+}
+
+fn render_matte_comp_cpu(
+    comp_project: &serde_json::Value,
+    decoded_frame: alpha2_media::DecodedVideoFrame,
+) -> Vec<u8> {
+    let parsed = alpha2_model::Project::from_json(&comp_project.to_string()).expect("comp project");
+    let engine_project = alpha2_engine::EngineProject::new(parsed).expect("engine project");
+    let mut evaluated = engine_project
+        .evaluate(alpha2_time::MediaTime(0))
+        .expect("evaluate");
+    evaluated.background = None;
+    let cpu_renderer = alpha2_render::CpuRenderer::new(1);
+    let size = alpha2_render::RenderSize::new(256, 256).expect("size");
+    let alpha2_media::PixelFormat::Yuv(yuv_format) = decoded_frame.pixel_format else {
+        panic!("expected YUV decoded matte frame");
+    };
+    let (cpu_source, _) = cpu_renderer
+        .present_yuv(
+            std::sync::Arc::new(MatteTestYuvPlanes {
+                frame: decoded_frame,
+                format: yuv_format,
+                size,
+            }),
+            alpha2_render::SourcePresentation {
+                visible_rect: alpha2_media::Rect {
+                    x: 0,
+                    y: 0,
+                    width: 256,
+                    height: 256,
+                },
+                sample_aspect_ratio: (1, 1),
+                orientation: alpha2_media::Orientation::UPRIGHT,
+                output_size: size,
+                chroma_siting: alpha2_media::ChromaLocation::Center,
+            },
+            alpha2_engine::color_policy(&engine_project.project().settings.color),
+        )
+        .expect("present cpu yuv");
+    let rendered = alpha2_engine::FrameRenderer::render_frame(
+        &cpu_renderer,
+        size,
+        &evaluated,
+        &MatteOneCpuFrame(cpu_source),
+    )
+    .expect("cpu render matte");
+    rendered.texture.expect("complete frame").read_rgba8()
+}
+
+fn assert_matte_rgba_samples(label: &str, rgba: &[u8]) {
+    let px = |x: usize, y: usize| -> [u8; 4] {
+        let i = (y * 256 + x) * 4;
+        [rgba[i], rgba[i + 1], rgba[i + 2], rgba[i + 3]]
+    };
+    let black = px(16, 16);
+    let white = px(128, 112);
+    let gray = px(128, 176);
+    assert_eq!(
+        black[3], 0,
+        "{label}: black region alpha must be 0, got {black:?}"
+    );
+    assert_eq!(
+        white,
+        [255, 0, 0, 255],
+        "{label}: white region must be opaque red, got {white:?}"
+    );
+    assert!(
+        gray[3].abs_diff(55) <= 3,
+        "{label}: mid-gray strip alpha expected ~55 (+/- 3), got {gray:?}"
+    );
+}
+
+fn decode_png_rgba(path: &Path) -> Vec<u8> {
+    let png_bytes = std::fs::read(path).expect("still png");
+    let mut reader = png::Decoder::new(std::io::Cursor::new(png_bytes))
+        .read_info()
+        .expect("png header");
+    let mut rgba = vec![0_u8; reader.output_buffer_size().expect("buf")];
+    let info = reader.next_frame(&mut rgba).expect("png pixels");
+    rgba.truncate(info.buffer_size());
+    rgba
+}
+
+#[test]
+fn process_plugin_matte_box_round_trips_full_range_through_luma_matte_cpu_and_gpu() {
+    use alpha2_media::{CancelToken, ColorRange, DecodeEvent, Decoder};
+    use alpha2_native::NativeDecoder;
+
+    let _gpu = gpu_test_lock();
+    let dir = scratch_directory("process-matte-box");
+    let plugin_root = dir.join("plugin");
+    let (manifest, sha256) =
+        plugin_dir_with_kind(&plugin_root, "matte-box", "processor", true, true);
+    let serve_args = format!("--plugins native --plugin-root {}", plugin_root.display());
+    let mut serving = ServeChild::start(
+        SERVE_CHILD,
+        &[
+            (
+                "ALPHA2_PLUGIN_CACHE",
+                dir.join("cache").to_str().expect("utf-8"),
+            ),
+            ("ALPHA2_TEST_SERVE_ARGS", &serve_args),
+        ],
+    );
+
+    let matte_mp4 = dir.join("matte.mp4");
+    let request = json!({
+        "protocolVersion": 2,
+        "requestId": "matte-1",
+        "operation": "processPlugin",
+        "project": project(),
+        "assets": { "v": corpus(VIDEO) },
+        "plugin": {
+            "manifest": manifest,
+            "sha256": sha256,
+            "allow_native": true
+        },
+        "input": {
+            "from": "source",
+            "source_id": "v",
+            "range": { "start": 0, "end": 12_000 },
+            "size": 128
+        },
+        "params": {},
+        "outputs": { "matte": matte_mp4 }
+    });
+    serving.write(&request.to_string());
+    let (response, progress) = answer_with_progress(&serving, "matte-1");
+    assert_eq!(response["ok"], true, "{response}");
+    assert!(
+        progress.iter().any(|event| event["phase"] == "process"),
+        "{progress:?}"
+    );
+    let entry = &response["result"]["outputs"]["matte"];
+    assert_eq!(entry["kind"], "video_matte");
+    assert_eq!(entry["width"], 256);
+    assert_eq!(entry["height"], 256);
+    let mp4_bytes = std::fs::read(&matte_mp4).expect("matte mp4");
+    assert_eq!(entry["bytes"], mp4_bytes.len() as u64);
+    assert_eq!(entry["sha256"], sha256_hex(&mp4_bytes));
+    assert_eq!(
+        response["result"]["madeBy"]["processor"],
+        "alpha2.test.matte_box"
+    );
+
+    let cancel = CancelToken::default();
+    let mut decoder = NativeDecoder::open(&matte_mp4).expect("open matte mp4");
+    let decoded_frame = loop {
+        match decoder.decode_next(&cancel).expect("decode matte") {
+            DecodeEvent::Video(frame) => break frame,
+            DecodeEvent::EndOfStream => panic!("matte mp4 had no video frames"),
+            DecodeEvent::Audio(_) | DecodeEvent::Retry => {}
+        }
+    };
+    assert_eq!(decoded_frame.color.expect("color").range, ColorRange::Full);
+    let y_plane = &decoded_frame.planes[0];
+    let stride = y_plane.stride as usize;
+    assert_eq!(y_plane.bytes[16 * stride + 16], 0);
+    assert_eq!(y_plane.bytes[112 * stride + 128], 255);
+    assert!(
+        y_plane.bytes[176 * stride + 128].abs_diff(128) <= 3,
+        "mid-gray luma decoded as {}",
+        y_plane.bytes[176 * stride + 128]
+    );
+
+    let comp_project = matte_comp_project_json();
+    let cpu_rgba = render_matte_comp_cpu(&comp_project, decoded_frame);
+    assert_matte_rgba_samples("cpu", &cpu_rgba);
+
+    let still_path = dir.join("still.png");
+    let still_req = json!({
+        "protocolVersion": 2,
+        "requestId": "matte-still",
+        "operation": "still",
+        "project": comp_project,
+        "assets": { "matte_src": matte_mp4 },
+        "alpha": true,
+        "stills": [{ "time": 0, "output": still_path }]
+    });
+    serving.write(&still_req.to_string());
+    let still_response = answer(&serving, "matte-still");
+    assert_eq!(still_response["ok"], true, "{still_response}");
+    assert_matte_rgba_samples("gpu", &decode_png_rgba(&still_path));
+
     assert_eq!(serving.finish(), Some(0));
 }

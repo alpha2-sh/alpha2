@@ -27,6 +27,7 @@ mod passthrough;
 mod playback;
 mod player;
 mod policy;
+pub mod process;
 mod project_cache;
 mod quality;
 mod schedule;

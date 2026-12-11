@@ -21,6 +21,7 @@ pub use alpha2_host_media::recovery::{
     watch_decode_progress,
 };
 mod encode;
+mod matte_encode;
 mod mux;
 mod partial;
 pub use alpha2_host_media::partial::{
@@ -117,6 +118,7 @@ pub use hwencode::{
 pub use hwencode::{VideoToolboxEncodeProbe, probe_videotoolbox_encode};
 #[cfg(all(target_os = "linux", feature = "hwencode"))]
 pub use hwencode::{VulkanEncodeProbe, probe_vulkan_encode};
+pub use matte_encode::{EncodedFileReport, MATTE_COLOR, MatteEncodeConfig, NativeMatteEncodeSink};
 pub use video_encode::{NativeVideoEncodeSink, VideoDisplay, VideoEncodeConfig};
 pub use video_frame::{
     HardwareDecodeFallback, HardwareFrameLease, HardwareOpenError, NativeExportDecoder,

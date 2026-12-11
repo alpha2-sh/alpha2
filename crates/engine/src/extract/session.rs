@@ -464,6 +464,19 @@ fn over_limit(output: &DataOutputSpec) -> String {
     format!("output {} would hold more than {limit} {what}", output.name)
 }
 
+#[derive(Debug)]
+pub(crate) struct InputStepper {
+    input: Input,
+    range: TimeRange,
+    from: InputFrom,
+    passes: Vec<Pass>,
+    phase: Phase,
+    progress: Vec<PassProgress>,
+    delivered: Option<MediaTime>,
+    delivered_pts: HashSet<MediaTime>,
+    delivered_audio_channels: Option<u32>,
+}
+
 /// One run of an extractor over a range, driven by the host.
 ///
 /// The host loops on [`Self::next`]: it supplies each [`Need`], hands each [`Delivery`] to the
@@ -474,21 +487,13 @@ fn over_limit(output: &DataOutputSpec) -> String {
 pub struct ExtractSession {
     descriptor: Descriptor,
     request: ExtractRequest,
-    input: Input,
+    stepper: InputStepper,
     anchor: DataAnchor,
-    passes: Vec<Pass>,
-    phase: Phase,
-    progress: Vec<PassProgress>,
-    /// The latest delivery's bound in the current pass, a frame pts or a block's edge.
-    delivered: Option<MediaTime>,
-    /// The pts of every frame delivered, which emits may name even before the range.
-    delivered_pts: HashSet<MediaTime>,
-    /// Per output, the latest emitted time in the current pass.
     last_time: BTreeMap<String, MediaTime>,
     gathered: BTreeMap<String, Gathered>,
 }
 
-pub(super) fn validate_descriptor(
+pub(crate) fn validate_descriptor(
     descriptor: &Descriptor,
     kind: PluginKind,
 ) -> Result<(), RequestError> {
@@ -584,22 +589,13 @@ pub(super) fn validate_descriptor(
     }
 }
 
-impl ExtractSession {
-    /// Starts a run of the extractor `descriptor` describes, as `request` asks, over `project`.
-    ///
-    /// # Errors
-    /// [`RequestError`] when the descriptor or request breaks a rule.
+impl InputStepper {
     #[allow(clippy::too_many_lines)]
-    pub fn new(
+    pub(crate) fn new(
         project: &Project,
         descriptor: &Descriptor,
-        request: ExtractRequest,
-    ) -> Result<Self, RequestError> {
-        validate_descriptor(descriptor, PluginKind::Extractor)?;
-        if request.extractor != descriptor.id || request.version != descriptor.version {
-            return Err(RequestError::WrongExtractor);
-        }
-        let read = &request.input;
+        read: &RequestInput,
+    ) -> Result<(Self, Option<SourceId>), RequestError> {
         if !descriptor.input.from().contains(&read.from) {
             return Err(RequestError::InvalidInput(
                 "the descriptor does not read this input".to_owned(),
@@ -751,23 +747,6 @@ impl ExtractSession {
                 }
             }
         };
-        let mut ids = HashSet::new();
-        for (name, id) in &request.outputs {
-            if !descriptor
-                .outputs
-                .iter()
-                .any(|output| output.name() == name)
-            {
-                return Err(RequestError::InvalidOutputs(format!(
-                    "undeclared output {name}"
-                )));
-            }
-            if !ids.insert(id) {
-                return Err(RequestError::InvalidOutputs(format!(
-                    "data set id {id} repeated"
-                )));
-            }
-        }
         let passes = if read.passes.is_empty() {
             vec![Pass {
                 start: range.start(),
@@ -776,36 +755,29 @@ impl ExtractSession {
         } else {
             read.passes.clone()
         };
-        let anchor = source.map_or(DataAnchor::Timeline, |source_id| DataAnchor::Source {
-            source_id,
-        });
-        let mut session = Self {
-            descriptor: descriptor.clone(),
-            request,
+        let mut stepper = Self {
             input,
-            anchor,
+            range,
+            from: read.from,
             progress: Vec::new(),
             passes,
             phase: Phase::BeforePass(0),
             delivered: None,
             delivered_pts: HashSet::new(),
-            last_time: BTreeMap::new(),
-            gathered: BTreeMap::new(),
+            delivered_audio_channels: None,
         };
-        session.progress = (0..session.passes.len())
+        stepper.progress = (0..stepper.passes.len())
             .map(|pass| PassProgress {
                 completed: 0,
-                total: session.pass_total(pass),
-                span: session.pass_span(pass),
+                total: stepper.pass_total(pass),
+                span: stepper.pass_span(pass),
                 covered: 0,
             })
             .collect();
-        Ok(session)
+        Ok((stepper, source))
     }
 
-    /// The run's context, for the extractor's `begin`.
-    #[must_use]
-    pub fn context(&self) -> RunContext {
+    pub(crate) fn context(&self) -> RunContext {
         let (video, audio, frame_rate) = match &self.input {
             Input::SourceVideo {
                 size, format, grid, ..
@@ -827,37 +799,20 @@ impl ExtractSession {
             } => (None, Some((*rate, *channels, *block)), None),
         };
         RunContext {
-            range: self.request.input.range,
+            range: self.range,
             passes: self.passes.clone(),
-            from: self.request.input.from,
+            from: self.from,
             video,
             audio,
             frame_rate,
         }
     }
 
-    /// The descriptor the session runs.
-    #[must_use]
-    pub const fn descriptor(&self) -> &Descriptor {
-        &self.descriptor
-    }
-
-    /// The request the session runs.
-    #[must_use]
-    pub const fn request(&self) -> &ExtractRequest {
-        &self.request
-    }
-
-    /// Each pass's deliveries and how much of its span it has read.
-    #[must_use]
-    pub fn progress(&self) -> &[PassProgress] {
+    pub(crate) fn progress(&self) -> &[PassProgress] {
         &self.progress
     }
 
-    /// The stage the run is in and the pass that concerns: the first before any pass has begun,
-    /// the last once all have ended.
-    #[must_use]
-    pub fn stage(&self) -> (Stage, usize) {
+    pub(crate) fn stage(&self) -> (Stage, usize) {
         match &self.phase {
             Phase::BeforePass(_) => (Stage::Begin, 0),
             Phase::Running(cursor) | Phase::Waiting(cursor, _) | Phase::Delivering(cursor, _) => {
@@ -867,11 +822,51 @@ impl ExtractSession {
         }
     }
 
-    fn range(&self) -> TimeRange {
-        self.request.input.range
+    pub(crate) const fn range(&self) -> TimeRange {
+        self.range
     }
 
-    /// Samples of the audio grid at `rate` whose start lies in the range: `[first, last)`.
+    pub(crate) const fn is_video(&self) -> bool {
+        matches!(
+            self.input,
+            Input::SourceVideo { .. } | Input::TimelineVideo { .. }
+        )
+    }
+
+    pub(crate) fn in_pass(&self) -> Result<Option<usize>, &'static str> {
+        match &self.phase {
+            Phase::Running(cursor) | Phase::Waiting(cursor, _) | Phase::Delivering(cursor, _) => {
+                Ok(Some(cursor.pass))
+            }
+            Phase::Done => Ok(None),
+            Phase::BeforePass(_) | Phase::Finished => Err("no input has been delivered"),
+        }
+    }
+
+    pub(crate) fn pass_direction(&self, pass: usize) -> Direction {
+        self.passes[pass].direction
+    }
+
+    pub(crate) const fn delivered(&self) -> Option<MediaTime> {
+        self.delivered
+    }
+
+    pub(crate) const fn delivered_pts(&self) -> &HashSet<MediaTime> {
+        &self.delivered_pts
+    }
+
+    pub(crate) const fn delivered_audio_channels(&self) -> Option<u32> {
+        self.delivered_audio_channels
+    }
+
+    pub(crate) const fn is_done(&self) -> bool {
+        matches!(self.phase, Phase::Done)
+    }
+
+    pub(crate) fn mark_finished(&mut self) {
+        self.phase = Phase::Finished;
+    }
+
     fn sample_span(&self, rate: u32) -> (i64, i64) {
         let range = self.range();
         (
@@ -934,14 +929,11 @@ impl ExtractSession {
             .min(self.progress[pass].span)
     }
 
-    /// The next step. Calling it again before supplying an outstanding need repeats the need.
-    #[allow(clippy::should_implement_trait)]
-    pub fn next(&mut self) -> Step {
+    pub(crate) fn next(&mut self) -> Step {
         loop {
             match std::mem::replace(&mut self.phase, Phase::Done) {
                 Phase::BeforePass(pass) if pass >= self.passes.len() => {
                     self.phase = Phase::Done;
-                    self.last_time.clear();
                     self.delivered = None;
                     return Step::Done;
                 }
@@ -951,7 +943,6 @@ impl ExtractSession {
                         position: None,
                     });
                     self.delivered = None;
-                    self.last_time.clear();
                     return Step::PassBoundary {
                         pass,
                         direction: self.passes[pass].direction,
@@ -1003,7 +994,6 @@ impl ExtractSession {
         rate.frame_start(frame)
     }
 
-    /// The need at `cursor`, or `None` when its pass has ended.
     fn need_at(&self, cursor: Cursor) -> Option<Need> {
         let Pass { start, direction } = self.passes[cursor.pass];
         match &self.input {
@@ -1103,32 +1093,15 @@ impl ExtractSession {
         }
     }
 
-    /// Answers an outstanding frame need.
-    ///
-    /// # Errors
-    /// [`SessionError::UnexpectedSupply`] when no frame is asked for, or the frame's size, buffer
-    /// or pts does not answer the need.
-    pub fn supply_video(&mut self, frame: SuppliedFrame) -> Result<(), SessionError> {
+    pub(crate) fn supply_video(&mut self, frame: SuppliedFrame) -> Result<(), SessionError> {
         self.supply_frame(frame, Placement::Bytes)
     }
 
-    /// Answers an outstanding RGBA frame need with a frame whose pixels the supplier wrote into
-    /// the extractor's [`crate::extract::Extractor::frame_buffer`]: its `rgba` is empty, and so
-    /// is the delivered [`VideoInput::bytes`].
-    ///
-    /// # Errors
-    /// As [`Self::supply_video`], and when the need is not for RGBA frames.
-    pub fn supply_placed_video(&mut self, frame: SuppliedFrame) -> Result<(), SessionError> {
+    pub(crate) fn supply_placed_video(&mut self, frame: SuppliedFrame) -> Result<(), SessionError> {
         self.supply_frame(frame, Placement::Placed)
     }
 
-    /// Answers an outstanding frame need, writing the delivered pixels (RGBA, or their luma)
-    /// into `buffer`, which holds exactly their bytes; the delivered [`VideoInput::bytes`] is
-    /// then empty.
-    ///
-    /// # Errors
-    /// As [`Self::supply_video`], and when `buffer` has another length.
-    pub fn supply_video_into(
+    pub(crate) fn supply_video_into(
         &mut self,
         frame: SuppliedFrame,
         buffer: &mut [u8],
@@ -1259,11 +1232,7 @@ impl ExtractSession {
         }
     }
 
-    /// Answers an outstanding source-frame need: no such frame exists, so the pass ends.
-    ///
-    /// # Errors
-    /// [`SessionError::UnexpectedSupply`] when no source frame is asked for.
-    pub fn supply_end(&mut self) -> Result<(), SessionError> {
+    pub(crate) fn supply_end(&mut self) -> Result<(), SessionError> {
         match &self.phase {
             Phase::Waiting(cursor, Need::SourceFrame { .. }) => {
                 self.phase = Phase::Running(Cursor {
@@ -1278,12 +1247,7 @@ impl ExtractSession {
         }
     }
 
-    /// Answers an outstanding audio need with exactly the asked frames.
-    ///
-    /// # Errors
-    /// [`SessionError::UnexpectedSupply`] when no audio is asked for, or the block's channel
-    /// count or length does not answer the need.
-    pub fn supply_audio(&mut self, block: SuppliedAudio) -> Result<(), SessionError> {
+    pub(crate) fn supply_audio(&mut self, block: SuppliedAudio) -> Result<(), SessionError> {
         let Phase::Waiting(cursor, need) = &self.phase else {
             return Err(SessionError::UnexpectedSupply(
                 "no audio is asked for".to_owned(),
@@ -1335,6 +1299,7 @@ impl ExtractSession {
             Direction::Forward => samples_to_ticks_ceil(end_sample, rate),
             Direction::Backward => alpha2_media::sample_ticks_floor(start_sample, rate),
         }));
+        self.delivered_audio_channels = Some(block.channels);
         let next = match direction {
             Direction::Forward => end_sample,
             Direction::Backward => start_sample,
@@ -1355,6 +1320,143 @@ impl ExtractSession {
             delivery,
         );
         Ok(())
+    }
+}
+
+impl ExtractSession {
+    /// Starts a run of the extractor `descriptor` describes, as `request` asks, over `project`.
+    ///
+    /// # Errors
+    /// [`RequestError`] when the descriptor or request breaks a rule.
+    pub fn new(
+        project: &Project,
+        descriptor: &Descriptor,
+        request: ExtractRequest,
+    ) -> Result<Self, RequestError> {
+        validate_descriptor(descriptor, PluginKind::Extractor)?;
+        if request.extractor != descriptor.id || request.version != descriptor.version {
+            return Err(RequestError::WrongExtractor);
+        }
+        let (stepper, source) = InputStepper::new(project, descriptor, &request.input)?;
+        let mut ids = HashSet::new();
+        for (name, id) in &request.outputs {
+            if !descriptor
+                .outputs
+                .iter()
+                .any(|output| output.name() == name)
+            {
+                return Err(RequestError::InvalidOutputs(format!(
+                    "undeclared output {name}"
+                )));
+            }
+            if !ids.insert(id) {
+                return Err(RequestError::InvalidOutputs(format!(
+                    "data set id {id} repeated"
+                )));
+            }
+        }
+        let anchor = source.map_or(DataAnchor::Timeline, |source_id| DataAnchor::Source {
+            source_id,
+        });
+        Ok(Self {
+            descriptor: descriptor.clone(),
+            request,
+            stepper,
+            anchor,
+            last_time: BTreeMap::new(),
+            gathered: BTreeMap::new(),
+        })
+    }
+
+    /// The run's context, for the extractor's `begin`.
+    #[must_use]
+    pub fn context(&self) -> RunContext {
+        self.stepper.context()
+    }
+
+    /// The descriptor the session runs.
+    #[must_use]
+    pub const fn descriptor(&self) -> &Descriptor {
+        &self.descriptor
+    }
+
+    /// The request the session runs.
+    #[must_use]
+    pub const fn request(&self) -> &ExtractRequest {
+        &self.request
+    }
+
+    /// Each pass's deliveries and how much of its span it has read.
+    #[must_use]
+    pub fn progress(&self) -> &[PassProgress] {
+        self.stepper.progress()
+    }
+
+    /// The stage the run is in and the pass that concerns: the first before any pass has begun,
+    /// the last once all have ended.
+    #[must_use]
+    pub fn stage(&self) -> (Stage, usize) {
+        self.stepper.stage()
+    }
+
+    /// The next step. Calling it again before supplying an outstanding need repeats the need.
+    #[allow(clippy::should_implement_trait)]
+    pub fn next(&mut self) -> Step {
+        let step = self.stepper.next();
+        if matches!(step, Step::PassBoundary { .. } | Step::Done) {
+            self.last_time.clear();
+        }
+        step
+    }
+
+    /// Answers an outstanding frame need.
+    ///
+    /// # Errors
+    /// [`SessionError::UnexpectedSupply`] when no frame is asked for, or the frame's size, buffer
+    /// or pts does not answer the need.
+    pub fn supply_video(&mut self, frame: SuppliedFrame) -> Result<(), SessionError> {
+        self.stepper.supply_video(frame)
+    }
+
+    /// Answers an outstanding RGBA frame need with a frame whose pixels the supplier wrote into
+    /// the extractor's [`crate::extract::Extractor::frame_buffer`]: its `rgba` is empty, and so
+    /// is the delivered [`VideoInput::bytes`].
+    ///
+    /// # Errors
+    /// As [`Self::supply_video`], and when the need is not for RGBA frames.
+    pub fn supply_placed_video(&mut self, frame: SuppliedFrame) -> Result<(), SessionError> {
+        self.stepper.supply_placed_video(frame)
+    }
+
+    /// Answers an outstanding frame need, writing the delivered pixels (RGBA, or their luma)
+    /// into `buffer`, which holds exactly their bytes; the delivered [`VideoInput::bytes`] is
+    /// then empty.
+    ///
+    /// # Errors
+    /// As [`Self::supply_video`], and when `buffer` has another length.
+    pub fn supply_video_into(
+        &mut self,
+        frame: SuppliedFrame,
+        buffer: &mut [u8],
+    ) -> Result<(), SessionError> {
+        self.stepper.supply_video_into(frame, buffer)
+    }
+
+    /// Answers an outstanding source-frame need: no such frame exists, so the pass ends.
+    ///
+    /// # Errors
+    /// [`SessionError::UnexpectedSupply`] when no source frame is asked for.
+    pub fn supply_end(&mut self) -> Result<(), SessionError> {
+        self.stepper.supply_end()
+    }
+
+    /// Answers an outstanding audio need with exactly the asked frames.
+    ///
+    /// # Errors
+    /// [`SessionError::UnexpectedSupply`] when no audio is asked for, or the block's channel
+    /// count or length does not answer the need.
+    pub fn supply_audio(&mut self, block: SuppliedAudio) -> Result<(), SessionError> {
+        self.stepper.supply_audio(block)
     }
 
     /// Validates and records emits; on a refusal nothing of `emits` is recorded.
@@ -1418,18 +1520,10 @@ impl ExtractSession {
         let output = self
             .output(emit.output())
             .ok_or_else(|| format!("undeclared output {}", emit.output()))?;
-        let range = self.range();
-        let in_pass = match &self.phase {
-            Phase::Running(cursor) | Phase::Waiting(cursor, _) | Phase::Delivering(cursor, _) => {
-                Some(cursor.pass)
-            }
-            Phase::Done => None,
-            Phase::BeforePass(_) | Phase::Finished => {
-                return Err("no input has been delivered".to_owned());
-            }
-        };
-        let direction = in_pass.map(|pass| self.passes[pass].direction);
-        let delivered = self.delivered;
+        let range = self.stepper.range();
+        let in_pass = self.stepper.in_pass().map_err(str::to_owned)?;
+        let direction = in_pass.map(|pass| self.stepper.pass_direction(pass));
+        let delivered = self.stepper.delivered();
         if in_pass.is_some() && delivered.is_none() {
             return Err("nothing has been delivered in this pass".to_owned());
         }
@@ -1476,7 +1570,7 @@ impl ExtractSession {
                         }
                     }
                 }
-                let inside = (range.contains(*time) || self.delivered_pts.contains(time))
+                let inside = (range.contains(*time) || self.stepper.delivered_pts().contains(time))
                     && time.ticks() >= 0;
                 if !inside {
                     return Err("the time is outside the range".to_owned());
@@ -1549,12 +1643,12 @@ impl ExtractSession {
     /// [`SessionError::InvalidResult`] before [`Step::Done`], for a time emitted twice, or for a
     /// set that breaks a data limit.
     pub fn finish(&mut self) -> Result<Vec<DataSet>, SessionError> {
-        if !matches!(self.phase, Phase::Done) {
+        if !self.stepper.is_done() {
             return Err(SessionError::InvalidResult(
                 "the run is not done".to_owned(),
             ));
         }
-        self.phase = Phase::Finished;
+        self.stepper.mark_finished();
         let made_by = MadeBy {
             extractor: self.descriptor.id.clone(),
             version: self.descriptor.version,

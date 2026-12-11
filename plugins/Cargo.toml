@@ -10,7 +10,10 @@ members = [
     "first-party/silence",
     "first-party/track",
     "first-party/transcribe",
+    "fixtures/audio-gain",
     "fixtures/digest",
+    "fixtures/lazy-mode",
+    "fixtures/matte-box",
     "fixtures/scripted",
     "fixtures/supplied",
 ]

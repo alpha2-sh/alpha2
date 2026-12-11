@@ -1,0 +1,27 @@
+{
+  "id": "alpha2.test.lazy_mode",
+  "version": 1,
+  "input": {
+    "media": "video",
+    "from": ["source", "timeline"],
+    "format": "luma8",
+    "max_size": 960
+  },
+  "params_schema": {
+    "type": "object",
+    "properties": {
+      "mode": {
+        "type": "string",
+        "enum": ["a", "b"],
+        "default": "a"
+      }
+    },
+    "additionalProperties": false
+  },
+  "outputs": [
+    {
+      "name": "selected",
+      "kind": "words"
+    }
+  ]
+}

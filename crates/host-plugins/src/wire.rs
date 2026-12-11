@@ -10,7 +10,7 @@ use super::{CANCELLED, PLUGIN_CODES, PluginError};
 /// What the worker writes before its first frame.
 pub const MAGIC: [u8; 8] = *b"A2PLUGW\n";
 /// The version of this wire, which a host and its worker must share.
-pub const WIRE_VERSION: u32 = 2;
+pub const WIRE_VERSION: u32 = 3;
 /// The most bytes a host reads looking for [`MAGIC`]: text a test harness or a loader printed
 /// before the worker ran.
 pub const MAX_PREAMBLE_BYTES: usize = 4096;

@@ -263,7 +263,7 @@ impl Client<'_> {
     }
 }
 
-fn invalid_emit(index: usize, reason: &str) -> HostError {
+pub(crate) fn invalid_emit(index: usize, reason: &str) -> HostError {
     HostError::new("INVALID_EMIT", format!("emit {index} is invalid: {reason}"))
         .with_details(json!({ "index": index, "reason": reason }))
 }
@@ -400,15 +400,15 @@ fn run_client(
     Ok((sets, client.waited))
 }
 
-struct HostSupplier<'a> {
-    reader: alpha2_host_pipeline::extract::ReaderSupplier<
+pub(crate) struct HostSupplier<'a> {
+    pub(crate) reader: alpha2_host_pipeline::extract::ReaderSupplier<
         'a,
         alpha2_native::NativeDecoder,
         alpha2_native::NativeAudioDecoder,
     >,
-    timeline: Option<TimelineFrames<'a>>,
-    timeline_audio: Option<TimelineAudio>,
-    last_error: Option<HostPipelineError>,
+    pub(crate) timeline: Option<TimelineFrames<'a>>,
+    pub(crate) timeline_audio: Option<TimelineAudio>,
+    pub(crate) last_error: Option<HostPipelineError>,
 }
 
 impl HostSupplier<'_> {
@@ -418,17 +418,19 @@ impl HostSupplier<'_> {
         message
     }
 
-    fn take_host_error(&mut self, fallback: String) -> HostError {
+    pub(crate) fn take_host_error(&mut self, fallback: String) -> HostError {
         self.last_error
             .take()
             .map_or_else(|| HostError::new("ALPHA2_ERROR", fallback), HostError::from)
     }
 }
 
-type TimelineAudio =
+pub(crate) type TimelineAudio =
     alpha2_host_pipeline::timeline_audio::TimelineAudioSupplier<crate::audio::WindowedAudioSources>;
 
-fn timeline_audio_failure(error: alpha2_host_pipeline::ProjectAudioError) -> HostPipelineError {
+pub(crate) fn timeline_audio_failure(
+    error: alpha2_host_pipeline::ProjectAudioError,
+) -> HostPipelineError {
     use alpha2_host_pipeline::ProjectAudioError;
     use alpha2_host_pipeline::audio_windows::AudioWindowError;
     match error {
@@ -445,13 +447,13 @@ fn timeline_audio_failure(error: alpha2_host_pipeline::ProjectAudioError) -> Hos
 }
 
 /// Timeline frames drawn through the host's still path.
-struct TimelineFrames<'a> {
-    host: &'a mut Host,
-    project: String,
-    assets: HashMap<String, alpha2_host_media::remote::SourceLocation>,
-    effect_assets: HashMap<String, PathBuf>,
-    effects: Vec<crate::protocol::EffectRequest>,
-    canvas: (u32, u32),
+pub(crate) struct TimelineFrames<'a> {
+    pub(crate) host: &'a mut Host,
+    pub(crate) project: String,
+    pub(crate) assets: HashMap<String, alpha2_host_media::remote::SourceLocation>,
+    pub(crate) effect_assets: HashMap<String, PathBuf>,
+    pub(crate) effects: Vec<crate::protocol::EffectRequest>,
+    pub(crate) canvas: (u32, u32),
 }
 
 impl TimelineFrames<'_> {
@@ -772,6 +774,27 @@ fn load_plugin(
     options: ExtractOptions,
     cancel: &CancelToken,
 ) -> Result<alpha2_host_plugins::PluginExtractor, HostError> {
+    load_plugin_with(
+        plugin,
+        &request.params,
+        options,
+        cancel,
+        alpha2_host_plugins::load,
+    )
+}
+
+pub(crate) fn load_plugin_with<T>(
+    plugin: &PluginRequest,
+    params: &serde_json::Map<String, Value>,
+    options: ExtractOptions,
+    cancel: &CancelToken,
+    loader: impl FnOnce(
+        alpha2_host_plugins::LoadRequest<'_>,
+        &alpha2_host_plugins::Policy,
+        &mut dyn alpha2_host_plugins::Fetch,
+        &CancelToken,
+    ) -> Result<T, alpha2_host_plugins::PluginError>,
+) -> Result<T, HostError> {
     use alpha2_host_plugins as plugins;
     let operator = options.plugins;
     operator.allows_plugins().map_err(plugin_error)?;
@@ -804,11 +827,11 @@ fn load_plugin(
         operator,
     )
     .with_cancel(cancel.clone());
-    plugins::load(
+    loader(
         plugins::LoadRequest {
             manifest: &manifest,
             manifest_sha256: &plugin.sha256,
-            params: &request.params,
+            params,
             supplied: &plugin.supplied,
         },
         &policy,
@@ -844,7 +867,7 @@ fn load_plugin(
     .map_err(plugin_error)
 }
 
-fn extract_media_step() {
+pub(crate) fn extract_media_step() {
     crate::heartbeat::request_step(crate::heartbeat::RequestSide::Input, "extract media");
 }
 

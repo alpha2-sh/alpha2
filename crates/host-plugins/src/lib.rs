@@ -22,7 +22,7 @@ pub mod wire;
 mod wire;
 pub mod worker;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -30,15 +30,16 @@ use std::time::Duration;
 use alpha2_engine::extract::{
     ArtifactKind, AudioInput, Descriptor, Emitter, Extractor, ExtractorError, ManifestError,
     OutputSpec, PassInfo, PluginArtifact, PluginKind, PluginManifest, RunContext, VideoFormat,
-    VideoInput, WASM_TARGET,
+    VideoInput, WASM_TARGET, resolve_lazy_resources,
 };
+use alpha2_engine::process::{ProcessEmitter, Processor};
 use alpha2_media::CancelToken;
 use alpha2_model::{
     DataInterval, DataWord, MAX_DATA_CHANNELS, MAX_DATA_LABEL_BYTES, MadeByPlugin, SuppliedFile,
 };
 use alpha2_plugin_abi::records::{
     DEFAULT_MAX_AUDIO_CHANNELS, DEFAULT_MAX_AUDIO_FRAMES, DEFAULT_MAX_MASK_PIXELS, Limits, Record,
-    records,
+    mask_format, records,
 };
 use alpha2_plugin_abi::{direction, status, video_format};
 use alpha2_time::MediaTime;
@@ -557,13 +558,19 @@ struct OutputCap {
     items: usize,
 }
 
+const MAX_MEDIA_RECORDS_PER_CALL: usize = 65_536;
+
 fn output_caps(descriptor: &Descriptor) -> Vec<OutputCap> {
     descriptor
         .outputs
         .iter()
         .map(|output| OutputCap {
             name: output.name().to_owned(),
-            items: output.max_items(),
+            items: if output.is_media() {
+                MAX_MEDIA_RECORDS_PER_CALL
+            } else {
+                output.max_items()
+            },
         })
         .collect()
 }
@@ -651,8 +658,7 @@ impl Collected {
     }
 }
 
-/// A loaded plugin, ready to run as an extractor.
-pub struct PluginExtractor {
+struct LoadedPlugin {
     descriptor: Descriptor,
     params: serde_json::Map<String, serde_json::Value>,
     slots_context: serde_json::Value,
@@ -662,12 +668,109 @@ pub struct PluginExtractor {
     isolated: bool,
 }
 
+impl LoadedPlugin {
+    const fn calls_are_bounded(&self) -> bool {
+        !self.native || self.isolated
+    }
+
+    fn made_by(&self) -> MadeByPlugin {
+        MadeByPlugin {
+            supplied: self.transport.supplied(),
+            ..self.plugin.clone()
+        }
+    }
+
+    fn output_name(&self, output: u16) -> Result<&str, ExtractorError> {
+        self.descriptor
+            .outputs
+            .get(usize::from(output))
+            .map(OutputSpec::name)
+            .ok_or_else(|| {
+                ExtractorError::with_code(
+                    "INVALID_EMIT",
+                    format!("the plugin emitted to output {output}, which it does not declare"),
+                )
+            })
+    }
+
+    fn begin(&mut self, context: &RunContext) -> Result<(), ExtractorError> {
+        let context = serde_json::json!({
+            "range": context.range,
+            "passes": context.passes,
+            "from": context.from,
+            "video": context.video.map(|(size, format)| {
+                serde_json::json!({ "size": size, "format": format })
+            }),
+            "audio": context.audio.map(|(rate, channels, block_frames)| serde_json::json!({
+                "rate": rate, "channels": channels, "block_frames": block_frames
+            })),
+            "frame_rate": context.frame_rate,
+            "params": self.params,
+            "supplied": self.slots_context,
+        });
+        let records = self.transport.begin(context.to_string().as_bytes())?;
+        nothing_emitted(&records, "begin")
+    }
+
+    fn pass(&mut self, pass: &PassInfo) -> Result<(), ExtractorError> {
+        let way = match pass.direction {
+            alpha2_engine::extract::Direction::Forward => direction::FORWARD,
+            alpha2_engine::extract::Direction::Backward => direction::BACKWARD,
+        };
+        let index = u32::try_from(pass.pass).unwrap_or(u32::MAX);
+        let records = self.transport.pass(index, way)?;
+        nothing_emitted(&records, "a pass start")
+    }
+
+    fn video(&mut self, frame: &VideoInput) -> Call {
+        let format = match frame.format {
+            VideoFormat::Rgba8 => video_format::RGBA8,
+            VideoFormat::Luma8 => video_format::LUMA8,
+        };
+        self.transport.video(
+            frame.time.ticks(),
+            frame.width,
+            frame.height,
+            format,
+            &frame.bytes,
+        )
+    }
+
+    fn frame_buffer(&mut self, len: usize) -> Option<&mut [u8]> {
+        self.transport.frame_buffer(len)
+    }
+
+    fn audio(&mut self, block: &AudioInput) -> Call {
+        self.transport.audio(block)
+    }
+
+    fn end(&mut self) -> Call {
+        self.transport.end()
+    }
+}
+
+/// A loaded plugin, ready to run as an extractor.
+pub struct PluginExtractor(LoadedPlugin);
+
 impl fmt::Debug for PluginExtractor {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
             .debug_struct("PluginExtractor")
-            .field("id", &self.descriptor.id)
-            .field("plugin", &self.plugin)
+            .field("id", &self.0.descriptor.id)
+            .field("plugin", &self.0.plugin)
+            .finish_non_exhaustive()
+    }
+}
+
+/// A loaded plugin, ready to run as a media processor.
+pub struct PluginProcessor(LoadedPlugin);
+
+impl fmt::Debug for PluginProcessor {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("PluginProcessor")
+            .field("id", &self.0.descriptor.id)
+            .field("plugin", &self.0.plugin)
             .finish_non_exhaustive()
     }
 }
@@ -685,11 +788,12 @@ pub struct LoadRequest<'a> {
     pub supplied: &'a BTreeMap<String, PathBuf>,
 }
 
-/// Loads the artifact `policy` picks from the request's manifest, fetching it and every pinned
-/// resource through `fetch`. Slots are resolved before any download; their files are read only
-/// when the plugin asks for them. Once `cancel` is set, the load stops before the next file, and
-/// a wasm call of the plugin it returns or its [`Isolation::Child`] worker stops within about
-/// 50 ms; a module compile and a native call in this process run to their end.
+/// Loads the artifact `policy` picks from the request's manifest, fetching it, every non-lazy
+/// pinned resource, and every `lazy` pinned resource matching `request.params` through `fetch`.
+/// Slots are resolved before any download; their files are read only when the plugin asks for
+/// them. Once `cancel` is set, the load stops before the next file, and a wasm call of the plugin
+/// it returns or its [`Isolation::Child`] worker stops within about 50 ms; a module compile and a
+/// native call in this process run to their end.
 ///
 /// # Errors
 /// A [`PluginError`] for the first check that fails, [`CANCELLED`] once `cancel` is set.
@@ -699,45 +803,88 @@ pub fn load(
     fetch: &mut dyn Fetch,
     cancel: &CancelToken,
 ) -> Result<PluginExtractor, PluginError> {
+    load_kind(request, PluginKind::Extractor, policy, fetch, cancel).map(PluginExtractor)
+}
+
+/// Loads a `processor` plugin from `request`'s manifest, fetching the selected artifact, every
+/// non-lazy pinned resource, and every `lazy` pinned resource matching `request.params`.
+///
+/// # Errors
+/// A [`PluginError`] for the first check that fails, [`CANCELLED`] once `cancel` is set.
+pub fn load_processor(
+    request: LoadRequest<'_>,
+    policy: &Policy,
+    fetch: &mut dyn Fetch,
+    cancel: &CancelToken,
+) -> Result<PluginProcessor, PluginError> {
+    load_kind(request, PluginKind::Processor, policy, fetch, cancel).map(PluginProcessor)
+}
+
+fn fetch_pinned_resources(
+    manifest: &PluginManifest,
+    params: &serde_json::Map<String, serde_json::Value>,
+    fetch: &mut dyn Fetch,
+    cancel: &CancelToken,
+    resources: &mut resources::ResourceSet,
+) -> Result<(), PluginError> {
+    let matched_lazy: HashSet<&str> = resolve_lazy_resources(manifest, params)
+        .into_iter()
+        .map(|resource| resource.name.as_str())
+        .collect();
+    for resource in &manifest.resources {
+        if cancel.is_cancelled() {
+            return Err(PluginError::new(CANCELLED, "the plugin load was cancelled"));
+        }
+        let Some(pinned) = resource.pinned() else {
+            continue;
+        };
+        if pinned.lazy && !matched_lazy.contains(resource.name.as_str()) {
+            continue;
+        }
+        let file = check_pinned(fetch, &pinned.url, &pinned.sha256, pinned.bytes)?;
+        resources.add_pinned(&resource.name, file);
+    }
+    Ok(())
+}
+
+fn load_kind(
+    request: LoadRequest<'_>,
+    expected_kind: PluginKind,
+    policy: &Policy,
+    fetch: &mut dyn Fetch,
+    cancel: &CancelToken,
+) -> Result<LoadedPlugin, PluginError> {
     let LoadRequest {
         manifest,
         manifest_sha256,
         params,
         supplied,
     } = request;
-    if manifest.kind != PluginKind::Extractor {
-        return Err(PluginError::new(
-            codes::LOAD_FAILED,
-            format!(
+    if manifest.kind != expected_kind {
+        let message = match expected_kind {
+            PluginKind::Extractor => format!(
                 "plugin {} is a processor and cannot be loaded as an extractor",
                 manifest.id
             ),
-        ));
+            PluginKind::Processor => format!(
+                "plugin {} is an extractor and cannot be loaded as a processor",
+                manifest.id
+            ),
+        };
+        return Err(PluginError::new(codes::LOAD_FAILED, message));
     }
     let artifact = select(manifest, policy, TARGET)?;
-    let stopped = || {
-        if cancel.is_cancelled() {
-            Err(PluginError::new(CANCELLED, "the plugin load was cancelled"))
-        } else {
-            Ok(())
-        }
-    };
     let mut resources = resources::ResourceSet::resolve(
         manifest,
         supplied,
         &policy.resource_root,
         artifact.kind == ArtifactKind::Wasm,
     )?;
-    for resource in &manifest.resources {
-        stopped()?;
-        let Some(pinned) = resource.pinned() else {
-            continue;
-        };
-        let file = check_pinned(fetch, &pinned.url, &pinned.sha256, pinned.bytes)?;
-        resources.add_pinned(&resource.name, file);
-    }
+    fetch_pinned_resources(manifest, params, fetch, cancel, &mut resources)?;
     let slots_context = resources.context();
-    stopped()?;
+    if cancel.is_cancelled() {
+        return Err(PluginError::new(CANCELLED, "the plugin load was cancelled"));
+    }
     let caps = output_caps(&manifest.descriptor);
     let native = matches!(
         artifact.kind,
@@ -770,12 +917,12 @@ pub fn load(
         return Err(PluginError::new(
             codes::DESCRIPTOR_MISMATCH,
             format!(
-                "the artifact {} describes another extractor than the manifest",
+                "the artifact {} describes another plugin than the manifest",
                 artifact.url
             ),
         ));
     }
-    Ok(PluginExtractor {
+    Ok(LoadedPlugin {
         descriptor: described,
         params: params.clone(),
         slots_context,
@@ -891,41 +1038,24 @@ impl PluginExtractor {
     /// native library's; a native call in this process runs to its end.
     #[must_use]
     pub const fn calls_are_bounded(&self) -> bool {
-        !self.native || self.isolated
+        self.0.calls_are_bounded()
     }
 
     /// What `made_by.plugin` records for data this plugin makes, with the supplied files read
     /// so far; complete once the run has ended.
     #[must_use]
     pub fn made_by(&self) -> MadeByPlugin {
-        MadeByPlugin {
-            supplied: self.transport.supplied(),
-            ..self.plugin.clone()
-        }
+        self.0.made_by()
     }
 
     fn deliver(&self, records: Vec<Record>, out: &mut Emitter) -> Result<(), ExtractorError> {
         for record in records {
-            let name = |output: u16| {
-                self.descriptor
-                    .outputs
-                    .get(usize::from(output))
-                    .map(OutputSpec::name)
-                    .ok_or_else(|| {
-                        ExtractorError::with_code(
-                            "INVALID_EMIT",
-                            format!(
-                                "the plugin emitted to output {output}, which it does not declare"
-                            ),
-                        )
-                    })
-            };
             match record {
                 Record::Sample {
                     output,
                     time,
                     values,
-                } => out.sample(name(output)?, MediaTime(time), &values),
+                } => out.sample(self.0.output_name(output)?, MediaTime(time), &values),
                 Record::Word {
                     output,
                     start,
@@ -933,7 +1063,7 @@ impl PluginExtractor {
                     text,
                     speaker,
                 } => out.word(
-                    name(output)?,
+                    self.0.output_name(output)?,
                     DataWord {
                         start: MediaTime(start),
                         end: MediaTime(end),
@@ -948,7 +1078,7 @@ impl PluginExtractor {
                     label,
                     score,
                 } => out.interval(
-                    name(output)?,
+                    self.0.output_name(output)?,
                     DataInterval {
                         start: MediaTime(start),
                         end: MediaTime(end),
@@ -960,6 +1090,77 @@ impl PluginExtractor {
                     return Err(ExtractorError::with_code(
                         "INVALID_EMIT",
                         "an extractor may not emit media records",
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+impl PluginProcessor {
+    /// Whether its calls end at the policy's call deadline: a wasm module's, and an isolated
+    /// native library's; a native call in this process runs to its end.
+    #[must_use]
+    pub const fn calls_are_bounded(&self) -> bool {
+        self.0.calls_are_bounded()
+    }
+
+    /// What `made_by.plugin` records for derived media this plugin makes, with the supplied files
+    /// read so far; complete once the run has ended.
+    #[must_use]
+    pub fn made_by(&self) -> MadeByPlugin {
+        self.0.made_by()
+    }
+
+    fn deliver(
+        &self,
+        records: Vec<Record>,
+        out: &mut ProcessEmitter,
+    ) -> Result<(), ExtractorError> {
+        for record in records {
+            match record {
+                Record::AudioBlock {
+                    output,
+                    start_sample,
+                    frames,
+                    rate,
+                    channels,
+                    samples,
+                } => out.audio_block(
+                    self.0.output_name(output)?,
+                    start_sample,
+                    frames,
+                    rate,
+                    channels,
+                    samples,
+                ),
+                Record::MaskFrame {
+                    output,
+                    time,
+                    width,
+                    height,
+                    format,
+                    data,
+                } => {
+                    if format != mask_format::LUMA8 {
+                        return Err(ExtractorError::with_code(
+                            "INVALID_EMIT",
+                            format!("unsupported mask frame format {format}"),
+                        ));
+                    }
+                    out.mask_frame(
+                        self.0.output_name(output)?,
+                        MediaTime(time),
+                        width,
+                        height,
+                        data,
+                    );
+                }
+                Record::Sample { .. } | Record::Word { .. } | Record::Interval { .. } => {
+                    return Err(ExtractorError::with_code(
+                        "INVALID_EMIT",
+                        "a processor may not emit data records",
                     ));
                 }
             }
@@ -982,64 +1183,74 @@ fn nothing_emitted(records: &[Record], step: &str) -> Result<(), ExtractorError>
 
 impl Extractor for PluginExtractor {
     fn describe(&self) -> &Descriptor {
-        &self.descriptor
+        &self.0.descriptor
     }
 
     fn begin(&mut self, context: &RunContext) -> Result<(), ExtractorError> {
-        let context = serde_json::json!({
-            "range": context.range,
-            "passes": context.passes,
-            "from": context.from,
-            "video": context.video.map(|(size, format)| {
-                serde_json::json!({ "size": size, "format": format })
-            }),
-            "audio": context.audio.map(|(rate, channels, block_frames)| serde_json::json!({
-                "rate": rate, "channels": channels, "block_frames": block_frames
-            })),
-            "frame_rate": context.frame_rate,
-            "params": self.params,
-            "supplied": self.slots_context,
-        });
-        let records = self.transport.begin(context.to_string().as_bytes())?;
-        nothing_emitted(&records, "begin")
+        self.0.begin(context)
     }
 
     fn pass(&mut self, pass: &PassInfo) -> Result<(), ExtractorError> {
-        let way = match pass.direction {
-            alpha2_engine::extract::Direction::Forward => direction::FORWARD,
-            alpha2_engine::extract::Direction::Backward => direction::BACKWARD,
-        };
-        let index = u32::try_from(pass.pass).unwrap_or(u32::MAX);
-        let records = self.transport.pass(index, way)?;
-        nothing_emitted(&records, "a pass start")
+        self.0.pass(pass)
     }
 
     fn video(&mut self, frame: &VideoInput, out: &mut Emitter) -> Result<(), ExtractorError> {
-        let format = match frame.format {
-            VideoFormat::Rgba8 => video_format::RGBA8,
-            VideoFormat::Luma8 => video_format::LUMA8,
-        };
-        let records = self.transport.video(
-            frame.time.ticks(),
-            frame.width,
-            frame.height,
-            format,
-            &frame.bytes,
-        )?;
+        let records = self.0.video(frame)?;
         self.deliver(records, out)
     }
 
     fn frame_buffer(&mut self, len: usize) -> Option<&mut [u8]> {
-        self.transport.frame_buffer(len)
+        self.0.frame_buffer(len)
     }
 
     fn audio(&mut self, block: &AudioInput, out: &mut Emitter) -> Result<(), ExtractorError> {
-        let records = self.transport.audio(block)?;
+        let records = self.0.audio(block)?;
         self.deliver(records, out)
     }
 
     fn end(&mut self, out: &mut Emitter) -> Result<(), ExtractorError> {
-        let records = self.transport.end()?;
+        let records = self.0.end()?;
+        self.deliver(records, out)
+    }
+}
+
+impl Processor for PluginProcessor {
+    fn describe(&self) -> &Descriptor {
+        &self.0.descriptor
+    }
+
+    fn begin(&mut self, context: &RunContext) -> Result<(), ExtractorError> {
+        self.0.begin(context)
+    }
+
+    fn pass(&mut self, pass: &PassInfo) -> Result<(), ExtractorError> {
+        self.0.pass(pass)
+    }
+
+    fn video(
+        &mut self,
+        frame: &VideoInput,
+        out: &mut ProcessEmitter,
+    ) -> Result<(), ExtractorError> {
+        let records = self.0.video(frame)?;
+        self.deliver(records, out)
+    }
+
+    fn frame_buffer(&mut self, len: usize) -> Option<&mut [u8]> {
+        self.0.frame_buffer(len)
+    }
+
+    fn audio(
+        &mut self,
+        block: &AudioInput,
+        out: &mut ProcessEmitter,
+    ) -> Result<(), ExtractorError> {
+        let records = self.0.audio(block)?;
+        self.deliver(records, out)
+    }
+
+    fn end(&mut self, out: &mut ProcessEmitter) -> Result<(), ExtractorError> {
+        let records = self.0.end()?;
         self.deliver(records, out)
     }
 }

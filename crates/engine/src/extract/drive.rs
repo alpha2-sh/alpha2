@@ -219,17 +219,36 @@ impl From<SessionError> for DriveError {
     }
 }
 
-/// Where a supplier may write a frame's pixels: memory the extractor offers.
+enum FrameTarget<'a> {
+    Extractor(&'a mut dyn Extractor),
+    Processor(&'a mut dyn crate::process::Processor),
+}
+
+/// Where a supplier may write a frame's pixels: memory the extractor or processor offers.
 pub struct FramePlace<'a> {
-    extractor: &'a mut dyn Extractor,
+    target: FrameTarget<'a>,
     placed: Option<usize>,
 }
 
-impl FramePlace<'_> {
+impl<'a> FramePlace<'a> {
+    pub(crate) fn for_processor(processor: &'a mut dyn crate::process::Processor) -> Self {
+        Self {
+            target: FrameTarget::Processor(processor),
+            placed: None,
+        }
+    }
+
+    pub(crate) const fn placed(&self) -> Option<usize> {
+        self.placed
+    }
+
     /// The extractor's memory for a frame of `len` bytes, which the supplier then fills; `None`
     /// when it offers none, and the frame goes in `rgba`.
     pub fn buffer(&mut self, len: usize) -> Option<&mut [u8]> {
-        let buffer = self.extractor.frame_buffer(len)?;
+        let buffer = match &mut self.target {
+            FrameTarget::Extractor(extractor) => extractor.frame_buffer(len)?,
+            FrameTarget::Processor(processor) => processor.frame_buffer(len)?,
+        };
         self.placed = Some(len);
         Some(buffer)
     }
@@ -269,7 +288,7 @@ pub fn supply_frame(
         };
     }
     let mut place = FramePlace {
-        extractor,
+        target: FrameTarget::Extractor(extractor),
         placed: None,
     };
     let frame = supplier

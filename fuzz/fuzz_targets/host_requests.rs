@@ -56,6 +56,12 @@ fuzz_target!(|bytes: &[u8]| {
                         .expect("an accepted extract passes its check again");
                     "extract"
                 }
+                Request::ProcessPlugin(process) => {
+                    process
+                        .check()
+                        .expect("an accepted processPlugin passes its check again");
+                    "processPlugin"
+                }
             };
             assert_eq!(operation.as_deref(), Some(name));
         }

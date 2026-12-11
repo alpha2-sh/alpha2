@@ -22,11 +22,18 @@ pub(super) const MANIFEST_SHA256: &str =
 pub(super) struct Built {
     /// The directory test manifests lie in; their URLs are relative to it.
     pub(super) dir: PathBuf,
-    pub(super) wasm: [PathBuf; 3],
-    pub(super) native: [PathBuf; 3],
+    pub(super) wasm: [PathBuf; 6],
+    pub(super) native: [PathBuf; 6],
 }
 
-const FIXTURES: [&str; 3] = ["digest", "scripted", "supplied"];
+const FIXTURES: [&str; 6] = [
+    "digest",
+    "scripted",
+    "supplied",
+    "lazy-mode",
+    "audio-gain",
+    "matte-box",
+];
 
 fn native_file(library: &str) -> String {
     if TARGET.contains("windows") {
@@ -63,6 +70,12 @@ fn build() -> Built {
                 "alpha2-plugin-fixture-scripted",
                 "-p",
                 "alpha2-plugin-fixture-supplied",
+                "-p",
+                "alpha2-plugin-fixture-lazy-mode",
+                "-p",
+                "alpha2-plugin-fixture-audio-gain",
+                "-p",
+                "alpha2-plugin-fixture-matte-box",
             ])
             .env_remove("CARGO_TARGET_DIR")
             .env(
@@ -76,7 +89,8 @@ fn build() -> Built {
             "the fixture plugins do not build for {target} ({status})"
         );
     }
-    let libraries = FIXTURES.map(|name| format!("alpha2_plugin_fixture_{name}"));
+    let libraries =
+        FIXTURES.map(|name| format!("alpha2_plugin_fixture_{}", name.replace('-', "_")));
     Built {
         dir: target_dir.clone(),
         wasm: libraries.clone().map(|library| {
@@ -162,7 +176,7 @@ pub(super) fn scratch(name: &str) -> PathBuf {
 }
 
 pub(super) fn descriptor_of(plugin: usize) -> Value {
-    let file = ["digest", "scripted", "supplied"][plugin];
+    let file = FIXTURES[plugin];
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join(format!("../../plugins/fixtures/{file}/descriptor.json"));
     serde_json::from_slice(&std::fs::read(path).expect("descriptor")).expect("json")
@@ -2493,7 +2507,7 @@ fn extractor_loader_refuses_processor_manifest_and_media_records() {
             data: vec![255],
         },
     ] {
-        let mut extractor = PluginExtractor {
+        let mut extractor = PluginExtractor(LoadedPlugin {
             descriptor: serde_json::from_value(descriptor_of(1)).expect("descriptor"),
             params: serde_json::Map::new(),
             slots_context: json!({}),
@@ -2506,9 +2520,458 @@ fn extractor_loader_refuses_processor_manifest_and_media_records() {
             transport: Box::new(MediaEmitTransport(vec![record])),
             native: false,
             isolated: false,
-        };
+        });
         let mut out = Emitter::default();
         let err = extractor.end(&mut out).expect_err("media record refused");
         assert_eq!(err.code, Some("INVALID_EMIT"));
+    }
+}
+
+struct CountingFetch {
+    root: PathBuf,
+    fetched: Vec<String>,
+}
+
+impl CountingFetch {
+    fn new(root: PathBuf) -> Self {
+        Self {
+            root,
+            fetched: Vec::new(),
+        }
+    }
+}
+
+impl Fetch for CountingFetch {
+    fn fetch(&mut self, url: &str, _sha256: &str, _bytes: u64) -> Result<Fetched, PluginError> {
+        self.fetched.push(url.to_owned());
+        Ok(Fetched {
+            path: self.root.join(url),
+            local: true,
+        })
+    }
+}
+
+fn fixture_manifest_with_kind(plugin: usize, kind: &str, wasm: bool, native: bool) -> Value {
+    let built = built();
+    let mut artifacts = Vec::new();
+    if wasm {
+        let mut artifact = entry(&built.wasm[plugin]);
+        artifact["target"] = json!("wasm32");
+        artifact["type"] = json!("wasm");
+        artifacts.push(artifact);
+    }
+    if native {
+        let mut artifact = entry(&built.native[plugin]);
+        artifact["target"] = json!(TARGET);
+        artifact["type"] = json!("cdylib");
+        artifacts.push(artifact);
+    }
+    let descriptor = descriptor_of(plugin);
+    json!({
+        "id": descriptor["id"],
+        "version": "1.0.0",
+        "abi": "alpha2-plugin/1",
+        "kind": kind,
+        "artifacts": artifacts,
+        "descriptor": descriptor,
+    })
+}
+
+fn lazy_mode_manifest(dir: &Path, wasm: bool, native: bool) -> PluginManifest {
+    let mut value = fixture_manifest_with_kind(3, "extractor", wasm, native);
+    let mut resources = Vec::new();
+    for (file, mode) in [("mode_a.bin", "a"), ("mode_b.bin", "b")] {
+        let src = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join(format!("../../plugins/fixtures/lazy-mode/resources/{file}"));
+        let bytes = std::fs::read(&src).expect("resource");
+        let dst = dir.join(file);
+        std::fs::write(&dst, &bytes).expect("write resource");
+        let url = dst
+            .strip_prefix(&built().dir)
+            .expect("under built dir")
+            .to_string_lossy()
+            .replace('\\', "/");
+        resources.push(json!({
+            "name": file,
+            "url": url,
+            "sha256": sha256_hex(&bytes),
+            "bytes": bytes.len(),
+            "lazy": true,
+            "when": { "mode": [mode] },
+        }));
+    }
+    value["resources"] = json!(resources);
+    parse_manifest(&value.to_string()).expect("lazy-mode manifest")
+}
+
+struct TimelineTestSupplier;
+
+impl Supplier for TimelineTestSupplier {
+    fn frame(&mut self, need: &Need) -> Result<Option<SuppliedFrame>, String> {
+        let Need::TimelineFrame { time, .. } = need else {
+            return Err("timeline video only".into());
+        };
+        Ok(Some(SuppliedFrame {
+            pts: *time,
+            width: 32,
+            height: 32,
+            rgba: vec![200; 32 * 32 * 4],
+        }))
+    }
+    fn audio(&mut self, need: &Need) -> Result<SuppliedAudio, String> {
+        let Need::TimelineAudio { frames, .. } = need else {
+            return Err("timeline audio only".into());
+        };
+        let n = *frames as usize;
+        let mut samples = vec![0.8_f32; n];
+        samples.extend(std::iter::repeat_n(-0.4_f32, n));
+        Ok(SuppliedAudio {
+            channels: 2,
+            samples,
+        })
+    }
+}
+
+#[derive(Default)]
+struct CollectMediaSink {
+    audio: Vec<f32>,
+    masks: Vec<(MediaTime, u32, u32, Vec<u8>)>,
+}
+
+impl alpha2_engine::process::MediaSink for CollectMediaSink {
+    fn audio_block(
+        &mut self,
+        _output: &str,
+        _start_sample: i64,
+        _frames: u32,
+        _rate: u32,
+        _channels: u32,
+        samples: &[f32],
+    ) -> Result<(), String> {
+        self.audio.extend_from_slice(samples);
+        Ok(())
+    }
+
+    fn mask_frame(
+        &mut self,
+        _output: &str,
+        time: MediaTime,
+        width: u32,
+        height: u32,
+        _format: alpha2_engine::extract::MaskFormat,
+        data: &[u8],
+    ) -> Result<(), String> {
+        self.masks.push((time, width, height, data.to_vec()));
+        Ok(())
+    }
+}
+
+fn minimal_timeline_project() -> Project {
+    Project::from_json(
+        &json!({
+            "schema_version": 1,
+            "id": "p",
+            "name": "P",
+            "settings": {
+                "width": 64,
+                "height": 64,
+                "frame_rate": { "num": 30, "den": 1 },
+                "sample_rate": 48_000
+            },
+            "sources": [],
+            "timeline": { "tracks": [] }
+        })
+        .to_string(),
+    )
+    .expect("project")
+}
+
+fn check_lazy_mode_case(
+    label: &str,
+    manifest: &PluginManifest,
+    project: &Project,
+    policy: &Policy,
+    (params_json, expected_file, forbidden_file, expected_text): (&Value, &str, &str, &str),
+) {
+    let params = params_json.as_object().cloned().expect("object");
+    let mut fetch = CountingFetch::new(built().dir.clone());
+    let mut plugin = load(
+        LoadRequest {
+            manifest,
+            manifest_sha256: MANIFEST_SHA256,
+            params: &params,
+            supplied: &BTreeMap::new(),
+        },
+        policy,
+        &mut fetch,
+        &CancelToken::default(),
+    )
+    .unwrap_or_else(|error| panic!("{label} load failed: {error}"));
+    assert!(
+        fetch.fetched.iter().any(|url| url.ends_with(expected_file)),
+        "{label}: expected fetch of {expected_file}, got {:?}",
+        fetch.fetched
+    );
+    assert!(
+        !fetch
+            .fetched
+            .iter()
+            .any(|url| url.ends_with(forbidden_file)),
+        "{label}: must not fetch {forbidden_file}, got {:?}",
+        fetch.fetched
+    );
+    let request: ExtractRequest = serde_json::from_value(json!({
+        "extractor": "alpha2.test.lazy_mode",
+        "version": 1,
+        "params": params_json,
+        "input": { "from": "timeline", "range": { "start": 0, "end": 4000 } },
+        "outputs": { "selected": "out" }
+    }))
+    .expect("request");
+    let session = ExtractSession::new(project, &manifest.descriptor, request).expect("s");
+    let sets = drive(session, &mut plugin, &mut TimelineTestSupplier).expect("drive");
+    let alpha2_model::DataValues::Words(words) = &sets[0].values else {
+        panic!("expected words");
+    };
+    assert_eq!(words.len(), 1, "{label}");
+    assert_eq!(words[0].text, expected_text, "{label}");
+}
+
+#[test]
+fn lazy_mode_fetches_only_matched_resource_and_hides_unmatched() {
+    let dir = scratch("lazy-mode");
+    let manifest = lazy_mode_manifest(&dir, true, true);
+    let project = minimal_timeline_project();
+    let cases = [
+        (
+            json!({}),
+            "mode_a.bin",
+            "mode_b.bin",
+            "a:lazy-mode-payload-a",
+        ),
+        (
+            json!({ "mode": "a" }),
+            "mode_a.bin",
+            "mode_b.bin",
+            "a:lazy-mode-payload-a",
+        ),
+        (
+            json!({ "mode": "b" }),
+            "mode_b.bin",
+            "mode_a.bin",
+            "b:lazy-mode-payload-b",
+        ),
+    ];
+    for (label, policy) in [
+        ("wasm", Policy::default()),
+        ("native", native_allowed()),
+        ("isolated", super::process_tests::isolated()),
+    ] {
+        for (params_json, expected_file, forbidden_file, expected_text) in &cases {
+            check_lazy_mode_case(
+                label,
+                &manifest,
+                &project,
+                &policy,
+                (params_json, expected_file, forbidden_file, expected_text),
+            );
+        }
+        let unmatched_params = json!({ "mode": "neither" })
+            .as_object()
+            .cloned()
+            .expect("object");
+        let mut fetch = CountingFetch::new(built().dir.clone());
+        let _plugin = load(
+            LoadRequest {
+                manifest: &manifest,
+                manifest_sha256: MANIFEST_SHA256,
+                params: &unmatched_params,
+                supplied: &BTreeMap::new(),
+            },
+            &policy,
+            &mut fetch,
+            &CancelToken::default(),
+        )
+        .expect("loads without fetching unmatched lazy resources");
+        assert!(
+            !fetch
+                .fetched
+                .iter()
+                .any(|url| url.ends_with("mode_a.bin") || url.ends_with("mode_b.bin")),
+            "{label}: expected 0 lazy fetches for unmatched mode, got {:?}",
+            fetch.fetched
+        );
+    }
+}
+
+fn check_audio_gain_runtime(
+    label: &str,
+    manifest: &PluginManifest,
+    project: &Project,
+    policy: &Policy,
+) {
+    use alpha2_engine::process::{
+        OutputSummary, ProcessRequest, ProcessSession, drive as drive_processor,
+    };
+    use std::collections::BTreeSet;
+
+    let gain_params = json!({ "gain": 0.25 }).as_object().cloned().expect("obj");
+    let mut audio_proc = load_processor(
+        LoadRequest {
+            manifest,
+            manifest_sha256: MANIFEST_SHA256,
+            params: &gain_params,
+            supplied: &BTreeMap::new(),
+        },
+        policy,
+        &mut Local,
+        &CancelToken::default(),
+    )
+    .unwrap_or_else(|error| panic!("{label} audio-gain load: {error}"));
+    let audio_req = ProcessRequest {
+        processor: "alpha2.test.audio_gain".into(),
+        version: 1,
+        params: gain_params,
+        input: serde_json::from_value(json!({
+            "from": "timeline",
+            "range": { "start": 0, "end": 4800 }
+        }))
+        .expect("input"),
+        outputs: BTreeSet::from(["audio".to_owned()]),
+    };
+    let audio_session =
+        ProcessSession::new(project, &manifest.descriptor, audio_req).expect("session");
+    let mut audio_sink = CollectMediaSink::default();
+    let audio_summary = drive_processor(
+        audio_session,
+        &mut audio_proc,
+        &mut TimelineTestSupplier,
+        &mut audio_sink,
+    )
+    .unwrap_or_else(|error| panic!("{label} audio-gain drive: {error}"));
+    assert_eq!(
+        audio_summary.get("audio"),
+        Some(&OutputSummary::Audio {
+            sample_rate: Some(48_000),
+            channels: Some(2),
+            frames: 1920,
+            first_sample: Some(0),
+        }),
+        "{label}"
+    );
+    assert_eq!(audio_sink.audio.len(), 1920 * 2, "{label}");
+    assert!((audio_sink.audio[0] - 0.2).abs() < 1e-6, "{label}");
+}
+
+fn check_matte_box_runtime(
+    label: &str,
+    manifest: &PluginManifest,
+    project: &Project,
+    policy: &Policy,
+) {
+    use alpha2_engine::process::{
+        OutputSummary, ProcessRequest, ProcessSession, drive as drive_processor,
+    };
+    use std::collections::BTreeSet;
+
+    let mut matte_proc = load_processor(
+        LoadRequest {
+            manifest,
+            manifest_sha256: MANIFEST_SHA256,
+            params: &serde_json::Map::new(),
+            supplied: &BTreeMap::new(),
+        },
+        policy,
+        &mut Local,
+        &CancelToken::default(),
+    )
+    .unwrap_or_else(|error| panic!("{label} matte-box load: {error}"));
+    let matte_req = ProcessRequest {
+        processor: "alpha2.test.matte_box".into(),
+        version: 1,
+        params: serde_json::Map::new(),
+        input: serde_json::from_value(json!({
+            "from": "timeline",
+            "range": { "start": 0, "end": 8000 }
+        }))
+        .expect("input"),
+        outputs: BTreeSet::from(["matte".to_owned()]),
+    };
+    let matte_session =
+        ProcessSession::new(project, &manifest.descriptor, matte_req).expect("session");
+    let mut matte_sink = CollectMediaSink::default();
+    let matte_summary = drive_processor(
+        matte_session,
+        &mut matte_proc,
+        &mut TimelineTestSupplier,
+        &mut matte_sink,
+    )
+    .unwrap_or_else(|error| panic!("{label} matte-box drive: {error}"));
+    assert_eq!(
+        matte_summary.get("matte"),
+        Some(&OutputSummary::VideoMatte {
+            width: Some(256),
+            height: Some(256),
+            frames: 2,
+            first_time: Some(MediaTime(0)),
+        }),
+        "{label}"
+    );
+    assert_eq!(matte_sink.masks.len(), 2, "{label}");
+    for (_, w, h, data) in &matte_sink.masks {
+        assert_eq!((*w, *h), (256, 256), "{label}");
+        assert_eq!(data[16 * 256 + 16], 0, "{label}");
+        assert_eq!(data[112 * 256 + 128], 255, "{label}");
+        assert_eq!(data[176 * 256 + 128], 128, "{label}");
+    }
+}
+
+#[test]
+fn processors_run_across_wasm_in_process_and_isolated_worker() {
+    let project = minimal_timeline_project();
+    let audio_manifest =
+        parse_manifest(&fixture_manifest_with_kind(4, "processor", true, true).to_string())
+            .expect("audio-gain manifest");
+    let matte_manifest =
+        parse_manifest(&fixture_manifest_with_kind(5, "processor", true, true).to_string())
+            .expect("matte-box manifest");
+    let extractor_manifest =
+        parse_manifest(&manifest(0, true, false).to_string()).expect("digest manifest");
+
+    let wrong_kind_err = load(
+        LoadRequest {
+            manifest: &audio_manifest,
+            manifest_sha256: MANIFEST_SHA256,
+            params: &serde_json::Map::new(),
+            supplied: &BTreeMap::new(),
+        },
+        &Policy::default(),
+        &mut Local,
+        &CancelToken::default(),
+    )
+    .expect_err("load must reject processor");
+    assert_eq!(wrong_kind_err.code, codes::LOAD_FAILED);
+
+    let wrong_proc_err = load_processor(
+        LoadRequest {
+            manifest: &extractor_manifest,
+            manifest_sha256: MANIFEST_SHA256,
+            params: &serde_json::Map::new(),
+            supplied: &BTreeMap::new(),
+        },
+        &Policy::default(),
+        &mut Local,
+        &CancelToken::default(),
+    )
+    .expect_err("load_processor must reject extractor");
+    assert_eq!(wrong_proc_err.code, codes::LOAD_FAILED);
+
+    for (label, policy) in [
+        ("wasm", Policy::default()),
+        ("native", native_allowed()),
+        ("isolated", super::process_tests::isolated()),
+    ] {
+        check_audio_gain_runtime(label, &audio_manifest, &project, &policy);
+        check_matte_box_runtime(label, &matte_manifest, &project, &policy);
     }
 }

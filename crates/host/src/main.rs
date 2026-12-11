@@ -51,6 +51,7 @@ mod packet_copy;
 mod paths;
 mod plugin_fetch;
 mod plugin_policy;
+mod process_request;
 mod protocol;
 mod providers;
 mod recovery;
@@ -1835,7 +1836,10 @@ impl RequestWork {
         };
         let mut host = device.clone().map(Host::for_request);
         let missing = || HostError::new("INTERNAL", "the request has no GPU device to run on");
-        let is_extract = matches!(envelope, Ok(crate::protocol::Request::Extract(_)));
+        let is_extract = matches!(
+            envelope,
+            Ok(crate::protocol::Request::Extract(_) | crate::protocol::Request::ProcessPlugin(_))
+        );
         let handled = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match envelope {
             Ok(_) if guard.cancelled_before_start() => Err(cancelled_before_start(is_export)),
             Ok(crate::protocol::Request::Conform(request)) => {
@@ -1869,6 +1873,10 @@ impl RequestWork {
             },
             Ok(crate::protocol::Request::Extract(request)) => match host.as_mut() {
                 Some(host) => crate::extract_request::handle(host, *request, out, extract),
+                None => Err(missing()),
+            },
+            Ok(crate::protocol::Request::ProcessPlugin(request)) => match host.as_mut() {
+                Some(host) => crate::process_request::handle(host, *request, out, extract),
                 None => Err(missing()),
             },
             Ok(request) => match host.as_mut() {

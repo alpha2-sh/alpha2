@@ -721,13 +721,18 @@ fn ms_per_frame(
         "range": { "start": 0, "end": i64::from(TIMED_FRAMES + 1) * 4000 },
         "passes": [{ "start": 0, "direction": "forward" }], "from": "source",
         "video": { "size": width.max(height), "format": name }, "audio": null,
-        "frame_rate": null, "params": {}, "supplied": plugin.slots_context.clone()
+        "frame_rate": null, "params": {}, "supplied": plugin.0.slots_context.clone()
     });
     plugin
+        .0
         .transport
         .begin(context.to_string().as_bytes())
         .expect("begin");
-    plugin.transport.pass(0, direction::FORWARD).expect("pass");
+    plugin
+        .0
+        .transport
+        .pass(0, direction::FORWARD)
+        .expect("pass");
     let bytes_per_pixel = match format {
         VideoFormat::Rgba8 => 4,
         VideoFormat::Luma8 => 1,

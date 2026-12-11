@@ -1,0 +1,12 @@
+[
+  {
+    "name": "mode_a.bin",
+    "lazy": true,
+    "when": { "mode": ["a"] }
+  },
+  {
+    "name": "mode_b.bin",
+    "lazy": true,
+    "when": { "mode": ["b"] }
+  }
+]
