@@ -10,19 +10,16 @@ mod backend;
 mod post;
 mod selfie;
 
-#[cfg(not(target_arch = "wasm32"))]
-use alpha2_plugin_sdk::log_level;
 use alpha2_plugin_sdk::{
-    Context, DeviceChoice, Direction, Emitter, Error, Frame, GpuWorkload, Host, NumberParam,
-    Processor, VideoFormat,
+    Context, Direction, Emitter, Error, ExecutionMode, Frame, GpuWorkload, Host, NumberParam,
+    Processor, VideoFormat, log_level, probe_gpu,
 };
 
 pub use backend::MatteBackend;
 
 use post::PostProcessor;
 use selfie::{
-    ModelDevice, PERSON_LANDSCAPE_RESOURCE, PERSON_SQUARE_RESOURCE, SelfieBackend, Variant,
-    select_variant,
+    PERSON_LANDSCAPE_RESOURCE, PERSON_SQUARE_RESOURCE, SelfieBackend, Variant, select_variant,
 };
 
 const ID: &str = "alpha2.matte";
@@ -75,7 +72,7 @@ enum BackendState {
     PendingAuto {
         square: Vec<u8>,
         landscape: Vec<u8>,
-        device: ModelDevice,
+        device: ExecutionMode,
     },
 }
 
@@ -98,11 +95,19 @@ impl Processor for Matte {
         let backend = match (subject, quality) {
             (Subject::Person, Quality::Fast) => {
                 let bytes = read_resource(host, PERSON_LANDSCAPE_RESOURCE)?;
-                BackendState::Ready(Box::new(SelfieBackend::load(&bytes, device, Some(host))?))
+                let mut loaded = SelfieBackend::load(&bytes, device)?;
+                if let Some(warning) = loaded.take_warning() {
+                    host.log(log_level::WARN, &warning);
+                }
+                BackendState::Ready(Box::new(loaded))
             }
             (Subject::Person, Quality::Balanced) => {
                 let bytes = read_resource(host, PERSON_SQUARE_RESOURCE)?;
-                BackendState::Ready(Box::new(SelfieBackend::load(&bytes, device, Some(host))?))
+                let mut loaded = SelfieBackend::load(&bytes, device)?;
+                if let Some(warning) = loaded.take_warning() {
+                    host.log(log_level::WARN, &warning);
+                }
+                BackendState::Ready(Box::new(loaded))
             }
             (Subject::Person, Quality::Auto) => {
                 let square = read_resource(host, PERSON_SQUARE_RESOURCE)?;
@@ -142,6 +147,9 @@ impl Processor for Matte {
         }
 
         let backend = self.backend.resolve(frame.width, frame.height)?;
+        if let Some(warning) = backend.take_warning() {
+            out.log(log_level::WARN, &warning);
+        }
         let (out_w, out_h) = backend.output_size();
         let pixel_count = (out_w as usize) * (out_h as usize);
         if self.probs.len() != pixel_count {
@@ -149,12 +157,16 @@ impl Processor for Matte {
             self.luma.resize(pixel_count, 0);
         }
 
-        backend.infer(
+        let inferred = backend.infer(
             frame.data,
             frame.width as usize,
             frame.height as usize,
             &mut self.probs,
-        )?;
+        );
+        if let Some(warning) = backend.take_warning() {
+            out.log(log_level::WARN, &warning);
+        }
+        inferred?;
         self.post.process(&self.probs, &mut self.luma);
         out.mask_frame(OUTPUT_MATTE, frame.time, out_w, out_h, &self.luma);
         Ok(())
@@ -173,7 +185,7 @@ impl BackendState {
                 Variant::Square => std::mem::take(square),
                 Variant::Landscape => std::mem::take(landscape),
             };
-            let loaded = SelfieBackend::load(&chosen, *device, None)?;
+            let loaded = SelfieBackend::load(&chosen, *device)?;
             *self = Self::Ready(Box::new(loaded));
         }
         match self {
@@ -183,35 +195,16 @@ impl BackendState {
     }
 }
 
-fn probe_gpu_for_auto(device: ModelDevice, host: &Host) -> Result<ModelDevice, Error> {
-    #[cfg(not(target_arch = "wasm32"))]
+fn probe_gpu_for_auto(device: ExecutionMode, host: &Host) -> Result<ExecutionMode, Error> {
+    #[cfg(all(feature = "gpu", not(target_arch = "wasm32")))]
     {
-        match device {
-            ModelDevice::Cpu => Ok(ModelDevice::Cpu),
-            ModelDevice::GpuAuto => match tract_wgpu::try_wgpu_context() {
-                Ok(_) => Ok(ModelDevice::GpuAuto),
-                Err(error) => {
-                    host.log(
-                        log_level::WARN,
-                        &format!("{ID}: GPU initialization failed ({error}); falling back to CPU"),
-                    );
-                    Ok(ModelDevice::Cpu)
-                }
-            },
-            ModelDevice::GpuRequired => {
-                tract_wgpu::try_wgpu_context()
-                    .map_err(|error| Error(format!("GPU initialization failed: {error}")))?;
-                Ok(ModelDevice::GpuRequired)
-            }
-        }
+        probe_gpu(device, ID, host, tract_wgpu::try_wgpu_context)
     }
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(not(all(feature = "gpu", not(target_arch = "wasm32"))))]
     {
-        let _ = host;
-        match device {
-            ModelDevice::GpuRequired => Err(Error::new("wgpu is unavailable on wasm32")),
-            ModelDevice::Cpu | ModelDevice::GpuAuto => Ok(ModelDevice::Cpu),
-        }
+        probe_gpu(device, ID, host, || -> Result<(), &'static str> {
+            Err("wgpu support is not enabled in this build")
+        })
     }
 }
 
@@ -220,20 +213,15 @@ fn read_resource(host: &Host, name: &str) -> Result<Vec<u8>, Error> {
         .ok_or_else(|| Error(format!("no resource named {name}")))
 }
 
-fn parse_enum_params(context: &Context) -> Result<(Subject, Quality, ModelDevice, Context), Error> {
+fn parse_enum_params(
+    context: &Context,
+) -> Result<(Subject, Quality, ExecutionMode, Context), Error> {
     let param_device = context.device_param()?;
-    let device = match (
-        DeviceChoice::resolve(
-            param_device,
-            context.gpu.as_ref(),
-            GpuWorkload::CompactVision,
-        )?,
+    let device = ExecutionMode::resolve(
         param_device,
-    ) {
-        (DeviceChoice::Cpu, _) => ModelDevice::Cpu,
-        (DeviceChoice::Gpu, Some("gpu")) => ModelDevice::GpuRequired,
-        (DeviceChoice::Gpu, _) => ModelDevice::GpuAuto,
-    };
+        context.gpu.as_ref(),
+        GpuWorkload::CompactVision,
+    )?;
     let mut numbers = context.clone();
     numbers.params.remove(DEVICE_KEY);
     let subject = match numbers.params.remove(SUBJECT_KEY) {

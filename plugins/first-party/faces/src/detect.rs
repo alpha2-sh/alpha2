@@ -1,11 +1,11 @@
 //! `YuNet` on a 640x640 letterbox of the delivered frame: boxes and five landmarks.
 
-use alpha2_plugin_sdk::Host;
+use alpha2_plugin_sdk::{Emitter, ExecutionMode, FallbackRunner, Host};
 use tract_onnx::prelude::*;
 use tract_onnx::tract_core::runtime::Runnable;
 
 use crate::mesh::Outline;
-use crate::{ModelDevice, prepare_runnable};
+use crate::prepare_runnable;
 
 /// `YuNet` 2023mar's fixed input side, in pixels.
 pub const SIDE: usize = 640;
@@ -41,18 +41,26 @@ impl Detection {
 }
 
 pub struct Detector {
-    model: Box<dyn Runnable>,
+    model: FallbackRunner<Box<dyn Runnable>, TractError>,
 }
 
 impl Detector {
-    pub fn load(bytes: &[u8], device: ModelDevice, host: Option<&Host>) -> TractResult<Self> {
+    pub fn load(bytes: &[u8], device: ExecutionMode) -> TractResult<Self> {
         let model = tract_onnx::onnx()
             .model_for_read(&mut &*bytes)?
             .with_input_fact(0, f32::fact([1, 3, SIDE, SIDE]).into())?
             .into_typed()?
             .into_decluttered()?;
-        let model = prepare_runnable(model, device, host, "alpha2.faces (detector.onnx)")?;
+        let model = prepare_runnable(model, device, "alpha2.faces (detector.onnx)")?;
         Ok(Self { model })
+    }
+
+    pub fn log_warning(&mut self, host: &Host) {
+        self.model.log_warning(host);
+    }
+
+    pub fn emit_warning(&mut self, out: &mut Emitter) {
+        self.model.emit_warning(out);
     }
 
     #[expect(
@@ -60,7 +68,7 @@ impl Detector {
         reason = "frame sides and grid cells far inside an f32"
     )]
     pub fn detect(
-        &self,
+        &mut self,
         rgba: &[u8],
         width: usize,
         height: usize,
@@ -70,7 +78,8 @@ impl Detector {
             return Err(TractError::msg("the frame is not width x height RGBA"));
         }
         let (input, scale) = letterbox_top_left(rgba, width, height);
-        let outputs = self.model.run(tvec!(input.into_tvalue()))?;
+        let input = input.into_tvalue();
+        let outputs = self.model.run(|model| model.run(tvec!(input.clone())))?;
         let heads = STRIDES.len();
         if outputs.len() != 4 * heads {
             return Err(TractError::msg("the model does not have twelve outputs"));

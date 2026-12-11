@@ -522,6 +522,9 @@ fn a_mask_path_on_a_found_outline_covers_its_face_and_nothing_while_the_slot_is_
 fn the_faces_plugin_matches_cpu_on_native_gpu_with_contours() {
     let gpu = probed_gpu();
     if !gpu.allowed {
+        eprintln!(
+            "skipping the_faces_plugin_matches_cpu_on_native_gpu_with_contours: no hardware GPU available"
+        );
         return;
     }
     let policy = Policy {

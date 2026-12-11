@@ -49,6 +49,7 @@ name = "alpha2-plugin-faces"
 version = "1.0.0"
 dependencies = [
  "alpha2-plugin-abi",
+ "alpha2-plugin-gpu-test-support",
  "alpha2-plugin-sdk",
  "libm",
  "serde_json",
@@ -110,10 +111,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "alpha2-plugin-gpu-test-support"
+version = "0.11.0"
+dependencies = [
+ "pollster",
+ "wgpu",
+]
+
+[[package]]
 name = "alpha2-plugin-matte"
 version = "1.0.0"
 dependencies = [
  "alpha2-plugin-abi",
+ "alpha2-plugin-gpu-test-support",
  "alpha2-plugin-sdk",
  "flatbuffers",
  "libm",
@@ -129,6 +139,7 @@ name = "alpha2-plugin-object"
 version = "1.0.0"
 dependencies = [
  "alpha2-plugin-abi",
+ "alpha2-plugin-gpu-test-support",
  "alpha2-plugin-sdk",
  "libm",
  "serde_json",

@@ -174,7 +174,7 @@ In `alpha2-plugin-sdk`, native plugins combine optional `params.device` (`"auto"
 - `params.device == "cpu"` always resolves to `DeviceChoice::Cpu`.
 - `params.device == "gpu"` resolves to `DeviceChoice::Gpu` on native targets when `allowed` is `true`, and returns an error on wasm or when `allowed` is `false`.
 - `None` or `"auto"` always resolves to `DeviceChoice::Cpu` on wasm, when `allowed` is `false`, or when `preference` is `"cpu"`.
-- **CPU fallback requirement**: when `DeviceChoice::Gpu` is chosen under `"auto"` (`params.device` omitted or `"auto"`), plugins must catch GPU runtime or model initialization errors, emit a warning via `host.log` (`log_level::WARN`), and fall back cleanly to CPU execution.
+- **CPU fallback requirement**: when `DeviceChoice::Gpu` is chosen under `"auto"` (`params.device` omitted or `"auto"`), plugins must catch GPU runtime, model preparation, and first-inference errors, emit a warning via `host.log` (`log_level::WARN`), and fall back cleanly to CPU execution for the rest of the run. After one inference succeeds on GPU, later inference errors fail the run. A driver trap or panic is not recoverable and ends the run (`PLUGIN_TRAPPED`).
 
 ### Host functions
 

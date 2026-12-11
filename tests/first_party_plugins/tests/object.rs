@@ -574,6 +574,7 @@ fn a_mask_bound_to_an_object_slot_tracks_its_box_and_collapses_when_absent() {
 fn object_detect_native_gpu_matches_cpu() {
     let gpu = probed_gpu();
     if !gpu.allowed {
+        eprintln!("skipping object_detect_native_gpu_matches_cpu: no hardware GPU available");
         return;
     }
     let policy = Policy {

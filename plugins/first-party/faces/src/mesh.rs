@@ -1,11 +1,11 @@
 //! The face outline: `MediaPipe`'s face landmark network on a crop around each detected face.
 
-use alpha2_plugin_sdk::Host;
+use alpha2_plugin_sdk::{Emitter, ExecutionMode, FallbackRunner, Host};
 use tract_onnx::tract_core::runtime::Runnable;
 use tract_tflite::prelude::*;
 
 use crate::detect::Detection;
-use crate::{ModelDevice, prepare_runnable};
+use crate::prepare_runnable;
 
 /// The network's fixed input side, in pixels.
 const SIDE: usize = 192;
@@ -22,21 +22,29 @@ const FACE_OVAL: [usize; OUTLINE_POINTS] = [
 pub type Outline = [[f32; 2]; OUTLINE_POINTS];
 
 pub struct Mesh {
-    model: Box<dyn Runnable>,
+    model: FallbackRunner<Box<dyn Runnable>, TractError>,
 }
 
 impl Mesh {
-    pub fn load(bytes: &[u8], device: ModelDevice, host: Option<&Host>) -> TractResult<Self> {
+    pub fn load(bytes: &[u8], device: ExecutionMode) -> TractResult<Self> {
         let model = tract_tflite::tflite()
             .model_for_read(&mut &*bytes)?
             .into_decluttered()?;
-        let model = prepare_runnable(model, device, host, "alpha2.faces (landmarks.tflite)")?;
+        let model = prepare_runnable(model, device, "alpha2.faces (landmarks.tflite)")?;
         Ok(Self { model })
+    }
+
+    pub fn log_warning(&mut self, host: &Host) {
+        self.model.log_warning(host);
+    }
+
+    pub fn emit_warning(&mut self, out: &mut Emitter) {
+        self.model.emit_warning(out);
     }
 
     #[expect(clippy::cast_precision_loss, reason = "frame sides of at most 960")]
     pub fn outline(
-        &self,
+        &mut self,
         rgba: &[u8],
         width: usize,
         height: usize,
@@ -46,8 +54,8 @@ impl Mesh {
             return Err(TractError::msg("the frame is not width x height RGBA"));
         }
         let crop = Crop::around(face, width as f32, height as f32);
-        let input = crop.sample(rgba, width, height);
-        let outputs = self.model.run(tvec!(input.into_tvalue()))?;
+        let input = crop.sample(rgba, width, height).into_tvalue();
+        let outputs = self.model.run(|model| model.run(tvec!(input.clone())))?;
         let mesh = outputs
             .iter()
             .filter_map(|output| output.try_as_plain_ram().ok()?.as_slice::<f32>().ok())

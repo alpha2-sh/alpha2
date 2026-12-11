@@ -168,7 +168,11 @@ impl<E: Extractor> Runtime<E> {
                 return self.failed("the run has not begun");
             };
             self.emitter.clear();
-            if let Err(Error(message)) = call(extractor, &mut self.emitter) {
+            let result = call(extractor, &mut self.emitter);
+            for (level, message) in self.emitter.logs.drain(..) {
+                self.host.log(level, &message);
+            }
+            if let Err(Error(message)) = result {
                 return self.failed(&message);
             }
             if let Some(unknown) = self.emitter.unknown.take() {
