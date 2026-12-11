@@ -100,6 +100,7 @@ default-members = [
     "tests/scaling_support",
     "tests/test_support",
 ]
+exclude = ["plugins"]
 resolver = "3"
 
 [workspace.package]
