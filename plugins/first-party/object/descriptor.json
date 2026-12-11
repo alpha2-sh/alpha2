@@ -1,6 +1,7 @@
 {
   "id": "alpha2.object",
   "version": 1,
+  "recommended_backend": "gpu",
   "input": {
     "media": "video",
     "from": ["source", "timeline"],
@@ -103,6 +104,15 @@
         "description": "Optional COCO class names to keep in detect mode; omitted or empty keeps all 80 classes.",
         "x-alpha2-group": "Detect",
         "x-alpha2-order": 6
+      },
+      "device": {
+        "type": "string",
+        "enum": ["auto", "cpu", "gpu"],
+        "default": "auto",
+        "title": "Device",
+        "description": "auto uses a discrete or Apple unified GPU when the host permits one; cpu runs on CPU; gpu requires a host-permitted hardware GPU.",
+        "x-alpha2-advanced": true,
+        "x-alpha2-order": 7
       }
     },
     "additionalProperties": false

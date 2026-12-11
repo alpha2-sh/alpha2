@@ -10,7 +10,7 @@ use super::{CANCELLED, PLUGIN_CODES, PluginError};
 /// What the worker writes before its first frame.
 pub const MAGIC: [u8; 8] = *b"A2PLUGW\n";
 /// The version of this wire, which a host and its worker must share.
-pub const WIRE_VERSION: u32 = 3;
+pub const WIRE_VERSION: u32 = 4;
 /// The most bytes a host reads looking for [`MAGIC`]: text a test harness or a loader printed
 /// before the worker ran.
 pub const MAX_PREAMBLE_BYTES: usize = 4096;
@@ -50,6 +50,9 @@ pub mod host {
     /// `i64` time, `u32` width, height and format, then the `u64` offset and length of the
     /// pixels in the region.
     pub const VIDEO_SHARED: u8 = 10;
+    /// Empty; destroys the loaded instance and unmaps frame memory so the worker can serve
+    /// another run.
+    pub const RESET: u8 = 11;
 }
 
 /// Tags of frames a worker writes.
@@ -79,6 +82,8 @@ pub mod child {
     /// `u32` sequence, then JSON [`super::Failure`]: the worker cannot map the region and holds
     /// none.
     pub const REGION_FAILED: u8 = 0x4B;
+    /// `u32` sequence: the worker destroyed its plugin instance and reset per-run state.
+    pub const RESET_OK: u8 = 0x4C;
 }
 
 /// The worker's first frame.
@@ -310,6 +315,11 @@ pub enum ChildMessage {
         /// What it passed to `fail`.
         fail: Option<Vec<u8>>,
     },
+    /// The worker destroyed its plugin instance and reset per-run state.
+    ResetOk {
+        /// The request's sequence number.
+        sequence: u32,
+    },
 }
 
 impl ChildMessage {
@@ -322,7 +332,8 @@ impl ChildMessage {
             | Self::Described { sequence, .. }
             | Self::RegionMapped { sequence }
             | Self::RegionFailed { sequence, .. }
-            | Self::Returned { sequence, .. } => Some(*sequence),
+            | Self::Returned { sequence, .. }
+            | Self::ResetOk { sequence } => Some(*sequence),
             _ => None,
         }
     }
@@ -408,6 +419,9 @@ pub fn parse_child(frame: Frame) -> Result<ChildMessage, WireError> {
                 fail: (!fail.is_empty()).then_some(fail),
             }
         }
+        child::RESET_OK if payload.len() == 4 => ChildMessage::ResetOk {
+            sequence: split_u32(&payload, "reset_ok")?.0,
+        },
         other => {
             return Err(WireError::Malformed(format!(
                 "a frame with the unknown tag {other}"

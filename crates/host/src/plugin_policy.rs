@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use alpha2_host_plugins::{PluginError, ResourceRoot, codes};
+use alpha2_host_plugins::{GpuEnvironment, GpuPolicy, PluginError, ResourceRoot, codes};
 
 pub use crate::net_policy::PrivateAddresses;
 pub use crate::origin::Origin;
@@ -102,7 +102,12 @@ pub struct PluginPolicy {
     pub isolation: PluginIsolation,
     /// `--plugin-resource-root`.
     pub resource_root: ResourceRoot,
+    /// `--plugin-private-addresses`.
     pub private_addresses: PrivateAddresses,
+    /// `--plugin-gpu`.
+    pub gpu: GpuPolicy,
+    /// `--plugin-warm-workers`.
+    pub warm_workers: bool,
 }
 
 fn refused(message: impl Into<String>) -> PluginError {
@@ -111,9 +116,10 @@ fn refused(message: impl Into<String>) -> PluginError {
 
 impl PluginPolicy {
     /// What `capabilities` reports of the policy: `mode`, whether a request may fill a resource
-    /// slot (`slots`) and where native artifacts run (`isolation`).
+    /// slot (`slots`), where native artifacts run (`isolation`), and the resolved GPU capability.
     #[must_use]
-    pub fn capabilities_json(&self) -> serde_json::Value {
+    pub fn capabilities_json(&self, gpu: GpuEnvironment) -> serde_json::Value {
+        let hints = gpu.hints(self.gpu);
         serde_json::json!({
             "mode": match self.mode {
                 PluginMode::Off => "off",
@@ -124,6 +130,11 @@ impl PluginPolicy {
             "isolation": match self.isolation {
                 PluginIsolation::Process => "process",
                 PluginIsolation::InProcess => "in-process",
+            },
+            "gpu": {
+                "allowed": hints.allowed,
+                "adapterClass": hints.adapter_class,
+                "backend": hints.backend,
             },
         })
     }
@@ -136,6 +147,8 @@ impl PluginPolicy {
         isolation: PluginIsolation::Process,
         resource_root: ResourceRoot::None,
         private_addresses: PrivateAddresses::Refuse,
+        gpu: GpuPolicy::Auto,
+        warm_workers: true,
     };
 
     /// Reads `--plugins`.
@@ -215,6 +228,33 @@ impl PluginPolicy {
                      {error}"
                 )
             })?),
+        };
+        Ok(())
+    }
+
+    pub(crate) fn set_gpu(&mut self, value: &str) -> Result<(), String> {
+        self.gpu = match value {
+            "auto" => GpuPolicy::Auto,
+            "off" => GpuPolicy::Off,
+            "force" => GpuPolicy::Force,
+            _ => {
+                return Err(format!(
+                    "--plugin-gpu takes auto, off or force, got {value}"
+                ));
+            }
+        };
+        Ok(())
+    }
+
+    pub(crate) fn set_warm_workers(&mut self, value: &str) -> Result<(), String> {
+        self.warm_workers = match value {
+            "on" => true,
+            "off" => false,
+            _ => {
+                return Err(format!(
+                    "--plugin-warm-workers takes on or off, got {value}"
+                ));
+            }
         };
         Ok(())
     }
@@ -379,5 +419,72 @@ mod tests {
         ] {
             assert_eq!(origin(refused), None, "{refused}");
         }
+    }
+
+    #[test]
+    fn capabilities_json_reports_gpu_hints_and_off_forces_disallowed() {
+        use alpha2_host_plugins::{AdapterClass, GpuBackend, GpuEnvironment, GpuPolicy};
+
+        let hardware = GpuEnvironment::from_parts(true, AdapterClass::Discrete, GpuBackend::Vulkan);
+        let auto = PluginPolicy::DEFAULT;
+        assert_eq!(
+            auto.capabilities_json(hardware),
+            serde_json::json!({
+                "mode": "wasm",
+                "slots": false,
+                "isolation": "process",
+                "gpu": {
+                    "allowed": true,
+                    "adapterClass": "discrete",
+                    "backend": "vulkan",
+                },
+            })
+        );
+
+        let force = PluginPolicy {
+            gpu: GpuPolicy::Force,
+            ..PluginPolicy::DEFAULT
+        };
+        assert_eq!(
+            force.capabilities_json(hardware)["gpu"],
+            serde_json::json!({
+                "allowed": true,
+                "adapterClass": "discrete",
+                "backend": "vulkan",
+            })
+        );
+
+        let off = PluginPolicy {
+            gpu: GpuPolicy::Off,
+            ..PluginPolicy::DEFAULT
+        };
+        assert_eq!(
+            off.capabilities_json(hardware)["gpu"],
+            serde_json::json!({
+                "allowed": false,
+                "adapterClass": "discrete",
+                "backend": "vulkan",
+            })
+        );
+
+        let apple = GpuEnvironment::from_parts(true, AdapterClass::AppleUnified, GpuBackend::Metal);
+        assert_eq!(
+            auto.capabilities_json(apple)["gpu"],
+            serde_json::json!({
+                "allowed": true,
+                "adapterClass": "apple_unified",
+                "backend": "metal",
+            })
+        );
+
+        let unavailable = GpuEnvironment::unavailable();
+        assert_eq!(
+            force.capabilities_json(unavailable)["gpu"],
+            serde_json::json!({
+                "allowed": false,
+                "adapterClass": "none",
+                "backend": "none",
+            })
+        );
     }
 }

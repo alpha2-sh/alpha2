@@ -109,8 +109,8 @@ mod timeline_audio;
 mod wire;
 
 pub use descriptor::{
-    AudioChannels, AudioFormat, BLOCK_FRAMES_RANGE, DEFAULT_BLOCK_FRAMES, DEFAULT_MAX_SIZE,
-    DataOutputSpec, Descriptor, Direction, ExtractRequest, InputFrom, InputSpec,
+    AudioChannels, AudioFormat, BLOCK_FRAMES_RANGE, BackendRecommendation, DEFAULT_BLOCK_FRAMES,
+    DEFAULT_MAX_SIZE, DataOutputSpec, Descriptor, Direction, ExtractRequest, InputFrom, InputSpec,
     MAX_EXTRACTOR_OUTPUTS, MAX_EXTRACTOR_PASSES, MAX_OUTPUT_DESCRIPTION_CHARS,
     MAX_OUTPUT_LABEL_CHARS, MaskFormat, OutputSpec, Pass, RequestInput, Suggest, VideoFormat,
 };
@@ -139,8 +139,9 @@ pub use pixels::{
     present_for_extraction_into,
 };
 pub use session::{
-    AudioInput, Delivery, Emit, ExtractSession, FrameFrom, Need, PassProgress, RequestError,
-    RunContext, SessionError, Stage, Step, SuppliedAudio, SuppliedFrame, VideoInput,
+    AdapterClass, AudioInput, Delivery, Emit, ExtractSession, FrameFrom, GpuBackend, GpuHints,
+    GpuPreference, Need, PassProgress, RequestError, RunContext, SessionError, Stage, Step,
+    SuppliedAudio, SuppliedFrame, VideoInput,
 };
 pub(crate) use session::{InputStepper, validate_descriptor};
 pub use timeline_audio::{TIMELINE_MIX_BLOCK, TimelineAudioRead};

@@ -106,6 +106,16 @@ export interface PluginHostPolicy {
    * request fills a slot; `"any"`, anywhere; or a directory, resolved against `cwd` when relative.
    */
   readonly resourceRoot?: string;
+  /**
+   * Host-level GPU policy for native plugins: `"auto"` (the host's default), `"off"` to deny GPU
+   * access, or `"force"` to prefer GPU execution when hardware is available.
+   */
+  readonly gpu?: "auto" | "off" | "force";
+  /**
+   * Whether isolated native plugin workers are reused across runs. Defaults to `true` on
+   * multi-request hosts; `false` disposes each worker after its run.
+   */
+  readonly warmWorkers?: boolean;
 }
 
 /** Video decode path requested from the native host. */
@@ -1155,12 +1165,18 @@ export interface HostCapabilities {
   /**
    * What the host's plugin policy allows (the client's `plugins` option): which artifacts run
    * (`--plugins`), whether a request may fill a resource slot (`--plugin-resource-root` other than
-   * `none`) and where a native artifact runs (`--plugin-isolation`).
+   * `none`), where a native artifact runs (`--plugin-isolation`), and the resolved GPU capability.
    */
   readonly plugins: {
     readonly mode: "off" | "wasm" | "native";
     readonly slots: boolean;
     readonly isolation: "process" | "in-process";
+    readonly gpu: {
+      readonly allowed: boolean;
+      readonly adapterClass:
+        "discrete" | "apple_unified" | "integrated" | "mobile" | "none";
+      readonly backend: "vulkan" | "metal" | "dx12" | "none";
+    };
   };
   /**
    * What the host's remote media policy allows (the client's `remoteMedia` option): whether it

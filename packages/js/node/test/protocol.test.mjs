@@ -1723,6 +1723,13 @@ serve((request) => respond(request, { ok: true, result: { status: "ready", capab
   assert.deepEqual(await flagsOf({ resourceRoot: "any" }), [
     ["--plugin-resource-root", "any"],
   ]);
+  assert.deepEqual(await flagsOf({ gpu: "force", warmWorkers: false }), [
+    ["--plugin-gpu", "force", "--plugin-warm-workers", "off"],
+  ]);
+  assert.deepEqual(await flagsOf({ gpu: "off", warmWorkers: true }), [
+    ["--plugin-gpu", "off", "--plugin-warm-workers", "on"],
+  ]);
+  assert.deepEqual(await flagsOf({ gpu: "auto" }), [["--plugin-gpu", "auto"]]);
   await rm(starts, { force: true });
   for (const plugins of [
     { mode: "all" },
@@ -1732,6 +1739,8 @@ serve((request) => respond(request, { ok: true, result: { status: "ready", capab
     { root: "" },
     { isolation: "worker" },
     { resourceRoot: "" },
+    { gpu: "always" },
+    { warmWorkers: "on" },
     "native",
   ])
     assert.throws(

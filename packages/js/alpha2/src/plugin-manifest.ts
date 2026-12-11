@@ -623,9 +623,17 @@ function readDescriptor(value: unknown, kind: PluginKind): PluginDescriptor {
   const descriptor = fields(
     value,
     "descriptor",
-    ["id", "version", "input", "params_schema", "outputs"],
+    [
+      "id",
+      "version",
+      "input",
+      "params_schema",
+      "outputs",
+      "recommended_backend",
+    ],
     ["id", "version", "input", "outputs"],
   );
+  const recommendedBackend = optional(descriptor.recommended_backend);
   const read: PluginDescriptor = {
     id: text(descriptor.id, "descriptor.id"),
     version: integer(descriptor.version, "descriptor.version", MAX_U32),
@@ -635,6 +643,15 @@ function readDescriptor(value: unknown, kind: PluginKind): PluginDescriptor {
     outputs: list(descriptor.outputs, "descriptor.outputs").map(
       (output, index) => readOutput(output, `descriptor.outputs[${index}]`),
     ),
+    ...(recommendedBackend === undefined
+      ? {}
+      : {
+          recommended_backend: oneOf(
+            recommendedBackend,
+            "descriptor.recommended_backend",
+            ["cpu", "gpu"] as const,
+          ),
+        }),
   };
   checkDescriptor(read, kind);
   return read;

@@ -45,8 +45,10 @@ use alpha2_plugin_abi::{direction, status, video_format};
 use alpha2_time::MediaTime;
 use sha2::{Digest, Sha256};
 
+pub use alpha2_engine::extract::{AdapterClass, GpuBackend, GpuHints, GpuPreference};
 pub use alpha2_plugin_abi::{HostV1, PluginV1};
 pub use native::StaticPluginRegistry;
+pub use process::{DEFAULT_IDLE_TTL, DEFAULT_MAX_IDLE_WORKERS, WorkerPool};
 
 /// Registers a statically linked native plugin table for [`TARGET`] in the global registry.
 pub fn register_static_plugin(id: impl Into<String>, table: PluginV1) {
@@ -197,6 +199,92 @@ pub fn parse_manifest(text: &str) -> Result<PluginManifest, PluginError> {
     PluginManifest::from_json(text).map_err(PluginError::from)
 }
 
+/// Host-level policy governing native plugin GPU access.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum GpuPolicy {
+    /// Allow hardware GPUs and let each plugin choose based on workload and adapter class.
+    #[default]
+    Auto,
+    /// Deny GPU access to all plugins.
+    Off,
+    /// Prefer GPU execution whenever a hardware GPU is available.
+    Force,
+}
+
+/// Probed host GPU capability summary cached once per host process.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct GpuEnvironment {
+    /// Whether a non-software hardware GPU is available on this host.
+    pub allowed: bool,
+    /// Hardware class of the detected adapter.
+    pub adapter_class: AdapterClass,
+    /// Primary graphics API detected on the host.
+    pub backend: GpuBackend,
+}
+
+impl GpuEnvironment {
+    /// An environment with no eligible hardware GPU.
+    #[must_use]
+    pub const fn unavailable() -> Self {
+        Self {
+            allowed: false,
+            adapter_class: AdapterClass::None,
+            backend: GpuBackend::None,
+        }
+    }
+
+    /// Constructs a host GPU summary from probed capability fields.
+    #[must_use]
+    pub const fn from_parts(
+        allowed: bool,
+        adapter_class: AdapterClass,
+        backend: GpuBackend,
+    ) -> Self {
+        if allowed {
+            Self {
+                allowed: true,
+                adapter_class,
+                backend,
+            }
+        } else {
+            Self::unavailable()
+        }
+    }
+
+    /// Resolves the [`GpuHints`] delivered to a native plugin under `policy`.
+    #[must_use]
+    pub const fn hints(self, policy: GpuPolicy) -> GpuHints {
+        match policy {
+            GpuPolicy::Off => GpuHints {
+                allowed: false,
+                preference: GpuPreference::Cpu,
+                adapter_class: self.adapter_class,
+                backend: self.backend,
+            },
+            GpuPolicy::Auto => GpuHints {
+                allowed: self.allowed,
+                preference: if self.allowed {
+                    GpuPreference::Auto
+                } else {
+                    GpuPreference::Cpu
+                },
+                adapter_class: self.adapter_class,
+                backend: self.backend,
+            },
+            GpuPolicy::Force => GpuHints {
+                allowed: self.allowed,
+                preference: if self.allowed {
+                    GpuPreference::Gpu
+                } else {
+                    GpuPreference::Cpu
+                },
+                adapter_class: self.adapter_class,
+                backend: self.backend,
+            },
+        }
+    }
+}
+
 /// What the caller allows a plugin. A program that calls [`load`] is its own operator: it decides
 /// here what the `alpha2-host` operator decides with its `serve` flags.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -213,6 +301,14 @@ pub struct Policy {
     pub resource_root: ResourceRoot,
     /// Where a native artifact runs.
     pub isolation: Isolation,
+    /// Host-level policy governing native plugin GPU access.
+    pub gpu_policy: GpuPolicy,
+    /// Probed host GPU capabilities.
+    pub gpu: GpuEnvironment,
+    /// Whether isolated native workers may be reused across runs via [`Self::worker_pool`].
+    pub warm_workers: bool,
+    /// Shared pool of idle native plugin workers when [`Self::warm_workers`] is enabled.
+    pub worker_pool: Option<WorkerPool>,
 }
 
 /// Where a native artifact runs; wasm modules always run in this process.
@@ -228,7 +324,7 @@ pub enum Isolation {
 }
 
 /// The command that runs [`worker::main`], whose standard input and output become the pipes.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct WorkerCommand {
     /// The program, usually this one.
     pub program: PathBuf,
@@ -241,7 +337,7 @@ pub struct WorkerCommand {
 }
 
 /// How an isolated plugin's video frames reach its worker.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum FramePath {
     /// Through memory the host shares with the worker, read-only there; a run whose memory
     /// cannot be made or mapped falls back to the pipe, with one diagnostic.
@@ -280,6 +376,10 @@ impl Default for Policy {
             call_deadline: DEFAULT_CALL_DEADLINE,
             resource_root: ResourceRoot::None,
             isolation: Isolation::InProcess,
+            gpu_policy: GpuPolicy::Auto,
+            gpu: GpuEnvironment::unavailable(),
+            warm_workers: false,
+            worker_pool: None,
         }
     }
 }
@@ -549,6 +649,11 @@ trait Transport {
     fn end(&mut self) -> Call;
     /// The supplied files the plugin read so far, sorted by name.
     fn supplied(&self) -> Vec<SuppliedFile>;
+    fn discard(&mut self) {}
+    #[cfg(test)]
+    fn worker_pid(&self) -> Option<u32> {
+        None
+    }
 }
 
 /// The most items a declared output takes in one call.
@@ -662,6 +767,7 @@ struct LoadedPlugin {
     descriptor: Descriptor,
     params: serde_json::Map<String, serde_json::Value>,
     slots_context: serde_json::Value,
+    gpu_hints: GpuHints,
     plugin: MadeByPlugin,
     transport: Box<dyn Transport>,
     native: bool,
@@ -694,6 +800,11 @@ impl LoadedPlugin {
     }
 
     fn begin(&mut self, context: &RunContext) -> Result<(), ExtractorError> {
+        let gpu = if self.native {
+            context.gpu.unwrap_or(self.gpu_hints)
+        } else {
+            GpuHints::disabled()
+        };
         let context = serde_json::json!({
             "range": context.range,
             "passes": context.passes,
@@ -707,9 +818,14 @@ impl LoadedPlugin {
             "frame_rate": context.frame_rate,
             "params": self.params,
             "supplied": self.slots_context,
+            "gpu": gpu,
         });
         let records = self.transport.begin(context.to_string().as_bytes())?;
-        nothing_emitted(&records, "begin")
+        if let Err(error) = nothing_emitted(&records, "begin") {
+            self.transport.discard();
+            return Err(error);
+        }
+        Ok(())
     }
 
     fn pass(&mut self, pass: &PassInfo) -> Result<(), ExtractorError> {
@@ -719,7 +835,11 @@ impl LoadedPlugin {
         };
         let index = u32::try_from(pass.pass).unwrap_or(u32::MAX);
         let records = self.transport.pass(index, way)?;
-        nothing_emitted(&records, "a pass start")
+        if let Err(error) = nothing_emitted(&records, "a pass start") {
+            self.transport.discard();
+            return Err(error);
+        }
+        Ok(())
     }
 
     fn video(&mut self, frame: &VideoInput) -> Call {
@@ -890,6 +1010,11 @@ fn load_kind(
         artifact.kind,
         ArtifactKind::Cdylib | ArtifactKind::Staticlib
     );
+    let gpu_hints = if native {
+        policy.gpu.hints(policy.gpu_policy)
+    } else {
+        GpuHints::disabled()
+    };
     let isolated =
         artifact.kind == ArtifactKind::Cdylib && matches!(policy.isolation, Isolation::Child(_));
     let mut transport: Box<dyn Transport> = match artifact.kind {
@@ -926,6 +1051,7 @@ fn load_kind(
         descriptor: described,
         params: params.clone(),
         slots_context,
+        gpu_hints,
         plugin: MadeByPlugin {
             version: manifest.version.clone(),
             artifact_sha256: artifact.sha256.clone(),
@@ -1006,8 +1132,27 @@ fn file_transport(
                 if cancel.is_cancelled() {
                     return Err(PluginError::new(CANCELLED, "the plugin load was cancelled"));
                 }
-                let mut worker =
-                    process::ProcessTransport::spawn(command, cancel, policy.call_deadline)?;
+                let pooling = if policy.warm_workers {
+                    policy.worker_pool.as_ref().map(|pool| {
+                        (
+                            pool.clone(),
+                            process::PoolKey {
+                                artifact_sha256: artifact.sha256.clone(),
+                                gpu_policy: policy.gpu_policy,
+                                call_deadline: policy.call_deadline,
+                                command: command.clone(),
+                            },
+                        )
+                    })
+                } else {
+                    None
+                };
+                let mut worker = match pooling {
+                    Some((pool, key)) => process::ProcessTransport::checkout(pool, key, cancel)?,
+                    None => {
+                        process::ProcessTransport::spawn(command, cancel, policy.call_deadline)?
+                    }
+                };
                 worker.load(
                     &wire::Load {
                         library,
@@ -1048,7 +1193,24 @@ impl PluginExtractor {
         self.0.made_by()
     }
 
-    fn deliver(&self, records: Vec<Record>, out: &mut Emitter) -> Result<(), ExtractorError> {
+    #[cfg(test)]
+    pub(crate) fn worker_pid(&self) -> Option<u32> {
+        self.0.transport.worker_pid()
+    }
+
+    fn deliver(&mut self, records: Vec<Record>, out: &mut Emitter) -> Result<(), ExtractorError> {
+        let outcome = self.deliver_records(records, out);
+        if outcome.is_err() {
+            self.0.transport.discard();
+        }
+        outcome
+    }
+
+    fn deliver_records(
+        &self,
+        records: Vec<Record>,
+        out: &mut Emitter,
+    ) -> Result<(), ExtractorError> {
         for record in records {
             match record {
                 Record::Sample {
@@ -1113,7 +1275,24 @@ impl PluginProcessor {
         self.0.made_by()
     }
 
+    #[cfg(test)]
+    pub(crate) fn worker_pid(&self) -> Option<u32> {
+        self.0.transport.worker_pid()
+    }
+
     fn deliver(
+        &mut self,
+        records: Vec<Record>,
+        out: &mut ProcessEmitter,
+    ) -> Result<(), ExtractorError> {
+        let outcome = self.deliver_records(records, out);
+        if outcome.is_err() {
+            self.0.transport.discard();
+        }
+        outcome
+    }
+
+    fn deliver_records(
         &self,
         records: Vec<Record>,
         out: &mut ProcessEmitter,
@@ -1212,6 +1391,10 @@ impl Extractor for PluginExtractor {
         let records = self.0.end()?;
         self.deliver(records, out)
     }
+
+    fn discard(&mut self) {
+        self.0.transport.discard();
+    }
 }
 
 impl Processor for PluginProcessor {
@@ -1252,5 +1435,9 @@ impl Processor for PluginProcessor {
     fn end(&mut self, out: &mut ProcessEmitter) -> Result<(), ExtractorError> {
         let records = self.0.end()?;
         self.deliver(records, out)
+    }
+
+    fn discard(&mut self) {
+        self.0.transport.discard();
     }
 }

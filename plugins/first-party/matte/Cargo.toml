@@ -18,7 +18,10 @@ alpha2-plugin-sdk.workspace = true
 flatbuffers = "25.12.19"
 libm = "0.2.16"
 serde_json.workspace = true
-tract-tflite = { version = "0.23.10", default-features = false }
+tract-tflite = { version = "0.23.11", default-features = false }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+tract-wgpu = "0.23.11"
 
 [dev-dependencies]
 alpha2-plugin-abi.workspace = true

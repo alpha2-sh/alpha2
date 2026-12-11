@@ -1,6 +1,7 @@
 //! An in-process host for plugin tests. It drives a native plugin table as a loader would and
 //! keeps what the plugin emitted, decoded.
 
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ffi::c_void;
@@ -8,6 +9,8 @@ use std::path::PathBuf;
 
 use alpha2_plugin_abi::records::{Record, decode};
 use alpha2_plugin_abi::{ABI_MAJOR, HOST_V1_BASE_BYTES, HostV1, PluginV1, status};
+
+use crate::GpuHints;
 
 /// What the plugin sent the host.
 #[derive(Debug, Default)]
@@ -67,6 +70,8 @@ pub struct Instance {
     table: PluginV1,
     handle: *mut c_void,
     host: *mut HostSlot,
+    /// Optional GPU hints injected into `begin` context JSON when set.
+    pub gpu: Option<GpuHints>,
 }
 
 /// Borrows `len` bytes at `ptr`.
@@ -245,6 +250,7 @@ impl Instance {
             table,
             handle,
             host,
+            gpu: None,
         }
     }
 
@@ -260,8 +266,31 @@ impl Instance {
         String::from_utf8(descriptor.to_vec()).expect("descriptor is UTF-8")
     }
 
+    fn context_with_gpu<'a>(&self, context: &'a str) -> Cow<'a, str> {
+        let Some(gpu) = self.gpu else {
+            return Cow::Borrowed(context);
+        };
+        let Ok(mut value) = serde_json::from_str::<serde_json::Value>(context) else {
+            return Cow::Borrowed(context);
+        };
+        let Some(object) = value.as_object_mut() else {
+            return Cow::Borrowed(context);
+        };
+        object.insert(
+            "gpu".to_owned(),
+            serde_json::to_value(gpu).expect("GpuHints serializes to JSON"),
+        );
+        Cow::Owned(value.to_string())
+    }
+
+    /// Sets optional GPU hints injected into `begin` context JSON.
+    pub fn set_gpu(&mut self, gpu: Option<GpuHints>) {
+        self.gpu = gpu;
+    }
+
     /// `begin` with `context` as JSON.
     pub fn begin(&mut self, context: &str) -> i32 {
+        let context = self.context_with_gpu(context);
         // SAFETY: a live instance; the context is borrowed for the call.
         unsafe { (self.table.begin)(self.handle, context.as_ptr(), context.len()) }
     }

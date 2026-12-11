@@ -119,6 +119,9 @@ pub trait Processor {
     /// # Errors
     /// The processor's failure, which ends the run.
     fn end(&mut self, out: &mut ProcessEmitter) -> Result<(), ExtractorError>;
+
+    /// Discards reusable execution state when the session or sink rejects an emit or final result.
+    fn discard(&mut self) {}
 }
 
 /// Why a processor run did not complete.
@@ -247,7 +250,10 @@ pub fn drive(
                     Delivery::Audio(block) => processor.audio(block, &mut out),
                 }
                 .map_err(ProcessDriveError::Processor)?;
-                session.emit(&out.take(), sink)?;
+                if let Err(error) = session.emit(&out.take(), sink) {
+                    processor.discard();
+                    return Err(error.into());
+                }
             }
             Step::PassBoundary { pass, direction } => {
                 processor
@@ -260,8 +266,17 @@ pub fn drive(
     processor
         .end(&mut out)
         .map_err(ProcessDriveError::Processor)?;
-    session.emit(&out.take(), sink)?;
-    Ok(session.finish()?)
+    if let Err(error) = session.emit(&out.take(), sink) {
+        processor.discard();
+        return Err(error.into());
+    }
+    match session.finish() {
+        Ok(summaries) => Ok(summaries),
+        Err(error) => {
+            processor.discard();
+            Err(error.into())
+        }
+    }
 }
 
 /// A processor run's progress in the same JSON shape every surface reports.

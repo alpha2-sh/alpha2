@@ -22,6 +22,17 @@ pub const MAX_OUTPUT_LABEL_CHARS: usize = 80;
 /// The longest output `description`, in characters.
 pub const MAX_OUTPUT_DESCRIPTION_CHARS: usize = 400;
 
+/// Compute backend a plugin recommends running on.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BackendRecommendation {
+    /// Run on the CPU.
+    Cpu,
+    /// Run on the GPU when available.
+    Gpu,
+}
+
 /// What an extractor declares, with its identity, the input it reads and the outputs it emits.
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -38,6 +49,9 @@ pub struct Descriptor {
     pub params_schema: serde_json::Value,
     /// The outputs it emits, by name.
     pub outputs: Vec<OutputSpec>,
+    /// Compute backend the plugin recommends, when it has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recommended_backend: Option<BackendRecommendation>,
 }
 
 fn empty_schema() -> serde_json::Value {

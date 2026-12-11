@@ -1,13 +1,21 @@
 //! `MediaPipe` Selfie Segmenter backend using `tract-tflite` with an in-memory `FlatBuffer` tail patch.
 
-use std::sync::Arc;
-
-use alpha2_plugin_sdk::Error;
+#[cfg(not(target_arch = "wasm32"))]
+use alpha2_plugin_sdk::log_level;
+use alpha2_plugin_sdk::{Error, Host};
+use tract_tflite::internal::tract_core::runtime::Runnable;
 use tract_tflite::prelude::*;
 use tract_tflite::tflite::{BuiltinOperator, Model, Operator, OperatorCode, TensorType};
 
 use crate::Quality;
 use crate::backend::MatteBackend;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ModelDevice {
+    Cpu,
+    GpuAuto,
+    GpuRequired,
+}
 
 pub const PERSON_SQUARE_RESOURCE: &str = "person_square.tflite";
 pub const PERSON_LANDSCAPE_RESOURCE: &str = "person_landscape.tflite";
@@ -45,7 +53,7 @@ pub fn select_variant(quality: Quality, width: u32, height: u32) -> Variant {
 }
 
 pub struct SelfieBackend {
-    model: Arc<TypedRunnableModel>,
+    model: Box<dyn Runnable>,
     out_width: usize,
     out_height: usize,
     weights: [f32; KERNEL_WEIGHT_COUNT],
@@ -61,13 +69,63 @@ struct PatchedTail {
     bias: f32,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+fn prepare_wgpu(model: TypedModel) -> TractResult<Box<dyn Runnable>> {
+    tract_wgpu::try_wgpu_context()?;
+    let runtime = tract_tflite::internal::tract_core::runtime::runtime_for_name("wgpu")?
+        .ok_or_else(|| TractError::msg("wgpu runtime is not registered"))?;
+    runtime.prepare(model)
+}
+
+fn prepare_runnable(
+    model: TypedModel,
+    device: ModelDevice,
+    host: Option<&Host>,
+) -> TractResult<Box<dyn Runnable>> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        match device {
+            ModelDevice::Cpu => Ok(Box::new(model.into_optimized()?.into_runnable()?)),
+            ModelDevice::GpuRequired => prepare_wgpu(model),
+            ModelDevice::GpuAuto => {
+                let fallback = model.clone();
+                match prepare_wgpu(model) {
+                    Ok(runnable) => Ok(runnable),
+                    Err(error) => {
+                        if let Some(host) = host {
+                            host.log(
+                                log_level::WARN,
+                                &format!(
+                                    "alpha2.matte: GPU model preparation failed ({error}); falling back to CPU"
+                                ),
+                            );
+                        }
+                        Ok(Box::new(fallback.into_optimized()?.into_runnable()?))
+                    }
+                }
+            }
+        }
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = host;
+        match device {
+            ModelDevice::GpuRequired => Err(TractError::msg("wgpu is unavailable on wasm32")),
+            ModelDevice::Cpu | ModelDevice::GpuAuto => {
+                Ok(Box::new(model.into_optimized()?.into_runnable()?))
+            }
+        }
+    }
+}
+
 impl SelfieBackend {
-    pub fn load(bytes: &[u8]) -> Result<Self, Error> {
+    pub fn load(bytes: &[u8], device: ModelDevice, host: Option<&Host>) -> Result<Self, Error> {
         let patched = patch_tail(bytes)?;
         let model = tract_tflite::tflite()
             .model_for_read(&mut patched.patched_bytes.as_slice())
-            .and_then(TypedModel::into_optimized)
-            .and_then(TypedModel::into_runnable)
+            .and_then(TypedModel::into_decluttered)
+            .map_err(|error| Error(format!("tflite model failed to compile: {error}")))?;
+        let model = prepare_runnable(model, device, host)
             .map_err(|error| Error(format!("tflite model failed to compile: {error}")))?;
         let input_scratch = vec![0.0_f32; patched.out_height * patched.out_width * 3];
         Ok(Self {
@@ -679,7 +737,7 @@ mod tests {
             b"\x10\x00\x00\x00TFL3\x00\x00\x00\x00\x00\x00\x00\x00",
         ];
         for bytes in cases {
-            assert!(SelfieBackend::load(bytes).is_err());
+            assert!(SelfieBackend::load(bytes, ModelDevice::Cpu, None).is_err());
         }
     }
 
@@ -690,12 +748,15 @@ mod tests {
             .join(PERSON_SQUARE_RESOURCE);
         let bytes = std::fs::read(path).expect("square model");
         for cut in [0, 8, 64, 1024, bytes.len() / 2, bytes.len() * 3 / 4] {
-            assert!(SelfieBackend::load(&bytes[..cut]).is_err(), "cut={cut}");
+            assert!(
+                SelfieBackend::load(&bytes[..cut], ModelDevice::Cpu, None).is_err(),
+                "cut={cut}"
+            );
         }
         let mut flipped = bytes.clone();
         for b in &mut flipped[..32] {
             *b ^= 0xff;
         }
-        assert!(SelfieBackend::load(&flipped).is_err());
+        assert!(SelfieBackend::load(&flipped, ModelDevice::Cpu, None).is_err());
     }
 }

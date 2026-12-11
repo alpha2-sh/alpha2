@@ -67,6 +67,7 @@ function originList(origins: unknown): string | undefined {
 
 const PLUGIN_MODES = ["off", "wasm", "native"];
 const PLUGIN_ISOLATIONS = ["process", "in-process"];
+const PLUGIN_GPU_POLICIES = ["auto", "off", "force"];
 
 /** The `serve` flags of `policy`; throws `INVALID_INPUT` for a malformed one. */
 export function pluginFlags(
@@ -79,7 +80,8 @@ export function pluginFlags(
   if (typeof policy !== "object" || policy === null)
     throw invalid("must be an object");
   const flags: string[] = [];
-  const { mode, origins, root, isolation, resourceRoot } = policy;
+  const { mode, origins, root, isolation, resourceRoot, gpu, warmWorkers } =
+    policy;
   if (mode !== undefined) {
     if (!PLUGIN_MODES.includes(mode))
       throw invalid("mode must be off, wasm or native");
@@ -115,6 +117,16 @@ export function pluginFlags(
         ? resourceRoot
         : resolve(cwd, resourceRoot),
     );
+  }
+  if (gpu !== undefined) {
+    if (!PLUGIN_GPU_POLICIES.includes(gpu))
+      throw invalid("gpu must be auto, off or force");
+    flags.push("--plugin-gpu", gpu);
+  }
+  if (warmWorkers !== undefined) {
+    if (typeof warmWorkers !== "boolean")
+      throw invalid("warmWorkers must be true or false");
+    flags.push("--plugin-warm-workers", warmWorkers ? "on" : "off");
   }
   return flags;
 }

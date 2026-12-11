@@ -25,6 +25,7 @@
 //! across runtimes.
 
 mod emitter;
+mod gpu;
 mod runtime;
 
 #[doc(hidden)]
@@ -39,7 +40,9 @@ mod tests;
 pub mod wasm;
 
 pub use alpha2_plugin_abi as abi;
+pub use alpha2_plugin_abi::log_level;
 pub use emitter::Emitter;
+pub use gpu::{AdapterClass, DeviceChoice, GpuBackend, GpuHints, GpuPreference, GpuWorkload};
 pub use runtime::Host;
 #[doc(hidden)]
 pub use runtime::Runtime;
@@ -167,6 +170,14 @@ impl<P: Processor> Extractor for ProcessorAdapter<P> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Error(pub String);
 
+impl Error {
+    /// Creates an error carrying `message`.
+    #[must_use]
+    pub fn new(message: impl Into<String>) -> Self {
+        Self(message.into())
+    }
+}
+
 impl From<&str> for Error {
     fn from(message: &str) -> Self {
         Self(message.to_owned())
@@ -264,9 +275,25 @@ pub struct Context {
     /// The filled resource slots by name, with the files and sizes each offers.
     #[serde(default)]
     pub supplied: BTreeMap<String, SuppliedSlot>,
+    /// Host GPU policy and detected adapter hints, when supplied.
+    #[serde(default)]
+    pub gpu: Option<GpuHints>,
 }
 
 impl Context {
+    /// Reads optional string `params.device`.
+    ///
+    /// # Errors
+    /// `params.device` is present and not a JSON string.
+    pub fn device_param(&self) -> Result<Option<&str>, Error> {
+        match self.params.get("device") {
+            None => Ok(None),
+            Some(serde_json::Value::String(value)) => Ok(Some(value.as_str())),
+            Some(other) => Err(Error::new(format!(
+                "params.device must be auto, cpu, or gpu, not {other}"
+            ))),
+        }
+    }
     /// The value of each of `params` in order; the request may have no other param.
     ///
     /// # Errors

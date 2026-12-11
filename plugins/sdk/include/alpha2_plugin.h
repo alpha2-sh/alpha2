@@ -90,12 +90,13 @@ typedef struct Alpha2HostV1 {
 typedef struct Alpha2PluginV1 {
     uint32_t abi;
     uint32_t size;
-    /* The descriptor, UTF-8 JSON; static. */
+    /* The descriptor, UTF-8 JSON; static. Optional "recommended_backend" is "cpu" or "gpu". */
     const uint8_t *(*describe)(size_t *len);
     /* A new instance, or NULL. */
     void *(*create)(const Alpha2HostV1 *host);
     void (*destroy)(void *instance);
-    /* The run's context, UTF-8 JSON. */
+    /* The run's context, UTF-8 JSON. May include an optional "gpu" object with "allowed",
+     * "preference", "adapter_class", and "backend". */
     int32_t (*begin)(void *instance, const uint8_t *context, size_t len);
     int32_t (*pass)(void *instance, uint32_t pass, uint32_t direction);
     /* Rows top first, tightly packed. */

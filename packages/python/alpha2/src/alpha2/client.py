@@ -173,6 +173,12 @@ class PluginHostPolicy(TypedDict, total=False):
     resource_root: str | os.PathLike[str]
     """Where files a request supplies for resource slots may lie: ``"none"`` (the host's default),
     ``"any"``, or a directory, resolved against the working directory when relative."""
+    gpu: Literal["auto", "off", "force"]
+    """Host-level GPU policy for native plugins: ``"auto"`` (the host's default), ``"off"`` to
+    deny GPU access, or ``"force"`` to prefer GPU execution when hardware is available."""
+    warm_workers: bool
+    """Whether isolated native plugin workers are reused across runs. Defaults to ``True`` on
+    multi-request hosts; ``False`` disposes each worker after its run."""
 
 
 class RemoteMediaPolicy(TypedDict, total=False):
@@ -328,7 +334,15 @@ def _plugin_flags(policy: object) -> list[str]:
         return []
     if not isinstance(policy, Mapping):
         raise _invalid("plugins must be a mapping")
-    unknown = set(policy) - {"mode", "origins", "root", "isolation", "resource_root"}
+    unknown = set(policy) - {
+        "mode",
+        "origins",
+        "root",
+        "isolation",
+        "resource_root",
+        "gpu",
+        "warm_workers",
+    }
     if unknown:
         raise _invalid(f"plugins has unknown keys: {', '.join(sorted(map(str, unknown)))}")
     flags: list[str] = []
@@ -363,6 +377,16 @@ def _plugin_flags(policy: object) -> list[str]:
             "--plugin-resource-root",
             text if text in ("any", "none") else os.path.abspath(text),
         ]
+    gpu = policy.get("gpu")
+    if gpu is not None:
+        if gpu not in ("auto", "off", "force"):
+            raise _invalid("plugins.gpu must be auto, off or force")
+        flags += ["--plugin-gpu", gpu]
+    warm_workers = policy.get("warm_workers")
+    if warm_workers is not None:
+        if not isinstance(warm_workers, bool):
+            raise _invalid("plugins.warm_workers must be true or false")
+        flags += ["--plugin-warm-workers", "on" if warm_workers else "off"]
     return flags
 
 

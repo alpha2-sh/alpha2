@@ -605,7 +605,7 @@ pub fn handle(
     let (descriptor, mut plugin) = match (descriptor, plugin) {
         (Some(descriptor), _) => (descriptor, None),
         (None, Some(plugin)) => {
-            let loaded = load_plugin(&plugin, &request, options, &cancel)?;
+            let loaded = load_plugin(host, &plugin, &request, options, &cancel)?;
             (
                 alpha2_engine::extract::Extractor::describe(&loaded).clone(),
                 Some(loaded),
@@ -769,12 +769,14 @@ fn resource_root_refusal(error: &alpha2_host_plugins::PluginError) -> bool {
 /// Fetches and checks the manifest, then loads the artifact the request picks within the
 /// operator's policy.
 fn load_plugin(
+    host: &Host,
     plugin: &PluginRequest,
     request: &ExtractRequest,
     options: ExtractOptions,
     cancel: &CancelToken,
 ) -> Result<alpha2_host_plugins::PluginExtractor, HostError> {
     load_plugin_with(
+        host,
         plugin,
         &request.params,
         options,
@@ -784,6 +786,7 @@ fn load_plugin(
 }
 
 pub(crate) fn load_plugin_with<T>(
+    host: &Host,
     plugin: &PluginRequest,
     params: &serde_json::Map<String, Value>,
     options: ExtractOptions,
@@ -819,6 +822,10 @@ pub(crate) fn load_plugin_with<T>(
         call_deadline: options.plugin_call_deadline,
         resource_root: operator.resource_root.clone(),
         isolation: operator.isolation().map_err(plugin_error)?,
+        gpu_policy: operator.gpu,
+        gpu: host.plugin_gpu(),
+        warm_workers: operator.warm_workers,
+        worker_pool: operator.warm_workers.then(|| host.plugin_worker_pool()),
     };
     let mut fetcher = crate::plugin_fetch::Fetcher::new(
         base,
@@ -945,7 +952,10 @@ fn run_plugin(
                 }
                 .map_err(failed)?;
                 drop(called);
-                emit_into(&mut session, emitter.emits())?;
+                if let Err(error) = emit_into(&mut session, emitter.emits()) {
+                    extractor.discard();
+                    return Err(error);
+                }
                 out.send(&progress_message(request_id, &session))?;
             }
             Step::Done => break,
@@ -956,10 +966,14 @@ fn run_plugin(
     let called = call();
     extractor.end(&mut emitter).map_err(failed)?;
     drop(called);
-    emit_into(&mut session, emitter.emits())?;
-    session
-        .finish()
-        .map_err(|error| HostError::new("INVALID_EMIT", error.to_string()))
+    if let Err(error) = emit_into(&mut session, emitter.emits()) {
+        extractor.discard();
+        return Err(error);
+    }
+    session.finish().map_err(|error| {
+        extractor.discard();
+        HostError::new("INVALID_EMIT", error.to_string())
+    })
 }
 
 /// The conformed original's fingerprint, which `made_from` records.

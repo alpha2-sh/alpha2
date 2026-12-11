@@ -1,9 +1,12 @@
-//! Runs a native plugin in a worker process, one per run.
+//! Runs a native plugin in a worker process, optionally reusing idle workers through a
+//! [`WorkerPool`].
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
+use std::fmt;
 use std::io::{BufRead, BufReader, Read};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use alpha2_engine::extract::AudioInput;
@@ -12,12 +15,18 @@ use alpha2_model::SuppliedFile;
 
 use super::wire::{self, ChildMessage, Load, WireError, host};
 use super::{
-    CANCELLED, Call, Collected, FramePath, LogBudget, MAX_FAIL_BYTES, MAX_LOG_BYTES, OutputCap,
-    PluginError, Transport, WorkerCommand, bounded_text, codes,
+    CANCELLED, Call, Collected, FramePath, GpuPolicy, LogBudget, MAX_FAIL_BYTES, MAX_LOG_BYTES,
+    OutputCap, PluginError, Transport, WorkerCommand, bounded_text, codes,
 };
 
 const WATCH_INTERVAL: Duration = Duration::from_millis(50);
+const REAP_POLL: Duration = Duration::from_millis(10);
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(2);
+
+/// Default maximum number of idle plugin workers kept in a [`WorkerPool`].
+pub const DEFAULT_MAX_IDLE_WORKERS: usize = 2;
+/// Default duration an idle plugin worker stays in a [`WorkerPool`] before eviction.
+pub const DEFAULT_IDLE_TTL: Duration = Duration::from_secs(60);
 
 #[cfg(unix)]
 type WorkerInput = std::os::unix::net::UnixStream;
@@ -40,6 +49,7 @@ struct Watch {
     /// The worker until it is reaped.
     child: Option<Child>,
     job: Option<alpha2_os::KillOnCloseJob>,
+    cancel: Option<CancelToken>,
     /// When the running exchange must have ended.
     ends: Option<Instant>,
     killed: Option<Killed>,
@@ -95,22 +105,28 @@ impl Shared {
     }
 }
 
-/// Kills the worker once `cancel` is set or the running exchange is past its end.
-fn watcher(shared: &Shared, cancel: &CancelToken) {
+fn watcher(shared: &Shared) {
     let mut watch = shared.lock();
     while !watch.done {
         if watch.killed.is_none() {
-            if cancel.is_cancelled() {
+            if watch.cancel.as_ref().is_some_and(CancelToken::is_cancelled) {
                 watch.kill(Killed::Cancelled);
             } else if watch.ends.is_some_and(|ends| Instant::now() >= ends) {
                 watch.kill(Killed::Deadline);
             }
         }
-        watch = shared
-            .wake
-            .wait_timeout(watch, WATCH_INTERVAL)
-            .unwrap_or_else(PoisonError::into_inner)
-            .0;
+        watch = if watch.cancel.is_some() || watch.ends.is_some() {
+            shared
+                .wake
+                .wait_timeout(watch, WATCH_INTERVAL)
+                .unwrap_or_else(PoisonError::into_inner)
+                .0
+        } else {
+            shared
+                .wake
+                .wait(watch)
+                .unwrap_or_else(PoisonError::into_inner)
+        };
     }
 }
 
@@ -252,16 +268,356 @@ fn write_request(
     wire::write_frame(input, tag, parts)
 }
 
-/// A native plugin in a worker process.
-pub(super) struct ProcessTransport {
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(super) struct PoolKey {
+    pub(super) artifact_sha256: String,
+    pub(super) gpu_policy: GpuPolicy,
+    pub(super) call_deadline: Duration,
+    pub(super) command: WorkerCommand,
+}
+
+struct LiveWorker {
     shared: Arc<Shared>,
     input: Option<WorkerInput>,
     output: BufReader<WorkerOutput>,
     sequence: u32,
+    log: Arc<Mutex<LogBudget>>,
+}
+
+impl LiveWorker {
+    fn is_alive(&self) -> bool {
+        let mut watch = self.shared.lock();
+        if watch.killed.is_some() || watch.done {
+            return false;
+        }
+        match watch.child.as_mut() {
+            Some(child) => matches!(alpha2_os::child_exited(child), Ok(false)),
+            None => false,
+        }
+    }
+
+    fn terminate_sync(mut self) {
+        if let Some(mut input) = self.input.take() {
+            let _ = wire::write_frame(&mut input, host::SHUTDOWN, &[]);
+            drop(input);
+        }
+        let (child, job, killed) = {
+            let mut watch = self.shared.lock();
+            watch.done = true;
+            watch.cancel = None;
+            watch.ends = None;
+            (watch.child.take(), watch.job.take(), watch.killed.is_some())
+        };
+        self.shared.wake.notify_all();
+        if let Some(mut child) = child {
+            reap(&mut child, job, !killed);
+        }
+    }
+}
+
+impl Drop for LiveWorker {
+    fn drop(&mut self) {
+        if let Some(mut input) = self.input.take() {
+            let _ = wire::write_frame(&mut input, host::SHUTDOWN, &[]);
+            drop(input);
+        }
+        let (child, _job) = {
+            let mut watch = self.shared.lock();
+            watch.done = true;
+            watch.cancel = None;
+            watch.ends = None;
+            (watch.child.take(), watch.job.take())
+        };
+        self.shared.wake.notify_all();
+        if let Some(mut child) = child {
+            let _ = alpha2_os::kill_process_tree(&mut child);
+            let _ = child.wait();
+        }
+    }
+}
+
+struct IdleEntry {
+    key: PoolKey,
+    worker: LiveWorker,
+    parked_at: Instant,
+}
+
+struct PoolEntries {
+    shut_down: bool,
+    idle: VecDeque<IdleEntry>,
+}
+
+struct PoolState {
+    max_idle: usize,
+    idle_ttl: Duration,
+    entries: Mutex<PoolEntries>,
+    wake: Condvar,
+}
+
+struct PoolInner {
+    state: Arc<PoolState>,
+    reaper: Mutex<Option<JoinHandle<()>>>,
+}
+
+impl PoolInner {
+    fn shutdown(&self) {
+        let drained = {
+            let mut entries = self
+                .state
+                .entries
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            entries.shut_down = true;
+            std::mem::take(&mut entries.idle)
+        };
+        self.state.wake.notify_all();
+        for entry in drained {
+            entry.worker.terminate_sync();
+        }
+        if let Some(handle) = self
+            .reaper
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+        {
+            let _ = handle.join();
+        }
+    }
+}
+
+impl Drop for PoolInner {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
+fn run_pool_reaper(state: &PoolState) {
+    let mut entries = state.entries.lock().unwrap_or_else(PoisonError::into_inner);
+    loop {
+        if entries.shut_down {
+            break;
+        }
+        let now = Instant::now();
+        let mut expired = Vec::new();
+        while let Some(front) = entries.idle.front() {
+            if now.saturating_duration_since(front.parked_at) >= state.idle_ttl {
+                if let Some(entry) = entries.idle.pop_front() {
+                    expired.push(entry.worker);
+                }
+            } else {
+                break;
+            }
+        }
+        if !expired.is_empty() {
+            drop(entries);
+            for worker in expired {
+                worker.terminate_sync();
+            }
+            entries = state.entries.lock().unwrap_or_else(PoisonError::into_inner);
+            continue;
+        }
+        let wait = entries.idle.front().map(|front| {
+            state
+                .idle_ttl
+                .saturating_sub(now.saturating_duration_since(front.parked_at))
+        });
+        entries = match wait {
+            Some(duration) => {
+                state
+                    .wake
+                    .wait_timeout(entries, duration.max(Duration::from_millis(1)))
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .0
+            }
+            None => state
+                .wake
+                .wait(entries)
+                .unwrap_or_else(PoisonError::into_inner),
+        };
+    }
+}
+
+/// Bounded pool of idle native plugin worker processes reused across runs.
+#[derive(Clone)]
+pub struct WorkerPool {
+    inner: Arc<PoolInner>,
+}
+
+impl WorkerPool {
+    /// Default maximum number of idle workers kept in the pool.
+    pub const DEFAULT_MAX_IDLE_WORKERS: usize = DEFAULT_MAX_IDLE_WORKERS;
+    /// Default duration an idle worker stays alive before eviction.
+    pub const DEFAULT_IDLE_TTL: Duration = DEFAULT_IDLE_TTL;
+
+    /// Creates a pool with [`DEFAULT_MAX_IDLE_WORKERS`] capacity and [`DEFAULT_IDLE_TTL`] TTL.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::with_config(DEFAULT_MAX_IDLE_WORKERS, DEFAULT_IDLE_TTL)
+    }
+
+    /// Creates a pool retaining at most `max_idle` idle workers for up to `idle_ttl`.
+    #[must_use]
+    pub fn with_config(max_idle: usize, idle_ttl: Duration) -> Self {
+        let state = Arc::new(PoolState {
+            max_idle,
+            idle_ttl,
+            entries: Mutex::new(PoolEntries {
+                shut_down: false,
+                idle: VecDeque::new(),
+            }),
+            wake: Condvar::new(),
+        });
+        let reaper = if max_idle > 0 && !idle_ttl.is_zero() {
+            let watched = Arc::clone(&state);
+            std::thread::Builder::new()
+                .name("alpha2-plugin-pool-reaper".to_owned())
+                .spawn(move || run_pool_reaper(&watched))
+                .ok()
+        } else {
+            None
+        };
+        Self {
+            inner: Arc::new(PoolInner {
+                state,
+                reaper: Mutex::new(reaper),
+            }),
+        }
+    }
+
+    /// Stops and reaps every idle worker immediately and halts the reaper thread; idempotent.
+    pub fn shutdown(&self) {
+        self.inner.shutdown();
+    }
+
+    /// Number of idle workers currently parked in the pool.
+    #[must_use]
+    pub fn idle_count(&self) -> usize {
+        self.inner
+            .state
+            .entries
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .idle
+            .len()
+    }
+
+    fn is_shut_down(&self) -> bool {
+        self.inner
+            .state
+            .entries
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .shut_down
+    }
+
+    fn take(&self, key: &PoolKey) -> Option<LiveWorker> {
+        let mut stale = Vec::new();
+        let found = {
+            let mut entries = self
+                .inner
+                .state
+                .entries
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if entries.shut_down {
+                return None;
+            }
+            let now = Instant::now();
+            let mut matched = None;
+            while let Some(index) = entries.idle.iter().rposition(|entry| entry.key == *key) {
+                let Some(entry) = entries.idle.remove(index) else {
+                    break;
+                };
+                let expired =
+                    now.saturating_duration_since(entry.parked_at) >= self.inner.state.idle_ttl;
+                if !expired && entry.worker.is_alive() {
+                    matched = Some(entry.worker);
+                    break;
+                }
+                stale.push(entry.worker);
+            }
+            matched
+        };
+        for worker in stale {
+            worker.terminate_sync();
+        }
+        found
+    }
+
+    fn put(&self, key: PoolKey, worker: LiveWorker) {
+        let evicted = {
+            let mut entries = self
+                .inner
+                .state
+                .entries
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if entries.shut_down
+                || self.inner.state.max_idle == 0
+                || self.inner.state.idle_ttl.is_zero()
+            {
+                drop(entries);
+                worker.terminate_sync();
+                return;
+            }
+            let mut evicted = Vec::new();
+            while entries.idle.len() >= self.inner.state.max_idle {
+                if let Some(oldest) = entries.idle.pop_front() {
+                    evicted.push(oldest.worker);
+                }
+            }
+            entries.idle.push_back(IdleEntry {
+                key,
+                worker,
+                parked_at: Instant::now(),
+            });
+            self.inner.state.wake.notify_all();
+            evicted
+        };
+        for worker in evicted {
+            worker.terminate_sync();
+        }
+    }
+}
+
+impl Default for WorkerPool {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl PartialEq for WorkerPool {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.inner, &other.inner)
+    }
+}
+
+impl Eq for WorkerPool {}
+
+impl fmt::Debug for WorkerPool {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let entries = self
+            .inner
+            .state
+            .entries
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        formatter
+            .debug_struct("WorkerPool")
+            .field("max_idle", &self.inner.state.max_idle)
+            .field("idle_ttl", &self.inner.state.idle_ttl)
+            .field("idle_count", &entries.idle.len())
+            .field("shut_down", &entries.shut_down)
+            .finish()
+    }
+}
+
+/// A native plugin in a worker process.
+pub(super) struct ProcessTransport {
+    worker: Option<LiveWorker>,
     deadline: Duration,
     collected: Collected,
     caps: Vec<OutputCap>,
-    log: Arc<Mutex<LogBudget>>,
     /// The supplied files the worker may report, by name, with their enumerated lengths.
     readable: BTreeMap<String, u64>,
     /// The supplied files the worker reported, by name.
@@ -271,9 +627,51 @@ pub(super) struct ProcessTransport {
     pub(super) frames: Frames,
     placed: Option<usize>,
     pub(super) make_region: fn(usize) -> std::io::Result<alpha2_os::SharedRegion>,
+    pool: Option<(WorkerPool, PoolKey)>,
+    end_clean: bool,
+    tainted: bool,
 }
 
 impl ProcessTransport {
+    pub(super) fn checkout(
+        pool: WorkerPool,
+        key: PoolKey,
+        cancel: &CancelToken,
+    ) -> Result<Self, PluginError> {
+        if let Some(worker) = pool.take(&key) {
+            {
+                let mut watch = worker.shared.lock();
+                watch.cancel = Some(cancel.clone());
+                watch.ends = None;
+            }
+            worker.shared.wake.notify_all();
+            *worker.log.lock().unwrap_or_else(PoisonError::into_inner) = LogBudget::default();
+            let frames = match key.command.frames {
+                FramePath::Shared => Frames::Unmade,
+                FramePath::Pipe => Frames::Pipe,
+            };
+            let deadline = key.call_deadline;
+            return Ok(Self {
+                worker: Some(worker),
+                deadline,
+                collected: Collected::default(),
+                caps: Vec::new(),
+                readable: BTreeMap::new(),
+                read: BTreeMap::new(),
+                broken: None,
+                frames,
+                placed: None,
+                make_region: alpha2_os::SharedRegion::create,
+                pool: Some((pool, key)),
+                end_clean: false,
+                tainted: false,
+            });
+        }
+        let mut transport = Self::spawn(&key.command, cancel, key.call_deadline)?;
+        transport.pool = Some((pool, key));
+        Ok(transport)
+    }
+
     /// Starts a worker with `command` and waits for its `hello`.
     ///
     /// # Errors
@@ -315,6 +713,7 @@ impl ProcessTransport {
             watch: Mutex::new(Watch {
                 child: Some(child),
                 job: Some(job),
+                cancel: Some(cancel.clone()),
                 ends: None,
                 killed: None,
                 done: false,
@@ -327,20 +726,21 @@ impl ProcessTransport {
             .spawn(move || drain_errors(errors, &errors_log))
             .and_then(|_| {
                 let watched = Arc::clone(&shared);
-                let cancel = cancel.clone();
                 std::thread::Builder::new()
                     .name("alpha2-plugin-watch".to_owned())
-                    .spawn(move || watcher(&watched, &cancel))
+                    .spawn(move || watcher(&watched))
             });
         let mut transport = Self {
-            shared,
-            input: Some(input),
-            output: BufReader::new(output),
-            sequence: 0,
+            worker: Some(LiveWorker {
+                shared,
+                input: Some(input),
+                output: BufReader::new(output),
+                sequence: 0,
+                log,
+            }),
             deadline,
             collected: Collected::default(),
             caps: Vec::new(),
-            log,
             readable: BTreeMap::new(),
             read: BTreeMap::new(),
             broken: None,
@@ -350,25 +750,45 @@ impl ProcessTransport {
             },
             placed: None,
             make_region: alpha2_os::SharedRegion::create,
+            pool: None,
+            end_clean: false,
+            tainted: false,
         };
         if let Err(error) = started {
-            transport.shared.lock().kill(Killed::Wire);
+            if let Some(worker) = &transport.worker {
+                worker.shared.lock().kill(Killed::Wire);
+            }
             return Err(failed(format!("the plugin worker's threads: {error}")));
         }
-        transport.arm();
-        let hello = wire::skip_to_magic(&mut transport.output)
-            .and_then(|()| wire::read_frame(&mut transport.output, wire::MAX_CHILD_FRAME_BYTES))
-            .and_then(wire::parse_child);
-        transport.disarm();
+        transport.read_hello()?;
+        Ok(transport)
+    }
+
+    fn read_hello(&mut self) -> Result<(), PluginError> {
+        let failed = |why: String| PluginError::new(codes::LOAD_FAILED, why);
+        self.arm();
+        let hello = self.worker.as_mut().map_or_else(
+            || Err(WireError::Closed { clean: true }),
+            |worker| {
+                wire::skip_to_magic(&mut worker.output)
+                    .and_then(|()| {
+                        wire::read_frame(&mut worker.output, wire::MAX_CHILD_FRAME_BYTES)
+                    })
+                    .and_then(wire::parse_child)
+            },
+        );
+        self.disarm();
         match hello {
             Ok(ChildMessage::Hello(hello))
                 if hello.wire == wire::WIRE_VERSION
                     && hello.host_core == env!("CARGO_PKG_VERSION") =>
             {
-                Ok(transport)
+                Ok(())
             }
             Ok(ChildMessage::Hello(hello)) => {
-                transport.shared.lock().kill(Killed::Wire);
+                if let Some(worker) = &self.worker {
+                    worker.shared.lock().kill(Killed::Wire);
+                }
                 Err(failed(format!(
                     "the plugin worker is another build (wire {}, alpha2-host-core {}); this \
                      host speaks wire {} as alpha2-host-core {}",
@@ -378,8 +798,8 @@ impl ProcessTransport {
                     env!("CARGO_PKG_VERSION")
                 )))
             }
-            Ok(_) => Err(transport.violation("a first frame that is not hello")),
-            Err(error) => Err(transport.ended(&error)),
+            Ok(_) => Err(self.violation("a first frame that is not hello")),
+            Err(error) => Err(self.ended(&error)),
         }
     }
 
@@ -391,14 +811,15 @@ impl ProcessTransport {
         self.readable = load.resources.supplied_lengths();
         self.caps = caps;
         let payload = serde_json::to_vec(load).map_err(|error| {
+            self.discard();
             PluginError::new(
                 codes::LOAD_FAILED,
                 format!("the plugin's files cannot be named to its worker: {error}"),
             )
         })?;
-        match self.request(host::LOAD, &[&payload])? {
-            ChildMessage::Loaded { .. } => Ok(()),
-            ChildMessage::LoadFailed { failure, .. } => {
+        let outcome = match self.request(host::LOAD, &[&payload]) {
+            Ok(ChildMessage::Loaded { .. }) => Ok(()),
+            Ok(ChildMessage::LoadFailed { failure, .. }) => {
                 match failure.into_error().filter(|error| {
                     [
                         codes::LOAD_FAILED,
@@ -411,23 +832,34 @@ impl ProcessTransport {
                     None => Err(self.violation("a load failure with another code")),
                 }
             }
-            _ => Err(self.violation("another reply to load")),
+            Ok(_) => Err(self.violation("another reply to load")),
+            Err(error) => Err(error),
+        };
+        if outcome.is_err() {
+            self.discard();
         }
+        outcome
     }
 
     fn arm(&self) {
-        let ends = Instant::now().checked_add(self.deadline);
-        self.shared.lock().ends = ends;
-        self.shared.wake.notify_all();
+        if let Some(worker) = &self.worker {
+            let ends = Instant::now().checked_add(self.deadline);
+            worker.shared.lock().ends = ends;
+            worker.shared.wake.notify_all();
+        }
     }
 
     fn disarm(&self) {
-        self.shared.lock().ends = None;
+        if let Some(worker) = &self.worker {
+            worker.shared.lock().ends = None;
+        }
     }
 
     /// Kills the worker for breaking the wire.
     fn violation(&mut self, what: &str) -> PluginError {
-        self.shared.lock().kill(Killed::Wire);
+        if let Some(worker) = &self.worker {
+            worker.shared.lock().kill(Killed::Wire);
+        }
         let error = wire_violation(what);
         self.broken = Some(error.clone());
         error
@@ -438,12 +870,18 @@ impl ProcessTransport {
         if matches!(error, WireError::Oversized(_) | WireError::Malformed(_)) {
             return self.violation(&error.to_string());
         }
-        let killed_first = self.shared.lock().killed;
+        let killed_first = self
+            .worker
+            .as_ref()
+            .and_then(|worker| worker.shared.lock().killed);
         let status = match killed_first {
             Some(_) => None,
             None => self.exit_status(),
         };
-        let killed = self.shared.lock().killed;
+        let killed = self
+            .worker
+            .as_ref()
+            .and_then(|worker| worker.shared.lock().killed);
         let failure = match killed {
             Some(Killed::Cancelled) => PluginError::new(CANCELLED, "the extraction was cancelled"),
             Some(Killed::Deadline) => PluginError::new(
@@ -458,7 +896,9 @@ impl ProcessTransport {
                 .clone()
                 .unwrap_or_else(|| wire_violation(&error.to_string())),
             None if status.is_none() => {
-                self.shared.lock().kill(Killed::Wire);
+                if let Some(worker) = &self.worker {
+                    worker.shared.lock().kill(Killed::Wire);
+                }
                 wire_violation(&format!("{error} while the worker lives"))
             }
             None => crash(status),
@@ -469,10 +909,11 @@ impl ProcessTransport {
 
     /// The worker's exit status once it ends within the grace period; `None` while it lives.
     fn exit_status(&self) -> Option<ExitStatus> {
+        let worker = self.worker.as_ref()?;
         let asked = Instant::now();
         loop {
             {
-                let mut watch = self.shared.lock();
+                let mut watch = worker.shared.lock();
                 if watch.child.is_none() || watch.killed.is_some() {
                     return None;
                 }
@@ -483,7 +924,7 @@ impl ProcessTransport {
             if asked.elapsed() >= SHUTDOWN_GRACE {
                 return None;
             }
-            std::thread::sleep(Duration::from_millis(10));
+            std::thread::sleep(REAP_POLL);
         }
     }
 
@@ -501,28 +942,41 @@ impl ProcessTransport {
         if let Some(broken) = &self.broken {
             return Err(broken.clone());
         }
-        self.sequence = self.sequence.wrapping_add(1);
+        let Some(expected_seq) = self.worker.as_mut().map(|worker| {
+            worker.sequence = worker.sequence.wrapping_add(1);
+            worker.sequence
+        }) else {
+            return Err(wire_violation("the worker has ended"));
+        };
         self.collected = Collected::default();
         let mut latched: Option<PluginError> = None;
         self.arm();
-        let written = match self.input.as_mut() {
+        let written = match self
+            .worker
+            .as_mut()
+            .and_then(|worker| worker.input.as_mut())
+        {
             Some(input) => write_request(input, tag, parts, region)
                 .map_err(|error| WireError::Io(error.to_string())),
             None => Err(WireError::Closed { clean: true }),
         };
         let reply = written.and_then(|()| {
             loop {
-                let message = match wire::read_frame(&mut self.output, wire::MAX_CHILD_FRAME_BYTES)
-                    .and_then(wire::parse_child)
-                {
-                    Ok(message) => message,
-                    Err(error) => break Err(error),
+                let message = {
+                    let Some(worker) = self.worker.as_mut() else {
+                        break Err(WireError::Closed { clean: true });
+                    };
+                    match wire::read_frame(&mut worker.output, wire::MAX_CHILD_FRAME_BYTES)
+                        .and_then(wire::parse_child)
+                    {
+                        Ok(message) => message,
+                        Err(error) => break Err(error),
+                    }
                 };
                 if let Some(sequence) = message.sequence() {
-                    if sequence != self.sequence {
+                    if sequence != expected_seq {
                         break Err(WireError::Malformed(format!(
-                            "a reply to request {sequence} while request {} runs",
-                            self.sequence
+                            "a reply to request {sequence} while request {expected_seq} runs"
                         )));
                     }
                     break Ok(message);
@@ -541,7 +995,7 @@ impl ProcessTransport {
                 }
                 self.collected.failure = fail.map(|fail| bounded_text(&fail, MAX_FAIL_BYTES));
                 Ok(ChildMessage::Returned {
-                    sequence: self.sequence,
+                    sequence: expected_seq,
                     status,
                     fail: None,
                 })
@@ -560,10 +1014,13 @@ impl ProcessTransport {
     ) -> Result<(), String> {
         match message {
             ChildMessage::Log { text, .. } => {
-                self.log
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .log(&text);
+                if let Some(worker) = &self.worker {
+                    worker
+                        .log
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .log(&text);
+                }
             }
             ChildMessage::Records(batch) => {
                 self.collected.emit(&batch, &self.caps);
@@ -598,13 +1055,19 @@ impl ProcessTransport {
     }
 
     fn call(&mut self, tag: u8, parts: &[&[u8]]) -> Call {
-        match self
+        self.end_clean = false;
+        let outcome = match self
             .request(tag, parts)
-            .map_err(PluginError::into_call_error)?
+            .map_err(PluginError::into_call_error)
         {
-            ChildMessage::Returned { status, .. } => self.collected.outcome(status),
-            _ => Err(self.violation("another reply to a call").into_call_error()),
+            Ok(ChildMessage::Returned { status, .. }) => self.collected.outcome(status),
+            Ok(_) => Err(self.violation("another reply to a call").into_call_error()),
+            Err(error) => Err(error),
+        };
+        if outcome.is_err() {
+            self.discard_worker();
         }
+        outcome
     }
 
     fn region_for(
@@ -643,8 +1106,15 @@ impl ProcessTransport {
             .to_le_bytes();
         #[cfg(windows)]
         let handle = {
-            let shared = match self.shared.lock().child.as_ref() {
-                Some(child) => region.share_with(child),
+            let shared = match self.worker.as_ref().and_then(|worker| {
+                worker
+                    .shared
+                    .lock()
+                    .child
+                    .as_ref()
+                    .map(|child| region.share_with(child))
+            }) {
+                Some(shared) => shared,
                 None => Err(std::io::Error::other("the worker has ended")),
             };
             match shared {
@@ -668,22 +1138,103 @@ impl ProcessTransport {
 
     #[cfg(test)]
     pub(super) fn pid(&self) -> Option<u32> {
-        self.shared.lock().child.as_ref().map(Child::id)
+        self.worker
+            .as_ref()
+            .and_then(|worker| worker.shared.lock().child.as_ref().map(Child::id))
+    }
+
+    fn reset_frame_state(&mut self) {
+        self.frames = match self.frames {
+            Frames::Pipe => Frames::Pipe,
+            Frames::Unmade | Frames::Shared(_) => Frames::Unmade,
+        };
+        self.placed = None;
+    }
+
+    fn discard_worker(&mut self) {
+        self.tainted = true;
+        self.end_clean = false;
+        self.pool = None;
+        self.kill_and_reap();
+    }
+
+    fn kill_and_reap(&mut self) {
+        self.reset_frame_state();
+        if let Some(mut worker) = self.worker.take() {
+            drop(worker.input.take());
+            let (child, _job) = {
+                let mut watch = worker.shared.lock();
+                watch.done = true;
+                watch.cancel = None;
+                watch.ends = None;
+                (watch.child.take(), watch.job.take())
+            };
+            worker.shared.wake.notify_all();
+            if let Some(mut child) = child {
+                let _ = alpha2_os::kill_process_tree(&mut child);
+                let _ = child.wait();
+            }
+        }
+    }
+
+    fn try_return_to_pool(&mut self) -> bool {
+        if !self.end_clean || self.tainted {
+            return false;
+        }
+        let Some((pool, key)) = self.pool.take() else {
+            return false;
+        };
+        if pool.is_shut_down() {
+            return false;
+        }
+        self.frames = match key.command.frames {
+            FramePath::Shared => Frames::Unmade,
+            FramePath::Pipe => Frames::Pipe,
+        };
+        self.placed = None;
+        let reset = self.request(host::RESET, &[]);
+        if matches!(reset, Ok(ChildMessage::ResetOk { .. }))
+            && self.collected.refusal.is_none()
+            && self.collected.records.is_empty()
+            && let Some(worker) = self.worker.take()
+        {
+            let clean = {
+                let mut watch = worker.shared.lock();
+                watch.cancel = None;
+                watch.ends = None;
+                watch.killed.is_none() && !watch.done
+            };
+            worker.shared.wake.notify_all();
+            if clean {
+                *worker.log.lock().unwrap_or_else(PoisonError::into_inner) = LogBudget::default();
+                pool.put(key, worker);
+            } else {
+                worker.terminate_sync();
+            }
+            return true;
+        }
+        self.kill_and_reap();
+        true
     }
 
     /// Asks the worker to end and leaves it to a reaper thread, which kills it past a grace.
     fn finish(&mut self) {
-        let Some(mut input) = self.input.take() else {
+        let Some(worker) = self.worker.as_mut() else {
+            return;
+        };
+        let Some(mut input) = worker.input.take() else {
             return;
         };
         let _ = wire::write_frame(&mut input, host::SHUTDOWN, &[]);
         drop(input);
         let (child, job, killed) = {
-            let mut watch = self.shared.lock();
+            let mut watch = worker.shared.lock();
             watch.done = true;
+            watch.cancel = None;
+            watch.ends = None;
             (watch.child.take(), watch.job.take(), watch.killed.is_some())
         };
-        self.shared.wake.notify_all();
+        worker.shared.wake.notify_all();
         let Some(child) = child else {
             return;
         };
@@ -742,7 +1293,7 @@ fn reap(child: &mut Child, _job: Option<alpha2_os::KillOnCloseJob>, report: bool
                 }
                 break;
             }
-            Ok(false) if asked.elapsed() < SHUTDOWN_GRACE => std::thread::sleep(WATCH_INTERVAL),
+            Ok(false) if asked.elapsed() < SHUTDOWN_GRACE => std::thread::sleep(REAP_POLL),
             Ok(false) | Err(_) => {
                 alpha2_os::diagnostic!(
                     "plugin: the worker did not end within {} ms of its last reply; killed",
@@ -758,14 +1309,18 @@ fn reap(child: &mut Child, _job: Option<alpha2_os::KillOnCloseJob>, report: bool
 
 impl Transport for ProcessTransport {
     fn describe(&mut self) -> Result<String, PluginError> {
-        match self.request(host::DESCRIBE, &[])? {
-            ChildMessage::Described { descriptor, .. } => {
-                String::from_utf8(descriptor).map_err(|_| {
+        let outcome = match self.request(host::DESCRIBE, &[]) {
+            Ok(ChildMessage::Described { descriptor, .. }) => String::from_utf8(descriptor)
+                .map_err(|_| {
                     PluginError::new(codes::DESCRIPTOR_MISMATCH, "the descriptor is not UTF-8")
-                })
-            }
-            _ => Err(self.violation("another reply to describe")),
+                }),
+            Ok(_) => Err(self.violation("another reply to describe")),
+            Err(error) => Err(error),
+        };
+        if outcome.is_err() {
+            self.discard_worker();
         }
+        outcome
     }
 
     fn begin(&mut self, context: &[u8]) -> Call {
@@ -792,7 +1347,10 @@ impl Transport for ProcessTransport {
                     Some(data.len())
                 }
                 Ok(None) => None,
-                Err(error) => return Err(error.into_call_error()),
+                Err(error) => {
+                    self.discard_worker();
+                    return Err(error.into_call_error());
+                }
             },
         };
         if let Some(len) = shared {
@@ -846,25 +1404,35 @@ impl Transport for ProcessTransport {
 
     fn end(&mut self) -> Call {
         let outcome = self.call(host::END, &[]);
-        self.finish();
+        if outcome.is_ok() {
+            if self.pool.is_some() {
+                self.end_clean = true;
+            } else {
+                self.finish();
+            }
+        }
         outcome
     }
 
     fn supplied(&self) -> Vec<SuppliedFile> {
         self.read.values().cloned().collect()
     }
+
+    fn discard(&mut self) {
+        self.discard_worker();
+    }
+
+    #[cfg(test)]
+    fn worker_pid(&self) -> Option<u32> {
+        self.pid()
+    }
 }
 
 impl Drop for ProcessTransport {
     fn drop(&mut self) {
-        self.finish();
-        let mut watch = self.shared.lock();
-        watch.done = true;
-        if let Some(child) = watch.child.as_mut() {
-            let _ = alpha2_os::kill_process_tree(child);
-            let _ = child.wait();
+        if self.try_return_to_pool() {
+            return;
         }
-        drop(watch);
-        self.shared.wake.notify_all();
+        self.finish();
     }
 }

@@ -5,7 +5,8 @@ use web_time::Instant;
 
 use crate::diagnostic::DiagnosticHook;
 use crate::{
-    Capabilities, CapabilityTier, GpuDiagnostic, GpuDiagnosticHandler, GpuError, IntermediateFormat,
+    Capabilities, CapabilityTier, GpuDiagnostic, GpuDiagnosticHandler, GpuError,
+    IntermediateFormat, PluginGpuInfo,
 };
 
 /// A GPU device and queue owned by one render host.
@@ -663,6 +664,36 @@ pub fn product_backends() -> Vec<wgpu::Backends> {
         vec![wgpu::Backends::METAL]
     } else {
         vec![wgpu::Backends::VULKAN, wgpu::Backends::GL]
+    }
+}
+
+/// Probes enumerated product adapters without opening a device, honoring `policy` or
+/// `ALPHA2_GPU_ADAPTER`.
+pub async fn probe_plugin_gpu(policy: Option<&crate::AdapterPolicy>) -> PluginGpuInfo {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = policy;
+        PluginGpuInfo::default()
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let _turn = crate::serialize_acquisition();
+        let pin = policy
+            .cloned()
+            .unwrap_or_else(crate::AdapterPolicy::from_env);
+        let mut infos = Vec::new();
+        for group in product_backends() {
+            let instance = crate::new_instance(group);
+            let adapters = instance.enumerate_adapters(group).await;
+            for (index, adapter) in adapters.into_iter().enumerate() {
+                let info = adapter.get_info();
+                if pin.is_pin() && !pin.names(index, &info.name) {
+                    continue;
+                }
+                infos.push(info);
+            }
+        }
+        crate::classify_plugin_gpu_from_adapters(&infos)
     }
 }
 

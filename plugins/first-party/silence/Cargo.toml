@@ -13,7 +13,7 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 alpha2-plugin-sdk.workspace = true
 serde_json.workspace = true
-tract-onnx = { version = "0.23.10", default-features = false }
+tract-onnx = { version = "0.23.11", default-features = false }
 
 [dev-dependencies]
 alpha2-plugin-abi.workspace = true

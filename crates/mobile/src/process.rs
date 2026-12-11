@@ -1359,7 +1359,10 @@ fn run_processor(
                     Delivery::Audio(block) => processor.audio(block, &mut emitter),
                 }
                 .map_err(processor_error)?;
-                emit_into(&mut session, emitter.emits(), sinks)?;
+                if let Err(error) = emit_into(&mut session, emitter.emits(), sinks) {
+                    processor.discard();
+                    return Err(error);
+                }
                 progress.report(&session, cancel);
             }
             Step::Done => break,
@@ -1371,12 +1374,18 @@ fn run_processor(
     }
     let mut emitter = ProcessEmitter::default();
     processor.end(&mut emitter).map_err(processor_error)?;
-    emit_into(&mut session, emitter.emits(), sinks)?;
-    session.finish().map_err(|error| Alpha2Error::Failed {
-        details: None,
-        code: "INVALID_EMIT".into(),
-        reason: error.to_string(),
-    })?;
+    if let Err(error) = emit_into(&mut session, emitter.emits(), sinks) {
+        processor.discard();
+        return Err(error);
+    }
+    if let Err(error) = session.finish() {
+        processor.discard();
+        return Err(Alpha2Error::Failed {
+            details: None,
+            code: "INVALID_EMIT".into(),
+            reason: error.to_string(),
+        });
+    }
     progress.report(&session, cancel);
     Ok(())
 }
@@ -1410,6 +1419,7 @@ fn execute_process_plugin(exec: ProcessExecution<'_>) -> Result<String, Alpha2Er
         cancel,
     } = exec;
     let mut bundled = plugin.bundled_fetch();
+    let policy = plugin.policy_for_renderer(session.engine_config().renderer);
     let mut loaded = load_processor(
         LoadRequest {
             manifest: plugin.manifest(),
@@ -1417,7 +1427,7 @@ fn execute_process_plugin(exec: ProcessExecution<'_>) -> Result<String, Alpha2Er
             params: &run.params,
             supplied: plugin.supplied(),
         },
-        plugin.policy(),
+        &policy,
         &mut bundled,
         cancel,
     )
@@ -1471,15 +1481,38 @@ fn execute_process_plugin(exec: ProcessExecution<'_>) -> Result<String, Alpha2Er
         gate,
         cancel,
     ) {
+        loaded.discard();
         sinks.abort_all();
         return Err(error);
     }
-    let output_entries = sinks.finish_all()?;
-    let plugin_made_by = loaded.made_by();
+    let output_entries = match sinks.finish_all() {
+        Ok(entries) => entries,
+        Err(error) => {
+            loaded.discard();
+            return Err(error);
+        }
+    };
+    Ok(process_outcome_json(
+        &descriptor,
+        &run.params,
+        made_from.as_ref(),
+        &loaded.made_by(),
+        output_entries,
+    ))
+}
+
+#[cfg(feature = "plugins")]
+fn process_outcome_json(
+    descriptor: &Descriptor,
+    params: &serde_json::Map<String, Value>,
+    made_from: Option<&MediaFingerprint>,
+    plugin_made_by: &alpha2_model::MadeByPlugin,
+    output_entries: serde_json::Map<String, Value>,
+) -> String {
     let made_by = json!({
         "processor": descriptor.id,
         "version": descriptor.version,
-        "params": run.params,
+        "params": params,
         "input": made_from,
         "plugin": {
             "version": plugin_made_by.version,
@@ -1488,11 +1521,11 @@ fn execute_process_plugin(exec: ProcessExecution<'_>) -> Result<String, Alpha2Er
             "supplied": plugin_made_by.supplied,
         },
     });
-    Ok(json!({
+    json!({
         "outputs": output_entries,
         "madeBy": made_by,
     })
-    .to_string())
+    .to_string()
 }
 
 #[cfg(feature = "plugins")]

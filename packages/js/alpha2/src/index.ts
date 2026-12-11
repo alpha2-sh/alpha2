@@ -30,6 +30,7 @@ export * from "./worker.js";
 export type * from "./capabilities.js";
 export type {
   AudioOutputSpec,
+  BackendRecommendation,
   PluginRunInput,
   ProcessEmitter,
   Processor,

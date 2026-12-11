@@ -14,14 +14,15 @@ mod yolox;
 use std::collections::BTreeMap;
 
 use alpha2_plugin_sdk::{
-    Context, Direction, Emitter, Error, Extractor, Frame, Host, NumberParam, Range, VideoFormat,
+    Context, DeviceChoice, Direction, Emitter, Error, Extractor, Frame, GpuWorkload, Host,
+    NumberParam, Range, VideoFormat,
 };
 
 use coco::NUM_CLASSES;
 use smooth::smooth_boxes;
 use track::{Sample, Track};
 use vit::{PassState, TrackedBox, VitTracker};
-use yolox::{Detection, YoloxDetector};
+use yolox::{Detection, ModelDevice, YoloxDetector};
 
 const ID: &str = "alpha2.object";
 const MIN_REGION_SIDE: f64 = 0.02;
@@ -55,13 +56,14 @@ const REGION_FIELDS: [(&str, f64, f64); 4] = [
     ("height", MIN_REGION_SIDE, 1.0),
 ];
 
-const KNOWN_PARAMS: [&str; 6] = [
+const KNOWN_PARAMS: [&str; 7] = [
     "mode",
     "confidence",
     "smoothing",
     "region",
     "max_objects",
     "classes",
+    "device",
 ];
 
 enum Backend {
@@ -191,12 +193,101 @@ fn smooth_tracked_spans(
     }
 }
 
+fn begin_track(
+    context: &Context,
+    host: &Host,
+    param_device: Option<&str>,
+) -> Result<Backend, Error> {
+    if context.params.contains_key("max_objects") {
+        return Err(Error(
+            "params.max_objects is only valid when params.mode is \"detect\"".to_owned(),
+        ));
+    }
+    if context.params.contains_key("classes") {
+        return Err(Error(
+            "params.classes is only valid when params.mode is \"detect\"".to_owned(),
+        ));
+    }
+    match param_device {
+        None | Some("auto" | "cpu") => {}
+        Some("gpu") => {
+            return Err(Error(
+                "params.device \"gpu\" is not supported: alpha2.object track mode runs on cpu only"
+                    .to_owned(),
+            ));
+        }
+        Some(other) => {
+            return Err(Error(format!(
+                "params.device must be auto, cpu, or gpu, not {other:?}"
+            )));
+        }
+    }
+    let region = parse_region(context.params.get("region"))?;
+    let bytes = host
+        .resource("tracker.onnx")
+        .ok_or("no resource named tracker.onnx")?;
+    let tracker = VitTracker::load(&bytes)
+        .map_err(|error| Error(format!("tracker.onnx does not load: {error}")))?;
+    Ok(Backend::Track {
+        tracker,
+        region,
+        pass_state: None,
+        samples: BTreeMap::new(),
+    })
+}
+
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "max_objects is checked against integer bounds 1..=8"
+)]
+fn begin_detect(
+    context: &Context,
+    host: &Host,
+    param_device: Option<&str>,
+) -> Result<Backend, Error> {
+    if context.params.contains_key("region") {
+        return Err(Error(
+            "params.region is only valid when params.mode is \"track\"".to_owned(),
+        ));
+    }
+    let device = match (
+        DeviceChoice::resolve(
+            param_device,
+            context.gpu.as_ref(),
+            GpuWorkload::CompactVision,
+        )?,
+        param_device,
+    ) {
+        (DeviceChoice::Cpu, _) => ModelDevice::Cpu,
+        (DeviceChoice::Gpu, Some("gpu")) => ModelDevice::GpuRequired,
+        (DeviceChoice::Gpu, _) => ModelDevice::GpuAuto,
+    };
+    let max_objects = MAX_OBJECTS.value(context.params.get(MAX_OBJECTS.key))?;
+    if max_objects.fract() != 0.0 {
+        return Err(Error(
+            "params.max_objects must be a whole number from 1 to 8".to_owned(),
+        ));
+    }
+    let allowed_classes = parse_classes(context.params.get("classes"))?;
+    let bytes = host
+        .resource("detector.onnx")
+        .ok_or("no resource named detector.onnx")?;
+    let detector = YoloxDetector::load(&bytes, device, Some(host))
+        .map_err(|error| Error(format!("detector.onnx does not load: {error}")))?;
+    Ok(Backend::Detect {
+        detector,
+        max_objects: max_objects as usize,
+        allowed_classes,
+        detections: BTreeMap::new(),
+    })
+}
+
 impl Extractor for Object {
     const DESCRIPTOR: &'static str = include_str!("../descriptor.json");
 
     #[expect(
         clippy::cast_possible_truncation,
-        clippy::cast_sign_loss,
         reason = "parameters are checked against finite schema bounds"
     )]
     fn begin(context: &Context, host: &Host) -> Result<Self, Error> {
@@ -215,58 +306,11 @@ impl Extractor for Object {
         };
         let confidence = CONFIDENCE.value(context.params.get(CONFIDENCE.key))? as f32;
         let smoothing = SMOOTHING.value(context.params.get(SMOOTHING.key))? as f32;
+        let param_device = context.device_param()?;
 
         let backend = match mode {
-            "track" => {
-                if context.params.contains_key("max_objects") {
-                    return Err(Error(
-                        "params.max_objects is only valid when params.mode is \"detect\""
-                            .to_owned(),
-                    ));
-                }
-                if context.params.contains_key("classes") {
-                    return Err(Error(
-                        "params.classes is only valid when params.mode is \"detect\"".to_owned(),
-                    ));
-                }
-                let region = parse_region(context.params.get("region"))?;
-                let bytes = host
-                    .resource("tracker.onnx")
-                    .ok_or("no resource named tracker.onnx")?;
-                let tracker = VitTracker::load(&bytes)
-                    .map_err(|error| Error(format!("tracker.onnx does not load: {error}")))?;
-                Backend::Track {
-                    tracker,
-                    region,
-                    pass_state: None,
-                    samples: BTreeMap::new(),
-                }
-            }
-            "detect" => {
-                if context.params.contains_key("region") {
-                    return Err(Error(
-                        "params.region is only valid when params.mode is \"track\"".to_owned(),
-                    ));
-                }
-                let max_objects = MAX_OBJECTS.value(context.params.get(MAX_OBJECTS.key))?;
-                if max_objects.fract() != 0.0 {
-                    return Err(Error(
-                        "params.max_objects must be a whole number from 1 to 8".to_owned(),
-                    ));
-                }
-                let allowed_classes = parse_classes(context.params.get("classes"))?;
-                let bytes = host
-                    .resource("detector.onnx")
-                    .ok_or("no resource named detector.onnx")?;
-                let detector = YoloxDetector::load(&bytes)
-                    .map_err(|error| Error(format!("detector.onnx does not load: {error}")))?;
-                Backend::Detect {
-                    detector,
-                    max_objects: max_objects as usize,
-                    allowed_classes,
-                    detections: BTreeMap::new(),
-                }
-            }
+            "track" => begin_track(context, host, param_device)?,
+            "detect" => begin_detect(context, host, param_device)?,
             other => {
                 return Err(Error(format!(
                     "params.mode {other:?} is invalid; expected \"detect\" or \"track\""
@@ -404,8 +448,10 @@ mod tests {
     fn descriptor_declares_defaults_bounds_and_channels_the_plugin_uses() {
         let descriptor: serde_json::Value =
             serde_json::from_str(<Object as Extractor>::DESCRIPTOR).expect("descriptor");
+        assert_eq!(descriptor["recommended_backend"], "gpu");
         let props = &descriptor["params_schema"]["properties"];
         assert_eq!(props["mode"]["default"], "detect");
+        assert_eq!(props["device"]["default"], "auto");
         for param in [CONFIDENCE, SMOOTHING, MAX_OBJECTS] {
             let schema = &props[param.key];
             assert_eq!(schema["default"].as_f64(), Some(param.default), "{param:?}");
@@ -435,5 +481,105 @@ mod tests {
         assert_eq!(presence["channels"][23], "obj7.class_id");
         assert_eq!(appearances["name"], "appearances");
         assert_eq!(appearances["kind"], "intervals");
+    }
+
+    #[test]
+    fn device_param_validates_both_modes_and_keeps_integrated_mobile_on_cpu() {
+        use std::collections::HashMap;
+
+        use alpha2_plugin_abi::status;
+        use alpha2_plugin_sdk::testing::Instance;
+        use alpha2_plugin_sdk::{AdapterClass, GpuBackend, GpuHints, GpuPreference};
+        use serde_json::json;
+
+        let make_ctx = |params: serde_json::Value| {
+            json!({
+                "range": { "start": 0, "end": 12_000 },
+                "passes": [{ "start": 0, "direction": "forward" }],
+                "from": "source",
+                "video": { "size": 640, "format": "rgba8" },
+                "frame_rate": null,
+                "params": params
+            })
+            .to_string()
+        };
+        let valid_region = json!({ "x": 0.2, "y": 0.2, "width": 0.3, "height": 0.3 });
+
+        for params in [
+            json!({ "mode": "detect", "device": "cuda" }),
+            json!({ "mode": "detect", "device": 1 }),
+            json!({ "mode": "detect", "device": "gpu" }),
+            json!({ "mode": "track", "region": valid_region, "device": "cuda" }),
+            json!({ "mode": "track", "region": valid_region, "device": 1 }),
+            json!({ "mode": "track", "region": valid_region, "device": "gpu" }),
+        ] {
+            // SAFETY: this crate's own static function table.
+            let mut plugin = unsafe { Instance::new(alpha2_plugin_v1(), HashMap::new()) };
+            assert_eq!(
+                plugin.begin(&make_ctx(params.clone())),
+                status::FAILED,
+                "{params}"
+            );
+            let failure = plugin.take().failure.expect("failure message");
+            assert!(failure.contains("params.device"), "{failure}");
+        }
+
+        // SAFETY: this crate's own static function table.
+        let mut disallowed = unsafe { Instance::new(alpha2_plugin_v1(), HashMap::new()) };
+        disallowed.set_gpu(Some(GpuHints {
+            allowed: false,
+            preference: GpuPreference::Auto,
+            adapter_class: AdapterClass::Discrete,
+            backend: GpuBackend::Vulkan,
+        }));
+        assert_eq!(
+            disallowed.begin(&make_ctx(json!({ "mode": "detect", "device": "gpu" }))),
+            status::FAILED
+        );
+        let failure = disallowed.take().failure.expect("failure message");
+        assert!(failure.contains("params.device"), "{failure}");
+
+        // SAFETY: this crate's own static function table.
+        let mut track_gpu = unsafe { Instance::new(alpha2_plugin_v1(), HashMap::new()) };
+        track_gpu.set_gpu(Some(GpuHints {
+            allowed: true,
+            preference: GpuPreference::Gpu,
+            adapter_class: AdapterClass::Discrete,
+            backend: GpuBackend::Vulkan,
+        }));
+        assert_eq!(
+            track_gpu.begin(&make_ctx(json!({
+                "mode": "track",
+                "region": valid_region,
+                "device": "gpu"
+            }))),
+            status::FAILED
+        );
+        let failure = track_gpu.take().failure.expect("failure message");
+        assert!(failure.contains("track mode runs on cpu only"), "{failure}");
+
+        let detector_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("resources")
+            .join("detector.onnx");
+        let detector_bytes = std::fs::read(detector_path).expect("detector model");
+        for adapter_class in [AdapterClass::Integrated, AdapterClass::Mobile] {
+            let mut resources = HashMap::new();
+            resources.insert("detector.onnx".to_owned(), detector_bytes.clone());
+            // SAFETY: this crate's own static function table.
+            let mut plugin = unsafe { Instance::new(alpha2_plugin_v1(), resources) };
+            plugin.set_gpu(Some(GpuHints {
+                allowed: true,
+                preference: GpuPreference::Auto,
+                adapter_class,
+                backend: GpuBackend::Vulkan,
+            }));
+            assert_eq!(
+                plugin.begin(&make_ctx(json!({ "mode": "detect", "device": "auto" }))),
+                status::OK,
+                "{adapter_class:?}: {:?}",
+                plugin.take().failure
+            );
+            assert_eq!(plugin.take().logs, Vec::new());
+        }
     }
 }

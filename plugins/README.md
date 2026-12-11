@@ -15,23 +15,23 @@ Runtime extractor and processor plugins loaded by alpha2 hosts, plus the SDK and
 
 Each crate under `first-party/` is a publishable `alpha2-plugin/1` plugin:
 
-- `beats` (`alpha2.beats`, `extractor`): steady-tempo beats, note onsets (instants with `score`), and an `envelope` of onset strength and loudness normalized to `0..1` from 22050 Hz mono log spectral flux. Tested against synthetic click tracks, notes, and silence.
-- `denoise` (`alpha2.denoise`, `processor`): 48 kHz audio noise reduction preserving input channel layout and exact sample count, emitting derived `audio` (`f32`) with dry/wet `strength`:
+- `beats` (`alpha2.beats`, `extractor`, `recommended_backend: "cpu"`): steady-tempo beats, note onsets (instants with `score`), and an `envelope` of onset strength and loudness normalized to `0..1` from 22050 Hz mono log spectral flux. Tested against synthetic click tracks, notes, and silence.
+- `denoise` (`alpha2.denoise`, `processor`, `recommended_backend: "cpu"`): 48 kHz audio noise reduction preserving input channel layout and exact sample count, emitting derived `audio` (`f32`) with dry/wet `strength`:
   - `quality: "high"` (default): DeepFilterNet3 ONNX (`enc.onnx`, `erb_dec.onnx`, `df_dec.onnx`, lazy-loaded via `when: { "quality": ["high"] }`) via `tract-onnx` and `rustfft`, with optional `attenuation_limit_db` (6-100 dB).
   - `quality: "fast"`: embedded 48 kHz RNNoise via `nnnoiseless` with zero external model download and optional `vad_grace_ms` (0-500 ms).
   - See `first-party/denoise/model/README.md`.
-- `faces` (`alpha2.faces`, `extractor`): face bounding boxes and 5-point landmarks (`faces`), presence/score/roll (`presence`) across 8 tracked slots, and optional 36-point face outlines (`oval0`-`oval7`) using YuNet (640x640) and MediaPipe Face Mesh (192x192) via `tract` (see `first-party/faces/model/README.md`). Tested on public-domain photos in `fixtures/photos/`.
-- `matte` (`alpha2.matte`, `processor`): soft full-range `luma8` foreground matte video (`matte`) with motion-aware `temporal_smoothing`, `threshold`, and `softness`:
+- `faces` (`alpha2.faces`, `extractor`, `recommended_backend: "gpu"`): face bounding boxes and 5-point landmarks (`faces`), presence/score/roll (`presence`) across 8 tracked slots, and optional 36-point face outlines (`oval0`-`oval7`) using YuNet (640x640) and MediaPipe Face Mesh (192x192) via `tract` with opt-in native GPU (`tract-wgpu`, `params.device`) and CPU fallback (see `first-party/faces/model/README.md`). Tested on public-domain photos in `fixtures/photos/`.
+- `matte` (`alpha2.matte`, `processor`, `recommended_backend: "gpu"`): soft full-range `luma8` foreground matte video (`matte`) with motion-aware `temporal_smoothing`, `threshold`, `softness`, and opt-in native GPU (`tract-wgpu`, `params.device`) with CPU fallback:
   - Ships `subject: "person"` backed by MediaPipe Selfie Segmenter TFLite via `tract-tflite`, with `quality` (`"auto"`, `"fast"`, `"balanced"`) lazily selecting `person_landscape.tflite` (256x144) and/or `person_square.tflite` (256x256) via `when`.
   - See `first-party/matte/model/README.md`.
-- `object` (`alpha2.object`, `extractor`): unified neural object detector and single-object tracker sharing one `tract-onnx` binary and 8-slot output contract (`objects`, `presence`, `appearances`), with shared `confidence` and `smoothing`:
-  - `mode: "detect"` (default): lazy YOLOX-Nano (`detector.onnx`), with `max_objects` (1-8) and optional COCO-80 `classes` filter.
-  - `mode: "track"`: lazy VitTrack (`tracker.onnx`), following a picked `region` box across forward and backward passes in slot `obj0`.
+- `object` (`alpha2.object`, `extractor`, `recommended_backend: "gpu"`): unified neural object detector and single-object tracker sharing one `tract-onnx` binary and 8-slot output contract (`objects`, `presence`, `appearances`), with shared `confidence` and `smoothing`:
+  - `mode: "detect"` (default): lazy YOLOX-Nano (`detector.onnx`), with `max_objects` (1-8), optional COCO-80 `classes` filter, and opt-in native GPU (`tract-wgpu`, `params.device`) with CPU fallback.
+  - `mode: "track"`: lazy VitTrack (`tracker.onnx`), following a picked `region` box across forward and backward passes in slot `obj0` (CPU-recommended; stays on CPU).
   - See `first-party/object/model/README.md`.
-- `scenes` (`alpha2.scenes`, `extractor`): shot cuts and black intervals (with `score`) from 4x4 luma-histogram earth mover's distance. Tested on synthetic cuts, fades, dissolves, flashes, noise, and black frames.
-- `silence` (`alpha2.silence`, `extractor`): non-speech intervals (with `score`) from Silero VAD via `tract` (see `first-party/silence/model/README.md`). Tested on a LibriVox recording with inserted silences.
-- `track` (`alpha2.track`, `extractor`): lightweight planar tracker following a selected box via Lucas-Kanade corners and RANSAC similarity, emitting center, motion, and lost marks. Tested on synthetic textured patches.
-- `transcribe` (`alpha2.transcribe`, `extractor`, native only): word-level speech transcription from a user-supplied `whisper.cpp` ggml model in the `model` slot (`ggml-*.bin`).
+- `scenes` (`alpha2.scenes`, `extractor`, `recommended_backend: "cpu"`): shot cuts and black intervals (with `score`) from 4x4 luma-histogram earth mover's distance. Tested on synthetic cuts, fades, dissolves, flashes, noise, and black frames.
+- `silence` (`alpha2.silence`, `extractor`, `recommended_backend: "cpu"`): non-speech intervals (with `score`) from Silero VAD via `tract` (see `first-party/silence/model/README.md`). Tested on a LibriVox recording with inserted silences.
+- `track` (`alpha2.track`, `extractor`, `recommended_backend: "cpu"`): lightweight planar tracker following a selected box via Lucas-Kanade corners and RANSAC similarity, emitting center, motion, and lost marks. Tested on synthetic textured patches.
+- `transcribe` (`alpha2.transcribe`, `extractor`, native only, `recommended_backend: "gpu"`): word-level speech transcription from a user-supplied `whisper.cpp` ggml model in the `model` slot (`ggml-*.bin`).
   - Runs on Metal on `aarch64-apple-darwin` unless `device: "cpu"` is set; runs on CPU elsewhere. Requires SSE4.2, AVX, AVX2, BMI2, FMA, and F16C on x86-64 (missing features fail in `begin`).
   - Model tests run when `ALPHA2_TEST_WHISPER_MODEL` (`ggml-tiny.en.bin`) and `ALPHA2_TEST_WHISPER_MODEL_MULTILINGUAL` (`ggml-tiny.bin`) are set.
   - `cmake/whisper.cmake` (wired via `CMAKE_PROJECT_INCLUDE` in `native-env` and `plugins/.cargo/config.toml`) patches MSVC release flags, DTW median filter assertions in whisper.cpp 1.8.3, and failed-load buffer cleanup.
@@ -59,3 +59,25 @@ cargo run --manifest-path plugins/Cargo.toml -p alpha2-plugin-pack -- \
 - Plugins that use user-provided models declare a resource slot instead of pinning a model file, and validate supplied files in `begin` via `Context::supplied` (names, sizes, model inputs/outputs, vocabulary), failing with a clear message on mismatch.
 - Native plugins whose runtime opens or memory-maps model files directly must request paths via `Host::resource_path` so provenance records what was read (`Host::resource` copies bytes instead).
 - Spread multi-gigabyte reads or hashes across `begin` or streaming steps so no single call exceeds the step timeout.
+
+## GPU acceleration
+
+Native plugins can opt into GPU execution using the additive `context.gpu` hints delivered to `begin` (see [`docs/plugin-abi.md`](../docs/plugin-abi.md#begin-context) and host `--plugin-gpu` / `--plugin-warm-workers` flags in [`docs/native.md`](../docs/native.md#serve-flags)). Wasm artifacts always run deterministically on CPU (`context.gpu.allowed` is `false`); gate native GPU crates behind `[target.'cfg(not(target_arch = "wasm32"))'.dependencies]` so wasm builds stay free of GPU dependencies.
+
+- **Advisory `recommended_backend`**: set `"recommended_backend": "cpu"` or `"gpu"` in `descriptor.json` so UIs and CLIs can surface a hint. The field is advisory only and never blocks CPU or wasm execution.
+- **`params.device` and `DeviceChoice::resolve`**: declare an optional `params.device` enum (`"auto"`, `"cpu"`, `"gpu"`, default `"auto"`) and call `DeviceChoice::resolve(context.device_param()?, context.gpu.as_ref(), workload)` in `begin`.
+- **Crossover rules (`GpuWorkload`)**:
+  - `GpuWorkload::CpuPreferred`: small, audio, or sequential workloads where CPU beats GPU transfer and dispatch overhead; `"auto"` always picks CPU.
+  - `GpuWorkload::CompactVision`: compact vision CNNs (256-640 px); `"auto"` picks GPU on `Discrete` and `AppleUnified` adapters when `allowed` is `true`, and stays on CPU on `Integrated` and `Mobile` adapters where small-model dispatch overhead causes slowdowns.
+  - `GpuWorkload::Heavy`: compute-heavy models (HD matting, depth, upscaling, ViT, large speech models); `"auto"` picks GPU on all non-software hardware classes (`Discrete`, `AppleUnified`, `Integrated`, `Mobile`) when `allowed` is `true`.
+- **CPU fallback on init errors**: under `"auto"`, catch GPU runtime or model preparation failures, emit a warning via `host.log` (`log_level::WARN`), and fall back to CPU execution. Surface an error only when `params.device` is explicitly `"gpu"` and GPU execution is disallowed or fails to initialize.
+
+### First-party backend summary
+
+| Plugin | Mode / Platform | Backend support |
+| --- | --- | --- |
+| `alpha2.matte` | Native (`tract-wgpu`) | Opt-in GPU (`CompactVision`, `params.device`), CPU fallback; wasm CPU. |
+| `alpha2.faces` | Native (`tract-wgpu`) | Opt-in GPU (`CompactVision`, `params.device`), CPU fallback; wasm CPU. |
+| `alpha2.object` | `mode: "detect"` (native `tract-wgpu`) | Opt-in GPU (`CompactVision`, `params.device`), CPU fallback; wasm CPU. |
+| `alpha2.transcribe` | Native (`aarch64-apple-darwin`) | Metal GPU on Apple silicon unless `device: "cpu"`; CPU elsewhere. |
+| `alpha2.beats`, `alpha2.scenes`, `alpha2.track`, `alpha2.silence`, `alpha2.denoise`, `alpha2.object` (`mode: "track"`) | All | CPU-recommended (always runs on CPU). |

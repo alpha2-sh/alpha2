@@ -2420,37 +2420,38 @@ fn staticlib_loads_from_registry_checks_descriptor_and_resources_without_fetchin
     std::fs::remove_dir_all(&dir).expect("cleanup");
 }
 
+struct MediaEmitTransport(Vec<Record>);
+
+impl Transport for MediaEmitTransport {
+    fn describe(&mut self) -> Result<String, PluginError> {
+        Ok(String::new())
+    }
+    fn begin(&mut self, _: &[u8]) -> Call {
+        Ok(Vec::new())
+    }
+    fn pass(&mut self, _: u32, _: u32) -> Call {
+        Ok(Vec::new())
+    }
+    fn video(&mut self, _: i64, _: u32, _: u32, _: u32, _: &[u8]) -> Call {
+        Ok(Vec::new())
+    }
+    fn audio(&mut self, _: &AudioInput) -> Call {
+        Ok(Vec::new())
+    }
+    fn end(&mut self) -> Call {
+        Ok(std::mem::take(&mut self.0))
+    }
+    fn supplied(&self) -> Vec<SuppliedFile> {
+        Vec::new()
+    }
+}
+
 #[test]
 fn extractor_loader_refuses_processor_manifest_and_media_records() {
     struct NoFetch;
     impl Fetch for NoFetch {
         fn fetch(&mut self, _: &str, _: &str, _: u64) -> Result<Fetched, PluginError> {
             Err(PluginError::new(codes::FETCH_FAILED, "unused"))
-        }
-    }
-
-    struct MediaEmitTransport(Vec<Record>);
-    impl Transport for MediaEmitTransport {
-        fn describe(&mut self) -> Result<String, PluginError> {
-            Ok(String::new())
-        }
-        fn begin(&mut self, _: &[u8]) -> Call {
-            Ok(Vec::new())
-        }
-        fn pass(&mut self, _: u32, _: u32) -> Call {
-            Ok(Vec::new())
-        }
-        fn video(&mut self, _: i64, _: u32, _: u32, _: u32, _: &[u8]) -> Call {
-            Ok(Vec::new())
-        }
-        fn audio(&mut self, _: &AudioInput) -> Call {
-            Ok(Vec::new())
-        }
-        fn end(&mut self) -> Call {
-            Ok(std::mem::take(&mut self.0))
-        }
-        fn supplied(&self) -> Vec<SuppliedFile> {
-            Vec::new()
         }
     }
 
@@ -2489,6 +2490,12 @@ fn extractor_loader_refuses_processor_manifest_and_media_records() {
     .expect_err("processor refused by extractor loader");
     assert_eq!(err.code, codes::LOAD_FAILED);
 
+    let made_by = MadeByPlugin {
+        version: "1.0.0".to_owned(),
+        artifact_sha256: hash.clone(),
+        manifest_sha256: hash,
+        supplied: Vec::new(),
+    };
     for record in [
         Record::AudioBlock {
             output: 0,
@@ -2511,12 +2518,8 @@ fn extractor_loader_refuses_processor_manifest_and_media_records() {
             descriptor: serde_json::from_value(descriptor_of(1)).expect("descriptor"),
             params: serde_json::Map::new(),
             slots_context: json!({}),
-            plugin: MadeByPlugin {
-                version: "1.0.0".to_owned(),
-                artifact_sha256: hash.clone(),
-                manifest_sha256: hash.clone(),
-                supplied: Vec::new(),
-            },
+            gpu_hints: GpuHints::disabled(),
+            plugin: made_by.clone(),
             transport: Box::new(MediaEmitTransport(vec![record])),
             native: false,
             isolated: false,
@@ -2974,4 +2977,360 @@ fn processors_run_across_wasm_in_process_and_isolated_worker() {
         check_audio_gain_runtime(label, &audio_manifest, &project, &policy);
         check_matte_box_runtime(label, &matte_manifest, &project, &policy);
     }
+}
+
+#[test]
+fn gpu_environment_resolves_hints_for_all_policies() {
+    let unavailable = GpuEnvironment::unavailable();
+    assert_eq!(unavailable, GpuEnvironment::default());
+    assert_eq!(
+        GpuEnvironment::from_parts(false, AdapterClass::Discrete, GpuBackend::Vulkan),
+        unavailable
+    );
+    for policy in [GpuPolicy::Auto, GpuPolicy::Off, GpuPolicy::Force] {
+        assert_eq!(unavailable.hints(policy), GpuHints::disabled());
+    }
+
+    let discrete = GpuEnvironment::from_parts(true, AdapterClass::Discrete, GpuBackend::Vulkan);
+    assert_eq!(
+        discrete.hints(GpuPolicy::Auto),
+        GpuHints {
+            allowed: true,
+            preference: GpuPreference::Auto,
+            adapter_class: AdapterClass::Discrete,
+            backend: GpuBackend::Vulkan,
+        }
+    );
+    assert_eq!(
+        discrete.hints(GpuPolicy::Off),
+        GpuHints {
+            allowed: false,
+            preference: GpuPreference::Cpu,
+            adapter_class: AdapterClass::Discrete,
+            backend: GpuBackend::Vulkan,
+        }
+    );
+    assert_eq!(
+        discrete.hints(GpuPolicy::Force),
+        GpuHints {
+            allowed: true,
+            preference: GpuPreference::Gpu,
+            adapter_class: AdapterClass::Discrete,
+            backend: GpuBackend::Vulkan,
+        }
+    );
+}
+
+#[test]
+fn wasm_plugin_always_receives_disabled_gpu_hints() {
+    struct CaptureBegin(std::sync::Arc<std::sync::Mutex<Vec<Vec<u8>>>>);
+
+    impl Transport for CaptureBegin {
+        fn describe(&mut self) -> Result<String, PluginError> {
+            Ok(String::new())
+        }
+        fn begin(&mut self, context: &[u8]) -> Call {
+            self.0.lock().expect("lock").push(context.to_vec());
+            Ok(Vec::new())
+        }
+        fn pass(&mut self, _: u32, _: u32) -> Call {
+            Ok(Vec::new())
+        }
+        fn video(&mut self, _: i64, _: u32, _: u32, _: u32, _: &[u8]) -> Call {
+            Ok(Vec::new())
+        }
+        fn audio(&mut self, _: &AudioInput) -> Call {
+            Ok(Vec::new())
+        }
+        fn end(&mut self) -> Call {
+            Ok(Vec::new())
+        }
+        fn supplied(&self) -> Vec<SuppliedFile> {
+            Vec::new()
+        }
+    }
+
+    let policy = Policy {
+        gpu: GpuEnvironment::from_parts(true, AdapterClass::Discrete, GpuBackend::Vulkan),
+        gpu_policy: GpuPolicy::Force,
+        ..Policy::default()
+    };
+    let mut plugin = loaded(&manifest(0, true, false), &json!({}), &policy).expect("loads wasm");
+    assert_eq!(plugin.0.gpu_hints, GpuHints::disabled());
+
+    let captured = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    plugin.0.transport = Box::new(CaptureBegin(std::sync::Arc::clone(&captured)));
+
+    let mut ctx = RunContext {
+        range: alpha2_time::TimeRange::new(MediaTime(0), MediaTime(4_000)).expect("range"),
+        passes: vec![alpha2_engine::extract::Pass {
+            start: MediaTime(0),
+            direction: Direction::Forward,
+        }],
+        from: alpha2_engine::extract::InputFrom::Source,
+        video: Some((64, VideoFormat::Rgba8)),
+        audio: None,
+        frame_rate: None,
+        gpu: None,
+    };
+    plugin.begin(&ctx).expect("begin with default context");
+
+    ctx.gpu = Some(GpuHints {
+        allowed: true,
+        preference: GpuPreference::Gpu,
+        adapter_class: AdapterClass::Discrete,
+        backend: GpuBackend::Vulkan,
+    });
+    plugin.begin(&ctx).expect("begin with explicit context gpu");
+
+    let recorded = captured.lock().expect("lock");
+    assert_eq!(recorded.len(), 2);
+    for raw in recorded.iter() {
+        let parsed: Value = serde_json::from_slice(raw).expect("begin json");
+        let received: GpuHints = serde_json::from_value(parsed["gpu"].clone()).expect("gpu field");
+        assert_eq!(received, GpuHints::disabled());
+    }
+}
+
+#[expect(unsafe_code, reason = "C-ABI static test fixture capturing begin JSON")]
+mod gpu_capture_fixture {
+    use std::ffi::c_void;
+    use std::mem::size_of;
+
+    use alpha2_plugin_abi::records::{Record, encode};
+    use alpha2_plugin_abi::{ABI_MAJOR, HostV1, PluginV1, status};
+
+    pub(super) const DESCRIPTOR: &str = r#"{
+        "id": "alpha2.test.gpu_capture",
+        "version": 1,
+        "input": { "media": "video", "from": ["source"], "format": "rgba8", "max_size": 960 },
+        "params_schema": { "type": "object" },
+        "outputs": [
+            { "name": "gpu", "kind": "words" }
+        ]
+    }"#;
+
+    struct Instance {
+        host: HostV1,
+        begin_json: Option<String>,
+    }
+
+    unsafe extern "C" fn describe(len: *mut usize) -> *const u8 {
+        if !len.is_null() {
+            // SAFETY: caller passes a writable length pointer.
+            unsafe { len.write(DESCRIPTOR.len()) };
+        }
+        DESCRIPTOR.as_ptr()
+    }
+
+    unsafe extern "C" fn create(host: *const HostV1) -> *mut c_void {
+        if host.is_null() {
+            return std::ptr::null_mut();
+        }
+        // SAFETY: host passes a valid `HostV1` table that outlives this instance.
+        let host = unsafe { *host };
+        Box::into_raw(Box::new(Instance {
+            host,
+            begin_json: None,
+        }))
+        .cast()
+    }
+
+    unsafe extern "C" fn destroy(instance: *mut c_void) {
+        if !instance.is_null() {
+            // SAFETY: `instance` came from `create` and is destroyed once.
+            unsafe { drop(Box::from_raw(instance.cast::<Instance>())) };
+        }
+    }
+
+    unsafe extern "C" fn begin(instance: *mut c_void, context: *const u8, len: usize) -> i32 {
+        // SAFETY: `instance` is a live `Instance` created by `create`.
+        let state = unsafe { &mut *instance.cast::<Instance>() };
+        if !context.is_null() && len > 0 {
+            // SAFETY: host passes valid `context` bytes borrowed for the call.
+            let bytes = unsafe { std::slice::from_raw_parts(context, len) };
+            let parsed: serde_json::Value =
+                serde_json::from_slice(bytes).unwrap_or(serde_json::Value::Null);
+            state.begin_json = Some(parsed["gpu"].to_string());
+        }
+        status::OK
+    }
+
+    unsafe extern "C" fn pass(_: *mut c_void, _: u32, _: u32) -> i32 {
+        status::OK
+    }
+
+    unsafe extern "C" fn video(
+        _: *mut c_void,
+        _: i64,
+        _: u32,
+        _: u32,
+        _: u32,
+        _: *const u8,
+        _: usize,
+    ) -> i32 {
+        status::OK
+    }
+
+    unsafe extern "C" fn audio(
+        _: *mut c_void,
+        _: i64,
+        _: i64,
+        _: u32,
+        _: u32,
+        _: u32,
+        _: *const f32,
+        _: usize,
+    ) -> i32 {
+        status::OK
+    }
+
+    unsafe extern "C" fn end(instance: *mut c_void) -> i32 {
+        // SAFETY: `instance` is a live `Instance` created by `create`.
+        let state = unsafe { &mut *instance.cast::<Instance>() };
+        let Some(text) = state.begin_json.take() else {
+            return status::OK;
+        };
+        let mut batch = Vec::new();
+        encode(
+            &Record::Word {
+                output: 0,
+                start: 0,
+                end: 4_000,
+                text,
+                speaker: None,
+            },
+            &mut batch,
+        );
+        // SAFETY: `state.host` is valid until `destroy` and `batch` is borrowed for the call.
+        unsafe { (state.host.emit)(state.host.context, batch.as_ptr(), batch.len()) }
+    }
+
+    pub(super) fn table() -> PluginV1 {
+        PluginV1 {
+            abi: ABI_MAJOR,
+            size: u32::try_from(size_of::<PluginV1>()).expect("PluginV1 fits u32"),
+            describe,
+            create,
+            destroy,
+            begin,
+            pass,
+            video,
+            audio,
+            end,
+        }
+    }
+}
+
+#[test]
+fn in_process_native_plugin_receives_resolved_gpu_hints() {
+    let id = "alpha2.test.gpu_capture";
+    let _guard = RegisteredStatic::new(id, TARGET, gpu_capture_fixture::table());
+    let descriptor: Value = serde_json::from_str(gpu_capture_fixture::DESCRIPTOR).expect("json");
+    let manifest_json = json!({
+        "id": id,
+        "version": "1.0.0",
+        "abi": "alpha2-plugin/1",
+        "kind": "extractor",
+        "artifacts": [{
+            "target": TARGET,
+            "type": "staticlib",
+            "url": "libgpu_capture.a",
+            "sha256": MANIFEST_SHA256,
+            "bytes": 0,
+        }],
+        "descriptor": descriptor,
+    });
+    let apple = GpuEnvironment::from_parts(true, AdapterClass::AppleUnified, GpuBackend::Metal);
+    let unavailable = GpuEnvironment::unavailable();
+
+    for (env, gpu_policy) in [
+        (apple, GpuPolicy::Auto),
+        (apple, GpuPolicy::Off),
+        (apple, GpuPolicy::Force),
+        (unavailable, GpuPolicy::Force),
+    ] {
+        let policy = Policy {
+            gpu: env,
+            gpu_policy,
+            ..native_allowed()
+        };
+        let mut plugin = loaded(&manifest_json, &json!({}), &policy).expect("loads static");
+        let sets = run(&mut plugin, &json!({})).expect("runs static");
+        let alpha2_model::DataValues::Words(words) = &sets[0].values else {
+            panic!("expected words");
+        };
+        assert_eq!(words.len(), 1);
+        let received: GpuHints = serde_json::from_str(&words[0].text).expect("gpu hints");
+        assert_eq!(received, env.hints(gpu_policy));
+    }
+}
+
+#[test]
+fn warm_worker_reuses_processor_worker_across_runs() {
+    use alpha2_engine::process::{ProcessRequest, ProcessSession, drive as drive_processor};
+    use std::collections::BTreeSet;
+
+    let project = minimal_timeline_project();
+    let audio_manifest =
+        parse_manifest(&fixture_manifest_with_kind(4, "processor", false, true).to_string())
+            .expect("audio-gain manifest");
+    let pool = WorkerPool::new();
+    let policy = Policy {
+        warm_workers: true,
+        worker_pool: Some(pool.clone()),
+        ..super::process_tests::isolated()
+    };
+
+    let run_once = |gain: f64| {
+        let params = json!({ "gain": gain }).as_object().cloned().expect("obj");
+        let mut proc_plugin = load_processor(
+            LoadRequest {
+                manifest: &audio_manifest,
+                manifest_sha256: MANIFEST_SHA256,
+                params: &params,
+                supplied: &BTreeMap::new(),
+            },
+            &policy,
+            &mut Local,
+            &CancelToken::default(),
+        )
+        .expect("load processor");
+        let pid = proc_plugin.worker_pid().expect("worker pid");
+        let req = ProcessRequest {
+            processor: "alpha2.test.audio_gain".into(),
+            version: 1,
+            params,
+            input: serde_json::from_value(json!({
+                "from": "timeline",
+                "range": { "start": 0, "end": 4800 }
+            }))
+            .expect("input"),
+            outputs: BTreeSet::from(["audio".to_owned()]),
+        };
+        let session =
+            ProcessSession::new(&project, &audio_manifest.descriptor, req).expect("session");
+        let mut sink = CollectMediaSink::default();
+        drive_processor(
+            session,
+            &mut proc_plugin,
+            &mut TimelineTestSupplier,
+            &mut sink,
+        )
+        .expect("drive");
+        drop(proc_plugin);
+        (pid, sink.audio[0])
+    };
+
+    let (pid1, sample1) = run_once(0.25);
+    assert_eq!(pool.idle_count(), 1);
+    assert!((sample1 - 0.2).abs() < 1e-6);
+
+    let (pid2, sample2) = run_once(0.5);
+    assert_eq!(pid2, pid1);
+    assert_eq!(pool.idle_count(), 1);
+    assert!((sample2 - 0.4).abs() < 1e-6);
+
+    pool.shutdown();
+    assert_eq!(pool.idle_count(), 0);
 }

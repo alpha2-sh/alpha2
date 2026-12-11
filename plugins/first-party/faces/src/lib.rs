@@ -2,7 +2,8 @@
 //!
 //! Runs `YuNet` (`detector.onnx`) and optional `MediaPipe` landmarks (`landmarks.tflite`) in
 //! `tract`, emitting slotted `faces`, `presence`, and `ovalK` data sets.
-//! Params: `min_score` (0.7), `max_faces` (8), `smoothing` (0.5), `contours` (false).
+//! Params: `min_score` (0.7), `max_faces` (8), `smoothing` (0.5), `contours` (false),
+//! `device` (`"auto"` | `"cpu"` | `"gpu"`).
 
 mod detect;
 mod emit;
@@ -11,9 +12,14 @@ mod track;
 
 use std::collections::BTreeMap;
 
+#[cfg(not(target_arch = "wasm32"))]
+use alpha2_plugin_sdk::log_level;
 use alpha2_plugin_sdk::{
-    Context, Emitter, Error, Extractor, Frame, Host, NumberParam, VideoFormat,
+    Context, DeviceChoice, Emitter, Error, Extractor, Frame, GpuWorkload, Host, NumberParam,
+    VideoFormat,
 };
+use tract_onnx::prelude::{IntoRunnable, TractError, TractResult, TypedModel};
+use tract_onnx::tract_core::runtime::Runnable;
 
 use detect::{Detection, Detector};
 use mesh::Mesh;
@@ -21,6 +27,14 @@ use track::{Sample, Track};
 
 const ID: &str = "alpha2.faces";
 const CONTOURS: &str = "contours";
+const DEVICE: &str = "device";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ModelDevice {
+    Cpu,
+    GpuAuto,
+    GpuRequired,
+}
 
 const PARAMS: [NumberParam; 3] = [
     NumberParam {
@@ -58,24 +72,25 @@ impl Extractor for Faces {
     const DESCRIPTOR: &'static str = include_str!("../descriptor.json");
 
     fn begin(context: &Context, host: &Host) -> Result<Self, Error> {
-        let (contours, numbers) = contours_param(context)?;
+        let (contours, device, numbers) = parse_non_number_params(context)?;
         let [min_score, max_faces, smoothing] = numbers.number_params(ID, &PARAMS)?;
         if max_faces.fract() != 0.0 {
             return Err(Error(
                 "params.max_faces must be a whole number from 1 to 8".into(),
             ));
         }
+        let device = probe_gpu(device, host)?;
         let bytes = host
             .resource("detector.onnx")
             .ok_or("no resource named detector.onnx")?;
-        let detector = Detector::load(&bytes)
+        let detector = Detector::load(&bytes, device, Some(host))
             .map_err(|error| Error(format!("detector.onnx does not load: {error}")))?;
         let mesh = if contours {
             let bytes = host
                 .resource("landmarks.tflite")
                 .ok_or("no resource named landmarks.tflite")?;
             Some(
-                Mesh::load(&bytes)
+                Mesh::load(&bytes, device, Some(host))
                     .map_err(|error| Error(format!("landmarks.tflite does not load: {error}")))?,
             )
         } else {
@@ -161,14 +176,110 @@ impl Extractor for Faces {
     }
 }
 
-fn contours_param(context: &Context) -> Result<(bool, Context), Error> {
+#[cfg(not(target_arch = "wasm32"))]
+fn prepare_wgpu(model: TypedModel) -> TractResult<Box<dyn Runnable>> {
+    tract_wgpu::try_wgpu_context()?;
+    let runtime = tract_onnx::tract_core::runtime::runtime_for_name("wgpu")?
+        .ok_or_else(|| TractError::msg("wgpu runtime is not registered"))?;
+    runtime.prepare(model)
+}
+
+pub(crate) fn prepare_runnable(
+    model: TypedModel,
+    device: ModelDevice,
+    host: Option<&Host>,
+    label: &str,
+) -> TractResult<Box<dyn Runnable>> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        match device {
+            ModelDevice::Cpu => Ok(Box::new(model.into_optimized()?.into_runnable()?)),
+            ModelDevice::GpuRequired => prepare_wgpu(model),
+            ModelDevice::GpuAuto => {
+                let fallback = model.clone();
+                match prepare_wgpu(model) {
+                    Ok(runnable) => Ok(runnable),
+                    Err(error) => {
+                        if let Some(host) = host {
+                            host.log(
+                                log_level::WARN,
+                                &format!(
+                                    "{label}: GPU model preparation failed ({error}); falling back to CPU"
+                                ),
+                            );
+                        }
+                        Ok(Box::new(fallback.into_optimized()?.into_runnable()?))
+                    }
+                }
+            }
+        }
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = (host, label);
+        match device {
+            ModelDevice::GpuRequired => Err(TractError::msg("wgpu is unavailable on wasm32")),
+            ModelDevice::Cpu | ModelDevice::GpuAuto => {
+                Ok(Box::new(model.into_optimized()?.into_runnable()?))
+            }
+        }
+    }
+}
+
+fn probe_gpu(device: ModelDevice, host: &Host) -> Result<ModelDevice, Error> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        match device {
+            ModelDevice::Cpu => Ok(ModelDevice::Cpu),
+            ModelDevice::GpuAuto => match tract_wgpu::try_wgpu_context() {
+                Ok(_) => Ok(ModelDevice::GpuAuto),
+                Err(error) => {
+                    host.log(
+                        log_level::WARN,
+                        &format!("{ID}: GPU initialization failed ({error}); falling back to CPU"),
+                    );
+                    Ok(ModelDevice::Cpu)
+                }
+            },
+            ModelDevice::GpuRequired => {
+                tract_wgpu::try_wgpu_context()
+                    .map_err(|error| Error(format!("GPU initialization failed: {error}")))?;
+                Ok(ModelDevice::GpuRequired)
+            }
+        }
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = host;
+        match device {
+            ModelDevice::GpuRequired => Err(Error::new("wgpu is unavailable on wasm32")),
+            ModelDevice::Cpu | ModelDevice::GpuAuto => Ok(ModelDevice::Cpu),
+        }
+    }
+}
+
+fn parse_non_number_params(context: &Context) -> Result<(bool, ModelDevice, Context), Error> {
+    let param_device = context.device_param()?;
+    let device = match (
+        DeviceChoice::resolve(
+            param_device,
+            context.gpu.as_ref(),
+            GpuWorkload::CompactVision,
+        )?,
+        param_device,
+    ) {
+        (DeviceChoice::Cpu, _) => ModelDevice::Cpu,
+        (DeviceChoice::Gpu, Some("gpu")) => ModelDevice::GpuRequired,
+        (DeviceChoice::Gpu, _) => ModelDevice::GpuAuto,
+    };
     let mut numbers = context.clone();
+    numbers.params.remove(DEVICE);
     let contours = match numbers.params.remove(CONTOURS) {
         None => false,
         Some(serde_json::Value::Bool(on)) => on,
         Some(_) => return Err(Error(format!("params.{CONTOURS} must be true or false"))),
     };
-    Ok((contours, numbers))
+    Ok((contours, device, numbers))
 }
 
 alpha2_plugin_sdk::export_extractor!(Faces);
@@ -200,14 +311,96 @@ mod tests {
             assert_eq!(channels(2 + slot), Some(mesh::OUTLINE_POINTS));
             assert_eq!(output["channels"][35], "v35");
         }
+        assert_eq!(descriptor["recommended_backend"], "gpu");
         assert_eq!(
             descriptor["params_schema"]["properties"][CONTOURS]["default"],
             false
+        );
+        assert_eq!(
+            descriptor["params_schema"]["properties"][DEVICE]["default"],
+            "auto"
         );
         assert_eq!(descriptor["outputs"][0]["channels"][8], "face1.size");
         assert_eq!(
             descriptor["outputs"][1]["channels"][5],
             "face1.roll_degrees"
         );
+    }
+
+    #[test]
+    fn device_param_rejects_invalid_and_disallowed_gpu_and_keeps_integrated_mobile_on_cpu() {
+        use std::collections::HashMap;
+
+        use alpha2_plugin_abi::status;
+        use alpha2_plugin_sdk::testing::Instance;
+        use alpha2_plugin_sdk::{AdapterClass, GpuBackend, GpuHints, GpuPreference};
+        use serde_json::json;
+
+        let make_ctx = |params: serde_json::Value| {
+            json!({
+                "range": { "start": 0, "end": 12_000 },
+                "passes": [{ "start": 0, "direction": "forward" }],
+                "from": "source",
+                "video": { "size": 640, "format": "rgba8" },
+                "frame_rate": null,
+                "params": params
+            })
+            .to_string()
+        };
+
+        for params in [
+            json!({ "device": "cuda" }),
+            json!({ "device": 42 }),
+            json!({ "device": "gpu" }),
+        ] {
+            // SAFETY: this crate's own static function table.
+            let mut plugin = unsafe { Instance::new(alpha2_plugin_v1(), HashMap::new()) };
+            assert_eq!(
+                plugin.begin(&make_ctx(params.clone())),
+                status::FAILED,
+                "{params}"
+            );
+            let failure = plugin.take().failure.expect("failure message");
+            assert!(failure.contains("params.device"), "{failure}");
+        }
+
+        // SAFETY: this crate's own static function table.
+        let mut disallowed = unsafe { Instance::new(alpha2_plugin_v1(), HashMap::new()) };
+        disallowed.set_gpu(Some(GpuHints {
+            allowed: false,
+            preference: GpuPreference::Auto,
+            adapter_class: AdapterClass::Discrete,
+            backend: GpuBackend::Vulkan,
+        }));
+        assert_eq!(
+            disallowed.begin(&make_ctx(json!({ "device": "gpu" }))),
+            status::FAILED
+        );
+        let failure = disallowed.take().failure.expect("failure message");
+        assert!(failure.contains("params.device"), "{failure}");
+
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("resources")
+            .join("detector.onnx");
+        let detector_bytes = std::fs::read(path).expect("detector model");
+        for adapter_class in [AdapterClass::Integrated, AdapterClass::Mobile] {
+            let mut resources = HashMap::new();
+            resources.insert("detector.onnx".to_owned(), detector_bytes.clone());
+            // SAFETY: this crate's own static function table.
+            let mut plugin = unsafe { Instance::new(alpha2_plugin_v1(), resources) };
+            plugin.set_gpu(Some(GpuHints {
+                allowed: true,
+                preference: GpuPreference::Auto,
+                adapter_class,
+                backend: GpuBackend::Vulkan,
+            }));
+            assert_eq!(
+                plugin.begin(&make_ctx(json!({ "device": "auto" }))),
+                status::OK,
+                "{adapter_class:?}: {:?}",
+                plugin.take().failure
+            );
+            assert_eq!(plugin.take().logs, Vec::new());
+        }
     }
 }

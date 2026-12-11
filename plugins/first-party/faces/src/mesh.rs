@@ -1,8 +1,11 @@
 //! The face outline: `MediaPipe`'s face landmark network on a crop around each detected face.
 
+use alpha2_plugin_sdk::Host;
+use tract_onnx::tract_core::runtime::Runnable;
 use tract_tflite::prelude::*;
 
 use crate::detect::Detection;
+use crate::{ModelDevice, prepare_runnable};
 
 /// The network's fixed input side, in pixels.
 const SIDE: usize = 192;
@@ -19,15 +22,15 @@ const FACE_OVAL: [usize; OUTLINE_POINTS] = [
 pub type Outline = [[f32; 2]; OUTLINE_POINTS];
 
 pub struct Mesh {
-    model: std::sync::Arc<TypedRunnableModel>,
+    model: Box<dyn Runnable>,
 }
 
 impl Mesh {
-    pub fn load(bytes: &[u8]) -> TractResult<Self> {
+    pub fn load(bytes: &[u8], device: ModelDevice, host: Option<&Host>) -> TractResult<Self> {
         let model = tract_tflite::tflite()
             .model_for_read(&mut &*bytes)?
-            .into_optimized()?
-            .into_runnable()?;
+            .into_decluttered()?;
+        let model = prepare_runnable(model, device, host, "alpha2.faces (landmarks.tflite)")?;
         Ok(Self { model })
     }
 

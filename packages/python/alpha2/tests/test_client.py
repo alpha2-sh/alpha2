@@ -166,6 +166,13 @@ def test_the_plugins_option_becomes_the_serve_flags_and_a_malformed_one_starts_n
         ]
     ]
     assert flags({"resource_root": "any"}) == [["--plugin-resource-root", "any"]]
+    assert flags({"gpu": "force", "warm_workers": False}) == [
+        ["--plugin-gpu", "force", "--plugin-warm-workers", "off"]
+    ]
+    assert flags({"gpu": "off", "warm_workers": True}) == [
+        ["--plugin-gpu", "off", "--plugin-warm-workers", "on"]
+    ]
+    assert flags({"gpu": "auto"}) == [["--plugin-gpu", "auto"]]
     starts.unlink(missing_ok=True)
     for refused in [
         {"mode": "all"},
@@ -175,6 +182,9 @@ def test_the_plugins_option_becomes_the_serve_flags_and_a_malformed_one_starts_n
         {"root": ""},
         {"isolation": "worker"},
         {"resource_root": ""},
+        {"gpu": "always"},
+        {"warm_workers": "on"},
+        {"warm_workers": 1},
         {"allow": True},
         "native",
     ]:

@@ -6,20 +6,20 @@
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use alpha2_engine::extract::{
     ArtifactKind, PluginKind, PluginManifest, Reference, WASM_TARGET, reference,
 };
 use alpha2_host_plugins::{
-    Fetch, Fetched, Isolation, LoadRequest, PluginError, PluginExtractor, Policy, ResourceRoot,
-    TARGET, codes, load, parse_manifest, select, sha256_hex,
+    Fetch, Fetched, GpuEnvironment, GpuPolicy, Isolation, LoadRequest, PluginError,
+    PluginExtractor, Policy, ResourceRoot, TARGET, codes, load, parse_manifest, select, sha256_hex,
 };
 pub use alpha2_host_plugins::{PluginV1, StaticPluginRegistry, register_static_plugin};
 
 use crate::error::Alpha2Error;
 use crate::extract::{ExtractRequest, ExtractionHandle, Run, RunExtractor};
-use crate::session::Alpha2;
+use crate::session::{Alpha2, RendererMode};
 
 pub(crate) fn plugin_error(error: PluginError) -> Alpha2Error {
     if error.code == alpha2_host_plugins::CANCELLED {
@@ -128,10 +128,20 @@ impl BundledPlatform {
     }
 }
 
+fn probed_gpu() -> GpuEnvironment {
+    static GPU: OnceLock<GpuEnvironment> = OnceLock::new();
+    *GPU.get_or_init(|| {
+        let info = pollster::block_on(alpha2_gpu::probe_plugin_gpu(None));
+        GpuEnvironment::from_parts(info.allowed, info.adapter_class.into(), info.backend.into())
+    })
+}
+
 fn wasm_policy() -> Policy {
     Policy {
         force_wasm: true,
         resource_root: ResourceRoot::Any,
+        gpu_policy: GpuPolicy::Off,
+        gpu: GpuEnvironment::unavailable(),
         ..Policy::default()
     }
 }
@@ -142,6 +152,8 @@ fn native_policy() -> Policy {
         force_wasm: false,
         isolation: Isolation::InProcess,
         resource_root: ResourceRoot::Any,
+        gpu_policy: GpuPolicy::Auto,
+        gpu: probed_gpu(),
         ..Policy::default()
     }
 }
@@ -446,8 +458,13 @@ impl Plugin {
         &self.manifest_sha256
     }
 
-    pub(crate) const fn policy(&self) -> &Policy {
-        &self.policy
+    pub(crate) fn policy_for_renderer(&self, renderer: RendererMode) -> Policy {
+        let mut policy = self.policy.clone();
+        if self.policy.force_wasm || renderer == RendererMode::Cpu {
+            policy.gpu_policy = GpuPolicy::Off;
+            policy.gpu = GpuEnvironment::unavailable();
+        }
+        policy
     }
 
     pub(crate) const fn supplied(&self) -> &BTreeMap<String, PathBuf> {
@@ -488,6 +505,7 @@ impl Alpha2 {
         let run: alpha2_engine::extract::ExtractRequest =
             serde_json::from_str(&request.request_json)
                 .map_err(|error| Alpha2Error::invalid(format!("invalid request: {error}")))?;
+        let policy = plugin.policy_for_renderer(self.engine_config().renderer);
         self.start_extraction(
             request,
             Box::new(move |cancel| {
@@ -499,7 +517,7 @@ impl Alpha2 {
                         params: &run.params,
                         supplied: &plugin.supplied,
                     },
-                    &plugin.policy,
+                    &policy,
                     &mut bundled,
                     cancel,
                 )
@@ -1015,5 +1033,103 @@ mod tests {
         assert_eq!(process_err.code(), codes::LOAD_FAILED);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn wasm_load_disables_gpu_for_every_renderer_mode() {
+        let dir = scratch_dir("gpu-wasm");
+        let text = corpus_manifest("complete").to_string();
+        let path = dir.join("wasm.json");
+        std::fs::write(&path, &text).expect("manifest");
+
+        let plugin = Plugin::load(
+            path.to_string_lossy().into_owned(),
+            sha256_hex(text.as_bytes()),
+            HashMap::new(),
+        )
+        .expect("wasm plugin loads");
+        let _ = std::fs::remove_dir_all(&dir);
+
+        assert!(plugin.policy.force_wasm);
+        assert!(!plugin.policy.gpu.allowed);
+        assert_eq!(plugin.policy.gpu, GpuEnvironment::unavailable());
+        assert_eq!(plugin.policy.gpu_policy, GpuPolicy::Off);
+
+        for renderer in [RendererMode::Auto, RendererMode::Gpu, RendererMode::Cpu] {
+            let effective = plugin.policy_for_renderer(renderer);
+            assert!(!effective.gpu.allowed);
+            assert_eq!(effective.gpu, GpuEnvironment::unavailable());
+            assert_eq!(effective.gpu_policy, GpuPolicy::Off);
+        }
+    }
+
+    #[test]
+    fn bundled_native_policy_uses_probed_gpu_and_respects_cpu_renderer() {
+        const ID: &str = "alpha2.test.mobile.gpu.bundled";
+        let dir = scratch_dir("gpu-bundled");
+
+        let mut manifest = corpus_manifest("complete");
+        manifest["id"] = serde_json::json!(ID);
+        manifest["descriptor"]["id"] = serde_json::json!(ID);
+        let wasm_entry = manifest["artifacts"]
+            .as_array()
+            .expect("artifacts")
+            .iter()
+            .find(|artifact| artifact["type"] == "wasm")
+            .expect("wasm")
+            .clone();
+        let staticlib_entry = serde_json::json!({
+            "target": TARGET,
+            "type": "staticlib",
+            "url": format!("{TARGET}/libalpha2_plugin_gpu_test.a"),
+            "sha256": sha256_hex(b""),
+            "bytes": 0,
+        });
+        manifest["artifacts"] = serde_json::json!([wasm_entry, staticlib_entry]);
+
+        let text = manifest.to_string();
+        let path = dir.join("bundled.json");
+        std::fs::write(&path, &text).expect("manifest");
+        let hash = sha256_hex(text.as_bytes());
+
+        let fallback = Plugin::load_bundled(
+            path.to_string_lossy().into_owned(),
+            hash.clone(),
+            None,
+            HashMap::new(),
+        )
+        .expect("unregistered staticlib falls back to wasm");
+        assert!(fallback.policy.force_wasm);
+        assert!(!fallback.policy.gpu.allowed);
+        assert_eq!(fallback.policy.gpu_policy, GpuPolicy::Off);
+        assert!(!fallback.policy_for_renderer(RendererMode::Gpu).gpu.allowed);
+
+        StaticPluginRegistry::global().register(ID, TARGET, stub_table());
+        let bundled = Plugin::load_bundled(
+            path.to_string_lossy().into_owned(),
+            hash,
+            None,
+            HashMap::new(),
+        );
+        let _ = StaticPluginRegistry::global().unregister(ID, TARGET);
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let bundled = bundled.expect("registered staticlib selects native");
+        let expected_gpu = probed_gpu();
+        assert!(bundled.policy.allow_native);
+        assert!(!bundled.policy.force_wasm);
+        assert_eq!(bundled.policy.gpu_policy, GpuPolicy::Auto);
+        assert_eq!(bundled.policy.gpu, expected_gpu);
+
+        for renderer in [RendererMode::Auto, RendererMode::Gpu] {
+            let effective = bundled.policy_for_renderer(renderer);
+            assert_eq!(effective.gpu_policy, GpuPolicy::Auto);
+            assert_eq!(effective.gpu, expected_gpu);
+        }
+
+        let cpu = bundled.policy_for_renderer(RendererMode::Cpu);
+        assert_eq!(cpu.gpu_policy, GpuPolicy::Off);
+        assert!(!cpu.gpu.allowed);
+        assert_eq!(cpu.gpu, GpuEnvironment::unavailable());
     }
 }

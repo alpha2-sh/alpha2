@@ -15,6 +15,7 @@ use super::*;
 
 const WORKER_ENV: &str = "ALPHA2_TEST_PLUGIN_WORKER";
 const LYING_WORKER_MODE_ENV: &str = "ALPHA2_TEST_LYING_WORKER";
+const BEGIN_CAPTURE_ENV: &str = "ALPHA2_TEST_BEGIN_CAPTURE";
 
 #[test]
 #[ignore = "the plugin worker the isolation tests start"]
@@ -507,6 +508,12 @@ fn end_stream(output: std::fs::File) {
     drop(output);
 }
 
+fn capture_begin_payload(payload: &[u8]) {
+    if let Ok(path) = std::env::var(BEGIN_CAPTURE_ENV) {
+        std::fs::write(path, payload).expect("capture begin");
+    }
+}
+
 /// A worker that speaks the wire honestly for the scripted fixture until its `mode` breaks it.
 fn lying_worker(mode: &str) {
     let input = alpha2_os::claim_stdin().expect("stdin");
@@ -544,6 +551,10 @@ fn lying_worker(mode: &str) {
                 child::DESCRIBED,
                 &[&seq, descriptor.as_bytes()],
             ),
+            (host::BEGIN, "capture_begin") => {
+                capture_begin_payload(&frame.payload);
+                send(&mut output, child::RETURNED, &[&seq, &ok]);
+            }
             (host::BEGIN, "oversized") => {
                 let length = u32::try_from(wire::MAX_CHILD_FRAME_BYTES + 1).expect("small");
                 output.write_all(&length.to_le_bytes()).expect("write");
@@ -1186,5 +1197,458 @@ fn a_worker_maps_the_frames_memory_and_ends_broken_on_frames_the_wire_does_not_a
         let mut worker = RawWorker::start();
         worker.write(host::DESCRIBE, &[], Some(&region));
         broken("a descriptor with another frame", worker);
+    }
+}
+
+fn pooled(pool: &WorkerPool) -> Policy {
+    Policy {
+        warm_workers: true,
+        worker_pool: Some(pool.clone()),
+        ..isolated()
+    }
+}
+
+fn idle_reaches(pool: &WorkerPool, target: usize, wait: Duration) -> bool {
+    let started = Instant::now();
+    while started.elapsed() < wait {
+        if pool.idle_count() == target {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    pool.idle_count() == target
+}
+
+#[test]
+fn raw_worker_resets_instance_and_region_for_second_load_and_rejects_duplicate_load() {
+    let mut worker = RawWorker::start();
+    let (region, mapped) = worker.region(64 * 64 * 4);
+    assert!(matches!(mapped, wire::ChildMessage::RegionMapped { .. }));
+    let frame = shared_frame(64, 64, 0, 64 * 64 * 4);
+    assert!(matches!(
+        worker.send(host::VIDEO_SHARED, &[&frame], None),
+        wire::ChildMessage::Returned { status: 0, .. }
+    ));
+    assert!(matches!(
+        worker.send(host::END, &[], None),
+        wire::ChildMessage::Returned { status: 0, .. }
+    ));
+    let expected_reset_seq = worker.sequence + 1;
+    assert_eq!(
+        worker.send(host::RESET, &[], None),
+        wire::ChildMessage::ResetOk {
+            sequence: expected_reset_seq,
+        }
+    );
+    drop(region);
+
+    let load = serde_json::to_vec(&digest_load().0).expect("load");
+    assert!(matches!(
+        worker.send(host::LOAD, &[&load], None),
+        wire::ChildMessage::Loaded { .. }
+    ));
+    let context = video_context(2, 64, "rgba8").to_string();
+    assert!(matches!(
+        worker.send(host::BEGIN, &[context.as_bytes()], None),
+        wire::ChildMessage::Returned { status: 0, .. }
+    ));
+    assert!(matches!(
+        worker.send(host::END, &[], None),
+        wire::ChildMessage::Returned { status: 0, .. }
+    ));
+    worker.write(host::SHUTDOWN, &[], None);
+    assert_eq!(worker.exit_code(), Some(0));
+
+    let mut duplicate = RawWorker::start();
+    duplicate.write(host::LOAD, &[&load], None);
+    assert_eq!(duplicate.exit_code(), Some(3));
+}
+
+#[test]
+fn warm_worker_reuses_same_pid_with_fresh_state_and_clean_supplied_files() {
+    let pool = WorkerPool::new();
+    let dir = scratch("warm-reuse");
+    let model = dir.join("model.bin");
+    std::fs::write(&model, b"\x01\x02weights").expect("model");
+    std::fs::create_dir_all(dir.join("extra")).expect("dir");
+    std::fs::write(dir.join("extra/note"), b"second-run").expect("note");
+    let supplied = BTreeMap::from([
+        ("model".to_owned(), model),
+        ("extra".to_owned(), dir.join("extra")),
+    ]);
+    let policy = Policy {
+        resource_root: ResourceRoot::Any,
+        ..pooled(&pool)
+    };
+
+    let run_supplied = |params: &Value| {
+        let mut plugin = loaded_with(&manifest(2, false, true), params, &supplied, &policy)
+            .expect("loads supplied");
+        let pid = plugin.worker_pid().expect("worker pid");
+        let sets = run(&mut plugin, params).expect("runs");
+        let made_by = plugin.made_by();
+        drop(plugin);
+        let words = match &sets[0].values {
+            alpha2_model::DataValues::Words(words) => words
+                .iter()
+                .map(|word| word.text.clone())
+                .collect::<Vec<_>>(),
+            other => panic!("expected words, got {other:?}"),
+        };
+        (pid, words, made_by)
+    };
+
+    let (pid1, words1, made1) = run_supplied(&json!({ "read": ["model"] }));
+    assert_eq!(pool.idle_count(), 1);
+    assert_eq!(words1, ["model 9 0102776569676874"]);
+    assert_eq!(
+        made1
+            .supplied
+            .iter()
+            .map(|file| file.name.as_str())
+            .collect::<Vec<_>>(),
+        ["model"]
+    );
+
+    let (pid2, words2, made2) = run_supplied(&json!({ "read": ["extra/note"] }));
+    assert_eq!(pid2, pid1);
+    assert_eq!(pool.idle_count(), 1);
+    assert_eq!(words2, ["extra/note 10 7365636f6e642d72"]);
+    assert_eq!(
+        made2
+            .supplied
+            .iter()
+            .map(|file| file.name.as_str())
+            .collect::<Vec<_>>(),
+        ["extra/note"]
+    );
+
+    let (pid3, words3, made3) = run_supplied(&json!({ "read": ["model"] }));
+    assert_eq!(pid3, pid1);
+    assert_eq!(pool.idle_count(), 1);
+    assert_eq!(words3, ["model 9 0102776569676874"]);
+    assert_eq!(
+        made3
+            .supplied
+            .iter()
+            .map(|file| file.name.as_str())
+            .collect::<Vec<_>>(),
+        ["model"]
+    );
+
+    let digest_policy = pooled(&pool);
+    let mut d1 = loaded(&manifest(0, false, true), &json!({}), &digest_policy).expect("digest 1");
+    let d1_pid = d1.worker_pid().expect("d1 pid");
+    assert_ne!(d1_pid, pid1);
+    let sets1 = run(&mut d1, &json!({})).expect("digest run 1");
+    drop(d1);
+
+    let mut d2 = loaded(&manifest(0, false, true), &json!({}), &digest_policy).expect("digest 2");
+    let d2_pid = d2.worker_pid().expect("d2 pid");
+    assert_eq!(d2_pid, d1_pid);
+    let sets2 = run(&mut d2, &json!({})).expect("digest run 2");
+    drop(d2);
+    assert_eq!(sets1, sets2);
+
+    pool.shutdown();
+    assert_eq!(pool.idle_count(), 0);
+    assert!(gone_within(&pid1.to_string(), Duration::from_secs(5)));
+    assert!(gone_within(&d1_pid.to_string(), Duration::from_secs(5)));
+}
+
+#[test]
+fn warm_worker_pool_key_isolates_artifact_gpu_policy_and_deadline() {
+    let pool = WorkerPool::with_config(4, Duration::from_secs(60));
+
+    let run_once = |plugin_idx: usize, gpu_policy: GpuPolicy, deadline: Duration| {
+        let policy = Policy {
+            gpu_policy,
+            call_deadline: deadline,
+            ..pooled(&pool)
+        };
+        let mut plugin =
+            loaded(&manifest(plugin_idx, false, true), &json!({}), &policy).expect("loads");
+        let pid = plugin.worker_pid().expect("pid");
+        run(&mut plugin, &json!({})).expect("runs");
+        drop(plugin);
+        pid
+    };
+
+    let pid_auto = run_once(1, GpuPolicy::Auto, Duration::from_secs(30));
+    let pid_force = run_once(1, GpuPolicy::Force, Duration::from_secs(30));
+    let pid_short = run_once(1, GpuPolicy::Auto, Duration::from_secs(15));
+    let pid_other = run_once(0, GpuPolicy::Auto, Duration::from_secs(30));
+
+    assert_ne!(pid_auto, pid_force);
+    assert_ne!(pid_auto, pid_short);
+    assert_ne!(pid_auto, pid_other);
+    assert_ne!(pid_force, pid_short);
+    assert_eq!(pool.idle_count(), 4);
+
+    assert_eq!(
+        run_once(1, GpuPolicy::Auto, Duration::from_secs(30)),
+        pid_auto
+    );
+    assert_eq!(
+        run_once(1, GpuPolicy::Force, Duration::from_secs(30)),
+        pid_force
+    );
+    assert_eq!(
+        run_once(1, GpuPolicy::Auto, Duration::from_secs(15)),
+        pid_short
+    );
+    assert_eq!(
+        run_once(0, GpuPolicy::Auto, Duration::from_secs(30)),
+        pid_other
+    );
+
+    pool.shutdown();
+    assert_eq!(pool.idle_count(), 0);
+}
+
+fn warm_scripted_run(scripted: &Value, policy: &Policy) -> u32 {
+    let mut plugin = loaded(scripted, &json!({}), policy).expect("loads");
+    let pid = plugin.worker_pid().expect("pid");
+    run(&mut plugin, &json!({})).expect("clean run");
+    drop(plugin);
+    pid
+}
+
+#[test]
+fn warm_worker_crash_timeout_and_cancel_kill_worker_and_spawn_fresh() {
+    let pool = WorkerPool::new();
+    let policy = with_deadline(pooled(&pool), Duration::from_secs(2));
+    let scripted = manifest(1, false, true);
+
+    let pid_before_crash = warm_scripted_run(&scripted, &policy);
+    assert_eq!(pool.idle_count(), 1);
+    let mut crashing = loaded(&scripted, &json!({ "abort_at": 1 }), &policy).expect("loads");
+    assert_eq!(crashing.worker_pid(), Some(pid_before_crash));
+    let err = failure(run(&mut crashing, &json!({ "abort_at": 1 })));
+    assert_eq!(err.code, Some(codes::TRAPPED));
+    drop(crashing);
+    assert_eq!(pool.idle_count(), 0);
+    assert!(gone_within(
+        &pid_before_crash.to_string(),
+        Duration::from_secs(5)
+    ));
+    let pid_after_crash = warm_scripted_run(&scripted, &policy);
+    assert_ne!(pid_after_crash, pid_before_crash);
+
+    let mut hanging = loaded(&scripted, &json!({ "sleep_at": 1 }), &policy).expect("loads");
+    assert_eq!(hanging.worker_pid(), Some(pid_after_crash));
+    let err = failure(run(&mut hanging, &json!({ "sleep_at": 1 })));
+    assert_eq!(err.code, Some(codes::LIMIT));
+    drop(hanging);
+    assert_eq!(pool.idle_count(), 0);
+    assert!(gone_within(
+        &pid_after_crash.to_string(),
+        Duration::from_secs(5)
+    ));
+    let pid_after_timeout = warm_scripted_run(&scripted, &policy);
+    assert_ne!(pid_after_timeout, pid_after_crash);
+
+    let cancel = CancelToken::default();
+    let parsed = parse_manifest(&scripted.to_string()).expect("manifest");
+    let sleep_params = json!({ "sleep_at": 1 });
+    let mut cancelling = load(
+        LoadRequest {
+            manifest: &parsed,
+            manifest_sha256: super::tests::MANIFEST_SHA256,
+            params: sleep_params.as_object().expect("params"),
+            supplied: &BTreeMap::new(),
+        },
+        &policy,
+        &mut Local,
+        &cancel,
+    )
+    .expect("loads");
+    assert_eq!(cancelling.worker_pid(), Some(pid_after_timeout));
+    let trigger = {
+        let cancel = cancel.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(200));
+            cancel.cancel();
+        })
+    };
+    let err = failure(run(&mut cancelling, &sleep_params));
+    trigger.join().expect("trigger");
+    assert_eq!(err.code, Some(CANCELLED));
+    drop(cancelling);
+    assert_eq!(pool.idle_count(), 0);
+    assert!(gone_within(
+        &pid_after_timeout.to_string(),
+        Duration::from_secs(5)
+    ));
+    let pid_after_cancel = warm_scripted_run(&scripted, &policy);
+    assert_ne!(pid_after_cancel, pid_after_timeout);
+
+    pool.shutdown();
+    assert_eq!(pool.idle_count(), 0);
+    assert!(gone_within(
+        &pid_after_cancel.to_string(),
+        Duration::from_secs(5)
+    ));
+}
+
+#[test]
+fn warm_worker_invalid_emit_kills_worker_and_spawns_fresh() {
+    let pool = WorkerPool::new();
+    let policy = with_deadline(pooled(&pool), Duration::from_secs(2));
+    let scripted = manifest(1, false, true);
+
+    let pid_before_invalid = warm_scripted_run(&scripted, &policy);
+    let invalid_at_end = json!({
+        "at_end": [{ "output": "levels", "time": -4000, "values": [0.5] }]
+    });
+    let mut bad_emit = loaded(&scripted, &invalid_at_end, &policy).expect("loads");
+    assert_eq!(bad_emit.worker_pid(), Some(pid_before_invalid));
+    let session_err = run(&mut bad_emit, &invalid_at_end).expect_err("invalid emit");
+    assert!(
+        matches!(session_err, DriveError::Session(_)),
+        "{session_err:?}"
+    );
+    drop(bad_emit);
+    assert_eq!(pool.idle_count(), 0);
+    assert!(gone_within(
+        &pid_before_invalid.to_string(),
+        Duration::from_secs(5)
+    ));
+    let pid_after_invalid_emit = warm_scripted_run(&scripted, &policy);
+    assert_ne!(pid_after_invalid_emit, pid_before_invalid);
+
+    let dup_at_end = json!({
+        "at_end": [
+            { "output": "levels", "time": 0, "values": [0.5] },
+            { "output": "levels", "time": 0, "values": [0.6] }
+        ]
+    });
+    let mut bad_finish = loaded(&scripted, &dup_at_end, &policy).expect("loads");
+    assert_eq!(bad_finish.worker_pid(), Some(pid_after_invalid_emit));
+    let finish_err = run(&mut bad_finish, &dup_at_end).expect_err("duplicate sample");
+    assert!(
+        matches!(finish_err, DriveError::Session(_)),
+        "{finish_err:?}"
+    );
+    drop(bad_finish);
+    assert_eq!(pool.idle_count(), 0);
+    assert!(gone_within(
+        &pid_after_invalid_emit.to_string(),
+        Duration::from_secs(5)
+    ));
+    let pid_after_bad_finish = warm_scripted_run(&scripted, &policy);
+    assert_ne!(pid_after_bad_finish, pid_after_invalid_emit);
+
+    let lying_pool = WorkerPool::new();
+    let lying_policy = Policy {
+        warm_workers: true,
+        worker_pool: Some(lying_pool.clone()),
+        ..lying("refused_records")
+    };
+    let mut refused = loaded(&scripted, &json!({}), &lying_policy).expect("loads");
+    let refused_pid = refused.worker_pid().expect("pid");
+    let err = failure(run(&mut refused, &json!({})));
+    assert_eq!(err.code, Some("INVALID_EMIT"));
+    drop(refused);
+    assert_eq!(lying_pool.idle_count(), 0);
+    assert!(gone_within(
+        &refused_pid.to_string(),
+        Duration::from_secs(5)
+    ));
+
+    pool.shutdown();
+    assert_eq!(pool.idle_count(), 0);
+    assert!(gone_within(
+        &pid_after_bad_finish.to_string(),
+        Duration::from_secs(5)
+    ));
+}
+
+#[test]
+fn warm_worker_pool_evicts_oldest_at_capacity_and_reaps_on_ttl_and_drop() {
+    let cap_pool = WorkerPool::with_config(2, Duration::from_secs(60));
+    let scripted = manifest(1, false, true);
+    let run_with_deadline = |pool: &WorkerPool, secs: u64| {
+        let policy = with_deadline(pooled(pool), Duration::from_secs(secs));
+        let mut plugin = loaded(&scripted, &json!({}), &policy).expect("loads");
+        let pid = plugin.worker_pid().expect("pid");
+        run(&mut plugin, &json!({})).expect("runs");
+        drop(plugin);
+        pid
+    };
+
+    let pid1 = run_with_deadline(&cap_pool, 10);
+    let pid2 = run_with_deadline(&cap_pool, 20);
+    assert_eq!(cap_pool.idle_count(), 2);
+    let pid3 = run_with_deadline(&cap_pool, 30);
+    assert_eq!(cap_pool.idle_count(), 2);
+    assert!(
+        gone_within(&pid1.to_string(), Duration::from_secs(5)),
+        "oldest worker {pid1} should be evicted"
+    );
+    assert!(alive(&pid2.to_string()));
+    assert!(alive(&pid3.to_string()));
+    cap_pool.shutdown();
+    cap_pool.shutdown();
+    assert_eq!(cap_pool.idle_count(), 0);
+    assert!(gone_within(&pid2.to_string(), Duration::from_secs(5)));
+    assert!(gone_within(&pid3.to_string(), Duration::from_secs(5)));
+
+    let ttl_pool = WorkerPool::with_config(2, Duration::from_millis(150));
+    let ttl_pid = run_with_deadline(&ttl_pool, 10);
+    assert_eq!(ttl_pool.idle_count(), 1);
+    assert!(idle_reaches(&ttl_pool, 0, Duration::from_secs(5)));
+    assert!(
+        gone_within(&ttl_pid.to_string(), Duration::from_secs(5)),
+        "idle worker {ttl_pid} should exit after TTL"
+    );
+
+    let drop_pool = WorkerPool::with_config(2, Duration::from_secs(60));
+    let drop_pid = run_with_deadline(&drop_pool, 10);
+    assert_eq!(drop_pool.idle_count(), 1);
+    assert!(alive(&drop_pid.to_string()));
+    drop(drop_pool);
+    assert!(
+        gone_within(&drop_pid.to_string(), Duration::from_secs(5)),
+        "pooled worker {drop_pid} should exit when pool drops"
+    );
+}
+
+#[test]
+fn isolated_worker_receives_resolved_gpu_hints_in_begin_context() {
+    let dir = scratch("isolated-gpu-hints");
+    let discrete = GpuEnvironment::from_parts(true, AdapterClass::Discrete, GpuBackend::Vulkan);
+    let unavailable = GpuEnvironment::unavailable();
+
+    let cases = [
+        ("auto", discrete, GpuPolicy::Auto),
+        ("off", discrete, GpuPolicy::Off),
+        ("force", discrete, GpuPolicy::Force),
+        ("unavailable", unavailable, GpuPolicy::Force),
+    ];
+
+    for (name, env, gpu_policy) in cases {
+        let capture = dir.join(format!("begin-{name}.json"));
+        let capture_str = capture.to_string_lossy().into_owned();
+        let command = worker_command(
+            "run_as_lying_worker",
+            &[
+                (LYING_WORKER_MODE_ENV, "capture_begin"),
+                (BEGIN_CAPTURE_ENV, &capture_str),
+            ],
+        );
+        let policy = Policy {
+            isolation: Isolation::Child(command),
+            gpu: env,
+            gpu_policy,
+            ..native_allowed()
+        };
+        let mut plugin = loaded(&manifest(1, false, true), &json!({}), &policy).expect("loads");
+        run(&mut plugin, &json!({})).expect("runs");
+        let bytes = std::fs::read(&capture).expect("captured begin");
+        let begin_json: Value = serde_json::from_slice(&bytes).expect("valid begin json");
+        let received: GpuHints =
+            serde_json::from_value(begin_json["gpu"].clone()).expect("gpu hints");
+        assert_eq!(received, env.hints(gpu_policy), "{name}");
     }
 }

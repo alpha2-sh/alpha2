@@ -45,6 +45,7 @@ pub fn digest_descriptor(input: InputSpec) -> Descriptor {
             label: None,
             description: None,
         })],
+        recommended_backend: None,
     }
 }
 
@@ -142,6 +143,7 @@ impl Scripted {
                 input,
                 params_schema: serde_json::json!({ "type": "object" }),
                 outputs,
+                recommended_backend: None,
             },
             per_delivery: per_delivery.into(),
             at_end,

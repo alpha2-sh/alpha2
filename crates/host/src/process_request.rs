@@ -413,6 +413,7 @@ pub fn handle(
 
     let cancel = crate::termination::export_cancel();
     let mut loaded = load_plugin_with(
+        host,
         &plugin,
         &params,
         options,
@@ -662,7 +663,10 @@ fn run_processor(
                 }
                 .map_err(failed)?;
                 drop(called);
-                emit_into(&mut session, emitter.emits(), sinks)?;
+                if let Err(error) = emit_into(&mut session, emitter.emits(), sinks) {
+                    processor.discard();
+                    return Err(error);
+                }
                 out.send(&progress_message(request_id, &session))?;
             }
             Step::Done => break,
@@ -673,9 +677,13 @@ fn run_processor(
     let called = call();
     processor.end(&mut emitter).map_err(failed)?;
     drop(called);
-    emit_into(&mut session, emitter.emits(), sinks)?;
-    session
-        .finish()
-        .map_err(|error| HostError::new("INVALID_EMIT", error.to_string()))?;
+    if let Err(error) = emit_into(&mut session, emitter.emits(), sinks) {
+        processor.discard();
+        return Err(error);
+    }
+    if let Err(error) = session.finish() {
+        processor.discard();
+        return Err(HostError::new("INVALID_EMIT", error.to_string()));
+    }
     Ok(())
 }

@@ -8,9 +8,11 @@ use alpha2_engine::extract::{
     ExtractSession, FrameFrom, Need, SuppliedAudio, SuppliedFrame, Supplier, drive,
 };
 use alpha2_engine::{EngineProject, FrameProvider, FrameRenderer};
-use alpha2_first_party_plugins::{MANIFEST_SHA256, Packed, native_allowed, packed};
+use alpha2_first_party_plugins::{MANIFEST_SHA256, Packed, native_allowed, packed, probed_gpu};
 use alpha2_host_media::decode_still;
-use alpha2_host_plugins::{Fetch, Fetched, LoadRequest, PluginError, Policy, load, parse_manifest};
+use alpha2_host_plugins::{
+    Fetch, Fetched, GpuPolicy, LoadRequest, PluginError, Policy, load, parse_manifest,
+};
 use alpha2_media::{CancelToken, SourceId};
 use alpha2_model::{DataInterval, DataSet, DataValues, Project};
 use alpha2_render::{CpuImage, CpuRenderer, CpuSource, RenderSize, SourceView};
@@ -564,6 +566,66 @@ fn a_mask_bound_to_an_object_slot_tracks_its_box_and_collapses_when_absent() {
                 Drawn::of(&project, EMPTY_TICK, zoom).is_empty(),
                 "scale {scale}"
             );
+        }
+    }
+}
+
+#[test]
+fn object_detect_native_gpu_matches_cpu() {
+    let gpu = probed_gpu();
+    if !gpu.allowed {
+        return;
+    }
+    let policy = Policy {
+        gpu,
+        gpu_policy: GpuPolicy::Auto,
+        ..native_allowed()
+    };
+    let forward = json!([{ "start": 0, "direction": "forward" }]);
+    let (cpu, _) = run_object(
+        &policy,
+        &json!({ "mode": "detect", "classes": ["person"], "device": "cpu" }),
+        &forward,
+        Panned::open("four-faces.jpg", (WIDTH, HEIGHT), (0, 0), (4, 0), FRAMES),
+    );
+    let (gpu_sets, _) = run_object(
+        &policy,
+        &json!({ "mode": "detect", "classes": ["person"], "device": "gpu" }),
+        &forward,
+        Panned::open("four-faces.jpg", (WIDTH, HEIGHT), (0, 0), (4, 0), FRAMES),
+    );
+    assert_eq!(cpu.len(), gpu_sets.len());
+    for (a, b) in cpu.iter().zip(&gpu_sets) {
+        assert_eq!(a.id, b.id);
+        match (&a.values, &b.values) {
+            (DataValues::Points(_), DataValues::Points(_))
+            | (DataValues::Scalars(_), DataValues::Scalars(_)) => {
+                let (t_a, v_a) = raw_samples(a);
+                let (t_b, v_b) = raw_samples(b);
+                assert_eq!(t_a, t_b, "{}", a.id.as_str());
+                assert_eq!(v_a.len(), v_b.len(), "{}", a.id.as_str());
+                for (index, (x, y)) in v_a.iter().zip(&v_b).enumerate() {
+                    match (x, y) {
+                        (None, None) => {}
+                        (Some(x), Some(y)) => assert!(
+                            (x - y).abs() <= 0.01,
+                            "{} value {index}: cpu {x}, gpu {y}",
+                            a.id.as_str()
+                        ),
+                        _ => panic!("{} value {index}: cpu {x:?}, gpu {y:?}", a.id.as_str()),
+                    }
+                }
+            }
+            (DataValues::Intervals(i_a), DataValues::Intervals(i_b)) => {
+                assert_eq!(i_a.len(), i_b.len(), "appearances count");
+                for (x, y) in i_a.iter().zip(i_b) {
+                    assert_eq!((x.start, x.end, &x.label), (y.start, y.end, &y.label));
+                    if let (Some(sx), Some(sy)) = (x.score, y.score) {
+                        assert!((sx - sy).abs() <= 0.01, "score {sx} vs {sy}");
+                    }
+                }
+            }
+            _ => panic!("mismatched dataset kinds for {}", a.id.as_str()),
         }
     }
 }

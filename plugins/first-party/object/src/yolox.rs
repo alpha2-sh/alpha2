@@ -1,10 +1,19 @@
 //! Multi-object detector backed by `YOLOX-Nano` (`detector.onnx`).
 
-use std::sync::Arc;
-
+use alpha2_plugin_sdk::Host;
+#[cfg(not(target_arch = "wasm32"))]
+use alpha2_plugin_sdk::log_level;
 use tract_onnx::prelude::*;
+use tract_onnx::tract_core::runtime::Runnable;
 
 use crate::coco::NUM_CLASSES;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ModelDevice {
+    Cpu,
+    GpuAuto,
+    GpuRequired,
+}
 
 pub const SIDE: usize = 416;
 const PAD_VALUE: f32 = 114.0;
@@ -38,16 +47,66 @@ impl Detection {
 }
 
 pub struct YoloxDetector {
-    model: Arc<TypedRunnableModel>,
+    model: Box<dyn Runnable>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn prepare_wgpu(model: TypedModel) -> TractResult<Box<dyn Runnable>> {
+    tract_wgpu::try_wgpu_context()?;
+    let runtime = tract_onnx::tract_core::runtime::runtime_for_name("wgpu")?
+        .ok_or_else(|| TractError::msg("wgpu runtime is not registered"))?;
+    runtime.prepare(model)
+}
+
+fn prepare_runnable(
+    model: TypedModel,
+    device: ModelDevice,
+    host: Option<&Host>,
+) -> TractResult<Box<dyn Runnable>> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        match device {
+            ModelDevice::Cpu => Ok(Box::new(model.into_optimized()?.into_runnable()?)),
+            ModelDevice::GpuRequired => prepare_wgpu(model),
+            ModelDevice::GpuAuto => {
+                let fallback = model.clone();
+                match prepare_wgpu(model) {
+                    Ok(runnable) => Ok(runnable),
+                    Err(error) => {
+                        if let Some(host) = host {
+                            host.log(
+                                log_level::WARN,
+                                &format!(
+                                    "alpha2.object: GPU model preparation failed ({error}); falling back to CPU"
+                                ),
+                            );
+                        }
+                        Ok(Box::new(fallback.into_optimized()?.into_runnable()?))
+                    }
+                }
+            }
+        }
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = host;
+        match device {
+            ModelDevice::GpuRequired => Err(TractError::msg("wgpu is unavailable on wasm32")),
+            ModelDevice::Cpu | ModelDevice::GpuAuto => {
+                Ok(Box::new(model.into_optimized()?.into_runnable()?))
+            }
+        }
+    }
 }
 
 impl YoloxDetector {
-    pub fn load(bytes: &[u8]) -> TractResult<Self> {
+    pub fn load(bytes: &[u8], device: ModelDevice, host: Option<&Host>) -> TractResult<Self> {
         let model = tract_onnx::onnx()
             .model_for_read(&mut &*bytes)?
             .with_input_fact(0, f32::fact([1, 3, SIDE, SIDE]).into())?
-            .into_optimized()?
-            .into_runnable()?;
+            .into_typed()?
+            .into_decluttered()?;
+        let model = prepare_runnable(model, device, host)?;
         Ok(Self { model })
     }
 

@@ -5907,5 +5907,142 @@
         ]
       }
     }
+  },
+  {
+    "name": "recommended-backend-cpu",
+    "valid": true,
+    "manifest": {
+      "id": "com.example.silence",
+      "version": "1.0.0",
+      "abi": "alpha2-plugin/1",
+      "kind": "extractor",
+      "artifacts": [
+        {
+          "target": "wasm32",
+          "type": "wasm",
+          "url": "silence.wasm",
+          "sha256": "000000000000000000000000000000000000000000000000000000000000000a",
+          "bytes": 4
+        }
+      ],
+      "descriptor": {
+        "id": "com.example.silence",
+        "version": 1,
+        "input": {
+          "media": "audio",
+          "from": [
+            "source"
+          ],
+          "format": "f32",
+          "sample_rate": 16000,
+          "channels": "mono",
+          "block_frames": 512
+        },
+        "params_schema": {
+          "type": "object"
+        },
+        "outputs": [
+          {
+            "name": "silence",
+            "kind": "intervals",
+            "suggest": "remove_ranges"
+          }
+        ],
+        "recommended_backend": "cpu"
+      }
+    }
+  },
+  {
+    "name": "recommended-backend-gpu",
+    "valid": true,
+    "manifest": {
+      "id": "com.example.object",
+      "version": "1.0.0",
+      "abi": "alpha2-plugin/1",
+      "kind": "extractor",
+      "artifacts": [
+        {
+          "target": "wasm32",
+          "type": "wasm",
+          "url": "plugin.wasm",
+          "sha256": "000000000000000000000000000000000000000000000000000000000000000a",
+          "bytes": 4
+        }
+      ],
+      "descriptor": {
+        "id": "com.example.object",
+        "version": 1,
+        "input": {
+          "media": "video",
+          "from": [
+            "source",
+            "timeline"
+          ],
+          "format": "rgba8",
+          "max_size": 960
+        },
+        "params_schema": {
+          "type": "object"
+        },
+        "outputs": [
+          {
+            "name": "objects",
+            "kind": "points",
+            "channels": [
+              "obj0.center"
+            ],
+            "interpolation": "linear"
+          }
+        ],
+        "recommended_backend": "gpu"
+      }
+    }
+  },
+  {
+    "name": "recommended-backend-invalid",
+    "valid": false,
+    "rejected_by_schema": true,
+    "error": "invalid",
+    "manifest": {
+      "id": "com.example.object",
+      "version": "1.0.0",
+      "abi": "alpha2-plugin/1",
+      "kind": "extractor",
+      "artifacts": [
+        {
+          "target": "wasm32",
+          "type": "wasm",
+          "url": "plugin.wasm",
+          "sha256": "000000000000000000000000000000000000000000000000000000000000000a",
+          "bytes": 4
+        }
+      ],
+      "descriptor": {
+        "id": "com.example.object",
+        "version": 1,
+        "input": {
+          "media": "video",
+          "from": [
+            "source"
+          ],
+          "format": "rgba8",
+          "max_size": 960
+        },
+        "params_schema": {
+          "type": "object"
+        },
+        "outputs": [
+          {
+            "name": "objects",
+            "kind": "points",
+            "channels": [
+              "obj0.center"
+            ],
+            "interpolation": "linear"
+          }
+        ],
+        "recommended_backend": "tpu"
+      }
+    }
   }
 ]

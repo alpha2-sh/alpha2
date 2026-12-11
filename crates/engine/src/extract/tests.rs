@@ -1500,6 +1500,7 @@ fn extract_session_refuses_media_outputs() {
             label: None,
             description: None,
         }],
+        recommended_backend: None,
     };
     let req = request(
         &audio_descriptor,
@@ -1524,6 +1525,7 @@ fn extract_session_refuses_media_outputs() {
             label: None,
             description: None,
         }],
+        recommended_backend: None,
     };
     let req = request(
         &matte_descriptor,
@@ -1633,4 +1635,82 @@ fn resolve_lazy_resources_merges_schema_defaults_and_evaluates_when_predicates()
         names(serde_json::json!({ "fast": true })),
         vec!["always-lazy.bin"]
     );
+}
+
+#[test]
+fn descriptor_round_trips_recommended_backend() {
+    let base = serde_json::json!({
+        "id": "com.example.backend",
+        "version": 1,
+        "input": { "media": "video", "from": ["source"], "format": "rgba8" },
+        "outputs": [{ "name": "level", "kind": "scalars", "channels": ["y"] }]
+    });
+    let omitted: Descriptor = serde_json::from_value(base.clone()).expect("omitted");
+    assert_eq!(omitted.recommended_backend, None);
+    let omitted_value = serde_json::to_value(&omitted).expect("serialize omitted");
+    assert!(omitted_value.get("recommended_backend").is_none());
+
+    for (wire, expected) in [
+        ("cpu", BackendRecommendation::Cpu),
+        ("gpu", BackendRecommendation::Gpu),
+    ] {
+        let mut with_backend = base.clone();
+        with_backend["recommended_backend"] = serde_json::json!(wire);
+        let parsed: Descriptor = serde_json::from_value(with_backend).expect(wire);
+        assert_eq!(parsed.recommended_backend, Some(expected));
+        let serialized = serde_json::to_value(&parsed).expect("serialize");
+        assert_eq!(serialized["recommended_backend"], serde_json::json!(wire));
+    }
+}
+
+#[test]
+fn gpu_hints_round_trips_json_and_honors_probe_and_preference() {
+    let hardware = alpha2_gpu::PluginGpuInfo {
+        allowed: true,
+        adapter_class: alpha2_gpu::PluginAdapterClass::Discrete,
+        backend: alpha2_gpu::PluginGpuBackend::Vulkan,
+    };
+    let software = alpha2_gpu::PluginGpuInfo::default();
+
+    let from_auto = GpuHints::from_probe(hardware, GpuPreference::Auto);
+    assert_eq!(
+        from_auto,
+        GpuHints {
+            allowed: true,
+            preference: GpuPreference::Auto,
+            adapter_class: AdapterClass::Discrete,
+            backend: GpuBackend::Vulkan,
+        }
+    );
+    let json = serde_json::to_value(from_auto).expect("serialize");
+    assert_eq!(
+        json,
+        serde_json::json!({
+            "allowed": true,
+            "preference": "auto",
+            "adapter_class": "discrete",
+            "backend": "vulkan"
+        })
+    );
+    assert_eq!(
+        serde_json::from_value::<GpuHints>(json).expect("deserialize"),
+        from_auto
+    );
+
+    let prefer_gpu = GpuHints::from_probe(hardware, GpuPreference::Gpu);
+    assert!(prefer_gpu.allowed);
+    assert_eq!(prefer_gpu.preference, GpuPreference::Gpu);
+
+    let force_cpu = GpuHints::from_probe(hardware, GpuPreference::Cpu);
+    assert!(!force_cpu.allowed);
+    assert_eq!(force_cpu.preference, GpuPreference::Cpu);
+    assert_eq!(force_cpu.adapter_class, AdapterClass::Discrete);
+    assert_eq!(force_cpu.backend, GpuBackend::Vulkan);
+
+    for preference in [GpuPreference::Auto, GpuPreference::Gpu, GpuPreference::Cpu] {
+        assert_eq!(
+            GpuHints::from_probe(software, preference),
+            GpuHints::disabled()
+        );
+    }
 }

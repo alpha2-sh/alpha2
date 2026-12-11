@@ -61,6 +61,7 @@ export {
 export { MAX_SLOT_DEPTH, type SuppliedSource } from "./plugin-supplied.js";
 export type {
   AudioOutputSpec,
+  BackendRecommendation,
   DataOutputSpec,
   OutputSpec,
   PluginDescriptor,

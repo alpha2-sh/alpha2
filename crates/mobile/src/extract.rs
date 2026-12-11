@@ -660,18 +660,30 @@ impl Alpha2 {
         let cancel = handle.job.cancel_token().clone();
         handle.job.spawn("alpha2-extract", move || {
             let mut built = make(&cancel)?;
-            let mut sets = extract(&self, &request, &mut *built.extractor, &cancel)?;
+            let mut sets = match extract(&self, &request, &mut *built.extractor, &cancel) {
+                Ok(sets) => sets,
+                Err(error) => {
+                    built.extractor.discard();
+                    return Err(error);
+                }
+            };
             let plugin = built.extractor.made_by();
             for set in &mut sets {
                 if let (Some(plugin), Some(made_by)) = (&plugin, &mut set.made_by) {
                     made_by.plugin = Some(plugin.clone());
                 }
             }
-            serde_json::to_string(&sets).map_err(|error| Alpha2Error::Failed {
-                details: None,
-                code: "INTERNAL".into(),
-                reason: error.to_string(),
-            })
+            match serde_json::to_string(&sets) {
+                Ok(json) => Ok(json),
+                Err(error) => {
+                    built.extractor.discard();
+                    Err(Alpha2Error::Failed {
+                        details: None,
+                        code: "INTERNAL".into(),
+                        reason: error.to_string(),
+                    })
+                }
+            }
         })?;
         Ok(handle)
     }

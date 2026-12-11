@@ -1477,6 +1477,9 @@ fn serve(host: &mut Option<Host>, options: ServeOptions) -> Result<(), HostError
     let mut serving = Serving::with_lifecycle(policy, lifecycle, options.max_running);
     serving.extract = options.extract;
     let served = serve_requests(&mut serving, &requests, &out, &unusable_reason);
+    if let Some(device) = &serving.device {
+        device.shutdown_plugin_workers();
+    }
     exit_if_retired(&served);
     // Released by `main` once the outcome is out.
     *host = serving.device.take().map(Host::for_request);
@@ -1865,7 +1868,7 @@ impl RequestWork {
                         out.send(&progress_event(&request_id, &progress))
                     })
                     .map(|mut result| {
-                        result["plugins"] = extract.plugins.capabilities_json();
+                        result["plugins"] = extract.plugins.capabilities_json(host.plugin_gpu());
                         result["remoteMedia"] = crate::media_policy::current().capabilities_json();
                         result
                     }),

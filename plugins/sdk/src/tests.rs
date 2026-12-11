@@ -14,8 +14,9 @@ use serde_json::{Map, Value, json};
 use crate::emitter::Emitter;
 use crate::native::{host_table, table};
 use crate::{
-    Audio, AudioContext, Context, Direction, Error, Extractor, Frame, Host, NumberParam, PassSpec,
-    Range, Rate, SlotShape, SuppliedFile, SuppliedSlot, VideoContext, VideoFormat,
+    AdapterClass, Audio, AudioContext, Context, DeviceChoice, Direction, Error, Extractor, Frame,
+    GpuBackend, GpuHints, GpuPreference, GpuWorkload, Host, NumberParam, PassSpec, Range, Rate,
+    SlotShape, SuppliedFile, SuppliedSlot, VideoContext, VideoFormat,
 };
 
 const FIVE_OUTPUTS_DESCRIPTOR: &str = r#"{
@@ -448,6 +449,7 @@ fn context_deserializes_full_and_minimal_json() {
     assert_eq!(minimal.frame_rate, None);
     assert_eq!(minimal.params, Map::new());
     assert_eq!(minimal.supplied, BTreeMap::new());
+    assert_eq!(minimal.gpu, None);
 
     let full_json = json!({
         "range": { "start": 10, "end": 200 },
@@ -514,6 +516,269 @@ fn context_deserializes_full_and_minimal_json() {
             .map(|slot| (slot.shape, slot.files.len())),
         Some((SlotShape::Directory, 2))
     );
+    assert_eq!(full.gpu, None);
+}
+
+#[test]
+fn context_deserializes_gpu_absent_null_and_present() {
+    let absent: Context = serde_json::from_str(MINIMAL_CONTEXT).expect("absent");
+    assert_eq!(absent.gpu, None);
+
+    let null_json = json!({
+        "range": { "start": 0, "end": 120_000 },
+        "passes": [{ "start": 0, "direction": "forward" }],
+        "from": "source",
+        "gpu": null
+    });
+    let with_null: Context = serde_json::from_value(null_json).expect("null");
+    assert_eq!(with_null.gpu, None);
+
+    let present_json = json!({
+        "range": { "start": 0, "end": 120_000 },
+        "passes": [{ "start": 0, "direction": "forward" }],
+        "from": "source",
+        "gpu": {
+            "allowed": true,
+            "preference": "auto",
+            "adapter_class": "apple_unified",
+            "backend": "metal"
+        }
+    });
+    let with_gpu: Context = serde_json::from_value(present_json).expect("present");
+    assert_eq!(
+        with_gpu.gpu,
+        Some(GpuHints {
+            allowed: true,
+            preference: GpuPreference::Auto,
+            adapter_class: AdapterClass::AppleUnified,
+            backend: GpuBackend::Metal,
+        })
+    );
+}
+
+#[test]
+fn gpu_hint_defaults_and_serde_round_trip() {
+    assert_eq!(GpuPreference::default(), GpuPreference::Auto);
+    assert_eq!(AdapterClass::default(), AdapterClass::None);
+    assert_eq!(GpuBackend::default(), GpuBackend::None);
+    assert_eq!(
+        GpuHints::default(),
+        GpuHints {
+            allowed: false,
+            preference: GpuPreference::Cpu,
+            adapter_class: AdapterClass::None,
+            backend: GpuBackend::None,
+        }
+    );
+
+    for (pref, wire) in [
+        (GpuPreference::Auto, "auto"),
+        (GpuPreference::Gpu, "gpu"),
+        (GpuPreference::Cpu, "cpu"),
+    ] {
+        assert_eq!(serde_json::to_value(pref).expect("serialize"), json!(wire));
+        assert_eq!(
+            serde_json::from_value::<GpuPreference>(json!(wire)).expect("deserialize"),
+            pref
+        );
+    }
+    for (class, wire) in [
+        (AdapterClass::Discrete, "discrete"),
+        (AdapterClass::AppleUnified, "apple_unified"),
+        (AdapterClass::Integrated, "integrated"),
+        (AdapterClass::Mobile, "mobile"),
+        (AdapterClass::None, "none"),
+    ] {
+        assert_eq!(serde_json::to_value(class).expect("serialize"), json!(wire));
+        assert_eq!(
+            serde_json::from_value::<AdapterClass>(json!(wire)).expect("deserialize"),
+            class
+        );
+    }
+    for (backend, wire) in [
+        (GpuBackend::Vulkan, "vulkan"),
+        (GpuBackend::Metal, "metal"),
+        (GpuBackend::Dx12, "dx12"),
+        (GpuBackend::None, "none"),
+    ] {
+        assert_eq!(
+            serde_json::to_value(backend).expect("serialize"),
+            json!(wire)
+        );
+        assert_eq!(
+            serde_json::from_value::<GpuBackend>(json!(wire)).expect("deserialize"),
+            backend
+        );
+    }
+}
+
+#[test]
+fn context_device_param_handles_missing_string_and_non_string() {
+    let mut ctx: Context = serde_json::from_str(MINIMAL_CONTEXT).expect("valid context");
+    assert_eq!(ctx.device_param(), Ok(None));
+
+    ctx.params.insert("device".to_owned(), json!("auto"));
+    assert_eq!(ctx.device_param(), Ok(Some("auto")));
+
+    ctx.params.insert("device".to_owned(), json!("gpu"));
+    assert_eq!(ctx.device_param(), Ok(Some("gpu")));
+
+    for bad in [json!(42), json!(true), json!(null), json!(["gpu"])] {
+        ctx.params.insert("device".to_owned(), bad.clone());
+        assert_eq!(
+            ctx.device_param(),
+            Err(Error::new(format!(
+                "params.device must be auto, cpu, or gpu, not {bad}"
+            )))
+        );
+    }
+}
+
+#[test]
+fn device_choice_resolve_handles_missing_and_disallowed_hints() {
+    let workloads = [
+        GpuWorkload::CpuPreferred,
+        GpuWorkload::CompactVision,
+        GpuWorkload::Heavy,
+    ];
+    let preferences = [GpuPreference::Cpu, GpuPreference::Auto, GpuPreference::Gpu];
+    let classes = [
+        AdapterClass::Discrete,
+        AdapterClass::AppleUnified,
+        AdapterClass::Integrated,
+        AdapterClass::Mobile,
+        AdapterClass::None,
+    ];
+    let disallowed_err =
+        Error::new("params.device is \"gpu\", but GPU execution is not allowed by the host");
+    let invalid_err = Error::new("params.device must be auto, cpu, or gpu, not \"cuda\"");
+
+    for workload in workloads {
+        assert_eq!(
+            DeviceChoice::resolve(None, None, workload),
+            Ok(DeviceChoice::Cpu)
+        );
+        assert_eq!(
+            DeviceChoice::resolve(Some("auto"), None, workload),
+            Ok(DeviceChoice::Cpu)
+        );
+        assert_eq!(
+            DeviceChoice::resolve(Some("cpu"), None, workload),
+            Ok(DeviceChoice::Cpu)
+        );
+        assert_eq!(
+            DeviceChoice::resolve(Some("gpu"), None, workload),
+            Err(disallowed_err.clone())
+        );
+        assert_eq!(
+            DeviceChoice::resolve(Some("cuda"), None, workload),
+            Err(invalid_err.clone())
+        );
+
+        for preference in preferences {
+            for adapter_class in classes {
+                let disallowed = GpuHints {
+                    allowed: false,
+                    preference,
+                    adapter_class,
+                    backend: GpuBackend::Vulkan,
+                };
+                assert_eq!(
+                    DeviceChoice::resolve(None, Some(&disallowed), workload),
+                    Ok(DeviceChoice::Cpu)
+                );
+                assert_eq!(
+                    DeviceChoice::resolve(Some("auto"), Some(&disallowed), workload),
+                    Ok(DeviceChoice::Cpu)
+                );
+                assert_eq!(
+                    DeviceChoice::resolve(Some("cpu"), Some(&disallowed), workload),
+                    Ok(DeviceChoice::Cpu)
+                );
+                assert_eq!(
+                    DeviceChoice::resolve(Some("gpu"), Some(&disallowed), workload),
+                    Err(disallowed_err.clone())
+                );
+                assert_eq!(
+                    DeviceChoice::resolve(Some("cuda"), Some(&disallowed), workload),
+                    Err(invalid_err.clone())
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn device_choice_resolve_handles_allowed_policy_matrix() {
+    let workloads = [
+        GpuWorkload::CpuPreferred,
+        GpuWorkload::CompactVision,
+        GpuWorkload::Heavy,
+    ];
+    let preferences = [GpuPreference::Cpu, GpuPreference::Auto, GpuPreference::Gpu];
+    let classes = [
+        AdapterClass::Discrete,
+        AdapterClass::AppleUnified,
+        AdapterClass::Integrated,
+        AdapterClass::Mobile,
+        AdapterClass::None,
+    ];
+    let invalid_err = Error::new("params.device must be auto, cpu, or gpu, not \"cuda\"");
+
+    for workload in workloads {
+        for preference in preferences {
+            for adapter_class in classes {
+                let allowed = GpuHints {
+                    allowed: true,
+                    preference,
+                    adapter_class,
+                    backend: GpuBackend::Vulkan,
+                };
+                assert_eq!(
+                    DeviceChoice::resolve(Some("cpu"), Some(&allowed), workload),
+                    Ok(DeviceChoice::Cpu)
+                );
+                assert_eq!(
+                    DeviceChoice::resolve(Some("gpu"), Some(&allowed), workload),
+                    Ok(DeviceChoice::Gpu)
+                );
+                assert_eq!(
+                    DeviceChoice::resolve(Some("cuda"), Some(&allowed), workload),
+                    Err(invalid_err.clone())
+                );
+
+                let expected_auto = match (preference, workload, adapter_class) {
+                    (GpuPreference::Gpu, GpuWorkload::CompactVision | GpuWorkload::Heavy, _)
+                    | (
+                        GpuPreference::Auto,
+                        GpuWorkload::CompactVision,
+                        AdapterClass::Discrete | AdapterClass::AppleUnified,
+                    )
+                    | (
+                        GpuPreference::Auto,
+                        GpuWorkload::Heavy,
+                        AdapterClass::Discrete
+                        | AdapterClass::AppleUnified
+                        | AdapterClass::Integrated
+                        | AdapterClass::Mobile,
+                    ) => DeviceChoice::Gpu,
+                    (GpuPreference::Cpu, _, _)
+                    | (_, GpuWorkload::CpuPreferred, _)
+                    | (GpuPreference::Auto, GpuWorkload::CompactVision | GpuWorkload::Heavy, _) => {
+                        DeviceChoice::Cpu
+                    }
+                };
+                assert_eq!(
+                    DeviceChoice::resolve(None, Some(&allowed), workload),
+                    Ok(expected_auto)
+                );
+                assert_eq!(
+                    DeviceChoice::resolve(Some("auto"), Some(&allowed), workload),
+                    Ok(expected_auto)
+                );
+            }
+        }
+    }
 }
 
 #[test]
@@ -1455,6 +1720,48 @@ mod testing_harness {
         failing.create = null_create;
         // SAFETY: `failing` is a valid `PluginV1` struct whose `create` returns null.
         let _ = unsafe { Instance::new(&raw const failing, HashMap::new()) };
+    }
+
+    #[test]
+    fn testing_instance_forwards_gpu_hints_into_begin() {
+        struct GpuProbeExtractor;
+
+        impl Extractor for GpuProbeExtractor {
+            const DESCRIPTOR: &'static str = FIVE_OUTPUTS_DESCRIPTOR;
+
+            fn begin(context: &Context, host: &Host) -> Result<Self, Error> {
+                let encoded = serde_json::to_string(&context.gpu).expect("serialize gpu");
+                host.log(log_level::INFO, &encoded);
+                Ok(Self)
+            }
+        }
+
+        static GPU_PROBE_TABLE: PluginV1 = table::<GpuProbeExtractor>();
+
+        // SAFETY: `GPU_PROBE_TABLE` is a static `PluginV1` table from `native::table`.
+        let mut without_gpu = unsafe { Instance::new(&raw const GPU_PROBE_TABLE, HashMap::new()) };
+        assert_eq!(without_gpu.begin(MINIMAL_CONTEXT), status::OK);
+        assert_eq!(
+            without_gpu.take().logs,
+            vec![(log_level::INFO, "null".to_owned())]
+        );
+
+        let hints = GpuHints {
+            allowed: true,
+            preference: GpuPreference::Gpu,
+            adapter_class: AdapterClass::Discrete,
+            backend: GpuBackend::Dx12,
+        };
+        // SAFETY: `GPU_PROBE_TABLE` is a static `PluginV1` table from `native::table`.
+        let mut with_gpu = unsafe { Instance::new(&raw const GPU_PROBE_TABLE, HashMap::new()) };
+        with_gpu.set_gpu(Some(hints));
+        assert_eq!(with_gpu.gpu, Some(hints));
+        assert_eq!(with_gpu.begin(MINIMAL_CONTEXT), status::OK);
+        let received = with_gpu.take();
+        assert_eq!(received.logs.len(), 1);
+        let parsed: Option<GpuHints> =
+            serde_json::from_str(&received.logs[0].1).expect("logged gpu hints parse");
+        assert_eq!(parsed, Some(hints));
     }
 }
 

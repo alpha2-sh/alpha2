@@ -112,11 +112,22 @@ fn serve(input: &mut BufReader<Input>, writer: &Writer) -> ! {
         match (frame.tag, instance.as_mut()) {
             (host::SHUTDOWN, _) => {
                 drop(instance.take());
+                drop(mapped.take());
                 alpha2_os::exit_without_handlers(0);
+            }
+            (host::RESET, _) => {
+                if !frame.payload.is_empty() {
+                    alpha2_os::exit_without_handlers(BROKEN_WIRE_EXIT);
+                }
+                drop(instance.take());
+                drop(mapped.take());
+                reported.clear();
+                send(writer, child::RESET_OK, &[&seq]);
             }
             (host::LOAD, None) => match load(&frame.payload, writer) {
                 Ok(loaded) => {
                     instance = Some(loaded);
+                    reported.clear();
                     send(writer, child::LOADED, &[&seq]);
                 }
                 Err(error) => {
@@ -223,7 +234,7 @@ fn load(payload: &[u8], writer: &Writer) -> Result<NativeInstance, PluginError> 
     let failed = |why: String| PluginError::new(codes::LOAD_FAILED, why);
     let load: Load = serde_json::from_slice(payload)
         .map_err(|error| failed(format!("the worker's load request: {error}")))?;
-    if load.check {
+    if load.check && !super::native::is_loaded(&load.sha256) {
         let bytes = std::fs::read(&load.library)
             .map_err(|error| failed(format!("{}: {error}", load.library.display())))?;
         if sha256_hex(&bytes) != load.sha256 {

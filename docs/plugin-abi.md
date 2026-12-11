@@ -57,7 +57,7 @@ JSON Schema: [`schema/plugin-manifest.v1.json`](../schema/plugin-manifest.v1.jso
   - **Supplied slots**: `shape` (`file` or `directory`), `required` (default `true`; empty optional slots read as undeclared), `max_bytes` (largest single file, checked at load for `file` and on first read for `directory`), and UI-only `accept` (file suffix list such as `.onnx`, `.gguf`). Slot names are 1-64 characters of `A-Z a-z 0-9 . _ -`, not starting with `.`.
   - **Limits**: at most 16 slots within 64 total resources; the 4 GiB total covers pinned resources only; no pinned name may sit under a directory slot (`<slot>/...`).
 - **`about`** (optional, UI-only, covered by manifest SHA-256): `name` (1-80 code points), `summary` (<= 400), `author` (<= 80), `homepage` (printable ASCII `https:` URL <= 2048), `license` (SPDX expression <= 256, e.g. `MIT OR Apache-2.0`). Plain text only; Unicode `Cc` control characters (including line breaks) fail with `PLUGIN_LOAD_FAILED`.
-- **`descriptor`**: must match what the artifact's `describe` returns exactly. Outputs may include plain-text UI `label` (1-80) and `description` (<= 400) under the same control-character rule. Processor outputs are allowed only when `kind` is `"processor"`:
+- **`descriptor`**: must match what the artifact's `describe` returns exactly. An optional additive `"recommended_backend"` field (`"cpu"` or `"gpu"`) advises UIs and CLIs on preferred compute hardware; omitting it means unspecified (`"cpu"`). It is advisory only and never causes a host to refuse execution when no GPU is present. Outputs may include plain-text UI `label` (1-80) and `description` (<= 400) under the same control-character rule. Processor outputs are allowed only when `kind` is `"processor"`:
   - `audio`: `{ "name", "kind": "audio", "format": "f32", "sample_rate"?: <integer>, "channels": "source" | "mono", "label"?, "description"? }` (emits 32-bit float planar audio blocks written to a derived 32-bit IEEE float WAV file).
   - `video_matte`: `{ "name", "kind": "video_matte", "format": "luma8", "max_size"?: <integer>, "label"?, "description"? }` (emits full-range `0..=255` grayscale matte frames written to a derived full-range BT.709 MP4 video file).
 
@@ -137,6 +137,12 @@ Every call except `describe` returns a status: `0` (ok), `1` (failed after calli
         { "name": "model/tokenizer.json", "bytes": 2400000 }
       ]
     }
+  },
+  "gpu": {
+    "allowed": true,
+    "preference": "auto",
+    "adapter_class": "discrete",
+    "backend": "vulkan"
   }
 }
 ```
@@ -146,6 +152,29 @@ Every call except `describe` returns a status: `0` (ok), `1` (failed after calli
 - `frame_rate`: `{ "num", "den" }` for timeline video and gridded source video; `null` otherwise.
 - `params`: request parameters forwarded unchecked by the host or browser plugin runner; plugins must validate what they read.
 - `supplied`: sorted map of filled slots (`{}` if none). A `file` slot exposes `<slot>`; a `directory` slot exposes each regular file as `<slot>/<relative path>` (with `/` separators, following symlinks such as Hugging Face `blobs/`, skipping `.`-prefixed names). Plugins should verify expected files/schemas in `begin` and fail with a clear message on mismatch.
+- `gpu` (optional additive object): host GPU policy and probed adapter hints. Missing or `null` (including on older hosts and in wasm) means `{ "allowed": false, "preference": "cpu", "adapter_class": "none", "backend": "none" }`.
+
+| `gpu` field | Type / Values | Meaning |
+| --- | --- | --- |
+| `allowed` | `boolean` | `false` when `--plugin-gpu off`, when only a software adapter is available, or in wasm. |
+| `preference` | `"auto"`, `"gpu"`, `"cpu"` | Host-level preference derived from `--plugin-gpu` (`off` -> `"cpu"`, `auto` -> `"auto"`, `force` -> `"gpu"` when `allowed` is `true`, else `"cpu"`). |
+| `adapter_class` | `"discrete"`, `"apple_unified"`, `"integrated"`, `"mobile"`, `"none"` | Hardware class of the detected host GPU adapter (`"none"` when no hardware adapter is available). |
+| `backend` | `"vulkan"`, `"metal"`, `"dx12"`, `"none"` | Primary hardware graphics API detected on the host (`"none"` when unavailable). |
+
+#### SDK GPU device selection
+
+In `alpha2-plugin-sdk`, native plugins combine optional `params.device` (`"auto"`, `"cpu"`, or `"gpu"`), `context.gpu`, and a `GpuWorkload` tier via `DeviceChoice::resolve(param_device, context.gpu.as_ref(), workload)`:
+
+| `GpuWorkload` | `"auto"` GPU selection (when `allowed` is `true`) |
+| --- | --- |
+| `CpuPreferred` | Always selects `DeviceChoice::Cpu` (unless `params.device` is `"gpu"`). |
+| `CompactVision` | Selects `DeviceChoice::Gpu` when `preference` is `"gpu"`, or under `preference: "auto"` when `adapter_class` is `Discrete` or `AppleUnified`; selects `DeviceChoice::Cpu` on `Integrated`, `Mobile`, or `None`. |
+| `Heavy` | Selects `DeviceChoice::Gpu` on all non-software hardware classes (`Discrete`, `AppleUnified`, `Integrated`, `Mobile`). |
+
+- `params.device == "cpu"` always resolves to `DeviceChoice::Cpu`.
+- `params.device == "gpu"` resolves to `DeviceChoice::Gpu` on native targets when `allowed` is `true`, and returns an error on wasm or when `allowed` is `false`.
+- `None` or `"auto"` always resolves to `DeviceChoice::Cpu` on wasm, when `allowed` is `false`, or when `preference` is `"cpu"`.
+- **CPU fallback requirement**: when `DeviceChoice::Gpu` is chosen under `"auto"` (`params.device` omitted or `"auto"`), plugins must catch GPU runtime or model initialization errors, emit a warning via `host.log` (`log_level::WARN`), and fall back cleanly to CPU execution.
 
 ### Host functions
 
@@ -164,7 +193,7 @@ Every call except `describe` returns a status: `0` (ok), `1` (failed after calli
 
 A dynamic native artifact (`cdylib`) exports one symbol, `alpha2_plugin_v1()`, returning a pointer to a static `Alpha2PluginV1` table (exact types in `alpha2_plugin.h`). Statically linked Rust plugins (`staticlib` umbrella builds, such as iOS) expose `pub fn plugin_table() -> &'static PluginV1` instead and register into `StaticPluginRegistry`. Both `Alpha2PluginV1` and `Alpha2HostV1` begin with `abi` and `size`. Hosts reject tables shorter than expected or containing null pointers with `PLUGIN_LOAD_FAILED`.
 
-- **Lifecycle**: loaders load from their own verified copy. In worker processes, libraries live for one run; in-process, they load once and are never unloaded (`destroy` ends one instance, not the library, so avoid per-run statics and lingering threads).
+- **Lifecycle**: loaders load from their own verified copy. In worker processes with warm pooling enabled (`--plugin-warm-workers on`, default in `alpha2-host`), a library may serve multiple sequential runs with a fresh `create`/`destroy` instance per run ([Security: Plugin isolation](security.md#plugin-isolation)); in-process, libraries load once and are never unloaded. `destroy` ends one instance, not the library, so avoid per-run statics and lingering threads.
 - **Threading and borrowing**: `create(host)` returns an instance or null; `Alpha2HostV1` stays valid until `destroy` and every host function takes `context` first. One instance serves one run on one thread at a time; host functions may only be called during a host callback on that thread. Pixels, samples, context, strings, and `emit` records are borrowed read-only for the call (worker video frames are mapped read-only in shared memory, so writing triggers `PLUGIN_TRAPPED`; pipe fallback buffers cannot trap writes).
 - **`resource(context, name, name_len, &len)`**: returns bytes valid until `destroy`, or null for undeclared names, empty optional slots, or failed reads.
 - **`resource_path(context, name, name_len, &len)`** (appended to `Alpha2HostV1` within `/1`, for runtimes like onnxruntime, whisper.cpp, or llama.cpp):
@@ -247,7 +276,7 @@ Because output channel counts are fixed by the descriptor, variable-count extrac
 
 | Release | Additive `alpha2-plugin/1` additions |
 | --- | --- |
-| `0.11.0` | `kind: "processor"`, `audio` (`f32`) and `video_matte` (`luma8`) outputs, emit record tags `4` (`audio_block`) and `5` (`mask_frame`), `lazy` + `when` on pinned resources, and mobile bundled native execution (`Plugin.load_bundled`, `plugin_table()`, `StaticPluginRegistry`). `PluginV1`, `HostV1`, `alpha2_plugin_v1`, and `alpha2_abi() -> 1` are unchanged. |
+| `0.11.0` | `kind: "processor"`, `audio` (`f32`) and `video_matte` (`luma8`) outputs, emit record tags `4` (`audio_block`) and `5` (`mask_frame`), `lazy` + `when` on pinned resources, optional `descriptor.recommended_backend`, optional `begin` context `gpu` hints, and mobile bundled native execution (`Plugin.load_bundled`, `plugin_table()`, `StaticPluginRegistry`). `PluginV1`, `HostV1`, `alpha2_plugin_v1`, and `alpha2_abi() -> 1` are unchanged. |
 
 ## Errors
 

@@ -69,8 +69,18 @@ Private cache directories (such as `ALPHA2_PLUGIN_CACHE` and its `native/` subdi
 ## Plugin isolation
 
 - **wasm plugins**: cannot open files, open network connections, or read a clock. They see only the run's frames or audio, `params`, manifest-pinned resources, and request-supplied slot files within `--plugin-resource-root`. Memory and tables stay within limits, emitted data is checked against output limits, and each call ends at its deadline. Because a wasm plugin can consume CPU up to its deadlines and return any data within limits, its output is only as trustworthy as the plugin.
-- **Native plugins in a worker process (`--plugin-isolation process`, default)**: run with the host's user rights in a dedicated worker process per run. A crash or hang ends only the worker and its request, not the host. Video frames pass through read-only shared memory containing only those frames, unnamed so other processes cannot open it (on macOS, a random user-private name unlinked before notifying the worker); the host never reads back from that memory. Worker memory is outside the host's own limits (on Linux it stays in the host's cgroup).
+- **Native plugins in a worker process (`--plugin-isolation process`, default)**: run with the host's user rights in a worker process (`alpha2-host plugin-worker`). A crash or hang ends only the worker and its request, not the host. Video frames pass through read-only shared memory containing only those frames, unnamed so other processes cannot open it (on macOS, a random user-private name unlinked before notifying the worker); the host never reads back from that memory. Worker memory is outside the host's own limits (on Linux it stays in the host's cgroup).
 - **Native plugins in-process (`--plugin-isolation in-process`)**: load directly into the host process, sharing memory, loaded libraries, and process lifetime with other requests.
+
+### Warm worker pool
+
+When `--plugin-isolation process` and `--plugin-warm-workers on` (the default in `alpha2-host`) are active, idle worker processes are retained in a bounded `WorkerPool` so subsequent runs reuse the loaded native library and GPU driver state without paying per-run initialization cost. Pooling enforces these isolation invariants:
+
+- **Pool key**: idle workers are keyed by `(artifact_sha256, gpu_policy, call_deadline, worker_command)` and never mix different artifacts, GPU policies, call deadlines, or worker commands.
+- **Per-run state reset**: after a clean run, the host sends `Reset` before parking the worker. `Reset` calls `PluginV1::destroy` on the plugin instance and drops per-run `ResourceReader` state, supplied file records, log budgets, and shared-memory frame mappings; the next run starts with a fresh `create` and `begin`.
+- **Fail-closed disposal**: any `PLUGIN_TRAPPED`, `PLUGIN_LIMIT`, `CANCELLED`, wire error, or `INVALID_EMIT` kills the worker process tree immediately and never returns it to the pool.
+- **Bounded capacity and lifetime**: the pool retains at most 2 idle workers by default with a 60 s idle TTL, evicts the oldest idle worker when full, and drains and terminates all pooled workers on host shutdown or drop (guarded by a kill-on-close job).
+- **Per-run process disposal for multi-tenant isolation**: pass `--max-requests 1` (which automatically sets `--plugin-warm-workers off`) or `--plugin-warm-workers off` to guarantee a fresh worker process per run and immediate disposal when each run ends. Use this when serving mutually untrusted tenants or untrusted native plugins.
 
 ## Runtime effects
 

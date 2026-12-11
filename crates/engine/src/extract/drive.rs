@@ -156,6 +156,9 @@ pub trait Extractor {
     /// # Errors
     /// The extractor's failure, which ends the run.
     fn end(&mut self, out: &mut Emitter) -> Result<(), ExtractorError>;
+
+    /// Discards reusable execution state when the session rejects an emit or final result.
+    fn discard(&mut self) {}
 }
 
 /// Supplies the inputs a session asks for: decoded and presented frames, or audio.
@@ -341,7 +344,10 @@ pub fn drive(
                     Delivery::Audio(block) => extractor.audio(block, &mut out),
                 }
                 .map_err(DriveError::Extractor)?;
-                session.emit(&out.take())?;
+                if let Err(error) = session.emit(&out.take()) {
+                    extractor.discard();
+                    return Err(error.into());
+                }
             }
             Step::PassBoundary { pass, direction } => {
                 extractor
@@ -352,6 +358,15 @@ pub fn drive(
         }
     }
     extractor.end(&mut out).map_err(DriveError::Extractor)?;
-    session.emit(&out.take())?;
-    Ok(session.finish()?)
+    if let Err(error) = session.emit(&out.take()) {
+        extractor.discard();
+        return Err(error.into());
+    }
+    match session.finish() {
+        Ok(sets) => Ok(sets),
+        Err(error) => {
+            extractor.discard();
+            Err(error.into())
+        }
+    }
 }

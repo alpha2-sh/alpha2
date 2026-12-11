@@ -14,6 +14,7 @@ use std::path::PathBuf;
 use alpha2_plugin_abi::records::{Record, mask_format};
 use alpha2_plugin_abi::{status, video_format};
 use alpha2_plugin_sdk::testing::Instance;
+use alpha2_plugin_sdk::{AdapterClass, GpuBackend, GpuHints, GpuPreference};
 use serde_json::{Value, json};
 
 const FRAME_TICKS: i64 = 4_000;
@@ -102,7 +103,17 @@ struct MatteFrame {
 }
 
 fn run(frames: &[Picture], params: &Value, resources: &[&str]) -> Vec<MatteFrame> {
+    run_with_gpu(frames, params, resources, None)
+}
+
+fn run_with_gpu(
+    frames: &[Picture],
+    params: &Value,
+    resources: &[&str],
+    gpu: Option<GpuHints>,
+) -> Vec<MatteFrame> {
     let mut plugin = instance(resources);
+    plugin.set_gpu(gpu);
     let size = frames
         .iter()
         .map(|f| f.width.max(f.height))
@@ -284,4 +295,98 @@ fn repeated_runs_on_identical_sequence_are_deterministic() {
         assert_eq!((a.time, a.width, a.height), (b.time, b.width, b.height));
         assert_eq!(a.luma, b.luma);
     }
+}
+
+fn hardware_gpu_available() -> bool {
+    let contains_software = |value: &str| {
+        let lower = value.to_ascii_lowercase();
+        lower.contains("lvp")
+            || lower.contains("llvmpipe")
+            || lower.contains("lavapipe")
+            || lower.contains("swiftshader")
+            || lower.contains("warp")
+            || lower.contains("basic render")
+    };
+    if std::env::var("ALPHA2_RENDERER").is_ok_and(|value| value.eq_ignore_ascii_case("cpu")) {
+        return false;
+    }
+    for var in ["VK_ICD_FILENAMES", "VK_DRIVER_FILES", "ALPHA2_GPU_ADAPTER"] {
+        if std::env::var(var).is_ok_and(|value| contains_software(&value)) {
+            return false;
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let has_nvidia = std::path::Path::new("/dev/nvidiactl").exists();
+        let has_render_node = std::fs::read_dir("/dev/dri").is_ok_and(|entries| {
+            entries.flatten().any(|entry| {
+                entry
+                    .file_name()
+                    .to_str()
+                    .is_some_and(|name| name.starts_with("renderD"))
+            })
+        });
+        if !has_nvidia && !has_render_node {
+            return false;
+        }
+    }
+    #[cfg(target_os = "windows")]
+    if std::env::var_os("CI").is_some() {
+        return false;
+    }
+    true
+}
+
+#[test]
+fn gpu_matches_cpu_within_tight_luma_tolerance_across_fast_and_balanced() {
+    if !hardware_gpu_available() {
+        return;
+    }
+    let gpu_hints = Some(GpuHints {
+        allowed: true,
+        preference: GpuPreference::Auto,
+        adapter_class: AdapterClass::Discrete,
+        backend: GpuBackend::Vulkan,
+    });
+    for name in ["one-face.jpg", "four-faces.jpg"] {
+        let picture = photo(name);
+        for (quality, resource) in [
+            ("fast", "person_landscape.tflite"),
+            ("balanced", "person_square.tflite"),
+        ] {
+            let cpu = run_with_gpu(
+                std::slice::from_ref(&picture),
+                &json!({ "quality": quality, "device": "cpu" }),
+                &[resource],
+                None,
+            );
+            let gpu = run_with_gpu(
+                std::slice::from_ref(&picture),
+                &json!({ "quality": quality, "device": "gpu" }),
+                &[resource],
+                gpu_hints,
+            );
+            assert_eq!(cpu.len(), 1);
+            assert_eq!(gpu.len(), 1);
+            assert_eq!((cpu[0].width, cpu[0].height), (gpu[0].width, gpu[0].height));
+            let mad = cpu[0]
+                .luma
+                .iter()
+                .zip(&gpu[0].luma)
+                .map(|(&a, &b)| f64::from(a.abs_diff(b)))
+                .sum::<f64>()
+                / cpu[0].luma.len() as f64;
+            assert!(
+                mad < 1.5,
+                "{name} ({quality}): GPU vs CPU mean abs luma diff {mad:.4} >= 1.5"
+            );
+        }
+    }
+    let auto_frames = run_with_gpu(
+        &[photo("one-face.jpg")],
+        &json!({ "quality": "auto", "device": "auto" }),
+        &["person_square.tflite", "person_landscape.tflite"],
+        gpu_hints,
+    );
+    assert_eq!((auto_frames[0].width, auto_frames[0].height), (256, 256));
 }

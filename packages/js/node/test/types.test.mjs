@@ -55,9 +55,12 @@ const fellBack: string | null = capabilities.rendererReason ?? result.rendererRe
 const threads: number | undefined = capabilities.rendererThreads ?? result.rendererThreads;
 const cpuMs: number | undefined = result.performance.cpuRenderMs;
 const cpuBytes: number | undefined = result.performance.cpuImageHighWaterBytes;
+const pluginGpuAllowed: boolean = capabilities.plugins.gpu.allowed;
+const pluginGpuClass: "discrete" | "apple_unified" | "integrated" | "mobile" | "none" = capabilities.plugins.gpu.adapterClass;
+const pluginGpuBackend: "vulkan" | "metal" | "dx12" | "none" = capabilities.plugins.gpu.backend;
 // A counter the declarations do not name is any of the values the host writes, null included.
 const other: number | boolean | string | null | object | undefined = result.performance.renderMs;
-export { samples, fallbacks, reserved, why, renderer, fellBack, threads, cpuMs, cpuBytes, other };
+export { samples, fallbacks, reserved, why, renderer, fellBack, threads, cpuMs, cpuBytes, pluginGpuAllowed, pluginGpuClass, pluginGpuBackend, other };
 `),
     [],
   );

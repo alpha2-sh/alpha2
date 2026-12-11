@@ -8,9 +8,9 @@ use alpha2_engine::extract::{
     ExtractSession, FrameFrom, Need, SuppliedAudio, SuppliedFrame, Supplier, drive,
 };
 use alpha2_engine::{EngineProject, FrameProvider, FrameRenderer};
-use alpha2_first_party_plugins::{MANIFEST_SHA256, Packed, native_allowed, packed};
+use alpha2_first_party_plugins::{MANIFEST_SHA256, Packed, native_allowed, packed, probed_gpu};
 use alpha2_host_media::decode_still;
-use alpha2_host_plugins::{LoadRequest, Policy, load, parse_manifest};
+use alpha2_host_plugins::{GpuPolicy, LoadRequest, Policy, load, parse_manifest};
 use alpha2_media::{CancelToken, SourceId};
 use alpha2_model::{DataSet, DataValues, Project};
 use alpha2_render::{CpuImage, CpuRenderer, CpuSource, RenderSize, SourceView};
@@ -132,12 +132,20 @@ fn faces(policy: &Policy, contours: bool) -> Vec<DataSet> {
     faces_of(policy, contours, Panned::open(FRAMES))
 }
 
-fn faces_of(policy: &Policy, contours: bool, mut footage: Panned) -> Vec<DataSet> {
+fn faces_of(policy: &Policy, contours: bool, footage: Panned) -> Vec<DataSet> {
+    faces_with_params(policy, contours, &json!({ "contours": contours }), footage)
+}
+
+fn faces_with_params(
+    policy: &Policy,
+    contours: bool,
+    params: &serde_json::Value,
+    mut footage: Panned,
+) -> Vec<DataSet> {
     let manifest = parse_manifest(
         &std::fs::read_to_string(packed("faces").join("manifest.json")).expect("manifest"),
     )
     .expect("manifest");
-    let params = json!({ "contours": contours });
     let mut plugin = load(
         LoadRequest {
             manifest: &manifest,
@@ -505,6 +513,52 @@ fn a_mask_path_on_a_found_outline_covers_its_face_and_nothing_while_the_slot_is_
             assert!(
                 Drawn::of(&project, EMPTY_TICK, zoom).is_empty(),
                 "scale {scale}"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_faces_plugin_matches_cpu_on_native_gpu_with_contours() {
+    let gpu = probed_gpu();
+    if !gpu.allowed {
+        return;
+    }
+    let policy = Policy {
+        gpu,
+        gpu_policy: GpuPolicy::Auto,
+        ..native_allowed()
+    };
+    let cpu = faces_with_params(
+        &policy,
+        true,
+        &json!({ "contours": true, "device": "cpu" }),
+        Panned::open(FRAMES),
+    );
+    let gpu_sets = faces_with_params(
+        &policy,
+        true,
+        &json!({ "contours": true, "device": "gpu" }),
+        Panned::open(FRAMES),
+    );
+    assert_eq!(cpu.len(), gpu_sets.len());
+    for (a, b) in cpu.iter().zip(&gpu_sets) {
+        assert_eq!(a.id, b.id);
+        let (t_a, v_a) = samples(a);
+        let (t_b, v_b) = samples(b);
+        assert_eq!(t_a, t_b, "{}", a.id.as_str());
+        assert_eq!(v_a.len(), v_b.len(), "{}", a.id.as_str());
+        let is_presence = a.id.as_str() == "faces-presence";
+        for (index, (x, y)) in v_a.iter().zip(&v_b).enumerate() {
+            let tol = if is_presence && index % PRESENCE_PER_SLOT == 2 {
+                1.0
+            } else {
+                0.01
+            };
+            assert!(
+                (x - y).abs() <= tol,
+                "{} value {index}: cpu {x}, gpu {y} (tol {tol})",
+                a.id.as_str()
             );
         }
     }

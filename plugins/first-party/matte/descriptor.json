@@ -1,6 +1,7 @@
 {
   "id": "alpha2.matte",
   "version": 1,
+  "recommended_backend": "gpu",
   "input": {
     "media": "video",
     "from": ["source", "timeline"],
@@ -60,6 +61,15 @@
         "x-alpha2-step": 0.05,
         "x-alpha2-advanced": true,
         "x-alpha2-order": 5
+      },
+      "device": {
+        "type": "string",
+        "enum": ["auto", "cpu", "gpu"],
+        "default": "auto",
+        "title": "Device",
+        "description": "auto uses a discrete or Apple unified GPU when the host permits one; cpu runs on CPU; gpu requires a host-permitted hardware GPU.",
+        "x-alpha2-advanced": true,
+        "x-alpha2-order": 6
       }
     },
     "additionalProperties": false

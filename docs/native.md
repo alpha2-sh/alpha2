@@ -120,6 +120,15 @@ alpha2-host export --project project.json --asset voice=voice.wav --asset music=
   --no-video --out mix.wav --stem bus:music=music-stem.wav
 ```
 
+### `serve` flags
+
+`alpha2-host serve` accepts soft-limit flags (documented in [Host protocol: Host state](host-protocol.md#host-state)), containment flags (documented in [Security: Network and plugin policy flags](security.md#network-and-plugin-policy-flags)), and the plugin execution flags below:
+
+| Flag | Values | Default | Behavior |
+| --- | --- | --- | --- |
+| `--plugin-gpu` | `auto`, `off`, `force` | `auto` | Controls native plugin GPU hints passed in `begin` context (`context.gpu`). `auto` allows hardware GPUs and lets each plugin pick CPU or GPU by workload and adapter class; `off` denies GPU access (`allowed: false`); `force` sets preference to `"gpu"` when a non-software hardware GPU is available. Software adapters are never offered as hardware GPUs. |
+| `--plugin-warm-workers` | `on`, `off` | `on` (`off` when `--max-requests 1`) | Reuses idle native plugin worker processes across runs under `--plugin-isolation process` via a bounded warm pool to avoid repeated library and GPU initialization overhead. Automatically disabled when `--max-requests 1` is set. See [Security: Warm worker pool](security.md#warm-worker-pool) for keying, reset, fail-closed disposal, and multi-tenant isolation details. |
+
 ### GPU or CPU rendering
 
 `alpha2-host` selects its renderer once (`export` at startup via `--renderer`; `serve` at the first request needing a device via `ALPHA2_RENDERER` or the client `renderer` option):

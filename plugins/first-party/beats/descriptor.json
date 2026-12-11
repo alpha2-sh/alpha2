@@ -1,6 +1,7 @@
 {
   "id": "alpha2.beats",
   "version": 1,
+  "recommended_backend": "cpu",
   "input": {
     "media": "audio",
     "from": ["source", "timeline"],

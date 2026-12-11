@@ -15,6 +15,7 @@ use alpha2_model::{
     DataWord, MadeBy, MediaKind, Project,
 };
 use alpha2_time::{FrameRate, MediaTime, TICKS_PER_SECOND, TimeRange};
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 use std::fmt;
 
@@ -367,6 +368,114 @@ impl Stage {
     }
 }
 
+/// Caller preference for plugin GPU execution.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GpuPreference {
+    /// Let the plugin choose based on host hardware and its own recommendation.
+    #[default]
+    Auto,
+    /// Prefer GPU execution when allowed.
+    Gpu,
+    /// Force CPU execution.
+    Cpu,
+}
+
+/// Hardware class of the host GPU adapter exposed to a plugin run.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AdapterClass {
+    /// Discrete desktop GPU.
+    Discrete,
+    /// Apple Silicon unified-memory GPU.
+    AppleUnified,
+    /// Integrated desktop GPU.
+    Integrated,
+    /// Mobile GPU.
+    Mobile,
+    /// No eligible hardware GPU adapter.
+    #[default]
+    None,
+}
+
+impl From<alpha2_gpu::PluginAdapterClass> for AdapterClass {
+    fn from(value: alpha2_gpu::PluginAdapterClass) -> Self {
+        match value {
+            alpha2_gpu::PluginAdapterClass::Discrete => Self::Discrete,
+            alpha2_gpu::PluginAdapterClass::AppleUnified => Self::AppleUnified,
+            alpha2_gpu::PluginAdapterClass::Integrated => Self::Integrated,
+            alpha2_gpu::PluginAdapterClass::Mobile => Self::Mobile,
+            alpha2_gpu::PluginAdapterClass::None => Self::None,
+        }
+    }
+}
+
+/// Native graphics backend of the host GPU adapter exposed to a plugin run.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GpuBackend {
+    /// Vulkan backend.
+    Vulkan,
+    /// Metal backend.
+    Metal,
+    /// Direct3D 12 backend.
+    Dx12,
+    /// No supported native GPU backend.
+    #[default]
+    None,
+}
+
+impl From<alpha2_gpu::PluginGpuBackend> for GpuBackend {
+    fn from(value: alpha2_gpu::PluginGpuBackend) -> Self {
+        match value {
+            alpha2_gpu::PluginGpuBackend::Vulkan => Self::Vulkan,
+            alpha2_gpu::PluginGpuBackend::Metal => Self::Metal,
+            alpha2_gpu::PluginGpuBackend::Dx12 => Self::Dx12,
+            alpha2_gpu::PluginGpuBackend::None => Self::None,
+        }
+    }
+}
+
+/// Host GPU availability and caller preference passed to a plugin run.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Hash, Serialize, Deserialize)]
+pub struct GpuHints {
+    /// Whether the plugin may initialize GPU execution providers.
+    pub allowed: bool,
+    /// Effective GPU preference for this run.
+    pub preference: GpuPreference,
+    /// Hardware class of the probed adapter.
+    pub adapter_class: AdapterClass,
+    /// Native graphics backend of the probed adapter.
+    pub backend: GpuBackend,
+}
+
+impl GpuHints {
+    /// Hints that disable GPU execution and force CPU.
+    #[must_use]
+    pub const fn disabled() -> Self {
+        Self {
+            allowed: false,
+            preference: GpuPreference::Cpu,
+            adapter_class: AdapterClass::None,
+            backend: GpuBackend::None,
+        }
+    }
+
+    /// Combines a host GPU probe with a caller preference.
+    #[must_use]
+    pub fn from_probe(info: alpha2_gpu::PluginGpuInfo, preference: GpuPreference) -> Self {
+        if !info.allowed {
+            return Self::disabled();
+        }
+        Self {
+            allowed: preference != GpuPreference::Cpu,
+            preference,
+            adapter_class: info.adapter_class.into(),
+            backend: info.backend.into(),
+        }
+    }
+}
+
 /// What the extractor is told when the run begins.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RunContext {
@@ -382,6 +491,8 @@ pub struct RunContext {
     pub audio: Option<(u32, AudioChannels, u32)>,
     /// For timeline frames, their rate; for source frames read on a grid, the grid's rate.
     pub frame_rate: Option<FrameRate>,
+    /// Host GPU hints for native plugin execution, when supplied by the host.
+    pub gpu: Option<GpuHints>,
 }
 
 #[derive(Clone, Debug)]
@@ -805,6 +916,7 @@ impl InputStepper {
             video,
             audio,
             frame_rate,
+            gpu: None,
         }
     }
 

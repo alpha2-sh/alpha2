@@ -1,6 +1,7 @@
 {
   "id": "alpha2.transcribe",
   "version": 1,
+  "recommended_backend": "gpu",
   "input": {
     "media": "audio",
     "from": ["source", "timeline"],

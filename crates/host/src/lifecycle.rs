@@ -75,6 +75,8 @@ impl ServeOptions {
                     | "--plugin-isolation"
                     | "--plugin-resource-root"
                     | "--plugin-private-addresses"
+                    | "--plugin-gpu"
+                    | "--plugin-warm-workers"
             ) {
                 let value = args.next().ok_or_else(|| format!("{flag} needs a value"))?;
                 match flag.as_str() {
@@ -83,6 +85,8 @@ impl ServeOptions {
                     "--plugin-isolation" => plugins.set_isolation(&value)?,
                     "--plugin-resource-root" => plugins.set_resource_root(&value)?,
                     "--plugin-private-addresses" => plugins.set_private_addresses(&value)?,
+                    "--plugin-gpu" => plugins.set_gpu(&value)?,
+                    "--plugin-warm-workers" => plugins.set_warm_workers(&value)?,
                     _ => plugins.set_root(&value)?,
                 }
             } else if flag == "--max-running" {
@@ -96,12 +100,16 @@ impl ServeOptions {
                 rest.push(flag);
             }
         }
+        let limits = SoftLimits::from_args(rest)?;
+        if limits.max_requests == Some(1) {
+            plugins.warm_workers = false;
+        }
         if plugins != crate::plugin_policy::DEFAULT_POLICY {
             // Read once per process; the leak keeps the options `Copy`.
             extract.plugins = Box::leak(Box::new(plugins));
         }
         Ok(Self {
-            limits: SoftLimits::from_args(rest)?,
+            limits,
             max_running,
             extract,
         })
@@ -658,6 +666,51 @@ mod tests {
                 .resource_root,
             ResourceRoot::Dir(std::fs::canonicalize(".").expect("cwd"))
         );
+    }
+
+    #[test]
+    fn the_gpu_and_warm_workers_flags_and_single_request_limit() {
+        use alpha2_host_plugins::GpuPolicy;
+        let policy = |flags: &str| ServeOptions::from_args(args(flags)).map(|o| o.extract.plugins);
+        let default = policy("").expect("default");
+        assert_eq!(default.gpu, GpuPolicy::Auto);
+        assert!(default.warm_workers);
+
+        for (flag, expected) in [
+            ("auto", GpuPolicy::Auto),
+            ("off", GpuPolicy::Off),
+            ("force", GpuPolicy::Force),
+        ] {
+            assert_eq!(
+                policy(&format!("--plugin-gpu {flag}")).expect(flag).gpu,
+                expected
+            );
+        }
+
+        assert!(policy("--plugin-warm-workers on").expect("on").warm_workers);
+        assert!(
+            !policy("--plugin-warm-workers off")
+                .expect("off")
+                .warm_workers
+        );
+
+        assert!(!policy("--max-requests 1").expect("one").warm_workers);
+        assert!(
+            !policy("--max-requests 1 --plugin-warm-workers on")
+                .expect("one with on")
+                .warm_workers
+        );
+        assert!(policy("--max-requests 2").expect("two").warm_workers);
+
+        for refused in [
+            "--plugin-gpu yes",
+            "--plugin-gpu",
+            "--plugin-warm-workers yes",
+            "--plugin-warm-workers true",
+            "--plugin-warm-workers",
+        ] {
+            assert!(policy(refused).is_err(), "{refused}");
+        }
     }
 
     #[test]

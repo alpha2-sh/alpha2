@@ -104,6 +104,21 @@
       ],
       "type": "object"
     },
+    "BackendRecommendation": {
+      "description": "Compute backend a plugin recommends running on.",
+      "oneOf": [
+        {
+          "const": "cpu",
+          "description": "Run on the CPU.",
+          "type": "string"
+        },
+        {
+          "const": "gpu",
+          "description": "Run on the GPU when available.",
+          "type": "string"
+        }
+      ]
+    },
     "DataInterpolation": {
       "description": "How a sampled data set reads between its samples.",
       "oneOf": [
@@ -238,6 +253,17 @@
         "params_schema": {
           "default": {},
           "description": "JSON Schema of the request's `params`, for interfaces and validation by surface helpers."
+        },
+        "recommended_backend": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BackendRecommendation"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Compute backend the plugin recommends, when it has one."
         },
         "version": {
           "description": "The output contract's version.",

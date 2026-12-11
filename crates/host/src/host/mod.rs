@@ -68,9 +68,36 @@ pub struct HostDevice {
     reported_texture_budget: std::sync::Mutex<Option<(u64, u64)>>,
     /// Runtime effects and effect resources, held by the requests that use them.
     pub(crate) registrations: crate::registrations::Registrations,
+    plugin_gpu: std::sync::OnceLock<alpha2_host_plugins::GpuEnvironment>,
+    plugin_worker_pool: alpha2_host_plugins::WorkerPool,
     /// Blocks this device's drop forever when a test asks, as on a device that never goes idle.
     #[cfg(test)]
     _drop_stall: crate::teardown::injected::DropStall,
+}
+
+impl HostDevice {
+    /// Probed host GPU capability summary for native plugins, cached after the first call.
+    pub fn plugin_gpu(&self) -> alpha2_host_plugins::GpuEnvironment {
+        *self.plugin_gpu.get_or_init(|| {
+            let info = pollster::block_on(alpha2_gpu::probe_plugin_gpu(None));
+            alpha2_host_plugins::GpuEnvironment::from_parts(
+                info.allowed,
+                info.adapter_class.into(),
+                info.backend.into(),
+            )
+        })
+    }
+
+    /// Clones the shared pool of idle native plugin workers.
+    #[must_use]
+    pub fn plugin_worker_pool(&self) -> alpha2_host_plugins::WorkerPool {
+        self.plugin_worker_pool.clone()
+    }
+
+    /// Stops and reaps every idle native plugin worker held by this device.
+    pub fn shutdown_plugin_workers(&self) {
+        self.plugin_worker_pool.shutdown();
+    }
 }
 
 /// One request's state over a shared [`HostDevice`], which it dereferences to. Per-export state
@@ -223,6 +250,8 @@ impl Host {
             cache_budgets: std::sync::Mutex::default(),
             reported_texture_budget: std::sync::Mutex::default(),
             registrations: crate::registrations::Registrations::default(),
+            plugin_gpu: std::sync::OnceLock::new(),
+            plugin_worker_pool: alpha2_host_plugins::WorkerPool::new(),
         }))
     }
 
@@ -249,6 +278,8 @@ impl Host {
             cache_budgets: std::sync::Mutex::default(),
             reported_texture_budget: std::sync::Mutex::default(),
             registrations: crate::registrations::Registrations::default(),
+            plugin_gpu: std::sync::OnceLock::new(),
+            plugin_worker_pool: alpha2_host_plugins::WorkerPool::new(),
         }))
     }
 
@@ -275,6 +306,8 @@ impl Host {
             cache_budgets: std::sync::Mutex::default(),
             reported_texture_budget: std::sync::Mutex::default(),
             registrations: crate::registrations::Registrations::default(),
+            plugin_gpu: std::sync::OnceLock::new(),
+            plugin_worker_pool: alpha2_host_plugins::WorkerPool::new(),
         }))
     }
 
@@ -301,6 +334,8 @@ impl Host {
             cache_budgets: std::sync::Mutex::default(),
             reported_texture_budget: std::sync::Mutex::default(),
             registrations: crate::registrations::Registrations::default(),
+            plugin_gpu: std::sync::OnceLock::new(),
+            plugin_worker_pool: alpha2_host_plugins::WorkerPool::new(),
         }))
     }
 
@@ -331,6 +366,8 @@ impl Host {
             cache_budgets: std::sync::Mutex::default(),
             reported_texture_budget: std::sync::Mutex::default(),
             registrations: crate::registrations::Registrations::default(),
+            plugin_gpu: std::sync::OnceLock::new(),
+            plugin_worker_pool: alpha2_host_plugins::WorkerPool::new(),
         }))
     }
 

@@ -19,7 +19,7 @@ libm = "0.2.16"
 nnnoiseless = { version = "0.5.2", default-features = false }
 rustfft = { version = "6.4.1", default-features = false }
 serde_json.workspace = true
-tract-onnx = { version = "0.23.10", default-features = false }
+tract-onnx = { version = "0.23.11", default-features = false }
 
 [dev-dependencies]
 alpha2-plugin-abi.workspace = true

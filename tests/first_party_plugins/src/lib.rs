@@ -4,10 +4,11 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Mutex, OnceLock, PoisonError};
 
 use alpha2_host_plugins::{
-    Fetch, Fetched, FramePath, Isolation, PluginError, Policy, WorkerCommand, worker,
+    Fetch, Fetched, FramePath, GpuEnvironment, GpuPolicy, Isolation, PluginError, Policy,
+    WorkerCommand, WorkerPool, worker,
 };
 use alpha2_test_support::plugins::Prepacked;
 
@@ -102,6 +103,31 @@ pub fn isolated() -> Policy {
             frames: FramePath::Shared,
         }),
         ..native_allowed()
+    }
+}
+
+/// Probes the host's hardware GPU once per test process for plugin GPU tests.
+#[must_use]
+pub fn probed_gpu() -> GpuEnvironment {
+    static GPU: OnceLock<GpuEnvironment> = OnceLock::new();
+    *GPU.get_or_init(|| {
+        let info = pollster::block_on(alpha2_gpu::probe_plugin_gpu(None));
+        GpuEnvironment::from_parts(info.allowed, info.adapter_class.into(), info.backend.into())
+    })
+}
+
+/// [`isolated`] with warm worker pooling and the given GPU environment and policy.
+///
+/// # Panics
+/// When the test binary's path is unknown.
+#[must_use]
+pub fn isolated_warm(pool: &WorkerPool, gpu: GpuEnvironment, gpu_policy: GpuPolicy) -> Policy {
+    Policy {
+        gpu_policy,
+        gpu,
+        warm_workers: true,
+        worker_pool: Some(pool.clone()),
+        ..isolated()
     }
 }
 

@@ -10,10 +10,13 @@ use alpha2_engine::process::{
     MediaSink, OutputSummary, ProcessRequest, ProcessSession, drive as drive_processor,
 };
 use alpha2_engine::{EngineProject, FrameProvider, FrameRenderer};
-use alpha2_first_party_plugins::{MANIFEST_SHA256, Packed, native_allowed, packed};
+use alpha2_first_party_plugins::{
+    MANIFEST_SHA256, Packed, isolated_warm, native_allowed, packed, probed_gpu,
+};
 use alpha2_host_media::decode_still;
 use alpha2_host_plugins::{
-    Fetch, Fetched, LoadRequest, PluginError, Policy, load_processor, parse_manifest,
+    Fetch, Fetched, GpuPolicy, LoadRequest, PluginError, Policy, WorkerPool, load_processor,
+    parse_manifest,
 };
 use alpha2_media::{CancelToken, SourceId};
 use alpha2_model::Project;
@@ -506,4 +509,47 @@ fn emitted_matte_composites_over_solid_background_with_full_range_accuracy() {
         |x: usize, y: usize| -> u8 { alpha_rgba[(y * matte.width as usize + x) * 4 + 3] };
     assert_eq!(alpha_at(bg_x, bg_y), 0);
     assert_eq!(alpha_at(fg_x, fg_y), 255);
+}
+
+#[test]
+#[ignore = "spawned by isolated_warm() to act as a plugin worker"]
+fn run_as_worker() {
+    alpha2_first_party_plugins::run_as_worker();
+}
+
+#[test]
+fn native_gpu_matches_cpu_and_reuses_warm_worker() {
+    let gpu = probed_gpu();
+    if !gpu.allowed {
+        return;
+    }
+    let pool = WorkerPool::new();
+    let policy = isolated_warm(&pool, gpu, GpuPolicy::Auto);
+    let (_, cpu) = run_matte(&policy, &json!({ "quality": "balanced", "device": "cpu" }));
+    assert_eq!(pool.idle_count(), 1);
+    let (_, gpu_first) = run_matte(&policy, &json!({ "quality": "balanced", "device": "gpu" }));
+    assert_eq!(pool.idle_count(), 1);
+    let (_, gpu_second) = run_matte(&policy, &json!({ "quality": "balanced", "device": "gpu" }));
+    assert_eq!(pool.idle_count(), 1);
+
+    assert_eq!(cpu.len(), gpu_first.len());
+    assert_eq!(gpu_first.len(), gpu_second.len());
+    for (idx, ((c, g1), g2)) in cpu.iter().zip(&gpu_first).zip(&gpu_second).enumerate() {
+        assert_eq!((c.time, c.width, c.height), (g1.time, g1.width, g1.height));
+        let sum_diff: u32 = c
+            .luma
+            .iter()
+            .zip(&g1.luma)
+            .map(|(&a, &b)| u32::from(a.abs_diff(b)))
+            .sum();
+        let pixel_count = u32::try_from(c.luma.len()).expect("pixel count fits u32");
+        let mean_diff = f64::from(sum_diff) / f64::from(pixel_count);
+        assert!(
+            mean_diff < 1.5,
+            "frame {idx}: GPU vs CPU mean luma diff {mean_diff:.3} exceeded 1.5"
+        );
+        assert_eq!(g1.luma, g2.luma, "frame {idx}: warm GPU replay diverged");
+    }
+    pool.shutdown();
+    assert_eq!(pool.idle_count(), 0);
 }

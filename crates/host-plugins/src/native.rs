@@ -122,6 +122,14 @@ impl StaticPluginRegistry {
 /// Libraries this process loaded, by artifact SHA-256.
 static LOADED: Mutex<Option<HashMap<String, &'static libloading::Library>>> = Mutex::new(None);
 
+pub(super) fn is_loaded(sha256: &str) -> bool {
+    LOADED
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .as_ref()
+        .is_some_and(|loaded| loaded.contains_key(sha256))
+}
+
 /// The library of the artifact pinned by `sha256`, loaded from the absolute form of the path
 /// `prepare` gives on the first use in this process. The lock is held across the load, so two runs
 /// never load one artifact twice.

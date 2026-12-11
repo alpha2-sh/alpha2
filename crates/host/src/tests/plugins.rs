@@ -1050,22 +1050,53 @@ fn capabilities_report_what_the_operator_allows_plugins() {
         let answers = run_with_flags(flags, &[("caps", capabilities.to_owned())]);
         answers[0]["result"]["plugins"].clone()
     };
-    assert_eq!(
-        reported(""),
-        json!({ "mode": "wasm", "slots": false, "isolation": "process" })
-    );
+    let assert_gpu_shape = |gpu: &Value| {
+        assert!(gpu["allowed"].is_boolean(), "{gpu}");
+        assert!(
+            matches!(
+                gpu["adapterClass"].as_str(),
+                Some("discrete" | "apple_unified" | "integrated" | "mobile" | "none")
+            ),
+            "{gpu}"
+        );
+        assert!(
+            matches!(
+                gpu["backend"].as_str(),
+                Some("vulkan" | "metal" | "dx12" | "none")
+            ),
+            "{gpu}"
+        );
+    };
+
+    let default = reported("");
+    assert_eq!(default["mode"], "wasm");
+    assert_eq!(default["slots"], false);
+    assert_eq!(default["isolation"], "process");
+    assert_gpu_shape(&default["gpu"]);
+
     let root = scratch_directory("plugin-capabilities");
+    let native = reported(&format!(
+        "--plugins native --plugin-isolation in-process --plugin-resource-root {}",
+        root.display()
+    ));
+    assert_eq!(native["mode"], "native");
+    assert_eq!(native["slots"], true);
+    assert_eq!(native["isolation"], "in-process");
+    assert_eq!(native["gpu"], default["gpu"]);
+
+    let off = reported("--plugins off --plugin-resource-root any");
+    assert_eq!(off["mode"], "off");
+    assert_eq!(off["slots"], false);
+    assert_eq!(off["isolation"], "process");
+    assert_eq!(off["gpu"], default["gpu"]);
+
+    let gpu_off = reported("--plugin-gpu off");
+    assert_eq!(gpu_off["gpu"]["allowed"], false);
     assert_eq!(
-        reported(&format!(
-            "--plugins native --plugin-isolation in-process --plugin-resource-root {}",
-            root.display()
-        )),
-        json!({ "mode": "native", "slots": true, "isolation": "in-process" })
+        gpu_off["gpu"]["adapterClass"],
+        default["gpu"]["adapterClass"]
     );
-    assert_eq!(
-        reported("--plugins off --plugin-resource-root any"),
-        json!({ "mode": "off", "slots": false, "isolation": "process" })
-    );
+    assert_eq!(gpu_off["gpu"]["backend"], default["gpu"]["backend"]);
 }
 
 #[test]
@@ -1529,4 +1560,264 @@ fn process_plugin_matte_box_round_trips_full_range_through_luma_matte_cpu_and_gp
     assert_matte_rgba_samples("gpu", &decode_png_rgba(&still_path));
 
     assert_eq!(serving.finish(), Some(0));
+}
+
+#[test]
+fn warm_workers_extract_and_process_plugin_run_repeatedly_with_on_and_off() {
+    let _gpu = gpu_test_lock();
+    let dir = scratch_directory("plugin-warm-workers-e2e");
+    let extract_root = dir.join("extract-plugin");
+    let (extract_manifest, extract_sha) = plugin_dir(&extract_root, "digest", false, true);
+    let process_root = dir.join("process-plugin");
+    let (process_manifest, process_sha) =
+        plugin_dir_with_kind(&process_root, "audio-gain", "processor", false, true);
+    let input_wav = dir.join("input.wav");
+    write_stereo_test_wav(&input_wav);
+
+    let audio_project = json!({
+        "schema_version": 1,
+        "id": "p",
+        "name": "P",
+        "settings": {
+            "width": 64,
+            "height": 64,
+            "frame_rate": { "num": 30, "den": 1 },
+            "sample_rate": 48_000
+        },
+        "sources": [{ "id": "a", "kind": "audio", "locator": "input.wav", "has_audio": true }],
+        "timeline": { "tracks": [] }
+    });
+
+    for mode in ["on", "off"] {
+        let serve_args = format!(
+            "--plugins native --plugin-root {} --plugin-warm-workers {mode}",
+            dir.display()
+        );
+        let cache = dir.join(format!("cache-{mode}"));
+        let mut serving = ServeChild::start(
+            SERVE_CHILD,
+            &[
+                ("ALPHA2_PLUGIN_CACHE", cache.to_str().expect("utf-8")),
+                ("ALPHA2_TEST_SERVE_ARGS", &serve_args),
+            ],
+        );
+
+        let mut extract_values = Vec::new();
+        for run in 0..2 {
+            let id = format!("extract-{mode}-{run}");
+            serving.write(&extract(
+                &id,
+                "alpha2.test.digest",
+                &extract_manifest,
+                &extract_sha,
+                &json!({ "allow_native": true }),
+                &json!({}),
+            ));
+            let response = answer(&serving, &id);
+            assert_eq!(response["ok"], true, "{mode} run {run}: {response}");
+            extract_values.push(response["result"]["dataSets"][0]["values"].clone());
+        }
+        assert_eq!(extract_values[0], extract_values[1]);
+
+        let mut output_shas = Vec::new();
+        for run in 0..2 {
+            let id = format!("process-{mode}-{run}");
+            let out_wav = dir.join(format!("out-{mode}-{run}.wav"));
+            let request = json!({
+                "protocolVersion": 2,
+                "requestId": id,
+                "operation": "processPlugin",
+                "project": audio_project,
+                "assets": { "a": input_wav },
+                "plugin": {
+                    "manifest": process_manifest,
+                    "sha256": process_sha,
+                    "allow_native": true
+                },
+                "input": {
+                    "from": "source",
+                    "source_id": "a",
+                    "range": { "start": 0, "end": 12_000 }
+                },
+                "params": { "gain": 0.25 },
+                "outputs": { "audio": out_wav }
+            });
+            serving.write(&request.to_string());
+            let (response, _) = answer_with_progress(&serving, &id);
+            assert_eq!(response["ok"], true, "{mode} process run {run}: {response}");
+            output_shas.push(response["result"]["outputs"]["audio"]["sha256"].clone());
+        }
+        assert_eq!(output_shas[0], output_shas[1]);
+        assert_eq!(serving.finish(), Some(0));
+    }
+}
+
+fn test_cpu_host() -> crate::host::Host {
+    crate::host::Host::new_cpu(
+        alpha2_render::CpuRenderer::new(1),
+        std::collections::HashSet::new(),
+        "test".to_owned(),
+    )
+}
+
+fn parse_extract_request(text: &str) -> crate::extract_request::ExtractHostRequest {
+    match crate::protocol::parse_request(text).expect("extract request") {
+        crate::protocol::Request::Extract(request) => *request,
+        _ => panic!("expected extract request"),
+    }
+}
+
+fn parse_process_request(text: &str) -> alpha2_host_protocol::requests::ProcessPluginHostRequest {
+    match crate::protocol::parse_request(text).expect("process request") {
+        crate::protocol::Request::ProcessPlugin(request) => *request,
+        _ => panic!("expected processPlugin request"),
+    }
+}
+
+fn leaked_native_options(warm_workers: bool) -> crate::extract_request::ExtractOptions {
+    use crate::plugin_policy::{PluginIsolation, PluginMode, PluginPolicy, Root};
+    let policy: &'static PluginPolicy = Box::leak(Box::new(PluginPolicy {
+        mode: PluginMode::Native,
+        root: Root::Any,
+        isolation: PluginIsolation::Process,
+        warm_workers,
+        ..PluginPolicy::DEFAULT
+    }));
+    crate::extract_request::ExtractOptions {
+        plugins: policy,
+        ..crate::extract_request::ExtractOptions::DEFAULT
+    }
+}
+
+#[test]
+fn warm_worker_pool_reuses_and_shuts_down_cleanly() {
+    use crate::serve_io::Responder;
+
+    let _gpu = gpu_test_lock();
+    let dir = scratch_directory("plugin-warm-worker-pool");
+    let digest_root = dir.join("digest");
+    let (digest_manifest, digest_sha) = plugin_dir(&digest_root, "digest", false, true);
+    let gain_root = dir.join("audio-gain");
+    let (gain_manifest, gain_sha) =
+        plugin_dir_with_kind(&gain_root, "audio-gain", "processor", false, true);
+    let input_wav = dir.join("input.wav");
+    write_stereo_test_wav(&input_wav);
+
+    let out = Responder::new(Box::new(std::io::sink()));
+    let warm_options = leaked_native_options(true);
+    let mut host = test_cpu_host();
+    assert_eq!(host.plugin_worker_pool().idle_count(), 0);
+
+    for run in 0..2 {
+        let req = parse_extract_request(&extract(
+            &format!("warm-{run}"),
+            "alpha2.test.digest",
+            &digest_manifest,
+            &digest_sha,
+            &json!({ "allow_native": true }),
+            &json!({}),
+        ));
+        let res = crate::extract_request::handle(&mut host, req, &out, warm_options);
+        assert!(res.is_ok(), "warm extract run {run}: {res:?}");
+        assert_eq!(host.plugin_worker_pool().idle_count(), 1);
+    }
+
+    let audio_project = json!({
+        "schema_version": 1,
+        "id": "p",
+        "name": "P",
+        "settings": {
+            "width": 64,
+            "height": 64,
+            "frame_rate": { "num": 30, "den": 1 },
+            "sample_rate": 48_000
+        },
+        "sources": [{ "id": "a", "kind": "audio", "locator": "input.wav", "has_audio": true }],
+        "timeline": { "tracks": [] }
+    });
+    for run in 0..2 {
+        let out_wav = dir.join(format!("pool-out-{run}.wav"));
+        let req = parse_process_request(
+            &json!({
+                "protocolVersion": 2,
+                "requestId": format!("proc-{run}"),
+                "operation": "processPlugin",
+                "project": audio_project,
+                "assets": { "a": input_wav },
+                "plugin": {
+                    "manifest": gain_manifest,
+                    "sha256": gain_sha,
+                    "allow_native": true
+                },
+                "input": {
+                    "from": "source",
+                    "source_id": "a",
+                    "range": { "start": 0, "end": 12_000 }
+                },
+                "params": { "gain": 0.5 },
+                "outputs": { "audio": out_wav }
+            })
+            .to_string(),
+        );
+        let res = crate::process_request::handle(&mut host, req, &out, warm_options);
+        assert!(res.is_ok(), "warm process run {run}: {res:?}");
+        assert_eq!(host.plugin_worker_pool().idle_count(), 2);
+    }
+
+    host.shutdown_plugin_workers();
+    assert_eq!(host.plugin_worker_pool().idle_count(), 0);
+}
+
+#[test]
+fn warm_worker_pool_discards_on_invalid_emit_and_when_disabled() {
+    use crate::serve_io::Responder;
+
+    let _gpu = gpu_test_lock();
+    let dir = scratch_directory("plugin-warm-worker-discard");
+    let digest_root = dir.join("digest");
+    let (digest_manifest, digest_sha) = plugin_dir(&digest_root, "digest", false, true);
+    let scripted_root = dir.join("scripted");
+    let (scripted_manifest, scripted_sha) = plugin_dir(&scripted_root, "scripted", false, true);
+    let out = Responder::new(Box::new(std::io::sink()));
+
+    let mut invalid_host = test_cpu_host();
+    let invalid_req = parse_extract_request(&extract(
+        "invalid-end",
+        "alpha2.test.scripted",
+        &scripted_manifest,
+        &scripted_sha,
+        &json!({ "allow_native": true }),
+        &json!({ "at_end": [{ "output": "levels", "time": 0, "values": [1e30, 0] }] }),
+    ));
+    let invalid_err = crate::extract_request::handle(
+        &mut invalid_host,
+        invalid_req,
+        &out,
+        leaked_native_options(true),
+    )
+    .expect_err("invalid emit at end");
+    assert_eq!(invalid_err.code, "INVALID_EMIT");
+    assert_eq!(invalid_host.plugin_worker_pool().idle_count(), 0);
+    invalid_host.shutdown_plugin_workers();
+
+    let mut cold_host = test_cpu_host();
+    let cold_req = parse_extract_request(&extract(
+        "cold",
+        "alpha2.test.digest",
+        &digest_manifest,
+        &digest_sha,
+        &json!({ "allow_native": true }),
+        &json!({}),
+    ));
+    assert!(
+        crate::extract_request::handle(
+            &mut cold_host,
+            cold_req,
+            &out,
+            leaked_native_options(false)
+        )
+        .is_ok()
+    );
+    assert_eq!(cold_host.plugin_worker_pool().idle_count(), 0);
+    cold_host.shutdown_plugin_workers();
 }

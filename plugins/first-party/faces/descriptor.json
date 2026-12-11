@@ -1,6 +1,7 @@
 {
   "id": "alpha2.faces",
   "version": 1,
+  "recommended_backend": "gpu",
   "input": {
     "media": "video",
     "from": ["source", "timeline"],
@@ -47,6 +48,15 @@
         "description": "Also trace each face's outline, 36 points from the brow around the jaw. Slower: a second model runs on every face found.",
         "default": false,
         "x-alpha2-order": 4
+      },
+      "device": {
+        "type": "string",
+        "enum": ["auto", "cpu", "gpu"],
+        "default": "auto",
+        "title": "Device",
+        "description": "auto uses a discrete or Apple unified GPU when the host permits one; cpu runs on CPU; gpu requires a host-permitted hardware GPU.",
+        "x-alpha2-advanced": true,
+        "x-alpha2-order": 5
       }
     },
     "additionalProperties": false

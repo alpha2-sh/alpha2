@@ -14,6 +14,7 @@ use std::path::PathBuf;
 use alpha2_plugin_abi::records::Record;
 use alpha2_plugin_abi::status;
 use alpha2_plugin_sdk::testing::Instance;
+use alpha2_plugin_sdk::{AdapterClass, GpuBackend, GpuHints, GpuPreference};
 use serde_json::{Value, json};
 
 const SLOTS: usize = 8;
@@ -230,7 +231,17 @@ fn decode_records(records: Vec<Record>) -> RunOutput {
 }
 
 fn run_single_pass(resources: &[&str], frames: &[Picture], params: &Value) -> RunOutput {
+    run_single_pass_with_gpu(resources, frames, params, None)
+}
+
+fn run_single_pass_with_gpu(
+    resources: &[&str],
+    frames: &[Picture],
+    params: &Value,
+    gpu: Option<GpuHints>,
+) -> RunOutput {
     let mut plugin = instance_with(resources);
+    plugin.set_gpu(gpu);
     let size = frames
         .iter()
         .map(|f| f.width.max(f.height))
@@ -633,4 +644,117 @@ fn detect_mode_holds_nearest_center_and_clears_class_id_when_absent() {
         assert_eq!(slot.class_id, None);
         assert_eq!(slot.center, held_center);
     }
+}
+
+fn hardware_gpu_available() -> bool {
+    let contains_software = |value: &str| {
+        let lower = value.to_ascii_lowercase();
+        lower.contains("lvp")
+            || lower.contains("llvmpipe")
+            || lower.contains("lavapipe")
+            || lower.contains("swiftshader")
+            || lower.contains("warp")
+            || lower.contains("basic render")
+    };
+    if std::env::var("ALPHA2_RENDERER").is_ok_and(|value| value.eq_ignore_ascii_case("cpu")) {
+        return false;
+    }
+    for var in ["VK_ICD_FILENAMES", "VK_DRIVER_FILES", "ALPHA2_GPU_ADAPTER"] {
+        if std::env::var(var).is_ok_and(|value| contains_software(&value)) {
+            return false;
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let has_nvidia = std::path::Path::new("/dev/nvidiactl").exists();
+        let has_render_node = std::fs::read_dir("/dev/dri").is_ok_and(|entries| {
+            entries.flatten().any(|entry| {
+                entry
+                    .file_name()
+                    .to_str()
+                    .is_some_and(|name| name.starts_with("renderD"))
+            })
+        });
+        if !has_nvidia && !has_render_node {
+            return false;
+        }
+    }
+    #[cfg(target_os = "windows")]
+    if std::env::var_os("CI").is_some() {
+        return false;
+    }
+    true
+}
+
+#[test]
+fn detect_mode_gpu_matches_cpu_within_tight_tolerance() {
+    if !hardware_gpu_available() {
+        return;
+    }
+    let gpu_hints = Some(GpuHints {
+        allowed: true,
+        preference: GpuPreference::Auto,
+        adapter_class: AdapterClass::Discrete,
+        backend: GpuBackend::Vulkan,
+    });
+    for name in ["one-face.jpg", "four-faces.jpg"] {
+        let picture = photo(name);
+        let cpu = run_single_pass_with_gpu(
+            &["detector.onnx"],
+            std::slice::from_ref(&picture),
+            &json!({ "mode": "detect", "device": "cpu" }),
+            None,
+        );
+        let gpu = run_single_pass_with_gpu(
+            &["detector.onnx"],
+            std::slice::from_ref(&picture),
+            &json!({ "mode": "detect", "device": "gpu" }),
+            gpu_hints,
+        );
+        assert_eq!(cpu.timeline.len(), 1);
+        assert_eq!(gpu.timeline.len(), 1);
+        let cpu_slots = &cpu.timeline[0].1;
+        let gpu_slots = &gpu.timeline[0].1;
+        let cpu_active = cpu_slots.iter().filter(|s| s.present > 0.5).count();
+        let gpu_active = gpu_slots.iter().filter(|s| s.present > 0.5).count();
+        assert_eq!(cpu_active, gpu_active, "{name}");
+        assert!(cpu_active >= 1, "{name}");
+        for (slot_idx, (c, g)) in cpu_slots.iter().zip(gpu_slots).enumerate() {
+            assert_eq!(c.present, g.present, "{name} slot {slot_idx}");
+            assert_eq!(c.class_id, g.class_id, "{name} slot {slot_idx}");
+            if c.present < 0.5 {
+                continue;
+            }
+            assert!(
+                (c.score - g.score).abs() <= 0.01,
+                "{name} slot {slot_idx}: score {} vs {}",
+                c.score,
+                g.score
+            );
+            for axis in 0..2 {
+                assert!(
+                    (c.center[axis] - g.center[axis]).abs() <= 0.005,
+                    "{name} slot {slot_idx}: center {:?} vs {:?}",
+                    c.center,
+                    g.center
+                );
+                assert!(
+                    (c.size[axis] - g.size[axis]).abs() <= 0.005,
+                    "{name} slot {slot_idx}: size {:?} vs {:?}",
+                    c.size,
+                    g.size
+                );
+            }
+        }
+        let cpu_labels: Vec<_> = cpu.appearances.iter().map(|a| &a.label).collect();
+        let gpu_labels: Vec<_> = gpu.appearances.iter().map(|a| &a.label).collect();
+        assert_eq!(cpu_labels, gpu_labels, "{name}");
+    }
+    let auto_out = run_single_pass_with_gpu(
+        &["detector.onnx"],
+        &[photo("one-face.jpg")],
+        &json!({ "mode": "detect", "device": "auto" }),
+        gpu_hints,
+    );
+    assert_eq!(auto_out.timeline[0].1[0].present, 1.0);
 }

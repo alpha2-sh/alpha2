@@ -1,8 +1,11 @@
 //! `YuNet` on a 640x640 letterbox of the delivered frame: boxes and five landmarks.
 
+use alpha2_plugin_sdk::Host;
 use tract_onnx::prelude::*;
+use tract_onnx::tract_core::runtime::Runnable;
 
 use crate::mesh::Outline;
+use crate::{ModelDevice, prepare_runnable};
 
 /// `YuNet` 2023mar's fixed input side, in pixels.
 pub const SIDE: usize = 640;
@@ -38,16 +41,17 @@ impl Detection {
 }
 
 pub struct Detector {
-    model: std::sync::Arc<TypedRunnableModel>,
+    model: Box<dyn Runnable>,
 }
 
 impl Detector {
-    pub fn load(bytes: &[u8]) -> TractResult<Self> {
+    pub fn load(bytes: &[u8], device: ModelDevice, host: Option<&Host>) -> TractResult<Self> {
         let model = tract_onnx::onnx()
             .model_for_read(&mut &*bytes)?
             .with_input_fact(0, f32::fact([1, 3, SIDE, SIDE]).into())?
-            .into_optimized()?
-            .into_runnable()?;
+            .into_typed()?
+            .into_decluttered()?;
+        let model = prepare_runnable(model, device, host, "alpha2.faces (detector.onnx)")?;
         Ok(Self { model })
     }
 

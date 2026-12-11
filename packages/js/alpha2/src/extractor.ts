@@ -44,6 +44,9 @@ export interface VideoMatteOutputSpec {
   readonly description?: string;
 }
 
+/** Compute backend a plugin recommends running on. */
+export type BackendRecommendation = "cpu" | "gpu";
+
 /** One output a plugin declares. */
 export type OutputSpec =
   DataOutputSpec | AudioOutputSpec | VideoMatteOutputSpec;
@@ -75,6 +78,8 @@ export interface PluginDescriptor {
    */
   readonly params_schema?: unknown;
   readonly outputs: readonly OutputSpec[];
+  /** Compute backend the plugin recommends, when it has one. */
+  readonly recommended_backend?: BackendRecommendation;
 }
 
 /** What an extractor reads and emits; the same object `describe()` returns on every surface. */
