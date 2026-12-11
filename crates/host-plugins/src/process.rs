@@ -766,7 +766,7 @@ impl ProcessTransport {
 
     fn read_hello(&mut self) -> Result<(), PluginError> {
         let failed = |why: String| PluginError::new(codes::LOAD_FAILED, why);
-        self.arm();
+        self.arm(self.deadline);
         let hello = self.worker.as_mut().map_or_else(
             || Err(WireError::Closed { clean: true }),
             |worker| {
@@ -799,7 +799,7 @@ impl ProcessTransport {
                 )))
             }
             Ok(_) => Err(self.violation("a first frame that is not hello")),
-            Err(error) => Err(self.ended(&error)),
+            Err(error) => Err(self.ended(&error, self.deadline)),
         }
     }
 
@@ -841,9 +841,9 @@ impl ProcessTransport {
         outcome
     }
 
-    fn arm(&self) {
+    fn arm(&self, deadline: Duration) {
         if let Some(worker) = &self.worker {
-            let ends = Instant::now().checked_add(self.deadline);
+            let ends = Instant::now().checked_add(deadline);
             worker.shared.lock().ends = ends;
             worker.shared.wake.notify_all();
         }
@@ -866,7 +866,7 @@ impl ProcessTransport {
     }
 
     /// Why the worker's pipe failed: a cancel, the deadline, a broken frame or the worker's end.
-    fn ended(&mut self, error: &WireError) -> PluginError {
+    fn ended(&mut self, error: &WireError, deadline: Duration) -> PluginError {
         if matches!(error, WireError::Oversized(_) | WireError::Malformed(_)) {
             return self.violation(&error.to_string());
         }
@@ -886,10 +886,7 @@ impl ProcessTransport {
             Some(Killed::Cancelled) => PluginError::new(CANCELLED, "the extraction was cancelled"),
             Some(Killed::Deadline) => PluginError::new(
                 codes::LIMIT,
-                format!(
-                    "a plugin call ran longer than {} ms",
-                    self.deadline.as_millis()
-                ),
+                format!("a plugin call ran longer than {} ms", deadline.as_millis()),
             ),
             Some(Killed::Wire) => self
                 .broken
@@ -930,7 +927,16 @@ impl ProcessTransport {
 
     /// Sends a request and reads the worker's frames until the reply that ends it.
     fn request(&mut self, tag: u8, parts: &[&[u8]]) -> Result<ChildMessage, PluginError> {
-        self.exchange(tag, parts, None)
+        self.exchange(tag, parts, None, self.deadline)
+    }
+
+    fn request_with_deadline(
+        &mut self,
+        tag: u8,
+        parts: &[&[u8]],
+        deadline: Duration,
+    ) -> Result<ChildMessage, PluginError> {
+        self.exchange(tag, parts, None, deadline)
     }
 
     fn exchange(
@@ -938,6 +944,7 @@ impl ProcessTransport {
         tag: u8,
         parts: &[&[u8]],
         region: Option<&alpha2_os::SharedRegion>,
+        deadline: Duration,
     ) -> Result<ChildMessage, PluginError> {
         if let Some(broken) = &self.broken {
             return Err(broken.clone());
@@ -950,7 +957,7 @@ impl ProcessTransport {
         };
         self.collected = Collected::default();
         let mut latched: Option<PluginError> = None;
-        self.arm();
+        self.arm(deadline);
         let written = match self
             .worker
             .as_mut()
@@ -1002,7 +1009,7 @@ impl ProcessTransport {
             }
             Ok(reply) if latched.is_none() => Ok(reply),
             Ok(_) => Err(self.violation("a resource failure outside a call")),
-            Err(error) => Err(self.ended(&error)),
+            Err(error) => Err(self.ended(&error, deadline)),
         }
     }
 
@@ -1126,7 +1133,7 @@ impl ProcessTransport {
         let parts: [&[u8]; 2] = [&length, &handle];
         #[cfg(not(windows))]
         let parts: [&[u8]; 1] = [&length];
-        match self.exchange(host::REGION, &parts, Some(&region))? {
+        match self.exchange(host::REGION, &parts, Some(&region), self.deadline)? {
             ChildMessage::RegionMapped { .. } => Ok(Ok(region)),
             ChildMessage::RegionFailed { failure, .. } => Ok(Err(format!(
                 "the worker cannot map the memory: {}",
@@ -1192,7 +1199,7 @@ impl ProcessTransport {
             FramePath::Pipe => Frames::Pipe,
         };
         self.placed = None;
-        let reset = self.request(host::RESET, &[]);
+        let reset = self.request_with_deadline(host::RESET, &[], SHUTDOWN_GRACE);
         if matches!(reset, Ok(ChildMessage::ResetOk { .. }))
             && self.collected.refusal.is_none()
             && self.collected.records.is_empty()

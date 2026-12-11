@@ -1821,3 +1821,178 @@ fn warm_worker_pool_discards_on_invalid_emit_and_when_disabled() {
     assert_eq!(cold_host.plugin_worker_pool().idle_count(), 0);
     cold_host.shutdown_plugin_workers();
 }
+
+#[cfg(unix)]
+fn process_alive(pid: &str) -> bool {
+    std::process::Command::new("kill")
+        .args(["-0", pid])
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
+#[cfg(windows)]
+fn process_alive(pid: &str) -> bool {
+    std::process::Command::new("tasklist")
+        .args(["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"])
+        .output()
+        .is_ok_and(|output| {
+            let text = String::from_utf8_lossy(&output.stdout);
+            text.contains(&format!(",\"{pid}\","))
+        })
+}
+
+fn process_gone_within(pid: &str, wait: Duration) -> bool {
+    let started = Instant::now();
+    while started.elapsed() < wait {
+        if !process_alive(pid) {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    false
+}
+
+#[test]
+fn warm_worker_with_blocking_destroy_delivers_result_and_host_keeps_serving() {
+    let _gpu = gpu_test_lock();
+    let dir = scratch_directory("plugin-warm-destroy-hang");
+    let (manifest, sha256) = plugin_dir(&dir, "scripted", false, true);
+    let report = dir.join("worker-report.txt");
+    let serve_args = format!(
+        "--plugins native --plugin-root {} --plugin-call-timeout 20000 --plugin-warm-workers on",
+        dir.display()
+    );
+    let mut serving = ServeChild::start(
+        SERVE_CHILD,
+        &[
+            ("ALPHA2_TEST_REQUEST_STALL_MS", "6000"),
+            ("ALPHA2_TEST_SERVE_ARGS", &serve_args),
+        ],
+    );
+
+    let started = Instant::now();
+    serving.write(&scripted_native(
+        "blocking-destroy",
+        &manifest,
+        &sha256,
+        &json!({
+            "report": report,
+            "sleep_at_destroy": true,
+            "at_end": [{ "output": "levels", "time": 0, "values": [3, 4] }],
+        }),
+    ));
+    let response = answer(&serving, "blocking-destroy");
+    let elapsed = started.elapsed();
+    assert_eq!(response["ok"], true, "{response}");
+    assert_eq!(response["hostState"], "ready", "{response}");
+    let levels = response["result"]["dataSets"]
+        .as_array()
+        .expect("dataSets")
+        .iter()
+        .find(|set| set["id"] == "levels")
+        .expect("levels dataSet");
+    assert_eq!(levels["values"], json!([3.0, 4.0]), "{response}");
+    assert!(
+        elapsed < Duration::from_secs(6),
+        "request took {elapsed:?}, past grace"
+    );
+
+    let worker_pid = std::fs::read_to_string(&report)
+        .expect("worker report")
+        .lines()
+        .next()
+        .expect("worker pid")
+        .trim()
+        .to_owned();
+    assert!(
+        process_gone_within(&worker_pid, Duration::from_secs(5)),
+        "worker {worker_pid} should exit after reset grace"
+    );
+
+    serving.write(&scripted_native(
+        "after-blocking-destroy",
+        &manifest,
+        &sha256,
+        &json!({ "at_end": [{ "output": "levels", "time": 0, "values": [5, 6] }] }),
+    ));
+    let follow_up = answer(&serving, "after-blocking-destroy");
+    assert_eq!(follow_up["ok"], true, "{follow_up}");
+    assert_eq!(follow_up["hostState"], "ready", "{follow_up}");
+    assert_eq!(serving.finish(), Some(0));
+}
+
+#[test]
+fn idle_pooled_worker_exits_when_host_retires_at_once() {
+    let _gpu = gpu_test_lock();
+    let dir = scratch_directory("plugin-warm-retire-exit");
+    let (manifest, sha256) = plugin_dir(&dir, "scripted", false, true);
+    let report = dir.join("worker-report.txt");
+    let serve_args = format!(
+        "--plugins native --plugin-root {} --plugin-warm-workers on",
+        dir.display()
+    );
+    let mut serving = ServeChild::start(
+        SERVE_CHILD,
+        &[
+            ("ALPHA2_TEST_REQUEST_STALL_MS", "1000"),
+            ("ALPHA2_TEST_REQUEST_STALL_AT", "encoder open"),
+            ("ALPHA2_TEST_TERMINATION_GRACE_MS", "1000"),
+            ("ALPHA2_TEST_SERVE_ARGS", &serve_args),
+        ],
+    );
+
+    serving.write(&scripted_native(
+        "warm-park",
+        &manifest,
+        &sha256,
+        &json!({
+            "report": report,
+            "at_end": [{ "output": "levels", "time": 0, "values": [1, 2] }],
+        }),
+    ));
+    let parked = answer(&serving, "warm-park");
+    assert_eq!(parked["ok"], true, "{parked}");
+    let worker_pid = std::fs::read_to_string(&report)
+        .expect("worker report")
+        .lines()
+        .next()
+        .expect("worker pid")
+        .trim()
+        .to_owned();
+    assert!(
+        process_alive(&worker_pid),
+        "pooled worker {worker_pid} should be alive while parked"
+    );
+
+    let tone_path = dir.join("tone.wav");
+    let samples = vec![0.0_f32; 48_000];
+    write_float_wav(&tone_path, 48_000, &samples);
+    let end = alpha2_time::TICKS_PER_SECOND;
+    let export_req = json!({
+        "protocolVersion": 2,
+        "operation": "export",
+        "requestId": "stall-export",
+        "project": image_and_tone_project(end, 48_000),
+        "assets": {
+            "image": Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../tests/corpus/cross_topology_parity.png"),
+            "tone": tone_path,
+        },
+        "startTicks": 0,
+        "endTicks": end,
+        "frameRate": { "num": 30, "den": 1 },
+        "videoCodec": "mpeg4-part2",
+        "output": dir.join("out.mp4"),
+    });
+    serving.write(&export_req.to_string());
+    let stalled = answer(&serving, "stall-export");
+    assert_eq!(stalled["error"]["code"], "ENCODE_STALLED", "{stalled}");
+    assert_eq!(stalled["hostState"], "draining", "{stalled}");
+    assert_eq!(serving.finish(), Some(1));
+
+    assert!(
+        process_gone_within(&worker_pid, Duration::from_secs(5)),
+        "pooled worker {worker_pid} survived immediate retire exit"
+    );
+}
