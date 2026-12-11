@@ -457,3 +457,483 @@ fn the_track_plugin_over_a_minute_of_a_moving_picture_gives_the_desktop_data() {
     };
     check("track", &sets, TRACK);
 }
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+mod derived_media_fixture_tests {
+    use std::sync::Mutex;
+    use std::time::Duration;
+
+    use alpha2_container::{ContainerReader, Mp4Reader, TrackKind};
+    use alpha2_host_media::probe::sha256;
+    use alpha2_media::CancelToken;
+
+    use super::*;
+    use crate::platform::{ExportJob, Platform};
+    use crate::process::tests::{RecordingState, RecordingVideoEncoders};
+    use crate::process::{MATTE_COLOR, ProcessHandle, ProcessProgress, ProcessProgressEvent};
+    use crate::{Alpha2Error, ExportOutcome, ProcessRequest, ProgressFailure};
+
+    fn fixture_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "alpha2-mobile-fixture-{name}-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("dir");
+        dir
+    }
+
+    fn settled_process(handle: Arc<ProcessHandle>, seconds: u64) -> Result<String, Alpha2Error> {
+        let (done, wait) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = done.send(pollster::block_on(handle.outcome()));
+        });
+        wait.recv_timeout(Duration::from_secs(seconds))
+            .expect("the process settled in time")
+    }
+
+    fn read_float_wav(path: &Path) -> (u16, u16, u32, Vec<f32>) {
+        let bytes = std::fs::read(path).expect("wav");
+        assert!(bytes.len() >= 44);
+        assert_eq!(&bytes[0..4], b"RIFF");
+        assert_eq!(&bytes[8..12], b"WAVE");
+        let format_tag = u16::from_le_bytes(bytes[20..22].try_into().unwrap());
+        let channels = u16::from_le_bytes(bytes[22..24].try_into().unwrap());
+        let rate = u32::from_le_bytes(bytes[24..28].try_into().unwrap());
+        let data_bytes = u32::from_le_bytes(bytes[40..44].try_into().unwrap()) as usize;
+        assert_eq!(bytes.len(), 44 + data_bytes);
+        let samples = bytes[44..]
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|&chunk| f32::from_le_bytes(chunk))
+            .collect();
+        (format_tag, channels, rate, samples)
+    }
+
+    #[derive(Default)]
+    struct RecordingProgress {
+        events: Mutex<Vec<ProcessProgressEvent>>,
+        fail_after: Option<usize>,
+    }
+
+    impl ProcessProgress for RecordingProgress {
+        fn on_progress(&self, event: ProcessProgressEvent) -> Result<(), ProgressFailure> {
+            let mut events = self
+                .events
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            events.push(event);
+            if self.fail_after.is_some_and(|limit| events.len() >= limit) {
+                return Err(ProgressFailure::Failed {
+                    reason: "listener aborted".into(),
+                });
+            }
+            Ok(())
+        }
+    }
+
+    struct MockVideoEncoderPlatform {
+        encoders: Arc<RecordingVideoEncoders>,
+    }
+
+    impl Platform for MockVideoEncoderPlatform {
+        fn media_capabilities(&self) -> Value {
+            json!({ "containers": ["mp4"], "videoEncoders": ["h264"], "audioEncoders": [] })
+        }
+
+        fn open_check(&self, _path: &Path) -> Result<Option<String>, String> {
+            Ok(None)
+        }
+
+        fn export(&self, _job: ExportJob) -> Result<ExportOutcome, Alpha2Error> {
+            Err(Alpha2Error::Unsupported {
+                reason: "mock platform".into(),
+            })
+        }
+
+        fn video_encoders(&self) -> Option<Arc<dyn alpha2_host_media::encode::VideoEncoders>> {
+            Some(Arc::clone(&self.encoders) as Arc<dyn alpha2_host_media::encode::VideoEncoders>)
+        }
+    }
+
+    fn copy_dir(src: &Path, dst: &Path) {
+        std::fs::create_dir_all(dst).expect("mkdir");
+        for entry in std::fs::read_dir(src).expect("read_dir") {
+            let entry = entry.expect("entry");
+            let from = entry.path();
+            let to = dst.join(entry.file_name());
+            if from.is_dir() {
+                copy_dir(&from, &to);
+            } else {
+                std::fs::copy(&from, &to).expect("copy");
+            }
+        }
+    }
+
+    #[test]
+    fn lazy_mode_bundled_fetches_only_matched_lazy_resource() {
+        let dir = fixture_dir("lazy-mode");
+        let pack_dir = dir.join("pack");
+        let (packed_manifest, sha256) = alpha2_test_support::extract::pack_plugin(
+            &tests_dir().join(".."),
+            &pack_dir,
+            "plugins/fixtures/lazy-mode",
+        );
+        let bundle_dir = dir.join("bundle");
+        copy_dir(packed_manifest.parent().expect("pack parent"), &bundle_dir);
+        let manifest = bundle_dir.join("manifest.json");
+        let first_resource = bundle_dir.join("resources/mode_a.bin");
+        let second_resource = bundle_dir.join("resources/mode_b.bin");
+        let first_bytes = std::fs::read(&first_resource).expect("mode_a");
+        let second_bytes = std::fs::read(&second_resource).expect("mode_b");
+        std::fs::remove_file(&second_resource).expect("remove mode_b");
+
+        let plugin_wasm = Plugin::load(
+            manifest.to_string_lossy().into_owned(),
+            sha256.clone(),
+            HashMap::new(),
+        )
+        .expect("Plugin::load succeeds without unmatched lazy resource");
+        let plugin_bundled = Plugin::load_bundled(
+            manifest.to_string_lossy().into_owned(),
+            sha256,
+            None,
+            HashMap::new(),
+        )
+        .expect("Plugin::load_bundled succeeds without unmatched lazy resource");
+        assert_eq!(plugin_wasm.kind(), "extractor");
+        assert_eq!(plugin_bundled.kind(), "extractor");
+
+        let proj = project(
+            json!([fill("blue", [0.1, 0.2, 0.8])]),
+            json!([{ "id": "t", "kind": "video", "name": "V",
+                     "clips": [clip("c", "blue", (0.0, 0.2))] }]),
+        );
+        let engine = Alpha2::new(EngineConfig {
+            renderer: RendererMode::Cpu,
+            ..EngineConfig::default()
+        });
+        let run_mode = |plugin: Arc<Plugin>, params: Value| {
+            let req = request(
+                "alpha2.test.lazy_mode",
+                json!({
+                    "from": "timeline",
+                    "range": { "start": 0, "end": 8000 },
+                    "frame_rate": { "num": 30, "den": 1 },
+                    "size": 32,
+                }),
+                json!({ "selected": "selected" }),
+                params,
+            );
+            let handle = Arc::clone(&engine)
+                .extract_plugin(
+                    ExtractRequest {
+                        project_json: proj.to_string(),
+                        request_json: req.to_string(),
+                        assets: HashMap::new(),
+                        made_from_json: None,
+                        effects_json: None,
+                        effect_assets: HashMap::new(),
+                    },
+                    plugin,
+                )
+                .expect("started");
+            settled(handle, 120)
+        };
+
+        let sets_a: Value = serde_json::from_str(
+            &run_mode(Arc::clone(&plugin_wasm), json!({ "mode": "a" })).expect("mode a"),
+        )
+        .expect("json");
+        assert_eq!(sets_a[0]["words"][0]["text"], "a:lazy-mode-payload-a");
+
+        let sets_default: Value = serde_json::from_str(
+            &run_mode(Arc::clone(&plugin_bundled), json!({})).expect("default mode"),
+        )
+        .expect("json");
+        assert_eq!(sets_default[0]["words"][0]["text"], "a:lazy-mode-payload-a");
+
+        let missing_b = run_mode(Arc::clone(&plugin_wasm), json!({ "mode": "b" }))
+            .expect_err("missing mode_b must fail when mode b requested");
+        assert_eq!(missing_b.code(), alpha2_host_plugins::codes::FETCH_FAILED);
+
+        std::fs::write(&second_resource, &second_bytes).expect("restore mode_b");
+        std::fs::remove_file(&first_resource).expect("remove mode_a");
+        let sets_b: Value = serde_json::from_str(
+            &run_mode(plugin_bundled, json!({ "mode": "b" })).expect("mode b"),
+        )
+        .expect("json");
+        assert_eq!(sets_b[0]["words"][0]["text"], "b:lazy-mode-payload-b");
+
+        let _ = std::fs::write(&first_resource, &first_bytes);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn audio_gain_request(proj: &Value, input_wav: &Path, output_wav: &Path) -> ProcessRequest {
+        ProcessRequest {
+            project_json: proj.to_string(),
+            request_json: json!({
+                "input": {
+                    "from": "timeline",
+                    "range": { "start": 0, "end": 12_000 },
+                },
+                "params": { "gain": 0.5 },
+            })
+            .to_string(),
+            assets: HashMap::from([("a".to_owned(), input_wav.to_string_lossy().into_owned())]),
+            outputs: HashMap::from([(
+                "audio".to_owned(),
+                output_wav.to_string_lossy().into_owned(),
+            )]),
+            made_from_json: None,
+            effects_json: None,
+            effect_assets: HashMap::new(),
+        }
+    }
+
+    fn verify_audio_gain_output(result: &Value, output_wav: &Path, manifest_sha: &str) {
+        let audio = &result["outputs"]["audio"];
+        assert_eq!(audio["kind"], "audio");
+        assert_eq!(audio["sampleRate"], AUDIO_RATE);
+        let channels = u16::try_from(audio["channels"].as_u64().expect("channels")).expect("u16");
+        let frames = audio["frames"].as_u64().expect("frames");
+        assert_eq!(frames, 4_800);
+        let bytes = audio["bytes"].as_u64().expect("bytes");
+        assert_eq!(bytes, 44 + frames * u64::from(channels) * 4);
+        assert_eq!(
+            audio["sha256"].as_str(),
+            Some(
+                sha256(output_wav, &CancelToken::default())
+                    .expect("sha")
+                    .as_str()
+            )
+        );
+        assert_eq!(result["madeBy"]["processor"], "alpha2.test.audio_gain");
+        assert_eq!(result["madeBy"]["plugin"]["manifestSha256"], manifest_sha);
+        assert_eq!(
+            result["madeBy"]["plugin"]["artifactSha256"]
+                .as_str()
+                .map(str::len),
+            Some(64)
+        );
+
+        let (tag, wav_channels, wav_rate, wav_samples) = read_float_wav(output_wav);
+        assert_eq!(tag, 3);
+        assert_eq!(wav_channels, channels);
+        assert_eq!(wav_rate, AUDIO_RATE);
+        assert_eq!(
+            wav_samples.len(),
+            usize::try_from(frames).expect("frames") * usize::from(channels)
+        );
+        assert!(
+            (wav_samples[0].abs() - 0.25_f32).abs() < 0.02,
+            "first sample {}, expected ~0.25",
+            wav_samples[0]
+        );
+    }
+
+    #[test]
+    fn audio_gain_processor_writes_verified_float32_wav() {
+        let dir = fixture_dir("audio-gain");
+        let pack_dir = dir.join("pack");
+        let (manifest, manifest_sha) = alpha2_test_support::extract::pack_plugin(
+            &tests_dir().join(".."),
+            &pack_dir,
+            "plugins/fixtures/audio-gain",
+        );
+        let plugin = Plugin::load(
+            manifest.to_string_lossy().into_owned(),
+            manifest_sha.clone(),
+            HashMap::new(),
+        )
+        .expect("processor loads");
+        assert_eq!(plugin.kind(), "processor");
+
+        let input_wav = dir.join("input.wav");
+        let samples_in: Vec<i16> = (0..4_800)
+            .map(|i| if i % 2 == 0 { 16_384 } else { -16_384 })
+            .collect();
+        write_wav(&input_wav, AUDIO_RATE, &samples_in);
+
+        let proj = project(
+            json!([{ "id": "a", "kind": "audio", "locator": "input.wav" }]),
+            json!([{ "id": "t", "kind": "audio", "name": "Audio",
+                     "clips": [clip("c", "a", (0.0, 0.1))] }]),
+        );
+        let output_wav = dir.join("denoised.wav");
+        let engine = Alpha2::new(EngineConfig {
+            renderer: RendererMode::Cpu,
+            ..EngineConfig::default()
+        });
+        let progress = Arc::new(RecordingProgress::default());
+        let handle = Arc::clone(&engine)
+            .process_plugin(
+                audio_gain_request(&proj, &input_wav, &output_wav),
+                Arc::clone(&plugin),
+                Some(Arc::clone(&progress) as Arc<dyn ProcessProgress>),
+            )
+            .expect("process starts");
+        let result: Value =
+            serde_json::from_str(&settled_process(handle, 120).expect("process finishes"))
+                .expect("json");
+        verify_audio_gain_output(&result, &output_wav, &manifest_sha);
+
+        let stages: Vec<String> = progress
+            .events
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .map(|event| event.stage.clone())
+            .collect();
+        assert_eq!(stages.first().map(String::as_str), Some("begin"));
+        assert!(stages.iter().any(|stage| stage == "pass"));
+        assert_eq!(stages.last().map(String::as_str), Some("end"));
+
+        let aborted_wav = dir.join("aborted.wav");
+        let failing_progress = Arc::new(RecordingProgress {
+            events: Mutex::new(Vec::new()),
+            fail_after: Some(2),
+        });
+        let handle = engine
+            .process_plugin(
+                audio_gain_request(&proj, &input_wav, &aborted_wav),
+                plugin,
+                Some(failing_progress),
+            )
+            .expect("process starts");
+        let err = settled_process(handle, 120).expect_err("progress failure stops run");
+        assert_eq!(err.code(), "PROGRESS_CALLBACK_FAILED");
+        assert!(!aborted_wav.exists());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn verify_matte_mp4(path: &Path, state: &Mutex<RecordingState>) {
+        let recorded = state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        assert_eq!(recorded.configs.len(), 1);
+        assert_eq!(recorded.configs[0].color, MATTE_COLOR);
+        assert_eq!(recorded.configs[0].keyframe_interval, 15);
+        assert_eq!(recorded.frames.len(), 3);
+        for frame in &recorded.frames {
+            assert_eq!(frame.y[16 * 256 + 16], 0);
+            assert_eq!(frame.y[112 * 256 + 128], 255);
+            assert_eq!(frame.y[176 * 256 + 128], 128);
+            assert!(frame.u.iter().all(|&byte| byte == 128));
+            assert!(frame.v.iter().all(|&byte| byte == 128));
+        }
+
+        let mut reader = Mp4Reader::open(path).expect("parse mp4");
+        let track = reader
+            .tracks()
+            .iter()
+            .find(|track| track.kind == TrackKind::Video)
+            .expect("video track");
+        let track_id = track.id;
+        assert_eq!(
+            track.video.as_ref().expect("video").color,
+            Some(MATTE_COLOR)
+        );
+        let mut packets = 0_u64;
+        while reader.next_packet(track_id).expect("packet").is_some() {
+            packets += 1;
+        }
+        assert_eq!(packets, 3);
+    }
+
+    #[test]
+    fn matte_box_processor_delivers_full_range_masks_and_writes_full_range_mp4() {
+        let dir = fixture_dir("matte-box");
+        let pack_dir = dir.join("pack");
+        let (manifest, manifest_sha) = alpha2_test_support::extract::pack_plugin(
+            &tests_dir().join(".."),
+            &pack_dir,
+            "plugins/fixtures/matte-box",
+        );
+        let plugin = Plugin::load(
+            manifest.to_string_lossy().into_owned(),
+            manifest_sha.clone(),
+            HashMap::new(),
+        )
+        .expect("matte processor loads");
+        assert_eq!(plugin.kind(), "processor");
+
+        let proj = project(
+            json!([fill("red", [1.0, 0.0, 0.0])]),
+            json!([{ "id": "t", "kind": "video", "name": "V",
+                     "clips": [clip("c", "red", (0.0, 0.2))] }]),
+        );
+        let matte_mp4 = dir.join("matte.mp4");
+        let make_request = |path: &Path| ProcessRequest {
+            project_json: proj.to_string(),
+            request_json: json!({
+                "input": {
+                    "from": "timeline",
+                    "range": { "start": 0, "end": 12_000 },
+                    "frame_rate": { "num": 30, "den": 1 },
+                    "size": 128,
+                },
+                "params": {},
+            })
+            .to_string(),
+            assets: HashMap::new(),
+            outputs: HashMap::from([("matte".to_owned(), path.to_string_lossy().into_owned())]),
+            made_from_json: None,
+            effects_json: None,
+            effect_assets: HashMap::new(),
+        };
+
+        #[cfg(not(any(target_os = "android", target_vendor = "apple")))]
+        {
+            let unsupported_mp4 = dir.join("unsupported.mp4");
+            let plain_engine = Alpha2::new(EngineConfig {
+                renderer: RendererMode::Cpu,
+                ..EngineConfig::default()
+            });
+            let handle = plain_engine
+                .process_plugin(make_request(&unsupported_mp4), Arc::clone(&plugin), None)
+                .expect("starts");
+            let err = settled_process(handle, 120).expect_err("no video encoders on Linux");
+            assert!(matches!(err, Alpha2Error::Unsupported { .. }), "{err:?}");
+            assert!(!unsupported_mp4.exists());
+        }
+
+        let (encoders, state): (RecordingVideoEncoders, Arc<Mutex<RecordingState>>) =
+            RecordingVideoEncoders::new();
+        let platform = Arc::new(MockVideoEncoderPlatform {
+            encoders: Arc::new(encoders),
+        });
+        let engine = Alpha2::with_platform(
+            EngineConfig {
+                renderer: RendererMode::Cpu,
+                ..EngineConfig::default()
+            },
+            platform,
+        );
+        let handle = engine
+            .process_plugin(make_request(&matte_mp4), plugin, None)
+            .expect("starts");
+        let result: Value =
+            serde_json::from_str(&settled_process(handle, 120).expect("finishes")).expect("json");
+        let matte = &result["outputs"]["matte"];
+        assert_eq!(matte["kind"], "video_matte");
+        assert_eq!(matte["width"], 256);
+        assert_eq!(matte["height"], 256);
+        assert_eq!(matte["frames"], 3);
+        assert_eq!(
+            matte["sha256"].as_str(),
+            Some(
+                sha256(&matte_mp4, &CancelToken::default())
+                    .expect("sha")
+                    .as_str()
+            )
+        );
+        assert_eq!(result["madeBy"]["processor"], "alpha2.test.matte_box");
+        assert_eq!(result["madeBy"]["plugin"]["manifestSha256"], manifest_sha);
+
+        verify_matte_mp4(&matte_mp4, &state);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

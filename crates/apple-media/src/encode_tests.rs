@@ -757,3 +757,109 @@ fn a_buffer_another_encoder_lent_is_refused() {
     assert!(refused.is_err());
     assert_eq!(first.in_flight(), 0);
 }
+
+#[test]
+fn full_range_h264_matte_round_trips_black_white_and_mid_gray() {
+    let dir = std::env::temp_dir().join(format!(
+        "alpha2-apple-matte-full-range-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("dir");
+    let path = dir.join("matte.mp4");
+
+    let config = VideoEncodeConfig {
+        codec: VideoCodec::H264,
+        width: 256,
+        height: 256,
+        frame_rate: FrameRate::new(30, 1).expect("fps"),
+        layout: PixelLayout::YUV420P,
+        rate: VideoRateControl {
+            mode: BitrateMode::Variable,
+            bitrate: 4_000_000,
+            quantizer: Some(12),
+        },
+        color: ColorMetadata {
+            range: alpha2_media::ColorRange::Full,
+            ..ColorMetadata::EXPORT
+        },
+        keyframe_interval: 15,
+        software: false,
+    };
+    let video = AppleVideoEncoders
+        .open(&config)
+        .expect("open full-range encoder");
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .open(&path)
+        .expect("file");
+    let writer = Box::new(Mp4Writer::create(file, Mp4Flavor::Mp4));
+    let cancel = CancelToken::default();
+    let mut sink = EncodeSink::new(writer, video, config, None, cancel.clone());
+
+    let mut luma = vec![0_u8; 256 * 256];
+    for y in 64..160 {
+        for x in 64..192 {
+            luma[y * 256 + x] = 255;
+        }
+    }
+    for y in 160..192 {
+        for x in 64..192 {
+            luma[y * 256 + x] = 128;
+        }
+    }
+    let chroma = vec![128_u8; 128 * 128];
+    let planes = [
+        PlaneBuffer {
+            bytes: luma,
+            stride: 256,
+            width: 256,
+            height: 256,
+        },
+        PlaneBuffer {
+            bytes: chroma.clone(),
+            stride: 128,
+            width: 128,
+            height: 128,
+        },
+        PlaneBuffer {
+            bytes: chroma,
+            stride: 128,
+            width: 128,
+            height: 128,
+        },
+    ];
+    for index in 0..3 {
+        sink.write_frame(index, &planes).expect("write frame");
+    }
+    sink.finish().expect("finish");
+
+    let mut stream = VideoStream::open_file(
+        &path,
+        Arc::new(AppleVideo::default()),
+        StreamOptions::default(),
+    )
+    .expect("open decoded matte");
+    let mut decoded_count = 0_u32;
+    while let Some(frame) = stream.next(&cancel).expect("decode") {
+        let decoded = frame.to_cpu().expect("cpu frame");
+        let color = decoded.color.expect("color metadata");
+        assert_eq!(color.range, alpha2_media::ColorRange::Full);
+        let plane = &decoded.planes[0];
+        let stride = plane.stride as usize;
+        let sample = |x: usize, y: usize| plane.bytes[y * stride + x];
+        assert_eq!(sample(16, 16), 0);
+        assert_eq!(sample(128, 112), 255);
+        let gray = sample(128, 176);
+        assert!(
+            gray.abs_diff(128) <= 3,
+            "mid-gray decoded to {gray}, expected 128 +/- 3"
+        );
+        decoded_count += 1;
+    }
+    assert_eq!(decoded_count, 3);
+    let _ = std::fs::remove_dir_all(&dir);
+}

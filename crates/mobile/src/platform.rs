@@ -56,6 +56,11 @@ pub(crate) trait Platform: Send + Sync {
     fn audio_decoders(&self) -> Option<Arc<dyn alpha2_host_media::audio_stream::AudioBackends>> {
         None
     }
+
+    #[cfg_attr(not(feature = "plugins"), allow(dead_code))]
+    fn video_encoders(&self) -> Option<Arc<dyn alpha2_host_media::encode::VideoEncoders>> {
+        None
+    }
 }
 
 /// The backend of the platform this library runs on.
@@ -151,6 +156,10 @@ impl Platform for MediaPlatform {
 
     fn audio_decoders(&self) -> Option<Arc<dyn alpha2_host_media::audio_stream::AudioBackends>> {
         Some(Arc::clone(&self.media.audio_decoders))
+    }
+
+    fn video_encoders(&self) -> Option<Arc<dyn alpha2_host_media::encode::VideoEncoders>> {
+        Some(Arc::clone(&self.media.video_encoders))
     }
 }
 

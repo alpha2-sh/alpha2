@@ -357,6 +357,13 @@ impl Alpha2 {
         self.platform.audio_decoders()
     }
 
+    #[cfg_attr(not(feature = "plugins"), allow(dead_code))]
+    pub(crate) fn video_encoders(
+        &self,
+    ) -> Option<Arc<dyn alpha2_host_media::encode::VideoEncoders>> {
+        self.platform.video_encoders()
+    }
+
     /// Which decoders the session's configuration allows.
     pub(crate) const fn decode_preference(
         &self,

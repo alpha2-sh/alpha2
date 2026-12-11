@@ -398,7 +398,7 @@ impl TimelineAudio {
     }
 }
 
-struct MobileSupplier<'a> {
+pub(crate) struct MobileSupplier<'a> {
     reader: ReaderSupplier<'a, VideoStream, AudioStream>,
     timeline: Option<TimelineFrames>,
     timeline_audio: Option<TimelineAudio>,
@@ -433,8 +433,124 @@ impl Supplier for MobileSupplier<'_> {
     }
 }
 
+pub(crate) struct MediaInputs<'a> {
+    pub project: &'a Project,
+    pub input: &'a alpha2_engine::extract::RequestInput,
+    pub descriptor_input: &'a InputSpec,
+    pub assets: &'a HashMap<String, String>,
+    pub effect_assets: &'a HashMap<String, String>,
+    pub effects_json: Option<&'a str>,
+    pub pcm_audio_fallback: bool,
+}
+
+pub(crate) fn open_supplier<'a>(
+    session: &Alpha2,
+    renderer: &'a CpuRenderer,
+    inputs: &MediaInputs<'_>,
+    cancel: &CancelToken,
+) -> Result<MobileSupplier<'a>, Alpha2Error> {
+    let path = |id: &SourceId| {
+        inputs
+            .assets
+            .get(id.as_str())
+            .map(std::path::PathBuf::from)
+            .ok_or_else(|| Alpha2Error::Failed {
+                details: None,
+                code: "MISSING_INPUT".into(),
+                reason: format!("no media for source {id}"),
+            })
+    };
+    let source = inputs.input.source_id.clone();
+    let video = match (&source, inputs.descriptor_input, session.video_backends()) {
+        (Some(id), InputSpec::Video { .. }, Some(backends)) => {
+            let options = StreamOptions {
+                preference: DecodePreference::Software,
+                ..StreamOptions::default()
+            };
+            let stream = VideoStream::open_file(&path(id)?, backends, options)?;
+            Some(VideoReader::new(stream, id.clone(), cancel.clone()))
+        }
+        (Some(_), InputSpec::Video { .. }, None) => {
+            return Err(Alpha2Error::Unsupported {
+                reason: "this build has no video decoders".into(),
+            });
+        }
+        _ => None,
+    };
+    let audio_backends = session.audio_backends().or_else(|| {
+        inputs
+            .pcm_audio_fallback
+            .then(|| Arc::new(WithPcm(PcmOnly)) as Arc<dyn AudioBackends>)
+    });
+    let audio = match (&source, inputs.descriptor_input, audio_backends) {
+        (Some(id), InputSpec::Audio { sample_rate, .. }, Some(backends)) => {
+            let rate = inputs
+                .input
+                .sample_rate
+                .or(*sample_rate)
+                .unwrap_or(inputs.project.settings.sample_rate);
+            let stream = AudioStream::open_file(
+                &path(id)?,
+                backends.as_ref(),
+                rate,
+                inputs.input.stream,
+                alpha2_host_media::recovery::DecodePolicy::default(),
+            )?;
+            Some(AudioReader::new(stream, id.clone(), rate, cancel.clone()))
+        }
+        (Some(_), InputSpec::Audio { .. }, None) => {
+            return Err(Alpha2Error::Unsupported {
+                reason: "this build has no audio decoders".into(),
+            });
+        }
+        _ => None,
+    };
+    let timeline = match (&source, inputs.descriptor_input) {
+        (None, InputSpec::Video { max_size, .. }) => {
+            let size = inputs.input.size.unwrap_or(*max_size);
+            let delivered = delivered_size(
+                (
+                    inputs.project.settings.width,
+                    inputs.project.settings.height,
+                ),
+                size,
+            );
+            Some(TimelineFrames::start(
+                session,
+                inputs.project,
+                (inputs.assets.clone(), inputs.effect_assets.clone()),
+                inputs.effects_json.map(str::to_owned),
+                delivered,
+                cancel.clone(),
+            )?)
+        }
+        _ => None,
+    };
+    let timeline_audio = match (&source, inputs.descriptor_input) {
+        (None, InputSpec::Audio { .. }) => Some(TimelineAudio {
+            project: inputs.project.clone(),
+            assets: inputs
+                .assets
+                .iter()
+                .map(|(id, path)| (id.clone(), std::path::PathBuf::from(path)))
+                .collect(),
+            decoders: session
+                .audio_backends()
+                .unwrap_or_else(|| Arc::new(WithPcm(PcmOnly))),
+            cancel: cancel.clone(),
+            supplier: None,
+        }),
+        _ => None,
+    };
+    Ok(MobileSupplier {
+        reader: ReaderSupplier::new(renderer, video, audio),
+        timeline,
+        timeline_audio,
+        cancel: cancel.clone(),
+    })
+}
+
 /// Runs `extractor` over the request on the calling thread.
-#[allow(clippy::too_many_lines)]
 fn extract(
     session: &Alpha2,
     request: &ExtractRequest,
@@ -452,95 +568,21 @@ fn extract(
         .map(serde_json::from_str)
         .transpose()
         .map_err(|error| invalid(&error))?;
-    let path = |id: &SourceId| {
-        request
-            .assets
-            .get(id.as_str())
-            .map(std::path::PathBuf::from)
-            .ok_or_else(|| Alpha2Error::Failed {
-                details: None,
-                code: "MISSING_INPUT".into(),
-                reason: format!("no media for source {id}"),
-            })
-    };
-    let source = run_request.input.source_id.clone();
-    let video = match (&source, &descriptor.input, session.video_backends()) {
-        (Some(id), InputSpec::Video { .. }, Some(backends)) => {
-            let options = StreamOptions {
-                preference: DecodePreference::Software,
-                ..StreamOptions::default()
-            };
-            let stream = VideoStream::open_file(&path(id)?, backends, options)?;
-            Some(VideoReader::new(stream, id.clone(), cancel.clone()))
-        }
-        (Some(_), InputSpec::Video { .. }, None) => {
-            return Err(Alpha2Error::Unsupported {
-                reason: "this build has no video decoders".into(),
-            });
-        }
-        _ => None,
-    };
-    let audio = match (&source, &descriptor.input, session.audio_backends()) {
-        (Some(id), InputSpec::Audio { sample_rate, .. }, Some(backends)) => {
-            let rate = run_request
-                .input
-                .sample_rate
-                .or(*sample_rate)
-                .unwrap_or(project.settings.sample_rate);
-            let stream = AudioStream::open_file(
-                &path(id)?,
-                backends.as_ref(),
-                rate,
-                run_request.input.stream,
-                alpha2_host_media::recovery::DecodePolicy::default(),
-            )?;
-            Some(AudioReader::new(stream, id.clone(), rate, cancel.clone()))
-        }
-        (Some(_), InputSpec::Audio { .. }, None) => {
-            return Err(Alpha2Error::Unsupported {
-                reason: "this build has no audio decoders".into(),
-            });
-        }
-        _ => None,
-    };
-    let timeline = match (&source, &descriptor.input) {
-        (None, InputSpec::Video { max_size, .. }) => {
-            let size = run_request.input.size.unwrap_or(*max_size);
-            let delivered = delivered_size((project.settings.width, project.settings.height), size);
-            Some(TimelineFrames::start(
-                session,
-                &project,
-                (request.assets.clone(), request.effect_assets.clone()),
-                request.effects_json.clone(),
-                delivered,
-                cancel.clone(),
-            )?)
-        }
-        _ => None,
-    };
-    let timeline_audio = match (&source, &descriptor.input) {
-        (None, InputSpec::Audio { .. }) => Some(TimelineAudio {
-            project: project.clone(),
-            assets: request
-                .assets
-                .iter()
-                .map(|(id, path)| (id.clone(), std::path::PathBuf::from(path)))
-                .collect(),
-            decoders: session
-                .audio_backends()
-                .unwrap_or_else(|| Arc::new(WithPcm(PcmOnly))),
-            cancel: cancel.clone(),
-            supplier: None,
-        }),
-        _ => None,
-    };
     let renderer = CpuRenderer::new(1);
-    let mut supplier = MobileSupplier {
-        reader: ReaderSupplier::new(&renderer, video, audio),
-        timeline,
-        timeline_audio,
-        cancel: cancel.clone(),
-    };
+    let mut supplier = open_supplier(
+        session,
+        &renderer,
+        &MediaInputs {
+            project: &project,
+            input: &run_request.input,
+            descriptor_input: &descriptor.input,
+            assets: &request.assets,
+            effect_assets: &request.effect_assets,
+            effects_json: request.effects_json.as_deref(),
+            pcm_audio_fallback: false,
+        },
+        cancel,
+    )?;
     run(
         &project,
         run_request,

@@ -8,7 +8,9 @@ use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use alpha2_engine::extract::{ArtifactKind, PluginManifest, Reference, WASM_TARGET, reference};
+use alpha2_engine::extract::{
+    ArtifactKind, PluginKind, PluginManifest, Reference, WASM_TARGET, reference,
+};
 use alpha2_host_plugins::{
     Fetch, Fetched, Isolation, LoadRequest, PluginError, PluginExtractor, Policy, ResourceRoot,
     TARGET, codes, load, parse_manifest, select, sha256_hex,
@@ -19,7 +21,7 @@ use crate::error::Alpha2Error;
 use crate::extract::{ExtractRequest, ExtractionHandle, Run, RunExtractor};
 use crate::session::Alpha2;
 
-fn plugin_error(error: PluginError) -> Alpha2Error {
+pub(crate) fn plugin_error(error: PluginError) -> Alpha2Error {
     if error.code == alpha2_host_plugins::CANCELLED {
         return Alpha2Error::Aborted;
     }
@@ -77,7 +79,7 @@ fn resolve_native_under(native_dir: &Path, rel: &str, url: &str) -> Result<PathB
     }
 }
 
-struct Bundled {
+pub(crate) struct Bundled {
     directory: PathBuf,
     native_dir: Option<PathBuf>,
     native_artifact_url: Option<String>,
@@ -410,7 +412,16 @@ impl Plugin {
         self.manifest.id.clone()
     }
 
-    /// The extractor's descriptor, as JSON.
+    /// The plugin's kind: `"extractor"` or `"processor"`.
+    #[must_use]
+    pub fn kind(&self) -> String {
+        match self.manifest.kind {
+            PluginKind::Extractor => "extractor".to_owned(),
+            PluginKind::Processor => "processor".to_owned(),
+        }
+    }
+
+    /// The plugin's descriptor, as JSON.
     #[must_use]
     pub fn descriptor_json(&self) -> String {
         serde_json::to_string(&self.manifest.descriptor).unwrap_or_default()
@@ -426,29 +437,61 @@ impl Plugin {
     }
 }
 
+impl Plugin {
+    pub(crate) const fn manifest(&self) -> &PluginManifest {
+        &self.manifest
+    }
+
+    pub(crate) fn manifest_sha256(&self) -> &str {
+        &self.manifest_sha256
+    }
+
+    pub(crate) const fn policy(&self) -> &Policy {
+        &self.policy
+    }
+
+    pub(crate) const fn supplied(&self) -> &BTreeMap<String, PathBuf> {
+        &self.supplied
+    }
+
+    pub(crate) fn bundled_fetch(&self) -> Bundled {
+        Bundled {
+            directory: self.directory.clone(),
+            native_dir: self.native_dir.clone(),
+            native_artifact_url: self.native_artifact_url.clone(),
+        }
+    }
+}
+
 #[uniffi::export]
 impl Alpha2 {
     /// Starts `plugin` over `request` on a library thread; the request's `params` go to it.
     ///
     /// # Errors
-    /// [`Alpha2Error::InvalidInput`] for an invalid project or request; everything later, the
-    /// `PLUGIN_*` codes included, is the handle's [`ExtractionHandle::outcome`] result.
+    /// [`Alpha2Error::InvalidInput`] for an invalid project or request, `PLUGIN_LOAD_FAILED` when
+    /// `plugin` is not an extractor; everything later, the `PLUGIN_*` codes included, is the
+    /// handle's [`ExtractionHandle::outcome`] result.
     pub fn extract_plugin(
         self: Arc<Self>,
         request: ExtractRequest,
         plugin: Arc<Plugin>,
     ) -> Result<Arc<ExtractionHandle>, Alpha2Error> {
+        if plugin.manifest.kind != PluginKind::Extractor {
+            return Err(plugin_error(PluginError::new(
+                codes::LOAD_FAILED,
+                format!(
+                    "plugin {} is a processor and cannot be run with extract_plugin",
+                    plugin.manifest.id
+                ),
+            )));
+        }
         let run: alpha2_engine::extract::ExtractRequest =
             serde_json::from_str(&request.request_json)
                 .map_err(|error| Alpha2Error::invalid(format!("invalid request: {error}")))?;
         self.start_extraction(
             request,
             Box::new(move |cancel| {
-                let mut bundled = Bundled {
-                    directory: plugin.directory.clone(),
-                    native_dir: plugin.native_dir.clone(),
-                    native_artifact_url: plugin.native_artifact_url.clone(),
-                };
+                let mut bundled = plugin.bundled_fetch();
                 let extractor = load(
                     LoadRequest {
                         manifest: &plugin.manifest,
@@ -888,5 +931,89 @@ mod tests {
         assert_eq!(native_url, None);
 
         let _ = std::fs::remove_dir_all(&manifest_dir);
+    }
+
+    #[test]
+    fn extractor_and_processor_manifests_load_and_refuse_kind_mismatch() {
+        let dir = scratch_dir("kind-mismatch");
+        let extractor_text = corpus_manifest("complete").to_string();
+        let extractor_path = dir.join("extractor.json");
+        std::fs::write(&extractor_path, &extractor_text).expect("extractor manifest");
+
+        let processor_manifest = serde_json::json!({
+            "abi": "alpha2-plugin/1",
+            "id": "alpha2.test.mobile.processor",
+            "version": "1.0.0",
+            "kind": "processor",
+            "descriptor": {
+                "id": "alpha2.test.mobile.processor",
+                "version": 1,
+                "input": {
+                    "media": "audio",
+                    "from": ["timeline"],
+                    "format": "f32",
+                    "sample_rate": 48_000,
+                    "channels": "source"
+                },
+                "outputs": [{
+                    "name": "audio",
+                    "kind": "audio",
+                    "format": "f32",
+                    "sample_rate": 48_000,
+                    "channels": "source"
+                }]
+            },
+            "artifacts": [{
+                "target": WASM_TARGET,
+                "type": "wasm",
+                "url": "plugin.wasm",
+                "sha256": sha256_hex(b"wasm"),
+                "bytes": 4
+            }],
+            "resources": []
+        });
+        let processor_text = processor_manifest.to_string();
+        let processor_path = dir.join("processor.json");
+        std::fs::write(&processor_path, &processor_text).expect("processor manifest");
+
+        let extractor = Plugin::load(
+            extractor_path.to_string_lossy().into_owned(),
+            sha256_hex(extractor_text.as_bytes()),
+            HashMap::new(),
+        )
+        .expect("extractor loads");
+        assert_eq!(extractor.kind(), "extractor");
+
+        let processor = Plugin::load(
+            processor_path.to_string_lossy().into_owned(),
+            sha256_hex(processor_text.as_bytes()),
+            HashMap::new(),
+        )
+        .expect("processor loads");
+        assert_eq!(processor.kind(), "processor");
+
+        let bundled_processor = Plugin::load_bundled(
+            processor_path.to_string_lossy().into_owned(),
+            sha256_hex(processor_text.as_bytes()),
+            None,
+            HashMap::new(),
+        )
+        .expect("bundled processor loads");
+        assert_eq!(bundled_processor.kind(), "processor");
+
+        let engine = Alpha2::new(crate::EngineConfig::default());
+        let extract_err = Arc::clone(&engine)
+            .extract_plugin(ExtractRequest::default(), processor)
+            .err()
+            .expect("processor refused by extract_plugin");
+        assert_eq!(extract_err.code(), codes::LOAD_FAILED);
+
+        let process_err = engine
+            .process_plugin(crate::ProcessRequest::default(), extractor, None)
+            .err()
+            .expect("extractor refused by process_plugin");
+        assert_eq!(process_err.code(), codes::LOAD_FAILED);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

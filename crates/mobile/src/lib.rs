@@ -42,6 +42,7 @@ mod plugin;
 #[cfg(all(test, feature = "plugins"))]
 mod plugin_runs_tests;
 mod probe;
+mod process;
 mod services;
 mod session;
 mod stills;
@@ -75,6 +76,7 @@ pub use player_events::{AudioLevels, AudioNodeLevels, PlayerEvent, PlayerListene
 #[cfg(feature = "plugins")]
 pub use plugin::{Plugin, PluginV1, StaticPluginRegistry, register_static_plugin};
 pub use probe::{ProbeHandle, ProbeRequest};
+pub use process::{ProcessHandle, ProcessProgress, ProcessProgressEvent, ProcessRequest};
 pub use services::TextUnit;
 pub use session::{
     Alpha2, EngineConfig, ExportHandle, ExportOutcome, ExportProgress, ExportProgressEvent,
