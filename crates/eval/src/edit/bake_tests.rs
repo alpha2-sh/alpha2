@@ -529,3 +529,94 @@ fn baking_a_value_read_through_the_clip_node_keys_what_its_one_clip_reads() {
         Err(EditError::NoSingleReader(_))
     ));
 }
+
+#[test]
+fn baking_a_point_through_a_scaled_clip_node_deduplicates_colliding_ticks() {
+    let document = json!({
+        "schema_version": 1, "id": "p", "name": "P",
+        "settings": { "width": 64, "height": 36, "frame_rate": { "num": 30, "den": 1 }, "sample_rate": 48_000 },
+        "sources": [{ "id": "v", "kind": "video", "locator": "v.mp4" }],
+        "data": [{
+            "id": "pts", "anchor": { "type": "source", "source_id": "v" },
+            "kind": "points", "interpolation": "linear", "channels": ["a", "b", "c"],
+            "times": [0, 10_000, 10_001],
+            "values": [0.1, 0.2, 0.4, 0.2, 0.2, 0.5,
+                       0.3, 0.4, 0.6, 0.4, 0.4, 0.7,
+                       0.5, 0.6, 0.8, 0.6, 0.6, 0.9]
+        }],
+        "compositions": [{ "id": "look", "output": "mask", "nodes": [
+            { "id": "clip", "op": { "type": "clip" } },
+            { "id": "move", "op": { "type": "transform", "input": "clip", "transform": {
+                "position": { "mode": "data", "data": "pts", "channel": "a", "space": "picture", "via": { "node": "clip" } }
+            } } },
+            { "id": "mask", "op": { "type": "shape_mask", "input": "move", "masks": [{
+                "shape": { "type": "path", "path": {
+                    "mode": "data", "data": "pts", "channels": ["a", "b", "c"],
+                    "space": "picture", "via": { "node": "clip" }
+                } }
+            }] } }
+        ] }],
+        "timeline": { "tracks": [{ "id": "t", "name": "T", "kind": "video", "clips": [{
+            "id": "c0", "source_id": "v",
+            "timeline_range": { "start": 0, "end": 40_000 },
+            "source_range": { "start": 0, "end": 40_000 },
+            "composition": { "id": "look", "scale": { "num": 1, "den": 3 } }
+        }] }] }
+    });
+    let project = load(&document);
+    let request = bake_request(&json!([
+        { "composition": "look", "node": "move", "property": "transform.position" },
+        { "composition": "look", "node": "mask", "property": "masks[0].shape.path" }
+    ]));
+    let (baked, _) = apply(&project, &request).expect("bakes cleanly");
+    let alpha2_model::NodeOp::Transform { transform, .. } = &baked.compositions[0].nodes[1].op
+    else {
+        panic!("transform node");
+    };
+    assert!(matches!(
+        transform.position,
+        alpha2_model::AnimatedPoint::Keyframes { .. }
+    ));
+}
+
+#[test]
+fn baking_a_time_map_with_a_distant_key_refuses_or_finishes_within_limits() {
+    let far = 1_i64 << 50;
+    let bent_map = format!(
+        r#"{{ "keyframes": [
+            {{ "time": 0, "source_time": 0, "interpolation":
+                {{ "type": "cubic_bezier", "x1": 0.42, "y1": 0, "x2": 0.58, "y2": 1 }} }},
+            {{ "time": {far}, "source_time": 120000, "interpolation": {{ "type": "linear" }} }}
+        ] }}"#
+    );
+    let bent = turned_through(
+        "pic",
+        Some(&bent_map),
+        &[r#"{ "type": "forward" }"#],
+        "linear",
+    );
+    let error = baked_turn(&bent).expect_err("too many keyframes");
+    assert_eq!(error.kind(), "result_too_large");
+    assert!(matches!(
+        error,
+        EditError::TooManyKeyframes { maximum, .. } if maximum == alpha2_model::MAX_KEYFRAMES
+    ));
+
+    let linear_map = format!(
+        r#"{{ "keyframes": [
+            {{ "time": 0, "source_time": 0, "interpolation": {{ "type": "linear" }} }},
+            {{ "time": {far}, "source_time": 120000, "interpolation": {{ "type": "linear" }} }}
+        ] }}"#
+    );
+    let straight = turned_through(
+        "pic",
+        Some(&linear_map),
+        &[r#"{ "type": "forward" }"#],
+        "linear",
+    );
+    let baked = baked_turn(&straight).expect("linear distant key bakes without scanning frames");
+    assert!(matches!(
+        turn(&baked),
+        alpha2_model::Animated::Keyframes { .. }
+    ));
+}
