@@ -1,5 +1,4 @@
-//! Drives the processor session for the web, push style, validating emitted audio block and mask
-//! frame metadata without copying media payloads into wasm memory.
+//! Drives the processor session for the web, validating emit metadata without copying payloads.
 
 use alpha2_engine::extract::{
     Descriptor, MaskFormat, RunContext, SessionError, Step, SuppliedAudio, SuppliedFrame,

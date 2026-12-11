@@ -150,7 +150,7 @@ export interface MatteVideoFrame {
 export interface MatteVideoWriterOptions {
   /** Output frame rate used for default frame duration and bitrate scaling; defaults to 30 fps. */
   readonly frameRate?: { readonly num: number; readonly den: number };
-  /** Request range start in engine ticks (120,000 per second); timestamps are rebased from this origin. */
+  /** Request range start in engine ticks (120,000/s); timestamps are rebased from this origin. */
   readonly rangeStart?: number;
   /** Frames between keyframes; defaults to {@link MATTE_KEYFRAME_INTERVAL} (15). */
   readonly keyframeInterval?: number;

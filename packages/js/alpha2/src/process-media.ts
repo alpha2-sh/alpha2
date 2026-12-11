@@ -110,7 +110,7 @@ export class AudioWavWriter {
     }
   }
 
-  /** Appends one planar `f32` block, throwing {@link PluginError} on cap overflow or closed state. */
+  /** Appends one planar `f32` block; throws {@link PluginError} on cap overflow or closed state. */
   writeBlock(block: AudioWavBlock): void {
     if (this.#finished)
       throw new PluginError("INVALID_EMIT", "audio writer is already finished");

@@ -60,8 +60,6 @@ impl RequestInputs<'_> {
         self.refuse_output_with(output, &[])
     }
 
-    /// # Errors
-    /// `INVALID_REQUEST` naming the input, or `IO_ERROR` when a file's identity cannot be read.
     pub fn refuse_output_with(
         &self,
         output: &Path,

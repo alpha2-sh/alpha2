@@ -1,5 +1,4 @@
-// Writes third-party crate license texts for a build as Markdown (cargo-about, offline).
-//   node scripts/crate-licenses.mjs [--manifest-path <path>] --target <triple> [--features <list>] --out <file> <package>...
+// Usage: node scripts/crate-licenses.mjs --target <triple> --out <file> [options] <pkg>...
 
 import { execFile, execFileSync } from "node:child_process";
 import { mkdirSync, renameSync, writeFileSync } from "node:fs";

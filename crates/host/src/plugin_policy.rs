@@ -306,7 +306,6 @@ impl PluginPolicy {
         self.mode == PluginMode::Native
     }
 
-    /// Whether this policy admits native plugins that may receive a hardware GPU.
     #[must_use]
     pub fn allows_gpu(&self) -> bool {
         self.allows_native() && self.gpu != GpuPolicy::Off

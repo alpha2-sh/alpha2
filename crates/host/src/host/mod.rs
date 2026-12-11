@@ -92,7 +92,6 @@ impl HostDevice {
         self.plugin_gpu.get()
     }
 
-    /// Clones the lazy host GPU probe handle shared across requests on this device.
     #[must_use]
     pub fn plugin_gpu_probe(&self) -> alpha2_host_plugins::GpuProbe {
         self.plugin_gpu.clone()
