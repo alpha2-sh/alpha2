@@ -264,10 +264,7 @@ fn the_packed_manifest_offers_native_artifacts_only_which_need_native_code_allow
     assert_eq!(refused.code, codes::NATIVE_REFUSED, "{refused}");
     let about = manifest.about.as_ref().expect("about");
     assert_eq!(about.name, "Transcribe");
-    assert_eq!(
-        manifest.descriptor.outputs[0].label.as_deref(),
-        Some("Words")
-    );
+    assert_eq!(manifest.descriptor.outputs[0].label(), Some("Words"));
 }
 
 #[test]

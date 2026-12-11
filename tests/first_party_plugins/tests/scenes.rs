@@ -329,6 +329,6 @@ fn the_packed_scenes_manifest_names_the_plugin_and_its_outputs_for_interfaces() 
     let about = manifest.about.expect("about");
     assert_eq!(about.name, "Scenes");
     let outputs = &manifest.descriptor.outputs;
-    assert_eq!(outputs[0].label.as_deref(), Some("Cuts"));
-    assert_eq!(outputs[1].label.as_deref(), Some("Black"));
+    assert_eq!(outputs[0].label(), Some("Cuts"));
+    assert_eq!(outputs[1].label(), Some("Black"));
 }

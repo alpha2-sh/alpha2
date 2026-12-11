@@ -332,7 +332,7 @@ fn the_packed_manifest_names_the_plugin_and_its_output_for_interfaces() {
     assert_eq!(about.name, "Silence");
     assert_eq!(about.license.as_deref(), Some("MIT"));
     let output = &manifest.descriptor.outputs[0];
-    assert_eq!(output.label.as_deref(), Some("Silences"));
+    assert_eq!(output.label(), Some("Silences"));
     let threshold = &manifest.descriptor.params_schema["properties"]["threshold"];
     assert_eq!(threshold["x-alpha2-display"], "percent");
 }
