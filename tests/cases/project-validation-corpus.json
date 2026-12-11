@@ -65894,9 +65894,9 @@
     "valid": false,
     "rejected_by": "model",
     "problems": [
-      "source g1 has an invalid layout: root.children[64] has more nodes with opacity, transforms, or hidden overflow than a layout may hold"
+      "source g1 has an invalid layout: root.children[64] has more nodes with opacity, transforms, blend mode, clip path, or hidden overflow than a layout may hold"
     ],
-    "error": "source g1 has an invalid layout: root.children[64] has more nodes with opacity, transforms, or hidden overflow than a layout may hold",
+    "error": "source g1 has an invalid layout: root.children[64] has more nodes with opacity, transforms, blend mode, clip path, or hidden overflow than a layout may hold",
     "project": {
       "schema_version": 1,
       "id": "p1",
@@ -66058,9 +66058,9 @@
     "valid": false,
     "rejected_by": "model",
     "problems": [
-      "source g1 has an invalid layout: root.children[64] has more nodes with opacity, transforms, or hidden overflow than a layout may hold"
+      "source g1 has an invalid layout: root.children[64] has more nodes with opacity, transforms, blend mode, clip path, or hidden overflow than a layout may hold"
     ],
-    "error": "source g1 has an invalid layout: root.children[64] has more nodes with opacity, transforms, or hidden overflow than a layout may hold",
+    "error": "source g1 has an invalid layout: root.children[64] has more nodes with opacity, transforms, blend mode, clip path, or hidden overflow than a layout may hold",
     "project": {
       "schema_version": 1,
       "id": "p1",

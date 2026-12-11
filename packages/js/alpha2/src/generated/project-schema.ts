@@ -3120,6 +3120,9 @@ export type LayoutLength = number | string;
  * decoration).
  * Each box draws background, then border, then content. Boxes draw in document order;
  * reversed directions and grid placement move them but do not change paint order.
+ * A layout tree holds at most `MAX_LAYOUT_NODES` nodes, `MAX_LAYOUT_DEPTH` deep, with at most
+ * `MAX_LAYOUT_TEXTS` text nodes and `MAX_LAYOUT_ISOLATED` isolated nodes (opacity, transform,
+ * blend mode, clip path, or hidden overflow).
  */
 export interface LayoutNode {
   /**
@@ -5121,7 +5124,7 @@ export interface TextAnimatorProperties {
   /**
    * How far the strokes of a fully selected character reach together, in font sizes, as After
    * Effects' Stroke Width: the outermost stroke's extent, each stroke scaled in proportion; in
-   * `[0, MAX_TEXT_STROKE_EXTENT]`. A character without strokes is unchanged.
+   * `[0, 0.5]`. A character without strokes is unchanged.
    */
   readonly stroke_width?: Animated<number> | null;
   /**
@@ -5581,7 +5584,7 @@ export type TextSelector =
        */
       readonly offset?: number;
       /**
-       * Units from one selected unit to the next, in `[1, MAX_NTH_STEP]`.
+       * Units from one selected unit to the next, in `[1, 4096]`.
        */
       readonly step: number;
       /**
@@ -5684,8 +5687,8 @@ export type TextSelector =
        */
       readonly type: "wiggly";
       /**
-       * How many new random values a second each unit moves through, in
-       * `[0, MAX_WIGGLES_PER_SECOND]`; 0 holds them. Default 2.
+       * How many new random values a second each unit moves through, in `[0, 100]`; 0 holds
+       * them. Default 2.
        *
        * @defaultValue `2`
        */

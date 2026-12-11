@@ -101,6 +101,18 @@ impl<T: AnimatedValue> Styled<T> {
     }
 }
 
+impl Styled<crate::Paint> {
+    pub(crate) fn valid_paint(&self) -> bool {
+        self.valid(crate::Paint::is_valid)
+            && match &self.0 {
+                Animated::Keyframes { keyframes, .. } => {
+                    crate::checks::paints_share_structure(keyframes)
+                }
+                Animated::Constant { .. } | Animated::Split { .. } | Animated::Data(_) => true,
+            }
+    }
+}
+
 impl<T> From<T> for Styled<T> {
     fn from(value: T) -> Self {
         Self::new(value)

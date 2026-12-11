@@ -839,3 +839,50 @@ fn a_generator_node_gives_its_image_boxes_the_inputs_they_name() {
         "{bypassed:?}"
     );
 }
+
+#[test]
+fn layout_fill_refuses_mismatched_paint_keyframes_and_isolated_message_names_blend_and_clip() {
+    let root: LayoutNode = serde_json::from_value(serde_json::json!({
+        "fill": {
+            "mode": "keyframes",
+            "keyframes": [
+                { "time": 0, "value": { "type": "solid", "color": "#ff0000" },
+                  "interpolation": { "type": "linear" } },
+                { "time": 24000, "value": {
+                    "type": "linear_gradient",
+                    "start": { "x": 0.0, "y": 0.0 },
+                    "end": { "x": 1.0, "y": 0.0 },
+                    "spread": "pad",
+                    "stops": [
+                        { "offset": 0.0, "color": "#ff0000" },
+                        { "offset": 1.0, "color": "#0000ff" }
+                    ]
+                }, "interpolation": { "type": "linear" } }
+            ]
+        }
+    }))
+    .expect("parses");
+    assert_eq!(
+        Generator::Layout {
+            root: Box::new(root)
+        }
+        .validate()
+        .map_err(issue),
+        refused(LayoutProblem::PaintKeyframesDiffer, "root.fill")
+    );
+
+    let children: Vec<serde_json::Value> = (0..=crate::MAX_LAYOUT_ISOLATED)
+        .map(|_| serde_json::json!({ "blend_mode": "multiply" }))
+        .collect();
+    let isolated: LayoutNode =
+        serde_json::from_value(serde_json::json!({ "children": children })).expect("parses");
+    let (_, message) = Generator::Layout {
+        root: Box::new(isolated),
+    }
+    .validate()
+    .map_err(issue)
+    .expect_err("too many isolated");
+    assert_eq!(message, LayoutProblem::TooManyIsolated.to_string());
+    assert!(message.contains("blend mode"), "{message}");
+    assert!(message.contains("clip path"), "{message}");
+}

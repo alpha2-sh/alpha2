@@ -13,6 +13,9 @@ children, a leaf with text, shape or image content, and empty otherwise (a space
 decoration).
 Each box draws background, then border, then content. Boxes draw in document order;
 reversed directions and grid placement move them but do not change paint order.
+A layout tree holds at most `MAX_LAYOUT_NODES` (256) nodes, `MAX_LAYOUT_DEPTH` (16) deep, with at most
+`MAX_LAYOUT_TEXTS` (256) text nodes and `MAX_LAYOUT_ISOLATED` (64) isolated nodes (opacity, transform,
+blend mode, clip path, or hidden overflow).
 
 | Field | Type | Required | Limits | Text |
 |---|---|---|---|---|
