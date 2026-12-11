@@ -2518,7 +2518,8 @@ fn extractor_loader_refuses_processor_manifest_and_media_records() {
             descriptor: serde_json::from_value(descriptor_of(1)).expect("descriptor"),
             params: serde_json::Map::new(),
             slots_context: json!({}),
-            gpu_hints: GpuHints::disabled(),
+            gpu_policy: GpuPolicy::Off,
+            gpu: GpuProbe::unavailable(),
             plugin: made_by.clone(),
             transport: Box::new(MediaEmitTransport(vec![record])),
             native: false,
@@ -3001,15 +3002,7 @@ fn gpu_environment_resolves_hints_for_all_policies() {
             backend: GpuBackend::Vulkan,
         }
     );
-    assert_eq!(
-        discrete.hints(GpuPolicy::Off),
-        GpuHints {
-            allowed: false,
-            preference: GpuPreference::Cpu,
-            adapter_class: AdapterClass::Discrete,
-            backend: GpuBackend::Vulkan,
-        }
-    );
+    assert_eq!(discrete.hints(GpuPolicy::Off), GpuHints::disabled());
     assert_eq!(
         discrete.hints(GpuPolicy::Force),
         GpuHints {
@@ -3050,13 +3043,18 @@ fn wasm_plugin_always_receives_disabled_gpu_hints() {
         }
     }
 
+    let probe_calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let probe_calls_clone = std::sync::Arc::clone(&probe_calls);
     let policy = Policy {
-        gpu: GpuEnvironment::from_parts(true, AdapterClass::Discrete, GpuBackend::Vulkan),
+        gpu: GpuProbe::lazy(move || {
+            probe_calls_clone.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            GpuEnvironment::from_parts(true, AdapterClass::Discrete, GpuBackend::Vulkan)
+        }),
         gpu_policy: GpuPolicy::Force,
         ..Policy::default()
     };
     let mut plugin = loaded(&manifest(0, true, false), &json!({}), &policy).expect("loads wasm");
-    assert_eq!(plugin.0.gpu_hints, GpuHints::disabled());
+    assert_eq!(probe_calls.load(std::sync::atomic::Ordering::SeqCst), 0);
 
     let captured = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     plugin.0.transport = Box::new(CaptureBegin(std::sync::Arc::clone(&captured)));
@@ -3090,6 +3088,7 @@ fn wasm_plugin_always_receives_disabled_gpu_hints() {
         let received: GpuHints = serde_json::from_value(parsed["gpu"].clone()).expect("gpu field");
         assert_eq!(received, GpuHints::disabled());
     }
+    assert_eq!(probe_calls.load(std::sync::atomic::Ordering::SeqCst), 0);
 }
 
 #[expect(unsafe_code, reason = "C-ABI static test fixture capturing begin JSON")]
@@ -3251,7 +3250,7 @@ fn in_process_native_plugin_receives_resolved_gpu_hints() {
         (unavailable, GpuPolicy::Force),
     ] {
         let policy = Policy {
-            gpu: env,
+            gpu: env.into(),
             gpu_policy,
             ..native_allowed()
         };
@@ -3264,6 +3263,61 @@ fn in_process_native_plugin_receives_resolved_gpu_hints() {
         let received: GpuHints = serde_json::from_str(&words[0].text).expect("gpu hints");
         assert_eq!(received, env.hints(gpu_policy));
     }
+}
+
+#[test]
+fn lazy_gpu_probe_runs_only_for_native_begin_when_policy_enables_gpu() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let make_counting_probe = || {
+        let count = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&count);
+        let probe = GpuProbe::lazy(move || {
+            counter.fetch_add(1, Ordering::SeqCst);
+            GpuEnvironment::from_parts(true, AdapterClass::Discrete, GpuBackend::Vulkan)
+        });
+        (count, probe)
+    };
+
+    let (wasm_count, wasm_probe) = make_counting_probe();
+    let wasm_under_native = Policy {
+        gpu: wasm_probe,
+        gpu_policy: GpuPolicy::Auto,
+        ..native_allowed()
+    };
+    let mut wasm_plugin =
+        loaded(&manifest(0, true, false), &json!({}), &wasm_under_native).expect("loads wasm");
+    run(&mut wasm_plugin, &json!({})).expect("runs wasm");
+    assert_eq!(wasm_count.load(Ordering::SeqCst), 0);
+
+    let (off_count, off_probe) = make_counting_probe();
+    let native_off = Policy {
+        gpu: off_probe,
+        gpu_policy: GpuPolicy::Off,
+        ..native_allowed()
+    };
+    let mut off_plugin =
+        loaded(&manifest(0, false, true), &json!({}), &native_off).expect("loads native");
+    run(&mut off_plugin, &json!({})).expect("runs native with gpu off");
+    assert_eq!(off_count.load(Ordering::SeqCst), 0);
+
+    let (auto_count, auto_probe) = make_counting_probe();
+    let native_auto = Policy {
+        gpu: auto_probe,
+        gpu_policy: GpuPolicy::Auto,
+        ..native_allowed()
+    };
+    let mut auto_plugin =
+        loaded(&manifest(0, false, true), &json!({}), &native_auto).expect("loads native");
+    assert_eq!(auto_count.load(Ordering::SeqCst), 0);
+    run(&mut auto_plugin, &json!({})).expect("runs native with auto");
+    assert_eq!(auto_count.load(Ordering::SeqCst), 1);
+
+    let mut second_plugin =
+        loaded(&manifest(0, false, true), &json!({}), &native_auto).expect("loads second native");
+    run(&mut second_plugin, &json!({})).expect("runs second native with cached probe");
+    assert_eq!(auto_count.load(Ordering::SeqCst), 1);
 }
 
 #[test]

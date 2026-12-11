@@ -20,6 +20,7 @@
       "segv_at": { "type": "integer" },
       "write_input_at": { "type": "integer" },
       "sleep_at": { "type": "integer" },
+      "sleep_at_destroy": { "type": "boolean" },
       "print_at": { "type": "integer" },
       "spawn_at": { "type": "object" },
       "report": { "type": "string" },

@@ -1068,11 +1068,17 @@ fn capabilities_report_what_the_operator_allows_plugins() {
         );
     };
 
+    let disabled = json!({
+        "allowed": false,
+        "adapterClass": "none",
+        "backend": "none",
+    });
+
     let default = reported("");
     assert_eq!(default["mode"], "wasm");
     assert_eq!(default["slots"], false);
     assert_eq!(default["isolation"], "process");
-    assert_gpu_shape(&default["gpu"]);
+    assert_eq!(default["gpu"], disabled);
 
     let root = scratch_directory("plugin-capabilities");
     let native = reported(&format!(
@@ -1082,21 +1088,20 @@ fn capabilities_report_what_the_operator_allows_plugins() {
     assert_eq!(native["mode"], "native");
     assert_eq!(native["slots"], true);
     assert_eq!(native["isolation"], "in-process");
-    assert_eq!(native["gpu"], default["gpu"]);
+    assert_gpu_shape(&native["gpu"]);
 
     let off = reported("--plugins off --plugin-resource-root any");
     assert_eq!(off["mode"], "off");
     assert_eq!(off["slots"], false);
     assert_eq!(off["isolation"], "process");
-    assert_eq!(off["gpu"], default["gpu"]);
+    assert_eq!(off["gpu"], disabled);
 
     let gpu_off = reported("--plugin-gpu off");
-    assert_eq!(gpu_off["gpu"]["allowed"], false);
-    assert_eq!(
-        gpu_off["gpu"]["adapterClass"],
-        default["gpu"]["adapterClass"]
-    );
-    assert_eq!(gpu_off["gpu"]["backend"], default["gpu"]["backend"]);
+    assert_eq!(gpu_off["gpu"], disabled);
+
+    let native_gpu_off = reported("--plugins native --plugin-gpu off");
+    assert_eq!(native_gpu_off["mode"], "native");
+    assert_eq!(native_gpu_off["gpu"], disabled);
 }
 
 #[test]
@@ -1820,4 +1825,274 @@ fn warm_worker_pool_discards_on_invalid_emit_and_when_disabled() {
     );
     assert_eq!(cold_host.plugin_worker_pool().idle_count(), 0);
     cold_host.shutdown_plugin_workers();
+}
+
+#[cfg(unix)]
+fn process_alive(pid: &str) -> bool {
+    std::process::Command::new("kill")
+        .args(["-0", pid])
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
+#[cfg(windows)]
+fn process_alive(pid: &str) -> bool {
+    std::process::Command::new("tasklist")
+        .args(["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"])
+        .output()
+        .is_ok_and(|output| {
+            let text = String::from_utf8_lossy(&output.stdout);
+            text.contains(&format!(",\"{pid}\","))
+        })
+}
+
+fn process_gone_within(pid: &str, wait: Duration) -> bool {
+    let started = Instant::now();
+    while started.elapsed() < wait {
+        if !process_alive(pid) {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    false
+}
+
+#[test]
+fn warm_worker_with_blocking_destroy_delivers_result_and_host_keeps_serving() {
+    let _gpu = gpu_test_lock();
+    let dir = scratch_directory("plugin-warm-destroy-hang");
+    let (manifest, sha256) = plugin_dir(&dir, "scripted", false, true);
+    let report = dir.join("worker-report.txt");
+    let serve_args = format!(
+        "--plugins native --plugin-root {} --plugin-call-timeout 20000 --plugin-warm-workers on",
+        dir.display()
+    );
+    let mut serving = ServeChild::start(
+        SERVE_CHILD,
+        &[
+            ("ALPHA2_TEST_REQUEST_STALL_MS", "6000"),
+            ("ALPHA2_TEST_SERVE_ARGS", &serve_args),
+        ],
+    );
+
+    let started = Instant::now();
+    serving.write(&scripted_native(
+        "blocking-destroy",
+        &manifest,
+        &sha256,
+        &json!({
+            "report": report,
+            "sleep_at_destroy": true,
+            "at_end": [{ "output": "levels", "time": 0, "values": [3, 4] }],
+        }),
+    ));
+    let response = answer(&serving, "blocking-destroy");
+    let elapsed = started.elapsed();
+    assert_eq!(response["ok"], true, "{response}");
+    assert_eq!(response["hostState"], "ready", "{response}");
+    let levels = response["result"]["dataSets"]
+        .as_array()
+        .expect("dataSets")
+        .iter()
+        .find(|set| set["id"] == "levels")
+        .expect("levels dataSet");
+    assert_eq!(levels["values"], json!([3.0, 4.0]), "{response}");
+    assert!(
+        elapsed < Duration::from_secs(6),
+        "request took {elapsed:?}, past grace"
+    );
+
+    let worker_pid = std::fs::read_to_string(&report)
+        .expect("worker report")
+        .lines()
+        .next()
+        .expect("worker pid")
+        .trim()
+        .to_owned();
+    assert!(
+        process_gone_within(&worker_pid, Duration::from_secs(5)),
+        "worker {worker_pid} should exit after reset grace"
+    );
+
+    serving.write(&scripted_native(
+        "after-blocking-destroy",
+        &manifest,
+        &sha256,
+        &json!({ "at_end": [{ "output": "levels", "time": 0, "values": [5, 6] }] }),
+    ));
+    let follow_up = answer(&serving, "after-blocking-destroy");
+    assert_eq!(follow_up["ok"], true, "{follow_up}");
+    assert_eq!(follow_up["hostState"], "ready", "{follow_up}");
+    assert_eq!(serving.finish(), Some(0));
+}
+
+#[test]
+fn idle_pooled_worker_exits_when_host_retires_at_once() {
+    let _gpu = gpu_test_lock();
+    let dir = scratch_directory("plugin-warm-retire-exit");
+    let (manifest, sha256) = plugin_dir(&dir, "scripted", false, true);
+    let report = dir.join("worker-report.txt");
+    let serve_args = format!(
+        "--plugins native --plugin-root {} --plugin-warm-workers on",
+        dir.display()
+    );
+    let mut serving = ServeChild::start(
+        SERVE_CHILD,
+        &[
+            ("ALPHA2_TEST_REQUEST_STALL_MS", "1000"),
+            ("ALPHA2_TEST_REQUEST_STALL_AT", "encoder open"),
+            ("ALPHA2_TEST_TERMINATION_GRACE_MS", "1000"),
+            ("ALPHA2_TEST_SERVE_ARGS", &serve_args),
+        ],
+    );
+
+    serving.write(&scripted_native(
+        "warm-park",
+        &manifest,
+        &sha256,
+        &json!({
+            "report": report,
+            "at_end": [{ "output": "levels", "time": 0, "values": [1, 2] }],
+        }),
+    ));
+    let parked = answer(&serving, "warm-park");
+    assert_eq!(parked["ok"], true, "{parked}");
+    let worker_pid = std::fs::read_to_string(&report)
+        .expect("worker report")
+        .lines()
+        .next()
+        .expect("worker pid")
+        .trim()
+        .to_owned();
+    assert!(
+        process_alive(&worker_pid),
+        "pooled worker {worker_pid} should be alive while parked"
+    );
+
+    let tone_path = dir.join("tone.wav");
+    let samples = vec![0.0_f32; 48_000];
+    write_float_wav(&tone_path, 48_000, &samples);
+    let end = alpha2_time::TICKS_PER_SECOND;
+    let export_req = json!({
+        "protocolVersion": 2,
+        "operation": "export",
+        "requestId": "stall-export",
+        "project": image_and_tone_project(end, 48_000),
+        "assets": {
+            "image": Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../tests/corpus/cross_topology_parity.png"),
+            "tone": tone_path,
+        },
+        "startTicks": 0,
+        "endTicks": end,
+        "frameRate": { "num": 30, "den": 1 },
+        "videoCodec": "mpeg4-part2",
+        "output": dir.join("out.mp4"),
+    });
+    serving.write(&export_req.to_string());
+    let stalled = answer(&serving, "stall-export");
+    assert_eq!(stalled["error"]["code"], "ENCODE_STALLED", "{stalled}");
+    assert_eq!(stalled["hostState"], "draining", "{stalled}");
+    assert_eq!(serving.finish(), Some(1));
+
+    assert!(
+        process_gone_within(&worker_pid, Duration::from_secs(5)),
+        "pooled worker {worker_pid} survived immediate retire exit"
+    );
+}
+
+#[test]
+fn host_plugin_gpu_probe_is_skipped_when_disallowed_or_wasm_and_cached_on_native() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use alpha2_host_plugins::{AdapterClass, GpuBackend, GpuEnvironment, GpuPolicy, GpuProbe};
+
+    use crate::plugin_policy::{PluginIsolation, PluginMode, PluginPolicy, Root};
+    use crate::serve_io::Responder;
+
+    let _gpu = gpu_test_lock();
+    let dir = scratch_directory("plugin-lazy-gpu-probe");
+    let (manifest, sha256) = plugin_dir(&dir, "digest", true, true);
+    let out = Responder::new(Box::new(std::io::sink()));
+
+    let make_host = || {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&calls);
+        let probe = GpuProbe::lazy(move || {
+            counter.fetch_add(1, Ordering::SeqCst);
+            GpuEnvironment::from_parts(true, AdapterClass::Discrete, GpuBackend::Vulkan)
+        });
+        let host = crate::host::Host::new_cpu_with_gpu_probe(
+            alpha2_render::CpuRenderer::new(1),
+            std::collections::HashSet::new(),
+            "test".to_owned(),
+            probe,
+        );
+        (calls, host)
+    };
+    let options_for = |mode, gpu| {
+        let leaked: &'static PluginPolicy = Box::leak(Box::new(PluginPolicy {
+            mode,
+            root: Root::Any,
+            isolation: PluginIsolation::Process,
+            gpu,
+            warm_workers: false,
+            ..PluginPolicy::DEFAULT
+        }));
+        crate::extract_request::ExtractOptions {
+            plugins: leaked,
+            ..crate::extract_request::ExtractOptions::DEFAULT
+        }
+    };
+    let run_digest = |host: &mut crate::host::Host,
+                      id: &str,
+                      allow_native: bool,
+                      options: crate::extract_request::ExtractOptions| {
+        let req = parse_extract_request(&extract(
+            id,
+            "alpha2.test.digest",
+            &manifest,
+            &sha256,
+            &json!({ "allow_native": allow_native }),
+            &json!({}),
+        ));
+        crate::extract_request::handle(host, req, &out, options)
+    };
+
+    let (off_calls, mut off_host) = make_host();
+    let off_err = run_digest(
+        &mut off_host,
+        "off",
+        true,
+        options_for(PluginMode::Off, GpuPolicy::Auto),
+    )
+    .expect_err("off");
+    assert_eq!(off_err.code, "PLUGIN_REFUSED");
+    assert_eq!(off_calls.load(Ordering::SeqCst), 0);
+
+    let (gpu_off_calls, mut gpu_off_host) = make_host();
+    run_digest(
+        &mut gpu_off_host,
+        "gpu-off",
+        true,
+        options_for(PluginMode::Native, GpuPolicy::Off),
+    )
+    .expect("native run with gpu off");
+    assert_eq!(gpu_off_calls.load(Ordering::SeqCst), 0);
+
+    let (native_calls, mut native_host) = make_host();
+    let native_auto = options_for(PluginMode::Native, GpuPolicy::Auto);
+    run_digest(&mut native_host, "wasm-under-native", false, native_auto)
+        .expect("wasm run under native mode");
+    assert_eq!(native_calls.load(Ordering::SeqCst), 0);
+
+    run_digest(&mut native_host, "native-auto-1", true, native_auto)
+        .expect("first native run with auto");
+    assert_eq!(native_calls.load(Ordering::SeqCst), 1);
+
+    run_digest(&mut native_host, "native-auto-2", true, native_auto)
+        .expect("second native run with cached probe");
+    assert_eq!(native_calls.load(Ordering::SeqCst), 1);
 }

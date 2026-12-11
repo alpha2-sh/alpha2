@@ -1596,7 +1596,6 @@ fn warm_worker_pool_evicts_oldest_at_capacity_and_reaps_on_ttl_and_drop() {
 
     let ttl_pool = WorkerPool::with_config(2, Duration::from_millis(150));
     let ttl_pid = run_with_deadline(&ttl_pool, 10);
-    assert_eq!(ttl_pool.idle_count(), 1);
     assert!(idle_reaches(&ttl_pool, 0, Duration::from_secs(5)));
     assert!(
         gone_within(&ttl_pid.to_string(), Duration::from_secs(5)),
@@ -1639,7 +1638,7 @@ fn isolated_worker_receives_resolved_gpu_hints_in_begin_context() {
         );
         let policy = Policy {
             isolation: Isolation::Child(command),
-            gpu: env,
+            gpu: env.into(),
             gpu_policy,
             ..native_allowed()
         };
@@ -1651,4 +1650,46 @@ fn isolated_worker_receives_resolved_gpu_hints_in_begin_context() {
             serde_json::from_value(begin_json["gpu"].clone()).expect("gpu hints");
         assert_eq!(received, env.hints(gpu_policy), "{name}");
     }
+}
+
+#[test]
+fn warm_worker_pool_kills_worker_when_destroy_blocks_past_grace() {
+    let pool = WorkerPool::with_config(2, Duration::from_secs(60));
+    let policy = with_deadline(pooled(&pool), Duration::from_secs(30));
+    let scripted = manifest(1, false, true);
+    let params = json!({
+        "sleep_at_destroy": true,
+        "at_end": [{ "output": "levels", "time": 0, "values": [1, 2] }],
+    });
+
+    let mut plugin = loaded(&scripted, &params, &policy).expect("loads");
+    let pid = plugin.worker_pid().expect("pid");
+    let sets = run(&mut plugin, &params).expect("runs");
+    let levels = sets
+        .iter()
+        .find(|set| set.id.as_str() == "set-levels")
+        .expect("levels data set");
+    assert_eq!(
+        serde_json::to_value(levels).expect("json")["values"],
+        json!([1.0, 2.0])
+    );
+
+    let drop_start = Instant::now();
+    drop(plugin);
+    let drop_elapsed = drop_start.elapsed();
+    assert!(
+        drop_elapsed < Duration::from_secs(10),
+        "reset waited {drop_elapsed:?} instead of ending at shutdown grace"
+    );
+    assert_eq!(pool.idle_count(), 0);
+    assert!(
+        gone_within(&pid.to_string(), Duration::from_secs(5)),
+        "worker {pid} should be killed after reset timeout"
+    );
+
+    let next_pid = warm_scripted_run(&scripted, &policy);
+    assert_ne!(next_pid, pid);
+    assert_eq!(pool.idle_count(), 1);
+    pool.shutdown();
+    assert!(gone_within(&next_pid.to_string(), Duration::from_secs(5)));
 }

@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use alpha2_host_plugins::{GpuEnvironment, GpuPolicy, PluginError, ResourceRoot, codes};
+use alpha2_host_plugins::{GpuHints, GpuPolicy, GpuProbe, PluginError, ResourceRoot, codes};
 
 pub use crate::net_policy::PrivateAddresses;
 pub use crate::origin::Origin;
@@ -118,8 +118,12 @@ impl PluginPolicy {
     /// What `capabilities` reports of the policy: `mode`, whether a request may fill a resource
     /// slot (`slots`), where native artifacts run (`isolation`), and the resolved GPU capability.
     #[must_use]
-    pub fn capabilities_json(&self, gpu: GpuEnvironment) -> serde_json::Value {
-        let hints = gpu.hints(self.gpu);
+    pub fn capabilities_json(&self, gpu: &GpuProbe) -> serde_json::Value {
+        let hints = if self.allows_gpu() {
+            gpu.hints(self.gpu)
+        } else {
+            GpuHints::disabled()
+        };
         serde_json::json!({
             "mode": match self.mode {
                 PluginMode::Off => "off",
@@ -302,6 +306,12 @@ impl PluginPolicy {
         self.mode == PluginMode::Native
     }
 
+    /// Whether this policy admits native plugins that may receive a hardware GPU.
+    #[must_use]
+    pub fn allows_gpu(&self) -> bool {
+        self.allows_native() && self.gpu != GpuPolicy::Off
+    }
+
     /// Checks the URL of a manifest before it is contacted.
     ///
     /// # Errors
@@ -422,15 +432,70 @@ mod tests {
     }
 
     #[test]
-    fn capabilities_json_reports_gpu_hints_and_off_forces_disallowed() {
-        use alpha2_host_plugins::{AdapterClass, GpuBackend, GpuEnvironment, GpuPolicy};
+    fn capabilities_json_reports_gpu_hints_and_skips_probe_when_disallowed() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use alpha2_host_plugins::{AdapterClass, GpuBackend, GpuEnvironment, GpuPolicy, GpuProbe};
+
+        let make_probe = |env: GpuEnvironment| {
+            let calls = Arc::new(AtomicUsize::new(0));
+            let counter = Arc::clone(&calls);
+            let probe = GpuProbe::lazy(move || {
+                counter.fetch_add(1, Ordering::SeqCst);
+                env
+            });
+            (calls, probe)
+        };
 
         let hardware = GpuEnvironment::from_parts(true, AdapterClass::Discrete, GpuBackend::Vulkan);
-        let auto = PluginPolicy::DEFAULT;
+        let disabled = serde_json::json!({
+            "allowed": false,
+            "adapterClass": "none",
+            "backend": "none",
+        });
+
+        let (wasm_calls, wasm_probe) = make_probe(hardware);
         assert_eq!(
-            auto.capabilities_json(hardware),
+            PluginPolicy::DEFAULT.capabilities_json(&wasm_probe),
             serde_json::json!({
                 "mode": "wasm",
+                "slots": false,
+                "isolation": "process",
+                "gpu": disabled,
+            })
+        );
+        assert_eq!(wasm_calls.load(Ordering::SeqCst), 0);
+
+        let (off_mode_calls, off_mode_probe) = make_probe(hardware);
+        let off_mode = PluginPolicy {
+            mode: PluginMode::Off,
+            ..PluginPolicy::DEFAULT
+        };
+        assert_eq!(off_mode.capabilities_json(&off_mode_probe)["gpu"], disabled);
+        assert_eq!(off_mode_calls.load(Ordering::SeqCst), 0);
+
+        let (gpu_off_calls, gpu_off_probe) = make_probe(hardware);
+        let native_gpu_off = PluginPolicy {
+            mode: PluginMode::Native,
+            gpu: GpuPolicy::Off,
+            ..PluginPolicy::DEFAULT
+        };
+        assert_eq!(
+            native_gpu_off.capabilities_json(&gpu_off_probe)["gpu"],
+            disabled
+        );
+        assert_eq!(gpu_off_calls.load(Ordering::SeqCst), 0);
+
+        let (native_calls, native_probe) = make_probe(hardware);
+        let native_auto = PluginPolicy {
+            mode: PluginMode::Native,
+            ..PluginPolicy::DEFAULT
+        };
+        assert_eq!(
+            native_auto.capabilities_json(&native_probe),
+            serde_json::json!({
+                "mode": "native",
                 "slots": false,
                 "isolation": "process",
                 "gpu": {
@@ -440,36 +505,30 @@ mod tests {
                 },
             })
         );
+        assert_eq!(native_calls.load(Ordering::SeqCst), 1);
 
-        let force = PluginPolicy {
+        let native_force = PluginPolicy {
+            mode: PluginMode::Native,
             gpu: GpuPolicy::Force,
             ..PluginPolicy::DEFAULT
         };
         assert_eq!(
-            force.capabilities_json(hardware)["gpu"],
+            native_force.capabilities_json(&native_probe)["gpu"],
             serde_json::json!({
                 "allowed": true,
                 "adapterClass": "discrete",
                 "backend": "vulkan",
             })
         );
+        assert_eq!(native_calls.load(Ordering::SeqCst), 1);
 
-        let off = PluginPolicy {
-            gpu: GpuPolicy::Off,
-            ..PluginPolicy::DEFAULT
-        };
+        let apple = GpuProbe::fixed(GpuEnvironment::from_parts(
+            true,
+            AdapterClass::AppleUnified,
+            GpuBackend::Metal,
+        ));
         assert_eq!(
-            off.capabilities_json(hardware)["gpu"],
-            serde_json::json!({
-                "allowed": false,
-                "adapterClass": "discrete",
-                "backend": "vulkan",
-            })
-        );
-
-        let apple = GpuEnvironment::from_parts(true, AdapterClass::AppleUnified, GpuBackend::Metal);
-        assert_eq!(
-            auto.capabilities_json(apple)["gpu"],
+            native_auto.capabilities_json(&apple)["gpu"],
             serde_json::json!({
                 "allowed": true,
                 "adapterClass": "apple_unified",
@@ -477,14 +536,10 @@ mod tests {
             })
         );
 
-        let unavailable = GpuEnvironment::unavailable();
+        let unavailable = GpuProbe::unavailable();
         assert_eq!(
-            force.capabilities_json(unavailable)["gpu"],
-            serde_json::json!({
-                "allowed": false,
-                "adapterClass": "none",
-                "backend": "none",
-            })
+            native_force.capabilities_json(&unavailable)["gpu"],
+            disabled
         );
     }
 }

@@ -1165,7 +1165,9 @@ export interface HostCapabilities {
   /**
    * What the host's plugin policy allows (the client's `plugins` option): which artifacts run
    * (`--plugins`), whether a request may fill a resource slot (`--plugin-resource-root` other than
-   * `none`), where a native artifact runs (`--plugin-isolation`), and the resolved GPU capability.
+   * `none`), where a native artifact runs (`--plugin-isolation`), and whether native plugins may
+   * use a hardware GPU (`allowed: false` with `"none"` adapter fields unless `mode` is `"native"`
+   * and `--plugin-gpu` is not `"off"`).
    */
   readonly plugins: {
     readonly mode: "off" | "wasm" | "native";

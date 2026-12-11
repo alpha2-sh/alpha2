@@ -1,6 +1,7 @@
 //! Scripted test extractor plugin driven by JSON params (`per_delivery`, `at_end`) plus fault and
 //! isolation hooks (`fail_at`, `panic_at`, `spin_at`, `hog_at`, `abort_at`, `segv_at`, `sleep_at`,
-//! `spawn_at`, `flood`, `resource`, `path`, `report`) for loader and sandbox tests.
+//! `sleep_at_destroy`, `spawn_at`, `flood`, `resource`, `path`, `report`) for loader and sandbox
+//! tests.
 
 use alpha2_plugin_sdk::{Context, Emitter, Error, Extractor, Frame, Host};
 use serde_json::Value;
@@ -18,6 +19,7 @@ pub struct Scripted {
     segv_at: Option<u64>,
     write_input_at: Option<u64>,
     sleep_at: Option<u64>,
+    sleep_at_destroy: bool,
     print_at: Option<u64>,
     spawn_at: Option<(u64, String, String)>,
     resource: Option<String>,
@@ -229,6 +231,7 @@ impl Extractor for Scripted {
             segv_at: index("segv_at"),
             write_input_at: index("write_input_at"),
             sleep_at: index("sleep_at"),
+            sleep_at_destroy: context.params.get("sleep_at_destroy") == Some(&Value::Bool(true)),
             print_at: index("print_at"),
             spawn_at: context.params.get("spawn_at").and_then(|spawn| {
                 Some((
@@ -337,6 +340,14 @@ impl Extractor for Scripted {
             out.word("words", 1, 2, path, None);
         }
         self.at_end.iter().try_for_each(|item| emit(out, item))
+    }
+}
+
+impl Drop for Scripted {
+    fn drop(&mut self) {
+        if self.sleep_at_destroy {
+            sleep_for_good();
+        }
     }
 }
 
