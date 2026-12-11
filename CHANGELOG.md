@@ -2,7 +2,7 @@
 
 All notable changes to this project are documented in this file.
 
-## [0.11.0] - 2026-12-09
+## [0.11.0] - 2026-12-12
 
 ### Breaking
 
@@ -51,6 +51,9 @@ All notable changes to this project are documented in this file.
   and guaranteed `ProcessTransport` child process reaping.
 - Added `catch_unwind` across all four `extern "C-unwind"` callbacks in `alpha2-apple-media`, RAII
   `PixelBufferLock`, and checked plane and extended-pixel bounds.
+- Hardened raw MP4 audio speaker-layout parsing (`mp4_moov_speakers` in `alpha2-container`) with
+  bounds-checked box bodies, a nesting depth budget (8), lazy box iteration, and no `stsd`
+  recursion inside sample entries.
 
 ### Added
 
@@ -85,7 +88,7 @@ All notable changes to this project are documented in this file.
 - `alpha2_eval::sample_path_at`, the path of a path geometry at a time with its data context.
 - The built-in catalog (`schema/effects.v1.json`, `builtinCatalog()`, the `capabilities` effect
   catalog) gives each effect, transition and generator a `description` of what it draws and each
-  parameter a `description` of what it does, with which way a direction, angle or centre points.
+  parameter a `description` of what it does, with which way a direction, angle or center points.
   The schema reference shows them.
 - Five built-in effects and one built-in generator, each with a GPU shader and a CPU kernel:
   `alpha2.effect.shadows-highlights` (brightens or darkens the dark and bright tones separately,
@@ -100,9 +103,9 @@ All notable changes to this project are documented in this file.
 - Optional parameters on five built-in effects, whose defaults draw as before: `alpha2.effect.glow`
   takes `knee` (a soft threshold) and `color` (a tint for the glow); `alpha2.effect.vignette`
   takes `center`, `roundness` (0 follows the frame's aspect, 1 is a circle) and `color` (the
-  colour the edges fade toward); `alpha2.effect.film-grain` takes `colored` (grain per channel)
+  color the edges fade toward); `alpha2.effect.film-grain` takes `colored` (grain per channel)
   and `response` (grain strongest in the mid-tones); `alpha2.effect.halftone` takes `ink` and
-  `paper` colours for `mono` mode; `alpha2.effect.wave-warp` takes `wave` (`sine`, `square`,
+  `paper` colors for `mono` mode; `alpha2.effect.wave-warp` takes `wave` (`sine`, `square`,
   `triangle`, `sawtooth` or `noise`). Hosts and engines of 0.10.0 refuse documents that set them.
 - A text Range selector takes `easing` (any easing curve, applied to each unit's shaped selection
   before `amount`), `order` (`forward`, `reverse`, `from_center`, `from_edges`, `random`) and
@@ -130,7 +133,7 @@ All notable changes to this project are documented in this file.
   form.
 - A text box (`background.color`) and the highlight (`highlight.color`) take a gradient, its
   positions in each box's unit square. `background.offset` moves a text's boxes without its glyphs,
-  and `background.min_size` gives them a smallest size that they grow to about their centre. Hosts
+  and `background.min_size` gives them a smallest size that they grow to about their center. Hosts
   and engines of 0.10.0 refuse documents that use them.
 - A text run's style takes `shadows`, cast in place of the text's, lengths relative to the run's
   size (CSS `text-shadow` on an inline box), and `background`, a padded, rounded, bordered box
@@ -195,24 +198,79 @@ All notable changes to this project are documented in this file.
   `alpha2_abi() -> 1` unchanged): `kind: "processor"` plugins with `audio` (`f32`) and
   `video_matte` (`luma8`) outputs, emit record tags `4` (`audio_block`) and `5` (`mask_frame`),
   declarative `lazy` + `when` pinned resources resolved against effective `params` before `begin`
-  (with `plugin.prefetch(params)` in `alpha2/plugins`), and `alpha2-plugin-sdk` `Processor` /
-  `export_processor!`. Loaders of 0.10.x refuse manifests using these fields with
-  `PLUGIN_LOAD_FAILED`.
-- Mobile native plugin runtime (`alpha2-mobile`, `alpha2-host-plugins`, `alpha2-plugin-sdk`,
-  `alpha2-plugin-pack`): `Plugin.load_bundled` loads bundled Android `cdylib` artifacts (with
-  16 KB ELF page alignment) from `nativeLibraryDir` and statically linked iOS `rlib`-unified
-  `staticlib` plugins via `plugin_table()` and `StaticPluginRegistry`, falling back to `wasm32`.
-- Derived-media processing (`processPlugin` in `alpha2-host`, `@alpha2-sh/node`, Python `alpha2`,
-  `Alpha2.processPlugin` in `alpha2-mobile`, and `alpha2/process` in the browser): streams
-  processor `audio_block` emits to 32-bit IEEE float WAV and `mask_frame` emits to full-range
-  (`AVCOL_RANGE_JPEG`, BT.709) grayscale MP4 with `madeBy` provenance.
-- Three new first-party `alpha2-plugin/1` plugins (bringing the catalog to nine): `alpha2.object`
-  (unified neural detector `mode: "detect"` via lazy YOLOX-Nano and single-object tracker
-  `mode: "track"` via lazy VitTrack on one shared 8-slot `objects`/`presence`/`appearances`
-  contract), `alpha2.denoise` (unified 48 kHz audio noise reduction processor with lazy
-  DeepFilterNet3 `quality: "high"` and zero-download embedded RNNoise `quality: "fast"`), and
-  `alpha2.matte` (extensible foreground matte processor shipping `subject: "person"` via lazy
-  MediaPipe Selfie Segmenter TFLite models).
+  (with `plugin.prefetch(params)` in `alpha2/plugins`), optional `descriptor.recommended_backend`
+  (`cpu` or `gpu`), optional `begin` context `gpu` hints (`allowed`, `preference`, `adapter_class`,
+  `backend`), and `alpha2-plugin-sdk` `Processor` / `export_processor!`. Loaders of 0.10.x refuse
+  manifests using new manifest or descriptor fields with `PLUGIN_LOAD_FAILED`.
+- Host plugin GPU policy, warm worker pool, and SDK GPU helpers (`alpha2-host`,
+  `alpha2-host-plugins`, `alpha2-gpu`, `alpha2-plugin-sdk`):
+  - `alpha2-host serve` adds `--plugin-gpu` (`auto`, `off`, `force`) and `--plugin-warm-workers`
+    (`on`, `off`; automatically `off` under `--max-requests 1`), exposed in `@alpha2-sh/node` and
+    Python client `plugins` options (`gpu`, `warmWorkers`/`warm_workers`).
+  - `capabilities.plugins.gpu` reports `{ allowed, adapterClass, backend }`; `allowed` is `true`
+    only when native plugins are admitted (`--plugins native`) and `--plugin-gpu` is not `off`.
+    Plugin GPU probing is lazy so `--renderer cpu` (with `--plugin-gpu off` or non-native plugin
+    modes), `--plugins off`, `--plugins wasm`, and wasm plugin runs open no graphics driver.
+  - Under `--plugin-isolation process` and `--plugin-warm-workers on`, a bounded `WorkerPool`
+    reuses idle native workers across runs, resetting per-run plugin and shared-memory state within
+    a 2 s shutdown grace and disposing workers immediately on trap, limit, cancel, wire error,
+    invalid emit, or reset timeout.
+  - `alpha2-plugin-sdk` adds `GpuWorkload` (`CpuPreferred`, `CompactVision`, `Heavy`),
+    `DeviceChoice::resolve` (combining optional `params.device` `auto`/`cpu`/`gpu` with
+    `context.gpu`), and a shared GPU-to-CPU fallback holder that rebuilds on CPU with a `WARN`
+    host log on GPU runtime, model preparation, or first-inference error under `device: "auto"`
+    (driver traps are not recoverable and end the run with `PLUGIN_TRAPPED`). First-party neural
+    plugins upgrade `tract-onnx`/`tract-tflite` to `0.23.11` and enable opt-in native `tract-wgpu`
+    `0.23.11` in `alpha2.matte`, `alpha2.faces`, and `alpha2.object` (`mode: "detect"`).
+- Mobile native plugin runtime (`alpha2-mobile`, `plugins/mobile-bundle`, `alpha2-host-plugins`,
+  `alpha2-plugin-sdk`, `alpha2-plugin-pack`): `Plugin.loadBundled` loads bundled Android `cdylib`
+  artifacts (16 KB ELF page aligned) from `nativeLibraryDir` and statically linked iOS `staticlib`
+  plugins via `plugin_table()` and `StaticPluginRegistry`, falling back to `wasm32`, while
+  `Plugin.selectedArtifact()` reports the chosen `target` and `kind` (`staticlib`, `cdylib`, or
+  `wasm`). The iOS `--plugins` XCFramework links and automatically registers the eight pure-Rust
+  first-party plugins (`alpha2.beats`, `alpha2.scenes`, `alpha2.silence`, `alpha2.track`,
+  `alpha2.denoise`, `alpha2.object`, `alpha2.matte`, `alpha2.faces`) on CPU (`alpha2.transcribe` is
+  not bundled on iOS). `ProcessRequest`, `ProcessHandle`, `ProcessProgress`,
+  `ProcessProgressEvent`, and `processPlugin` are gated behind the `plugins` feature (`--plugins`
+  builds), and mobile native GPU probing runs lazily on the first run that may use a GPU.
+- Derived-media processing (`processPlugin` in `alpha2-host`, `@alpha2-sh/node`, Python
+  `HostClient.process_plugin`, `Alpha2.processPlugin` in `alpha2-mobile`, and `alpha2/process` in
+  the browser) and `MediaSource.made_by` (`SourceMadeBy`) provenance:
+  - Streams processor `audio_block` emits to 32-bit IEEE float WAV starting at the request range
+    start (padding leading and forward gaps with silence) and `mask_frame` emits to full-range
+    (`AVCOL_RANGE_JPEG`, BT.709) grayscale MP4 positioned relative to the request range start.
+  - `processPlugin` follows `export` output rules: `overwrite` defaults to `false` (existing
+    destinations fail with `IO_ERROR` unless `overwrite: true`), outputs matching any request input
+    or `plugin.supplied` path fail with `INVALID_REQUEST`, and multiple outputs seal and hash into
+    partial files before publishing together in a two-pass rename.
+  - `video_matte` results report `codec` (`vp9`, `h264`, or `av1`): the desktop host tries
+    `libvpx-vp9`, then H.264, then AV1 (a VP9 matte MP4 written on desktop may not decode
+    everywhere, such as as a source on iOS), mobile encodes `h264`, and the browser tries `h264`
+    then `vp9`. `madeBy.plugin` uses snake_case keys (`manifest_sha256`, `artifact_sha256`,
+    optional `supplied`) matching `MediaSource.made_by` (`MadeByPlugin`).
+  - `ProcessSession` (shared with the browser via the `ProcessSession` binding in `alpha2/wasm`)
+    enforces even non-zero `mask_frame` dimensions and in-range `audio_block` bounds
+    (`INVALID_EMIT`), fails any requested `audio` or `video_matte` output with no emitted records
+    (`EXTRACTOR_FAILED`), rejects record tags incompatible with the output kind immediately
+    (`INVALID_EMIT`), enforces a 256 MiB per-call emitted record payload budget (`INVALID_EMIT`),
+    and sizes worker frames to carry maximum-size legal records.
+- Four new first-party `alpha2-plugin/1` plugins (bringing the catalog to nine): `alpha2.object`
+  (`1.0.0`, unified neural detector `mode: "detect"` via lazy YOLOX-Nano with opt-in `tract-wgpu`
+  and single-object tracker `mode: "track"` via lazy VitTrack on one shared 8-slot
+  `objects`/`presence`/`appearances` contract), `alpha2.denoise` (`1.0.0`, unified 48 kHz audio
+  noise reduction processor with lazy DeepFilterNet3 `quality: "high"` and zero-download embedded
+  RNNoise `quality: "fast"`, where `vad_grace_ms: 0` disables the voice gate and positive values
+  enable a -20 dB floor voice gate with that hold time), `alpha2.matte` (`1.0.0`, extensible
+  foreground matte processor shipping `subject: "person"` via lazy MediaPipe Selfie Segmenter
+  TFLite models with opt-in `tract-wgpu`), and `alpha2.faces` (`1.0.0`, face bounding boxes,
+  5-point landmarks, 8-slot tracking where `max_faces` limits simultaneous emitted tracks after
+  linking, and optional 36-point face outlines `oval0`-`oval7` via bundled YuNet and MediaPipe
+  Face Mesh models with opt-in `tract-wgpu`).
+- `@alpha2-sh/editor`: `dataValue` accepts optional `measure` (`DataMeasure`), and composition
+  graph helpers (`inputKeys`, `inputOf`, `acceptsInput`, `withInput`, `withoutEffectInput`,
+  `neededInputs`, `compositionReads`, `withoutNodes`, `groupNodes`, `ungroupNode`) support named
+  `inputs.<name>` on `generator` nodes (no pass-through input when bypassed; only named inputs
+  shown by layout image boxes are required).
 
 ### Changed
 
@@ -238,13 +296,21 @@ All notable changes to this project are documented in this file.
   `MAX_TEXT_RUN_SHADOW_LISTS`.
 - Compose: an `image` field in a `box`'s css or a child's item fields is refused with a message
   naming the `layout` node.
-- TypeScript: `BuiltinEffectCatalogEntry` and its parameters have `description: string`.
-- Rust: new public fields. `alpha2_model`: `NodeOp::Media.time_map`, `NodeOp::Generator.inputs`,
-  `DataBinding.measure`, `PathGeometry.data`, `TextSelector::Range.easing`, `order` and `seed`,
-  `TextAnimatorProperties.stroke_width`, `TextStyle`, `TextRunStyle`, `TextStylePatch`,
-  `LayoutNode` and `LayoutTextStyle.font_synthesis_weight`, `TextRunStyle.shadows` and
-  `background`, `TextBackground.offset`, `min_size`, `bleed` and `follow`,
-  `Captions.speaker_label`, `TextRun.generated`, `LayoutNode.blend_mode`, `clip_path` and `image`.
+- TypeScript: `BuiltinEffectCatalogEntry` and its parameters have `description: string`;
+  `Canonical<T>` in `alpha2/project` narrows `Styled<Rgba>`, `Styled<Paint>`, `TextHighlight`, and
+  `TextBackground` so hex strings and bare `Rgba` do not leak into canonical `Styled` types.
+- First-party plugins: bumped patch versions of the five republished plugins (`alpha2.beats`
+  `1.0.1`, `alpha2.scenes` `1.0.2`, `alpha2.silence` `1.2.1`, `alpha2.track` `1.0.1`,
+  `alpha2.transcribe` `1.2.1`; republished packs carry `recommended_backend` and require engine
+  `0.11.0` or later). `alpha2.transcribe` now honors `--plugin-gpu off` (`context.gpu.allowed ==
+  false`) under `device: "auto"`.
+- Rust: new public fields. `alpha2_model`: `MediaSource.made_by`, `NodeOp::Media.time_map`,
+  `NodeOp::Generator.inputs`, `DataBinding.measure`, `PathGeometry.data`,
+  `TextSelector::Range.easing`, `order` and `seed`, `TextAnimatorProperties.stroke_width`,
+  `TextStyle`, `TextRunStyle`, `TextStylePatch`, `LayoutNode` and
+  `LayoutTextStyle.font_synthesis_weight`, `TextRunStyle.shadows` and `background`,
+  `TextBackground.offset`, `min_size`, `bleed` and `follow`, `Captions.speaker_label`,
+  `TextRun.generated`, `LayoutNode.blend_mode`, `clip_path` and `image`.
   `alpha2_eval`: `CompositionPlan.media_time_maps`, `mapped` and `clip_nodes`,
   `StepOp::Media.time_map`, `StepOp::Generator.time_map` and `inputs`,
   `SampledSelector::Range.easing`, `order` and `seed`, `SampledAnimator.stroke_width`,
@@ -262,7 +328,7 @@ All notable changes to this project are documented in this file.
   `LayoutProblem::{ImageWithOtherContent, ContainerFieldOnImage, UnknownImageInput,
   ImageWithoutInputs}`, `TextSelector::{Nth, Wave, Wiggly}` and
   `SampledSelector::{Nth, Wave, Wiggly}`, `NodeContent::Image`, `RevealUnit::Character` and
-  `RenderNodeKind::Bounded`. New public types and constants: `NodeTimeMap`,
+  `RenderNodeKind::Bounded`. New public types and constants: `SourceMadeBy`, `NodeTimeMap`,
   `NodeTimeMapProblem`, `DataMeasure`, `PathBinding`, `MappedSteps`, `Styled`, `RangeOrder`,
   `TextWaveform`, `FontSynthesis`, `SpeakerLabel`, `LabelPlacement`, `LabelWhen`, `TextBoxBleed`,
   `TextBoxFollow`, `LayoutClipPath`, `LayoutImage`, `ObjectFit`, `EvaluatedImage`, `ImagePicture`,
@@ -282,10 +348,11 @@ All notable changes to this project are documented in this file.
   `TextStroke` and `TextShadow` are no longer `Copy`; `TextHighlight.color` is a `Paint`.
 - The wasm modules grow with the new effects, text and layout features: the main module by about
   964 KB, the compose module by about 783 KB.
-- Migrated browser `audio-layout.ts` parsing to Rust/WASM (`alpha2-container`), exposed
-  `remoteContentHash` (`remote_content_hash`) in `@alpha2-sh/node` and the Python client, added
-  `plugin_manifest` diagnostics across Python, browser WASM, and mobile, and generated TypeScript
-  `compose.v1` schema types (`compose-schema.ts`).
+- Migrated browser `audio-layout.ts` parsing to Rust/WASM (`alpha2-container`) using the caller's
+  loaded `alpha2/wasm` engine binding (avoiding a second WASM module instance in `probeAudioSource`
+  and `probeAudioDecode`), exposed `remoteContentHash` (`remote_content_hash`) in `@alpha2-sh/node`
+  and the Python client, added `plugin_manifest` diagnostics across Python, browser WASM, and
+  mobile, and generated TypeScript `compose.v1` schema types (`compose-schema.ts`).
 - Encapsulated `alpha2-ffmpeg-bridge` behind `alpha2-native` (removing the direct dependency from
   `alpha2-host`), decoupled `alpha2-apple-media` from `alpha2-engine` and `wgpu`, and pruned unused
   runtime dependencies across workspace crates.
@@ -311,8 +378,18 @@ All notable changes to this project are documented in this file.
   queues (capacity 4, `MAX_EXTRACT_ACK_BYTES`).
 - Treated `GPU_DEVICE_HUNG` as a device fault in `alpha2-host` and migrated internal string error
   tags to typed `HostPipelineError` while preserving merged failure classification details.
-- Made `Player::detach_window()` wait synchronously for native surface release with pre-detach
-  coalescing and stop-order safety.
+- Made `Player::detach_window()` wait synchronously (up to 4 s) for native surface release with
+  pre-detach seek preservation, stop-order safety, and a diagnostic plus `last_error` on timeout.
+- Isolated `AbortSignal` cancellation for shared browser lazy-resource downloads in `alpha2/plugins`
+  (aborting the shared fetch only when the last waiting caller cancels), and eliminated redundant
+  pixel-buffer copies on the `alpha2-wasm` CPU renderer upload path.
+- Added structure validation for keyed `Styled<Paint>` text style values, clarified numeric
+  text/layout limits and isolated-box diagnostics (naming `blend_mode` and `clip_path`), bounded
+  clip-node `shown_by` group propagation per composition, capped time-mapped `bake` keyframe
+  generation at `MAX_KEYFRAMES` (`result_too_large`), and sorted and deduplicated mapped clip bake
+  times.
+- Fixed `alpha2.effect.halftone` to blend `ink` and `paper` in premultiplied alpha in both the WGSL
+  shader and CPU kernel, and cleaned up built-in effect catalog descriptions.
 - Hardened `KeptSlot` mutex discard and pause lease release, `FramesHandle::cancel()` waking
   `PauseGate`, non-panicking shader compile thread spawning, `RemoteReader` concurrent fetch cap,
   and `EngineError::Text` / `TextError` `Error::source()` chains.

@@ -346,7 +346,8 @@ decoded, on `HostClient(...)` for every request or per call to `export`, `still`
 - `auto` renders on a hardware GPU when there is one and on the CPU otherwise, never on a software
   GPU adapter (lavapipe, llvmpipe, WARP, SwiftShader). `gpu` renders on a hardware adapter, or on a
   software one only when `ALPHA2_GPU_ADAPTER` pins it, and fails with `GPU_INIT_FAILED` otherwise;
-  `cpu` opens no graphics driver.
+  `cpu` renders on the CPU without opening a graphics driver (for native plugins, set
+  `plugins={"gpu": "off"}` to disable plugin GPU access).
 - Results and capabilities report `renderer` (`"gpu"` or `"cpu"`), `rendererReason` (why the host
   renders on the CPU), `softwareAdapter` (a pinned software adapter renders) and, on the CPU,
   `rendererThreads`; the capability report's

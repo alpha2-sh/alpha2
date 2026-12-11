@@ -526,13 +526,13 @@ Additional control and signal rules:
 | `GPU_OUTPUT_UNAVAILABLE` | `inputPolicy: "gpu-required"` and the GPU-resident encode path is unavailable. |
 | `ENCODE_ERROR` | Encoding or muxing failed. |
 | `ENCODER_BUSY` | No video encoder opened because hardware encoder sessions are busy; retryable once other exports finish. |
-| `IO_ERROR` | File read/write error, or `output` exists without `overwrite: true`. |
+| `IO_ERROR` | File read/write error, or an output exists without `overwrite: true`. |
 | `OUTPUT_IN_USE` | Another running export is writing the same `output`. |
 | `OUTPUT_PUBLISH_FAILED` | Render completed but move into place failed; `details.keptPath` is the kept file's absolute path. |
 | `CANCELLED` | Request canceled via `cancel`, termination signal, or host retirement. |
 | `RESOURCE_LIMIT` | Budget or limit refused the work (`failure.stage`: `machine-memory` or `memory-limit-reached` for machine/cgroup memory). |
 | `INVALID_EMIT` | Extractor or processor emitted a value or media record refused by the session (`details`: `{ "index", "reason" }`). |
-| `EXTRACTOR_FAILED` | Extractor or processor returned `error`/status `1`, emitted zero frames for a `video_matte` output, or failed client-side emit checks. |
+| `EXTRACTOR_FAILED` | Extractor or processor returned `error`/status `1`, emitted no blocks for a requested `audio` output or no frames for a `video_matte` output, or failed client-side emit checks. |
 | `EXTRACTOR_TIMEOUT` | Client did not acknowledge a step within `--extract-step-timeout`. |
 | `PLUGIN_FETCH_FAILED` | Plugin manifest, artifact, or resource could not be read or downloaded. |
 | `PLUGIN_HASH_MISMATCH` | Plugin file SHA-256 or byte length did not match the pin. |
