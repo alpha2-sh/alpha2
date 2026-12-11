@@ -1,5 +1,5 @@
 // Writes third-party crate license texts for a build as Markdown (cargo-about, offline).
-//   node scripts/crate-licenses.mjs --target <triple> [--features <list>] --out <file> <package>...
+//   node scripts/crate-licenses.mjs [--manifest-path <path>] --target <triple> [--features <list>] --out <file> <package>...
 
 import { execFile, execFileSync } from "node:child_process";
 import { mkdirSync, renameSync, writeFileSync } from "node:fs";
@@ -11,6 +11,7 @@ const CARGO_ABOUT_VERSION = "0.9.2";
 const workspace = resolve(import.meta.dirname, "..");
 const { values, positionals } = parseArgs({
   options: {
+    "manifest-path": { type: "string" },
     target: { type: "string" },
     features: { type: "string" },
     out: { type: "string" },
@@ -19,10 +20,13 @@ const { values, positionals } = parseArgs({
 });
 if (!values.target || !values.out || positionals.length === 0) {
   console.error(
-    "usage: crate-licenses.mjs --target <triple> [--features <list>] --out <file> <package>...",
+    "usage: crate-licenses.mjs [--manifest-path <path>] --target <triple> [--features <list>] --out <file> <package>...",
   );
   process.exit(1);
 }
+const manifestArgs = values["manifest-path"]
+  ? ["--manifest-path", resolve(values["manifest-path"])]
+  : [];
 
 const cargoOptions = {
   cwd: workspace,
@@ -56,12 +60,12 @@ if (aboutVersion !== CARGO_ABOUT_VERSION) {
 
 const manifests = new Map(
   JSON.parse(
-    cargo(["metadata", "--no-deps", "--format-version", "1"]),
+    cargo(["metadata", "--no-deps", "--format-version", "1", ...manifestArgs]),
   ).packages.map((pkg) => [pkg.name, pkg.manifest_path]),
 );
 
 // cargo-about resolves every platform's crates, but a build fetches only its target's.
-cargo(["fetch", "--locked"]);
+cargo(["fetch", "--locked", ...manifestArgs]);
 
 for (const name of positionals) {
   if (!manifests.has(name)) {

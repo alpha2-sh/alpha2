@@ -6,7 +6,7 @@ Mobile is a preview in this release and is not published to a package registry; 
 
 ## Install
 
-Each [GitHub release](https://github.com/alpha2-sh/alpha2/releases) publishes `alpha2-swift-<version>.zip` (full local Swift package) and `Alpha2FFI-<version>.xcframework.zip` with its `.checksum`, plus `-plugins` variants built with `--plugins` for wasm extractor plugins. Verify against `checksums.sha256` and the build provenance attestation:
+Each [GitHub release](https://github.com/alpha2-sh/alpha2/releases) publishes `alpha2-swift-<version>.zip` (full local Swift package) and `Alpha2FFI-<version>.xcframework.zip` with its `.checksum`, plus `-plugins` variants built with `--plugins` for bundled wasm and statically linked first-party plugins. Verify against `checksums.sha256` and the build provenance attestation:
 
 ```sh
 grep -F alpha2-swift-<version>.zip checksums.sha256 | shasum -a 256 -c
@@ -21,11 +21,11 @@ dependencies: [.package(path: "../alpha2/packages/swift")]
 
 - Requires iOS 17 or later (simulator slice is `arm64` only).
 - Each framework slice includes `PrivacyInfo.xcprivacy`, `LICENSE.md`, `THIRD_PARTY_NOTICES.md`, and Rust crate licenses (when built with `ALPHA2_NOTICES`).
-- Compose is built in. Plugins (`Plugin.load(manifestPath:sha256:supplied:)`, `Plugin.loadBundled(manifestPath:sha256:nativeDir:supplied:)`, `extractPlugin`, `processPlugin`) require the `-plugins` build; inspect `plugin.selectedArtifact()` (`target`, `kind`) to see whether `"staticlib"` or `"wasm"` was selected. For security-scoped document-picker URLs in `supplied`, wrap plugin runs with `startAccessingSecurityScopedResource()` / `stopAccessingSecurityScopedResource()`.
+- Compose is built in. Plugins (`Plugin.load(manifestPath:sha256:supplied:)`, `Plugin.loadBundled(manifestPath:sha256:nativeDir:supplied:)`, `extractPlugin(request:plugin:)`, `processPlugin(request:plugin:progress:)`) require the `-plugins` build, which statically links and registers the eight pure-Rust first-party plugins on CPU (`alpha2.transcribe` is not bundled). Inspect `plugin.selectedArtifact()` (`target`, `kind`) to confirm `"staticlib"` rather than `"wasm"`, and see [Derived media and bundled plugins](https://github.com/alpha2-sh/alpha2/blob/main/docs/mobile.md#derived-media-and-bundled-plugins). For security-scoped document-picker URLs in `supplied`, wrap plugin runs with `startAccessingSecurityScopedResource()` / `stopAccessingSecurityScopedResource()`.
 
 ### Build from source
 
-On macOS with Xcode, run `scripts/build-ios.sh` (pass `--plugins` for wasm plugins) from the repository root to build `Alpha2FFI.xcframework` and `Sources/Alpha2`. Requires Rust targets `aarch64-apple-ios` and `aarch64-apple-ios-sim` plus `llvm-tools` (the script verifies required-reason APIs against `PrivacyInfo.xcprivacy`). Set `PROFILE=debug` for unoptimized builds. See [Development](https://github.com/alpha2-sh/alpha2/blob/main/docs/development.md#mobile-targets) for setup and tests.
+On macOS with Xcode, run `scripts/build-ios.sh` (pass `--plugins` for bundled plugins) from the repository root to build `Alpha2FFI.xcframework` and `Sources/Alpha2`. Requires Rust targets `aarch64-apple-ios` and `aarch64-apple-ios-sim` plus `llvm-tools` (the script verifies required-reason APIs against `PrivacyInfo.xcprivacy`). Set `PROFILE=debug` for unoptimized builds. See [Development](https://github.com/alpha2-sh/alpha2/blob/main/docs/development.md#mobile-targets) for setup and tests.
 
 ## Quickstart
 
