@@ -57,7 +57,7 @@ pub(crate) trait Platform: Send + Sync {
         None
     }
 
-    #[cfg_attr(not(feature = "plugins"), allow(dead_code))]
+    #[cfg(feature = "plugins")]
     fn video_encoders(&self) -> Option<Arc<dyn alpha2_host_media::encode::VideoEncoders>> {
         None
     }
@@ -158,6 +158,7 @@ impl Platform for MediaPlatform {
         Some(Arc::clone(&self.media.audio_decoders))
     }
 
+    #[cfg(feature = "plugins")]
     fn video_encoders(&self) -> Option<Arc<dyn alpha2_host_media::encode::VideoEncoders>> {
         Some(Arc::clone(&self.media.video_encoders))
     }

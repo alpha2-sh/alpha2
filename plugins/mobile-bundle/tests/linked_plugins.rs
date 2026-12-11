@@ -427,6 +427,7 @@ fn linked_processor_runs_via_staticlib_not_wasm() {
                 made_from_json: None,
                 effects_json: None,
                 effect_assets: HashMap::new(),
+                overwrite: false,
             },
             denoise,
             None,
@@ -442,9 +443,9 @@ fn linked_processor_runs_via_staticlib_not_wasm() {
         .expect("process succeeded");
     let result: Value = serde_json::from_str(&process_json).expect("process json");
     assert_eq!(result["madeBy"]["processor"], "alpha2.denoise");
-    assert_eq!(result["madeBy"]["plugin"]["manifestSha256"], denoise_sha);
+    assert_eq!(result["madeBy"]["plugin"]["manifest_sha256"], denoise_sha);
     assert_eq!(
-        result["madeBy"]["plugin"]["artifactSha256"].as_str(),
+        result["madeBy"]["plugin"]["artifact_sha256"].as_str(),
         Some(EMPTY_SHA256)
     );
     let audio = &result["outputs"]["audio"];

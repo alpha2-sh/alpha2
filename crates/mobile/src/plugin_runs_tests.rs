@@ -689,6 +689,7 @@ mod derived_media_fixture_tests {
             made_from_json: None,
             effects_json: None,
             effect_assets: HashMap::new(),
+            overwrite: false,
         }
     }
 
@@ -710,9 +711,9 @@ mod derived_media_fixture_tests {
             )
         );
         assert_eq!(result["madeBy"]["processor"], "alpha2.test.audio_gain");
-        assert_eq!(result["madeBy"]["plugin"]["manifestSha256"], manifest_sha);
+        assert_eq!(result["madeBy"]["plugin"]["manifest_sha256"], manifest_sha);
         assert_eq!(
-            result["madeBy"]["plugin"]["artifactSha256"]
+            result["madeBy"]["plugin"]["artifact_sha256"]
                 .as_str()
                 .map(str::len),
             Some(64)
@@ -795,10 +796,10 @@ mod derived_media_fixture_tests {
             events: Mutex::new(Vec::new()),
             fail_after: Some(2),
         });
-        let handle = engine
+        let handle = Arc::clone(&engine)
             .process_plugin(
                 audio_gain_request(&proj, &input_wav, &aborted_wav),
-                plugin,
+                Arc::clone(&plugin),
                 Some(failing_progress),
             )
             .expect("process starts");
@@ -806,7 +807,65 @@ mod derived_media_fixture_tests {
         assert_eq!(err.code(), "PROGRESS_CALLBACK_FAILED");
         assert!(!aborted_wav.exists());
 
+        verify_overwrite_and_collision(
+            &engine,
+            &plugin,
+            &proj,
+            &input_wav,
+            &output_wav,
+            &manifest_sha,
+        );
+
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn verify_overwrite_and_collision(
+        engine: &Arc<Alpha2>,
+        plugin: &Arc<Plugin>,
+        proj: &Value,
+        input_wav: &Path,
+        output_wav: &Path,
+        manifest_sha: &str,
+    ) {
+        let collision = Arc::clone(engine)
+            .process_plugin(
+                ProcessRequest {
+                    overwrite: true,
+                    ..audio_gain_request(proj, input_wav, input_wav)
+                },
+                Arc::clone(plugin),
+                None,
+            )
+            .err()
+            .expect("output matching input must be refused");
+        assert_eq!(collision.code(), "INVALID_INPUT");
+
+        let no_overwrite_handle = Arc::clone(engine)
+            .process_plugin(
+                audio_gain_request(proj, input_wav, output_wav),
+                Arc::clone(plugin),
+                None,
+            )
+            .expect("starts before sink claims existing target");
+        let no_overwrite = settled_process(no_overwrite_handle, 120)
+            .expect_err("existing output without overwrite must fail");
+        assert_eq!(no_overwrite.code(), "IO_ERROR");
+
+        let overwrite_handle = Arc::clone(engine)
+            .process_plugin(
+                ProcessRequest {
+                    overwrite: true,
+                    ..audio_gain_request(proj, input_wav, output_wav)
+                },
+                Arc::clone(plugin),
+                None,
+            )
+            .expect("overwrite starts");
+        let replaced: Value = serde_json::from_str(
+            &settled_process(overwrite_handle, 120).expect("overwrite finishes"),
+        )
+        .expect("json");
+        verify_audio_gain_output(&replaced, output_wav, manifest_sha);
     }
 
     fn verify_matte_mp4(path: &Path, state: &Mutex<RecordingState>) {
@@ -883,6 +942,7 @@ mod derived_media_fixture_tests {
             made_from_json: None,
             effects_json: None,
             effect_assets: HashMap::new(),
+            overwrite: false,
         };
 
         #[cfg(not(any(target_os = "android", target_vendor = "apple")))]
@@ -919,6 +979,7 @@ mod derived_media_fixture_tests {
             serde_json::from_str(&settled_process(handle, 120).expect("finishes")).expect("json");
         let matte = &result["outputs"]["matte"];
         assert_eq!(matte["kind"], "video_matte");
+        assert_eq!(matte["codec"], "h264");
         assert_eq!(matte["width"], 256);
         assert_eq!(matte["height"], 256);
         assert_eq!(matte["frames"], 3);
@@ -931,7 +992,7 @@ mod derived_media_fixture_tests {
             )
         );
         assert_eq!(result["madeBy"]["processor"], "alpha2.test.matte_box");
-        assert_eq!(result["madeBy"]["plugin"]["manifestSha256"], manifest_sha);
+        assert_eq!(result["madeBy"]["plugin"]["manifest_sha256"], manifest_sha);
 
         verify_matte_mp4(&matte_mp4, &state);
         let _ = std::fs::remove_dir_all(&dir);
