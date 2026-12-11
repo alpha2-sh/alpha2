@@ -1,11 +1,15 @@
 import type {
   Insets,
+  Keyframed,
   LayoutOffset,
   LayoutSize,
   Paint,
   Project,
   Rgba,
+  Styled,
+  TextBackground,
   TextContent,
+  TextHighlight,
   VisualProperties,
 } from "../generated/project-schema.js";
 import {
@@ -61,16 +65,31 @@ type CanonicalValue<T> = [T] extends [never]
     ? RgbaObject
     : Same<T, Paint> extends true
       ? CanonicalPaint
-      : Same<T, Insets> extends true
-        ? CanonicalInsets
-        : Same<T, LayoutOffset> extends true
-          ? CanonicalOffset
-          : Same<T, VisualProperties> extends true
-            ? CanonicalPart<
-                Required<Omit<VisualProperties, "correction">> &
-                  Pick<VisualProperties, "correction">
-              >
-            : CanonicalPart<T>;
+      : Same<T, Styled<Rgba>> extends true
+        ? RgbaObject | CanonicalPart<Keyframed<Rgba>>
+        : Same<T, Styled<Paint>> extends true
+          ? CanonicalPaint | CanonicalPart<Keyframed<Paint>>
+          : Same<T, TextHighlight> extends true
+            ? Omit<CanonicalPart<TextHighlight>, "color"> & {
+                readonly color: RgbaObject | CanonicalPaint;
+              }
+            : Same<T, TextBackground> extends true
+              ? Omit<CanonicalPart<TextBackground>, "color"> & {
+                  readonly color:
+                    | RgbaObject
+                    | CanonicalPaint
+                    | CanonicalPart<Keyframed<Paint>>;
+                }
+              : Same<T, Insets> extends true
+                ? CanonicalInsets
+                : Same<T, LayoutOffset> extends true
+                  ? CanonicalOffset
+                  : Same<T, VisualProperties> extends true
+                    ? CanonicalPart<
+                        Required<Omit<VisualProperties, "correction">> &
+                          Pick<VisualProperties, "correction">
+                      >
+                    : CanonicalPart<T>;
 
 type CanonicalPart<T> = T extends string | number | boolean | bigint
   ? T
