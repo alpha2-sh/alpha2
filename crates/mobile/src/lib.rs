@@ -77,7 +77,9 @@ pub use player_events::{AudioLevels, AudioNodeLevels, PlayerEvent, PlayerListene
 #[cfg(feature = "linked-plugins")]
 pub use plugin::LinkedPluginEntry;
 #[cfg(feature = "plugins")]
-pub use plugin::{Plugin, PluginV1, StaticPluginRegistry, register_static_plugin};
+pub use plugin::{
+    Plugin, PluginV1, SelectedArtifact, StaticPluginRegistry, register_static_plugin,
+};
 pub use probe::{ProbeHandle, ProbeRequest};
 #[cfg(feature = "plugins")]
 pub use process::{ProcessHandle, ProcessProgress, ProcessProgressEvent, ProcessRequest};

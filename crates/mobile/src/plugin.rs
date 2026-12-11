@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
 use alpha2_engine::extract::{
-    ArtifactKind, PluginKind, PluginManifest, Reference, WASM_TARGET, reference,
+    ArtifactKind, PluginArtifact, PluginKind, PluginManifest, Reference, WASM_TARGET, reference,
 };
 #[cfg(feature = "linked-plugins")]
 pub use alpha2_host_plugins::LinkedPluginEntry;
@@ -148,16 +148,20 @@ fn wasm_policy() -> Policy {
     }
 }
 
-fn native_policy() -> Policy {
+fn native_policy_with_probe(gpu: GpuProbe) -> Policy {
     Policy {
         allow_native: true,
         force_wasm: false,
         isolation: Isolation::InProcess,
         resource_root: ResourceRoot::Any,
         gpu_policy: GpuPolicy::Auto,
-        gpu: GpuProbe::fixed(probed_gpu()),
+        gpu,
         ..Policy::default()
     }
+}
+
+fn native_policy() -> Policy {
+    native_policy_with_probe(GpuProbe::lazy(probed_gpu))
 }
 
 fn ios_native_policy() -> Policy {
@@ -198,12 +202,31 @@ fn no_artifact_error(manifest: &PluginManifest, target: &str) -> PluginError {
     )
 }
 
+#[cfg(test)]
 fn select_bundled_policy(
     manifest: &PluginManifest,
     target: &str,
     platform: BundledPlatform,
     manifest_dir: &Path,
     native_dir: Option<&Path>,
+) -> Result<(Policy, Option<String>), PluginError> {
+    select_bundled_policy_with_probe(
+        manifest,
+        target,
+        platform,
+        manifest_dir,
+        native_dir,
+        native_policy,
+    )
+}
+
+fn select_bundled_policy_with_probe(
+    manifest: &PluginManifest,
+    target: &str,
+    platform: BundledPlatform,
+    manifest_dir: &Path,
+    native_dir: Option<&Path>,
+    make_native_policy: impl FnOnce() -> Policy,
 ) -> Result<(Policy, Option<String>), PluginError> {
     let has_wasm = manifest.artifact(WASM_TARGET, ArtifactKind::Wasm).is_some();
     let has_staticlib = manifest.artifact(target, ArtifactKind::Staticlib).is_some()
@@ -232,12 +255,12 @@ fn select_bundled_policy(
         BundledPlatform::Android => {
             if let Some(artifact) = cdylib {
                 if cdylib_available(&artifact.url, manifest_dir, native_dir) || !has_wasm {
-                    return Ok((native_policy(), Some(artifact.url.clone())));
+                    return Ok((make_native_policy(), Some(artifact.url.clone())));
                 }
                 return Ok((wasm_policy(), None));
             }
             if has_staticlib {
-                Ok((native_policy(), None))
+                Ok((make_native_policy(), None))
             } else if has_wasm {
                 Ok((wasm_policy(), None))
             } else {
@@ -246,11 +269,11 @@ fn select_bundled_policy(
         }
         BundledPlatform::Host => {
             if has_staticlib {
-                return Ok((native_policy(), None));
+                return Ok((make_native_policy(), None));
             }
             if let Some(artifact) = cdylib {
                 if cdylib_available(&artifact.url, manifest_dir, native_dir) || !has_wasm {
-                    return Ok((native_policy(), Some(artifact.url.clone())));
+                    return Ok((make_native_policy(), Some(artifact.url.clone())));
                 }
                 return Ok((wasm_policy(), None));
             }
@@ -322,6 +345,30 @@ fn read_manifest(
     Ok((manifest, found, directory))
 }
 
+/// The artifact a [`Plugin`] selected for execution.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct SelectedArtifact {
+    /// The manifest target triple (for example `"wasm32"`, `"aarch64-linux-android"`, or
+    /// `"aarch64-apple-ios"`).
+    pub target: String,
+    /// The artifact kind: `"wasm"`, `"cdylib"`, or `"staticlib"`.
+    pub kind: String,
+}
+
+impl SelectedArtifact {
+    fn from_manifest(artifact: &PluginArtifact) -> Self {
+        Self {
+            target: artifact.target.clone(),
+            kind: match artifact.kind {
+                ArtifactKind::Wasm => "wasm",
+                ArtifactKind::Cdylib => "cdylib",
+                ArtifactKind::Staticlib => "staticlib",
+            }
+            .to_owned(),
+        }
+    }
+}
+
 /// A bundled plugin, checked and ready to run.
 #[derive(uniffi::Object)]
 pub struct Plugin {
@@ -332,6 +379,7 @@ pub struct Plugin {
     native_artifact_url: Option<String>,
     supplied: BTreeMap<String, PathBuf>,
     policy: Policy,
+    selected_artifact: SelectedArtifact,
 }
 
 #[uniffi::export]
@@ -353,7 +401,7 @@ impl Plugin {
     ) -> Result<Arc<Self>, Alpha2Error> {
         let slots = parse_supplied(supplied)?;
         let (manifest, found, directory) = read_manifest(&manifest_path, &sha256)?;
-        if manifest.artifact(WASM_TARGET, ArtifactKind::Wasm).is_none() {
+        let Some(artifact) = manifest.artifact(WASM_TARGET, ArtifactKind::Wasm) else {
             return Err(plugin_error(PluginError::new(
                 codes::NATIVE_REFUSED,
                 format!(
@@ -362,7 +410,8 @@ impl Plugin {
                     manifest.id
                 ),
             )));
-        }
+        };
+        let selected_artifact = SelectedArtifact::from_manifest(artifact);
         Ok(Arc::new(Self {
             manifest,
             manifest_sha256: found,
@@ -371,6 +420,7 @@ impl Plugin {
             native_artifact_url: None,
             supplied: slots,
             policy: wasm_policy(),
+            selected_artifact,
         }))
     }
 
@@ -378,6 +428,11 @@ impl Plugin {
     /// on Android (`cdylib` resolved under `native_dir`, typically `nativeLibraryDir`) and iOS
     /// (`staticlib` resolved from [`StaticPluginRegistry`]), falling back to `wasm32` when no
     /// native artifact is bundled.
+    ///
+    /// On Android, package plugin `.so` files as `lib*.so` under `jniLibs/<abi>/` and enable
+    /// native library extraction (`useLegacyPackaging = true` in Gradle or
+    /// `android:extractNativeLibs="true"` in `AndroidManifest.xml`) so files exist on disk under
+    /// `nativeLibraryDir`. Inspect [`Self::selected_artifact`] to confirm native selection.
     ///
     /// # Errors
     /// `INVALID_REQUEST` for a relative `native_dir` or `supplied` path, `PLUGIN_FETCH_FAILED` for
@@ -389,6 +444,55 @@ impl Plugin {
         sha256: String,
         native_dir: Option<String>,
         supplied: HashMap<String, String>,
+    ) -> Result<Arc<Self>, Alpha2Error> {
+        Self::load_bundled_with_probe(manifest_path, sha256, native_dir, supplied, native_policy)
+    }
+
+    /// The plugin's id, which its extractor's data records.
+    #[must_use]
+    pub fn id(&self) -> String {
+        self.manifest.id.clone()
+    }
+
+    /// The plugin's kind: `"extractor"` or `"processor"`.
+    #[must_use]
+    pub fn kind(&self) -> String {
+        match self.manifest.kind {
+            PluginKind::Extractor => "extractor".to_owned(),
+            PluginKind::Processor => "processor".to_owned(),
+        }
+    }
+
+    /// The artifact selected for execution (`target` and `kind`: `"wasm"`, `"cdylib"`, or
+    /// `"staticlib"`).
+    #[must_use]
+    pub fn selected_artifact(&self) -> SelectedArtifact {
+        self.selected_artifact.clone()
+    }
+
+    /// The plugin's descriptor, as JSON.
+    #[must_use]
+    pub fn descriptor_json(&self) -> String {
+        serde_json::to_string(&self.manifest.descriptor).unwrap_or_default()
+    }
+
+    /// What the manifest's `about` says for an interface, as JSON, or `None` without one.
+    #[must_use]
+    pub fn about_json(&self) -> Option<String> {
+        self.manifest
+            .about
+            .as_ref()
+            .and_then(|about| serde_json::to_string(about).ok())
+    }
+}
+
+impl Plugin {
+    fn load_bundled_with_probe(
+        manifest_path: String,
+        sha256: String,
+        native_dir: Option<String>,
+        supplied: HashMap<String, String>,
+        make_native_policy: impl FnOnce() -> Policy,
     ) -> Result<Arc<Self>, Alpha2Error> {
         let slots = parse_supplied(supplied)?;
         let canonical_native_dir = match native_dir {
@@ -412,15 +516,18 @@ impl Plugin {
             None => None,
         };
         let (manifest, found, directory) = read_manifest(&manifest_path, &sha256)?;
-        let (policy, native_artifact_url) = select_bundled_policy(
+        let (policy, native_artifact_url) = select_bundled_policy_with_probe(
             &manifest,
             TARGET,
             BundledPlatform::current(),
             &directory,
             canonical_native_dir.as_deref(),
+            make_native_policy,
         )
         .map_err(plugin_error)?;
-        let _ = select(&manifest, &policy, TARGET).map_err(plugin_error)?;
+        let selected_artifact = SelectedArtifact::from_manifest(
+            select(&manifest, &policy, TARGET).map_err(plugin_error)?,
+        );
         Ok(Arc::new(Self {
             manifest,
             manifest_sha256: found,
@@ -429,41 +536,9 @@ impl Plugin {
             native_artifact_url,
             supplied: slots,
             policy,
+            selected_artifact,
         }))
     }
-
-    /// The plugin's id, which its extractor's data records.
-    #[must_use]
-    pub fn id(&self) -> String {
-        self.manifest.id.clone()
-    }
-
-    /// The plugin's kind: `"extractor"` or `"processor"`.
-    #[must_use]
-    pub fn kind(&self) -> String {
-        match self.manifest.kind {
-            PluginKind::Extractor => "extractor".to_owned(),
-            PluginKind::Processor => "processor".to_owned(),
-        }
-    }
-
-    /// The plugin's descriptor, as JSON.
-    #[must_use]
-    pub fn descriptor_json(&self) -> String {
-        serde_json::to_string(&self.manifest.descriptor).unwrap_or_default()
-    }
-
-    /// What the manifest's `about` says for an interface, as JSON, or `None` without one.
-    #[must_use]
-    pub fn about_json(&self) -> Option<String> {
-        self.manifest
-            .about
-            .as_ref()
-            .and_then(|about| serde_json::to_string(about).ok())
-    }
-}
-
-impl Plugin {
     pub(crate) const fn manifest(&self) -> &PluginManifest {
         &self.manifest
     }
@@ -1112,6 +1187,13 @@ mod tests {
             HashMap::new(),
         )
         .expect("unregistered staticlib falls back to wasm");
+        assert_eq!(
+            fallback.selected_artifact(),
+            SelectedArtifact {
+                target: WASM_TARGET.to_owned(),
+                kind: "wasm".to_owned(),
+            }
+        );
         assert!(fallback.policy.force_wasm);
         assert!(!fallback.policy.gpu.get().allowed);
         assert_eq!(fallback.policy.gpu_policy, GpuPolicy::Off);
@@ -1134,6 +1216,13 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
 
         let bundled = bundled.expect("registered staticlib selects native");
+        assert_eq!(
+            bundled.selected_artifact(),
+            SelectedArtifact {
+                target: TARGET.to_owned(),
+                kind: "staticlib".to_owned(),
+            }
+        );
         let expected_gpu = probed_gpu();
         assert!(bundled.policy.allow_native);
         assert!(!bundled.policy.force_wasm);
@@ -1150,5 +1239,69 @@ mod tests {
         assert_eq!(cpu.gpu_policy, GpuPolicy::Off);
         assert!(!cpu.gpu.get().allowed);
         assert_eq!(cpu.gpu.get(), GpuEnvironment::unavailable());
+    }
+
+    #[test]
+    fn load_bundled_defers_gpu_probe_until_a_gpu_capable_run_evaluates_it() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        const ID: &str = "alpha2.test.mobile.gpu.lazy";
+        let dir = scratch_dir("gpu-lazy");
+
+        let mut manifest = corpus_manifest("complete");
+        manifest["id"] = serde_json::json!(ID);
+        manifest["descriptor"]["id"] = serde_json::json!(ID);
+        let staticlib_entry = serde_json::json!({
+            "target": TARGET,
+            "type": "staticlib",
+            "url": format!("{TARGET}/libalpha2_plugin_lazy.a"),
+            "sha256": sha256_hex(b""),
+            "bytes": 0,
+        });
+        manifest["artifacts"] = serde_json::json!([staticlib_entry]);
+
+        let text = manifest.to_string();
+        let path = dir.join("lazy.json");
+        std::fs::write(&path, &text).expect("manifest");
+        let hash = sha256_hex(text.as_bytes());
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&calls);
+        StaticPluginRegistry::global().register(ID, TARGET, stub_table());
+        let bundled = Plugin::load_bundled_with_probe(
+            path.to_string_lossy().into_owned(),
+            hash,
+            None,
+            HashMap::new(),
+            move || {
+                native_policy_with_probe(GpuProbe::lazy(move || {
+                    counter.fetch_add(1, Ordering::SeqCst);
+                    GpuEnvironment::unavailable()
+                }))
+            },
+        );
+        let _ = StaticPluginRegistry::global().unregister(ID, TARGET);
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let bundled = bundled.expect("registered staticlib loads");
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        assert_eq!(
+            bundled.selected_artifact(),
+            SelectedArtifact {
+                target: TARGET.to_owned(),
+                kind: "staticlib".to_owned(),
+            }
+        );
+
+        let cpu_policy = bundled.policy_for_renderer(RendererMode::Cpu);
+        let _ = cpu_policy.gpu.hints(cpu_policy.gpu_policy);
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+
+        let auto_policy = bundled.policy_for_renderer(RendererMode::Auto);
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        let _ = auto_policy.gpu.hints(auto_policy.gpu_policy);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        let _ = auto_policy.gpu.hints(auto_policy.gpu_policy);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
     }
 }

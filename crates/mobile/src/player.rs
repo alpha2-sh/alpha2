@@ -184,6 +184,7 @@ enum Command {
     Detach {
         ack: SyncSender<()>,
         generation: u64,
+        seek: Option<i64>,
     },
     Resize {
         width: u32,
@@ -215,6 +216,18 @@ fn check_scale(scale: f32) -> Result<(), Alpha2Error> {
 fn coalesce(commands: Vec<Command>) -> Vec<Command> {
     let last = |kind: fn(&Command) -> bool| commands.iter().rposition(kind);
     let last_detach = last(|command| matches!(command, Command::Detach { .. }));
+    let pre_detach_seek = last_detach.and_then(|detach| {
+        commands[..detach]
+            .iter()
+            .rev()
+            .find_map(|command| match command {
+                Command::Seek { ticks, .. }
+                | Command::Detach {
+                    seek: Some(ticks), ..
+                } => Some(*ticks),
+                _ => None,
+            })
+    });
     let last_seek = last(|command| matches!(command, Command::Seek { .. }));
     let last_resize = last(|command| matches!(command, Command::Resize { .. }));
     let last_update = last(|command| matches!(command, Command::Update(..)));
@@ -244,7 +257,18 @@ fn coalesce(commands: Vec<Command>) -> Vec<Command> {
                 _ => true,
             }
         })
-        .map(|(_, command)| command)
+        .map(|(index, command)| match command {
+            Command::Detach {
+                ack,
+                generation,
+                seek,
+            } if Some(index) == last_detach => Command::Detach {
+                ack,
+                generation,
+                seek: seek.or(pre_detach_seek),
+            },
+            other => other,
+        })
         .collect()
 }
 
@@ -332,12 +356,13 @@ impl Shared {
         self.exited_cv.notify_all();
     }
 
-    fn wait_exited(&self, timeout: Duration) {
+    fn wait_exited(&self, timeout: Duration) -> bool {
         let exited = self.exited.lock().unwrap_or_else(PoisonError::into_inner);
-        let _ = self
+        let (exited, _) = self
             .exited_cv
             .wait_timeout_while(exited, timeout, |done| !*done)
             .unwrap_or_else(PoisonError::into_inner);
+        *exited
     }
 }
 
@@ -466,29 +491,12 @@ impl Player {
         Ok(())
     }
 
-    /// Stops drawing and waits for the preview thread to release the native surface before
-    /// returning; call before the app's surface is destroyed (for example in Android
-    /// `SurfaceHolder.Callback.surfaceDestroyed`).
+    /// Stops drawing and waits up to 4 s for the preview thread to release the native surface
+    /// before returning; call before the app's surface is destroyed (for example in Android
+    /// `SurfaceHolder.Callback.surfaceDestroyed`). If the preview thread does not release the
+    /// surface within 4 s, a diagnostic is emitted and [`Self::last_error`] is set.
     pub fn detach_window(&self) {
-        let (tx, rx) = mpsc::sync_channel(1);
-        let sent = {
-            let commands = self.commands.lock().unwrap_or_else(PoisonError::into_inner);
-            let generation = self.shared.cancel_for_detach();
-            self.shared.seeks().stop_for_detach();
-            commands.as_ref().is_some_and(|sender| {
-                sender
-                    .send(Command::Detach {
-                        ack: tx,
-                        generation,
-                    })
-                    .is_ok()
-            })
-        };
-        if sent {
-            let _ = rx.recv_timeout(DETACH_WAIT);
-        } else {
-            self.shared.wait_exited(DETACH_WAIT);
-        }
+        self.detach_window_within(DETACH_WAIT);
     }
 
     /// The attached window's new size.
@@ -622,6 +630,43 @@ impl Player {
 }
 
 impl Player {
+    fn detach_window_within(&self, timeout: Duration) {
+        let (tx, rx) = mpsc::sync_channel(1);
+        let sent = {
+            let commands = self.commands.lock().unwrap_or_else(PoisonError::into_inner);
+            let generation = self.shared.cancel_for_detach();
+            self.shared.seeks().stop_for_detach();
+            commands.as_ref().is_some_and(|sender| {
+                sender
+                    .send(Command::Detach {
+                        ack: tx,
+                        generation,
+                        seek: None,
+                    })
+                    .is_ok()
+            })
+        };
+        let timed_out = if sent {
+            matches!(rx.recv_timeout(timeout), Err(RecvTimeoutError::Timeout))
+        } else {
+            !self.shared.wait_exited(timeout)
+        };
+        if timed_out {
+            let limit = if timeout.subsec_nanos() == 0 {
+                format!("{} s", timeout.as_secs())
+            } else {
+                format!("{} ms", timeout.as_millis())
+            };
+            record(
+                &self.shared,
+                format!(
+                    "detach_window timed out after {limit} before the preview thread released the \
+                     surface"
+                ),
+            );
+        }
+    }
+
     fn spawn(
         engine: Arc<Alpha2>,
         request: PlayerRequest,
@@ -1570,6 +1615,29 @@ impl State {
         shared.playing.store(false, Ordering::Release);
     }
 
+    fn detach(&mut self, ack: SyncSender<()>, generation: u64, seek: Option<i64>, shared: &Shared) {
+        self.release_surface();
+        if self.run.is_some() {
+            self.position = self.clock_time();
+            self.run = None;
+        }
+        self.held = None;
+        self.silence(shared);
+        if let Some(ticks) = seek {
+            let time = MediaTime::from_ticks(ticks.clamp(0, self.showing.end.ticks()));
+            self.sought_back = time < self.position;
+            self.position = time;
+            shared.position.store(time.ticks(), Ordering::Release);
+        }
+        if shared.playing.swap(false, Ordering::AcqRel) {
+            shared.events.post(PlayerEvent::Paused {
+                position_ticks: self.position.ticks(),
+            });
+        }
+        shared.finish_detach(generation);
+        let _ = ack.try_send(());
+    }
+
     fn apply(&mut self, command: Command, session: &Session, shared: &Arc<Shared>) {
         match command {
             Command::Attach {
@@ -1583,22 +1651,11 @@ impl State {
                 }
                 None => self.attach(window, (width, height), session, shared),
             },
-            Command::Detach { ack, generation } => {
-                self.release_surface();
-                if self.run.is_some() {
-                    self.position = self.clock_time();
-                    self.run = None;
-                }
-                self.held = None;
-                self.silence(shared);
-                if shared.playing.swap(false, Ordering::AcqRel) {
-                    shared.events.post(PlayerEvent::Paused {
-                        position_ticks: self.position.ticks(),
-                    });
-                }
-                shared.finish_detach(generation);
-                let _ = ack.try_send(());
-            }
+            Command::Detach {
+                ack,
+                generation,
+                seek,
+            } => self.detach(ack, generation, seek, shared),
             Command::Resize { width, height } => match self.defer(session) {
                 Some(Deferred {
                     window: Some((_, window_width, window_height)),
@@ -1621,6 +1678,9 @@ impl State {
                 let token = shared.seeks().token_for(number, drawing);
                 self.sought_back = time < self.position;
                 self.position = time;
+                if self.output.is_none() {
+                    shared.position.store(time.ticks(), Ordering::Release);
+                }
                 if let Some(options) = playing {
                     self.start_playing(time, options, session, shared);
                 }
@@ -2136,7 +2196,10 @@ mod tests {
             .iter()
             .map(|command| match command {
                 Command::Attach { width, .. } => format!("attach {width}"),
-                Command::Detach { .. } => "detach".into(),
+                Command::Detach {
+                    seek: Some(ticks), ..
+                } => format!("detach seek {ticks}"),
+                Command::Detach { seek: None, .. } => "detach".into(),
                 Command::Resize { width, .. } => format!("resize {width}"),
                 Command::Seek { ticks, .. } => format!("seek {ticks}"),
                 Command::Update(showing, _) => format!("update {}", showing.revision),
@@ -2234,6 +2297,7 @@ mod tests {
             Command::Detach {
                 ack: tx,
                 generation: 0,
+                seek: None,
             },
             rx,
         )
@@ -2289,7 +2353,10 @@ mod tests {
             seek(3),
             Command::Pause,
         ];
-        assert_eq!(names(&coalesce(commands)), ["detach", "seek 3", "pause"]);
+        assert_eq!(
+            names(&coalesce(commands)),
+            ["detach seek 2", "seek 3", "pause"]
+        );
         let (detach_cmd, _rx) = detach();
         assert_eq!(
             names(&coalesce(vec![
@@ -2311,7 +2378,7 @@ mod tests {
     }
 
     #[test]
-    fn queued_seek_and_resize_ahead_of_detach_are_coalesced_away() {
+    fn queued_seek_before_detach_keeps_newest_target_and_drops_resize() {
         let (first_detach, first_rx) = detach();
         let (second_detach, second_rx) = detach();
         let coalesced = coalesce(vec![
@@ -2327,10 +2394,89 @@ mod tests {
         ]);
         assert_eq!(
             names(&coalesced),
-            ["detach", "detach", "seek 30", "resize 300"]
+            ["detach", "detach seek 20", "seek 30", "resize 300"]
         );
         assert_eq!(first_rx.try_recv(), Err(mpsc::TryRecvError::Empty));
         assert_eq!(second_rx.try_recv(), Err(mpsc::TryRecvError::Empty));
+    }
+
+    #[test]
+    fn seek_then_detach_preserves_target_position_for_resume() {
+        let engine = Alpha2::new(crate::EngineConfig::default());
+        let shown = showing(&[("a", "a.mp4")], &[], 0);
+        let session = Session {
+            video: engine.video_backends(),
+            audio: engine.audio_backends(),
+            preference: engine.decode_preference(),
+            gpu_frames: engine.gpu_frames_allowed(),
+            paused: engine.pause_gate(),
+            budget: engine.frame_budget(PREVIEW_FRAME_BYTES),
+        };
+        let shared = Arc::new(Shared::default());
+        shared
+            .content_end
+            .store(shown.end.ticks(), Ordering::Release);
+        let mut state = State::new(&session, shown, &shared);
+        let (tx, rx) = mpsc::channel();
+        let (detach_cmd, ack_rx) = detach();
+        tx.send(seek(60_000)).expect("send second seek");
+        tx.send(detach_cmd).expect("send detach");
+        assert!(apply_queued(
+            seek(30_000),
+            &rx,
+            &mut state,
+            &session,
+            &shared
+        ));
+        assert_eq!(ack_rx.try_recv(), Ok(()));
+        assert_eq!(state.position, MediaTime::from_ticks(60_000));
+        assert_eq!(shared.position.load(Ordering::Acquire), 60_000);
+        assert_eq!(
+            state.play_from(&PlayOptions::default()),
+            MediaTime::from_ticks(60_000)
+        );
+        state.apply(Command::Play(PlayOptions::default()), &session, &shared);
+        assert_eq!(
+            state.run.as_ref().expect("resumed playback").from,
+            MediaTime::from_ticks(60_000)
+        );
+    }
+
+    #[test]
+    fn detach_window_timeout_sets_last_error_and_posts_failed_event() {
+        struct Capture(Sender<PlayerEvent>);
+        impl PlayerListener for Capture {
+            fn on_event(
+                &self,
+                event: PlayerEvent,
+            ) -> Result<(), crate::diagnostics::ListenerFailure> {
+                let _ = self.0.send(event);
+                Ok(())
+            }
+        }
+
+        let (player, dropped) = player_with_surface(Duration::from_millis(120));
+        let (tx, rx) = mpsc::channel();
+        player.set_listener(Some(Arc::new(Capture(tx))));
+        player.detach_window_within(Duration::from_millis(20));
+
+        let last_error = player.last_error().expect("timeout must set last_error");
+        assert!(
+            last_error.contains("detach_window timed out"),
+            "{last_error}"
+        );
+        let event = rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("Failed event for detach timeout");
+        assert!(
+            matches!(
+                event,
+                PlayerEvent::Failed { ref message } if message.contains("detach_window timed out")
+            ),
+            "expected Failed event for detach timeout: {event:?}"
+        );
+        player.end();
+        assert!(dropped.load(Ordering::Acquire));
     }
 
     fn player_with_surface(delay_before_drop: Duration) -> (Arc<Player>, Arc<AtomicBool>) {
