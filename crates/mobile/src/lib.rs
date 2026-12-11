@@ -73,6 +73,8 @@ pub use frames::{
 };
 pub use player::{PlayOptions, Player, PlayerRequest};
 pub use player_events::{AudioLevels, AudioNodeLevels, PlayerEvent, PlayerListener};
+#[cfg(feature = "linked-plugins")]
+pub use plugin::LinkedPluginEntry;
 #[cfg(feature = "plugins")]
 pub use plugin::{Plugin, PluginV1, StaticPluginRegistry, register_static_plugin};
 pub use probe::{ProbeHandle, ProbeRequest};

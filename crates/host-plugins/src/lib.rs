@@ -56,6 +56,34 @@ pub fn register_static_plugin(id: impl Into<String>, table: PluginV1) {
     StaticPluginRegistry::global().register_current_target(id, table);
 }
 
+/// One entry returned by the statically linked plugin hook: `(plugin_id, table_fn)`.
+#[cfg(feature = "linked-plugins")]
+pub type LinkedPluginEntry = (&'static str, fn() -> &'static PluginV1);
+
+#[cfg(feature = "linked-plugins")]
+#[expect(
+    unsafe_code,
+    reason = "declares the external hook defined by a linked bundle crate"
+)]
+unsafe extern "Rust" {
+    safe fn _alpha2_linked_plugins() -> &'static [LinkedPluginEntry];
+}
+
+#[cfg(all(feature = "linked-plugins", feature = "linked-plugins-empty"))]
+#[expect(
+    unsafe_code,
+    reason = "provides an empty linked-plugins hook when all workspace features are enabled"
+)]
+#[unsafe(export_name = "_alpha2_linked_plugins")]
+extern "Rust" fn empty_linked_plugins() -> &'static [LinkedPluginEntry] {
+    &[]
+}
+
+#[cfg(feature = "linked-plugins")]
+pub(crate) fn linked_plugins() -> &'static [LinkedPluginEntry] {
+    _alpha2_linked_plugins()
+}
+
 /// The error codes plugins fail with, the same on every surface.
 pub mod codes {
     /// A manifest, artifact or resource could not be fetched.
