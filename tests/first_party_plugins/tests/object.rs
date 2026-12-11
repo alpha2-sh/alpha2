@@ -577,7 +577,7 @@ fn object_detect_native_gpu_matches_cpu() {
         return;
     }
     let policy = Policy {
-        gpu,
+        gpu: gpu.into(),
         gpu_policy: GpuPolicy::Auto,
         ..native_allowed()
     };

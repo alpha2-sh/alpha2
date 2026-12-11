@@ -68,24 +68,34 @@ pub struct HostDevice {
     reported_texture_budget: std::sync::Mutex<Option<(u64, u64)>>,
     /// Runtime effects and effect resources, held by the requests that use them.
     pub(crate) registrations: crate::registrations::Registrations,
-    plugin_gpu: std::sync::OnceLock<alpha2_host_plugins::GpuEnvironment>,
+    plugin_gpu: alpha2_host_plugins::GpuProbe,
     plugin_worker_pool: alpha2_host_plugins::WorkerPool,
     /// Blocks this device's drop forever when a test asks, as on a device that never goes idle.
     #[cfg(test)]
     _drop_stall: crate::teardown::injected::DropStall,
 }
 
+fn default_plugin_gpu_probe() -> alpha2_host_plugins::GpuProbe {
+    alpha2_host_plugins::GpuProbe::lazy(|| {
+        let info = pollster::block_on(alpha2_gpu::probe_plugin_gpu(None));
+        alpha2_host_plugins::GpuEnvironment::from_parts(
+            info.allowed,
+            info.adapter_class.into(),
+            info.backend.into(),
+        )
+    })
+}
+
 impl HostDevice {
     /// Probed host GPU capability summary for native plugins, cached after the first call.
     pub fn plugin_gpu(&self) -> alpha2_host_plugins::GpuEnvironment {
-        *self.plugin_gpu.get_or_init(|| {
-            let info = pollster::block_on(alpha2_gpu::probe_plugin_gpu(None));
-            alpha2_host_plugins::GpuEnvironment::from_parts(
-                info.allowed,
-                info.adapter_class.into(),
-                info.backend.into(),
-            )
-        })
+        self.plugin_gpu.get()
+    }
+
+    /// Clones the lazy host GPU probe handle shared across requests on this device.
+    #[must_use]
+    pub fn plugin_gpu_probe(&self) -> alpha2_host_plugins::GpuProbe {
+        self.plugin_gpu.clone()
     }
 
     /// Clones the shared pool of idle native plugin workers.
@@ -250,7 +260,7 @@ impl Host {
             cache_budgets: std::sync::Mutex::default(),
             reported_texture_budget: std::sync::Mutex::default(),
             registrations: crate::registrations::Registrations::default(),
-            plugin_gpu: std::sync::OnceLock::new(),
+            plugin_gpu: default_plugin_gpu_probe(),
             plugin_worker_pool: alpha2_host_plugins::WorkerPool::new(),
         }))
     }
@@ -278,7 +288,7 @@ impl Host {
             cache_budgets: std::sync::Mutex::default(),
             reported_texture_budget: std::sync::Mutex::default(),
             registrations: crate::registrations::Registrations::default(),
-            plugin_gpu: std::sync::OnceLock::new(),
+            plugin_gpu: default_plugin_gpu_probe(),
             plugin_worker_pool: alpha2_host_plugins::WorkerPool::new(),
         }))
     }
@@ -306,7 +316,7 @@ impl Host {
             cache_budgets: std::sync::Mutex::default(),
             reported_texture_budget: std::sync::Mutex::default(),
             registrations: crate::registrations::Registrations::default(),
-            plugin_gpu: std::sync::OnceLock::new(),
+            plugin_gpu: default_plugin_gpu_probe(),
             plugin_worker_pool: alpha2_host_plugins::WorkerPool::new(),
         }))
     }
@@ -334,7 +344,7 @@ impl Host {
             cache_budgets: std::sync::Mutex::default(),
             reported_texture_budget: std::sync::Mutex::default(),
             registrations: crate::registrations::Registrations::default(),
-            plugin_gpu: std::sync::OnceLock::new(),
+            plugin_gpu: default_plugin_gpu_probe(),
             plugin_worker_pool: alpha2_host_plugins::WorkerPool::new(),
         }))
     }
@@ -344,6 +354,15 @@ impl Host {
         renderer: alpha2_render::CpuRenderer,
         registered: HashSet<(String, u32)>,
         reason: String,
+    ) -> Self {
+        Self::new_cpu_with_gpu_probe(renderer, registered, reason, default_plugin_gpu_probe())
+    }
+
+    pub(crate) fn new_cpu_with_gpu_probe(
+        renderer: alpha2_render::CpuRenderer,
+        registered: HashSet<(String, u32)>,
+        reason: String,
+        plugin_gpu: alpha2_host_plugins::GpuProbe,
     ) -> Self {
         Self::for_request(std::sync::Arc::new(HostDevice {
             renderer: RendererBackend::Cpu(Box::new(renderer)),
@@ -366,7 +385,7 @@ impl Host {
             cache_budgets: std::sync::Mutex::default(),
             reported_texture_budget: std::sync::Mutex::default(),
             registrations: crate::registrations::Registrations::default(),
-            plugin_gpu: std::sync::OnceLock::new(),
+            plugin_gpu,
             plugin_worker_pool: alpha2_host_plugins::WorkerPool::new(),
         }))
     }

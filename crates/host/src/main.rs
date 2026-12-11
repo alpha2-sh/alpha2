@@ -1546,7 +1546,6 @@ impl Serving {
     fn started(host: Host) -> Self {
         let mut serving = Self::new(host.decode_policy);
         serving.lifecycle.set_renderer(renderer_facts(&host));
-        let _ = host.device().plugin_gpu();
         serving.device = Some(Arc::clone(host.device()));
         // The context goes; the device stays for the requests served.
         drop(host);
@@ -1560,7 +1559,9 @@ impl Serving {
         let host = (self.create)(self.policy)?;
         self.lifecycle.set_renderer(renderer_facts(&host));
         let device = Arc::clone(host.device());
-        let _ = device.plugin_gpu();
+        if self.extract.plugins.allows_gpu() && host.adapter_choice.is_some() {
+            let _ = device.plugin_gpu();
+        }
         self.device = Some(Arc::clone(&device));
         Ok(device)
     }
@@ -1870,7 +1871,8 @@ impl RequestWork {
                         out.send(&progress_event(&request_id, &progress))
                     })
                     .map(|mut result| {
-                        result["plugins"] = extract.plugins.capabilities_json(host.plugin_gpu());
+                        result["plugins"] =
+                            extract.plugins.capabilities_json(&host.plugin_gpu_probe());
                         result["remoteMedia"] = crate::media_policy::current().capabilities_json();
                         result
                     }),

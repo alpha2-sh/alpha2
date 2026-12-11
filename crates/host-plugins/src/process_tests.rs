@@ -1638,7 +1638,7 @@ fn isolated_worker_receives_resolved_gpu_hints_in_begin_context() {
         );
         let policy = Policy {
             isolation: Isolation::Child(command),
-            gpu: env,
+            gpu: env.into(),
             gpu_policy,
             ..native_allowed()
         };

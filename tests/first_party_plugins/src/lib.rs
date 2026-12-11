@@ -124,7 +124,7 @@ pub fn probed_gpu() -> GpuEnvironment {
 pub fn isolated_warm(pool: &WorkerPool, gpu: GpuEnvironment, gpu_policy: GpuPolicy) -> Policy {
     Policy {
         gpu_policy,
-        gpu,
+        gpu: gpu.into(),
         warm_workers: true,
         worker_pool: Some(pool.clone()),
         ..isolated()

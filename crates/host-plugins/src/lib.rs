@@ -25,6 +25,7 @@ pub mod worker;
 use std::collections::{BTreeMap, HashSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use alpha2_engine::extract::{
@@ -255,12 +256,7 @@ impl GpuEnvironment {
     #[must_use]
     pub const fn hints(self, policy: GpuPolicy) -> GpuHints {
         match policy {
-            GpuPolicy::Off => GpuHints {
-                allowed: false,
-                preference: GpuPreference::Cpu,
-                adapter_class: self.adapter_class,
-                backend: self.backend,
-            },
+            GpuPolicy::Off => GpuHints::disabled(),
             GpuPolicy::Auto => GpuHints {
                 allowed: self.allowed,
                 preference: if self.allowed {
@@ -285,6 +281,99 @@ impl GpuEnvironment {
     }
 }
 
+/// Cloneable lazy source of [`GpuEnvironment`], evaluated at most once when a native plugin may
+/// use a hardware GPU.
+#[derive(Clone)]
+pub struct GpuProbe(Arc<GpuProbeInner>);
+
+enum GpuProbeInner {
+    Fixed(GpuEnvironment),
+    Lazy {
+        value: OnceLock<GpuEnvironment>,
+        probe: Box<dyn Fn() -> GpuEnvironment + Send + Sync>,
+    },
+}
+
+impl GpuProbe {
+    /// A source reporting no eligible hardware GPU without probing.
+    #[must_use]
+    pub fn unavailable() -> Self {
+        Self::fixed(GpuEnvironment::unavailable())
+    }
+
+    /// A source backed by a precomputed [`GpuEnvironment`].
+    #[must_use]
+    pub fn fixed(environment: GpuEnvironment) -> Self {
+        Self(Arc::new(GpuProbeInner::Fixed(environment)))
+    }
+
+    /// A lazy source that runs `probe` at most once on first evaluation and caches the result.
+    #[must_use]
+    pub fn lazy(probe: impl Fn() -> GpuEnvironment + Send + Sync + 'static) -> Self {
+        Self(Arc::new(GpuProbeInner::Lazy {
+            value: OnceLock::new(),
+            probe: Box::new(probe),
+        }))
+    }
+
+    /// Evaluates the probe if needed and returns the cached [`GpuEnvironment`].
+    #[must_use]
+    pub fn get(&self) -> GpuEnvironment {
+        match &*self.0 {
+            GpuProbeInner::Fixed(environment) => *environment,
+            GpuProbeInner::Lazy { value, probe } => *value.get_or_init(probe),
+        }
+    }
+
+    /// Resolves the [`GpuHints`] delivered to a native plugin under `policy`, without evaluating
+    /// the probe when `policy` is [`GpuPolicy::Off`].
+    #[must_use]
+    pub fn hints(&self, policy: GpuPolicy) -> GpuHints {
+        match policy {
+            GpuPolicy::Off => GpuHints::disabled(),
+            GpuPolicy::Auto | GpuPolicy::Force => self.get().hints(policy),
+        }
+    }
+}
+
+impl Default for GpuProbe {
+    fn default() -> Self {
+        Self::unavailable()
+    }
+}
+
+impl From<GpuEnvironment> for GpuProbe {
+    fn from(environment: GpuEnvironment) -> Self {
+        Self::fixed(environment)
+    }
+}
+
+impl PartialEq for GpuProbe {
+    fn eq(&self, other: &Self) -> bool {
+        match (&*self.0, &*other.0) {
+            (GpuProbeInner::Fixed(left), GpuProbeInner::Fixed(right)) => left == right,
+            _ => Arc::ptr_eq(&self.0, &other.0),
+        }
+    }
+}
+
+impl Eq for GpuProbe {}
+
+impl fmt::Debug for GpuProbe {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match &*self.0 {
+            GpuProbeInner::Fixed(environment) => formatter
+                .debug_tuple("GpuProbe::Fixed")
+                .field(environment)
+                .finish(),
+            GpuProbeInner::Lazy { value, .. } => formatter
+                .debug_struct("GpuProbe::Lazy")
+                .field("probed", &value.get())
+                .finish(),
+        }
+    }
+}
+
 /// What the caller allows a plugin. A program that calls [`load`] is its own operator: it decides
 /// here what the `alpha2-host` operator decides with its `serve` flags.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -303,8 +392,8 @@ pub struct Policy {
     pub isolation: Isolation,
     /// Host-level policy governing native plugin GPU access.
     pub gpu_policy: GpuPolicy,
-    /// Probed host GPU capabilities.
-    pub gpu: GpuEnvironment,
+    /// Lazy source of host GPU capabilities, evaluated only when a native plugin may use a GPU.
+    pub gpu: GpuProbe,
     /// Whether isolated native workers may be reused across runs via [`Self::worker_pool`].
     pub warm_workers: bool,
     /// Shared pool of idle native plugin workers when [`Self::warm_workers`] is enabled.
@@ -377,7 +466,7 @@ impl Default for Policy {
             resource_root: ResourceRoot::None,
             isolation: Isolation::InProcess,
             gpu_policy: GpuPolicy::Auto,
-            gpu: GpuEnvironment::unavailable(),
+            gpu: GpuProbe::unavailable(),
             warm_workers: false,
             worker_pool: None,
         }
@@ -767,7 +856,8 @@ struct LoadedPlugin {
     descriptor: Descriptor,
     params: serde_json::Map<String, serde_json::Value>,
     slots_context: serde_json::Value,
-    gpu_hints: GpuHints,
+    gpu_policy: GpuPolicy,
+    gpu: GpuProbe,
     plugin: MadeByPlugin,
     transport: Box<dyn Transport>,
     native: bool,
@@ -801,7 +891,10 @@ impl LoadedPlugin {
 
     fn begin(&mut self, context: &RunContext) -> Result<(), ExtractorError> {
         let gpu = if self.native {
-            context.gpu.unwrap_or(self.gpu_hints)
+            match context.gpu {
+                Some(hints) => hints,
+                None => self.gpu.hints(self.gpu_policy),
+            }
         } else {
             GpuHints::disabled()
         };
@@ -1010,10 +1103,10 @@ fn load_kind(
         artifact.kind,
         ArtifactKind::Cdylib | ArtifactKind::Staticlib
     );
-    let gpu_hints = if native {
-        policy.gpu.hints(policy.gpu_policy)
+    let gpu = if native && policy.gpu_policy != GpuPolicy::Off {
+        policy.gpu.clone()
     } else {
-        GpuHints::disabled()
+        GpuProbe::unavailable()
     };
     let isolated =
         artifact.kind == ArtifactKind::Cdylib && matches!(policy.isolation, Isolation::Child(_));
@@ -1051,7 +1144,8 @@ fn load_kind(
         descriptor: described,
         params: params.clone(),
         slots_context,
-        gpu_hints,
+        gpu_policy: policy.gpu_policy,
+        gpu,
         plugin: MadeByPlugin {
             version: manifest.version.clone(),
             artifact_sha256: artifact.sha256.clone(),

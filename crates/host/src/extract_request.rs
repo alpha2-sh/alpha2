@@ -823,7 +823,7 @@ pub(crate) fn load_plugin_with<T>(
         resource_root: operator.resource_root.clone(),
         isolation: operator.isolation().map_err(plugin_error)?,
         gpu_policy: operator.gpu,
-        gpu: host.plugin_gpu(),
+        gpu: host.plugin_gpu_probe(),
         warm_workers: operator.warm_workers,
         worker_pool: operator.warm_workers.then(|| host.plugin_worker_pool()),
     };

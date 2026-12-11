@@ -1068,11 +1068,17 @@ fn capabilities_report_what_the_operator_allows_plugins() {
         );
     };
 
+    let disabled = json!({
+        "allowed": false,
+        "adapterClass": "none",
+        "backend": "none",
+    });
+
     let default = reported("");
     assert_eq!(default["mode"], "wasm");
     assert_eq!(default["slots"], false);
     assert_eq!(default["isolation"], "process");
-    assert_gpu_shape(&default["gpu"]);
+    assert_eq!(default["gpu"], disabled);
 
     let root = scratch_directory("plugin-capabilities");
     let native = reported(&format!(
@@ -1082,21 +1088,20 @@ fn capabilities_report_what_the_operator_allows_plugins() {
     assert_eq!(native["mode"], "native");
     assert_eq!(native["slots"], true);
     assert_eq!(native["isolation"], "in-process");
-    assert_eq!(native["gpu"], default["gpu"]);
+    assert_gpu_shape(&native["gpu"]);
 
     let off = reported("--plugins off --plugin-resource-root any");
     assert_eq!(off["mode"], "off");
     assert_eq!(off["slots"], false);
     assert_eq!(off["isolation"], "process");
-    assert_eq!(off["gpu"], default["gpu"]);
+    assert_eq!(off["gpu"], disabled);
 
     let gpu_off = reported("--plugin-gpu off");
-    assert_eq!(gpu_off["gpu"]["allowed"], false);
-    assert_eq!(
-        gpu_off["gpu"]["adapterClass"],
-        default["gpu"]["adapterClass"]
-    );
-    assert_eq!(gpu_off["gpu"]["backend"], default["gpu"]["backend"]);
+    assert_eq!(gpu_off["gpu"], disabled);
+
+    let native_gpu_off = reported("--plugins native --plugin-gpu off");
+    assert_eq!(native_gpu_off["mode"], "native");
+    assert_eq!(native_gpu_off["gpu"], disabled);
 }
 
 #[test]
@@ -1995,4 +2000,99 @@ fn idle_pooled_worker_exits_when_host_retires_at_once() {
         process_gone_within(&worker_pid, Duration::from_secs(5)),
         "pooled worker {worker_pid} survived immediate retire exit"
     );
+}
+
+#[test]
+fn host_plugin_gpu_probe_is_skipped_when_disallowed_or_wasm_and_cached_on_native() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use alpha2_host_plugins::{AdapterClass, GpuBackend, GpuEnvironment, GpuPolicy, GpuProbe};
+
+    use crate::plugin_policy::{PluginIsolation, PluginMode, PluginPolicy, Root};
+    use crate::serve_io::Responder;
+
+    let _gpu = gpu_test_lock();
+    let dir = scratch_directory("plugin-lazy-gpu-probe");
+    let (manifest, sha256) = plugin_dir(&dir, "digest", true, true);
+    let out = Responder::new(Box::new(std::io::sink()));
+
+    let make_host = || {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&calls);
+        let probe = GpuProbe::lazy(move || {
+            counter.fetch_add(1, Ordering::SeqCst);
+            GpuEnvironment::from_parts(true, AdapterClass::Discrete, GpuBackend::Vulkan)
+        });
+        let host = crate::host::Host::new_cpu_with_gpu_probe(
+            alpha2_render::CpuRenderer::new(1),
+            std::collections::HashSet::new(),
+            "test".to_owned(),
+            probe,
+        );
+        (calls, host)
+    };
+    let options_for = |mode, gpu| {
+        let leaked: &'static PluginPolicy = Box::leak(Box::new(PluginPolicy {
+            mode,
+            root: Root::Any,
+            isolation: PluginIsolation::Process,
+            gpu,
+            warm_workers: false,
+            ..PluginPolicy::DEFAULT
+        }));
+        crate::extract_request::ExtractOptions {
+            plugins: leaked,
+            ..crate::extract_request::ExtractOptions::DEFAULT
+        }
+    };
+    let run_digest = |host: &mut crate::host::Host,
+                      id: &str,
+                      allow_native: bool,
+                      options: crate::extract_request::ExtractOptions| {
+        let req = parse_extract_request(&extract(
+            id,
+            "alpha2.test.digest",
+            &manifest,
+            &sha256,
+            &json!({ "allow_native": allow_native }),
+            &json!({}),
+        ));
+        crate::extract_request::handle(host, req, &out, options)
+    };
+
+    let (off_calls, mut off_host) = make_host();
+    let off_err = run_digest(
+        &mut off_host,
+        "off",
+        true,
+        options_for(PluginMode::Off, GpuPolicy::Auto),
+    )
+    .expect_err("off");
+    assert_eq!(off_err.code, "PLUGIN_REFUSED");
+    assert_eq!(off_calls.load(Ordering::SeqCst), 0);
+
+    let (gpu_off_calls, mut gpu_off_host) = make_host();
+    run_digest(
+        &mut gpu_off_host,
+        "gpu-off",
+        true,
+        options_for(PluginMode::Native, GpuPolicy::Off),
+    )
+    .expect("native run with gpu off");
+    assert_eq!(gpu_off_calls.load(Ordering::SeqCst), 0);
+
+    let (native_calls, mut native_host) = make_host();
+    let native_auto = options_for(PluginMode::Native, GpuPolicy::Auto);
+    run_digest(&mut native_host, "wasm-under-native", false, native_auto)
+        .expect("wasm run under native mode");
+    assert_eq!(native_calls.load(Ordering::SeqCst), 0);
+
+    run_digest(&mut native_host, "native-auto-1", true, native_auto)
+        .expect("first native run with auto");
+    assert_eq!(native_calls.load(Ordering::SeqCst), 1);
+
+    run_digest(&mut native_host, "native-auto-2", true, native_auto)
+        .expect("second native run with cached probe");
+    assert_eq!(native_calls.load(Ordering::SeqCst), 1);
 }

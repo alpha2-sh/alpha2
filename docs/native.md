@@ -126,7 +126,7 @@ alpha2-host export --project project.json --asset voice=voice.wav --asset music=
 
 | Flag | Values | Default | Behavior |
 | --- | --- | --- | --- |
-| `--plugin-gpu` | `auto`, `off`, `force` | `auto` | Controls native plugin GPU hints passed in `begin` context (`context.gpu`). `auto` allows hardware GPUs and lets each plugin pick CPU or GPU by workload and adapter class; `off` denies GPU access (`allowed: false`); `force` sets preference to `"gpu"` when a non-software hardware GPU is available. Software adapters are never offered as hardware GPUs. |
+| `--plugin-gpu` | `auto`, `off`, `force` | `auto` | Controls native plugin GPU hints passed in `begin` context (`context.gpu`). `auto` allows hardware GPUs and lets each plugin pick CPU or GPU by workload and adapter class; `off` denies GPU access (`allowed: false`) without probing; `force` sets preference to `"gpu"` when a non-software hardware GPU is available. Software adapters are never offered as hardware GPUs, and no GPU probe runs unless `--plugins native` is set, `--plugin-gpu` is not `off`, and a native plugin or `capabilities` asks for it. |
 | `--plugin-warm-workers` | `on`, `off` | `on` (`off` when `--max-requests 1`) | Reuses idle native plugin worker processes across runs under `--plugin-isolation process` via a bounded warm pool to avoid repeated library and GPU initialization overhead. Automatically disabled when `--max-requests 1` is set. See [Security: Warm worker pool](security.md#warm-worker-pool) for keying, reset, fail-closed disposal, and multi-tenant isolation details. |
 
 ### GPU or CPU rendering
@@ -134,7 +134,7 @@ alpha2-host export --project project.json --asset voice=voice.wav --asset music=
 `alpha2-host` selects its renderer once (`export` at startup via `--renderer`; `serve` at the first request needing a device via `ALPHA2_RENDERER` or the client `renderer` option):
 
 - `auto` (default): uses a hardware GPU when available, otherwise falls back to the CPU renderer. Never selects software GPU adapters (lavapipe, llvmpipe, WARP, SwiftShader).
-- `cpu`: renders on the CPU and opens no graphics driver. Requires only the host archive.
+- `cpu`: renders on the CPU and opens no graphics driver; plugin GPU access is switched off with `--plugin-gpu off`. Requires only the host archive.
 - `gpu`: requires a hardware GPU adapter. Fails at startup with `GPU_INIT_FAILED` (permanent class `INVALID_INPUT`, listing all seen adapters in `details.adapterChoice` and suggesting `--renderer cpu` or pinning) if none renders. Software adapters run under `gpu` only when explicitly pinned via `ALPHA2_GPU_ADAPTER` (reported as `softwareAdapter: true`).
 
 The CPU renderer executes the same render graph pass for pass with bit-identical output across machines and thread counts (`ALPHA2_RENDER_THREADS`, default all available threads). It supports all built-in effects and transitions; projects using custom WGSL runtime effects fail with `EFFECT_ERROR` on CPU hosts before writing output. CPU rendering decodes in software and requires a memory-input encoder (OpenH264, NVENC, or system `libx264` for H.264).

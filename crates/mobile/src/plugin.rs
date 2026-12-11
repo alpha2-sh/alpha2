@@ -12,7 +12,7 @@ use alpha2_engine::extract::{
     ArtifactKind, PluginKind, PluginManifest, Reference, WASM_TARGET, reference,
 };
 use alpha2_host_plugins::{
-    Fetch, Fetched, GpuEnvironment, GpuPolicy, Isolation, LoadRequest, PluginError,
+    Fetch, Fetched, GpuEnvironment, GpuPolicy, GpuProbe, Isolation, LoadRequest, PluginError,
     PluginExtractor, Policy, ResourceRoot, TARGET, codes, load, parse_manifest, select, sha256_hex,
 };
 pub use alpha2_host_plugins::{PluginV1, StaticPluginRegistry, register_static_plugin};
@@ -141,7 +141,7 @@ fn wasm_policy() -> Policy {
         force_wasm: true,
         resource_root: ResourceRoot::Any,
         gpu_policy: GpuPolicy::Off,
-        gpu: GpuEnvironment::unavailable(),
+        gpu: GpuProbe::unavailable(),
         ..Policy::default()
     }
 }
@@ -153,7 +153,7 @@ fn native_policy() -> Policy {
         isolation: Isolation::InProcess,
         resource_root: ResourceRoot::Any,
         gpu_policy: GpuPolicy::Auto,
-        gpu: probed_gpu(),
+        gpu: GpuProbe::fixed(probed_gpu()),
         ..Policy::default()
     }
 }
@@ -462,7 +462,7 @@ impl Plugin {
         let mut policy = self.policy.clone();
         if self.policy.force_wasm || renderer == RendererMode::Cpu {
             policy.gpu_policy = GpuPolicy::Off;
-            policy.gpu = GpuEnvironment::unavailable();
+            policy.gpu = GpuProbe::unavailable();
         }
         policy
     }
@@ -1051,14 +1051,14 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
 
         assert!(plugin.policy.force_wasm);
-        assert!(!plugin.policy.gpu.allowed);
-        assert_eq!(plugin.policy.gpu, GpuEnvironment::unavailable());
+        assert!(!plugin.policy.gpu.get().allowed);
+        assert_eq!(plugin.policy.gpu.get(), GpuEnvironment::unavailable());
         assert_eq!(plugin.policy.gpu_policy, GpuPolicy::Off);
 
         for renderer in [RendererMode::Auto, RendererMode::Gpu, RendererMode::Cpu] {
             let effective = plugin.policy_for_renderer(renderer);
-            assert!(!effective.gpu.allowed);
-            assert_eq!(effective.gpu, GpuEnvironment::unavailable());
+            assert!(!effective.gpu.get().allowed);
+            assert_eq!(effective.gpu.get(), GpuEnvironment::unavailable());
             assert_eq!(effective.gpu_policy, GpuPolicy::Off);
         }
     }
@@ -1100,9 +1100,15 @@ mod tests {
         )
         .expect("unregistered staticlib falls back to wasm");
         assert!(fallback.policy.force_wasm);
-        assert!(!fallback.policy.gpu.allowed);
+        assert!(!fallback.policy.gpu.get().allowed);
         assert_eq!(fallback.policy.gpu_policy, GpuPolicy::Off);
-        assert!(!fallback.policy_for_renderer(RendererMode::Gpu).gpu.allowed);
+        assert!(
+            !fallback
+                .policy_for_renderer(RendererMode::Gpu)
+                .gpu
+                .get()
+                .allowed
+        );
 
         StaticPluginRegistry::global().register(ID, TARGET, stub_table());
         let bundled = Plugin::load_bundled(
@@ -1119,17 +1125,17 @@ mod tests {
         assert!(bundled.policy.allow_native);
         assert!(!bundled.policy.force_wasm);
         assert_eq!(bundled.policy.gpu_policy, GpuPolicy::Auto);
-        assert_eq!(bundled.policy.gpu, expected_gpu);
+        assert_eq!(bundled.policy.gpu.get(), expected_gpu);
 
         for renderer in [RendererMode::Auto, RendererMode::Gpu] {
             let effective = bundled.policy_for_renderer(renderer);
             assert_eq!(effective.gpu_policy, GpuPolicy::Auto);
-            assert_eq!(effective.gpu, expected_gpu);
+            assert_eq!(effective.gpu.get(), expected_gpu);
         }
 
         let cpu = bundled.policy_for_renderer(RendererMode::Cpu);
         assert_eq!(cpu.gpu_policy, GpuPolicy::Off);
-        assert!(!cpu.gpu.allowed);
-        assert_eq!(cpu.gpu, GpuEnvironment::unavailable());
+        assert!(!cpu.gpu.get().allowed);
+        assert_eq!(cpu.gpu.get(), GpuEnvironment::unavailable());
     }
 }

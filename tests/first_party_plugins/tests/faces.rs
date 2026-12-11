@@ -525,7 +525,7 @@ fn the_faces_plugin_matches_cpu_on_native_gpu_with_contours() {
         return;
     }
     let policy = Policy {
-        gpu,
+        gpu: gpu.into(),
         gpu_policy: GpuPolicy::Auto,
         ..native_allowed()
     };
