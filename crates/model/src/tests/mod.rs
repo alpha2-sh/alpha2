@@ -79,6 +79,7 @@ pub(crate) fn project() -> Project {
             composition: None,
             fingerprint: None,
             provider: None,
+            made_by: None,
         }],
         effect_resources: Vec::new(),
         compositions: Vec::new(),
@@ -110,6 +111,7 @@ fn audio_project() -> Project {
         composition: None,
         fingerprint: None,
         provider: None,
+        made_by: None,
     });
     project.timeline.tracks.push(Track {
         id: id(TrackId::new, "track-audio"),

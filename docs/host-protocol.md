@@ -480,6 +480,7 @@ Runs a `kind: "processor"` [plugin](plugin-abi.md) over a source or the timeline
 - **Result**: `{ "outputs": { "<name>": <entry> }, "madeBy": { "processor", "version", "params", "input", "plugin": { "version", "manifestSha256", "artifactSha256", "supplied" } }, "timings": { "totalMs" } }`:
   - `audio` output entry: `{ "kind": "audio", "path", "sha256", "bytes", "sampleRate", "channels", "frames" }`.
   - `video_matte` output entry: `{ "kind": "video_matte", "path", "sha256", "bytes", "width", "height", "frames" }`.
+  - Hosts storing a derived output in a project document can record its provenance on the source's `made_by` (`SourceMadeBy`: `processor`, `version`, `output`, `params`, `source_id`, `range`, `input_fingerprint`, and `plugin`). The engine validates `made_by` on host-supplied sources and never reads it during rendering.
 - **Errors**: `INVALID_REQUEST` (empty `outputs`, empty/relative/URL/duplicate output paths, undeclared or non-media output name, invalid `input` or range), `MISSING_INPUT`/`CONFORM_FAILED`, `PLUGIN_*` (same load, policy, hash, ABI, artifact, slot, trap, and limit codes as `extract`), `INVALID_EMIT` (refused `audio_block`/`mask_frame` record), `EXTRACTOR_FAILED` (plugin returned status `1`, or emitted zero frames for a `video_matte` output), `ENCODE_ERROR`, `IO_ERROR`, and `CANCELLED`.
 
 ## Canceling

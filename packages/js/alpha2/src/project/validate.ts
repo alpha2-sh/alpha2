@@ -5,6 +5,8 @@ import {
   MAX_CLIPS_PER_TRACK,
   MAX_COMPOSITION_NODES,
   MAX_COMPOSITIONS,
+  MAX_DATA_ID_BYTES,
+  MAX_DATA_LABEL_BYTES,
   MAX_HDR_PEAK_NITS,
   MAX_PROJECT_JSON_BYTES,
   MAX_SAMPLE_RATE,
@@ -23,14 +25,16 @@ import {
   type Track,
 } from "../generated/project-schema.js";
 import { readJsonText, type JsonSpelling } from "../json-text.js";
-import { dataProblems } from "../project-data.js";
+import { dataProblems, validMadeByPlugin } from "../project-data.js";
 import { exceedsParseBudget, shapeProblems, TOO_DEEP } from "./schema.js";
 import {
   immutable,
   isRecord,
   positiveInteger,
+  rangeStart,
   sealed,
   text,
+  validRange,
   validRgb,
   type Canvas,
 } from "./primitives.js";
@@ -289,6 +293,48 @@ function canvasOf(project: Project): Canvas {
   return [Number(settings.width), Number(settings.height)];
 }
 
+const utf8Encoder = new TextEncoder();
+
+function utf8Bytes(value: string): number {
+  return utf8Encoder.encode(value).length;
+}
+
+/** Mirrors `SourceMadeBy::is_valid`. */
+function validSourceMadeBy(madeBy: unknown): boolean {
+  if (!isRecord(madeBy)) return false;
+  if (
+    typeof madeBy.processor !== "string" ||
+    madeBy.processor.length === 0 ||
+    utf8Bytes(madeBy.processor) > MAX_DATA_LABEL_BYTES
+  )
+    return false;
+  if (!positiveInteger(madeBy.version)) return false;
+  if (
+    madeBy.output != null &&
+    (typeof madeBy.output !== "string" ||
+      madeBy.output.length === 0 ||
+      utf8Bytes(madeBy.output) > MAX_DATA_ID_BYTES)
+  )
+    return false;
+  if (
+    madeBy.source_id != null &&
+    (typeof madeBy.source_id !== "string" || madeBy.source_id.length === 0)
+  )
+    return false;
+  if (
+    madeBy.range != null &&
+    (!validRange(madeBy.range) || rangeStart(madeBy.range) < 0)
+  )
+    return false;
+  if (
+    madeBy.input_fingerprint != null &&
+    !validFingerprint(madeBy.input_fingerprint)
+  )
+    return false;
+  if (madeBy.plugin != null && !validMadeByPlugin(madeBy.plugin)) return false;
+  return true;
+}
+
 function catalogOf(
   sourceList: readonly MediaSource[],
   resourceList: readonly EffectResource[],
@@ -323,6 +369,7 @@ function catalogOf(
         source.color_metadata != null ||
         source.fingerprint != null ||
         source.provider != null ||
+        source.made_by != null ||
         source.has_audio === true
       ) {
         problems.push(
@@ -336,6 +383,12 @@ function catalogOf(
       (source.kind === "generated" || !validFingerprint(source.fingerprint))
     ) {
       problems.push(`source ${sourceId} has an invalid fingerprint`);
+    }
+    if (
+      source.made_by != null &&
+      (source.kind === "generated" || !validSourceMadeBy(source.made_by))
+    ) {
+      problems.push(`source ${sourceId} has an invalid made_by`);
     }
     if (
       source.color_metadata != null &&
@@ -360,6 +413,7 @@ function catalogOf(
         source.color_metadata != null ||
         source.fingerprint != null ||
         source.provider != null ||
+        source.made_by != null ||
         source.has_audio === true
       ) {
         problems.push(`source ${sourceId} is not a valid composition source`);

@@ -269,3 +269,188 @@ fn latex_and_pdf_sources_are_checked_against_their_limits_and_locators() {
         Err(crate::ModelError::InvalidProvider { .. })
     ));
 }
+
+fn minimal_source_made_by() -> crate::SourceMadeBy {
+    crate::SourceMadeBy {
+        processor: "alpha2.denoise".to_owned(),
+        version: 1,
+        output: None,
+        params: serde_json::Map::new(),
+        source_id: None,
+        range: None,
+        input_fingerprint: None,
+        plugin: None,
+    }
+}
+
+#[test]
+fn source_made_by_round_trips() {
+    let mut project = project();
+    let hash = "0123456789abcdef".repeat(4);
+    let mut params = serde_json::Map::new();
+    params.insert("quality".to_owned(), serde_json::json!("balanced"));
+    let made_by = crate::SourceMadeBy {
+        processor: "alpha2.matte".to_owned(),
+        version: 1,
+        output: Some("matte".to_owned()),
+        params,
+        source_id: Some(id(SourceId::new, "original-source")),
+        range: Some(TimeRange::new(MediaTime(0), MediaTime(120_000)).expect("range")),
+        input_fingerprint: Some(crate::MediaFingerprint {
+            content_sha256: Some(hash.clone()),
+            byte_length: Some(2_048),
+            modified_ms: None,
+            streams: None,
+            duration_ticks: Some(120_000),
+            color: None,
+        }),
+        plugin: Some(crate::MadeByPlugin {
+            version: "0.11.0".to_owned(),
+            artifact_sha256: hash.clone(),
+            manifest_sha256: hash.clone(),
+            supplied: vec![crate::SuppliedFile {
+                name: "model/weights.onnx".to_owned(),
+                sha256: hash,
+                bytes: 42,
+            }],
+        }),
+    };
+    project.sources[0].made_by = Some(made_by);
+    project
+        .validate()
+        .expect("valid with absent provenance source_id");
+    let json = serde_json::to_string(&project).expect("serialize");
+    assert_eq!(Project::from_json(&json).expect("load"), project);
+
+    project.sources[0].made_by = None;
+    assert!(
+        !serde_json::to_string(&project)
+            .expect("serialize")
+            .contains("made_by")
+    );
+
+    project.sources[0].made_by = Some(minimal_source_made_by());
+    project.validate().expect("minimal made_by");
+}
+
+#[test]
+fn source_made_by_checks_fields() {
+    let mut project = project();
+    let hash = "0123456789abcdef".repeat(4);
+    let minimal = minimal_source_made_by();
+
+    for broken in [
+        crate::SourceMadeBy {
+            processor: String::new(),
+            ..minimal.clone()
+        },
+        crate::SourceMadeBy {
+            processor: "p".repeat(crate::MAX_DATA_LABEL_BYTES + 1),
+            ..minimal.clone()
+        },
+        crate::SourceMadeBy {
+            version: 0,
+            ..minimal.clone()
+        },
+        crate::SourceMadeBy {
+            output: Some(String::new()),
+            ..minimal.clone()
+        },
+        crate::SourceMadeBy {
+            output: Some("o".repeat(crate::MAX_DATA_ID_BYTES + 1)),
+            ..minimal.clone()
+        },
+        crate::SourceMadeBy {
+            range: Some(TimeRange::new(MediaTime(1_000), MediaTime(1_000)).expect("empty range")),
+            ..minimal.clone()
+        },
+        crate::SourceMadeBy {
+            range: Some(TimeRange::new(MediaTime(-1), MediaTime(1_000)).expect("negative start")),
+            ..minimal.clone()
+        },
+        crate::SourceMadeBy {
+            input_fingerprint: Some(crate::MediaFingerprint {
+                content_sha256: Some("not-a-hash".to_owned()),
+                ..crate::MediaFingerprint::default()
+            }),
+            ..minimal.clone()
+        },
+        crate::SourceMadeBy {
+            plugin: Some(crate::MadeByPlugin {
+                version: "0.11.0".to_owned(),
+                artifact_sha256: "short".to_owned(),
+                manifest_sha256: hash,
+                supplied: Vec::new(),
+            }),
+            ..minimal
+        },
+    ] {
+        project.sources[0].made_by = Some(broken.clone());
+        assert!(
+            matches!(
+                project.validate(),
+                Err(crate::ModelError::InvalidSourceMadeBy { .. })
+            ),
+            "{broken:?}"
+        );
+    }
+
+    let report = crate::diagnose_project(
+        &serde_json::to_string(&project).expect("serialize"),
+        &crate::DiagnoseOptions::default(),
+    );
+    assert!(!report.valid);
+    assert!(report.diagnostics.iter().any(|diagnostic| {
+        diagnostic.code == "model.invalid_source_made_by"
+            && diagnostic.path.to_string() == "project.sources[0].made_by"
+    }));
+}
+
+#[test]
+fn source_made_by_is_refused_on_non_host_supplied_sources() {
+    let project = project();
+    let minimal = minimal_source_made_by();
+
+    let mut generated = crate::MediaSource::generated(
+        id(SourceId::new, "wash"),
+        crate::Generator::Fill {
+            paint: crate::Paint::Solid {
+                color: crate::Rgba::new(1.0, 0.0, 0.0, 1.0),
+            },
+        },
+    );
+    generated.made_by = Some(minimal.clone());
+    let mut with_generated = project.clone();
+    with_generated.sources.push(generated);
+    assert!(matches!(
+        with_generated.validate(),
+        Err(crate::ModelError::InvalidSourceMadeBy { .. })
+    ));
+
+    let comp_id = id(crate::CompositionId::new, "comp-a");
+    let mut comp_source =
+        crate::MediaSource::composition(id(SourceId::new, "comp-src"), comp_id.clone());
+    comp_source.made_by = Some(minimal.clone());
+    let mut with_comp = project.clone();
+    with_comp.compositions.push(crate::Composition {
+        id: comp_id,
+        inputs: Vec::new(),
+        controls: Vec::new(),
+        nodes: Vec::new(),
+        output: None,
+    });
+    with_comp.sources.push(comp_source);
+    assert!(matches!(
+        with_comp.validate(),
+        Err(crate::ModelError::InvalidCompositionSource { .. })
+    ));
+
+    let mut adjustment = crate::MediaSource::adjustment(id(SourceId::new, "adj-src"));
+    adjustment.made_by = Some(minimal);
+    let mut with_adjustment = project;
+    with_adjustment.sources.push(adjustment);
+    assert!(matches!(
+        with_adjustment.validate(),
+        Err(crate::ModelError::InvalidAdjustmentSource { .. })
+    ));
+}

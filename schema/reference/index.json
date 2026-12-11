@@ -65,6 +65,7 @@
                 "Generator",
                 "SourceId",
                 "MediaKind",
+                "SourceMadeBy",
                 "ProviderSource"
               ]
             },
@@ -119,6 +120,16 @@
                 "MissingFrames",
                 "LinearPrimaries",
                 "Rgba"
+              ]
+            },
+            {
+              "name": "SourceMadeBy",
+              "summary": "Which processor made a derived media source.",
+              "refers_to": [
+                "MediaFingerprint",
+                "MadeByPlugin",
+                "TimeRange",
+                "SourceId"
               ]
             },
             {
@@ -1457,7 +1468,7 @@
             },
             {
               "name": "MadeByPlugin",
-              "summary": "The plugin build that made a data set.",
+              "summary": "The plugin build that made a data set or derived media source.",
               "refers_to": [
                 "SuppliedFile"
               ]
@@ -4309,7 +4320,7 @@
             },
             {
               "name": "model.invalid_adjustment_source",
-              "summary": "An adjustment source has more than an ID and its kind: a locator, generator, composition, color, fingerprint, provider or audio.",
+              "summary": "An adjustment source has more than an ID and its kind: a locator, generator, composition, color, fingerprint, provider, `made_by` or audio.",
               "refers_to": []
             },
             {
@@ -4455,6 +4466,11 @@
             {
               "name": "model.invalid_shutter",
               "summary": "A field of the project's shutter is out of range.",
+              "refers_to": []
+            },
+            {
+              "name": "model.invalid_source_made_by",
+              "summary": "A source's `made_by` is malformed, or a non-host-supplied source has one.",
               "refers_to": []
             },
             {

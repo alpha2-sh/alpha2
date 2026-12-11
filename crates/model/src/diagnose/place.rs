@@ -559,6 +559,7 @@ fn error_place<'a>(
         E::AudioOnImage { source } => (Anchor::Source(source.as_str()), field("has_audio")),
         E::InvalidProvider { source } => (Anchor::Source(source.as_str()), field("provider")),
         E::InvalidFingerprint { source } => (Anchor::Source(source.as_str()), field("fingerprint")),
+        E::InvalidSourceMadeBy { source } => (Anchor::Source(source.as_str()), field("made_by")),
         E::ContradictoryColor { source } => {
             (Anchor::Source(source.as_str()), field("color_metadata"))
         }

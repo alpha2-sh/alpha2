@@ -208,6 +208,11 @@ pub enum ModelError {
         /// The source.
         source: SourceId,
     },
+    /// A source's `made_by` is malformed, or a non-host-supplied source has one.
+    InvalidSourceMadeBy {
+        /// The source.
+        source: SourceId,
+    },
     /// A source declares a color whose dynamic range contradicts its transfer (HDR is exactly a
     /// PQ or HLG transfer).
     ContradictoryColor {
@@ -508,7 +513,7 @@ pub enum ModelError {
         source: SourceId,
     },
     /// An adjustment source has more than an ID and its kind: a locator, generator,
-    /// composition, color, fingerprint, provider or audio.
+    /// composition, color, fingerprint, provider, `made_by` or audio.
     InvalidAdjustmentSource {
         /// The source.
         source: SourceId,
@@ -832,6 +837,7 @@ impl ModelError {
             | Self::AudioOnImage { source }
             | Self::InvalidProvider { source }
             | Self::InvalidFingerprint { source }
+            | Self::InvalidSourceMadeBy { source }
             | Self::ContradictoryColor { source }
             | Self::InvalidGenerator { source }
             | Self::UnknownSourceResource { source, .. }
@@ -949,6 +955,9 @@ impl fmt::Display for ModelError {
             ),
             Self::InvalidFingerprint { source } => {
                 write!(formatter, "source {source} has an invalid fingerprint")
+            }
+            Self::InvalidSourceMadeBy { source } => {
+                write!(formatter, "source {source} has an invalid made_by")
             }
             Self::InvalidProvider { source } => {
                 write!(formatter, "source {source} has an invalid provider")

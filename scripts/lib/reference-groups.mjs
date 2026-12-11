@@ -38,6 +38,7 @@ export const PROJECT_REFERENCE = {
         "AudioStreamShape",
         "MissingFrames",
         "ProviderSource",
+        "SourceMadeBy",
         "LoopMode",
         "EffectResource",
         "EffectResourceId",

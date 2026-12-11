@@ -114033,5 +114033,573 @@
         ]
       }
     }
+  },
+  {
+    "name": "source-made-by-full",
+    "valid": true,
+    "project": {
+      "schema_version": 1,
+      "id": "source-made-by-full",
+      "name": "Shared source made_by fixture",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30000,
+          "den": 1001
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "matte",
+          "locator": "asset://matte.mp4",
+          "kind": "video",
+          "made_by": {
+            "processor": "alpha2.matte",
+            "version": 1,
+            "output": "matte",
+            "params": {
+              "quality": "balanced"
+            },
+            "source_id": "removed-original",
+            "range": {
+              "start": 0,
+              "end": 120000
+            },
+            "input_fingerprint": {
+              "content_sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+              "byte_length": 4096,
+              "duration_ticks": 120000
+            },
+            "plugin": {
+              "version": "0.11.0",
+              "artifact_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "manifest_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+              "supplied": [
+                {
+                  "name": "model/matte.onnx",
+                  "sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+                  "bytes": 128
+                }
+              ]
+            }
+          }
+        }
+      ],
+      "timeline": {
+        "tracks": []
+      }
+    }
+  },
+  {
+    "name": "source-made-by-minimal-audio",
+    "valid": true,
+    "project": {
+      "schema_version": 1,
+      "id": "source-made-by-minimal-audio",
+      "name": "Shared source made_by fixture",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30000,
+          "den": 1001
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "clean-audio",
+          "locator": "asset://clean.wav",
+          "kind": "audio",
+          "made_by": {
+            "processor": "alpha2.denoise",
+            "version": 1
+          }
+        }
+      ],
+      "timeline": {
+        "tracks": []
+      }
+    }
+  },
+  {
+    "name": "source-made-by-on-generated",
+    "valid": false,
+    "rejected_by": "model",
+    "problems": [
+      "source wash has an invalid made_by"
+    ],
+    "error": "source wash has an invalid made_by",
+    "project": {
+      "schema_version": 1,
+      "id": "source-made-by-on-generated",
+      "name": "Shared source made_by fixture",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30000,
+          "den": 1001
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "wash",
+          "kind": "generated",
+          "generator": {
+            "type": "fill",
+            "paint": {
+              "type": "solid",
+              "color": {
+                "red": 1,
+                "green": 0,
+                "blue": 0,
+                "alpha": 1
+              }
+            }
+          },
+          "made_by": {
+            "processor": "alpha2.matte",
+            "version": 1
+          }
+        }
+      ],
+      "timeline": {
+        "tracks": []
+      }
+    }
+  },
+  {
+    "name": "source-made-by-on-composition",
+    "valid": false,
+    "rejected_by": "model",
+    "problems": [
+      "source comp-src is not a valid composition source"
+    ],
+    "error": "source comp-src is not a valid composition source",
+    "project": {
+      "schema_version": 1,
+      "id": "source-made-by-on-composition",
+      "name": "Shared source made_by fixture",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30000,
+          "den": 1001
+        },
+        "sample_rate": 48000
+      },
+      "compositions": [
+        {
+          "id": "comp-a",
+          "nodes": []
+        }
+      ],
+      "sources": [
+        {
+          "id": "comp-src",
+          "kind": "composition",
+          "composition": "comp-a",
+          "made_by": {
+            "processor": "alpha2.matte",
+            "version": 1
+          }
+        }
+      ],
+      "timeline": {
+        "tracks": []
+      }
+    }
+  },
+  {
+    "name": "source-made-by-on-adjustment",
+    "valid": false,
+    "rejected_by": "model",
+    "problems": [
+      "source adj is not a valid adjustment source: it has only an id and its kind"
+    ],
+    "error": "source adj is not a valid adjustment source: it has only an id and its kind",
+    "project": {
+      "schema_version": 1,
+      "id": "source-made-by-on-adjustment",
+      "name": "Shared source made_by fixture",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30000,
+          "den": 1001
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "adj",
+          "kind": "adjustment",
+          "made_by": {
+            "processor": "alpha2.matte",
+            "version": 1
+          }
+        }
+      ],
+      "timeline": {
+        "tracks": []
+      }
+    }
+  },
+  {
+    "name": "source-made-by-empty-processor",
+    "valid": false,
+    "rejected_by": "model",
+    "problems": [
+      "source video has an invalid made_by"
+    ],
+    "error": "source video has an invalid made_by",
+    "project": {
+      "schema_version": 1,
+      "id": "source-made-by-empty-processor",
+      "name": "Shared source made_by fixture",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30000,
+          "den": 1001
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "video",
+          "locator": "asset://video",
+          "kind": "video",
+          "made_by": {
+            "processor": "",
+            "version": 1
+          }
+        }
+      ],
+      "timeline": {
+        "tracks": []
+      }
+    }
+  },
+  {
+    "name": "source-made-by-zero-version",
+    "valid": false,
+    "rejected_by": "model",
+    "problems": [
+      "source video has an invalid made_by"
+    ],
+    "error": "source video has an invalid made_by",
+    "project": {
+      "schema_version": 1,
+      "id": "source-made-by-zero-version",
+      "name": "Shared source made_by fixture",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30000,
+          "den": 1001
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "video",
+          "locator": "asset://video",
+          "kind": "video",
+          "made_by": {
+            "processor": "alpha2.matte",
+            "version": 0
+          }
+        }
+      ],
+      "timeline": {
+        "tracks": []
+      }
+    }
+  },
+  {
+    "name": "source-made-by-empty-output",
+    "valid": false,
+    "rejected_by": "model",
+    "problems": [
+      "source video has an invalid made_by"
+    ],
+    "error": "source video has an invalid made_by",
+    "project": {
+      "schema_version": 1,
+      "id": "source-made-by-empty-output",
+      "name": "Shared source made_by fixture",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30000,
+          "den": 1001
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "video",
+          "locator": "asset://video",
+          "kind": "video",
+          "made_by": {
+            "processor": "alpha2.matte",
+            "version": 1,
+            "output": ""
+          }
+        }
+      ],
+      "timeline": {
+        "tracks": []
+      }
+    }
+  },
+  {
+    "name": "source-made-by-overlong-output",
+    "valid": false,
+    "rejected_by": "model",
+    "problems": [
+      "source video has an invalid made_by"
+    ],
+    "error": "source video has an invalid made_by",
+    "project": {
+      "schema_version": 1,
+      "id": "source-made-by-overlong-output",
+      "name": "Shared source made_by fixture",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30000,
+          "den": 1001
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "video",
+          "locator": "asset://video",
+          "kind": "video",
+          "made_by": {
+            "processor": "alpha2.matte",
+            "version": 1,
+            "output": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          }
+        }
+      ],
+      "timeline": {
+        "tracks": []
+      }
+    }
+  },
+  {
+    "name": "source-made-by-empty-range",
+    "valid": false,
+    "rejected_by": "model",
+    "problems": [
+      "source video has an invalid made_by"
+    ],
+    "error": "source video has an invalid made_by",
+    "project": {
+      "schema_version": 1,
+      "id": "source-made-by-empty-range",
+      "name": "Shared source made_by fixture",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30000,
+          "den": 1001
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "video",
+          "locator": "asset://video",
+          "kind": "video",
+          "made_by": {
+            "processor": "alpha2.matte",
+            "version": 1,
+            "range": {
+              "start": 1000,
+              "end": 1000
+            }
+          }
+        }
+      ],
+      "timeline": {
+        "tracks": []
+      }
+    }
+  },
+  {
+    "name": "source-made-by-negative-range",
+    "valid": false,
+    "rejected_by": "model",
+    "problems": [
+      "source video has an invalid made_by"
+    ],
+    "error": "source video has an invalid made_by",
+    "project": {
+      "schema_version": 1,
+      "id": "source-made-by-negative-range",
+      "name": "Shared source made_by fixture",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30000,
+          "den": 1001
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "video",
+          "locator": "asset://video",
+          "kind": "video",
+          "made_by": {
+            "processor": "alpha2.matte",
+            "version": 1,
+            "range": {
+              "start": -1,
+              "end": 1000
+            }
+          }
+        }
+      ],
+      "timeline": {
+        "tracks": []
+      }
+    }
+  },
+  {
+    "name": "source-made-by-bad-input-fingerprint",
+    "valid": false,
+    "rejected_by": "model",
+    "problems": [
+      "source video has an invalid made_by"
+    ],
+    "error": "source video has an invalid made_by",
+    "project": {
+      "schema_version": 1,
+      "id": "source-made-by-bad-input-fingerprint",
+      "name": "Shared source made_by fixture",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30000,
+          "den": 1001
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "video",
+          "locator": "asset://video",
+          "kind": "video",
+          "made_by": {
+            "processor": "alpha2.matte",
+            "version": 1,
+            "input_fingerprint": {
+              "content_sha256": "nothex"
+            }
+          }
+        }
+      ],
+      "timeline": {
+        "tracks": []
+      }
+    }
+  },
+  {
+    "name": "source-made-by-bad-plugin",
+    "valid": false,
+    "rejected_by": "model",
+    "problems": [
+      "source video has an invalid made_by"
+    ],
+    "error": "source video has an invalid made_by",
+    "project": {
+      "schema_version": 1,
+      "id": "source-made-by-bad-plugin",
+      "name": "Shared source made_by fixture",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30000,
+          "den": 1001
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "video",
+          "locator": "asset://video",
+          "kind": "video",
+          "made_by": {
+            "processor": "alpha2.matte",
+            "version": 1,
+            "plugin": {
+              "version": "0.11.0",
+              "artifact_sha256": "short",
+              "manifest_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+            }
+          }
+        }
+      ],
+      "timeline": {
+        "tracks": []
+      }
+    }
+  },
+  {
+    "name": "source-made-by-unknown-field",
+    "valid": false,
+    "rejected_by": "schema",
+    "problems": [
+      "project.sources[0].made_by has unknown field \"extra\""
+    ],
+    "project": {
+      "schema_version": 1,
+      "id": "source-made-by-unknown-field",
+      "name": "Shared source made_by fixture",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30000,
+          "den": 1001
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "video",
+          "locator": "asset://video",
+          "kind": "video",
+          "made_by": {
+            "processor": "alpha2.matte",
+            "version": 1,
+            "extra": true
+          }
+        }
+      ],
+      "timeline": {
+        "tracks": []
+      }
+    }
   }
 ]

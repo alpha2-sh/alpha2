@@ -2653,7 +2653,7 @@ class MadeBy(TypedDict):
 
 
 class MadeByPlugin(TypedDict):
-    """The plugin build that made a data set."""
+    """The plugin build that made a data set or derived media source."""
 
     artifact_sha256: str
     """SHA-256 of the artifact that ran, as 64 lowercase hexadecimal digits."""
@@ -2783,6 +2783,10 @@ class MediaSource(TypedDict):
     which have none.
 
     Default: `""`.
+    """
+    made_by: NotRequired[SourceMadeBy | None]
+    """Which processor made this derived media source, when a processor produced it.
+    Non-host-supplied sources have none.
     """
     provider: NotRequired[ProviderSource | None]
     """The extension provider and settings that supply this source's media when the host's own
@@ -3771,6 +3775,34 @@ class Shutter(TypedDict):
 
 SourceId: TypeAlias = str
 """A stable media-source identifier."""
+
+
+class SourceMadeBy(TypedDict):
+    """Which processor made a derived media source. Recorded for hosts; the engine never reads it."""
+
+    input_fingerprint: NotRequired[MediaFingerprint | None]
+    """What the host found at the input source when this derived media was made."""
+    output: NotRequired[str | None]
+    """The descriptor output name that produced this file (for example `audio` or `matte`),
+    1 to `MAX_DATA_ID_BYTES` bytes.
+    """
+    params: NotRequired[dict[str, Never]]
+    """The parameters it ran with.
+
+    Default: `{}`.
+    """
+    plugin: NotRequired[MadeByPlugin | None]
+    """The plugin that ran, when the processor was one."""
+    processor: str
+    """The processor's reverse-DNS id, 1 to `MAX_DATA_LABEL_BYTES` bytes."""
+    range: NotRequired[TimeRange | None]
+    """The input clock range that was processed, in media ticks."""
+    source_id: NotRequired[SourceId | None]
+    """The source that was processed, when derived from a project source; provenance only, not
+    enforced as a live reference.
+    """
+    version: int
+    """The processor's output-contract version, at least 1."""
 
 
 class SpeakerLabel(TypedDict):

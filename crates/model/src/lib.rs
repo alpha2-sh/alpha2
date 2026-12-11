@@ -159,7 +159,7 @@ pub use shutter::{
     MAX_SHUTTER_ANGLE_DEGREES, MAX_SHUTTER_PHASE_DEGREES, MAX_SHUTTER_SAMPLES, MIN_SHUTTER_SAMPLES,
     Shutter, ShutterProblem,
 };
-pub use source::{MediaKind, MediaSource};
+pub use source::{MediaKind, MediaSource, SourceMadeBy};
 pub use styled::Styled;
 pub use text::{
     BlockEllipsis, FONT_SCALE_RANGE, FONT_SIZE_FIT_STEPS, FONT_WEIGHT_RANGE, FontSizeFit,

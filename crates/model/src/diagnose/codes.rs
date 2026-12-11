@@ -87,6 +87,8 @@ variant_codes! {
         "A source's provider does not fit it (wrong source kind, audio, or incoherent settings), or a generated source has one.";
     InvalidFingerprint: MODEL_INVALID_FINGERPRINT = "model.invalid_fingerprint",
         "A source's fingerprint is malformed, or a generated source has one.";
+    InvalidSourceMadeBy: MODEL_INVALID_SOURCE_MADE_BY = "model.invalid_source_made_by",
+        "A source's `made_by` is malformed, or a non-host-supplied source has one.";
     ContradictoryColor: MODEL_CONTRADICTORY_COLOR = "model.contradictory_color",
         "A source declares a color whose dynamic range contradicts its transfer (HDR is exactly a PQ or HLG transfer).";
     InvalidGenerator: MODEL_INVALID_GENERATOR = "model.invalid_generator",
@@ -174,7 +176,7 @@ variant_codes! {
     InvalidCompositionSource: MODEL_INVALID_COMPOSITION_SOURCE = "model.invalid_composition_source",
         "A composition source names an absent composition, or has what only a host-supplied source has.";
     InvalidAdjustmentSource: MODEL_INVALID_ADJUSTMENT_SOURCE = "model.invalid_adjustment_source",
-        "An adjustment source has more than an ID and its kind: a locator, generator, composition, color, fingerprint, provider or audio.";
+        "An adjustment source has more than an ID and its kind: a locator, generator, composition, color, fingerprint, provider, `made_by` or audio.";
     InvalidAdjustmentTransition: MODEL_INVALID_ADJUSTMENT_TRANSITION = "model.invalid_adjustment_transition",
         "A transition from or to an adjustment clip is not `alpha2.transition.fade`.";
     InvalidEffect: MODEL_INVALID_EFFECT = "model.invalid_effect",

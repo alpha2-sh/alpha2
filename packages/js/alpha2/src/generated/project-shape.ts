@@ -2594,6 +2594,9 @@ export const PROJECT_SHAPE: unknown = {
         id: { $ref: "#/$defs/SourceId" },
         kind: { $ref: "#/$defs/MediaKind" },
         locator: { default: "", type: "string" },
+        made_by: {
+          anyOf: [{ $ref: "#/$defs/SourceMadeBy" }, { type: "null" }],
+        },
         provider: {
           anyOf: [{ $ref: "#/$defs/ProviderSource" }, { type: "null" }],
         },
@@ -3475,6 +3478,28 @@ export const PROJECT_SHAPE: unknown = {
       type: "object",
     },
     SourceId: { minLength: 1, type: "string" },
+    SourceMadeBy: {
+      additionalProperties: false,
+      properties: {
+        input_fingerprint: {
+          anyOf: [{ $ref: "#/$defs/MediaFingerprint" }, { type: "null" }],
+        },
+        output: { type: ["string", "null"] },
+        params: { additionalProperties: true, default: {}, type: "object" },
+        plugin: { anyOf: [{ $ref: "#/$defs/MadeByPlugin" }, { type: "null" }] },
+        processor: { type: "string" },
+        range: { anyOf: [{ $ref: "#/$defs/TimeRange" }, { type: "null" }] },
+        source_id: { anyOf: [{ $ref: "#/$defs/SourceId" }, { type: "null" }] },
+        version: {
+          format: "uint32",
+          maximum: 4294967295,
+          minimum: 0,
+          type: "integer",
+        },
+      },
+      required: ["processor", "version"],
+      type: "object",
+    },
     SpeakerLabel: {
       additionalProperties: false,
       properties: {

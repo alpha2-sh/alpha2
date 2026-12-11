@@ -5924,7 +5924,7 @@
     },
     "MadeByPlugin": {
       "additionalProperties": false,
-      "description": "The plugin build that made a data set.",
+      "description": "The plugin build that made a data set or derived media source.",
       "properties": {
         "artifact_sha256": {
           "description": "SHA-256 of the artifact that ran, as 64 lowercase hexadecimal digits.",
@@ -6227,6 +6227,17 @@
           "default": "",
           "description": "Opaque URI or host locator; the engine does not open it. Required except for\n[`MediaKind::Generated`], [`MediaKind::Composition`] and [`MediaKind::Adjustment`] sources,\nwhich have none.",
           "type": "string"
+        },
+        "made_by": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SourceMadeBy"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Which processor made this derived media source, when a processor produced it.\nNon-host-supplied sources have none."
         },
         "provider": {
           "anyOf": [
@@ -8258,6 +8269,85 @@
       "description": "A stable media-source identifier.",
       "minLength": 1,
       "type": "string"
+    },
+    "SourceMadeBy": {
+      "additionalProperties": false,
+      "description": "Which processor made a derived media source. Recorded for hosts; the engine never reads it.",
+      "properties": {
+        "input_fingerprint": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MediaFingerprint"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What the host found at the input source when this derived media was made."
+        },
+        "output": {
+          "description": "The descriptor output name that produced this file (for example `audio` or `matte`),\n1 to [`crate::MAX_DATA_ID_BYTES`] bytes.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "params": {
+          "additionalProperties": true,
+          "default": {},
+          "description": "The parameters it ran with.",
+          "type": "object"
+        },
+        "plugin": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MadeByPlugin"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The plugin that ran, when the processor was one."
+        },
+        "processor": {
+          "description": "The processor's reverse-DNS id, 1 to [`crate::MAX_DATA_LABEL_BYTES`] bytes.",
+          "type": "string"
+        },
+        "range": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TimeRange"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The input clock range that was processed, in media ticks."
+        },
+        "source_id": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SourceId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The source that was processed, when derived from a project source; provenance only, not\nenforced as a live reference."
+        },
+        "version": {
+          "description": "The processor's output-contract version, at least 1.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "processor",
+        "version"
+      ],
+      "type": "object"
     },
     "SpeakerLabel": {
       "additionalProperties": false,

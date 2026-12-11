@@ -3520,7 +3520,7 @@ export interface MadeBy {
 }
 
 /**
- * The plugin build that made a data set.
+ * The plugin build that made a data set or derived media source.
  */
 export interface MadeByPlugin {
   /**
@@ -3695,6 +3695,11 @@ export interface MediaSource {
    * @defaultValue `""`
    */
   readonly locator?: string;
+  /**
+   * Which processor made this derived media source, when a processor produced it.
+   * Non-host-supplied sources have none.
+   */
+  readonly made_by?: SourceMadeBy | null;
   /**
    * The extension provider and settings that supply this source's media when the host's own
    * decoders do not read it.
@@ -4916,6 +4921,48 @@ export interface Shutter {
  * A stable media-source identifier.
  */
 export type SourceId = string;
+
+/**
+ * Which processor made a derived media source. Recorded for hosts; the engine never reads it.
+ */
+export interface SourceMadeBy {
+  /**
+   * What the host found at the input source when this derived media was made.
+   */
+  readonly input_fingerprint?: MediaFingerprint | null;
+  /**
+   * The descriptor output name that produced this file (for example `audio` or `matte`),
+   * 1 to `MAX_DATA_ID_BYTES` bytes.
+   */
+  readonly output?: string | null;
+  /**
+   * The parameters it ran with.
+   *
+   * @defaultValue `{}`
+   */
+  readonly params?: Readonly<Record<string, unknown>>;
+  /**
+   * The plugin that ran, when the processor was one.
+   */
+  readonly plugin?: MadeByPlugin | null;
+  /**
+   * The processor's reverse-DNS id, 1 to `MAX_DATA_LABEL_BYTES` bytes.
+   */
+  readonly processor: string;
+  /**
+   * The input clock range that was processed, in media ticks.
+   */
+  readonly range?: TimeRange | null;
+  /**
+   * The source that was processed, when derived from a project source; provenance only, not
+   * enforced as a live reference.
+   */
+  readonly source_id?: SourceId | null;
+  /**
+   * The processor's output-contract version, at least 1.
+   */
+  readonly version: number;
+}
 
 /**
  * Text the engine puts before a cue's text naming its speaker, as CSS `::before` content

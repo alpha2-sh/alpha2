@@ -92,6 +92,7 @@ A host-resolved media resource.
 | `id` | [`SourceId`](#sourceid) | required |  | Stable source identity. |
 | `kind` | [`MediaKind`](#mediakind) | required |  | Media payload domain. |
 | `locator` | `string` | default `""` |  | Opaque URI or host locator; the engine does not open it. Required except for `MediaKind::Generated`, `MediaKind::Composition` and `MediaKind::Adjustment` sources, which have none. |
+| `made_by` | [`SourceMadeBy`](#sourcemadeby)` \| null` | optional |  | Which processor made this derived media source, when a processor produced it. Non-host-supplied sources have none. |
 | `provider` | [`ProviderSource`](#providersource)` \| null` | optional |  | The extension provider and settings that supply this source's media when the host's own decoders do not read it. |
 
 ## SourceId
@@ -238,6 +239,21 @@ One page of a PDF document. The source's kind is `image`.
 |---|---|---|---|---|
 | `background` | [`Rgba`](animation.md#rgba) | default `{"alpha":1,"blue":1,"green":1,"red":1}` |  | Painted under the page, which is itself transparent. White paper when absent. |
 | `page` | `integer` | default `1` | format uint32 | The page shown, counted from `1`, at most `MAX_PDF_PAGES` (10000). The first when absent. |
+
+## SourceMadeBy
+
+Which processor made a derived media source. Recorded for hosts; the engine never reads it.
+
+| Field | Type | Required | Limits | Text |
+|---|---|---|---|---|
+| `input_fingerprint` | [`MediaFingerprint`](#mediafingerprint)` \| null` | optional |  | What the host found at the input source when this derived media was made. |
+| `output` | `string \| null` | optional |  | The descriptor output name that produced this file (for example `audio` or `matte`), 1 to `MAX_DATA_ID_BYTES` (64) bytes. |
+| `params` | `Record<string, unknown>` | default `{}` |  | The parameters it ran with. |
+| `plugin` | [`MadeByPlugin`](data.md#madebyplugin)` \| null` | optional |  | The plugin that ran, when the processor was one. |
+| `processor` | `string` | required |  | The processor's reverse-DNS id, 1 to `MAX_DATA_LABEL_BYTES` (256) bytes. |
+| `range` | [`TimeRange`](timeline.md#timerange)` \| null` | optional |  | The input clock range that was processed, in media ticks. |
+| `source_id` | [`SourceId`](#sourceid)` \| null` | optional |  | The source that was processed, when derived from a project source; provenance only, not enforced as a live reference. |
+| `version` | `integer` | required | format uint32 | The processor's output-contract version, at least 1. |
 
 ## LoopMode
 

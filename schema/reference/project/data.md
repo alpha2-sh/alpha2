@@ -200,7 +200,7 @@ Which extractor made a data set. Recorded for hosts; the engine never reads it.
 
 ## MadeByPlugin
 
-The plugin build that made a data set.
+The plugin build that made a data set or derived media source.
 
 | Field | Type | Required | Limits | Text |
 |---|---|---|---|---|

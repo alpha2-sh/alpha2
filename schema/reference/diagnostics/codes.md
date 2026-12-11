@@ -365,7 +365,7 @@ Severity `error`, level 1.
 
 ## model.invalid_adjustment_source
 
-An adjustment source has more than an ID and its kind: a locator, generator, composition, color, fingerprint, provider or audio.
+An adjustment source has more than an ID and its kind: a locator, generator, composition, color, fingerprint, provider, `made_by` or audio.
 
 Severity `error`, level 1.
 
@@ -540,6 +540,12 @@ Severity `error`, level 1.
 ## model.invalid_shutter
 
 A field of the project's shutter is out of range.
+
+Severity `error`, level 1.
+
+## model.invalid_source_made_by
+
+A source's `made_by` is malformed, or a non-host-supplied source has one.
 
 Severity `error`, level 1.
 

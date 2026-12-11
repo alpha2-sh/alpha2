@@ -252,7 +252,7 @@
   "model.invalid_adjustment_source": {
     "level": 1,
     "severity": "error",
-    "summary": "An adjustment source has more than an ID and its kind: a locator, generator, composition, color, fingerprint, provider or audio."
+    "summary": "An adjustment source has more than an ID and its kind: a locator, generator, composition, color, fingerprint, provider, `made_by` or audio."
   },
   "model.invalid_adjustment_transition": {
     "level": 1,
@@ -398,6 +398,11 @@
     "level": 1,
     "severity": "error",
     "summary": "A field of the project's shutter is out of range."
+  },
+  "model.invalid_source_made_by": {
+    "level": 1,
+    "severity": "error",
+    "summary": "A source's `made_by` is malformed, or a non-host-supplied source has one."
   },
   "model.invalid_text_run_style": {
     "level": 1,

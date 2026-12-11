@@ -1,6 +1,64 @@
-use crate::{Generator, MediaFingerprint, ProviderSource};
+use crate::{Generator, MadeByPlugin, MediaFingerprint, ProviderSource};
 use alpha2_media::{ColorMetadata, SourceId};
+use alpha2_time::TimeRange;
 use serde::{Deserialize, Serialize};
+
+/// Which processor made a derived media source. Recorded for hosts; the engine never reads it.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct SourceMadeBy {
+    /// The processor's reverse-DNS id, 1 to [`crate::MAX_DATA_LABEL_BYTES`] bytes.
+    pub processor: String,
+    /// The processor's output-contract version, at least 1.
+    pub version: u32,
+    /// The descriptor output name that produced this file (for example `audio` or `matte`),
+    /// 1 to [`crate::MAX_DATA_ID_BYTES`] bytes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output: Option<String>,
+    /// The parameters it ran with.
+    #[serde(default)]
+    pub params: serde_json::Map<String, serde_json::Value>,
+    /// The source that was processed, when derived from a project source; provenance only, not
+    /// enforced as a live reference.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_id: Option<SourceId>,
+    /// The input clock range that was processed, in media ticks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub range: Option<TimeRange>,
+    /// What the host found at the input source when this derived media was made.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_fingerprint: Option<MediaFingerprint>,
+    /// The plugin that ran, when the processor was one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plugin: Option<MadeByPlugin>,
+}
+
+impl SourceMadeBy {
+    /// Whether every recorded provenance field is well formed.
+    #[must_use]
+    pub fn is_valid(&self) -> bool {
+        !self.processor.is_empty()
+            && self.processor.len() <= crate::MAX_DATA_LABEL_BYTES
+            && self.version >= 1
+            && self
+                .output
+                .as_deref()
+                .is_none_or(|name| !name.is_empty() && name.len() <= crate::MAX_DATA_ID_BYTES)
+            && self
+                .source_id
+                .as_ref()
+                .is_none_or(|id| !id.as_str().is_empty())
+            && self
+                .range
+                .is_none_or(|range| range.start().ticks() >= 0 && !range.is_empty())
+            && self
+                .input_fingerprint
+                .as_ref()
+                .is_none_or(MediaFingerprint::is_valid)
+            && self.plugin.as_ref().is_none_or(MadeByPlugin::is_valid)
+    }
+}
 
 /// A host-resolved media resource.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -44,6 +102,10 @@ pub struct MediaSource {
     /// decoders do not read it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider: Option<ProviderSource>,
+    /// Which processor made this derived media source, when a processor produced it.
+    /// Non-host-supplied sources have none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub made_by: Option<SourceMadeBy>,
 }
 
 impl MediaSource {
@@ -60,6 +122,7 @@ impl MediaSource {
             composition: None,
             fingerprint: None,
             provider: None,
+            made_by: None,
         }
     }
 
@@ -76,6 +139,7 @@ impl MediaSource {
             composition: None,
             fingerprint: None,
             provider: None,
+            made_by: None,
         }
     }
 
@@ -92,6 +156,7 @@ impl MediaSource {
             composition: Some(composition),
             fingerprint: None,
             provider: None,
+            made_by: None,
         }
     }
 
@@ -109,6 +174,7 @@ impl MediaSource {
             composition: None,
             fingerprint: None,
             provider: None,
+            made_by: None,
         }
     }
 

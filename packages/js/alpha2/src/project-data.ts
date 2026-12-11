@@ -93,7 +93,7 @@ const isSha256 = (value: unknown): boolean =>
   typeof value === "string" && /^[0-9a-f]{64}$/.test(value);
 
 /** Mirrors `MadeByPlugin::is_valid`. */
-function validMadeByPlugin(plugin: unknown): boolean {
+export function validMadeByPlugin(plugin: unknown): boolean {
   if (
     !isRecord(plugin) ||
     typeof plugin.version !== "string" ||

@@ -282,7 +282,7 @@ pub struct MadeBy {
     pub plugin: Option<MadeByPlugin>,
 }
 
-/// The plugin build that made a data set.
+/// The plugin build that made a data set or derived media source.
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
@@ -318,7 +318,7 @@ pub struct SuppliedFile {
 }
 
 impl MadeByPlugin {
-    fn is_valid(&self) -> bool {
+    pub(crate) fn is_valid(&self) -> bool {
         !self.version.is_empty()
             && valid_sha256(&self.artifact_sha256)
             && valid_sha256(&self.manifest_sha256)

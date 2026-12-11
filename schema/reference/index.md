@@ -23,6 +23,7 @@ The project document, its settings and the sources its clips read.
 - [`AudioStreamShape`](project/document.md#audiostreamshape): An audio stream's channel count and sample rate.
 - [`MissingFrames`](project/document.md#missingframes): How an image sequence shows a frame missing from its numbering.
 - [`ProviderSource`](project/document.md#providersource): A source whose media an extension provider supplies, not the host's video and image decoders.
+- [`SourceMadeBy`](project/document.md#sourcemadeby): Which processor made a derived media source.
 - [`LoopMode`](project/document.md#loopmode): How each pass of a `TimeMap::Loop` follows the one before.
 - [`EffectResource`](project/document.md#effectresource): Host-resolved, non-media data consumed by one or more visual effects.
 - [`EffectResourceId`](project/document.md#effectresourceid): A stable effect-resource identifier.
@@ -230,7 +231,7 @@ Data sets that values follow, how they are anchored, and who made them.
 - [`DataWord`](project/data.md#dataword): One timed word.
 - [`CorrectionRef`](project/data.md#correctionref): A `similarity` data set applied to a clip's own picture before its transform.
 - [`MadeBy`](project/data.md#madeby): Which extractor made a data set.
-- [`MadeByPlugin`](project/data.md#madebyplugin): The plugin build that made a data set.
+- [`MadeByPlugin`](project/data.md#madebyplugin): The plugin build that made a data set or derived media source.
 - [`SuppliedFile`](project/data.md#suppliedfile): A file of a resource slot that a plugin run read, by name and content, never by path.
 
 ### [Color](project/color.md)
@@ -668,7 +669,7 @@ Every code a diagnosis answers, with its severity, its level and what it means.
 - [`model.empty_locator`](diagnostics/codes.md#modelempty_locator): A source locator was empty.
 - [`model.frame_draws_too_many_nodes`](diagnostics/codes.md#modelframe_draws_too_many_nodes): The clips at one instant draw more than `MAX_FRAME_INLINED_NODES` composition nodes together.
 - [`model.incompatible_clip_source`](diagnostics/codes.md#modelincompatible_clip_source): A source cannot be placed on the selected track kind.
-- [`model.invalid_adjustment_source`](diagnostics/codes.md#modelinvalid_adjustment_source): An adjustment source has more than an ID and its kind: a locator, generator, composition, color, fingerprint, provider or audio.
+- [`model.invalid_adjustment_source`](diagnostics/codes.md#modelinvalid_adjustment_source): An adjustment source has more than an ID and its kind: a locator, generator, composition, color, fingerprint, provider, `made_by` or audio.
 - [`model.invalid_adjustment_transition`](diagnostics/codes.md#modelinvalid_adjustment_transition): A transition from or to an adjustment clip is not `alpha2.transition.fade`.
 - [`model.invalid_audio_bus`](diagnostics/codes.md#modelinvalid_audio_bus): A bus has an invalid gain, pan or effect parameter, or too many sends.
 - [`model.invalid_audio_properties`](diagnostics/codes.md#modelinvalid_audio_properties): A clip has an invalid gain, pan, fade, or audio effect parameter.
@@ -698,6 +699,7 @@ Every code a diagnosis answers, with its severity, its level and what it means.
 - [`model.invalid_provider`](diagnostics/codes.md#modelinvalid_provider): A source's provider does not fit it (wrong source kind, audio, or incoherent settings), or a generated source has one.
 - [`model.invalid_shape`](diagnostics/codes.md#modelinvalid_shape): A shapes content tree or mask outline breaks a limit, has a value out of range, or has keyframes that cannot interpolate.
 - [`model.invalid_shutter`](diagnostics/codes.md#modelinvalid_shutter): A field of the project's shutter is out of range.
+- [`model.invalid_source_made_by`](diagnostics/codes.md#modelinvalid_source_made_by): A source's `made_by` is malformed, or a non-host-supplied source has one.
 - [`model.invalid_text_run_style`](diagnostics/codes.md#modelinvalid_text_run_style): A text generator's run has a style out of range once applied, or the runs draw in more than `MAX_TEXT_FONT_SELECTIONS` font selections or set more than `MAX_TEXT_RUN_SHADOW_LISTS` shadow lists from this run on.
 - [`model.invalid_time_map`](diagnostics/codes.md#modelinvalid_time_map): A clip's time map cannot be played: a freeze outside the source range, or a curve with unusable keyframes.
 - [`model.invalid_time_offset`](diagnostics/codes.md#modelinvalid_time_offset): A time offset node reads what has no other time.

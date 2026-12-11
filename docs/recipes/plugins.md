@@ -21,7 +21,7 @@ Run `alpha2.matte` with `processPlugin` to produce the full-range `luma8` matte 
 }
 ```
 
-Add the derived MP4 as a video source (`matte_video`), blur the background copy with `gaussian-blur`, refine the matte's alpha edge with `matte-choker`, and apply `matte` (`mode: "luma"`) to the foreground clip:
+Add the derived MP4 as a video source (`matte_video`, optionally recording processor provenance in `made_by`), blur the background copy with `gaussian-blur`, refine the matte's alpha edge with `matte-choker`, and apply `matte` (`mode: "luma"`) to the foreground clip:
 
 ```json
 [
