@@ -677,12 +677,19 @@ pub async fn probe_plugin_gpu(policy: Option<&crate::AdapterPolicy>) -> PluginGp
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
+        const PLUGIN_BACKENDS: wgpu::Backends = wgpu::Backends::VULKAN
+            .union(wgpu::Backends::METAL)
+            .union(wgpu::Backends::DX12);
         let _turn = crate::serialize_acquisition();
         let pin = policy
             .cloned()
             .unwrap_or_else(crate::AdapterPolicy::from_env);
         let mut infos = Vec::new();
         for group in product_backends() {
+            let group = group & PLUGIN_BACKENDS;
+            if group.is_empty() {
+                continue;
+            }
             let instance = crate::new_instance(group);
             let adapters = instance.enumerate_adapters(group).await;
             for (index, adapter) in adapters.into_iter().enumerate() {
