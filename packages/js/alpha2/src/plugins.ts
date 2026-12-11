@@ -40,18 +40,30 @@ export {
   MAX_PLUGIN_RESOURCES,
   MAX_PLUGIN_RESOURCES_TOTAL_BYTES,
   MAX_PLUGIN_SLOTS,
+  MAX_RESOURCE_WHEN_KEYS,
+  MAX_RESOURCE_WHEN_VALUES,
   MAX_SLOT_ACCEPT,
   MAX_SLOT_ACCEPT_BYTES,
   MAX_SLOT_NAME_BYTES,
   PLUGIN_ABI,
   PluginError,
   parsePluginManifest,
+  resolveLazyResources,
 } from "./plugin-manifest.js";
 export { MAX_SLOT_DEPTH, type SuppliedSource } from "./plugin-supplied.js";
 export type {
+  AudioOutputSpec,
+  DataOutputSpec,
+  OutputSpec,
+  PluginDescriptor,
+  VideoMatteOutputSpec,
+} from "./extractor.js";
+export type {
+  ParamScalar,
   PinnedPluginResource,
   PluginAbout,
   PluginArtifact,
+  PluginKind,
   PluginManifest,
   PluginResource,
   SuppliedPluginResource,
@@ -848,6 +860,12 @@ export async function loadPlugin(
     });
   }
   const parsed = parsePluginManifest(decoded);
+  if (parsed.kind !== "extractor")
+    throw new PluginError(
+      "PLUGIN_LOAD_FAILED",
+      `plugin ${parsed.id} is a processor and cannot be loaded as an extractor`,
+    );
+  const descriptor = parsed.descriptor as ExtractorDescriptor;
   const artifact = parsed.artifacts.find(
     (entry) => entry.target === "wasm32" && entry.type === "wasm",
   );
@@ -886,7 +904,7 @@ export async function loadPlugin(
     artifactSha256: artifact.sha256,
     manifestSha256: found,
     ...(parsed.about === undefined ? {} : { about: parsed.about }),
-    descriptor: parsed.descriptor,
+    descriptor,
     module,
     resources,
     supplied,
@@ -895,7 +913,7 @@ export async function loadPlugin(
   const described = (await Run.start(parts, undefined)).describe();
   let own: unknown;
   try {
-    own = readPluginDescriptor(JSON.parse(described));
+    own = readPluginDescriptor(JSON.parse(described), parsed.kind);
   } catch (cause) {
     throw new PluginError(
       "PLUGIN_DESCRIPTOR_MISMATCH",

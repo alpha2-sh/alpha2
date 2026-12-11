@@ -110,9 +110,9 @@ mod wire;
 
 pub use descriptor::{
     AudioChannels, AudioFormat, BLOCK_FRAMES_RANGE, DEFAULT_BLOCK_FRAMES, DEFAULT_MAX_SIZE,
-    Descriptor, Direction, ExtractRequest, InputFrom, InputSpec, MAX_EXTRACTOR_OUTPUTS,
-    MAX_EXTRACTOR_PASSES, MAX_OUTPUT_DESCRIPTION_CHARS, MAX_OUTPUT_LABEL_CHARS, OutputSpec, Pass,
-    RequestInput, Suggest, VideoFormat,
+    DataOutputSpec, Descriptor, Direction, ExtractRequest, InputFrom, InputSpec,
+    MAX_EXTRACTOR_OUTPUTS, MAX_EXTRACTOR_PASSES, MAX_OUTPUT_DESCRIPTION_CHARS,
+    MAX_OUTPUT_LABEL_CHARS, MaskFormat, OutputSpec, Pass, RequestInput, Suggest, VideoFormat,
 };
 pub use diagnose::{
     MANIFEST_CODES, MANIFEST_REFUSED, MANIFEST_TOO_LARGE, MANIFEST_UNSUPPORTED_ABI,
@@ -126,10 +126,11 @@ pub use manifest::{
     ArtifactKind, MAX_ABOUT_AUTHOR_CHARS, MAX_ABOUT_HOMEPAGE_CHARS, MAX_ABOUT_LICENSE_CHARS,
     MAX_ABOUT_NAME_CHARS, MAX_ABOUT_SUMMARY_CHARS, MAX_MANIFEST_BYTES, MAX_PLUGIN_ARTIFACT_BYTES,
     MAX_PLUGIN_ARTIFACTS, MAX_PLUGIN_RESOURCE_BYTES, MAX_PLUGIN_RESOURCES,
-    MAX_PLUGIN_RESOURCES_TOTAL_BYTES, MAX_PLUGIN_SLOTS, MAX_SLOT_ACCEPT, MAX_SLOT_ACCEPT_BYTES,
-    MAX_SLOT_NAME_BYTES, ManifestError, PLUGIN_MANIFEST_SCHEMA_ID, PinnedResource, PluginAbout,
+    MAX_PLUGIN_RESOURCES_TOTAL_BYTES, MAX_PLUGIN_SLOTS, MAX_RESOURCE_WHEN_KEYS,
+    MAX_RESOURCE_WHEN_VALUES, MAX_SLOT_ACCEPT, MAX_SLOT_ACCEPT_BYTES, MAX_SLOT_NAME_BYTES,
+    ManifestError, PLUGIN_MANIFEST_SCHEMA_ID, ParamScalar, PinnedResource, PluginAbout,
     PluginArtifact, PluginKind, PluginManifest, PluginResource, Reference, ResourceSource,
-    SlotShape, SuppliedSlot, WASM_TARGET, is_slot_name, reference,
+    SlotShape, SuppliedSlot, WASM_TARGET, is_slot_name, reference, resolve_lazy_resources,
 };
 #[cfg(feature = "schema")]
 pub use manifest::{plugin_manifest_json_schema, plugin_manifest_shape_json};

@@ -6,8 +6,50 @@ import type {
   MadeByPlugin,
 } from "./generated/project-schema.js";
 
-/** What an extractor reads and emits; the same object `describe()` returns on every surface. */
-export interface ExtractorDescriptor {
+/** One project data output an extractor emits. */
+export interface DataOutputSpec {
+  readonly name: string;
+  readonly kind: "points" | "scalars" | "similarity" | "words" | "intervals";
+  readonly channels?: readonly string[];
+  readonly interpolation?: "hold" | "linear";
+  readonly suggest?: "bind" | "remove_ranges" | "split_at";
+  /** The output's name in an interface: 1 to 80 characters, no control characters. */
+  readonly label?: string;
+  /** What the output holds, for an interface: up to 400 characters, no control characters. */
+  readonly description?: string;
+}
+
+/** One derived audio output a processor emits. */
+export interface AudioOutputSpec {
+  readonly name: string;
+  readonly kind: "audio";
+  readonly format: "f32";
+  readonly sample_rate?: number;
+  readonly channels: "mono" | "source";
+  /** The output's name in an interface: 1 to 80 characters, no control characters. */
+  readonly label?: string;
+  /** What the output holds, for an interface: up to 400 characters, no control characters. */
+  readonly description?: string;
+}
+
+/** One derived grayscale matte video output a processor emits. */
+export interface VideoMatteOutputSpec {
+  readonly name: string;
+  readonly kind: "video_matte";
+  readonly format: "luma8";
+  readonly max_size?: number;
+  /** The output's name in an interface: 1 to 80 characters, no control characters. */
+  readonly label?: string;
+  /** What the output holds, for an interface: up to 400 characters, no control characters. */
+  readonly description?: string;
+}
+
+/** One output a plugin declares. */
+export type OutputSpec =
+  DataOutputSpec | AudioOutputSpec | VideoMatteOutputSpec;
+
+/** What a plugin reads and emits; the same object `describe()` returns on every surface. */
+export interface PluginDescriptor {
   /** Reverse-DNS id; `alpha2.` is reserved for first-party plugins. */
   readonly id: string;
   /** The output contract's version. */
@@ -32,17 +74,12 @@ export interface ExtractorDescriptor {
    * annotations (`title`, `description`, `default`, `x-alpha2-*`) are not checked.
    */
   readonly params_schema?: unknown;
-  readonly outputs: readonly {
-    readonly name: string;
-    readonly kind: "points" | "scalars" | "similarity" | "words" | "intervals";
-    readonly channels?: readonly string[];
-    readonly interpolation?: "hold" | "linear";
-    readonly suggest?: "bind" | "remove_ranges" | "split_at";
-    /** The output's name in an interface: 1 to 80 characters, no control characters. */
-    readonly label?: string;
-    /** What the output holds, for an interface: up to 400 characters, no control characters. */
-    readonly description?: string;
-  }[];
+  readonly outputs: readonly OutputSpec[];
+}
+
+/** What an extractor reads and emits; the same object `describe()` returns on every surface. */
+export interface ExtractorDescriptor extends PluginDescriptor {
+  readonly outputs: readonly DataOutputSpec[];
 }
 
 /** One run: the descriptor's id and version, its params, the input read and the data set ids. */

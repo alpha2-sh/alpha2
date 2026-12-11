@@ -261,7 +261,7 @@ fn request(descriptor: &Descriptor, params: &Value) -> ExtractRequest {
     serde_json::from_value(json!({
         "extractor": descriptor.id, "version": descriptor.version, "params": params,
         "input": { "from": "source", "source_id": "v", "range": { "start": 0, "end": 40_000 }, "size": 4 },
-        "outputs": descriptor.outputs.iter().map(|o| (o.name.clone(), json!(format!("set-{}", o.name)))).collect::<serde_json::Map<_, _>>()
+        "outputs": descriptor.outputs.iter().map(|o| (o.name().to_owned(), json!(format!("set-{}", o.name())))).collect::<serde_json::Map<_, _>>()
     }))
     .expect("request")
 }
@@ -2404,4 +2404,111 @@ fn staticlib_loads_from_registry_checks_descriptor_and_resources_without_fetchin
     assert_eq!(err.code, codes::DESCRIPTOR_MISMATCH);
 
     std::fs::remove_dir_all(&dir).expect("cleanup");
+}
+
+#[test]
+fn extractor_loader_refuses_processor_manifest_and_media_records() {
+    struct NoFetch;
+    impl Fetch for NoFetch {
+        fn fetch(&mut self, _: &str, _: &str, _: u64) -> Result<Fetched, PluginError> {
+            Err(PluginError::new(codes::FETCH_FAILED, "unused"))
+        }
+    }
+
+    struct MediaEmitTransport(Vec<Record>);
+    impl Transport for MediaEmitTransport {
+        fn describe(&mut self) -> Result<String, PluginError> {
+            Ok(String::new())
+        }
+        fn begin(&mut self, _: &[u8]) -> Call {
+            Ok(Vec::new())
+        }
+        fn pass(&mut self, _: u32, _: u32) -> Call {
+            Ok(Vec::new())
+        }
+        fn video(&mut self, _: i64, _: u32, _: u32, _: u32, _: &[u8]) -> Call {
+            Ok(Vec::new())
+        }
+        fn audio(&mut self, _: &AudioInput) -> Call {
+            Ok(Vec::new())
+        }
+        fn end(&mut self) -> Call {
+            Ok(std::mem::take(&mut self.0))
+        }
+        fn supplied(&self) -> Vec<SuppliedFile> {
+            Vec::new()
+        }
+    }
+
+    let hash = "0".repeat(64);
+    let manifest = parse_manifest(
+        &json!({
+            "id": "com.example.matte",
+            "version": "1.0.0",
+            "abi": "alpha2-plugin/1",
+            "kind": "processor",
+            "artifacts": [
+                { "target": "wasm32", "type": "wasm", "url": "p.wasm", "sha256": hash, "bytes": 4 }
+            ],
+            "descriptor": {
+                "id": "com.example.matte",
+                "version": 1,
+                "input": { "media": "video", "from": ["source"], "format": "rgba8", "max_size": 256 },
+                "outputs": [{ "name": "matte", "kind": "video_matte", "format": "luma8" }]
+            }
+        })
+        .to_string(),
+    )
+    .expect("processor manifest");
+    let mut fetch = NoFetch;
+    let err = load(
+        LoadRequest {
+            manifest: &manifest,
+            manifest_sha256: &hash,
+            params: &serde_json::Map::new(),
+            supplied: &BTreeMap::new(),
+        },
+        &Policy::default(),
+        &mut fetch,
+        &CancelToken::default(),
+    )
+    .expect_err("processor refused by extractor loader");
+    assert_eq!(err.code, codes::LOAD_FAILED);
+
+    for record in [
+        Record::AudioBlock {
+            output: 0,
+            start_sample: 0,
+            frames: 1,
+            rate: 48_000,
+            channels: 1,
+            samples: vec![0.0],
+        },
+        Record::MaskFrame {
+            output: 0,
+            time: 0,
+            width: 1,
+            height: 1,
+            format: alpha2_plugin_abi::records::mask_format::LUMA8,
+            data: vec![255],
+        },
+    ] {
+        let mut extractor = PluginExtractor {
+            descriptor: serde_json::from_value(descriptor_of(1)).expect("descriptor"),
+            params: serde_json::Map::new(),
+            slots_context: json!({}),
+            plugin: MadeByPlugin {
+                version: "1.0.0".to_owned(),
+                artifact_sha256: hash.clone(),
+                manifest_sha256: hash.clone(),
+                supplied: Vec::new(),
+            },
+            transport: Box::new(MediaEmitTransport(vec![record])),
+            native: false,
+            isolated: false,
+        };
+        let mut out = Emitter::default();
+        let err = extractor.end(&mut out).expect_err("media record refused");
+        assert_eq!(err.code, Some("INVALID_EMIT"));
+    }
 }

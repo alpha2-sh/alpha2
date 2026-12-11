@@ -29,13 +29,17 @@ use std::time::Duration;
 
 use alpha2_engine::extract::{
     ArtifactKind, AudioInput, Descriptor, Emitter, Extractor, ExtractorError, ManifestError,
-    PassInfo, PluginArtifact, PluginManifest, RunContext, VideoFormat, VideoInput, WASM_TARGET,
+    OutputSpec, PassInfo, PluginArtifact, PluginKind, PluginManifest, RunContext, VideoFormat,
+    VideoInput, WASM_TARGET,
 };
 use alpha2_media::CancelToken;
 use alpha2_model::{
     DataInterval, DataWord, MAX_DATA_CHANNELS, MAX_DATA_LABEL_BYTES, MadeByPlugin, SuppliedFile,
 };
-use alpha2_plugin_abi::records::{Limits, Record, records};
+use alpha2_plugin_abi::records::{
+    DEFAULT_MAX_AUDIO_CHANNELS, DEFAULT_MAX_AUDIO_FRAMES, DEFAULT_MAX_MASK_PIXELS, Limits, Record,
+    records,
+};
 use alpha2_plugin_abi::{direction, status, video_format};
 use alpha2_time::MediaTime;
 use sha2::{Digest, Sha256};
@@ -558,16 +562,20 @@ fn output_caps(descriptor: &Descriptor) -> Vec<OutputCap> {
         .outputs
         .iter()
         .map(|output| OutputCap {
-            name: output.name.clone(),
+            name: output.name().to_owned(),
             items: output.max_items(),
         })
         .collect()
 }
 
-/// Bounds on one emitted record: the widest sample and the longest text any output takes.
+/// Bounds on one emitted record: the widest sample, text, audio block and mask frame any output
+/// takes.
 const RECORD_LIMITS: Limits = Limits {
     max_values: MAX_DATA_CHANNELS * 4,
     max_text_bytes: MAX_DATA_LABEL_BYTES,
+    max_audio_frames: DEFAULT_MAX_AUDIO_FRAMES,
+    max_audio_channels: DEFAULT_MAX_AUDIO_CHANNELS,
+    max_mask_pixels: DEFAULT_MAX_MASK_PIXELS,
 };
 
 /// What a call's emit and fail callbacks left, turned into the call's outcome.
@@ -697,6 +705,15 @@ pub fn load(
         params,
         supplied,
     } = request;
+    if manifest.kind != PluginKind::Extractor {
+        return Err(PluginError::new(
+            codes::LOAD_FAILED,
+            format!(
+                "plugin {} is a processor and cannot be loaded as an extractor",
+                manifest.id
+            ),
+        ));
+    }
     let artifact = select(manifest, policy, TARGET)?;
     let stopped = || {
         if cancel.is_cancelled() {
@@ -893,7 +910,7 @@ impl PluginExtractor {
                 self.descriptor
                     .outputs
                     .get(usize::from(output))
-                    .map(|spec| spec.name.as_str())
+                    .map(OutputSpec::name)
                     .ok_or_else(|| {
                         ExtractorError::with_code(
                             "INVALID_EMIT",
@@ -939,6 +956,12 @@ impl PluginExtractor {
                         score,
                     },
                 ),
+                Record::AudioBlock { .. } | Record::MaskFrame { .. } => {
+                    return Err(ExtractorError::with_code(
+                        "INVALID_EMIT",
+                        "an extractor may not emit media records",
+                    ));
+                }
             }
         }
         Ok(())

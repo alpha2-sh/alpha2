@@ -1,10 +1,12 @@
 //! The host-driven step machine one run goes through.
 
 use super::descriptor::{
-    AudioChannels, BLOCK_FRAMES_RANGE, Descriptor, Direction, ExtractRequest, InputFrom, InputSpec,
-    MAX_EXTRACTOR_OUTPUTS, MAX_EXTRACTOR_PASSES, MAX_OUTPUT_DESCRIPTION_CHARS,
-    MAX_OUTPUT_LABEL_CHARS, OutputSpec, Pass, RequestInput, VideoFormat, plain_text,
+    AudioChannels, BLOCK_FRAMES_RANGE, DataOutputSpec, Descriptor, Direction, ExtractRequest,
+    InputFrom, InputSpec, MAX_EXTRACTOR_OUTPUTS, MAX_EXTRACTOR_PASSES,
+    MAX_OUTPUT_DESCRIPTION_CHARS, MAX_OUTPUT_LABEL_CHARS, OutputSpec, Pass, RequestInput,
+    VideoFormat, plain_text,
 };
+use super::manifest::PluginKind;
 use super::pixels::{luma8_from_rgba8, luma8_into};
 use crate::AudioTap;
 use alpha2_media::SourceId;
@@ -451,7 +453,7 @@ impl Gathered {
 }
 
 /// Why an emit to `output` was refused at its data limit.
-fn over_limit(output: &OutputSpec) -> String {
+fn over_limit(output: &DataOutputSpec) -> String {
     let (limit, what) = match output.kind {
         DataKind::Points | DataKind::Scalars | DataKind::Similarity => {
             (alpha2_model::MAX_DATA_VALUES, "values")
@@ -486,7 +488,10 @@ pub struct ExtractSession {
     gathered: BTreeMap<String, Gathered>,
 }
 
-pub(super) fn validate_descriptor(descriptor: &Descriptor) -> Result<(), RequestError> {
+pub(super) fn validate_descriptor(
+    descriptor: &Descriptor,
+    kind: PluginKind,
+) -> Result<(), RequestError> {
     let invalid = |why: &str| Err(RequestError::InvalidDescriptor(why.to_owned()));
     if descriptor.id.is_empty() {
         return invalid("empty id");
@@ -496,39 +501,69 @@ pub(super) fn validate_descriptor(descriptor: &Descriptor) -> Result<(), Request
     }
     let mut names = HashSet::new();
     for output in &descriptor.outputs {
-        if output.name.is_empty() || !names.insert(&output.name) {
+        let name = output.name();
+        if name.is_empty() || !names.insert(name) {
             return invalid("an output name is empty or repeated");
         }
-        let sampled = matches!(output.kind, DataKind::Points | DataKind::Scalars);
-        if sampled == output.channels.is_empty() {
-            return invalid("points and scalars outputs need channels; others take none");
-        }
-        if output.channels.len() > alpha2_model::MAX_DATA_CHANNELS {
-            return invalid("an output has too many channels");
-        }
-        let mut channels = HashSet::new();
-        if output.channels.iter().any(|channel| {
-            channel.is_empty()
-                || channel.len() > alpha2_model::MAX_DATA_LABEL_BYTES
-                || !channels.insert(channel)
-        }) {
-            return invalid("a channel name is empty, too long or repeated");
-        }
-        if output.interpolation.is_some() && output.kind.arity().is_none() {
-            return invalid("only sampled outputs take an interpolation");
-        }
         if output
-            .label
-            .as_deref()
+            .label()
             .is_some_and(|label| !plain_text(label, 1, MAX_OUTPUT_LABEL_CHARS))
-            || output.description.as_deref().is_some_and(|description| {
+            || output.description().is_some_and(|description| {
                 !plain_text(description, 0, MAX_OUTPUT_DESCRIPTION_CHARS)
             })
         {
             return Err(RequestError::InvalidDescriptor(format!(
-                "an output label is not 1 to {MAX_OUTPUT_LABEL_CHARS} characters, a description \
-                 is longer than {MAX_OUTPUT_DESCRIPTION_CHARS}, or either has a control character"
+                "output {name}: label is not 1 to {MAX_OUTPUT_LABEL_CHARS} characters, \
+                 description is longer than {MAX_OUTPUT_DESCRIPTION_CHARS}, or either has a \
+                 control character"
             )));
+        }
+        match (kind, output) {
+            (PluginKind::Extractor, OutputSpec::Data(data)) => {
+                let sampled = matches!(data.kind, DataKind::Points | DataKind::Scalars);
+                if sampled == data.channels.is_empty() {
+                    return invalid("points and scalars outputs need channels; others take none");
+                }
+                if data.channels.len() > alpha2_model::MAX_DATA_CHANNELS {
+                    return invalid("an output has too many channels");
+                }
+                let mut channels = HashSet::new();
+                if data.channels.iter().any(|channel| {
+                    channel.is_empty()
+                        || channel.len() > alpha2_model::MAX_DATA_LABEL_BYTES
+                        || !channels.insert(channel)
+                }) {
+                    return invalid("a channel name is empty, too long or repeated");
+                }
+                if data.interpolation.is_some() && data.kind.arity().is_none() {
+                    return invalid("only sampled outputs take an interpolation");
+                }
+            }
+            (PluginKind::Extractor, OutputSpec::Audio { .. } | OutputSpec::VideoMatte { .. }) => {
+                return Err(RequestError::InvalidDescriptor(format!(
+                    "output {name}: extractor plugins cannot declare media outputs"
+                )));
+            }
+            (PluginKind::Processor, OutputSpec::Data(_)) => {
+                return Err(RequestError::InvalidDescriptor(format!(
+                    "output {name}: processor plugins cannot declare data outputs"
+                )));
+            }
+            (PluginKind::Processor, OutputSpec::Audio { sample_rate, .. }) => {
+                if sample_rate.is_some_and(|rate| !alpha2_model::SAMPLE_RATE_RANGE.contains(&rate))
+                {
+                    return Err(RequestError::InvalidDescriptor(format!(
+                        "output {name}: sample_rate out of range"
+                    )));
+                }
+            }
+            (PluginKind::Processor, OutputSpec::VideoMatte { max_size, .. }) => {
+                if *max_size == Some(0) {
+                    return Err(RequestError::InvalidDescriptor(format!(
+                        "output {name}: max_size is zero"
+                    )));
+                }
+            }
         }
     }
     if descriptor.input.from().is_empty() {
@@ -560,7 +595,7 @@ impl ExtractSession {
         descriptor: &Descriptor,
         request: ExtractRequest,
     ) -> Result<Self, RequestError> {
-        validate_descriptor(descriptor)?;
+        validate_descriptor(descriptor, PluginKind::Extractor)?;
         if request.extractor != descriptor.id || request.version != descriptor.version {
             return Err(RequestError::WrongExtractor);
         }
@@ -718,7 +753,11 @@ impl ExtractSession {
         };
         let mut ids = HashSet::new();
         for (name, id) in &request.outputs {
-            if !descriptor.outputs.iter().any(|output| &output.name == name) {
+            if !descriptor
+                .outputs
+                .iter()
+                .any(|output| output.name() == name)
+            {
                 return Err(RequestError::InvalidOutputs(format!(
                     "undeclared output {name}"
                 )));
@@ -1362,11 +1401,12 @@ impl ExtractSession {
         Ok(())
     }
 
-    fn output(&self, name: &str) -> Option<&OutputSpec> {
+    fn output(&self, name: &str) -> Option<&DataOutputSpec> {
         self.descriptor
             .outputs
             .iter()
-            .find(|output| output.name == name)
+            .find(|output| output.name() == name)
+            .and_then(OutputSpec::as_data)
     }
 
     #[allow(clippy::too_many_lines)]
@@ -1545,7 +1585,7 @@ impl ExtractSession {
     }
 
     fn values_of(
-        output: &OutputSpec,
+        output: &DataOutputSpec,
         id: &DataSetId,
         mut gathered: Gathered,
     ) -> Result<DataValues, SessionError> {

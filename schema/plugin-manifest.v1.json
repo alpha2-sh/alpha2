@@ -45,6 +45,65 @@
         }
       ]
     },
+    "AudioOutput": {
+      "additionalProperties": false,
+      "description": "A derived audio output, for `processor` plugins.",
+      "properties": {
+        "channels": {
+          "$ref": "#/$defs/AudioChannels",
+          "description": "Output channel layout."
+        },
+        "description": {
+          "description": "What the output holds, for an interface, plain text without control characters.",
+          "maxLength": 400,
+          "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "format": {
+          "$ref": "#/$defs/AudioFormat",
+          "description": "The sample format emitted."
+        },
+        "kind": {
+          "const": "audio",
+          "description": "Discriminator: `audio`.",
+          "type": "string"
+        },
+        "label": {
+          "description": "The output's name in an interface, plain text without control characters.",
+          "maxLength": 80,
+          "minLength": 1,
+          "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "description": "Its name, unique among the outputs.",
+          "type": "string"
+        },
+        "sample_rate": {
+          "description": "Fixed output sample rate, when the processor always emits one rate.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "name",
+        "kind",
+        "format",
+        "channels"
+      ],
+      "type": "object"
+    },
     "DataInterpolation": {
       "description": "How a sampled data set reads between its samples.",
       "oneOf": [
@@ -89,6 +148,73 @@
           "type": "string"
         }
       ]
+    },
+    "DataOutput": {
+      "additionalProperties": false,
+      "description": "One project data output an extractor emits.",
+      "properties": {
+        "channels": {
+          "description": "Channel names, for `points` and `scalars`.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "description": {
+          "description": "What the output holds, for an interface, plain text without control characters. The\nengine ignores it.",
+          "maxLength": 400,
+          "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "interpolation": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DataInterpolation"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "How the values read between samples, for the sampled kinds; `hold` when left out."
+        },
+        "kind": {
+          "$ref": "#/$defs/DataKind",
+          "description": "The kind of data it holds."
+        },
+        "label": {
+          "description": "The output's name in an interface, plain text without control characters. The engine\nignores it.",
+          "maxLength": 80,
+          "minLength": 1,
+          "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "description": "Its name, unique among the outputs.",
+          "type": "string"
+        },
+        "suggest": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Suggest"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "How the output is usually used, for interfaces. The engine ignores it."
+        }
+      },
+      "required": [
+        "name",
+        "kind"
+      ],
+      "type": "object"
     },
     "Descriptor": {
       "additionalProperties": false,
@@ -240,72 +366,43 @@
         }
       ]
     },
+    "MaskFormat": {
+      "description": "How emitted video mattes are packed.",
+      "oneOf": [
+        {
+          "const": "luma8",
+          "description": "One byte a pixel, full range `0..=255` (0 background, 255 foreground).",
+          "type": "string"
+        }
+      ]
+    },
     "OutputSpec": {
-      "additionalProperties": false,
-      "description": "One output an extractor emits.",
-      "properties": {
-        "channels": {
-          "description": "Channel names, for `points` and `scalars`.",
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
+      "description": "One output a plugin emits: a project data set for extractors, or derived audio or matte video for processors.",
+      "oneOf": [
+        {
+          "$ref": "#/$defs/DataOutput"
         },
-        "description": {
-          "description": "What the output holds, for an interface, plain text without control characters. The\nengine ignores it.",
-          "maxLength": 400,
-          "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$",
-          "type": [
-            "string",
-            "null"
-          ]
+        {
+          "$ref": "#/$defs/AudioOutput"
         },
-        "interpolation": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/DataInterpolation"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "description": "How the values read between samples, for the sampled kinds; `hold` when left out."
-        },
-        "kind": {
-          "$ref": "#/$defs/DataKind",
-          "description": "The kind of data it holds."
-        },
-        "label": {
-          "description": "The output's name in an interface, plain text without control characters. The engine\nignores it.",
-          "maxLength": 80,
-          "minLength": 1,
-          "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "name": {
-          "description": "Its name, unique among the outputs.",
+        {
+          "$ref": "#/$defs/VideoMatteOutput"
+        }
+      ]
+    },
+    "ParamScalar": {
+      "description": "A scalar parameter value: string, number or boolean.",
+      "oneOf": [
+        {
           "type": "string"
         },
-        "suggest": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/Suggest"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "description": "How the output is usually used, for interfaces. The engine ignores it."
+        {
+          "type": "number"
+        },
+        {
+          "type": "boolean"
         }
-      },
-      "required": [
-        "name",
-        "kind"
-      ],
-      "type": "object"
+      ]
     },
     "PinnedResource": {
       "additionalProperties": false,
@@ -317,6 +414,11 @@
           "maximum": 2147483648,
           "minimum": 0,
           "type": "integer"
+        },
+        "lazy": {
+          "default": false,
+          "description": "Whether hosts defer fetching this resource until a run's parameters match `when`.",
+          "type": "boolean"
         },
         "name": {
           "description": "The name the plugin asks for.",
@@ -331,6 +433,10 @@
         "url": {
           "description": "Where it is: a path under the manifest's own directory, or an absolute `https:` URL.",
           "type": "string"
+        },
+        "when": {
+          "$ref": "#/$defs/ResourceWhen",
+          "description": "Parameter predicate selecting when a `lazy` resource is fetched."
         }
       },
       "required": [
@@ -437,7 +543,12 @@
       "oneOf": [
         {
           "const": "extractor",
-          "description": "An extractor.",
+          "description": "An extractor that emits project data sets.",
+          "type": "string"
+        },
+        {
+          "const": "processor",
+          "description": "A processor that emits derived audio or matte video media.",
           "type": "string"
         }
       ]
@@ -452,6 +563,19 @@
           "$ref": "#/$defs/SuppliedResource"
         }
       ]
+    },
+    "ResourceWhen": {
+      "additionalProperties": {
+        "items": {
+          "$ref": "#/$defs/ParamScalar"
+        },
+        "maxItems": 16,
+        "minItems": 1,
+        "type": "array"
+      },
+      "description": "Parameter predicate selecting when a lazy resource is fetched; each key names a property in descriptor.params_schema.properties and lists 1 to 16 scalar values.",
+      "maxProperties": 16,
+      "type": "object"
     },
     "SlotShape": {
       "description": "What the caller names for a slot.",
@@ -560,6 +684,60 @@
           "type": "string"
         }
       ]
+    },
+    "VideoMatteOutput": {
+      "additionalProperties": false,
+      "description": "A derived grayscale matte video output, for `processor` plugins.",
+      "properties": {
+        "description": {
+          "description": "What the output holds, for an interface, plain text without control characters.",
+          "maxLength": 400,
+          "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "format": {
+          "$ref": "#/$defs/MaskFormat",
+          "description": "The pixel format emitted."
+        },
+        "kind": {
+          "const": "video_matte",
+          "description": "Discriminator: `video_matte`.",
+          "type": "string"
+        },
+        "label": {
+          "description": "The output's name in an interface, plain text without control characters.",
+          "maxLength": 80,
+          "minLength": 1,
+          "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]*$",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "max_size": {
+          "description": "Longest edge of emitted matte frames, when bounded.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "name": {
+          "description": "Its name, unique among the outputs.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "kind",
+        "format"
+      ],
+      "type": "object"
     }
   },
   "$id": "https://alpha2.sh/schema/plugin-manifest.v1.json",

@@ -42,8 +42,13 @@ extern "C" {
 #define ALPHA2_RECORD_SAMPLE 1u
 #define ALPHA2_RECORD_WORD 2u
 #define ALPHA2_RECORD_INTERVAL 3u
+#define ALPHA2_RECORD_AUDIO_BLOCK 4u
+#define ALPHA2_RECORD_MASK_FRAME 5u
 /* The length of an absent speaker or label. */
 #define ALPHA2_RECORD_ABSENT 0xFFFFFFFFu
+
+/* Format of an ALPHA2_RECORD_MASK_FRAME: one byte per pixel, full range 0..=255. */
+#define ALPHA2_MASK_LUMA8 0u
 
 /* Both tables grow within /1 only by fields appended at their end. Each side sets size to the
  * bytes of the table it knows; check abi and size before using a field added after the first /1.

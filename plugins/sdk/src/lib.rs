@@ -1,5 +1,5 @@
-//! SDK for building `alpha2-plugin/1` extractor plugins (wasm32 or native C-ABI) from one
-//! [`Extractor`] implementation; see `docs/plugin-abi.md`.
+//! SDK for building `alpha2-plugin/1` extractor and processor plugins (wasm32 or native C-ABI)
+//! from one [`Extractor`] or [`Processor`] implementation; see `docs/plugin-abi.md`.
 //!
 //! ```ignore
 //! struct Brightness;
@@ -89,6 +89,77 @@ pub trait Extractor: Sized + 'static {
     /// Why the run cannot finish.
     fn end(&mut self, _out: &mut Emitter) -> Result<(), Error> {
         Ok(())
+    }
+}
+
+/// A media processor a plugin provides. Every step but `begin` has a default that does nothing.
+pub trait Processor: Sized + 'static {
+    /// The descriptor as JSON, exactly the manifest's `descriptor`.
+    const DESCRIPTOR: &'static str;
+
+    /// Starts a run; models and resources load here.
+    ///
+    /// # Errors
+    /// Why the processor cannot run; the run ends with `EXTRACTOR_FAILED`.
+    fn begin(context: &Context, host: &Host) -> Result<Self, Error>;
+
+    /// Starts pass `pass`.
+    ///
+    /// # Errors
+    /// Why the run cannot go on.
+    fn pass(&mut self, _pass: u32, _direction: Direction) -> Result<(), Error> {
+        Ok(())
+    }
+
+    /// One frame.
+    ///
+    /// # Errors
+    /// Why the run cannot go on.
+    fn video(&mut self, _frame: &Frame<'_>, _out: &mut Emitter) -> Result<(), Error> {
+        Ok(())
+    }
+
+    /// One block of audio.
+    ///
+    /// # Errors
+    /// Why the run cannot go on.
+    fn audio(&mut self, _block: &Audio<'_>, _out: &mut Emitter) -> Result<(), Error> {
+        Ok(())
+    }
+
+    /// The end of the run: trailing flush or whole-range work emits here.
+    ///
+    /// # Errors
+    /// Why the run cannot finish.
+    fn end(&mut self, _out: &mut Emitter) -> Result<(), Error> {
+        Ok(())
+    }
+}
+
+#[doc(hidden)]
+pub struct ProcessorAdapter<P>(P);
+
+impl<P: Processor> Extractor for ProcessorAdapter<P> {
+    const DESCRIPTOR: &'static str = P::DESCRIPTOR;
+
+    fn begin(context: &Context, host: &Host) -> Result<Self, Error> {
+        P::begin(context, host).map(Self)
+    }
+
+    fn pass(&mut self, pass: u32, direction: Direction) -> Result<(), Error> {
+        self.0.pass(pass, direction)
+    }
+
+    fn video(&mut self, frame: &Frame<'_>, out: &mut Emitter) -> Result<(), Error> {
+        self.0.video(frame, out)
+    }
+
+    fn audio(&mut self, block: &Audio<'_>, out: &mut Emitter) -> Result<(), Error> {
+        self.0.audio(block, out)
+    }
+
+    fn end(&mut self, out: &mut Emitter) -> Result<(), Error> {
+        self.0.end(out)
     }
 }
 
@@ -456,5 +527,14 @@ macro_rules! export_extractor {
                 $crate::wasm::end(&SLOT)
             }
         };
+    };
+}
+
+/// Generates the plugin's exports for `$processor`, reusing the `alpha2-plugin/1` native table
+/// and wasm exports. Use it once per plugin crate.
+#[macro_export]
+macro_rules! export_processor {
+    ($processor:ty) => {
+        $crate::export_extractor!($crate::ProcessorAdapter<$processor>);
     };
 }

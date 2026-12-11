@@ -100,3 +100,103 @@ test("pluginProblem says why a manifest's plugin does not run with given capabil
   };
   assert.equal(pluginProblem(timelineAudio, browser)?.reason, "input");
 });
+
+test("resolveLazyResources merges schema defaults and evaluates when predicates like Rust", async () => {
+  const { parsePluginManifest, resolveLazyResources } =
+    await import("../dist/plugins.js");
+  const hash = "0".repeat(64);
+  const manifest = parsePluginManifest(
+    JSON.stringify({
+      id: "com.example.multi",
+      version: "1.0.0",
+      abi: "alpha2-plugin/1",
+      kind: "processor",
+      artifacts: [
+        {
+          target: "wasm32",
+          type: "wasm",
+          url: "p.wasm",
+          sha256: hash,
+          bytes: 4,
+        },
+      ],
+      resources: [
+        {
+          name: "eager.bin",
+          url: "resources/eager.bin",
+          sha256: hash,
+          bytes: 4,
+        },
+        {
+          name: "always-lazy.bin",
+          url: "resources/always-lazy.bin",
+          sha256: hash,
+          bytes: 4,
+          lazy: true,
+        },
+        {
+          name: "high.onnx",
+          url: "resources/high.onnx",
+          sha256: hash,
+          bytes: 4,
+          lazy: true,
+          when: { quality: ["high"], passes: [1, 2], fast: [false] },
+        },
+        {
+          name: "square.tflite",
+          url: "resources/square.tflite",
+          sha256: hash,
+          bytes: 4,
+          lazy: true,
+          when: { quality: ["auto", "balanced"], scale: [0.5] },
+        },
+        {
+          name: "optional.bin",
+          url: "resources/optional.bin",
+          sha256: hash,
+          bytes: 4,
+          lazy: true,
+          when: { extra: ["yes"] },
+        },
+        { name: "weights", supplied: { shape: "file", required: false } },
+      ],
+      descriptor: {
+        id: "com.example.multi",
+        version: 1,
+        input: {
+          media: "video",
+          from: ["source"],
+          format: "rgba8",
+          max_size: 512,
+        },
+        params_schema: {
+          type: "object",
+          properties: {
+            quality: { type: "string", default: "high" },
+            passes: { type: "integer", default: 2 },
+            fast: { type: "boolean", default: false },
+            scale: { type: "number", default: 0.5 },
+            extra: { type: "string" },
+          },
+        },
+        outputs: [{ name: "matte", kind: "video_matte", format: "luma8" }],
+      },
+    }),
+  );
+  const names = (params) =>
+    resolveLazyResources(manifest, params).map((resource) => resource.name);
+
+  assert.deepEqual(names({}), ["always-lazy.bin", "high.onnx"]);
+  assert.deepEqual(names({ quality: "fast" }), ["always-lazy.bin"]);
+  assert.deepEqual(names({ quality: "balanced" }), [
+    "always-lazy.bin",
+    "square.tflite",
+  ]);
+  assert.deepEqual(names({ quality: "high", passes: 1.0, extra: "yes" }), [
+    "always-lazy.bin",
+    "high.onnx",
+    "optional.bin",
+  ]);
+  assert.deepEqual(names({ quality: null }), ["always-lazy.bin"]);
+  assert.deepEqual(names({ fast: true }), ["always-lazy.bin"]);
+});

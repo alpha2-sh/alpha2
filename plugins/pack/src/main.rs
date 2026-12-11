@@ -300,14 +300,78 @@ fn resources(plugin: &Path, out: &Path) -> Result<Vec<Value>, String> {
             resources.push(entry);
         }
     }
+    let local_count = resources.len();
     let remote = plugin.join("resources.json");
     if remote.is_file() {
         let listed: Vec<Value> = serde_json::from_slice(&read(&remote)?)
             .map_err(|error| format!("resources.json: {error}"))?;
-        resources.extend(listed);
+        let mut overlaid = std::collections::HashSet::new();
+        for entry in listed {
+            let Some(object) = entry.as_object() else {
+                return Err("resources.json: every entry must be an object".to_owned());
+            };
+            let has_source = ["url", "sha256", "bytes", "supplied"]
+                .iter()
+                .any(|key| object.contains_key(*key));
+            if has_source {
+                if let Some(name) = object.get("name").and_then(Value::as_str)
+                    && resources[..local_count]
+                        .iter()
+                        .any(|item| item["name"] == name)
+                {
+                    return Err(format!(
+                        "resources.json: entry {name:?} duplicates a file under resources/"
+                    ));
+                }
+                resources.push(entry);
+                continue;
+            }
+            if let Some(unknown) = object
+                .keys()
+                .find(|key| !matches!(key.as_str(), "name" | "lazy" | "when"))
+            {
+                return Err(format!(
+                    "resources.json: metadata entry has unknown field {unknown:?}"
+                ));
+            }
+            let name = object
+                .get("name")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "resources.json: entry has no string name".to_owned())?;
+            if !overlaid.insert(name.to_owned()) {
+                return Err(format!(
+                    "resources.json: duplicate metadata entry for {name:?}"
+                ));
+            }
+            let target = resources[..local_count]
+                .iter_mut()
+                .find(|item| item["name"] == name)
+                .ok_or_else(|| {
+                    format!(
+                        "resources.json: entry {name:?} has neither url/supplied nor a matching \
+                         file under resources/"
+                    )
+                })?;
+            for key in ["lazy", "when"] {
+                if let Some(value) = object.get(key) {
+                    target[key] = value.clone();
+                }
+            }
+        }
     }
 
     Ok(resources)
+}
+
+fn plugin_kind(package: &Value) -> Result<&'static str, String> {
+    match &package["metadata"]["alpha2-plugin"]["kind"] {
+        Value::Null => Ok("extractor"),
+        Value::String(kind) if kind == "extractor" => Ok("extractor"),
+        Value::String(kind) if kind == "processor" => Ok("processor"),
+        other => Err(format!(
+            "package.metadata.alpha2-plugin.kind is {other}, not \"extractor\" or \"processor\""
+        )),
+    }
 }
 
 fn builds_wasm(package: &Value) -> Result<bool, String> {
@@ -409,6 +473,7 @@ fn pack(options: &Options) -> Result<PathBuf, String> {
         .to_owned();
 
     let wasm = builds_wasm(package)?;
+    let kind = plugin_kind(package)?;
     let native_env = native_env(package, &options.plugin)?;
     if !wasm && !options.native && options.staticlib_targets.is_empty() {
         return Err(format!(
@@ -467,7 +532,7 @@ fn pack(options: &Options) -> Result<PathBuf, String> {
         "id": id,
         "version": package["version"],
         "abi": "alpha2-plugin/1",
-        "kind": "extractor",
+        "kind": kind,
         "artifacts": artifacts,
     });
     if !resources.is_empty() {
@@ -682,5 +747,86 @@ mod tests {
         let written: Value = serde_json::from_str(descriptor).expect("json");
         assert_eq!(manifest["descriptor"], written);
         assert_eq!(manifest["id"], "a.b");
+    }
+
+    #[test]
+    fn plugin_kind_defaults_to_extractor_and_accepts_processor() {
+        assert_eq!(plugin_kind(&json!({ "metadata": null })), Ok("extractor"));
+        assert_eq!(
+            plugin_kind(&json!({ "metadata": { "alpha2-plugin": { "kind": "extractor" } } })),
+            Ok("extractor")
+        );
+        assert_eq!(
+            plugin_kind(&json!({ "metadata": { "alpha2-plugin": { "kind": "processor" } } })),
+            Ok("processor")
+        );
+        let error =
+            plugin_kind(&json!({ "metadata": { "alpha2-plugin": { "kind": "generator" } } }))
+                .expect_err("refused");
+        assert!(
+            error.contains("not \"extractor\" or \"processor\""),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn resources_merges_lazy_and_when_metadata_into_local_files() {
+        let scratch =
+            std::env::temp_dir().join(format!("alpha2-pack-resources-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&scratch);
+        let plugin = scratch.join("plugin");
+        let out = scratch.join("out");
+        std::fs::create_dir_all(plugin.join("resources")).expect("resources dir");
+        std::fs::write(plugin.join("resources/a.onnx"), b"model-a").expect("a");
+        std::fs::write(plugin.join("resources/b.onnx"), b"model-b").expect("b");
+        std::fs::write(
+            plugin.join("resources.json"),
+            serde_json::to_string_pretty(&json!([
+                { "name": "a.onnx", "lazy": true, "when": { "mode": ["track"] } },
+                { "name": "weights", "supplied": { "shape": "file" } }
+            ]))
+            .expect("json"),
+        )
+        .expect("resources.json");
+
+        let packed = resources(&plugin, &out).expect("packed");
+        assert_eq!(packed.len(), 3);
+        assert_eq!(packed[0]["name"], "a.onnx");
+        assert_eq!(packed[0]["url"], "resources/a.onnx");
+        assert_eq!(packed[0]["bytes"], 7);
+        assert_eq!(packed[0]["lazy"], true);
+        assert_eq!(packed[0]["when"], json!({ "mode": ["track"] }));
+        assert_eq!(packed[1]["name"], "b.onnx");
+        assert!(packed[1].get("lazy").is_none());
+        assert_eq!(packed[2]["name"], "weights");
+
+        std::fs::write(
+            plugin.join("resources.json"),
+            r#"[{ "name": "missing.onnx", "lazy": true }]"#,
+        )
+        .expect("missing");
+        let error = resources(&plugin, &out).expect_err("unmatched metadata");
+        assert!(error.contains("matching file under resources/"), "{error}");
+
+        std::fs::write(
+            plugin.join("resources.json"),
+            r#"[{ "name": "a.onnx", "lazy": true, "extra": 1 }]"#,
+        )
+        .expect("extra");
+        let error = resources(&plugin, &out).expect_err("unknown field");
+        assert!(error.contains("unknown field"), "{error}");
+
+        std::fs::write(
+            plugin.join("resources.json"),
+            r#"[{ "name": "a.onnx", "url": "https://example.com/a.onnx", "sha256": "00", "bytes": 1 }]"#,
+        )
+        .expect("duplicate");
+        let error = resources(&plugin, &out).expect_err("duplicate local");
+        assert!(
+            error.contains("duplicates a file under resources/"),
+            "{error}"
+        );
+
+        std::fs::remove_dir_all(&scratch).expect("cleanup");
     }
 }

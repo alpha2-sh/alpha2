@@ -551,4 +551,59 @@ mod tests {
         );
         assert!(!out.join("aarch64-apple-ios/libalpha2_test.a").exists());
     }
+
+    #[test]
+    fn processor_packs_with_lazy_when_resources_merge_and_mismatches_are_refused() {
+        let scratch = Scratch::new("processor-lazy");
+        let inputs = three_packs(&scratch);
+        for dir in &inputs {
+            let path = dir.join(MANIFEST);
+            let mut manifest: Value =
+                serde_json::from_slice(&read(&path).expect("read")).expect("json");
+            manifest["kind"] = json!("processor");
+            manifest["resources"][0]["lazy"] = json!(true);
+            manifest["resources"][0]["when"] = json!({ "quality": ["high"] });
+            let text = manifest_text(manifest, DESCRIPTOR).expect("manifest");
+            write(dir, MANIFEST, text.as_bytes()).expect("write");
+        }
+        let out = scratch.0.join("out");
+        merge(&inputs, &out).expect("processor merge");
+        let merged = Pack::read(&out).expect("merged");
+        assert_eq!(merged.manifest["kind"], "processor");
+        assert_eq!(merged.manifest["resources"][0]["lazy"], true);
+        assert_eq!(
+            merged.manifest["resources"][0]["when"],
+            json!({ "quality": ["high"] })
+        );
+
+        let kind_path = inputs[1].join(MANIFEST);
+        let mut diff_kind: Value =
+            serde_json::from_slice(&read(&kind_path).expect("read")).expect("json");
+        diff_kind["kind"] = json!("extractor");
+        write(
+            &inputs[1],
+            MANIFEST,
+            manifest_text(diff_kind, DESCRIPTOR)
+                .expect("text")
+                .as_bytes(),
+        )
+        .expect("write");
+        let error = merge(&inputs, &scratch.0.join("out-kind")).expect_err("kind mismatch");
+        assert!(error.contains("kind differs"), "{error}");
+
+        let mut diff_when: Value =
+            serde_json::from_slice(&read(&inputs[1].join(MANIFEST)).expect("read")).expect("json");
+        diff_when["kind"] = json!("processor");
+        diff_when["resources"][0]["when"] = json!({ "quality": ["fast"] });
+        write(
+            &inputs[1],
+            MANIFEST,
+            manifest_text(diff_when, DESCRIPTOR)
+                .expect("text")
+                .as_bytes(),
+        )
+        .expect("write");
+        let error = merge(&inputs, &scratch.0.join("out-when")).expect_err("when mismatch");
+        assert!(error.contains("resources differs"), "{error}");
+    }
 }

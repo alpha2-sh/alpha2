@@ -52,8 +52,8 @@ fn request(
             .iter()
             .map(|output| {
                 (
-                    output.name.clone(),
-                    alpha2_model::DataSetId::new(format!("set-{}", output.name)).expect("id"),
+                    output.name().to_owned(),
+                    alpha2_model::DataSetId::new(format!("set-{}", output.name())).expect("id"),
                 )
             })
             .collect(),
@@ -299,7 +299,7 @@ fn the_delivered_size_rounds_half_up_and_never_upscales() {
 
 #[test]
 fn two_passes_from_a_seed_meet_without_repeating_it() {
-    let outputs = vec![OutputSpec {
+    let outputs = vec![OutputSpec::Data(DataOutputSpec {
         name: "track".into(),
         kind: DataKind::Points,
         channels: vec!["a".into()],
@@ -307,7 +307,7 @@ fn two_passes_from_a_seed_meet_without_repeating_it() {
         suggest: None,
         label: None,
         description: None,
-    }];
+    })];
     let sample = |time: i64| Emit::Sample {
         output: "track".into(),
         time: MediaTime(time),
@@ -361,7 +361,7 @@ fn two_passes_from_a_seed_meet_without_repeating_it() {
 
 #[test]
 fn a_time_emitted_twice_is_refused_at_finish() {
-    let outputs = vec![OutputSpec {
+    let outputs = vec![OutputSpec::Data(DataOutputSpec {
         name: "track".into(),
         kind: DataKind::Scalars,
         channels: vec!["a".into()],
@@ -369,7 +369,7 @@ fn a_time_emitted_twice_is_refused_at_finish() {
         suggest: None,
         label: None,
         description: None,
-    }];
+    })];
     let sample = |time: i64| Emit::Sample {
         output: "track".into(),
         time: MediaTime(time),
@@ -443,7 +443,7 @@ fn emit_error(emits: Vec<Emit>, outputs: Vec<OutputSpec>) -> SessionError {
 }
 
 fn scalar_output() -> Vec<OutputSpec> {
-    vec![OutputSpec {
+    vec![OutputSpec::Data(DataOutputSpec {
         name: "s".into(),
         kind: DataKind::Scalars,
         channels: vec!["a".into()],
@@ -451,7 +451,7 @@ fn scalar_output() -> Vec<OutputSpec> {
         suggest: None,
         label: None,
         description: None,
-    }]
+    })]
 }
 
 #[test]
@@ -494,7 +494,7 @@ fn emits_that_break_a_rule_are_refused() {
 #[test]
 fn words_and_intervals_follow_their_rules() {
     let outputs = vec![
-        OutputSpec {
+        OutputSpec::Data(DataOutputSpec {
             name: "w".into(),
             kind: DataKind::Words,
             channels: vec![],
@@ -502,8 +502,8 @@ fn words_and_intervals_follow_their_rules() {
             suggest: None,
             label: None,
             description: None,
-        },
-        OutputSpec {
+        }),
+        OutputSpec::Data(DataOutputSpec {
             name: "i".into(),
             kind: DataKind::Intervals,
             channels: vec![],
@@ -511,7 +511,7 @@ fn words_and_intervals_follow_their_rules() {
             suggest: None,
             label: None,
             description: None,
-        },
+        }),
     ];
     let word = |start, end, text: &str| Emit::Word {
         output: "w".into(),
@@ -613,14 +613,16 @@ fn refused_at(result: Result<(), SessionError>) -> usize {
 
 #[test]
 fn an_emit_past_a_data_limit_is_refused_when_it_is_emitted() {
-    let output = |name: &str, kind: DataKind, channels: usize| OutputSpec {
-        name: name.into(),
-        kind,
-        channels: (0..channels).map(|channel| format!("c{channel}")).collect(),
-        interpolation: None,
-        suggest: None,
-        label: None,
-        description: None,
+    let output = |name: &str, kind: DataKind, channels: usize| {
+        OutputSpec::Data(DataOutputSpec {
+            name: name.into(),
+            kind,
+            channels: (0..channels).map(|channel| format!("c{channel}")).collect(),
+            interpolation: None,
+            suggest: None,
+            label: None,
+            description: None,
+        })
     };
     let interval = |name: &str, score: f32| Emit::Interval {
         output: name.into(),
@@ -1481,4 +1483,154 @@ fn a_grid_before_the_first_frame_waits_for_it_and_ends_at_the_range_end() {
     let sets = drive(session, &mut digest.clone(), &mut fake).expect("run");
     assert_eq!(digest_times(&sets), vec![30_000, 38_000]);
     assert_eq!(starts(&fake), vec![0, 48_000, 72_000, 96_000]);
+}
+
+#[test]
+fn extract_session_refuses_media_outputs() {
+    let audio_descriptor = Descriptor {
+        id: "com.example.denoise".to_owned(),
+        version: 1,
+        input: audio_input(480),
+        params_schema: serde_json::json!({ "type": "object" }),
+        outputs: vec![OutputSpec::Audio {
+            name: "audio".to_owned(),
+            format: AudioFormat::F32,
+            sample_rate: Some(48_000),
+            channels: AudioChannels::Source,
+            label: None,
+            description: None,
+        }],
+    };
+    let req = request(
+        &audio_descriptor,
+        InputFrom::Timeline,
+        range(0, 12_000),
+        vec![],
+    );
+    assert!(matches!(
+        ExtractSession::new(&project(), &audio_descriptor, req),
+        Err(RequestError::InvalidDescriptor(_))
+    ));
+
+    let matte_descriptor = Descriptor {
+        id: "com.example.matte".to_owned(),
+        version: 1,
+        input: video_input(VideoFormat::Rgba8, 512),
+        params_schema: serde_json::json!({ "type": "object" }),
+        outputs: vec![OutputSpec::VideoMatte {
+            name: "matte".to_owned(),
+            format: MaskFormat::Luma8,
+            max_size: Some(512),
+            label: None,
+            description: None,
+        }],
+    };
+    let req = request(
+        &matte_descriptor,
+        InputFrom::Timeline,
+        range(0, 12_000),
+        vec![],
+    );
+    assert!(matches!(
+        ExtractSession::new(&project(), &matte_descriptor, req),
+        Err(RequestError::InvalidDescriptor(_))
+    ));
+}
+
+#[test]
+fn resolve_lazy_resources_merges_schema_defaults_and_evaluates_when_predicates() {
+    let hash = "0".repeat(64);
+    let manifest = PluginManifest::from_json(
+        &serde_json::json!({
+            "id": "com.example.multi",
+            "version": "1.0.0",
+            "abi": "alpha2-plugin/1",
+            "kind": "processor",
+            "artifacts": [
+                { "target": "wasm32", "type": "wasm", "url": "p.wasm", "sha256": hash, "bytes": 4 }
+            ],
+            "resources": [
+                { "name": "eager.bin", "url": "resources/eager.bin", "sha256": hash, "bytes": 4 },
+                { "name": "always-lazy.bin", "url": "resources/always-lazy.bin", "sha256": hash, "bytes": 4, "lazy": true },
+                {
+                    "name": "high.onnx",
+                    "url": "resources/high.onnx",
+                    "sha256": hash,
+                    "bytes": 4,
+                    "lazy": true,
+                    "when": { "quality": ["high"], "passes": [1, 2], "fast": [false] }
+                },
+                {
+                    "name": "square.tflite",
+                    "url": "resources/square.tflite",
+                    "sha256": hash,
+                    "bytes": 4,
+                    "lazy": true,
+                    "when": { "quality": ["auto", "balanced"], "scale": [0.5] }
+                },
+                {
+                    "name": "optional.bin",
+                    "url": "resources/optional.bin",
+                    "sha256": hash,
+                    "bytes": 4,
+                    "lazy": true,
+                    "when": { "extra": ["yes"] }
+                },
+                { "name": "weights", "supplied": { "shape": "file", "required": false } }
+            ],
+            "descriptor": {
+                "id": "com.example.multi",
+                "version": 1,
+                "input": { "media": "video", "from": ["source"], "format": "rgba8", "max_size": 512 },
+                "params_schema": {
+                    "type": "object",
+                    "properties": {
+                        "quality": { "type": "string", "default": "high" },
+                        "passes": { "type": "integer", "default": 2 },
+                        "fast": { "type": "boolean", "default": false },
+                        "scale": { "type": "number", "default": 0.5 },
+                        "extra": { "type": "string" }
+                    }
+                },
+                "outputs": [
+                    { "name": "matte", "kind": "video_matte", "format": "luma8" }
+                ]
+            }
+        })
+        .to_string(),
+    )
+    .expect("manifest");
+
+    let names = |params: serde_json::Value| -> Vec<&str> {
+        let map = params.as_object().cloned().expect("object");
+        resolve_lazy_resources(&manifest, &map)
+            .into_iter()
+            .map(|r| r.name.as_str())
+            .collect()
+    };
+
+    assert_eq!(
+        names(serde_json::json!({})),
+        vec!["always-lazy.bin", "high.onnx"]
+    );
+    assert_eq!(
+        names(serde_json::json!({ "quality": "fast" })),
+        vec!["always-lazy.bin"]
+    );
+    assert_eq!(
+        names(serde_json::json!({ "quality": "balanced" })),
+        vec!["always-lazy.bin", "square.tflite"]
+    );
+    assert_eq!(
+        names(serde_json::json!({ "quality": "high", "passes": 1.0, "extra": "yes" })),
+        vec!["always-lazy.bin", "high.onnx", "optional.bin"]
+    );
+    assert_eq!(
+        names(serde_json::json!({ "quality": null })),
+        vec!["always-lazy.bin"]
+    );
+    assert_eq!(
+        names(serde_json::json!({ "fast": true })),
+        vec!["always-lazy.bin"]
+    );
 }

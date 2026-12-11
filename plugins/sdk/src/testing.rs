@@ -22,6 +22,22 @@ pub struct Received {
     pub refused: usize,
 }
 
+impl Received {
+    /// Emitted [`Record::AudioBlock`] records in order.
+    pub fn audio_blocks(&self) -> impl Iterator<Item = &Record> {
+        self.records
+            .iter()
+            .filter(|record| matches!(record, Record::AudioBlock { .. }))
+    }
+
+    /// Emitted [`Record::MaskFrame`] records in order.
+    pub fn mask_frames(&self) -> impl Iterator<Item = &Record> {
+        self.records
+            .iter()
+            .filter(|record| matches!(record, Record::MaskFrame { .. }))
+    }
+}
+
 /// What a test host offers a plugin.
 #[derive(Debug, Default)]
 pub struct Offered {
@@ -38,6 +54,7 @@ struct State {
     offered: Offered,
     /// Paths handed out, kept until the instance is destroyed.
     handed: Vec<String>,
+    retired_resources: Vec<HashMap<String, Vec<u8>>>,
 }
 
 struct HostSlot {
@@ -198,6 +215,7 @@ impl Instance {
             received: Received::default(),
             offered,
             handed: Vec::new(),
+            retired_resources: Vec::new(),
         });
         let host = Box::into_raw(Box::new(HostSlot {
             table: HostV1 {
@@ -246,6 +264,27 @@ impl Instance {
     pub fn begin(&mut self, context: &str) -> i32 {
         // SAFETY: a live instance; the context is borrowed for the call.
         unsafe { (self.table.begin)(self.handle, context.as_ptr(), context.len()) }
+    }
+
+    /// Replaces the resources exposed to `Host::resource`, simulating per-run lazy resolution.
+    pub fn set_resources(&mut self, resources: HashMap<String, Vec<u8>>) {
+        // SAFETY: `host` is live for `Self`'s lifetime and no host callback is running.
+        let state = unsafe { &(*self.host).state };
+        let mut state = state.borrow_mut();
+        let previous = std::mem::replace(&mut state.offered.resources, resources);
+        if !previous.is_empty() {
+            state.retired_resources.push(previous);
+        }
+    }
+
+    /// Replaces the resources exposed to `Host::resource` and calls `begin` with `context`.
+    pub fn begin_with_resources(
+        &mut self,
+        context: &str,
+        resources: HashMap<String, Vec<u8>>,
+    ) -> i32 {
+        self.set_resources(resources);
+        self.begin(context)
     }
 
     /// `pass`.

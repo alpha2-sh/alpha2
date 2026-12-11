@@ -1,9 +1,9 @@
 //! A plugin's manifest, naming its identity, artifacts, resources and extractor descriptor.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::fmt;
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 
 use super::Descriptor;
 #[cfg(feature = "schema")]
@@ -225,8 +225,10 @@ fn spdx_term(tokens: &[&str], at: &mut usize, depth: usize) -> bool {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum PluginKind {
-    /// An extractor.
+    /// An extractor that emits project data sets.
     Extractor,
+    /// A processor that emits derived audio or matte video media.
+    Processor,
 }
 
 /// One build of a plugin.
@@ -270,6 +272,139 @@ pub const MAX_SLOT_ACCEPT: usize = 16;
 pub const MAX_SLOT_ACCEPT_BYTES: usize = 64;
 /// The longest slot name, in bytes.
 pub const MAX_SLOT_NAME_BYTES: usize = 64;
+/// Most parameter keys one lazy resource's `when` predicate may name.
+pub const MAX_RESOURCE_WHEN_KEYS: usize = 16;
+/// Most scalar values one key in a lazy resource's `when` predicate may list.
+pub const MAX_RESOURCE_WHEN_VALUES: usize = 16;
+
+/// A scalar parameter value in a lazy resource's `when` predicate.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ParamScalar {
+    /// A string value.
+    String(String),
+    /// A finite JSON number.
+    Number(f64),
+    /// A boolean value.
+    Bool(bool),
+}
+
+impl ParamScalar {
+    /// Whether `value` equals this scalar under JSON scalar semantics.
+    #[must_use]
+    #[expect(clippy::float_cmp, reason = "exact JSON scalar equality")]
+    pub fn matches_json(&self, value: &serde_json::Value) -> bool {
+        match (self, value) {
+            (Self::String(expected), serde_json::Value::String(actual)) => expected == actual,
+            (Self::Number(expected), serde_json::Value::Number(actual)) => {
+                expected.is_finite()
+                    && actual
+                        .as_f64()
+                        .is_some_and(|actual| actual.is_finite() && *expected == actual)
+            }
+            (Self::Bool(expected), serde_json::Value::Bool(actual)) => expected == actual,
+            _ => false,
+        }
+    }
+}
+
+impl Serialize for ParamScalar {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        const MAX_SAFE_INT: f64 = 9_007_199_254_740_991.0;
+        match self {
+            Self::String(text) => serializer.serialize_str(text),
+            Self::Bool(flag) => serializer.serialize_bool(*flag),
+            Self::Number(number) => {
+                if !number.is_finite() {
+                    return Err(serde::ser::Error::custom("param scalar must be finite"));
+                }
+                if number.fract() == 0.0 && (-MAX_SAFE_INT..=MAX_SAFE_INT).contains(number) {
+                    #[expect(
+                        clippy::cast_possible_truncation,
+                        reason = "number is finite, integral and within safe i64 range"
+                    )]
+                    let int = if *number == 0.0 {
+                        0_i64
+                    } else {
+                        *number as i64
+                    };
+                    serializer.serialize_i64(int)
+                } else {
+                    serializer.serialize_f64(*number)
+                }
+            }
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for ParamScalar {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct ScalarVisitor;
+
+        impl de::Visitor<'_> for ScalarVisitor {
+            type Value = ParamScalar;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("a string, finite number, or boolean")
+            }
+
+            fn visit_bool<E: de::Error>(self, value: bool) -> Result<Self::Value, E> {
+                Ok(ParamScalar::Bool(value))
+            }
+
+            fn visit_i64<E: de::Error>(self, value: i64) -> Result<Self::Value, E> {
+                #[expect(
+                    clippy::cast_precision_loss,
+                    reason = "JSON numbers are IEEE 754 doubles"
+                )]
+                Ok(ParamScalar::Number(value as f64))
+            }
+
+            fn visit_u64<E: de::Error>(self, value: u64) -> Result<Self::Value, E> {
+                #[expect(
+                    clippy::cast_precision_loss,
+                    reason = "JSON numbers are IEEE 754 doubles"
+                )]
+                Ok(ParamScalar::Number(value as f64))
+            }
+
+            fn visit_f64<E: de::Error>(self, value: f64) -> Result<Self::Value, E> {
+                if value.is_finite() {
+                    Ok(ParamScalar::Number(value))
+                } else {
+                    Err(E::custom("param scalar number must be finite"))
+                }
+            }
+
+            fn visit_str<E: de::Error>(self, value: &str) -> Result<Self::Value, E> {
+                Ok(ParamScalar::String(value.to_owned()))
+            }
+
+            fn visit_string<E: de::Error>(self, value: String) -> Result<Self::Value, E> {
+                Ok(ParamScalar::String(value))
+            }
+        }
+
+        deserializer.deserialize_any(ScalarVisitor)
+    }
+}
+
+#[cfg(feature = "schema")]
+impl schemars::JsonSchema for ParamScalar {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "ParamScalar".into()
+    }
+
+    fn json_schema(_generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        schemars::json_schema!({
+            "description": "A scalar parameter value: string, number or boolean.",
+            "oneOf": [
+                { "type": "string" },
+                { "type": "number" },
+                { "type": "boolean" }
+            ]
+        })
+    }
+}
 
 /// A file a plugin reads: pinned by the manifest, or supplied by the caller at load time.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -291,7 +426,7 @@ pub enum ResourceSource {
 }
 
 /// A file the manifest pins.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct PinnedResource {
     /// Where it is: a path under the manifest's own directory, or an absolute `https:` URL.
     pub url: String,
@@ -299,6 +434,10 @@ pub struct PinnedResource {
     pub sha256: String,
     /// Its length in bytes.
     pub bytes: u64,
+    /// Whether hosts defer fetching this resource until a run's parameters match `when`.
+    pub lazy: bool,
+    /// Parameter predicate selecting when a `lazy` resource is fetched.
+    pub when: BTreeMap<String, Vec<ParamScalar>>,
 }
 
 /// A resource slot the caller fills at load time.
@@ -368,6 +507,12 @@ impl PluginResource {
     }
 }
 
+fn present<'de, T: Deserialize<'de>, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<T>, D::Error> {
+    T::deserialize(deserializer).map(Some)
+}
+
 /// A resource as JSON spells it: the pin's fields, or `supplied`.
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -379,6 +524,18 @@ struct ResourceEntry {
     sha256: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     bytes: Option<u64>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    lazy: Option<bool>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    when: Option<BTreeMap<String, Vec<ParamScalar>>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     supplied: Option<SuppliedSlot>,
 }
@@ -392,13 +549,35 @@ impl TryFrom<ResourceEntry> for PluginResource {
             url,
             sha256,
             bytes,
+            lazy,
+            when,
             supplied,
         } = entry;
         let source = match (url, sha256, bytes, supplied) {
             (Some(url), Some(sha256), Some(bytes), None) => {
-                ResourceSource::Pinned(PinnedResource { url, sha256, bytes })
+                let lazy = lazy.unwrap_or(false);
+                if !lazy && when.is_some() {
+                    return Err(format!(
+                        "resource {name:?} declares when without lazy: true"
+                    ));
+                }
+                ResourceSource::Pinned(PinnedResource {
+                    url,
+                    sha256,
+                    bytes,
+                    lazy,
+                    when: when.unwrap_or_default(),
+                })
             }
-            (None, None, None, Some(slot)) => ResourceSource::Supplied(slot),
+            (None, None, None, Some(slot)) => {
+                if lazy.is_some() || when.is_some() {
+                    return Err(format!(
+                        "resource {name:?} has supplied with lazy or when; only pinned resources \
+                         take lazy or when"
+                    ));
+                }
+                ResourceSource::Supplied(slot)
+            }
             (None, None, None, None) => {
                 return Err(format!(
                     "resource {name:?} has neither url, sha256 and bytes nor supplied"
@@ -426,13 +605,23 @@ impl From<PluginResource> for ResourceEntry {
             url: None,
             sha256: None,
             bytes: None,
+            lazy: None,
+            when: None,
             supplied: None,
         };
         match resource.source {
-            ResourceSource::Pinned(PinnedResource { url, sha256, bytes }) => {
+            ResourceSource::Pinned(PinnedResource {
+                url,
+                sha256,
+                bytes,
+                lazy,
+                when,
+            }) => {
                 entry.url = Some(url);
                 entry.sha256 = Some(sha256);
                 entry.bytes = Some(bytes);
+                entry.lazy = lazy.then_some(true);
+                entry.when = (!when.is_empty()).then_some(when);
             }
             ResourceSource::Supplied(slot) => entry.supplied = Some(slot),
         }
@@ -444,7 +633,35 @@ impl From<PluginResource> for ResourceEntry {
 mod resource_schema {
     use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 
-    use super::{MAX_PLUGIN_RESOURCE_BYTES, SuppliedSlot};
+    use super::{
+        MAX_PLUGIN_RESOURCE_BYTES, MAX_RESOURCE_WHEN_KEYS, MAX_RESOURCE_WHEN_VALUES, ParamScalar,
+        SuppliedSlot,
+    };
+
+    #[derive(Default)]
+    struct WhenPredicate;
+
+    impl JsonSchema for WhenPredicate {
+        fn schema_name() -> std::borrow::Cow<'static, str> {
+            "ResourceWhen".into()
+        }
+
+        fn json_schema(generator: &mut SchemaGenerator) -> Schema {
+            json_schema!({
+                "description": "Parameter predicate selecting when a lazy resource is fetched; \
+                                each key names a property in descriptor.params_schema.properties \
+                                and lists 1 to 16 scalar values.",
+                "type": "object",
+                "maxProperties": MAX_RESOURCE_WHEN_KEYS,
+                "additionalProperties": {
+                    "type": "array",
+                    "items": generator.subschema_for::<ParamScalar>(),
+                    "minItems": 1,
+                    "maxItems": MAX_RESOURCE_WHEN_VALUES,
+                }
+            })
+        }
+    }
 
     /// A file the manifest pins by URL, SHA-256 and length.
     #[derive(JsonSchema)]
@@ -462,6 +679,12 @@ mod resource_schema {
         /// Its length in bytes.
         #[schemars(range(max = MAX_PLUGIN_RESOURCE_BYTES))]
         bytes: u64,
+        /// Whether hosts defer fetching this resource until a run's parameters match `when`.
+        #[schemars(default)]
+        lazy: bool,
+        /// Parameter predicate selecting when a `lazy` resource is fetched.
+        #[schemars(default)]
+        when: WhenPredicate,
     }
 
     /// A slot the caller fills with a file or a directory when it loads the plugin.
@@ -567,7 +790,8 @@ impl PluginManifest {
                 self.version
             ));
         }
-        super::session::validate_descriptor(&self.descriptor).map_err(|error| error.to_string())?;
+        super::session::validate_descriptor(&self.descriptor, self.kind)
+            .map_err(|error| error.to_string())?;
         if self.artifacts.is_empty() || self.artifacts.len() > MAX_PLUGIN_ARTIFACTS {
             return Err(format!("needs 1 to {MAX_PLUGIN_ARTIFACTS} artifacts"));
         }
@@ -620,6 +844,7 @@ impl PluginManifest {
                             resource.name
                         ));
                     }
+                    check_pinned_when(&resource.name, pinned, &self.descriptor.params_schema)?;
                     total = total.saturating_add(pinned.bytes);
                 }
                 ResourceSource::Supplied(slot) => {
@@ -663,6 +888,87 @@ impl PluginManifest {
             .iter()
             .find(|artifact| artifact.target == target && artifact.kind == kind)
     }
+}
+
+fn check_pinned_when(
+    name: &str,
+    pinned: &PinnedResource,
+    params_schema: &serde_json::Value,
+) -> Result<(), String> {
+    if pinned.when.is_empty() {
+        return Ok(());
+    }
+    if !pinned.lazy {
+        return Err(format!(
+            "resource {name:?} declares when without lazy: true"
+        ));
+    }
+    if pinned.when.len() > MAX_RESOURCE_WHEN_KEYS {
+        return Err(format!(
+            "resource {name}: when names more than {MAX_RESOURCE_WHEN_KEYS} parameter keys"
+        ));
+    }
+    let properties = params_schema
+        .get("properties")
+        .and_then(serde_json::Value::as_object);
+    for (key, values) in &pinned.when {
+        if properties.is_none_or(|props| !props.contains_key(key)) {
+            return Err(format!(
+                "resource {name}: when key {key:?} is not declared in \
+                 descriptor.params_schema.properties"
+            ));
+        }
+        if values.is_empty() || values.len() > MAX_RESOURCE_WHEN_VALUES {
+            return Err(format!(
+                "resource {name}: when.{key} needs 1 to {MAX_RESOURCE_WHEN_VALUES} scalar values"
+            ));
+        }
+        if values
+            .iter()
+            .any(|scalar| matches!(scalar, ParamScalar::Number(number) if !number.is_finite()))
+        {
+            return Err(format!(
+                "resource {name}: when.{key} has a non-finite number"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// The `lazy` pinned resources of `manifest` whose `when` predicate matches `request_params`
+/// after filling omitted keys from `manifest.descriptor.params_schema.properties[*].default`.
+#[must_use]
+pub fn resolve_lazy_resources<'a>(
+    manifest: &'a PluginManifest,
+    request_params: &serde_json::Map<String, serde_json::Value>,
+) -> Vec<&'a PluginResource> {
+    let properties = manifest
+        .descriptor
+        .params_schema
+        .get("properties")
+        .and_then(serde_json::Value::as_object);
+    let effective = |key: &str| -> Option<&serde_json::Value> {
+        request_params.get(key).or_else(|| {
+            properties
+                .and_then(|props| props.get(key))
+                .and_then(|schema| schema.get("default"))
+        })
+    };
+    manifest
+        .resources
+        .iter()
+        .filter(|resource| {
+            let Some(pinned) = resource.pinned() else {
+                return false;
+            };
+            pinned.lazy
+                && pinned.when.iter().all(|(key, allowed)| {
+                    effective(key).is_some_and(|value| {
+                        allowed.iter().any(|scalar| scalar.matches_json(value))
+                    })
+                })
+        })
+        .collect()
 }
 
 /// The target of a wasm artifact.

@@ -1,6 +1,6 @@
 #![no_main]
 
-use alpha2_engine::extract::{ArtifactKind, PluginManifest};
+use alpha2_engine::extract::{ArtifactKind, PluginManifest, resolve_lazy_resources};
 use libfuzzer_sys::fuzz_target;
 use serde_json::Value;
 
@@ -43,6 +43,7 @@ fuzz_target!(|data: &[u8]| {
             let _ = manifest.artifact(target, kind);
         }
     }
+    let _ = resolve_lazy_resources(&manifest, &serde_json::Map::new());
     let again = serde_json::to_string(&manifest).expect("a manifest serializes");
     let again = PluginManifest::from_json(&again).expect("an accepted manifest reloads");
     let value = |manifest: &PluginManifest| serde_json::to_value(manifest).expect("JSON");
