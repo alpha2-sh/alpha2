@@ -1,15 +1,17 @@
 #!/bin/sh
-# usage: pack-plugins.sh [--fast] [--fixtures] <directory> [<pack option>...]
+# usage: pack-plugins.sh [--fast] [--fixtures] [--ios-staticlib] <directory> [<pack option>...]
 set -eu
 
 workspace=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 groups=first-party
 fast=false
+ios_staticlib=false
 [ "${ALPHA2_PLUGINS_FAST:-}" = 1 ] && fast=true
 while :; do
   case ${1:-} in
     --fast) fast=true ;;
     --fixtures) groups="first-party fixtures" ;;
+    --ios-staticlib) ios_staticlib=true ;;
     *) break ;;
   esac
   shift
@@ -37,10 +39,20 @@ for group in $groups; do
   for descriptor in "$workspace/plugins/$group"/*/descriptor.json; do
     [ -f "$descriptor" ] || continue
     plugin=$(dirname -- "$descriptor")
+    name=$(basename -- "$plugin")
     if [ "$wasm_only" = true ] && [ "$("$packer" builds-wasm "$plugin")" = false ]; then
       echo "$plugin builds no wasm; left out"
       continue
     fi
-    "$packer" "$plugin" --out "$out/$group/$(basename -- "$plugin")" "$@"
+    if [ "$ios_staticlib" = true ] && [ "$group" = first-party ]; then
+      case $name in
+        beats | scenes | silence | track | denoise | object | matte | faces)
+          "$packer" "$plugin" --out "$out/$group/$name" "$@" \
+            --staticlib-entry aarch64-apple-ios --staticlib-entry aarch64-apple-ios-sim
+          continue
+          ;;
+      esac
+    fi
+    "$packer" "$plugin" --out "$out/$group/$name" "$@"
   done
 done
