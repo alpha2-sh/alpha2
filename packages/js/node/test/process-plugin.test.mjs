@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test, { after } from "node:test";
@@ -40,7 +40,9 @@ after(async () => {
 });
 
 async function startFakeHost(handlerBody) {
-  const directory = await mkdtemp(join(tmpdir(), "alpha2-node-process-"));
+  const directory = await realpath(
+    await mkdtemp(join(tmpdir(), "alpha2-node-process-")),
+  );
   directories.push(directory);
   const log = join(directory, "requests.jsonl");
   await writeFile(
