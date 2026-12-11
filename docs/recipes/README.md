@@ -41,3 +41,6 @@ Looks built from built-in effects, composition nodes, masks, and keyframes rathe
 | [Line boxes rising](text-and-captions.md#line-boxes-rising) | `text-and-captions.md` | Text `range` selector (`based_on: "lines"`), `background` (`follow: "units"`) | `text-line-boxes-rising.json` | 0.11.0 |
 | [Caption shade](text-and-captions.md#caption-shade) | `text-and-captions.md` | Caption `background` (`linear_gradient`, `extent: "block"`, `bleed`) | `caption-shade-to-the-frame-edge.json` | 0.11.0 |
 | [Speaker label](text-and-captions.md#speaker-label) | `text-and-captions.md` | Caption speaker label (`placement: "line"`, `when: "change"`) | `caption-speaker-label.json` | 0.11.0 |
+| [Portrait background blur and replacement](plugins.md#portrait-background-blur-and-replacement) | `plugins.md` | `alpha2.matte` derived MP4, clip `matte` (`luma`), `matte-choker`, `gaussian-blur` | `portrait-background-blur.json` | 0.11.0 |
+| [Dynamic object callout and mosaic](plugins.md#dynamic-object-callout-and-mosaic) | `plugins.md` | `alpha2.object` (`track`/`detect`), `pixelate`, `shape_mask`, `drop-shadow`, `via: {node}`, `measure: "extent"` | `object-callout-mosaic.json` | 0.11.0 |
+| [Denoised dialogue workflow](plugins.md#denoised-dialogue-workflow) | `plugins.md` | `alpha2.denoise` (`high`/`fast`) derived WAV, `audio.muted` | `denoised-dialogue.json` | 0.11.0 |

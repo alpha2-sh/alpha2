@@ -1,8 +1,8 @@
 # Plugin ABI
 
-A plugin is a runtime-loadable package consisting of a manifest, one or more code artifacts, and their resources. This document specifies `alpha2-plugin/1`, implemented as either a core wasm module or a C-ABI native library. Rust plugins use `plugins/sdk` (from a checkout of this repository, as a `plugins` workspace member or path dependency; not published to crates.io) to build both from one `Extractor` implementation. C, C++, Zig, or Go plugins implement [`plugins/sdk/include/alpha2_plugin.h`](../plugins/sdk/include/alpha2_plugin.h) directly.
+A plugin is a runtime-loadable package consisting of a manifest, one or more code artifacts, and their resources. This document specifies `alpha2-plugin/1`, implemented as either a core wasm module or a C-ABI native library. Rust plugins use `plugins/sdk` (from a checkout of this repository, as a `plugins` workspace member or path dependency; not published to crates.io) to build both from one `Extractor` or `Processor` implementation. C, C++, Zig, or Go plugins implement [`plugins/sdk/include/alpha2_plugin.h`](../plugins/sdk/include/alpha2_plugin.h) directly.
 
-A plugin of kind `extractor` provides one extractor driven step-by-step by the host's extraction session. `alpha2-host` runs plugins via `extract` (`plugin` field; see [`host-protocol.md`](host-protocol.md#plugins)), and Rust hosts load them via `alpha2_host_plugins`. Every emitted value is validated by the session so a plugin cannot produce invalid project data.
+A plugin of kind `extractor` provides one extractor emitting project data sets; a plugin of kind `processor` provides one media processor emitting derived audio or foreground matte video. `alpha2-host` runs extractors via `extract` and processors via `processPlugin` (`plugin` field; see [`host-protocol.md`](host-protocol.md#plugins) and [`host-protocol.md#processplugin`](host-protocol.md#processplugin)), and Rust hosts load them via `alpha2_host_plugins`. Every emitted record is validated by the session so a plugin cannot produce invalid project data or malformed media.
 
 ## Manifest
 
@@ -49,15 +49,17 @@ A plugin of kind `extractor` provides one extractor driven step-by-step by the h
 
 JSON Schema: [`schema/plugin-manifest.v1.json`](../schema/plugin-manifest.v1.json).
 
-- **`id` and `version`**: `id` names the plugin and must equal `descriptor.id` (`alpha2.` prefix is reserved for first-party plugins). `version` is the package semver; `descriptor.version` versions the extractor output contract.
+- **`id`, `version`, and `kind`**: `id` names the plugin and must equal `descriptor.id` (`alpha2.` prefix is reserved for first-party plugins). `version` is the package semver; `descriptor.version` versions the output contract. `kind` is `"extractor"` (project data outputs: `points`, `scalars`, `similarity`, `words`, `intervals`) or `"processor"` (derived media outputs: `audio`, `video_matte`).
 - **`artifacts`**: one entry per build (`target`: `wasm32` with `type: "wasm"`, or a Rust target triple with `type: "cdylib"` or `staticlib`). Loaders pick the host's native artifact when native code is allowed (`--plugins native` plus request `allow_native` in `alpha2-host`), else `wasm32`, else `PLUGIN_NO_ARTIFACT`.
-- **`url`, `sha256`, `bytes`**: `url` is a `/`-separated relative path under the manifest directory (no `..`) or an absolute `https:` URL (anything else fails with `PLUGIN_LOAD_FAILED`). Every artifact and pinned resource is pinned by 64-hex lowercase `sha256` and exact `bytes`.
-- **`resources`**: either pinned (`url`, `sha256`, `bytes`) or a caller-filled slot (`supplied`):
-  - Slot fields: `shape` (`file` or `directory`), `required` (default `true`; empty optional slots read as undeclared), `max_bytes` (largest single file, checked at load for `file` and on first read for `directory`), and UI-only `accept` (file suffix list such as `.onnx`, `.gguf`).
-  - Slot names are 1-64 characters of `A-Z a-z 0-9 . _ -`, not starting with `.`.
-  - Limits: at most 16 slots within 64 total resources; the 4 GiB total covers pinned resources only; no pinned name may sit under a directory slot (`<slot>/...`).
+- **`url`, `sha256`, `bytes`**: `url` is a `/`-separated relative path under the manifest directory (no `..`, `?`, or `#`) or an absolute `https:` URL (anything else fails with `PLUGIN_LOAD_FAILED`). Every artifact and pinned resource is pinned by 64-hex lowercase `sha256` and exact `bytes`.
+- **`resources`**: either pinned (`url`, `sha256`, `bytes`, with optional `lazy` and `when`) or a caller-filled slot (`supplied`):
+  - **Lazy pinned resources**: setting `"lazy": true` (default `false`) defers fetching until a run starts. An optional `"when"` object (allowed only when `lazy` is `true`; at most 16 keys) maps top-level parameter names declared in `descriptor.params_schema.properties` to non-empty arrays of 1-16 JSON scalars (`string`, finite `number`, or `boolean`). Before `begin`, the host merges request `params` with `descriptor.params_schema.properties[*].default`, selects every `lazy: true` resource where `when` is omitted or every `(key, allowed)` pair matches the effective parameter value, fetches and SHA-256-verifies only those resources (from cache when present), and exposes them to `resource`. Unmatched lazy resources are never fetched and read as absent (`null` / `-1`).
+  - **Supplied slots**: `shape` (`file` or `directory`), `required` (default `true`; empty optional slots read as undeclared), `max_bytes` (largest single file, checked at load for `file` and on first read for `directory`), and UI-only `accept` (file suffix list such as `.onnx`, `.gguf`). Slot names are 1-64 characters of `A-Z a-z 0-9 . _ -`, not starting with `.`.
+  - **Limits**: at most 16 slots within 64 total resources; the 4 GiB total covers pinned resources only; no pinned name may sit under a directory slot (`<slot>/...`).
 - **`about`** (optional, UI-only, covered by manifest SHA-256): `name` (1-80 code points), `summary` (<= 400), `author` (<= 80), `homepage` (printable ASCII `https:` URL <= 2048), `license` (SPDX expression <= 256, e.g. `MIT OR Apache-2.0`). Plain text only; Unicode `Cc` control characters (including line breaks) fail with `PLUGIN_LOAD_FAILED`.
-- **`descriptor`**: must match what the artifact's `describe` returns exactly. Outputs may include plain-text UI `label` (1-80) and `description` (<= 400) under the same control-character rule.
+- **`descriptor`**: must match what the artifact's `describe` returns exactly. Outputs may include plain-text UI `label` (1-80) and `description` (<= 400) under the same control-character rule. Processor outputs are allowed only when `kind` is `"processor"`:
+  - `audio`: `{ "name", "kind": "audio", "format": "f32", "sample_rate"?: <integer>, "channels": "source" | "mono", "label"?, "description"? }` (emits 32-bit float planar audio blocks written to a derived 32-bit IEEE float WAV file).
+  - `video_matte`: `{ "name", "kind": "video_matte", "format": "luma8", "max_size"?: <integer>, "label"?, "description"? }` (emits full-range `0..=255` grayscale matte frames written to a derived full-range BT.709 MP4 video file).
 
 ## Interface annotations
 
@@ -86,8 +88,9 @@ Interfaces ignore unknown keywords, including future `x-alpha2-` additions. Chan
 
 ## Browsers
 
-`loadPlugin` in `alpha2/plugins` runs only the wasm artifact.
+`loadPlugin` in `alpha2/plugins` runs only the wasm artifact, supporting both extractors (`plugin.extractor(params)`) and processors (`plugin.processor(params)`).
 
+- `loadPlugin` skips `lazy: true` pinned resources at load time. Before invoking synchronous `alpha2_begin`, the runner's `async begin(context)` evaluates `when` against effective `params`, fetches and SHA-256-verifies any uncached matching resources (reporting `onProgress`), and caches them on the loaded plugin. Call `await plugin.prefetch(params, options)` ahead of time to pre-populate lazy resources before handing a plugin to a worker via `transferablePlugin`.
 - `supplied` accepts a `File` for `file` slots, and a `FileSystemDirectoryHandle` or `<input webkitdirectory>` `File` list (keyed by `webkitRelativePath`) for `directory` slots.
 - Slots are validated before fetching artifacts with the same `details.reason` codes as native hosts.
 - In a worker, supplied files are read and hashed lazily (`FileReaderSync`); on the main thread, filled slot files are read into memory at run start and hashed on first plugin access. Accessed files are recorded in `made_by.plugin.supplied`.
@@ -96,10 +99,11 @@ Interfaces ignore unknown keywords, including future `x-alpha2-` additions. Chan
 
 Because App Store and Google Play policies prohibit downloading executable code, mobile apps bundle the manifest, artifacts, and resources at their manifest-relative paths (as produced by `pack`).
 
-- In builds with the `plugins` feature (`--plugins` on `scripts/build-android.sh` and `scripts/build-ios.sh`), `Plugin.load(manifestPath, sha256, supplied)` verifies all hashes (`descriptorJson()` and `aboutJson()` expose UI metadata) and `Alpha2.extractPlugin(request, plugin)` runs in the app process.
+- In builds with the `plugins` feature (`--plugins` on `scripts/build-android.sh` and `scripts/build-ios.sh`), `Plugin.load(manifestPath, sha256, supplied)` runs wasm-only plugins, while `Plugin.load_bundled(manifestPath, sha256, nativeDir, supplied)` enables bundled native execution with wasm fallback. Both expose `id()`, `kind()`, `descriptorJson()`, and `aboutJson()`. `Alpha2.extractPlugin(request, plugin)` runs extractors and `Alpha2.processPlugin(request, plugin)` runs processors in the app process.
+- **Android**: `Plugin.load_bundled` resolves a bundled `cdylib` (`aarch64-linux-android` or `x86_64-linux-android`) under `nativeDir` (the app's `nativeLibraryDir`, built with 16 KB ELF page alignment via `-Wl,-z,max-page-size=16384`), verifies its SHA-256 against the manifest, and loads it in-process.
+- **iOS**: first-party Rust plugin crates are compiled as `rlib` and linked into one unified `staticlib`/XCFramework (each exporting `plugin_table() -> &'static PluginV1` without duplicate `alpha2_plugin_v1` C symbols, sharing one copy of `std` and ML runtimes). The app registers each linked table in `StaticPluginRegistry` keyed by `(id, target)`, and `Plugin.load_bundled` matches `ArtifactKind::Staticlib` entries against the registry while verifying manifest `descriptor` and bundled resource hashes.
+- When no native artifact is bundled for the target, `Plugin.load_bundled` falls back to `wasm32` (compiled by wasmtime on Android; interpreted on iOS). `Plugin.load` refuses plugins without a `wasm32` artifact (`PLUGIN_NATIVE_REFUSED`), and `https:` URLs in bundled manifests always fail with `PLUGIN_FETCH_FAILED`.
 - `supplied` takes absolute paths inside the app sandbox (relative paths fail with `INVALID_REQUEST`). On iOS, wrap security-scoped URLs with `startAccessingSecurityScopedResource()` / `stopAccessingSecurityScopedResource()`; on Android, copy `content:` documents into app storage first.
-- `https:` URLs in bundled manifests fail with `PLUGIN_FETCH_FAILED`.
-- Only wasm artifacts run (compiled by wasmtime on Android; interpreted by wasmtime on iOS). Plugins without a wasm artifact fail with `PLUGIN_NATIVE_REFUSED`.
 
 ## Calls
 
@@ -137,8 +141,8 @@ Every call except `describe` returns a status: `0` (ok), `1` (failed after calli
 }
 ```
 
-- `video`: `{ "size", "format" }` (longer delivered edge and pixel format) for video extractors; `null` otherwise.
-- `audio`: `{ "rate", "channels", "block_frames" }` (`channels`: `mono` or `source`) for audio extractors; `null` otherwise.
+- `video`: `{ "size", "format" }` (longer delivered edge and pixel format) for video plugins; `null` otherwise.
+- `audio`: `{ "rate", "channels", "block_frames" }` (`channels`: `mono` or `source`) for audio plugins; `null` otherwise.
 - `frame_rate`: `{ "num", "den" }` for timeline video and gridded source video; `null` otherwise.
 - `params`: request parameters forwarded unchecked by the host or browser plugin runner; plugins must validate what they read.
 - `supplied`: sorted map of filled slots (`{}` if none). A `file` slot exposes `<slot>`; a `directory` slot exposes each regular file as `<slot>/<relative path>` (with `/` separators, following symlinks such as Hugging Face `blobs/`, skipping `.`-prefixed names). Plugins should verify expected files/schemas in `begin` and fail with a clear message on mismatch.
@@ -158,7 +162,7 @@ Every call except `describe` returns a status: `0` (ok), `1` (failed after calli
 
 ## Native artifacts
 
-A native artifact exports one symbol, `alpha2_plugin_v1()`, returning a pointer to a static `Alpha2PluginV1` table (exact types in `alpha2_plugin.h`). Both `Alpha2PluginV1` and `Alpha2HostV1` begin with `abi` and `size`. Hosts reject tables shorter than expected or containing null pointers with `PLUGIN_LOAD_FAILED`.
+A dynamic native artifact (`cdylib`) exports one symbol, `alpha2_plugin_v1()`, returning a pointer to a static `Alpha2PluginV1` table (exact types in `alpha2_plugin.h`). Statically linked Rust plugins (`staticlib` umbrella builds, such as iOS) expose `pub fn plugin_table() -> &'static PluginV1` instead and register into `StaticPluginRegistry`. Both `Alpha2PluginV1` and `Alpha2HostV1` begin with `abi` and `size`. Hosts reject tables shorter than expected or containing null pointers with `PLUGIN_LOAD_FAILED`.
 
 - **Lifecycle**: loaders load from their own verified copy. In worker processes, libraries live for one run; in-process, they load once and are never unloaded (`destroy` ends one instance, not the library, so avoid per-run statics and lingering threads).
 - **Threading and borrowing**: `create(host)` returns an instance or null; `Alpha2HostV1` stays valid until `destroy` and every host function takes `context` first. One instance serves one run on one thread at a time; host functions may only be called during a host callback on that thread. Pixels, samples, context, strings, and `emit` records are borrowed read-only for the call (worker video frames are mapped read-only in shared memory, so writing triggers `PLUGIN_TRAPPED`; pipe fallback buffers cannot trap writes).
@@ -207,7 +211,7 @@ Traps fail with `PLUGIN_TRAPPED`; exceeding memory, table, or time bounds fails 
 
 | Header field | Meaning |
 | --- | --- |
-| `u8` | Tag: `1` sample, `2` word, `3` interval |
+| `u8` | Tag: `1` sample, `2` word, `3` interval, `4` audio_block, `5` mask_frame |
 | `u8` | Reserved (`0`) |
 | `u16` | Output index in `descriptor.outputs` |
 | `u32` | Body length in bytes |
@@ -217,10 +221,13 @@ Traps fail with `PLUGIN_TRAPPED`; exceeding memory, table, or time bounds fails 
 | `sample` | `i64` time, `u32` count, `ceil(count / 32)` `u32` lost masks, `count` `f32` values |
 | `word` | `i64` start, `i64` end, `u32` text length, `u32` speaker length, `text`, `speaker` |
 | `interval` | `i64` start, `i64` end, `u32` flags, `f32` score, `u32` label length, `label` |
+| `audio_block` | `i64` start_sample, `u32` frames, `u32` rate, `u32` channels, `frames * channels` planar `f32` samples (channel 0, then channel 1, ...) |
+| `mask_frame` | `i64` time, `u32` width, `u32` height, `u32` format (`0` = `luma8`, full range `0..=255`), `width * height` tightly packed bytes top row first |
 
 - Sample component counts match output kind (`2` per channel for `points`, `1` for `scalars`, `4` for `similarity`). Bit `i % 32` of mask `i / 32` marks value `i` lost (float ignored); padding bits past `count` must be `0`.
 - Texts are UTF-8. Speaker or label length `0xFFFFFFFF` denotes absence (word `text` is required). Interval `flags` bit 0 indicates `score` is present; other bits must be `0`.
-- Unknown tags, nonzero reserved bytes, length mismatches, non-UTF-8 text, > 256 values/sample, > 256-byte text, or exceeding dataset caps (`MAX_DATA_VALUES`, `MAX_DATA_WORDS`, `MAX_DATA_INTERVALS`) reject the whole batch (`INVALID_EMIT`). A wasm plugin calling `emit` again after a refusal traps and ends with `INVALID_EMIT`.
+- Tags `1`-`3` are valid only for `extractor` outputs; tags `4` (`audio_block`) and `5` (`mask_frame`) are valid only for `processor` outputs matching `audio` or `video_matte`. `audio_block` is bounded to `<= 65,536` frames and `<= 8` channels per record, requires finite samples, constant `rate` and `channels`, and monotonic `start_sample`. `mask_frame` requires `format == 0` (`luma8`, `0` background to `255` foreground), constant dimensions across the output, and `<= 2048 * 2048` (`4,194,304`) pixels per frame.
+- Unknown tags, nonzero reserved bytes, length mismatches, non-UTF-8 text, > 256 values/sample, > 256-byte text, or exceeding dataset/media caps (`MAX_DATA_VALUES`, `MAX_DATA_WORDS`, `MAX_DATA_INTERVALS`) reject the whole batch (`INVALID_EMIT`). A wasm plugin calling `emit` again after a refusal traps and ends with `INVALID_EMIT`.
 
 ### Fixed slots
 
@@ -235,6 +242,12 @@ Because output channel counts are fixed by the descriptor, variable-count extrac
 - **Emit record tags**: new tags are emitted only by plugins aware of them.
 - **Manifest and descriptor fields**: manifests disallow unknown fields, so older loaders reject newer optional fields (such as `about` or output `label`) with `PLUGIN_LOAD_FAILED`. Use new manifest fields only when targeting loaders that support them (first release noted in `CHANGELOG.md`).
 - **Breaking ABI changes**: bump to `alpha2-plugin/2` with a new manifest `abi`, `alpha2_abi` value, and native symbol. Unsupported ABIs fail with `PLUGIN_ABI_UNSUPPORTED`.
+
+### Additive `/1` releases
+
+| Release | Additive `alpha2-plugin/1` additions |
+| --- | --- |
+| `0.11.0` | `kind: "processor"`, `audio` (`f32`) and `video_matte` (`luma8`) outputs, emit record tags `4` (`audio_block`) and `5` (`mask_frame`), `lazy` + `when` on pinned resources, and mobile bundled native execution (`Plugin.load_bundled`, `plugin_table()`, `StaticPluginRegistry`). `PluginV1`, `HostV1`, `alpha2_plugin_v1`, and `alpha2_abi() -> 1` are unchanged. |
 
 ## Errors
 

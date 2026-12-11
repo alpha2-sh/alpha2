@@ -17,7 +17,7 @@ Every message in both directions is a binary-framed record:
 - Before its first frame, the host writes the 8-byte magic header `89 41 32 48 4F 53 54 0A` (`\x89A2HOST\n`) and redirects any subsequent library stdout writes to stderr. Clients scan past those 8 bytes and retain earlier output as diagnostics. Standard error carries human-readable diagnostics, never protocol frames.
 - The first frame sent by the host (before reading stdin) is its `ready` state: `{"protocolVersion":2,"type":"state","state":"ready","reason":"started","details":{...}}`. `@alpha2-sh/node` and the Python client abort startup after 30 seconds with `HOST_START_TIMEOUT` (including `stderr`) if nothing arrives (for example, due to macOS Gatekeeper, antivirus scanning, Windows App Control, or a stopped process). If a host exits with `SIGKILL` while its Linux cgroup v2 `memory.events` `oom_kill` count increases, both clients report `HOST_OOM_KILLED`.
 
-A request requires a non-empty string `requestId` and an `operation` (`capabilities`, `conform`, `export`, `still`, `compose`, `edit`, `diagnose`, `extract`, `cancel`, or `status`). Clients running an extractor also send `extract.ack` (see [`extract`](#extract)).
+A request requires a non-empty string `requestId` and an `operation` (`capabilities`, `conform`, `export`, `still`, `compose`, `edit`, `diagnose`, `extract`, `processPlugin`, `cancel`, or `status`). Clients running an extractor also send `extract.ack` (see [`extract`](#extract)).
 
 ```json
 {"protocolVersion":2,"requestId":"1","operation":"capabilities"}
@@ -165,7 +165,7 @@ Inspects which media each project source would read and reports blocking issues,
 
 ## Remote media
 
-Values in `assets` (`conform`, `export`, `still`, `extract`) or `resources` (`export`, `still`, `extract`) starting with `https://` (case-insensitive) are read via HTTP byte ranges when allowed by `--media-origins` (default `none`, refusing all URLs with `MEDIA_REFUSED`). `http://` values and URLs in any other path field (`proxies`, `frames`, `effectAssets`, `fonts`, outputs, `renderCache.directory`) fail with `INVALID_REQUEST`.
+Values in `assets` (`conform`, `export`, `still`, `extract`, `processPlugin`) or `resources` (`export`, `still`, `extract`, `processPlugin`) starting with `https://` (case-insensitive) are read via HTTP byte ranges when allowed by `--media-origins` (default `none`, refusing all URLs with `MEDIA_REFUSED`). `http://` values and URLs in any other path field (`proxies`, `frames`, `effectAssets`, `fonts`, outputs, `renderCache.directory`) fail with `INVALID_REQUEST`.
 
 - **URL format**: absolute, <= 8192 bytes, ASCII host, optional port `1`-`65535`, no user info. Fragments are dropped; query strings (such as signed URL signatures) are sent. Two sources sharing a URL read one object.
 - **Initial probe**: sends `GET` with `Range: bytes=0-262143` and `Accept-Encoding: identity` (never `HEAD`). Requires `206` with a numeric `Content-Range` total, no content encoding, a single part, and a strong `ETag` or `Last-Modified` (otherwise `MEDIA_RANGE_UNSUPPORTED`; `200` is refused without reading the body). `404`/`410` yields `offline`; `416` with `bytes */0` yields empty/`unsupported`.
@@ -459,6 +459,29 @@ When `plugin` is set instead of `descriptor`, the host loads and runs the extrac
 - **Cancellation**: stops downloads between chunks, wasm calls within ~50 ms, and worker native calls immediately by killing the worker. Active module compilation or in-process native calls finish before cancel takes effect.
 - **Resource slots**: resolved before fetching artifacts. `file` slots map to `<slot>`; `directory` slots enumerate regular files (following symlinks, skipping `.`-prefixed names) as `<slot>/<relative path>`. Exceeding 1,024 total files, depth 8, 512-byte name, non-UTF-8 name, broken link, or cyclic directory returns `PLUGIN_RESOURCE_INVALID`. Supplied files are read and hashed lazily on first plugin access (counted against call deadline; mid-run modification returns `PLUGIN_FETCH_FAILED`).
 
+## `processPlugin`
+
+Runs a `kind: "processor"` [plugin](plugin-abi.md) over a source or the timeline and streams derived media outputs to files (32-bit IEEE float WAV for `audio` outputs; full-range BT.709 H.264 MP4 for `video_matte` outputs). All plugin policy, isolation, caching, lazy resource resolution, and supplied-slot rules from [`extract` Plugins](#plugins) apply.
+
+| Field | Type | Default | Description |
+| --- | --- | --- | --- |
+| `project` | project document | required | Project document. |
+| `assets` | `{ "<source-id>": "<path>" or "<https URL>" }` | required | As for `export`. Source inputs read only their own source even if unused on the timeline. |
+| `plugin` | `{ "manifest", "sha256", "allow_native"?, "force_wasm"?, "supplied"? }` | required | Processor plugin to load and run. Passing a `kind: "extractor"` plugin fails with `PLUGIN_LOAD_FAILED`. |
+| `input` | request input | required | Same shape as `extract`: `from` (`source` + `source_id`, or `timeline`), `range` (ticks), `passes`, video `size`/`frame_rate`, audio `sample_rate`/`channels`, source `stream`, and timeline `node`/`tap`. |
+| `params` | object | `{}` | Parameters passed to the processor plugin and used to resolve `lazy` + `when` pinned resources before `begin`. |
+| `outputs` | `{ "<output-name>": "<absolute path>" }` | required | Non-empty map from declared media output names in `descriptor.outputs` to unique non-empty absolute destination paths (URLs and duplicate paths fail with `INVALID_REQUEST`). Existing regular files are replaced atomically on completion. |
+| `proxies`, `frames`, `media`, `resources`, `effectAssets`, `fonts`, `effects`, `remoteContentHash` | as for `export` | | Shared with `export`. `madeBy.input` always records the original source's fingerprint. |
+
+### Progress, encoding, and result
+
+- **Progress**: emits `{"protocolVersion":2,"type":"progress","requestId":"...","phase":"process","stage":"begin"|"pass"|"end","pass":0,"completed":...,"total":...,"covered":...,"span":...}` with the same pass and tick fields as `extract`.
+- **Derived media sinks**: `audio` outputs write 32-bit IEEE float WAV (padding any forward sample gaps with silence from the first emitted `start_sample`); `video_matte` outputs encode full-range (`AVCOL_RANGE_JPEG`, BT.709) grayscale YUV420 MP4 with a short GOP so `luma8` values `0` and `255` decode to `0.0` and `1.0` alpha without limited-range crushing. Partial files are aborted and removed on failure or cancellation.
+- **Result**: `{ "outputs": { "<name>": <entry> }, "madeBy": { "processor", "version", "params", "input", "plugin": { "version", "manifestSha256", "artifactSha256", "supplied" } }, "timings": { "totalMs" } }`:
+  - `audio` output entry: `{ "kind": "audio", "path", "sha256", "bytes", "sampleRate", "channels", "frames" }`.
+  - `video_matte` output entry: `{ "kind": "video_matte", "path", "sha256", "bytes", "width", "height", "frames" }`.
+- **Errors**: `INVALID_REQUEST` (empty `outputs`, empty/relative/URL/duplicate output paths, undeclared or non-media output name, invalid `input` or range), `MISSING_INPUT`/`CONFORM_FAILED`, `PLUGIN_*` (same load, policy, hash, ABI, artifact, slot, trap, and limit codes as `extract`), `INVALID_EMIT` (refused `audio_block`/`mask_frame` record), `EXTRACTOR_FAILED` (plugin returned status `1`, or emitted zero frames for a `video_matte` output), `ENCODE_ERROR`, `IO_ERROR`, and `CANCELLED`.
+
 ## Canceling
 
 Send a `cancel` request naming the target `requestId` in `target`:
@@ -469,7 +492,7 @@ Send a `cancel` request naming the target `requestId` in `target`:
 
 Answered immediately upon receipt (without waiting for running requests) with `{"protocolVersion":2,"requestId":"1:cancel","ok":true,"result":{"target":"1","state":"running"},"hostState":"ready"}`:
 
-- `running`: stops the active export, still, extraction, or remote-media `conform`, deletes partial files, and answers `CANCELLED` while keeping the host running. Local-only `conform` and `capabilities` finish normally.
+- `running`: stops the active export, still, extraction, processor run, or remote-media `conform`, deletes partial files, and answers `CANCELLED` while keeping the host running. Local-only `conform` and `capabilities` finish normally.
 - `pending`: records the cancel (retaining the latest 1,024 entries); if a matching request arrives or starts later, it is answered `CANCELLED` without running.
 
 Additional control and signal rules:
@@ -506,8 +529,8 @@ Additional control and signal rules:
 | `OUTPUT_PUBLISH_FAILED` | Render completed but move into place failed; `details.keptPath` is the kept file's absolute path. |
 | `CANCELLED` | Request canceled via `cancel`, termination signal, or host retirement. |
 | `RESOURCE_LIMIT` | Budget or limit refused the work (`failure.stage`: `machine-memory` or `memory-limit-reached` for machine/cgroup memory). |
-| `INVALID_EMIT` | Extractor emitted a value refused by the session (`details`: `{ "index", "reason" }`). |
-| `EXTRACTOR_FAILED` | Extractor acknowledged a step with `error` or failed client-side emit checks. |
+| `INVALID_EMIT` | Extractor or processor emitted a value or media record refused by the session (`details`: `{ "index", "reason" }`). |
+| `EXTRACTOR_FAILED` | Extractor or processor returned `error`/status `1`, emitted zero frames for a `video_matte` output, or failed client-side emit checks. |
 | `EXTRACTOR_TIMEOUT` | Client did not acknowledge a step within `--extract-step-timeout`. |
 | `PLUGIN_FETCH_FAILED` | Plugin manifest, artifact, or resource could not be read or downloaded. |
 | `PLUGIN_HASH_MISMATCH` | Plugin file SHA-256 or byte length did not match the pin. |

@@ -184,12 +184,35 @@ All notable changes to this project are documented in this file.
 - `alpha2_render::RenderGraph::add_bounded` and `RenderNodeKind::Bounded`: a node's result kept
   inside a pixel rectangle, stored at the rectangle's size on the GPU when only composites read it;
   `gaussian_reach_pixels`.
-- [`docs/recipes.md`](docs/recipes.md): looks built from built-in effects, composition nodes,
-  masks and keyframes (colour grades, skin smoothing inside face ellipses, lighting, overlays,
-  wipes, flashes, split screens, LUT colour maps, stylized looks, band offsets, glows, push and
-  slide transitions, mosaics, a retimed split screen, text staggers and waves, caption shades and
-  speaker labels), each with a whole project in `tests/cases/recipes/` and the engine release it
-  needs.
+- [`docs/recipes/`](docs/recipes/README.md): looks built from built-in effects, composition nodes,
+  masks, keyframes, and first-party plugins (color grades, skin smoothing inside face ellipses,
+  lighting, overlays, wipes, flashes, split screens, LUT color maps, stylized looks, band offsets,
+  glows, push and slide transitions, mosaics, a retimed split screen, text staggers and waves,
+  caption shades, speaker labels, portrait background blur/replacement, dynamic object callouts,
+  and denoised dialogue), each with a whole project in `tests/cases/recipes/` and the engine
+  release it needs.
+- Additive `alpha2-plugin/1` extensions (leaving `PluginV1`, `HostV1`, `alpha2_plugin_v1`, and
+  `alpha2_abi() -> 1` unchanged): `kind: "processor"` plugins with `audio` (`f32`) and
+  `video_matte` (`luma8`) outputs, emit record tags `4` (`audio_block`) and `5` (`mask_frame`),
+  declarative `lazy` + `when` pinned resources resolved against effective `params` before `begin`
+  (with `plugin.prefetch(params)` in `alpha2/plugins`), and `alpha2-plugin-sdk` `Processor` /
+  `export_processor!`. Loaders of 0.10.x refuse manifests using these fields with
+  `PLUGIN_LOAD_FAILED`.
+- Mobile native plugin runtime (`alpha2-mobile`, `alpha2-host-plugins`, `alpha2-plugin-sdk`,
+  `alpha2-plugin-pack`): `Plugin.load_bundled` loads bundled Android `cdylib` artifacts (with
+  16 KB ELF page alignment) from `nativeLibraryDir` and statically linked iOS `rlib`-unified
+  `staticlib` plugins via `plugin_table()` and `StaticPluginRegistry`, falling back to `wasm32`.
+- Derived-media processing (`processPlugin` in `alpha2-host`, `@alpha2-sh/node`, Python `alpha2`,
+  `Alpha2.processPlugin` in `alpha2-mobile`, and `alpha2/process` in the browser): streams
+  processor `audio_block` emits to 32-bit IEEE float WAV and `mask_frame` emits to full-range
+  (`AVCOL_RANGE_JPEG`, BT.709) grayscale MP4 with `madeBy` provenance.
+- Three new first-party `alpha2-plugin/1` plugins (bringing the catalog to nine): `alpha2.object`
+  (unified neural detector `mode: "detect"` via lazy YOLOX-Nano and single-object tracker
+  `mode: "track"` via lazy VitTrack on one shared 8-slot `objects`/`presence`/`appearances`
+  contract), `alpha2.denoise` (unified 48 kHz audio noise reduction processor with lazy
+  DeepFilterNet3 `quality: "high"` and zero-download embedded RNNoise `quality: "fast"`), and
+  `alpha2.matte` (extensible foreground matte processor shipping `subject: "person"` via lazy
+  MediaPipe Selfie Segmenter TFLite models).
 
 ### Changed
 

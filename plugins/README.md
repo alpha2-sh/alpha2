@@ -1,23 +1,37 @@
 # Plugins
 
-Runtime extractor plugins loaded by alpha2 hosts, plus the SDK and packaging tools. This directory is a standalone Cargo workspace with its own lock file; nothing here is published from the main repository or bundled in release archives.
+Runtime extractor and processor plugins loaded by alpha2 hosts, plus the SDK and packaging tools. This directory is a standalone Cargo workspace with its own lock file; nothing here is published from the main repository or bundled in release archives.
 
-- `sdk`: `alpha2-plugin-sdk`. Implement `Extractor` and invoke `export_extractor!` once to build a core wasm module (`wasm32-unknown-unknown`) or C-ABI `cdylib` on native targets. `include/alpha2_plugin.h` exposes the same ABI for C, C++, Zig, and Go; see [`docs/plugin-abi.md`](../docs/plugin-abi.md).
-- `pack`: `alpha2-plugin-pack`, which builds plugin artifacts, validates wasm constraints (SIMD allowed; relaxed SIMD, threads, shared memory, and non-`alpha2` imports refused; `getrandom` uses `unsupported`), and writes an upload-ready directory with `manifest.json`, SHA-256 hashes, and sizes.
+- `sdk`: `alpha2-plugin-sdk`. Implement `Extractor` (`export_extractor!`) or `Processor` (`export_processor!`) once to build a core wasm module (`wasm32-unknown-unknown`), C-ABI `cdylib` on native targets, and `plugin_table()` for iOS staticlib umbrella builds. `include/alpha2_plugin.h` exposes the same ABI for C, C++, Zig, and Go; see [`docs/plugin-abi.md`](../docs/plugin-abi.md).
+- `pack`: `alpha2-plugin-pack`, which builds plugin artifacts, validates wasm constraints (SIMD allowed; relaxed SIMD, threads, shared memory, and non-`alpha2` imports refused; `getrandom` uses `unsupported`), applies Android 16 KB ELF page alignment, records optional `--staticlib-entry` metadata, and writes an upload-ready directory with `manifest.json`, SHA-256 hashes, and sizes.
 - `fixtures/`: test-only plugins (never published) and `photos/` test images:
-  - `digest`, `scripted`: `alpha2.test.digest` and `alpha2.test.scripted` for loader, surface, and native worker-fault tests (crash, hang, stdout noise, child process).
-  - `supplied`: `alpha2.test.supplied`, with a required file slot and an optional directory slot for resource slot tests.
+  - `audio-gain`: `alpha2.test.audio-gain` processor scaling 48 kHz `f32` audio by `params.gain`.
+  - `digest`, `scripted`: `alpha2.test.digest` and `alpha2.test.scripted` extractors for loader, surface, and native worker-fault tests (crash, hang, stdout noise, child process).
+  - `lazy-mode`: `alpha2.test.lazy-mode` extractor with `mode_a.bin` and `mode_b.bin` lazy pinned resources gated by `when`.
+  - `matte-box`: `alpha2.test.matte-box` processor emitting a deterministic 256x256 full-range `luma8` matte pattern.
+  - `supplied`: `alpha2.test.supplied` extractor with a required file slot and an optional directory slot for resource slot tests.
 
 ## First-party plugins
 
-Each crate under `first-party/` is a publishable plugin:
+Each crate under `first-party/` is a publishable `alpha2-plugin/1` plugin:
 
-- `beats` (`alpha2.beats`): steady-tempo beats, note onsets (instants with `score`), and an `envelope` of onset strength and loudness normalized to `0..1` from 22050 Hz mono log spectral flux. Tested against synthetic click tracks, notes, and silence.
-- `faces` (`alpha2.faces`): face bounding boxes and 5-point landmarks (`faces`), presence/score/roll (`presence`) across 8 tracked slots, and optional 36-point face outlines (`oval0`-`oval7`) using YuNet (640x640) and MediaPipe Face Mesh (192x192) via `tract` (see `first-party/faces/model/README.md`). Tested on public-domain photos in `fixtures/photos/`.
-- `scenes` (`alpha2.scenes`): shot cuts and black intervals (with `score`) from 4x4 luma-histogram earth mover's distance. Tested on synthetic cuts, fades, dissolves, flashes, noise, and black frames.
-- `silence` (`alpha2.silence`): non-speech intervals (with `score`) from Silero VAD via `tract` (see `first-party/silence/model/README.md`). Tested on a LibriVox recording with inserted silences.
-- `track` (`alpha2.track`): tracks a selected box via Lucas-Kanade corners and RANSAC similarity, emitting center, motion, and lost marks. Tested on synthetic textured patches.
-- `transcribe` (`alpha2.transcribe`, native only): word-level speech transcription from a user-supplied `whisper.cpp` ggml model in the `model` slot (`ggml-*.bin`).
+- `beats` (`alpha2.beats`, `extractor`): steady-tempo beats, note onsets (instants with `score`), and an `envelope` of onset strength and loudness normalized to `0..1` from 22050 Hz mono log spectral flux. Tested against synthetic click tracks, notes, and silence.
+- `denoise` (`alpha2.denoise`, `processor`): 48 kHz audio noise reduction preserving input channel layout and exact sample count, emitting derived `audio` (`f32`) with dry/wet `strength`:
+  - `quality: "high"` (default): DeepFilterNet3 ONNX (`enc.onnx`, `erb_dec.onnx`, `df_dec.onnx`, lazy-loaded via `when: { "quality": ["high"] }`) via `tract-onnx` and `rustfft`, with optional `attenuation_limit_db` (6-100 dB).
+  - `quality: "fast"`: embedded 48 kHz RNNoise via `nnnoiseless` with zero external model download and optional `vad_grace_ms` (0-500 ms).
+  - See `first-party/denoise/model/README.md`.
+- `faces` (`alpha2.faces`, `extractor`): face bounding boxes and 5-point landmarks (`faces`), presence/score/roll (`presence`) across 8 tracked slots, and optional 36-point face outlines (`oval0`-`oval7`) using YuNet (640x640) and MediaPipe Face Mesh (192x192) via `tract` (see `first-party/faces/model/README.md`). Tested on public-domain photos in `fixtures/photos/`.
+- `matte` (`alpha2.matte`, `processor`): soft full-range `luma8` foreground matte video (`matte`) with motion-aware `temporal_smoothing`, `threshold`, and `softness`:
+  - Ships `subject: "person"` backed by MediaPipe Selfie Segmenter TFLite via `tract-tflite`, with `quality` (`"auto"`, `"fast"`, `"balanced"`) lazily selecting `person_landscape.tflite` (256x144) and/or `person_square.tflite` (256x256) via `when`.
+  - See `first-party/matte/model/README.md`.
+- `object` (`alpha2.object`, `extractor`): unified neural object detector and single-object tracker sharing one `tract-onnx` binary and 8-slot output contract (`objects`, `presence`, `appearances`), with shared `confidence` and `smoothing`:
+  - `mode: "detect"` (default): lazy YOLOX-Nano (`detector.onnx`), with `max_objects` (1-8) and optional COCO-80 `classes` filter.
+  - `mode: "track"`: lazy VitTrack (`tracker.onnx`), following a picked `region` box across forward and backward passes in slot `obj0`.
+  - See `first-party/object/model/README.md`.
+- `scenes` (`alpha2.scenes`, `extractor`): shot cuts and black intervals (with `score`) from 4x4 luma-histogram earth mover's distance. Tested on synthetic cuts, fades, dissolves, flashes, noise, and black frames.
+- `silence` (`alpha2.silence`, `extractor`): non-speech intervals (with `score`) from Silero VAD via `tract` (see `first-party/silence/model/README.md`). Tested on a LibriVox recording with inserted silences.
+- `track` (`alpha2.track`, `extractor`): lightweight planar tracker following a selected box via Lucas-Kanade corners and RANSAC similarity, emitting center, motion, and lost marks. Tested on synthetic textured patches.
+- `transcribe` (`alpha2.transcribe`, `extractor`, native only): word-level speech transcription from a user-supplied `whisper.cpp` ggml model in the `model` slot (`ggml-*.bin`).
   - Runs on Metal on `aarch64-apple-darwin` unless `device: "cpu"` is set; runs on CPU elsewhere. Requires SSE4.2, AVX, AVX2, BMI2, FMA, and F16C on x86-64 (missing features fail in `begin`).
   - Model tests run when `ALPHA2_TEST_WHISPER_MODEL` (`ggml-tiny.en.bin`) and `ALPHA2_TEST_WHISPER_MODEL_MULTILINGUAL` (`ggml-tiny.bin`) are set.
   - `cmake/whisper.cmake` (wired via `CMAKE_PROJECT_INCLUDE` in `native-env` and `plugins/.cargo/config.toml`) patches MSVC release flags, DTW median filter assertions in whisper.cpp 1.8.3, and failed-load buffer cleanup.
@@ -31,8 +45,8 @@ cargo run --manifest-path plugins/Cargo.toml -p alpha2-plugin-pack -- \
 ```
 
 - `scripts/pack-plugins.sh <directory>` packs every crate under `first-party/` (add `--fixtures` for `fixtures/`) into `<directory>/<group>/<name>`.
-- **Crate layout**: `descriptor.json` at crate root (embedded by `Extractor::DESCRIPTOR`), bundled files under `resources/`, external resources or user-supplied slots in `resources.json`, and optional UI metadata in `about.json`.
-- **Targets and wasm-only/native-only builds**: `--target` selects the native target triple (default: host; `--no-native` builds wasm only). Crates that cannot build wasm (such as `transcribe`) set `wasm = false` under `[package.metadata.alpha2-plugin]`, so `--no-native` is refused (`alpha2-plugin-pack builds-wasm <plugin-dir>` reports `true` or `false`, and `scripts/pack-plugins.sh --no-native` skips them).
+- **Crate layout**: `descriptor.json` at crate root (embedded by `Extractor::DESCRIPTOR` or `Processor::DESCRIPTOR`), bundled files under `resources/`, external resources, lazy resource metadata (`lazy`/`when` merged into matching `resources/` files), or user-supplied slots in `resources.json`, and optional UI metadata in `about.json`. Processor crates set `kind = "processor"` under `[package.metadata.alpha2-plugin]` in `Cargo.toml`.
+- **Targets and mobile builds**: `--target` selects the native target triple (default: host; `--no-native` builds wasm only). Targets containing `android` automatically add `-C link-arg=-Wl,-z,max-page-size=16384` for 16 KB ELF page alignment, and `--staticlib-entry <triple>` records `staticlib` manifest metadata for iOS umbrella builds. Crates that cannot build wasm (such as `transcribe`) set `wasm = false` under `[package.metadata.alpha2-plugin]`, so `--no-native` is refused (`alpha2-plugin-pack builds-wasm <plugin-dir>` reports `true` or `false`, and `scripts/pack-plugins.sh --no-native` skips them).
 - **Native build env and path remapping**: `[package.metadata.alpha2-plugin.native-env]` declares per-crate native build env vars (strings or `{ path = "..." }`; for example `GGML_NATIVE=OFF` and `GGML_CCACHE=OFF`). Pack sets `CARGO_ENCODED_RUSTFLAGS` (ignoring external `RUSTFLAGS`) and remaps build-machine paths to `/alpha2`, `/cargo`, `/rustc/<commit>`, and `/target` (plus `-ffile-prefix-map` for GCC/Clang C/C++ builds).
 - **Licenses and notices**: Beside `manifest.json`, pack writes `licenses/` (crate `LICENSE*`/`NOTICE*` plus `model/` notices under `licenses/model/`) and `THIRD_PARTY_NOTICES.txt` covering linked crates and C sources. Upload these alongside the plugin (they are not listed in `manifest.json`).
 

@@ -1,0 +1,192 @@
+{
+  "schema_version": 1,
+  "id": "portrait-background-blur",
+  "name": "Recipe: portrait background blur with a derived luma matte",
+  "settings": {
+    "width": 320,
+    "height": 180,
+    "frame_rate": {
+      "num": 30,
+      "den": 1
+    },
+    "sample_rate": 48000
+  },
+  "sources": [
+    {
+      "id": "interview",
+      "kind": "video",
+      "locator": "interview.mp4"
+    },
+    {
+      "id": "matte_video",
+      "kind": "video",
+      "locator": "interview-matte.mp4"
+    }
+  ],
+  "compositions": [
+    {
+      "id": "blur_bg",
+      "output": "blurred",
+      "nodes": [
+        {
+          "id": "clip",
+          "op": {
+            "type": "clip"
+          }
+        },
+        {
+          "id": "blurred",
+          "op": {
+            "type": "effect",
+            "input": "clip",
+            "effect": {
+              "id": "alpha2.effect.gaussian-blur",
+              "version": 1,
+              "params": {
+                "radius": {
+                  "mode": "constant",
+                  "value": {
+                    "type": "float",
+                    "value": 0.025
+                  }
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "matte_refine",
+      "output": "choked",
+      "nodes": [
+        {
+          "id": "clip",
+          "op": {
+            "type": "clip"
+          }
+        },
+        {
+          "id": "white",
+          "op": {
+            "type": "generator",
+            "generator": {
+              "type": "fill",
+              "paint": "#ffffff"
+            }
+          }
+        },
+        {
+          "id": "alpha",
+          "op": {
+            "type": "matte",
+            "input": "white",
+            "matte": "clip",
+            "mode": "luma"
+          }
+        },
+        {
+          "id": "choked",
+          "op": {
+            "type": "effect",
+            "input": "alpha",
+            "effect": {
+              "id": "alpha2.effect.matte-choker",
+              "version": 1,
+              "params": {
+                "choke": {
+                  "mode": "constant",
+                  "value": {
+                    "type": "float",
+                    "value": 0.25
+                  }
+                },
+                "radius": {
+                  "mode": "constant",
+                  "value": {
+                    "type": "float",
+                    "value": 0.003
+                  }
+                }
+              }
+            }
+          }
+        }
+      ]
+    }
+  ],
+  "timeline": {
+    "tracks": [
+      {
+        "id": "background",
+        "name": "Background",
+        "kind": "video",
+        "clips": [
+          {
+            "id": "bg_clip",
+            "source_id": "interview",
+            "timeline_range": {
+              "start": 0,
+              "end": 240000
+            },
+            "source_range": {
+              "start": 0,
+              "end": 240000
+            },
+            "composition": {
+              "id": "blur_bg"
+            },
+            "audio": {
+              "muted": true
+            }
+          }
+        ]
+      },
+      {
+        "id": "matte_track",
+        "name": "Matte",
+        "kind": "video",
+        "clips": [
+          {
+            "id": "matte_clip",
+            "source_id": "matte_video",
+            "timeline_range": {
+              "start": 0,
+              "end": 240000
+            },
+            "source_range": {
+              "start": 0,
+              "end": 240000
+            },
+            "composition": {
+              "id": "matte_refine"
+            }
+          }
+        ]
+      },
+      {
+        "id": "foreground",
+        "name": "Foreground",
+        "kind": "video",
+        "clips": [
+          {
+            "id": "fg_clip",
+            "source_id": "interview",
+            "timeline_range": {
+              "start": 0,
+              "end": 240000
+            },
+            "source_range": {
+              "start": 0,
+              "end": 240000
+            },
+            "matte": {
+              "source": "matte_clip",
+              "mode": "luma"
+            }
+          }
+        ]
+      }
+    ]
+  }
+}
