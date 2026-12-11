@@ -1821,3 +1821,117 @@ fn warm_worker_pool_discards_on_invalid_emit_and_when_disabled() {
     assert_eq!(cold_host.plugin_worker_pool().idle_count(), 0);
     cold_host.shutdown_plugin_workers();
 }
+
+#[test]
+fn process_plugin_refuses_input_collision_and_honors_overwrite() {
+    use crate::serve_io::Responder;
+
+    let _gpu = gpu_test_lock();
+    let dir = scratch_directory("process-output-rules");
+    let gain_root = dir.join("audio-gain");
+    let (gain_manifest, gain_sha) =
+        plugin_dir_with_kind(&gain_root, "audio-gain", "processor", false, true);
+    let input_wav = dir.join("input.wav");
+    write_stereo_test_wav(&input_wav);
+    let original_input = std::fs::read(&input_wav).expect("input bytes");
+
+    let supplied_file = dir.join("supplied.bin");
+    std::fs::write(&supplied_file, b"supplied-sentinel").expect("supplied file");
+
+    let audio_project = json!({
+        "schema_version": 1,
+        "id": "p",
+        "name": "P",
+        "settings": {
+            "width": 64,
+            "height": 64,
+            "frame_rate": { "num": 30, "den": 1 },
+            "sample_rate": 48_000
+        },
+        "sources": [{ "id": "a", "kind": "audio", "locator": "input.wav", "has_audio": true }],
+        "timeline": { "tracks": [] }
+    });
+
+    let build_req = |output: &Path, overwrite: Option<bool>, supplied: Value| {
+        let mut req = json!({
+            "protocolVersion": 2,
+            "requestId": "proc-rules",
+            "operation": "processPlugin",
+            "project": audio_project,
+            "assets": { "a": input_wav },
+            "plugin": {
+                "manifest": gain_manifest,
+                "sha256": gain_sha,
+                "allow_native": true,
+                "supplied": supplied
+            },
+            "input": {
+                "from": "source",
+                "source_id": "a",
+                "range": { "start": 0, "end": 12_000 }
+            },
+            "params": { "gain": 0.5 },
+            "outputs": { "audio": output }
+        });
+        if let Some(flag) = overwrite {
+            req["overwrite"] = json!(flag);
+        }
+        parse_process_request(&req.to_string())
+    };
+
+    let out = Responder::new(Box::new(std::io::sink()));
+    let options = leaked_native_options(false);
+    let mut host = test_cpu_host();
+
+    let asset_err = crate::process_request::handle(
+        &mut host,
+        build_req(&input_wav, Some(true), json!({})),
+        &out,
+        options,
+    )
+    .expect_err("output equal to asset must fail");
+    assert_eq!(asset_err.code, "INVALID_REQUEST", "{asset_err:?}");
+    assert_eq!(std::fs::read(&input_wav).expect("input"), original_input);
+
+    let supplied_err = crate::process_request::handle(
+        &mut host,
+        build_req(&supplied_file, Some(true), json!({ "model": supplied_file })),
+        &out,
+        options,
+    )
+    .expect_err("output equal to supplied file must fail");
+    assert_eq!(supplied_err.code, "INVALID_REQUEST", "{supplied_err:?}");
+    assert_eq!(
+        std::fs::read(&supplied_file).expect("supplied"),
+        b"supplied-sentinel"
+    );
+
+    let existing_out = dir.join("existing.wav");
+    std::fs::write(&existing_out, b"keep-me").expect("existing");
+    let no_overwrite = crate::process_request::handle(
+        &mut host,
+        build_req(&existing_out, None, json!({})),
+        &out,
+        options,
+    )
+    .expect_err("existing output without overwrite must fail");
+    assert_eq!(no_overwrite.code, "IO_ERROR", "{no_overwrite:?}");
+    assert!(
+        no_overwrite.message.contains("refusing to overwrite"),
+        "{no_overwrite:?}"
+    );
+    assert_eq!(std::fs::read(&existing_out).expect("existing"), b"keep-me");
+
+    let replaced = crate::process_request::handle(
+        &mut host,
+        build_req(&existing_out, Some(true), json!({})),
+        &out,
+        options,
+    )
+    .expect("overwrite true replaces existing output");
+    assert_eq!(replaced["outputs"]["audio"]["kind"], "audio");
+    assert_ne!(std::fs::read(&existing_out).expect("replaced"), b"keep-me");
+    assert!(std::fs::read(&existing_out).expect("replaced").starts_with(b"RIFF"));
+
+    host.shutdown_plugin_workers();
+}

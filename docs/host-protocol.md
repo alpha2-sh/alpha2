@@ -470,7 +470,8 @@ Runs a `kind: "processor"` [plugin](plugin-abi.md) over a source or the timeline
 | `plugin` | `{ "manifest", "sha256", "allow_native"?, "force_wasm"?, "supplied"? }` | required | Processor plugin to load and run. Passing a `kind: "extractor"` plugin fails with `PLUGIN_LOAD_FAILED`. |
 | `input` | request input | required | Same shape as `extract`: `from` (`source` + `source_id`, or `timeline`), `range` (ticks), `passes`, video `size`/`frame_rate`, audio `sample_rate`/`channels`, source `stream`, and timeline `node`/`tap`. |
 | `params` | object | `{}` | Parameters passed to the processor plugin and used to resolve `lazy` + `when` pinned resources before `begin`. |
-| `outputs` | `{ "<output-name>": "<absolute path>" }` | required | Non-empty map from declared media output names in `descriptor.outputs` to unique non-empty absolute destination paths (URLs and duplicate paths fail with `INVALID_REQUEST`). Existing regular files are replaced atomically on completion. |
+| `outputs` | `{ "<output-name>": "<absolute path>" }` | required | Non-empty map from declared media output names in `descriptor.outputs` to unique non-empty absolute destination paths (URLs, duplicate paths, and paths matching any request input or `plugin.supplied` path fail with `INVALID_REQUEST`). Existing files are replaced only when `overwrite` is `true` and only if they are regular files. |
+| `overwrite` | boolean | `false` | Replace existing regular output files. Without `overwrite: true`, an existing destination fails with `IO_ERROR`. |
 | `proxies`, `frames`, `media`, `resources`, `effectAssets`, `fonts`, `effects`, `remoteContentHash` | as for `export` | | Shared with `export`. `madeBy.input` always records the original source's fingerprint. |
 
 ### Progress, encoding, and result
@@ -481,7 +482,7 @@ Runs a `kind: "processor"` [plugin](plugin-abi.md) over a source or the timeline
   - `audio` output entry: `{ "kind": "audio", "path", "sha256", "bytes", "sampleRate", "channels", "frames" }`.
   - `video_matte` output entry: `{ "kind": "video_matte", "path", "sha256", "bytes", "width", "height", "frames" }`.
   - Hosts storing a derived output in a project document can record its provenance on the source's `made_by` (`SourceMadeBy`: `processor`, `version`, `output`, `params`, `source_id`, `range`, `input_fingerprint`, and `plugin`). The engine validates `made_by` on host-supplied sources and never reads it during rendering.
-- **Errors**: `INVALID_REQUEST` (empty `outputs`, empty/relative/URL/duplicate output paths, undeclared or non-media output name, invalid `input` or range), `MISSING_INPUT`/`CONFORM_FAILED`, `PLUGIN_*` (same load, policy, hash, ABI, artifact, slot, trap, and limit codes as `extract`), `INVALID_EMIT` (refused `audio_block`/`mask_frame` record), `EXTRACTOR_FAILED` (plugin returned status `1`, or emitted zero frames for a `video_matte` output), `ENCODE_ERROR`, `IO_ERROR`, and `CANCELLED`.
+- **Errors**: `INVALID_REQUEST` (empty `outputs`, empty/relative/URL/duplicate output paths, output matching a request input or `plugin.supplied` path, undeclared or non-media output name, invalid `input` or range), `MISSING_INPUT`/`CONFORM_FAILED`, `PLUGIN_*` (same load, policy, hash, ABI, artifact, slot, trap, and limit codes as `extract`), `INVALID_EMIT` (refused `audio_block`/`mask_frame` record), `EXTRACTOR_FAILED` (plugin returned status `1`, or emitted zero frames for a `video_matte` output), `ENCODE_ERROR`, `IO_ERROR` (including an existing destination without `overwrite: true`), and `CANCELLED`.
 
 ## Canceling
 

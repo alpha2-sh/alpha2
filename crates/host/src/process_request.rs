@@ -2,7 +2,7 @@
 //! full-range matte MP4 files.
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use alpha2_engine::extract::{
@@ -16,7 +16,9 @@ use alpha2_engine::process::{
 use alpha2_host_protocol::requests::ProcessPluginHostRequest;
 use alpha2_media::{AudioBlock, AudioBlockSink, CancelToken, EncodeError, SpeakerLayout};
 use alpha2_model::Project;
-use alpha2_native::{MatteEncodeConfig, NativeMatteEncodeSink, NativeWavEncodeSink, OutputTarget};
+use alpha2_native::{
+    ExistingOutput, MatteEncodeConfig, NativeMatteEncodeSink, NativeWavEncodeSink, OutputTarget,
+};
 use alpha2_time::{FrameRate, MediaTime};
 use serde_json::{Value, json};
 
@@ -28,9 +30,18 @@ use crate::extract_request::{
     load_plugin_with, timeline_audio_failure,
 };
 use crate::host::Host;
+use crate::request_inputs::RequestInputs;
 use crate::serve_io::Responder;
 
 const SILENCE_GAP_CHUNK_FRAMES: usize = 4096;
+
+const fn existing_output(overwrite: bool) -> ExistingOutput {
+    if overwrite {
+        ExistingOutput::Replace
+    } else {
+        ExistingOutput::Refuse
+    }
+}
 
 fn progress_message(request_id: &str, session: &ProcessSession) -> Value {
     let mut message = alpha2_engine::process::progress_json(session);
@@ -70,6 +81,7 @@ enum OutputSinkState {
 
 struct HostMediaSinks<'a> {
     outputs: BTreeMap<String, OutputSinkState>,
+    existing: ExistingOutput,
     cancel: &'a CancelToken,
     last_error: Option<HostError>,
 }
@@ -81,6 +93,7 @@ impl<'a> HostMediaSinks<'a> {
         default_sample_rate: u32,
         frame_rate: FrameRate,
         range_start: i64,
+        existing: ExistingOutput,
         cancel: &'a CancelToken,
     ) -> Result<Self, HostError> {
         let mut outputs = BTreeMap::new();
@@ -121,6 +134,7 @@ impl<'a> HostMediaSinks<'a> {
         }
         Ok(Self {
             outputs,
+            existing,
             cancel,
             last_error: None,
         })
@@ -168,7 +182,10 @@ impl<'a> HostMediaSinks<'a> {
                     let mut sink = match sink {
                         Some(sink) => *sink,
                         None => NativeWavEncodeSink::create(
-                            OutputTarget::replacing(&path),
+                            OutputTarget {
+                                path: path.clone(),
+                                existing: self.existing,
+                            },
                             rate,
                             u16::try_from(ch).unwrap_or(1),
                         )
@@ -254,6 +271,7 @@ impl MediaSink for HostMediaSinks<'_> {
     ) -> Result<(), String> {
         let Self {
             outputs,
+            existing,
             cancel,
             last_error,
         } = self;
@@ -280,7 +298,10 @@ impl MediaSink for HostMediaSinks<'_> {
             existing
         } else {
             let created = NativeWavEncodeSink::create_with_speakers(
-                OutputTarget::replacing(&*path),
+                OutputTarget {
+                    path: path.clone(),
+                    existing: *existing,
+                },
                 rate,
                 speakers,
             )
@@ -335,6 +356,7 @@ impl MediaSink for HostMediaSinks<'_> {
     ) -> Result<(), String> {
         let Self {
             outputs,
+            existing,
             cancel,
             last_error,
         } = self;
@@ -359,7 +381,10 @@ impl MediaSink for HostMediaSinks<'_> {
             existing
         } else {
             let created = NativeMatteEncodeSink::create(
-                OutputTarget::replacing(&*path),
+                OutputTarget {
+                    path: path.clone(),
+                    existing: *existing,
+                },
                 MatteEncodeConfig {
                     width,
                     height,
@@ -407,9 +432,28 @@ pub fn handle(
         input,
         params,
         outputs,
+        overwrite,
         remote_content_hash,
         ..
     } = request;
+
+    let inputs = RequestInputs {
+        assets: &assets,
+        proxies: &proxies,
+        frames: &frames,
+        resources: &resources,
+        effect_assets: &effect_assets,
+        font_files: &font_files,
+        remote_content_hash,
+    };
+    let supplied_inputs: Vec<(String, &Path)> = plugin
+        .supplied
+        .iter()
+        .map(|(slot, path)| (format!("the supplied resource {slot:?}"), path.as_path()))
+        .collect();
+    for path in outputs.values() {
+        inputs.refuse_output_with(path, &supplied_inputs)?;
+    }
 
     let cancel = crate::termination::export_cancel();
     let mut loaded = load_plugin_with(
@@ -532,6 +576,7 @@ pub fn handle(
         parsed.settings.sample_rate,
         frame_rate,
         input.range.start().ticks(),
+        existing_output(overwrite),
         &cancel,
     )?;
     let run_result = run_processor(

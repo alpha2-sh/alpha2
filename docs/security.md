@@ -16,7 +16,7 @@ A project document names no file and no URL: sources are IDs, and request maps (
 
 ### Request paths
 
-- Every path in a request is opened on the host file system with the host process's rights: `assets`, `proxies`, `frames`, `resources`, `effectAssets`, `fonts`, `output`, each stem's and still's `output`, and `renderCache.directory`.
+- Every path in a request is opened on the host file system with the host process's rights: `assets`, `proxies`, `frames`, `resources`, `effectAssets`, `fonts`, `output`, `outputs`, each stem's and still's `output`, and `renderCache.directory`.
 - None of these fields has a root directory or allow-list. The only path-confined fields are `plugin.manifest` (`--plugin-root`, default `none`) and `plugin.supplied` (`--plugin-resource-root`, default `none`).
 - Values in `assets` or `resources` starting with `https://` are treated as remote URLs; `http://` is refused there, and every other path field refuses URLs.
 - A request can read any file the host can read by naming it as media (rendered output and `conform` reports expose existence, size, modification time, stream facts, and SHA-256 when recorded in the project) and can replace any writable regular file when `overwrite` is set.

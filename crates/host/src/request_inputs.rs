@@ -57,15 +57,43 @@ impl RequestInputs<'_> {
     /// # Errors
     /// `INVALID_REQUEST` naming the input, or `IO_ERROR` when a file's identity cannot be read.
     pub fn refuse_output(&self, output: &Path) -> Result<(), HostError> {
+        self.refuse_output_with(output, &[])
+    }
+
+    /// # Errors
+    /// `INVALID_REQUEST` naming the input, or `IO_ERROR` when a file's identity cannot be read.
+    pub fn refuse_output_with(
+        &self,
+        output: &Path,
+        extra: &[(String, &Path)],
+    ) -> Result<(), HostError> {
         if std::fs::symlink_metadata(output).is_err() {
             return Ok(());
         }
-        for (name, input) in self.named() {
+        let output_canonical = std::fs::canonicalize(output).ok();
+        for (name, input) in self
+            .named()
+            .into_iter()
+            .chain(extra.iter().map(|(label, path)| (label.clone(), *path)))
+        {
             if alpha2_os::same_file_at(output, input).map_err(HostError::io)? {
                 return Err(HostError::new(
                     "INVALID_REQUEST",
                     format!(
                         "the output {} is {name}: write it elsewhere",
+                        output.display()
+                    ),
+                ));
+            }
+            if input.is_dir()
+                && let (Some(out_path), Ok(dir_path)) =
+                    (output_canonical.as_ref(), std::fs::canonicalize(input))
+                && out_path.starts_with(&dir_path)
+            {
+                return Err(HostError::new(
+                    "INVALID_REQUEST",
+                    format!(
+                        "the output {} lies inside {name}: write it elsewhere",
                         output.display()
                     ),
                 ));
