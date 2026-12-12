@@ -4,8 +4,9 @@ import {
   EncodedVideoPacketSource,
   Mp4OutputFormat,
   Output,
-  type VideoCodec,
 } from "mediabunny";
+
+import type { AudioDecoderBinding, MediabunnyInput } from "./audio-binding.js";
 
 import {
   coded,
@@ -29,11 +30,7 @@ import {
   schemaProblem,
 } from "./extractor.js";
 import type { MadeByPlugin, Project } from "./generated/project-schema.js";
-import {
-  type AudioDecoderBinding,
-  type MediabunnyAudioDecoder,
-  type MediabunnyInput,
-} from "./mediabunny.js";
+import type { MediabunnyAudioDecoder } from "./mediabunny.js";
 import { PluginError } from "./plugin-manifest.js";
 import { type LoadedPlugin } from "./plugins.js";
 import {
@@ -118,7 +115,7 @@ export type MatteCodec = "h264" | "vp9" | "av1";
 
 /** One candidate WebCodecs configuration tried by {@link MatteVideoWriter}. */
 export interface MatteCodecCandidate {
-  readonly containerCodec: Extract<VideoCodec, "avc" | "vp9" | "av1">;
+  readonly containerCodec: "avc" | "vp9" | "av1";
   readonly codecString: string;
 }
 

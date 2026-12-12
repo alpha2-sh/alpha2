@@ -2575,6 +2575,27 @@ fn build_handle_audio_req(
 
 #[test]
 fn process_plugin_handle_cleans_up_on_plugin_failure_and_cancel() {
+    let output = std::process::Command::new(std::env::current_exe().expect("test binary"))
+        .args([
+            "--exact",
+            "tests::plugins::process_plugin_handle_cleans_up_on_plugin_failure_and_cancel_alone",
+            "--ignored",
+            "--test-threads=1",
+        ])
+        .stdin(std::process::Stdio::null())
+        .output()
+        .expect("child");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && stdout.contains("1 passed"),
+        "{stdout}{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+#[ignore = "run by process_plugin_handle_cleans_up_on_plugin_failure_and_cancel in a process of its own"]
+fn process_plugin_handle_cleans_up_on_plugin_failure_and_cancel_alone() {
     use crate::serve_io::Responder;
 
     let _gpu = gpu_test_lock();
