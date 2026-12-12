@@ -12,7 +12,7 @@ use alpha2_engine::extract::{
 };
 use alpha2_media::{
     ColorMetadata, DecodedVideoFrame, Orientation, PixelFormat, Plane, Rect, SampleAspectRatio,
-    Speaker,
+    Speaker, SpeakerLayout,
 };
 use alpha2_model::{MediaFingerprint, Project};
 use alpha2_render::CpuRenderer;
@@ -70,6 +70,25 @@ pub(crate) struct WebSessionDriver<S> {
     project_rate: u32,
     timeline_audio: Option<TimelineAudioRead>,
     finished_message: &'static str,
+}
+
+fn mono_speakers(channels: usize, speakers: Option<&str>) -> Result<SpeakerLayout, JsValue> {
+    let Some(json) = speakers else {
+        return SpeakerLayout::default_for(channels)
+            .ok_or_else(|| invalid_input("these channels have no mono mix"));
+    };
+    let names: Vec<String> = serde_json::from_str(json).map_err(refused)?;
+    let parsed = names
+        .iter()
+        .map(|name| Speaker::from_name(name))
+        .collect::<Option<Vec<_>>>()
+        .ok_or_else(|| invalid_input("unknown speaker name"))?;
+    if parsed.len() != channels {
+        return Err(invalid_input("the speakers do not match the channel count"));
+    }
+    SpeakerLayout::declared_or_default(&parsed)
+        .map(|(layout, _)| layout)
+        .ok_or_else(|| invalid_input("these channels have no mono mix"))
 }
 
 fn direction_name(direction: Direction) -> &'static str {
@@ -333,23 +352,13 @@ impl<S: StepSession> WebSessionDriver<S> {
             })
         );
         let supplied = if mono && channels > 1 {
-            let names: Vec<String> = speakers
-                .map(serde_json::from_str)
-                .transpose()
-                .map_err(refused)?
-                .unwrap_or_default();
-            let speakers = names
-                .iter()
-                .map(|name| Speaker::from_name(name))
-                .collect::<Option<Vec<_>>>()
-                .filter(|speakers| speakers.len() == channels as usize)
-                .ok_or_else(|| invalid_input("mono audio needs the source's speakers"))?;
+            let layout = mono_speakers(channels as usize, speakers)?;
             let frames = samples.len() / channels as usize;
             let planes = samples
                 .chunks(frames.max(1))
                 .map(<[f32]>::to_vec)
                 .collect::<Vec<_>>();
-            let mixed = mono_downmix(&speakers, &planes)
+            let mixed = mono_downmix(layout.speakers(), &planes)
                 .ok_or_else(|| invalid_input("these channels have no mono mix"))?;
             SuppliedAudio {
                 channels: 1,
@@ -542,7 +551,8 @@ impl WebExtractSession {
 
     /// Answers an audio need: `channels` planes of the asked frame count, channel after channel.
     /// For a mono need, several channels are mixed down by `speakers` (a JSON array of `FFmpeg`
-    /// channel names, such as `["FL","FR"]`) as the native hosts mix them.
+    /// channel names, such as `["FL","FR"]`, or absent for `FFmpeg`'s default layout) as the
+    /// native hosts mix them.
     ///
     /// # Errors
     /// `INVALID_INPUT` for a supply the session did not ask for or of the wrong length, or

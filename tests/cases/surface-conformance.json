@@ -2424,6 +2424,58 @@
         },
         "version": 1
       }
+    },
+    {
+      "assets": {
+        "a": "tests/corpus/audio-stereo-pcm.wav"
+      },
+      "extractor": {
+        "client": {
+          "id": "alpha2.test.digest",
+          "input": {
+            "block_frames": 1024,
+            "format": "f32",
+            "from": [
+              "source",
+              "timeline"
+            ],
+            "media": "audio"
+          },
+          "outputs": [
+            {
+              "channels": [
+                "hi",
+                "lo"
+              ],
+              "interpolation": "hold",
+              "kind": "scalars",
+              "name": "digest"
+            }
+          ],
+          "params_schema": {
+            "type": "object"
+          },
+          "version": 1
+        }
+      },
+      "name": "digest-source-audio-stereo-pcm",
+      "project": "speech",
+      "request": {
+        "extractor": "alpha2.test.digest",
+        "input": {
+          "from": "source",
+          "range": {
+            "end": 12000,
+            "start": 0
+          },
+          "source_id": "a"
+        },
+        "outputs": {
+          "digest": "blocks"
+        },
+        "version": 1
+      },
+      "sha256": "cd991be6b54f0339b2bcba8d51115f408c0c499e4c9cdb3f752ed4c4e9821002"
     }
   ],
   "projects": {
