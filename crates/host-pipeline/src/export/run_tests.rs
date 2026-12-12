@@ -1311,15 +1311,32 @@ impl EncoderTargets for Targets {
     }
 }
 
-fn gpu_renderer() -> Option<(alpha2_gpu::GpuContext, Renderer)> {
+type GpuTurn = alpha2_gpu::validation_log::TestTurn<std::sync::MutexGuard<'static, ()>>;
+
+static GPU_TEST_LOCK: std::sync::LazyLock<std::sync::Mutex<()>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(()));
+static SHARED_GPU: std::sync::OnceLock<Result<alpha2_gpu::GpuContext, String>> =
+    std::sync::OnceLock::new();
+
+fn gpu_renderer() -> Option<(GpuTurn, (alpha2_gpu::GpuContext, Renderer))> {
+    let turn = GpuTurn::new(
+        GPU_TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner),
+    );
     let gpu = alpha2_test_support::available!(
         alpha2_test_support::Capability::GpuRenderer,
-        pollster::block_on(alpha2_gpu::GpuContext::request_product())
-            .map_err(|error| format!("no GPU device: {error}"))
+        SHARED_GPU
+            .get_or_init(|| {
+                alpha2_gpu::validation_log::install_unless_off();
+                pollster::block_on(alpha2_gpu::GpuContext::request_product())
+                    .map_err(|error| format!("no GPU device: {error}"))
+            })
+            .clone()
     )?;
     let mut renderer = Renderer::new(gpu.clone());
     renderer.register_builtins().expect("built-in effects");
-    Some((gpu, renderer))
+    Some((turn, (gpu, renderer)))
 }
 
 struct Lending {
@@ -1443,7 +1460,7 @@ fn export_lending(
 
 #[test]
 fn frames_drawn_into_lent_buffers_match_the_readback_path() {
-    let Some(gpu) = gpu_renderer() else {
+    let Some((_turn, gpu)) = gpu_renderer() else {
         return;
     };
     let read = export_lending(&gpu, 8, false, None, None, &mut |_| false);
@@ -1464,7 +1481,7 @@ fn frames_drawn_into_lent_buffers_match_the_readback_path() {
 
 #[test]
 fn a_refused_buffer_turns_lending_off_and_its_frame_is_read_back() {
-    let Some(gpu) = gpu_renderer() else {
+    let Some((_turn, gpu)) = gpu_renderer() else {
         return;
     };
     let read = export_lending(&gpu, 8, false, None, None, &mut |_| false);
@@ -1483,7 +1500,7 @@ fn a_refused_buffer_turns_lending_off_and_its_frame_is_read_back() {
 
 #[test]
 fn a_waiting_turn_keeps_its_buffer_and_a_cancel_gives_it_back() {
-    let Some(gpu) = gpu_renderer() else {
+    let Some((_turn, gpu)) = gpu_renderer() else {
         return;
     };
     let waited = export_lending(&gpu, 6, true, None, Some(3), &mut |_| false);
