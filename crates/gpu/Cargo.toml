@@ -29,7 +29,7 @@ log = { version = "0.4.34", optional = true }
 
 # Must match the version wgpu-hal uses so its raw device casts to the debug info queue.
 [target.'cfg(windows)'.dependencies]
-windows = { version = "0.62", features = ["Win32_Graphics_Direct3D12"], optional = true }
+windows = { version = "0.101", features = ["Win32_Graphics_Direct3D12"], optional = true }
 
 [dev-dependencies]
 alpha2-test-support.workspace = true
@@ -42,7 +42,7 @@ serde_json.workspace = true
 ash = "0.38"
 
 [target.'cfg(windows)'.dev-dependencies]
-windows = { version = "0.62", features = [
+windows = { version = "0.101", features = [
   "Win32_Graphics_Direct3D12",
   "Win32_Graphics_Dxgi_Common",
 ] }

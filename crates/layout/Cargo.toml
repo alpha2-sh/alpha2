@@ -27,7 +27,7 @@ alpha2-time.workspace = true
 libm = "0.2.16"
 serde_json.workspace = true
 # Pinned exactly: minor versions break the API and a patch can move pixels.
-taffy = { version = "=0.15.0", default-features = false, features = ["std", "taffy_tree", "flexbox", "grid"] }
+taffy = { version = "=0.16.1", default-features = false, features = ["std", "taffy_tree", "flexbox", "grid"] }
 
 [lints]
 workspace = true

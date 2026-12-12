@@ -27,7 +27,7 @@ alpha2-media.workspace = true
 alpha2-extensions = { workspace = true, default-features = false, optional = true }
 alpha2-model = { workspace = true, optional = true }
 alpha2-time = { workspace = true, optional = true }
-base64 = { version = "0.22.1", optional = true }
+base64 = { version = "0.23.1", optional = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 

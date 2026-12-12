@@ -21,7 +21,7 @@ include = [
 ]
 
 [build-dependencies]
-wesl = "=0.1.2"
+wesl = "=0.6.0"
 
 [lints]
 workspace = true

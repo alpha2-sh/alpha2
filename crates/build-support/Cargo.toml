@@ -20,7 +20,7 @@ include = [
 
 [dependencies]
 # Same version as `rusty_ffmpeg` uses.
-bindgen = "0.71"
+bindgen = "0.73"
 cc = "1.4.7"
 
 [dev-dependencies]

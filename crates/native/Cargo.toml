@@ -49,7 +49,7 @@ alpha2-native-gpu = { workspace = true, features = ["hwdevice"], optional = true
 wgpu = { workspace = true, optional = true }
 rsmpeg = { version = "0.18.0", features = ["link_system_ffmpeg"] }
 png.workspace = true
-libloading = "0.8.9"
+libloading = "0.9.1"
 sha2 = "0.11"
 
 [dev-dependencies]
