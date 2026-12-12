@@ -560,7 +560,11 @@ fn failures_traps_and_limits_are_typed() {
         failure_code(&json!({ "panic_at": 1 }), &native_allowed()).0,
         Some(codes::TRAPPED)
     );
-    let (code, message) = failure_code(&json!({ "hog_at": 1 }), &small);
+    let memory_small = Policy {
+        memory_bytes: 64 << 20,
+        ..Policy::default()
+    };
+    let (code, message) = failure_code(&json!({ "hog_at": 1 }), &memory_small);
     assert_eq!(code, Some(codes::LIMIT), "{message}");
     assert!(message.contains("memory"), "{message}");
     let (code, message) = failure_code(&json!({ "spin_at": 1 }), &small);

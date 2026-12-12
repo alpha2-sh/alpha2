@@ -659,8 +659,9 @@ mod tests {
         WORK_LIMIT.with(|limit| limit.set(LIMIT));
         let cancel = CancelToken::default();
         let mut budget = WorkBudget::new();
+        let waited = std::time::Instant::now();
         std::thread::sleep(LIMIT * 2);
-        report_input_wait(LIMIT * 2);
+        report_input_wait(waited.elapsed());
         assert!(budget.step(&cancel).is_ok(), "a wait for input is not work");
         std::thread::sleep(LIMIT * 2);
         assert!(
