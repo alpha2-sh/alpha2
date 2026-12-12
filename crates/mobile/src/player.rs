@@ -276,11 +276,19 @@ fn coalesce(commands: Vec<Command>) -> Vec<Command> {
 struct TestSurface {
     dropped: Arc<AtomicBool>,
     delay_before_drop: Duration,
+    release: Option<Arc<(Mutex<bool>, Condvar)>>,
 }
 
 #[cfg(test)]
 impl Drop for TestSurface {
     fn drop(&mut self) {
+        if let Some(gate) = &self.release {
+            let (lock, cvar) = &**gate;
+            let mut released = lock.lock().expect("release gate");
+            while !*released {
+                released = cvar.wait(released).expect("release gate");
+            }
+        }
         if !self.delay_before_drop.is_zero() {
             std::thread::sleep(self.delay_before_drop);
         }
@@ -2455,7 +2463,9 @@ mod tests {
             }
         }
 
-        let (player, dropped) = player_with_surface(Duration::from_millis(120));
+        let release = Arc::new((Mutex::new(false), Condvar::new()));
+        let (player, dropped) =
+            player_with_gated_surface(Duration::ZERO, Some(Arc::clone(&release)));
         let (tx, rx) = mpsc::channel();
         player.set_listener(Some(Arc::new(Capture(tx))));
         player.detach_window_within(Duration::from_millis(20));
@@ -2475,17 +2485,30 @@ mod tests {
             ),
             "expected Failed event for detach timeout: {event:?}"
         );
+        {
+            let (lock, cvar) = &*release;
+            *lock.lock().expect("release gate") = true;
+            cvar.notify_all();
+        }
         player.end();
         assert!(dropped.load(Ordering::Acquire));
     }
 
     fn player_with_surface(delay_before_drop: Duration) -> (Arc<Player>, Arc<AtomicBool>) {
+        player_with_gated_surface(delay_before_drop, None)
+    }
+
+    fn player_with_gated_surface(
+        delay_before_drop: Duration,
+        release: Option<Arc<(Mutex<bool>, Condvar)>>,
+    ) -> (Arc<Player>, Arc<AtomicBool>) {
         let engine = Alpha2::new(crate::EngineConfig::default());
         let dropped = Arc::new(AtomicBool::new(false));
         let shared = Arc::new(Shared::default());
         *shared.test_surface.lock().expect("test surface") = Some(TestSurface {
             dropped: Arc::clone(&dropped),
             delay_before_drop,
+            release,
         });
         let player = Player::spawn(
             engine,
