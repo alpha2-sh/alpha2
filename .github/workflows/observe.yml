@@ -2,7 +2,7 @@ name: observe
 
 on:
   push:
-    branches: [main, "prerelease-v*"]
+    branches: [main, "release/v*"]
   workflow_dispatch:
     inputs:
       jobs:
