@@ -834,6 +834,9 @@ pub(crate) fn load_plugin_with<T>(
         operator,
     )
     .with_cancel(cancel.clone());
+    let _loading = matches!(policy.isolation, plugins::Isolation::Child(_))
+        .then(crate::heartbeat::request_idle)
+        .flatten();
     loader(
         plugins::LoadRequest {
             manifest: &manifest,

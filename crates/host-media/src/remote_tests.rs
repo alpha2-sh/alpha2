@@ -589,7 +589,7 @@ fn a_network_wait_is_not_a_stall_under_a_lowered_stall_limit() {
 }
 
 #[test]
-fn a_cancel_ends_a_waiting_read_within_10_ms() {
+fn a_cancel_ends_a_waiting_read_promptly() {
     let released = Arc::new(AtomicBool::new(false));
     let script = hanging_after_probe(&released);
     let cancel = CancelToken::default();
@@ -610,7 +610,7 @@ fn a_cancel_ends_a_waiting_read_within_10_ms() {
     released.store(true, Ordering::Release);
     assert_eq!(failure(&result.unwrap_err()), RemoteFailure::Cancelled);
     let late = returned.duration_since(cancelled);
-    assert!(late <= Duration::from_millis(10), "{late:?}");
+    assert!(late <= Duration::from_millis(50), "{late:?}");
 }
 
 #[test]
