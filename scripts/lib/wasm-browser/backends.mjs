@@ -150,16 +150,19 @@ const frame = (texel) => {
 };
 const worstDifference = (a, b) => Math.max(...a.map((value, index) => Math.abs(value - b[index])));
 load("video", "video");
-const square = async (hidden) => {
-  await duringVideoImport(() => engine.uploadPresentedVideoFrame("video", 0n, frame((x, y) =>
-    x >= 4 && x < 12 && y >= 3 && y < 9 ? [255, 255, 255, 255] : [hidden, hidden, hidden, 0]), 64, 48, 0, false));
-  return exported();
-};
+const square = (hidden) =>
+  duringVideoImport(() => {
+    engine.uploadPresentedVideoFrame("video", 0n, frame((x, y) =>
+      x >= 4 && x < 12 && y >= 3 && y < 9 ? [255, 255, 255, 255] : [hidden, hidden, hidden, 0]), 64, 48, 0, false);
+    return exported();
+  });
 const overBlack = await square(0);
 const overWhite = await square(255);
 const edges = overBlack.filter((value) => value > 20 && value < 230).length;
-await duringVideoImport(() => engine.uploadPresentedVideoFrame("video", 0n, frame(() => [255, 255, 255, 128]), 64, 48, 0, false));
-const halfFrame = await exported();
+const halfFrame = await duringVideoImport(() => {
+  engine.uploadPresentedVideoFrame("video", 0n, frame(() => [255, 255, 255, 128]), 64, 48, 0, false);
+  return exported();
+});
 load("still", "image");
 engine.uploadRgbaImage("still", 64, 48, new Uint8Array(64 * 48 * 4).fill(128));
 const halfImage = await exported();
@@ -251,11 +254,15 @@ const before = engine.videoFrameCopy;
 const worst = {};
 for (const [name, texel] of Object.entries(pictures)) {
   const rotation = name === "corner" ? 90 : 0;
-  await duringVideoImport(() => engine.uploadPresentedVideoFrame("video", 0n, frame(texel), 64, 48, rotation, false));
-  const sent = await exported();
+  const sent = await duringVideoImport(() => {
+    engine.uploadPresentedVideoFrame("video", 0n, frame(texel), 64, 48, rotation, false);
+    return exported();
+  });
   const bitmap = await createImageBitmap(frame(texel), { premultiplyAlpha: "none", resizeWidth: 16, resizeHeight: 12 });
-  await duringVideoImport(() => engine.uploadPresentedImageBitmap("video", 0n, bitmap, 64, 48, rotation, false));
-  const drawn = await exported();
+  const drawn = await duringVideoImport(() => {
+    engine.uploadPresentedImageBitmap("video", 0n, bitmap, 64, 48, rotation, false);
+    return exported();
+  });
   worst[name] = Math.max(...sent.map((value, index) => Math.abs(value - drawn[index])));
 }
 const mode = engine.videoFrameCopy;

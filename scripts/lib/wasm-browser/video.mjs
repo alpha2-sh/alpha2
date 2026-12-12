@@ -100,9 +100,8 @@ project.settings.width = 64;
 project.settings.height = 64;
 engine.loadProject(JSON.stringify(project));
 const pixels = new Uint8Array(128 * 64 * 4).fill(255);
-const upload = () => duringVideoImport(() => engine.uploadVideoFrame("video-source", 0n,
-  new VideoFrame(pixels, { format: "RGBA", codedWidth: 128, codedHeight: 64, timestamp: 0 })));
-await upload();
+const upload = () => engine.uploadVideoFrame("video-source", 0n,
+  new VideoFrame(pixels, { format: "RGBA", codedWidth: 128, codedHeight: 64, timestamp: 0 }));
 engine.uploadRgbaImage("still-extra", 128, 64, pixels);
 engine.uploadAudioBlock("audio-extra", 0n, 48000, 2, new Float32Array(2048));
 const exported = async () => {
@@ -111,7 +110,10 @@ const exported = async () => {
   engine.endExport();
   return result;
 };
-const original = await exported();
+const original = await duringVideoImport(() => {
+  upload();
+  return exported();
+});
 project.name = "same-size edit";
 engine.loadProject(JSON.stringify(project));
 const sameSize = await exported();
@@ -119,8 +121,10 @@ project.settings.width = 128;
 engine.loadProject(JSON.stringify(project));
 const retained = engine.uploadedFrameCount;
 const needsUpload = await exported();
-await upload();
-const resized = await exported();
+const resized = await duringVideoImport(() => {
+  upload();
+  return exported();
+});
 const luma = resized.kind === "rendered"
   ? Array.from({ length: 64 }, (_, row) => Array.from(resized.pixels.subarray(
       resized.layout[0].offset + row * resized.layout[0].stride,
@@ -249,14 +253,15 @@ const measure = async (upload) => {
   const engine = await WebEffectRegistry.createForHtmlCanvas(canvas);
   engine.loadProject(project);
   if (engine.deviceLost) throw Object.assign(new Error("the device was lost before the upload"), { beforeImport: true });
-  await duringVideoImport(() => upload(engine, frame.clone()));
-  const ticket = engine.beginExportAt(0n, "h264");
-  let rendered;
-  try {
-    rendered = ticket.kind === "rendered" ? await ticket.readback : ticket;
-  } catch (error) {
-    throw new Error(String(error?.message ?? error) + " gpu=" + JSON.stringify(JSON.parse(engine.diagnostics()).gpu));
-  }
+  const rendered = await duringVideoImport(async () => {
+    await upload(engine, frame.clone());
+    const ticket = engine.beginExportAt(0n, "h264");
+    try {
+      return ticket.kind === "rendered" ? await ticket.readback : ticket;
+    } catch (error) {
+      throw new Error(String(error?.message ?? error) + " gpu=" + JSON.stringify(JSON.parse(engine.diagnostics()).gpu));
+    }
+  });
   if (rendered.kind !== "rendered") throw new Error("the frame did not render: " + JSON.stringify(rendered));
   const exportedFrame = new VideoFrame(rendered.pixels, {
     format: "I420", codedWidth: width, codedHeight: height, timestamp: 0, layout: rendered.layout,
@@ -363,9 +368,11 @@ const exported = async (upload) => {
   document.body.append(canvas);
   const engine = await WebEffectRegistry.createForHtmlCanvas(canvas);
   engine.loadProject(project);
-  await duringVideoImport(() => upload(engine));
-  const ticket = engine.beginExportAt(0n, "h264");
-  const rendered = ticket.kind === "rendered" ? await ticket.readback : ticket;
+  const rendered = await duringVideoImport(async () => {
+    await upload(engine);
+    const ticket = engine.beginExportAt(0n, "h264");
+    return ticket.kind === "rendered" ? await ticket.readback : ticket;
+  });
   if (rendered.kind !== "rendered") throw new Error("the frame did not render: " + rendered.kind);
   const out = [];
   for (const plane of rendered.layout.slice(1))
@@ -432,17 +439,19 @@ const copied = cpu
       timestamp: 0, layout: planes, colorSpace: frame.colorSpace.toJSON(),
     })
   : frame;
-await duringVideoImport(() => device.queue.copyExternalImageToTexture(
-  { source: copied, flipY: false },
-  { texture, colorSpace: "srgb", premultipliedAlpha: false },
-  [width, height],
-));
 const row = Math.ceil((width * 4) / 256) * 256;
 const buffer = device.createBuffer({ size: row * height, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
-const encoder = device.createCommandEncoder();
-encoder.copyTextureToBuffer({ texture }, { buffer, bytesPerRow: row }, [width, height]);
-device.queue.submit([encoder.finish()]);
-await buffer.mapAsync(GPUMapMode.READ);
+await duringVideoImport(async () => {
+  device.queue.copyExternalImageToTexture(
+    { source: copied, flipY: false },
+    { texture, colorSpace: "srgb", premultipliedAlpha: false },
+    [width, height],
+  );
+  const encoder = device.createCommandEncoder();
+  encoder.copyTextureToBuffer({ texture }, { buffer, bytesPerRow: row }, [width, height]);
+  device.queue.submit([encoder.finish()]);
+  await buffer.mapAsync(GPUMapMode.READ);
+});
 const rgba = new Uint8Array(buffer.getMappedRange());
 const matrix = ([y, u, v]) => {
   const Y = (y - 16) / 219, Cb = (u - 128) / 224, Cr = (v - 128) / 224;
