@@ -1,5 +1,5 @@
 [build-system]
-requires = ["maturin>=1.9,<2"]
+requires = ["maturin>=1.16.0,<2"]
 build-backend = "maturin"
 
 [project]
@@ -14,7 +14,7 @@ requires-python = ">=3.11.4"
 dependencies = [
   "alpha2-host==0.11.0; (sys_platform == 'linux' and platform_machine == 'x86_64') or (sys_platform == 'linux' and platform_machine == 'aarch64') or (sys_platform == 'darwin' and platform_machine == 'arm64') or (sys_platform == 'win32' and platform_machine == 'AMD64')",
   "truststore>=0.10; sys_platform == 'darwin' or sys_platform == 'win32'",
-  "certifi>=2024.2.2; sys_platform == 'linux'",
+  "certifi>=2026.11.20; sys_platform == 'linux'",
 ]
 dynamic = ["version"]
 keywords = ["video", "rendering", "video-editing", "timeline", "gpu"]
@@ -34,13 +34,13 @@ Issues = "https://github.com/alpha2-sh/alpha2/issues"
 # CI installs the package with --no-deps, so its trust dependencies are listed here, both on every
 # platform so mypy can check each branch.
 dev = [
-  "maturin==1.15.0",
-  "mypy==2.4.0",
-  "pytest==9.1.1",
+  "maturin==1.16.0",
+  "mypy==2.4.1",
+  "pytest==9.2.0",
   "pytest-timeout==2.4.0",
-  "ruff==0.17.2",
+  "ruff==0.17.6",
   "truststore==0.10.5",
-  "certifi==2026.10.23",
+  "certifi==2026.11.20",
 ]
 
 [tool.maturin]
