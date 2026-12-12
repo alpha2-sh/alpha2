@@ -70,13 +70,13 @@
   },
   "devDependencies": {
     "alpha2": "0.11.0",
-    "react": "19.3.0",
-    "react-dom": "19.3.0",
-    "@types/react": "19.3.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "@types/react": "19.3.3",
     "@types/react-dom": "19.3.0"
   },
   "dependencies": {
-    "mediabunny": "1.56.2"
+    "mediabunny": "1.66.5"
   },
   "peerDependenciesMeta": {
     "react": {

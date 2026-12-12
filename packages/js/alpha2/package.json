@@ -251,6 +251,6 @@
     "THIRD_PARTY_NOTICES.md"
   ],
   "optionalDependencies": {
-    "mediabunny": "1.56.2"
+    "mediabunny": "1.66.5"
   }
 }
