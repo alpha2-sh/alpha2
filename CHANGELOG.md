@@ -363,7 +363,7 @@ All notable changes to this project are documented in this file.
   ESLint run without `dist/`, and widened `@alpha2-sh/editor` `peerDependencies.react` to `>=18`.
 - Unified workspace `clippy.toml` generation via `scripts/generate-clippy-configs.mjs` (adding
   `crates/text/clippy.toml`), added macOS PR `alpha2-apple-media` and `alpha2-mobile` tests,
-  complete WASM clippy coverage, non-blocking PR advisory checks and Dependabot configuration,
+  complete WASM clippy coverage and non-blocking PR advisory checks,
   expanded Valgrind (`alpha2-os`, `alpha2-native-gpu --lib`) and Miri (`alpha2-plugin-abi`,
   `alpha2-plugin-sdk`, plugin fixtures) suites, upgraded fuzz targets (`OggS` audio prefix,
   `compose_template`, `audio_worklet`), added `fuzz/deny.toml`, and aligned workspace lockfiles.
