@@ -255,8 +255,8 @@ class BundledProcessorTest {
                 assertEquals("video", track.getString("kind"))
                 assertEquals("h264", track.getString("codec"))
                 val video = track.getJSONObject("video")
-                assertEquals(width, video.getInt("width"))
-                assertEquals(height, video.getInt("height"))
+                assertEquals(width, video.getInt("codedWidth"))
+                assertEquals(height, video.getInt("codedHeight"))
             }
         }
     }

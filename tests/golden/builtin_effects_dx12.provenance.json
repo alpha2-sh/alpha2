@@ -1,317 +1,744 @@
 {
   "tiles": {
     "alpha2.effect.alpha-adjust": {
-      "unrecorded": true
+      "adapter": "Microsoft Basic Render Driver",
+      "backend": "Dx12",
+      "driver": "10.0.26100.10248",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
+      "shaderCompiler": "DXC dxcompiler.dll",
+      "stale": false
     },
     "alpha2.effect.black-and-white": {
-      "unrecorded": true
+      "adapter": "Microsoft Basic Render Driver",
+      "backend": "Dx12",
+      "driver": "10.0.26100.10248",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
+      "shaderCompiler": "DXC dxcompiler.dll",
+      "stale": false
     },
     "alpha2.effect.bulge": {
-      "unrecorded": true
+      "adapter": "Microsoft Basic Render Driver",
+      "backend": "Dx12",
+      "driver": "10.0.26100.10248",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
+      "shaderCompiler": "DXC dxcompiler.dll",
+      "stale": false
     },
     "alpha2.effect.channel-mixer": {
-      "unrecorded": true
+      "adapter": "Microsoft Basic Render Driver",
+      "backend": "Dx12",
+      "driver": "10.0.26100.10248",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
+      "shaderCompiler": "DXC dxcompiler.dll",
+      "stale": false
     },
     "alpha2.effect.chroma-key": {
-      "unrecorded": true
+      "adapter": "Microsoft Basic Render Driver",
+      "backend": "Dx12",
+      "driver": "10.0.26100.10248",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
+      "shaderCompiler": "DXC dxcompiler.dll",
+      "stale": false
     },
     "alpha2.effect.color-controls": {
-      "unrecorded": true
+      "adapter": "Microsoft Basic Render Driver",
+      "backend": "Dx12",
+      "driver": "10.0.26100.10248",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
+      "shaderCompiler": "DXC dxcompiler.dll",
+      "stale": false
     },
     "alpha2.effect.color-isolate": {
-      "unrecorded": true
+      "adapter": "Microsoft Basic Render Driver",
+      "backend": "Dx12",
+      "driver": "10.0.26100.10248",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
+      "shaderCompiler": "DXC dxcompiler.dll",
+      "stale": false
     },
     "alpha2.effect.corner-pin": {
-      "unrecorded": true
+      "adapter": "Microsoft Basic Render Driver",
+      "backend": "Dx12",
+      "driver": "10.0.26100.10248",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
+      "shaderCompiler": "DXC dxcompiler.dll",
+      "stale": false
     },
     "alpha2.effect.crop": {
-      "unrecorded": true
+      "adapter": "Microsoft Basic Render Driver",
+      "backend": "Dx12",
+      "driver": "10.0.26100.10248",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
+      "shaderCompiler": "DXC dxcompiler.dll",
+      "stale": false
     },
     "alpha2.effect.crt": {
-      "unrecorded": true
+      "adapter": "Microsoft Basic Render Driver",
+      "backend": "Dx12",
+      "driver": "10.0.26100.10248",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
+      "shaderCompiler": "DXC dxcompiler.dll",
+      "stale": false
     },
     "alpha2.effect.directional-blur": {
-      "unrecorded": true
+      "adapter": "Microsoft Basic Render Driver",
+      "backend": "Dx12",
+      "driver": "10.0.26100.10248",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
+      "shaderCompiler": "DXC dxcompiler.dll",
+      "stale": false
     },
     "alpha2.effect.displacement-map": {
-      "unrecorded": true
+      "adapter": "Microsoft Basic Render Driver",
+      "backend": "Dx12",
+      "driver": "10.0.26100.10248",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
+      "shaderCompiler": "DXC dxcompiler.dll",
+      "stale": false
     },
     "alpha2.effect.drop-shadow": {
-      "unrecorded": true
+      "adapter": "Microsoft Basic Render Driver",
+      "backend": "Dx12",
+      "driver": "10.0.26100.10248",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
+      "shaderCompiler": "DXC dxcompiler.dll",
+      "stale": false
     },
     "alpha2.effect.duotone": {
-      "unrecorded": true
+      "adapter": "Microsoft Basic Render Driver",
+      "backend": "Dx12",
+      "driver": "10.0.26100.10248",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
+      "shaderCompiler": "DXC dxcompiler.dll",
+      "stale": false
     },
     "alpha2.effect.edge-detect": {
-      "unrecorded": true
+      "adapter": "Microsoft Basic Render Driver",
+      "backend": "Dx12",
+      "driver": "10.0.26100.10248",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
+      "shaderCompiler": "DXC dxcompiler.dll",
+      "stale": false
     },
     "alpha2.effect.emboss": {
-      "unrecorded": true
+      "adapter": "Microsoft Basic Render Driver",
+      "backend": "Dx12",
+      "driver": "10.0.26100.10248",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
+      "shaderCompiler": "DXC dxcompiler.dll",
+      "stale": false
     },
     "alpha2.effect.fill": {
-      "unrecorded": true
+      "adapter": "Microsoft Basic Render Driver",
+      "backend": "Dx12",
+      "driver": "10.0.26100.10248",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
+      "shaderCompiler": "DXC dxcompiler.dll",
+      "stale": false
     },
     "alpha2.effect.film-grain": {
-      "unrecorded": true
+      "adapter": "Microsoft Basic Render Driver",
+      "backend": "Dx12",
+      "driver": "10.0.26100.10248",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
+      "shaderCompiler": "DXC dxcompiler.dll",
+      "stale": false
     },
     "alpha2.effect.film-grain colored response": {
-      "adapter": "",
-      "backend": "",
-      "driver": "",
-      "intermediate": "",
-      "profile": "",
-      "renderer": "",
-      "shaderCompiler": "",
-      "stale": true
+      "adapter": "Microsoft Basic Render Driver",
+      "backend": "Dx12",
+      "driver": "10.0.26100.10248",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
+      "shaderCompiler": "DXC dxcompiler.dll",
+      "stale": false
     },
     "alpha2.effect.fracture": {
-      "adapter": "NVIDIA GeForce RTX 4090",
-      "backend": "Vulkan",
-      "driver": "NVIDIA 580.105.08",
+      "adapter": "Microsoft Basic Render Driver",
+      "backend": "Dx12",
+      "driver": "10.0.26100.10248",
       "intermediate": "Rgba16Float",
       "profile": "debug",
       "renderer": "gpu",
-      "shaderCompiler": "",
-      "stale": true
+      "shaderCompiler": "DXC dxcompiler.dll",
+      "stale": false
     },
     "alpha2.effect.gaussian-blur": {
-      "unrecorded": true
+      "adapter": "Microsoft Basic Render Driver",
+      "backend": "Dx12",
+      "driver": "10.0.26100.10248",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
+      "shaderCompiler": "DXC dxcompiler.dll",
+      "stale": false
     },
     "alpha2.effect.glint": {
-      "adapter": "",
-      "backend": "",
-      "driver": "",
-      "intermediate": "",
-      "profile": "",
-      "renderer": "",
-      "shaderCompiler": "",
-      "stale": true
+      "adapter": "Microsoft Basic Render Driver",
+      "backend": "Dx12",
+      "driver": "10.0.26100.10248",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
+      "shaderCompiler": "DXC dxcompiler.dll",
+      "stale": false
     },
     "alpha2.effect.glitch": {
-      "unrecorded": true
+      "adapter": "Microsoft Basic Render Driver",
+      "backend": "Dx12",
+      "driver": "10.0.26100.10248",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
+      "shaderCompiler": "DXC dxcompiler.dll",
+      "stale": false
     },
     "alpha2.effect.glow": {
-      "unrecorded": true
+      "adapter": "Microsoft Basic Render Driver",
+      "backend": "Dx12",
+      "driver": "10.0.26100.10248",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
+      "shaderCompiler": "DXC dxcompiler.dll",
+      "stale": false
     },
     "alpha2.effect.glow knee color": {
-      "adapter": "",
-      "backend": "",
-      "driver": "",
-      "intermediate": "",
-      "profile": "",
-      "renderer": "",
-      "shaderCompiler": "",
-      "stale": true
+      "adapter": "Microsoft Basic Render Driver",
+      "backend": "Dx12",
+      "driver": "10.0.26100.10248",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
+      "shaderCompiler": "DXC dxcompiler.dll",
+      "stale": false
     },
     "alpha2.effect.gradient-map": {
-      "unrecorded": true
+      "adapter": "Microsoft Basic Render Driver",
+      "backend": "Dx12",
+      "driver": "10.0.26100.10248",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
+      "shaderCompiler": "DXC dxcompiler.dll",
+      "stale": false
     },
     "alpha2.effect.halftone": {
-      "unrecorded": true
+      "adapter": "Microsoft Basic Render Driver",
+      "backend": "Dx12",
+      "driver": "10.0.26100.10248",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
+      "shaderCompiler": "DXC dxcompiler.dll",
+      "stale": false
     },
     "alpha2.effect.halftone ink paper": {
-      "adapter": "",
-      "backend": "",
-      "driver": "",
-      "intermediate": "",
-      "profile": "",
-      "renderer": "",
-      "shaderCompiler": "",
-      "stale": true
+      "adapter": "Microsoft Basic Render Driver",
+      "backend": "Dx12",
+      "driver": "10.0.26100.10248",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
+      "shaderCompiler": "DXC dxcompiler.dll",
+      "stale": false
     },
     "alpha2.effect.hue-saturation": {
-      "unrecorded": true
+      "adapter": "Microsoft Basic Render Driver",
+      "backend": "Dx12",
+      "driver": "10.0.26100.10248",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
+      "shaderCompiler": "DXC dxcompiler.dll",
+      "stale": false
     },
     "alpha2.effect.invert": {
-      "unrecorded": true
+      "adapter": "Microsoft Basic Render Driver",
+      "backend": "Dx12",
+      "driver": "10.0.26100.10248",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
+      "shaderCompiler": "DXC dxcompiler.dll",
+      "stale": false
     },
     "alpha2.effect.kaleidoscope": {
-      "unrecorded": true
+      "adapter": "Microsoft Basic Render Driver",
+      "backend": "Dx12",
+      "driver": "10.0.26100.10248",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
+      "shaderCompiler": "DXC dxcompiler.dll",
+      "stale": false
     },
     "alpha2.effect.lens-blur": {
-      "unrecorded": true
+      "adapter": "Microsoft Basic Render Driver",
+      "backend": "Dx12",
+      "driver": "10.0.26100.10248",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
+      "shaderCompiler": "DXC dxcompiler.dll",
+      "stale": false
     },
     "alpha2.effect.lens-distortion": {
-      "unrecorded": true
+      "adapter": "Microsoft Basic Render Driver",
+      "backend": "Dx12",
+      "driver": "10.0.26100.10248",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
+      "shaderCompiler": "DXC dxcompiler.dll",
+      "stale": false
     },
     "alpha2.effect.lens-flare": {
-      "adapter": "NVIDIA GeForce RTX 4090",
-      "backend": "Vulkan",
-      "driver": "NVIDIA 580.105.08",
+      "adapter": "Microsoft Basic Render Driver",
+      "backend": "Dx12",
+      "driver": "10.0.26100.10248",
       "intermediate": "Rgba16Float",
       "profile": "debug",
       "renderer": "gpu",
-      "shaderCompiler": "",
-      "stale": true
+      "shaderCompiler": "DXC dxcompiler.dll",
+      "stale": false
     },
     "alpha2.effect.letterbox": {
-      "unrecorded": true
-    },
-    "alpha2.effect.levels": {
-      "unrecorded": true
-    },
-    "alpha2.effect.lift-gamma-gain": {
-      "unrecorded": true
-    },
-    "alpha2.effect.light-leak": {
-      "unrecorded": true
-    },
-    "alpha2.effect.light-sweep": {
-      "adapter": "NVIDIA GeForce RTX 4090",
-      "backend": "Vulkan",
-      "driver": "NVIDIA 580.105.08",
+      "adapter": "Microsoft Basic Render Driver",
+      "backend": "Dx12",
+      "driver": "10.0.26100.10248",
       "intermediate": "Rgba16Float",
       "profile": "debug",
       "renderer": "gpu",
-      "shaderCompiler": "",
-      "stale": true
+      "shaderCompiler": "DXC dxcompiler.dll",
+      "stale": false
+    },
+    "alpha2.effect.levels": {
+      "adapter": "Microsoft Basic Render Driver",
+      "backend": "Dx12",
+      "driver": "10.0.26100.10248",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
+      "shaderCompiler": "DXC dxcompiler.dll",
+      "stale": false
+    },
+    "alpha2.effect.lift-gamma-gain": {
+      "adapter": "Microsoft Basic Render Driver",
+      "backend": "Dx12",
+      "driver": "10.0.26100.10248",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
+      "shaderCompiler": "DXC dxcompiler.dll",
+      "stale": false
+    },
+    "alpha2.effect.light-leak": {
+      "adapter": "Microsoft Basic Render Driver",
+      "backend": "Dx12",
+      "driver": "10.0.26100.10248",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
+      "shaderCompiler": "DXC dxcompiler.dll",
+      "stale": false
+    },
+    "alpha2.effect.light-sweep": {
+      "adapter": "Microsoft Basic Render Driver",
+      "backend": "Dx12",
+      "driver": "10.0.26100.10248",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
+      "shaderCompiler": "DXC dxcompiler.dll",
+      "stale": false
     },
     "alpha2.effect.luma-key": {
-      "unrecorded": true
+      "adapter": "Microsoft Basic Render Driver",
+      "backend": "Dx12",
+      "driver": "10.0.26100.10248",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
+      "shaderCompiler": "DXC dxcompiler.dll",
+      "stale": false
     },
     "alpha2.effect.matte-choker": {
-      "unrecorded": true
+      "adapter": "Microsoft Basic Render Driver",
+      "backend": "Dx12",
+      "driver": "10.0.26100.10248",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
+      "shaderCompiler": "DXC dxcompiler.dll",
+      "stale": false
     },
     "alpha2.effect.mirror": {
-      "unrecorded": true
+      "adapter": "Microsoft Basic Render Driver",
+      "backend": "Dx12",
+      "driver": "10.0.26100.10248",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
+      "shaderCompiler": "DXC dxcompiler.dll",
+      "stale": false
     },
     "alpha2.effect.offset": {
-      "unrecorded": true
+      "adapter": "Microsoft Basic Render Driver",
+      "backend": "Dx12",
+      "driver": "10.0.26100.10248",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
+      "shaderCompiler": "DXC dxcompiler.dll",
+      "stale": false
     },
     "alpha2.effect.oil-paint": {
-      "unrecorded": true
+      "adapter": "Microsoft Basic Render Driver",
+      "backend": "Dx12",
+      "driver": "10.0.26100.10248",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
+      "shaderCompiler": "DXC dxcompiler.dll",
+      "stale": false
     },
     "alpha2.effect.outline": {
-      "unrecorded": true
+      "adapter": "Microsoft Basic Render Driver",
+      "backend": "Dx12",
+      "driver": "10.0.26100.10248",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
+      "shaderCompiler": "DXC dxcompiler.dll",
+      "stale": false
     },
     "alpha2.effect.pixelate": {
-      "unrecorded": true
+      "adapter": "Microsoft Basic Render Driver",
+      "backend": "Dx12",
+      "driver": "10.0.26100.10248",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
+      "shaderCompiler": "DXC dxcompiler.dll",
+      "stale": false
     },
     "alpha2.effect.polar-coordinates": {
-      "unrecorded": true
+      "adapter": "Microsoft Basic Render Driver",
+      "backend": "Dx12",
+      "driver": "10.0.26100.10248",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
+      "shaderCompiler": "DXC dxcompiler.dll",
+      "stale": false
     },
     "alpha2.effect.posterize": {
-      "unrecorded": true
+      "adapter": "Microsoft Basic Render Driver",
+      "backend": "Dx12",
+      "driver": "10.0.26100.10248",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
+      "shaderCompiler": "DXC dxcompiler.dll",
+      "stale": false
     },
     "alpha2.effect.radial-blur": {
-      "unrecorded": true
+      "adapter": "Microsoft Basic Render Driver",
+      "backend": "Dx12",
+      "driver": "10.0.26100.10248",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
+      "shaderCompiler": "DXC dxcompiler.dll",
+      "stale": false
     },
     "alpha2.effect.rgb-split": {
-      "unrecorded": true
+      "adapter": "Microsoft Basic Render Driver",
+      "backend": "Dx12",
+      "driver": "10.0.26100.10248",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
+      "shaderCompiler": "DXC dxcompiler.dll",
+      "stale": false
     },
     "alpha2.effect.ripple": {
-      "unrecorded": true
+      "adapter": "Microsoft Basic Render Driver",
+      "backend": "Dx12",
+      "driver": "10.0.26100.10248",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
+      "shaderCompiler": "DXC dxcompiler.dll",
+      "stale": false
     },
     "alpha2.effect.sepia": {
-      "unrecorded": true
+      "adapter": "Microsoft Basic Render Driver",
+      "backend": "Dx12",
+      "driver": "10.0.26100.10248",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
+      "shaderCompiler": "DXC dxcompiler.dll",
+      "stale": false
     },
     "alpha2.effect.set-matte": {
-      "unrecorded": true
+      "adapter": "Microsoft Basic Render Driver",
+      "backend": "Dx12",
+      "driver": "10.0.26100.10248",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
+      "shaderCompiler": "DXC dxcompiler.dll",
+      "stale": false
     },
     "alpha2.effect.shadows-highlights": {
-      "adapter": "",
-      "backend": "",
-      "driver": "",
-      "intermediate": "",
-      "profile": "",
-      "renderer": "",
-      "shaderCompiler": "",
-      "stale": true
+      "adapter": "Microsoft Basic Render Driver",
+      "backend": "Dx12",
+      "driver": "10.0.26100.10248",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
+      "shaderCompiler": "DXC dxcompiler.dll",
+      "stale": false
     },
     "alpha2.effect.shake": {
-      "unrecorded": true
+      "adapter": "Microsoft Basic Render Driver",
+      "backend": "Dx12",
+      "driver": "10.0.26100.10248",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
+      "shaderCompiler": "DXC dxcompiler.dll",
+      "stale": false
     },
     "alpha2.effect.sharpen": {
-      "unrecorded": true
+      "adapter": "Microsoft Basic Render Driver",
+      "backend": "Dx12",
+      "driver": "10.0.26100.10248",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
+      "shaderCompiler": "DXC dxcompiler.dll",
+      "stale": false
     },
     "alpha2.effect.solarize": {
-      "unrecorded": true
+      "adapter": "Microsoft Basic Render Driver",
+      "backend": "Dx12",
+      "driver": "10.0.26100.10248",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
+      "shaderCompiler": "DXC dxcompiler.dll",
+      "stale": false
     },
     "alpha2.effect.spill-suppress": {
-      "unrecorded": true
+      "adapter": "Microsoft Basic Render Driver",
+      "backend": "Dx12",
+      "driver": "10.0.26100.10248",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
+      "shaderCompiler": "DXC dxcompiler.dll",
+      "stale": false
     },
     "alpha2.effect.surface-blur": {
-      "unrecorded": true
+      "adapter": "Microsoft Basic Render Driver",
+      "backend": "Dx12",
+      "driver": "10.0.26100.10248",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
+      "shaderCompiler": "DXC dxcompiler.dll",
+      "stale": false
     },
     "alpha2.effect.swirl": {
-      "unrecorded": true
+      "adapter": "Microsoft Basic Render Driver",
+      "backend": "Dx12",
+      "driver": "10.0.26100.10248",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
+      "shaderCompiler": "DXC dxcompiler.dll",
+      "stale": false
     },
     "alpha2.effect.threshold": {
-      "unrecorded": true
+      "adapter": "Microsoft Basic Render Driver",
+      "backend": "Dx12",
+      "driver": "10.0.26100.10248",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
+      "shaderCompiler": "DXC dxcompiler.dll",
+      "stale": false
     },
     "alpha2.effect.tile": {
-      "unrecorded": true
+      "adapter": "Microsoft Basic Render Driver",
+      "backend": "Dx12",
+      "driver": "10.0.26100.10248",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
+      "shaderCompiler": "DXC dxcompiler.dll",
+      "stale": false
     },
     "alpha2.effect.tilt-shift": {
-      "unrecorded": true
+      "adapter": "Microsoft Basic Render Driver",
+      "backend": "Dx12",
+      "driver": "10.0.26100.10248",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
+      "shaderCompiler": "DXC dxcompiler.dll",
+      "stale": false
     },
     "alpha2.effect.turbulent-displace": {
-      "unrecorded": true
+      "adapter": "Microsoft Basic Render Driver",
+      "backend": "Dx12",
+      "driver": "10.0.26100.10248",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
+      "shaderCompiler": "DXC dxcompiler.dll",
+      "stale": false
     },
     "alpha2.effect.unsharp-mask": {
-      "unrecorded": true
+      "adapter": "Microsoft Basic Render Driver",
+      "backend": "Dx12",
+      "driver": "10.0.26100.10248",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
+      "shaderCompiler": "DXC dxcompiler.dll",
+      "stale": false
     },
     "alpha2.effect.vhs": {
-      "unrecorded": true
+      "adapter": "Microsoft Basic Render Driver",
+      "backend": "Dx12",
+      "driver": "10.0.26100.10248",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
+      "shaderCompiler": "DXC dxcompiler.dll",
+      "stale": false
     },
     "alpha2.effect.vibrance": {
-      "unrecorded": true
+      "adapter": "Microsoft Basic Render Driver",
+      "backend": "Dx12",
+      "driver": "10.0.26100.10248",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
+      "shaderCompiler": "DXC dxcompiler.dll",
+      "stale": false
     },
     "alpha2.effect.vignette": {
-      "unrecorded": true
+      "adapter": "Microsoft Basic Render Driver",
+      "backend": "Dx12",
+      "driver": "10.0.26100.10248",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
+      "shaderCompiler": "DXC dxcompiler.dll",
+      "stale": false
     },
     "alpha2.effect.vignette center roundness color": {
-      "adapter": "",
-      "backend": "",
-      "driver": "",
-      "intermediate": "",
-      "profile": "",
-      "renderer": "",
-      "shaderCompiler": "",
-      "stale": true
+      "adapter": "Microsoft Basic Render Driver",
+      "backend": "Dx12",
+      "driver": "10.0.26100.10248",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
+      "shaderCompiler": "DXC dxcompiler.dll",
+      "stale": false
     },
     "alpha2.effect.wave-warp": {
-      "unrecorded": true
+      "adapter": "Microsoft Basic Render Driver",
+      "backend": "Dx12",
+      "driver": "10.0.26100.10248",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
+      "shaderCompiler": "DXC dxcompiler.dll",
+      "stale": false
     },
     "alpha2.effect.wave-warp noise": {
-      "adapter": "",
-      "backend": "",
-      "driver": "",
-      "intermediate": "",
-      "profile": "",
-      "renderer": "",
-      "shaderCompiler": "",
-      "stale": true
+      "adapter": "Microsoft Basic Render Driver",
+      "backend": "Dx12",
+      "driver": "10.0.26100.10248",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
+      "shaderCompiler": "DXC dxcompiler.dll",
+      "stale": false
     },
     "alpha2.effect.wave-warp sawtooth": {
-      "adapter": "",
-      "backend": "",
-      "driver": "",
-      "intermediate": "",
-      "profile": "",
-      "renderer": "",
-      "shaderCompiler": "",
-      "stale": true
+      "adapter": "Microsoft Basic Render Driver",
+      "backend": "Dx12",
+      "driver": "10.0.26100.10248",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
+      "shaderCompiler": "DXC dxcompiler.dll",
+      "stale": false
     },
     "alpha2.effect.wave-warp square": {
-      "adapter": "",
-      "backend": "",
-      "driver": "",
-      "intermediate": "",
-      "profile": "",
-      "renderer": "",
-      "shaderCompiler": "",
-      "stale": true
+      "adapter": "Microsoft Basic Render Driver",
+      "backend": "Dx12",
+      "driver": "10.0.26100.10248",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
+      "shaderCompiler": "DXC dxcompiler.dll",
+      "stale": false
     },
     "alpha2.effect.wave-warp triangle": {
-      "adapter": "",
-      "backend": "",
-      "driver": "",
-      "intermediate": "",
-      "profile": "",
-      "renderer": "",
-      "shaderCompiler": "",
-      "stale": true
+      "adapter": "Microsoft Basic Render Driver",
+      "backend": "Dx12",
+      "driver": "10.0.26100.10248",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
+      "shaderCompiler": "DXC dxcompiler.dll",
+      "stale": false
     }
   }
 }

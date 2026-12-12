@@ -1,317 +1,744 @@
 {
   "tiles": {
     "alpha2.effect.alpha-adjust": {
-      "unrecorded": true
+      "adapter": "Apple M4",
+      "backend": "Metal",
+      "driver": "",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
+      "shaderCompiler": "",
+      "stale": false
     },
     "alpha2.effect.black-and-white": {
-      "unrecorded": true
+      "adapter": "Apple M4",
+      "backend": "Metal",
+      "driver": "",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
+      "shaderCompiler": "",
+      "stale": false
     },
     "alpha2.effect.bulge": {
-      "unrecorded": true
+      "adapter": "Apple M4",
+      "backend": "Metal",
+      "driver": "",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
+      "shaderCompiler": "",
+      "stale": false
     },
     "alpha2.effect.channel-mixer": {
-      "unrecorded": true
+      "adapter": "Apple M4",
+      "backend": "Metal",
+      "driver": "",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
+      "shaderCompiler": "",
+      "stale": false
     },
     "alpha2.effect.chroma-key": {
-      "unrecorded": true
+      "adapter": "Apple M4",
+      "backend": "Metal",
+      "driver": "",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
+      "shaderCompiler": "",
+      "stale": false
     },
     "alpha2.effect.color-controls": {
-      "unrecorded": true
+      "adapter": "Apple M4",
+      "backend": "Metal",
+      "driver": "",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
+      "shaderCompiler": "",
+      "stale": false
     },
     "alpha2.effect.color-isolate": {
-      "unrecorded": true
+      "adapter": "Apple M4",
+      "backend": "Metal",
+      "driver": "",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
+      "shaderCompiler": "",
+      "stale": false
     },
     "alpha2.effect.corner-pin": {
-      "unrecorded": true
+      "adapter": "Apple M4",
+      "backend": "Metal",
+      "driver": "",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
+      "shaderCompiler": "",
+      "stale": false
     },
     "alpha2.effect.crop": {
-      "unrecorded": true
+      "adapter": "Apple M4",
+      "backend": "Metal",
+      "driver": "",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
+      "shaderCompiler": "",
+      "stale": false
     },
     "alpha2.effect.crt": {
-      "unrecorded": true
+      "adapter": "Apple M4",
+      "backend": "Metal",
+      "driver": "",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
+      "shaderCompiler": "",
+      "stale": false
     },
     "alpha2.effect.directional-blur": {
-      "unrecorded": true
+      "adapter": "Apple M4",
+      "backend": "Metal",
+      "driver": "",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
+      "shaderCompiler": "",
+      "stale": false
     },
     "alpha2.effect.displacement-map": {
-      "unrecorded": true
+      "adapter": "Apple M4",
+      "backend": "Metal",
+      "driver": "",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
+      "shaderCompiler": "",
+      "stale": false
     },
     "alpha2.effect.drop-shadow": {
-      "unrecorded": true
+      "adapter": "Apple M4",
+      "backend": "Metal",
+      "driver": "",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
+      "shaderCompiler": "",
+      "stale": false
     },
     "alpha2.effect.duotone": {
-      "unrecorded": true
+      "adapter": "Apple M4",
+      "backend": "Metal",
+      "driver": "",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
+      "shaderCompiler": "",
+      "stale": false
     },
     "alpha2.effect.edge-detect": {
-      "unrecorded": true
+      "adapter": "Apple M4",
+      "backend": "Metal",
+      "driver": "",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
+      "shaderCompiler": "",
+      "stale": false
     },
     "alpha2.effect.emboss": {
-      "unrecorded": true
+      "adapter": "Apple M4",
+      "backend": "Metal",
+      "driver": "",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
+      "shaderCompiler": "",
+      "stale": false
     },
     "alpha2.effect.fill": {
-      "unrecorded": true
+      "adapter": "Apple M4",
+      "backend": "Metal",
+      "driver": "",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
+      "shaderCompiler": "",
+      "stale": false
     },
     "alpha2.effect.film-grain": {
-      "unrecorded": true
+      "adapter": "Apple M4",
+      "backend": "Metal",
+      "driver": "",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
+      "shaderCompiler": "",
+      "stale": false
     },
     "alpha2.effect.film-grain colored response": {
-      "adapter": "",
-      "backend": "",
+      "adapter": "Apple M4",
+      "backend": "Metal",
       "driver": "",
-      "intermediate": "",
-      "profile": "",
-      "renderer": "",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
       "shaderCompiler": "",
-      "stale": true
+      "stale": false
     },
     "alpha2.effect.fracture": {
-      "adapter": "NVIDIA GeForce RTX 4090",
-      "backend": "Vulkan",
-      "driver": "NVIDIA 580.105.08",
+      "adapter": "Apple M4",
+      "backend": "Metal",
+      "driver": "",
       "intermediate": "Rgba16Float",
       "profile": "debug",
       "renderer": "gpu",
       "shaderCompiler": "",
-      "stale": true
+      "stale": false
     },
     "alpha2.effect.gaussian-blur": {
-      "unrecorded": true
+      "adapter": "Apple M4",
+      "backend": "Metal",
+      "driver": "",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
+      "shaderCompiler": "",
+      "stale": false
     },
     "alpha2.effect.glint": {
-      "adapter": "",
-      "backend": "",
+      "adapter": "Apple M4",
+      "backend": "Metal",
       "driver": "",
-      "intermediate": "",
-      "profile": "",
-      "renderer": "",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
       "shaderCompiler": "",
-      "stale": true
+      "stale": false
     },
     "alpha2.effect.glitch": {
-      "unrecorded": true
+      "adapter": "Apple M4",
+      "backend": "Metal",
+      "driver": "",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
+      "shaderCompiler": "",
+      "stale": false
     },
     "alpha2.effect.glow": {
-      "unrecorded": true
+      "adapter": "Apple M4",
+      "backend": "Metal",
+      "driver": "",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
+      "shaderCompiler": "",
+      "stale": false
     },
     "alpha2.effect.glow knee color": {
-      "adapter": "",
-      "backend": "",
+      "adapter": "Apple M4",
+      "backend": "Metal",
       "driver": "",
-      "intermediate": "",
-      "profile": "",
-      "renderer": "",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
       "shaderCompiler": "",
-      "stale": true
+      "stale": false
     },
     "alpha2.effect.gradient-map": {
-      "unrecorded": true
+      "adapter": "Apple M4",
+      "backend": "Metal",
+      "driver": "",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
+      "shaderCompiler": "",
+      "stale": false
     },
     "alpha2.effect.halftone": {
-      "unrecorded": true
+      "adapter": "Apple M4",
+      "backend": "Metal",
+      "driver": "",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
+      "shaderCompiler": "",
+      "stale": false
     },
     "alpha2.effect.halftone ink paper": {
-      "adapter": "",
-      "backend": "",
+      "adapter": "Apple M4",
+      "backend": "Metal",
       "driver": "",
-      "intermediate": "",
-      "profile": "",
-      "renderer": "",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
       "shaderCompiler": "",
-      "stale": true
+      "stale": false
     },
     "alpha2.effect.hue-saturation": {
-      "unrecorded": true
+      "adapter": "Apple M4",
+      "backend": "Metal",
+      "driver": "",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
+      "shaderCompiler": "",
+      "stale": false
     },
     "alpha2.effect.invert": {
-      "unrecorded": true
+      "adapter": "Apple M4",
+      "backend": "Metal",
+      "driver": "",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
+      "shaderCompiler": "",
+      "stale": false
     },
     "alpha2.effect.kaleidoscope": {
-      "unrecorded": true
+      "adapter": "Apple M4",
+      "backend": "Metal",
+      "driver": "",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
+      "shaderCompiler": "",
+      "stale": false
     },
     "alpha2.effect.lens-blur": {
-      "unrecorded": true
+      "adapter": "Apple M4",
+      "backend": "Metal",
+      "driver": "",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
+      "shaderCompiler": "",
+      "stale": false
     },
     "alpha2.effect.lens-distortion": {
-      "unrecorded": true
+      "adapter": "Apple M4",
+      "backend": "Metal",
+      "driver": "",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
+      "shaderCompiler": "",
+      "stale": false
     },
     "alpha2.effect.lens-flare": {
-      "adapter": "NVIDIA GeForce RTX 4090",
-      "backend": "Vulkan",
-      "driver": "NVIDIA 580.105.08",
+      "adapter": "Apple M4",
+      "backend": "Metal",
+      "driver": "",
       "intermediate": "Rgba16Float",
       "profile": "debug",
       "renderer": "gpu",
       "shaderCompiler": "",
-      "stale": true
+      "stale": false
     },
     "alpha2.effect.letterbox": {
-      "unrecorded": true
-    },
-    "alpha2.effect.levels": {
-      "unrecorded": true
-    },
-    "alpha2.effect.lift-gamma-gain": {
-      "unrecorded": true
-    },
-    "alpha2.effect.light-leak": {
-      "unrecorded": true
-    },
-    "alpha2.effect.light-sweep": {
-      "adapter": "NVIDIA GeForce RTX 4090",
-      "backend": "Vulkan",
-      "driver": "NVIDIA 580.105.08",
+      "adapter": "Apple M4",
+      "backend": "Metal",
+      "driver": "",
       "intermediate": "Rgba16Float",
       "profile": "debug",
       "renderer": "gpu",
       "shaderCompiler": "",
-      "stale": true
+      "stale": false
+    },
+    "alpha2.effect.levels": {
+      "adapter": "Apple M4",
+      "backend": "Metal",
+      "driver": "",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
+      "shaderCompiler": "",
+      "stale": false
+    },
+    "alpha2.effect.lift-gamma-gain": {
+      "adapter": "Apple M4",
+      "backend": "Metal",
+      "driver": "",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
+      "shaderCompiler": "",
+      "stale": false
+    },
+    "alpha2.effect.light-leak": {
+      "adapter": "Apple M4",
+      "backend": "Metal",
+      "driver": "",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
+      "shaderCompiler": "",
+      "stale": false
+    },
+    "alpha2.effect.light-sweep": {
+      "adapter": "Apple M4",
+      "backend": "Metal",
+      "driver": "",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
+      "shaderCompiler": "",
+      "stale": false
     },
     "alpha2.effect.luma-key": {
-      "unrecorded": true
+      "adapter": "Apple M4",
+      "backend": "Metal",
+      "driver": "",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
+      "shaderCompiler": "",
+      "stale": false
     },
     "alpha2.effect.matte-choker": {
-      "unrecorded": true
+      "adapter": "Apple M4",
+      "backend": "Metal",
+      "driver": "",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
+      "shaderCompiler": "",
+      "stale": false
     },
     "alpha2.effect.mirror": {
-      "unrecorded": true
+      "adapter": "Apple M4",
+      "backend": "Metal",
+      "driver": "",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
+      "shaderCompiler": "",
+      "stale": false
     },
     "alpha2.effect.offset": {
-      "unrecorded": true
+      "adapter": "Apple M4",
+      "backend": "Metal",
+      "driver": "",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
+      "shaderCompiler": "",
+      "stale": false
     },
     "alpha2.effect.oil-paint": {
-      "unrecorded": true
+      "adapter": "Apple M4",
+      "backend": "Metal",
+      "driver": "",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
+      "shaderCompiler": "",
+      "stale": false
     },
     "alpha2.effect.outline": {
-      "unrecorded": true
+      "adapter": "Apple M4",
+      "backend": "Metal",
+      "driver": "",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
+      "shaderCompiler": "",
+      "stale": false
     },
     "alpha2.effect.pixelate": {
-      "unrecorded": true
+      "adapter": "Apple M4",
+      "backend": "Metal",
+      "driver": "",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
+      "shaderCompiler": "",
+      "stale": false
     },
     "alpha2.effect.polar-coordinates": {
-      "unrecorded": true
+      "adapter": "Apple M4",
+      "backend": "Metal",
+      "driver": "",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
+      "shaderCompiler": "",
+      "stale": false
     },
     "alpha2.effect.posterize": {
-      "unrecorded": true
+      "adapter": "Apple M4",
+      "backend": "Metal",
+      "driver": "",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
+      "shaderCompiler": "",
+      "stale": false
     },
     "alpha2.effect.radial-blur": {
-      "unrecorded": true
+      "adapter": "Apple M4",
+      "backend": "Metal",
+      "driver": "",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
+      "shaderCompiler": "",
+      "stale": false
     },
     "alpha2.effect.rgb-split": {
-      "unrecorded": true
+      "adapter": "Apple M4",
+      "backend": "Metal",
+      "driver": "",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
+      "shaderCompiler": "",
+      "stale": false
     },
     "alpha2.effect.ripple": {
-      "unrecorded": true
+      "adapter": "Apple M4",
+      "backend": "Metal",
+      "driver": "",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
+      "shaderCompiler": "",
+      "stale": false
     },
     "alpha2.effect.sepia": {
-      "unrecorded": true
+      "adapter": "Apple M4",
+      "backend": "Metal",
+      "driver": "",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
+      "shaderCompiler": "",
+      "stale": false
     },
     "alpha2.effect.set-matte": {
-      "unrecorded": true
+      "adapter": "Apple M4",
+      "backend": "Metal",
+      "driver": "",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
+      "shaderCompiler": "",
+      "stale": false
     },
     "alpha2.effect.shadows-highlights": {
-      "adapter": "",
-      "backend": "",
+      "adapter": "Apple M4",
+      "backend": "Metal",
       "driver": "",
-      "intermediate": "",
-      "profile": "",
-      "renderer": "",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
       "shaderCompiler": "",
-      "stale": true
+      "stale": false
     },
     "alpha2.effect.shake": {
-      "unrecorded": true
+      "adapter": "Apple M4",
+      "backend": "Metal",
+      "driver": "",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
+      "shaderCompiler": "",
+      "stale": false
     },
     "alpha2.effect.sharpen": {
-      "unrecorded": true
+      "adapter": "Apple M4",
+      "backend": "Metal",
+      "driver": "",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
+      "shaderCompiler": "",
+      "stale": false
     },
     "alpha2.effect.solarize": {
-      "unrecorded": true
+      "adapter": "Apple M4",
+      "backend": "Metal",
+      "driver": "",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
+      "shaderCompiler": "",
+      "stale": false
     },
     "alpha2.effect.spill-suppress": {
-      "unrecorded": true
+      "adapter": "Apple M4",
+      "backend": "Metal",
+      "driver": "",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
+      "shaderCompiler": "",
+      "stale": false
     },
     "alpha2.effect.surface-blur": {
-      "unrecorded": true
+      "adapter": "Apple M4",
+      "backend": "Metal",
+      "driver": "",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
+      "shaderCompiler": "",
+      "stale": false
     },
     "alpha2.effect.swirl": {
-      "unrecorded": true
+      "adapter": "Apple M4",
+      "backend": "Metal",
+      "driver": "",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
+      "shaderCompiler": "",
+      "stale": false
     },
     "alpha2.effect.threshold": {
-      "unrecorded": true
+      "adapter": "Apple M4",
+      "backend": "Metal",
+      "driver": "",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
+      "shaderCompiler": "",
+      "stale": false
     },
     "alpha2.effect.tile": {
-      "unrecorded": true
+      "adapter": "Apple M4",
+      "backend": "Metal",
+      "driver": "",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
+      "shaderCompiler": "",
+      "stale": false
     },
     "alpha2.effect.tilt-shift": {
-      "unrecorded": true
+      "adapter": "Apple M4",
+      "backend": "Metal",
+      "driver": "",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
+      "shaderCompiler": "",
+      "stale": false
     },
     "alpha2.effect.turbulent-displace": {
-      "unrecorded": true
+      "adapter": "Apple M4",
+      "backend": "Metal",
+      "driver": "",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
+      "shaderCompiler": "",
+      "stale": false
     },
     "alpha2.effect.unsharp-mask": {
-      "unrecorded": true
+      "adapter": "Apple M4",
+      "backend": "Metal",
+      "driver": "",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
+      "shaderCompiler": "",
+      "stale": false
     },
     "alpha2.effect.vhs": {
-      "unrecorded": true
+      "adapter": "Apple M4",
+      "backend": "Metal",
+      "driver": "",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
+      "shaderCompiler": "",
+      "stale": false
     },
     "alpha2.effect.vibrance": {
-      "unrecorded": true
+      "adapter": "Apple M4",
+      "backend": "Metal",
+      "driver": "",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
+      "shaderCompiler": "",
+      "stale": false
     },
     "alpha2.effect.vignette": {
-      "unrecorded": true
+      "adapter": "Apple M4",
+      "backend": "Metal",
+      "driver": "",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
+      "shaderCompiler": "",
+      "stale": false
     },
     "alpha2.effect.vignette center roundness color": {
-      "adapter": "",
-      "backend": "",
+      "adapter": "Apple M4",
+      "backend": "Metal",
       "driver": "",
-      "intermediate": "",
-      "profile": "",
-      "renderer": "",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
       "shaderCompiler": "",
-      "stale": true
+      "stale": false
     },
     "alpha2.effect.wave-warp": {
-      "unrecorded": true
+      "adapter": "Apple M4",
+      "backend": "Metal",
+      "driver": "",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
+      "shaderCompiler": "",
+      "stale": false
     },
     "alpha2.effect.wave-warp noise": {
-      "adapter": "",
-      "backend": "",
+      "adapter": "Apple M4",
+      "backend": "Metal",
       "driver": "",
-      "intermediate": "",
-      "profile": "",
-      "renderer": "",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
       "shaderCompiler": "",
-      "stale": true
+      "stale": false
     },
     "alpha2.effect.wave-warp sawtooth": {
-      "adapter": "",
-      "backend": "",
+      "adapter": "Apple M4",
+      "backend": "Metal",
       "driver": "",
-      "intermediate": "",
-      "profile": "",
-      "renderer": "",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
       "shaderCompiler": "",
-      "stale": true
+      "stale": false
     },
     "alpha2.effect.wave-warp square": {
-      "adapter": "",
-      "backend": "",
+      "adapter": "Apple M4",
+      "backend": "Metal",
       "driver": "",
-      "intermediate": "",
-      "profile": "",
-      "renderer": "",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
       "shaderCompiler": "",
-      "stale": true
+      "stale": false
     },
     "alpha2.effect.wave-warp triangle": {
-      "adapter": "",
-      "backend": "",
+      "adapter": "Apple M4",
+      "backend": "Metal",
       "driver": "",
-      "intermediate": "",
-      "profile": "",
-      "renderer": "",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
       "shaderCompiler": "",
-      "stale": true
+      "stale": false
     }
   }
 }
