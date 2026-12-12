@@ -9,7 +9,7 @@ publish.workspace = true
 
 [dependencies]
 pollster = "1.0.3"
-wgpu = "30.0.2"
+wgpu = "31.0.1"
 
 [lints]
 workspace = true
