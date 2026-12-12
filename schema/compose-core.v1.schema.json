@@ -180,6 +180,10 @@
               "$ref": "#/$defs/DataSetId",
               "description": "The data set, a `points` or `scalars` one."
             },
+            "measure": {
+              "$ref": "#/$defs/DataMeasure",
+              "description": "Whether a point is read as a position or as a width and height (points only; an extent\ntakes no `offset`)."
+            },
             "mode": {
               "const": "data",
               "type": "string"
@@ -305,6 +309,10 @@
             "data": {
               "$ref": "#/$defs/DataSetId",
               "description": "The data set, a `points` or `scalars` one."
+            },
+            "measure": {
+              "$ref": "#/$defs/DataMeasure",
+              "description": "Whether a point is read as a position or as a width and height (points only; an extent\ntakes no `offset`)."
             },
             "mode": {
               "const": "data",
@@ -847,6 +855,21 @@
       },
       "type": "object"
     },
+    "DataMeasure": {
+      "description": "What a bound point is read as.",
+      "oneOf": [
+        {
+          "const": "position",
+          "description": "A position, mapped into its space with the space's scale and translation.",
+          "type": "string"
+        },
+        {
+          "const": "extent",
+          "description": "A width and height, mapped with the space's scale only: the contained picture's size,\nand with `space: canvas` through a clip also the absolute scale of the clip's correction\nand visual. Never rotated; a rotation follows its own channel.",
+          "type": "string"
+        }
+      ]
+    },
     "DataRemap": {
       "additionalProperties": false,
       "description": "A linear map from `input` to `output`, clamped to `output`.",
@@ -916,7 +939,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "A `media` node of the same composition reading the anchor's source; its start plus the\ncomposition time gives source time.",
+          "description": "A `media` node of the same composition reading the anchor's source, whose start plus the\ncomposition time, or whose time map, gives source time; or the composition's `clip`\nnode, where every timeline clip showing the composition, directly or through groups,\nshows the anchor's source and gives source time as that node shows it. Where no clip\nshows the composition (a composition source) a value read through the `clip` node has\nno samples.",
           "properties": {
             "node": {
               "$ref": "#/$defs/NodeId"
@@ -2668,6 +2691,71 @@
         {
           "additionalProperties": false,
           "properties": {
+            "effect": {
+              "const": "shadows-highlights"
+            },
+            "highlights": {
+              "anyOf": [
+                {
+                  "maximum": 1.0,
+                  "minimum": -1.0,
+                  "title": "Highlights",
+                  "type": "number"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_number"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_number"
+                }
+              ]
+            },
+            "shadows": {
+              "anyOf": [
+                {
+                  "maximum": 1.0,
+                  "minimum": -1.0,
+                  "title": "Shadows",
+                  "type": "number"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_number"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_number"
+                }
+              ]
+            },
+            "tonal_width": {
+              "anyOf": [
+                {
+                  "maximum": 1.0,
+                  "minimum": 0.05000000074505806,
+                  "title": "Tonal Width",
+                  "type": "number"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_number"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_number"
+                }
+              ]
+            },
+            "version": {
+              "const": 1,
+              "description": "The built-in's version."
+            }
+          },
+          "required": [
+            "effect"
+          ],
+          "title": "Shadows/Highlights",
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
             "distance_mode": {
               "anyOf": [
                 {
@@ -3539,6 +3627,41 @@
                 }
               ]
             },
+            "center": {
+              "anyOf": [
+                {
+                  "items": {
+                    "maximum": 1.5,
+                    "minimum": -0.5,
+                    "type": "number"
+                  },
+                  "maxItems": 2,
+                  "minItems": 2,
+                  "title": "Center",
+                  "type": "array"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_vec2"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_vec2"
+                }
+              ]
+            },
+            "color": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Rgba",
+                  "title": "Color"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_color"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_color"
+                }
+              ]
+            },
             "effect": {
               "const": "vignette"
             },
@@ -3548,6 +3671,22 @@
                   "maximum": 1.5,
                   "minimum": 0.0,
                   "title": "Radius",
+                  "type": "number"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_number"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_number"
+                }
+              ]
+            },
+            "roundness": {
+              "anyOf": [
+                {
+                  "maximum": 1.0,
+                  "minimum": 0.0,
+                  "title": "Roundness",
                   "type": "number"
                 },
                 {
@@ -3588,6 +3727,20 @@
         {
           "additionalProperties": false,
           "properties": {
+            "color": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Rgba",
+                  "title": "Color"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_color"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_color"
+                }
+              ]
+            },
             "effect": {
               "const": "glow"
             },
@@ -3597,6 +3750,22 @@
                   "maximum": 3.0,
                   "minimum": 0.0,
                   "title": "Intensity",
+                  "type": "number"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_number"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_number"
+                }
+              ]
+            },
+            "knee": {
+              "anyOf": [
+                {
+                  "maximum": 1.0,
+                  "minimum": 0.0,
+                  "title": "Knee",
                   "type": "number"
                 },
                 {
@@ -3669,8 +3838,40 @@
                 }
               ]
             },
+            "colored": {
+              "anyOf": [
+                {
+                  "maximum": 1.0,
+                  "minimum": 0.0,
+                  "title": "Colored",
+                  "type": "number"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_number"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_number"
+                }
+              ]
+            },
             "effect": {
               "const": "film-grain"
+            },
+            "response": {
+              "anyOf": [
+                {
+                  "maximum": 1.0,
+                  "minimum": 0.0,
+                  "title": "Response",
+                  "type": "number"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_number"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_number"
+                }
+              ]
             },
             "size": {
               "anyOf": [
@@ -4094,6 +4295,20 @@
             "effect": {
               "const": "halftone"
             },
+            "ink": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Rgba",
+                  "title": "Ink"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_color"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_color"
+                }
+              ]
+            },
             "mode": {
               "anyOf": [
                 {
@@ -4108,6 +4323,20 @@
                 },
                 {
                   "$ref": "#/$defs/EffectKeys_choice"
+                }
+              ]
+            },
+            "paper": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Rgba",
+                  "title": "Paper"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_color"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_color"
                 }
               ]
             },
@@ -4633,6 +4862,402 @@
         {
           "additionalProperties": false,
           "properties": {
+            "angle": {
+              "anyOf": [
+                {
+                  "maximum": 360.0,
+                  "minimum": -360.0,
+                  "title": "Angle",
+                  "type": "number"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_number"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_number"
+                }
+              ]
+            },
+            "arms": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "two",
+                    "four",
+                    "six",
+                    "eight"
+                  ],
+                  "title": "Arms"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_choice"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_choice"
+                }
+              ]
+            },
+            "color": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Rgba",
+                  "title": "Color"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_color"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_color"
+                }
+              ]
+            },
+            "effect": {
+              "const": "glint"
+            },
+            "intensity": {
+              "anyOf": [
+                {
+                  "maximum": 10.0,
+                  "minimum": 0.0,
+                  "title": "Intensity",
+                  "type": "number"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_number"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_number"
+                }
+              ]
+            },
+            "knee": {
+              "anyOf": [
+                {
+                  "maximum": 1.0,
+                  "minimum": 0.0,
+                  "title": "Knee",
+                  "type": "number"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_number"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_number"
+                }
+              ]
+            },
+            "length": {
+              "anyOf": [
+                {
+                  "maximum": 0.5,
+                  "minimum": 0.0,
+                  "title": "Length",
+                  "type": "number"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_number"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_number"
+                }
+              ]
+            },
+            "threshold": {
+              "anyOf": [
+                {
+                  "maximum": 1.0,
+                  "minimum": 0.0,
+                  "title": "Threshold",
+                  "type": "number"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_number"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_number"
+                }
+              ]
+            },
+            "version": {
+              "const": 1,
+              "description": "The built-in's version."
+            }
+          },
+          "required": [
+            "effect"
+          ],
+          "title": "Glint",
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "center": {
+              "anyOf": [
+                {
+                  "items": {
+                    "maximum": 2.0,
+                    "minimum": -1.0,
+                    "type": "number"
+                  },
+                  "maxItems": 2,
+                  "minItems": 2,
+                  "title": "Center",
+                  "type": "array"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_vec2"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_vec2"
+                }
+              ]
+            },
+            "color": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Rgba",
+                  "title": "Color"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_color"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_color"
+                }
+              ]
+            },
+            "effect": {
+              "const": "lens-flare"
+            },
+            "ghosts": {
+              "anyOf": [
+                {
+                  "maximum": 8.0,
+                  "minimum": 0.0,
+                  "title": "Ghosts",
+                  "type": "number"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_number"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_number"
+                }
+              ]
+            },
+            "intensity": {
+              "anyOf": [
+                {
+                  "maximum": 2.0,
+                  "minimum": 0.0,
+                  "title": "Intensity",
+                  "type": "number"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_number"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_number"
+                }
+              ]
+            },
+            "size": {
+              "anyOf": [
+                {
+                  "maximum": 1.0,
+                  "minimum": 0.009999999776482582,
+                  "title": "Size",
+                  "type": "number"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_number"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_number"
+                }
+              ]
+            },
+            "streak": {
+              "anyOf": [
+                {
+                  "maximum": 1.0,
+                  "minimum": 0.0,
+                  "title": "Streak",
+                  "type": "number"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_number"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_number"
+                }
+              ]
+            },
+            "version": {
+              "const": 1,
+              "description": "The built-in's version."
+            }
+          },
+          "required": [
+            "effect"
+          ],
+          "title": "Lens Flare",
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "angle": {
+              "anyOf": [
+                {
+                  "maximum": 360.0,
+                  "minimum": -360.0,
+                  "title": "Angle",
+                  "type": "number"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_number"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_number"
+                }
+              ]
+            },
+            "center": {
+              "anyOf": [
+                {
+                  "items": {
+                    "maximum": 2.0,
+                    "minimum": -1.0,
+                    "type": "number"
+                  },
+                  "maxItems": 2,
+                  "minItems": 2,
+                  "title": "Center",
+                  "type": "array"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_vec2"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_vec2"
+                }
+              ]
+            },
+            "color": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Rgba",
+                  "title": "Color"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_color"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_color"
+                }
+              ]
+            },
+            "edge_intensity": {
+              "anyOf": [
+                {
+                  "maximum": 4.0,
+                  "minimum": 0.0,
+                  "title": "Edge Intensity",
+                  "type": "number"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_number"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_number"
+                }
+              ]
+            },
+            "edge_thickness": {
+              "anyOf": [
+                {
+                  "maximum": 0.05000000074505806,
+                  "minimum": 0.0,
+                  "title": "Edge Thickness",
+                  "type": "number"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_number"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_number"
+                }
+              ]
+            },
+            "effect": {
+              "const": "light-sweep"
+            },
+            "intensity": {
+              "anyOf": [
+                {
+                  "maximum": 2.0,
+                  "minimum": 0.0,
+                  "title": "Intensity",
+                  "type": "number"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_number"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_number"
+                }
+              ]
+            },
+            "shape": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "linear",
+                    "smooth",
+                    "sharp"
+                  ],
+                  "title": "Shape"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_choice"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_choice"
+                }
+              ]
+            },
+            "version": {
+              "const": 1,
+              "description": "The built-in's version."
+            },
+            "width": {
+              "anyOf": [
+                {
+                  "maximum": 2.0,
+                  "minimum": 0.0010000000474974513,
+                  "title": "Width",
+                  "type": "number"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_number"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_number"
+                }
+              ]
+            }
+          },
+          "required": [
+            "effect"
+          ],
+          "title": "Light Sweep",
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
             "blocks": {
               "anyOf": [
                 {
@@ -5073,6 +5698,26 @@
             "version": {
               "const": 1,
               "description": "The built-in's version."
+            },
+            "wave": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "sine",
+                    "square",
+                    "triangle",
+                    "sawtooth",
+                    "noise"
+                  ],
+                  "title": "Wave"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_choice"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_choice"
+                }
+              ]
             },
             "wavelength": {
               "anyOf": [
@@ -6037,6 +6682,136 @@
           "type": "object"
         },
         {
+          "additionalProperties": false,
+          "properties": {
+            "cells": {
+              "anyOf": [
+                {
+                  "maximum": 64.0,
+                  "minimum": 2.0,
+                  "title": "Cells",
+                  "type": "number"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_number"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_number"
+                }
+              ]
+            },
+            "displacement": {
+              "anyOf": [
+                {
+                  "maximum": 0.5,
+                  "minimum": 0.0,
+                  "title": "Displacement",
+                  "type": "number"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_number"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_number"
+                }
+              ]
+            },
+            "edge": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "transparent",
+                    "clamp",
+                    "repeat",
+                    "mirror"
+                  ],
+                  "title": "Edge"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_choice"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_choice"
+                }
+              ]
+            },
+            "edge_color": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Rgba",
+                  "title": "Edge Color"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_color"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_color"
+                }
+              ]
+            },
+            "edge_width": {
+              "anyOf": [
+                {
+                  "maximum": 0.05000000074505806,
+                  "minimum": 0.0,
+                  "title": "Edge Width",
+                  "type": "number"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_number"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_number"
+                }
+              ]
+            },
+            "effect": {
+              "const": "fracture"
+            },
+            "seed": {
+              "anyOf": [
+                {
+                  "maximum": 1000.0,
+                  "minimum": 0.0,
+                  "title": "Seed",
+                  "type": "number"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_number"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_number"
+                }
+              ]
+            },
+            "shade": {
+              "anyOf": [
+                {
+                  "maximum": 1.0,
+                  "minimum": 0.0,
+                  "title": "Shade",
+                  "type": "number"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_number"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_number"
+                }
+              ]
+            },
+            "version": {
+              "const": 1,
+              "description": "The built-in's version."
+            }
+          },
+          "required": [
+            "effect"
+          ],
+          "title": "Fracture",
+          "type": "object"
+        },
+        {
           "additionalProperties": true,
           "description": "A host's effect by its full id, with its parameters by name.",
           "properties": {
@@ -6233,6 +7008,31 @@
         {
           "const": "repeat_offset",
           "description": "Repeats the keyed range, each pass starting where the last ended. Numbers and vectors\nonly.",
+          "type": "string"
+        },
+        {
+          "const": "ping_pong",
+          "description": "Repeats the keyed range forward and backward in turn.",
+          "type": "string"
+        }
+      ]
+    },
+    "ExtrapolationWithoutOffset": {
+      "description": "What a keyframed value that has no difference to add does before its first keyframe or after its\nlast: every choice but `repeat_offset`.",
+      "oneOf": [
+        {
+          "const": "hold",
+          "description": "Keeps the nearest keyframe's value.",
+          "type": "string"
+        },
+        {
+          "const": "linear",
+          "description": "Continues at the slope the curve has at that end. Not for values that only hold.",
+          "type": "string"
+        },
+        {
+          "const": "repeat",
+          "description": "Repeats the keyed range. After the last keyframe the range is an exact period: the last\nkeyframe's own time already shows the first keyframe's value.",
           "type": "string"
         },
         {
@@ -6919,6 +7719,186 @@
           "type": "object"
         },
         {
+          "additionalProperties": false,
+          "properties": {
+            "center": {
+              "anyOf": [
+                {
+                  "items": {
+                    "maximum": 2.0,
+                    "minimum": -1.0,
+                    "type": "number"
+                  },
+                  "maxItems": 2,
+                  "minItems": 2,
+                  "title": "Center",
+                  "type": "array"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_vec2"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_vec2"
+                }
+              ]
+            },
+            "color": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Rgba",
+                  "title": "Color"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_color"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_color"
+                }
+              ]
+            },
+            "count": {
+              "anyOf": [
+                {
+                  "maximum": 256.0,
+                  "minimum": 4.0,
+                  "title": "Count",
+                  "type": "number"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_number"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_number"
+                }
+              ]
+            },
+            "density": {
+              "anyOf": [
+                {
+                  "maximum": 1.0,
+                  "minimum": 0.0,
+                  "title": "Density",
+                  "type": "number"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_number"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_number"
+                }
+              ]
+            },
+            "effect": {
+              "const": "radial-lines"
+            },
+            "evolution": {
+              "anyOf": [
+                {
+                  "maximum": 360000.0,
+                  "minimum": -360000.0,
+                  "title": "Evolution",
+                  "type": "number"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_number"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_number"
+                }
+              ]
+            },
+            "inner_radius": {
+              "anyOf": [
+                {
+                  "maximum": 2.0,
+                  "minimum": 0.0,
+                  "title": "Inner Radius",
+                  "type": "number"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_number"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_number"
+                }
+              ]
+            },
+            "length_jitter": {
+              "anyOf": [
+                {
+                  "maximum": 1.0,
+                  "minimum": 0.0,
+                  "title": "Length Jitter",
+                  "type": "number"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_number"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_number"
+                }
+              ]
+            },
+            "rotation": {
+              "anyOf": [
+                {
+                  "maximum": 3600.0,
+                  "minimum": -3600.0,
+                  "title": "Rotation",
+                  "type": "number"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_number"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_number"
+                }
+              ]
+            },
+            "seed": {
+              "anyOf": [
+                {
+                  "maximum": 65535.0,
+                  "minimum": 0.0,
+                  "title": "Seed",
+                  "type": "number"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_number"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_number"
+                }
+              ]
+            },
+            "thickness": {
+              "anyOf": [
+                {
+                  "maximum": 1.0,
+                  "minimum": 0.0,
+                  "title": "Thickness",
+                  "type": "number"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_number"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_number"
+                }
+              ]
+            },
+            "version": {
+              "const": 1,
+              "description": "The built-in's version."
+            }
+          },
+          "required": [
+            "effect"
+          ],
+          "title": "Radial Lines",
+          "type": "object"
+        },
+        {
           "additionalProperties": true,
           "description": "A host's generator by its full id, with its parameters by name.",
           "properties": {
@@ -6956,7 +7936,7 @@
                   "type": "null"
                 }
               ],
-              "description": "Centre. Default `[0.5, 0.5]`."
+              "description": "Center. Default `[0.5, 0.5]`."
             },
             "corner_radius": {
               "anyOf": [
@@ -7014,7 +7994,7 @@
                   "type": "null"
                 }
               ],
-              "description": "Centre. Default `[0.5, 0.5]`."
+              "description": "Center. Default `[0.5, 0.5]`."
             },
             "rotation": {
               "anyOf": [
@@ -7061,7 +8041,7 @@
                   "type": "null"
                 }
               ],
-              "description": "Centre. Default `[0.5, 0.5]`."
+              "description": "Center. Default `[0.5, 0.5]`."
             },
             "points": {
               "description": "Corners, 3 or more.",
@@ -7079,7 +8059,7 @@
                   "type": "null"
                 }
               ],
-              "description": "Distance of the corners from the centre. Default 0.5."
+              "description": "Distance of the corners from the center. Default 0.5."
             },
             "rotation": {
               "anyOf": [
@@ -7127,7 +8107,7 @@
                   "type": "null"
                 }
               ],
-              "description": "Centre. Default `[0.5, 0.5]`."
+              "description": "Center. Default `[0.5, 0.5]`."
             },
             "inner_radius": {
               "anyOf": [
@@ -7138,7 +8118,7 @@
                   "type": "null"
                 }
               ],
-              "description": "Distance of the inner corners from the centre. Default 0.25."
+              "description": "Distance of the inner corners from the center. Default 0.25."
             },
             "outer_radius": {
               "anyOf": [
@@ -7149,7 +8129,7 @@
                   "type": "null"
                 }
               ],
-              "description": "Distance of the tips from the centre. Default 0.5."
+              "description": "Distance of the tips from the center. Default 0.5."
             },
             "points": {
               "description": "Tips, 3 or more.",
@@ -7214,7 +8194,7 @@
           ]
         },
         "center": {
-          "description": "A radial or conic gradient's centre. Default `[0.5, 0.5]`.",
+          "description": "A radial or conic gradient's center. Default `[0.5, 0.5]`.",
           "items": {
             "format": "float",
             "type": "number"
@@ -7599,6 +8579,54 @@
       ],
       "type": "object"
     },
+    "Keyframe_Rgba": {
+      "additionalProperties": false,
+      "description": "One timestamped control value.",
+      "properties": {
+        "interpolation": {
+          "$ref": "#/$defs/TimingInterpolation",
+          "description": "Interpolation from this keyframe to its successor."
+        },
+        "time": {
+          "$ref": "#/$defs/MediaTime",
+          "description": "Timestamp of this value. Timeline time, except composition time in a composition node's\nsettings and picture time in a shapes or layout generator's tree."
+        },
+        "value": {
+          "$ref": "#/$defs/Rgba",
+          "description": "Value at `time`."
+        }
+      },
+      "required": [
+        "time",
+        "value",
+        "interpolation"
+      ],
+      "type": "object"
+    },
+    "Keyframe_Vec2": {
+      "additionalProperties": false,
+      "description": "One timestamped control value.",
+      "properties": {
+        "interpolation": {
+          "$ref": "#/$defs/TimingInterpolation",
+          "description": "Interpolation from this keyframe to its successor."
+        },
+        "time": {
+          "$ref": "#/$defs/MediaTime",
+          "description": "Timestamp of this value. Timeline time, except composition time in a composition node's\nsettings and picture time in a shapes or layout generator's tree."
+        },
+        "value": {
+          "$ref": "#/$defs/Vec2",
+          "description": "Value at `time`."
+        }
+      },
+      "required": [
+        "time",
+        "value",
+        "interpolation"
+      ],
+      "type": "object"
+    },
     "Keyframe_float": {
       "additionalProperties": false,
       "description": "One timestamped control value.",
@@ -7623,6 +8651,172 @@
         "interpolation"
       ],
       "type": "object"
+    },
+    "Keyframed_Rgba": {
+      "description": "A value that is constant or controlled by sorted keyframes.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "A value without animation.",
+          "properties": {
+            "mode": {
+              "const": "constant",
+              "type": "string"
+            },
+            "value": {
+              "$ref": "#/$defs/Rgba",
+              "description": "Value used at every timestamp."
+            }
+          },
+          "required": [
+            "mode",
+            "value"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Values evaluated from their keyframe sequence.",
+          "properties": {
+            "after": {
+              "$ref": "#/$defs/ExtrapolationWithoutOffset",
+              "description": "What the value does after the last keyframe."
+            },
+            "before": {
+              "$ref": "#/$defs/ExtrapolationWithoutOffset",
+              "description": "What the value does before the first keyframe."
+            },
+            "keyframes": {
+              "description": "Strictly ascending keyframes.",
+              "items": {
+                "$ref": "#/$defs/Keyframe_Rgba"
+              },
+              "maxItems": 100000,
+              "type": "array"
+            },
+            "mode": {
+              "const": "keyframes",
+              "type": "string"
+            }
+          },
+          "required": [
+            "mode",
+            "keyframes"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "Keyframed_Vec2": {
+      "description": "A value that is constant or controlled by sorted keyframes.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "A value without animation.",
+          "properties": {
+            "mode": {
+              "const": "constant",
+              "type": "string"
+            },
+            "value": {
+              "$ref": "#/$defs/Vec2",
+              "description": "Value used at every timestamp."
+            }
+          },
+          "required": [
+            "mode",
+            "value"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Values evaluated from their keyframe sequence.",
+          "properties": {
+            "after": {
+              "$ref": "#/$defs/Extrapolation",
+              "description": "What the value does after the last keyframe."
+            },
+            "before": {
+              "$ref": "#/$defs/Extrapolation",
+              "description": "What the value does before the first keyframe."
+            },
+            "keyframes": {
+              "description": "Strictly ascending keyframes.",
+              "items": {
+                "$ref": "#/$defs/Keyframe_Vec2"
+              },
+              "maxItems": 100000,
+              "type": "array"
+            },
+            "mode": {
+              "const": "keyframes",
+              "type": "string"
+            }
+          },
+          "required": [
+            "mode",
+            "keyframes"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "Keyframed_float": {
+      "description": "A value that is constant or controlled by sorted keyframes.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "A value without animation.",
+          "properties": {
+            "mode": {
+              "const": "constant",
+              "type": "string"
+            },
+            "value": {
+              "description": "Value used at every timestamp.",
+              "format": "float",
+              "type": "number"
+            }
+          },
+          "required": [
+            "mode",
+            "value"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Values evaluated from their keyframe sequence.",
+          "properties": {
+            "after": {
+              "$ref": "#/$defs/Extrapolation",
+              "description": "What the value does after the last keyframe."
+            },
+            "before": {
+              "$ref": "#/$defs/Extrapolation",
+              "description": "What the value does before the first keyframe."
+            },
+            "keyframes": {
+              "description": "Strictly ascending keyframes.",
+              "items": {
+                "$ref": "#/$defs/Keyframe_float"
+              },
+              "maxItems": 100000,
+              "type": "array"
+            },
+            "mode": {
+              "const": "keyframes",
+              "type": "string"
+            }
+          },
+          "required": [
+            "mode",
+            "keyframes"
+          ],
+          "type": "object"
+        }
+      ]
     },
     "Keys": {
       "additionalProperties": false,
@@ -7875,7 +9069,7 @@
                   "type": "null"
                 }
               ],
-              "description": "Centre. Default `[0.5, 0.5]`."
+              "description": "Center. Default `[0.5, 0.5]`."
             },
             "corner_radius": {
               "anyOf": [
@@ -7932,7 +9126,7 @@
                   "type": "null"
                 }
               ],
-              "description": "Centre. Default `[0.5, 0.5]`."
+              "description": "Center. Default `[0.5, 0.5]`."
             },
             "rotation": {
               "anyOf": [
@@ -7978,7 +9172,7 @@
                   "type": "null"
                 }
               ],
-              "description": "Centre. Default `[0.5, 0.5]`."
+              "description": "Center. Default `[0.5, 0.5]`."
             },
             "points": {
               "description": "Corners, 3 or more.",
@@ -7996,7 +9190,7 @@
                   "type": "null"
                 }
               ],
-              "description": "Distance of the corners from the centre. Default 0.5."
+              "description": "Distance of the corners from the center. Default 0.5."
             },
             "rotation": {
               "anyOf": [
@@ -8043,7 +9237,7 @@
                   "type": "null"
                 }
               ],
-              "description": "Centre. Default `[0.5, 0.5]`."
+              "description": "Center. Default `[0.5, 0.5]`."
             },
             "inner_radius": {
               "anyOf": [
@@ -8054,7 +9248,7 @@
                   "type": "null"
                 }
               ],
-              "description": "Distance of the inner corners from the centre. Default 0.25."
+              "description": "Distance of the inner corners from the center. Default 0.25."
             },
             "outer_radius": {
               "anyOf": [
@@ -8065,7 +9259,7 @@
                   "type": "null"
                 }
               ],
-              "description": "Distance of the tips from the centre. Default 0.5."
+              "description": "Distance of the tips from the center. Default 0.5."
             },
             "points": {
               "description": "Tips, 3 or more.",
@@ -8340,7 +9534,7 @@
                   "type": "null"
                 }
               ],
-              "description": "What joins neighbours: a transition overlaps them by its duration, and their sound\ncrosses over it. Default `none`. Only single pictures (media, text, color, layout) can\ntransition into each other; anything else, or a part shorter than the transition,\njoins by crossfade."
+              "description": "What joins neighbors: a transition overlaps them by its duration, and their sound\ncrosses over it. Default `none`. Only single pictures (media, text, color, layout) can\ntransition into each other; anything else, or a part shorter than the transition,\njoins by crossfade."
             },
             "type": {
               "const": "sequence",
@@ -11794,13 +12988,43 @@
       ],
       "type": "object"
     },
+    "RangeOrder": {
+      "description": "The order a Range selector counts units in: each unit takes a rank, and the range runs over\nranks, so units of one rank are selected alike.",
+      "oneOf": [
+        {
+          "const": "forward",
+          "description": "First to last.",
+          "type": "string"
+        },
+        {
+          "const": "reverse",
+          "description": "Last to first.",
+          "type": "string"
+        },
+        {
+          "const": "from_center",
+          "description": "Outward from the middle; the two middle units of an even count share the first rank.",
+          "type": "string"
+        },
+        {
+          "const": "from_edges",
+          "description": "Inward from both ends; the first and last unit share the first rank.",
+          "type": "string"
+        },
+        {
+          "const": "random",
+          "description": "A permutation of the units drawn from `seed`, as After Effects' Randomize Order.",
+          "type": "string"
+        }
+      ]
+    },
     "Reveal": {
       "additionalProperties": false,
-      "description": "A text revealed a unit at a time. Each unit moves at a constant rate over `duration`.",
+      "description": "A text revealed a unit at a time. Each unit changes over `duration` along `easing`.",
       "properties": {
         "by": {
           "$ref": "#/$defs/RevealUnit",
-          "description": "The unit: `word` (words holding a letter or digit) or `line` (laid-out lines)."
+          "description": "The unit: `character` (characters other than white space), `word` (words holding a letter\nor digit) or `line` (laid-out lines)."
         },
         "distance": {
           "description": "How far a `rise` moves, in pixels. Default half the font size.",
@@ -11811,10 +13035,42 @@
           ]
         },
         "duration": {
-          "description": "Seconds each unit takes. Default: the theme's fade length.",
+          "description": "Seconds each unit takes. Default: a spring's settling time, else the theme's fade length.",
           "format": "double",
           "type": [
             "number",
+            "null"
+          ]
+        },
+        "easing": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EasingChoice"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The timing curve of each unit's change. A curve past its end carries a `rise` past its\nplace; the fade stops at full and none. Default linear."
+        },
+        "order": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RangeOrder"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The order the units come in: `forward`, `reverse`, `from_center`, `from_edges` or\n`random`. Default `forward`."
+        },
+        "seed": {
+          "description": "Seeds the `random` order. Default 0.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": [
+            "integer",
             "null"
           ]
         },
@@ -11861,6 +13117,11 @@
     "RevealUnit": {
       "description": "The unit a text is revealed by.",
       "oneOf": [
+        {
+          "const": "character",
+          "description": "Characters other than white space; white space shows throughout.",
+          "type": "string"
+        },
         {
           "const": "word",
           "description": "Words that hold a letter or digit; other characters show throughout.",
@@ -11926,7 +13187,7 @@
         },
         "phase_degrees": {
           "default": -90.0,
-          "description": "Where the open interval starts relative to the frame time, 360 being one frame. Within\n[`MAX_SHUTTER_PHASE_DEGREES`] either way; -90 with an angle of 180 centres the interval on\nthe frame time.",
+          "description": "Where the open interval starts relative to the frame time, 360 being one frame. Within\n[`MAX_SHUTTER_PHASE_DEGREES`] either way; -90 with an angle of 180 centers the interval on\nthe frame time.",
           "format": "float",
           "type": "number"
         },
@@ -12163,6 +13424,46 @@
       ],
       "type": "object"
     },
+    "Styled_Rgba": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Rgba",
+          "description": "The value, written bare."
+        },
+        {
+          "$ref": "#/$defs/Keyframed_Rgba",
+          "description": "The value as an object with `mode`: `constant` or `keyframes`."
+        }
+      ],
+      "description": "A text style value: the bare value, or an object with `mode` that is constant or controlled by sorted keyframes. A constant is written bare."
+    },
+    "Styled_Vec2": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Vec2",
+          "description": "The value, written bare."
+        },
+        {
+          "$ref": "#/$defs/Keyframed_Vec2",
+          "description": "The value as an object with `mode`: `constant` or `keyframes`."
+        }
+      ],
+      "description": "A text style value: the bare value, or an object with `mode` that is constant or controlled by sorted keyframes. A constant is written bare."
+    },
+    "Styled_float": {
+      "anyOf": [
+        {
+          "description": "The value, written bare.",
+          "format": "float",
+          "type": "number"
+        },
+        {
+          "$ref": "#/$defs/Keyframed_float",
+          "description": "The value as an object with `mode`: `constant` or `keyframes`."
+        }
+      ],
+      "description": "A text style value: the bare value, or an object with `mode` that is constant or controlled by sorted keyframes. A constant is written bare."
+    },
     "TextFit": {
       "additionalProperties": false,
       "description": "The font sizes a text is fitted between, in pixels.",
@@ -12213,20 +13514,19 @@
     },
     "TextShadow": {
       "additionalProperties": false,
-      "description": "A shadow of a text's glyphs and strokes, behind them.",
+      "description": "A shadow of a text's glyphs and strokes, behind them.\n\nEach value is bare or keyframed ([`Styled`]).",
       "properties": {
         "blur": {
+          "$ref": "#/$defs/Styled_float",
           "default": 0.0,
-          "description": "Blur radius in font sizes, as CSS `text-shadow` takes it (the Gaussian's standard\ndeviation is half of it). In `[0, 1]` ([`MAX_TEXT_SHADOW_BLUR`]).",
-          "format": "float",
-          "type": "number"
+          "description": "Blur radius in font sizes, as CSS `text-shadow` takes it (the Gaussian's standard\ndeviation is half of it). In `[0, 1]` ([`MAX_TEXT_SHADOW_BLUR`])."
         },
         "color": {
-          "$ref": "#/$defs/Rgba",
+          "$ref": "#/$defs/Styled_Rgba",
           "description": "Shadow color."
         },
         "offset": {
-          "$ref": "#/$defs/Vec2",
+          "$ref": "#/$defs/Styled_Vec2",
           "default": {
             "x": 0.0,
             "y": 0.0
@@ -12241,16 +13541,15 @@
     },
     "TextStroke": {
       "additionalProperties": false,
-      "description": "A band around the glyphs and the strokes listed before it, drawn behind them.",
+      "description": "A band around the glyphs and the strokes listed before it, drawn behind them.\n\nEach value is bare or keyframed ([`Styled`]).",
       "properties": {
         "color": {
-          "$ref": "#/$defs/Rgba",
+          "$ref": "#/$defs/Styled_Rgba",
           "description": "Band color."
         },
         "width": {
-          "description": "Band width as a fraction of the font size, positive; a text's strokes sum to at most\n[`MAX_TEXT_STROKE_EXTENT`].",
-          "format": "float",
-          "type": "number"
+          "$ref": "#/$defs/Styled_float",
+          "description": "Band width as a fraction of the font size, positive; a text's strokes sum to at most\n[`MAX_TEXT_STROKE_EXTENT`], each keyed width counted at its largest."
         }
       },
       "required": [
@@ -12505,12 +13804,132 @@
         }
       ]
     },
+    "TimingInterpolation": {
+      "description": "Interpolation from one keyframe to the next for a value that is not a number: every kind but\nthe value curve.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "Keep this keyframe's value until the next keyframe.",
+          "properties": {
+            "type": {
+              "const": "hold",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Move to the next value at a constant rate.",
+          "properties": {
+            "type": {
+              "const": "linear",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Move to the next value along a CSS `cubic-bezier()` timing curve.",
+          "properties": {
+            "type": {
+              "const": "cubic_bezier",
+              "type": "string"
+            },
+            "x1": {
+              "description": "Horizontal coordinate of the first control point.",
+              "format": "float",
+              "type": "number"
+            },
+            "x2": {
+              "description": "Horizontal coordinate of the second control point.",
+              "format": "float",
+              "type": "number"
+            },
+            "y1": {
+              "description": "Vertical coordinate of the first control point.",
+              "format": "float",
+              "type": "number"
+            },
+            "y2": {
+              "description": "Vertical coordinate of the second control point.",
+              "format": "float",
+              "type": "number"
+            }
+          },
+          "required": [
+            "type",
+            "x1",
+            "y1",
+            "x2",
+            "y2"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Move to the next value in equal steps, as CSS `steps()`. A step starts on the first tick\nat or after its exact time.",
+          "properties": {
+            "count": {
+              "description": "How many steps: 1 to [`MAX_EASING_STEPS`], and at least 2 where `position` is `none`.",
+              "format": "uint32",
+              "maximum": 65536,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "position": {
+              "$ref": "#/$defs/StepPosition",
+              "description": "Where the curve rises."
+            },
+            "type": {
+              "const": "steps",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "count"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Move to the next value along straight lines through a table of points, as CSS\n`linear()`: from `(0, 0)` through each point to `(1, 1)`.",
+          "properties": {
+            "points": {
+              "description": "The points between the two ends, rising strictly in `x`; at most\n`MAX_EASING_POINTS`.",
+              "items": {
+                "$ref": "#/$defs/EasingPoint"
+              },
+              "maxItems": 256,
+              "type": "array"
+            },
+            "type": {
+              "const": "points",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "points"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "Transition": {
       "additionalProperties": false,
-      "description": "The transition between two neighbours of a sequence.",
+      "description": "The transition between two neighbors of a sequence.",
       "properties": {
         "duration": {
-          "description": "How long the neighbours overlap, in seconds.",
+          "description": "How long the neighbors overlap, in seconds.",
           "format": "double",
           "type": "number"
         },
@@ -12757,7 +14176,7 @@
           "type": "null"
         }
       ],
-      "description": "The part of each frame over which nodes marked `motion_blur` are averaged: the project's\n`settings.shutter`. Default: 180 degrees centred on the frame time, 16 samples."
+      "description": "The part of each frame over which nodes marked `motion_blur` are averaged: the project's\n`settings.shutter`. Default: 180 degrees centered on the frame time, 16 samples."
     },
     "theme": {
       "$ref": "#/$defs/ThemeChoice",

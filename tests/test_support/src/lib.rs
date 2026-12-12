@@ -10,6 +10,7 @@
 pub mod extract;
 mod files;
 pub mod media;
+pub mod plugins;
 
 pub use files::{ScratchDir, corpus, scratch_dir, tests_dir};
 

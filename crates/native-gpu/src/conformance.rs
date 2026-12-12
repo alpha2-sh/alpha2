@@ -1,23 +1,4 @@
-//! The interop contract every platform backend keeps, as one suite each backend runs on its own
-//! surfaces.
-//!
-//! Backends hold surfaces differently (Vulkan acquires on the decoder's timeline, D3D12 copies
-//! under a fence, Metal wraps the pixel buffer's planes), but [`check`] asserts the same three
-//! guarantees for each:
-//!
-//! 1. **Typed.** A platform call that fails during import returns [`BridgeError::NativeGpu`]
-//!    with the backend, the raw status, and the [`GpuFault`] it names, if any. The host fails
-//!    the frame on a fault and falls back to a download otherwise, so a misread status either
-//!    hangs on a lost device or drops a frame that could be shown.
-//! 2. **Gives back.** A failure before any GPU work is submitted returns the surface to the
-//!    decoder at once and keeps none of the helper objects.
-//! 3. **Recovers.** After such a failure the next surface on the same context imports,
-//!    completes its sampling submission, and goes back to the decoder.
-//!
-//! Each backend tests the rest of the lifetime contract itself: a failure after submission, or
-//! a timed-out wait, keeps whatever the GPU may still read (the Vulkan import ticket, the D3D12
-//! surface; Metal submits no import work and its lease holds the `CoreVideo` textures until
-//! sampling completes), and every GPU wait ends within the configured timeout.
+//! Shared interop conformance checks for platform GPU backends.
 
 use std::sync::{Arc, Weak};
 

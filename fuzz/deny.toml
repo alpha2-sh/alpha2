@@ -1,0 +1,43 @@
+[advisories]
+version = 2
+yanked = "deny"
+ignore = [
+  { id = "RUSTSEC-2024-0436", reason = "paste, a proc-macro dependency of rsmpeg; goes when rsmpeg drops it" },
+  { id = "RUSTSEC-2026-0206", reason = "rustybuzz, pulled by alpha2-text and usvg 0.47.0 (with fontdb 0.23.0); goes when alpha2-text and resvg/usvg move together to harfrust/skrifa" },
+  { id = "RUSTSEC-2026-0192", reason = "ttf-parser, pulled by alpha2-text and usvg 0.47.0/fontdb 0.23.0; goes when alpha2-text and resvg/usvg move together to harfrust/skrifa" },
+  { id = "RUSTSEC-2026-0374", reason = "basic-toml, read by askama in uniffi's binding generator at build time; goes when uniffi drops it" },
+]
+
+[licenses]
+version = 2
+confidence-threshold = 0.8
+allow = [
+  "0BSD",
+  "Apache-2.0",
+  "Apache-2.0 WITH LLVM-exception",
+  "BSD-2-Clause",
+  "BSD-3-Clause",
+  "ISC",
+  "MIT",
+  "Unicode-3.0",
+  "Unlicense",
+  "Zlib",
+]
+
+[[licenses.exceptions]]
+allow = ["NCSA"]
+crate = "libfuzzer-sys"
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+allow-wildcard-paths = true
+highlight = "all"
+workspace-default-features = "allow"
+external-default-features = "allow"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []

@@ -1,6 +1,7 @@
 [package]
 name = "alpha2-fuzz"
 version = "0.0.0"
+license = "MIT"
 publish = false
 edition = "2024"
 
@@ -9,6 +10,7 @@ cargo-fuzz = true
 
 [dependencies]
 alpha2-audio = { path = "../crates/audio" }
+alpha2-audio-worklet = { path = "../crates/audio-worklet" }
 alpha2-compose = { path = "../crates/compose" }
 alpha2-container = { path = "../crates/container" }
 alpha2-diagnose = { path = "../crates/diagnose" }
@@ -17,7 +19,9 @@ alpha2-eval = { path = "../crates/eval" }
 alpha2-extensions = { path = "../crates/extensions" }
 alpha2-geometry = { path = "../crates/geometry" }
 alpha2-gpu = { path = "../crates/gpu" }
-alpha2-host-core = { path = "../crates/host-core", default-features = false, features = ["requests", "wire-fuzz"] }
+alpha2-host-media = { path = "../crates/host-media", default-features = false }
+alpha2-host-plugins = { path = "../crates/host-plugins", default-features = false, features = ["wire-fuzz"] }
+alpha2-host-protocol = { path = "../crates/host-protocol", default-features = false, features = ["requests"] }
 alpha2-media = { path = "../crates/media" }
 alpha2-model = { path = "../crates/model" }
 alpha2-plugin-abi = { path = "../crates/plugin-abi" }
@@ -292,6 +296,20 @@ bench = false
 [[bin]]
 name = "diagnose_spec"
 path = "fuzz_targets/diagnose_spec.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "compose_template"
+path = "fuzz_targets/compose_template.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "audio_worklet"
+path = "fuzz_targets/audio_worklet.rs"
 test = false
 doc = false
 bench = false

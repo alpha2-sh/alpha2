@@ -157,6 +157,99 @@ pub fn software_renderer_name(name: &str) -> bool {
         .any(|software| name.contains(software))
 }
 
+/// Hardware class of the GPU adapter available to plugins.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Hash)]
+pub enum PluginAdapterClass {
+    /// Discrete desktop GPU.
+    Discrete,
+    /// Apple Silicon unified-memory GPU.
+    AppleUnified,
+    /// Integrated desktop GPU.
+    Integrated,
+    /// Mobile GPU.
+    Mobile,
+    /// No eligible hardware GPU adapter.
+    #[default]
+    None,
+}
+
+/// Native graphics backend of the GPU adapter available to plugins.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Hash)]
+pub enum PluginGpuBackend {
+    /// Vulkan backend.
+    Vulkan,
+    /// Metal backend.
+    Metal,
+    /// Direct3D 12 backend.
+    Dx12,
+    /// No supported native GPU backend.
+    #[default]
+    None,
+}
+
+/// Classification of the best hardware GPU adapter available to plugins.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Hash)]
+pub struct PluginGpuInfo {
+    /// Whether a hardware GPU adapter with a supported backend is available.
+    pub allowed: bool,
+    /// Hardware class of the chosen adapter.
+    pub adapter_class: PluginAdapterClass,
+    /// Native backend of the chosen adapter.
+    pub backend: PluginGpuBackend,
+}
+
+/// Classifies a single `wgpu` adapter for plugin GPU acceleration.
+#[must_use]
+pub fn classify_plugin_gpu(info: &wgpu::AdapterInfo) -> PluginGpuInfo {
+    if software_adapter(info) {
+        return PluginGpuInfo::default();
+    }
+    let backend = match info.backend {
+        wgpu::Backend::Vulkan => PluginGpuBackend::Vulkan,
+        wgpu::Backend::Metal => PluginGpuBackend::Metal,
+        wgpu::Backend::Dx12 => PluginGpuBackend::Dx12,
+        _ => PluginGpuBackend::None,
+    };
+    if backend == PluginGpuBackend::None {
+        return PluginGpuInfo::default();
+    }
+    let adapter_class = if cfg!(target_os = "android") {
+        PluginAdapterClass::Mobile
+    } else if cfg!(all(target_vendor = "apple", target_arch = "aarch64")) {
+        PluginAdapterClass::AppleUnified
+    } else {
+        match info.device_type {
+            wgpu::DeviceType::DiscreteGpu => PluginAdapterClass::Discrete,
+            wgpu::DeviceType::IntegratedGpu
+            | wgpu::DeviceType::VirtualGpu
+            | wgpu::DeviceType::Other => PluginAdapterClass::Integrated,
+            wgpu::DeviceType::Cpu => PluginAdapterClass::None,
+        }
+    };
+    PluginGpuInfo {
+        allowed: adapter_class != PluginAdapterClass::None,
+        adapter_class,
+        backend,
+    }
+}
+
+/// Classifies the best eligible hardware adapter in `infos` for plugin GPU acceleration.
+#[must_use]
+pub fn classify_plugin_gpu_from_adapters(infos: &[wgpu::AdapterInfo]) -> PluginGpuInfo {
+    let mut best: Option<(u8, PluginGpuInfo)> = None;
+    for info in infos {
+        let classified = classify_plugin_gpu(info);
+        if !classified.allowed {
+            continue;
+        }
+        let rank = crate::high_performance_rank(info.device_type);
+        if best.is_none_or(|(best_rank, _)| rank < best_rank) {
+            best = Some((rank, classified));
+        }
+    }
+    best.map_or_else(PluginGpuInfo::default, |(_, info)| info)
+}
+
 /// Half float when `Rgba16Float` can be rendered to, blended, filtered and copied, otherwise
 /// 8-bit, since vector layers blend into the intermediate. The tier is irrelevant: tier B GL
 /// adapters with blendable half-float color buffers still get half float.
@@ -293,5 +386,123 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(tier_for(&shader_model), CapabilityTier::TierB);
+    }
+
+    fn adapter_info(
+        name: &str,
+        device_type: wgpu::DeviceType,
+        backend: wgpu::Backend,
+    ) -> wgpu::AdapterInfo {
+        wgpu::AdapterInfo {
+            name: name.to_owned(),
+            vendor: 0,
+            device: 0,
+            device_type,
+            device_pci_bus_id: String::new(),
+            driver: String::new(),
+            driver_info: String::new(),
+            backend,
+            subgroup_min_size: 0,
+            subgroup_max_size: 0,
+            transient_saves_memory: None,
+            limit_bucket: None,
+        }
+    }
+
+    #[test]
+    fn plugin_gpu_refuses_software_adapters_and_unsupported_backends() {
+        let disallowed = [
+            adapter_info("CPU", wgpu::DeviceType::Cpu, wgpu::Backend::Vulkan),
+            adapter_info(
+                "llvmpipe (LLVM 15.0.7, 256 bits)",
+                wgpu::DeviceType::Other,
+                wgpu::Backend::Vulkan,
+            ),
+            adapter_info(
+                "SwiftShader Device (Subzero)",
+                wgpu::DeviceType::Other,
+                wgpu::Backend::Vulkan,
+            ),
+            adapter_info(
+                "Microsoft Basic Render Driver",
+                wgpu::DeviceType::Other,
+                wgpu::Backend::Dx12,
+            ),
+            adapter_info(
+                "Hardware GL Adapter",
+                wgpu::DeviceType::DiscreteGpu,
+                wgpu::Backend::Gl,
+            ),
+        ];
+        for info in &disallowed {
+            assert_eq!(
+                classify_plugin_gpu(info),
+                PluginGpuInfo::default(),
+                "{}",
+                info.name
+            );
+        }
+        assert_eq!(
+            classify_plugin_gpu_from_adapters(&disallowed),
+            PluginGpuInfo::default()
+        );
+        assert_eq!(
+            classify_plugin_gpu_from_adapters(&[]),
+            PluginGpuInfo::default()
+        );
+    }
+
+    #[test]
+    fn plugin_gpu_prefers_discrete_over_integrated_and_keeps_first_on_tie() {
+        let expected_discrete = if cfg!(target_os = "android") {
+            PluginAdapterClass::Mobile
+        } else if cfg!(all(target_vendor = "apple", target_arch = "aarch64")) {
+            PluginAdapterClass::AppleUnified
+        } else {
+            PluginAdapterClass::Discrete
+        };
+        let expected_integrated = if cfg!(target_os = "android") {
+            PluginAdapterClass::Mobile
+        } else if cfg!(all(target_vendor = "apple", target_arch = "aarch64")) {
+            PluginAdapterClass::AppleUnified
+        } else {
+            PluginAdapterClass::Integrated
+        };
+
+        let integrated_dx12 = adapter_info(
+            "Integrated GPU",
+            wgpu::DeviceType::IntegratedGpu,
+            wgpu::Backend::Dx12,
+        );
+        let integrated_vk = adapter_info(
+            "Integrated GPU Vulkan",
+            wgpu::DeviceType::IntegratedGpu,
+            wgpu::Backend::Vulkan,
+        );
+        let discrete_vk = adapter_info(
+            "Discrete GPU",
+            wgpu::DeviceType::DiscreteGpu,
+            wgpu::Backend::Vulkan,
+        );
+        let software_vk = adapter_info("llvmpipe", wgpu::DeviceType::Cpu, wgpu::Backend::Vulkan);
+
+        assert_eq!(
+            classify_plugin_gpu_from_adapters(
+                &[software_vk, integrated_dx12.clone(), discrete_vk,]
+            ),
+            PluginGpuInfo {
+                allowed: true,
+                adapter_class: expected_discrete,
+                backend: PluginGpuBackend::Vulkan,
+            }
+        );
+        assert_eq!(
+            classify_plugin_gpu_from_adapters(&[integrated_dx12, integrated_vk]),
+            PluginGpuInfo {
+                allowed: true,
+                adapter_class: expected_integrated,
+                backend: PluginGpuBackend::Dx12,
+            }
+        );
     }
 }

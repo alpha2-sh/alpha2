@@ -8,6 +8,8 @@
 use std::collections::HashMap;
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 
+use crate::error::HostPipelineError;
+
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub(crate) enum Key {
     Effect(String, u32),
@@ -33,7 +35,7 @@ struct Live {
     identity: String,
     users: usize,
     /// Why registering it failed; nothing is registered then.
-    refused: Option<String>,
+    refused: Option<HostPipelineError>,
 }
 
 #[derive(Default)]
@@ -60,9 +62,9 @@ impl Registrations {
         kind: Kind,
         wanted: &[(Key, String)],
         held: &mut Vec<Key>,
-        register: &mut dyn FnMut(&Key) -> Option<String>,
+        register: &mut dyn FnMut(&Key) -> Option<HostPipelineError>,
         unregister: &mut dyn FnMut(&Key),
-    ) -> Vec<Option<String>> {
+    ) -> Vec<Option<HostPipelineError>> {
         debug_assert!(wanted.iter().all(|(key, _)| key.kind() == kind));
         let mut live = self.lock();
         while wanted.iter().any(|(key, identity)| {
@@ -176,7 +178,7 @@ mod tests {
                     &mut Vec::new(),
                     &mut |_| {
                         sender.send("registered").expect("send");
-                        Some("refused".to_owned())
+                        Some(HostPipelineError::new("refused"))
                     },
                     &mut |_| sender.send("unregistered").expect("send"),
                 )
@@ -186,7 +188,10 @@ mod tests {
         registrations.release(&[effect("tint")]);
         assert!(receiver.recv_timeout(Duration::from_millis(200)).is_err());
         registrations.release(&[effect("tint")]);
-        assert_eq!(waiting.join().expect("join"), [Some("refused".to_owned())]);
+        assert_eq!(
+            waiting.join().expect("join"),
+            [Some(HostPipelineError::new("refused"))]
+        );
         assert_eq!(
             receiver.try_iter().collect::<Vec<_>>(),
             ["unregistered", "registered"]
@@ -273,10 +278,10 @@ mod tests {
             Kind::Resource,
             &[(Key::Resource("lut".to_owned()), "bytes".to_owned())],
             &mut held,
-            &mut |_| Some("device busy".to_owned()),
+            &mut |_| Some(HostPipelineError::new("device busy")),
             &mut |_| panic!("a refusal is not registered"),
         );
-        assert_eq!(refused, [Some("device busy".to_owned())]);
+        assert_eq!(refused, [Some(HostPipelineError::new("device busy"))]);
         registrations.release(&held);
         let mut registered = 0;
         let again = registrations.hold(

@@ -1,9 +1,3 @@
-// Rewrites tests/golden/ with ALPHA2_UPDATE_GOLDENS=1. Review the diff: a GPU that rounds a tie the
-// other way moves pixels by one code, so keep only files an intended change moved. Backend variants
-// need ALPHA2_GOLDEN_VARIANT=<name> and WGPU_BACKEND=gl; LD_LIBRARY_PATH must reach FFmpeg.
-//
-//   npm run generate:goldens
-
 import { execFileSync } from "node:child_process";
 import { writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";

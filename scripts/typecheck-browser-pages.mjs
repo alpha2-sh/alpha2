@@ -57,8 +57,22 @@ const { options, errors } = ts.convertCompilerOptionsFromJson(
     checkJs: true,
     skipLibCheck: true,
     paths: {
+      "/packages/js/alpha2/dist/*": [`${root}/packages/js/alpha2/src/*`],
+      "/packages/js/editor/dist/*": [`${root}/packages/js/editor/src/*`],
       "/packages/*": [`${root}/packages/*`],
       "/scripts/*": [`${root}/scripts/*`],
+      alpha2: [`${root}/packages/js/alpha2/src/index.ts`],
+      "alpha2/wasm": [`${root}/packages/js/alpha2/wasm/alpha2_wasm.d.ts`],
+      "alpha2/compose-wasm": [
+        `${root}/packages/js/alpha2/wasm/alpha2_compose.d.ts`,
+      ],
+      "alpha2/extensions-wasm": [
+        `${root}/packages/js/alpha2/wasm/alpha2_extensions.d.ts`,
+      ],
+      "alpha2/extensions-pdf-wasm": [
+        `${root}/packages/js/alpha2/wasm/alpha2_extensions_pdf.d.ts`,
+      ],
+      "alpha2/*": [`${root}/packages/js/alpha2/src/*.ts`],
     },
   },
   root,
@@ -77,7 +91,12 @@ host.getSourceFile = (file, language, ...rest) => {
     : ts.createSourceFile(file, text, language);
 };
 const program = ts.createProgram([...scripts.keys()], options, host);
-const diagnostics = ts.getPreEmitDiagnostics(program);
+const diagnostics = ts
+  .getPreEmitDiagnostics(program)
+  .filter(
+    (diagnostic) =>
+      diagnostic.file === undefined || scripts.has(diagnostic.file.fileName),
+  );
 if (diagnostics.length > 0) {
   console.error(
     ts.formatDiagnosticsWithColorAndContext(diagnostics, formatHost),

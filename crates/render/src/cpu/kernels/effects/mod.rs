@@ -4,7 +4,8 @@
 use super::{CpuKernel, KernelContext, fwidth_fine, pixel_uv};
 use crate::RenderSize;
 use crate::builtins::{
-    DIRECTIONAL_BLUR_ID, DROP_SHADOW_ID, GAUSSIAN_BLUR_ID, GLOW_ID, TILT_SHIFT_ID, UNSHARP_MASK_ID,
+    DIRECTIONAL_BLUR_ID, DROP_SHADOW_ID, GAUSSIAN_BLUR_ID, GLINT_ID, GLOW_ID, TILT_SHIFT_ID,
+    UNSHARP_MASK_ID,
 };
 use crate::cpu::curves;
 pub(super) use crate::cpu::curves::{pow_tables, table_pow};
@@ -20,7 +21,7 @@ mod stylize;
 pub(super) fn kernel(id: &str) -> Option<&'static dyn CpuKernel> {
     match id {
         GAUSSIAN_BLUR_ID | GLOW_ID | DIRECTIONAL_BLUR_ID | UNSHARP_MASK_ID | TILT_SHIFT_ID
-        | DROP_SHADOW_ID => Some(&Expanded),
+        | DROP_SHADOW_ID | GLINT_ID => Some(&Expanded),
         _ => color::kernel(id)
             .or_else(|| keying::kernel(id))
             .or_else(|| blur::kernel(id))

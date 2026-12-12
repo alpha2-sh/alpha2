@@ -136,7 +136,7 @@ fn export(
     frames: i64,
     output: &Path,
 ) -> Value {
-    let mut host = crate::create_host_with(VideoDecodePolicy::Software, renderer).expect("host");
+    let mut host = create_host_with(VideoDecodePolicy::Software, renderer).expect("host");
     host.export(
         &project.to_string(),
         &crate::tests::locations(assets),

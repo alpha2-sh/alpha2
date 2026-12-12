@@ -88,7 +88,7 @@ A rectangle, optionally with rounded corners.
 
 | Field | Type | Required | Limits | Text |
 |---|---|---|---|---|
-| `center` | [`Anim`](motion.md#anim)`<[number, number]> \| null` | optional |  | Centre. Default `[0.5, 0.5]`. |
+| `center` | [`Anim`](motion.md#anim)`<[number, number]> \| null` | optional |  | Center. Default `[0.5, 0.5]`. |
 | `corner_radius` | [`Anim`](motion.md#anim)`<number> \| null` | optional |  | Corner radius. Default 0. |
 | `rotation` | [`Anim`](motion.md#anim)`<number> \| null` | optional |  | Clockwise turn in degrees. Default 0. |
 | `size` | [`Anim`](motion.md#anim)`<[number, number]> \| null` | optional |  | Width and height. Default `[1, 1]`. |
@@ -99,7 +99,7 @@ An ellipse.
 
 | Field | Type | Required | Limits | Text |
 |---|---|---|---|---|
-| `center` | [`Anim`](motion.md#anim)`<[number, number]> \| null` | optional |  | Centre. Default `[0.5, 0.5]`. |
+| `center` | [`Anim`](motion.md#anim)`<[number, number]> \| null` | optional |  | Center. Default `[0.5, 0.5]`. |
 | `rotation` | [`Anim`](motion.md#anim)`<number> \| null` | optional |  | Clockwise turn in degrees. Default 0. |
 | `size` | [`Anim`](motion.md#anim)`<[number, number]> \| null` | optional |  | Width and height. Default `[1, 1]`. |
 
@@ -109,9 +109,9 @@ A regular polygon.
 
 | Field | Type | Required | Limits | Text |
 |---|---|---|---|---|
-| `center` | [`Anim`](motion.md#anim)`<[number, number]> \| null` | optional |  | Centre. Default `[0.5, 0.5]`. |
+| `center` | [`Anim`](motion.md#anim)`<[number, number]> \| null` | optional |  | Center. Default `[0.5, 0.5]`. |
 | `points` | `integer` | required | format uint32 | Corners, 3 or more. |
-| `radius` | [`Anim`](motion.md#anim)`<number> \| null` | optional |  | Distance of the corners from the centre. Default 0.5. |
+| `radius` | [`Anim`](motion.md#anim)`<number> \| null` | optional |  | Distance of the corners from the center. Default 0.5. |
 | `rotation` | [`Anim`](motion.md#anim)`<number> \| null` | optional |  | Clockwise turn in degrees. Default 0. |
 | `roundness` | [`Anim`](motion.md#anim)`<number> \| null` | optional |  | How round the corners are, 0..=1. Default 0. |
 
@@ -121,9 +121,9 @@ A star.
 
 | Field | Type | Required | Limits | Text |
 |---|---|---|---|---|
-| `center` | [`Anim`](motion.md#anim)`<[number, number]> \| null` | optional |  | Centre. Default `[0.5, 0.5]`. |
-| `inner_radius` | [`Anim`](motion.md#anim)`<number> \| null` | optional |  | Distance of the inner corners from the centre. Default 0.25. |
-| `outer_radius` | [`Anim`](motion.md#anim)`<number> \| null` | optional |  | Distance of the tips from the centre. Default 0.5. |
+| `center` | [`Anim`](motion.md#anim)`<[number, number]> \| null` | optional |  | Center. Default `[0.5, 0.5]`. |
+| `inner_radius` | [`Anim`](motion.md#anim)`<number> \| null` | optional |  | Distance of the inner corners from the center. Default 0.25. |
+| `outer_radius` | [`Anim`](motion.md#anim)`<number> \| null` | optional |  | Distance of the tips from the center. Default 0.5. |
 | `points` | `integer` | required | format uint32 | Tips, 3 or more. |
 | `rotation` | [`Anim`](motion.md#anim)`<number> \| null` | optional |  | Clockwise turn in degrees. Default 0. |
 
@@ -167,7 +167,7 @@ A rectangle, optionally with rounded corners.
 
 | Field | Type | Required | Limits | Text |
 |---|---|---|---|---|
-| `center` | [`Anim`](motion.md#anim)`<[number, number]> \| null` | optional |  | Centre. Default `[0.5, 0.5]`. |
+| `center` | [`Anim`](motion.md#anim)`<[number, number]> \| null` | optional |  | Center. Default `[0.5, 0.5]`. |
 | `corner_radius` | [`Anim`](motion.md#anim)`<number> \| null` | optional |  | Corner radius. Default 0. |
 | `rotation` | [`Anim`](motion.md#anim)`<number> \| null` | optional |  | Clockwise turn in degrees. Default 0. |
 | `size` | [`Anim`](motion.md#anim)`<[number, number]> \| null` | optional |  | Width and height. Default `[1, 1]`. |
@@ -180,7 +180,7 @@ An ellipse.
 
 | Field | Type | Required | Limits | Text |
 |---|---|---|---|---|
-| `center` | [`Anim`](motion.md#anim)`<[number, number]> \| null` | optional |  | Centre. Default `[0.5, 0.5]`. |
+| `center` | [`Anim`](motion.md#anim)`<[number, number]> \| null` | optional |  | Center. Default `[0.5, 0.5]`. |
 | `rotation` | [`Anim`](motion.md#anim)`<number> \| null` | optional |  | Clockwise turn in degrees. Default 0. |
 | `size` | [`Anim`](motion.md#anim)`<[number, number]> \| null` | optional |  | Width and height. Default `[1, 1]`. |
 
@@ -192,9 +192,9 @@ A regular polygon.
 
 | Field | Type | Required | Limits | Text |
 |---|---|---|---|---|
-| `center` | [`Anim`](motion.md#anim)`<[number, number]> \| null` | optional |  | Centre. Default `[0.5, 0.5]`. |
+| `center` | [`Anim`](motion.md#anim)`<[number, number]> \| null` | optional |  | Center. Default `[0.5, 0.5]`. |
 | `points` | `integer` | required | format uint32 | Corners, 3 or more. |
-| `radius` | [`Anim`](motion.md#anim)`<number> \| null` | optional |  | Distance of the corners from the centre. Default 0.5. |
+| `radius` | [`Anim`](motion.md#anim)`<number> \| null` | optional |  | Distance of the corners from the center. Default 0.5. |
 | `rotation` | [`Anim`](motion.md#anim)`<number> \| null` | optional |  | Clockwise turn in degrees. Default 0. |
 | `roundness` | [`Anim`](motion.md#anim)`<number> \| null` | optional |  | How round the corners are, 0..=1. Default 0. |
 
@@ -206,9 +206,9 @@ A star.
 
 | Field | Type | Required | Limits | Text |
 |---|---|---|---|---|
-| `center` | [`Anim`](motion.md#anim)`<[number, number]> \| null` | optional |  | Centre. Default `[0.5, 0.5]`. |
-| `inner_radius` | [`Anim`](motion.md#anim)`<number> \| null` | optional |  | Distance of the inner corners from the centre. Default 0.25. |
-| `outer_radius` | [`Anim`](motion.md#anim)`<number> \| null` | optional |  | Distance of the tips from the centre. Default 0.5. |
+| `center` | [`Anim`](motion.md#anim)`<[number, number]> \| null` | optional |  | Center. Default `[0.5, 0.5]`. |
+| `inner_radius` | [`Anim`](motion.md#anim)`<number> \| null` | optional |  | Distance of the inner corners from the center. Default 0.25. |
+| `outer_radius` | [`Anim`](motion.md#anim)`<number> \| null` | optional |  | Distance of the tips from the center. Default 0.5. |
 | `points` | `integer` | required | format uint32 | Tips, 3 or more. |
 | `rotation` | [`Anim`](motion.md#anim)`<number> \| null` | optional |  | Clockwise turn in degrees. Default 0. |
 
@@ -285,7 +285,7 @@ Colors spread over a gradient.
 | Field | Type | Required | Limits | Text |
 |---|---|---|---|---|
 | `angle` | `number \| null` | optional |  | A linear gradient's direction in degrees, as CSS: 0 upward, 90 rightward. A conic one's start. Default 180 for linear (downward), 0 for conic. |
-| `center` | `[number, number] \| null` | optional |  | A radial or conic gradient's centre. Default `[0.5, 0.5]`. |
+| `center` | `[number, number] \| null` | optional |  | A radial or conic gradient's center. Default `[0.5, 0.5]`. |
 | `radius` | `number \| null` | optional |  | A radial gradient's radius. Default 0.5. |
 | `stops` | [`Stop`](#stop)`[]` | required |  | Two or more colors, evenly spaced unless each says its `offset` in 0..=1. |
 

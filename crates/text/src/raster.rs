@@ -1,0 +1,750 @@
+use crate::animated;
+use crate::boxes;
+use crate::gradient;
+use crate::paint;
+use crate::runs;
+use crate::types::{TextBackground, TextFill, TextRasterRequest, TextStroke, caster_planes};
+
+/// Max-combines a glyph's coverage into the mask so overlapping glyphs never erase each other.
+pub(crate) fn place_glyph(
+    mask: &mut [u8],
+    width: u32,
+    height: u32,
+    origin_x: i64,
+    origin_y: i64,
+    glyph_width: usize,
+    alpha: &[u8],
+) {
+    for (index, coverage) in alpha.iter().copied().enumerate() {
+        let x = origin_x + i64::try_from(index % glyph_width.max(1)).unwrap_or(0);
+        let y = origin_y + i64::try_from(index / glyph_width.max(1)).unwrap_or(0);
+        if x < 0 || y < 0 || x >= i64::from(width) || y >= i64::from(height) {
+            continue;
+        }
+        let pixel =
+            u64::try_from(y).unwrap_or(0) * u64::from(width) + u64::try_from(x).unwrap_or(0);
+        let slot = &mut mask[usize::try_from(pixel).unwrap_or(0)];
+        *slot = (*slot).max(coverage);
+    }
+}
+
+/// Composites a color glyph over the color layer; later glyphs go on top.
+pub(crate) fn place_color_glyph(
+    colors: &mut [u8],
+    width: u32,
+    height: u32,
+    origin_x: i64,
+    origin_y: i64,
+    glyph_width: usize,
+    rgba8: &[u8],
+) {
+    for (index, source) in rgba8.as_chunks::<4>().0.iter().enumerate() {
+        let x = origin_x + i64::try_from(index % glyph_width.max(1)).unwrap_or(0);
+        let y = origin_y + i64::try_from(index / glyph_width.max(1)).unwrap_or(0);
+        if x < 0 || y < 0 || x >= i64::from(width) || y >= i64::from(height) || source[3] == 0 {
+            continue;
+        }
+        let pixel =
+            u64::try_from(y).unwrap_or(0) * u64::from(width) + u64::try_from(x).unwrap_or(0);
+        let slot = &mut colors[usize::try_from(pixel).unwrap_or(0) * 4..][..4];
+        let blended = over(
+            std::array::from_fn(|channel| u32::from(source[channel])),
+            std::array::from_fn(|channel| u32::from(slot[channel])),
+        );
+        for (byte, value) in slot.iter_mut().zip(blended) {
+            *byte = u8::try_from(value.min(255)).unwrap_or(u8::MAX);
+        }
+    }
+}
+
+impl TextRasterRequest {
+    /// Whole pixels the strokes or background reach past the layout box, horizontally and
+    /// vertically. The texture margin ([`alpha2_media::TextTexture::layout_x`]) adds room for ink
+    /// overflow to this.
+    #[must_use]
+    pub fn decoration_margin(&self) -> [u32; 2] {
+        let (outline, padding) = decoration_extents(self);
+        padding.map(|padding| outline.max(padding))
+    }
+}
+
+/// Whole-pixel reach of the outermost stroke past the ink, and of the background past the box
+/// horizontally and vertically.
+pub(crate) fn decoration_extents(request: &TextRasterRequest) -> (u32, [u32; 2]) {
+    let outline = stroke_radius(&request.strokes).map_or(0, disc_extent);
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let padding = request
+        .background
+        .iter()
+        .chain(request.highlight.as_ref().map(|highlight| &highlight.look))
+        .fold([0; 2], |held, background| {
+            let reach = background.reach().map(|side| side.ceil() as u32);
+            [held[0].max(reach[0]), held[1].max(reach[1])]
+        });
+    (outline, padding)
+}
+
+/// Sum of stroke widths, in order; `None` without strokes.
+pub(crate) fn stroke_radius(strokes: &[TextStroke]) -> Option<f32> {
+    let mut radius = None;
+    for stroke in strokes {
+        radius = Some(radius.unwrap_or(0.0) + stroke.width);
+    }
+    radius
+}
+
+/// Integer radius of the disc a band of radius `width` dilates by.
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+pub(crate) fn disc_extent(width: f32) -> u32 {
+    (width + 0.5).ceil() as u32
+}
+
+/// Premultiplies `color` by `coverage`, truncating each product to a byte. Pinned rasters
+/// depend on this truncation.
+pub(crate) fn premultiplied(color: [u8; 4], coverage: u8) -> [u32; 4] {
+    let alpha = u32::from(coverage) * u32::from(color[3]) / 255;
+    [
+        u32::from(color[0]) * alpha / 255,
+        u32::from(color[1]) * alpha / 255,
+        u32::from(color[2]) * alpha / 255,
+        alpha,
+    ]
+}
+
+pub(crate) fn over(source: [u32; 4], destination: [u32; 4]) -> [u32; 4] {
+    let keep = 255 - source[3];
+    std::array::from_fn(|channel| source[channel] + (destination[channel] * keep + 127) / 255)
+}
+
+#[derive(Copy, Clone, Debug)]
+pub(crate) enum GlyphLayer {
+    Fill,
+    Color,
+    Band(usize),
+}
+
+pub(crate) trait PixelLook {
+    /// Straight sRGB fill at `index`; `point` is the pixel center in the layout box.
+    fn fill(&self, index: usize, point: [f32; 2]) -> [u8; 4];
+    fn band(&self, stroke: usize, index: usize) -> [u8; 4];
+    /// 8-bit opacity applied to the glyph layers together, of those in `caster` when given;
+    /// `None` for opaque.
+    fn fade(&self, _index: usize, _caster: Option<u8>) -> Option<u32> {
+        None
+    }
+    fn color_alpha(&self, index: usize) -> u32;
+    fn caster(&self, _layer: GlyphLayer, _index: usize) -> u8 {
+        0
+    }
+}
+
+pub(crate) struct RequestLook<'a> {
+    pub(crate) foreground: [u8; 4],
+    pub(crate) gradient: Option<gradient::PreparedGradient<'a>>,
+    pub(crate) strokes: &'a [TextStroke],
+}
+
+impl<'a> RequestLook<'a> {
+    pub(crate) fn of(request: &'a TextRasterRequest, layout_size: [f32; 2]) -> Self {
+        Self::painting(&request.fill, &request.strokes, layout_size)
+    }
+
+    pub(crate) fn painting(
+        fill: &'a TextFill,
+        strokes: &'a [TextStroke],
+        layout_size: [f32; 2],
+    ) -> Self {
+        Self {
+            foreground: fill.foreground(),
+            gradient: match fill {
+                TextFill::Solid(_) => None,
+                TextFill::Gradient(gradient) => Some(gradient.prepared(layout_size)),
+            },
+            strokes,
+        }
+    }
+}
+
+impl PixelLook for RequestLook<'_> {
+    #[inline]
+    fn fill(&self, _: usize, point: [f32; 2]) -> [u8; 4] {
+        self.gradient
+            .as_ref()
+            .map_or(self.foreground, |gradient| gradient.rgba8_at(point))
+    }
+
+    #[inline]
+    fn band(&self, stroke: usize, _: usize) -> [u8; 4] {
+        self.strokes
+            .get(stroke)
+            .map_or([0; 4], |stroke| stroke.color)
+    }
+
+    fn color_alpha(&self, _: usize) -> u32 {
+        u32::from(self.foreground[3])
+    }
+}
+
+/// Dilates coverage (including color glyph alpha) once per stroke, by the cumulative width.
+pub(crate) fn stroke_bands(
+    request: &TextRasterRequest,
+    coverage: &[u8],
+    colors: Option<&[u8]>,
+    width: u32,
+) -> Vec<Vec<u8>> {
+    if request.strokes.is_empty() {
+        return Vec::new();
+    }
+    let height = u32::try_from(coverage.len() / width.max(1) as usize).unwrap_or(0);
+    let ink = colors.map(|colors| {
+        coverage
+            .iter()
+            .zip(colors.as_chunks::<4>().0)
+            .map(|(&text, color)| text.max(color[3]))
+            .collect::<Vec<_>>()
+    });
+    let ink = ink.as_deref().unwrap_or(coverage);
+    let mut radius = 0.0;
+    request
+        .strokes
+        .iter()
+        .map(|stroke| {
+            radius += stroke.width;
+            dilate(ink, width, height, radius)
+        })
+        .collect()
+}
+
+/// Boxes in raster pixels with the look they are painted in and each one's gradient.
+type BoxLayer<'a> = (
+    &'a TextBackground,
+    Vec<boxes::LineBox>,
+    Vec<gradient::PreparedGradient<'a>>,
+);
+
+#[expect(clippy::cast_precision_loss, reason = "margins are far below 2^24")]
+pub(crate) fn bleed_boxes(
+    request: &TextRasterRequest,
+    margin: [u32; 2],
+    line_boxes: &[(f32, f32, f32, f32)],
+) -> Vec<[f32; 4]> {
+    let Some(background) = request
+        .background
+        .as_ref()
+        .filter(|background| background.bleeds())
+    else {
+        return Vec::new();
+    };
+    let [margin_x, margin_y] = margin.map(|margin| margin as f32);
+    let padded = line_boxes
+        .iter()
+        .map(|&(left, width, top, height)| {
+            let shape = boxes::LineBox::padded(
+                background,
+                [
+                    margin_x + left,
+                    margin_x + left + width,
+                    margin_y + top,
+                    margin_y + top + height,
+                ],
+            );
+            [shape.left, shape.top, shape.right, shape.bottom]
+        })
+        .collect();
+    boxes::merged(padded, background.bleed)
+}
+
+/// The background boxes and the highlight boxes of `request`, padded and moved by `margin` into
+/// raster pixels, each with its look.
+#[expect(clippy::cast_precision_loss, reason = "margins are far below 2^24")]
+pub(crate) fn box_layers<'a>(
+    request: &'a TextRasterRequest,
+    margin: [u32; 2],
+    line_boxes: &[(f32, f32, f32, f32)],
+    highlight: &[[f32; 4]],
+) -> (Option<BoxLayer<'a>>, Option<BoxLayer<'a>>) {
+    let [margin_x, margin_y] = margin.map(|margin| margin as f32);
+    let background = request
+        .background
+        .as_ref()
+        .filter(|background| !background.bleeds());
+    let background = background.map(|background| {
+        let boxes = line_boxes
+            .iter()
+            .map(|&(left, width, top, height)| {
+                boxes::LineBox::padded(
+                    background,
+                    [
+                        margin_x + left,
+                        margin_x + left + width,
+                        margin_y + top,
+                        margin_y + top + height,
+                    ],
+                )
+            })
+            .collect::<Vec<_>>();
+        let gradients = boxes
+            .iter()
+            .filter_map(|shape| shape.gradient(background))
+            .collect();
+        (background, boxes, gradients)
+    });
+    let highlight = request
+        .highlight
+        .as_ref()
+        .filter(|_| !highlight.is_empty())
+        .map(|request| {
+            let boxes = highlight
+                .iter()
+                .map(|&[left, right, top, bottom]| {
+                    boxes::LineBox::padded(
+                        &request.look,
+                        [
+                            margin_x + left,
+                            margin_x + right,
+                            margin_y + top,
+                            margin_y + bottom,
+                        ],
+                    )
+                })
+                .collect::<Vec<_>>();
+            let gradients = boxes
+                .iter()
+                .filter_map(|shape| shape.gradient(&request.look))
+                .collect();
+            (&request.look, boxes, gradients)
+        });
+    (background, highlight)
+}
+
+#[expect(clippy::cast_precision_loss, reason = "margins are far below 2^24")]
+pub(crate) fn run_layers<'a>(
+    looks: &'a [runs::Look],
+    fragments: &[paint::RunFragment],
+    margin: [u32; 2],
+) -> Vec<BoxLayer<'a>> {
+    let [margin_x, margin_y] = margin.map(|margin| margin as f32);
+    looks
+        .iter()
+        .enumerate()
+        .filter_map(|(index, look)| {
+            let background = look.run_box.as_ref()?;
+            let mut boxes = fragments
+                .iter()
+                .filter(|fragment| usize::from(fragment.look) == index)
+                .map(|fragment| {
+                    let [left, right, top, bottom] = fragment.rect;
+                    boxes::LineBox::padded(
+                        background,
+                        [
+                            margin_x + left,
+                            margin_x + right,
+                            margin_y + top,
+                            margin_y + bottom,
+                        ],
+                    )
+                })
+                .collect::<Vec<_>>();
+            if boxes.is_empty() {
+                return None;
+            }
+            boxes.sort_by(|a, b| a.top.total_cmp(&b.top));
+            let gradients = boxes
+                .iter()
+                .filter_map(|shape| shape.gradient(background))
+                .collect();
+            Some((background, boxes, gradients))
+        })
+        .collect()
+}
+
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_precision_loss,
+    clippy::too_many_arguments,
+    clippy::too_many_lines
+)]
+pub(crate) fn compose(
+    request: &TextRasterRequest,
+    coverage: &[u8],
+    colors: Option<&[u8]>,
+    width: u32,
+    margin: [u32; 2],
+    line_boxes: &[(f32, f32, f32, f32)],
+    (run_boxes, run_layers, pieces): (&[paint::RunBox], &[BoxLayer<'_>], &[animated::BoxPiece]),
+    highlight: &[[f32; 4]],
+    bands: &[Vec<u8>],
+    look: &impl PixelLook,
+) -> (Vec<u8>, Option<Vec<u8>>, Vec<Vec<u8>>) {
+    let (background, highlight) = box_layers(request, margin, line_boxes, highlight);
+    let split = request.split_background
+        && (background.is_some()
+            || !run_boxes.is_empty()
+            || !run_layers.is_empty()
+            || highlight.is_some());
+    let mut split_plane = split.then(|| vec![0_u8; coverage.len() * 4]);
+    let mut casters = vec![vec![0_u8; coverage.len() * 4]; caster_planes(request)];
+    let mut windows = vec![(0, 0); run_layers.len()];
+    let [margin_x, margin_y] = margin.map(|margin| margin as f32);
+    let mut row_runs = Vec::<&paint::RunBox>::new();
+    let mut row_pieces = Vec::<&animated::BoxPiece>::new();
+    let mut samples = Vec::new();
+    let mut rgba8 = vec![0_u8; coverage.len() * 4];
+    // Boxes are in line order, so the window `first..last` only moves down.
+    let (mut first, mut last) = (0, 0);
+    for (index, text) in coverage.iter().copied().enumerate() {
+        let mut pixel = [0_u32; 4];
+        let x = (index % width as usize) as f32;
+        let y = (index / width as usize) as f32;
+        if !run_boxes.is_empty() && index % width as usize == 0 {
+            row_runs.clear();
+            row_runs.extend(
+                run_boxes
+                    .iter()
+                    .filter(|run| margin_y + run.top < y + 1.0 && margin_y + run.bottom > y),
+            );
+        }
+        if let Some((background, boxes, gradients)) =
+            background.as_ref().filter(|_| !pieces.is_empty())
+        {
+            if index % width as usize == 0 {
+                row_pieces.clear();
+                row_pieces.extend(pieces.iter().filter(|piece| {
+                    margin_y + piece.reach[1] < y + 1.0 && margin_y + piece.reach[3] > y
+                }));
+            }
+            samples.clear();
+            samples.extend(
+                row_pieces
+                    .iter()
+                    .filter(|piece| {
+                        margin_x + piece.reach[0] < x + 1.0 && margin_x + piece.reach[2] > x
+                    })
+                    .filter_map(|piece| piece.sample([x, y], [margin_x, margin_y])),
+            );
+            if !samples.is_empty() {
+                pixel = boxes::paint_pieces(background, boxes, gradients, &samples);
+            }
+        } else if let Some((background, boxes, gradients)) = &background {
+            if index % width as usize == 0 {
+                while first < boxes.len() && boxes[first].bottom <= y {
+                    first += 1;
+                }
+                last = last.max(first);
+                while last < boxes.len() && boxes[last].top < y + 1.0 {
+                    last += 1;
+                }
+            }
+            let gradients = gradients.get(first..last).unwrap_or_default();
+            pixel = boxes::paint(background, &boxes[first..last], gradients, [x, y]);
+        }
+        if let Some(run) = run_cover(&row_runs, [margin_x, margin_y], [x, y]) {
+            pixel = over(run, pixel);
+        }
+        for ((run_box, shapes, gradients), (first, last)) in run_layers.iter().zip(&mut windows) {
+            if index % width as usize == 0 {
+                while *first < shapes.len() && shapes[*first].bottom <= y {
+                    *first += 1;
+                }
+                *last = (*last).max(*first);
+                while *last < shapes.len() && shapes[*last].top < y + 1.0 {
+                    *last += 1;
+                }
+            }
+            if first < last {
+                let gradients = gradients.get(*first..*last).unwrap_or_default();
+                let boxed = boxes::paint(run_box, &shapes[*first..*last], gradients, [x, y]);
+                if boxed[3] > 0 {
+                    pixel = over(boxed, pixel);
+                }
+            }
+        }
+        if let Some((look, boxes, gradients)) = &highlight {
+            let lit = boxes::paint(look, boxes, gradients, [x, y]);
+            if lit[3] > 0 {
+                pixel = over(lit, pixel);
+            }
+        }
+        if let Some(plane) = &mut split_plane {
+            for (channel, value) in pixel.iter().enumerate() {
+                plane[index * 4 + channel] = (*value).min(255) as u8;
+            }
+            pixel = [0; 4];
+        }
+        let glyphs = |mut pixel: [u32; 4], caster: Option<u8>| {
+            let takes = |layer| caster.is_none_or(|caster| look.caster(layer, index) == caster);
+            for (stroke, band) in bands.iter().enumerate().rev() {
+                if band[index] > 0 && takes(GlyphLayer::Band(stroke)) {
+                    pixel = over(premultiplied(look.band(stroke, index), band[index]), pixel);
+                }
+            }
+            if text > 0 && takes(GlyphLayer::Fill) {
+                let fill = look.fill(index, [x + 0.5 - margin_x, y + 0.5 - margin_y]);
+                pixel = over(premultiplied(fill, text), pixel);
+            }
+            if let Some(colors) = colors {
+                let color = &colors[index * 4..][..4];
+                if color[3] > 0 && takes(GlyphLayer::Color) {
+                    let opacity = look.color_alpha(index);
+                    pixel = over(
+                        std::array::from_fn(|channel| u32::from(color[channel]) * opacity / 255),
+                        pixel,
+                    );
+                }
+            }
+            pixel
+        };
+        for (caster, plane) in casters.iter_mut().enumerate() {
+            let caster = u8::try_from(caster).ok();
+            let mut alone = glyphs([0; 4], caster);
+            if let Some(fade) = look.fade(index, caster) {
+                alone = alone.map(|value| (value * fade + 127) / 255);
+            }
+            for (channel, value) in alone.iter().enumerate() {
+                plane[index * 4 + channel] = (*value).min(255) as u8;
+            }
+        }
+        // Fade a character's layers together so its strokes never show through its fill.
+        let fade = look.fade(index, None);
+        let boxes = pixel;
+        if fade.is_some() {
+            pixel = [0; 4];
+        }
+        pixel = glyphs(pixel, None);
+        if let Some(fade) = fade {
+            pixel = over(pixel.map(|value| (value * fade + 127) / 255), boxes);
+        }
+        for (channel, value) in pixel.iter().enumerate() {
+            rgba8[index * 4 + channel] = (*value).min(255) as u8;
+        }
+    }
+    (rgba8, split_plane, casters)
+}
+
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "coverage in [0, 1] to a byte"
+)]
+pub(crate) fn run_cover(
+    runs: &[&paint::RunBox],
+    [margin_x, margin_y]: [f32; 2],
+    [x, y]: [f32; 2],
+) -> Option<[u32; 4]> {
+    let (mut best, mut color) = (0.0_f32, [0; 4]);
+    for run in runs {
+        let across =
+            ((margin_x + run.right).min(x + 1.0) - (margin_x + run.left).max(x)).clamp(0.0, 1.0);
+        let down =
+            ((margin_y + run.bottom).min(y + 1.0) - (margin_y + run.top).max(y)).clamp(0.0, 1.0);
+        let covered = across * down;
+        if covered > 0.0 && covered >= best {
+            (best, color) = (covered, run.color);
+        }
+    }
+    (best > 0.0).then(|| premultiplied(color, (best * 255.0).round() as u8))
+}
+
+/// Dilates coverage by a disc of radius `width` (max over the disc, rim pixels weighted).
+///
+/// Only the ink bounds grown by the disc are visited. Each disc row's fully weighted taps form one
+/// run, computed as a van Herk/Gil-Werman sliding maximum; only the rim is visited tap by tap. The
+/// result is byte-identical to a tap-by-tap pass.
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_precision_loss,
+    clippy::cast_possible_wrap
+)]
+pub(crate) fn dilate(coverage: &[u8], width: u32, height: u32, radius: f32) -> Vec<u8> {
+    let (width, height) = (width as usize, height as usize);
+    let mut band = vec![0_u8; coverage.len()];
+    let Some(ink) = ink_bounds(coverage, width, height) else {
+        return band;
+    };
+    let disc = Disc::new(radius);
+    let extent = disc.extent;
+    let reach = Bounds {
+        left: ink.left.saturating_sub(extent),
+        top: ink.top.saturating_sub(extent),
+        right: (ink.right + extent).min(width),
+        bottom: (ink.bottom + extent).min(height),
+    };
+    // Compute each run half-width once per source row and apply it to every output row using it.
+    let span = reach.right - reach.left;
+    let mut window = WindowMax::default();
+    let mut maxima = vec![0_u8; span];
+    for (half, offsets) in &disc.runs {
+        for source_y in ink.top..ink.bottom {
+            let row = &coverage[source_y * width..(source_y + 1) * width];
+            window.of(row, reach.left, span, *half, &mut maxima);
+            for &offset in offsets {
+                let Some(y) = source_y.checked_add_signed(-offset) else {
+                    continue;
+                };
+                if y < reach.top || y >= reach.bottom {
+                    continue;
+                }
+                let out = &mut band[y * width + reach.left..y * width + reach.right];
+                for (pixel, highest) in out.iter_mut().zip(&maxima) {
+                    *pixel = (*pixel).max(*highest);
+                }
+            }
+        }
+    }
+    for &(dx, dy, weight) in &disc.rim {
+        for source_y in ink.top..ink.bottom {
+            let Some(y) = source_y.checked_add_signed(-dy) else {
+                continue;
+            };
+            if y >= height {
+                continue;
+            }
+            // Column x reads x + dx; keep both in the texture and the source in the ink.
+            let first = ink.left.max(usize::try_from(dx).unwrap_or(0));
+            let last = ink
+                .right
+                .min(usize::try_from(width as isize + dx.min(0)).unwrap_or(0));
+            if first >= last {
+                continue;
+            }
+            let source = &coverage[source_y * width + first..source_y * width + last];
+            let start = y * width + (first as isize - dx) as usize;
+            let out = &mut band[start..start + source.len()];
+            for (pixel, value) in out.iter_mut().zip(source) {
+                *pixel = (*pixel).max((u32::from(*value) * weight / 255) as u8);
+            }
+        }
+    }
+    band
+}
+
+/// A rectangle of pixels, right and bottom exclusive.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+struct Bounds {
+    left: usize,
+    top: usize,
+    right: usize,
+    bottom: usize,
+}
+
+fn ink_bounds(coverage: &[u8], width: usize, height: usize) -> Option<Bounds> {
+    let mut bounds: Option<Bounds> = None;
+    for y in 0..height {
+        let row = &coverage[y * width..(y + 1) * width];
+        let Some(left) = row.iter().position(|&value| value > 0) else {
+            continue;
+        };
+        let right = row.iter().rposition(|&value| value > 0).unwrap_or(left) + 1;
+        bounds = Some(bounds.map_or(
+            Bounds {
+                left,
+                top: y,
+                right,
+                bottom: y + 1,
+            },
+            |bounds| Bounds {
+                left: bounds.left.min(left),
+                top: bounds.top,
+                right: bounds.right.max(right),
+                bottom: y + 1,
+            },
+        ));
+    }
+    bounds
+}
+
+/// Disc taps split into full-weight row runs and partially weighted rim taps.
+struct Disc {
+    extent: usize,
+    /// Run half-width and the row offsets whose full taps are exactly `-half..=half`.
+    runs: Vec<(usize, Vec<isize>)>,
+    /// `(dx, dy, weight)` for taps weighted strictly between 0 and 255.
+    rim: Vec<(isize, isize, u32)>,
+}
+
+impl Disc {
+    /// A tap's weight is its area within `radius + 0.5` of the center, in 255ths.
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::cast_precision_loss,
+        clippy::cast_possible_wrap
+    )]
+    fn new(radius: f32) -> Self {
+        let extent = disc_extent(radius) as isize;
+        let mut runs: Vec<(usize, Vec<isize>)> = Vec::new();
+        let mut rim = Vec::new();
+        for dy in -extent..=extent {
+            let mut half = None;
+            for dx in -extent..=extent {
+                let distance = ((dx * dx + dy * dy) as f32).sqrt();
+                let weight = ((radius + 0.5 - distance).clamp(0.0, 1.0) * 255.0).round() as u32;
+                match weight {
+                    0 => {}
+                    // Weight falls with distance, so a row's full taps form one centered run.
+                    255 => half = Some(dx.unsigned_abs()),
+                    _ => rim.push((dx, dy, weight)),
+                }
+            }
+            if let Some(half) = half {
+                match runs.iter_mut().find(|(run, _)| *run == half) {
+                    Some((_, offsets)) => offsets.push(dy),
+                    None => runs.push((half, vec![dy])),
+                }
+            }
+        }
+        Self {
+            extent: extent as usize,
+            runs,
+            rim,
+        }
+    }
+}
+
+/// Scratch for van Herk/Gil-Werman sliding-window maxima.
+#[derive(Default)]
+struct WindowMax {
+    padded: Vec<u8>,
+    from_start: Vec<u8>,
+    to_end: Vec<u8>,
+}
+
+impl WindowMax {
+    /// `out[i]` = max of `row` over `left + i - half ..= left + i + half`, 0 outside the row.
+    fn of(&mut self, row: &[u8], left: usize, count: usize, half: usize, out: &mut [u8]) {
+        let window = 2 * half + 1;
+        let length = count + 2 * half;
+        self.padded.clear();
+        self.padded.resize(length, 0);
+        // Padded index i is column left - half + i.
+        let first_column = left.saturating_sub(half);
+        let last_column = (left + count + half).min(row.len());
+        if first_column < last_column {
+            let at = first_column + half - left;
+            self.padded[at..at + last_column - first_column]
+                .copy_from_slice(&row[first_column..last_column]);
+        }
+        self.from_start.clear();
+        self.from_start.resize(length, 0);
+        self.to_end.clear();
+        self.to_end.resize(length, 0);
+        for block in (0..length).step_by(window) {
+            let end = (block + window).min(length);
+            let mut highest = 0;
+            for index in block..end {
+                highest = highest.max(self.padded[index]);
+                self.from_start[index] = highest;
+            }
+            highest = 0;
+            for index in (block..end).rev() {
+                highest = highest.max(self.padded[index]);
+                self.to_end[index] = highest;
+            }
+        }
+        for (index, value) in out[..count].iter_mut().enumerate() {
+            *value = self.to_end[index].max(self.from_start[index + window - 1]);
+        }
+    }
+}

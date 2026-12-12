@@ -1,6 +1,7 @@
 {
   "id": "alpha2.transcribe",
   "version": 1,
+  "recommended_backend": "gpu",
   "input": {
     "media": "audio",
     "from": ["source", "timeline"],
@@ -24,7 +25,7 @@
         "type": "string",
         "enum": ["auto", "cpu"],
         "title": "Device",
-        "description": "auto uses the GPU on Apple silicon; cpu never uses one.",
+        "description": "auto uses the GPU on Apple silicon when the host permits one; cpu never uses one.",
         "default": "auto",
         "x-alpha2-order": 2,
         "x-alpha2-advanced": true

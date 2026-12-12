@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 
 use alpha2_engine::{EngineError, EngineProject};
-use alpha2_host_core::effect_request::EffectRequest;
+use alpha2_host_protocol::effect_request::EffectRequest;
 use alpha2_render::{EffectDef, EffectId, Renderer};
 
 use crate::error::Alpha2Error;

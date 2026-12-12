@@ -1,39 +1,11 @@
 //! Native project-rendering host and command-line entry point.
 //!
-//! # Process protocol v2
+//! `alpha2-host serve` exchanges protocol v2 framed messages (`JSON` header and binary
+//! attachments via [`alpha2_host_protocol::host_frames`]) over stdin and stdout; see
+//! `docs/host-protocol.md` for the wire contract and [`termination`] for signal handling.
 //!
-//! `alpha2-host serve` exchanges frames over stdin and stdout, each a JSON header and binary
-//! attachments ([`alpha2_host_core::host_frames`]); the headers it writes are ASCII, with other
-//! characters escaped as `\uXXXX`. Every header contains `protocolVersion: 2`. `serve` owns stdout
-//! and writes the frames' magic, then its `ready` state, before reading input; a client may treat
-//! their absence within a bound as a start failure. The host reports
-//! `{type: "state", state: "draining", reason}` when a new process would serve better
-//! ([`lifecycle`]), and answers what it did not start `HOST_RETIRING`.
-//!
-//! Requests carry a caller-unique `requestId` and an `operation`: `capabilities`, `conform` (which
-//! media each source would read, without rendering), `export`, `still` (frames to PNG, as an
-//! export draws them), `compose`, `edit`, `extract`, `cancel` or `status`. Responses are
-//! `{protocolVersion, requestId, ok: true, result, hostState}` or
-//! `{protocolVersion, requestId, ok: false, error: {code, message}, hostState}`. During an export
-//! the host may emit `{protocolVersion, type: "progress", requestId, phase, completed, total}`,
-//! with `phase` `frames` or, once every frame is encoded and the output is closing, `finalizing`.
-//! A failed export's error also carries `failure`: its class, step, frame, and diagnostics.
-//!
-//! Requests may be pipelined and must be correlated only by `requestId`: up to `--max-running` of
-//! them run at once on worker threads against one device, each answered as it ends. A host whose
-//! worker threads are stuck or whose device is lost drains and exits after its answers. End of
-//! stdin means no more requests: the host answers what it has read and exits.
-//!
-//! `{protocolVersion, requestId, operation: "cancel", target}` is answered at once with
-//! `result: {target, state}`: `running` when `target` is being handled (an export stops, removes
-//! its partial output and is answered `CANCELLED`), `pending` otherwise (`target` is answered
-//! `CANCELLED` without running when it arrives). `SIGTERM`, `SIGINT`, `SIGHUP`, a Windows console
-//! control event, and the exit of the parent process cancel the running export the same way, then
-//! the process exits; see [`termination`]. Assets and outputs are local paths.
-//!
-//! Runtime WGSL is executable GPU input. A remote or multi-tenant host must authenticate and
-//! authorize effect definitions before forwarding them; the engine validates definitions but does
-//! not decide who may register one.
+//! Runtime WGSL is executable GPU input: a remote or multi-tenant host must authenticate and
+//! authorize effect definitions before forwarding them.
 
 // A closed stderr must not panic the process: diagnostics go through `alpha2_os::diagnostic!`.
 #![cfg_attr(not(test), warn(clippy::print_stderr))]
@@ -55,6 +27,7 @@ mod diagnose_request;
 mod dx12_adapters;
 mod encode;
 mod encoder_refusal;
+mod error;
 mod export_decode;
 mod extract_request;
 mod failure;
@@ -72,11 +45,13 @@ mod media_fetch;
 mod media_policy;
 mod memory;
 mod metrics;
+mod net_policy;
 mod origin;
 mod packet_copy;
 mod paths;
 mod plugin_fetch;
 mod plugin_policy;
+mod process_request;
 mod protocol;
 mod providers;
 mod recovery;
@@ -87,7 +62,6 @@ mod renderer_backend;
 mod request_inputs;
 mod serve_io;
 mod still;
-mod tag;
 mod teardown;
 mod termination;
 #[cfg(test)]
@@ -113,12 +87,12 @@ use crate::lifecycle::{DrainReason, Lifecycle, ServeOptions};
 use crate::protocol::{HostError, operation_from_header, parse_request, request_id_from_header};
 use crate::serve_io::{InputFrame, Requests, Responder};
 use alpha2_gpu::GpuDiagnostic;
-use alpha2_host_core::host_frames::Attachment;
+use alpha2_host_protocol::host_frames::Attachment;
 use alpha2_native::ffmpeg_runtime_identity;
 use alpha2_render::Renderer;
 use serde_json::{Value, json};
 
-use alpha2_host_core::requests::PROTOCOL_VERSION;
+use alpha2_host_protocol::requests::PROTOCOL_VERSION;
 const GPU_INIT_EXIT_CODE: u8 = 70;
 const DEFAULT_EXPORT_IN_FLIGHT_BYTES: u64 = 256 * 1024 * 1024;
 const DEFAULT_IN_FLIGHT_VIDEO_FRAMES: usize = 2;
@@ -304,7 +278,7 @@ fn run(host: &mut Option<Host>) -> Result<(), HostError> {
         }
         Some("export") => export_cli(args.collect(), host),
         Some("conform") => conform_cli(args.collect()),
-        Some(crate::plugin_policy::PLUGIN_WORKER) => alpha2_host_core::plugins::worker::main(),
+        Some(crate::plugin_policy::PLUGIN_WORKER) => alpha2_host_plugins::worker::main(),
         #[cfg(all(target_os = "linux", feature = "hwencode"))]
         Some("probe-gpu-encode") => probe_gpu_encode(args.collect()),
         #[cfg(all(target_os = "macos", feature = "hwencode"))]
@@ -509,8 +483,11 @@ fn probe_metal_gpu_encode(args: Vec<String>) -> Result<(), HostError> {
     if args.next().is_some() {
         return Err(HostError::invalid_input(usage()));
     }
-    let gpu = pollster::block_on(alpha2_gpu::GpuContext::request_product())
-        .map_err(|error| HostError::new("GPU_INIT_FAILED", error_message(error)))?;
+    let gpu = pollster::block_on(alpha2_gpu::GpuContext::request_product()).map_err(|error| {
+        let mut host_error = HostError::from(error::HostPipelineError::from_error(error));
+        host_error.code = "GPU_INIT_FAILED";
+        host_error
+    })?;
     let shared = alpha2_native_gpu::SharedMetalContext::from_gpu(gpu)
         .map_err(|error| HostError::new("GPU_ERROR", format!("shared Metal device: {error}")))?;
     let probe = alpha2_native::probe_videotoolbox_encode(&shared, width, height)
@@ -677,7 +654,11 @@ fn gpu_init_error(
             ),
         )
         .with_details(json!({ "cause": SHADER_COMPILER_CAUSE })),
-        _ => HostError::new("GPU_INIT_FAILED", error_message(error)),
+        _ => {
+            let mut host_error = HostError::from(error::HostPipelineError::from_error(error));
+            host_error.code = "GPU_INIT_FAILED";
+            host_error
+        }
     }
 }
 
@@ -1429,8 +1410,8 @@ fn shared_device_context<T, E: std::error::Error + 'static>(
         return Ok((None, None));
     }
     let created = match excluded {
-        Some(reason) => Err(reason),
-        None => create().map_err(error_message),
+        Some(reason) => Err(error::HostPipelineError::new(reason)),
+        None => create().map_err(error::HostPipelineError::from_error),
     };
     match created {
         Ok(context) => Ok((Some(context), None)),
@@ -1444,9 +1425,13 @@ fn shared_device_context<T, E: std::error::Error + 'static>(
             alpha2_os::diagnostic!(
                 "alpha2-host hardware decode unavailable, using software: {reason}"
             );
-            Ok((None, Some(reason)))
+            Ok((None, Some(reason.message)))
         }
-        Err(reason) => Err(HostError::new("HARDWARE_DECODE_UNAVAILABLE", reason)),
+        Err(reason) => {
+            let mut host_error = HostError::from(reason);
+            host_error.code = "HARDWARE_DECODE_UNAVAILABLE";
+            Err(host_error)
+        }
     }
 }
 
@@ -1492,6 +1477,9 @@ fn serve(host: &mut Option<Host>, options: ServeOptions) -> Result<(), HostError
     let mut serving = Serving::with_lifecycle(policy, lifecycle, options.max_running);
     serving.extract = options.extract;
     let served = serve_requests(&mut serving, &requests, &out, &unusable_reason);
+    if let Some(device) = &serving.device {
+        device.shutdown_plugin_workers();
+    }
     exit_if_retired(&served);
     // Released by `main` once the outcome is out.
     *host = serving.device.take().map(Host::for_request);
@@ -1571,6 +1559,9 @@ impl Serving {
         let host = (self.create)(self.policy)?;
         self.lifecycle.set_renderer(renderer_facts(&host));
         let device = Arc::clone(host.device());
+        if self.extract.plugins.allows_gpu() && host.adapter_choice.is_some() {
+            let _ = device.plugin_gpu();
+        }
         self.device = Some(Arc::clone(&device));
         Ok(device)
     }
@@ -1851,7 +1842,10 @@ impl RequestWork {
         };
         let mut host = device.clone().map(Host::for_request);
         let missing = || HostError::new("INTERNAL", "the request has no GPU device to run on");
-        let is_extract = matches!(envelope, Ok(crate::protocol::Request::Extract(_)));
+        let is_extract = matches!(
+            envelope,
+            Ok(crate::protocol::Request::Extract(_) | crate::protocol::Request::ProcessPlugin(_))
+        );
         let handled = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match envelope {
             Ok(_) if guard.cancelled_before_start() => Err(cancelled_before_start(is_export)),
             Ok(crate::protocol::Request::Conform(request)) => {
@@ -1877,7 +1871,8 @@ impl RequestWork {
                         out.send(&progress_event(&request_id, &progress))
                     })
                     .map(|mut result| {
-                        result["plugins"] = extract.plugins.capabilities_json();
+                        result["plugins"] =
+                            extract.plugins.capabilities_json(&host.plugin_gpu_probe());
                         result["remoteMedia"] = crate::media_policy::current().capabilities_json();
                         result
                     }),
@@ -1885,6 +1880,10 @@ impl RequestWork {
             },
             Ok(crate::protocol::Request::Extract(request)) => match host.as_mut() {
                 Some(host) => crate::extract_request::handle(host, *request, out, extract),
+                None => Err(missing()),
+            },
+            Ok(crate::protocol::Request::ProcessPlugin(request)) => match host.as_mut() {
+                Some(host) => crate::process_request::handle(host, *request, out, extract),
                 None => Err(missing()),
             },
             Ok(request) => match host.as_mut() {
@@ -2399,106 +2398,4 @@ fn write_stdout(value: &Value) -> Result<(), HostError> {
     let mut stdout = std::io::stdout().lock();
     stdout.write_all(&line).map_err(HostError::io)?;
     stdout.flush().map_err(HostError::io)
-}
-
-enum GpuCall {
-    Fault(alpha2_media::GpuFault),
-    /// A native interop helper's call whose status names no fault.
-    #[cfg_attr(not(feature = "hwdevice"), allow(dead_code))]
-    Failed,
-}
-
-fn gpu_call(error: &(dyn std::error::Error + 'static)) -> Option<GpuCall> {
-    #[cfg(feature = "hwdevice")]
-    {
-        let mut cause = Some(error);
-        while let Some(current) = cause {
-            if let Some(alpha2_ffmpeg_bridge::BridgeError::NativeGpu(failure)) =
-                current.downcast_ref::<alpha2_ffmpeg_bridge::BridgeError>()
-            {
-                return Some(failure.fault.map_or(GpuCall::Failed, GpuCall::Fault));
-            }
-            cause = current.source();
-        }
-    }
-    alpha2_engine::gpu_fault_of(error).map(GpuCall::Fault)
-}
-
-/// Tags `error`'s text with the protocol code its type decides ([`alpha2_engine::ErrorCode`], an
-/// output the encoder could not create, a failed GPU call) for [`HostError::classify`], or with
-/// failure-class evidence ([`failure::evidence_tag`]) for a fault with no code of its own.
-fn error_message(error: impl std::error::Error + 'static) -> String {
-    use alpha2_media::GpuFault;
-    let mut cause: Option<&(dyn std::error::Error + 'static)> = Some(&error);
-    while let Some(current) = cause {
-        if let Some(alpha2_media::DecodeError::Source(failure)) =
-            current.downcast_ref::<alpha2_media::DecodeError>()
-        {
-            return protocol::source_failure(failure);
-        }
-        cause = current.source();
-    }
-    match gpu_call(&error) {
-        Some(GpuCall::Fault(GpuFault::Timeout)) => {
-            return format!("{}{}", protocol::gpu_timeout_tag(), error);
-        }
-        Some(GpuCall::Fault(GpuFault::DeviceLost)) => {
-            return protocol::code_tag("GPU_DEVICE_LOST", error.to_string());
-        }
-        Some(GpuCall::Fault(GpuFault::DeviceHung)) => {
-            return protocol::code_tag("GPU_DEVICE_HUNG", error.to_string());
-        }
-        // Exhausted memory has no protocol code; the failure class carries it.
-        Some(GpuCall::Fault(GpuFault::DeviceMemory)) => {
-            return failure::evidence_tag(
-                "OUT_OF_MEMORY",
-                protocol::code_tag("ALPHA2_ERROR", error.to_string()),
-            );
-        }
-        Some(GpuCall::Fault(GpuFault::HostMemory)) => {
-            return failure::evidence_tag(
-                "ALLOCATION_FAILED",
-                protocol::code_tag("ALPHA2_ERROR", error.to_string()),
-            );
-        }
-        Some(_) => return protocol::code_tag("ALPHA2_ERROR", error.to_string()),
-        None => {}
-    }
-    match alpha2_engine::gpu_error_of(&error) {
-        Some(alpha2_gpu::GpuErrorKind::OutOfMemory) => {
-            return failure::evidence_tag(
-                "OUT_OF_MEMORY",
-                protocol::code_tag("ALPHA2_ERROR", error.to_string()),
-            );
-        }
-        Some(alpha2_gpu::GpuErrorKind::Validation) => {
-            return failure::evidence_tag(
-                "VALIDATION_FAILED",
-                protocol::code_tag("ALPHA2_ERROR", error.to_string()),
-            );
-        }
-        Some(_) => return protocol::code_tag("ALPHA2_ERROR", error.to_string()),
-        None => {}
-    }
-    // An output the encoder could not create is the file system's answer, or another export is
-    // writing it.
-    match (&error as &dyn std::error::Error).downcast_ref::<alpha2_media::EncodeError>() {
-        Some(alpha2_media::EncodeError::Output(_)) => {
-            return protocol::code_tag("IO_ERROR", error.to_string());
-        }
-        Some(alpha2_media::EncodeError::OutputInUse(_)) => {
-            return protocol::code_tag("OUTPUT_IN_USE", error.to_string());
-        }
-        Some(alpha2_media::EncodeError::Publish { kept, .. }) => {
-            return protocol::output_publish_failed(kept.as_deref(), error.to_string());
-        }
-        Some(alpha2_media::EncodeError::EncoderRejected { frame, .. }) => {
-            return protocol::encoder_rejected_tag(*frame, error.to_string());
-        }
-        _ => {}
-    }
-    match alpha2_engine::ErrorCode::of(&error) {
-        Some(code) => protocol::code_tag(code.as_str(), error.to_string()),
-        None => error.to_string(),
-    }
 }

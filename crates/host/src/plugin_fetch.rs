@@ -6,14 +6,16 @@ use std::ffi::OsString;
 use std::fs::File;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, OnceLock};
 use std::time::{Duration, SystemTime};
 
 use alpha2_engine::extract::{MAX_MANIFEST_BYTES, Reference, reference};
-use alpha2_host_core::plugins::{Fetch, Fetched, PluginError, codes, sha256_hex};
+use alpha2_host_plugins::{Fetch, Fetched, PluginError, codes, sha256_hex};
 use sha2::{Digest, Sha256};
+use ureq::unversioned::transport::DefaultConnector;
 
+use crate::net_policy::{AddressRefused, AddressRule, PrivateAddresses, roots};
 use crate::plugin_policy::{Origin, PluginPolicy};
 
 /// How long one download may take, connecting included.
@@ -42,29 +44,41 @@ pub enum Answer {
     Redirect(String),
 }
 
+pub enum DownloadError {
+    Refused(String),
+    Failed(String),
+}
+
 /// Starts HTTPS downloads; production uses ureq, tests script the answers.
 pub trait Download: Send + Sync {
     /// One GET of `url`, without following a redirect.
     ///
     /// # Errors
     /// Why the request failed, without the URL.
-    fn get(&self, url: &str) -> Result<Answer, String>;
+    fn get(&self, url: &str) -> Result<Answer, DownloadError>;
 }
 
-struct Https;
+struct Https(ureq::Agent);
 
 impl Download for Https {
-    fn get(&self, url: &str) -> Result<Answer, String> {
-        let response = agent()
-            .get(url)
-            .call()
-            .map_err(|error| redacted(url, &error.to_string()))?;
+    fn get(&self, url: &str) -> Result<Answer, DownloadError> {
+        let response = self.0.get(url).call().map_err(|error| match error {
+            ureq::Error::Other(inner) if inner.is::<AddressRefused>() => {
+                DownloadError::Refused(redacted(url, &inner.to_string()))
+            }
+            other => DownloadError::Failed(redacted(url, &other.to_string())),
+        })?;
         if response.status().is_redirection() {
             let location = response
                 .headers()
                 .get("location")
                 .and_then(|value| value.to_str().ok())
-                .ok_or_else(|| format!("a {} redirect without a Location", response.status()))?;
+                .ok_or_else(|| {
+                    DownloadError::Failed(format!(
+                        "a {} redirect without a Location",
+                        response.status()
+                    ))
+                })?;
             return Ok(Answer::Redirect(location.to_owned()));
         }
         Ok(Answer::Body(Box::new(response.into_body().into_reader())))
@@ -73,8 +87,8 @@ impl Download for Https {
 
 /// Downloads over HTTPS through the platform's certificate verifier.
 #[must_use]
-pub fn https() -> Arc<dyn Download> {
-    Arc::new(Https)
+pub fn https(private: PrivateAddresses) -> Arc<dyn Download> {
+    Arc::new(Https(agent(private)))
 }
 
 /// Where a manifest came from, which its relative URLs resolve against.
@@ -229,31 +243,38 @@ impl Base {
         let refused = |why: String| PluginError::new(codes::LOAD_FAILED, redacted(url, &why));
         match reference(url).map_err(refused)? {
             Reference::Https(url) => Ok(Location::Url(url.to_owned())),
-            Reference::Relative(path) => Ok(match self {
-                Base::Url(base) => Location::Url(join_url(base, path)),
-                Base::Directory(directory) => Location::Path(directory.join(path)),
-            }),
+            Reference::Relative(path) => match self {
+                Base::Url(base) => Ok(Location::Url(join_url(base, path))),
+                Base::Directory(directory) => {
+                    if path.contains(['?', '#']) {
+                        return Err(PluginError::new(
+                            codes::LOAD_FAILED,
+                            format!("{}: a local path takes neither ? nor #", shown_url(url)),
+                        ));
+                    }
+                    Ok(Location::Path(directory.join(path)))
+                }
+            },
         }
     }
 }
 
-fn agent() -> &'static ureq::Agent {
-    static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
-    AGENT.get_or_init(|| {
-        ureq::Agent::config_builder()
-            .https_only(true)
-            .max_redirects(0)
-            .timeout_global(Some(DOWNLOAD_TIMEOUT))
-            .timeout_connect(Some(WAIT_TIMEOUT))
-            .timeout_recv_response(Some(WAIT_TIMEOUT))
-            .tls_config(
-                ureq::tls::TlsConfig::builder()
-                    .root_certs(ureq::tls::RootCerts::PlatformVerifier)
-                    .build(),
-            )
-            .build()
-            .new_agent()
-    })
+fn agent(private: PrivateAddresses) -> ureq::Agent {
+    let config = ureq::Agent::config_builder()
+        .https_only(true)
+        .max_redirects(0)
+        .timeout_global(Some(DOWNLOAD_TIMEOUT))
+        .timeout_resolve(Some(WAIT_TIMEOUT))
+        .timeout_connect(Some(WAIT_TIMEOUT))
+        .timeout_recv_response(Some(WAIT_TIMEOUT))
+        .timeout_per_read(Some(WAIT_TIMEOUT))
+        .tls_config(ureq::tls::TlsConfig::builder().root_certs(roots()).build())
+        .build();
+    ureq::Agent::with_parts(
+        config,
+        DefaultConnector::new(),
+        AddressRule::new(private, "--plugin-private-addresses"),
+    )
 }
 
 /// Where a `Location` points, resolved against the URL that answered with it.
@@ -285,12 +306,16 @@ fn open(
         {
             return Err(policy.origin_refusal(&shown_url(&current), origin.as_ref()));
         }
-        match download.get(&current).map_err(|error| {
-            fetch_failed(format!(
+        match download.get(&current).map_err(|error| match error {
+            DownloadError::Refused(reason) => PluginError::new(
+                codes::REFUSED,
+                format!("{}: {}", shown_url(&current), redacted(&current, &reason)),
+            ),
+            DownloadError::Failed(reason) => fetch_failed(format!(
                 "{}: {}",
                 shown_url(&current),
-                redacted(&current, &error)
-            ))
+                redacted(&current, &reason)
+            )),
         })? {
             Answer::Body(body) => return Ok(body),
             Answer::Redirect(location) => current = redirect_target(&current, &location),
@@ -337,10 +362,10 @@ pub fn manifest(
             (bytes, Base::Url(url))
         }
         Location::Path(path) => {
-            policy.check_manifest_path(&path)?;
+            let canonical = policy.check_manifest_path(&path)?;
             let failed =
                 |error: std::io::Error| fetch_failed(format!("{}: {error}", path.display()));
-            let file = File::open(&path).map_err(failed)?;
+            let file = File::open(&canonical).map_err(failed)?;
             if !file.metadata().map_err(failed)?.is_file() {
                 return Err(fetch_failed(format!(
                     "{}: not a regular file",
@@ -350,22 +375,22 @@ pub fn manifest(
             let bytes = read_bounded(file, limit)
                 .map_err(failed)?
                 .ok_or_else(|| too_long(&path.display().to_string()))?;
-            let directory = path.parent().map(Path::to_path_buf).unwrap_or_default();
+            let directory = canonical
+                .parent()
+                .map(Path::to_path_buf)
+                .unwrap_or_default();
             (bytes, Base::Directory(directory))
         }
     };
     let found = sha256_hex(&bytes);
     if found != sha256.to_ascii_lowercase() {
-        let message = match base {
-            Base::Directory(_) => {
-                format!("the manifest has SHA-256 {found}; the request pins {sha256}")
-            }
-            Base::Url(_) => format!(
+        return Err(PluginError::new(
+            codes::HASH_MISMATCH,
+            format!(
                 "the manifest at {} does not match the SHA-256 the request pins",
                 shown_url(location)
             ),
-        };
-        return Err(PluginError::new(codes::HASH_MISMATCH, message));
+        ));
     }
     let text = String::from_utf8(bytes).map_err(|_| fetch_failed("the manifest is not UTF-8"))?;
     Ok((text, base))
@@ -604,7 +629,7 @@ impl Fetcher {
         loop {
             if should_stop() {
                 return Err(PluginError::new(
-                    alpha2_host_core::plugins::CANCELLED,
+                    alpha2_host_plugins::CANCELLED,
                     format!("the download of {} was cancelled", shown_url(url)),
                 ));
             }
@@ -633,7 +658,32 @@ impl Fetcher {
 impl Fetch for Fetcher {
     fn fetch(&mut self, url: &str, sha256: &str, bytes: u64) -> Result<Fetched, PluginError> {
         Ok(match self.base.resolve(url)? {
-            Location::Path(path) => Fetched { path, local: true },
+            Location::Path(path) => {
+                let canonical = std::fs::canonicalize(&path)
+                    .map_err(|error| fetch_failed(format!("{}: {error}", path.display())))?;
+                if let Base::Directory(directory) = &self.base {
+                    let base_dir =
+                        std::fs::canonicalize(directory).unwrap_or_else(|_| directory.clone());
+                    if !canonical.starts_with(&base_dir) {
+                        return Err(PluginError::new(
+                            codes::REFUSED,
+                            format!("{url}: resolves outside the manifest's directory"),
+                        ));
+                    }
+                }
+                if let crate::plugin_policy::Root::Dir(root) = &self.policy.root
+                    && !canonical.starts_with(root)
+                {
+                    return Err(PluginError::new(
+                        codes::REFUSED,
+                        format!(
+                            "{url}: resolves outside the directory this host was started with in \
+                             --plugin-root"
+                        ),
+                    ));
+                }
+                Fetched { path: canonical }
+            }
             Location::Url(url) => {
                 let origin = Origin::of_url(&url);
                 if !origin
@@ -646,7 +696,6 @@ impl Fetch for Fetcher {
                 }
                 Fetched {
                     path: self.cached(&url, sha256, bytes)?,
-                    local: false,
                 }
             }
         })
@@ -683,13 +732,14 @@ impl Fetch for Fetcher {
             std::process::id(),
             PARTIALS.fetch_add(1, Ordering::Relaxed)
         ));
-        let placed = write_native_copy(&partial, bytes).and_then(|()| {
-            match std::fs::rename(&partial, &file) {
+        let placed =
+            write_native_copy(&partial, &file, bytes, sha256).and_then(|()| match std::fs::rename(
+                &partial, &file,
+            ) {
                 Ok(()) => Ok(()),
                 Err(_) if usable_native_copy(&file, sha256, size) => Ok(()),
                 Err(error) => Err(format!("{}: {error}", file.display())),
-            }
-        });
+            });
         if placed.is_err() {
             let _ = std::fs::remove_file(&partial);
         }
@@ -698,11 +748,91 @@ impl Fetch for Fetcher {
     }
 }
 
+fn signed_digest_path(file: &Path) -> PathBuf {
+    let mut name = file.as_os_str().to_os_string();
+    name.push(".signed-sha256");
+    PathBuf::from(name)
+}
+
+fn sha256_file(file: &Path) -> std::io::Result<String> {
+    let mut reader = File::open(file)?;
+    let mut hasher = Sha256::new();
+    let mut buffer = vec![0; CHUNK_BYTES];
+    loop {
+        let n = reader.read(&mut buffer)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buffer[..n]);
+    }
+    Ok(hex(&hasher.finalize()))
+}
+
+fn verify_signed_digest(file: &Path) -> bool {
+    let Ok(meta) = std::fs::symlink_metadata(file) else {
+        return false;
+    };
+    if !meta.file_type().is_file() {
+        return false;
+    }
+    let sidecar = signed_digest_path(file);
+    let Ok(sidecar_meta) = std::fs::symlink_metadata(&sidecar) else {
+        return false;
+    };
+    if !sidecar_meta.file_type().is_file() {
+        return false;
+    }
+    let Ok(expected) = std::fs::read_to_string(&sidecar) else {
+        return false;
+    };
+    let expected = expected.trim();
+    if expected.len() != 64 || !expected.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return false;
+    }
+    sha256_file(file).is_ok_and(|actual| actual == expected)
+}
+
+fn write_signed_digest(file: &Path, signed: &Path) -> Result<(), String> {
+    let digest = sha256_file(signed).map_err(|error| format!("{}: {error}", signed.display()))?;
+    let sidecar = signed_digest_path(file);
+    let partial = file.with_file_name(format!(
+        "{}.{}.{}.signed-sha256.partial",
+        file.file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("native"),
+        std::process::id(),
+        PARTIALS.fetch_add(1, Ordering::Relaxed)
+    ));
+    let written = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&partial)
+        .and_then(|mut out| {
+            out.write_all(digest.as_bytes())
+                .and_then(|()| out.sync_all())
+        })
+        .map_err(|error| format!("{}: {error}", partial.display()))
+        .and_then(|()| {
+            std::fs::rename(&partial, &sidecar)
+                .map_err(|error| format!("{}: {error}", sidecar.display()))
+        });
+    if written.is_err() {
+        let _ = std::fs::remove_file(&partial);
+    }
+    written
+}
+
 /// Whether the copy at `file` may load: it holds the pinned bytes, or on macOS, where signing
-/// changes them, its ad hoc signature verifies.
+/// changes them, its signed SHA-256 sidecar and ad hoc signature verify.
 fn usable_native_copy(file: &Path, sha256: &str, size: u64) -> bool {
+    let Ok(meta) = std::fs::symlink_metadata(file) else {
+        return false;
+    };
+    if !meta.file_type().is_file() {
+        return false;
+    }
     if cfg!(target_os = "macos") {
-        file.is_file()
+        verify_signed_digest(file)
             && std::process::Command::new("/usr/bin/codesign")
                 .arg("--verify")
                 .arg(file)
@@ -713,9 +843,14 @@ fn usable_native_copy(file: &Path, sha256: &str, size: u64) -> bool {
     }
 }
 
-/// Writes `bytes` to the new file `partial` and syncs it; on macOS also signs it ad hoc, which
-/// the loader requires of a library that is not notarized.
-fn write_native_copy(partial: &Path, bytes: &[u8]) -> Result<(), String> {
+/// Writes `bytes` to the new file `partial` and syncs it; on macOS also signs it ad hoc with
+/// `sha256` as its identifier and records the signed binary's digest beside `file`.
+fn write_native_copy(
+    partial: &Path,
+    file: &Path,
+    bytes: &[u8],
+    sha256: &str,
+) -> Result<(), String> {
     std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -724,13 +859,14 @@ fn write_native_copy(partial: &Path, bytes: &[u8]) -> Result<(), String> {
         .map_err(|error| format!("{}: {error}", partial.display()))?;
     if cfg!(target_os = "macos") {
         let status = std::process::Command::new("/usr/bin/codesign")
-            .args(["--force", "--sign", "-"])
+            .args(["--force", "--sign", "-", "--identifier", sha256])
             .arg(partial)
             .status()
             .map_err(|error| format!("codesign: {error}"))?;
         if !status.success() {
             return Err(format!("codesign failed for {}", partial.display()));
         }
+        write_signed_digest(file, partial)?;
     }
     Ok(())
 }
@@ -790,9 +926,13 @@ mod tests {
     }
 
     impl Download for Scripted {
-        fn get(&self, url: &str) -> Result<Answer, String> {
+        fn get(&self, url: &str) -> Result<Answer, DownloadError> {
             self.asked.lock().expect("asked").push(url.to_owned());
-            let body = self.answers.get(url).ok_or("404 Not Found")?.clone();
+            let body = self
+                .answers
+                .get(url)
+                .ok_or_else(|| DownloadError::Failed("404 Not Found".to_owned()))?
+                .clone();
             Ok(match body.strip_prefix(b"->") {
                 Some(location) => {
                     Answer::Redirect(String::from_utf8(location.to_vec()).expect("utf-8"))
@@ -805,12 +945,16 @@ mod tests {
     const URL: &str = "https://example.com/p/a.wasm";
     const MANIFEST: &str = "https://example.com/p/manifest.json";
 
+    fn manifest_policy() -> &'static PluginPolicy {
+        policy(&[("--plugin-origins", "manifest")])
+    }
+
     fn fetcher(cache: &Path, body: &[u8]) -> Fetcher {
         Fetcher::new(
             Base::Url(MANIFEST.to_owned()),
             Some(cache.to_path_buf()),
             Arc::new(Scripted::new(&[(URL, body)])),
-            &DEFAULT_POLICY,
+            manifest_policy(),
         )
     }
 
@@ -820,6 +964,7 @@ mod tests {
             match *flag {
                 "--plugin-origins" => policy.set_origins(value),
                 "--plugin-root" => policy.set_root(value),
+                "--plugin-private-addresses" => policy.set_private_addresses(value),
                 _ => policy.set_mode(value),
             }
             .expect("flag");
@@ -848,7 +993,6 @@ mod tests {
             .fetch("a.wasm", &pinned, body.len() as u64)
             .expect("fetched");
         assert_eq!(fetched.path, cache.0.join(format!("{pinned}.wasm")));
-        assert!(!fetched.local);
         assert_eq!(names(&cache.0), [format!("{pinned}.wasm")]);
         // A hit needs no download.
         let again = fetcher(&cache.0, b"")
@@ -883,7 +1027,7 @@ mod tests {
     fn a_body_that_never_ends_stops_past_the_pinned_length() {
         struct Endless;
         impl Download for Endless {
-            fn get(&self, _: &str) -> Result<Answer, String> {
+            fn get(&self, _: &str) -> Result<Answer, DownloadError> {
                 Ok(Answer::Body(Box::new(std::io::repeat(7))))
             }
         }
@@ -892,7 +1036,7 @@ mod tests {
             Base::Url(MANIFEST.to_owned()),
             Some(cache.0.clone()),
             Arc::new(Endless),
-            &DEFAULT_POLICY,
+            manifest_policy(),
         );
         let error = fetcher
             .fetch("a.wasm", &"0".repeat(64), 1 << 20)
@@ -914,7 +1058,7 @@ mod tests {
         }
         struct Endless;
         impl Download for Endless {
-            fn get(&self, _: &str) -> Result<Answer, String> {
+            fn get(&self, _: &str) -> Result<Answer, DownloadError> {
                 Ok(Answer::Body(Box::new(Slow)))
             }
         }
@@ -924,7 +1068,7 @@ mod tests {
             Base::Url(MANIFEST.to_owned()),
             Some(cache.0.clone()),
             Arc::new(Endless),
-            &DEFAULT_POLICY,
+            manifest_policy(),
         )
         .with_cancel(cancel.clone());
         let started = std::time::Instant::now();
@@ -937,7 +1081,7 @@ mod tests {
                 .fetch("a.wasm", &"0".repeat(64), 256 << 20)
                 .expect_err("cancelled")
         });
-        assert_eq!(error.code, alpha2_host_core::plugins::CANCELLED, "{error}");
+        assert_eq!(error.code, alpha2_host_plugins::CANCELLED, "{error}");
         assert!(started.elapsed() < Duration::from_secs(10));
         assert_eq!(names(&cache.0), Vec::<String>::new());
     }
@@ -1010,7 +1154,7 @@ mod tests {
             Base::Url(MANIFEST.to_owned()),
             None,
             Arc::new(Scripted::default()),
-            &DEFAULT_POLICY,
+            manifest_policy(),
         );
         let error = fetcher
             .fetch("a.wasm", &"0".repeat(64), 1)
@@ -1046,8 +1190,14 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_manifest_that_is_not_a_regular_file_is_refused_at_once() {
-        let error = manifest("/dev/zero", &"0".repeat(64), &*https(), &DEFAULT_POLICY)
-            .expect_err("refused");
+        let any_root = policy(&[("--plugin-root", "any")]);
+        let error = manifest(
+            "/dev/zero",
+            &"0".repeat(64),
+            &*https(PrivateAddresses::Refuse),
+            any_root,
+        )
+        .expect_err("refused");
         assert_eq!(error.code, codes::FETCH_FAILED);
         assert!(error.message.contains("not a regular file"), "{error}");
     }
@@ -1057,7 +1207,7 @@ mod tests {
         let long = vec![b' '; MAX_MANIFEST_BYTES + 1];
         let download = Scripted::new(&[(MANIFEST, &long)]);
         let error =
-            manifest(MANIFEST, &"0".repeat(64), &download, &DEFAULT_POLICY).expect_err("refused");
+            manifest(MANIFEST, &"0".repeat(64), &download, manifest_policy()).expect_err("refused");
         assert_eq!(error.code, codes::FETCH_FAILED);
         assert!(error.message.contains("longer than"), "{error}");
     }
@@ -1112,7 +1262,7 @@ mod tests {
     fn a_reference_to_another_origin_is_fetched_only_when_listed() {
         let cdn = "https://cdn.example.net/a.wasm";
         let answers: &[(&str, &[u8])] = &[(cdn, b"x")];
-        let (refused, asked) = fetch_with(MANIFEST, answers, &DEFAULT_POLICY, cdn, b"x");
+        let (refused, asked) = fetch_with(MANIFEST, answers, manifest_policy(), cdn, b"x");
         let refused = refused.expect_err("refused");
         assert_eq!(refused.code, codes::REFUSED);
         assert!(refused.message.contains("--plugin-origins"), "{refused}");
@@ -1125,22 +1275,23 @@ mod tests {
         fetched.expect("fetched");
         assert_eq!(asked, [cdn]);
         // A local manifest has no origin of its own.
-        let (local, asked) = fetch_with("/plugins/p", answers, &DEFAULT_POLICY, cdn, b"x");
+        let (local, asked) = fetch_with("/plugins/p", answers, manifest_policy(), cdn, b"x");
         assert_eq!(local.expect_err("refused").code, codes::REFUSED);
         assert_eq!(asked, Vec::<String>::new());
-        let none = policy(&[("--plugin-origins", "none")]);
-        let (refused, asked) = fetch_with(MANIFEST, &[(URL, b"x")], none, "a.wasm", b"x");
+        let (refused, asked) =
+            fetch_with(MANIFEST, &[(URL, b"x")], &DEFAULT_POLICY, "a.wasm", b"x");
         assert_eq!(refused.expect_err("refused").code, codes::REFUSED);
         assert_eq!(asked, Vec::<String>::new());
     }
 
     #[test]
     fn redirects_stay_on_allowed_origins_and_end_after_five_hops() {
+        let manifest_only = manifest_policy();
         let elsewhere: &[(&str, &[u8])] = &[
             (URL, b"->https://cdn.example.net/a.wasm"),
             ("https://cdn.example.net/a.wasm", b"x"),
         ];
-        let (refused, asked) = fetch_with(MANIFEST, elsewhere, &DEFAULT_POLICY, "a.wasm", b"x");
+        let (refused, asked) = fetch_with(MANIFEST, elsewhere, manifest_only, "a.wasm", b"x");
         let refused = refused.expect_err("refused");
         assert_eq!(refused.code, codes::REFUSED, "{refused}");
         assert_eq!(asked, [URL]);
@@ -1150,11 +1301,11 @@ mod tests {
             ("https://example.com/q/b.wasm", b"->//example.com/c.wasm"),
             ("https://example.com/c.wasm", b"x"),
         ];
-        let (fetched, asked) = fetch_with(MANIFEST, same, &DEFAULT_POLICY, "a.wasm", b"x");
+        let (fetched, asked) = fetch_with(MANIFEST, same, manifest_only, "a.wasm", b"x");
         fetched.expect("followed");
         assert_eq!(asked.len(), 4);
         let to_http: &[(&str, &[u8])] = &[(URL, b"->http://example.com/a.wasm")];
-        let (refused, _) = fetch_with(MANIFEST, to_http, &DEFAULT_POLICY, "a.wasm", b"x");
+        let (refused, _) = fetch_with(MANIFEST, to_http, manifest_only, "a.wasm", b"x");
         assert_eq!(refused.expect_err("refused").code, codes::REFUSED);
         let hops: Vec<(String, Vec<u8>)> = (0..6)
             .map(|hop| {
@@ -1169,9 +1320,9 @@ mod tests {
             .iter()
             .map(|(url, body)| (url.as_str(), body.as_slice()))
             .collect();
-        let (five, _) = fetch_with(MANIFEST, &answers[1..], &DEFAULT_POLICY, "1.wasm", b"x");
+        let (five, _) = fetch_with(MANIFEST, &answers[1..], manifest_only, "1.wasm", b"x");
         five.expect("five hops");
-        let (six, asked) = fetch_with(MANIFEST, &answers, &DEFAULT_POLICY, "0.wasm", b"x");
+        let (six, asked) = fetch_with(MANIFEST, &answers, manifest_only, "0.wasm", b"x");
         let six = six.expect_err("six hops");
         assert_eq!(six.code, codes::FETCH_FAILED);
         assert!(six.message.contains("more than 5 redirects"), "{six}");
@@ -1180,6 +1331,7 @@ mod tests {
 
     #[test]
     fn a_redirected_manifest_resolves_against_the_requested_url() {
+        let manifest_only = manifest_policy();
         let text = b"{}";
         let answers: &[(&str, &[u8])] = &[
             (MANIFEST, b"->/v2/manifest.json"),
@@ -1187,14 +1339,14 @@ mod tests {
         ];
         let download = Scripted::new(answers);
         let (_, base) =
-            manifest(MANIFEST, &sha256_hex(text), &download, &DEFAULT_POLICY).expect("manifest");
+            manifest(MANIFEST, &sha256_hex(text), &download, manifest_only).expect("manifest");
         assert_eq!(base, Base::Url(MANIFEST.to_owned()));
         let away: &[(&str, &[u8])] = &[(MANIFEST, b"->https://other.example.org/m.json")];
         let refused = manifest(
             MANIFEST,
             &sha256_hex(text),
             &Scripted::new(away),
-            &DEFAULT_POLICY,
+            manifest_only,
         )
         .expect_err("refused");
         assert_eq!(refused.code, codes::REFUSED);
@@ -1328,16 +1480,27 @@ mod tests {
             .resolve("http://user:pw@example.com/a.wasm?token=abc")
             .expect_err("http");
         assert!(!secret(&reference), "{}", reference.message);
-        // Port 1 refuses the connection; the failure must not repeat the credentials.
         let failed = manifest(
             "https://user:pw@127.0.0.1:1/m.json?token=abc",
             &"0".repeat(64),
-            &*https(),
-            &DEFAULT_POLICY,
+            &*https(PrivateAddresses::Allow),
+            policy(&[
+                ("--plugin-origins", "manifest"),
+                ("--plugin-private-addresses", "allow"),
+            ]),
         )
         .expect_err("nothing listens");
         assert_eq!(failed.code, codes::FETCH_FAILED);
         assert!(!secret(&failed), "{}", failed.message);
+        let refused = manifest(
+            "https://user:pw@127.0.0.1:1/m.json?token=abc",
+            &"0".repeat(64),
+            &*https(PrivateAddresses::Refuse),
+            manifest_policy(),
+        )
+        .expect_err("loopback refused");
+        assert_eq!(refused.code, codes::REFUSED);
+        assert!(!secret(&refused), "{}", refused.message);
     }
 
     #[test]
@@ -1437,30 +1600,246 @@ mod tests {
         let path = dir.join("manifest.json");
         std::fs::write(&path, b"{}").expect("manifest");
         let pinned = sha256_hex(b"{}");
+        let any_root = policy(&[("--plugin-root", "any")]);
         let (text, base) = manifest(
             path.to_str().expect("utf-8"),
             &pinned,
-            &*https(),
-            &DEFAULT_POLICY,
+            &*https(PrivateAddresses::Refuse),
+            any_root,
         )
         .expect("read");
-        assert_eq!((text.as_str(), base), ("{}", Base::Directory(dir.clone())));
+        assert_eq!(
+            (text.as_str(), base),
+            (
+                "{}",
+                Base::Directory(std::fs::canonicalize(&dir).expect("canonical"))
+            )
+        );
         let wrong = manifest(
             path.to_str().expect("utf-8"),
             &"0".repeat(64),
-            &*https(),
-            &DEFAULT_POLICY,
+            &*https(PrivateAddresses::Refuse),
+            any_root,
         )
         .expect_err("refused");
         assert_eq!(wrong.code, codes::HASH_MISMATCH);
+        assert!(!wrong.message.contains(&pinned), "{}", wrong.message);
         let missing = manifest(
             dir.join("none.json").to_str().expect("utf-8"),
             &pinned,
-            &*https(),
-            &DEFAULT_POLICY,
+            &*https(PrivateAddresses::Refuse),
+            any_root,
         )
         .expect_err("refused");
         assert_eq!(missing.code, codes::FETCH_FAILED);
         std::fs::remove_dir_all(&dir).expect("cleanup");
+    }
+
+    #[test]
+    fn default_policy_refuses_local_and_https_manifests() {
+        let dir = Scratch::new("default-refuse");
+        std::fs::create_dir_all(&dir.0).expect("dir");
+        let path = dir.0.join("manifest.json");
+        std::fs::write(&path, b"{}").expect("manifest");
+        let download = Scripted::default();
+        let local = manifest(
+            path.to_str().expect("utf-8"),
+            &sha256_hex(b"{}"),
+            &download,
+            &DEFAULT_POLICY,
+        )
+        .expect_err("local refused by default");
+        assert_eq!(local.code, codes::REFUSED);
+        assert!(local.message.contains("--plugin-root"), "{}", local.message);
+        let remote = manifest(MANIFEST, &sha256_hex(b"{}"), &download, &DEFAULT_POLICY)
+            .expect_err("remote refused by default");
+        assert_eq!(remote.code, codes::REFUSED);
+        assert!(
+            remote.message.contains("--plugin-origins"),
+            "{}",
+            remote.message
+        );
+        assert_eq!(download.asked(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn plugin_https_refuses_non_global_addresses_unless_allowed() {
+        use crate::tests::https_server::{HttpsServer, TestRequest, TestResponse};
+
+        let body = b"{}";
+        let server = HttpsServer::start(move |_: &TestRequest| TestResponse {
+            status: 200,
+            headers: Vec::new(),
+            body: body.to_vec(),
+        });
+        crate::net_policy::trust_test_root(server.root());
+        let listed = policy(&[("--plugin-origins", &server.origin())]);
+        let refused = manifest(
+            &server.url("/manifest.json"),
+            &sha256_hex(body),
+            &*https(PrivateAddresses::Refuse),
+            listed,
+        )
+        .expect_err("loopback must be refused");
+        assert_eq!(refused.code, codes::REFUSED, "{refused}");
+        assert!(
+            refused.message.contains("--plugin-private-addresses allow"),
+            "{}",
+            refused.message
+        );
+        assert_eq!(server.connections(), 0);
+
+        for target in [
+            "https://127.0.0.1/manifest.json",
+            "https://10.0.0.1/manifest.json",
+            "https://192.168.1.1/manifest.json",
+            "https://169.254.169.254/latest/meta-data/",
+            "https://[64:ff9b::127.0.0.1]/manifest.json",
+            "https://[100::1]/manifest.json",
+        ] {
+            let error = manifest(
+                target,
+                &sha256_hex(body),
+                &*https(PrivateAddresses::Refuse),
+                manifest_policy(),
+            )
+            .expect_err(target);
+            assert_eq!(error.code, codes::REFUSED, "{target}: {error}");
+            assert!(
+                error.message.contains("--plugin-private-addresses allow"),
+                "{target}: {error}"
+            );
+        }
+
+        let allowed = manifest(
+            &server.url("/manifest.json"),
+            &sha256_hex(body),
+            &*https(PrivateAddresses::Allow),
+            listed,
+        )
+        .expect("allowed with --plugin-private-addresses allow");
+        assert_eq!(allowed.0, "{}");
+        assert_eq!(server.connections(), 1);
+    }
+
+    #[test]
+    fn local_manifest_and_artifact_symlinks_cannot_escape_root() {
+        let root = Scratch::new("symlink-root");
+        let plugin = root.0.join("plugin");
+        let outside = Scratch::new("symlink-outside");
+        std::fs::create_dir_all(&plugin).expect("plugin dir");
+        std::fs::create_dir_all(&outside.0).expect("outside dir");
+        let manifest_path = plugin.join("manifest.json");
+        std::fs::write(&manifest_path, b"{}").expect("manifest");
+        let inside_wasm = plugin.join("ok.wasm");
+        std::fs::write(&inside_wasm, b"ok").expect("ok");
+        let secret = outside.0.join("secret.bin");
+        std::fs::write(&secret, b"secret").expect("secret");
+
+        let rooted = policy(&[("--plugin-root", root.0.to_str().expect("utf-8"))]);
+        let download = Arc::new(Scripted::default());
+
+        #[cfg(unix)]
+        {
+            let outside_link = outside.0.join("manifest.json");
+            std::os::unix::fs::symlink(&manifest_path, &outside_link).expect("outside symlink");
+            let (_, base) = manifest(
+                outside_link.to_str().expect("utf-8"),
+                &sha256_hex(b"{}"),
+                &*download,
+                rooted,
+            )
+            .expect("canonical target is inside root");
+            assert_eq!(
+                base,
+                Base::Directory(std::fs::canonicalize(&plugin).expect("canonical plugin"))
+            );
+
+            std::os::unix::fs::symlink(&secret, plugin.join("escape.wasm")).expect("escape");
+            let mut fetcher = Fetcher::new(base, None, download.clone(), rooted);
+            let ok = fetcher
+                .fetch("ok.wasm", &sha256_hex(b"ok"), 2)
+                .expect("inside artifact");
+            assert_eq!(
+                ok.path,
+                std::fs::canonicalize(&inside_wasm).expect("canonical")
+            );
+            let escaped = fetcher
+                .fetch("escape.wasm", &sha256_hex(b"secret"), 6)
+                .expect_err("symlink escape refused");
+            assert_eq!(escaped.code, codes::REFUSED, "{escaped}");
+        }
+
+        let mut fetcher = Fetcher::new(
+            Base::Directory(std::fs::canonicalize(&plugin).expect("canonical")),
+            None,
+            download,
+            rooted,
+        );
+        for bad in ["a?/../../secret", "a#../../secret"] {
+            let err = fetcher.fetch(bad, &sha256_hex(b"x"), 1).expect_err(bad);
+            assert_eq!(err.code, codes::LOAD_FAILED, "{bad}: {err}");
+        }
+    }
+
+    #[test]
+    fn signed_digest_sidecar_detects_tampering_and_symlinks() {
+        let dir = Scratch::new("signed-digest");
+        std::fs::create_dir_all(&dir.0).expect("dir");
+        let binary = dir.0.join("deadbeef.dylib");
+        let partial = dir.0.join("deadbeef.partial");
+        std::fs::write(&partial, b"signed-binary").expect("partial");
+        write_signed_digest(&binary, &partial).expect("sidecar");
+        std::fs::rename(&partial, &binary).expect("rename");
+        assert!(verify_signed_digest(&binary));
+
+        std::fs::write(&binary, b"tampered-binary").expect("tamper");
+        assert!(!verify_signed_digest(&binary));
+
+        #[cfg(unix)]
+        {
+            let other = dir.0.join("other.dylib");
+            std::fs::write(&other, b"signed-binary").expect("other");
+            std::fs::remove_file(&binary).expect("remove");
+            std::os::unix::fs::symlink(&other, &binary).expect("symlink");
+            assert!(!verify_signed_digest(&binary));
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_native_copy_rejects_attacker_replaced_adhoc_signed_binary() {
+        let cache = Scratch::new("macos-native-tamper");
+        let plugin = Scratch::new("macos-native-plugin");
+        std::fs::create_dir_all(&plugin.0).expect("dir");
+        let genuine = std::fs::read("/usr/bin/true").expect("genuine Mach-O");
+        let impostor = std::fs::read("/usr/bin/false").expect("impostor Mach-O");
+        assert_ne!(genuine, impostor);
+        let pinned = sha256_hex(&genuine);
+        let source = plugin.0.join("libplugin.dylib");
+        let mut fetcher = Fetcher::new(
+            Base::Directory(plugin.0.clone()),
+            Some(cache.0.clone()),
+            Arc::new(Scripted::default()),
+            &DEFAULT_POLICY,
+        );
+        let copy = fetcher
+            .prepare_native(&source, &genuine, &pinned)
+            .expect("prepared");
+        assert!(usable_native_copy(&copy, &pinned, genuine.len() as u64));
+
+        std::fs::write(&copy, &impostor).expect("replace");
+        let status = std::process::Command::new("/usr/bin/codesign")
+            .args(["--force", "--sign", "-", "--identifier", &pinned])
+            .arg(&copy)
+            .status()
+            .expect("codesign");
+        assert!(status.success());
+        assert!(!usable_native_copy(&copy, &pinned, genuine.len() as u64));
+
+        let restored = fetcher
+            .prepare_native(&source, &genuine, &pinned)
+            .expect("restored");
+        assert!(usable_native_copy(&restored, &pinned, genuine.len() as u64));
     }
 }

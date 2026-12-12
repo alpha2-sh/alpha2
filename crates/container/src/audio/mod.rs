@@ -16,6 +16,7 @@ use crate::{
 mod adts;
 pub(crate) mod crc;
 pub(crate) mod flac;
+pub mod layout;
 pub(crate) mod mpeg;
 pub(crate) mod ogg;
 mod wav;
@@ -23,6 +24,8 @@ mod wav_write;
 
 pub use wav_write::{WavWriter, wave_channel_layout};
 
+#[cfg(test)]
+mod layout_tests;
 #[cfg(test)]
 mod tests;
 

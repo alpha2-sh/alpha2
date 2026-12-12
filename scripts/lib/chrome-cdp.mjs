@@ -468,36 +468,38 @@ function chromeSaid(stderr) {
 }
 
 /**
- * Opens `url` in a fresh Chrome profile and waits for the page to report. Chrome is killed and its
- * profile removed in every case.
+ * @typedef {{
+ *   timeoutMs?: number,
+ *   onPage?: (cdp: Cdp, sessionId: string) => Promise<unknown> | void,
+ *   viewport?: object,
+ *   initScript?: string,
+ *   onBrowser?: (version: { product: string, userAgent: string }) => void,
+ *   onGpuProcess?: (record: GpuProcessRecord) => void,
+ *   isolatedContext?: boolean,
+ * }} ChromePageOptions
+ *
+ * @typedef {{
+ *   runPage: (url: string, options?: ChromePageOptions) => Promise<string>,
+ *   version: () => { product: string, userAgent: string },
+ *   gpuProcessExits: () => number,
+ *   readonly tainted: boolean,
+ *   close: () => Promise<void>,
+ * }} ChromeSession
+ */
+
+/**
+ * Starts one Chrome or Edge process with one temporary profile and DevTools connection so multiple
+ * pages can run sequentially or concurrently in isolated `BrowserContext`s. Callers must call
+ * `close()`.
  *
  * @param {string} command
- * @param {string} url
- * @param {object} [options]
- * @param {number} [options.timeoutMs] Default 30 s.
- * @param {(cdp: Cdp, sessionId: string) => Promise<unknown> | void} [options.onPage] Runs after
- *   navigation starts, within the same deadline.
- * @param {object} [options.viewport]
- * @param {string} [options.initScript] Evaluated in every new document before its own scripts.
- * @param {(version: { product: string, userAgent: string }) => void} [options.onBrowser]
- * @param {boolean} [options.domainBlocking3d]
- * @param {(record: GpuProcessRecord) => void} [options.onGpuProcess] Called before the result
- *   or error.
- * @returns {Promise<string>} The page's title. Rejects with `BrowserStartError` when Chrome
- *   cannot be started or connected to.
+ * @param {{ domainBlocking3d?: boolean }} [options]
+ * @returns {Promise<ChromeSession>} Rejects with `BrowserStartError` when Chrome cannot be started
+ *   or connected to.
  */
-export async function runChromePage(
+export async function openChromeSession(
   command,
-  url,
-  {
-    timeoutMs = 30_000,
-    onPage,
-    viewport,
-    initScript,
-    onBrowser,
-    onGpuProcess,
-    domainBlocking3d = false,
-  } = {},
+  { domainBlocking3d = false } = {},
 ) {
   const { flags: gpuFlags } = chromeGpuMode();
   const settings = browserSettingsMode();
@@ -541,6 +543,42 @@ export async function runChromePage(
   });
   const pids = new Set();
   const said = () => chromeSaid(stderr);
+  /** @type {Cdp | null} */
+  let cdp = null;
+  let closed = false;
+  let tainted = false;
+  /** @type {Promise<void> | null} */
+  let closing = null;
+  const close = () => {
+    if (closing !== null) return closing;
+    closed = true;
+    tainted = true;
+    closing = (async () => {
+      if (cdp !== null) {
+        if (!cdp.closed) {
+          const ended = await chromeProcesses(cdp);
+          for (const pid of ended?.pids ?? []) pids.add(pid);
+        }
+        cdp.close();
+      }
+      await stopChrome(child, { pids: [...pids] });
+      untrack(cleanup);
+      // A leftover profile never replaces the page's result or error.
+      await rm(profile, {
+        recursive: true,
+        force: true,
+        maxRetries: 10,
+        retryDelay: 100,
+      }).catch((error) =>
+        process.stderr.write(
+          `could not remove the Chrome profile ${profile}: ${error.message}\n`,
+        ),
+      );
+    })();
+    return closing;
+  };
+  let browserVersion;
+  let initialProcesses;
   try {
     const webSocketUrl = await new Promise((resolveUrl, reject) => {
       // First-time Chrome startup is slow on hosted runners.
@@ -579,7 +617,6 @@ export async function runChromePage(
         setTimeout(exited, 500).unref();
       });
     });
-    let cdp;
     try {
       cdp = await Cdp.open(webSocketUrl);
     } catch (error) {
@@ -587,101 +624,218 @@ export async function runChromePage(
         `the DevTools connection failed: ${error?.message ?? error}${said()}`,
       );
     }
-    const started = await chromeProcesses(cdp);
-    for (const pid of started?.pids ?? []) pids.add(pid);
-    let exitsBeforePage;
-    try {
-      if (onBrowser) onBrowser(await cdp.send("Browser.getVersion"));
-      const { targetId } = await cdp.send("Target.createTarget", {
-        url: "about:blank",
-      });
-      const { sessionId } = await cdp.send("Target.attachToTarget", {
-        targetId,
-        flatten: true,
-      });
-      cdp.watchSession(sessionId);
-      // Inspector reports a crashed renderer.
-      await cdp.send("Inspector.enable", {}, sessionId);
-      await cdp.send("Runtime.enable", {}, sessionId);
-      await cdp.send("Page.enable", {}, sessionId);
-      if (process.env.ALPHA2_CHROME_CONSOLE === "1")
-        await cdp.send("Log.enable", {}, sessionId);
-      if (initScript)
-        await cdp.send(
-          "Page.addScriptToEvaluateOnNewDocument",
-          { source: initScript },
-          sessionId,
-        );
-      if (viewport)
-        await cdp.send(
-          "Emulation.setDeviceMetricsOverride",
-          { ...viewport, deviceScaleFactor: 1, mobile: false },
-          sessionId,
-        );
-      const deadline = Date.now() + timeoutMs;
-      const remaining = () => Math.max(1, deadline - Date.now());
-      exitsBeforePage = gpuExits;
-      await cdp.send("Page.navigate", { url }, sessionId);
-      if (onPage)
-        await cdp.within(
-          onPage(cdp, sessionId),
-          remaining(),
-          "the page's setup",
-        );
-      let title = "pending";
-      while (Date.now() < deadline) {
-        let evaluation;
-        try {
-          // A busy main thread answers nothing, so wait no longer than the page has left.
-          evaluation = await cdp.send(
-            "Runtime.evaluate",
-            { expression: "document.title", returnByValue: true },
-            sessionId,
-            remaining(),
-          );
-        } catch (error) {
-          if (error instanceof CommandTimeout) break;
-          // Its last title says how far a crashed or closed page got.
-          throw new Error(
-            `${error.message} (the page was at ${title})${said()}`,
-            { cause: error },
-          );
+    browserVersion = await cdp.send("Browser.getVersion");
+    initialProcesses = await chromeProcesses(cdp);
+    for (const pid of initialProcesses?.pids ?? []) pids.add(pid);
+    child.once("exit", () => {
+      tainted = true;
+    });
+  } catch (error) {
+    await close();
+    throw error;
+  }
+  const activeCdp = /** @type {Cdp} */ (cdp);
+  let pageCount = 0;
+
+  return {
+    version: () => browserVersion,
+    gpuProcessExits: () => gpuExits,
+    get tainted() {
+      return (
+        tainted ||
+        closed ||
+        activeCdp.closed ||
+        child.exitCode !== null ||
+        child.signalCode !== null
+      );
+    },
+    async runPage(
+      url,
+      {
+        timeoutMs = 30_000,
+        onPage,
+        viewport,
+        initScript,
+        onBrowser,
+        onGpuProcess,
+        isolatedContext = true,
+      } = {},
+    ) {
+      if (closed || activeCdp.closed)
+        throw new Error(`the Chrome session is closed${said()}`);
+      const firstPage = pageCount === 0;
+      pageCount += 1;
+      const startProcesses = firstPage
+        ? initialProcesses
+        : await chromeProcesses(activeCdp);
+      for (const pid of startProcesses?.pids ?? []) pids.add(pid);
+      const exitsStart = firstPage ? 0 : gpuExits;
+      onBrowser?.(browserVersion);
+      let browserContextId = null;
+      let targetId = null;
+      let sessionId = null;
+      let exitsBeforePage;
+      let timedOut = false;
+      try {
+        if (isolatedContext) {
+          ({ browserContextId } = await activeCdp.send(
+            "Target.createBrowserContext",
+            { disposeOnDetach: true },
+          ));
         }
-        title = evaluation.result?.value ?? "";
-        if (title.startsWith("%7B") || title.startsWith("%7b")) return title;
-        await new Promise((resolveTimer) => setTimeout(resolveTimer, 100));
-      }
-      throw new Error(
-        `browser page timed out at ${title} after ${timeoutMs / 1000} s${said()}`,
-      );
-    } finally {
-      // DevTools answers nothing after a crash, leaving the end id unknown.
-      const ended = await chromeProcesses(cdp);
-      for (const pid of ended?.pids ?? []) pids.add(pid);
-      onGpuProcess?.(
-        gpuProcessRecord({
-          startPid: started === null ? undefined : started.gpu,
+        ({ targetId } = await activeCdp.send("Target.createTarget", {
+          url: "about:blank",
+          ...(browserContextId === null ? {} : { browserContextId }),
+        }));
+        ({ sessionId } = await activeCdp.send("Target.attachToTarget", {
+          targetId,
+          flatten: true,
+        }));
+        activeCdp.watchSession(sessionId);
+        // Inspector reports a crashed renderer.
+        await activeCdp.send("Inspector.enable", {}, sessionId);
+        await activeCdp.send("Runtime.enable", {}, sessionId);
+        await activeCdp.send("Page.enable", {}, sessionId);
+        if (process.env.ALPHA2_CHROME_CONSOLE === "1")
+          await activeCdp.send("Log.enable", {}, sessionId);
+        if (initScript)
+          await activeCdp.send(
+            "Page.addScriptToEvaluateOnNewDocument",
+            { source: initScript },
+            sessionId,
+          );
+        if (viewport)
+          await activeCdp.send(
+            "Emulation.setDeviceMetricsOverride",
+            { ...viewport, deviceScaleFactor: 1, mobile: false },
+            sessionId,
+          );
+        const deadline = Date.now() + timeoutMs;
+        const remaining = () => Math.max(1, deadline - Date.now());
+        exitsBeforePage = gpuExits - exitsStart;
+        await activeCdp.send("Page.navigate", { url }, sessionId);
+        if (onPage)
+          await activeCdp.within(
+            onPage(activeCdp, sessionId),
+            remaining(),
+            "the page's setup",
+            sessionId,
+          );
+        let title = "pending";
+        while (Date.now() < deadline) {
+          let evaluation;
+          try {
+            // A busy main thread answers nothing, so wait no longer than the page has left.
+            evaluation = await activeCdp.send(
+              "Runtime.evaluate",
+              { expression: "document.title", returnByValue: true },
+              sessionId,
+              remaining(),
+            );
+          } catch (error) {
+            if (error instanceof CommandTimeout) break;
+            // Its last title says how far a crashed or closed page got.
+            throw new Error(
+              `${error.message} (the page was at ${title})${said()}`,
+              { cause: error },
+            );
+          }
+          title = evaluation.result?.value ?? "";
+          if (title.startsWith("%7B") || title.startsWith("%7b")) return title;
+          await new Promise((resolveTimer) => setTimeout(resolveTimer, 100));
+        }
+        timedOut = true;
+        throw new Error(
+          `browser page timed out at ${title} after ${timeoutMs / 1000} s${said()}`,
+        );
+      } finally {
+        // DevTools answers nothing after a crash, leaving the end id unknown.
+        const ended = activeCdp.closed
+          ? null
+          : await chromeProcesses(activeCdp);
+        for (const pid of ended?.pids ?? []) pids.add(pid);
+        const exits = gpuExits - exitsStart;
+        const record = gpuProcessRecord({
+          startPid: startProcesses === null ? undefined : startProcesses.gpu,
           endPid: ended === null ? undefined : ended.gpu,
-          exits: gpuExits,
-          exitsBeforePage: exitsBeforePage ?? gpuExits,
-        }),
-      );
-      cdp.close();
-    }
+          exits,
+          exitsBeforePage: exitsBeforePage ?? exits,
+        });
+        if (
+          timedOut ||
+          record.restarted ||
+          activeCdp.closed ||
+          child.exitCode !== null ||
+          child.signalCode !== null
+        )
+          tainted = true;
+        if (sessionId !== null) activeCdp.unwatchSession(sessionId);
+        const teardownTimeoutMs = timedOut ? 1_000 : 5_000;
+        if (isolatedContext && targetId !== null && !activeCdp.closed)
+          await activeCdp
+            .send(
+              "Target.closeTarget",
+              { targetId },
+              undefined,
+              teardownTimeoutMs,
+            )
+            .catch((error) => {
+              if (error instanceof CommandTimeout) tainted = true;
+            });
+        if (browserContextId !== null && !activeCdp.closed)
+          await activeCdp
+            .send(
+              "Target.disposeBrowserContext",
+              { browserContextId },
+              undefined,
+              teardownTimeoutMs,
+            )
+            .catch(() => {
+              tainted = true;
+            });
+        onGpuProcess?.(record);
+      }
+    },
+    close,
+  };
+}
+
+/**
+ * Opens `url` in a fresh Chrome profile and waits for the page to report. Chrome is killed and its
+ * profile removed in every case.
+ *
+ * @param {string} command
+ * @param {string} url
+ * @param {ChromePageOptions & { domainBlocking3d?: boolean }} [options]
+ * @returns {Promise<string>} The page's title. Rejects with `BrowserStartError` when Chrome
+ *   cannot be started or connected to.
+ */
+export async function runChromePage(
+  command,
+  url,
+  {
+    timeoutMs = 30_000,
+    onPage,
+    viewport,
+    initScript,
+    onBrowser,
+    onGpuProcess,
+    domainBlocking3d = false,
+  } = {},
+) {
+  const session = await openChromeSession(command, { domainBlocking3d });
+  try {
+    return await session.runPage(url, {
+      timeoutMs,
+      onPage,
+      viewport,
+      initScript,
+      onBrowser,
+      onGpuProcess,
+      isolatedContext: false,
+    });
   } finally {
-    await stopChrome(child, { pids: [...pids] });
-    untrack(cleanup);
-    // A leftover profile never replaces the page's result or error.
-    await rm(profile, {
-      recursive: true,
-      force: true,
-      maxRetries: 10,
-      retryDelay: 100,
-    }).catch((error) =>
-      process.stderr.write(
-        `could not remove the Chrome profile ${profile}: ${error.message}\n`,
-      ),
-    );
+    await session.close();
   }
 }
 
@@ -792,10 +946,12 @@ class CommandTimeout extends Error {}
 
 const COMMAND_TIMEOUT_MS = 30_000;
 
-class Cdp {
+export class Cdp {
   #nextId = 0;
+  /** @type {Map<number, { resolve: (value: any) => void, reject: (error: Error) => void, timer: ReturnType<typeof setTimeout>, sessionId: string | null }>} */
   #pending = new Map();
-  #sessionId = null;
+  /** @type {Map<string, { failure: Error | null, listeners: Set<(message: any) => void>, onCrash: Set<(error: Error) => void> }>} */
+  #sessions = new Map();
   /** @type {Error | null} */
   #failure = null;
 
@@ -814,14 +970,22 @@ class Cdp {
       }
       if (
         message.method === "Inspector.targetCrashed" &&
-        message.sessionId === this.#sessionId
+        typeof message.sessionId === "string"
       )
-        this.#fail("the browser page crashed");
+        this.#failSession(message.sessionId, "the browser page crashed");
       if (
         message.method === "Target.detachedFromTarget" &&
-        message.params?.sessionId === this.#sessionId
+        typeof message.params?.sessionId === "string"
       )
-        this.#fail("the browser page was closed");
+        this.#failSession(
+          message.params.sessionId,
+          "the browser page was closed",
+        );
+      if (typeof message.sessionId === "string") {
+        const session = this.#sessions.get(message.sessionId);
+        if (session)
+          for (const listener of [...session.listeners]) listener(message);
+      }
       const pending = this.#pending.get(message.id);
       if (!pending) return;
       this.#pending.delete(message.id);
@@ -846,8 +1010,50 @@ class Cdp {
     return new Cdp(socket);
   }
 
+  get closed() {
+    return this.#failure !== null;
+  }
+
+  #ensureSession(sessionId) {
+    let session = this.#sessions.get(sessionId);
+    if (!session) {
+      session = { failure: null, listeners: new Set(), onCrash: new Set() };
+      this.#sessions.set(sessionId, session);
+    }
+    return session;
+  }
+
   watchSession(sessionId) {
-    this.#sessionId = sessionId;
+    this.#ensureSession(sessionId);
+  }
+
+  unwatchSession(sessionId) {
+    this.#sessions.delete(sessionId);
+  }
+
+  /**
+   * @param {string} sessionId
+   * @param {(message: any) => void} handler
+   * @returns {() => void}
+   */
+  onSessionEvent(sessionId, handler) {
+    const session = this.#ensureSession(sessionId);
+    session.listeners.add(handler);
+    return () => session.listeners.delete(handler);
+  }
+
+  #failSession(sessionId, reason) {
+    const session = this.#sessions.get(sessionId);
+    if (!session) return;
+    session.failure ??= new Error(reason);
+    for (const [id, pending] of this.#pending) {
+      if (pending.sessionId !== sessionId) continue;
+      this.#pending.delete(id);
+      clearTimeout(pending.timer);
+      pending.reject(session.failure);
+    }
+    for (const onCrash of session.onCrash) onCrash(session.failure);
+    session.onCrash.clear();
   }
 
   #fail(reason) {
@@ -857,10 +1063,19 @@ class Cdp {
       pending.reject(this.#failure);
     }
     this.#pending.clear();
+    for (const session of this.#sessions.values()) {
+      session.failure ??= this.#failure;
+      for (const onCrash of session.onCrash) onCrash(this.#failure);
+      session.onCrash.clear();
+    }
   }
 
   send(method, params = {}, sessionId, timeoutMs = COMMAND_TIMEOUT_MS) {
     if (this.#failure) return Promise.reject(this.#failure);
+    if (sessionId !== undefined) {
+      const sessionFailure = this.#sessions.get(sessionId)?.failure;
+      if (sessionFailure) return Promise.reject(sessionFailure);
+    }
     const id = ++this.#nextId;
     return new Promise((resolveCommand, reject) => {
       const timer = setTimeout(() => {
@@ -871,7 +1086,12 @@ class Cdp {
           ),
         );
       }, timeoutMs);
-      this.#pending.set(id, { resolve: resolveCommand, reject, timer });
+      this.#pending.set(id, {
+        resolve: resolveCommand,
+        reject,
+        timer,
+        sessionId: sessionId ?? null,
+      });
       this.socket.send(
         JSON.stringify({
           id,
@@ -883,12 +1103,25 @@ class Cdp {
     });
   }
 
-  within(promise, timeoutMs, what) {
+  within(promise, timeoutMs, what, sessionId) {
     let timer;
     let poll;
+    /** @type {((error: Error) => void) | null} */
+    let crashListener = null;
+    const session =
+      sessionId === undefined ? undefined : this.#sessions.get(sessionId);
     return Promise.race([
       promise,
       new Promise((_, reject) => {
+        const failure = this.#failure ?? session?.failure ?? null;
+        if (failure) {
+          reject(failure);
+          return;
+        }
+        if (session) {
+          crashListener = (error) => reject(error);
+          session.onCrash.add(crashListener);
+        }
         timer = setTimeout(
           () =>
             reject(
@@ -897,12 +1130,14 @@ class Cdp {
           timeoutMs,
         );
         poll = setInterval(() => {
-          if (this.#failure) reject(this.#failure);
+          const current = this.#failure ?? session?.failure ?? null;
+          if (current) reject(current);
         }, 100);
       }),
     ]).finally(() => {
       clearTimeout(timer);
       clearInterval(poll);
+      if (session && crashListener) session.onCrash.delete(crashListener);
     });
   }
 

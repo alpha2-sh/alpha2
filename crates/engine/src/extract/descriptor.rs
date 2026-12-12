@@ -22,6 +22,17 @@ pub const MAX_OUTPUT_LABEL_CHARS: usize = 80;
 /// The longest output `description`, in characters.
 pub const MAX_OUTPUT_DESCRIPTION_CHARS: usize = 400;
 
+/// Compute backend a plugin recommends running on.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BackendRecommendation {
+    /// Run on the CPU.
+    Cpu,
+    /// Run on the GPU when available.
+    Gpu,
+}
+
 /// What an extractor declares, with its identity, the input it reads and the outputs it emits.
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -38,6 +49,9 @@ pub struct Descriptor {
     pub params_schema: serde_json::Value,
     /// The outputs it emits, by name.
     pub outputs: Vec<OutputSpec>,
+    /// Compute backend the plugin recommends, when it has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recommended_backend: Option<BackendRecommendation>,
 }
 
 fn empty_schema() -> serde_json::Value {
@@ -148,11 +162,21 @@ pub enum AudioChannels {
     Source,
 }
 
-/// One output an extractor emits.
+/// How emitted video mattes are packed.
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Copy, Clone, Debug, Deserialize, Eq, PartialEq, Hash, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MaskFormat {
+    /// One byte a pixel, full range `0..=255` (0 background, 255 foreground).
+    Luma8,
+}
+
+/// One project data output an extractor emits.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schema", schemars(rename = "DataOutput"))]
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
-pub struct OutputSpec {
+pub struct DataOutputSpec {
     /// Its name, unique among the outputs.
     pub name: String,
     /// The kind of data it holds.
@@ -184,6 +208,266 @@ pub struct OutputSpec {
     pub description: Option<String>,
 }
 
+/// One output a plugin emits.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(from = "RawOutputSpec", into = "RawOutputSpec")]
+pub enum OutputSpec {
+    /// A project data output, for `extractor` plugins.
+    Data(DataOutputSpec),
+    /// A derived audio output, for `processor` plugins.
+    Audio {
+        /// Its name, unique among the outputs.
+        name: String,
+        /// The sample format emitted.
+        format: AudioFormat,
+        /// Fixed output sample rate, when the processor always emits one rate.
+        sample_rate: Option<u32>,
+        /// Output channel layout.
+        channels: AudioChannels,
+        /// The output's name in an interface, plain text without control characters.
+        label: Option<String>,
+        /// What the output holds, for an interface, plain text without control characters.
+        description: Option<String>,
+    },
+    /// A derived grayscale matte video output, for `processor` plugins.
+    VideoMatte {
+        /// Its name, unique among the outputs.
+        name: String,
+        /// The pixel format emitted.
+        format: MaskFormat,
+        /// Longest edge of emitted matte frames, when bounded.
+        max_size: Option<u32>,
+        /// The output's name in an interface, plain text without control characters.
+        label: Option<String>,
+        /// What the output holds, for an interface, plain text without control characters.
+        description: Option<String>,
+    },
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct RawDataOutput {
+    name: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    channels: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    interpolation: Option<DataInterpolation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    suggest: Option<Suggest>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    description: Option<String>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+enum RawOutputSpec {
+    Points(RawDataOutput),
+    Scalars(RawDataOutput),
+    Similarity(RawDataOutput),
+    Words(RawDataOutput),
+    Intervals(RawDataOutput),
+    Audio {
+        name: String,
+        format: AudioFormat,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sample_rate: Option<u32>,
+        channels: AudioChannels,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        label: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        description: Option<String>,
+    },
+    VideoMatte {
+        name: String,
+        format: MaskFormat,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max_size: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        label: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        description: Option<String>,
+    },
+}
+
+impl From<RawOutputSpec> for OutputSpec {
+    fn from(raw: RawOutputSpec) -> Self {
+        let data = |kind: DataKind, raw: RawDataOutput| {
+            Self::Data(DataOutputSpec {
+                name: raw.name,
+                kind,
+                channels: raw.channels,
+                interpolation: raw.interpolation,
+                suggest: raw.suggest,
+                label: raw.label,
+                description: raw.description,
+            })
+        };
+        match raw {
+            RawOutputSpec::Points(raw) => data(DataKind::Points, raw),
+            RawOutputSpec::Scalars(raw) => data(DataKind::Scalars, raw),
+            RawOutputSpec::Similarity(raw) => data(DataKind::Similarity, raw),
+            RawOutputSpec::Words(raw) => data(DataKind::Words, raw),
+            RawOutputSpec::Intervals(raw) => data(DataKind::Intervals, raw),
+            RawOutputSpec::Audio {
+                name,
+                format,
+                sample_rate,
+                channels,
+                label,
+                description,
+            } => Self::Audio {
+                name,
+                format,
+                sample_rate,
+                channels,
+                label,
+                description,
+            },
+            RawOutputSpec::VideoMatte {
+                name,
+                format,
+                max_size,
+                label,
+                description,
+            } => Self::VideoMatte {
+                name,
+                format,
+                max_size,
+                label,
+                description,
+            },
+        }
+    }
+}
+
+impl From<OutputSpec> for RawOutputSpec {
+    fn from(output: OutputSpec) -> Self {
+        match output {
+            OutputSpec::Data(data) => {
+                let raw = RawDataOutput {
+                    name: data.name,
+                    channels: data.channels,
+                    interpolation: data.interpolation,
+                    suggest: data.suggest,
+                    label: data.label,
+                    description: data.description,
+                };
+                match data.kind {
+                    DataKind::Points => Self::Points(raw),
+                    DataKind::Scalars => Self::Scalars(raw),
+                    DataKind::Similarity => Self::Similarity(raw),
+                    DataKind::Words => Self::Words(raw),
+                    DataKind::Intervals => Self::Intervals(raw),
+                }
+            }
+            OutputSpec::Audio {
+                name,
+                format,
+                sample_rate,
+                channels,
+                label,
+                description,
+            } => Self::Audio {
+                name,
+                format,
+                sample_rate,
+                channels,
+                label,
+                description,
+            },
+            OutputSpec::VideoMatte {
+                name,
+                format,
+                max_size,
+                label,
+                description,
+            } => Self::VideoMatte {
+                name,
+                format,
+                max_size,
+                label,
+                description,
+            },
+        }
+    }
+}
+
+#[cfg(feature = "schema")]
+mod output_schema {
+    use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
+
+    use super::{
+        AudioChannels, AudioFormat, DataOutputSpec, MAX_OUTPUT_DESCRIPTION_CHARS,
+        MAX_OUTPUT_LABEL_CHARS, MaskFormat, PLAIN_TEXT_PATTERN,
+    };
+
+    /// A derived audio output, for `processor` plugins.
+    #[derive(JsonSchema)]
+    #[schemars(deny_unknown_fields, rename = "AudioOutput")]
+    #[expect(dead_code, reason = "a shape for the schema alone")]
+    struct AudioOutputEntry {
+        /// Its name, unique among the outputs.
+        name: String,
+        /// Discriminator: `audio`.
+        #[schemars(extend("const" = "audio"))]
+        kind: String,
+        /// The sample format emitted.
+        format: AudioFormat,
+        /// Fixed output sample rate, when the processor always emits one rate.
+        sample_rate: Option<u32>,
+        /// Output channel layout.
+        channels: AudioChannels,
+        /// The output's name in an interface, plain text without control characters.
+        #[schemars(length(min = 1, max = MAX_OUTPUT_LABEL_CHARS), regex(pattern = PLAIN_TEXT_PATTERN))]
+        label: Option<String>,
+        /// What the output holds, for an interface, plain text without control characters.
+        #[schemars(length(max = MAX_OUTPUT_DESCRIPTION_CHARS), regex(pattern = PLAIN_TEXT_PATTERN))]
+        description: Option<String>,
+    }
+
+    /// A derived grayscale matte video output, for `processor` plugins.
+    #[derive(JsonSchema)]
+    #[schemars(deny_unknown_fields, rename = "VideoMatteOutput")]
+    #[expect(dead_code, reason = "a shape for the schema alone")]
+    struct VideoMatteOutputEntry {
+        /// Its name, unique among the outputs.
+        name: String,
+        /// Discriminator: `video_matte`.
+        #[schemars(extend("const" = "video_matte"))]
+        kind: String,
+        /// The pixel format emitted.
+        format: MaskFormat,
+        /// Longest edge of emitted matte frames, when bounded.
+        max_size: Option<u32>,
+        /// The output's name in an interface, plain text without control characters.
+        #[schemars(length(min = 1, max = MAX_OUTPUT_LABEL_CHARS), regex(pattern = PLAIN_TEXT_PATTERN))]
+        label: Option<String>,
+        /// What the output holds, for an interface, plain text without control characters.
+        #[schemars(length(max = MAX_OUTPUT_DESCRIPTION_CHARS), regex(pattern = PLAIN_TEXT_PATTERN))]
+        description: Option<String>,
+    }
+
+    impl JsonSchema for super::OutputSpec {
+        fn schema_name() -> std::borrow::Cow<'static, str> {
+            "OutputSpec".into()
+        }
+
+        fn json_schema(generator: &mut SchemaGenerator) -> Schema {
+            json_schema!({
+                "description": "One output a plugin emits: a project data set for extractors, or \
+                                derived audio or matte video for processors.",
+                "oneOf": [
+                    generator.subschema_for::<DataOutputSpec>(),
+                    generator.subschema_for::<AudioOutputEntry>(),
+                    generator.subschema_for::<VideoMatteOutputEntry>(),
+                ]
+            })
+        }
+    }
+}
+
 #[cfg(feature = "schema")]
 pub(super) const PLAIN_TEXT_PATTERN: &str = r"^[^\u0000-\u001F\u007F-\u009F]*$";
 
@@ -191,7 +475,7 @@ pub(super) fn plain_text(text: &str, min: usize, max: usize) -> bool {
     (min..=max).contains(&text.chars().count()) && !text.chars().any(char::is_control)
 }
 
-impl OutputSpec {
+impl DataOutputSpec {
     /// Numbers per sample of this output, channels times components; zero for words and intervals.
     #[must_use]
     pub fn sample_width(&self) -> usize {
@@ -214,6 +498,64 @@ impl OutputSpec {
             DataKind::Words => alpha2_model::MAX_DATA_WORDS,
             DataKind::Intervals => alpha2_model::MAX_DATA_INTERVALS,
         }
+    }
+}
+
+impl OutputSpec {
+    /// The output's name, unique among the descriptor's outputs.
+    #[must_use]
+    pub fn name(&self) -> &str {
+        match self {
+            Self::Data(data) => &data.name,
+            Self::Audio { name, .. } | Self::VideoMatte { name, .. } => name,
+        }
+    }
+
+    /// The output's interface label, if any.
+    #[must_use]
+    pub fn label(&self) -> Option<&str> {
+        match self {
+            Self::Data(data) => data.label.as_deref(),
+            Self::Audio { label, .. } | Self::VideoMatte { label, .. } => label.as_deref(),
+        }
+    }
+
+    /// The output's interface description, if any.
+    #[must_use]
+    pub fn description(&self) -> Option<&str> {
+        match self {
+            Self::Data(data) => data.description.as_deref(),
+            Self::Audio { description, .. } | Self::VideoMatte { description, .. } => {
+                description.as_deref()
+            }
+        }
+    }
+
+    /// The data output specification, for an extractor output.
+    #[must_use]
+    pub const fn as_data(&self) -> Option<&DataOutputSpec> {
+        match self {
+            Self::Data(data) => Some(data),
+            Self::Audio { .. } | Self::VideoMatte { .. } => None,
+        }
+    }
+
+    /// Whether this output produces derived media (`audio` or `video_matte`).
+    #[must_use]
+    pub const fn is_media(&self) -> bool {
+        matches!(self, Self::Audio { .. } | Self::VideoMatte { .. })
+    }
+
+    /// Numbers per sample of this output; zero for words, intervals and media outputs.
+    #[must_use]
+    pub fn sample_width(&self) -> usize {
+        self.as_data().map_or(0, DataOutputSpec::sample_width)
+    }
+
+    /// The most items one data set of this output holds; zero for media outputs.
+    #[must_use]
+    pub fn max_items(&self) -> usize {
+        self.as_data().map_or(0, DataOutputSpec::max_items)
     }
 }
 
@@ -264,7 +606,9 @@ pub struct RequestInput {
     /// The longest edge of delivered frames; at most the descriptor's `max_size`, its default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub size: Option<u32>,
-    /// The frame rate of timeline frames; the project's by default.
+    /// The frame rate of timeline frames, the project's by default. For source frames, a grid
+    /// over the range: each frame shown at a grid time is delivered once, at its own pts; every
+    /// decoded frame by default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub frame_rate: Option<FrameRate>,
     /// The source's audio stream ordinal, for source audio; the first by default.

@@ -1,44 +1,4 @@
-//! Baked export frames on disk: the YUV420 planes the encoder received, found again by a later
-//! export of the same snapshot instead of rendered.
-//!
-//! A frame's key is a SHA-256 over everything its planes depend on: the host binary, the `FFmpeg`
-//! runtime, the GPU, the project, each file it reads (path, size, modification time), effects,
-//! fonts, the output size, the YUV encoding (chroma siting differs by codec), and the frame's
-//! time and rate. A stored frame is bit for bit what the encoder received, and its header repeats
-//! the size and encoding so a mismatched frame is never taken.
-//!
-//! Layout: `v2/<snapshot>/<shard>/<key>.frame` (or `<key>.pinned.frame`), sharded by the key's
-//! first two hex digits. The cache counts and deletes only entries it names this way, never
-//! following a symbolic link; anything else in the directory is left alone.
-//!
-//! Each frame is written under a temporary name and renamed into place, with its planes' SHA-256
-//! in its header, so a reader never sees a partial frame and a corrupt one is deleted and rendered
-//! again. Files are not synced: the checksum is what a frame is trusted by, and a sync per frame
-//! costs more than rendering it. Reading a frame touches its modification time for eviction.
-//!
-//! [`READER_THREADS`] readers read, inflate and check frames ahead of the export (at most
-//! [`READ_AHEAD_FRAMES`]), so the export thread makes no filesystem call; results are taken in
-//! request order. A reader also makes the snapshot directory.
-//!
-//! The quota holds while an export runs: room is made by deleting other snapshots' frames, unpinned
-//! before pinned, least recently accessed first; when none is left the frame and every later one
-//! are not written. A failed write drops its frame; one that will fail again (full or read-only
-//! storage, a quota, no permission to create) or [`MAX_CONSECUTIVE_WRITE_FAILURES`] in a row stop
-//! the writing. An export never deletes its own snapshot's frames, which it and its retries
-//! read. Concurrent exports are seen by walking the directory again each time another sixteenth
-//! of the quota is written.
-//!
-//! A writer thread compresses, hashes and writes, holding at most [`BACKLOG_FRAMES`]; when it is
-//! full the request's [`Backlog`] either skips the frame or waits. An export that ends, even by
-//! failing, lets the writer store what it holds.
-//!
-//! The writer and readers are watched ([`crate::heartbeat`]). One inside a step longer than
-//! [`crate::config::configured_stall_timeout`] is stuck in a dead filesystem: it is left running,
-//! the export continues without the cache, the result says the cache was abandoned, and this
-//! process never uses the directory again. A cache problem never fails or hangs an export.
-//!
-//! A baked frame is only the finished picture, not encoder, muxer, audio DSP or temporal effect
-//! state, so an export still encodes and mixes from its start and matches a live render.
+//! Disk cache of baked YUV420 export frames keyed by render inputs.
 
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
@@ -61,7 +21,7 @@ use alpha2_time::{FrameRate, MediaTime};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-pub use alpha2_host_core::requests::{Backlog, RenderCacheRequest};
+pub use alpha2_host_protocol::requests::{Backlog, RenderCacheRequest};
 
 const MAGIC: &[u8; 4] = b"A2RC";
 /// A new frame format alone keeps it: older frames stay counted and evicted by the quota, and are
@@ -165,10 +125,10 @@ impl SnapshotIdentity {
 
     /// A file by [`Self::add_file`]; a remote object by origin and path (not the query, so a new
     /// signature of the same object hits), validator and length, as this request's probe found it.
-    pub fn add_source(&mut self, label: &str, source: &alpha2_host_core::remote::SourceLocation) {
+    pub fn add_source(&mut self, label: &str, source: &alpha2_host_media::remote::SourceLocation) {
         match source {
-            alpha2_host_core::remote::SourceLocation::File(path) => self.add_file(label, path),
-            alpha2_host_core::remote::SourceLocation::Remote(object) => {
+            alpha2_host_media::remote::SourceLocation::File(path) => self.add_file(label, path),
+            alpha2_host_media::remote::SourceLocation::Remote(object) => {
                 self.add(label, object.shown_url().as_bytes());
                 self.add("validator", object.validator().as_bytes());
                 self.add("length", &object.len().to_le_bytes());

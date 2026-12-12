@@ -1,27 +1,10 @@
-"""Layout generators: boxes laid out by CSS flexbox or grid around their text and shapes::
+"""CSS flexbox and grid layout generators for text and shapes.
 
-    from alpha2.layout import box, layout, text
-
-    card = layout(
-        box(
-            text("Hello", font_size="40px", line_height=1.4),
-            padding="12px 20px",
-            background="#1e2230",
-            border_radius="16px",
-            justify_content="center",
-            align_items="center",
-        )
-    )
-
-Props are the document's field names. Plain values become constants, a ``(top, right, bottom,
-left)`` tuple the sides object, an ``(x, y)`` tuple a vector, and one number ``scale`` both axes.
-A length number is a fraction of the picture's shorter side, ``"12px"`` is project canvas pixels,
-and ``"50%"`` is a percent of the parent's content box. Strings are not parsed here;
-:func:`alpha2.validate_project` reports invalid ones with the engine's message.
-
-Text style (``font_family``, ``font_size``, ``font_weight``, ``fill``, ``line_height``,
-``letter_spacing``, ``text_align``, ``strokes``, ``shadows``) may be set on any box and is
-inherited. Keyframes in a layout are keyed in picture time (see :func:`alpha2.key`).
+- Props match document field names: plain values lift to constants, ``(top, right, bottom, left)``
+  becomes sides, ``(x, y)`` becomes a vector, and a single ``scale`` number sets both axes.
+- Length numbers are fractions of the shorter side, ``"12px"`` is canvas pixels, and ``"50%"`` is
+  parent content box percent. Strings are validated by :func:`alpha2.validate_project`.
+- Text style props inherit from ancestor boxes. Keyframes use picture time (see :func:`alpha2.key`).
 """
 
 from __future__ import annotations
@@ -35,14 +18,18 @@ if TYPE_CHECKING:
     from .types import (
         AlignContent,
         AlignItems,
+        ClipBlendMode,
         Display,
         FlexDirection,
         FlexWrap,
+        FontSynthesis,
         GeneratorLayout,
         GridAutoFlow,
         JustifyContent,
         Keyframed,
+        LayoutClipPath,
         LayoutNode,
+        ObjectFit,
         Overflow,
         Paint,
         Position,
@@ -53,7 +40,7 @@ if TYPE_CHECKING:
         Vec2,
     )
 
-__all__ = ["BoxProps", "ItemProps", "box", "layout", "shape", "text"]
+__all__ = ["BoxProps", "ImageProps", "ItemProps", "box", "image", "layout", "shape", "text"]
 
 Size = float | str
 """A fraction of the picture's shorter side, or ``"12px"``."""
@@ -87,7 +74,8 @@ class ItemProps(TypedDict, total=False):
     font_family: str
     font_size: Size | Keyframed[Size]
     font_weight: int
-    fill: Paint
+    font_synthesis_weight: FontSynthesis
+    fill: Paint | Keyframed[Paint]
     line_height: float
     letter_spacing: float
     text_align: TextAlign
@@ -119,6 +107,8 @@ class ItemProps(TypedDict, total=False):
     translate: Offset | Keyframed[Any]
     scale: float | tuple[float, float] | Vec2 | Keyframed[Any]
     rotation_degrees: float | Keyframed[float]
+    blend_mode: ClipBlendMode
+    clip_path: LayoutClipPath
 
 
 class BoxProps(ItemProps, total=False):
@@ -139,6 +129,14 @@ class BoxProps(ItemProps, total=False):
     align_items: AlignItems
     align_content: AlignContent
     justify_items: AlignItems
+
+
+class ImageProps(ItemProps, total=False):
+    """An :func:`image` box's picture fields besides :class:`ItemProps`: CSS ``object-fit`` and
+    ``object-position``, written as the image's ``fit`` and ``position``."""
+
+    object_fit: ObjectFit
+    object_position: tuple[float, float] | Vec2 | Keyframed[Vec2]
 
 
 def layout(root: LayoutNode) -> GeneratorLayout:
@@ -173,6 +171,21 @@ def shape(items: Sequence[ShapeItem], **props: Unpack[ItemProps]) -> LayoutNode:
         items = cast("Sequence[ShapeItem]", items.get("items", []))
     fields = _fields(props)
     fields["shape"] = {"items": list(items)}
+    return cast("LayoutNode", fields)
+
+
+def image(input: str, **props: Unpack[ImageProps]) -> LayoutNode:
+    """A box showing ``input``, a picture its layout's generator node names in ``inputs``, sized
+    as CSS sizes a replaced element. ``position`` stays the box's CSS ``position``."""
+    fit = props.pop("object_fit", None)
+    where = props.pop("object_position", None)
+    picture: dict[str, Any] = {"input": input}
+    if fit is not None:
+        picture["fit"] = fit
+    if where is not None:
+        picture["position"] = map_values(where, _offset)
+    fields = _fields(props)
+    fields["image"] = picture
     return cast("LayoutNode", fields)
 
 

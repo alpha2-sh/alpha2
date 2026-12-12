@@ -799,7 +799,7 @@ fn table_piece(points: &[EasingPoint], progress: f64) -> [(f64, f64); 2] {
 }
 
 /// The output of a `points` curve at linear `progress` (clamped to `0..=1`): the straight line
-/// between its two neighbours among `(0, 0)`, the points and `(1, 1)`.
+/// between its two neighbors among `(0, 0)`, the points and `(1, 1)`.
 #[must_use]
 pub fn easing_points_at(points: &[EasingPoint], progress: f64) -> f64 {
     if progress <= 0.0 || progress.is_nan() {

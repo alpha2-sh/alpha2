@@ -1,10 +1,5 @@
 #!/bin/sh
-# Runs a command in the logged-in user's macOS GUI session through a one-off LaunchAgent, for
-# callers without an Aqua session (CI services, SSH). Safari automation and browser WebGPU need it;
-# Safari also needs the console unlocked.
-#   macos-gui-run.sh <log> <command...>
-# A LaunchAgent has no TCC grants, so a checkout under ~/Documents, ~/Desktop or ~/Downloads fails
-# with status 126.
+# Usage: macos-gui-run.sh <log> <command...>
 set -eu
 
 if [ "$(uname -s)" != Darwin ]; then

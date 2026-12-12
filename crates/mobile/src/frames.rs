@@ -6,8 +6,8 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use alpha2_engine::extract::delivered_size;
-use alpha2_host_core::partial::{ExistingOutput, OutputTarget};
-use alpha2_host_core::probe::ProbeError;
+use alpha2_host_media::partial::{ExistingOutput, OutputTarget};
+use alpha2_host_media::probe::ProbeError;
 use alpha2_media::{CancelToken, SourceId};
 use alpha2_model::{MediaKind, Project};
 use alpha2_time::MediaTime;
@@ -47,7 +47,7 @@ pub enum FramesFrom {
 pub struct FramesRequest {
     /// The project, as project JSON.
     pub project_json: String,
-    /// Media file paths in the app's sandbox by source ID, and effect resource files by ID.
+    /// Media file paths in the app's sandbox by source ID.
     pub assets: HashMap<String, String>,
     /// The timeline or one source.
     pub from: FramesFrom,
@@ -67,6 +67,9 @@ pub struct FramesRequest {
     /// Replace files already at the entries' paths instead of refusing.
     #[uniffi(default)]
     pub overwrite: bool,
+    /// Effect resource files in the app's sandbox, by resource ID.
+    #[uniffi(default)]
+    pub effect_assets: HashMap<String, String>,
 }
 
 /// One picture [`Alpha2::frames`] made.
@@ -128,6 +131,7 @@ pub trait FramesListener: Send + Sync {
 #[derive(uniffi::Object)]
 pub struct FramesHandle {
     job: Arc<Job<FramesSummary>>,
+    gate: Arc<crate::session::PauseGate>,
 }
 
 #[uniffi::export]
@@ -135,6 +139,7 @@ impl FramesHandle {
     /// Stops after the picture in hand; [`Self::outcome`] then returns [`Alpha2Error::Aborted`].
     pub fn cancel(&self) {
         self.job.cancel_token().cancel();
+        self.gate.wake();
     }
 
     /// Whether the work has finished, succeeded or not.
@@ -170,11 +175,12 @@ impl Alpha2 {
         listener: Arc<dyn FramesListener>,
     ) -> Result<Arc<FramesHandle>, Alpha2Error> {
         let pictured = check(&request)?;
+        let session = Session::of(self);
         let handle = Arc::new(FramesHandle {
             job: Job::new("frames"),
+            gate: Arc::clone(&session.gate),
         });
         let cancel = handle.job.cancel_token().clone();
-        let session = Session::of(self);
         handle.job.spawn("alpha2-frames", move || match pictured {
             Pictured::Timeline(canvas) => {
                 timeline(&session, &request, canvas, listener.as_ref(), &cancel)
@@ -192,9 +198,9 @@ struct Session {
     gate: Arc<crate::session::PauseGate>,
     config: crate::EngineConfig,
     fonts: Vec<crate::session::LoadedFont>,
-    video: Option<Arc<dyn alpha2_host_core::video_stream::VideoBackends>>,
-    preference: alpha2_host_core::video_stream::DecodePreference,
-    budget: alpha2_host_core::export::FrameBudget,
+    video: Option<Arc<dyn alpha2_host_media::video_stream::VideoBackends>>,
+    preference: alpha2_host_media::video_stream::DecodePreference,
+    budget: alpha2_host_pipeline::export::FrameBudget,
 }
 
 impl Session {
@@ -296,7 +302,7 @@ impl Delivery<'_> {
         let made = picture.and_then(|(frame_time, (width, height), pixels)| {
             let pixels = match &entry.path {
                 Some(path) => {
-                    alpha2_host_core::write_png(
+                    alpha2_host_media::write_png(
                         OutputTarget {
                             path: PathBuf::from(path),
                             existing,
@@ -361,6 +367,7 @@ fn timeline(
         overwrite: request.overwrite,
         effects_json: request.effects_json.clone(),
         size: Some(StillSize { width, height }),
+        effect_assets: request.effect_assets.clone(),
     };
     let times = time_order(request)
         .into_iter()
@@ -398,7 +405,7 @@ fn draw(
                     (
                         frame_time,
                         (size.width, size.height),
-                        alpha2_host_core::tools::unpremultiplied(pixels),
+                        alpha2_host_media::tools::unpremultiplied(pixels),
                     )
                 }),
             );
@@ -423,12 +430,12 @@ pub(crate) struct Shown {
 
 fn shown(path: &std::path::Path, cancel: &CancelToken) -> Result<Shown, Alpha2Error> {
     let probe =
-        alpha2_host_core::probe::probe_file(path, false, cancel).map_err(|error| match error {
+        alpha2_host_media::probe::probe_file(path, false, cancel).map_err(|error| match error {
             ProbeError::Cancelled => Alpha2Error::Aborted,
             ProbeError::Missing => {
                 crate::export::failed("MISSING_INPUT", format!("{}: no file", path.display()))
             }
-            other => crate::export::failed("SOURCE_FAILED", format!("{}: {other}", path.display())),
+            other => crate::export::failed("INVALID_INPUT", format!("{}: {other}", path.display())),
         })?;
     let video = probe
         .fingerprint
@@ -437,7 +444,7 @@ fn shown(path: &std::path::Path, cancel: &CancelToken) -> Result<Shown, Alpha2Er
         .and_then(|streams| streams.video.as_ref())
         .ok_or_else(|| {
             crate::export::failed(
-                "SOURCE_FAILED",
+                "INVALID_INPUT",
                 format!("{}: no picture to read", path.display()),
             )
         })?;

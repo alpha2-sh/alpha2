@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 
 use alpha2_engine::frame_store::DEFAULT_VIDEO_FRAME_BYTES;
-use alpha2_host_core::export::FrameBudget;
+use alpha2_host_pipeline::export::FrameBudget;
 use alpha2_media::CancelToken;
 use serde_json::{Value, json};
 
@@ -84,8 +84,7 @@ pub struct StillEntry {
 pub struct StillsRequest {
     /// The project, as project JSON.
     pub project_json: String,
-    /// Media file paths in the app's sandbox, by source ID, and effect resource files by
-    /// resource ID.
+    /// Media file paths in the app's sandbox, by source ID.
     pub assets: HashMap<String, String>,
     /// Each image sequence's frame files, by source ID; an empty path where it has a gap.
     pub frames: HashMap<String, Vec<String>>,
@@ -106,6 +105,9 @@ pub struct StillsRequest {
     /// project's when unset. 1 to 16384 pixels each way, odd sizes too.
     #[uniffi(default = None)]
     pub size: Option<StillSize>,
+    /// Effect resource files in the app's sandbox, by resource ID.
+    #[uniffi(default)]
+    pub effect_assets: HashMap<String, String>,
 }
 
 /// A still's size in pixels.
@@ -126,12 +128,11 @@ pub(crate) struct LoadedFont {
 }
 
 /// What [`Alpha2::export`] renders.
-#[derive(Clone, Debug, Default, PartialEq, uniffi::Record)]
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
 pub struct ExportRequest {
     /// The project, as project JSON.
     pub project_json: String,
-    /// Media file paths in the app's sandbox, by source ID, and effect resource files by
-    /// resource ID.
+    /// Media file paths in the app's sandbox, by source ID.
     pub assets: HashMap<String, String>,
     /// Each image sequence's frame files, by source ID, in the sequence's order; an empty path
     /// where the sequence has a gap.
@@ -150,7 +151,8 @@ pub struct ExportRequest {
     pub video_codec: Option<String>,
     /// `aac` or `opus`; the container's default when unset.
     pub audio_codec: Option<String>,
-    /// Mix and encode the project's audio.
+    /// Mix and encode the project's audio; true when unset.
+    #[uniffi(default = true)]
     pub include_audio: bool,
     /// The first rendered timeline tick; 0 when unset.
     pub start_ticks: Option<i64>,
@@ -181,6 +183,37 @@ pub struct ExportRequest {
     /// The runtime WGSL effects the project's clips name, as [`StillsRequest::effects_json`].
     #[uniffi(default = None)]
     pub effects_json: Option<String>,
+    /// Effect resource files in the app's sandbox, by resource ID.
+    #[uniffi(default)]
+    pub effect_assets: HashMap<String, String>,
+}
+
+impl Default for ExportRequest {
+    fn default() -> Self {
+        Self {
+            project_json: String::new(),
+            assets: HashMap::new(),
+            frames: HashMap::new(),
+            resources: HashMap::new(),
+            output_path: String::new(),
+            overwrite: false,
+            container: None,
+            video_codec: None,
+            audio_codec: None,
+            include_audio: true,
+            start_ticks: None,
+            end_ticks: None,
+            frame_rate: None,
+            video_quality: None,
+            audio_quality: None,
+            bit_depth: None,
+            loudness: None,
+            include_video: None,
+            stems: Vec::new(),
+            effects_json: None,
+            effect_assets: HashMap::new(),
+        }
+    }
 }
 
 /// One progress report of an export.
@@ -313,21 +346,28 @@ impl Alpha2 {
     /// The platform's video decoders, when it has any.
     pub(crate) fn video_backends(
         &self,
-    ) -> Option<Arc<dyn alpha2_host_core::video_stream::VideoBackends>> {
+    ) -> Option<Arc<dyn alpha2_host_media::video_stream::VideoBackends>> {
         self.platform.video_decoders()
     }
 
     /// The platform's audio decoders, when it has any.
     pub(crate) fn audio_backends(
         &self,
-    ) -> Option<Arc<dyn alpha2_host_core::audio_stream::AudioBackends>> {
+    ) -> Option<Arc<dyn alpha2_host_media::audio_stream::AudioBackends>> {
         self.platform.audio_decoders()
+    }
+
+    #[cfg(feature = "plugins")]
+    pub(crate) fn video_encoders(
+        &self,
+    ) -> Option<Arc<dyn alpha2_host_media::encode::VideoEncoders>> {
+        self.platform.video_encoders()
     }
 
     /// Which decoders the session's configuration allows.
     pub(crate) const fn decode_preference(
         &self,
-    ) -> alpha2_host_core::video_stream::DecodePreference {
+    ) -> alpha2_host_media::video_stream::DecodePreference {
         decode_preference(self.config.video_decode)
     }
 
@@ -622,8 +662,8 @@ impl PauseGate {
 /// The decode preference `mode` asks for.
 pub(crate) const fn decode_preference(
     mode: VideoDecodeMode,
-) -> alpha2_host_core::video_stream::DecodePreference {
-    use alpha2_host_core::video_stream::DecodePreference;
+) -> alpha2_host_media::video_stream::DecodePreference {
+    use alpha2_host_media::video_stream::DecodePreference;
     match mode {
         VideoDecodeMode::Auto => DecodePreference::Auto,
         VideoDecodeMode::Hardware => DecodePreference::Hardware,
@@ -877,7 +917,7 @@ mod tests {
         assert_eq!(stills[0]["frameTime"], 60_000);
         assert_eq!(stills[1]["frameTime"], 0);
         for name in ["late.png", "first.png"] {
-            let decoded = alpha2_host_core::stills::decode_still(
+            let decoded = alpha2_host_media::stills::decode_still(
                 &std::fs::read(directory.join(name)).expect("png"),
             )
             .expect("decodes");
@@ -899,7 +939,7 @@ mod tests {
         engine.memory_warning();
         assert_eq!(
             running.bytes(),
-            (before / 2).max(alpha2_host_core::export::MIN_FRAME_BYTES)
+            (before / 2).max(alpha2_host_pipeline::export::MIN_FRAME_BYTES)
         );
         let held = engine
             .budgets
@@ -954,12 +994,12 @@ mod tests {
     /// Encodes each frame into a one-byte packet at once and decodes nothing.
     mod fake_media {
         use alpha2_container::TrackInfo;
-        use alpha2_host_core::encode::{
+        use alpha2_host_media::encode::{
             AudioEncodeBackend, AudioEncodeConfig, AudioEncoders, EncodePoll, EncodedPacket,
             PlaneBuffer, VideoEncodeBackend, VideoEncodeConfig, VideoEncoders,
         };
-        use alpha2_host_core::rate_control::AppliedRateControl;
-        use alpha2_host_core::video_stream::{
+        use alpha2_host_media::rate_control::AppliedRateControl;
+        use alpha2_host_media::video_stream::{
             BackendError, BackendKind, Submit, VideoBackends, VideoDecodeBackend,
         };
         use alpha2_media::EncodeError;
@@ -977,11 +1017,11 @@ mod tests {
             }
         }
 
-        impl alpha2_host_core::audio_stream::AudioBackends for Media {
+        impl alpha2_host_media::audio_stream::AudioBackends for Media {
             fn open(
                 &self,
                 _track: &TrackInfo,
-            ) -> Result<Box<dyn alpha2_host_core::audio_stream::AudioDecodeBackend>, BackendError>
+            ) -> Result<Box<dyn alpha2_host_media::audio_stream::AudioDecodeBackend>, BackendError>
             {
                 Err(BackendError::Unsupported("no decoders".into()))
             }
@@ -1169,5 +1209,100 @@ mod tests {
         assert_eq!(report["renderer"], "cpu");
         assert_eq!(report["features"]["extensions.latex"]["available"], true);
         assert!(report["media"].is_object());
+    }
+
+    #[test]
+    fn export_request_defaults_include_audio_to_true() {
+        assert!(ExportRequest::default().include_audio);
+    }
+
+    #[test]
+    fn stills_resolves_media_and_effect_assets_separately_even_with_matching_ids() {
+        let output = std::env::temp_dir().join(format!(
+            "alpha2-mobile-collision-{}.png",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&output);
+        let project = json!({
+            "schema_version": 1,
+            "id": "same-id",
+            "name": "Same ID",
+            "settings": {
+                "width": 16,
+                "height": 16,
+                "frame_rate": { "num": 30, "den": 1 },
+                "sample_rate": 48000,
+            },
+            "sources": [{
+                "id": "shared",
+                "kind": "image",
+                "locator": "asset://shared",
+            }],
+            "effect_resources": [{
+                "id": "shared",
+                "kind": "lut3d",
+                "locator": "asset://shared",
+            }],
+            "compositions": [{
+                "id": "look",
+                "nodes": [
+                    { "id": "clip", "op": { "type": "clip" } },
+                    {
+                        "id": "grade",
+                        "op": {
+                            "type": "effect",
+                            "input": "clip",
+                            "effect": {
+                                "id": "alpha2.effect.lut-3d",
+                                "version": 1,
+                                "resources": { "lut": "shared" },
+                            },
+                        },
+                    },
+                ],
+                "output": "grade",
+            }],
+            "timeline": {
+                "tracks": [{
+                    "id": "video",
+                    "name": "Video",
+                    "kind": "video",
+                    "clips": [{
+                        "id": "clip",
+                        "source_id": "shared",
+                        "composition": { "id": "look" },
+                        "timeline_range": { "start": 0, "end": 4000 },
+                        "source_range": { "start": 0, "end": 4000 },
+                    }],
+                }],
+            },
+        })
+        .to_string();
+        let request = StillsRequest {
+            project_json: project,
+            assets: HashMap::from([(
+                "shared".to_owned(),
+                tests_file("corpus/parity-image.png")
+                    .to_string_lossy()
+                    .into_owned(),
+            )]),
+            effect_assets: HashMap::from([(
+                "shared".to_owned(),
+                tests_file("corpus/parity-grade.cube")
+                    .to_string_lossy()
+                    .into_owned(),
+            )]),
+            stills: vec![StillEntry {
+                time_ticks: 0,
+                output_path: output.to_string_lossy().into_owned(),
+            }],
+            overwrite: true,
+            ..StillsRequest::default()
+        };
+        cpu()
+            .stills(request)
+            .expect("renders without key collision");
+        assert!(output.exists());
+        let _ = std::fs::remove_file(&output);
     }
 }

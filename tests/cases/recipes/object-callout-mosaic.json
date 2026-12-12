@@ -1,0 +1,211 @@
+{
+  "schema_version": 1,
+  "id": "object-callout-mosaic",
+  "name": "Recipe: object callout and mosaic bound to alpha2.object",
+  "settings": {
+    "width": 320,
+    "height": 180,
+    "frame_rate": {
+      "num": 30,
+      "den": 1
+    },
+    "sample_rate": 48000
+  },
+  "sources": [
+    {
+      "id": "street",
+      "kind": "video",
+      "locator": "street.mp4"
+    }
+  ],
+  "compositions": [
+    {
+      "id": "object_callout",
+      "output": "out",
+      "nodes": [
+        {
+          "id": "clip",
+          "op": {
+            "type": "clip"
+          }
+        },
+        {
+          "id": "mosaic",
+          "op": {
+            "type": "effect",
+            "input": "clip",
+            "effect": {
+              "id": "alpha2.effect.pixelate",
+              "version": 1,
+              "params": {
+                "blocks": {
+                  "mode": "constant",
+                  "value": {
+                    "type": "float",
+                    "value": 20.0
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "id": "masked",
+          "op": {
+            "type": "shape_mask",
+            "input": "mosaic",
+            "masks": [
+              {
+                "shape": {
+                  "type": "rectangle",
+                  "center": {
+                    "mode": "data",
+                    "data": "objects",
+                    "channel": "obj0.center",
+                    "via": {
+                      "node": "clip"
+                    },
+                    "space": "picture"
+                  },
+                  "size": {
+                    "mode": "data",
+                    "data": "objects",
+                    "channel": "obj0.size",
+                    "via": {
+                      "node": "clip"
+                    },
+                    "space": "picture",
+                    "measure": "extent"
+                  },
+                  "corner_radius": {
+                    "mode": "constant",
+                    "value": 0.02
+                  }
+                },
+                "feather": {
+                  "mode": "constant",
+                  "value": 0.01
+                }
+              }
+            ]
+          }
+        },
+        {
+          "id": "callout",
+          "op": {
+            "type": "effect",
+            "input": "masked",
+            "effect": {
+              "id": "alpha2.effect.drop-shadow",
+              "version": 1,
+              "params": {
+                "color": {
+                  "mode": "constant",
+                  "value": {
+                    "type": "color",
+                    "value": [
+                      1.0,
+                      0.84,
+                      0.29,
+                      1.0
+                    ]
+                  }
+                },
+                "opacity": {
+                  "mode": "constant",
+                  "value": {
+                    "type": "float",
+                    "value": 1.0
+                  }
+                },
+                "distance": {
+                  "mode": "constant",
+                  "value": {
+                    "type": "float",
+                    "value": 0.0
+                  }
+                },
+                "softness": {
+                  "mode": "constant",
+                  "value": {
+                    "type": "float",
+                    "value": 0.025
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "id": "out",
+          "op": {
+            "type": "merge",
+            "layers": [
+              {
+                "input": "clip"
+              },
+              {
+                "input": "callout"
+              }
+            ]
+          }
+        }
+      ]
+    }
+  ],
+  "data": [
+    {
+      "id": "objects",
+      "anchor": {
+        "type": "source",
+        "source_id": "street"
+      },
+      "kind": "points",
+      "channels": [
+        "obj0.center",
+        "obj0.size"
+      ],
+      "interpolation": "linear",
+      "times": [
+        0,
+        240000
+      ],
+      "values": [
+        0.35,
+        0.5,
+        0.24,
+        0.44,
+        0.65,
+        0.48,
+        0.28,
+        0.5
+      ]
+    }
+  ],
+  "timeline": {
+    "tracks": [
+      {
+        "id": "video",
+        "name": "Video",
+        "kind": "video",
+        "clips": [
+          {
+            "id": "shot",
+            "source_id": "street",
+            "timeline_range": {
+              "start": 0,
+              "end": 240000
+            },
+            "source_range": {
+              "start": 0,
+              "end": 240000
+            },
+            "composition": {
+              "id": "object_callout"
+            }
+          }
+        ]
+      }
+    ]
+  }
+}

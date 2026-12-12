@@ -10,11 +10,8 @@
 import { ALL_FORMATS, AudioSampleSink, BufferSource, Input } from "mediabunny";
 
 import {
-  ADTS_CONFIGURATIONS,
-  aacChannelConfiguration,
-  aacProgramConfigElements,
-  ac3Speakers,
-  opusMappingFamily,
+  type AudioLayoutBinding,
+  decoderOrderKeyFromWasm,
 } from "./audio-layout.js";
 
 /**
@@ -66,35 +63,13 @@ const TONE_DOMINANCE = 10;
  * Keys without a fixture are assumed to decode in `FFmpeg`'s order.
  */
 export function decoderOrderKey(
+  binding: AudioLayoutBinding,
   codec: string | null,
   description: Uint8Array | null,
   channels: number,
   packet: Uint8Array | null = null,
 ): string | null {
-  if (channels <= 2) return null;
-  switch (codec) {
-    case "aac": {
-      if (description === null) {
-        const configuration = ADTS_CONFIGURATIONS[channels];
-        return configuration === undefined ? null : `aac:adts:${configuration}`;
-      }
-      const configuration = aacChannelConfiguration(description);
-      if (configuration !== null) return `aac:${configuration}`;
-      const elements = aacProgramConfigElements(description);
-      return elements === null ? null : `aac:pce:${elements}`;
-    }
-    case "opus":
-      return opusMappingFamily(description) === 1 ? `opus:1:${channels}` : null;
-    case "vorbis":
-      return `vorbis:${channels}`;
-    case "ac3":
-    case "eac3": {
-      const speakers = packet === null ? undefined : ac3Speakers(packet);
-      return speakers === undefined ? null : `${codec}:${speakers.join(" ")}`;
-    }
-    default:
-      return null;
-  }
+  return decoderOrderKeyFromWasm(binding, codec, description, channels, packet);
 }
 
 /** Fixture for a {@link decoderOrderKey} key, or `null`. */

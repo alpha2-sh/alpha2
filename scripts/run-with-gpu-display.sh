@@ -1,9 +1,5 @@
 #!/bin/sh
-# Runs a command for headed Chrome on the real GPU under a headless weston with Xwayland. Xvfb has
-# no DRI3, and Chrome's GPU process then hangs on Mesa's Vulkan drivers.
-#   run-with-gpu-display.sh [--gpu amd|nvidia|any] <command...>
-# --gpu amd sandboxes weston with bwrap to the AMD device nodes, because Mesa's surfaceless EGL
-# stops at the first DRM device.
+# Usage: run-with-gpu-display.sh [--gpu amd|nvidia|any] <command...>
 set -eu
 
 gpu=any

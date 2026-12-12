@@ -55,9 +55,12 @@ const fellBack: string | null = capabilities.rendererReason ?? result.rendererRe
 const threads: number | undefined = capabilities.rendererThreads ?? result.rendererThreads;
 const cpuMs: number | undefined = result.performance.cpuRenderMs;
 const cpuBytes: number | undefined = result.performance.cpuImageHighWaterBytes;
+const pluginGpuAllowed: boolean = capabilities.plugins.gpu.allowed;
+const pluginGpuClass: "discrete" | "apple_unified" | "integrated" | "mobile" | "none" = capabilities.plugins.gpu.adapterClass;
+const pluginGpuBackend: "vulkan" | "metal" | "dx12" | "none" = capabilities.plugins.gpu.backend;
 // A counter the declarations do not name is any of the values the host writes, null included.
 const other: number | boolean | string | null | object | undefined = result.performance.renderMs;
-export { samples, fallbacks, reserved, why, renderer, fellBack, threads, cpuMs, cpuBytes, other };
+export { samples, fallbacks, reserved, why, renderer, fellBack, threads, cpuMs, cpuBytes, pluginGpuAllowed, pluginGpuClass, pluginGpuBackend, other };
 `),
     [],
   );
@@ -110,6 +113,25 @@ export const refused: AudioExportProjectRequest = { ...base, includeVideo: false
 `);
   assert.equal(errors.length, 1, errors.join("\n"));
   assert.match(errors[0], /'videoCodec' does not exist/);
+});
+
+test("processPlugin request and result carry overwrite, matte codec, and model madeBy.plugin", () => {
+  assert.deepEqual(
+    typeErrors(`
+import type { MadeByPlugin } from "alpha2/project";
+import type { ProcessPluginRequest, ProcessPluginResult } from "../dist/index.js";
+
+declare const request: ProcessPluginRequest;
+declare const result: ProcessPluginResult;
+const overwrite: boolean | undefined = request.overwrite;
+const codec: "vp9" | "h264" | "av1" | undefined = result.outputs.matte?.codec;
+const plugin: MadeByPlugin = result.madeBy.plugin;
+const manifestSha: string = plugin.manifest_sha256;
+const artifactSha: string = plugin.artifact_sha256;
+export { overwrite, codec, plugin, manifestSha, artifactSha };
+`),
+    [],
+  );
 });
 
 test("a declared shape mismatch is reported", () => {

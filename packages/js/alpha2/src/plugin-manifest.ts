@@ -1,6 +1,6 @@
 // Plugin manifests, checked as `alpha2_engine::extract::PluginManifest::from_json` checks them.
 
-import type { ExtractorDescriptor } from "./extractor.js";
+import type { OutputSpec, PluginDescriptor } from "./extractor.js";
 import {
   MAX_DATA_CHANNELS,
   MAX_DATA_LABEL_BYTES,
@@ -47,6 +47,10 @@ export const MAX_OUTPUT_LABEL_CHARS = 80;
 export const MAX_OUTPUT_DESCRIPTION_CHARS = 400;
 /** Mirrors `alpha2_engine::extract::MAX_EXTRACTOR_OUTPUTS`. */
 export const MAX_EXTRACTOR_OUTPUTS = 32;
+/** Mirrors `alpha2_engine::extract::MAX_RESOURCE_WHEN_KEYS`. */
+export const MAX_RESOURCE_WHEN_KEYS = 16;
+/** Mirrors `alpha2_engine::extract::MAX_RESOURCE_WHEN_VALUES`. */
+export const MAX_RESOURCE_WHEN_VALUES = 16;
 
 const DEFAULT_MAX_SIZE = 960;
 const DEFAULT_BLOCK_FRAMES = 1024;
@@ -89,12 +93,20 @@ export interface PluginArtifact {
   readonly bytes: number;
 }
 
+/** A scalar parameter value in a lazy resource's `when` predicate. */
+export type ParamScalar = string | number | boolean;
+
+/** The contract a plugin implements. */
+export type PluginKind = "extractor" | "processor";
+
 /** A file the manifest pins. */
 export interface PinnedPluginResource {
   readonly name: string;
   readonly url: string;
   readonly sha256: string;
   readonly bytes: number;
+  readonly lazy?: boolean;
+  readonly when?: Readonly<Record<string, readonly ParamScalar[]>>;
   readonly supplied?: undefined;
 }
 
@@ -131,12 +143,12 @@ export interface PluginManifest {
   /** The package's semantic version. */
   readonly version: string;
   readonly abi: typeof PLUGIN_ABI;
-  readonly kind: "extractor";
+  readonly kind: PluginKind;
   readonly artifacts: readonly PluginArtifact[];
   readonly resources?: readonly PluginResource[];
   readonly about?: PluginAbout;
   /** As the engine reads it: `max_size`, `block_frames` and `params_schema` filled in. */
-  readonly descriptor: ExtractorDescriptor;
+  readonly descriptor: PluginDescriptor;
 }
 
 type Json = Record<string, unknown>;
@@ -376,9 +388,75 @@ function readAbout(value: unknown): PluginAbout {
   return read as unknown as PluginAbout;
 }
 
-type Output = ExtractorDescriptor["outputs"][number];
-
-function readOutput(value: unknown, path: string): Output {
+function readOutput(value: unknown, path: string): OutputSpec {
+  if (!isRecord(value)) return fail(`${path} is not an object`);
+  const kind = oneOf(value.kind, `${path}.kind`, [
+    "points",
+    "scalars",
+    "similarity",
+    "words",
+    "intervals",
+    "audio",
+    "video_matte",
+  ]);
+  const readCommonText = (output: Json, read: Record<string, unknown>) => {
+    const label = optional(output.label);
+    if (label !== undefined)
+      read.label = plainText(label, `${path}.label`, 1, MAX_OUTPUT_LABEL_CHARS);
+    const description = optional(output.description);
+    if (description !== undefined)
+      read.description = plainText(
+        description,
+        `${path}.description`,
+        0,
+        MAX_OUTPUT_DESCRIPTION_CHARS,
+      );
+  };
+  if (kind === "audio") {
+    const output = fields(
+      value,
+      path,
+      [
+        "name",
+        "kind",
+        "format",
+        "sample_rate",
+        "channels",
+        "label",
+        "description",
+      ],
+      ["name", "kind", "format", "channels"],
+    );
+    const read: Record<string, unknown> = {
+      name: text(output.name, `${path}.name`),
+      kind,
+      format: oneOf(output.format, `${path}.format`, ["f32"]),
+      channels: oneOf(output.channels, `${path}.channels`, ["mono", "source"]),
+    };
+    const sampleRate = optional(output.sample_rate);
+    if (sampleRate !== undefined)
+      read.sample_rate = integer(sampleRate, `${path}.sample_rate`, MAX_U32);
+    readCommonText(output, read);
+    return read as unknown as OutputSpec;
+  }
+  if (kind === "video_matte") {
+    const output = fields(
+      value,
+      path,
+      ["name", "kind", "format", "max_size", "label", "description"],
+      ["name", "kind", "format"],
+    );
+    const read: Record<string, unknown> = {
+      name: text(output.name, `${path}.name`),
+      kind,
+      format: oneOf(output.format, `${path}.format`, ["luma8"]),
+    };
+    const maxSize = optional(output.max_size);
+    if (maxSize !== undefined)
+      read.max_size = integer(maxSize, `${path}.max_size`, MAX_U32);
+    readCommonText(output, read);
+    return read as unknown as OutputSpec;
+  }
   const output = fields(
     value,
     path,
@@ -395,13 +473,7 @@ function readOutput(value: unknown, path: string): Output {
   );
   const read: Record<string, unknown> = {
     name: text(output.name, `${path}.name`),
-    kind: oneOf(output.kind, `${path}.kind`, [
-      "points",
-      "scalars",
-      "similarity",
-      "words",
-      "intervals",
-    ]),
+    kind,
   };
   if (output.channels !== undefined) {
     const channels = list(output.channels, `${path}.channels`).map(
@@ -422,21 +494,11 @@ function readOutput(value: unknown, path: string): Output {
       "remove_ranges",
       "split_at",
     ]);
-  const label = optional(output.label);
-  if (label !== undefined)
-    read.label = plainText(label, `${path}.label`, 1, MAX_OUTPUT_LABEL_CHARS);
-  const description = optional(output.description);
-  if (description !== undefined)
-    read.description = plainText(
-      description,
-      `${path}.description`,
-      0,
-      MAX_OUTPUT_DESCRIPTION_CHARS,
-    );
-  return read as unknown as Output;
+  readCommonText(output, read);
+  return read as unknown as OutputSpec;
 }
 
-function readInput(value: unknown): ExtractorDescriptor["input"] {
+function readInput(value: unknown): PluginDescriptor["input"] {
   const media = isRecord(value) ? value.media : undefined;
   const path = "descriptor.input";
   const from = (input: Json) =>
@@ -494,7 +556,7 @@ function readInput(value: unknown): ExtractorDescriptor["input"] {
 }
 
 /** Mirrors `validate_descriptor`. */
-function checkDescriptor(descriptor: ExtractorDescriptor): void {
+function checkDescriptor(descriptor: PluginDescriptor, kind: PluginKind): void {
   if (descriptor.id.length === 0) fail("empty id");
   const { outputs, input } = descriptor;
   if (outputs.length === 0 || outputs.length > MAX_EXTRACTOR_OUTPUTS)
@@ -504,25 +566,45 @@ function checkDescriptor(descriptor: ExtractorDescriptor): void {
     if (output.name.length === 0 || names.has(output.name))
       fail("an output name is empty or repeated");
     names.add(output.name);
-    const channels = output.channels ?? [];
-    const sampled = output.kind === "points" || output.kind === "scalars";
-    if (sampled === (channels.length === 0))
-      fail("points and scalars outputs need channels; others take none");
-    if (channels.length > MAX_DATA_CHANNELS)
-      fail("an output has too many channels");
-    if (
-      new Set(channels).size !== channels.length ||
-      channels.some(
-        (channel) =>
-          channel.length === 0 || utf8Length(channel) > MAX_DATA_LABEL_BYTES,
+    if (kind === "extractor") {
+      if (output.kind === "audio" || output.kind === "video_matte")
+        return fail(
+          `output ${output.name}: extractor plugins cannot declare media outputs`,
+        );
+      const channels = output.channels ?? [];
+      const sampled = output.kind === "points" || output.kind === "scalars";
+      if (sampled === (channels.length === 0))
+        fail("points and scalars outputs need channels; others take none");
+      if (channels.length > MAX_DATA_CHANNELS)
+        fail("an output has too many channels");
+      if (
+        new Set(channels).size !== channels.length ||
+        channels.some(
+          (channel) =>
+            channel.length === 0 || utf8Length(channel) > MAX_DATA_LABEL_BYTES,
+        )
       )
-    )
-      fail("a channel name is empty, too long or repeated");
-    if (
-      output.interpolation !== undefined &&
-      (output.kind === "words" || output.kind === "intervals")
-    )
-      fail("only sampled outputs take an interpolation");
+        fail("a channel name is empty, too long or repeated");
+      if (
+        output.interpolation !== undefined &&
+        (output.kind === "words" || output.kind === "intervals")
+      )
+        fail("only sampled outputs take an interpolation");
+    } else {
+      if (output.kind !== "audio" && output.kind !== "video_matte")
+        return fail(
+          `output ${output.name}: processor plugins cannot declare data outputs`,
+        );
+      if (
+        output.kind === "audio" &&
+        output.sample_rate !== undefined &&
+        (output.sample_rate < MIN_SAMPLE_RATE ||
+          output.sample_rate > MAX_SAMPLE_RATE)
+      )
+        fail(`output ${output.name}: sample_rate out of range`);
+      if (output.kind === "video_matte" && output.max_size === 0)
+        fail(`output ${output.name}: max_size is zero`);
+    }
   }
   if (input.from.length === 0) fail("reads no input");
   if (input.media === "video" && input.max_size === 0) fail("max_size is zero");
@@ -537,14 +619,22 @@ function checkDescriptor(descriptor: ExtractorDescriptor): void {
     fail("block_frames or sample_rate out of range");
 }
 
-function readDescriptor(value: unknown): ExtractorDescriptor {
+function readDescriptor(value: unknown, kind: PluginKind): PluginDescriptor {
   const descriptor = fields(
     value,
     "descriptor",
-    ["id", "version", "input", "params_schema", "outputs"],
+    [
+      "id",
+      "version",
+      "input",
+      "params_schema",
+      "outputs",
+      "recommended_backend",
+    ],
     ["id", "version", "input", "outputs"],
   );
-  const read: ExtractorDescriptor = {
+  const recommendedBackend = optional(descriptor.recommended_backend);
+  const read: PluginDescriptor = {
     id: text(descriptor.id, "descriptor.id"),
     version: integer(descriptor.version, "descriptor.version", MAX_U32),
     input: readInput(descriptor.input),
@@ -553,9 +643,38 @@ function readDescriptor(value: unknown): ExtractorDescriptor {
     outputs: list(descriptor.outputs, "descriptor.outputs").map(
       (output, index) => readOutput(output, `descriptor.outputs[${index}]`),
     ),
+    ...(recommendedBackend === undefined
+      ? {}
+      : {
+          recommended_backend: oneOf(
+            recommendedBackend,
+            "descriptor.recommended_backend",
+            ["cpu", "gpu"] as const,
+          ),
+        }),
   };
-  checkDescriptor(read);
+  checkDescriptor(read, kind);
   return read;
+}
+
+function readParamScalar(value: unknown, path: string): ParamScalar {
+  if (typeof value === "string" || typeof value === "boolean") return value;
+  if (typeof value === "number" && Number.isFinite(value)) return value;
+  return fail(`${path} is not a string, finite number, or boolean`);
+}
+
+function readWhen(
+  value: unknown,
+  path: string,
+): Record<string, readonly ParamScalar[]> {
+  if (!isRecord(value)) return fail(`${path} is not an object`);
+  const result: Record<string, readonly ParamScalar[]> = {};
+  for (const [key, items] of Object.entries(value)) {
+    result[key] = list(items, `${path}.${key}`).map((item, index) =>
+      readParamScalar(item, `${path}.${key}[${index}]`),
+    );
+  }
+  return result;
 }
 
 function readResource(value: unknown, index: number): PluginResource {
@@ -563,16 +682,22 @@ function readResource(value: unknown, index: number): PluginResource {
   const entry = fields(
     value,
     path,
-    ["name", "url", "sha256", "bytes", "supplied"],
+    ["name", "url", "sha256", "bytes", "lazy", "when", "supplied"],
     ["name"],
   );
   const name = text(entry.name, `${path}.name`);
   const pin = ["url", "sha256", "bytes"].map((key) => optional(entry[key]));
   const supplied = optional(entry.supplied);
+  const hasLazy = entry.lazy !== undefined;
+  const hasWhen = entry.when !== undefined;
   if (supplied !== undefined) {
     if (pin.some((part) => part !== undefined))
       fail(
         `resource ${JSON.stringify(name)} has supplied and a pin; a resource is one or the other`,
+      );
+    if (hasLazy || hasWhen)
+      fail(
+        `resource ${JSON.stringify(name)} has supplied with lazy or when; only pinned resources take lazy or when`,
       );
     const slot = fields(
       supplied,
@@ -607,11 +732,27 @@ function readResource(value: unknown, index: number): PluginResource {
     );
   if (pin.some((part) => part === undefined))
     fail(`resource ${JSON.stringify(name)} needs all of url, sha256 and bytes`);
+  let lazy = false;
+  if (hasLazy) {
+    const lazyValue = entry.lazy;
+    if (typeof lazyValue !== "boolean")
+      return fail(`${path}.lazy is not a boolean`);
+    lazy = lazyValue;
+  }
+  let when: Record<string, readonly ParamScalar[]> | undefined;
+  if (hasWhen) {
+    if (!lazy)
+      fail(`resource ${JSON.stringify(name)} declares when without lazy: true`);
+    const parsed = readWhen(entry.when, `${path}.when`);
+    if (Object.keys(parsed).length > 0) when = parsed;
+  }
   return {
     name,
     url: text(entry.url, `${path}.url`),
     sha256: text(entry.sha256, `${path}.sha256`),
     bytes: integer(entry.bytes, `${path}.bytes`, Number.MAX_SAFE_INTEGER),
+    ...(lazy ? { lazy: true } : {}),
+    ...(when === undefined ? {} : { when }),
   };
 }
 
@@ -635,8 +776,47 @@ function checkSlot(resource: SuppliedPluginResource): void {
     );
 }
 
+/** Mirrors `check_pinned_when`. */
+function checkPinnedWhen(
+  resource: PinnedPluginResource,
+  paramsSchema: unknown,
+): void {
+  const when = resource.when;
+  if (when === undefined) return;
+  const entries = Object.entries(when);
+  if (entries.length === 0) return;
+  if (resource.lazy !== true)
+    fail(
+      `resource ${JSON.stringify(resource.name)} declares when without lazy: true`,
+    );
+  if (entries.length > MAX_RESOURCE_WHEN_KEYS)
+    fail(
+      `resource ${resource.name}: when names more than ${MAX_RESOURCE_WHEN_KEYS} parameter keys`,
+    );
+  const properties =
+    isRecord(paramsSchema) && isRecord(paramsSchema.properties)
+      ? paramsSchema.properties
+      : undefined;
+  for (const [key, values] of entries) {
+    if (
+      properties === undefined ||
+      !Object.prototype.hasOwnProperty.call(properties, key)
+    )
+      fail(
+        `resource ${resource.name}: when key ${JSON.stringify(key)} is not declared in descriptor.params_schema.properties`,
+      );
+    if (values.length === 0 || values.length > MAX_RESOURCE_WHEN_VALUES)
+      fail(
+        `resource ${resource.name}: when.${key} needs 1 to ${MAX_RESOURCE_WHEN_VALUES} scalar values`,
+      );
+  }
+}
+
 /** Mirrors `validate_resources`. */
-function checkResources(resources: readonly PluginResource[]): void {
+function checkResources(
+  resources: readonly PluginResource[],
+  descriptor: PluginDescriptor,
+): void {
   const names = new Set<string>();
   const directories: string[] = [];
   let slots = 0;
@@ -653,6 +833,7 @@ function checkResources(resources: readonly PluginResource[]): void {
         fail(
           `resource ${resource.name} is longer than ${MAX_PLUGIN_RESOURCE_BYTES} bytes`,
         );
+      checkPinnedWhen(resource, descriptor.params_schema);
       total += resource.bytes;
     } else {
       slots += 1;
@@ -676,6 +857,55 @@ function checkResources(resources: readonly PluginResource[]): void {
     );
 }
 
+/**
+ * Mirrors `resolve_lazy_resources`: returns the `lazy` pinned resources of `manifest` whose `when`
+ * predicate matches `requestParams` after filling omitted keys from
+ * `manifest.descriptor.params_schema.properties[*].default`.
+ */
+export function resolveLazyResources(
+  manifest: PluginManifest,
+  requestParams: Readonly<Record<string, unknown>> = {},
+): PinnedPluginResource[] {
+  const paramsSchema = manifest.descriptor.params_schema;
+  const properties =
+    isRecord(paramsSchema) && isRecord(paramsSchema.properties)
+      ? paramsSchema.properties
+      : undefined;
+  const effective = (key: string): unknown => {
+    if (
+      Object.prototype.hasOwnProperty.call(requestParams, key) &&
+      requestParams[key] !== undefined
+    )
+      return requestParams[key];
+    if (
+      properties !== undefined &&
+      Object.prototype.hasOwnProperty.call(properties, key)
+    ) {
+      const schema = properties[key];
+      if (
+        isRecord(schema) &&
+        Object.prototype.hasOwnProperty.call(schema, "default")
+      )
+        return schema.default;
+    }
+    return undefined;
+  };
+  const selected: PinnedPluginResource[] = [];
+  for (const resource of manifest.resources ?? []) {
+    if (resource.supplied !== undefined || resource.lazy !== true) continue;
+    const when = resource.when;
+    if (
+      when === undefined ||
+      Object.entries(when).every(([key, allowed]) => {
+        const value = effective(key);
+        return allowed.some((scalar) => scalar === value);
+      })
+    )
+      selected.push(resource);
+  }
+  return selected;
+}
+
 function readManifest(value: unknown): PluginManifest {
   const manifest = fields(
     value,
@@ -695,7 +925,7 @@ function readManifest(value: unknown): PluginManifest {
   if (manifest.abi !== PLUGIN_ABI) fail(`abi is not ${PLUGIN_ABI}`);
   const id = text(manifest.id, "id");
   const version = text(manifest.version, "version");
-  oneOf(manifest.kind, "kind", ["extractor"]);
+  const kind = oneOf(manifest.kind, "kind", ["extractor", "processor"]);
   const artifacts = list(manifest.artifacts, "artifacts").map(
     (item, index): PluginArtifact => {
       const path = `artifacts[${index}]`;
@@ -728,7 +958,7 @@ function readManifest(value: unknown): PluginManifest {
       : list(manifest.resources, "resources").map(readResource);
   const aboutValue = optional(manifest.about);
   const about = aboutValue === undefined ? undefined : readAbout(aboutValue);
-  const descriptor = readDescriptor(manifest.descriptor);
+  const descriptor = readDescriptor(manifest.descriptor, kind);
   if (id !== descriptor.id)
     fail(`id ${id} differs from the descriptor's ${descriptor.id}`);
   if (!semver(version)) fail(`version ${version} is not a semantic version`);
@@ -752,12 +982,12 @@ function readManifest(value: unknown): PluginManifest {
         `artifact ${artifact.url} is longer than ${MAX_PLUGIN_ARTIFACT_BYTES} bytes`,
       );
   }
-  checkResources(resources);
+  checkResources(resources, descriptor);
   return {
     id,
     version,
     abi: PLUGIN_ABI,
-    kind: "extractor",
+    kind,
     artifacts,
     ...(resources.length === 0 ? {} : { resources }),
     ...(about === undefined ? {} : { about }),
@@ -806,9 +1036,12 @@ export function parsePluginManifest(text: string): PluginManifest {
 }
 
 /** Reads a descriptor JSON as {@link parsePluginManifest} reads a manifest's. */
-export function readPluginDescriptor(value: unknown): ExtractorDescriptor {
+export function readPluginDescriptor(
+  value: unknown,
+  kind: PluginKind = "extractor",
+): PluginDescriptor {
   try {
-    return readDescriptor(value);
+    return readDescriptor(value, kind);
   } catch (cause) {
     if (cause instanceof Invalid)
       throw new PluginError(

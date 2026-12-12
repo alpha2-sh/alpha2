@@ -1,24 +1,7 @@
-//! The `scripted` test extractor as a plugin. Its params hold the script: `per_delivery`, one list
-//! of emits per delivered frame in order, and `at_end`, emitted by `end`. Emits are spelled as in
-//! the host protocol's acknowledgements.
-//!
-//! For loader tests, a delivery index in `fail_at`, `panic_at`, `spin_at`, `hog_at` or `abort_at`
-//! makes that delivery fail, panic, never return, allocate without bound, or end the process; and
-//! `resource` names a resource whose UTF-8 text `end` emits as a word of `words`. As wasm, `flood`
-//! (`calls`, 0 for no end, and `ignore_refusal`) makes the second delivery call the host's `emit`
-//! that many times with one interval of `quiet`. As a native library, `park_thread: true` starts a
-//! thread at `begin` that runs the library's code until the process exits. `log` (`text`, `lines`)
-//! makes `begin` log `text` that many times, and `fail_message` sets the `fail_at` message.
-//! `path` names a resource whose path, as the host hands it out, `end` emits as a word of
-//! `words`, or `none` when the host gives none.
-//!
-//! As a native library, for isolation tests: a delivery index in `segv_at` makes that delivery
-//! write through a null pointer, in `write_input_at` write into its frame, in `sleep_at` sleep
-//! for good, and in `print_at` print to standard output first; `spawn_at` (`delivery`,
-//! `pid_file`, `then`) starts a long-lived process, writes its id to `pid_file`, then sleeps for
-//! good, or with `then` `abort` or `return` does that. `report` names a file `begin` writes this
-//! process's id and open descriptors to, and `stderr_lines` makes `begin` write that many lines to
-//! standard error.
+//! Scripted test extractor plugin driven by JSON params (`per_delivery`, `at_end`) plus fault and
+//! isolation hooks (`fail_at`, `panic_at`, `spin_at`, `hog_at`, `abort_at`, `segv_at`, `sleep_at`,
+//! `sleep_at_destroy`, `spawn_at`, `flood`, `resource`, `path`, `report`) for loader and sandbox
+//! tests.
 
 use alpha2_plugin_sdk::{Context, Emitter, Error, Extractor, Frame, Host};
 use serde_json::Value;
@@ -36,35 +19,48 @@ pub struct Scripted {
     segv_at: Option<u64>,
     write_input_at: Option<u64>,
     sleep_at: Option<u64>,
+    sleep_at_destroy: bool,
     print_at: Option<u64>,
     spawn_at: Option<(u64, String, String)>,
     resource: Option<String>,
     path: Option<String>,
-    flood: Option<(u64, bool)>,
+    flood: Option<(u64, bool, bool)>,
     delivered: u64,
 }
 
-/// Calls the host's `emit` `calls` times (0 for no end) with one interval of `quiet`, stopping at
-/// a refusal unless `ignore_refusal`.
 #[cfg(target_arch = "wasm32")]
-fn flood(calls: u64, ignore_refusal: bool) -> Result<(), Error> {
-    use alpha2_plugin_sdk::abi::records::{Record, encode};
+fn flood(calls: u64, ignore_refusal: bool, mask: bool) -> Result<(), Error> {
+    use alpha2_plugin_sdk::abi::records::{Record, encode, mask_format};
 
     #[link(wasm_import_module = "alpha2")]
     unsafe extern "C" {
         fn emit(ptr: *const u8, len: usize) -> i32;
     }
     let mut record = Vec::new();
-    encode(
-        &Record::Interval {
-            output: 4,
-            start: 0,
-            end: 4_000,
-            label: None,
-            score: None,
-        },
-        &mut record,
-    );
+    if mask {
+        encode(
+            &Record::MaskFrame {
+                output: 4,
+                time: 0,
+                width: 4,
+                height: 4,
+                format: mask_format::LUMA8,
+                data: vec![255; 16],
+            },
+            &mut record,
+        );
+    } else {
+        encode(
+            &Record::Interval {
+                output: 4,
+                start: 0,
+                end: 4_000,
+                label: None,
+                score: None,
+            },
+            &mut record,
+        );
+    }
     let mut sent = 0;
     while calls == 0 || sent < calls {
         sent += 1;
@@ -78,7 +74,7 @@ fn flood(calls: u64, ignore_refusal: bool) -> Result<(), Error> {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn flood(_calls: u64, _ignore_refusal: bool) -> Result<(), Error> {
+fn flood(_calls: u64, _ignore_refusal: bool, _mask: bool) -> Result<(), Error> {
     Err("flood runs only as wasm".into())
 }
 
@@ -247,6 +243,7 @@ impl Extractor for Scripted {
             segv_at: index("segv_at"),
             write_input_at: index("write_input_at"),
             sleep_at: index("sleep_at"),
+            sleep_at_destroy: context.params.get("sleep_at_destroy") == Some(&Value::Bool(true)),
             print_at: index("print_at"),
             spawn_at: context.params.get("spawn_at").and_then(|spawn| {
                 Some((
@@ -275,6 +272,7 @@ impl Extractor for Scripted {
                         .get("ignore_refusal")
                         .and_then(Value::as_bool)
                         .unwrap_or(false),
+                    flood.get("kind").and_then(Value::as_str) == Some("mask"),
                 )
             }),
             delivered: 0,
@@ -329,8 +327,8 @@ impl Extractor for Scripted {
                 std::hint::black_box(delivery);
             }
         }
-        if let Some((calls, ignore_refusal)) = self.flood.filter(|_| delivery == 1) {
-            flood(calls, ignore_refusal)?;
+        if let Some((calls, ignore_refusal, mask)) = self.flood.filter(|_| delivery == 1) {
+            flood(calls, ignore_refusal, mask)?;
         }
         if self.hog_at == Some(delivery) {
             let mut held = Vec::new();
@@ -355,6 +353,14 @@ impl Extractor for Scripted {
             out.word("words", 1, 2, path, None);
         }
         self.at_end.iter().try_for_each(|item| emit(out, item))
+    }
+}
+
+impl Drop for Scripted {
+    fn drop(&mut self) {
+        if self.sleep_at_destroy {
+            sleep_for_good();
+        }
     }
 }
 

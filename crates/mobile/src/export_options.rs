@@ -1,6 +1,6 @@
 //! The output settings of an export request, with the desktop host's meaning and refusals.
 
-use alpha2_host_core::rate_control::MAX_QUANTIZER;
+use alpha2_host_media::rate_control::MAX_QUANTIZER;
 use alpha2_media::{
     AudioCodec, BitDepth, BitrateMode, Container, OutputPixels, OutputPixelsError, PixelLayout,
     QualityLevel, VideoCodec, VideoRateControl,
@@ -70,15 +70,15 @@ pub(crate) fn loudness(
     requested: Option<LoudnessTarget>,
     include_audio: bool,
     audible: bool,
-) -> Result<Option<alpha2_host_core::LoudnessTarget>, Alpha2Error> {
+) -> Result<Option<alpha2_host_media::LoudnessTarget>, Alpha2Error> {
     let Some(requested) = requested else {
         return Ok(None);
     };
-    let target = alpha2_host_core::LoudnessTarget::new(
+    let target = alpha2_host_media::LoudnessTarget::new(
         requested.target_lufs,
         requested
             .true_peak_ceiling_dbtp
-            .unwrap_or(alpha2_host_core::DEFAULT_TRUE_PEAK_CEILING_DBTP),
+            .unwrap_or(alpha2_host_media::DEFAULT_TRUE_PEAK_CEILING_DBTP),
     )
     .map_err(Alpha2Error::invalid)?;
     if !include_audio {
@@ -268,7 +268,7 @@ pub(crate) fn check_intermediate(
 
 #[cfg(test)]
 mod tests {
-    use alpha2_host_core::requests::{AudioQualityRequest, VideoQualityRequest};
+    use alpha2_host_protocol::requests::{AudioQualityRequest, VideoQualityRequest};
 
     use super::*;
 
@@ -499,9 +499,10 @@ mod tests {
         let resolved = loudness(Some(target(-16.0, None)), true, true)
             .expect("resolves")
             .expect("a target");
-        let desktop =
-            alpha2_host_core::requests::LoudnessRequest::from_json(&json!({"targetLufs": -16.0}))
-                .expect("desktop");
+        let desktop = alpha2_host_protocol::requests::LoudnessRequest::from_json(
+            &json!({"targetLufs": -16.0}),
+        )
+        .expect("desktop");
         assert_eq!(
             resolved.target_lufs.to_bits(),
             desktop.target_lufs.to_bits()
@@ -517,7 +518,7 @@ mod tests {
                 json!({"targetLufs": -16.0, "truePeakCeilingDbtp": 1.0}),
             ),
         ] {
-            let desktop = alpha2_host_core::requests::LoudnessRequest::from_json(&desktop)
+            let desktop = alpha2_host_protocol::requests::LoudnessRequest::from_json(&desktop)
                 .expect_err("desktop refuses");
             let mobile = loudness(Some(mobile), true, true).expect_err("mobile refuses");
             assert_eq!(refusal(mobile), desktop);

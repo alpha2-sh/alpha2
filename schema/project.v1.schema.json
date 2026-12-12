@@ -65,6 +65,116 @@
         }
       ]
     },
+    "AnimatedPath": {
+      "description": "A path that is constant, controlled by sorted keyframes, or (in a mask) following one `points` channel per vertex.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "A value without animation.",
+          "properties": {
+            "mode": {
+              "const": "constant",
+              "type": "string"
+            },
+            "value": {
+              "$ref": "#/$defs/Path",
+              "description": "Value used at every timestamp."
+            }
+          },
+          "required": [
+            "mode",
+            "value"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Values evaluated from their keyframe sequence.",
+          "properties": {
+            "after": {
+              "$ref": "#/$defs/ExtrapolationWithoutOffset",
+              "description": "What the value does after the last keyframe."
+            },
+            "before": {
+              "$ref": "#/$defs/ExtrapolationWithoutOffset",
+              "description": "What the value does before the first keyframe."
+            },
+            "keyframes": {
+              "description": "Strictly ascending keyframes.",
+              "items": {
+                "$ref": "#/$defs/Keyframe_Path"
+              },
+              "maxItems": 100000,
+              "type": "array"
+            },
+            "mode": {
+              "const": "keyframes",
+              "type": "string"
+            }
+          },
+          "required": [
+            "mode",
+            "keyframes"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A path that follows channels of a `points` data set at render time, one vertex per channel\njoined by straight segments: the `data` mode of a mask's path geometry.\n\nEach vertex reads its channel as a position bound with the same `data`, `via` and `space`\nwould, so it holds through lost samples and follows the reader's time map.",
+          "properties": {
+            "channels": {
+              "description": "The vertices' channels in order, distinct.",
+              "items": {
+                "type": "string"
+              },
+              "maxItems": 64,
+              "minItems": 3,
+              "type": "array"
+            },
+            "closed": {
+              "description": "Whether a segment joins the last vertex back to the first.",
+              "type": "boolean"
+            },
+            "data": {
+              "$ref": "#/$defs/DataSetId",
+              "description": "The data set, a `points` one."
+            },
+            "mode": {
+              "const": "data",
+              "type": "string"
+            },
+            "space": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/DataSpace"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Where the vertices are read, as for a point."
+            },
+            "via": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/DataVia"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The reader whose time map gives source time, as for a point."
+            }
+          },
+          "required": [
+            "mode",
+            "data",
+            "channels"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "AnimatedPoint": {
       "description": "A position that can move along curves between its keyframes.\n\nIts JSON is an `Animated<Vec2>` plus optional spatial tangents per keyframe. With them,\nthe value travels the cubic Bezier through this keyframe's `out_tangent` and the next's\n`in_tangent`, at the speed its timing curve sets along the arc length. Without them it\nmoves in a straight line.",
       "oneOf": [
@@ -212,6 +322,10 @@
             "data": {
               "$ref": "#/$defs/DataSetId",
               "description": "The data set, a `points` or `scalars` one."
+            },
+            "measure": {
+              "$ref": "#/$defs/DataMeasure",
+              "description": "Whether a point is read as a position or as a width and height (points only; an extent\ntakes no `offset`)."
             },
             "mode": {
               "const": "data",
@@ -362,6 +476,10 @@
               "$ref": "#/$defs/DataSetId",
               "description": "The data set, a `points` or `scalars` one."
             },
+            "measure": {
+              "$ref": "#/$defs/DataMeasure",
+              "description": "Whether a point is read as a position or as a width and height (points only; an extent\ntakes no `offset`)."
+            },
             "mode": {
               "const": "data",
               "type": "string"
@@ -511,6 +629,10 @@
               "$ref": "#/$defs/DataSetId",
               "description": "The data set, a `points` or `scalars` one."
             },
+            "measure": {
+              "$ref": "#/$defs/DataMeasure",
+              "description": "Whether a point is read as a position or as a width and height (points only; an extent\ntakes no `offset`)."
+            },
             "mode": {
               "const": "data",
               "type": "string"
@@ -636,6 +758,10 @@
             "data": {
               "$ref": "#/$defs/DataSetId",
               "description": "The data set, a `points` or `scalars` one."
+            },
+            "measure": {
+              "$ref": "#/$defs/DataMeasure",
+              "description": "Whether a point is read as a position or as a width and height (points only; an extent\ntakes no `offset`)."
             },
             "mode": {
               "const": "data",
@@ -852,7 +978,7 @@
                 "mode": "constant",
                 "value": 0.0
               },
-              "description": "Animated width of the knee centred on the threshold, in decibels from 0 (a hard\nknee) to [`MAX_KNEE_DB`]."
+              "description": "Animated width of the knee centered on the threshold, in decibels from 0 (a hard\nknee) to [`MAX_KNEE_DB`]."
             },
             "lookahead_ms": {
               "default": 0.0,
@@ -1417,6 +1543,17 @@
             }
           ],
           "description": "Cues built at evaluation from a `words` data set, instead of `cues`."
+        },
+        "speaker_label": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SpeakerLabel"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Text drawn before the text of cues that name a speaker, derived cues included."
         },
         "style": {
           "$ref": "#/$defs/TextStyle",
@@ -2222,6 +2359,21 @@
       ],
       "type": "object"
     },
+    "DataMeasure": {
+      "description": "What a bound point is read as.",
+      "oneOf": [
+        {
+          "const": "position",
+          "description": "A position, mapped into its space with the space's scale and translation.",
+          "type": "string"
+        },
+        {
+          "const": "extent",
+          "description": "A width and height, mapped with the space's scale only: the contained picture's size,\nand with `space: canvas` through a clip also the absolute scale of the clip's correction\nand visual. Never rotated; a rotation follows its own channel.",
+          "type": "string"
+        }
+      ]
+    },
     "DataRemap": {
       "additionalProperties": false,
       "description": "A linear map from `input` to `output`, clamped to `output`.",
@@ -2653,7 +2805,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "A `media` node of the same composition reading the anchor's source; its start plus the\ncomposition time gives source time.",
+          "description": "A `media` node of the same composition reading the anchor's source, whose start plus the\ncomposition time, or whose time map, gives source time; or the composition's `clip`\nnode, where every timeline clip showing the composition, directly or through groups,\nshows the anchor's source and gives source time as that node shows it. Where no clip\nshows the composition (a composition source) a value read through the `clip` node has\nno samples.",
           "properties": {
             "node": {
               "$ref": "#/$defs/NodeId"
@@ -2717,7 +2869,7 @@
       "description": "One static filter before a compressor's or expander's level detector, so that only a band\nof the detected signal drives the gain. A compressor with a high-pass here is a de-esser.",
       "properties": {
         "frequency_hz": {
-          "description": "Centre or corner frequency in hertz, within [`EQ_FREQUENCY_RANGE_HZ`].",
+          "description": "Center or corner frequency in hertz, within [`EQ_FREQUENCY_RANGE_HZ`].",
           "format": "float",
           "type": "number"
         },
@@ -3137,17 +3289,17 @@
         },
         {
           "const": "notch",
-          "description": "Removes the centre frequency and passes the rest.",
+          "description": "Removes the center frequency and passes the rest.",
           "type": "string"
         },
         {
           "const": "band_pass",
-          "description": "Passes the centre frequency at unity and falls away on both sides.",
+          "description": "Passes the center frequency at unity and falls away on both sides.",
           "type": "string"
         },
         {
           "const": "all_pass",
-          "description": "Passes every frequency at unity and turns the phase through 180 degrees at the centre.",
+          "description": "Passes every frequency at unity and turns the phase through 180 degrees at the center.",
           "type": "string"
         }
       ]
@@ -3316,6 +3468,21 @@
         {
           "const": "oblique",
           "description": "Oblique faces, then italic, then upright ones sheared.",
+          "type": "string"
+        }
+      ]
+    },
+    "FontSynthesis": {
+      "description": "Whether text may draw a bold its faces lack, as CSS `font-synthesis-weight`.",
+      "oneOf": [
+        {
+          "const": "none",
+          "description": "Faces draw as they are.",
+          "type": "string"
+        },
+        {
+          "const": "auto",
+          "description": "At a weight of 600 or more, a face whose weights (its `wght` axis, or its own weight)\nstay under 600 draws its outlines emboldened by 1/48 em on each side, as\n`FT_GlyphSlot_Embolden` emboldens. Advances, line breaks and the layout do not change;\ncolor and bitmap glyphs draw as they are.",
           "type": "string"
         }
       ]
@@ -4046,6 +4213,30 @@
       ],
       "type": "object"
     },
+    "Keyframe_TextInsets": {
+      "additionalProperties": false,
+      "description": "One timestamped control value.",
+      "properties": {
+        "interpolation": {
+          "$ref": "#/$defs/TimingInterpolation",
+          "description": "Interpolation from this keyframe to its successor."
+        },
+        "time": {
+          "$ref": "#/$defs/MediaTime",
+          "description": "Timestamp of this value. Timeline time, except composition time in a composition node's\nsettings and picture time in a shapes or layout generator's tree."
+        },
+        "value": {
+          "$ref": "#/$defs/TextInsets",
+          "description": "Value at `time`."
+        }
+      },
+      "required": [
+        "time",
+        "value",
+        "interpolation"
+      ],
+      "type": "object"
+    },
     "Keyframe_Vec2": {
       "additionalProperties": false,
       "description": "One timestamped control value.",
@@ -4370,61 +4561,6 @@
         }
       ]
     },
-    "Keyframed_Path": {
-      "description": "A value that is constant or controlled by sorted keyframes.",
-      "oneOf": [
-        {
-          "additionalProperties": false,
-          "description": "A value without animation.",
-          "properties": {
-            "mode": {
-              "const": "constant",
-              "type": "string"
-            },
-            "value": {
-              "$ref": "#/$defs/Path",
-              "description": "Value used at every timestamp."
-            }
-          },
-          "required": [
-            "mode",
-            "value"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "description": "Values evaluated from their keyframe sequence.",
-          "properties": {
-            "after": {
-              "$ref": "#/$defs/ExtrapolationWithoutOffset",
-              "description": "What the value does after the last keyframe."
-            },
-            "before": {
-              "$ref": "#/$defs/ExtrapolationWithoutOffset",
-              "description": "What the value does before the first keyframe."
-            },
-            "keyframes": {
-              "description": "Strictly ascending keyframes.",
-              "items": {
-                "$ref": "#/$defs/Keyframe_Path"
-              },
-              "maxItems": 100000,
-              "type": "array"
-            },
-            "mode": {
-              "const": "keyframes",
-              "type": "string"
-            }
-          },
-          "required": [
-            "mode",
-            "keyframes"
-          ],
-          "type": "object"
-        }
-      ]
-    },
     "Keyframed_Rgba": {
       "description": "A value that is constant or controlled by sorted keyframes.",
       "oneOf": [
@@ -4535,6 +4671,202 @@
         }
       ]
     },
+    "Keyframed_TextInsets": {
+      "description": "A value that is constant or controlled by sorted keyframes.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "A value without animation.",
+          "properties": {
+            "mode": {
+              "const": "constant",
+              "type": "string"
+            },
+            "value": {
+              "$ref": "#/$defs/TextInsets",
+              "description": "Value used at every timestamp."
+            }
+          },
+          "required": [
+            "mode",
+            "value"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Values evaluated from their keyframe sequence.",
+          "properties": {
+            "after": {
+              "$ref": "#/$defs/ExtrapolationWithoutOffset",
+              "description": "What the value does after the last keyframe."
+            },
+            "before": {
+              "$ref": "#/$defs/ExtrapolationWithoutOffset",
+              "description": "What the value does before the first keyframe."
+            },
+            "keyframes": {
+              "description": "Strictly ascending keyframes.",
+              "items": {
+                "$ref": "#/$defs/Keyframe_TextInsets"
+              },
+              "maxItems": 100000,
+              "type": "array"
+            },
+            "mode": {
+              "const": "keyframes",
+              "type": "string"
+            }
+          },
+          "required": [
+            "mode",
+            "keyframes"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "Keyframed_Vec2": {
+      "description": "A value that is constant or controlled by sorted keyframes.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "A value without animation.",
+          "properties": {
+            "mode": {
+              "const": "constant",
+              "type": "string"
+            },
+            "value": {
+              "$ref": "#/$defs/Vec2",
+              "description": "Value used at every timestamp."
+            }
+          },
+          "required": [
+            "mode",
+            "value"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Values evaluated from their keyframe sequence.",
+          "properties": {
+            "after": {
+              "$ref": "#/$defs/Extrapolation",
+              "description": "What the value does after the last keyframe."
+            },
+            "before": {
+              "$ref": "#/$defs/Extrapolation",
+              "description": "What the value does before the first keyframe."
+            },
+            "keyframes": {
+              "description": "Strictly ascending keyframes.",
+              "items": {
+                "$ref": "#/$defs/Keyframe_Vec2"
+              },
+              "maxItems": 100000,
+              "type": "array"
+            },
+            "mode": {
+              "const": "keyframes",
+              "type": "string"
+            }
+          },
+          "required": [
+            "mode",
+            "keyframes"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "Keyframed_float": {
+      "description": "A value that is constant or controlled by sorted keyframes.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "A value without animation.",
+          "properties": {
+            "mode": {
+              "const": "constant",
+              "type": "string"
+            },
+            "value": {
+              "description": "Value used at every timestamp.",
+              "format": "float",
+              "type": "number"
+            }
+          },
+          "required": [
+            "mode",
+            "value"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Values evaluated from their keyframe sequence.",
+          "properties": {
+            "after": {
+              "$ref": "#/$defs/Extrapolation",
+              "description": "What the value does after the last keyframe."
+            },
+            "before": {
+              "$ref": "#/$defs/Extrapolation",
+              "description": "What the value does before the first keyframe."
+            },
+            "keyframes": {
+              "description": "Strictly ascending keyframes.",
+              "items": {
+                "$ref": "#/$defs/Keyframe_float"
+              },
+              "maxItems": 100000,
+              "type": "array"
+            },
+            "mode": {
+              "const": "keyframes",
+              "type": "string"
+            }
+          },
+          "required": [
+            "mode",
+            "keyframes"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "LabelPlacement": {
+      "description": "Where a [`SpeakerLabel`] goes.",
+      "oneOf": [
+        {
+          "const": "inline",
+          "description": "On the cue's first line, before its text.",
+          "type": "string"
+        },
+        {
+          "const": "line",
+          "description": "On a line of its own above the cue's text.",
+          "type": "string"
+        }
+      ]
+    },
+    "LabelWhen": {
+      "description": "Which cues a [`SpeakerLabel`] labels; a cue without a speaker never is.",
+      "oneOf": [
+        {
+          "const": "always",
+          "description": "Every cue with a speaker.",
+          "type": "string"
+        },
+        {
+          "const": "change",
+          "description": "A cue whose speaker differs from the previous cue's, as a script names a speaker only\nwhen the speaker changes.",
+          "type": "string"
+        }
+      ]
+    },
     "LayoutBorder": {
       "additionalProperties": false,
       "description": "A border inside the border box, as wide on every side.",
@@ -4551,6 +4883,25 @@
       "required": [
         "width",
         "paint"
+      ],
+      "type": "object"
+    },
+    "LayoutClipPath": {
+      "additionalProperties": false,
+      "description": "A box's clip path: a mask outline in the box's padding box, so x is a fraction of its width,\ny of its height, and a corner radius of its shorter side.",
+      "properties": {
+        "fill_rule": {
+          "$ref": "#/$defs/FillRule",
+          "default": "nonzero",
+          "description": "Which regions of the outline are inside it."
+        },
+        "shape": {
+          "$ref": "#/$defs/ShapeGeometry",
+          "description": "The outline, as a shape mask's, keyed in picture time."
+        }
+      },
+      "required": [
+        "shape"
       ],
       "type": "object"
     },
@@ -4576,6 +4927,42 @@
       },
       "required": [
         "min"
+      ],
+      "type": "object"
+    },
+    "LayoutImage": {
+      "additionalProperties": false,
+      "description": "A box's picture: an input of the generator node the layout belongs to, sized and placed in\nthe box's content box as CSS `object-fit` and `object-position` place a replaced element's\ncontent, and cut off at the content box.\n\nThe picture's natural size is its media source's displayed size in project pixels when the\ninput is a `media` node of a video or image source whose fingerprint records it, and the\ncanvas otherwise. A box with an auto width or height takes it from the natural size, through\nthe natural aspect ratio when the other side is known.",
+      "properties": {
+        "fit": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ObjectFit"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "How the picture is sized in the content box. Default `fill`."
+        },
+        "input": {
+          "description": "The name of the input of the generator node that is shown: a key of its `inputs`.",
+          "type": "string"
+        },
+        "position": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Animated_Vec2"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Where the sized picture lies in the content box, as CSS `object-position` in fractions:\nthe point at this fraction of the picture lies on the point at this fraction of the\ncontent box. Keyed in picture time. Default `{ \"x\": 0.5, \"y\": 0.5 }`, centered."
+        }
+      },
+      "required": [
+        "input"
       ],
       "type": "object"
     },
@@ -4645,7 +5032,7 @@
     },
     "LayoutNode": {
       "additionalProperties": false,
-      "description": "One box of a layout tree.\n\nA box lays its children out by flexbox (the default) or grid. It is a container with\nchildren, a leaf with text or shape content, and empty otherwise (a spacer or decoration).\nEach box draws background, then border, then content. Boxes draw in document order;\nreversed directions and grid placement move them but do not change paint order.",
+      "description": "One box of a layout tree.\n\nA box lays its children out by flexbox (the default) or grid. It is a container with\nchildren, a leaf with text, shape or image content, and empty otherwise (a spacer or\ndecoration).\nEach box draws background, then border, then content. Boxes draw in document order;\nreversed directions and grid placement move them but do not change paint order.\nA layout tree holds at most [`MAX_LAYOUT_NODES`] nodes, [`MAX_LAYOUT_DEPTH`] deep, with at most\n[`MAX_LAYOUT_TEXTS`] text nodes and [`MAX_LAYOUT_ISOLATED`] isolated nodes (opacity, transform,\nblend mode, clip path, or hidden overflow).",
       "properties": {
         "align_content": {
           "anyOf": [
@@ -4699,6 +5086,17 @@
           ],
           "description": "What covers the border box, rounded by `border_radius`. Positions are normalized to the\nborder box."
         },
+        "blend_mode": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ClipBlendMode"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "How the box and everything in it blend with what is drawn before it inside its nearest\nbox drawn as one group (the whole picture at the root), as CSS `mix-blend-mode`."
+        },
         "border": {
           "anyOf": [
             {
@@ -4729,6 +5127,17 @@
           "maxItems": 256,
           "type": "array"
         },
+        "clip_path": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LayoutClipPath"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The outline outside which the box and everything in it are not drawn, as CSS\n`clip-path: <shape> padding-box`; it moves with the box's translate, scale and rotation."
+        },
         "column_gap": {
           "anyOf": [
             {
@@ -4754,13 +5163,13 @@
         "fill": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Paint"
+              "$ref": "#/$defs/Styled_Paint"
             },
             {
               "type": "null"
             }
           ],
-          "description": "What paints the text's glyphs, as a text style's `fill`. Inherited; the root's is white."
+          "description": "What paints the text's glyphs, as a text style's `fill`, bare or keyframed. Inherited; the\nroot's is white."
         },
         "flex_basis": {
           "anyOf": [
@@ -4845,6 +5254,17 @@
             }
           ],
           "description": "The range the font size of the box's own text is fitted in so the text fits its content\nbox, as a text style's `font_size_fit`. The box is laid out at `font_size` first, and\nthe fit never changes its size. Not inherited."
+        },
+        "font_synthesis_weight": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FontSynthesis"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Whether a bold the faces lack is drawn, as a text style's `font_synthesis_weight`.\nInherited; the root's is `none`."
         },
         "font_weight": {
           "description": "The weight in `[1, 1000]` used to match the family's faces, as a text style's\n`font_weight`. Not animated. Inherited; the root's is 400.",
@@ -4954,6 +5374,17 @@
             }
           ],
           "description": "Border-box height. `None` is auto."
+        },
+        "image": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LayoutImage"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "A picture drawn in the box's content box, as CSS draws a replaced element such as an\n`<img>`. Not with `children`, `text` or `shape`, and no container field."
         },
         "inset": {
           "anyOf": [
@@ -5134,7 +5565,7 @@
               "type": "null"
             }
           ],
-          "description": "Clockwise rotation of the box and everything in it about its border-box centre, in\ndegrees, after layout."
+          "description": "Clockwise rotation of the box and everything in it about its border-box center, in\ndegrees, after layout."
         },
         "row_gap": {
           "anyOf": [
@@ -5156,7 +5587,7 @@
               "type": "null"
             }
           ],
-          "description": "Per-axis scale of the box and everything in it about its border-box centre, after layout."
+          "description": "Per-axis scale of the box and everything in it about its border-box center, after layout."
         },
         "shadows": {
           "description": "Shadows of the glyphs and strokes, as a text style's `shadows`. Inherited as a whole list\n(as CSS `text-shadow`); the root has none.",
@@ -5236,11 +5667,11 @@
           "description": "Where in each group's box its pivot lies, as a text style's `animator_pivot`. Not\ninherited."
         },
         "text_animators": {
-          "description": "Per-character motion of the box's own text, Range selectors only (layout text has no\nruns). At most [`crate::MAX_TEXT_ANIMATORS`], keyed in picture time. Not inherited. They\nnever change layout, except that one whose advance follows its scale makes the text wrap,\nand measure as wide, with room for its largest scale.",
+          "description": "Per-character motion of the box's own text, with any selector but `timing` and `class`\n(a layout text's runs have no times or classes). At most [`crate::MAX_TEXT_ANIMATORS`],\nkeyed in picture time. Not inherited. They never change layout, except that one whose\nadvance follows its scale makes the text wrap, and measure as wide, with room for its\nlargest scale.",
           "items": {
             "$ref": "#/$defs/TextAnimator"
           },
-          "maxItems": 8,
+          "maxItems": 16,
           "type": "array"
         },
         "translate": {
@@ -5493,7 +5924,7 @@
     },
     "MadeByPlugin": {
       "additionalProperties": false,
-      "description": "The plugin build that made a data set.",
+      "description": "The plugin build that made a data set or derived media source.",
       "properties": {
         "artifact_sha256": {
           "description": "SHA-256 of the artifact that ran, as 64 lowercase hexadecimal digits.",
@@ -5797,6 +6228,17 @@
           "description": "Opaque URI or host locator; the engine does not open it. Required except for\n[`MediaKind::Generated`], [`MediaKind::Composition`] and [`MediaKind::Adjustment`] sources,\nwhich have none.",
           "type": "string"
         },
+        "made_by": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SourceMadeBy"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Which processor made this derived media source, when a processor produced it.\nNon-host-supplied sources have none."
+        },
         "provider": {
           "anyOf": [
             {
@@ -5899,7 +6341,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "Another visual source, read at `start` plus the composition time. Adds no sound to the\nmix.",
+          "description": "Another visual source, read at `start` plus the composition time, or at the source time\nits `time_map` names. Adds no sound to the mix.",
           "properties": {
             "frame_interpolation": {
               "$ref": "#/$defs/FrameInterpolation",
@@ -5912,7 +6354,18 @@
             "start": {
               "$ref": "#/$defs/MediaTime",
               "default": 0,
-              "description": "Source time shown at composition time zero. Non-negative."
+              "description": "Source time shown at composition time zero. Non-negative; zero with a `time_map`."
+            },
+            "time_map": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/NodeTimeMap"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Source time keyed over composition time, in place of `start`; for a composition\nsource, the time its composition is drawn at."
             },
             "type": {
               "const": "media",
@@ -5932,6 +6385,21 @@
             "generator": {
               "$ref": "#/$defs/Generator",
               "description": "What is drawn."
+            },
+            "inputs": {
+              "additionalProperties": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/NodeId"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "description": "The images a layout generator's image boxes show, by the names the boxes give; at\nmost [`MAX_GENERATOR_INPUTS`]. Only the names an image box shows are drawn, so the\nothers may be left unconnected.",
+              "maxProperties": 8,
+              "type": "object"
             },
             "type": {
               "const": "generator",
@@ -6356,6 +6824,62 @@
         }
       ]
     },
+    "NodeTimeMap": {
+      "additionalProperties": false,
+      "description": "Source time keyed over composition time: a media node's time remap.\n\nLinear keys give a speed, a hold key a freeze, a `repeat` end a loop, and falling source\ntimes reverse play. The node shows the curve's value rounded down to a tick and held at\nzero or later; a value bound to data read through the node follows the curve too.",
+      "properties": {
+        "after": {
+          "$ref": "#/$defs/Extrapolation",
+          "description": "What the curve does from the last keyframe on."
+        },
+        "before": {
+          "$ref": "#/$defs/Extrapolation",
+          "description": "What the curve does before the first keyframe."
+        },
+        "keyframes": {
+          "description": "1 to [`MAX_KEYFRAMES`] keyframes, strictly ascending in time.",
+          "items": {
+            "$ref": "#/$defs/TimeKeyframe"
+          },
+          "maxItems": 100000,
+          "type": "array"
+        }
+      },
+      "required": [
+        "keyframes"
+      ],
+      "type": "object"
+    },
+    "ObjectFit": {
+      "description": "How a box's picture is sized in its content box, as CSS `object-fit`.",
+      "oneOf": [
+        {
+          "const": "fill",
+          "description": "Stretched to the content box.",
+          "type": "string"
+        },
+        {
+          "const": "contain",
+          "description": "As large as fits inside the content box, keeping its aspect ratio.",
+          "type": "string"
+        },
+        {
+          "const": "cover",
+          "description": "As small as covers the content box, keeping its aspect ratio; the rest is cut off.",
+          "type": "string"
+        },
+        {
+          "const": "none",
+          "description": "At its natural size.",
+          "type": "string"
+        },
+        {
+          "const": "scale_down",
+          "description": "As `none` or `contain`, whichever is smaller.",
+          "type": "string"
+        }
+      ]
+    },
     "Orient": {
       "description": "How a transform turns with its position.",
       "oneOf": [
@@ -6387,7 +6911,7 @@
       ]
     },
     "Paint": {
-      "description": "A color or gradient.\n\nGradients interpolate premultiplied stops in linear light, so a gradient between two colors\npasses through their physical mix and a stop fading to transparent does not darken its\nneighbour. A bare color is read as a solid paint; paints are written back tagged.",
+      "description": "A color or gradient.\n\nGradients interpolate premultiplied stops in linear light, so a gradient between two colors\npasses through their physical mix and a stop fading to transparent does not darken its\nneighbor. A bare color is read as a solid paint; paints are written back tagged.",
       "oneOf": [
         {
           "additionalProperties": false,
@@ -6455,7 +6979,7 @@
               "description": "Where offset 0 lies."
             },
             "radius": {
-              "description": "The distance of offset 1 from the centre, as a fraction of the picture's shorter side.\nPositive.",
+              "description": "The distance of offset 1 from the center, as a fraction of the picture's shorter side.\nPositive.",
               "format": "float",
               "type": "number"
             },
@@ -6908,6 +7432,36 @@
         }
       ]
     },
+    "RangeOrder": {
+      "description": "The order a Range selector counts units in: each unit takes a rank, and the range runs over\nranks, so units of one rank are selected alike.",
+      "oneOf": [
+        {
+          "const": "forward",
+          "description": "First to last.",
+          "type": "string"
+        },
+        {
+          "const": "reverse",
+          "description": "Last to first.",
+          "type": "string"
+        },
+        {
+          "const": "from_center",
+          "description": "Outward from the middle; the two middle units of an even count share the first rank.",
+          "type": "string"
+        },
+        {
+          "const": "from_edges",
+          "description": "Inward from both ends; the first and last unit share the first rank.",
+          "type": "string"
+        },
+        {
+          "const": "random",
+          "description": "A permutation of the units drawn from `seed`, as After Effects' Randomize Order.",
+          "type": "string"
+        }
+      ]
+    },
     "RangeShape": {
       "description": "How selection rises and falls across a Range selector's range.",
       "oneOf": [
@@ -7089,7 +7643,7 @@
           "properties": {
             "center": {
               "$ref": "#/$defs/AnimatedPoint",
-              "description": "Centre."
+              "description": "Center."
             },
             "corner_radius": {
               "$ref": "#/$defs/Animated_float",
@@ -7105,7 +7659,7 @@
                 "mode": "constant",
                 "value": 0.0
               },
-              "description": "Clockwise rotation about the centre, in degrees."
+              "description": "Clockwise rotation about the center, in degrees."
             },
             "size": {
               "$ref": "#/$defs/Animated_Vec2",
@@ -7129,7 +7683,7 @@
           "properties": {
             "center": {
               "$ref": "#/$defs/AnimatedPoint",
-              "description": "Centre."
+              "description": "Center."
             },
             "rotation_degrees": {
               "$ref": "#/$defs/Animated_float",
@@ -7137,7 +7691,7 @@
                 "mode": "constant",
                 "value": 0.0
               },
-              "description": "Clockwise rotation about the centre, in degrees."
+              "description": "Clockwise rotation about the center, in degrees."
             },
             "size": {
               "$ref": "#/$defs/Animated_Vec2",
@@ -7161,7 +7715,7 @@
           "properties": {
             "center": {
               "$ref": "#/$defs/AnimatedPoint",
-              "description": "Centre."
+              "description": "Center."
             },
             "inner_radius": {
               "$ref": "#/$defs/Animated_float",
@@ -7169,7 +7723,7 @@
                 "mode": "constant",
                 "value": 0.0
               },
-              "description": "A star's distance of its inner corners from the centre. Non-negative."
+              "description": "A star's distance of its inner corners from the center. Non-negative."
             },
             "inner_roundness": {
               "$ref": "#/$defs/Animated_float",
@@ -7185,7 +7739,7 @@
             },
             "outer_radius": {
               "$ref": "#/$defs/Animated_float",
-              "description": "Distance of the points from the centre, as a fraction of the shorter side. Non-negative."
+              "description": "Distance of the points from the center, as a fraction of the shorter side. Non-negative."
             },
             "outer_roundness": {
               "$ref": "#/$defs/Animated_float",
@@ -7205,7 +7759,7 @@
                 "mode": "constant",
                 "value": 0.0
               },
-              "description": "Clockwise rotation about the centre, in degrees."
+              "description": "Clockwise rotation about the center, in degrees."
             },
             "type": {
               "const": "polystar",
@@ -7226,7 +7780,7 @@
           "description": "A Bezier path.",
           "properties": {
             "path": {
-              "$ref": "#/$defs/Keyframed_Path",
+              "$ref": "#/$defs/AnimatedPath",
               "description": "The path."
             },
             "type": {
@@ -7309,7 +7863,7 @@
           "properties": {
             "center": {
               "$ref": "#/$defs/AnimatedPoint",
-              "description": "Centre."
+              "description": "Center."
             },
             "corner_radius": {
               "$ref": "#/$defs/Animated_float",
@@ -7325,7 +7879,7 @@
                 "mode": "constant",
                 "value": 0.0
               },
-              "description": "Clockwise rotation about the centre, in degrees."
+              "description": "Clockwise rotation about the center, in degrees."
             },
             "size": {
               "$ref": "#/$defs/Animated_Vec2",
@@ -7349,7 +7903,7 @@
           "properties": {
             "center": {
               "$ref": "#/$defs/AnimatedPoint",
-              "description": "Centre."
+              "description": "Center."
             },
             "rotation_degrees": {
               "$ref": "#/$defs/Animated_float",
@@ -7357,7 +7911,7 @@
                 "mode": "constant",
                 "value": 0.0
               },
-              "description": "Clockwise rotation about the centre, in degrees."
+              "description": "Clockwise rotation about the center, in degrees."
             },
             "size": {
               "$ref": "#/$defs/Animated_Vec2",
@@ -7381,7 +7935,7 @@
           "properties": {
             "center": {
               "$ref": "#/$defs/AnimatedPoint",
-              "description": "Centre."
+              "description": "Center."
             },
             "inner_radius": {
               "$ref": "#/$defs/Animated_float",
@@ -7389,7 +7943,7 @@
                 "mode": "constant",
                 "value": 0.0
               },
-              "description": "A star's distance of its inner corners from the centre. Non-negative."
+              "description": "A star's distance of its inner corners from the center. Non-negative."
             },
             "inner_roundness": {
               "$ref": "#/$defs/Animated_float",
@@ -7405,7 +7959,7 @@
             },
             "outer_radius": {
               "$ref": "#/$defs/Animated_float",
-              "description": "Distance of the points from the centre, as a fraction of the shorter side. Non-negative."
+              "description": "Distance of the points from the center, as a fraction of the shorter side. Non-negative."
             },
             "outer_roundness": {
               "$ref": "#/$defs/Animated_float",
@@ -7425,7 +7979,7 @@
                 "mode": "constant",
                 "value": 0.0
               },
-              "description": "Clockwise rotation about the centre, in degrees."
+              "description": "Clockwise rotation about the center, in degrees."
             },
             "type": {
               "const": "polystar",
@@ -7446,7 +8000,7 @@
           "description": "A Bezier path.",
           "properties": {
             "path": {
-              "$ref": "#/$defs/Keyframed_Path",
+              "$ref": "#/$defs/AnimatedPath",
               "description": "The path."
             },
             "type": {
@@ -7696,7 +8250,7 @@
         },
         "phase_degrees": {
           "default": -90.0,
-          "description": "Where the open interval starts relative to the frame time, 360 being one frame. Within\n[`MAX_SHUTTER_PHASE_DEGREES`] either way; -90 with an angle of 180 centres the interval on\nthe frame time.",
+          "description": "Where the open interval starts relative to the frame time, 360 being one frame. Within\n[`MAX_SHUTTER_PHASE_DEGREES`] either way; -90 with an angle of 180 centers the interval on\nthe frame time.",
           "format": "float",
           "type": "number"
         },
@@ -7715,6 +8269,108 @@
       "description": "A stable media-source identifier.",
       "minLength": 1,
       "type": "string"
+    },
+    "SourceMadeBy": {
+      "additionalProperties": false,
+      "description": "Which processor made a derived media source. Recorded for hosts; the engine never reads it.",
+      "properties": {
+        "input_fingerprint": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MediaFingerprint"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What the host found at the input source when this derived media was made."
+        },
+        "output": {
+          "description": "The descriptor output name that produced this file (for example `audio` or `matte`),\n1 to [`crate::MAX_DATA_ID_BYTES`] bytes.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "params": {
+          "additionalProperties": true,
+          "default": {},
+          "description": "The parameters it ran with.",
+          "type": "object"
+        },
+        "plugin": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MadeByPlugin"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The plugin that ran, when the processor was one."
+        },
+        "processor": {
+          "description": "The processor's reverse-DNS id, 1 to [`crate::MAX_DATA_LABEL_BYTES`] bytes.",
+          "type": "string"
+        },
+        "range": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TimeRange"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The input clock range that was processed, in media ticks."
+        },
+        "source_id": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SourceId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The source that was processed, when derived from a project source; provenance only, not\nenforced as a live reference."
+        },
+        "version": {
+          "description": "The processor's output-contract version, at least 1.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "processor",
+        "version"
+      ],
+      "type": "object"
+    },
+    "SpeakerLabel": {
+      "additionalProperties": false,
+      "description": "Text the engine puts before a cue's text naming its speaker, as CSS `::before` content\nwith `attr()`. It is a run of its own with no class and no time, so no selector counts it,\nthe highlight and timed runs pass it by, and it draws in the cue's style changed by `style`.",
+      "properties": {
+        "placement": {
+          "$ref": "#/$defs/LabelPlacement",
+          "description": "Where the label goes. Default `inline`."
+        },
+        "style": {
+          "$ref": "#/$defs/TextRunStyle",
+          "description": "Changes to the cue's style for the label's characters, as a run's `style`."
+        },
+        "text": {
+          "description": "The label, each `{speaker}` replaced by the cue's speaker: 1 to\n[`MAX_SPEAKER_LABEL_BYTES`] bytes on one line. Default `\"{speaker}: \"`; an `inline` label\nis spaced from the text by its own characters.",
+          "type": "string"
+        },
+        "when": {
+          "$ref": "#/$defs/LabelWhen",
+          "description": "Which cues are labeled. Default `always`."
+        }
+      },
+      "type": "object"
     },
     "Spread": {
       "description": "What a linear or radial gradient shows outside its first and last stops.",
@@ -7790,6 +8446,72 @@
       },
       "type": "object"
     },
+    "Styled_Paint": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Paint",
+          "description": "The value, written bare."
+        },
+        {
+          "$ref": "#/$defs/Keyframed_Paint",
+          "description": "The value as an object with `mode`: `constant` or `keyframes`."
+        }
+      ],
+      "description": "A text style value: the bare value, or an object with `mode` that is constant or controlled by sorted keyframes. A constant is written bare."
+    },
+    "Styled_Rgba": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Rgba",
+          "description": "The value, written bare."
+        },
+        {
+          "$ref": "#/$defs/Keyframed_Rgba",
+          "description": "The value as an object with `mode`: `constant` or `keyframes`."
+        }
+      ],
+      "description": "A text style value: the bare value, or an object with `mode` that is constant or controlled by sorted keyframes. A constant is written bare."
+    },
+    "Styled_TextInsets": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/TextInsets",
+          "description": "The value, written bare."
+        },
+        {
+          "$ref": "#/$defs/Keyframed_TextInsets",
+          "description": "The value as an object with `mode`: `constant` or `keyframes`."
+        }
+      ],
+      "description": "A text style value: the bare value, or an object with `mode` that is constant or controlled by sorted keyframes. A constant is written bare."
+    },
+    "Styled_Vec2": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Vec2",
+          "description": "The value, written bare."
+        },
+        {
+          "$ref": "#/$defs/Keyframed_Vec2",
+          "description": "The value as an object with `mode`: `constant` or `keyframes`."
+        }
+      ],
+      "description": "A text style value: the bare value, or an object with `mode` that is constant or controlled by sorted keyframes. A constant is written bare."
+    },
+    "Styled_float": {
+      "anyOf": [
+        {
+          "description": "The value, written bare.",
+          "format": "float",
+          "type": "number"
+        },
+        {
+          "$ref": "#/$defs/Keyframed_float",
+          "description": "The value as an object with `mode`: `constant` or `keyframes`."
+        }
+      ],
+      "description": "A text style value: the bare value, or an object with `mode` that is constant or controlled by sorted keyframes. A constant is written bare."
+    },
     "Subpath": {
       "additionalProperties": false,
       "description": "A run of vertices joined by cubic Bezier segments.",
@@ -7849,7 +8571,7 @@
         },
         {
           "const": "center",
-          "description": "Centred.",
+          "description": "Centered.",
           "type": "string"
         },
         {
@@ -7870,7 +8592,7 @@
         },
         "selector": {
           "$ref": "#/$defs/TextSelector",
-          "description": "Gives each character its selection, in `[0, 1]`."
+          "description": "Gives each character its selection, in `[0, 1]` unless a Range selector's easing or a\nWave or Wiggly selector's range leaves it."
         }
       },
       "required": [
@@ -7939,7 +8661,7 @@
               "type": "null"
             }
           ],
-          "description": "Turns the character about its centre, clockwise degrees."
+          "description": "Turns the character about its center, clockwise degrees."
         },
         "scale": {
           "anyOf": [
@@ -7950,7 +8672,7 @@
               "type": "null"
             }
           ],
-          "description": "Scales the character about its centre; 1 is none. Each axis in `[0, 10]`. The scales of\nseveral animators multiply, and the product is at most 10 on each axis."
+          "description": "Scales the character about its center; 1 is none. Each axis in `[0, 10]`. The scales of\nseveral animators multiply, and the product is at most 10 on each axis."
         },
         "stroke": {
           "anyOf": [
@@ -7962,6 +8684,17 @@
             }
           ],
           "description": "The color every stroke of a fully selected character takes."
+        },
+        "stroke_width": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Animated_float"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "How far the strokes of a fully selected character reach together, in font sizes, as After\nEffects' Stroke Width: the outermost stroke's extent, each stroke scaled in proportion; in\n`[0, 0.5]`. A character without strokes is unchanged."
         },
         "tracking": {
           "anyOf": [
@@ -7979,8 +8712,12 @@
     },
     "TextBackground": {
       "additionalProperties": false,
-      "description": "A box behind each line of text, as CSS draws an inline box's background with\n`box-decoration-break: clone`: each line's box has its own padding, radius and border.",
+      "description": "A box behind each line of text, as CSS draws an inline box's background with\n`box-decoration-break: clone`: each line's box has its own padding, radius and border.\n\nIts color, padding, radius and border values are bare or keyframed ([`Styled`]).",
       "properties": {
+        "bleed": {
+          "$ref": "#/$defs/TextBoxBleed",
+          "description": "Edges of every box that run on to the edge of the text's frame: the canvas for a caption,\nthe generator's picture for a text generator. With a gradient paint this is a shade behind\nthe text. Only with `extent` `line` or `block`. Default none."
+        },
         "border": {
           "anyOf": [
             {
@@ -7993,22 +8730,40 @@
           "description": "A line inside the box's edge, as a CSS border. `None` draws none."
         },
         "color": {
-          "$ref": "#/$defs/Rgba",
-          "description": "Box color."
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Rgba"
+            },
+            {
+              "$ref": "#/$defs/Styled_Paint"
+            }
+          ],
+          "description": "Box paint: a color, or a gradient whose positions are in each box's unit square, as a\nlayout box's background. A solid paint is written as its color."
         },
         "extent": {
           "$ref": "#/$defs/TextBoxExtent",
           "description": "Which part of each line the box spans."
         },
+        "follow": {
+          "$ref": "#/$defs/TextBoxFollow",
+          "description": "What the boxes move with. Default `layout`."
+        },
+        "min_size": {
+          "$ref": "#/$defs/Vec2",
+          "description": "The smallest box, as fractions of the font size, width and height each in `[0, 32]`, as\nCSS `min-width` and `min-height`: a smaller padded box grows evenly about its center.\nDefault none."
+        },
+        "offset": {
+          "$ref": "#/$defs/Styled_Vec2",
+          "description": "How far every box is moved from its text, as fractions of the font size, each axis in\n`[-2, 2]`; the glyphs stay. Default none."
+        },
         "padding": {
-          "$ref": "#/$defs/TextInsets",
+          "$ref": "#/$defs/Styled_TextInsets",
           "default": 0.0,
-          "description": "Space between the text and the box edge, as fractions of the font size, each side in\n`[0, 2]`."
+          "description": "Space between the text and the box edge, as fractions of the font size, each side in\n`[0, 2]`. Keyframes interpolate each side."
         },
         "radius": {
-          "description": "Every corner's radius, as a fraction of the font size, in `[0, 2]`; each box's radius is\ncapped at half its shorter side, as CSS `border-radius`. Default 0.",
-          "format": "float",
-          "type": "number"
+          "$ref": "#/$defs/Styled_float",
+          "description": "Every corner's radius, as a fraction of the font size, in `[0, 2]`; each box's radius is\ncapped at half its shorter side, as CSS `border-radius`. Default 0."
         }
       },
       "required": [
@@ -8016,13 +8771,40 @@
       ],
       "type": "object"
     },
+    "TextBoxBleed": {
+      "additionalProperties": false,
+      "description": "Which edges of a text box run on to the edge of the text's frame ([`TextBackground::bleed`]).\nA bleeding edge takes no radius and no border: they lie past the frame.",
+      "properties": {
+        "bottom": {
+          "default": false,
+          "description": "The bottom edge.",
+          "type": "boolean"
+        },
+        "left": {
+          "default": false,
+          "description": "The left edge.",
+          "type": "boolean"
+        },
+        "right": {
+          "default": false,
+          "description": "The right edge.",
+          "type": "boolean"
+        },
+        "top": {
+          "default": false,
+          "description": "The top edge.",
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
     "TextBoxBorder": {
       "additionalProperties": false,
       "description": "The border of a text box, drawn inside the box's edge.",
       "properties": {
         "color": {
-          "$ref": "#/$defs/Rgba",
-          "description": "Line color."
+          "$ref": "#/$defs/Styled_Rgba",
+          "description": "Line color, bare or keyframed."
         },
         "dash": {
           "anyOf": [
@@ -8033,12 +8815,11 @@
               "type": "null"
             }
           ],
-          "description": "Dashes along the border's centre line; `None` draws it solid."
+          "description": "Dashes along the border's center line; `None` draws it solid."
         },
         "width": {
-          "description": "Width as a fraction of the font size, in `(0, 0.5]`.",
-          "format": "float",
-          "type": "number"
+          "$ref": "#/$defs/Styled_float",
+          "description": "Width as a fraction of the font size, in `(0, 0.5]`, bare or keyframed."
         }
       },
       "required": [
@@ -8063,6 +8844,21 @@
         {
           "const": "block",
           "description": "One box over the whole layout box, `max_width` wide and as tall as the lines.",
+          "type": "string"
+        }
+      ]
+    },
+    "TextBoxFollow": {
+      "description": "What a text's boxes move with ([`TextBackground::follow`]).",
+      "oneOf": [
+        {
+          "const": "layout",
+          "description": "The layout: animators move the glyphs and not the boxes.",
+          "type": "string"
+        },
+        {
+          "const": "units",
+          "description": "The animated units, as CSS moves an inline box's background with its box: a line's box is\ncut where the drawn motion of its characters changes, and each piece takes the move,\nopacity and reveal of its characters. A cut edge has no padding, radius or border, so\npieces that move alike draw the box as `layout` does. With `extent` `line`, or `block`\nunder `animator_grouping` `all` (the box then moves with the text's first character);\nnot with `bleed`.",
           "type": "string"
         }
       ]
@@ -8125,8 +8921,15 @@
           "description": "A line inside the box's edge, as a background's `border`."
         },
         "color": {
-          "$ref": "#/$defs/Rgba",
-          "description": "Box color."
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Rgba"
+            },
+            {
+              "$ref": "#/$defs/Paint"
+            }
+          ],
+          "description": "Box paint, as a background's `color`. A solid paint is written as its color."
         },
         "easing": {
           "$ref": "#/$defs/Easing",
@@ -8274,6 +9077,17 @@
       "additionalProperties": false,
       "description": "A run's changes to its holder's text style, as an inline box's own CSS properties. Each\nfield set replaces the holder's value for the run's characters; a field left out keeps it.\nA change of family, weight, style, size or letter spacing shapes the run apart and can move\nline breaks; fill, strokes, background and decorations only paint.",
       "properties": {
+        "background": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TextBackground"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "A box behind the run on each line over its advances and em box, padded, moved, rounded,\nbordered and painted as a text style's `background`, lengths in fractions of the run's\nsize, as CSS paints an inline box's background, padding and border. Its `extent` is\n`line`, it does not bleed and it follows the layout; not with `background_color`. It\nmoves nothing: padding paints over neighbors."
+        },
         "background_color": {
           "anyOf": [
             {
@@ -8288,13 +9102,13 @@
         "fill": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Paint"
+              "$ref": "#/$defs/Styled_Paint"
             },
             {
               "type": "null"
             }
           ],
-          "description": "What paints the run's glyphs; gradient positions are in the text's layout box, as the\ntext's fill."
+          "description": "What paints the run's glyphs; gradient positions are in the text's layout box, as the\ntext's fill. Bare or keyframed, as the text's fill."
         },
         "font_family": {
           "description": "The family, as a text style's `font_family`; `null` draws from the fallback order alone.",
@@ -8325,6 +9139,17 @@
           ],
           "description": "The face style, as a text style's `font_style`."
         },
+        "font_synthesis_weight": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FontSynthesis"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "As a text style's `font_synthesis_weight`."
+        },
         "font_weight": {
           "description": "The weight in `[1, 1000]`, as a text style's `font_weight`.",
           "format": "uint16",
@@ -8347,6 +9172,17 @@
           "description": "See [`crate::TextStyle::line_through`].",
           "type": [
             "boolean",
+            "null"
+          ]
+        },
+        "shadows": {
+          "description": "Shadows of the run's glyphs in place of the text's, as CSS `text-shadow` set on an\ninline box, lengths in fractions of the run's size; empty casts none. At most\n[`crate::MAX_TEXT_SHADOWS`]; a text's runs set at most\n[`crate::MAX_TEXT_RUN_SHADOW_LISTS`] distinct lists, a list counted once per distinct\n`font_scale`. Every shadow lies beneath every glyph.",
+          "items": {
+            "$ref": "#/$defs/TextShadow"
+          },
+          "maxItems": 4,
+          "type": [
+            "array",
             "null"
           ]
         },
@@ -8391,6 +9227,10 @@
               "default": "characters",
               "description": "What the range counts: characters (the default), non-space characters, words, or lines."
             },
+            "easing": {
+              "$ref": "#/$defs/Easing",
+              "description": "Eases each unit's selection, as `shape` gives it, before `amount` scales it, as After\nEffects' Ease High and Ease Low do. An output past `[0, 1]` carries offset, scale,\nrotation and tracking past their values; opacity, colors and reveal stop at theirs.\nDefault linear."
+            },
             "end": {
               "$ref": "#/$defs/Animated_float",
               "default": {
@@ -8406,6 +9246,17 @@
                 "value": 0.0
               },
               "description": "Added to start and end, in the same range. Default 0."
+            },
+            "order": {
+              "$ref": "#/$defs/RangeOrder",
+              "description": "The order the range counts units in. Default forward."
+            },
+            "seed": {
+              "description": "Seeds the permutation of the `random` order. Default 0.",
+              "format": "uint32",
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": "integer"
             },
             "shape": {
               "$ref": "#/$defs/RangeShape",
@@ -8482,25 +9333,192 @@
             "class"
           ],
           "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Every `step`th unit from `offset`, as CSS `:nth-child(an+b)` with units counted from 0.",
+          "properties": {
+            "amount": {
+              "$ref": "#/$defs/Animated_float",
+              "default": {
+                "mode": "constant",
+                "value": 1.0
+              },
+              "description": "The selection of each selected unit, in `[0, 1]`. Default 1."
+            },
+            "based_on": {
+              "$ref": "#/$defs/TextUnit",
+              "default": "characters",
+              "description": "What it counts: characters (the default), non-space characters, words, or lines."
+            },
+            "offset": {
+              "default": 0,
+              "description": "The index of the first selected unit, below `step`. Default 0.",
+              "format": "uint32",
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "step": {
+              "description": "Units from one selected unit to the next, in `[1, 4096]`.",
+              "format": "uint32",
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": {
+              "const": "nth",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "step"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A periodic selection over the unit index, running from `min` to `max` and back once each\n`wavelength` units. `min` and `max` in `[-1, 1]`: a negative selection moves, turns and\ntracks a unit the other way and shrinks a scale toward 0, while opacity, colors and reveal\ntake it as 0.",
+          "properties": {
+            "based_on": {
+              "$ref": "#/$defs/TextUnit",
+              "default": "characters",
+              "description": "What it counts: characters (the default), non-space characters, words, or lines."
+            },
+            "max": {
+              "$ref": "#/$defs/Animated_float",
+              "default": {
+                "mode": "constant",
+                "value": 1.0
+              },
+              "description": "The selection at its crest, in `[-1, 1]`. Default 1."
+            },
+            "min": {
+              "$ref": "#/$defs/Animated_float",
+              "default": {
+                "mode": "constant",
+                "value": 0.0
+              },
+              "description": "The selection at the wave's trough, in `[-1, 1]`. Default 0."
+            },
+            "phase": {
+              "$ref": "#/$defs/Animated_float",
+              "default": {
+                "mode": "constant",
+                "value": 0.0
+              },
+              "description": "How far the wave has moved toward later units, in cycles. Keyed with linear\nextrapolation it travels. Default 0."
+            },
+            "type": {
+              "const": "wave",
+              "type": "string"
+            },
+            "waveform": {
+              "$ref": "#/$defs/TextWaveform",
+              "default": "sine",
+              "description": "The wave's form over one cycle. Default sine."
+            },
+            "wavelength": {
+              "description": "Units a cycle, above 0 and at most [`MAX_RANGE_INDEX`].",
+              "format": "float",
+              "type": "number"
+            }
+          },
+          "required": [
+            "type",
+            "wavelength"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Each unit's selection wanders between `min_amount` and `max_amount` over time, as After\nEffects' Wiggly selector: smooth value noise over the unit index and time, drawn from\n`seed`. A negative selection acts as a Wave selector's does.",
+          "properties": {
+            "based_on": {
+              "$ref": "#/$defs/TextUnit",
+              "default": "characters",
+              "description": "What it counts: characters (the default), non-space characters, words, or lines."
+            },
+            "correlation": {
+              "default": 0.5,
+              "description": "How alike neighboring units move, in `[0, 1]`: 1 moves every unit together and 0\ngives each its own sequence. Default 0.5.",
+              "format": "float",
+              "type": "number"
+            },
+            "max_amount": {
+              "$ref": "#/$defs/Animated_float",
+              "default": {
+                "mode": "constant",
+                "value": 1.0
+              },
+              "description": "The largest selection, in `[-1, 1]`. Default 1."
+            },
+            "min_amount": {
+              "$ref": "#/$defs/Animated_float",
+              "default": {
+                "mode": "constant",
+                "value": -1.0
+              },
+              "description": "The least selection, in `[-1, 1]`. Default -1."
+            },
+            "seed": {
+              "default": 0,
+              "description": "Draws a different noise. Default 0.",
+              "format": "uint32",
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "spatial_phase": {
+              "$ref": "#/$defs/Animated_float",
+              "default": {
+                "mode": "constant",
+                "value": 0.0
+              },
+              "description": "Moves the units across the noise, in units of uncorrelated distance. Default 0."
+            },
+            "temporal_phase": {
+              "$ref": "#/$defs/Animated_float",
+              "default": {
+                "mode": "constant",
+                "value": 0.0
+              },
+              "description": "Moves every unit along its sequence, in wiggles. Default 0."
+            },
+            "type": {
+              "const": "wiggly",
+              "type": "string"
+            },
+            "wiggles_per_second": {
+              "default": 2.0,
+              "description": "How many new random values a second each unit moves through, in `[0, 100]`; 0 holds\nthem. Default 2.",
+              "format": "float",
+              "type": "number"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
         }
       ]
     },
     "TextShadow": {
       "additionalProperties": false,
-      "description": "A shadow of a text's glyphs and strokes, behind them.",
+      "description": "A shadow of a text's glyphs and strokes, behind them.\n\nEach value is bare or keyframed ([`Styled`]).",
       "properties": {
         "blur": {
+          "$ref": "#/$defs/Styled_float",
           "default": 0.0,
-          "description": "Blur radius in font sizes, as CSS `text-shadow` takes it (the Gaussian's standard\ndeviation is half of it). In `[0, 1]` ([`MAX_TEXT_SHADOW_BLUR`]).",
-          "format": "float",
-          "type": "number"
+          "description": "Blur radius in font sizes, as CSS `text-shadow` takes it (the Gaussian's standard\ndeviation is half of it). In `[0, 1]` ([`MAX_TEXT_SHADOW_BLUR`])."
         },
         "color": {
-          "$ref": "#/$defs/Rgba",
+          "$ref": "#/$defs/Styled_Rgba",
           "description": "Shadow color."
         },
         "offset": {
-          "$ref": "#/$defs/Vec2",
+          "$ref": "#/$defs/Styled_Vec2",
           "default": {
             "x": 0.0,
             "y": 0.0
@@ -8515,16 +9533,15 @@
     },
     "TextStroke": {
       "additionalProperties": false,
-      "description": "A band around the glyphs and the strokes listed before it, drawn behind them.",
+      "description": "A band around the glyphs and the strokes listed before it, drawn behind them.\n\nEach value is bare or keyframed ([`Styled`]).",
       "properties": {
         "color": {
-          "$ref": "#/$defs/Rgba",
+          "$ref": "#/$defs/Styled_Rgba",
           "description": "Band color."
         },
         "width": {
-          "description": "Band width as a fraction of the font size, positive; a text's strokes sum to at most\n[`MAX_TEXT_STROKE_EXTENT`].",
-          "format": "float",
-          "type": "number"
+          "$ref": "#/$defs/Styled_float",
+          "description": "Band width as a fraction of the font size, positive; a text's strokes sum to at most\n[`MAX_TEXT_STROKE_EXTENT`], each keyed width counted at its largest."
         }
       },
       "required": [
@@ -8548,7 +9565,7 @@
             "x": 0.5,
             "y": 1.0
           },
-          "description": "The point of the text, background included, placed at `position`; `(0.5, 1)` is its\nbottom centre. Each coordinate within [`MAX_TEXT_POSITION`]."
+          "description": "The point of the text, background included, placed at `position`; `(0.5, 1)` is its\nbottom center. Each coordinate within [`MAX_TEXT_POSITION`]."
         },
         "animator_grouping": {
           "$ref": "#/$defs/AnimatorGrouping",
@@ -8556,14 +9573,14 @@
         },
         "animator_pivot": {
           "$ref": "#/$defs/Vec2",
-          "description": "Where in each group's box (the union of its characters' advances by their em boxes) the\npivot lies, fractions from its left and top in `[0, 1]`, as CSS `transform-origin`\npercentages: `(0.5, 0.5)`, the default, is its centre, `(0.5, 0.8)` its baseline's centre\non one line. Not animated."
+          "description": "Where in each group's box (the union of its characters' advances by their em boxes) the\npivot lies, fractions from its left and top in `[0, 1]`, as CSS `transform-origin`\npercentages: `(0.5, 0.5)`, the default, is its center, `(0.5, 0.8)` its baseline's center\non one line. Not animated."
         },
         "animators": {
           "description": "Per-character motion and color, applied in order, at most [`crate::MAX_TEXT_ANIMATORS`].\nKeyframes are in the holder's time (since a caption cue's start, or a text generator's\npicture time). They never re-break lines while they play; an animator whose advance\nfollows its scale makes the text wrap with room for its largest scale.",
           "items": {
             "$ref": "#/$defs/TextAnimator"
           },
-          "maxItems": 8,
+          "maxItems": 16,
           "type": "array"
         },
         "background": {
@@ -8579,7 +9596,7 @@
           "description": "A box behind each line."
         },
         "fill": {
-          "$ref": "#/$defs/Paint",
+          "$ref": "#/$defs/Styled_Paint",
           "default": {
             "color": {
               "alpha": 1.0,
@@ -8589,7 +9606,7 @@
             },
             "type": "solid"
           },
-          "description": "What paints the glyphs; a color reads as a solid paint. Gradient positions are in the\ntext's layout box, `(0, 0)` top-left to `(1, 1)` bottom-right, and a radial radius is a\nfraction of the box's shorter side. Default solid white."
+          "description": "What paints the glyphs; a color reads as a solid paint. Gradient positions are in the\ntext's layout box, `(0, 0)` top-left to `(1, 1)` bottom-right, and a radial radius is a\nfraction of the box's shorter side. Default solid white. Keyframes interpolate as an\nanimated paint does."
         },
         "font_family": {
           "description": "The family, as the font's name table gives it (typographic family, else family), matched\nASCII case-insensitively. Missing glyphs and unknown families fall back to the other fonts\nin order; `None` uses the fallback order alone. Non-empty, at most\n[`MAX_FONT_FAMILY_BYTES`] bytes.",
@@ -8619,9 +9636,13 @@
           "$ref": "#/$defs/FontStyle",
           "description": "The face style matched before weight, as CSS Fonts 4 matches `font-style`. A face that is\nneither italic nor oblique is sheared by 14 degrees when one is asked; bitmap glyphs stay\nupright. Default `normal`."
         },
+        "font_synthesis_weight": {
+          "$ref": "#/$defs/FontSynthesis",
+          "description": "Whether a bold the faces lack is drawn, as CSS `font-synthesis-weight`. Default `none`\n(CSS defaults to `auto`)."
+        },
         "font_weight": {
           "default": 400,
-          "description": "The weight in `[1, 1000]` used to match a family's faces, as CSS Fonts 4 matches\n`font-weight`. Variable faces draw at it, clamped to their `wght` axis; no face is\nsynthetically emboldened.",
+          "description": "The weight in `[1, 1000]` used to match a family's faces, as CSS Fonts 4 matches\n`font-weight`. Variable faces draw at it, clamped to their `wght` axis; a face is\nsynthetically emboldened only under `font_synthesis_weight`.",
           "format": "uint16",
           "maximum": 65535,
           "minimum": 0,
@@ -8657,7 +9678,7 @@
         },
         "line_height": {
           "default": 1.2,
-          "description": "Baseline-to-baseline distance in font sizes, in `[0.5, 3]`. Each line's em box (0.8 font\nsizes above the baseline, 0.2 below) is centred in a taller line.",
+          "description": "Baseline-to-baseline distance in font sizes, in `[0.5, 3]`. Each line's em box (0.8 font\nsizes above the baseline, 0.2 below) is centered in a taller line.",
           "format": "float",
           "type": "number"
         },
@@ -8763,7 +9784,7 @@
           "items": {
             "$ref": "#/$defs/TextAnimator"
           },
-          "maxItems": 8,
+          "maxItems": 16,
           "type": [
             "array",
             "null"
@@ -8783,7 +9804,7 @@
         "fill": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Paint"
+              "$ref": "#/$defs/Styled_Paint"
             },
             {
               "type": "null"
@@ -8827,6 +9848,17 @@
             }
           ],
           "description": "See [`TextStyle::font_style`]."
+        },
+        "font_synthesis_weight": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FontSynthesis"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "See [`TextStyle::font_synthesis_weight`]."
         },
         "font_weight": {
           "description": "See [`TextStyle::font_weight`].",
@@ -8967,6 +9999,31 @@
         }
       ]
     },
+    "TextWaveform": {
+      "description": "The form of a Wave selector over one cycle, which starts at the trough.",
+      "oneOf": [
+        {
+          "const": "sine",
+          "description": "A raised cosine: trough at the start of the cycle, crest at its middle.",
+          "type": "string"
+        },
+        {
+          "const": "triangle",
+          "description": "Straight lines from the trough to the crest at the middle and back.",
+          "type": "string"
+        },
+        {
+          "const": "square",
+          "description": "The trough for the first half of the cycle, the crest for the second.",
+          "type": "string"
+        },
+        {
+          "const": "sawtooth",
+          "description": "A straight rise from the trough to the crest over the cycle.",
+          "type": "string"
+        }
+      ]
+    },
     "TimeKeyframe": {
       "additionalProperties": false,
       "description": "One keyframe of a [`TimeMap::Curve`].",
@@ -8977,11 +10034,11 @@
         },
         "source_time": {
           "$ref": "#/$defs/MediaTime",
-          "description": "Source time shown at `time`; from the start of the clip's source range to its end."
+          "description": "Source time shown at `time`: on a clip from the start of its source range to its end, on\na media node zero or later."
         },
         "time": {
           "$ref": "#/$defs/MediaTime",
-          "description": "Timeline time of this value."
+          "description": "Time of this value: timeline time on a clip, composition time on a media node."
         }
       },
       "required": [
@@ -9537,7 +10594,7 @@
     },
     "VisualProperties": {
       "additionalProperties": false,
-      "description": "Resolution-independent visual presentation controls for a clip.\n\nOmitted fields default to the source centred on the canvas, unscaled, unrotated and opaque.",
+      "description": "Resolution-independent visual presentation controls for a clip.\n\nOmitted fields default to the source centered on the canvas, unscaled, unrotated and opaque.",
       "properties": {
         "anchor": {
           "$ref": "#/$defs/Vec2",
@@ -9643,11 +10700,11 @@
     },
     "data": {
       "default": [],
-      "description": "Values derived from media, which properties and caption tracks can follow. At most 256.",
+      "description": "Values derived from media that properties and caption tracks can follow. At most 1024.",
       "items": {
         "$ref": "#/$defs/DataSet"
       },
-      "maxItems": 256,
+      "maxItems": 1024,
       "type": "array"
     },
     "effect_resources": {

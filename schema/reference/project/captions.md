@@ -12,6 +12,7 @@ What a caption track shows: its cues, in its style.
 |---|---|---|---|---|
 | `cues` | [`CaptionCue`](#captioncue)`[]` | default `[]` | items <= 4096 | Cues in timeline order, none overlapping; a track shows one cue at a time. Empty when `from_words` gives the cues. |
 | `from_words` | [`CaptionsFromWords`](#captionsfromwords)` \| null` | optional |  | Cues built at evaluation from a `words` data set, instead of `cues`. |
+| `speaker_label` | [`SpeakerLabel`](#speakerlabel)` \| null` | optional |  | Text drawn before the text of cues that name a speaker, derived cues included. |
 | `style` | [`TextStyle`](text.md#textstyle) | default `{"align":"center","anchor":{"x":0.5,"y":1},"background":null,"fill":{"color":{"alpha":1,"blue":1,"green":1,"red":1},"type":"solid"},"font_size":0.05,"font_weight":400,"letter_spacing":0,"line_height":1.2,"max_width":0.9,"position":{"x":0.5,"y":0.92}}` |  | The style every cue starts from. |
 | `styles` | `Record<string, `[`TextStylePatch`](text.md#textstylepatch)`>` | optional |  | Named changes to `style` for cues that name one or whose speaker has one. At most `MAX_CAPTION_STYLES` (32), names 1 to 64 bytes. |
 
@@ -35,3 +36,34 @@ Caption cues built from a `words` data set.
 | `data` | [`DataSetId`](data.md#datasetid) | required |  | The data set, a `words` one. |
 | `max_chars` | `integer` | required | format uint32 | Most characters of one cue, at least 1. |
 | `track` | [`TrackId`](timeline.md#trackid)` \| null` | optional |  | For a source-anchored set, the track whose clips showing the source give the words their timeline times; forbidden for a timeline-anchored set. |
+
+## SpeakerLabel
+
+Text the engine puts before a cue's text naming its speaker, as CSS `::before` content
+with `attr()`. It is a run of its own with no class and no time, so no selector counts it,
+the highlight and timed runs pass it by, and it draws in the cue's style changed by `style`.
+
+| Field | Type | Required | Limits | Text |
+|---|---|---|---|---|
+| `placement` | [`LabelPlacement`](#labelplacement) | optional |  | Where the label goes. Default `inline`. |
+| `style` | [`TextRunStyle`](text.md#textrunstyle) | optional |  | Changes to the cue's style for the label's characters, as a run's `style`. |
+| `text` | `string` | optional |  | The label, each `{speaker}` replaced by the cue's speaker: 1 to `MAX_SPEAKER_LABEL_BYTES` (256) bytes on one line. Default `"{speaker}: "`; an `inline` label is spaced from the text by its own characters. |
+| `when` | [`LabelWhen`](#labelwhen) | optional |  | Which cues are labeled. Default `always`. |
+
+## LabelPlacement
+
+Where a `SpeakerLabel` goes.
+
+| Value | Text |
+|---|---|
+| `"inline"` | On the cue's first line, before its text. |
+| `"line"` | On a line of its own above the cue's text. |
+
+## LabelWhen
+
+Which cues a `SpeakerLabel` labels; a cue without a speaker never is.
+
+| Value | Text |
+|---|---|
+| `"always"` | Every cue with a speaker. |
+| `"change"` | A cue whose speaker differs from the previous cue's, as a script names a speaker only when the speaker changes. |

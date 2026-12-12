@@ -10,8 +10,8 @@ use std::sync::Arc;
 
 use alpha2_backend_conformance::{ContainerBackend, conformance_tests, corpus};
 use alpha2_container::{AudioCodec, TrackKind, VideoCodec};
-use alpha2_host_core::audio_stream::WithPcm;
-use alpha2_host_core::parameter_sets::vp9_format;
+use alpha2_host_media::audio_stream::WithPcm;
+use alpha2_host_media::parameter_sets::vp9_format;
 use alpha2_media::ColorMetadata;
 use objc2_audio_toolbox::{
     kAudioFormatProperty_AvailableDecodeNumberChannels, kAudioFormatProperty_DecodeFormatIDs,
@@ -299,7 +299,7 @@ fn first_picture(path: &Path) -> Result<(), String> {
 
 #[test]
 fn every_probed_fixture_the_system_decodes_opens() {
-    use alpha2_host_core::audio_stream::AudioBackends;
+    use alpha2_host_media::audio_stream::AudioBackends;
     let names = [
         "av1.mp4",
         "av1-colocated.mp4",
@@ -376,7 +376,7 @@ fn stereo_opus() -> PathBuf {
 
 #[test]
 fn decoded_tones_keep_their_timing() {
-    use alpha2_host_core::audio_stream::AudioStream;
+    use alpha2_host_media::audio_stream::AudioStream;
     use alpha2_media::{CancelToken, DecodeEvent, Decoder, Speaker};
     let stereo = stereo_opus();
     // Codecs whose decoders drop leading samples or hold some back, and some that do neither.
@@ -405,7 +405,7 @@ fn decoded_tones_keep_their_timing() {
             &WithPcm(AppleAudio),
             rate,
             None,
-            alpha2_host_core::DecodePolicy::default(),
+            alpha2_host_media::DecodePolicy::default(),
         )
         .unwrap_or_else(|error| panic!("{name}: {error}"));
         let channel = stream

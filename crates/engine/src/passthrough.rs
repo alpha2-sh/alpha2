@@ -1,16 +1,4 @@
-//! Whether an export range is its sources' pictures, untouched.
-//!
-//! Copying compressed packets is correct only when rendering would reproduce those pictures
-//! exactly: opaque clips tiling the range at their own size and speed with nothing else drawn.
-//! This checks the project alone; the native host still checks the files (codec, frame grid,
-//! keyframes, color tags, bitstream compatibility across joins).
-//!
-//! The check is conservative: anything that could change a pixel or frame timing refuses, even an
-//! identity-valued keyframe track, and the refusal names the cause. Audio never refuses; it is
-//! classified for the host to copy or encode.
-//!
-//! It uses the renderer's own predicates: [`alpha2_model::Timeline::matte_sources`],
-//! [`alpha2_model::AudioRouting::liveness`] and [`alpha2_model::AudioProperties::is_audible`].
+//! Project-level eligibility check for compressed video and audio packet passthrough.
 
 use alpha2_media::SourceId;
 use alpha2_model::{

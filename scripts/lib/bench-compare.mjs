@@ -1,10 +1,4 @@
-// Reports benchmark times that grew past a threshold (default 5 %) against a baseline.
-//
-//   node scripts/lib/bench-compare.mjs <baseline.txt> <current.txt> [--threshold <percent>]
-//
-// Keys with an `ns`, `us` or `ms` word are measurements; other keys identify the case. The fastest
-// value per file is compared (load only adds time), and one unit in the last printed digit is
-// rounding. Exits 1 on a regression, 2 on a usage error or no shared measurement.
+// Usage: node scripts/lib/bench-compare.mjs <baseline.txt> <current.txt> [--threshold <percent>]
 import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 

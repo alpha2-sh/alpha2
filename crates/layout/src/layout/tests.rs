@@ -69,6 +69,7 @@ fn shaped(rasterizer: &TextRasterizer, content: &str, pixels: f32) -> ShapedText
             font_family: None,
             letter_spacing: 0.0,
             font_weight: 400,
+            synthesize_bold: false,
             clamp: None,
             spans: Vec::new(),
             advance_headroom: 1.0,
@@ -903,6 +904,34 @@ fn a_layout_text_run_breaks_inside_the_span() {
 }
 
 #[test]
+fn a_layout_run_box_draws_apart_from_the_glyphs_that_cast_shadows() {
+    let rasterizer = fixture();
+    let picture = size(400, 200);
+    let split = |shadows: serde_json::Value, style: serde_json::Value| {
+        let root = node(json!({
+            "shadows": shadows,
+            "children": [{
+                "text": constant(json!([{ "text": "boxed", "style": style }, { "text": " plain" }])),
+                "font_size": constant(json!(0.1)),
+            }],
+        }));
+        let evaluated = LayoutPlan::new(&root, (400, 200)).evaluate(MediaTime::ZERO);
+        let resolved = resolved(&rasterizer, &root, picture);
+        let (_, requests) = layout_texts(&evaluated, &resolved, picture);
+        requests[0].1.request.split_background
+    };
+    let shadow = json!([{ "color": "#000000", "offset": { "x": 0.05, "y": 0.05 } }]);
+    let run_box = json!({ "background": { "color": "#ffffff", "padding": 0.1 } });
+    assert!(split(shadow.clone(), run_box.clone()));
+    assert!(split(
+        json!([]),
+        json!({ "background": { "color": "#ffffff" }, "shadows": shadow.clone() })
+    ));
+    assert!(!split(json!([]), run_box));
+    assert!(!split(shadow, json!({ "background_color": "#ffffff" })));
+}
+
+#[test]
 fn a_layout_text_measures_its_width_with_headroom() {
     let rasterizer = fixture();
     let picture = size(1000, 1000);
@@ -939,4 +968,43 @@ fn a_layout_text_measures_its_width_with_headroom() {
     let resolved = resolved(&rasterizer, &card(json!([])), picture);
     let (_, requests) = layout_texts(&evaluated, &resolved, picture);
     assert_eq!(requests[0].1.request.advance_headroom, 1.0);
+}
+
+#[test]
+fn an_image_box_is_sized_as_a_replaced_element_from_its_natural_size() {
+    let image = || json!({ "input": "photo" });
+    let root = node(json!({
+        "flex_direction": "column", "align_items": "start",
+        "children": [
+            { "image": image() },
+            { "width": constant(json!("100px")), "image": image() },
+            { "height": constant(json!("40px")), "image": image() },
+            { "width": constant(json!("30px")), "height": constant(json!("30px")), "image": image() },
+            { "flex_direction": "row", "height": constant(json!("80px")), "children": [
+                { "image": image() } ] }
+        ]
+    }));
+    let pictures = std::collections::BTreeMap::from([(
+        "photo".to_owned(),
+        alpha2_eval::ImagePicture {
+            size: (200, 50),
+            share: alpha2_model::Vec2::new(1.0, 0.5),
+        },
+    )]);
+    let picture = size(1000, 1000);
+    let evaluated = LayoutPlan::with_images(&root, (500, 500), &pictures).evaluate(MediaTime::ZERO);
+    let layout = resolve(&evaluated, picture, &[]);
+    let box_size = |index: usize| {
+        let [left, top, right, bottom] = layout.nodes[index].border;
+        (right - left, bottom - top)
+    };
+    assert_eq!(box_size(1), (400.0, 100.0));
+    assert_eq!(box_size(2), (200.0, 50.0));
+    assert_eq!(box_size(3), (320.0, 80.0));
+    assert_eq!(box_size(4), (60.0, 60.0));
+    assert_eq!(box_size(6), (640.0, 160.0));
+    let canvas = LayoutPlan::new(&root, (500, 500)).evaluate(MediaTime::ZERO);
+    let layout = resolve(&canvas, picture, &[]);
+    let [left, top, right, bottom] = layout.nodes[2].border;
+    assert_eq!((right - left, bottom - top), (200.0, 200.0));
 }

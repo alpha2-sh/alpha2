@@ -6,8 +6,8 @@
 use std::collections::VecDeque;
 
 use alpha2_container::{AudioCodec, AudioTrack, Packet, TrackInfo, vorbis_order};
-use alpha2_host_core::audio_stream::{AudioBackends, AudioDecodeBackend, AudioPoll, PcmChunk};
-use alpha2_host_core::video_stream::{BackendError, Submit};
+use alpha2_host_media::audio_stream::{AudioBackends, AudioDecodeBackend, AudioPoll, PcmChunk};
+use alpha2_host_media::video_stream::{BackendError, Submit};
 use alpha2_media::{Speaker, SpeakerLayout};
 
 use crate::codec::{
@@ -107,7 +107,7 @@ fn vorbis_headers(private: &[u8]) -> Option<[&[u8]; 3]> {
 /// The plane order of a decoder that gives no channel mask or a misleading one.
 ///
 /// The Opus and Vorbis decoders keep the coded (Vorbis) order. The AAC decoder labels channel
-/// configuration 7 as 7.1 but holds in its front pair what [`alpha2_host_core::aac::layout`] names
+/// configuration 7 as 7.1 but holds in its front pair what [`alpha2_host_media::aac::layout`] names
 /// the side pair, and the other way round.
 fn plane_order(audio: &AudioTrack) -> Option<SpeakerLayout> {
     let channels = audio.channels;
@@ -115,7 +115,7 @@ fn plane_order(audio: &AudioTrack) -> Option<SpeakerLayout> {
         AudioCodec::Opus | AudioCodec::Vorbis if channels > 2 => vorbis_order(channels),
         AudioCodec::Aac
             if channels == 8
-                && alpha2_host_core::aac::channel_configuration(&audio.codec_private)
+                && alpha2_host_media::aac::channel_configuration(&audio.codec_private)
                     == Some(7) =>
         {
             SpeakerLayout::new(&[

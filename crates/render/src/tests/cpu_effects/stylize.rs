@@ -2,12 +2,13 @@
 
 use alpha2_time::MediaTime;
 
-use super::{Params, check_effect, effect, float, params, size, small_layer};
+use super::{Params, check_effect, coverage_picture, effect, float, params, size, small_layer};
 use crate::builtins::{DROP_SHADOW_ID, SHADOW_OFFSET_ID};
 use crate::tests::cpu_parity::TestPicture;
 use crate::tests::cpu_parity::{Parity, Tolerance, test_card};
 use crate::{
     BlendMode, EffectId, EffectRuntime, GraphLayer, LayerTransform, ParamValue, RenderGraph,
+    RenderSize,
 };
 
 /// Times checked: start, a few minutes, and far enough that `f32` seconds lose their fraction.
@@ -231,6 +232,48 @@ fn halftone_matches() {
             (halftone(1, 10.0, 30.0), Tolerance::Unstable),
             (halftone(0, 37.0, -90.0), Tolerance::Unstable),
             (halftone(1, 23.0, 0.0), Tolerance::Unstable),
+        ],
+    );
+}
+
+#[test]
+fn halftone_ink_and_paper_match() {
+    let parity = Parity::new();
+    let card = parity.picture(size(), &test_card(size(), false));
+    let halftone = |mode, ink: [f32; 4], paper: [f32; 4]| {
+        vec![
+            ("mode", ParamValue::Enum(mode)),
+            ("cells", float(23.0)),
+            ("angle", float(15.0)),
+            ("ink", ParamValue::Color(ink)),
+            ("paper", ParamValue::Color(paper)),
+        ]
+    };
+    check_on_canvas(
+        &parity,
+        &card,
+        &effect("halftone"),
+        &[
+            (
+                halftone(0, [0.8, 0.1, 0.1, 1.0], [1.0, 0.95, 0.8, 1.0]),
+                Tolerance::Unstable,
+            ),
+            (
+                halftone(0, [0.0, 0.2, 0.6, 1.0], [0.0, 0.0, 0.0, 0.0]),
+                Tolerance::Unstable,
+            ),
+            (
+                halftone(0, [0.8, 0.1, 0.1, 1.0], [1.0, 1.0, 1.0, 0.0]),
+                Tolerance::Unstable,
+            ),
+            (
+                halftone(0, [1.0, 1.0, 1.0, 0.5], [0.1, 0.1, 0.1, 1.0]),
+                Tolerance::Unstable,
+            ),
+            (
+                halftone(1, [0.8, 0.1, 0.1, 1.0], [0.0, 0.0, 0.0, 0.0]),
+                Tolerance::Unstable,
+            ),
         ],
     );
 }
@@ -484,4 +527,252 @@ fn moving_stylize_effects_hold_still_at_speed_zero() {
             "{name} moves at speed 5"
         );
     }
+}
+
+#[test]
+fn lens_flare_matches() {
+    let parity = Parity::new();
+    let card = parity.picture(size(), &test_card(size(), false));
+    let flare = |center: [f32; 2], intensity, size, color: [f32; 4], streak, ghosts| {
+        vec![
+            ("center", ParamValue::Vec2(center)),
+            ("intensity", float(intensity)),
+            ("size", float(size)),
+            ("color", ParamValue::Color(color)),
+            ("streak", float(streak)),
+            ("ghosts", float(ghosts)),
+        ]
+    };
+    check_effect(
+        &parity,
+        &card,
+        &effect("lens-flare"),
+        &[
+            (Vec::new(), Tolerance::Close),
+            (
+                flare([0.8, 0.2], 2.0, 1.0, [0.4, 0.8, 1.0, 1.0], 1.0, 8.0),
+                Tolerance::Close,
+            ),
+            (
+                flare([-1.0, 2.0], 0.5, 0.01, [1.0, 1.0, 1.0, 0.5], 0.0, 0.0),
+                Tolerance::Close,
+            ),
+            (
+                flare([0.5, 0.5], 1.0, 0.5, [1.0, 0.5, 0.2, 1.0], 0.5, 3.5),
+                Tolerance::Close,
+            ),
+        ],
+        EffectRuntime::default(),
+    );
+}
+
+#[test]
+fn light_sweep_matches() {
+    let parity = Parity::new();
+    let card = parity.picture(size(), &test_card(size(), false));
+    let ramp = parity.picture(size(), &coverage_picture(size(), 1));
+    let sweep = |center: [f32; 2], angle, width, shape, edge_thickness| {
+        vec![
+            ("center", ParamValue::Vec2(center)),
+            ("angle", float(angle)),
+            ("width", float(width)),
+            ("shape", ParamValue::Enum(shape)),
+            ("intensity", float(2.0)),
+            ("edge_intensity", float(4.0)),
+            ("edge_thickness", float(edge_thickness)),
+            ("color", ParamValue::Color([1.0, 0.9, 0.6, 0.8])),
+        ]
+    };
+    let cases = [
+        (Vec::new(), parity.filtered(Tolerance::Close)),
+        (
+            sweep([0.3, 0.6], -45.0, 0.5, 0, 0.05),
+            parity.filtered(Tolerance::Close),
+        ),
+        (
+            sweep([0.5, 0.5], 90.0, 2.0, 1, 0.0),
+            parity.filtered(Tolerance::Close),
+        ),
+        (
+            sweep([-1.0, 2.0], 360.0, 0.001, 2, 0.01),
+            parity.filtered(Tolerance::Edges),
+        ),
+        (
+            sweep([0.6, 0.4], 17.0, 0.3, 2, 0.02),
+            parity.filtered(Tolerance::Edges),
+        ),
+    ];
+    for picture in [&card, &ramp] {
+        check_effect(
+            &parity,
+            picture,
+            &effect("light-sweep"),
+            &cases,
+            EffectRuntime::default(),
+        );
+    }
+}
+
+fn drawn_on_cpu(name: &str, size: RenderSize, rgba8: &[u8], values: &Params) -> Vec<u8> {
+    let renderer = crate::CpuRenderer::new(1);
+    let picture = crate::CpuSource::image(std::sync::Arc::new(
+        crate::CpuImage::from_premultiplied_rgba8(size, rgba8).expect("picture"),
+    ));
+    let mut graph = RenderGraph::new(size);
+    let source = graph.add_source(crate::SourceView::cpu(&picture));
+    let output = graph
+        .add_effect(
+            effect(name),
+            source,
+            params(values),
+            EffectRuntime::default(),
+        )
+        .expect("effect");
+    graph.set_output(output).expect("output");
+    renderer.execute_graph(&graph).expect("draws").read_rgba8()
+}
+
+fn texel(pixels: &[u8], size: RenderSize, x: u32, y: u32) -> [u8; 4] {
+    let start = (y * size.width + x) as usize * 4;
+    [
+        pixels[start],
+        pixels[start + 1],
+        pixels[start + 2],
+        pixels[start + 3],
+    ]
+}
+
+fn grey_from(size: RenderSize, clear_until: u32) -> Vec<u8> {
+    (0..size.height)
+        .flat_map(|_| 0..size.width)
+        .flat_map(|x| {
+            if x < clear_until {
+                [0; 4]
+            } else {
+                [60, 60, 60, 255]
+            }
+        })
+        .collect()
+}
+
+#[test]
+fn a_lens_flare_is_brightest_at_its_center_and_keeps_the_alpha() {
+    let size = RenderSize::new(64, 32).expect("size");
+    let picture = grey_from(size, 8);
+    let out = drawn_on_cpu(
+        "lens-flare",
+        size,
+        &picture,
+        &vec![("center", ParamValue::Vec2([0.5, 0.5]))],
+    );
+    let at = |x, y| texel(&out, size, x, y);
+    assert!(at(32, 16)[0] > 240, "{:?}", at(32, 16));
+    assert!(
+        at(32, 16)[0] > at(48, 8)[0],
+        "{:?} {:?}",
+        at(32, 16),
+        at(48, 8)
+    );
+    for (index, (drawn, source)) in out.chunks(4).zip(picture.chunks(4)).enumerate() {
+        assert_eq!(drawn[3], source[3], "alpha of pixel {index}");
+    }
+    assert_eq!(at(2, 16), [0; 4], "a transparent pixel stays clear");
+}
+
+#[test]
+fn lens_flare_ghosts_lie_on_the_line_from_the_flare_through_the_frame_centre() {
+    let size = RenderSize::new(96, 48).expect("size");
+    let black = grey_from(size, 0)
+        .chunks(4)
+        .flat_map(|_| [0, 0, 0, 255])
+        .collect::<Vec<_>>();
+    let flare = |ghosts| {
+        drawn_on_cpu(
+            "lens-flare",
+            size,
+            &black,
+            &vec![
+                ("center", ParamValue::Vec2([0.2, 0.5])),
+                ("size", float(0.2)),
+                ("streak", float(0.0)),
+                ("ghosts", float(ghosts)),
+            ],
+        )
+    };
+    let (none, all) = (flare(0.0), flare(8.0));
+    let lit = |pixels: &[u8], x, y| texel(pixels, size, x, y)[2];
+    assert_eq!(lit(&none, 76, 24), 0);
+    assert!(lit(&all, 76, 24) > 0, "a ghost at the mirror point");
+    for x in 40..size.width {
+        assert_eq!(lit(&all, x, 2), lit(&none, x, 2), "off the axis at {x}");
+    }
+    let half = flare(5.5);
+    let at_six = |pixels: &[u8]| lit(pixels, 76, 24);
+    assert!(
+        at_six(&flare(5.0)) < at_six(&half) && at_six(&half) < at_six(&flare(6.0)),
+        "a fraction of a ghost fades the last one in"
+    );
+}
+
+#[test]
+fn a_light_sweep_lights_its_band_only_inside_the_alpha() {
+    let size = RenderSize::new(64, 32).expect("size");
+    let picture = grey_from(size, 16);
+    let sweep = |angle| {
+        drawn_on_cpu(
+            "light-sweep",
+            size,
+            &picture,
+            &vec![
+                ("center", ParamValue::Vec2([0.5, 0.5])),
+                ("angle", float(angle)),
+                ("width", float(0.25)),
+                ("edge_intensity", float(0.0)),
+            ],
+        )
+    };
+    let upright = sweep(0.0);
+    let at = |x, y| texel(&upright, size, x, y);
+    assert!(at(32, 4)[0] > 150 && at(32, 28)[0] > 150, "{:?}", at(32, 4));
+    assert_eq!(at(56, 16), [60, 60, 60, 255], "outside the band");
+    assert_eq!(at(12, 16), [0; 4], "a transparent pixel stays clear");
+    let across = sweep(90.0);
+    assert!(
+        texel(&across, size, 56, 16)[0] > 150,
+        "a turned band crosses the frame"
+    );
+    assert_eq!(texel(&across, size, 56, 2), [60, 60, 60, 255]);
+}
+
+#[test]
+fn light_sweep_edge_intensity_lights_the_inner_edge_of_the_alpha() {
+    let size = RenderSize::new(64, 32).expect("size");
+    let picture = grey_from(size, 16);
+    let out = drawn_on_cpu(
+        "light-sweep",
+        size,
+        &picture,
+        &vec![
+            ("width", float(2.0)),
+            ("shape", ParamValue::Enum(2)),
+            ("intensity", float(0.0)),
+            ("edge_intensity", float(2.0)),
+            ("edge_thickness", float(0.05)),
+        ],
+    );
+    assert!(
+        texel(&out, size, 17, 16)[0] > 200,
+        "{:?}",
+        texel(&out, size, 17, 16)
+    );
+    assert_eq!(
+        texel(&out, size, 40, 16),
+        [60, 60, 60, 255],
+        "inside, away from edges"
+    );
+    assert_eq!(
+        texel(&out, size, 63, 16),
+        [60, 60, 60, 255],
+        "the frame is no edge"
+    );
 }

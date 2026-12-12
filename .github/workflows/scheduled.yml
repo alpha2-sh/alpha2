@@ -1,6 +1,5 @@
 name: scheduled
 
-# Weekly checks too slow for every change.
 on:
   schedule:
     - cron: "17 3 * * *"
@@ -58,7 +57,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ env.BRANCH }}
-      - name: Results that changed at one commit, and pass rates, over the last 30 runs
+      - name: Generate 30-run flake and pass-rate report
         run: node scripts/ci-flake-report.mjs --branch "$BRANCH" --runs 30
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
@@ -93,6 +92,11 @@ jobs:
         target: ${{ fromJSON(needs.fuzz-targets.outputs.targets) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup-rust
+        with:
+          shared-key: linux-x64-fuzz
+          cache-workspaces: fuzz
+          save-cache: "false"
       - name: Provenance
         run: |
           echo "image: $ImageOS $ImageVersion"

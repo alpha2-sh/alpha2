@@ -202,11 +202,11 @@ fn walk(node: &Node, found: &mut Requirements) {
             add_item(found, &captioned.video);
             walk(&Node::Captions((*captioned.captions).clone()), found);
         }
+        Node::Layout(layout) => layout.inputs.values().for_each(|input| walk(input, found)),
         Node::Text(_)
         | Node::Shape(_)
         | Node::Color(_)
         | Node::Generator(_)
-        | Node::Layout(_)
         | Node::Raw(_)
         | Node::Counter(_) => {}
     }

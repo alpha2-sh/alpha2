@@ -42,7 +42,7 @@ const RETAINED_TEXTS: usize = 16;
 const RETAINED_LAYOUTS: usize = 8;
 
 /// Shaped texts kept for layout (LRU).
-const RETAINED_SHAPED: usize = 256;
+const RETAINED_SHAPED: usize = 4 * alpha2_model::MAX_LAYOUT_TEXTS;
 
 /// Where [`TextTextures`] keeps rasterized pixels: a GPU texture or CPU memory.
 pub trait TextUpload {
@@ -109,6 +109,78 @@ pub struct TextTexture<'a> {
     pub background: Option<(SourceView<'a>, Option<RenderCacheKey>)>,
     /// Glyph shadows, first on top, in picture pixels.
     pub shadows: &'a [ShadowPixels],
+    /// When runs cast their own shadows, each caster plane with its shadows, the first casting
+    /// `shadows` in place of the glyphs; none otherwise.
+    pub casters: TextCasters<'a>,
+    /// When the text's boxes bleed, those boxes, left out of every texture and drawn beneath
+    /// them out to the picture's edges.
+    pub bleed: Option<&'a crate::TextBleed>,
+}
+
+/// The caster planes of a prepared text ([`TextTexture::casters`]).
+#[derive(Clone, Copy, Debug)]
+pub struct TextCasters<'a> {
+    planes: &'a [Arc<TextPixels>],
+    shadows: &'a [ShadowPixels],
+    run_shadows: &'a [Vec<ShadowPixels>],
+    key: (u64, u64),
+}
+
+impl<'a> TextCasters<'a> {
+    /// No caster planes: the glyphs cast the text's shadows.
+    pub const NONE: Self = Self {
+        planes: &[],
+        shadows: &[],
+        run_shadows: &[],
+        key: (0, 0),
+    };
+
+    /// Whether there are none.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.planes.is_empty()
+    }
+
+    /// Each plane with its shadows, in plane order.
+    pub fn iter(&self) -> impl Iterator<Item = TextCaster<'a>> + use<'a> {
+        let (domain, content) = self.key;
+        let (shadows, run_shadows) = (self.shadows, self.run_shadows);
+        self.planes.iter().enumerate().map(move |(plane, texture)| {
+            let high = domain ^ (1 << 61) ^ ((plane as u64) << 56);
+            TextCaster {
+                texture: texture.view(),
+                cache_key: Some(RenderCacheKey::from_value(
+                    (u128::from(high) << 64) | u128::from(content),
+                )),
+                shadows: match plane {
+                    0 => shadows,
+                    plane => run_shadows.get(plane - 1).map_or(&[], Vec::as_slice),
+                },
+            }
+        })
+    }
+}
+
+/// A text's glyphs of the runs that cast one shadow list, and that list.
+#[derive(Clone, Copy, Debug)]
+pub struct TextCaster<'a> {
+    /// Premultiplied, sRGB-encoded RGBA, the size of the text's texture.
+    pub texture: SourceView<'a>,
+    /// Result cache key for this plane, as [`TextTexture::cache_key`].
+    pub cache_key: Option<RenderCacheKey>,
+    /// The shadows this plane casts, first on top, in picture pixels.
+    pub shadows: &'a [ShadowPixels],
+}
+
+impl<'a> TextTexture<'a> {
+    pub(crate) fn every_shadow(&self) -> impl Iterator<Item = &'a ShadowPixels> + use<'a> {
+        self.shadows.iter().chain(
+            self.casters
+                .iter()
+                .skip(1)
+                .flat_map(|caster| caster.shadows),
+        )
+    }
 }
 
 /// Why text could not be prepared.
@@ -133,12 +205,22 @@ impl fmt::Display for TextError {
     }
 }
 
-impl std::error::Error for TextError {}
+impl std::error::Error for TextError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Raster(error) => Some(error),
+            Self::Render(error) => Some(error),
+        }
+    }
+}
 
 struct TextEntry {
     texture: Arc<TextPixels>,
     background: Option<Arc<TextPixels>>,
     shadows: Vec<ShadowPixels>,
+    casters: Vec<Arc<TextPixels>>,
+    run_shadows: Vec<Vec<ShadowPixels>>,
+    bleed: Option<Arc<crate::TextBleed>>,
     /// Pixel identity: the static key, mixed with the animator state hash when animated, so
     /// identical animation moments share pixels and cache entries.
     content: u64,
@@ -174,6 +256,7 @@ pub struct TextTextures {
     shaped: HashMap<u64, ShapedEntry>,
     /// Layout resolutions so far (a static layout resolves once).
     resolves: u64,
+    shapings: u64,
     frame: u64,
 }
 
@@ -205,6 +288,7 @@ impl TextTextures {
             layouts: HashMap::new(),
             shaped: HashMap::new(),
             resolves: 0,
+            shapings: 0,
             frame: 0,
         }
     }
@@ -323,16 +407,25 @@ impl TextTextures {
         let content = match &states {
             // Identical animation moments share pixels; an all-identity state (hash 0) matches the
             // static text.
-            Some((_, hash)) => {
-                let content = match *hash {
-                    0 => text_key_of(request),
-                    hash => mix_key(text_key_of(request), hash),
-                };
+            Some((_, hash)) => Some(match *hash {
+                0 => text_key_of(request),
+                hash => mix_key(text_key_of(request), hash),
+            }),
+            None if !draw.shadows.is_empty() || !draw.run_shadows.is_empty() => {
+                Some(text_key_of(request))
+            }
+            None => None,
+        };
+        let content = match content {
+            Some(content) => {
                 if let Some(held) = self.entries.values().find(|entry| entry.content == content) {
                     let shared = TextEntry {
                         texture: Arc::clone(&held.texture),
                         background: held.background.clone(),
                         shadows: draw.shadows.clone(),
+                        casters: held.casters.clone(),
+                        run_shadows: draw.run_shadows.clone(),
+                        bleed: held.bleed.clone(),
                         content,
                         width: held.width,
                         height: held.height,
@@ -377,16 +470,34 @@ impl TextTextures {
             .map(|rgba8| renderer.upload_text(size, rgba8))
             .transpose()
             .map_err(TextError::Render)?;
+        let casters = if draw.run_shadows.is_empty() {
+            Vec::new()
+        } else {
+            raster
+                .casters
+                .iter()
+                .map(|rgba8| renderer.upload_text(size, rgba8))
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(TextError::Render)?
+        };
         // Pixels are `Send` on native targets, where hosts move the store between threads; wasm
         // is single-threaded.
         #[cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
-        let (texture, background) = (Arc::new(texture), background.map(Arc::new));
+        let (texture, background, casters) = (
+            Arc::new(texture),
+            background.map(Arc::new),
+            casters.into_iter().map(Arc::new).collect(),
+        );
+        let bleed = crate::TextBleed::of(request, &raster);
         self.entries.insert(
             key,
             TextEntry {
                 texture,
                 background,
                 shadows: draw.shadows.clone(),
+                casters,
+                run_shadows: draw.run_shadows.clone(),
+                bleed,
                 content,
                 width: texture_size.width,
                 height: texture_size.height,
@@ -476,6 +587,7 @@ impl TextTextures {
             entry.last_used = frame;
             return Ok(Arc::clone(&entry.shaped));
         }
+        self.shapings += 1;
         let shaped = Arc::new(self.rasterizer.shape(request)?);
         if self.shaped.len() >= RETAINED_SHAPED
             && let Some(oldest) = self
@@ -501,6 +613,12 @@ impl TextTextures {
     #[must_use]
     pub(crate) const fn layout_resolves(&self) -> u64 {
         self.resolves
+    }
+
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) const fn layout_shapings(&self) -> u64 {
+        self.shapings
     }
 
     /// The prepared layout with `key`, as [`layout_key`] names it.
@@ -576,6 +694,13 @@ impl TextTextures {
                 )
             }),
             shadows: &entry.shadows,
+            casters: TextCasters {
+                planes: &entry.casters,
+                shadows: &entry.shadows,
+                run_shadows: &entry.run_shadows,
+                key: (TEXT_CACHE_DOMAIN ^ self.font_set, entry.content),
+            },
+            bleed: entry.bleed.as_deref(),
         })
     }
 
@@ -624,15 +749,15 @@ pub(crate) fn frame_texts<'f>(frame: &'f FrameDesc<'_>) -> impl Iterator<Item = 
                 .iter()
                 .chain(&clip.source_composition)
                 .flat_map(|composition| {
-                    let time = composition.time();
-                    composition
-                        .plan()
-                        .steps
+                    let (time, plan) = (composition.time(), composition.plan());
+                    plan.steps
                         .iter()
-                        .filter_map(move |step| match &step.op {
-                            StepOp::Generator {
-                                generator, start, ..
-                            } => Some((generator, generator_time(step.time(time), *start))),
+                        .enumerate()
+                        .filter_map(move |(index, step)| match &step.op {
+                            StepOp::Generator { generator, .. } => Some((
+                                generator,
+                                step.op.clock()?.source_time(plan.step_time(index, time)),
+                            )),
                             _ => None,
                         })
                 });
@@ -647,14 +772,6 @@ pub(crate) fn frame_texts<'f>(frame: &'f FrameDesc<'_>) -> impl Iterator<Item = 
             _ => None,
         });
     captions.chain(generators)
-}
-
-/// A composition generator step's picture time: step time plus start.
-pub(crate) const fn generator_time(
-    step: alpha2_time::MediaTime,
-    start: alpha2_time::MediaTime,
-) -> alpha2_time::MediaTime {
-    alpha2_time::MediaTime(step.ticks().saturating_add(start.ticks()))
 }
 
 /// `key` mixed with an animation's state `hash`: FNV-1a, never zero.
@@ -757,24 +874,19 @@ pub(crate) fn frame_layouts<'f>(
                 .iter()
                 .chain(&clip.source_composition)
                 .flat_map(|composition| {
-                    let time = composition.time();
-                    composition
-                        .plan()
+                    let (time, steps) = (composition.time(), composition.plan());
+                    steps
                         .steps
                         .iter()
-                        .filter_map(move |step| match &step.op {
+                        .enumerate()
+                        .filter_map(move |(index, step)| match &step.op {
                             StepOp::Generator {
-                                plan: Some(plan),
-                                start,
-                                ..
-                            } => plan.layout().map(|plan| {
-                                (
-                                    plan,
-                                    alpha2_time::MediaTime(
-                                        step.time(time).ticks().saturating_add(start.ticks()),
-                                    ),
-                                )
-                            }),
+                                plan: Some(plan), ..
+                            } => plan.layout().zip(
+                                step.op
+                                    .clock()
+                                    .map(|clock| clock.source_time(steps.step_time(index, time))),
+                            ),
                             _ => None,
                         })
                 });

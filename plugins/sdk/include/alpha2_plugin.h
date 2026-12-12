@@ -42,8 +42,14 @@ extern "C" {
 #define ALPHA2_RECORD_SAMPLE 1u
 #define ALPHA2_RECORD_WORD 2u
 #define ALPHA2_RECORD_INTERVAL 3u
+#define ALPHA2_RECORD_AUDIO_BLOCK 4u
+#define ALPHA2_RECORD_MASK_FRAME 5u
 /* The length of an absent speaker or label. */
 #define ALPHA2_RECORD_ABSENT 0xFFFFFFFFu
+
+/* Format of an ALPHA2_RECORD_MASK_FRAME: one byte per pixel, full range 0..=255, even non-zero
+ * width and height. */
+#define ALPHA2_MASK_LUMA8 0u
 
 /* Both tables grow within /1 only by fields appended at their end. Each side sets size to the
  * bytes of the table it knows; check abi and size before using a field added after the first /1.
@@ -85,12 +91,13 @@ typedef struct Alpha2HostV1 {
 typedef struct Alpha2PluginV1 {
     uint32_t abi;
     uint32_t size;
-    /* The descriptor, UTF-8 JSON; static. */
+    /* The descriptor, UTF-8 JSON; static. Optional "recommended_backend" is "cpu" or "gpu". */
     const uint8_t *(*describe)(size_t *len);
     /* A new instance, or NULL. */
     void *(*create)(const Alpha2HostV1 *host);
     void (*destroy)(void *instance);
-    /* The run's context, UTF-8 JSON. */
+    /* The run's context, UTF-8 JSON. May include an optional "gpu" object with "allowed",
+     * "preference", "adapter_class", and "backend". */
     int32_t (*begin)(void *instance, const uint8_t *context, size_t len);
     int32_t (*pass)(void *instance, uint32_t pass, uint32_t direction);
     /* Rows top first, tightly packed. */

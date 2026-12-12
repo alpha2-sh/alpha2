@@ -1,0 +1,49 @@
+[package]
+name = "alpha2-host-media"
+version.workspace = true
+description = "FFmpeg-free media decoding, encoding, still, probing, recovery, remote reading, and audio host logic shared by native alpha2 hosts."
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+keywords = ["video", "audio", "host", "media"]
+categories = ["multimedia::video", "multimedia::audio"]
+include = [
+  "/src/**",
+  "/README.md",
+  "/LICENSE.md",
+  "!/src/**/tests.rs",
+  "!/src/**/*_tests.rs",
+  "!/src/**/tests/**",
+]
+
+[features]
+default = []
+cpal-host = ["dep:cpal"]
+probe = ["dep:alpha2-assets", "dep:alpha2-model", "dep:serde", "dep:sha2"]
+test-hooks = []
+
+[dependencies]
+alpha2-assets = { workspace = true, optional = true }
+alpha2-audio.workspace = true
+alpha2-container.workspace = true
+alpha2-media.workspace = true
+alpha2-model = { workspace = true, optional = true }
+alpha2-os.workspace = true
+alpha2-time.workspace = true
+bytes.workspace = true
+cpal = { version = "0.17.3", optional = true }
+image-webp = "0.2.4"
+png.workspace = true
+serde = { workspace = true, optional = true }
+serde_json.workspace = true
+sha2 = { version = "0.11", optional = true }
+unicode-normalization = "0.1.25"
+zune-core = "0.5.3"
+zune-jpeg = "0.5.15"
+
+[dev-dependencies]
+alpha2-test-support.workspace = true
+
+[lints]
+workspace = true

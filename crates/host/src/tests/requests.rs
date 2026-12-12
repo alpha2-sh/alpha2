@@ -27,7 +27,8 @@ fn parsed_video_quality(video_quality: Option<Value>) -> Result<VideoQualityRequ
         | Request::Compose(_)
         | Request::Edit(_)
         | Request::Diagnose(_)
-        | Request::Extract(_) => {
+        | Request::Extract(_)
+        | Request::ProcessPlugin(_) => {
             unreachable!("an export line parses as an export")
         }
     }
@@ -347,7 +348,7 @@ fn a_request_is_read_without_a_tree_of_its_project() {
 
 #[test]
 fn a_frame_over_the_limit_is_skipped_and_the_next_is_read_whole() {
-    use alpha2_host_core::host_frames::frame_bytes;
+    use alpha2_host_protocol::host_frames::frame_bytes;
     let header_limit = crate::protocol::MAX_REQUEST_HEADER_BYTES as usize;
     let mut input = frame_bytes(&vec![b'x'; header_limit + 1], &[]).expect("frame");
     input.extend(frame_bytes(br#"{"next":1}"#, &[]).expect("frame"));
@@ -390,7 +391,7 @@ fn a_frame_over_the_limit_is_skipped_and_the_next_is_read_whole() {
 
 #[test]
 fn a_request_with_attachments_is_refused_by_its_id() {
-    use alpha2_host_core::host_frames::frame_bytes;
+    use alpha2_host_protocol::host_frames::frame_bytes;
     let input = frame_bytes(
         br#"{"protocolVersion":2,"requestId":"attached","operation":"compose","action":"templates","attachments":[{"type":"a/b","bytes":1}]}"#,
         &[b"x"],
@@ -853,10 +854,13 @@ fn a_drain_between_the_dispatchers_reads_is_not_missed() {
     serving.create = no_gpu;
     serving.pause_between_reads = true;
     let (sender, requests) = crate::serve_io::request_queue();
-    assert!(sender.send(crate::serve_io::InputFrame::Request {
-        header: templates(BETWEEN_READS_REQUEST),
-        attachments: Ok(Vec::new()),
-    }));
+    assert!(matches!(
+        sender.try_send(crate::serve_io::InputFrame::Request {
+            header: templates(BETWEEN_READS_REQUEST),
+            attachments: Ok(Vec::new()),
+        }),
+        crate::serve_io::SendOutcome::Sent
+    ));
     let output = crate::serve_io::Captured::default();
     let out = output.responder();
     let (done, served) = mpsc::channel();
@@ -1019,7 +1023,8 @@ fn an_export_includes_audio_unless_the_request_says_not_to() {
             | Request::Compose(_)
             | Request::Edit(_)
             | Request::Diagnose(_)
-            | Request::Extract(_) => {
+            | Request::Extract(_)
+            | Request::ProcessPlugin(_) => {
                 unreachable!("an export line parses as an export")
             }
         }
@@ -1219,7 +1224,8 @@ fn audio_quality_takes_a_level_or_a_bitrate_and_names_itself_when_wrong() {
             | Request::Compose(_)
             | Request::Edit(_)
             | Request::Diagnose(_)
-            | Request::Extract(_) => {
+            | Request::Extract(_)
+            | Request::ProcessPlugin(_) => {
                 unreachable!("an export line parses as an export")
             }
         }
@@ -1429,7 +1435,8 @@ fn resolved_format(fields: &Value) -> Result<crate::protocol::ResolvedFormat, Ho
         | Request::Compose(_)
         | Request::Edit(_)
         | Request::Diagnose(_)
-        | Request::Extract(_) => {
+        | Request::Extract(_)
+        | Request::ProcessPlugin(_) => {
             unreachable!("an export line parses as an export")
         }
     }
@@ -1558,7 +1565,8 @@ fn a_cli_export_resolves_its_container_as_the_protocol_does() {
                 | Request::Compose(_)
                 | Request::Edit(_)
                 | Request::Diagnose(_)
-                | Request::Extract(_) => {
+                | Request::Extract(_)
+                | Request::ProcessPlugin(_) => {
                     unreachable!("an export")
                 }
             })
@@ -1772,7 +1780,9 @@ pub(super) struct ServeChild {
 
 impl ServeChild {
     pub(super) fn start(test: &str, env: &[(&str, &str)]) -> Self {
-        use alpha2_host_core::host_frames::{FrameLimits, ReadFrame, read_frame, skip_to_magic};
+        use alpha2_host_protocol::host_frames::{
+            FrameLimits, ReadFrame, read_frame, skip_to_magic,
+        };
         let mut command = std::process::Command::new(std::env::current_exe().expect("test binary"));
         command
             .args([
@@ -1831,7 +1841,7 @@ impl ServeChild {
     pub(super) fn write(&mut self, header: &str) {
         let stdin = self.stdin.as_mut().expect("stdin open");
         let frame =
-            alpha2_host_core::host_frames::frame_bytes(header.as_bytes(), &[]).expect("frame");
+            alpha2_host_protocol::host_frames::frame_bytes(header.as_bytes(), &[]).expect("frame");
         stdin.write_all(&frame).expect("write");
         stdin.flush().expect("flush");
     }
@@ -2391,7 +2401,10 @@ fn concurrent_requests_hold_their_own_definition_of_one_effect() {
             assert_eq!(used, Ok(()));
         } else {
             let refusal = used.expect_err("refused on the CPU");
-            assert!(refusal.contains("no CPU implementation"), "{refusal}");
+            assert!(
+                refusal.message.contains("no CPU implementation"),
+                "{refusal}"
+            );
         }
     };
     let mut first = Host::for_request(std::sync::Arc::clone(&device));
@@ -2437,7 +2450,7 @@ fn concurrent_requests_hold_their_own_definition_of_one_effect() {
     let unasked = plain
         .require_effect("test.isolated", 1)
         .expect_err("a request that did not define it");
-    assert!(unasked.contains("unregistered effect"), "{unasked}");
+    assert!(unasked.message.contains("unregistered effect"), "{unasked}");
     assert_eq!(
         body(&device),
         None,
@@ -3015,7 +3028,7 @@ fn a_terminated_host_whose_output_nobody_reads_exits_at_its_deadline() {
         .spawn()
         .expect("child");
     let mut stdin = child.stdin.take().expect("stdin");
-    let frame = alpha2_host_core::host_frames::frame_bytes(
+    let frame = alpha2_host_protocol::host_frames::frame_bytes(
         br#"{"protocolVersion":2,"requestId":"st","operation":"status"}"#,
         &[],
     )

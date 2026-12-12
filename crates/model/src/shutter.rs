@@ -27,7 +27,7 @@ pub struct Shutter {
     #[serde(default = "Shutter::default_angle")]
     pub angle_degrees: f32,
     /// Where the open interval starts relative to the frame time, 360 being one frame. Within
-    /// [`MAX_SHUTTER_PHASE_DEGREES`] either way; -90 with an angle of 180 centres the interval on
+    /// [`MAX_SHUTTER_PHASE_DEGREES`] either way; -90 with an angle of 180 centers the interval on
     /// the frame time.
     #[serde(default = "Shutter::default_phase")]
     pub phase_degrees: f32,

@@ -16,7 +16,7 @@ then decides whether a well-shaped document is valid.
 | `$schema` | `string \| null` | default `null` |  | The schema the document follows (`https://alpha2.sh/schema/project.v1.json`), for editors and validators. The engine does not read or keep it. |
 | `audio` | [`MasterAudio`](audio.md#masteraudio) | default `{"effects":[],"gain":{"mode":"constant","value":1},"limiter":{"release_ms":50,"threshold":1}}` |  | Master bus applied to the summed track audio. |
 | `compositions` | [`Composition`](effects.md#composition)`[]` | default `[]` | items <= 10000 | Composition graphs that clips show. |
-| `data` | [`DataSet`](data.md#dataset)`[]` | default `[]` | items <= 256 | Values derived from media, which properties and caption tracks can follow. At most 256. |
+| `data` | [`DataSet`](data.md#dataset)`[]` | default `[]` | items <= 1024 | Values derived from media that properties and caption tracks can follow. At most 1024. |
 | `effect_resources` | [`EffectResource`](#effectresource)`[]` | default `[]` | items <= 10000 | Non-media resources referenced by effect invocations. |
 | `id` | [`ProjectId`](#projectid) | required |  | Stable identity of this project. |
 | `name` | `string` | required |  | Human-readable project name. It has no semantic meaning. |
@@ -66,7 +66,7 @@ time.
 | Field | Type | Required | Limits | Text |
 |---|---|---|---|---|
 | `angle_degrees` | `number` | default `180` |  | How long the shutter is open, 360 being one whole frame. Above 0, at most `MAX_SHUTTER_ANGLE_DEGREES` (720). |
-| `phase_degrees` | `number` | default `-90` |  | Where the open interval starts relative to the frame time, 360 being one frame. Within `MAX_SHUTTER_PHASE_DEGREES` (360) either way; -90 with an angle of 180 centres the interval on the frame time. |
+| `phase_degrees` | `number` | default `-90` |  | Where the open interval starts relative to the frame time, 360 being one frame. Within `MAX_SHUTTER_PHASE_DEGREES` (360) either way; -90 with an angle of 180 centers the interval on the frame time. |
 | `samples` | `integer` | default `16` | format uint32 | Most samples averaged: a power of two from `MIN_SHUTTER_SAMPLES` (2) to `MAX_SHUTTER_SAMPLES` (64). Slow motion uses fewer. |
 
 ## HdrSources
@@ -92,6 +92,7 @@ A host-resolved media resource.
 | `id` | [`SourceId`](#sourceid) | required |  | Stable source identity. |
 | `kind` | [`MediaKind`](#mediakind) | required |  | Media payload domain. |
 | `locator` | `string` | default `""` |  | Opaque URI or host locator; the engine does not open it. Required except for `MediaKind::Generated`, `MediaKind::Composition` and `MediaKind::Adjustment` sources, which have none. |
+| `made_by` | [`SourceMadeBy`](#sourcemadeby)` \| null` | optional |  | Which processor made this derived media source, when a processor produced it. Non-host-supplied sources have none. |
 | `provider` | [`ProviderSource`](#providersource)` \| null` | optional |  | The extension provider and settings that supply this source's media when the host's own decoders do not read it. |
 
 ## SourceId
@@ -238,6 +239,21 @@ One page of a PDF document. The source's kind is `image`.
 |---|---|---|---|---|
 | `background` | [`Rgba`](animation.md#rgba) | default `{"alpha":1,"blue":1,"green":1,"red":1}` |  | Painted under the page, which is itself transparent. White paper when absent. |
 | `page` | `integer` | default `1` | format uint32 | The page shown, counted from `1`, at most `MAX_PDF_PAGES` (10000). The first when absent. |
+
+## SourceMadeBy
+
+Which processor made a derived media source. Recorded for hosts; the engine never reads it.
+
+| Field | Type | Required | Limits | Text |
+|---|---|---|---|---|
+| `input_fingerprint` | [`MediaFingerprint`](#mediafingerprint)` \| null` | optional |  | What the host found at the input source when this derived media was made. |
+| `output` | `string \| null` | optional |  | The descriptor output name that produced this file (for example `audio` or `matte`), 1 to `MAX_DATA_ID_BYTES` (64) bytes. |
+| `params` | `Record<string, unknown>` | default `{}` |  | The parameters it ran with. |
+| `plugin` | [`MadeByPlugin`](data.md#madebyplugin)` \| null` | optional |  | The plugin that ran, when the processor was one. |
+| `processor` | `string` | required |  | The processor's reverse-DNS id, 1 to `MAX_DATA_LABEL_BYTES` (256) bytes. |
+| `range` | [`TimeRange`](timeline.md#timerange)` \| null` | optional |  | The input clock range that was processed, in media ticks. |
+| `source_id` | [`SourceId`](#sourceid)` \| null` | optional |  | The source that was processed, when derived from a project source; provenance only, not enforced as a live reference. |
+| `version` | `integer` | required | format uint32 | The processor's output-contract version, at least 1. |
 
 ## LoopMode
 

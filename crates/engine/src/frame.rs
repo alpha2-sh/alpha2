@@ -862,21 +862,38 @@ fn keyed_source<'t>(
 
 /// A prepared text placed on the graph's picture by `visual`, as one layer.
 ///
-/// Without shadows the layer is the keyed texture itself. With shadows it is a new picture:
-/// background boxes, then shadows (last listed lowest), then glyphs. Shadows are cast by the
-/// placed glyphs, so offset and blur are in picture pixels.
+/// Without shadows or bleeding boxes the layer is the keyed texture itself. Otherwise it is a
+/// new picture: bleeding boxes, background boxes, then shadows (last listed lowest), then glyphs. Shadows are cast by the
+/// placed glyphs, so offset and blur are in picture pixels; with caster planes each plane casts
+/// its own list, the first plane's lowest.
 pub(crate) fn text_layer<'t>(
     graph: &mut RenderGraph<'t>,
     texture: TextTexture<'t>,
     visual: LayerTransform,
 ) -> Result<GraphLayer, RenderError> {
     let glyphs = keyed_source(graph, texture.texture, texture.cache_key);
-    if texture.shadows.is_empty() {
-        return Ok(GraphLayer {
+    let casters = texture
+        .casters
+        .iter()
+        .filter(|caster| !caster.shadows.is_empty())
+        .collect::<Vec<_>>();
+    let bleed = texture.bleed.map(|bleed| {
+        let scene = bleed.scene(visual, [texture.width, texture.height], graph.size());
+        identity_layer(graph.add_vector(Arc::new(scene)))
+    });
+    if texture.shadows.is_empty() && casters.is_empty() {
+        let layer = GraphLayer {
             source: glyphs,
             visual,
             blend_mode: BlendMode::Normal,
-        });
+        };
+        let Some(bleed) = bleed else {
+            return Ok(layer);
+        };
+        let look = graph
+            .add_composite(vec![bleed, layer])
+            .map_err(GraphError::into_render_error)?;
+        return Ok(identity_layer(look));
     }
     let placed = graph
         .add_composite(vec![GraphLayer {
@@ -885,7 +902,8 @@ pub(crate) fn text_layer<'t>(
             blend_mode: BlendMode::Normal,
         }])
         .map_err(GraphError::into_render_error)?;
-    let mut layers = Vec::with_capacity(texture.shadows.len() + 2);
+    let mut layers = Vec::with_capacity(texture.shadows.len() + 3);
+    layers.extend(bleed);
     if let Some((background, key)) = texture.background {
         layers.push(GraphLayer {
             source: keyed_source(graph, background, key),
@@ -893,11 +911,29 @@ pub(crate) fn text_layer<'t>(
             blend_mode: BlendMode::Normal,
         });
     }
-    for shadow in texture.shadows.iter().rev() {
-        let cast = graph
-            .add_shadow(placed, shadow.offset, shadow.sigma, shadow.color)
+    if texture.casters.is_empty() {
+        for shadow in texture.shadows.iter().rev() {
+            let cast = graph
+                .add_shadow(placed, shadow.offset, shadow.sigma, shadow.color)
+                .map_err(GraphError::into_render_error)?;
+            layers.push(identity_layer(cast));
+        }
+    }
+    for caster in casters {
+        let plane = keyed_source(graph, caster.texture, caster.cache_key);
+        let plane = graph
+            .add_composite(vec![GraphLayer {
+                source: plane,
+                visual,
+                blend_mode: BlendMode::Normal,
+            }])
             .map_err(GraphError::into_render_error)?;
-        layers.push(identity_layer(cast));
+        for shadow in caster.shadows.iter().rev() {
+            let cast = graph
+                .add_shadow(plane, shadow.offset, shadow.sigma, shadow.color)
+                .map_err(GraphError::into_render_error)?;
+            layers.push(identity_layer(cast));
+        }
     }
     layers.push(identity_layer(placed));
     let look = graph
@@ -1051,25 +1087,24 @@ fn attach_texts<'t>(
             let Some(composition) = composition else {
                 continue;
             };
-            for (step, slot) in composition.plan().steps.iter().zip(media.iter_mut()) {
+            let plan = composition.plan();
+            for ((index, step), slot) in plan.steps.iter().enumerate().zip(media.iter_mut()) {
+                let Some(time) = step
+                    .op
+                    .clock()
+                    .map(|clock| clock.source_time(plan.step_time(index, composition.time())))
+                else {
+                    continue;
+                };
                 match &step.op {
                     StepOp::Generator {
                         generator: Generator::Layout { .. },
-                        start,
                         plan,
+                        ..
                     } => {
-                        let time = MediaTime(
-                            step.time(composition.time())
-                                .ticks()
-                                .saturating_add(start.ticks()),
-                        );
                         *slot = laid_out(plan.as_deref(), time).map(StepFrame::Layout);
                     }
-                    StepOp::Generator {
-                        generator, start, ..
-                    } => {
-                        let time =
-                            crate::text::generator_time(step.time(composition.time()), *start);
+                    StepOp::Generator { generator, .. } => {
                         *slot = lookup(generator, time).map(StepFrame::Text);
                     }
                     _ => {}
@@ -1637,7 +1672,7 @@ fn clip_picture<'a>(
             .layout
             .as_ref()
             .ok_or(RenderError::MissingText)?
-            .add_to(graph),
+            .add_to(graph, &[]),
         (Some(Generator::Shapes { .. }), _) => {
             let plan = clip
                 .plan
@@ -1672,7 +1707,9 @@ fn shifted_clip_picture<'a>(
     }
     match (clip.generator, frame) {
         (Some(Generator::Text { .. }), Some(StepFrame::Text(text))) => text.add_to(graph),
-        (Some(Generator::Layout { .. }), Some(StepFrame::Layout(layout))) => layout.add_to(graph),
+        (Some(Generator::Layout { .. }), Some(StepFrame::Layout(layout))) => {
+            layout.add_to(graph, &[])
+        }
         (Some(Generator::Text { .. } | Generator::Layout { .. }), _) => {
             Err(RenderError::MissingText)
         }
@@ -1761,7 +1798,7 @@ fn plan_node<'a>(
     let mut picture = None;
     let mut outside_the_clip = None;
     for (index, step) in plan.steps.iter().enumerate() {
-        let at = step.time(time);
+        let at = plan.step_time(index, time);
         let step_runtime = EffectRuntime {
             time: at,
             ..runtime
@@ -1809,9 +1846,16 @@ fn plan_node<'a>(
             },
             StepOp::Generator {
                 generator: Generator::Layout { .. },
+                inputs,
                 ..
             } => match media.get(index).and_then(Option::as_ref) {
-                Some(StepFrame::Layout(layout)) => layout.add_to(graph)?,
+                Some(StepFrame::Layout(layout)) => {
+                    let inputs = inputs
+                        .iter()
+                        .map(|(name, step)| Ok((name.clone(), step_input(&built, *step)?)))
+                        .collect::<Result<Vec<_>, RenderError>>()?;
+                    layout.add_to(graph, &inputs)?
+                }
                 _ => return Err(RenderError::MissingText),
             },
             StepOp::Transform {
@@ -1876,22 +1920,27 @@ fn step_node<'a>(
         } => return Err(RenderError::InvalidGraph),
         StepOp::Generator {
             generator: Generator::Shapes { .. },
-            start,
             plan,
+            ..
         } => {
             let plan = plan
                 .as_deref()
                 .and_then(GeneratorPlan::shapes)
                 .ok_or(RenderError::InvalidGraph)?;
-            let at = MediaTime(time.ticks().saturating_add(start.ticks()));
+            let at = op
+                .clock()
+                .ok_or(RenderError::InvalidGraph)?
+                .source_time(time);
             shapes_node(graph, plan, at)
         }
         StepOp::Generator {
             generator: Generator::Effect { effect },
-            start,
             ..
         } => {
-            let at = MediaTime(time.ticks().saturating_add(start.ticks()));
+            let at = op
+                .clock()
+                .ok_or(RenderError::InvalidGraph)?
+                .source_time(time);
             generator_effect_node(renderer, graph, effect, at, context, runtime)?
         }
         StepOp::Generator {
@@ -2446,7 +2495,7 @@ const fn param_value(value: EffectValue) -> ParamValue {
     }
 }
 
-const fn blend_mode(mode: ClipBlendMode) -> BlendMode {
+pub(crate) const fn blend_mode(mode: ClipBlendMode) -> BlendMode {
     match mode {
         ClipBlendMode::Normal => BlendMode::Normal,
         ClipBlendMode::Multiply => BlendMode::Multiply,

@@ -1,15 +1,7 @@
-//! `alpha2.transcribe`: the words spoken in audio and their times, from a whisper.cpp model the
-//! caller supplies in the `model` slot, run on the GPU on Apple silicon and on the CPU elsewhere;
-//! native only.
+//! `alpha2.transcribe`: native speech-to-text extractor plugin backed by `whisper.cpp`.
 //!
-//! whisper.cpp transcribes 30 s windows of the 16 kHz mono audio, overlapping by 5 s, each in the
-//! `audio` call that completes it (the last in `end`). A word runs from the previous word's last
-//! spoken token to its own, as DTW-aligned token timestamps place them, less unvoiced frames at
-//! either end. Windows are joined at a word both heard near the middle of their overlap, else at
-//! that middle. A forward pass emits words as joins settle them; other passes, in `end`.
-//!
-//! Params: `language`, `auto` (the default; the first language detected holds) or ISO 639-1;
-//! `device`, `auto` (the default; the GPU where the build has one) or `cpu`.
+//! Consumes 16 kHz mono audio in overlapping 30 s windows using the caller-supplied `model`
+//! resource slot. Params: `language` (`auto` or ISO 639-1), `device` (`auto` or `cpu`).
 
 mod model;
 mod seam;
@@ -81,9 +73,10 @@ fn known_params(context: &Context) -> Result<(), Error> {
 }
 
 fn gpu_allowed(context: &Context) -> Result<bool, Error> {
+    let host_allows = context.gpu.is_none_or(|gpu| gpu.allowed);
     match context.params.get("device") {
-        None => Ok(true),
-        Some(value) if value.as_str() == Some(AUTO) => Ok(true),
+        None => Ok(host_allows),
+        Some(value) if value.as_str() == Some(AUTO) => Ok(host_allows),
         Some(value) if value.as_str() == Some(DEVICE_CPU) => Ok(false),
         Some(value) => Err(Error(format!(
             "params.device must be auto or cpu, not {value}"
@@ -631,5 +624,67 @@ mod tests {
         assert_eq!(truncated(&text).len(), MAX_DATA_LABEL_BYTES);
         let text = format!("a{}", "\u{e9}".repeat(200));
         assert_eq!(truncated(&text).len(), MAX_DATA_LABEL_BYTES - 1);
+    }
+
+    #[test]
+    fn gpu_allowed_honors_host_gpu_policy_under_auto() {
+        use alpha2_plugin_sdk::{AdapterClass, GpuBackend, GpuHints, GpuPreference};
+        use serde_json::json;
+
+        let make_ctx = |params: serde_json::Value, gpu: Option<GpuHints>| -> Context {
+            let mut ctx: Context = serde_json::from_value(json!({
+                "range": { "start": 0, "end": 120_000 },
+                "passes": [{ "start": 0, "direction": "forward" }],
+                "from": "source",
+                "params": params,
+            }))
+            .expect("valid context");
+            ctx.gpu = gpu;
+            ctx
+        };
+
+        let allowed = GpuHints {
+            allowed: true,
+            preference: GpuPreference::Auto,
+            adapter_class: AdapterClass::AppleUnified,
+            backend: GpuBackend::Metal,
+        };
+        let denied = GpuHints {
+            allowed: false,
+            preference: GpuPreference::Cpu,
+            adapter_class: AdapterClass::AppleUnified,
+            backend: GpuBackend::Metal,
+        };
+
+        assert_eq!(gpu_allowed(&make_ctx(json!({}), None)), Ok(true));
+        assert_eq!(
+            gpu_allowed(&make_ctx(json!({ "device": "auto" }), None)),
+            Ok(true)
+        );
+        assert_eq!(
+            gpu_allowed(&make_ctx(json!({ "device": "cpu" }), None)),
+            Ok(false)
+        );
+
+        assert_eq!(gpu_allowed(&make_ctx(json!({}), Some(allowed))), Ok(true));
+        assert_eq!(
+            gpu_allowed(&make_ctx(json!({ "device": "auto" }), Some(allowed))),
+            Ok(true)
+        );
+        assert_eq!(
+            gpu_allowed(&make_ctx(json!({ "device": "cpu" }), Some(allowed))),
+            Ok(false)
+        );
+
+        assert_eq!(gpu_allowed(&make_ctx(json!({}), Some(denied))), Ok(false));
+        assert_eq!(
+            gpu_allowed(&make_ctx(json!({ "device": "auto" }), Some(denied))),
+            Ok(false)
+        );
+        assert_eq!(
+            gpu_allowed(&make_ctx(json!({ "device": "cpu" }), Some(denied))),
+            Ok(false)
+        );
+        assert!(gpu_allowed(&make_ctx(json!({ "device": "gpu" }), Some(allowed))).is_err());
     }
 }

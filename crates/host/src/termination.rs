@@ -1,14 +1,4 @@
-//! Stopping a running request, by a `cancel` line or a request to terminate the process.
-//!
-//! A cancel stops the export at its next wait; the normal abort path removes the partial output,
-//! the request is answered `CANCELLED`, and the host serves the next. A cancel for a request not
-//! yet read or started is kept until that request arrives.
-//!
-//! `SIGTERM`, `SIGINT`, `SIGHUP`, a console control event, or the exit of the process that started
-//! `serve` cancels the running export the same way, and the process then exits with the signal's
-//! status. Ending in place would run no destructors: the partial output would stay on disk,
-//! decoder surfaces and encoder sessions would leak, and the caller would get no answer. A second
-//! signal of the same kind, or `SIGKILL`, still ends the process immediately.
+//! Request cancellation and graceful process termination on signals or parent exit.
 
 use std::collections::VecDeque;
 use std::io::Write;
@@ -405,18 +395,20 @@ pub(crate) fn export_cancel() -> ExportCancel {
 
 /// Once the request was cancelled or a termination asked for, the failure is reported as the
 /// cancel, whatever the export stopped at.
-pub(crate) fn cancelled_by_request_or_termination(message: String) -> String {
+pub(crate) fn cancelled_by_request_or_termination(
+    error: crate::error::HostPipelineError,
+) -> crate::error::HostPipelineError {
     let request = current_request();
     let state = TERMINATIONS.lock();
     let stop = stop_of(&state, request);
     if let Some(Stop::Retiring(reason)) = stop {
-        return crate::protocol::cancelled(retiring_message(reason));
+        return crate::error::HostPipelineError::cancelled(retiring_message(reason));
     }
-    if crate::protocol::is_cancelled(&message) {
-        return message;
+    if error.is_cancelled() {
+        return error;
     }
     if let Some(termination) = state.requested {
-        return crate::protocol::cancelled(format!(
+        return crate::error::HostPipelineError::cancelled(format!(
             "native export was cancelled: the host was asked to terminate ({})",
             termination.name()
         ));
@@ -428,11 +420,11 @@ pub(crate) fn cancelled_by_request_or_termination(message: String) -> String {
                 .iter()
                 .find(|active| active.sequence == request)
                 .map_or("", |active| active.id.as_str());
-            crate::protocol::cancelled(format!(
+            crate::error::HostPipelineError::cancelled(format!(
                 "native export was cancelled: the client cancelled request {id}"
             ))
         }
-        _ => message,
+        _ => error,
     }
 }
 

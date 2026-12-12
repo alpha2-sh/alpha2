@@ -121,7 +121,7 @@ MAX_DATA_SCALAR = 1000000000
 MAX_DATA_SCALE = 1000
 """Mirrors `alpha2_model::MAX_DATA_SCALE`."""
 
-MAX_DATA_SETS = 256
+MAX_DATA_SETS = 1024
 """Mirrors `alpha2_model::MAX_DATA_SETS`."""
 
 MAX_DATA_VALUES = 4000000
@@ -190,6 +190,9 @@ MAX_FRAME_INLINED_NODES = 65536
 MAX_GAIN = 16
 """Mirrors `alpha2_model::MAX_GAIN`."""
 
+MAX_GENERATOR_INPUTS = 8
+"""Mirrors `alpha2_model::MAX_GENERATOR_INPUTS`."""
+
 MAX_GRADIENT_STOPS = 16
 """Mirrors `alpha2_model::MAX_GRADIENT_STOPS`."""
 
@@ -232,7 +235,7 @@ MAX_LAYOUT_FONT_SIZE = 1
 MAX_LAYOUT_FRACTION = 1024
 """Mirrors `alpha2_model::MAX_LAYOUT_FRACTION`."""
 
-MAX_LAYOUT_ISOLATED = 16
+MAX_LAYOUT_ISOLATED = 64
 """Mirrors `alpha2_model::MAX_LAYOUT_ISOLATED`."""
 
 MAX_LAYOUT_NODES = 256
@@ -244,7 +247,7 @@ MAX_LAYOUT_PERCENT = 100000
 MAX_LAYOUT_PX = 16777216
 """Mirrors `alpha2_model::MAX_LAYOUT_PX`."""
 
-MAX_LAYOUT_TEXTS = 64
+MAX_LAYOUT_TEXTS = 256
 """Mirrors `alpha2_model::MAX_LAYOUT_TEXTS`."""
 
 MAX_LETTER_SPACING = 1
@@ -273,6 +276,9 @@ MAX_MERGE_LAYERS = 32
 
 MAX_MOTION_PATH_VERTICES = 256
 """Mirrors `alpha2_model::MAX_MOTION_PATH_VERTICES`."""
+
+MAX_NTH_STEP = 4096
+"""Mirrors `alpha2_model::MAX_NTH_STEP`."""
 
 MAX_PATH_SUBPATHS = 256
 """Mirrors `alpha2_model::MAX_PATH_SUBPATHS`."""
@@ -331,6 +337,9 @@ MAX_SHUTTER_PHASE_DEGREES = 360
 MAX_SHUTTER_SAMPLES = 64
 """Mirrors `alpha2_model::MAX_SHUTTER_SAMPLES`."""
 
+MAX_SPEAKER_LABEL_BYTES = 256
+"""Mirrors `alpha2_model::MAX_SPEAKER_LABEL_BYTES`."""
+
 MAX_SUPPLIED_FILES = 1024
 """Mirrors `alpha2_model::MAX_SUPPLIED_FILES`."""
 
@@ -340,11 +349,17 @@ MAX_SUPPLIED_NAME_BYTES = 512
 MAX_SVG_DOCUMENT_BYTES = 33554432
 """Mirrors `alpha2_model::MAX_SVG_DOCUMENT_BYTES`."""
 
-MAX_TEXT_ANIMATORS = 8
+MAX_TEXT_ANIMATORS = 16
 """Mirrors `alpha2_model::MAX_TEXT_ANIMATORS`."""
 
 MAX_TEXT_BORDER_WIDTH = 0.5
 """Mirrors `alpha2_model::MAX_TEXT_BORDER_WIDTH`."""
+
+MAX_TEXT_BOX_MIN_SIZE = 32
+"""Mirrors `alpha2_model::MAX_TEXT_BOX_MIN_SIZE`."""
+
+MAX_TEXT_BOX_OFFSET = 2
+"""Mirrors `alpha2_model::MAX_TEXT_BOX_OFFSET`."""
 
 MAX_TEXT_CONTENT_BYTES = 4096
 """Mirrors `alpha2_model::MAX_TEXT_CONTENT_BYTES`."""
@@ -370,6 +385,9 @@ MAX_TEXT_POSITION = 1024
 MAX_TEXT_RUNS = 512
 """Mirrors `alpha2_model::MAX_TEXT_RUNS`."""
 
+MAX_TEXT_RUN_SHADOW_LISTS = 4
+"""Mirrors `alpha2_model::MAX_TEXT_RUN_SHADOW_LISTS`."""
+
 MAX_TEXT_SHADOWS = 4
 """Mirrors `alpha2_model::MAX_TEXT_SHADOWS`."""
 
@@ -390,6 +408,9 @@ MAX_TRACKS = 256
 
 MAX_TRANSITIONS_PER_TRACK = 4096
 """Mirrors `alpha2_model::MAX_TRANSITIONS_PER_TRACK`."""
+
+MAX_WIGGLES_PER_SECOND = 100
+"""Mirrors `alpha2_model::MAX_WIGGLES_PER_SECOND`."""
 
 MIN_ASPECT_RATIO = 0.0001
 """Mirrors `alpha2_model::MIN_ASPECT_RATIO`."""
@@ -467,6 +488,9 @@ COLOR_RANGE_VALUES: tuple[ColorRange, ...] = ("limited", "full")
 DATA_INTERPOLATION_VALUES: tuple[DataInterpolation, ...] = ("hold", "linear")
 """Every `DataInterpolation`, in the model's order."""
 
+DATA_MEASURE_VALUES: tuple[DataMeasure, ...] = ("position", "extent")
+"""Every `DataMeasure`, in the model's order."""
+
 DATA_SPACE_VALUES: tuple[DataSpace, ...] = ("picture", "canvas")
 """Every `DataSpace`, in the model's order."""
 
@@ -506,6 +530,9 @@ FLEX_WRAP_VALUES: tuple[FlexWrap, ...] = ("nowrap", "wrap")
 FONT_STYLE_VALUES: tuple[FontStyle, ...] = ("normal", "italic", "oblique")
 """Every `FontStyle`, in the model's order."""
 
+FONT_SYNTHESIS_VALUES: tuple[FontSynthesis, ...] = ("none", "auto")
+"""Every `FontSynthesis`, in the model's order."""
+
 FRAME_INTERPOLATION_VALUES: tuple[FrameInterpolation, ...] = ("hold", "mix")
 """Every `FrameInterpolation`, in the model's order."""
 
@@ -523,6 +550,12 @@ HOLD_EXTRAPOLATION_VALUES: tuple[HoldExtrapolation, ...] = ("hold", "repeat", "p
 
 JUSTIFY_CONTENT_VALUES: tuple[JustifyContent, ...] = ("start", "center", "end", "space_between", "space_around", "space_evenly")
 """Every `JustifyContent`, in the model's order."""
+
+LABEL_PLACEMENT_VALUES: tuple[LabelPlacement, ...] = ("inline", "line")
+"""Every `LabelPlacement`, in the model's order."""
+
+LABEL_WHEN_VALUES: tuple[LabelWhen, ...] = ("always", "change")
+"""Every `LabelWhen`, in the model's order."""
 
 LINE_CAP_VALUES: tuple[LineCap, ...] = ("butt", "round", "square")
 """Every `LineCap`, in the model's order."""
@@ -548,6 +581,9 @@ MEDIA_KIND_VALUES: tuple[MediaKind, ...] = ("video", "audio", "image", "generate
 MISSING_FRAMES_VALUES: tuple[MissingFrames, ...] = ("reject", "hold", "blank")
 """Every `MissingFrames`, in the model's order."""
 
+OBJECT_FIT_VALUES: tuple[ObjectFit, ...] = ("fill", "contain", "cover", "none", "scale_down")
+"""Every `ObjectFit`, in the model's order."""
+
 ORIENT_VALUES: tuple[Orient, ...] = ("none", "path")
 """Every `Orient`, in the model's order."""
 
@@ -559,6 +595,9 @@ POLYSTAR_KIND_VALUES: tuple[PolystarKind, ...] = ("star", "polygon")
 
 POSITION_VALUES: tuple[Position, ...] = ("relative", "absolute")
 """Every `Position`, in the model's order."""
+
+RANGE_ORDER_VALUES: tuple[RangeOrder, ...] = ("forward", "reverse", "from_center", "from_edges", "random")
+"""Every `RangeOrder`, in the model's order."""
 
 RANGE_SHAPE_VALUES: tuple[RangeShape, ...] = ("square", "ramp_up", "ramp_down", "triangle", "round", "smooth")
 """Every `RangeShape`, in the model's order."""
@@ -584,8 +623,14 @@ TEXT_ALIGN_VALUES: tuple[TextAlign, ...] = ("start", "center", "end")
 TEXT_BOX_EXTENT_VALUES: tuple[TextBoxExtent, ...] = ("line", "revealed", "block")
 """Every `TextBoxExtent`, in the model's order."""
 
+TEXT_BOX_FOLLOW_VALUES: tuple[TextBoxFollow, ...] = ("layout", "units")
+"""Every `TextBoxFollow`, in the model's order."""
+
 TEXT_UNIT_VALUES: tuple[TextUnit, ...] = ("characters", "characters_excluding_spaces", "words", "lines")
 """Every `TextUnit`, in the model's order."""
+
+TEXT_WAVEFORM_VALUES: tuple[TextWaveform, ...] = ("sine", "triangle", "square", "sawtooth")
+"""Every `TextWaveform`, in the model's order."""
 
 TRACK_KIND_VALUES: tuple[TrackKind, ...] = ("video", "audio", "caption")
 """Every `TrackKind`, in the model's order."""
@@ -661,6 +706,10 @@ class AnimatedData(TypedDict):
     """The channel followed."""
     data: DataSetId
     """The data set, a `points` or `scalars` one."""
+    measure: NotRequired[DataMeasure]
+    """Whether a point is read as a position or as a width and height (points only; an extent
+    takes no `offset`).
+    """
     mode: Literal["data"]
     offset: NotRequired[list[float] | None]
     """`[x, y]` added after the space mapping, in that space's normalized units (points only)."""
@@ -678,6 +727,51 @@ Animated: TypeAlias = "AnimatedConstant[T] | AnimatedKeyframes[T] | AnimatedSpli
 """A value that is constant, controlled by sorted keyframes, split into one animated number per
 component, or following a data set.
 """
+
+
+class AnimatedPathConstant(TypedDict):
+    """A value without animation."""
+
+    mode: Literal["constant"]
+    value: Path
+    """Value used at every timestamp."""
+
+
+class AnimatedPathKeyframes(TypedDict):
+    """Values evaluated from their keyframe sequence."""
+
+    after: NotRequired[ExtrapolationWithoutOffset]
+    """What the value does after the last keyframe."""
+    before: NotRequired[ExtrapolationWithoutOffset]
+    """What the value does before the first keyframe."""
+    keyframes: list[Keyframe[Path]]
+    """Strictly ascending keyframes."""
+    mode: Literal["keyframes"]
+
+
+class AnimatedPathData(TypedDict):
+    """A path that follows channels of a `points` data set at render time, one vertex per channel
+    joined by straight segments: the `data` mode of a mask's path geometry.
+
+    Each vertex reads its channel as a position bound with the same `data`, `via` and `space`
+    would, so it holds through lost samples and follows the reader's time map.
+    """
+
+    channels: list[str]
+    """The vertices' channels in order, distinct."""
+    closed: NotRequired[bool]
+    """Whether a segment joins the last vertex back to the first."""
+    data: DataSetId
+    """The data set, a `points` one."""
+    mode: Literal["data"]
+    space: NotRequired[DataSpace | None]
+    """Where the vertices are read, as for a point."""
+    via: NotRequired[DataVia | None]
+    """The reader whose time map gives source time, as for a point."""
+
+
+AnimatedPath: TypeAlias = "AnimatedPathConstant | AnimatedPathKeyframes | AnimatedPathData"
+"""A path that is constant, controlled by sorted keyframes, or (in a mask) following one `points` channel per vertex."""
 
 
 class AnimatedPointConstant(TypedDict):
@@ -756,6 +850,10 @@ class AnimatedPointData(TypedDict):
     """The channel followed."""
     data: DataSetId
     """The data set, a `points` or `scalars` one."""
+    measure: NotRequired[DataMeasure]
+    """Whether a point is read as a position or as a width and height (points only; an extent
+    takes no `offset`).
+    """
     mode: Literal["data"]
     offset: NotRequired[list[float] | None]
     """`[x, y]` added after the space mapping, in that space's normalized units (points only)."""
@@ -854,7 +952,7 @@ class AudioEffectCompressor(TypedDict):
     detector_filter: NotRequired[DetectorFilter | None]
     """A filter before the detector."""
     knee_db: NotRequired[Animated[float]]
-    """Animated width of the knee centred on the threshold, in decibels from 0 (a hard
+    """Animated width of the knee centered on the threshold, in decibels from 0 (a hard
     knee) to `MAX_KNEE_DB`.
 
     Default: `{"mode":"constant","value":0}`.
@@ -1169,6 +1267,8 @@ class Captions(TypedDict):
     """
     from_words: NotRequired[CaptionsFromWords | None]
     """Cues built at evaluation from a `words` data set, instead of `cues`."""
+    speaker_label: NotRequired[SpeakerLabel | None]
+    """Text drawn before the text of cues that name a speaker, derived cues included."""
     style: NotRequired[TextStyle]
     """The style every cue starts from."""
     styles: NotRequired[dict[str, TextStylePatch]]
@@ -1519,6 +1619,10 @@ class DataInterval(TypedDict):
     """When it starts, in ticks on the anchor's clock."""
 
 
+DataMeasure: TypeAlias = Literal["position", "extent"]
+"""What a bound point is read as."""
+
+
 class DataRemap(TypedDict):
     """A linear map from `input` to `output`, clamped to `output`."""
 
@@ -1675,8 +1779,12 @@ class DataViaVariant1(TypedDict):
 
 
 class DataViaVariant2(TypedDict):
-    """A `media` node of the same composition reading the anchor's source; its start plus the
-    composition time gives source time.
+    """A `media` node of the same composition reading the anchor's source, whose start plus the
+    composition time, or whose time map, gives source time; or the composition's `clip`
+    node, where every timeline clip showing the composition, directly or through groups,
+    shows the anchor's source and gives source time as that node shows it. Where no clip
+    shows the composition (a composition source) a value read through the `clip` node has
+    no samples.
     """
 
     node: NodeId
@@ -1709,7 +1817,7 @@ class DetectorFilter(TypedDict):
     """
 
     frequency_hz: float
-    """Centre or corner frequency in hertz, within `EQ_FREQUENCY_RANGE_HZ`."""
+    """Center or corner frequency in hertz, within `EQ_FREQUENCY_RANGE_HZ`."""
     kind: EqBandKind
     """Filter shape. A peaking or shelving shape has a gain of 0 dB."""
     q: float
@@ -1924,6 +2032,10 @@ class FontSizeFit(TypedDict):
 
 FontStyle: TypeAlias = Literal["normal", "italic", "oblique"]
 """Which faces of a family text prefers, as CSS `font-style`."""
+
+
+FontSynthesis: TypeAlias = Literal["none", "auto"]
+"""Whether text may draw a bold its faces lack, as CSS `font-synthesis-weight`."""
 
 
 FrameInterpolation: TypeAlias = Literal["hold", "mix"]
@@ -2166,6 +2278,14 @@ Keyframed: TypeAlias = "KeyframedConstant[T] | KeyframedKeyframes[T]"
 """A value that is constant or controlled by sorted keyframes."""
 
 
+LabelPlacement: TypeAlias = Literal["inline", "line"]
+"""Where a `SpeakerLabel` goes."""
+
+
+LabelWhen: TypeAlias = Literal["always", "change"]
+"""Which cues a `SpeakerLabel` labels; a cue without a speaker never is."""
+
+
 class LayoutBorder(TypedDict):
     """A border inside the border box, as wide on every side."""
 
@@ -2173,6 +2293,20 @@ class LayoutBorder(TypedDict):
     """What covers the border. Positions are normalized to the border box."""
     width: Keyframed[LayoutSize]
     """Width. At least 0."""
+
+
+class LayoutClipPath(TypedDict):
+    """A box's clip path: a mask outline in the box's padding box, so x is a fraction of its width,
+    y of its height, and a corner radius of its shorter side.
+    """
+
+    fill_rule: NotRequired[FillRule]
+    """Which regions of the outline are inside it.
+
+    Default: `"nonzero"`.
+    """
+    shape: ShapeGeometry
+    """The outline, as a shape mask's, keyed in picture time."""
 
 
 class LayoutFontSizeFit(TypedDict):
@@ -2184,6 +2318,28 @@ class LayoutFontSizeFit(TypedDict):
     """Largest font size, with the same limits. `None` is `font_size`, so the text only shrinks."""
     min: LayoutSize
     """Smallest font size, positive and at most `MAX_LAYOUT_FONT_SIZE` of the shorter side."""
+
+
+class LayoutImage(TypedDict):
+    """A box's picture: an input of the generator node the layout belongs to, sized and placed in
+    the box's content box as CSS `object-fit` and `object-position` place a replaced element's
+    content, and cut off at the content box.
+
+    The picture's natural size is its media source's displayed size in project pixels when the
+    input is a `media` node of a video or image source whose fingerprint records it, and the
+    canvas otherwise. A box with an auto width or height takes it from the natural size, through
+    the natural aspect ratio when the other side is known.
+    """
+
+    fit: NotRequired[ObjectFit | None]
+    """How the picture is sized in the content box. Default `fill`."""
+    input: str
+    """The name of the input of the generator node that is shown: a key of its `inputs`."""
+    position: NotRequired[Animated[Vec2] | None]
+    """Where the sized picture lies in the content box, as CSS `object-position` in fractions:
+    the point at this fraction of the picture lies on the point at this fraction of the
+    content box. Keyed in picture time. Default `{ "x": 0.5, "y": 0.5 }`, centered.
+    """
 
 
 class LayoutInset(TypedDict):
@@ -2209,9 +2365,13 @@ class LayoutNode(TypedDict):
     """One box of a layout tree.
 
     A box lays its children out by flexbox (the default) or grid. It is a container with
-    children, a leaf with text or shape content, and empty otherwise (a spacer or decoration).
+    children, a leaf with text, shape or image content, and empty otherwise (a spacer or
+    decoration).
     Each box draws background, then border, then content. Boxes draw in document order;
     reversed directions and grid placement move them but do not change paint order.
+    A layout tree holds at most `MAX_LAYOUT_NODES` nodes, `MAX_LAYOUT_DEPTH` deep, with at most
+    `MAX_LAYOUT_TEXTS` text nodes and `MAX_LAYOUT_ISOLATED` isolated nodes (opacity, transform,
+    blend mode, clip path, or hidden overflow).
     """
 
     align_content: NotRequired[AlignContent | None]
@@ -2230,6 +2390,10 @@ class LayoutNode(TypedDict):
     """What covers the border box, rounded by `border_radius`. Positions are normalized to the
     border box.
     """
+    blend_mode: NotRequired[ClipBlendMode | None]
+    """How the box and everything in it blend with what is drawn before it inside its nearest
+    box drawn as one group (the whole picture at the root), as CSS `mix-blend-mode`.
+    """
     border: NotRequired[LayoutBorder | None]
     """A border inside the border box."""
     border_radius: NotRequired[Keyframed[LayoutSize] | None]
@@ -2238,14 +2402,20 @@ class LayoutNode(TypedDict):
     """
     children: NotRequired[list[LayoutNode]]
     """Boxes laid out in this one, in document (and paint) order. Not with `text` or `shape`."""
+    clip_path: NotRequired[LayoutClipPath | None]
+    """The outline outside which the box and everything in it are not drawn, as CSS
+    `clip-path: <shape> padding-box`; it moves with the box's translate, scale and rotation.
+    """
     column_gap: NotRequired[Keyframed[LayoutSize] | None]
     """Space between columns, in place of `gap`. At least 0."""
     display: NotRequired[Display | None]
     """How the box lays its children out. Default `flex`. Like every container field, not on a
     box with text or shape content.
     """
-    fill: NotRequired[Paint | None]
-    """What paints the text's glyphs, as a text style's `fill`. Inherited; the root's is white."""
+    fill: NotRequired[Styled[Paint] | None]
+    """What paints the text's glyphs, as a text style's `fill`, bare or keyframed. Inherited; the
+    root's is white.
+    """
     flex_basis: NotRequired[Keyframed[LayoutLength] | None]
     """The main size before growing and shrinking. `None` is auto."""
     flex_direction: NotRequired[FlexDirection | None]
@@ -2273,6 +2443,10 @@ class LayoutNode(TypedDict):
     box, as a text style's `font_size_fit`. The box is laid out at `font_size` first, and
     the fit never changes its size. Not inherited.
     """
+    font_synthesis_weight: NotRequired[FontSynthesis | None]
+    """Whether a bold the faces lack is drawn, as a text style's `font_synthesis_weight`.
+    Inherited; the root's is `none`.
+    """
     font_weight: NotRequired[int | None]
     """The weight in `[1, 1000]` used to match the family's faces, as a text style's
     `font_weight`. Not animated. Inherited; the root's is 400.
@@ -2299,6 +2473,10 @@ class LayoutNode(TypedDict):
     """A grid's explicit rows. Default none."""
     height: NotRequired[Keyframed[LayoutLength] | None]
     """Border-box height. `None` is auto."""
+    image: NotRequired[LayoutImage | None]
+    """A picture drawn in the box's content box, as CSS draws a replaced element such as an
+    `<img>`. Not with `children`, `text` or `shape`, and no container field.
+    """
     inset: NotRequired[LayoutInset | None]
     """Where an `absolute` box lies in its parent's padding box."""
     justify_content: NotRequired[JustifyContent | None]
@@ -2343,7 +2521,7 @@ class LayoutNode(TypedDict):
     position: NotRequired[Position | None]
     """Whether the box is in its parent's flow. Default `relative`."""
     rotation_degrees: NotRequired[Animated[float] | None]
-    """Clockwise rotation of the box and everything in it about its border-box centre, in
+    """Clockwise rotation of the box and everything in it about its border-box center, in
     degrees, after layout.
     """
     row_gap: NotRequired[Keyframed[LayoutSize] | None]
@@ -2351,7 +2529,7 @@ class LayoutNode(TypedDict):
     least 0.
     """
     scale: NotRequired[Animated[Vec2] | None]
-    """Per-axis scale of the box and everything in it about its border-box centre, after layout."""
+    """Per-axis scale of the box and everything in it about its border-box center, after layout."""
     shadows: NotRequired[list[TextShadow] | None]
     """Shadows of the glyphs and strokes, as a text style's `shadows`. Inherited as a whole list
     (as CSS `text-shadow`); the root has none.
@@ -2381,10 +2559,11 @@ class LayoutNode(TypedDict):
     inherited.
     """
     text_animators: NotRequired[list[TextAnimator]]
-    """Per-character motion of the box's own text, Range selectors only (layout text has no
-    runs). At most `MAX_TEXT_ANIMATORS`, keyed in picture time. Not inherited. They
-    never change layout, except that one whose advance follows its scale makes the text wrap,
-    and measure as wide, with room for its largest scale.
+    """Per-character motion of the box's own text, with any selector but `timing` and `class`
+    (a layout text's runs have no times or classes). At most `MAX_TEXT_ANIMATORS`,
+    keyed in picture time. Not inherited. They never change layout, except that one whose
+    advance follows its scale makes the text wrap, and measure as wide, with room for its
+    largest scale.
     """
     translate: NotRequired[Keyframed[LayoutOffset] | None]
     """Offset of the box and everything in it after layout: the object, or one or two lengths as
@@ -2477,7 +2656,7 @@ class MadeBy(TypedDict):
 
 
 class MadeByPlugin(TypedDict):
-    """The plugin build that made a data set."""
+    """The plugin build that made a data set or derived media source."""
 
     artifact_sha256: str
     """SHA-256 of the artifact that ran, as 64 lowercase hexadecimal digits."""
@@ -2608,6 +2787,10 @@ class MediaSource(TypedDict):
 
     Default: `""`.
     """
+    made_by: NotRequired[SourceMadeBy | None]
+    """Which processor made this derived media source, when a processor produced it.
+    Non-host-supplied sources have none.
+    """
     provider: NotRequired[ProviderSource | None]
     """The extension provider and settings that supply this source's media when the host's own
     decoders do not read it.
@@ -2656,8 +2839,8 @@ class NodeOpClip(TypedDict):
 
 
 class NodeOpMedia(TypedDict):
-    """Another visual source, read at `start` plus the composition time. Adds no sound to the
-    mix.
+    """Another visual source, read at `start` plus the composition time, or at the source time
+    its `time_map` names. Adds no sound to the mix.
     """
 
     frame_interpolation: NotRequired[FrameInterpolation]
@@ -2665,9 +2848,13 @@ class NodeOpMedia(TypedDict):
     source_id: SourceId
     """The source; a video, image, or generated source."""
     start: NotRequired[MediaTime]
-    """Source time shown at composition time zero. Non-negative.
+    """Source time shown at composition time zero. Non-negative; zero with a `time_map`.
 
     Default: `0`.
+    """
+    time_map: NotRequired[NodeTimeMap | None]
+    """Source time keyed over composition time, in place of `start`; for a composition
+    source, the time its composition is drawn at.
     """
     type: Literal["media"]
 
@@ -2677,6 +2864,11 @@ class NodeOpGenerator(TypedDict):
 
     generator: Generator
     """What is drawn."""
+    inputs: NotRequired[dict[str, NodeId | None]]
+    """The images a layout generator's image boxes show, by the names the boxes give; at
+    most `MAX_GENERATOR_INPUTS`. Only the names an image box shows are drawn, so the
+    others may be left unconnected.
+    """
     type: Literal["generator"]
 
 
@@ -2855,6 +3047,26 @@ Animated settings are keyed in composition time (see `ClipComposition`).
 """
 
 
+class NodeTimeMap(TypedDict):
+    """Source time keyed over composition time: a media node's time remap.
+
+    Linear keys give a speed, a hold key a freeze, a `repeat` end a loop, and falling source
+    times reverse play. The node shows the curve's value rounded down to a tick and held at
+    zero or later; a value bound to data read through the node follows the curve too.
+    """
+
+    after: NotRequired[Extrapolation]
+    """What the curve does from the last keyframe on."""
+    before: NotRequired[Extrapolation]
+    """What the curve does before the first keyframe."""
+    keyframes: list[TimeKeyframe]
+    """1 to `MAX_KEYFRAMES` keyframes, strictly ascending in time."""
+
+
+ObjectFit: TypeAlias = Literal["fill", "contain", "cover", "none", "scale_down"]
+"""How a box's picture is sized in its content box, as CSS `object-fit`."""
+
+
 Orient: TypeAlias = Literal["none", "path"]
 """How a transform turns with its position."""
 
@@ -2894,7 +3106,7 @@ class PaintRadialGradient(TypedDict):
     center: Vec2
     """Where offset 0 lies."""
     radius: float
-    """The distance of offset 1 from the centre, as a fraction of the picture's shorter side.
+    """The distance of offset 1 from the center, as a fraction of the picture's shorter side.
     Positive.
     """
     spread: NotRequired[Spread]
@@ -2927,7 +3139,7 @@ Paint: TypeAlias = "PaintSolid | PaintLinearGradient | PaintRadialGradient | Pai
 
 Gradients interpolate premultiplied stops in linear light, so a gradient between two colors
 passes through their physical mix and a stop fading to transparent does not darken its
-neighbour. A bare color is read as a solid paint; paints are written back tagged.
+neighbor. A bare color is read as a solid paint; paints are written back tagged.
 """
 
 
@@ -3136,6 +3348,12 @@ it here so every host opens the source the same way. The engine does not read it
 """
 
 
+RangeOrder: TypeAlias = Literal["forward", "reverse", "from_center", "from_edges", "random"]
+"""The order a Range selector counts units in: each unit takes a rank, and the range runs over
+ranks, so units of one rank are selected alike.
+"""
+
+
 RangeShape: TypeAlias = Literal["square", "ramp_up", "ramp_down", "triangle", "round", "smooth"]
 """How selection rises and falls across a Range selector's range."""
 
@@ -3195,7 +3413,7 @@ class ShapeGeometryRectangle(TypedDict):
     """A rectangle, optionally with rounded corners."""
 
     center: AnimatedPoint
-    """Centre."""
+    """Center."""
     corner_radius: NotRequired[Animated[float]]
     """Corner radius, as a fraction of the shorter side. Non-negative; capped at half the
     rectangle.
@@ -3203,7 +3421,7 @@ class ShapeGeometryRectangle(TypedDict):
     Default: `{"mode":"constant","value":0}`.
     """
     rotation_degrees: NotRequired[Animated[float]]
-    """Clockwise rotation about the centre, in degrees.
+    """Clockwise rotation about the center, in degrees.
 
     Default: `{"mode":"constant","value":0}`.
     """
@@ -3218,9 +3436,9 @@ class ShapeGeometryEllipse(TypedDict):
     """An ellipse."""
 
     center: AnimatedPoint
-    """Centre."""
+    """Center."""
     rotation_degrees: NotRequired[Animated[float]]
-    """Clockwise rotation about the centre, in degrees.
+    """Clockwise rotation about the center, in degrees.
 
     Default: `{"mode":"constant","value":0}`.
     """
@@ -3235,9 +3453,9 @@ class ShapeGeometryPolystar(TypedDict):
     """A regular polygon or star."""
 
     center: AnimatedPoint
-    """Centre."""
+    """Center."""
     inner_radius: NotRequired[Animated[float]]
-    """A star's distance of its inner corners from the centre. Non-negative.
+    """A star's distance of its inner corners from the center. Non-negative.
 
     Default: `{"mode":"constant","value":0}`.
     """
@@ -3249,7 +3467,7 @@ class ShapeGeometryPolystar(TypedDict):
     kind: PolystarKind
     """A polygon or a star."""
     outer_radius: Animated[float]
-    """Distance of the points from the centre, as a fraction of the shorter side. Non-negative."""
+    """Distance of the points from the center, as a fraction of the shorter side. Non-negative."""
     outer_roundness: NotRequired[Animated[float]]
     """How round the outer corners are, in `0..=1`: 0 sharp, 1 a smooth curve through them.
 
@@ -3261,7 +3479,7 @@ class ShapeGeometryPolystar(TypedDict):
     count changes one whole point at a time.
     """
     rotation_degrees: NotRequired[Animated[float]]
-    """Clockwise rotation about the centre, in degrees.
+    """Clockwise rotation about the center, in degrees.
 
     Default: `{"mode":"constant","value":0}`.
     """
@@ -3271,7 +3489,7 @@ class ShapeGeometryPolystar(TypedDict):
 class ShapeGeometryPath(TypedDict):
     """A Bezier path."""
 
-    path: Keyframed[Path]
+    path: AnimatedPath
     """The path."""
     type: Literal["path"]
 
@@ -3296,7 +3514,7 @@ class ShapeItemRectangle(TypedDict):
     """A rectangle, optionally with rounded corners."""
 
     center: AnimatedPoint
-    """Centre."""
+    """Center."""
     corner_radius: NotRequired[Animated[float]]
     """Corner radius, as a fraction of the shorter side. Non-negative; capped at half the
     rectangle.
@@ -3304,7 +3522,7 @@ class ShapeItemRectangle(TypedDict):
     Default: `{"mode":"constant","value":0}`.
     """
     rotation_degrees: NotRequired[Animated[float]]
-    """Clockwise rotation about the centre, in degrees.
+    """Clockwise rotation about the center, in degrees.
 
     Default: `{"mode":"constant","value":0}`.
     """
@@ -3319,9 +3537,9 @@ class ShapeItemEllipse(TypedDict):
     """An ellipse."""
 
     center: AnimatedPoint
-    """Centre."""
+    """Center."""
     rotation_degrees: NotRequired[Animated[float]]
-    """Clockwise rotation about the centre, in degrees.
+    """Clockwise rotation about the center, in degrees.
 
     Default: `{"mode":"constant","value":0}`.
     """
@@ -3336,9 +3554,9 @@ class ShapeItemPolystar(TypedDict):
     """A regular polygon or star."""
 
     center: AnimatedPoint
-    """Centre."""
+    """Center."""
     inner_radius: NotRequired[Animated[float]]
-    """A star's distance of its inner corners from the centre. Non-negative.
+    """A star's distance of its inner corners from the center. Non-negative.
 
     Default: `{"mode":"constant","value":0}`.
     """
@@ -3350,7 +3568,7 @@ class ShapeItemPolystar(TypedDict):
     kind: PolystarKind
     """A polygon or a star."""
     outer_radius: Animated[float]
-    """Distance of the points from the centre, as a fraction of the shorter side. Non-negative."""
+    """Distance of the points from the center, as a fraction of the shorter side. Non-negative."""
     outer_roundness: NotRequired[Animated[float]]
     """How round the outer corners are, in `0..=1`: 0 sharp, 1 a smooth curve through them.
 
@@ -3362,7 +3580,7 @@ class ShapeItemPolystar(TypedDict):
     count changes one whole point at a time.
     """
     rotation_degrees: NotRequired[Animated[float]]
-    """Clockwise rotation about the centre, in degrees.
+    """Clockwise rotation about the center, in degrees.
 
     Default: `{"mode":"constant","value":0}`.
     """
@@ -3372,7 +3590,7 @@ class ShapeItemPolystar(TypedDict):
 class ShapeItemPath(TypedDict):
     """A Bezier path."""
 
-    path: Keyframed[Path]
+    path: AnimatedPath
     """The path."""
     type: Literal["path"]
 
@@ -3545,7 +3763,7 @@ class Shutter(TypedDict):
     """
     phase_degrees: NotRequired[float]
     """Where the open interval starts relative to the frame time, 360 being one frame. Within
-    `MAX_SHUTTER_PHASE_DEGREES` either way; -90 with an angle of 180 centres the interval on
+    `MAX_SHUTTER_PHASE_DEGREES` either way; -90 with an angle of 180 centers the interval on
     the frame time.
 
     Default: `-90`.
@@ -3560,6 +3778,53 @@ class Shutter(TypedDict):
 
 SourceId: TypeAlias = str
 """A stable media-source identifier."""
+
+
+class SourceMadeBy(TypedDict):
+    """Which processor made a derived media source. Recorded for hosts; the engine never reads it."""
+
+    input_fingerprint: NotRequired[MediaFingerprint | None]
+    """What the host found at the input source when this derived media was made."""
+    output: NotRequired[str | None]
+    """The descriptor output name that produced this file (for example `audio` or `matte`),
+    1 to `MAX_DATA_ID_BYTES` bytes.
+    """
+    params: NotRequired[dict[str, Never]]
+    """The parameters it ran with.
+
+    Default: `{}`.
+    """
+    plugin: NotRequired[MadeByPlugin | None]
+    """The plugin that ran, when the processor was one."""
+    processor: str
+    """The processor's reverse-DNS id, 1 to `MAX_DATA_LABEL_BYTES` bytes."""
+    range: NotRequired[TimeRange | None]
+    """The input clock range that was processed, in media ticks."""
+    source_id: NotRequired[SourceId | None]
+    """The source that was processed, when derived from a project source; provenance only, not
+    enforced as a live reference.
+    """
+    version: int
+    """The processor's output-contract version, at least 1."""
+
+
+class SpeakerLabel(TypedDict):
+    """Text the engine puts before a cue's text naming its speaker, as CSS `::before` content
+    with `attr()`. It is a run of its own with no class and no time, so no selector counts it,
+    the highlight and timed runs pass it by, and it draws in the cue's style changed by `style`.
+    """
+
+    placement: NotRequired[LabelPlacement]
+    """Where the label goes. Default `inline`."""
+    style: NotRequired[TextRunStyle]
+    """Changes to the cue's style for the label's characters, as a run's `style`."""
+    text: NotRequired[str]
+    """The label, each `{speaker}` replaced by the cue's speaker: 1 to
+    `MAX_SPEAKER_LABEL_BYTES` bytes on one line. Default `"{speaker}: "`; an `inline` label
+    is spaced from the text by its own characters.
+    """
+    when: NotRequired[LabelWhen]
+    """Which cues are labeled. Default `always`."""
 
 
 Spread: TypeAlias = Literal["pad", "repeat", "reflect"]
@@ -3577,6 +3842,10 @@ class StreamTopology(TypedDict):
     """The primary audio stream, if there is one."""
     video: NotRequired[VideoStreamShape | None]
     """The primary video stream, if there is one."""
+
+
+Styled: TypeAlias = "T | Keyframed[T]"
+"""A text style value: the bare value, or an object with `mode` that is constant or controlled by sorted keyframes. A constant is written bare."""
 
 
 class Subpath(TypedDict):
@@ -3617,7 +3886,9 @@ class TextAnimator(TypedDict):
     Default: `{}`.
     """
     selector: TextSelector
-    """Gives each character its selection, in `[0, 1]`."""
+    """Gives each character its selection, in `[0, 1]` unless a Range selector's easing or a
+    Wave or Wiggly selector's range leaves it.
+    """
 
 
 class TextAnimatorProperties(TypedDict):
@@ -3642,13 +3913,18 @@ class TextAnimatorProperties(TypedDict):
     `progress` of itself.
     """
     rotation_degrees: NotRequired[Animated[float] | None]
-    """Turns the character about its centre, clockwise degrees."""
+    """Turns the character about its center, clockwise degrees."""
     scale: NotRequired[Animated[Vec2] | None]
-    """Scales the character about its centre; 1 is none. Each axis in `[0, 10]`. The scales of
+    """Scales the character about its center; 1 is none. Each axis in `[0, 10]`. The scales of
     several animators multiply, and the product is at most 10 on each axis.
     """
     stroke: NotRequired[Keyframed[Rgba] | None]
     """The color every stroke of a fully selected character takes."""
+    stroke_width: NotRequired[Animated[float] | None]
+    """How far the strokes of a fully selected character reach together, in font sizes, as After
+    Effects' Stroke Width: the outermost stroke's extent, each stroke scaled in proportion; in
+    `[0, 0.5]`. A character without strokes is unchanged.
+    """
     tracking: NotRequired[Animated[float] | None]
     """Space added after the character, in font sizes, in `[-0.5, 1]`, as letter spacing adds
     it. Lines are not re-broken.
@@ -3658,41 +3934,92 @@ class TextAnimatorProperties(TypedDict):
 class TextBackground(TypedDict):
     """A box behind each line of text, as CSS draws an inline box's background with
     `box-decoration-break: clone`: each line's box has its own padding, radius and border.
+
+    Its color, padding, radius and border values are bare or keyframed (`Styled`).
     """
 
+    bleed: NotRequired[TextBoxBleed]
+    """Edges of every box that run on to the edge of the text's frame: the canvas for a caption,
+    the generator's picture for a text generator. With a gradient paint this is a shade behind
+    the text. Only with `extent` `line` or `block`. Default none.
+    """
     border: NotRequired[TextBoxBorder | None]
     """A line inside the box's edge, as a CSS border. `None` draws none."""
-    color: Rgba
-    """Box color."""
+    color: Rgba | Styled[Paint]
+    """Box paint: a color, or a gradient whose positions are in each box's unit square, as a
+    layout box's background. A solid paint is written as its color.
+    """
     extent: NotRequired[TextBoxExtent]
     """Which part of each line the box spans."""
-    padding: NotRequired[TextInsets]
+    follow: NotRequired[TextBoxFollow]
+    """What the boxes move with. Default `layout`."""
+    min_size: NotRequired[Vec2]
+    """The smallest box, as fractions of the font size, width and height each in `[0, 32]`, as
+    CSS `min-width` and `min-height`: a smaller padded box grows evenly about its center.
+    Default none.
+    """
+    offset: NotRequired[Styled[Vec2]]
+    """How far every box is moved from its text, as fractions of the font size, each axis in
+    `[-2, 2]`; the glyphs stay. Default none.
+    """
+    padding: NotRequired[Styled[TextInsets]]
     """Space between the text and the box edge, as fractions of the font size, each side in
-    `[0, 2]`.
+    `[0, 2]`. Keyframes interpolate each side.
 
     Default: `0`.
     """
-    radius: NotRequired[float]
+    radius: NotRequired[Styled[float]]
     """Every corner's radius, as a fraction of the font size, in `[0, 2]`; each box's radius is
     capped at half its shorter side, as CSS `border-radius`. Default 0.
+    """
+
+
+class TextBoxBleed(TypedDict):
+    """Which edges of a text box run on to the edge of the text's frame (`TextBackground::bleed`).
+    A bleeding edge takes no radius and no border: they lie past the frame.
+    """
+
+    bottom: NotRequired[bool]
+    """The bottom edge.
+
+    Default: `false`.
+    """
+    left: NotRequired[bool]
+    """The left edge.
+
+    Default: `false`.
+    """
+    right: NotRequired[bool]
+    """The right edge.
+
+    Default: `false`.
+    """
+    top: NotRequired[bool]
+    """The top edge.
+
+    Default: `false`.
     """
 
 
 class TextBoxBorder(TypedDict):
     """The border of a text box, drawn inside the box's edge."""
 
-    color: Rgba
-    """Line color."""
+    color: Styled[Rgba]
+    """Line color, bare or keyframed."""
     dash: NotRequired[TextDash | None]
-    """Dashes along the border's centre line; `None` draws it solid."""
-    width: float
-    """Width as a fraction of the font size, in `(0, 0.5]`."""
+    """Dashes along the border's center line; `None` draws it solid."""
+    width: Styled[float]
+    """Width as a fraction of the font size, in `(0, 0.5]`, bare or keyframed."""
 
 
 TextBoxExtent: TypeAlias = Literal["line", "revealed", "block"]
 """Which part of each line a text's background box spans, where tracking and pushing place its
 characters.
 """
+
+
+TextBoxFollow: TypeAlias = Literal["layout", "units"]
+"""What a text's boxes move with (`TextBackground::follow`)."""
 
 
 TextContent: TypeAlias = "str | list[TextRun]"
@@ -3724,8 +4051,8 @@ class TextHighlight(TypedDict):
 
     border: NotRequired[TextBoxBorder | None]
     """A line inside the box's edge, as a background's `border`."""
-    color: Rgba
-    """Box color."""
+    color: Rgba | Paint
+    """Box paint, as a background's `color`. A solid paint is written as its color."""
     easing: NotRequired[Easing]
     """The slide's timing curve."""
     gap: NotRequired[HighlightGap]
@@ -3802,13 +4129,20 @@ class TextRunStyle(TypedDict):
     line breaks; fill, strokes, background and decorations only paint.
     """
 
+    background: NotRequired[TextBackground | None]
+    """A box behind the run on each line over its advances and em box, padded, moved, rounded,
+    bordered and painted as a text style's `background`, lengths in fractions of the run's
+    size, as CSS paints an inline box's background, padding and border. Its `extent` is
+    `line`, it does not bleed and it follows the layout; not with `background_color`. It
+    moves nothing: padding paints over neighbors.
+    """
     background_color: NotRequired[Rgba | None]
     """A box behind the run on each line, its advances wide and its em box tall, as CSS
     `background-color` paints an inline box.
     """
-    fill: NotRequired[Paint | None]
+    fill: NotRequired[Styled[Paint] | None]
     """What paints the run's glyphs; gradient positions are in the text's layout box, as the
-    text's fill.
+    text's fill. Bare or keyframed, as the text's fill.
     """
     font_family: NotRequired[str | None]
     """The family, as a text style's `font_family`; `null` draws from the fallback order alone."""
@@ -3819,12 +4153,21 @@ class TextRunStyle(TypedDict):
     """
     font_style: NotRequired[FontStyle | None]
     """The face style, as a text style's `font_style`."""
+    font_synthesis_weight: NotRequired[FontSynthesis | None]
+    """As a text style's `font_synthesis_weight`."""
     font_weight: NotRequired[int | None]
     """The weight in `[1, 1000]`, as a text style's `font_weight`."""
     letter_spacing: NotRequired[float | None]
     """Space after each character, as a fraction of the run's size, in `[-0.5, 1]`."""
     line_through: NotRequired[bool | None]
     """See `TextStyle::line_through`."""
+    shadows: NotRequired[list[TextShadow] | None]
+    """Shadows of the run's glyphs in place of the text's, as CSS `text-shadow` set on an
+    inline box, lengths in fractions of the run's size; empty casts none. At most
+    `MAX_TEXT_SHADOWS`; a text's runs set at most
+    `MAX_TEXT_RUN_SHADOW_LISTS` distinct lists, a list counted once per distinct
+    `font_scale`. Every shadow lies beneath every glyph.
+    """
     strokes: NotRequired[list[TextStroke] | None]
     """The run's bands, as a text style's `strokes`, widths in fractions of the run's size."""
     underline: NotRequired[bool | None]
@@ -3844,6 +4187,12 @@ class TextSelectorRange(TypedDict):
 
     Default: `"characters"`.
     """
+    easing: NotRequired[Easing]
+    """Eases each unit's selection, as `shape` gives it, before `amount` scales it, as After
+    Effects' Ease High and Ease Low do. An output past `[0, 1]` carries offset, scale,
+    rotation and tracking past their values; opacity, colors and reveal stop at theirs.
+    Default linear.
+    """
     end: NotRequired[Animated[float]]
     """Where it ends, in the same range. Default 100.
 
@@ -3854,6 +4203,10 @@ class TextSelectorRange(TypedDict):
 
     Default: `{"mode":"constant","value":0}`.
     """
+    order: NotRequired[RangeOrder]
+    """The order the range counts units in. Default forward."""
+    seed: NotRequired[int]
+    """Seeds the permutation of the `random` order. Default 0."""
     shape: NotRequired[RangeShape]
     """How selection rises and falls across the range.
 
@@ -3902,22 +4255,137 @@ TextSelectorClass = TypedDict(
 TextSelectorClass.__doc__ = "Characters of runs that carry a class."
 
 
-TextSelector: TypeAlias = "TextSelectorRange | TextSelectorTiming | TextSelectorClass"
+class TextSelectorNth(TypedDict):
+    """Every `step`th unit from `offset`, as CSS `:nth-child(an+b)` with units counted from 0."""
+
+    amount: NotRequired[Animated[float]]
+    """The selection of each selected unit, in `[0, 1]`. Default 1.
+
+    Default: `{"mode":"constant","value":1}`.
+    """
+    based_on: NotRequired[TextUnit]
+    """What it counts: characters (the default), non-space characters, words, or lines.
+
+    Default: `"characters"`.
+    """
+    offset: NotRequired[int]
+    """The index of the first selected unit, below `step`. Default 0.
+
+    Default: `0`.
+    """
+    step: int
+    """Units from one selected unit to the next, in `[1, 4096]`."""
+    type: Literal["nth"]
+
+
+class TextSelectorWave(TypedDict):
+    """A periodic selection over the unit index, running from `min` to `max` and back once each
+    `wavelength` units. `min` and `max` in `[-1, 1]`: a negative selection moves, turns and
+    tracks a unit the other way and shrinks a scale toward 0, while opacity, colors and reveal
+    take it as 0.
+    """
+
+    based_on: NotRequired[TextUnit]
+    """What it counts: characters (the default), non-space characters, words, or lines.
+
+    Default: `"characters"`.
+    """
+    max: NotRequired[Animated[float]]
+    """The selection at its crest, in `[-1, 1]`. Default 1.
+
+    Default: `{"mode":"constant","value":1}`.
+    """
+    min: NotRequired[Animated[float]]
+    """The selection at the wave's trough, in `[-1, 1]`. Default 0.
+
+    Default: `{"mode":"constant","value":0}`.
+    """
+    phase: NotRequired[Animated[float]]
+    """How far the wave has moved toward later units, in cycles. Keyed with linear
+    extrapolation it travels. Default 0.
+
+    Default: `{"mode":"constant","value":0}`.
+    """
+    type: Literal["wave"]
+    waveform: NotRequired[TextWaveform]
+    """The wave's form over one cycle. Default sine.
+
+    Default: `"sine"`.
+    """
+    wavelength: float
+    """Units a cycle, above 0 and at most `MAX_RANGE_INDEX`."""
+
+
+class TextSelectorWiggly(TypedDict):
+    """Each unit's selection wanders between `min_amount` and `max_amount` over time, as After
+    Effects' Wiggly selector: smooth value noise over the unit index and time, drawn from
+    `seed`. A negative selection acts as a Wave selector's does.
+    """
+
+    based_on: NotRequired[TextUnit]
+    """What it counts: characters (the default), non-space characters, words, or lines.
+
+    Default: `"characters"`.
+    """
+    correlation: NotRequired[float]
+    """How alike neighboring units move, in `[0, 1]`: 1 moves every unit together and 0
+    gives each its own sequence. Default 0.5.
+
+    Default: `0.5`.
+    """
+    max_amount: NotRequired[Animated[float]]
+    """The largest selection, in `[-1, 1]`. Default 1.
+
+    Default: `{"mode":"constant","value":1}`.
+    """
+    min_amount: NotRequired[Animated[float]]
+    """The least selection, in `[-1, 1]`. Default -1.
+
+    Default: `{"mode":"constant","value":-1}`.
+    """
+    seed: NotRequired[int]
+    """Draws a different noise. Default 0.
+
+    Default: `0`.
+    """
+    spatial_phase: NotRequired[Animated[float]]
+    """Moves the units across the noise, in units of uncorrelated distance. Default 0.
+
+    Default: `{"mode":"constant","value":0}`.
+    """
+    temporal_phase: NotRequired[Animated[float]]
+    """Moves every unit along its sequence, in wiggles. Default 0.
+
+    Default: `{"mode":"constant","value":0}`.
+    """
+    type: Literal["wiggly"]
+    wiggles_per_second: NotRequired[float]
+    """How many new random values a second each unit moves through, in `[0, 100]`; 0 holds
+    them. Default 2.
+
+    Default: `2`.
+    """
+
+
+TextSelector: TypeAlias = "TextSelectorRange | TextSelectorTiming | TextSelectorClass | TextSelectorNth | TextSelectorWave | TextSelectorWiggly"
 """How an animator selects characters."""
 
 
 class TextShadow(TypedDict):
-    """A shadow of a text's glyphs and strokes, behind them."""
+    """A shadow of a text's glyphs and strokes, behind them.
 
-    blur: NotRequired[float]
+    Each value is bare or keyframed (`Styled`).
+    """
+
+    blur: NotRequired[Styled[float]]
     """Blur radius in font sizes, as CSS `text-shadow` takes it (the Gaussian's standard
     deviation is half of it). In `[0, 1]` (`MAX_TEXT_SHADOW_BLUR`).
 
     Default: `0`.
     """
-    color: Rgba
+    color: Styled[Rgba]
     """Shadow color."""
-    offset: NotRequired[Vec2]
+    offset: NotRequired[Styled[Vec2]]
     """Offset in font sizes, +x right, +y down; each component in `[-1, 1]`
     (`MAX_TEXT_SHADOW_OFFSET`).
 
@@ -3926,13 +4394,16 @@ class TextShadow(TypedDict):
 
 
 class TextStroke(TypedDict):
-    """A band around the glyphs and the strokes listed before it, drawn behind them."""
+    """A band around the glyphs and the strokes listed before it, drawn behind them.
 
-    color: Rgba
+    Each value is bare or keyframed (`Styled`).
+    """
+
+    color: Styled[Rgba]
     """Band color."""
-    width: float
+    width: Styled[float]
     """Band width as a fraction of the font size, positive; a text's strokes sum to at most
-    `MAX_TEXT_STROKE_EXTENT`.
+    `MAX_TEXT_STROKE_EXTENT`, each keyed width counted at its largest.
     """
 
 
@@ -3955,7 +4426,7 @@ class TextStyle(TypedDict):
     """
     anchor: NotRequired[Vec2]
     """The point of the text, background included, placed at `position`; `(0.5, 1)` is its
-    bottom centre. Each coordinate within `MAX_TEXT_POSITION`.
+    bottom center. Each coordinate within `MAX_TEXT_POSITION`.
 
     Default: `{"x":0.5,"y":1}`.
     """
@@ -3964,7 +4435,7 @@ class TextStyle(TypedDict):
     animator_pivot: NotRequired[Vec2]
     """Where in each group's box (the union of its characters' advances by their em boxes) the
     pivot lies, fractions from its left and top in `[0, 1]`, as CSS `transform-origin`
-    percentages: `(0.5, 0.5)`, the default, is its centre, `(0.5, 0.8)` its baseline's centre
+    percentages: `(0.5, 0.5)`, the default, is its center, `(0.5, 0.8)` its baseline's center
     on one line. Not animated.
     """
     animators: NotRequired[list[TextAnimator]]
@@ -3978,10 +4449,11 @@ class TextStyle(TypedDict):
 
     Default: `null`.
     """
-    fill: NotRequired[Paint]
+    fill: NotRequired[Styled[Paint]]
     """What paints the glyphs; a color reads as a solid paint. Gradient positions are in the
     text's layout box, `(0, 0)` top-left to `(1, 1)` bottom-right, and a radial radius is a
-    fraction of the box's shorter side. Default solid white.
+    fraction of the box's shorter side. Default solid white. Keyframes interpolate as an
+    animated paint does.
 
     Default: `{"color":{"alpha":1,"blue":1,"green":1,"red":1},"type":"solid"}`.
     """
@@ -4007,10 +4479,14 @@ class TextStyle(TypedDict):
     neither italic nor oblique is sheared by 14 degrees when one is asked; bitmap glyphs stay
     upright. Default `normal`.
     """
+    font_synthesis_weight: NotRequired[FontSynthesis]
+    """Whether a bold the faces lack is drawn, as CSS `font-synthesis-weight`. Default `none`
+    (CSS defaults to `auto`).
+    """
     font_weight: NotRequired[int]
     """The weight in `[1, 1000]` used to match a family's faces, as CSS Fonts 4 matches
-    `font-weight`. Variable faces draw at it, clamped to their `wght` axis; no face is
-    synthetically emboldened.
+    `font-weight`. Variable faces draw at it, clamped to their `wght` axis; a face is
+    synthetically emboldened only under `font_synthesis_weight`.
 
     Default: `400`.
     """
@@ -4027,7 +4503,7 @@ class TextStyle(TypedDict):
     """Where lines are cut and what ends a cut line, as CSS `line-clamp`. `None` cuts nothing."""
     line_height: NotRequired[float]
     """Baseline-to-baseline distance in font sizes, in `[0.5, 3]`. Each line's em box (0.8 font
-    sizes above the baseline, 0.2 below) is centred in a taller line.
+    sizes above the baseline, 0.2 below) is centered in a taller line.
 
     Default: `1.2`.
     """
@@ -4080,7 +4556,7 @@ class TextStylePatch(TypedDict):
     """See `TextStyle::animators`."""
     background: NotRequired[TextBackground | None]
     """The box behind each line; `null` removes the base's."""
-    fill: NotRequired[Paint | None]
+    fill: NotRequired[Styled[Paint] | None]
     """See `TextStyle::fill`."""
     font_family: NotRequired[str | None]
     """The family; `null` draws from the fallback order alone."""
@@ -4090,6 +4566,8 @@ class TextStylePatch(TypedDict):
     """See `TextStyle::font_size_fit`; `null` removes the base's."""
     font_style: NotRequired[FontStyle | None]
     """See `TextStyle::font_style`."""
+    font_synthesis_weight: NotRequired[FontSynthesis | None]
+    """See `TextStyle::font_synthesis_weight`."""
     font_weight: NotRequired[int | None]
     """See `TextStyle::font_weight`."""
     highlight: NotRequired[TextHighlight | None]
@@ -4120,6 +4598,10 @@ TextUnit: TypeAlias = Literal["characters", "characters_excluding_spaces", "word
 """The units a Range selector counts."""
 
 
+TextWaveform: TypeAlias = Literal["sine", "triangle", "square", "sawtooth"]
+"""The form of a Wave selector over one cycle, which starts at the trough."""
+
+
 class TimeKeyframe(TypedDict):
     """One keyframe of a `TimeMap::Curve`."""
 
@@ -4128,9 +4610,11 @@ class TimeKeyframe(TypedDict):
     `arrive` are in ticks of source time.
     """
     source_time: MediaTime
-    """Source time shown at `time`; from the start of the clip's source range to its end."""
+    """Source time shown at `time`: on a clip from the start of its source range to its end, on
+    a media node zero or later.
+    """
     time: MediaTime
-    """Timeline time of this value."""
+    """Time of this value: timeline time on a clip, composition time on a media node."""
 
 
 class TimeMapForward(TypedDict):
@@ -4388,7 +4872,7 @@ class VideoStreamShape(TypedDict):
 class VisualProperties(TypedDict):
     """Resolution-independent visual presentation controls for a clip.
 
-    Omitted fields default to the source centred on the canvas, unscaled, unrotated and opaque.
+    Omitted fields default to the source centered on the canvas, unscaled, unrotated and opaque.
     """
 
     anchor: NotRequired[Vec2]

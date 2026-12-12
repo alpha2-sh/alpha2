@@ -8,6 +8,7 @@
 //! documented only with the `wgpu-interop` feature and follow `wgpu`'s major version.
 
 mod audio;
+mod bleed;
 #[cfg(test)]
 mod builtin_effects_tests;
 mod capabilities;
@@ -26,6 +27,7 @@ mod passthrough;
 mod playback;
 mod player;
 mod policy;
+pub mod process;
 mod project_cache;
 mod quality;
 mod schedule;
@@ -40,6 +42,7 @@ pub use audio::{
     AudioContinuity, AudioNeed, AudioRenderStatus, AudioRenderer, AudioTap, MAX_AUDIO_BLOCK,
     MAX_AUDIO_TAPS, MAX_SETTLING_SECONDS, NodeLevels, TapPoint,
 };
+pub use bleed::TextBleed;
 pub use capabilities::{
     CAPABILITY_SCHEMA, CAPABILITY_VERSION, CapabilityReport, ColorReport, Feature, GpuMemoryReport,
     GpuReport, PlaybackReport, Runtime,
@@ -65,5 +68,6 @@ pub use project_cache::{StalePresentations, stale_presentations, stale_sources};
 pub use quality::QualityProfile;
 pub use snapshot::EngineProject;
 pub use text::{
-    FramesWithText, TextError, TextPixels, TextTexture, TextTextures, TextUpload, layout_key,
+    FramesWithText, TextCaster, TextCasters, TextError, TextPixels, TextTexture, TextTextures,
+    TextUpload, layout_key,
 };

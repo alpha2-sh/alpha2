@@ -2,7 +2,7 @@
 
 //! Host protocol frames through `read_frame` and `split_attachments`, as `serve` reads requests.
 
-use alpha2_host_core::host_frames::{FrameLimits, ReadFrame, read_frame, split_attachments};
+use alpha2_host_protocol::host_frames::{FrameLimits, ReadFrame, read_frame, split_attachments};
 use libfuzzer_sys::fuzz_target;
 
 const LIMITS: FrameLimits = FrameLimits {

@@ -53,6 +53,7 @@ from .client import (
     QUALITY_LEVELS,
     ExportProgress,
     HostClient,
+    ProcessProgress,
     Stem,
     capabilities,
     conform,
@@ -62,7 +63,7 @@ from .client import (
     still,
     stills,
 )
-from .diagnostics import diagnose_project
+from .diagnostics import diagnose_plugin_manifest, diagnose_project
 from .errors import (
     Alpha2AbortError,
     Alpha2ComposeError,
@@ -85,13 +86,17 @@ from .install import (
     install_openh264,
 )
 from .measure import LayoutBounds, NodeBounds, TextBounds, TextMeasurer
-from .protocol import PROTOCOL_VERSION
+from .protocol import PROTOCOL_VERSION, ProgressPhase
 from .results import (
     AdapterCandidate,
     AdapterChoice,
     AudioExportResult,
     ExportedStem,
     ExportResult,
+    ProcessMadeBy,
+    ProcessMadeByPlugin,
+    ProcessOutputResult,
+    ProcessPluginResult,
     PublishReport,
     StillResult,
     VideoEncoderFallback,
@@ -141,6 +146,12 @@ __all__ = [
     "LayoutBounds",
     "NodeBounds",
     "OpenH264InstallResult",
+    "ProcessMadeBy",
+    "ProcessMadeByPlugin",
+    "ProcessOutputResult",
+    "ProcessPluginResult",
+    "ProcessProgress",
+    "ProgressPhase",
     "ProjectBuilder",
     "PublishReport",
     "Stem",
@@ -156,6 +167,7 @@ __all__ = [
     "conform",
     "constant",
     "cubic_bezier",
+    "diagnose_plugin_manifest",
     "diagnose_project",
     "diagnostics",
     "easing_points",

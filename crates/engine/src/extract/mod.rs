@@ -1,15 +1,8 @@
-//! The extractor contract. Code outside the engine is supplied frames or audio and returns
-//! primitives that a project records as data sets.
+//! Extractor contract for producing project data sets from decoded frames or audio ahead of time.
 //!
-//! An extractor runs ahead of time over a range, never while a frame renders. The host drives an
-//! [`ExtractSession`]. It supplies each [`Need`] from its own decoders or renderer, hands each
-//! [`Delivery`] to the extractor, and passes the extractor's [`Emit`]s back for the session to
-//! validate. [`ExtractSession::finish`] returns sorted, validated data sets. Rust extractors
-//! implement [`Extractor`] and run through [`drive`]; other surfaces wrap the same step machine.
-//!
-//! Source frames are delivered display-oriented, contain-fit to at most `size` on the long edge
-//! ([`delivered_size`]), as straight-alpha sRGB `rgba8` or BT.709 `luma8` ([`luma8_from_rgba8`]).
-//! The module uses plain data only; the render path never calls it.
+//! Hosts drive [`ExtractSession`] (or [`drive`] with [`Extractor`]) by supplying each [`Need`]
+//! as contain-fit straight-alpha sRGB `rgba8` or BT.709 `luma8` frames ([`delivered_size`],
+//! [`luma8_from_rgba8`]) and validating each [`Emit`] into sorted data sets.
 //!
 //! # A minimal extractor
 //!
@@ -90,24 +83,17 @@
 //!
 //! # Limits
 //!
-//! - Outputs per descriptor: [`MAX_EXTRACTOR_OUTPUTS`]; passes per request:
-//!   [`MAX_EXTRACTOR_PASSES`].
-//! - A delivered frame's long edge when the descriptor names none: [`DEFAULT_MAX_SIZE`].
-//! - Frames per audio block: [`BLOCK_FRAMES_RANGE`], [`DEFAULT_BLOCK_FRAMES`] when unnamed.
-//! - Project-rate samples a timeline audio read mixes at once: [`TIMELINE_MIX_BLOCK`].
-//! - Plugin manifest size: [`MAX_MANIFEST_BYTES`]; artifacts and resources per manifest:
-//!   [`MAX_PLUGIN_ARTIFACTS`], [`MAX_PLUGIN_RESOURCES`]; file lengths:
+//! - Descriptor/session: [`MAX_EXTRACTOR_OUTPUTS`], [`MAX_EXTRACTOR_PASSES`], [`DEFAULT_MAX_SIZE`].
+//! - Audio blocks: [`BLOCK_FRAMES_RANGE`], [`DEFAULT_BLOCK_FRAMES`], [`TIMELINE_MIX_BLOCK`].
+//! - Plugin manifests: [`MAX_MANIFEST_BYTES`], [`MAX_PLUGIN_ARTIFACTS`], [`MAX_PLUGIN_RESOURCES`],
 //!   [`MAX_PLUGIN_ARTIFACT_BYTES`], [`MAX_PLUGIN_RESOURCE_BYTES`],
 //!   [`MAX_PLUGIN_RESOURCES_TOTAL_BYTES`].
-//! - Data sets per project: [`alpha2_model::MAX_DATA_SETS`]; channels per output:
-//!   [`alpha2_model::MAX_DATA_CHANNELS`].
-//! - Values, words and intervals per data set: [`alpha2_model::MAX_DATA_VALUES`],
-//!   [`alpha2_model::MAX_DATA_WORDS`], [`alpha2_model::MAX_DATA_INTERVALS`].
-//! - Data set ids, and labels, texts, speakers and channel names:
-//!   [`alpha2_model::MAX_DATA_ID_BYTES`], [`alpha2_model::MAX_DATA_LABEL_BYTES`].
-//! - Emitted values: [`alpha2_model::MAX_DATA_COORDINATE`] for points and similarity
-//!   translation, [`alpha2_model::MAX_DATA_SCALAR`] for scalars and interval scores, and for
-//!   similarity [`alpha2_model::MAX_DATA_ROTATION_DEGREES`] and [`alpha2_model::MAX_DATA_SCALE`].
+//! - Data sets: [`alpha2_model::MAX_DATA_SETS`], [`alpha2_model::MAX_DATA_CHANNELS`],
+//!   [`alpha2_model::MAX_DATA_VALUES`], [`alpha2_model::MAX_DATA_WORDS`],
+//!   [`alpha2_model::MAX_DATA_INTERVALS`], [`alpha2_model::MAX_DATA_ID_BYTES`],
+//!   [`alpha2_model::MAX_DATA_LABEL_BYTES`].
+//! - Emitted values: [`alpha2_model::MAX_DATA_COORDINATE`], [`alpha2_model::MAX_DATA_SCALAR`],
+//!   [`alpha2_model::MAX_DATA_ROTATION_DEGREES`], [`alpha2_model::MAX_DATA_SCALE`].
 
 mod descriptor;
 mod diagnose;
@@ -123,10 +109,10 @@ mod timeline_audio;
 mod wire;
 
 pub use descriptor::{
-    AudioChannels, AudioFormat, BLOCK_FRAMES_RANGE, DEFAULT_BLOCK_FRAMES, DEFAULT_MAX_SIZE,
-    Descriptor, Direction, ExtractRequest, InputFrom, InputSpec, MAX_EXTRACTOR_OUTPUTS,
-    MAX_EXTRACTOR_PASSES, MAX_OUTPUT_DESCRIPTION_CHARS, MAX_OUTPUT_LABEL_CHARS, OutputSpec, Pass,
-    RequestInput, Suggest, VideoFormat,
+    AudioChannels, AudioFormat, BLOCK_FRAMES_RANGE, BackendRecommendation, DEFAULT_BLOCK_FRAMES,
+    DEFAULT_MAX_SIZE, DataOutputSpec, Descriptor, Direction, ExtractRequest, InputFrom, InputSpec,
+    MAX_EXTRACTOR_OUTPUTS, MAX_EXTRACTOR_PASSES, MAX_OUTPUT_DESCRIPTION_CHARS,
+    MAX_OUTPUT_LABEL_CHARS, MaskFormat, OutputSpec, Pass, RequestInput, Suggest, VideoFormat,
 };
 pub use diagnose::{
     MANIFEST_CODES, MANIFEST_REFUSED, MANIFEST_TOO_LARGE, MANIFEST_UNSUPPORTED_ABI,
@@ -140,10 +126,11 @@ pub use manifest::{
     ArtifactKind, MAX_ABOUT_AUTHOR_CHARS, MAX_ABOUT_HOMEPAGE_CHARS, MAX_ABOUT_LICENSE_CHARS,
     MAX_ABOUT_NAME_CHARS, MAX_ABOUT_SUMMARY_CHARS, MAX_MANIFEST_BYTES, MAX_PLUGIN_ARTIFACT_BYTES,
     MAX_PLUGIN_ARTIFACTS, MAX_PLUGIN_RESOURCE_BYTES, MAX_PLUGIN_RESOURCES,
-    MAX_PLUGIN_RESOURCES_TOTAL_BYTES, MAX_PLUGIN_SLOTS, MAX_SLOT_ACCEPT, MAX_SLOT_ACCEPT_BYTES,
-    MAX_SLOT_NAME_BYTES, ManifestError, PLUGIN_MANIFEST_SCHEMA_ID, PinnedResource, PluginAbout,
+    MAX_PLUGIN_RESOURCES_TOTAL_BYTES, MAX_PLUGIN_SLOTS, MAX_RESOURCE_WHEN_KEYS,
+    MAX_RESOURCE_WHEN_VALUES, MAX_SLOT_ACCEPT, MAX_SLOT_ACCEPT_BYTES, MAX_SLOT_NAME_BYTES,
+    ManifestError, PLUGIN_MANIFEST_SCHEMA_ID, ParamScalar, PinnedResource, PluginAbout,
     PluginArtifact, PluginKind, PluginManifest, PluginResource, Reference, ResourceSource,
-    SlotShape, SuppliedSlot, WASM_TARGET, is_slot_name, reference,
+    SlotShape, SuppliedSlot, WASM_TARGET, is_slot_name, reference, resolve_lazy_resources,
 };
 #[cfg(feature = "schema")]
 pub use manifest::{plugin_manifest_json_schema, plugin_manifest_shape_json};
@@ -152,8 +139,10 @@ pub use pixels::{
     present_for_extraction_into,
 };
 pub use session::{
-    AudioInput, Delivery, Emit, ExtractSession, FrameFrom, Need, PassProgress, RequestError,
-    RunContext, SessionError, Stage, Step, SuppliedAudio, SuppliedFrame, VideoInput,
+    AdapterClass, AudioInput, Delivery, Emit, ExtractSession, FrameFrom, GpuBackend, GpuHints,
+    GpuPreference, Need, PassProgress, RequestError, RunContext, SessionError, Stage, Step,
+    SuppliedAudio, SuppliedFrame, VideoInput,
 };
+pub(crate) use session::{InputStepper, samples_ceil, validate_descriptor};
 pub use timeline_audio::{TIMELINE_MIX_BLOCK, TimelineAudioRead};
 pub use wire::{client_context_json, emit_from_json, progress_json};

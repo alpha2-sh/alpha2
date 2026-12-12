@@ -1,10 +1,5 @@
 #!/usr/bin/env bash
-# Runs fuzz targets in parallel with nightly cargo-fuzz, each for SECONDS (default 1800); all
-# targets by default. Seeds come from test files at run time and tests/corpus/hostile/<target>/*;
-# ALPHA2_FUZZ_SEEDS=<dir> adds <dir>/<target>/*. ALPHA2_FUZZ_TIMEOUT (s) and ALPHA2_FUZZ_RSS_MB
-# limits count as findings. ALPHA2_FUZZ_TOOLCHAIN replaces the pinned nightly.
-#
-#   scripts/fuzz.sh [SECONDS] [TARGET...]
+# Usage: scripts/fuzz.sh [SECONDS] [TARGET...]
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -242,6 +237,7 @@ seed() {
           fs.writeFileSync(`${dir}/spec-${index}.json`, `${JSON.stringify(test.spec)}\0${JSON.stringify(facts)}`));
       ' crates/compose/tests/old-specs.golden.json "$dir"
       ;;
+    compose_template) cp crates/compose/src/templates/*.json "$dir"/ ;;
     effect_validate)
       for file in crates/shaders/shaders/runtime/*/*.wgsl; do
         cp "$file" "$dir/$(basename "$(dirname "$file")")-$(basename "$file")"
@@ -301,7 +297,7 @@ seed() {
       done
       rm -r "$plain"
       ;;
-    evaluate | vector_raster) ;;
+    evaluate | vector_raster | audio_worklet) ;;
     *) echo "unknown target $target" >&2; exit 2 ;;
   esac
   if [ -d "tests/corpus/hostile/$target" ]; then

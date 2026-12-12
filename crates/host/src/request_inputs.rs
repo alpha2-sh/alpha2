@@ -9,13 +9,14 @@ use crate::assets::ProxyRequest;
 use crate::protocol::HostError;
 
 pub struct RequestInputs<'a> {
-    pub assets: &'a HashMap<String, alpha2_host_core::requests::MediaLocation>,
+    pub assets: &'a HashMap<String, alpha2_host_protocol::requests::MediaLocation>,
     pub proxies: &'a HashMap<String, Vec<ProxyRequest>>,
     pub frames: &'a HashMap<String, Vec<Option<PathBuf>>>,
-    pub resources: &'a HashMap<String, HashMap<String, alpha2_host_core::requests::MediaLocation>>,
+    pub resources:
+        &'a HashMap<String, HashMap<String, alpha2_host_protocol::requests::MediaLocation>>,
     pub effect_assets: &'a HashMap<String, PathBuf>,
     pub font_files: &'a [PathBuf],
-    pub remote_content_hash: alpha2_host_core::requests::RemoteContentHash,
+    pub remote_content_hash: alpha2_host_protocol::requests::RemoteContentHash,
 }
 
 impl RequestInputs<'_> {
@@ -56,15 +57,41 @@ impl RequestInputs<'_> {
     /// # Errors
     /// `INVALID_REQUEST` naming the input, or `IO_ERROR` when a file's identity cannot be read.
     pub fn refuse_output(&self, output: &Path) -> Result<(), HostError> {
+        self.refuse_output_with(output, &[])
+    }
+
+    pub fn refuse_output_with(
+        &self,
+        output: &Path,
+        extra: &[(String, &Path)],
+    ) -> Result<(), HostError> {
         if std::fs::symlink_metadata(output).is_err() {
             return Ok(());
         }
-        for (name, input) in self.named() {
+        let output_canonical = std::fs::canonicalize(output).ok();
+        for (name, input) in self
+            .named()
+            .into_iter()
+            .chain(extra.iter().map(|(label, path)| (label.clone(), *path)))
+        {
             if alpha2_os::same_file_at(output, input).map_err(HostError::io)? {
                 return Err(HostError::new(
                     "INVALID_REQUEST",
                     format!(
                         "the output {} is {name}: write it elsewhere",
+                        output.display()
+                    ),
+                ));
+            }
+            if input.is_dir()
+                && let (Some(out_path), Ok(dir_path)) =
+                    (output_canonical.as_ref(), std::fs::canonicalize(input))
+                && out_path.starts_with(&dir_path)
+            {
+                return Err(HostError::new(
+                    "INVALID_REQUEST",
+                    format!(
+                        "the output {} lies inside {name}: write it elsewhere",
                         output.display()
                     ),
                 ));

@@ -206,7 +206,8 @@ animated_value!(
     crate::LayoutLength,
     crate::LayoutSize,
     crate::LayoutOffset,
-    crate::Insets
+    crate::Insets,
+    crate::TextInsets
 );
 
 // The wire form of `Animated`, before the value type decides whether it takes data. Its doc
@@ -1012,7 +1013,7 @@ impl Interpolation {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 ///
-/// Omitted fields default to the source centred on the canvas, unscaled, unrotated and opaque.
+/// Omitted fields default to the source centered on the canvas, unscaled, unrotated and opaque.
 pub struct VisualProperties {
     /// Animated normalized canvas translation, along spatial curves where keyframes have
     /// tangents.
@@ -1081,6 +1082,8 @@ pub(crate) enum Keyed<'a> {
     Times(&'a [alpha2_time::MediaTime], Extrapolation, Extrapolation),
     /// Its data binding, with the type of the value bound.
     Data(&'a DataBinding, PlaceType),
+    /// A path's binding to one `points` channel per vertex.
+    Path(&'a crate::PathBinding),
 }
 
 /// The value type a data binding sits on, which decides the kinds it can follow.
@@ -1094,6 +1097,8 @@ pub(crate) enum PlaceType {
     Scalar,
     /// An effect parameter, whose type its definition gives.
     Effect,
+    /// A path's vertex, which follows `points` data only.
+    Vertex,
     /// A type that takes no data.
     Other,
 }
@@ -1123,7 +1128,8 @@ placed!(
     crate::LayoutLength,
     crate::LayoutSize,
     crate::LayoutOffset,
-    crate::Insets
+    crate::Insets,
+    crate::TextInsets
 );
 
 /// Calls `visit` with `at` and the times of `animated`'s keyframes, or its data binding.

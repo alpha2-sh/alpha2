@@ -619,6 +619,10 @@ const CATALOG_KINDS = {
   },
 };
 
+function runtimeNote(noun) {
+  return `A host may also register its own ${noun}s as WGSL (runtime effects), which a document names the same way, by \`id\` and \`version\`. Their body reads its parameters as \`params.<name>\` and may call \`time()\` (seconds) and \`time_ticks()\` (exact ticks) of the time its parameters are sampled at, \`resolution()\`, \`ratio()\`, \`render_scale()\` and, in a transition, \`progress()\`, \`from_color(uv)\` and \`to_color(uv)\`; parameter types are \`float\`, \`vec2\`, \`vec4\`, \`color\`, \`enum\` and \`bool\`. The repository's \`docs/runtime-effects.md\` states the whole contract, with an example that moves by \`time()\`.`;
+}
+
 function float32(value) {
   if (typeof value !== "number") return value;
   for (let digits = 1; digits <= 17; digits += 1) {
@@ -651,6 +655,7 @@ function parameterRow(param) {
     param.unit,
     param.animatable ? "yes" : "no",
     choices,
+    param.description ?? "",
   ];
   return `| ${cells.map((text) => text.replaceAll("|", "\\|")).join(" | ")} |`;
 }
@@ -666,6 +671,7 @@ function catalogSection(item, kind) {
     `${item.label}, in the group ${item.group}, version ${item.version}. Compose name: \`${short}\`.`,
     "",
   ];
+  if (item.description) lines.push(item.description, "");
   if (item.inputs.length > 0) {
     lines.push(
       `Image inputs: ${item.inputs.map((input) => `\`${input.name}\``).join(", ")}.`,
@@ -682,8 +688,8 @@ function catalogSection(item, kind) {
     lines.push("No parameters.", "");
   } else {
     lines.push(
-      "| Parameter | Label | Type | Range | Step | Default | Unit | Animatable | Choices |",
-      "|---|---|---|---|---|---|---|---|---|",
+      "| Parameter | Label | Type | Range | Step | Default | Unit | Animatable | Choices | Description |",
+      "|---|---|---|---|---|---|---|---|---|---|",
       ...item.params.map(parameterRow),
       "",
     );
@@ -727,7 +733,10 @@ export function renderEffectsTopic(catalog, files, placements) {
       id: spec.id,
       title: spec.title,
       summary: `The built-in ${kind.noun}s of the groups ${groups.join(", ")}, with their parameters.`,
-      intro: kind.use((name) => placements.link(file, name)),
+      intro: [
+        kind.use((name) => placements.link(file, name)),
+        runtimeNote(kind.noun),
+      ].join("\n\n"),
       file,
       sections: groups
         .flatMap((group) => items.filter((item) => item.group === group))
@@ -737,7 +746,9 @@ export function renderEffectsTopic(catalog, files, placements) {
             name: item.id,
             also: [short],
             text,
-            summary: `${item.label} (${item.group}).`,
+            summary: item.description
+              ? `${item.label} (${item.group}): ${firstSentence(item.description)}`
+              : `${item.label} (${item.group}).`,
             refersTo: [],
           };
         }),
@@ -815,6 +826,10 @@ codes, written to be read by a person or a model. It is generated from the files
 The JSON Schemas are the contract. This reference is documentation: its wording, its tables and how
 it is split into files may change in any release. The lookup rule below does not.
 
+Looks built from several effects, nodes and keyframes (a color grade, skin smoothing inside face
+ellipses, wipes, pushes and slides, text staggers and more) are written out as whole projects in
+the repository's \`docs/recipes/README.md\`.
+
 ## Files
 
 - \`index.md\`: every group and its definitions, one line each.
@@ -826,8 +841,8 @@ it is split into files may change in any release. The lookup rule below does not
 - \`compose/<group>.md\`: the compose spec, one file per group; \`compose/engine.md\` holds the
   engine-level nodes, which take project types as they are.
 - \`effects/<file>.md\`: the built-in effects, transitions and generators with their parameters,
-  by catalog group; each entry is headed by its full id, and the index also lists it under the
-  short name a compose spec writes.
+  by catalog group; each entry is headed by its full id, says what it draws and what each
+  parameter does, and the index also lists it under the short name a compose spec writes.
 - \`diagnostics/codes.md\`: every diagnostic code, headed by its name, with its severity, level
   and meaning.
 

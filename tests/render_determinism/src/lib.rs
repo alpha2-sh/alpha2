@@ -35,7 +35,7 @@ pub const PINNED_GRAPH_HASH: u64 = 2_317_355_044_482_758_383;
 pub const PINNED_BLUR_AND_STROKE_HASH: u64 = 12_577_264_159_863_466_608;
 
 /// [`project_hash`] on linux-x64.
-pub const PINNED_PROJECT_HASH: u64 = 7_679_221_216_381_935_669;
+pub const PINNED_PROJECT_HASH: u64 = 17_136_116_109_191_921_043;
 
 /// [`text_fit_hash`] on linux-x64.
 pub const PINNED_TEXT_FIT_HASH: u64 = 13_886_038_456_557_030_929;
@@ -70,11 +70,22 @@ const RICH_TEXT_FONTS: [(&str, &[u8]); 4] = [
 /// The times [`rich_text_hash`] draws, in ticks. A run grows between the first two.
 pub const RICH_TEXT_TIMES: [i64; 3] = [0, 30_000, 90_000];
 
+/// [`text_selectors_hash`] on linux-x64.
+pub const PINNED_TEXT_SELECTORS_HASH: u64 = 5_212_342_117_625_331_156;
+
+/// Text generators, captions and a layout text whose animators select units in eased, ordered
+/// and patterned ways.
+pub const TEXT_SELECTORS_PROJECT_JSON: &str =
+    include_str!("../../cases/text-selectors-project.json");
+
+/// The times [`text_selectors_hash`] draws, in ticks.
+pub const TEXT_SELECTORS_TIMES: [i64; 4] = [0, 30_000, 55_000, 100_000];
+
 /// [`sources_hash`] on linux-x64.
 pub const PINNED_SOURCES_HASH: u64 = 13_512_731_293_498_072_585;
 
 /// [`generators_hash`] on linux-x64.
-pub const PINNED_GENERATORS_HASH: u64 = 17_400_736_031_180_947_340;
+pub const PINNED_GENERATORS_HASH: u64 = 11_367_061_629_621_956_686;
 
 /// Captions, text generators and a layout with fitted font sizes and clamped lines.
 pub const TEXT_FIT_PROJECT_JSON: &str = include_str!("../../cases/text-fit-project.json");
@@ -773,6 +784,35 @@ pub fn rich_text_hash() -> u64 {
     hash
 }
 
+/// FNV-1a hash of the text selectors project's frames at [`TEXT_SELECTORS_TIMES`], drawn on the
+/// CPU with the fixture font.
+///
+/// # Panics
+/// Panics if the engine refuses the fixed project or its font.
+#[must_use]
+pub fn text_selectors_hash() -> u64 {
+    let project =
+        EngineProject::new(Project::from_json(TEXT_SELECTORS_PROJECT_JSON).expect("project"))
+            .expect("snapshot");
+    let settings = &project.project().settings;
+    let size = RenderSize::new(settings.width, settings.height).expect("size");
+    let renderer = CpuRenderer::new(1);
+    let mut texts = TextTextures::new();
+    texts
+        .add_font("Alpha2 Fixture", FIXTURE_FONT, 0)
+        .expect("font");
+    let mut hash = FNV_OFFSET;
+    for ticks in TEXT_SELECTORS_TIMES {
+        let frame = project.evaluate(MediaTime(ticks)).expect("frame");
+        texts.prepare(&renderer, &frame, size).expect("text");
+        let output = renderer
+            .render_frame(size, &frame, &FramesWithText::new(&NoFrames, &texts))
+            .expect("render");
+        hash = fnv(hash, &output.texture.expect("complete").read_rgba8());
+    }
+    hash
+}
+
 /// Every frame time of the parity project, in ticks.
 ///
 /// # Panics
@@ -913,6 +953,21 @@ pub fn generators_hash() -> u64 {
                 .with("offset", ParamValue::Vec2([0.05, -0.1]))
                 .with("rotation", float(-15.0)),
         ),
+        ("radial-lines", EffectParams::new()),
+        (
+            "radial-lines",
+            EffectParams::new()
+                .with("center", ParamValue::Vec2([0.35, 0.55]))
+                .with("count", float(37.0))
+                .with("inner_radius", float(0.15))
+                .with("length_jitter", float(0.3))
+                .with("thickness", float(0.45))
+                .with("density", float(0.7))
+                .with("color", ParamValue::Color([0.9, 0.8, 0.2, 0.9]))
+                .with("rotation", float(-30.0))
+                .with("evolution", float(1080.0))
+                .with("seed", float(8.0)),
+        ),
     ];
     let mut hash = FNV_OFFSET;
     for (name, params) in pictures {
@@ -959,6 +1014,14 @@ pub fn cpu_text_fit_hash() -> u64 {
 #[must_use]
 pub fn cpu_rich_text_hash() -> u64 {
     rich_text_hash()
+}
+
+/// The wasm entry point for [`text_selectors_hash`], a `BigInt` in JavaScript.
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen::prelude::wasm_bindgen(js_name = cpuTextSelectorsHash)]
+#[must_use]
+pub fn cpu_text_selectors_hash() -> u64 {
+    text_selectors_hash()
 }
 
 /// The wasm entry point for [`project_hash`], a `BigInt` in JavaScript.
@@ -1023,5 +1086,13 @@ mod tests {
     #[test]
     fn rich_text_hashes_to_its_pin() {
         assert_eq!(super::rich_text_hash(), super::PINNED_RICH_TEXT_HASH);
+    }
+
+    #[test]
+    fn text_selectors_hash_to_their_pin() {
+        assert_eq!(
+            super::text_selectors_hash(),
+            super::PINNED_TEXT_SELECTORS_HASH
+        );
     }
 }

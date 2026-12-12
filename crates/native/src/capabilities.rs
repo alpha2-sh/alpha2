@@ -9,9 +9,9 @@ use std::{fs, path::Path};
 use crate::convert::{encode_adapter_error, reject_unused_encode_options, video_encoder_options};
 use crate::video_encode::VideoEncodeConfig;
 use alpha2_ffmpeg_bridge::{EncoderContext, LogLine};
-pub use alpha2_host_core::codecs::{NativeAudioCodec, NativeVideoCodec};
-pub(crate) use alpha2_host_core::encode_policy::keyframe_interval;
-pub(crate) use alpha2_host_core::probe_cache::{ProbeCache, cached_probe, mode_label};
+pub use alpha2_host_media::codecs::{NativeAudioCodec, NativeVideoCodec};
+pub(crate) use alpha2_host_media::encode_policy::keyframe_interval;
+pub(crate) use alpha2_host_media::probe_cache::{ProbeCache, cached_probe, mode_label};
 use alpha2_media::{ColorMetadata, EncodeError, EncoderRefusal, OpenFailureKind};
 use rsmpeg::avcodec::{AVCodec, AVCodecContext, AVCodecRef};
 use rsmpeg::avutil::AVRational;
@@ -1612,7 +1612,7 @@ pub(crate) const fn max_time_base_denominator(codec: ffi::AVCodecID) -> Option<u
     }
 }
 
-/// [`alpha2_host_core::encode_policy::encoder_time_base`] as an `FFmpeg` rational.
+/// [`alpha2_host_media::encode_policy::encoder_time_base`] as an `FFmpeg` rational.
 ///
 /// # Errors
 /// For a rate whose terms do not fit an `FFmpeg` rational.
@@ -1620,7 +1620,7 @@ pub(crate) fn encoder_time_base(
     rate: alpha2_time::FrameRate,
     limit: Option<u32>,
 ) -> Result<AVRational, EncodeError> {
-    alpha2_host_core::encode_policy::encoder_time_base(rate, limit)
+    alpha2_host_media::encode_policy::encoder_time_base(rate, limit)
         .map(|(num, den)| rsmpeg::avutil::ra(num, den))
 }
 

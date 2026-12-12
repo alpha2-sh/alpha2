@@ -97,6 +97,27 @@ globalThis.trialDecodes = async (facts) => {
   return answer;
 };`;
 
+// Losses during VideoFrame import (headless Chrome, SwiftShader) or refused copies (Windows WARP)
+// are the browser's; a loss before or after an import is the engine's.
+export const IMPORT_LOSS_SKIP = `const importUnavailable = (error) =>
+  /external Instance reference no longer exists|device was lost|Device was destroyed|GPU device hung|Failed to copy content from video element/i.test(String(error?.message ?? error));
+const duringVideoImport = async (work) => {
+  try {
+    return await work();
+  } catch (error) {
+    if (error && typeof error === "object" && !("beforeImport" in error))
+      Object.assign(error, { duringImport: true });
+    throw error;
+  }
+};
+const importLossSkip = (videoImport, error) =>
+  videoImport && error?.duringImport === true && !error?.beforeImport && importUnavailable(error)
+    ? {
+        skipped: "this browser lost WebGPU importing a VideoFrame (" + String(error?.message ?? error) + ")",
+        capability: "webgpu-video-import",
+      }
+    : null;`;
+
 // Workers have no import map, so `/worker-modules/<path>` serves `<path>` with these resolved.
 export const IMPORTS = {
   "alpha2/extensions-wasm": "/packages/js/alpha2/wasm/alpha2_extensions.js",
@@ -108,6 +129,7 @@ export const IMPORTS = {
   "alpha2/edit": "/packages/js/alpha2/dist/edit.js",
   "alpha2/extract": "/packages/js/alpha2/dist/extract.js",
   "alpha2/plugins": "/packages/js/alpha2/dist/plugins.js",
+  "alpha2/process": "/packages/js/alpha2/dist/process.js",
   "alpha2/extensions": "/packages/js/alpha2/dist/extensions.js",
   "alpha2/frame-supply": "/packages/js/alpha2/dist/frame-supply.js",
   "alpha2/hdr-frames": "/packages/js/alpha2/dist/hdr-frames.js",
@@ -188,10 +210,7 @@ const described = (error) => {
   const stack = String(error?.stack ?? "");
   return stack.includes(message) ? stack : stack ? message + "\\n" + stack : message;
 };
-// Losses during VideoFrame import (headless Chrome, SwiftShader) or refused copies (Windows WARP)
-// are the browser's; a loss before any import is the engine's.
-const importUnavailable = (error) =>
-  /external Instance reference no longer exists|device was lost|Device was destroyed|Failed to copy content from video element/i.test(String(error?.message ?? error));
+${IMPORT_LOSS_SKIP}
 ${LUMA_AT}
 // A positive control: a canvas cleared to one colour without the engine and captured the same way.
 // A blank control skips the case (presentation-capture), and with a working control a blank
@@ -251,11 +270,8 @@ ${body}
   else if (/the canvas takes no GPU surface/.test(message) && !(await offersGpu()))
     report({ skipped: "this browser offers no WebGPU adapter and no WebGL2 context", capability: "webgl2" });
   else if ((refusal = await decodeRefusalSkip(error)) !== null) report(refusal);
-  else if (VIDEO_IMPORT && !error?.beforeImport && importUnavailable(error))
-    report({
-      skipped: "this browser lost WebGPU importing a VideoFrame (" + String(error?.message ?? error) + ")",
-      capability: "webgpu-video-import",
-    });
+  else if ((refusal = importLossSkip(VIDEO_IMPORT, error)) !== null)
+    report(refusal);
   else report({ error: described(error), code: error?.code ?? null, stage: error?.failure?.stage ?? null });
 }
 </script></body></html>`;

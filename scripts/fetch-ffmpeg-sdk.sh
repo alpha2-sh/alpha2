@@ -1,8 +1,5 @@
 #!/bin/sh
-# Fetches the pinned LGPL FFmpeg SDK for a target (default: this machine) into a shared cache,
-# verifies it against release/ffmpeg-lgpl/manifest.toml and prints its root.
-#   fetch-ffmpeg-sdk.sh [linux-x64|linux-arm64|macos-arm64|win-x64]
-# ALPHA2_FFMPEG_CACHE overrides the cache directory. ALPHA2_FFMPEG_FRESH=1 re-extracts the SDK.
+# Usage: fetch-ffmpeg-sdk.sh [linux-x64|linux-arm64|macos-arm64|win-x64]
 set -eu
 
 workspace=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)

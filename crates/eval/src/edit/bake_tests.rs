@@ -1,6 +1,6 @@
 use super::tests::{FRAME, corpus, load, state};
 use super::*;
-use crate::{ActiveIndex, evaluate};
+use crate::{ActiveIndex, SampleContext, evaluate};
 use alpha2_model::Project;
 use serde_json::{Value, json};
 
@@ -346,4 +346,277 @@ fn baking_linear_data_read_through_a_time_curve_keys_each_frame_of_a_bend() {
         );
     }
     assert!(bent > 100, "{bent}");
+}
+
+fn turned_through(
+    reader: &str,
+    node_map: Option<&str>,
+    clip_maps: &[&str],
+    interpolation: &str,
+) -> Project {
+    let times = (0..150).map(|index| index * 4_000).collect::<Vec<_>>();
+    let values = (0..150)
+        .map(|index| f64::from((index * 7) % 23) * 1.5)
+        .collect::<Vec<_>>();
+    let mut pic = json!({ "type": "media", "source_id": "v" });
+    if let Some(map) = node_map {
+        pic["time_map"] = serde_json::from_str(map).expect("map");
+    }
+    let clips = clip_maps
+        .iter()
+        .enumerate()
+        .map(|(index, map)| {
+            let start = i64::try_from(index).expect("index") * 120_000;
+            json!({ "id": format!("c{index}"), "source_id": "v",
+                    "timeline_range": { "start": start, "end": start + 120_000 },
+                    "source_range": { "start": 120_000, "end": 240_000 },
+                    "time_map": serde_json::from_str::<Value>(map).expect("map"),
+                    "composition": { "id": "look" } })
+        })
+        .collect::<Vec<_>>();
+    let document = json!({
+        "schema_version": 1, "id": "p", "name": "P",
+        "settings": { "width": 64, "height": 36, "frame_rate": { "num": 30, "den": 1 }, "sample_rate": 48_000 },
+        "sources": [{ "id": "v", "kind": "video", "locator": "v.mp4" }],
+        "data": [{ "id": "drive", "anchor": { "type": "source", "source_id": "v" }, "kind": "scalars",
+                   "interpolation": interpolation, "channels": ["x"], "times": times, "values": values }],
+        "compositions": [{ "id": "look", "output": "move", "nodes": [
+            { "id": "clip", "op": { "type": "clip" } },
+            { "id": "pic", "op": pic },
+            { "id": "move", "op": { "type": "transform", "input": "clip", "transform": {
+                "rotation_degrees": { "mode": "data", "data": "drive", "channel": "x",
+                                      "via": { "node": reader } } } } }
+        ] }],
+        "timeline": { "tracks": [{ "id": "t", "name": "T", "kind": "video", "clips": clips }] }
+    });
+    load(&document)
+}
+
+fn baked_turn(project: &Project) -> Result<Project, EditError> {
+    let request = bake_request(
+        &json!([{ "composition": "look", "node": "move", "property": "transform.rotation_degrees" }]),
+    );
+    apply(project, &request).map(|(edited, _)| edited)
+}
+
+fn turn(project: &Project) -> &alpha2_model::Animated<f32> {
+    let alpha2_model::NodeOp::Transform { transform, .. } = &project.compositions[0].nodes[2].op
+    else {
+        panic!("transform node");
+    };
+    &transform.rotation_degrees
+}
+
+fn close(live: f32, baked: f32, interpolation: &str) -> bool {
+    if interpolation == "hold" {
+        live.to_bits() == baked.to_bits()
+    } else {
+        (live - baked).abs() <= 0.03
+    }
+}
+
+#[test]
+fn baking_a_value_read_through_a_mapped_node_keys_what_the_node_reads() {
+    let key = |time: i64, source_time: i64, kind: &str| {
+        format!(
+            r#"{{ "time": {time}, "source_time": {source_time}, "interpolation": {{ "type": "{kind}" }} }}"#
+        )
+    };
+    let maps = [
+        format!(
+            r#"{{ "keyframes": [{}, {}] }}"#,
+            key(0, 20_000, "linear"),
+            key(120_000, 260_000, "linear")
+        ),
+        format!(
+            r#"{{ "keyframes": [{}, {}], "after": "ping_pong" }}"#,
+            key(0, 0, "linear"),
+            key(60_000, 90_000, "linear")
+        ),
+        format!(
+            r#"{{ "keyframes": [{}, {}, {}] }}"#,
+            key(0, 100_000, "linear"),
+            key(50_000, 30_000, "hold"),
+            key(90_000, 300_000, "linear")
+        ),
+        format!(
+            r#"{{ "keyframes": [{{ "time": 0, "source_time": 10000, "interpolation":
+                 {{ "type": "cubic_bezier", "x1": 0.42, "y1": 0, "x2": 0.58, "y2": 1 }} }}, {}],
+                 "after": "linear" }}"#,
+            key(100_000, 200_000, "linear")
+        ),
+    ];
+    for interpolation in ["hold", "linear"] {
+        for map in &maps {
+            let project = turned_through(
+                "pic",
+                Some(map),
+                &[r#"{ "type": "forward" }"#],
+                interpolation,
+            );
+            let baked = baked_turn(&project).expect("bakes");
+            let index = crate::DataIndex::new(&project);
+            let live = SampleContext::composition(&project, &index, &project.compositions[0]);
+            let alpha2_model::Animated::Data(binding) = turn(&project) else {
+                panic!("bound");
+            };
+            let step = if interpolation == "hold" {
+                1_000
+            } else {
+                FRAME
+            };
+            for time in (0..120_000)
+                .step_by(usize::try_from(step).expect("step"))
+                .map(MediaTime)
+            {
+                let read = crate::bound_scalar(binding, time, &live).expect("a value");
+                let keyed = crate::sample_scalar(turn(&baked), time, &live);
+                assert!(
+                    close(read, keyed, interpolation),
+                    "{interpolation} {map} at {time:?}: {read} != {keyed}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn baking_a_value_read_through_the_clip_node_keys_what_its_one_clip_reads() {
+    let curve = r#"{ "type": "curve", "keyframes": [
+        { "time": 0, "source_time": 120000, "interpolation": { "type": "linear" } },
+        { "time": 60000, "source_time": 230000, "interpolation": { "type": "linear" } },
+        { "time": 120000, "source_time": 150000, "interpolation": { "type": "linear" } } ] }"#;
+    for interpolation in ["hold", "linear"] {
+        for map in [
+            r#"{ "type": "forward" }"#,
+            r#"{ "type": "reverse" }"#,
+            curve,
+        ] {
+            let project = turned_through("clip", None, &[map], interpolation);
+            let baked = baked_turn(&project).expect("bakes");
+            let ix = ActiveIndex::build(&project).expect("indexes");
+            let alpha2_model::Animated::Data(binding) = turn(&project) else {
+                panic!("bound");
+            };
+            let index = crate::DataIndex::new(&project);
+            let plain = SampleContext::composition(&project, &index, &baked.compositions[0]);
+            let step = if interpolation == "hold" {
+                1_000
+            } else {
+                FRAME
+            };
+            for time in (0..120_000)
+                .step_by(usize::try_from(step).expect("step"))
+                .map(MediaTime)
+            {
+                let frame = evaluate(&project, &ix, time).expect("evaluates");
+                let composition = frame.visual[0].composition.expect("a composition");
+                let last = composition.plan().steps.len() - 1;
+                let read =
+                    crate::bound_scalar(binding, composition.time(), &composition.step_data(last))
+                        .expect("a value");
+                let keyed = crate::sample_scalar(turn(&baked), composition.time(), &plain);
+                assert!(
+                    close(read, keyed, interpolation),
+                    "{interpolation} {map} at {time:?}: {read} != {keyed}"
+                );
+            }
+        }
+    }
+    let shown_twice = turned_through("clip", None, &[r#"{ "type": "forward" }"#; 2], "hold");
+    assert!(matches!(
+        baked_turn(&shown_twice),
+        Err(EditError::NoSingleReader(_))
+    ));
+}
+
+#[test]
+fn baking_a_point_through_a_scaled_clip_node_deduplicates_colliding_ticks() {
+    let document = json!({
+        "schema_version": 1, "id": "p", "name": "P",
+        "settings": { "width": 64, "height": 36, "frame_rate": { "num": 30, "den": 1 }, "sample_rate": 48_000 },
+        "sources": [{ "id": "v", "kind": "video", "locator": "v.mp4" }],
+        "data": [{
+            "id": "pts", "anchor": { "type": "source", "source_id": "v" },
+            "kind": "points", "interpolation": "linear", "channels": ["a", "b", "c"],
+            "times": [0, 10_000, 10_001],
+            "values": [0.1, 0.2, 0.4, 0.2, 0.2, 0.5,
+                       0.3, 0.4, 0.6, 0.4, 0.4, 0.7,
+                       0.5, 0.6, 0.8, 0.6, 0.6, 0.9]
+        }],
+        "compositions": [{ "id": "look", "output": "mask", "nodes": [
+            { "id": "clip", "op": { "type": "clip" } },
+            { "id": "move", "op": { "type": "transform", "input": "clip", "transform": {
+                "position": { "mode": "data", "data": "pts", "channel": "a", "space": "picture", "via": { "node": "clip" } }
+            } } },
+            { "id": "mask", "op": { "type": "shape_mask", "input": "move", "masks": [{
+                "shape": { "type": "path", "path": {
+                    "mode": "data", "data": "pts", "channels": ["a", "b", "c"],
+                    "space": "picture", "via": { "node": "clip" }
+                } }
+            }] } }
+        ] }],
+        "timeline": { "tracks": [{ "id": "t", "name": "T", "kind": "video", "clips": [{
+            "id": "c0", "source_id": "v",
+            "timeline_range": { "start": 0, "end": 40_000 },
+            "source_range": { "start": 0, "end": 40_000 },
+            "composition": { "id": "look", "scale": { "num": 1, "den": 3 } }
+        }] }] }
+    });
+    let project = load(&document);
+    let request = bake_request(&json!([
+        { "composition": "look", "node": "move", "property": "transform.position" },
+        { "composition": "look", "node": "mask", "property": "masks[0].shape.path" }
+    ]));
+    let (baked, _) = apply(&project, &request).expect("bakes cleanly");
+    let alpha2_model::NodeOp::Transform { transform, .. } = &baked.compositions[0].nodes[1].op
+    else {
+        panic!("transform node");
+    };
+    assert!(matches!(
+        transform.position,
+        alpha2_model::AnimatedPoint::Keyframes { .. }
+    ));
+}
+
+#[test]
+fn baking_a_time_map_with_a_distant_key_refuses_or_finishes_within_limits() {
+    let far = 1_i64 << 50;
+    let bent_map = format!(
+        r#"{{ "keyframes": [
+            {{ "time": 0, "source_time": 0, "interpolation":
+                {{ "type": "cubic_bezier", "x1": 0.42, "y1": 0, "x2": 0.58, "y2": 1 }} }},
+            {{ "time": {far}, "source_time": 120000, "interpolation": {{ "type": "linear" }} }}
+        ] }}"#
+    );
+    let bent = turned_through(
+        "pic",
+        Some(&bent_map),
+        &[r#"{ "type": "forward" }"#],
+        "linear",
+    );
+    let error = baked_turn(&bent).expect_err("too many keyframes");
+    assert_eq!(error.kind(), "result_too_large");
+    assert!(matches!(
+        error,
+        EditError::TooManyKeyframes { maximum, .. } if maximum == alpha2_model::MAX_KEYFRAMES
+    ));
+
+    let linear_map = format!(
+        r#"{{ "keyframes": [
+            {{ "time": 0, "source_time": 0, "interpolation": {{ "type": "linear" }} }},
+            {{ "time": {far}, "source_time": 120000, "interpolation": {{ "type": "linear" }} }}
+        ] }}"#
+    );
+    let straight = turned_through(
+        "pic",
+        Some(&linear_map),
+        &[r#"{ "type": "forward" }"#],
+        "linear",
+    );
+    let baked = baked_turn(&straight).expect("linear distant key bakes without scanning frames");
+    assert!(matches!(
+        turn(&baked),
+        alpha2_model::Animated::Keyframes { .. }
+    ));
 }

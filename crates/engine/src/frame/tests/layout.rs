@@ -680,3 +680,242 @@ fn a_layout_its_host_did_not_prepare_is_missing_text() {
         Some(RenderError::MissingText)
     );
 }
+
+fn faded_boxes(count: usize) -> String {
+    let boxes = (0..count)
+        .map(|index| {
+            let (column, row) = (index % 8, index / 8);
+            format!(
+                r#"{{ "position": "absolute", "inset": {{ "left": {left}, "top": {top} }},
+                     "width": {side}, "height": {side}, "background": {paint}, "opacity": {fade} }}"#,
+                left = c(&format!("{}", 0.02 + 0.21 * f64::from(u32::try_from(column).expect("small")))),
+                top = c(&format!("{}", 0.02 + 0.12 * f64::from(u32::try_from(row).expect("small")))),
+                side = len(0.1),
+                paint = solid(0.9, 0.3, 0.1, 1.0),
+                fade = c("0.8"),
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(",");
+    layout(&format!(r#"{{ "children": [ {boxes} ] }}"#))
+}
+
+#[test]
+fn isolated_boxes_hold_their_bounds_not_the_canvas() {
+    let _lock = gpu_test_lock();
+    let renderer = renderer();
+    let mut texts = texts();
+    let project = project(&faded_boxes(alpha2_model::MAX_LAYOUT_ISOLATED), "", "");
+    let size = RenderSize::new(1280, 720).expect("size");
+    let frame = project.evaluate(MediaTime(0)).expect("evaluates");
+    texts.prepare(&renderer, &frame, size).expect("prepared");
+    let output = renderer
+        .render_frame(size, &frame, &FramesWithText::new(&MissingFrames, &texts))
+        .expect("frame renders");
+    assert!(output.texture.is_some());
+    drop(output);
+    let texel = match renderer.intermediate_format() {
+        wgpu::TextureFormat::Rgba16Float => 8,
+        _ => 4,
+    };
+    let canvas = u64::from(size.width) * u64::from(size.height) * texel;
+    let held = renderer.texture_pool_stats().high_water_bytes;
+    assert!(held <= 5 * canvas, "{held} bytes, {canvas} a canvas");
+}
+
+fn fading_texts(word: &str) -> String {
+    let texts = (0..alpha2_model::MAX_LAYOUT_NODES - 1)
+        .map(|index| text(&format!("{word} {index}"), 0.02, ""))
+        .collect::<Vec<_>>()
+        .join(",");
+    layout(&format!(
+        r#"{{ "flex_wrap": "wrap", "background": {{ "mode": "keyframes", "keyframes": [
+              {{ "time": 0, "value": {start}, "interpolation": {{ "type": "linear" }} }},
+              {{ "time": 240000, "value": {end}, "interpolation": {{ "type": "hold" }} }} ] }},
+              "children": [ {texts} ] }}"#,
+        start = r#"{ "red": 0, "green": 0, "blue": 0, "alpha": 0.2 }"#,
+        end = r#"{ "red": 0, "green": 0, "blue": 0, "alpha": 0.8 }"#,
+    ))
+}
+
+#[test]
+fn two_animated_layouts_of_the_most_texts_shape_each_text_once() {
+    let _lock = gpu_test_lock();
+    let renderer = renderer();
+    let mut texts = texts();
+    let first = project(&fading_texts("first"), "", "");
+    let second = project(&fading_texts("second"), "", "");
+    for frame in 0..4 {
+        render(&renderer, &mut texts, &first, frame * 4_000);
+        render(&renderer, &mut texts, &second, frame * 4_000);
+    }
+    assert_eq!(texts.layout_resolves(), 8);
+    let shaped = u64::try_from(2 * (alpha2_model::MAX_LAYOUT_NODES - 1)).expect("small");
+    assert_eq!(texts.layout_shapings(), shaped);
+}
+
+fn square(left: f32, top: f32, paint: &str, extra: &str) -> String {
+    format!(
+        r#"{{ "position": "absolute", "inset": {{ "left": {left}, "top": {top} }},
+             "width": {side}, "height": {side}, "background": {paint} {extra} }}"#,
+        left = len(left),
+        top = len(top),
+        side = len(0.5),
+    )
+}
+
+#[test]
+fn a_multiplied_box_blends_as_a_multiplied_merge_layer_within_the_layout() {
+    let _lock = gpu_test_lock();
+    let renderer = renderer();
+    let cpu = alpha2_render::CpuRenderer::new(3);
+    let mut texts = texts();
+    let under = square(0.2, 0.2, &solid(0.9, 0.6, 0.2, 1.0), "");
+    let over = |extra: &str| square(0.5, 0.35, &solid(0.3, 0.7, 0.9, 0.8), extra);
+    let boxes = |children: &str| layout(&format!(r#"{{ "children": [ {children} ] }}"#));
+    let blended = boxes(&format!(
+        "{under}, {}",
+        over(r#", "blend_mode": "multiply""#)
+    ));
+    let merge = format!(
+        r#"{{ "id": "look", "nodes": [
+             {{ "id": "under", "op": {{ "type": "generator", "generator": {under} }} }},
+             {{ "id": "over", "op": {{ "type": "generator", "generator": {over} }} }},
+             {{ "id": "merge", "op": {{ "type": "merge", "layers": [
+               {{ "input": "under" }}, {{ "input": "over", "blend_mode": "multiply" }} ] }} }} ],
+           "output": "merge" }}"#,
+        under = boxes(&under),
+        over = boxes(&over("")),
+    );
+    let one = project(&blended, "", "");
+    let merged = project(&blended, &merge, r#", "composition": { "id": "look" }"#);
+    let normal = project(&boxes(&format!("{under}, {}", over(""))), "", "");
+    let drawn = render(&renderer, &mut texts, &one, 0);
+    assert_rgba8_near(&drawn, &render(&renderer, &mut texts, &merged, 0), 1);
+    assert_rgba8_near(
+        &render_cpu(&cpu, &mut texts, &one, 0),
+        &render_cpu(&cpu, &mut texts, &merged, 0),
+        1,
+    );
+    let plain = render(&renderer, &mut texts, &normal, 0);
+    let (overlap, over_alone, under_alone) = ((108, 95), (160, 120), (50, 50));
+    let differs = |(x, y)| at(&drawn, x, y) != at(&plain, x, y);
+    assert!(differs(overlap));
+    assert!(!differs(over_alone), "nothing under the layout is blended");
+    assert!(!differs(under_alone));
+}
+
+fn clipped_box(clip_path: &str, extra: &str, children: &str) -> String {
+    layout(&format!(
+        r#"{{ "children": [ {{ "position": "absolute", "inset": {{ "left": {left}, "top": {top} }},
+             "width": {side}, "height": {side}, "background": {red},
+             "clip_path": {clip_path} {extra}, "children": [ {children} ] }} ] }}"#,
+        left = len(0.2),
+        top = len(0.1),
+        side = len(0.8),
+        red = solid(0.9, 0.1, 0.1, 1.0),
+    ))
+}
+
+fn is_red(pixel: [u8; 4]) -> bool {
+    pixel[0] > 200 && pixel[1] < 60 && pixel[2] < 60
+}
+
+#[test]
+fn a_clip_path_keeps_a_triangle_of_the_box() {
+    let _lock = gpu_test_lock();
+    let renderer = renderer();
+    let cpu = alpha2_render::CpuRenderer::new(3);
+    let mut texts = texts();
+    let triangle = format!(
+        r#"{{ "shape": {{ "type": "polystar", "kind": "polygon", "center": {centre},
+             "points": {three}, "outer_radius": {half} }} }}"#,
+        centre = c(r#"{ "x": 0.5, "y": 0.5 }"#),
+        three = c("3"),
+        half = c("0.5"),
+    );
+    let project = project(&clipped_box(&triangle, "", ""), "", "");
+    let drawn = render(&renderer, &mut texts, &project, 0);
+    let tolerance = if rgba8_intermediate(&renderer) { 2 } else { 1 };
+    assert_rgba8_near(
+        &drawn,
+        &render_cpu(&cpu, &mut texts, &project, 0),
+        tolerance,
+    );
+    let grey = at(&drawn, 2, 2);
+    let (inside, above_a_side, below_the_base) = ((108, 100), (45, 30), (108, 150));
+    assert!(is_red(at(&drawn, inside.0, inside.1)));
+    assert_eq!(at(&drawn, above_a_side.0, above_a_side.1), grey);
+    assert_eq!(at(&drawn, below_the_base.0, below_the_base.1), grey);
+}
+
+#[test]
+fn an_animated_clip_path_redraws_the_layout() {
+    let _lock = gpu_test_lock();
+    let renderer = renderer();
+    let mut texts = texts();
+    let growing = format!(
+        r#"{{ "shape": {{ "type": "ellipse", "center": {centre}, "size": {{ "mode": "keyframes",
+             "keyframes": [
+               {{ "time": 0, "value": {{ "x": 0.2, "y": 0.2 }}, "interpolation": {{ "type": "linear" }} }},
+               {{ "time": 60000, "value": {{ "x": 1, "y": 1 }}, "interpolation": {{ "type": "hold" }} }} ] }} }} }}"#,
+        centre = c(r#"{ "x": 0.5, "y": 0.5 }"#),
+    );
+    let project = project(&clipped_box(&growing, "", ""), "", "");
+    let (centre, off_centre) = ((108, 90), (70, 60));
+    let first = render(&renderer, &mut texts, &project, 0);
+    let grey = at(&first, 2, 2);
+    assert!(is_red(at(&first, centre.0, centre.1)));
+    assert_eq!(at(&first, off_centre.0, off_centre.1), grey);
+    let grown = render(&renderer, &mut texts, &project, 60_000);
+    assert!(is_red(at(&grown, off_centre.0, off_centre.1)));
+    assert_eq!(texts.layout_resolves(), 2);
+}
+
+#[test]
+fn a_clip_path_and_hidden_overflow_both_cut_the_content() {
+    let _lock = gpu_test_lock();
+    let renderer = renderer();
+    let mut texts = texts();
+    let left_part = format!(
+        r#"{{ "shape": {{ "type": "rectangle", "center": {centre}, "size": {size} }} }}"#,
+        centre = c(r#"{ "x": 0, "y": 0.5 }"#),
+        size = c(r#"{ "x": 1.6, "y": 2 }"#),
+    );
+    let sticking_out = format!(
+        r#"{{ "position": "absolute", "inset": {{ "left": {left}, "top": {top} }},
+             "width": {wide}, "height": {high}, "background": {blue} }}"#,
+        left = len(-0.2),
+        top = len(0.1),
+        wide = len(0.4),
+        high = len(0.2),
+        blue = solid(0.1, 0.2, 0.9, 1.0),
+    );
+    let shown = render(
+        &renderer,
+        &mut texts,
+        &project(&clipped_box(&left_part, "", &sticking_out), "", ""),
+        0,
+    );
+    let hidden = render(
+        &renderer,
+        &mut texts,
+        &project(
+            &clipped_box(&left_part, r#", "overflow": "hidden""#, &sticking_out),
+            "",
+            "",
+        ),
+        0,
+    );
+    let grey = at(&shown, 2, 2);
+    let is_blue = |pixel: [u8; 4]| pixel[2] > 200 && pixel[0] < 60;
+    let (past_the_path, in_the_box, child_outside, child_inside) =
+        ((170, 100), (120, 100), (20, 50), (50, 50));
+    for pixels in [&shown, &hidden] {
+        assert_eq!(at(pixels, past_the_path.0, past_the_path.1), grey);
+        assert!(is_red(at(pixels, in_the_box.0, in_the_box.1)));
+        assert!(is_blue(at(pixels, child_inside.0, child_inside.1)));
+    }
+    assert!(is_blue(at(&shown, child_outside.0, child_outside.1)));
+    assert_eq!(at(&hidden, child_outside.0, child_outside.1), grey);
+}

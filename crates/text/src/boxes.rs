@@ -1,5 +1,6 @@
 //! Text background boxes: padded line boxes with a radius and a solid or dashed border.
 
+use super::gradient::PreparedGradient;
 use super::{TextBackground, TextBoxDash, over, premultiplied};
 
 /// One box in raster pixels, right and bottom exclusive, its radius capped at half its shorter
@@ -14,6 +15,16 @@ pub(crate) struct LineBox {
 }
 
 impl LineBox {
+    pub(crate) fn gradient<'a>(
+        &self,
+        background: &'a TextBackground,
+    ) -> Option<PreparedGradient<'a>> {
+        background
+            .gradient
+            .as_ref()
+            .map(|gradient| gradient.prepared([self.right - self.left, self.bottom - self.top]))
+    }
+
     /// The box over `[left, right]` by `[top, bottom]` grown by `background`'s padding.
     pub(crate) fn padded(
         background: &TextBackground,
@@ -22,6 +33,20 @@ impl LineBox {
         let [pad_top, pad_right, pad_bottom, pad_left] = background.padding;
         let (left, right) = (left - pad_left, right + pad_right);
         let (top, bottom) = (top - pad_top, bottom + pad_bottom);
+        let grow = |least: f32, size: f32| {
+            if least > size {
+                (least - size) * 0.5
+            } else {
+                0.0
+            }
+        };
+        let [grow_x, grow_y] = [
+            grow(background.min_size[0], right - left),
+            grow(background.min_size[1], bottom - top),
+        ];
+        let [shift_x, shift_y] = background.offset;
+        let (left, right) = (left - grow_x + shift_x, right + grow_x + shift_x);
+        let (top, bottom) = (top - grow_y + shift_y, bottom + grow_y + shift_y);
         let half = ((right - left).min(bottom - top) * 0.5).max(0.0);
         Self {
             left,
@@ -174,7 +199,12 @@ impl TextBoxDash {
     clippy::cast_sign_loss,
     reason = "coverage in [0, 1] scales to a byte"
 )]
-pub(crate) fn paint(background: &TextBackground, boxes: &[LineBox], point: [f32; 2]) -> [u32; 4] {
+pub(crate) fn paint(
+    background: &TextBackground,
+    boxes: &[LineBox],
+    gradients: &[PreparedGradient<'_>],
+    point: [f32; 2],
+) -> [u32; 4] {
     if background.is_plain() {
         let [x, y] = point;
         let covered = boxes
@@ -192,7 +222,18 @@ pub(crate) fn paint(background: &TextBackground, boxes: &[LineBox], point: [f32;
         .map(|line| line.cover(point, 0.0))
         .collect::<Vec<_>>();
     let fill = fills.iter().copied().fold(0.0_f32, f32::max);
-    let mut pixel = premultiplied(background.color, (fill * 255.0).round() as u8);
+    let painting = fills
+        .iter()
+        .zip(boxes.iter().zip(gradients))
+        .filter(|(cover, _)| **cover > 0.0)
+        .max_by(|(a, _), (b, _)| a.total_cmp(b));
+    let color = match painting {
+        Some((_, (shape, gradient))) => {
+            gradient.rgba8_at([point[0] + 0.5 - shape.left, point[1] + 0.5 - shape.top])
+        }
+        None => background.color,
+    };
+    let mut pixel = premultiplied(color, (fill * 255.0).round() as u8);
     if let Some(border) = &background.border {
         let mut line = 0.0_f32;
         for (index, shape) in boxes.iter().enumerate() {
@@ -213,4 +254,115 @@ pub(crate) fn paint(background: &TextBackground, boxes: &[LineBox], point: [f32;
         }
     }
     pixel
+}
+
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "coverage in [0, 1] scales to a byte"
+)]
+pub(crate) fn paint_pieces(
+    background: &TextBackground,
+    boxes: &[LineBox],
+    gradients: &[PreparedGradient<'_>],
+    samples: &[(usize, [f32; 2], f32)],
+) -> [u32; 4] {
+    struct Sum {
+        line: usize,
+        fill: f32,
+        border: f32,
+        point: [f32; 2],
+        best: f32,
+    }
+    let mut sums = Vec::<Sum>::with_capacity(samples.len());
+    for &(line, point, weight) in samples {
+        let Some(shape) = boxes.get(line) else {
+            continue;
+        };
+        let fill = shape.cover(point, 0.0) * weight;
+        let border = background.border.as_ref().map_or(0.0, |border| {
+            shape.border(point, border.width, border.dash.as_ref()) * weight
+        });
+        match sums.iter_mut().find(|sum| sum.line == line) {
+            Some(sum) => {
+                sum.fill += fill;
+                sum.border += border;
+                if fill > sum.best {
+                    (sum.best, sum.point) = (fill, point);
+                }
+            }
+            None => sums.push(Sum {
+                line,
+                fill,
+                border,
+                point,
+                best: fill,
+            }),
+        }
+    }
+    for sum in &mut sums {
+        sum.fill = sum.fill.min(1.0);
+        sum.border = sum.border.min(1.0);
+    }
+    let fill = sums.iter().map(|sum| sum.fill).fold(0.0_f32, f32::max);
+    let painting = sums
+        .iter()
+        .filter(|sum| sum.fill > 0.0)
+        .max_by(|a, b| a.fill.total_cmp(&b.fill));
+    let color = match painting.and_then(|sum| Some((sum, gradients.get(sum.line)?))) {
+        Some((sum, gradient)) => {
+            let shape = &boxes[sum.line];
+            gradient.rgba8_at([
+                sum.point[0] + 0.5 - shape.left,
+                sum.point[1] + 0.5 - shape.top,
+            ])
+        }
+        None => background.color,
+    };
+    let mut pixel = premultiplied(color, (fill * 255.0).round() as u8);
+    if let Some(border) = &background.border {
+        let mut line = 0.0_f32;
+        for (index, sum) in sums.iter().enumerate() {
+            let others = sums
+                .iter()
+                .enumerate()
+                .filter(|(other, _)| *other != index)
+                .map(|(_, other)| other.fill)
+                .fold(0.0_f32, f32::max);
+            line = line.max(sum.border * (1.0 - others));
+        }
+        if line > 0.0 {
+            pixel = over(
+                premultiplied(border.color, (line * 255.0).round() as u8),
+                pixel,
+            );
+        }
+    }
+    pixel
+}
+
+pub(crate) fn merged(mut boxes: Vec<[f32; 4]>, bleed: [bool; 4]) -> Vec<[f32; 4]> {
+    let [top, right, bottom, left] = bleed;
+    let (across, down) = (left || right, top || bottom);
+    let overlap = |a: [f32; 4], b: [f32; 4]| {
+        (across || (a[0] < b[2] && b[0] < a[2])) && (down || (a[1] < b[3] && b[1] < a[3]))
+    };
+    let mut at = 0;
+    while at < boxes.len() {
+        match (at + 1..boxes.len()).find(|&other| overlap(boxes[at], boxes[other])) {
+            Some(other) => {
+                let [left, top, right, bottom] = boxes.remove(other);
+                let held = &mut boxes[at];
+                *held = [
+                    held[0].min(left),
+                    held[1].min(top),
+                    held[2].max(right),
+                    held[3].max(bottom),
+                ];
+                at = 0;
+            }
+            None => at += 1,
+        }
+    }
+    boxes
 }

@@ -85,15 +85,34 @@ fn report_json(report: &Report) -> PyResult<String> {
     serde_json::to_string(report).map_err(|error| PyValueError::new_err(error.to_string()))
 }
 
+fn parse_diagnose_options(options: &str) -> PyResult<DiagnoseOptions> {
+    if options.trim().is_empty() {
+        return Ok(DiagnoseOptions::default());
+    }
+    serde_json::from_str(options)
+        .map_err(|error| PyValueError::new_err(format!("options: {error}")))
+}
+
 /// Every problem in a project document given as text, as the diagnostics report's JSON.
 /// `options` is the JSON of `{fix?, text?, excerpt?, limit?}`. Raises `ValueError` for options
 /// that do not parse.
 #[pyfunction]
 fn diagnose_project_json(py: Python<'_>, json: &str, options: &str) -> PyResult<String> {
     guarded(py, || {
-        let options: DiagnoseOptions = serde_json::from_str(options)
-            .map_err(|error| PyValueError::new_err(format!("options: {error}")))?;
+        let options = parse_diagnose_options(options)?;
         report_json(&diagnose_project(json, &options))
+    })
+}
+
+/// Every problem in a plugin manifest given as text, as the diagnostics report's JSON.
+/// `options` is the JSON of `{fix?, text?, excerpt?, limit?}`. Raises `ValueError` for options
+/// that do not parse.
+#[pyfunction]
+#[pyo3(signature = (json, options = "{}"))]
+fn diagnose_plugin_manifest_json(py: Python<'_>, json: &str, options: &str) -> PyResult<String> {
+    guarded(py, || {
+        let options = parse_diagnose_options(options)?;
+        report_json(&alpha2_engine::extract::diagnose_manifest(json, &options))
     })
 }
 
@@ -471,6 +490,7 @@ fn _native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(validate_project_json, module)?)?;
     module.add_function(wrap_pyfunction!(project_end_ticks, module)?)?;
     module.add_function(wrap_pyfunction!(diagnose_project_json, module)?)?;
+    module.add_function(wrap_pyfunction!(diagnose_plugin_manifest_json, module)?)?;
     module.add_function(wrap_pyfunction!(lint_project_json, module)?)?;
     module.add_function(wrap_pyfunction!(resolve_export_format, module)?)?;
     module.add_function(wrap_pyfunction!(resolve_pixels, module)?)?;

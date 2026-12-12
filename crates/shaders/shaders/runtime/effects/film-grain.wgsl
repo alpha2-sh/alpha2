@@ -28,6 +28,17 @@ fn effect(uv: vec2f, src: vec4f) -> vec4f {
     let hash = film_grain_hash(cell.x ^ film_grain_hash(cell.y ^ seed));
     // The top 24 bits convert to f32 exactly.
     let noise = f32(hash >> 8u) / 16777216.0 - 0.5;
-    let rgb = clamp(src.rgb / src.a + vec3f(noise * params.amount), vec3f(0.0), vec3f(1.0));
+    if params.colored == 0.0 && params.response == 0.0 {
+        let rgb = clamp(src.rgb / src.a + vec3f(noise * params.amount), vec3f(0.0), vec3f(1.0));
+        return vec4f(rgb * src.a, src.a);
+    }
+    let green = film_grain_hash(hash);
+    let blue = film_grain_hash(green);
+    let own = vec3f(noise, f32(green >> 8u) / 16777216.0 - 0.5, f32(blue >> 8u) / 16777216.0 - 0.5);
+    let grain = mix(vec3f(noise), own, params.colored);
+    let straight = src.rgb / src.a;
+    let luma = clamp(builtin_luminance(straight), 0.0, 1.0);
+    let weight = mix(1.0, 4.0 * luma * (1.0 - luma), params.response);
+    let rgb = clamp(straight + grain * (params.amount * weight), vec3f(0.0), vec3f(1.0));
     return vec4f(rgb * src.a, src.a);
 }

@@ -10,7 +10,6 @@ const FRAMES: u32 = 60;
 
 fn main() {
     let gpu = pollster::block_on(GpuContext::request_product()).expect("GPU adapter");
-    // Print the adapter first: a time means nothing without its GPU.
     let adapter = gpu.capabilities();
     println!(
         "adapter: {} on {} ({} {})",

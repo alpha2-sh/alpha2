@@ -1,15 +1,7 @@
-//! Compose specs: a video described by intent, compiled into a plain project document.
+//! Pure compiler from intent-level [`VideoSpec`] documents into validated [`alpha2_model::Project`]s.
 //!
-//! [`compile`] turns a [`VideoSpec`] into an [`alpha2_model::Project`] that
-//! [`alpha2_model::Project::validate`] accepts, plus the export options the project does not
-//! hold.
-//!
-//! Compiling is pure and reads no files. Facts about the files a spec names come in as
-//! [`Facts`], gathered by a binding from [`requirements`]. The same spec, facts, fonts and
-//! compiler version give a byte-identical project.
-//!
-//! A spec has no logic. A [`template`] adds parameters, `$if`, `$switch`, `$each` and `{{name}}`,
-//! which binding removes. Components that take any number of inputs are Rust code here.
+//! [`compile`] performs no I/O: media metadata enters as [`Facts`] from [`requirements`], and
+//! [`template`] resolves `$if`, `$switch`, `$each`, and `{{name}}` bindings before compilation.
 
 mod compile;
 mod de;

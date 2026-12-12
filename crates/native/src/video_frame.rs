@@ -617,7 +617,7 @@ impl NativeExportDecoder {
     /// # Errors
     /// Returns a native decode error if the input or selected stream cannot be opened.
     pub fn open(
-        source: impl Into<alpha2_host_core::remote::SourceLocation>,
+        source: impl Into<alpha2_host_media::remote::SourceLocation>,
     ) -> Result<Self, DecodeError> {
         NativeDecoder::open(source).map(|decoder| Self {
             backend: ExportDecoderBackend::Software(decoder),
@@ -631,7 +631,7 @@ impl NativeExportDecoder {
     /// # Errors
     /// Returns a native decode error for invalid worker counts or stream setup failures.
     pub fn open_with_threads(
-        source: impl Into<alpha2_host_core::remote::SourceLocation>,
+        source: impl Into<alpha2_host_media::remote::SourceLocation>,
         threads: i64,
     ) -> Result<Self, DecodeError> {
         NativeDecoder::open_with_threads(source, threads).map(|decoder| Self {
@@ -648,7 +648,7 @@ impl NativeExportDecoder {
     /// decoder cannot use the shared device.
     #[cfg(all(target_os = "linux", feature = "hwdecode"))]
     pub fn open_vulkan(
-        source: impl Into<alpha2_host_core::remote::SourceLocation>,
+        source: impl Into<alpha2_host_media::remote::SourceLocation>,
         threads: i64,
         context: &SharedVulkanContext,
         generation: u64,
@@ -685,7 +685,7 @@ impl NativeExportDecoder {
     /// create a hardware session.
     #[cfg(all(target_os = "macos", feature = "hwdecode"))]
     pub fn open_videotoolbox(
-        source: impl Into<alpha2_host_core::remote::SourceLocation>,
+        source: impl Into<alpha2_host_media::remote::SourceLocation>,
         threads: i64,
         context: &SharedMetalContext,
         generation: u64,
@@ -742,7 +742,7 @@ impl NativeExportDecoder {
     /// shared device cannot create a decode session.
     #[cfg(all(target_os = "windows", feature = "hwdecode"))]
     pub fn open_d3d12(
-        source: impl Into<alpha2_host_core::remote::SourceLocation>,
+        source: impl Into<alpha2_host_media::remote::SourceLocation>,
         threads: i64,
         context: &SharedD3D12Context,
         generation: u64,

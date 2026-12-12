@@ -42,19 +42,17 @@ fn rect(rect: CanvasRect) -> serde_json::Value {
 }
 
 /// Measures the text generator `generator_json` on a `width` by `height` canvas
-/// ([`crate::measure_text`]).
+/// ([`crate::measure_text`]) and returns normalized JSON metrics.
 ///
-/// Returns JSON `{ layout, content, ink, lineCount, baselines, fontSize, truncated, overflow }`,
-/// and `advanceHeadroom` (see [`crate::TextBounds::advance_headroom`]) when it is not 1.
-/// Rectangles are `{ left, top, right, bottom }` in fractions of the canvas, `ink` is `null`
-/// when the text draws nothing, and `baselines` is `{ first, last }` in fractions of the canvas
-/// height. `fontSize` is the size drawn after `font_size_fit`, a fraction of the canvas's
-/// shorter side. `truncated` says `line_clamp` cut lines, and `overflow` that the drawn text
-/// still splits a word or is taller than `max_height`.
+/// - Rectangles (`layout`, `content`, `ink`) are `{ left, top, right, bottom }` canvas fractions;
+///   `ink` is `null` when empty.
+/// - `baselines` (`{ first, last }`) are height fractions; `fontSize` is a shorter-side fraction;
+///   `advanceHeadroom` is included when not 1.
+/// - `truncated` reflects `line_clamp`; `overflow` reflects word splits or exceeding `max_height`.
 ///
 /// # Errors
-/// Returns [`MeasureError::Input`] for invalid generator JSON or an empty canvas, and
-/// [`MeasureError::Text`] for the text host's refusal.
+/// Returns [`MeasureError::Input`] for invalid JSON or an empty canvas, and
+/// [`MeasureError::Text`] if the text host refuses the draw.
 pub fn measure_text_json(
     rasterizer: &TextRasterizer,
     generator_json: &str,
@@ -135,18 +133,15 @@ impl StringUnit {
     }
 }
 
-/// Reports where each line, word and cluster of the text generator `generator_json` lies on a
-/// `width` by `height` canvas ([`crate::text_layout`]), ranges in `unit`.
+/// Returns per-line, per-word, and per-cluster geometry JSON for `generator_json` on a `width` by
+/// `height` canvas ([`crate::text_layout`]) with ranges in `unit`.
 ///
-/// Returns JSON `{ fontSize, layout, lines, words, clusters }`: lines as `{ clusters: [first,
-/// end], box, em, baseline }`, words as `{ clusters, boxes, ink }`, clusters as `{ range:
-/// [start, end], run, word, line, space, ellipsis, fontSize, baseline, box, ink }`. Rectangles
-/// are `{ left, top, right, bottom }` in fractions of the canvas, baselines fractions of its
-/// height, font sizes fractions of its shorter side; `run`, `word` and `ink` may be `null`.
+/// Output shape: `{ fontSize, layout, lines, words, clusters }`, with rectangles in canvas
+/// fractions, baselines in height fractions, and font sizes in shorter-side fractions.
 ///
 /// # Errors
-/// Returns [`MeasureError::Input`] for invalid generator JSON or an empty canvas, and
-/// [`MeasureError::Text`] for the text host's refusal.
+/// Returns [`MeasureError::Input`] for invalid JSON or an empty canvas, and
+/// [`MeasureError::Text`] if the text host refuses the draw.
 pub fn text_layout_json(
     rasterizer: &TextRasterizer,
     generator_json: &str,
@@ -208,22 +203,16 @@ pub fn text_layout_json(
     .to_string())
 }
 
-/// Measures each node of the layout generator `generator_json` on a `width` by `height`
-/// picture at picture time `time` ([`crate::measure_layout`]).
+/// Measures each node of the layout generator `generator_json` on a `width` by `height` picture at
+/// `time` ([`crate::measure_layout`]), returning `{ nodes }` in preorder.
 ///
-/// Returns JSON `{ nodes }`, each node in preorder as
-/// `{ at, border, content, overflow, lineCount, baselines, fontSize, truncated }`, and
-/// `advanceHeadroom` for a text node whose animators reserve some, with boxes in
-/// fractions of the picture. `lineCount` and `fontSize` (the size drawn, a fraction of the
-/// picture's shorter side) are `null` for non-text nodes, and `baselines` (`{ first, last }`,
-/// fractions of the picture height) also for empty text. `truncated` says `line_clamp` cut the
-/// node's lines; `overflow` is also true for a text the text host refuses to draw, such as a box
-/// over 16,384 pixels a side. `canvas` is the project canvas the generator's pixel lengths refer
-/// to, the picture's size when `None`.
+/// - Boxes are picture fractions; `lineCount`, `fontSize` (shorter-side fraction), and `baselines`
+///   (height fractions) are `null` where not applicable; `advanceHeadroom` appears when reserved.
+/// - `canvas` specifies the reference canvas for pixel lengths (defaults to picture size).
 ///
 /// # Errors
-/// Returns [`MeasureError::Input`] for an invalid layout generator on that canvas or an empty
-/// picture or canvas, and [`MeasureError::Text`] for the text host's refusal.
+/// Returns [`MeasureError::Input`] for invalid JSON or an empty picture/canvas, and
+/// [`MeasureError::Text`] if the text host refuses a draw.
 pub fn measure_layout_json(
     rasterizer: &TextRasterizer,
     generator_json: &str,

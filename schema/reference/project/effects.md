@@ -145,14 +145,15 @@ No fields.
 
 ### type: "media"
 
-Another visual source, read at `start` plus the composition time. Adds no sound to the
-mix.
+Another visual source, read at `start` plus the composition time, or at the source time
+its `time_map` names. Adds no sound to the mix.
 
 | Field | Type | Required | Limits | Text |
 |---|---|---|---|---|
 | `frame_interpolation` | [`FrameInterpolation`](timeline.md#frameinterpolation) | optional |  | What the node shows at a source time between two frames of a video source. |
 | `source_id` | [`SourceId`](document.md#sourceid) | required |  | The source; a video, image, or generated source. |
-| `start` | [`MediaTime`](timeline.md#mediatime) | default `0` |  | Source time shown at composition time zero. Non-negative. |
+| `start` | [`MediaTime`](timeline.md#mediatime) | default `0` |  | Source time shown at composition time zero. Non-negative; zero with a `time_map`. |
+| `time_map` | [`NodeTimeMap`](#nodetimemap)` \| null` | optional |  | Source time keyed over composition time, in place of `start`; for a composition source, the time its composition is drawn at. |
 
 ### type: "generator"
 
@@ -161,6 +162,7 @@ A picture the engine draws.
 | Field | Type | Required | Limits | Text |
 |---|---|---|---|---|
 | `generator` | [`Generator`](generators.md#generator) | required |  | What is drawn. |
+| `inputs` | `Record<string, `[`NodeId`](#nodeid)` \| null>` | optional | entries <= 8 | The images a layout generator's image boxes show, by the names the boxes give; at most `MAX_GENERATOR_INPUTS` (8). Only the names an image box shows are drawn, so the others may be left unconnected. |
 
 ### type: "effect"
 
@@ -265,6 +267,20 @@ adjustment clip or a clip of a composition source shows.
 |---|---|---|---|---|
 | `input` | [`NodeId`](#nodeid)` \| null` | default `null` |  | The image read at the shifted time. |
 | `offset` | [`MediaTime`](timeline.md#mediatime) | required |  | The shift in ticks of composition time. |
+
+## NodeTimeMap
+
+Source time keyed over composition time: a media node's time remap.
+
+Linear keys give a speed, a hold key a freeze, a `repeat` end a loop, and falling source
+times reverse play. The node shows the curve's value rounded down to a tick and held at
+zero or later; a value bound to data read through the node follows the curve too.
+
+| Field | Type | Required | Limits | Text |
+|---|---|---|---|---|
+| `after` | [`Extrapolation`](animation.md#extrapolation) | optional |  | What the curve does from the last keyframe on. |
+| `before` | [`Extrapolation`](animation.md#extrapolation) | optional |  | What the curve does before the first keyframe. |
+| `keyframes` | [`TimeKeyframe`](timeline.md#timekeyframe)`[]` | required | items <= 100000 | 1 to `MAX_KEYFRAMES` (100000) keyframes, strictly ascending in time. |
 
 ## MergeLayer
 

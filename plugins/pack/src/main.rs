@@ -1,22 +1,14 @@
-//! Builds a plugin crate for wasm32 and native targets and writes an upload-ready directory: the
-//! artifacts, the resources, `manifest.json` with relative URLs, SHA-256 hashes and sizes, and the
-//! unlisted licence files under `licenses/` and `THIRD_PARTY_NOTICES.txt`.
+//! Packs a plugin crate (wasm32 and native artifacts, resources, `manifest.json`, and license
+//! files) into an upload-ready directory without uploading it.
 //!
 //! ```text
-//! cargo run -p alpha2-plugin-pack -- <plugin-dir> --out <dir> [--target <triple>]... [--no-native]
+//! cargo run -p alpha2-plugin-pack -- <plugin-dir> --out <dir> [--target <triple>]... [--staticlib-entry <triple>]... [--no-native]
 //! cargo run -p alpha2-plugin-pack -- merge <pack-dir> <pack-dir>... --out <dir>
 //! cargo run -p alpha2-plugin-pack -- builds-wasm <plugin-dir>
 //! ```
 //!
-//! The plugin crate has `descriptor.json` at its root; files under `resources/` are copied, and
-//! `resources.json` lists entries written to the manifest as they are: resources hosted elsewhere
-//! (`name`, `url`, `sha256`, `bytes`) and slots the caller fills (`name`, `supplied`);
-//! `about.json`, when present, is written as the manifest's `about`. Native targets default to the
-//! host's. A crate whose `Cargo.toml` sets `[package.metadata.alpha2-plugin] wasm = false` is
-//! packed without a wasm artifact and refuses `--no-native`; `builds-wasm` prints `true` or `false`
-//! for a crate. `[package.metadata.alpha2-plugin.native-env]` lists variables set for the crate's
-//! native builds, a string each or `{ path = "..." }` for a file of the crate. `merge` joins packs
-//! of one plugin made on several machines. Nothing is uploaded.
+//! Reads `descriptor.json`, optional `resources/`, `resources.json`, `about.json`, and
+//! `[package.metadata.alpha2-plugin]` (`wasm`, `native-env`). `merge` combines per-target packs.
 
 mod check;
 mod merge;
@@ -33,9 +25,11 @@ const WASM_RUSTFLAGS: [&str; 3] = [
     "--cfg",
     "getrandom_backend=\"unsupported\"",
 ];
+const ANDROID_16KB_PAGE_RUSTFLAGS: [&str; 2] = ["-C", "link-arg=-Wl,-z,max-page-size=16384"];
+pub(crate) const EMPTY_SHA256: &str =
+    "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
 
-const USAGE: &str =
-    "usage: alpha2-plugin-pack <plugin-dir> --out <dir> [--target <triple>]... [--no-native]
+const USAGE: &str = "usage: alpha2-plugin-pack <plugin-dir> --out <dir> [--target <triple>]... [--staticlib-entry <triple>]... [--no-native]
        alpha2-plugin-pack merge <pack-dir> <pack-dir>... --out <dir>
        alpha2-plugin-pack builds-wasm <plugin-dir>";
 
@@ -43,6 +37,7 @@ struct Options {
     plugin: PathBuf,
     out: PathBuf,
     targets: Vec<String>,
+    staticlib_targets: Vec<String>,
     native: bool,
 }
 
@@ -83,11 +78,13 @@ fn job() -> Result<Job, String> {
 }
 
 fn options(mut args: impl Iterator<Item = String>) -> Result<Options, String> {
-    let (mut plugin, mut out, mut targets, mut native) = (None, None, Vec::new(), true);
+    let (mut plugin, mut out, mut targets, mut staticlib_targets, mut native) =
+        (None, None, Vec::new(), Vec::new(), true);
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--out" => out = args.next().map(PathBuf::from),
             "--target" => targets.push(args.next().ok_or(USAGE)?),
+            "--staticlib-entry" => staticlib_targets.push(args.next().ok_or(USAGE)?),
             "--no-native" => native = false,
             _ if plugin.is_none() && !arg.starts_with('-') => plugin = Some(PathBuf::from(arg)),
             _ => return Err(USAGE.to_owned()),
@@ -97,6 +94,7 @@ fn options(mut args: impl Iterator<Item = String>) -> Result<Options, String> {
         plugin: plugin.ok_or(USAGE)?,
         out: out.ok_or(USAGE)?,
         targets,
+        staticlib_targets,
         native,
     })
 }
@@ -209,23 +207,36 @@ fn native_file(library: &str, target: &str) -> String {
     }
 }
 
-fn build(
-    manifest: &Path,
+fn staticlib_entry(library: &str, target: &str) -> Result<Value, String> {
+    if target.is_empty()
+        || target == "wasm32"
+        || target.contains(['/', '\\'])
+        || target.contains("..")
+        || target.chars().any(char::is_whitespace)
+    {
+        return Err(format!("invalid --staticlib-entry target: {target:?}"));
+    }
+    Ok(json!({
+        "target": target,
+        "type": "staticlib",
+        "url": format!("{target}/lib{library}.a"),
+        "sha256": EMPTY_SHA256,
+        "bytes": 0,
+    }))
+}
+
+fn rustflags_for(
     target: &str,
     wasm: bool,
     prefixes: &[(PathBuf, String)],
-    env: &[(String, String)],
-) -> Result<(), String> {
-    let mut command = cargo();
-    command.args(["build", "--release", "--target", target, "--manifest-path"]);
-    command.arg(manifest);
-    let mut rustflags: Vec<String> = Vec::new();
+) -> Result<(Vec<String>, Vec<String>), String> {
+    let mut rustflags = Vec::new();
     if wasm {
         // Relaxed SIMD results differ between runtimes; the target never enables threads. A
         // plugin has no randomness, so getrandom reports it unsupported instead of importing it.
         rustflags.extend(WASM_RUSTFLAGS.map(str::to_owned));
-    } else {
-        command.envs(env.iter().map(|(name, value)| (name, value)));
+    } else if target.contains("android") {
+        rustflags.extend(ANDROID_16KB_PAGE_RUSTFLAGS.map(str::to_owned));
     }
     let mut cflags = Vec::new();
     for (from, to) in prefixes {
@@ -237,6 +248,23 @@ fn build(
             cflags.push(format!("-ffile-prefix-map={from}={to}"));
         }
     }
+    Ok((rustflags, cflags))
+}
+
+fn build(
+    manifest: &Path,
+    target: &str,
+    wasm: bool,
+    prefixes: &[(PathBuf, String)],
+    env: &[(String, String)],
+) -> Result<(), String> {
+    let mut command = cargo();
+    command.args(["build", "--release", "--target", target, "--manifest-path"]);
+    command.arg(manifest);
+    if !wasm {
+        command.envs(env.iter().map(|(name, value)| (name, value)));
+    }
+    let (rustflags, cflags) = rustflags_for(target, wasm, prefixes)?;
     command.env("CARGO_ENCODED_RUSTFLAGS", rustflags.join("\u{1f}"));
     if !wasm && !target.contains("msvc") {
         for variable in ["CFLAGS", "CXXFLAGS"] {
@@ -272,14 +300,78 @@ fn resources(plugin: &Path, out: &Path) -> Result<Vec<Value>, String> {
             resources.push(entry);
         }
     }
+    let local_count = resources.len();
     let remote = plugin.join("resources.json");
     if remote.is_file() {
         let listed: Vec<Value> = serde_json::from_slice(&read(&remote)?)
             .map_err(|error| format!("resources.json: {error}"))?;
-        resources.extend(listed);
+        let mut overlaid = std::collections::HashSet::new();
+        for entry in listed {
+            let Some(object) = entry.as_object() else {
+                return Err("resources.json: every entry must be an object".to_owned());
+            };
+            let has_source = ["url", "sha256", "bytes", "supplied"]
+                .iter()
+                .any(|key| object.contains_key(*key));
+            if has_source {
+                if let Some(name) = object.get("name").and_then(Value::as_str)
+                    && resources[..local_count]
+                        .iter()
+                        .any(|item| item["name"] == name)
+                {
+                    return Err(format!(
+                        "resources.json: entry {name:?} duplicates a file under resources/"
+                    ));
+                }
+                resources.push(entry);
+                continue;
+            }
+            if let Some(unknown) = object
+                .keys()
+                .find(|key| !matches!(key.as_str(), "name" | "lazy" | "when"))
+            {
+                return Err(format!(
+                    "resources.json: metadata entry has unknown field {unknown:?}"
+                ));
+            }
+            let name = object
+                .get("name")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "resources.json: entry has no string name".to_owned())?;
+            if !overlaid.insert(name.to_owned()) {
+                return Err(format!(
+                    "resources.json: duplicate metadata entry for {name:?}"
+                ));
+            }
+            let target = resources[..local_count]
+                .iter_mut()
+                .find(|item| item["name"] == name)
+                .ok_or_else(|| {
+                    format!(
+                        "resources.json: entry {name:?} has neither url/supplied nor a matching \
+                         file under resources/"
+                    )
+                })?;
+            for key in ["lazy", "when"] {
+                if let Some(value) = object.get(key) {
+                    target[key] = value.clone();
+                }
+            }
+        }
     }
 
     Ok(resources)
+}
+
+fn plugin_kind(package: &Value) -> Result<&'static str, String> {
+    match &package["metadata"]["alpha2-plugin"]["kind"] {
+        Value::Null => Ok("extractor"),
+        Value::String(kind) if kind == "extractor" => Ok("extractor"),
+        Value::String(kind) if kind == "processor" => Ok("processor"),
+        other => Err(format!(
+            "package.metadata.alpha2-plugin.kind is {other}, not \"extractor\" or \"processor\""
+        )),
+    }
 }
 
 fn builds_wasm(package: &Value) -> Result<bool, String> {
@@ -346,6 +438,18 @@ fn package<'a>(metadata: &'a Value, manifest_path: &Path) -> Result<&'a Value, S
         .ok_or_else(|| "cargo metadata does not list the plugin crate".to_owned())
 }
 
+fn staticlib_entries(library: &str, targets: &[String]) -> Result<Vec<Value>, String> {
+    let mut seen = std::collections::HashSet::new();
+    let mut entries = Vec::with_capacity(targets.len());
+    for target in targets {
+        if !seen.insert(target.as_str()) {
+            return Err(format!("duplicate --staticlib-entry target: {target}"));
+        }
+        entries.push(staticlib_entry(library, target)?);
+    }
+    Ok(entries)
+}
+
 fn pack(options: &Options) -> Result<PathBuf, String> {
     let manifest_path = options.plugin.join("Cargo.toml");
     let metadata = metadata(&manifest_path)?;
@@ -369,14 +473,16 @@ fn pack(options: &Options) -> Result<PathBuf, String> {
         .to_owned();
 
     let wasm = builds_wasm(package)?;
+    let kind = plugin_kind(package)?;
     let native_env = native_env(package, &options.plugin)?;
-    if !wasm && !options.native {
+    if !wasm && !options.native && options.staticlib_targets.is_empty() {
         return Err(format!(
             "{} is native only (package.metadata.alpha2-plugin.wasm = false): --no-native leaves \
              nothing to pack",
             package["name"].as_str().unwrap_or_default()
         ));
     }
+    let staticlib = staticlib_entries(&library, &options.staticlib_targets)?;
 
     let prefixes = path_prefixes(&metadata, &target_dir)?;
     std::fs::create_dir_all(&options.out).map_err(|error| error.to_string())?;
@@ -410,6 +516,7 @@ fn pack(options: &Options) -> Result<PathBuf, String> {
         entry["type"] = json!("cdylib");
         artifacts.push(entry);
     }
+    artifacts.extend(staticlib);
 
     let resources = resources(&options.plugin, &options.out)?;
     notices::copy_plugin_licences(&options.plugin, &options.out)?;
@@ -425,7 +532,7 @@ fn pack(options: &Options) -> Result<PathBuf, String> {
         "id": id,
         "version": package["version"],
         "abi": "alpha2-plugin/1",
-        "kind": "extractor",
+        "kind": kind,
         "artifacts": artifacts,
     });
     if !resources.is_empty() {
@@ -563,12 +670,70 @@ mod tests {
             plugin,
             out: out.clone(),
             targets: Vec::new(),
+            staticlib_targets: Vec::new(),
             native: false,
         })
         .expect_err("refused");
         assert!(error.contains("native only"), "{error}");
         assert!(!out.exists(), "nothing written");
         std::fs::remove_dir_all(&scratch).expect("scratch removed");
+    }
+
+    #[test]
+    fn android_targets_inject_16kb_page_alignment_rustflags() {
+        let (android, _) =
+            rustflags_for("aarch64-linux-android", false, &[]).expect("android rustflags");
+        assert_eq!(android, ["-C", "link-arg=-Wl,-z,max-page-size=16384"]);
+
+        let (android_x86, _) =
+            rustflags_for("x86_64-linux-android", false, &[]).expect("android x86 rustflags");
+        assert_eq!(android_x86, ["-C", "link-arg=-Wl,-z,max-page-size=16384"]);
+
+        let (linux, _) =
+            rustflags_for("x86_64-unknown-linux-gnu", false, &[]).expect("linux rustflags");
+        assert!(linux.is_empty(), "{linux:?}");
+
+        let (wasm, _) = rustflags_for("wasm32-unknown-unknown", true, &[]).expect("wasm rustflags");
+        assert!(!wasm.iter().any(|flag| flag.contains("max-page-size")));
+    }
+
+    #[test]
+    fn staticlib_entry_parses_options_and_validates_target_names() {
+        let parsed = options(
+            [
+                "plugin",
+                "--out",
+                "dist",
+                "--no-native",
+                "--staticlib-entry",
+                "aarch64-apple-ios",
+                "--staticlib-entry",
+                "aarch64-apple-ios-sim",
+            ]
+            .into_iter()
+            .map(str::to_owned),
+        )
+        .expect("options");
+        assert!(!parsed.native);
+        assert_eq!(
+            parsed.staticlib_targets,
+            ["aarch64-apple-ios", "aarch64-apple-ios-sim"]
+        );
+
+        let entry =
+            staticlib_entry("alpha2_plugin_beats", "aarch64-apple-ios").expect("staticlib entry");
+        assert_eq!(entry["target"], "aarch64-apple-ios");
+        assert_eq!(entry["type"], "staticlib");
+        assert_eq!(entry["url"], "aarch64-apple-ios/libalpha2_plugin_beats.a");
+        assert_eq!(entry["sha256"], EMPTY_SHA256);
+        assert_eq!(entry["bytes"], 0);
+
+        for invalid in ["", "wasm32", "../ios", "ios/arm64", "ios arm64"] {
+            assert!(
+                staticlib_entry("alpha2_plugin_beats", invalid).is_err(),
+                "{invalid}"
+            );
+        }
     }
 
     #[test]
@@ -582,5 +747,86 @@ mod tests {
         let written: Value = serde_json::from_str(descriptor).expect("json");
         assert_eq!(manifest["descriptor"], written);
         assert_eq!(manifest["id"], "a.b");
+    }
+
+    #[test]
+    fn plugin_kind_defaults_to_extractor_and_accepts_processor() {
+        assert_eq!(plugin_kind(&json!({ "metadata": null })), Ok("extractor"));
+        assert_eq!(
+            plugin_kind(&json!({ "metadata": { "alpha2-plugin": { "kind": "extractor" } } })),
+            Ok("extractor")
+        );
+        assert_eq!(
+            plugin_kind(&json!({ "metadata": { "alpha2-plugin": { "kind": "processor" } } })),
+            Ok("processor")
+        );
+        let error =
+            plugin_kind(&json!({ "metadata": { "alpha2-plugin": { "kind": "generator" } } }))
+                .expect_err("refused");
+        assert!(
+            error.contains("not \"extractor\" or \"processor\""),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn resources_merges_lazy_and_when_metadata_into_local_files() {
+        let scratch =
+            std::env::temp_dir().join(format!("alpha2-pack-resources-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&scratch);
+        let plugin = scratch.join("plugin");
+        let out = scratch.join("out");
+        std::fs::create_dir_all(plugin.join("resources")).expect("resources dir");
+        std::fs::write(plugin.join("resources/a.onnx"), b"model-a").expect("a");
+        std::fs::write(plugin.join("resources/b.onnx"), b"model-b").expect("b");
+        std::fs::write(
+            plugin.join("resources.json"),
+            serde_json::to_string_pretty(&json!([
+                { "name": "a.onnx", "lazy": true, "when": { "mode": ["track"] } },
+                { "name": "weights", "supplied": { "shape": "file" } }
+            ]))
+            .expect("json"),
+        )
+        .expect("resources.json");
+
+        let packed = resources(&plugin, &out).expect("packed");
+        assert_eq!(packed.len(), 3);
+        assert_eq!(packed[0]["name"], "a.onnx");
+        assert_eq!(packed[0]["url"], "resources/a.onnx");
+        assert_eq!(packed[0]["bytes"], 7);
+        assert_eq!(packed[0]["lazy"], true);
+        assert_eq!(packed[0]["when"], json!({ "mode": ["track"] }));
+        assert_eq!(packed[1]["name"], "b.onnx");
+        assert!(packed[1].get("lazy").is_none());
+        assert_eq!(packed[2]["name"], "weights");
+
+        std::fs::write(
+            plugin.join("resources.json"),
+            r#"[{ "name": "missing.onnx", "lazy": true }]"#,
+        )
+        .expect("missing");
+        let error = resources(&plugin, &out).expect_err("unmatched metadata");
+        assert!(error.contains("matching file under resources/"), "{error}");
+
+        std::fs::write(
+            plugin.join("resources.json"),
+            r#"[{ "name": "a.onnx", "lazy": true, "extra": 1 }]"#,
+        )
+        .expect("extra");
+        let error = resources(&plugin, &out).expect_err("unknown field");
+        assert!(error.contains("unknown field"), "{error}");
+
+        std::fs::write(
+            plugin.join("resources.json"),
+            r#"[{ "name": "a.onnx", "url": "https://example.com/a.onnx", "sha256": "00", "bytes": 1 }]"#,
+        )
+        .expect("duplicate");
+        let error = resources(&plugin, &out).expect_err("duplicate local");
+        assert!(
+            error.contains("duplicates a file under resources/"),
+            "{error}"
+        );
+
+        std::fs::remove_dir_all(&scratch).expect("cleanup");
     }
 }

@@ -1,14 +1,7 @@
-//! `alpha2.silence`: the intervals where nobody speaks, each with a `score`, the mean probability
-//! that it is not speech, so an editor can choose a threshold without running it again.
+//! `alpha2.silence`: non-speech interval extractor plugin backed by Silero VAD (`vad.onnx`).
 //!
-//! Every 512-sample block of 16 kHz mono audio goes through Silero VAD (the `vad.onnx` resource)
-//! in tract. A block starts speech at `threshold` and ends it below `threshold - 0.15`; between the
-//! two it keeps its state. Runs of non-speech become intervals once `end` has every block: each
-//! takes the blocks before it that fell below `threshold`, gives up the blocks already rising into
-//! the next speech, and is kept when at least `min_silence_ms` long.
-//!
-//! Params: `threshold` (0.5), `min_silence_ms` (200). Another key, or a value that is not a number
-//! in the range the descriptor declares, fails `begin`.
+//! Runs Silero VAD in `tract` over 512-sample 16 kHz mono blocks and emits scored silence
+//! intervals. Params: `threshold` (0.5), `min_silence_ms` (200).
 
 use alpha2_plugin_sdk::{
     Audio, Context, Emitter, Error, Extractor, Host, NumberParam, TICKS_PER_SECOND,

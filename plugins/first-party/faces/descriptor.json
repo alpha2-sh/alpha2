@@ -1,0 +1,174 @@
+{
+  "id": "alpha2.faces",
+  "version": 1,
+  "recommended_backend": "gpu",
+  "input": {
+    "media": "video",
+    "from": ["source", "timeline"],
+    "format": "rgba8",
+    "max_size": 960
+  },
+  "params_schema": {
+    "type": "object",
+    "properties": {
+      "min_score": {
+        "type": "number",
+        "minimum": 0.3,
+        "maximum": 0.95,
+        "title": "Confidence",
+        "description": "How sure the detector must be that a box is a face.",
+        "default": 0.7,
+        "x-alpha2-display": "percent",
+        "x-alpha2-step": 0.05,
+        "x-alpha2-order": 1
+      },
+      "max_faces": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 8,
+        "title": "Most faces",
+        "description": "Maximum simultaneous tracked faces to emit (1-8); after linking, the tracks with the highest mean confidence keep the slots.",
+        "default": 8,
+        "x-alpha2-order": 2
+      },
+      "smoothing": {
+        "type": "number",
+        "minimum": 0,
+        "maximum": 1,
+        "title": "Smoothing",
+        "description": "How much each face's box and landmarks are steadied over time, without lag; 0 keeps every detection as it is.",
+        "default": 0.5,
+        "x-alpha2-display": "percent",
+        "x-alpha2-step": 0.05,
+        "x-alpha2-order": 3
+      },
+      "contours": {
+        "type": "boolean",
+        "title": "Face outlines",
+        "description": "Also trace each face's outline, 36 points from the brow around the jaw. Slower: a second model runs on every face found.",
+        "default": false,
+        "x-alpha2-order": 4
+      },
+      "device": {
+        "type": "string",
+        "enum": ["auto", "cpu", "gpu"],
+        "default": "auto",
+        "title": "Device",
+        "description": "auto uses a discrete or Apple unified GPU when the host permits one; cpu runs on CPU; gpu requires a host-permitted hardware GPU.",
+        "x-alpha2-advanced": true,
+        "x-alpha2-order": 5
+      }
+    },
+    "additionalProperties": false
+  },
+  "outputs": [
+    {
+      "name": "faces",
+      "kind": "points",
+      "channels": [
+        "face0.center", "face0.size", "face0.right_eye", "face0.left_eye", "face0.nose", "face0.mouth_right", "face0.mouth_left",
+        "face1.center", "face1.size", "face1.right_eye", "face1.left_eye", "face1.nose", "face1.mouth_right", "face1.mouth_left",
+        "face2.center", "face2.size", "face2.right_eye", "face2.left_eye", "face2.nose", "face2.mouth_right", "face2.mouth_left",
+        "face3.center", "face3.size", "face3.right_eye", "face3.left_eye", "face3.nose", "face3.mouth_right", "face3.mouth_left",
+        "face4.center", "face4.size", "face4.right_eye", "face4.left_eye", "face4.nose", "face4.mouth_right", "face4.mouth_left",
+        "face5.center", "face5.size", "face5.right_eye", "face5.left_eye", "face5.nose", "face5.mouth_right", "face5.mouth_left",
+        "face6.center", "face6.size", "face6.right_eye", "face6.left_eye", "face6.nose", "face6.mouth_right", "face6.mouth_left",
+        "face7.center", "face7.size", "face7.right_eye", "face7.left_eye", "face7.nose", "face7.mouth_right", "face7.mouth_left"
+      ],
+      "interpolation": "linear",
+      "suggest": "bind",
+      "label": "Faces",
+      "description": "Eight slots, each one face at a time: its box centre and size, eyes, nose tip and mouth corners, as fractions of the frame's width and height. An empty slot has size 0."
+    },
+    {
+      "name": "presence",
+      "kind": "scalars",
+      "channels": [
+        "face0.present", "face0.score", "face0.roll_degrees",
+        "face1.present", "face1.score", "face1.roll_degrees",
+        "face2.present", "face2.score", "face2.roll_degrees",
+        "face3.present", "face3.score", "face3.roll_degrees",
+        "face4.present", "face4.score", "face4.roll_degrees",
+        "face5.present", "face5.score", "face5.roll_degrees",
+        "face6.present", "face6.score", "face6.roll_degrees",
+        "face7.present", "face7.score", "face7.roll_degrees"
+      ],
+      "interpolation": "hold",
+      "suggest": "bind",
+      "label": "Face presence",
+      "description": "Per slot: 1 while it holds a face and 0 otherwise, the detector's score, and the face's roll from its eye line in degrees, clockwise."
+    },
+    {
+      "name": "oval0",
+      "kind": "points",
+      "channels": ["v00", "v01", "v02", "v03", "v04", "v05", "v06", "v07", "v08", "v09", "v10", "v11", "v12", "v13", "v14", "v15", "v16", "v17", "v18", "v19", "v20", "v21", "v22", "v23", "v24", "v25", "v26", "v27", "v28", "v29", "v30", "v31", "v32", "v33", "v34", "v35"],
+      "interpolation": "linear",
+      "suggest": "bind",
+      "label": "Face 0 outline",
+      "description": "With face outlines on: slot 0's face outline, 36 points in order from the top of the forehead, clockwise on the picture, as fractions of the frame's width and height. An empty slot's points all sit at its centre. Off, no values."
+    },
+    {
+      "name": "oval1",
+      "kind": "points",
+      "channels": ["v00", "v01", "v02", "v03", "v04", "v05", "v06", "v07", "v08", "v09", "v10", "v11", "v12", "v13", "v14", "v15", "v16", "v17", "v18", "v19", "v20", "v21", "v22", "v23", "v24", "v25", "v26", "v27", "v28", "v29", "v30", "v31", "v32", "v33", "v34", "v35"],
+      "interpolation": "linear",
+      "suggest": "bind",
+      "label": "Face 1 outline",
+      "description": "With face outlines on: slot 1's face outline, 36 points in order from the top of the forehead, clockwise on the picture, as fractions of the frame's width and height. An empty slot's points all sit at its centre. Off, no values."
+    },
+    {
+      "name": "oval2",
+      "kind": "points",
+      "channels": ["v00", "v01", "v02", "v03", "v04", "v05", "v06", "v07", "v08", "v09", "v10", "v11", "v12", "v13", "v14", "v15", "v16", "v17", "v18", "v19", "v20", "v21", "v22", "v23", "v24", "v25", "v26", "v27", "v28", "v29", "v30", "v31", "v32", "v33", "v34", "v35"],
+      "interpolation": "linear",
+      "suggest": "bind",
+      "label": "Face 2 outline",
+      "description": "With face outlines on: slot 2's face outline, 36 points in order from the top of the forehead, clockwise on the picture, as fractions of the frame's width and height. An empty slot's points all sit at its centre. Off, no values."
+    },
+    {
+      "name": "oval3",
+      "kind": "points",
+      "channels": ["v00", "v01", "v02", "v03", "v04", "v05", "v06", "v07", "v08", "v09", "v10", "v11", "v12", "v13", "v14", "v15", "v16", "v17", "v18", "v19", "v20", "v21", "v22", "v23", "v24", "v25", "v26", "v27", "v28", "v29", "v30", "v31", "v32", "v33", "v34", "v35"],
+      "interpolation": "linear",
+      "suggest": "bind",
+      "label": "Face 3 outline",
+      "description": "With face outlines on: slot 3's face outline, 36 points in order from the top of the forehead, clockwise on the picture, as fractions of the frame's width and height. An empty slot's points all sit at its centre. Off, no values."
+    },
+    {
+      "name": "oval4",
+      "kind": "points",
+      "channels": ["v00", "v01", "v02", "v03", "v04", "v05", "v06", "v07", "v08", "v09", "v10", "v11", "v12", "v13", "v14", "v15", "v16", "v17", "v18", "v19", "v20", "v21", "v22", "v23", "v24", "v25", "v26", "v27", "v28", "v29", "v30", "v31", "v32", "v33", "v34", "v35"],
+      "interpolation": "linear",
+      "suggest": "bind",
+      "label": "Face 4 outline",
+      "description": "With face outlines on: slot 4's face outline, 36 points in order from the top of the forehead, clockwise on the picture, as fractions of the frame's width and height. An empty slot's points all sit at its centre. Off, no values."
+    },
+    {
+      "name": "oval5",
+      "kind": "points",
+      "channels": ["v00", "v01", "v02", "v03", "v04", "v05", "v06", "v07", "v08", "v09", "v10", "v11", "v12", "v13", "v14", "v15", "v16", "v17", "v18", "v19", "v20", "v21", "v22", "v23", "v24", "v25", "v26", "v27", "v28", "v29", "v30", "v31", "v32", "v33", "v34", "v35"],
+      "interpolation": "linear",
+      "suggest": "bind",
+      "label": "Face 5 outline",
+      "description": "With face outlines on: slot 5's face outline, 36 points in order from the top of the forehead, clockwise on the picture, as fractions of the frame's width and height. An empty slot's points all sit at its centre. Off, no values."
+    },
+    {
+      "name": "oval6",
+      "kind": "points",
+      "channels": ["v00", "v01", "v02", "v03", "v04", "v05", "v06", "v07", "v08", "v09", "v10", "v11", "v12", "v13", "v14", "v15", "v16", "v17", "v18", "v19", "v20", "v21", "v22", "v23", "v24", "v25", "v26", "v27", "v28", "v29", "v30", "v31", "v32", "v33", "v34", "v35"],
+      "interpolation": "linear",
+      "suggest": "bind",
+      "label": "Face 6 outline",
+      "description": "With face outlines on: slot 6's face outline, 36 points in order from the top of the forehead, clockwise on the picture, as fractions of the frame's width and height. An empty slot's points all sit at its centre. Off, no values."
+    },
+    {
+      "name": "oval7",
+      "kind": "points",
+      "channels": ["v00", "v01", "v02", "v03", "v04", "v05", "v06", "v07", "v08", "v09", "v10", "v11", "v12", "v13", "v14", "v15", "v16", "v17", "v18", "v19", "v20", "v21", "v22", "v23", "v24", "v25", "v26", "v27", "v28", "v29", "v30", "v31", "v32", "v33", "v34", "v35"],
+      "interpolation": "linear",
+      "suggest": "bind",
+      "label": "Face 7 outline",
+      "description": "With face outlines on: slot 7's face outline, 36 points in order from the top of the forehead, clockwise on the picture, as fractions of the frame's width and height. An empty slot's points all sit at its centre. Off, no values."
+    }
+  ]
+}

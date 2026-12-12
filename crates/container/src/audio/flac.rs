@@ -177,32 +177,81 @@ pub(crate) fn stream_info(block: &[u8]) -> Result<StreamInfo, DemuxError> {
 /// The channel mask a `WAVEFORMATEXTENSIBLE_CHANNEL_MASK` Vorbis comment sets, as `FFmpeg` reads
 /// it (`strtol` with base 0, at most 18 speakers).
 pub(crate) fn comment_channel_mask(block: &[u8]) -> Option<u64> {
-    let mut mask = None;
     for comment in vorbis_comments(block) {
         let Some((key, value)) = comment.split_once('=') else {
             continue;
         };
-        if !key.eq_ignore_ascii_case("WAVEFORMATEXTENSIBLE_CHANNEL_MASK") {
+        if key.is_empty()
+            || value.is_empty()
+            || !key.eq_ignore_ascii_case("WAVEFORMATEXTENSIBLE_CHANNEL_MASK")
+        {
             continue;
         }
-        let value = value.trim_start();
-        let parsed = if let Some(hex) = value
-            .strip_prefix("0x")
-            .or_else(|| value.strip_prefix("0X"))
-        {
-            u64::from_str_radix(&leading(hex, 16), 16).ok()
-        } else if value.starts_with('0') {
-            u64::from_str_radix(&leading(value, 8), 8).ok().or(Some(0))
-        } else {
-            leading(value, 10).parse().ok()
-        };
-        mask = parsed.filter(|mask| *mask != 0 && mask & !0x3_ffff == 0);
+        let mask = strtol_u64(value);
+        return (mask != 0 && mask & !0x3_ffff == 0).then_some(mask);
     }
-    mask
+    None
 }
 
-fn leading(text: &str, radix: u32) -> String {
-    text.chars().take_while(|c| c.is_digit(radix)).collect()
+fn strtol_u64(text: &str) -> u64 {
+    let bytes = text.as_bytes();
+    let mut at = 0;
+    while at < bytes.len() && matches!(bytes[at], b' ' | b'\t' | b'\n' | b'\x0b' | b'\x0c' | b'\r')
+    {
+        at += 1;
+    }
+    let negative = match bytes.get(at) {
+        Some(b'-') => {
+            at += 1;
+            true
+        }
+        Some(b'+') => {
+            at += 1;
+            false
+        }
+        _ => false,
+    };
+    let (radix, start) = if bytes.get(at) == Some(&b'0')
+        && matches!(bytes.get(at + 1), Some(b'x' | b'X'))
+        && bytes.get(at + 2).is_some_and(u8::is_ascii_hexdigit)
+    {
+        (16_u128, at + 2)
+    } else if bytes.get(at) == Some(&b'0') {
+        (8_u128, at + 1)
+    } else {
+        (10_u128, at)
+    };
+    let mut value = 0_u128;
+    let mut overflow = false;
+    for &byte in &bytes[start..] {
+        let digit = match byte {
+            b'0'..=b'9' => u128::from(byte - b'0'),
+            b'a'..=b'f' => u128::from(byte - b'a' + 10),
+            b'A'..=b'F' => u128::from(byte - b'A' + 10),
+            _ => break,
+        };
+        if digit >= radix {
+            break;
+        }
+        if !overflow {
+            value = value * radix + digit;
+            if value > u128::from(i64::MAX as u64) + 1 {
+                overflow = true;
+            }
+        }
+    }
+    let long_max = u128::from(i64::MAX.cast_unsigned());
+    if negative {
+        if overflow || value > long_max + 1 {
+            1_u64 << 63
+        } else {
+            u64::try_from(value).unwrap_or(1_u64 << 63).wrapping_neg()
+        }
+    } else if overflow || value > long_max {
+        i64::MAX.cast_unsigned()
+    } else {
+        u64::try_from(value).unwrap_or(i64::MAX.cast_unsigned())
+    }
 }
 
 /// The comments of a Vorbis comment block (vendor string first, then counted comments).

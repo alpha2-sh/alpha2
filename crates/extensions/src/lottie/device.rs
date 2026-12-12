@@ -1,14 +1,4 @@
-//! Brings paths that reach far past the canvas within it before tiny-skia sees them.
-//!
-//! tiny-skia 0.12 clips in `f32` and scans in fixed point; with device coordinates near `1e6` the
-//! clipped edges land outside the pixmap and it panics, which aborts the process. Random testing
-//! found no panics within [`MAX_DEVICE`] of the canvas.
-//!
-//! Paths past that are transformed to device space in `f64` and every point is clamped onto the
-//! canvas rectangle grown by [`MARGIN`]. Clamping never crosses the rectangle's interior, so the
-//! winding number inside is unchanged for either fill rule. Lines are split where they cross an
-//! edge line; curves are subdivided until each piece is inside, wholly beyond one edge (becoming
-//! a line along it), or small enough to treat as a line.
+//! Clamps extreme device-space Lottie paths before `tiny-skia` rasterization.
 
 use kurbo::{Affine, CubicBez, ParamCurve, PathEl, Point, QuadBez, Shape};
 use resvg::tiny_skia::{self, PathBuilder};

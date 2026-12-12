@@ -5,8 +5,8 @@ use std::sync::Arc;
 
 use alpha2_audio::{MAX_WAVEFORM_LEVELS, WaveformSummary};
 use alpha2_container::TrackKind;
-use alpha2_host_core::DecodePolicy;
-use alpha2_host_core::audio_stream::{AudioBackends, AudioStream, PcmOnly, WithPcm};
+use alpha2_host_media::DecodePolicy;
+use alpha2_host_media::audio_stream::{AudioBackends, AudioStream, PcmOnly, WithPcm};
 use alpha2_media::{CancelToken, DecodeError};
 
 use crate::error::Alpha2Error;
@@ -71,10 +71,10 @@ impl WaveformHandle {
     /// The summary once the whole stream is decoded.
     ///
     /// # Errors
-    /// `MISSING_INPUT` for a missing file; [`Alpha2Error::Unsupported`] for a file without that
-    /// audio stream or one no decoder here reads; `DECODE_FAILED` for damaged media;
-    /// [`Alpha2Error::Aborted`] after [`Self::cancel`]; `INTERNAL` when its thread panicked;
-    /// [`Alpha2Error::InvalidInput`] when the outcome was already taken.
+    /// `MISSING_INPUT` for a missing file; [`Alpha2Error::Unsupported`] (`INVALID_INPUT`) for a
+    /// file without that audio stream or one no decoder here reads; `ALPHA2_ERROR` for damaged
+    /// media; [`Alpha2Error::Aborted`] (`CANCELLED`) after [`Self::cancel`]; `INTERNAL` when its
+    /// thread panicked; [`Alpha2Error::InvalidInput`] when the outcome was already taken.
     pub async fn outcome(&self) -> Result<Waveform, Alpha2Error> {
         self.job.outcome().await
     }
@@ -177,7 +177,7 @@ pub(crate) fn summarize(
         let planes = block.channels.iter().map(Vec::as_slice).collect::<Vec<_>>();
         summary
             .push(&planes)
-            .map_err(|error| failed("DECODE_FAILED", error.to_string()))?;
+            .map_err(|error| failed("ALPHA2_ERROR", error.to_string()))?;
     }
     let waveform = summary.finish();
     Ok(Waveform {

@@ -22,11 +22,13 @@ __all__ = [
     "Reference",
     "Report",
     "Span",
+    "diagnose",
+    "diagnose_plugin_manifest",
     "diagnose_project",
     "document_kind",
 ]
 
-DocumentKind = Literal["project", "spec", "template"]
+DocumentKind = Literal["project", "spec", "template", "plugin_manifest"]
 
 
 class Span(TypedDict):
@@ -134,13 +136,63 @@ def diagnose_project(
     return cast("Report", json.loads(report))
 
 
+def diagnose_plugin_manifest(
+    manifest: Mapping[str, Any] | str,
+    *,
+    fix: bool = False,
+    text: bool = False,
+    excerpt: bool = False,
+    limit: int | None = None,
+) -> Report:
+    """Every problem in a plugin manifest: syntax, shape and the manifest parser's checks.
+
+    ``manifest`` is a mapping or the document's JSON text. Options are as for
+    :func:`diagnose_project`.
+
+    Raises ``ValueError`` for a mapping JSON cannot write.
+    """
+    options = options_json(fix=fix, text=text, excerpt=excerpt, limit=limit)
+    report = _native.diagnose_plugin_manifest_json(document_text(manifest), options)
+    return cast("Report", json.loads(report))
+
+
+def diagnose(
+    document: Mapping[str, Any] | str,
+    *,
+    kind: DocumentKind | None = None,
+    fix: bool = False,
+    text: bool = False,
+    excerpt: bool = False,
+    limit: int | None = None,
+) -> Report:
+    """Every problem in a project, compose spec, template or plugin manifest.
+
+    ``kind`` is inferred with :func:`document_kind` when omitted. Options are as for
+    :func:`diagnose_project`.
+    """
+    source = document_text(document)
+    resolved = kind or document_kind(source)
+    if resolved == "project":
+        return diagnose_project(source, fix=fix, text=text, excerpt=excerpt, limit=limit)
+    if resolved == "plugin_manifest":
+        return diagnose_plugin_manifest(source, fix=fix, text=text, excerpt=excerpt, limit=limit)
+    if resolved in ("spec", "template"):
+        from . import compose
+
+        return compose.diagnose(
+            source, kind=resolved, fix=fix, text=text, excerpt=excerpt, limit=limit
+        )
+    raise ValueError(f"unknown document kind: {resolved!r}")
+
+
 _TEMPLATE_HEADER = re.compile(r'"template"\s*:\s*\{')
+_PLUGIN_MANIFEST_KEY = re.compile(r'"(?:abi|artifacts)"\s*:')
 
 
 def document_kind(text: str) -> DocumentKind:
     """Which document ``text`` holds: ``project`` when it has ``schema_version`` and ``timeline``,
-    ``template`` when it has a ``template`` header, else ``spec``. Text that is not JSON is judged
-    by the keys it spells."""
+    ``template`` when it has a ``template`` header, ``plugin_manifest`` when it has ``abi`` or
+    ``artifacts``, else ``spec``. Text that is not JSON is judged by the keys it spells."""
     try:
         document = json.loads(text)
     except ValueError:
@@ -148,7 +200,15 @@ def document_kind(text: str) -> DocumentKind:
     if isinstance(document, dict):
         if "schema_version" in document and "timeline" in document:
             return "project"
-        return "template" if isinstance(document.get("template"), dict) else "spec"
+        if isinstance(document.get("template"), dict):
+            return "template"
+        if "abi" in document or "artifacts" in document:
+            return "plugin_manifest"
+        return "spec"
     if '"schema_version"' in text and '"timeline"' in text:
         return "project"
-    return "template" if _TEMPLATE_HEADER.search(text) else "spec"
+    if _TEMPLATE_HEADER.search(text):
+        return "template"
+    if _PLUGIN_MANIFEST_KEY.search(text):
+        return "plugin_manifest"
+    return "spec"

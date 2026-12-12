@@ -2,7 +2,8 @@
  * Builders and measurement for `{ "type": "layout" }` generators (CSS flexbox and grid boxes).
  *
  * {@link measureLayout} computes every box's position and overflow in wasm with the engine's fonts.
- * The builders ({@link box}, {@link text}, {@link shape}, {@link layout}) take CSS-like props:
+ * The builders ({@link box}, {@link text}, {@link shape}, {@link image}, {@link layout}) take
+ * CSS-like props:
  * plain values become constants, and tuples expand to sides objects or vectors. A number length is
  * a fraction of the picture's shorter side, `"12px"` is project canvas pixels, and `"50%"` is a
  * percent of the parent's content box. Text style props may be set on any box and are inherited.
@@ -24,14 +25,19 @@ import type {
   AlignContent,
   AlignItems,
   Animated,
+  ClipBlendMode,
   Keyframed,
   Display,
   FlexDirection,
   FlexWrap,
+  FontSynthesis,
   Generator,
   GridAutoFlow,
   JustifyContent,
+  LayoutClipPath,
+  LayoutImage,
   LayoutNode,
+  ObjectFit,
   Overflow,
   Paint,
   Position,
@@ -175,8 +181,10 @@ export interface TextStyleProps {
   readonly font_size?: Value<Size>;
   /** In `[1, 1000]`. Not animated. */
   readonly font_weight?: number;
-  /** A color, or a gradient over the text's layout box. Not animated. */
-  readonly fill?: Fill;
+  /** Whether a bold weight the matched face lacks is drawn emboldened. Default `none`. */
+  readonly font_synthesis_weight?: FontSynthesis;
+  /** A color, or a gradient over the text's layout box; keyframes animate it. */
+  readonly fill?: Fill | Keyframed<Paint>;
   readonly line_height?: number;
   /** Space after each character as a fraction of the font size, in `[-0.5, 1]`. Not animated. */
   readonly letter_spacing?: number;
@@ -245,6 +253,8 @@ export interface BoxProps extends TextStyleProps {
     | number
     | readonly [number, number];
   readonly rotation_degrees?: Value<number>;
+  readonly blend_mode?: ClipBlendMode;
+  readonly clip_path?: LayoutClipPath;
 }
 
 /** A layout generator whose root covers the whole picture. */
@@ -280,6 +290,41 @@ export function shape(
   props: Omit<BoxProps, ContainerField> = {},
 ): LayoutNode {
   return { ...boxFields(props), shape: { items } };
+}
+
+/** The picture fields of an {@link image} box: CSS `object-fit` and `object-position`. */
+export interface ImageProps extends Omit<BoxProps, ContainerField> {
+  /** How the picture is sized in the content box. Default `fill`. */
+  readonly object_fit?: ObjectFit;
+  /** Where the sized picture lies in the content box, in fractions. Default `[0.5, 0.5]`. */
+  readonly object_position?: Value<Vec2> | readonly [number, number];
+}
+
+/**
+ * A box showing `input`, a picture its layout's generator node names in `inputs`, sized as CSS
+ * sizes a replaced element. `object_fit` and `object_position` write the image's `fit` and
+ * `position`; `position` stays the box's CSS `position`.
+ */
+export function image(input: string, props: ImageProps = {}): LayoutNode {
+  const { object_fit, object_position, ...rest } = props;
+  const picture: LayoutImage = {
+    input,
+    ...(object_fit === undefined ? {} : { fit: object_fit }),
+    ...(object_position === undefined
+      ? {}
+      : {
+          position: Array.isArray(object_position)
+            ? {
+                mode: "constant" as const,
+                value: {
+                  x: (object_position as readonly number[])[0],
+                  y: (object_position as readonly number[])[1],
+                },
+              }
+            : animated(object_position as Value<Vec2>),
+        }),
+  };
+  return { ...boxFields(rest), image: picture };
 }
 
 type ContainerField =
@@ -345,6 +390,12 @@ function sidesValue(value: Sides): unknown {
 
 function fillValue(value: Fill): unknown {
   return typeof value === "string" ? checked(value, parseHex(value)) : value;
+}
+
+function styledFill(value: Fill | { readonly mode: string }): unknown {
+  return typeof value === "object" && "mode" in value
+    ? value
+    : fillValue(value);
 }
 
 function offsetValue(value: Offset): unknown {
@@ -441,18 +492,18 @@ function boxFields(props: BoxProps): LayoutNode {
         fields[name] = checked(value, parsePlacement(value as number | string));
         break;
       case "fill":
-        fields[name] = fillValue(value as Fill);
+        fields[name] = styledFill(value as Fill | Keyframed<Paint>);
         break;
       case "strokes":
         fields[name] = (value as readonly TextStroke[]).map((stroke) => ({
           ...stroke,
-          color: fillValue(stroke.color),
+          color: styledFill(stroke.color),
         }));
         break;
       case "shadows":
         fields[name] = (value as readonly TextShadow[]).map((shadow) => ({
           ...shadow,
-          color: fillValue(shadow.color),
+          color: styledFill(shadow.color),
         }));
         break;
       case "translate":

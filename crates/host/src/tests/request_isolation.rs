@@ -290,7 +290,7 @@ fn two_exports_of_one_template_keep_their_own_video() {
         } else {
             crate::config::RendererPolicy::Gpu
         };
-        let mut host = crate::create_host_with(VideoDecodePolicy::Software, policy).expect("host");
+        let mut host = create_host_with(VideoDecodePolicy::Software, policy).expect("host");
         let directory = scratch_directory(&format!("isolation-videos-{renderer}"));
         let end = 2 * alpha2_time::TICKS_PER_SECOND;
         let mut sources = Vec::new();

@@ -47,6 +47,8 @@ pub(crate) struct TextRequestWire {
     letter_spacing: f32,
     #[serde(default = "default_font_weight")]
     font_weight: u16,
+    #[serde(default)]
+    synthesize_bold: bool,
     #[serde(default = "full")]
     advance_headroom: f32,
     #[serde(default)]
@@ -90,6 +92,8 @@ pub(crate) struct StateWire {
     #[serde(default)]
     stroke: Option<MixWire>,
     #[serde(default)]
+    stroke_width: Option<WidthWire>,
+    #[serde(default)]
     tracking: f32,
     #[serde(default = "full")]
     advance_scale: f32,
@@ -115,6 +119,13 @@ struct MixWire {
     add: [f32; 4],
 }
 
+#[derive(Clone, Copy, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WidthWire {
+    keep: f32,
+    add: f32,
+}
+
 const fn unit_scale() -> [f32; 2] {
     [1.0, 1.0]
 }
@@ -138,6 +149,10 @@ impl StateWire {
             opacity: self.opacity,
             fill: mix(self.fill),
             stroke: mix(self.stroke),
+            stroke_width: self.stroke_width.map(|mix| alpha2_text::StrokeWidthMix {
+                keep: mix.keep,
+                add: mix.add,
+            }),
             tracking: self.tracking,
             advance_scale: self.advance_scale,
             reveals: std::array::from_fn(|index| {
@@ -160,6 +175,8 @@ struct RunWire {
     #[serde(default)]
     font_weight: Option<u16>,
     #[serde(default)]
+    synthesize_bold: Option<bool>,
+    #[serde(default)]
     font_style: Option<FontStyleWire>,
     #[serde(default)]
     font_size: Option<f32>,
@@ -172,6 +189,10 @@ struct RunWire {
     #[serde(default)]
     background_color: Option<[u8; 4]>,
     #[serde(default)]
+    background: Option<BackgroundWire>,
+    #[serde(default)]
+    caster: u8,
+    #[serde(default)]
     underline: Option<bool>,
     #[serde(default)]
     line_through: Option<bool>,
@@ -181,12 +202,15 @@ impl RunWire {
     const fn is_plain(&self) -> bool {
         self.font_family.is_none()
             && self.font_weight.is_none()
+            && self.synthesize_bold.is_none()
             && self.font_style.is_none()
             && self.font_size.is_none()
             && self.letter_spacing.is_none()
             && self.fill.is_none()
             && self.strokes.is_none()
             && self.background_color.is_none()
+            && self.background.is_none()
+            && self.caster == 0
             && self.underline.is_none()
             && self.line_through.is_none()
     }
@@ -335,9 +359,9 @@ impl FillWire {
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct BackgroundWire {
-    color: [u8; 4],
+    color: FillWire,
     padding: PaddingWire,
     #[serde(default)]
     radius: f32,
@@ -345,6 +369,32 @@ struct BackgroundWire {
     border: Option<BorderWire>,
     #[serde(default)]
     extent: ExtentWire,
+    #[serde(default)]
+    offset: [f32; 2],
+    #[serde(default)]
+    min_size: [f32; 2],
+    #[serde(default)]
+    bleed: BleedWire,
+    #[serde(default)]
+    follow: FollowWire,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum FollowWire {
+    #[default]
+    Layout,
+    Units,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+#[expect(clippy::struct_excessive_bools, reason = "one flag per box edge")]
+struct BleedWire {
+    left: bool,
+    right: bool,
+    top: bool,
+    bottom: bool,
 }
 
 #[derive(Default, Deserialize)]
@@ -360,7 +410,7 @@ enum ExtentWire {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct HighlightWire {
-    color: [u8; 4],
+    color: FillWire,
     padding: PaddingWire,
     #[serde(default)]
     radius: f32,
@@ -408,20 +458,37 @@ impl BackgroundWire {
                 ExtentWire::Revealed => alpha2_text::BoxExtent::Revealed,
                 ExtentWire::Block => alpha2_text::BoxExtent::Block,
             },
+            offset: self.offset,
+            min_size: self.min_size,
+            bleed: [
+                self.bleed.top,
+                self.bleed.right,
+                self.bleed.bottom,
+                self.bleed.left,
+            ],
+            follow: match self.follow {
+                FollowWire::Layout => alpha2_text::BoxFollow::Layout,
+                FollowWire::Units => alpha2_text::BoxFollow::Units,
+            },
             ..box_look(self.color, self.padding, self.radius, self.border)
         }
     }
 }
 
-/// A box of `color`, `padding`, `radius` and `border` over each line.
+/// A box of `paint`, `padding`, `radius` and `border` over each line.
 fn box_look(
-    color: [u8; 4],
+    paint: FillWire,
     padding: PaddingWire,
     radius: f32,
     border: Option<BorderWire>,
 ) -> alpha2_text::TextBackground {
+    let (color, gradient) = match paint.into_fill() {
+        TextFill::Solid(color) => (color, None),
+        TextFill::Gradient(gradient) => ([0; 4], Some(gradient)),
+    };
     alpha2_text::TextBackground {
         color,
+        gradient,
         padding: match padding {
             PaddingWire::All(padding) => [padding; 4],
             PaddingWire::Sides(sides) => sides,
@@ -435,7 +502,7 @@ fn box_look(
                 offset: dash.offset,
             }),
         }),
-        extent: alpha2_text::BoxExtent::Line,
+        ..alpha2_text::TextBackground::padded([0; 4], 0.0)
     }
 }
 
@@ -534,6 +601,7 @@ impl TextRequestWire {
             font_family: self.font_family,
             letter_spacing: self.letter_spacing,
             font_weight: self.font_weight,
+            synthesize_bold: self.synthesize_bold,
             clamp: self.clamp.map(|clamp| alpha2_text::TextClamp {
                 max_lines: clamp.max_lines,
                 max_height: clamp.max_height,
@@ -561,6 +629,7 @@ impl TextRequestWire {
                 bytes,
                 font_family: run.font_family.or_else(|| request.font_family.clone()),
                 font_weight: run.font_weight.unwrap_or(request.font_weight),
+                synthesize_bold: run.synthesize_bold.unwrap_or(request.synthesize_bold),
                 font_style: match run.font_style {
                     None | Some(FontStyleWire::Normal) => alpha2_text::FontStyle::Normal,
                     Some(FontStyleWire::Italic) => alpha2_text::FontStyle::Italic,
@@ -573,6 +642,8 @@ impl TextRequestWire {
                     .map_or_else(|| request.fill.clone(), FillWire::into_fill),
                 strokes: run.strokes.map_or_else(|| request.strokes.clone(), strokes),
                 background_color: run.background_color,
+                background: run.background.map(BackgroundWire::into_background),
+                caster: run.caster,
                 underline: run.underline.unwrap_or(false),
                 line_through: run.line_through.unwrap_or(false),
             });
@@ -664,7 +735,7 @@ mod web {
     use alpha2_layout::json::{MeasureError, measure_layout_json, measure_text_json};
     use alpha2_text::TextRasterizer;
     use wasm_bindgen::prelude::*;
-    use web_sys::js_sys::Uint8Array;
+    use web_sys::js_sys::{Float32Array, Uint8Array};
 
     use crate::web::{invalid_input, typed_error};
 
@@ -713,6 +784,41 @@ mod web {
                 .as_ref()
                 .and_then(|raster| raster.background.as_deref())
                 .map_or_else(|| Uint8Array::new_with_length(0), Uint8Array::from)
+        }
+
+        /// How many caster planes the text has ([`TextRasterResult::casters`]); 0 after
+        /// `takePixels`.
+        #[wasm_bindgen(getter, js_name = casterCount)]
+        pub fn caster_count(&self) -> usize {
+            self.raster
+                .as_ref()
+                .map_or(0, |raster| raster.casters.len())
+        }
+
+        /// Copies out caster plane `index`, packed like the pixels. Empty past the last, or after
+        /// `takePixels`.
+        #[wasm_bindgen(js_name = takeCaster)]
+        pub fn take_caster(&self, index: usize) -> Uint8Array {
+            self.raster
+                .as_ref()
+                .and_then(|raster| raster.casters.get(index))
+                .map_or_else(
+                    || Uint8Array::new_with_length(0),
+                    |plane| Uint8Array::from(plane.as_slice()),
+                )
+        }
+
+        /// When the background bleeds, its boxes as `[left, top, right, bottom]` in pixels of the
+        /// texture, four numbers a box ([`TextRasterResult::bleed`]): left out of the pixels for
+        /// the page to draw beneath them, each bleeding edge run on to its frame. Empty
+        /// otherwise, and after `takePixels`.
+        #[wasm_bindgen(getter)]
+        pub fn bleed(&self) -> Float32Array {
+            let boxes = self
+                .raster
+                .as_ref()
+                .map_or(&[][..], |raster| raster.bleed.as_slice());
+            Float32Array::from(boxes.as_flattened())
         }
 
         /// Copies out the pixels as tightly packed premultiplied RGBA8 rows and releases them and
@@ -878,19 +984,11 @@ mod web {
             self.inner = TextRasterizer::empty();
         }
 
-        /// Where the text generator `generator_json` (`{ "type": "text", "text", "style" }`)
-        /// lies on a `width` by `height` canvas, as JSON `{ layout, content, ink, lineCount,
-        /// baselines, fontSize, truncated, overflow }`.
-        ///
-        /// Rectangles are `{ left, top, right, bottom }` in canvas fractions, before the clip's
-        /// transform; `ink` is `null` when nothing draws. `baselines` is `{ first, last }`, the
-        /// first and last alphabetic baselines as fractions of canvas height. `fontSize` is the
-        /// size drawn after `font_size_fit`. `truncated` says `line_clamp` cut lines, and
-        /// `overflow` that the drawn text splits a word or is taller than `max_height`. Measure
-        /// at the project canvas size, since another size can break lines elsewhere.
+        /// Measures a text generator on a `width` by `height` canvas; mirrors
+        /// [`alpha2_layout::json::measure_text_json`].
         ///
         /// # Errors
-        /// Rejects an invalid text generator, an empty canvas, and a measurer without fonts.
+        /// Rejects an invalid text generator, an empty canvas, or a measurer without fonts.
         pub fn measure(
             &self,
             generator_json: &str,
@@ -900,18 +998,11 @@ mod web {
             measure_text_json(&self.inner, generator_json, width, height).map_err(measure_error)
         }
 
-        /// Where each line, word and cluster of the text generator `generator_json` lies on a
-        /// `width` by `height` canvas, as JSON `{ fontSize, layout, lines, words, clusters }`:
-        /// the static layout (no animator states), at the fitted size and after the clamp.
-        ///
-        /// Lines are `{ clusters: [first, end], box, em, baseline }`, words `{ clusters, boxes,
-        /// ink }` (a box per line), clusters `{ range: [start, end], run, word, line, space,
-        /// ellipsis, fontSize, baseline, box, ink }` with `range` in UTF-16 code units of the
-        /// text. Rectangles are `{ left, top, right, bottom }` in canvas fractions before the
-        /// clip's transform; `run`, `word` and `ink` may be `null`.
+        /// Returns static per-line, per-word, and per-cluster geometry JSON with UTF-16 ranges;
+        /// mirrors [`alpha2_layout::json::text_layout_json`].
         ///
         /// # Errors
-        /// Rejects an invalid text generator, an empty canvas, and a measurer without fonts.
+        /// Rejects an invalid text generator, an empty canvas, or a measurer without fonts.
         #[wasm_bindgen(js_name = layoutText)]
         pub fn layout_text(
             &self,
@@ -929,21 +1020,12 @@ mod web {
             .map_err(measure_error)
         }
 
-        /// Where each node of the layout generator `generator_json` (`{ "type": "layout",
-        /// "root" }`) lies on a `width` by `height` picture at `time` (ticks), as JSON
-        /// `{ nodes }`.
-        ///
-        /// Nodes are in preorder as `{ at, border, content, overflow, lineCount, baselines,
-        /// fontSize, truncated }`, boxes `{ left, top, right, bottom }` in picture fractions
-        /// before the clip's transform and node visuals. `lineCount` and `fontSize` are `null`
-        /// for a node without text, and `baselines` (`{ first, last }`, fractions of picture
-        /// height) also for empty text. `truncated` says `line_clamp` cut its lines. `"<n>px"`
-        /// lengths are project canvas pixels (`canvasWidth` by `canvasHeight`, defaulting to the
-        /// picture size).
+        /// Measures each node of a layout generator on a `width` by `height` picture at `time`
+        /// (ticks); mirrors [`alpha2_layout::json::measure_layout_json`].
         ///
         /// # Errors
-        /// Rejects an invalid layout generator, an empty picture or canvas, a time that is not
-        /// whole ticks, and a measurer without fonts for a layout with text.
+        /// Rejects an invalid layout generator, an empty picture or canvas, a non-integer tick
+        /// time, or a measurer without fonts for a layout with text.
         #[wasm_bindgen(js_name = measureLayout)]
         pub fn measure_layout(
             &self,

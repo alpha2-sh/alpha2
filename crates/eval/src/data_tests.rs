@@ -685,6 +685,48 @@ fn cues_from_a_source_cut_into_three_clips_never_span_a_cut() {
 }
 
 #[test]
+fn derived_cues_draw_their_speaker_label_but_never_hold_it() {
+    let project = project((30, 1), &words_on_a1(), |document| {
+        with_subtitles(
+            document,
+            json!([audio_clip(
+                "x",
+                (0, 240_000),
+                (0, 240_000),
+                &json!({ "type": "forward" })
+            )]),
+        );
+        document["timeline"]["tracks"][3]["captions"]["speaker_label"] =
+            json!({ "text": "{speaker} - " });
+    });
+    let index = ActiveIndex::build(&project).expect("index");
+    let cues = cue_texts(&project);
+    assert!(cues.iter().all(|cue| !cue.2.contains(" - ")));
+    let drawn = cues
+        .iter()
+        .map(|(start, ..)| {
+            let frame = crate::evaluate(&project, &index, MediaTime(*start)).expect("frame");
+            let caption = &frame.captions[0];
+            (
+                caption.text.text().into_owned(),
+                caption.text.runs()[0].generated,
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(drawn.len(), cues.len());
+    for ((text, generated), (.., cue, speaker)) in drawn.iter().zip(&cues) {
+        match speaker {
+            Some(speaker) => {
+                assert_eq!(*text, format!("{speaker} - {cue}"));
+                assert!(*generated);
+            }
+            None => assert_eq!((text, *generated), (cue, false)),
+        }
+    }
+    assert!(cues.iter().any(|cue| cue.3.is_some()) && cues.iter().any(|cue| cue.3.is_none()));
+}
+
+#[test]
 fn reversed_and_frozen_clips_give_no_cues_and_loops_repeat() {
     let project = project((30, 1), &words_on_a1(), |document| {
         with_subtitles(
@@ -906,5 +948,46 @@ fn a_linear_value_read_through_a_bending_segment_turns_every_tick() {
                 "{from}..{to} at {tick}: {value} for {along}"
             );
         }
+    }
+}
+
+#[test]
+fn an_extent_takes_the_spaces_scale_and_nothing_else() {
+    let data = json!([
+        { "id": "box", "anchor": { "type": "source", "source_id": "v1" }, "kind": "points",
+          "interpolation": "hold", "channels": ["size"], "times": [0], "values": [0.4, 0.5] },
+        { "id": "stab", "anchor": { "type": "source", "source_id": "v1" }, "kind": "similarity",
+          "interpolation": "hold", "times": [0], "values": [0.1, -0.2, 30.0, 0.8] }
+    ]);
+    for (scale_x, scale_y) in [(0.5_f32, 0.5_f32), (2.0, 2.0), (-2.0, 0.5)] {
+        let project = project((30, 1), &data, |document| {
+            document["sources"][0]["fingerprint"] =
+                json!({ "streams": { "video": { "width": 1440, "height": 1080 } } });
+            document["timeline"]["tracks"][0]["clips"][0]["visual"] = json!({
+                "position": { "mode": "constant", "value": { "x": 0.3, "y": 0.6 } },
+                "rotation_degrees": { "mode": "constant", "value": 40.0 },
+                "scale": { "mode": "constant", "value": { "x": scale_x, "y": scale_y } },
+                "correction": { "data": "stab" } });
+        });
+        let index = crate::DataIndex::new(&project);
+        let context = SampleContext::timeline(&project, &index);
+        let read = |space: &str| {
+            let binding = serde_json::from_value(json!({ "data": "box", "channel": "size",
+                "via": { "clip": "c1" }, "space": space, "measure": "extent" }))
+            .expect("binding");
+            crate::bound_vec2(&binding, MediaTime(0), &context).expect("a value")
+        };
+        let picture = Vec2::new(0.4 * 0.75, 0.5);
+        assert_eq!(read("picture"), picture);
+        let canvas = read("canvas");
+        let (expected_x, expected_y) = (
+            f64::from(picture.x) * 0.8 * f64::from(scale_x.abs()),
+            f64::from(picture.y) * 0.8 * f64::from(scale_y.abs()),
+        );
+        assert!(
+            (f64::from(canvas.x) - expected_x).abs() < 1e-6
+                && (f64::from(canvas.y) - expected_y).abs() < 1e-6,
+            "{canvas:?} at scale ({scale_x}, {scale_y})"
+        );
     }
 }

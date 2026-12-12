@@ -1,6 +1,5 @@
-//! Builds an alpha2 extractor plugin from one [`Extractor`] implementation. It makes a core wasm
-//! module for `wasm32-unknown-unknown` and a C-ABI library for every other target, both speaking
-//! the `alpha2-plugin/1` ABI that `docs/plugin-abi.md` specifies.
+//! SDK for building `alpha2-plugin/1` extractor and processor plugins (wasm32 or native C-ABI)
+//! from one [`Extractor`] or [`Processor`] implementation; see `docs/plugin-abi.md`.
 //!
 //! ```ignore
 //! struct Brightness;
@@ -22,10 +21,11 @@
 //! alpha2_plugin_sdk::export_extractor!(Brightness);
 //! ```
 //!
-//! A plugin must not depend on the bit pattern of a NaN: the same wasm module then gives the same
-//! values on every runtime.
+//! Plugins must not depend on NaN bit patterns so the same wasm module produces identical outputs
+//! across runtimes.
 
 mod emitter;
+mod gpu;
 mod runtime;
 
 #[doc(hidden)]
@@ -33,12 +33,19 @@ mod runtime;
 pub mod native;
 #[cfg(all(feature = "testing", not(target_arch = "wasm32")))]
 pub mod testing;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests;
 #[doc(hidden)]
 #[cfg(target_arch = "wasm32")]
 pub mod wasm;
 
 pub use alpha2_plugin_abi as abi;
+pub use alpha2_plugin_abi::log_level;
 pub use emitter::Emitter;
+pub use gpu::{
+    AdapterClass, DeviceChoice, ExecutionMode, FallbackRunner, GpuBackend, GpuHints, GpuPreference,
+    GpuWorkload, probe_gpu,
+};
 pub use runtime::Host;
 #[doc(hidden)]
 pub use runtime::Runtime;
@@ -91,9 +98,88 @@ pub trait Extractor: Sized + 'static {
     }
 }
 
+/// A media processor a plugin provides. Every step but `begin` has a default that does nothing.
+pub trait Processor: Sized + 'static {
+    /// The descriptor as JSON, exactly the manifest's `descriptor`.
+    const DESCRIPTOR: &'static str;
+
+    /// Starts a run; models and resources load here.
+    ///
+    /// # Errors
+    /// Why the processor cannot run; the run ends with `EXTRACTOR_FAILED`.
+    fn begin(context: &Context, host: &Host) -> Result<Self, Error>;
+
+    /// Starts pass `pass`.
+    ///
+    /// # Errors
+    /// Why the run cannot go on.
+    fn pass(&mut self, _pass: u32, _direction: Direction) -> Result<(), Error> {
+        Ok(())
+    }
+
+    /// One frame.
+    ///
+    /// # Errors
+    /// Why the run cannot go on.
+    fn video(&mut self, _frame: &Frame<'_>, _out: &mut Emitter) -> Result<(), Error> {
+        Ok(())
+    }
+
+    /// One block of audio.
+    ///
+    /// # Errors
+    /// Why the run cannot go on.
+    fn audio(&mut self, _block: &Audio<'_>, _out: &mut Emitter) -> Result<(), Error> {
+        Ok(())
+    }
+
+    /// The end of the run: trailing flush or whole-range work emits here.
+    ///
+    /// # Errors
+    /// Why the run cannot finish.
+    fn end(&mut self, _out: &mut Emitter) -> Result<(), Error> {
+        Ok(())
+    }
+}
+
+#[doc(hidden)]
+pub struct ProcessorAdapter<P>(P);
+
+impl<P: Processor> Extractor for ProcessorAdapter<P> {
+    const DESCRIPTOR: &'static str = P::DESCRIPTOR;
+
+    fn begin(context: &Context, host: &Host) -> Result<Self, Error> {
+        P::begin(context, host).map(Self)
+    }
+
+    fn pass(&mut self, pass: u32, direction: Direction) -> Result<(), Error> {
+        self.0.pass(pass, direction)
+    }
+
+    fn video(&mut self, frame: &Frame<'_>, out: &mut Emitter) -> Result<(), Error> {
+        self.0.video(frame, out)
+    }
+
+    fn audio(&mut self, block: &Audio<'_>, out: &mut Emitter) -> Result<(), Error> {
+        self.0.audio(block, out)
+    }
+
+    fn end(&mut self, out: &mut Emitter) -> Result<(), Error> {
+        self.0.end(out)
+    }
+}
+
 /// Why a step failed; the host reports it as `EXTRACTOR_FAILED` with this message.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Error(pub String);
+
+impl Error {
+    /// Creates an error carrying `message`.
+    #[must_use]
+    pub fn new(message: impl Into<String>) -> Self {
+        Self(message.into())
+    }
+}
 
 impl From<&str> for Error {
     fn from(message: &str) -> Self {
@@ -112,6 +198,8 @@ impl std::fmt::Display for Error {
         f.write_str(&self.0)
     }
 }
+
+impl std::error::Error for Error {}
 
 /// Mirrors `alpha2_time::TICKS_PER_SECOND`.
 pub const TICKS_PER_SECOND: i64 = 120_000;
@@ -192,9 +280,25 @@ pub struct Context {
     /// The filled resource slots by name, with the files and sizes each offers.
     #[serde(default)]
     pub supplied: BTreeMap<String, SuppliedSlot>,
+    /// Host GPU policy and detected adapter hints, when supplied.
+    #[serde(default)]
+    pub gpu: Option<GpuHints>,
 }
 
 impl Context {
+    /// Reads optional string `params.device`.
+    ///
+    /// # Errors
+    /// `params.device` is present and not a JSON string.
+    pub fn device_param(&self) -> Result<Option<&str>, Error> {
+        match self.params.get("device") {
+            None => Ok(None),
+            Some(serde_json::Value::String(value)) => Ok(Some(value.as_str())),
+            Some(other) => Err(Error::new(format!(
+                "params.device must be auto, cpu, or gpu, not {other}"
+            ))),
+        }
+    }
     /// The value of each of `params` in order; the request may have no other param.
     ///
     /// # Errors
@@ -345,18 +449,42 @@ pub struct Audio<'a> {
     pub samples: &'a [f32],
 }
 
-/// Generates the plugin's exports for `$extractor`, the `alpha2_plugin_v1` table on native targets
-/// and the `alpha2_*` functions on wasm32. Use it once per plugin crate.
+#[doc(hidden)]
+#[cfg(not(feature = "staticlib-only"))]
+#[macro_export]
+macro_rules! __export_native_symbol {
+    ($table:ident) => {
+        /// The plugin's C-ABI function table entry.
+        #[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
+        #[unsafe(no_mangle)]
+        pub extern "C" fn alpha2_plugin_v1() -> *const $crate::abi::PluginV1 {
+            ::core::ptr::from_ref($table())
+        }
+    };
+}
+
+#[doc(hidden)]
+#[cfg(feature = "staticlib-only")]
+#[macro_export]
+macro_rules! __export_native_symbol {
+    ($table:ident) => {};
+}
+
+/// Generates the plugin's exports for `$extractor`: `plugin_table()` and (outside iOS and
+/// `staticlib-only`) `alpha2_plugin_v1` on native targets, and `alpha2_*` on wasm32. Use it once
+/// per plugin crate.
 #[macro_export]
 macro_rules! export_extractor {
     ($extractor:ty) => {
         /// The plugin's function table.
         #[cfg(not(target_arch = "wasm32"))]
-        #[unsafe(no_mangle)]
-        pub extern "C" fn alpha2_plugin_v1() -> *const $crate::abi::PluginV1 {
+        #[must_use]
+        pub fn plugin_table() -> &'static $crate::abi::PluginV1 {
             static TABLE: $crate::abi::PluginV1 = $crate::native::table::<$extractor>();
-            &raw const TABLE
+            &TABLE
         }
+
+        $crate::__export_native_symbol!(plugin_table);
 
         #[cfg(target_arch = "wasm32")]
         const _: () = {
@@ -431,5 +559,14 @@ macro_rules! export_extractor {
                 $crate::wasm::end(&SLOT)
             }
         };
+    };
+}
+
+/// Generates the plugin's exports for `$processor`, reusing the `alpha2-plugin/1` native table
+/// and wasm exports. Use it once per plugin crate.
+#[macro_export]
+macro_rules! export_processor {
+    ($processor:ty) => {
+        $crate::export_extractor!($crate::ProcessorAdapter<$processor>);
     };
 }

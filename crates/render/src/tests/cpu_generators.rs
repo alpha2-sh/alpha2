@@ -210,7 +210,7 @@ fn every_generator_has_a_kernel_and_is_a_project_effect() {
     let renderer = CpuRenderer::new(1);
     let unsupported = CpuRenderer::unsupported_builtins();
     let definitions = crate::builtin_generator_definitions();
-    assert_eq!(definitions.len(), 4);
+    assert_eq!(definitions.len(), 5);
     for definition in definitions {
         assert!(
             renderer.project_effect_id(&definition.id, 1).is_some(),
@@ -409,4 +409,165 @@ fn cellular_noise_draws_distances_borders_and_cells() {
         assert_eq!(grey(&flat, x, y), inside, "one grey per cell at {x}, {y}");
     }
     assert_ne!(grey(&flat, 24, 8), inside, "another cell, another grey");
+}
+
+fn radial_lines(values: &[(&'static str, f32)]) -> Params {
+    values
+        .iter()
+        .map(|(name, value)| (*name, float(*value)))
+        .collect()
+}
+
+#[test]
+fn radial_lines_match() {
+    let at = |center: [f32; 2], values: &[(&'static str, f32)]| {
+        let mut values = radial_lines(values);
+        values.push(("center", vec2(center)));
+        values
+    };
+    check_generator(
+        "radial-lines",
+        &[
+            (Vec::new(), Tolerance::Edges),
+            (
+                at(
+                    [0.3, 0.6],
+                    &[
+                        ("count", 4.0),
+                        ("inner_radius", 0.0),
+                        ("length_jitter", 0.0),
+                        ("thickness", 1.0),
+                        ("density", 1.0),
+                        ("rotation", 45.0),
+                    ],
+                ),
+                Tolerance::Edges,
+            ),
+            (
+                at(
+                    [-1.0, 2.0],
+                    &[
+                        ("count", 256.0),
+                        ("inner_radius", 2.0),
+                        ("length_jitter", 1.0),
+                        ("thickness", 0.0),
+                        ("density", 0.0),
+                    ],
+                ),
+                Tolerance::Exact,
+            ),
+            (
+                at(
+                    [0.5, 0.5],
+                    &[
+                        ("count", 96.0),
+                        ("inner_radius", 0.1),
+                        ("length_jitter", 0.5),
+                        ("thickness", 0.6),
+                        ("density", 0.8),
+                        ("rotation", -3600.0),
+                        ("evolution", 720.0),
+                        ("seed", 65535.0),
+                    ],
+                ),
+                Tolerance::Edges,
+            ),
+            (
+                at(
+                    [2.0, -1.0],
+                    &[
+                        ("count", 12.5),
+                        ("inner_radius", 0.5),
+                        ("thickness", 0.25),
+                        ("density", 1.0),
+                        ("rotation", 10.0),
+                        ("evolution", -360_000.0),
+                        ("seed", 3.0),
+                    ],
+                ),
+                Tolerance::Edges,
+            ),
+        ],
+    );
+}
+
+#[test]
+fn radial_lines_converge_on_their_center_and_stop_short_of_it() {
+    let size = RenderSize::new(96, 64).expect("size");
+    let pixels = drawn(
+        "radial-lines",
+        size,
+        &radial_lines(&[
+            ("count", 24.0),
+            ("inner_radius", 0.3),
+            ("length_jitter", 0.0),
+            ("thickness", 0.5),
+            ("density", 1.0),
+        ]),
+    );
+    let mut lit_outside = 0;
+    for y in 0..size.height {
+        for x in 0..size.width {
+            let dx = f64::from(x) + 0.5 - 48.0;
+            let dy = f64::from(y) + 0.5 - 32.0;
+            let radius = (dx * dx + dy * dy).sqrt() / 64.0;
+            let alpha = pixel(&pixels, size, x, y)[3];
+            if radius < 0.3 - 1.0 / 64.0 {
+                assert_eq!(alpha, 0, "inside the inner radius at ({x}, {y})");
+            } else if radius > 0.45 && alpha == 255 {
+                lit_outside += 1;
+            }
+        }
+    }
+    assert!(
+        lit_outside > 200,
+        "{lit_outside} lines pixels past the inner radius"
+    );
+}
+
+#[test]
+fn radial_lines_draw_the_density_share_of_their_wedges() {
+    let size = RenderSize::new(128, 128).expect("size");
+    let ring_share = |density: f32| {
+        let pixels = drawn(
+            "radial-lines",
+            size,
+            &radial_lines(&[
+                ("count", 64.0),
+                ("inner_radius", 0.0),
+                ("length_jitter", 0.0),
+                ("thickness", 1.0),
+                ("density", density),
+            ]),
+        );
+        let ring = (0..128_u32)
+            .flat_map(|y| (0..128_u32).map(move |x| (x, y)))
+            .filter(|&(x, y)| {
+                let squared = (x * 2 + 1).abs_diff(128).pow(2) + (y * 2 + 1).abs_diff(128).pow(2);
+                (108 * 108..=116 * 116).contains(&squared)
+            })
+            .map(|(x, y)| pixel(&pixels, size, x, y)[3])
+            .collect::<Vec<_>>();
+        ring.iter().filter(|&&alpha| alpha > 128).count() * 100 / ring.len()
+    };
+    assert!(ring_share(1.0) > 97, "{}", ring_share(1.0));
+    assert_eq!(ring_share(0.0), 0);
+    let half = ring_share(0.5);
+    assert!((30..70).contains(&half), "{half}");
+}
+
+#[test]
+fn radial_lines_redraw_with_each_turn_of_evolution_and_with_the_seed() {
+    let size = RenderSize::new(64, 64).expect("size");
+    let with = |evolution: f32, seed: f32| {
+        drawn(
+            "radial-lines",
+            size,
+            &radial_lines(&[("evolution", evolution), ("seed", seed)]),
+        )
+    };
+    assert_eq!(with(0.0, 0.0), with(359.0, 0.0));
+    assert_ne!(with(0.0, 0.0), with(360.0, 0.0));
+    assert_ne!(with(-1.0, 0.0), with(0.0, 0.0));
+    assert_ne!(with(0.0, 0.0), with(0.0, 1.0));
 }

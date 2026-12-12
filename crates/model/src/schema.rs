@@ -271,6 +271,7 @@ pub fn project_limits_json() -> Value {
         ("MAX_COMPOSITION_NODES", json!(crate::MAX_COMPOSITION_NODES)),
         ("MAX_GROUP_INPUTS", json!(crate::MAX_GROUP_INPUTS)),
         ("MAX_EFFECT_INPUTS", json!(crate::MAX_EFFECT_INPUTS)),
+        ("MAX_GENERATOR_INPUTS", json!(crate::MAX_GENERATOR_INPUTS)),
         (
             "MAX_COMPOSITION_CONTROLS",
             json!(crate::MAX_COMPOSITION_CONTROLS),
@@ -388,6 +389,10 @@ pub fn project_limits_json() -> Value {
             "MAX_TEXT_FONT_SELECTIONS",
             json!(crate::MAX_TEXT_FONT_SELECTIONS),
         ),
+        (
+            "MAX_TEXT_RUN_SHADOW_LISTS",
+            json!(crate::MAX_TEXT_RUN_SHADOW_LISTS),
+        ),
         ("MIN_FONT_SCALE", json!(crate::FONT_SCALE_RANGE.start())),
         ("MAX_FONT_SCALE", json!(crate::FONT_SCALE_RANGE.end())),
         ("MAX_CAPTION_STYLES", json!(crate::MAX_CAPTION_STYLES)),
@@ -395,10 +400,19 @@ pub fn project_limits_json() -> Value {
             "MAX_CAPTION_NAME_BYTES",
             json!(crate::MAX_CAPTION_NAME_BYTES),
         ),
+        (
+            "MAX_SPEAKER_LABEL_BYTES",
+            json!(crate::MAX_SPEAKER_LABEL_BYTES),
+        ),
         ("MAX_RUN_CLASSES", json!(crate::MAX_RUN_CLASSES)),
         ("MAX_CLASS_NAME_BYTES", json!(crate::MAX_CLASS_NAME_BYTES)),
         ("MAX_TEXT_ANIMATORS", json!(crate::MAX_TEXT_ANIMATORS)),
         ("MAX_RANGE_INDEX", json!(crate::MAX_RANGE_INDEX)),
+        ("MAX_NTH_STEP", json!(crate::MAX_NTH_STEP)),
+        (
+            "MAX_WIGGLES_PER_SECOND",
+            json!(crate::MAX_WIGGLES_PER_SECOND),
+        ),
         ("MIN_RANGE_PERCENT", json!(crate::RANGE_PERCENT.start())),
         ("MAX_RANGE_PERCENT", json!(crate::RANGE_PERCENT.end())),
         (
@@ -406,6 +420,8 @@ pub fn project_limits_json() -> Value {
             json!(crate::ANIMATOR_SCALE_RANGE.end()),
         ),
         ("MAX_TEXT_PADDING", json!(crate::MAX_TEXT_PADDING)),
+        ("MAX_TEXT_BOX_OFFSET", json!(crate::MAX_TEXT_BOX_OFFSET)),
+        ("MAX_TEXT_BOX_MIN_SIZE", json!(crate::MAX_TEXT_BOX_MIN_SIZE)),
         ("MAX_TEXT_BORDER_WIDTH", json!(crate::MAX_TEXT_BORDER_WIDTH)),
         ("MAX_TEXT_DASH_ENTRY", json!(crate::MAX_TEXT_DASH_ENTRY)),
         ("MAX_TEXT_DASH_OFFSET", json!(crate::MAX_TEXT_DASH_OFFSET)),

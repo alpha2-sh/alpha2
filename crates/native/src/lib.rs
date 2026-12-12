@@ -15,15 +15,16 @@ mod capabilities;
 mod convert;
 mod decode;
 mod recovery;
-pub use alpha2_host_core::recovery::{
+pub use alpha2_host_media::recovery::{
     ConcealedAudioGap, CorruptPacket, DECODE_WORK_LIMIT, DecodeDiagnostic, DecodeDiagnosticCounts,
     DecodeDiagnostics, DecodePolicy, DecodeProgressWatch, DroppedAudioOverlap, VideoRecoveryGap,
     watch_decode_progress,
 };
 mod encode;
+mod matte_encode;
 mod mux;
 mod partial;
-pub use alpha2_host_core::partial::{
+pub use alpha2_host_media::partial::{
     ExistingOutput, OutputTarget, PARTIAL_OUTPUT_IN_USE, PublishReport,
     remove_stale_partial_output, write_png, write_whole,
 };
@@ -44,26 +45,32 @@ pub use openh264::{
     OpenH264Library, OpenH264Provider, OpenH264Status, openh264_status,
 };
 mod rate_control;
-pub use alpha2_host_core::rate_control::{AppliedRateControl, RateControlMechanism};
+pub use alpha2_host_media::rate_control::{AppliedRateControl, RateControlMechanism};
 #[cfg(test)]
 mod tests;
-pub use alpha2_host_core::{
+pub use alpha2_host_media::{
     FrameScore, THUMBNAIL_LUMA_RANGE, choose_thumbnail, downscale_frame, resize_rgba, score_frame,
 };
 mod video_backend;
 mod video_encode;
 mod video_frame;
 mod vt_sei;
+#[cfg(all(target_os = "windows", feature = "hwdevice"))]
+pub use alpha2_ffmpeg_bridge::D3D12FrameLease;
+#[cfg(all(target_os = "macos", feature = "hwdevice"))]
+pub use alpha2_ffmpeg_bridge::VideoToolboxFrameLease;
+#[cfg(all(target_os = "linux", feature = "hwdevice"))]
+pub use alpha2_ffmpeg_bridge::VulkanFrameLease;
 pub use alpha2_ffmpeg_bridge::Yuv420pFrameBuffer;
-pub use alpha2_host_core::encode_watch::{EncodeCallWatch, watch_encode_calls};
+pub use alpha2_host_media::encode_watch::{EncodeCallWatch, watch_encode_calls};
 #[cfg(feature = "cpal-host")]
-pub use alpha2_host_core::{CpalHostError, CpalOutputHost, RealtimeAudioSource};
-pub use alpha2_host_core::{
+pub use alpha2_host_media::{CpalHostError, CpalOutputHost, RealtimeAudioSource};
+pub use alpha2_host_media::{
     DecodedAudioSources, HostAudioConfig, HostSampleFormat, OfflineAudioError,
     negotiate_output_config, render_offline,
 };
 #[cfg(feature = "timeline")]
-pub use alpha2_host_core::{ProjectAudioRequest, render_project_audio};
+pub use alpha2_host_pipeline::{ProjectAudioRequest, render_project_audio};
 pub use alpha2_media::{EncoderRefusal, OpenFailureKind};
 pub use audio_encode::{
     AudioFileCodec, AudioFileConfig, NativeAudioEncodeSink, NativeAudioFileSink,
@@ -79,12 +86,12 @@ pub use capabilities::{
     hybrid_encoders_use_hardware, no_video_encoder_message, probe_video_encoders,
     video_encoder_inventory, video_encoders_without_probing,
 };
-pub use convert::packed_frame;
 pub use convert::{
     CodecThreadAllocation, CodecThreadRequest, HARDWARE_DECODER_THREADS, codec_thread_allocation,
     codec_thread_budget, codec_thread_override, configured_codec_thread_override,
     decode_concurrency_ceiling, decode_concurrency_ceiling_for,
 };
+pub use convert::{native_gpu_fault_of, packed_frame};
 pub use decode::{
     DecodeStageTimings, DroppedLayer, NativeAudioDecoder, NativeDecoder, ProbeResult,
     SOURCE_DECODERS, SOURCE_SAMPLE_RATES, allow_every_decoder, alpha_dropped_reason,
@@ -111,6 +118,9 @@ pub use hwencode::{
 pub use hwencode::{VideoToolboxEncodeProbe, probe_videotoolbox_encode};
 #[cfg(all(target_os = "linux", feature = "hwencode"))]
 pub use hwencode::{VulkanEncodeProbe, probe_vulkan_encode};
+pub use matte_encode::{
+    EncodedFileReport, MATTE_COLOR, MatteEncodeConfig, NativeMatteEncodeSink, SealedFileReport,
+};
 pub use video_encode::{NativeVideoEncodeSink, VideoDisplay, VideoEncodeConfig};
 pub use video_frame::{
     HardwareDecodeFallback, HardwareFrameLease, HardwareOpenError, NativeExportDecoder,

@@ -19,6 +19,7 @@ export function createRequest(
     | "diagnose"
     | "extract"
     | "extract.ack"
+    | "processPlugin"
     | "cancel"
     | "status",
   requestId: string,
@@ -44,9 +45,11 @@ export interface ProtocolError {
 
 /**
  * `frames` while encoding; `samples` instead for an export without video; `finalizing` while the
- * output is flushed and closed; `extract` while an extraction runs.
+ * output is flushed and closed; `extract` while an extraction runs; `process` while a processor
+ * plugin runs.
  */
-export type ProgressPhase = "frames" | "samples" | "finalizing" | "extract";
+export type ProgressPhase =
+  "frames" | "samples" | "finalizing" | "extract" | "process";
 
 /** Progress of the request `requestId`; `completed` never exceeds `total`. */
 export interface ProgressMessage {
@@ -176,16 +179,18 @@ export function parseHostMessage(header: string): HostMessage {
     throw new Error("invalid attachment list");
   if (value.type === "progress") {
     const extract = value.phase === "extract";
+    const process = value.phase === "process";
+    const staged = extract || process;
     if (
       typeof value.requestId !== "string" ||
       !nonNegativeInteger(value.completed) ||
-      !(nonNegativeInteger(value.total) || (extract && value.total === null)) ||
+      !(nonNegativeInteger(value.total) || (staged && value.total === null)) ||
       (typeof value.total === "number" && value.completed > value.total) ||
       (value.phase !== undefined &&
         value.phase !== "frames" &&
         value.phase !== "samples" &&
         value.phase !== "finalizing" &&
-        !extract) ||
+        !staged) ||
       (extract &&
         !(
           (value.stage === "begin" ||
@@ -195,6 +200,19 @@ export function parseHostMessage(header: string): HostMessage {
           nonNegativeInteger(value.covered) &&
           nonNegativeInteger(value.span) &&
           value.covered <= value.span
+        )) ||
+      (process &&
+        !(
+          (value.stage === undefined ||
+            value.stage === "begin" ||
+            value.stage === "pass" ||
+            value.stage === "end") &&
+          (value.pass === undefined || nonNegativeInteger(value.pass)) &&
+          (value.covered === undefined || nonNegativeInteger(value.covered)) &&
+          (value.span === undefined || nonNegativeInteger(value.span)) &&
+          (value.covered === undefined ||
+            value.span === undefined ||
+            value.covered <= value.span)
         ))
     ) {
       throw new Error("invalid progress message");

@@ -128,7 +128,8 @@ fn an_export_survives_a_hardware_session_that_fails_on_its_first_packet() {
                 }
                 if let Err(error) = exported {
                     assert!(
-                        error.contains("decoderOpenFailed") || error.contains("noHardwareConfig"),
+                        error.message.contains("decoderOpenFailed")
+                            || error.message.contains("noHardwareConfig"),
                         "{name}: {error}"
                     );
                 }
@@ -281,7 +282,7 @@ fn a_resident_host_exports_again_after_a_gpu_resident_export_fails_midway() {
             directory.join(name),
             &mut |progress| match fail_at {
                 Some(frame) if progress.completed >= frame => {
-                    Err(HostError::new("TEST_FAILURE", "the export stops midway"))
+                    Err(HostError::new("INTERNAL", "the export stops midway"))
                 }
                 _ => Ok(()),
             },
@@ -295,11 +296,10 @@ fn a_resident_host_exports_again_after_a_gpu_resident_export_fails_midway() {
             &format!("fails-{attempt}.mp4"),
             Some(30),
         );
-        let message = failed.expect_err("an export whose progress callback fails");
+        let error = failed.expect_err("an export whose progress callback fails");
         assert_eq!(
-            crate::failure::strip_phase_tags(message.clone()),
-            "the export stops midway",
-            "attempt {attempt}: {message}"
+            error.message, "the export stops midway",
+            "attempt {attempt}: {error}"
         );
     }
     let result =

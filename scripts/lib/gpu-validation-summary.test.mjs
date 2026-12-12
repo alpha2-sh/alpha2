@@ -11,6 +11,8 @@ import {
   judgeDevices,
   logDirectory,
   metalAssertions,
+  parseShard,
+  shardOf,
   parseDevices,
   summaryLine,
 } from "./gpu-validation-summary.mjs";
@@ -164,6 +166,24 @@ test("every backend validates and reports to the binary's file", () => {
   assert.equal(gl.LIBGL_ALWAYS_SOFTWARE, "1");
 });
 
+test("the Vulkan layer caches validated shaders in the given directory", () => {
+  const cached = backendEnvironment("vulkan", {
+    base: { XDG_CACHE_HOME: "/home/cache" },
+    platform: "linux",
+    report: "r.jsonl",
+    cacheDir: "/cache/vulkan-alpha2_render",
+  });
+  assert.equal(cached.XDG_CACHE_HOME, "/cache/vulkan-alpha2_render");
+  assert.equal(cached.VK_KHRONOS_VALIDATION_CHECK_SHADERS_CACHING, undefined);
+  const metal = backendEnvironment("metal", {
+    base: {},
+    platform: "darwin",
+    report: "m.jsonl",
+    cacheDir: "/cache/metal",
+  });
+  assert.equal(metal.XDG_CACHE_HOME, undefined);
+});
+
 test("the log directory names the backend and the driver or adapter", () => {
   assert.equal(
     logDirectory("/logs", "vulkan", {
@@ -204,4 +224,23 @@ test("metal assertions and collector records are counted", () => {
     warnings: 1,
     tests: ["a", "b"],
   });
+});
+
+test("shards split the binaries by name and together cover each once", () => {
+  assert.deepEqual(parseShard("2/3"), { index: 2, count: 3 });
+  assert.equal(parseShard("0/3"), undefined);
+  assert.equal(parseShard("4/3"), undefined);
+  assert.equal(parseShard("1"), undefined);
+  const names = ["e", "b", "d", "a", "c"];
+  const shards = [1, 2].map((index) =>
+    shardOf(names, { index, count: 2 }, (name) => name),
+  );
+  assert.deepEqual(shards, [
+    ["a", "c", "e"],
+    ["b", "d"],
+  ]);
+  assert.deepEqual(
+    shardOf(names, { index: 1, count: 1 }, (name) => name),
+    ["a", "b", "c", "d", "e"],
+  );
 });

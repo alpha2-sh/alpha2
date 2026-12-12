@@ -6,8 +6,53 @@ import type {
   MadeByPlugin,
 } from "./generated/project-schema.js";
 
-/** What an extractor reads and emits; the same object `describe()` returns on every surface. */
-export interface ExtractorDescriptor {
+/** One project data output an extractor emits. */
+export interface DataOutputSpec {
+  readonly name: string;
+  readonly kind: "points" | "scalars" | "similarity" | "words" | "intervals";
+  readonly channels?: readonly string[];
+  readonly interpolation?: "hold" | "linear";
+  readonly suggest?: "bind" | "remove_ranges" | "split_at";
+  /** The output's name in an interface: 1 to 80 characters, no control characters. */
+  readonly label?: string;
+  /** What the output holds, for an interface: up to 400 characters, no control characters. */
+  readonly description?: string;
+}
+
+/** One derived audio output a processor emits. */
+export interface AudioOutputSpec {
+  readonly name: string;
+  readonly kind: "audio";
+  readonly format: "f32";
+  readonly sample_rate?: number;
+  readonly channels: "mono" | "source";
+  /** The output's name in an interface: 1 to 80 characters, no control characters. */
+  readonly label?: string;
+  /** What the output holds, for an interface: up to 400 characters, no control characters. */
+  readonly description?: string;
+}
+
+/** One derived grayscale matte video output a processor emits. */
+export interface VideoMatteOutputSpec {
+  readonly name: string;
+  readonly kind: "video_matte";
+  readonly format: "luma8";
+  readonly max_size?: number;
+  /** The output's name in an interface: 1 to 80 characters, no control characters. */
+  readonly label?: string;
+  /** What the output holds, for an interface: up to 400 characters, no control characters. */
+  readonly description?: string;
+}
+
+/** Compute backend a plugin recommends running on. */
+export type BackendRecommendation = "cpu" | "gpu";
+
+/** One output a plugin declares. */
+export type OutputSpec =
+  DataOutputSpec | AudioOutputSpec | VideoMatteOutputSpec;
+
+/** What a plugin reads and emits; the same object `describe()` returns on every surface. */
+export interface PluginDescriptor {
   /** Reverse-DNS id; `alpha2.` is reserved for first-party plugins. */
   readonly id: string;
   /** The output contract's version. */
@@ -32,17 +77,30 @@ export interface ExtractorDescriptor {
    * annotations (`title`, `description`, `default`, `x-alpha2-*`) are not checked.
    */
   readonly params_schema?: unknown;
-  readonly outputs: readonly {
-    readonly name: string;
-    readonly kind: "points" | "scalars" | "similarity" | "words" | "intervals";
-    readonly channels?: readonly string[];
-    readonly interpolation?: "hold" | "linear";
-    readonly suggest?: "bind" | "remove_ranges" | "split_at";
-    /** The output's name in an interface: 1 to 80 characters, no control characters. */
-    readonly label?: string;
-    /** What the output holds, for an interface: up to 400 characters, no control characters. */
-    readonly description?: string;
-  }[];
+  readonly outputs: readonly OutputSpec[];
+  /** Compute backend the plugin recommends, when it has one. */
+  readonly recommended_backend?: BackendRecommendation;
+}
+
+/** What an extractor reads and emits; the same object `describe()` returns on every surface. */
+export interface ExtractorDescriptor extends PluginDescriptor {
+  readonly outputs: readonly DataOutputSpec[];
+}
+
+/** What a processor reads and emits; the same object `describe()` returns on every surface. */
+export interface ProcessorDescriptor extends PluginDescriptor {
+  readonly outputs: readonly (AudioOutputSpec | VideoMatteOutputSpec)[];
+}
+
+/** Input selection shared by extractor and processor runs. */
+export type PluginRunInput = ExtractRun["input"];
+
+/** One processor run: params, the input read, and optional output name subset. */
+export interface ProcessRun {
+  readonly params?: Readonly<Record<string, unknown>>;
+  readonly input: PluginRunInput;
+  /** Output names to collect; defaults to every output the descriptor declares. */
+  readonly outputs?: readonly string[];
 }
 
 /** One run: the descriptor's id and version, its params, the input read and the data set ids. */
@@ -156,6 +214,54 @@ export interface Extractor {
    * ended. A plugin's extractor (`LoadedPlugin.extractor`) has it; an app's own has none.
    */
   madeByPlugin?(): MadeByPlugin;
+}
+
+/** Where a processor's derived media blocks and mask frames go. */
+export interface ProcessEmitter {
+  /** A planar `f32` audio block for an `audio` output. */
+  audioBlock(
+    output: string,
+    startSample: number,
+    frames: number,
+    rate: number,
+    channels: number,
+    samples: Float32Array,
+  ): void;
+  /** A full-range `luma8` mask frame for a `video_matte` output. */
+  maskFrame(
+    output: string,
+    time: number,
+    width: number,
+    height: number,
+    format: number,
+    data: Uint8Array,
+  ): void;
+}
+
+/** A client-side media processor. Every callback may return a promise; the host waits for it. */
+export interface Processor {
+  describe(): ProcessorDescriptor;
+  begin?(context: ExtractContext): void | Promise<void>;
+  pass?(pass: {
+    readonly pass: number;
+    readonly direction: "forward" | "backward";
+  }): void | Promise<void>;
+  video?(frame: ExtractFrame, out: ProcessEmitter): void | Promise<void>;
+  audio?(block: ExtractAudio, out: ProcessEmitter): void | Promise<void>;
+  end?(out: ProcessEmitter): void | Promise<void>;
+  /** The plugin build that ran, read once the run has ended. */
+  madeByPlugin?(): MadeByPlugin;
+}
+
+/** Progress of a processor run, mirroring {@link ExtractProgress} with phase `"process"`. */
+export interface ProcessProgress {
+  readonly phase: "process";
+  readonly stage: "begin" | "pass" | "end";
+  readonly pass: number;
+  readonly completed: number;
+  readonly total: number | null;
+  readonly covered: number;
+  readonly span: number;
 }
 
 /**

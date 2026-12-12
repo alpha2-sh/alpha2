@@ -1,5 +1,5 @@
 // Safari and Firefox over W3C WebDriver, with the same `document.title` page contract as
-// `chrome-cdp.mjs`. Each page gets its own driver and session.
+// `chrome-cdp.mjs`.
 
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
@@ -155,6 +155,257 @@ export function macConsoleLocked(
   return /"CGSSessionScreenIsLocked"\s*=\s*Yes/.test(readIoreg());
 }
 
+const DEFAULT_RECYCLE_EVERY = 30;
+
+/**
+ * @typedef {{
+ *   timeoutMs?: number,
+ *   onBrowser?: (capabilities: object) => void,
+ * }} WebDriverPageOptions
+ *
+ * @typedef {{
+ *   readonly maxConcurrency: 1,
+ *   readonly tainted: boolean,
+ *   runPage: (url: string, options?: WebDriverPageOptions) => Promise<string>,
+ *   close: () => Promise<void>,
+ * }} WebDriverSession
+ */
+
+/**
+ * Starts one WebDriver process and browser session for sequential page runs. A failed or timed-out
+ * page tears down the broken driver so the next `runPage` lazily starts a fresh one. Callers must
+ * call `close()`.
+ *
+ * @param {ReturnType<typeof webDriverBrowser>} browser
+ * @param {object} [options]
+ * @param {number} [options.sessionTimeoutMs] Default 180 s.
+ * @param {string} [options.platform]
+ * @param {() => string} [options.readIoreg]
+ * @param {number} [options.recycleEvery] Restart cleanly after this many pages (default 30; 0 disables).
+ * @returns {Promise<WebDriverSession>} Rejects with `BrowserStartError` when the driver or session
+ *   cannot start, or Safari's console is locked.
+ */
+export async function openWebDriverSession(
+  browser,
+  {
+    sessionTimeoutMs = SESSION_TIMEOUT_MS,
+    platform = process.platform,
+    readIoreg,
+    recycleEvery = DEFAULT_RECYCLE_EVERY,
+  } = {},
+) {
+  /**
+   * @typedef {{
+   *   child: import("node:child_process").ChildProcess,
+   *   cleanup: import("./browser-cleanup.mjs").TrackedBrowser,
+   *   driver: Driver,
+   *   session: string,
+   *   capabilities: object,
+   * }} ActiveDriver
+   */
+
+  const teardown = async (/** @type {ActiveDriver | null} */ handle) => {
+    if (handle === null) return;
+    if (handle.session !== null)
+      await handle.driver
+        .command("DELETE", `/session/${handle.session}`, undefined, 10_000)
+        .catch(() => {});
+    await stopChrome(handle.child);
+    untrack(handle.cleanup);
+  };
+
+  /** @returns {Promise<ActiveDriver>} */
+  const start = async () => {
+    if (
+      browser.name === "safari" &&
+      platform === "darwin" &&
+      macConsoleLocked(readIoreg)
+    )
+      throw new BrowserStartError(
+        "the Mac's console is locked; Safari automation needs an unlocked console session",
+      );
+    const port = await freePort();
+    // A process group on POSIX, so ending it ends the browser too.
+    const child = spawn(browser.driver, browser.driverArguments(port), {
+      stdio: ["ignore", "pipe", "pipe"],
+      detached: process.platform !== "win32",
+      windowsHide: true,
+    });
+    const cleanup = track({ child, group: process.platform !== "win32" });
+    // geckodriver logs to stdout, safaridriver to stderr.
+    let output = "";
+    for (const stream of [child.stdout, child.stderr]) {
+      stream.setEncoding("utf8");
+      stream.on("data", (chunk) => {
+        output = (output + chunk).slice(-2_000);
+      });
+    }
+    const driver = new Driver(`http://127.0.0.1:${port}`, child, () => output);
+    let session = null;
+    try {
+      await driver.ready(START_TIMEOUT_MS);
+      const started = await driver.newSession(browser, sessionTimeoutMs);
+      session = started.id;
+      return {
+        child,
+        cleanup,
+        driver,
+        session,
+        capabilities: started.capabilities,
+      };
+    } catch (error) {
+      if (session !== null)
+        await driver
+          .command("DELETE", `/session/${session}`, undefined, 10_000)
+          .catch(() => {});
+      await stopChrome(child);
+      untrack(cleanup);
+      throw new BrowserStartError(error.message, { cause: error });
+    }
+  };
+
+  /** @type {ActiveDriver | null} */
+  let active = await start();
+  let pagesRun = 0;
+  let tainted = false;
+  let closed = false;
+  /** @type {Promise<void> | null} */
+  let closing = null;
+  let queue = Promise.resolve();
+
+  const resetBetweenPages = async (/** @type {ActiveDriver} */ handle) => {
+    await handle.driver
+      .command(
+        "POST",
+        `/session/${handle.session}/execute/sync`,
+        {
+          script:
+            "try { localStorage.clear(); } catch {} try { sessionStorage.clear(); } catch {} return true;",
+          args: [],
+        },
+        10_000,
+      )
+      .catch(() => {});
+    await handle.driver.command(
+      "POST",
+      `/session/${handle.session}/url`,
+      { url: "about:blank" },
+      10_000,
+    );
+  };
+
+  const runOne = async (
+    /** @type {string} */ url,
+    /** @type {WebDriverPageOptions} */ { timeoutMs = 30_000, onBrowser } = {},
+  ) => {
+    if (closed) throw new Error("the WebDriver session is closed");
+    if (
+      active !== null &&
+      (tainted || (recycleEvery > 0 && pagesRun >= recycleEvery))
+    ) {
+      const stale = active;
+      active = null;
+      pagesRun = 0;
+      await teardown(stale);
+    }
+    if (active === null) {
+      active = await start();
+      pagesRun = 0;
+      tainted = false;
+    } else if (pagesRun > 0) {
+      try {
+        await resetBetweenPages(active);
+      } catch {
+        const broken = active;
+        active = null;
+        pagesRun = 0;
+        await teardown(broken);
+        active = await start();
+        tainted = false;
+      }
+    }
+    const current = active;
+    onBrowser?.(current.capabilities);
+    const target = new URL(url);
+    if (target.hostname === "127.0.0.1") target.hostname = "localhost";
+    const deadline = Date.now() + timeoutMs;
+    const remaining = () => Math.max(1, deadline - Date.now());
+    try {
+      // Safari cancels a waited navigation at its page-load timeout, so navigate from script and
+      // poll the title.
+      await current.driver.command(
+        "POST",
+        `/session/${current.session}/execute/sync`,
+        {
+          script:
+            "const url = arguments[0]; setTimeout(() => { location.href = url; }, 0); return true;",
+          args: [target.href],
+        },
+        Math.min(REQUEST_TIMEOUT_MS, remaining()),
+      );
+      let title = "pending";
+      while (Date.now() < deadline) {
+        try {
+          title =
+            (await current.driver.command(
+              "GET",
+              `/session/${current.session}/title`,
+              undefined,
+              Math.min(REQUEST_TIMEOUT_MS, remaining()),
+            )) ?? "";
+        } catch (error) {
+          // A busy main thread may answer nothing, so wait no longer than the page has left.
+          if (error instanceof RequestTimeout) break;
+          throw error;
+        }
+        if (title.startsWith("%7B") || title.startsWith("%7b")) {
+          pagesRun += 1;
+          return title;
+        }
+        await new Promise((resolveTimer) => setTimeout(resolveTimer, 100));
+      }
+      throw new Error(
+        `browser page timed out at ${title} after ${timeoutMs / 1000} s`,
+      );
+    } catch (error) {
+      tainted = true;
+      if (active === current) {
+        active = null;
+        pagesRun = 0;
+      }
+      await teardown(current);
+      throw error;
+    }
+  };
+
+  return {
+    maxConcurrency: 1,
+    get tainted() {
+      return tainted || closed;
+    },
+    runPage(url, options) {
+      const next = queue.then(() => runOne(url, options));
+      queue = next.then(
+        () => {},
+        () => {},
+      );
+      return next;
+    },
+    close() {
+      if (closing !== null) return closing;
+      closed = true;
+      tainted = true;
+      closing = queue.then(async () => {
+        const current = active;
+        active = null;
+        pagesRun = 0;
+        await teardown(current);
+      });
+      return closing;
+    },
+  };
+}
+
 /**
  * Opens `url` in a new driver session and waits for the page to report; the driver is ended in
  * every case. 127.0.0.1 is opened as localhost, which these browsers treat as a secure context.
@@ -181,85 +432,15 @@ export async function runWebDriverPage(
     readIoreg,
   } = {},
 ) {
-  if (
-    browser.name === "safari" &&
-    platform === "darwin" &&
-    macConsoleLocked(readIoreg)
-  )
-    throw new BrowserStartError(
-      "the Mac's console is locked; Safari automation needs an unlocked console session",
-    );
-  const target = new URL(url);
-  if (target.hostname === "127.0.0.1") target.hostname = "localhost";
-  const port = await freePort();
-  // A process group on POSIX, so ending it ends the browser too.
-  const child = spawn(browser.driver, browser.driverArguments(port), {
-    stdio: ["ignore", "pipe", "pipe"],
-    detached: process.platform !== "win32",
-    windowsHide: true,
+  const session = await openWebDriverSession(browser, {
+    sessionTimeoutMs,
+    platform,
+    readIoreg,
   });
-  const cleanup = track({ child, group: process.platform !== "win32" });
-  // geckodriver logs to stdout, safaridriver to stderr.
-  let output = "";
-  for (const stream of [child.stdout, child.stderr]) {
-    stream.setEncoding("utf8");
-    stream.on("data", (chunk) => {
-      output = (output + chunk).slice(-2_000);
-    });
-  }
-  const driver = new Driver(`http://127.0.0.1:${port}`, child, () => output);
-  let session = null;
   try {
-    try {
-      await driver.ready(START_TIMEOUT_MS);
-      const started = await driver.newSession(browser, sessionTimeoutMs);
-      session = started.id;
-      onBrowser?.(started.capabilities);
-    } catch (error) {
-      throw new BrowserStartError(error.message, { cause: error });
-    }
-    const deadline = Date.now() + timeoutMs;
-    const remaining = () => Math.max(1, deadline - Date.now());
-    // Safari cancels a waited navigation at its page-load timeout, so navigate from script and
-    // poll the title.
-    await driver.command(
-      "POST",
-      `/session/${session}/execute/sync`,
-      {
-        script:
-          "const url = arguments[0]; setTimeout(() => { location.href = url; }, 0); return true;",
-        args: [target.href],
-      },
-      Math.min(REQUEST_TIMEOUT_MS, remaining()),
-    );
-    let title = "pending";
-    while (Date.now() < deadline) {
-      try {
-        title =
-          (await driver.command(
-            "GET",
-            `/session/${session}/title`,
-            undefined,
-            Math.min(REQUEST_TIMEOUT_MS, remaining()),
-          )) ?? "";
-      } catch (error) {
-        // A busy main thread may answer nothing, so wait no longer than the page has left.
-        if (error instanceof RequestTimeout) break;
-        throw error;
-      }
-      if (title.startsWith("%7B") || title.startsWith("%7b")) return title;
-      await new Promise((resolveTimer) => setTimeout(resolveTimer, 100));
-    }
-    throw new Error(
-      `browser page timed out at ${title} after ${timeoutMs / 1000} s`,
-    );
+    return await session.runPage(url, { timeoutMs, onBrowser });
   } finally {
-    if (session !== null)
-      await driver
-        .command("DELETE", `/session/${session}`, undefined, 10_000)
-        .catch(() => {});
-    await stopChrome(child);
-    untrack(cleanup);
+    await session.close();
   }
 }
 

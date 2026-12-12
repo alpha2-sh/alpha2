@@ -1,7 +1,7 @@
 [package]
 name = "alpha2-container"
 version.workspace = true
-description = "alpha2's own media container layer: MP4/MOV/M4A, Matroska/WebM and audio-only files, demuxed and muxed in pure Rust with edit lists, priming and deterministic output."
+description = "Pure-Rust media container demuxers and muxers for alpha2 (MP4, MOV, MKV, WebM, WAV, MP3, ADTS, FLAC, Ogg)."
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true

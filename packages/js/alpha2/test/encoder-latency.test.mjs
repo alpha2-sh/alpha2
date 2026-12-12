@@ -123,7 +123,8 @@ test("a silent flush is cached as silent", async () => {
 test("a silent quality encoder opens in realtime mode when the realtime probe only timed out", async () => {
   // A cold hardware realtime encoder can miss the probe's deadline.
   behaviours.avc1 = { quality: "silent", realtime: ["hangs", "works"] };
-  const fresh = await import("../dist/mediabunny.js?silent-quality");
+  const fresh =
+    await import("../dist/mediabunny/video-encoder-probe.js?silent-quality");
   const first = await fresh.videoEncoderLatencyProbe("avc");
   assert.equal(first.mode, "realtime");
   assert.equal(first.outcome, "timed-out");

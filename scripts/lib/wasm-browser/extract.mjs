@@ -430,3 +430,128 @@ const exportDiffers = differing(fresh, afterExport);
 report({ ok: fresh.length === 320 * 180 * 4 && previewDiffers === 0 && exportDiffers === 0, previewDiffers, exportDiffers });
 `;
 }
+
+export function pluginProcess() {
+  return `${prelude}
+const { loadPlugin } = await import("alpha2/plugins");
+const { runProcessor } = await import("alpha2/process");
+const { ALL_FORMATS, BlobSource, EncodedPacketSink, Input } = await import("mediabunny");
+const sha256 = async (bytes) => [...new Uint8Array(await crypto.subtle.digest("SHA-256", bytes))]
+  .map((byte) => byte.toString(16).padStart(2, "0")).join("");
+const loadFixture = async (name) => {
+  const url = "/plugins/target/browser-fixtures/fixtures/" + name + "/manifest.json";
+  const manifestBytes = await (await fetch(url)).arrayBuffer();
+  return loadPlugin(url, await sha256(manifestBytes));
+};
+const audioGain = await loadFixture("audio-gain");
+const matteBox = await loadFixture("matte-box");
+const audioResult = await runProcessor({
+  binding: wasm,
+  project,
+  request: {
+    params: { gain: 0.5, skip_leading_samples: 480 },
+    input: { from: "timeline", range: { start: 1_200_000, end: 1_212_000 } },
+  },
+  timelineAudio: (_start, frames) => ({
+    left: new Float32Array(frames).fill(0.8),
+    right: new Float32Array(frames).fill(-0.4),
+  }),
+}, audioGain);
+const audioOut = audioResult.outputs.audio;
+if (audioOut?.kind !== "audio") throw new Error("expected audio output");
+const wavView = new DataView(await audioOut.blob.arrayBuffer());
+let leadingZero = true;
+for (let frame = 0; frame < 480; frame += 1) {
+  if (wavView.getFloat32(44 + frame * 8, true) !== 0 || wavView.getFloat32(44 + frame * 8 + 4, true) !== 0) {
+    leadingZero = false;
+    break;
+  }
+}
+const scaledLeft = wavView.getFloat32(44 + 480 * 8, true);
+let emptyAudioCode;
+try {
+  await runProcessor({
+    binding: wasm,
+    project,
+    request: {
+      params: { emit_nothing: true },
+      input: { from: "timeline", range: { start: 1_200_000, end: 1_212_000 } },
+    },
+    timelineAudio: (_start, frames) => ({
+      left: new Float32Array(frames).fill(0.5),
+      right: new Float32Array(frames).fill(0.5),
+    }),
+  }, audioGain);
+} catch (error) {
+  emptyAudioCode = error?.code;
+}
+let oddMatteCode;
+try {
+  await runProcessor({
+    binding: wasm,
+    project,
+    request: {
+      params: { width: 255, height: 256 },
+      input: { from: "timeline", range: { start: 1_200_000, end: 1_208_000 }, size: 64, frame_rate: { num: 30, den: 1 } },
+    },
+    timelineFrame: (_time, width, height) => ({ width, height, rgba: new Uint8Array(width * height * 4) }),
+  }, matteBox);
+} catch (error) {
+  oddMatteCode = error?.code;
+}
+let matteResult;
+let skipped;
+try {
+  matteResult = await runProcessor({
+    binding: wasm,
+    project,
+    request: {
+      input: { from: "timeline", range: { start: 1_200_000, end: 1_220_000 }, size: 64, frame_rate: { num: 30, den: 1 } },
+    },
+    timelineFrame: (_time, width, height) => ({ width, height, rgba: new Uint8Array(width * height * 4) }),
+  }, matteBox);
+} catch (error) {
+  if (error?.code === "ENCODE_ERROR" && /no supported WebCodecs matte video encoder/i.test(String(error?.message))) {
+    skipped = { skipped: error.message, capability: "webcodecs-video" };
+  } else {
+    throw error;
+  }
+}
+if (skipped !== undefined) {
+  report(skipped);
+} else {
+  const matteOut = matteResult.outputs.matte;
+  if (matteOut?.kind !== "video_matte") throw new Error("expected video_matte output");
+  const input = new Input({ source: new BlobSource(matteOut.blob), formats: ALL_FORMATS });
+  let firstTimestamp = -1;
+  try {
+    const track = await input.getPrimaryVideoTrack();
+    if (track === null) throw new Error("matte MP4 has no video track");
+    const packet = await new EncodedPacketSink(track).getFirstPacket();
+    firstTimestamp = packet?.timestamp ?? -1;
+  } finally {
+    input.dispose();
+  }
+  report({
+    ok: audioOut.frames === 4800
+      && leadingZero
+      && Math.abs(scaledLeft - 0.4) < 1e-5
+      && emptyAudioCode === "EXTRACTOR_FAILED"
+      && oddMatteCode === "INVALID_EMIT"
+      && (matteOut.codec === "h264" || matteOut.codec === "vp9" || matteOut.codec === "av1")
+      && matteOut.width === 256
+      && matteOut.height === 256
+      && matteOut.frames === 5
+      && firstTimestamp === 0,
+    audioFrames: audioOut.frames,
+    leadingZero,
+    scaledLeft,
+    emptyAudioCode,
+    oddMatteCode,
+    codec: matteOut.codec,
+    matteFrames: matteOut.frames,
+    firstTimestamp,
+  });
+}
+`;
+}

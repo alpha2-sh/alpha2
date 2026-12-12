@@ -1,19 +1,9 @@
-//! The `VideoToolbox` backend: `h264_videotoolbox` fed with `IOSurface`s the renderer draws into.
-//!
-//! The pool's `IOSurface`-backed pixel buffers have their two planes aliased as `Metal` render
-//! targets on the renderer's device, so the NV12 pack writes them directly with no copy.
-//!
-//! Nothing hands the encoder a GPU fence: the coordinator records the submission that packed a
-//! surface and the encode worker waits for it before encoding.
-//!
-//! A surface returns to the pool when its last `AVBuffer` reference drops, and `h264_videotoolbox`
-//! holds one until its output callback consumes the frame, so a buffer the encoder is still reading
-//! is never handed out again.
+//! `VideoToolbox` hardware H.264 encoding backed by `IOSurface` `Metal` render targets.
 
 use std::collections::HashMap;
 use std::sync::Mutex;
 
-use alpha2_host_core::probe_cache::{Keep, KeptAnswers, bounded_kept_probe};
+use alpha2_host_media::probe_cache::{Keep, KeptAnswers, bounded_kept_probe};
 use alpha2_media::{ColorMetadata, EncodeError};
 use alpha2_native_gpu::SharedMetalContext;
 use alpha2_time::MediaTime;

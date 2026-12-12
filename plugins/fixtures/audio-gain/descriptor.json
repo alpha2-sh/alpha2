@@ -1,0 +1,46 @@
+{
+  "id": "alpha2.test.audio_gain",
+  "version": 1,
+  "input": {
+    "media": "audio",
+    "from": ["source", "timeline"],
+    "format": "f32",
+    "sample_rate": 48000,
+    "channels": "source",
+    "block_frames": 1024
+  },
+  "params_schema": {
+    "type": "object",
+    "properties": {
+      "gain": {
+        "type": "number",
+        "minimum": 0.0,
+        "maximum": 4.0,
+        "default": 0.5
+      },
+      "skip_leading_samples": {
+        "type": "integer",
+        "minimum": 0,
+        "default": 0
+      },
+      "emit_nothing": {
+        "type": "boolean",
+        "default": false
+      },
+      "fail_at": {
+        "type": "integer",
+        "minimum": 0
+      }
+    },
+    "additionalProperties": false
+  },
+  "outputs": [
+    {
+      "name": "audio",
+      "kind": "audio",
+      "format": "f32",
+      "sample_rate": 48000,
+      "channels": "source"
+    }
+  ]
+}

@@ -2,7 +2,7 @@
 
 //! PNG, JPEG and WebP stills through `probe_still` and `decode_still`.
 
-use alpha2_host_core::{decode_still, probe_still};
+use alpha2_host_media::{decode_still, probe_still};
 use libfuzzer_sys::fuzz_target;
 
 fuzz_target!(|bytes: &[u8]| {

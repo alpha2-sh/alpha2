@@ -194,9 +194,9 @@ fn offline_mix(
         .iter_mut()
         .map(|sink| sink as &mut dyn alpha2_media::AudioBlockSink)
         .collect::<Vec<_>>();
-    alpha2_host_core::render_project_audio_with_taps(
+    alpha2_host_pipeline::render_project_audio_with_taps(
         &snapshot,
-        &alpha2_host_core::ProjectAudioRequest {
+        &alpha2_host_pipeline::ProjectAudioRequest {
             channels: 2,
             start_sample,
             total_frames: frames,
@@ -553,7 +553,7 @@ fn a_stem_of_a_bus_is_the_tap_an_extractor_reads() {
         std::sync::Arc::default(),
     )
     .expect("sources");
-    let mut supplier = alpha2_host_core::timeline_audio::TimelineAudioSupplier::new(
+    let mut supplier = alpha2_host_pipeline::timeline_audio::TimelineAudioSupplier::new(
         alpha2_engine::EngineProject::new(model).expect("snapshot"),
         Some(&tap(&bed, "post_fader")),
         RATE,

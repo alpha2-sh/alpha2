@@ -2,12 +2,26 @@
 
 use std::io::Cursor;
 
-use alpha2_container::{ContainerReader, Mp4Reader};
+use alpha2_container::{ContainerReader, Mp4Reader, mp4_moov_speakers};
 use libfuzzer_sys::fuzz_target;
 
 // Any bytes open as an MP4 file or are refused, never panic, and every track reads to its end
 // with packets no larger than the input. A seek to the middle of each track lands on a packet.
 fuzz_target!(|data: &[u8]| {
+    let _ = mp4_moov_speakers(data, 1, 2);
+    let mut at = 0;
+    while at + 8 <= data.len() {
+        let size =
+            u32::from_be_bytes([data[at], data[at + 1], data[at + 2], data[at + 3]]) as usize;
+        if size < 8 || at.checked_add(size).is_none_or(|end| end > data.len()) {
+            break;
+        }
+        if &data[at + 4..at + 8] == b"moov" {
+            let _ = mp4_moov_speakers(&data[at..at + size], 1, 2);
+            break;
+        }
+        at += size;
+    }
     let Ok(mut reader) = Mp4Reader::new(Cursor::new(data.to_vec())) else {
         return;
     };

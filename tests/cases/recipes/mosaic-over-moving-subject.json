@@ -1,0 +1,491 @@
+{
+  "schema_version": 1,
+  "id": "mosaic-over-moving-subject",
+  "name": "Recipe: a mosaic over a moving subject by a keyed mask",
+  "settings": {
+    "width": 320,
+    "height": 180,
+    "frame_rate": {
+      "num": 30,
+      "den": 1
+    },
+    "sample_rate": 48000
+  },
+  "sources": [
+    {
+      "id": "scene",
+      "kind": "generated",
+      "generator": {
+        "type": "shapes",
+        "items": [
+          {
+            "type": "group",
+            "items": [
+              {
+                "type": "ellipse",
+                "center": {
+                  "mode": "constant",
+                  "value": {
+                    "x": 0.72,
+                    "y": 0.28
+                  }
+                },
+                "size": {
+                  "mode": "constant",
+                  "value": {
+                    "x": 0.12,
+                    "y": 0.2133
+                  }
+                }
+              },
+              {
+                "type": "fill",
+                "paint": {
+                  "mode": "constant",
+                  "value": {
+                    "type": "solid",
+                    "color": "#fff4cc"
+                  }
+                }
+              }
+            ]
+          },
+          {
+            "type": "group",
+            "items": [
+              {
+                "type": "rectangle",
+                "center": {
+                  "mode": "constant",
+                  "value": {
+                    "x": 0.56,
+                    "y": 0.7
+                  }
+                },
+                "size": {
+                  "mode": "constant",
+                  "value": {
+                    "x": 0.08,
+                    "y": 0.14
+                  }
+                }
+              },
+              {
+                "type": "fill",
+                "paint": {
+                  "mode": "constant",
+                  "value": {
+                    "type": "solid",
+                    "color": "#c8402c"
+                  }
+                }
+              }
+            ]
+          },
+          {
+            "type": "group",
+            "items": [
+              {
+                "type": "ellipse",
+                "center": {
+                  "mode": "constant",
+                  "value": {
+                    "x": 0.28,
+                    "y": 1.0
+                  }
+                },
+                "size": {
+                  "mode": "constant",
+                  "value": {
+                    "x": 1.0,
+                    "y": 0.7
+                  }
+                }
+              },
+              {
+                "type": "fill",
+                "paint": {
+                  "mode": "constant",
+                  "value": {
+                    "type": "solid",
+                    "color": "#24482e"
+                  }
+                }
+              }
+            ]
+          },
+          {
+            "type": "group",
+            "items": [
+              {
+                "type": "ellipse",
+                "center": {
+                  "mode": "constant",
+                  "value": {
+                    "x": 0.85,
+                    "y": 1.05
+                  }
+                },
+                "size": {
+                  "mode": "constant",
+                  "value": {
+                    "x": 0.9,
+                    "y": 0.62
+                  }
+                }
+              },
+              {
+                "type": "fill",
+                "paint": {
+                  "mode": "constant",
+                  "value": {
+                    "type": "solid",
+                    "color": "#3d7046"
+                  }
+                }
+              }
+            ]
+          },
+          {
+            "type": "group",
+            "items": [
+              {
+                "type": "rectangle",
+                "center": {
+                  "mode": "constant",
+                  "value": {
+                    "x": 0.5,
+                    "y": 0.5
+                  }
+                },
+                "size": {
+                  "mode": "constant",
+                  "value": {
+                    "x": 1.0,
+                    "y": 1.0
+                  }
+                }
+              },
+              {
+                "type": "fill",
+                "paint": {
+                  "mode": "constant",
+                  "value": {
+                    "type": "linear_gradient",
+                    "start": {
+                      "x": 0.4,
+                      "y": 0.0
+                    },
+                    "end": {
+                      "x": 0.6,
+                      "y": 0.75
+                    },
+                    "stops": [
+                      {
+                        "offset": 0.0,
+                        "color": "#2c5c9c"
+                      },
+                      {
+                        "offset": 1.0,
+                        "color": "#f2b46c"
+                      }
+                    ]
+                  }
+                }
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "subject",
+      "kind": "generated",
+      "generator": {
+        "type": "shapes",
+        "items": [
+          {
+            "type": "group",
+            "items": [
+              {
+                "type": "ellipse",
+                "center": {
+                  "mode": "constant",
+                  "value": {
+                    "x": 0.0,
+                    "y": 0.0
+                  }
+                },
+                "size": {
+                  "mode": "constant",
+                  "value": {
+                    "x": 0.03,
+                    "y": 0.04
+                  }
+                }
+              },
+              {
+                "type": "ellipse",
+                "center": {
+                  "mode": "constant",
+                  "value": {
+                    "x": 0.06,
+                    "y": 0.0
+                  }
+                },
+                "size": {
+                  "mode": "constant",
+                  "value": {
+                    "x": 0.03,
+                    "y": 0.04
+                  }
+                }
+              },
+              {
+                "type": "fill",
+                "paint": {
+                  "mode": "constant",
+                  "value": {
+                    "type": "solid",
+                    "color": "#3c1e1e"
+                  }
+                }
+              }
+            ],
+            "transform": {
+              "position": {
+                "mode": "keyframes",
+                "keyframes": [
+                  {
+                    "time": 0,
+                    "value": {
+                      "x": 0.22,
+                      "y": 0.5
+                    },
+                    "interpolation": {
+                      "type": "linear"
+                    }
+                  },
+                  {
+                    "time": 240000,
+                    "value": {
+                      "x": 0.72,
+                      "y": 0.4
+                    },
+                    "interpolation": {
+                      "type": "linear"
+                    }
+                  }
+                ]
+              }
+            }
+          },
+          {
+            "type": "group",
+            "items": [
+              {
+                "type": "ellipse",
+                "center": {
+                  "mode": "constant",
+                  "value": {
+                    "x": 0.0,
+                    "y": 0.0
+                  }
+                },
+                "size": {
+                  "mode": "constant",
+                  "value": {
+                    "x": 0.16,
+                    "y": 0.36
+                  }
+                }
+              },
+              {
+                "type": "fill",
+                "paint": {
+                  "mode": "constant",
+                  "value": {
+                    "type": "solid",
+                    "color": "#d8a080"
+                  }
+                }
+              }
+            ],
+            "transform": {
+              "position": {
+                "mode": "keyframes",
+                "keyframes": [
+                  {
+                    "time": 0,
+                    "value": {
+                      "x": 0.25,
+                      "y": 0.55
+                    },
+                    "interpolation": {
+                      "type": "linear"
+                    }
+                  },
+                  {
+                    "time": 240000,
+                    "value": {
+                      "x": 0.75,
+                      "y": 0.45
+                    },
+                    "interpolation": {
+                      "type": "linear"
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "blur",
+      "kind": "adjustment"
+    }
+  ],
+  "compositions": [
+    {
+      "id": "mosaic",
+      "output": "mosaic",
+      "nodes": [
+        {
+          "id": "clip",
+          "op": {
+            "type": "clip"
+          }
+        },
+        {
+          "id": "mosaic",
+          "op": {
+            "type": "effect",
+            "input": "clip",
+            "effect": {
+              "id": "alpha2.effect.pixelate",
+              "version": 1,
+              "params": {
+                "blocks": {
+                  "mode": "constant",
+                  "value": {
+                    "type": "float",
+                    "value": 24.0
+                  }
+                }
+              }
+            }
+          }
+        }
+      ]
+    }
+  ],
+  "timeline": {
+    "tracks": [
+      {
+        "id": "back",
+        "name": "Back",
+        "kind": "video",
+        "clips": [
+          {
+            "id": "backdrop",
+            "source_id": "scene",
+            "timeline_range": {
+              "start": 0,
+              "end": 240000
+            },
+            "source_range": {
+              "start": 0,
+              "end": 240000
+            }
+          }
+        ]
+      },
+      {
+        "id": "people",
+        "name": "People",
+        "kind": "video",
+        "clips": [
+          {
+            "id": "subject",
+            "source_id": "subject",
+            "timeline_range": {
+              "start": 0,
+              "end": 240000
+            },
+            "source_range": {
+              "start": 0,
+              "end": 240000
+            }
+          }
+        ]
+      },
+      {
+        "id": "adjust",
+        "name": "Adjust",
+        "kind": "video",
+        "clips": [
+          {
+            "id": "mosaic",
+            "source_id": "blur",
+            "timeline_range": {
+              "start": 0,
+              "end": 240000
+            },
+            "source_range": {
+              "start": 0,
+              "end": 240000
+            },
+            "composition": {
+              "id": "mosaic"
+            },
+            "masks": [
+              {
+                "shape": {
+                  "type": "ellipse",
+                  "center": {
+                    "mode": "keyframes",
+                    "keyframes": [
+                      {
+                        "time": 0,
+                        "value": {
+                          "x": 0.25,
+                          "y": 0.55
+                        },
+                        "interpolation": {
+                          "type": "linear"
+                        }
+                      },
+                      {
+                        "time": 240000,
+                        "value": {
+                          "x": 0.75,
+                          "y": 0.45
+                        },
+                        "interpolation": {
+                          "type": "linear"
+                        }
+                      }
+                    ]
+                  },
+                  "size": {
+                    "mode": "constant",
+                    "value": {
+                      "x": 0.2,
+                      "y": 0.42
+                    }
+                  }
+                },
+                "feather": {
+                  "mode": "constant",
+                  "value": 0.01
+                }
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}

@@ -62,7 +62,7 @@ impl ServeOptions {
                 extract.plugin_call_deadline = Duration::from_millis(millis);
             } else if flag == "--plugin-memory-limit" {
                 let bytes = number("bytes")?;
-                let most = alpha2_host_core::plugins::MAX_MEMORY_BYTES;
+                let most = alpha2_host_plugins::MAX_MEMORY_BYTES;
                 if bytes == 0 || bytes > most {
                     return Err(format!("{flag} takes bytes from 1 to {most}"));
                 }
@@ -74,6 +74,9 @@ impl ServeOptions {
                     | "--plugin-root"
                     | "--plugin-isolation"
                     | "--plugin-resource-root"
+                    | "--plugin-private-addresses"
+                    | "--plugin-gpu"
+                    | "--plugin-warm-workers"
             ) {
                 let value = args.next().ok_or_else(|| format!("{flag} needs a value"))?;
                 match flag.as_str() {
@@ -81,6 +84,9 @@ impl ServeOptions {
                     "--plugin-origins" => plugins.set_origins(&value)?,
                     "--plugin-isolation" => plugins.set_isolation(&value)?,
                     "--plugin-resource-root" => plugins.set_resource_root(&value)?,
+                    "--plugin-private-addresses" => plugins.set_private_addresses(&value)?,
+                    "--plugin-gpu" => plugins.set_gpu(&value)?,
+                    "--plugin-warm-workers" => plugins.set_warm_workers(&value)?,
                     _ => plugins.set_root(&value)?,
                 }
             } else if flag == "--max-running" {
@@ -94,12 +100,16 @@ impl ServeOptions {
                 rest.push(flag);
             }
         }
+        let limits = SoftLimits::from_args(rest)?;
+        if limits.max_requests == Some(1) {
+            plugins.warm_workers = false;
+        }
         if plugins != crate::plugin_policy::DEFAULT_POLICY {
             // Read once per process; the leak keeps the options `Copy`.
             extract.plugins = Box::leak(Box::new(plugins));
         }
         Ok(Self {
-            limits: SoftLimits::from_args(rest)?,
+            limits,
             max_running,
             extract,
         })
@@ -557,13 +567,14 @@ mod tests {
 
     #[test]
     fn the_plugin_policy_flags_set_mode_origins_and_root() {
-        use crate::plugin_policy::{Origin, Origins, PluginMode, Root};
+        use crate::plugin_policy::{Origin, Origins, PluginMode, PrivateAddresses, Root};
         let policy = |flags: &str| ServeOptions::from_args(args(flags)).map(|o| o.extract.plugins);
         let default = policy("").expect("none");
         assert_eq!(*default, crate::plugin_policy::PluginPolicy::DEFAULT);
         assert_eq!(default.mode, PluginMode::Wasm);
-        assert_eq!(default.origins, Origins::ManifestOnly);
-        assert_eq!(default.root, Root::Any);
+        assert_eq!(default.origins, Origins::None);
+        assert_eq!(default.root, Root::None);
+        assert_eq!(default.private_addresses, PrivateAddresses::Refuse);
         for (flag, mode) in [
             ("off", PluginMode::Off),
             ("wasm", PluginMode::Wasm),
@@ -575,6 +586,12 @@ mod tests {
             policy("--plugin-origins none").expect("none").origins,
             Origins::None
         );
+        assert_eq!(
+            policy("--plugin-origins manifest")
+                .expect("manifest")
+                .origins,
+            Origins::ManifestOnly
+        );
         let listed =
             policy("--plugin-origins https://A.example,https://b.example:8443/").expect("list");
         assert_eq!(
@@ -583,6 +600,18 @@ mod tests {
                 Origin::of_url("https://a.example").expect("origin"),
                 Origin::of_url("https://b.example:8443").expect("origin"),
             ])
+        );
+        assert_eq!(
+            policy("--plugin-private-addresses allow")
+                .expect("allow")
+                .private_addresses,
+            PrivateAddresses::Allow
+        );
+        assert_eq!(
+            policy("--plugin-private-addresses refuse")
+                .expect("refuse")
+                .private_addresses,
+            PrivateAddresses::Refuse
         );
         assert_eq!(policy("--plugin-root any").expect("any").root, Root::Any);
         assert_eq!(policy("--plugin-root none").expect("none").root, Root::None);
@@ -604,6 +633,8 @@ mod tests {
             "--plugin-isolation",
             "--plugin-resource-root /a/directory/that/does/not/exist",
             "--plugin-resource-root",
+            "--plugin-private-addresses some",
+            "--plugin-private-addresses",
         ] {
             assert!(policy(refused).is_err(), "{refused}");
         }
@@ -612,7 +643,7 @@ mod tests {
     #[test]
     fn the_isolation_and_resource_root_flags_default_to_a_worker_and_no_supplied_files() {
         use crate::plugin_policy::PluginIsolation;
-        use alpha2_host_core::plugins::ResourceRoot;
+        use alpha2_host_plugins::ResourceRoot;
         let policy = |flags: &str| ServeOptions::from_args(args(flags)).map(|o| o.extract.plugins);
         let default = policy("").expect("default");
         assert_eq!(default.isolation, PluginIsolation::Process);
@@ -635,6 +666,51 @@ mod tests {
                 .resource_root,
             ResourceRoot::Dir(std::fs::canonicalize(".").expect("cwd"))
         );
+    }
+
+    #[test]
+    fn the_gpu_and_warm_workers_flags_and_single_request_limit() {
+        use alpha2_host_plugins::GpuPolicy;
+        let policy = |flags: &str| ServeOptions::from_args(args(flags)).map(|o| o.extract.plugins);
+        let default = policy("").expect("default");
+        assert_eq!(default.gpu, GpuPolicy::Auto);
+        assert!(default.warm_workers);
+
+        for (flag, expected) in [
+            ("auto", GpuPolicy::Auto),
+            ("off", GpuPolicy::Off),
+            ("force", GpuPolicy::Force),
+        ] {
+            assert_eq!(
+                policy(&format!("--plugin-gpu {flag}")).expect(flag).gpu,
+                expected
+            );
+        }
+
+        assert!(policy("--plugin-warm-workers on").expect("on").warm_workers);
+        assert!(
+            !policy("--plugin-warm-workers off")
+                .expect("off")
+                .warm_workers
+        );
+
+        assert!(!policy("--max-requests 1").expect("one").warm_workers);
+        assert!(
+            !policy("--max-requests 1 --plugin-warm-workers on")
+                .expect("one with on")
+                .warm_workers
+        );
+        assert!(policy("--max-requests 2").expect("two").warm_workers);
+
+        for refused in [
+            "--plugin-gpu yes",
+            "--plugin-gpu",
+            "--plugin-warm-workers yes",
+            "--plugin-warm-workers true",
+            "--plugin-warm-workers",
+        ] {
+            assert!(policy(refused).is_err(), "{refused}");
+        }
     }
 
     #[test]

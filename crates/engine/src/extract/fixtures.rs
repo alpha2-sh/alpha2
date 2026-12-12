@@ -1,7 +1,9 @@
 //! Test fixtures that never ship. `scripted` emits what it is given, and `digest` hashes what it
 //! is supplied so equal data across surfaces proves byte-identical inputs.
 
-use super::descriptor::{AudioFormat, Descriptor, InputFrom, InputSpec, OutputSpec, VideoFormat};
+use super::descriptor::{
+    AudioFormat, DataOutputSpec, Descriptor, InputFrom, InputSpec, OutputSpec, VideoFormat,
+};
 use super::drive::{Emitter, Extractor, ExtractorError, PassInfo};
 use super::session::{AudioInput, Emit, RunContext, VideoInput};
 use alpha2_model::{DataInterpolation, DataKind};
@@ -34,7 +36,7 @@ pub fn digest_descriptor(input: InputSpec) -> Descriptor {
         version: 1,
         input,
         params_schema: serde_json::json!({ "type": "object" }),
-        outputs: vec![OutputSpec {
+        outputs: vec![OutputSpec::Data(DataOutputSpec {
             name: "digest".to_owned(),
             kind: DataKind::Scalars,
             channels: vec!["hi".to_owned(), "lo".to_owned()],
@@ -42,7 +44,8 @@ pub fn digest_descriptor(input: InputSpec) -> Descriptor {
             suggest: None,
             label: None,
             description: None,
-        }],
+        })],
+        recommended_backend: None,
     }
 }
 
@@ -140,6 +143,7 @@ impl Scripted {
                 input,
                 params_schema: serde_json::json!({ "type": "object" }),
                 outputs,
+                recommended_backend: None,
             },
             per_delivery: per_delivery.into(),
             at_end,

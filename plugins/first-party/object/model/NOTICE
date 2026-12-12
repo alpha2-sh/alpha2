@@ -1,0 +1,9 @@
+This plugin distributes two unmodified ONNX models under the Apache License, Version 2.0 (see `LICENSE`):
+
+1. `tracker.onnx` (`object_tracking_vittrack_2023sep.onnx`)
+   Source: OpenCV Model Zoo (https://github.com/opencv/opencv_zoo/tree/main/models/object_tracking_vittrack)
+   Copyright (c) OpenCV contributors.
+
+2. `detector.onnx` (`yolox_nano.onnx`, release `0.1.1rc0`)
+   Source: Megvii-BaseDetection/YOLOX (https://github.com/Megvii-BaseDetection/YOLOX)
+   Copyright (c) Megvii, Inc. and its affiliates.

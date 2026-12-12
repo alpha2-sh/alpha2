@@ -19,6 +19,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use wasm_bindgen::prelude::*;
 
+use crate::cpu_backend::CpuState;
 use crate::effect::EffectRequest;
 use crate::error::{BindingError, Code, EngineTyped};
 use crate::interop::{
@@ -221,15 +222,28 @@ impl WebCompiledEffect {
     }
 }
 
-/// The browser GPU renderer (WebGPU or WebGL2), with its runtime effect registry.
+/// The browser renderer (WebGPU, WebGL2, or CPU), with its runtime effect registry.
 #[wasm_bindgen]
 pub struct WebEffectRegistry {
+    backend: Backend,
+    project: Option<EngineProject>,
+    audio: ProjectAudio,
+    exporter: Option<Exporter>,
+    texts: TextTextures,
+    source_uploads: u64,
+    physical_source_reuses: u64,
+}
+
+enum Backend {
+    Gpu(Box<GpuState>),
+    Cpu(Box<CpuState>),
+}
+
+struct GpuState {
     renderer: Renderer,
     device: wgpu::Device,
-    /// Every queue access that can submit goes through this context.
     gpu: GpuContext,
     frames: FrameStore<UploadedTexture>,
-    project: Option<EngineProject>,
     player: Player,
     device_lost: Arc<AtomicBool>,
     health: DeviceHealth,
@@ -239,14 +253,6 @@ pub struct WebEffectRegistry {
     browser_webgpu: bool,
     adapter_info: BrowserAdapterInfo,
     video_frame_copy: crate::interop::VideoFrameCopy,
-    audio: ProjectAudio,
-    exporter: Option<Exporter>,
-    /// Fonts, and the captions and text generators drawn with them.
-    texts: TextTextures,
-    source_uploads: u64,
-    physical_source_reuses: u64,
-    /// Sources held only as the browser's own conversion (`uploadDegradedVideoFrame`): shown in
-    /// previews, refused by every export.
     degraded_sources: std::collections::BTreeSet<String>,
     context_loss: Option<ContextLossListener>,
 }
@@ -588,16 +594,86 @@ impl Drop for ContextLossListener {
     }
 }
 
-/// `free()` destroys the registry's own device. Otherwise browser WebGPU frees nothing until
-/// garbage collection, and an export retry would build its registry on top of the failed one's
-/// memory.
-impl Drop for WebEffectRegistry {
+// Browser WebGPU frees device memory lazily; destroy eagerly on free() so retries do not overlap.
+impl Drop for GpuState {
     fn drop(&mut self) {
-        // Destroying the device frees everything; releasing the pools first keeps the counters
-        // consistent.
         let _ = self.renderer.release_idle_memory();
         self.device.destroy();
     }
+}
+
+impl WebEffectRegistry {
+    fn from_backend(backend: Backend) -> Self {
+        Self {
+            backend,
+            project: None,
+            audio: ProjectAudio::default(),
+            exporter: None,
+            texts: TextTextures::new(),
+            source_uploads: 0,
+            physical_source_reuses: 0,
+        }
+    }
+
+    fn declared_color(&self, source_id: &str) -> Option<ColorMetadata> {
+        declared_color(self.project.as_ref(), source_id)
+    }
+
+    fn unpin_frames(&mut self) {
+        match &mut self.backend {
+            Backend::Gpu(gpu) => gpu.frames.unpin(),
+            Backend::Cpu(cpu) => cpu.frames.unpin(),
+        }
+    }
+}
+
+fn declared_color(project: Option<&EngineProject>, source_id: &str) -> Option<ColorMetadata> {
+    project.and_then(|project| {
+        project
+            .project()
+            .sources
+            .iter()
+            .find(|source| source.id.as_str() == source_id)
+            .and_then(|source| source.color_metadata)
+    })
+}
+
+fn parse_codec(codec: &str) -> Result<VideoCodec, JsValue> {
+    codec
+        .parse()
+        .map_err(|error: <VideoCodec as std::str::FromStr>::Err| invalid_input(error.to_string()))
+}
+
+fn yuv_plane_bounds(
+    yuv_format: alpha2_media::YuvFormat,
+    plane_count: usize,
+    coded_width: u32,
+    coded_height: u32,
+    data_len: usize,
+    layout: &[u32],
+) -> Result<[(usize, usize, u32); 4], JsValue> {
+    let (_, chroma_rows) = yuv_format.chroma_size(coded_width, coded_height);
+    let mut planes = [(0usize, 0usize, 0u32); 4];
+    for index in 0..yuv_format.plane_count() {
+        let rows = if index == 0 || index == plane_count {
+            coded_height
+        } else {
+            chroma_rows
+        };
+        let stride = layout[index * 2 + 1];
+        let offset = usize::try_from(layout[index * 2]).unwrap_or(usize::MAX);
+        let length = usize::try_from(u64::from(stride) * u64::from(rows))
+            .ok()
+            .filter(|length| {
+                offset
+                    .checked_add(*length)
+                    .is_some_and(|end| end <= data_len)
+            })
+            .ok_or_else(|| invalid_input("YUV plane runs past the frame data"))?;
+        let slot = if index == plane_count { 3 } else { index };
+        planes[slot] = (offset, length, stride);
+    }
+    Ok(planes)
 }
 
 #[wasm_bindgen]
@@ -618,7 +694,7 @@ impl WebEffectRegistry {
         let context = gpu.clone();
         let health = watch_device(&device);
         let device_lost = Arc::clone(&health.lost);
-        Ok(Self {
+        Ok(Self::from_backend(Backend::Gpu(Box::new(GpuState {
             renderer: renderer_with_builtins(gpu, &health)?,
             device,
             gpu: context,
@@ -626,15 +702,9 @@ impl WebEffectRegistry {
                 UploadedTexture::retained_bytes,
                 alpha2_engine::frame_store::DEFAULT_VIDEO_FRAME_BYTES,
             ),
-            project: None,
             player: Player::default(),
             device_lost,
             health,
-            audio: ProjectAudio::default(),
-            exporter: None,
-            texts: TextTextures::new(),
-            source_uploads: 0,
-            physical_source_reuses: 0,
             degraded_sources: std::collections::BTreeSet::new(),
             context_loss: None,
             surface: None,
@@ -643,7 +713,7 @@ impl WebEffectRegistry {
             browser_webgpu,
             adapter_info,
             video_frame_copy: crate::interop::VideoFrameCopy::default(),
-        })
+        }))))
     }
 
     /// Creates the CPU renderer, for a browser with no WebGPU adapter or WebGL2 context, or on
@@ -655,30 +725,32 @@ impl WebEffectRegistry {
     /// Rejects (`INVALID_INPUT`) a canvas with no 2D context, such as one already holding a
     /// WebGL or WebGPU context.
     #[wasm_bindgen(js_name = createCpu)]
-    pub fn create_cpu(canvas: &JsValue) -> Result<crate::web_cpu::WebCpuRenderer, JsValue> {
-        crate::web_cpu::WebCpuRenderer::new(canvas)
+    pub fn create_cpu(canvas: &JsValue) -> Result<WebEffectRegistry, JsValue> {
+        Ok(Self::from_backend(Backend::Cpu(Box::new(CpuState::new(
+            canvas,
+        )?))))
     }
 
-    /// Which renderer this is: `"gpu"` (WebGPU or WebGL2).
+    /// Which renderer this is: `"gpu"` (WebGPU or WebGL2) or `"cpu"`.
     #[wasm_bindgen(getter)]
     #[must_use]
-    #[allow(clippy::unused_self)] // A JS getter.
     pub fn renderer(&self) -> String {
-        "gpu".to_owned()
+        match &self.backend {
+            Backend::Gpu(_) => "gpu",
+            Backend::Cpu(_) => "cpu",
+        }
+        .to_owned()
     }
 
-    /// Creates a worker-owned renderer for an `OffscreenCanvas`.
+    /// Creates a worker-owned renderer for an `OffscreenCanvas` (WebGPU first, then WebGL2).
     ///
-    /// Tries browser WebGPU first, then WebGL2. On WebGPU the device opens before the canvas is
-    /// bound, so a failure leaves the canvas free for another context kind (such as the CPU
-    /// renderer's 2D one). `options.softwareAdapter` is `"allow"` (default) or `"refuse"`;
-    /// refused, a software adapter (WebGPU fallback, `SwiftShader`, llvmpipe, WARP) is skipped
-    /// and the call rejects before binding the canvas if nothing else is offered.
+    /// `options.softwareAdapter` is `"allow"` (default) or `"refuse"`, which skips software
+    /// adapters before binding the canvas.
     ///
     /// # Errors
-    /// Rejects `GPU_INIT_FAILED` when no device opens or only a refused software adapter is
-    /// offered; `GPU_DEVICE_LOST` when the canvas's WebGL context is lost and not restored;
-    /// `INVALID_INPUT` for a canvas that takes no GPU surface or bad options.
+    /// - `GPU_INIT_FAILED`: no device opened or only a refused software adapter was offered.
+    /// - `GPU_DEVICE_LOST`: WebGL context was lost and not restored.
+    /// - `INVALID_INPUT`: canvas cannot take a GPU surface or options are invalid.
     #[wasm_bindgen(js_name = createForCanvas)]
     pub async fn create_for_canvas(
         canvas: web_sys::OffscreenCanvas,
@@ -816,7 +888,7 @@ impl WebEffectRegistry {
         };
         let presenter = alpha2_render::SurfacePresenter::new(&device, config.format);
         let renderer = renderer_with_builtins(gpu, &health)?;
-        Ok(Self {
+        Ok(Self::from_backend(Backend::Gpu(Box::new(GpuState {
             renderer,
             device,
             gpu: context,
@@ -824,15 +896,9 @@ impl WebEffectRegistry {
                 UploadedTexture::retained_bytes,
                 alpha2_engine::frame_store::DEFAULT_VIDEO_FRAME_BYTES,
             ),
-            project: None,
             player: Player::default(),
             device_lost,
             health,
-            audio: ProjectAudio::default(),
-            exporter: None,
-            texts: TextTextures::new(),
-            source_uploads: 0,
-            physical_source_reuses: 0,
             degraded_sources: std::collections::BTreeSet::new(),
             context_loss,
             surface: Some(surface),
@@ -841,32 +907,42 @@ impl WebEffectRegistry {
             browser_webgpu,
             adapter_info,
             video_frame_copy: crate::interop::VideoFrameCopy::default(),
-        })
+        }))))
     }
 
-    /// The graphics API this renderer draws through: `"webgpu"` or `"webgl2"`.
+    /// The graphics API this renderer draws through: `"webgpu"` or `"webgl2"`, or `undefined` on
+    /// the CPU renderer.
     #[wasm_bindgen(getter)]
     #[must_use]
-    pub fn backend(&self) -> String {
-        if self.browser_webgpu {
-            "webgpu".to_owned()
-        } else {
-            "webgl2".to_owned()
+    pub fn backend(&self) -> Option<String> {
+        match &self.backend {
+            Backend::Gpu(gpu) => Some(
+                if gpu.browser_webgpu {
+                    "webgpu"
+                } else {
+                    "webgl2"
+                }
+                .to_owned(),
+            ),
+            Backend::Cpu(_) => None,
         }
     }
 
     /// The adapter as the browser names it: wgpu's name (the unmasked WebGL renderer or a
-    /// WebGPU adapter's description), else `<vendor> <architecture>`; empty when unnamed.
+    /// WebGPU adapter's description), else `<vendor> <architecture>`; empty when unnamed, or
+    /// `undefined` on the CPU renderer.
     #[wasm_bindgen(getter)]
     #[must_use]
-    pub fn adapter(&self) -> String {
-        self.adapter_info
-            .name(&self.gpu.capabilities().adapter_name)
+    pub fn adapter(&self) -> Option<String> {
+        match &self.backend {
+            Backend::Gpu(gpu) => Some(gpu.adapter_info.name(&gpu.gpu.capabilities().adapter_name)),
+            Backend::Cpu(_) => None,
+        }
     }
 
     /// Parses one JSON effect definition and compiles it on this binding's device. The promise
     /// resolves to the compiled effect for [`Self::register_compiled_effect`], or rejects with
-    /// the shader's diagnostics.
+    /// the shader's diagnostics. On the CPU renderer, validates the definition without compiling.
     ///
     /// Returns once the shader and pipeline are created; while the browser compiles, the
     /// binding stays fully usable and may be freed.
@@ -875,20 +951,24 @@ impl WebEffectRegistry {
     /// Throws `EFFECT_ERROR` for a definition the engine refuses before compiling.
     #[wasm_bindgen(js_name = compileEffect)]
     pub fn compile_effect(&self, json: &str) -> Result<web_sys::js_sys::Promise, JsValue> {
-        self.ensure_device()?;
-        let definition =
-            EffectRequest::parse(json).map_err(|error| coded_error(Code::EFFECT_ERROR, error))?;
-        let pending = self
-            .renderer
-            .compile_effect(definition)
-            .map_err(|diagnostics| diagnostics_to_js(Code::EFFECT_ERROR, diagnostics))?;
-        Ok(wasm_bindgen_futures::future_to_promise(async move {
-            let compiled = pending
-                .compiled()
-                .await
-                .map_err(|diagnostics| diagnostics_to_js(Code::EFFECT_ERROR, diagnostics))?;
-            Ok(WebCompiledEffect(CompiledKind::Gpu(Box::new(compiled))).into())
-        }))
+        match &self.backend {
+            Backend::Gpu(gpu) => {
+                gpu.ensure_device()?;
+                let definition = EffectRequest::parse(json)
+                    .map_err(|error| coded_error(Code::EFFECT_ERROR, error))?;
+                let pending = gpu
+                    .renderer
+                    .compile_effect(definition)
+                    .map_err(|diagnostics| diagnostics_to_js(Code::EFFECT_ERROR, diagnostics))?;
+                Ok(wasm_bindgen_futures::future_to_promise(async move {
+                    let compiled = pending.compiled().await.map_err(|diagnostics| {
+                        diagnostics_to_js(Code::EFFECT_ERROR, diagnostics)
+                    })?;
+                    Ok(WebCompiledEffect(CompiledKind::Gpu(Box::new(compiled))).into())
+                }))
+            }
+            Backend::Cpu(_) => CpuState::compile_effect(json),
+        }
     }
 
     /// Adds an effect [`Self::compile_effect`] compiled on this binding and returns its
@@ -903,21 +983,26 @@ impl WebEffectRegistry {
         &mut self,
         compiled: WebCompiledEffect,
     ) -> Result<String, JsValue> {
-        self.ensure_device()?;
-        let CompiledKind::Gpu(compiled) = compiled.0 else {
-            return Err(coded_error(
-                Code::EFFECT_ERROR,
-                format!(
-                    "effect {} was compiled by a CPU renderer; compile it on this renderer",
-                    compiled.id()
-                ),
-            ));
-        };
-        let id = self
-            .renderer
-            .register_compiled(*compiled)
-            .map_err(|diagnostics| diagnostics_to_js(Code::EFFECT_ERROR, diagnostics))?;
-        Ok(format!("{}@{}", id.as_str(), id.version()))
+        match &mut self.backend {
+            Backend::Gpu(gpu) => {
+                gpu.ensure_device()?;
+                let CompiledKind::Gpu(compiled) = compiled.0 else {
+                    return Err(coded_error(
+                        Code::EFFECT_ERROR,
+                        format!(
+                            "effect {} was compiled by a CPU renderer; compile it on this renderer",
+                            compiled.id()
+                        ),
+                    ));
+                };
+                let id = gpu
+                    .renderer
+                    .register_compiled(*compiled)
+                    .map_err(|diagnostics| diagnostics_to_js(Code::EFFECT_ERROR, diagnostics))?;
+                Ok(format!("{}@{}", id.as_str(), id.version()))
+            }
+            Backend::Cpu(cpu) => cpu.register_compiled_effect(compiled),
+        }
     }
 
     /// The registered runtime effects the loaded project can draw, as `id@version` strings,
@@ -928,25 +1013,34 @@ impl WebEffectRegistry {
         let Some(project) = self.project.as_ref() else {
             return Vec::new();
         };
-        project
-            .effects()
-            .into_iter()
-            .filter_map(|(id, version)| self.renderer.project_effect_id(id, version))
-            .filter(|id| !self.renderer.is_builtin_effect(id))
-            .map(|id| format!("{}@{}", id.as_str(), id.version()))
-            .collect()
+        match &self.backend {
+            Backend::Gpu(gpu) => project
+                .effects()
+                .into_iter()
+                .filter_map(|(id, version)| gpu.renderer.project_effect_id(id, version))
+                .filter(|id| !gpu.renderer.is_builtin_effect(id))
+                .map(|id| format!("{}@{}", id.as_str(), id.version()))
+                .collect(),
+            Backend::Cpu(cpu) => cpu.project_runtime_effects(project),
+        }
     }
 
     /// Releases one compiled runtime effect by exact identity and version.
     #[wasm_bindgen(js_name = unregisterEffect)]
     pub fn unregister_effect(&mut self, id: String, version: u32) -> bool {
-        self.renderer.unregister_effect(&EffectId::new(id, version))
+        match &mut self.backend {
+            Backend::Gpu(gpu) => gpu.renderer.unregister_effect(&EffectId::new(id, version)),
+            Backend::Cpu(cpu) => cpu.unregister_effect(id, version),
+        }
     }
 
     /// Releases every host-registered runtime effect.
     #[wasm_bindgen(js_name = clearEffects)]
     pub fn clear_effects(&mut self) {
-        self.renderer.clear_effects();
+        match &mut self.backend {
+            Backend::Gpu(gpu) => gpu.renderer.clear_effects(),
+            Backend::Cpu(cpu) => cpu.clear_effects(),
+        }
     }
 
     /// Returns the engine-owned effect and transition authoring catalog.
@@ -959,23 +1053,34 @@ impl WebEffectRegistry {
     /// Parses and uploads one `.cube` 3D LUT resource.
     #[wasm_bindgen(js_name = registerLut3d)]
     pub fn register_lut_3d(&mut self, id: String, cube: &str) -> Result<(), JsValue> {
-        self.ensure_device()?;
-        let data = Lut3dData::from_cube(cube).map_err(|error| typed_error(&error))?;
-        self.renderer
-            .register_lut3d(id, &data)
-            .map_err(|error| typed_error(&error))
+        match &mut self.backend {
+            Backend::Gpu(gpu) => {
+                gpu.ensure_device()?;
+                let data = Lut3dData::from_cube(cube).map_err(|error| typed_error(&error))?;
+                gpu.renderer
+                    .register_lut3d(id, &data)
+                    .map_err(|error| typed_error(&error))
+            }
+            Backend::Cpu(cpu) => cpu.register_lut_3d(id, cube),
+        }
     }
 
     /// Releases one uploaded external effect resource.
     #[wasm_bindgen(js_name = unregisterEffectResource)]
     pub fn unregister_effect_resource(&mut self, id: &str) -> bool {
-        self.renderer.unregister_effect_resource(id)
+        match &mut self.backend {
+            Backend::Gpu(gpu) => gpu.renderer.unregister_effect_resource(id),
+            Backend::Cpu(cpu) => cpu.renderer.unregister_effect_resource(id),
+        }
     }
 
     /// Releases every uploaded external effect resource.
     #[wasm_bindgen(js_name = clearEffectResources)]
     pub fn clear_effect_resources(&mut self) {
-        self.renderer.clear_effect_resources();
+        match &mut self.backend {
+            Backend::Gpu(gpu) => gpu.renderer.clear_effect_resources(),
+            Backend::Cpu(cpu) => cpu.renderer.clear_effect_resources(),
+        }
     }
 
     /// Uploads a decoded browser frame as [`Self::upload_presented_video_frame`] does, upright,
@@ -1004,66 +1109,34 @@ impl WebEffectRegistry {
                 return Err(typed_error(&error));
             }
         };
-        self.upload_presented_inner(
-            source_id,
-            media_time_ticks,
-            PresentedImage::Frame(frame),
-            output_size,
-            Orientation::UPRIGHT,
-            false,
-        )
-    }
-
-    /// Refuses work on a lost device with a fatal `GPU_DEVICE_LOST` before any GPU object is
-    /// made. A lost WebGL context is checked directly, since `webglcontextlost` is dispatched
-    /// after the loss and wgpu's GL backend panics when the context hands out no object.
-    fn ensure_device(&self) -> Result<(), JsValue> {
-        if !self.device_lost.load(Ordering::Acquire) {
-            let context_lost = self
-                .context_loss
-                .as_ref()
-                .is_some_and(|listener| webgl_context_lost(listener.target.as_ref()));
-            if !context_lost {
-                return Ok(());
+        let declared = self.declared_color(&source_id);
+        match &mut self.backend {
+            Backend::Gpu(gpu) => gpu.upload_presented_inner(
+                source_id,
+                media_time_ticks,
+                PresentedImage::Frame(frame),
+                declared,
+                output_size,
+                Orientation::UPRIGHT,
+                false,
+                &mut self.source_uploads,
+            ),
+            Backend::Cpu(cpu) => {
+                let size = (frame.display_width(), frame.display_height());
+                let result = cpu.upload_image_source(
+                    &source_id,
+                    media_time_ticks,
+                    frame.as_ref(),
+                    size,
+                    declared,
+                    output_size,
+                    Orientation::UPRIGHT,
+                    &mut self.source_uploads,
+                );
+                frame.close();
+                result
             }
-            self.health
-                .mark_lost("webglcontextlost", "the WebGL context was lost");
         }
-        Err(coded_error(
-            Code::GPU_DEVICE_LOST,
-            "the GPU device was lost; make the renderer again before using it",
-        ))
-    }
-
-    /// Keeps a frame prepared for presentation under `key` and returns its upload receipt.
-    fn insert_presented_frame(
-        &mut self,
-        key: (String, i64),
-        prepared: alpha2_render::PreparedSourceTexture,
-    ) -> Result<JsValue, JsValue> {
-        let retained_bytes = prepared.retained_bytes();
-        let (presented, pending) = prepared.into_parts();
-        let view = presented.view().clone();
-        let output_bytes = texture_byte_len(presented.size(), presented.format());
-        let source_id = key.0.clone();
-        let generation = self
-            .frames
-            .insert(
-                key,
-                UploadedTexture {
-                    backing: UploadedTextureBacking::Rendered {
-                        _texture: presented,
-                    },
-                    view,
-                    output_bytes,
-                    pending,
-                },
-            )
-            .map_err(|refusal| working_set_refusal(refusal, &source_id))?;
-        self.source_uploads = self.source_uploads.saturating_add(1);
-        // A frame that reaches the engine itself ends a degraded preview of the source.
-        self.degraded_sources.remove(&source_id);
-        frame_upload_receipt(generation, retained_bytes)
     }
 
     /// Imports a decoded `VideoFrame` without a CPU readback, then applies contain placement,
@@ -1090,23 +1163,42 @@ impl WebEffectRegistry {
         rotation_degrees: u32,
         mirror: bool,
     ) -> Result<JsValue, JsValue> {
-        let image = PresentedImage::Frame(frame);
         let (output_size, orientation) =
             match presented_placement(output_width, output_height, rotation_degrees, mirror) {
                 Ok(placement) => placement,
                 Err(error) => {
-                    image.close();
+                    frame.close();
                     return Err(error);
                 }
             };
-        self.upload_presented_inner(
-            source_id,
-            media_time_ticks,
-            image,
-            output_size,
-            orientation,
-            false,
-        )
+        let declared = self.declared_color(&source_id);
+        match &mut self.backend {
+            Backend::Gpu(gpu) => gpu.upload_presented_inner(
+                source_id,
+                media_time_ticks,
+                PresentedImage::Frame(frame),
+                declared,
+                output_size,
+                orientation,
+                false,
+                &mut self.source_uploads,
+            ),
+            Backend::Cpu(cpu) => {
+                let size = (frame.display_width(), frame.display_height());
+                let result = cpu.upload_image_source(
+                    &source_id,
+                    media_time_ticks,
+                    frame.as_ref(),
+                    size,
+                    declared,
+                    output_size,
+                    orientation,
+                    &mut self.source_uploads,
+                );
+                frame.close();
+                result
+            }
+        }
     }
 
     /// [`Self::upload_presented_video_frame`] for a bitmap from
@@ -1124,23 +1216,42 @@ impl WebEffectRegistry {
         rotation_degrees: u32,
         mirror: bool,
     ) -> Result<JsValue, JsValue> {
-        let image = PresentedImage::Bitmap(bitmap);
         let (output_size, orientation) =
             match presented_placement(output_width, output_height, rotation_degrees, mirror) {
                 Ok(placement) => placement,
                 Err(error) => {
-                    image.close();
+                    bitmap.close();
                     return Err(error);
                 }
             };
-        self.upload_presented_inner(
-            source_id,
-            media_time_ticks,
-            image,
-            output_size,
-            orientation,
-            false,
-        )
+        let declared = self.declared_color(&source_id);
+        match &mut self.backend {
+            Backend::Gpu(gpu) => gpu.upload_presented_inner(
+                source_id,
+                media_time_ticks,
+                PresentedImage::Bitmap(bitmap),
+                declared,
+                output_size,
+                orientation,
+                false,
+                &mut self.source_uploads,
+            ),
+            Backend::Cpu(cpu) => {
+                let size = (bitmap.width(), bitmap.height());
+                let result = cpu.upload_image_source(
+                    &source_id,
+                    media_time_ticks,
+                    bitmap.as_ref(),
+                    size,
+                    declared,
+                    output_size,
+                    orientation,
+                    &mut self.source_uploads,
+                );
+                bitmap.close();
+                result
+            }
+        }
     }
 
     /// [`Self::upload_presented_video_frame`] for a frame the engine should convert from planes
@@ -1163,6 +1274,13 @@ impl WebEffectRegistry {
         rotation_degrees: u32,
         mirror: bool,
     ) -> Result<JsValue, JsValue> {
+        let declared = self.declared_color(&source_id);
+        let Backend::Gpu(gpu) = &mut self.backend else {
+            frame.close();
+            return Err(invalid_state(
+                "uploadDegradedVideoFrame requires a GPU renderer",
+            ));
+        };
         let image = PresentedImage::Frame(frame);
         let (output_size, orientation) =
             match presented_placement(output_width, output_height, rotation_degrees, mirror) {
@@ -1172,162 +1290,49 @@ impl WebEffectRegistry {
                     return Err(error);
                 }
             };
-        self.upload_presented_inner(
+        gpu.upload_presented_inner(
             source_id,
             media_time_ticks,
             image,
+            declared,
             output_size,
             orientation,
             true,
+            &mut self.source_uploads,
         )
     }
 
     /// How [`Self::upload_presented_video_frame`] copies a frame: `"direct"`, `"bitmap"` (once
-    /// WebGPU refused a frame), `"untried"`, or `"canvas"` on WebGL2.
+    /// WebGPU refused a frame), `"untried"`, or `"canvas"` on WebGL2 and CPU.
     #[wasm_bindgen(getter, js_name = videoFrameCopy)]
     #[must_use]
     pub fn video_frame_copy_mode(&self) -> String {
-        match (self.browser_webgpu, self.video_frame_copy) {
-            (false, _) => "canvas",
-            (true, crate::interop::VideoFrameCopy::Bitmap) => "bitmap",
-            (true, crate::interop::VideoFrameCopy::Direct) => "direct",
-            (true, crate::interop::VideoFrameCopy::Untried) => "untried",
+        match &self.backend {
+            Backend::Gpu(gpu) => match (gpu.browser_webgpu, gpu.video_frame_copy) {
+                (false, _) => "canvas",
+                (true, crate::interop::VideoFrameCopy::Bitmap) => "bitmap",
+                (true, crate::interop::VideoFrameCopy::Direct) => "direct",
+                (true, crate::interop::VideoFrameCopy::Untried) => "untried",
+            },
+            Backend::Cpu(_) => "canvas",
         }
         .to_owned()
     }
 
-    /// The size of a presented upload, or why it is refused: a lost device, an HDR source shown
-    /// through the browser's conversion (unless `degraded`), or a size the device cannot hold.
-    fn presented_source_size(
-        &self,
-        source_id: &str,
-        image: &PresentedImage,
-        degraded: bool,
-    ) -> Result<RenderSize, JsValue> {
-        self.ensure_device()?;
-        let hdr = match image {
-            PresentedImage::Frame(frame) => self.shows_hdr(source_id, frame),
-            PresentedImage::Bitmap(_) => self.hdr_source(source_id),
-        };
-        if hdr && !degraded {
-            return Err(hdr_upload_refusal(source_id, image.kind()));
-        }
-        let (width, height) = image.size();
-        if width == 0 || height == 0 {
-            return Err(invalid_input(format!(
-                "{} dimensions must be non-zero",
-                image.kind()
-            )));
-        }
-        validate_texture_extent(
-            self.renderer.limits().max_texture_dimension_2d,
-            width,
-            height,
-        )?;
-        RenderSize::new(width, height).map_err(|error| typed_error(&error))
-    }
-
-    #[allow(clippy::needless_pass_by_value)] // Takes ownership and closes the image.
-    fn upload_presented_inner(
-        &mut self,
-        source_id: String,
-        media_time_ticks: i64,
-        image: PresentedImage,
-        output_size: RenderSize,
-        orientation: Orientation,
-        degraded: bool,
-    ) -> Result<JsValue, JsValue> {
-        let (width, height) = image.size();
-        let source_size = match self.presented_source_size(&source_id, &image, degraded) {
-            Ok(size) => size,
-            Err(error) => {
-                image.close();
-                return Err(error);
-            }
-        };
-        let texture = match self.renderer.acquire_rgba8_upload_texture(source_size) {
-            Ok(texture) => texture,
-            Err(error) => {
-                image.close();
-                return Err(typed_error(&error));
-            }
-        };
-        let alpha = match &image {
-            PresentedImage::Frame(frame) if self.browser_webgpu => {
-                crate::interop::upload_frame_webgpu(
-                    self.gpu.queue(),
-                    frame,
-                    texture.texture(),
-                    width,
-                    height,
-                    &mut self.video_frame_copy,
-                )
-            }
-            PresentedImage::Frame(frame) => crate::interop::upload_frame_through_canvas(
-                &self.gpu,
-                frame,
-                texture.texture(),
-                width,
-                height,
-            ),
-            PresentedImage::Bitmap(bitmap) => crate::interop::upload_bitmap(
-                &self.gpu,
-                self.browser_webgpu,
-                bitmap,
-                texture.texture(),
-                width,
-                height,
-            ),
-        };
-        image.close();
-        let alpha = alpha?;
-        let prepared = self
-            .renderer
-            .prepare_rgba_presented(
-                texture,
-                source_size,
-                SourcePresentation {
-                    output_size,
-                    visible_rect: Rect {
-                        x: 0,
-                        y: 0,
-                        width,
-                        height,
-                    },
-                    orientation,
-                    sample_aspect_ratio: (1, 1),
-                    chroma_siting: ChromaLocation::Unspecified,
-                },
-                alpha,
-            )
-            .map_err(|error| typed_error(&error))?;
-        let receipt =
-            self.insert_presented_frame((source_id.clone(), media_time_ticks), prepared)?;
-        if degraded {
-            self.degraded_sources.insert(source_id);
-        }
-        Ok(receipt)
-    }
-
-    /// Uploads a decoded frame's planar YCbCr samples as `VideoFrame.copyTo` writes them and
-    /// converts them with the engine's shader under the project's color pipeline. This is how
-    /// HDR (PQ or HLG) frames reach the engine, since texture copies go through the page's
-    /// color conversion.
+    /// Uploads planar YCbCr samples from `VideoFrame.copyTo` and converts them under the project's
+    /// color pipeline (preserving HDR PQ/HLG input).
     ///
-    /// `format` is a `WebCodecs` pixel format: `I420`, `I422`, or `I444` at 8, 10 (`P10`), or
-    /// 12 bits (`P12`), the same with alpha (`I420A`, `I420AP10`, ...), or `NV12`. Samples
-    /// above eight bits are 16-bit words with the value in the low bits. `layout` is
-    /// `[offset, stride]` per plane, `visible` is `[x, y, width, height]`, and `color` is the
-    /// frame's color metadata as project JSON. `chroma_siting` is `left`, `center`, `top-left`,
-    /// or `unspecified` (`WebCodecs` leaves it to the demuxer). `display_width` by
-    /// `display_height` is the visible rectangle's display size before rotation, which gives
-    /// the pixel aspect ratio. The frame is mirrored when `mirror` is set, then turned
-    /// clockwise by `rotation_degrees`.
+    /// - `format`: `WebCodecs` pixel format (`I420`, `I422`, `I444` at 8/10/12 bits, optional
+    ///   alpha `A`, or `NV12`; >8-bit samples are low-bit 16-bit words).
+    /// - `layout`: `[offset, stride]` per plane; `visible`: `[x, y, width, height]`.
+    /// - `color`: color metadata as project JSON; `chroma_siting`: `left`, `center`, `top-left`,
+    ///   or `unspecified`.
+    /// - `display_width` / `display_height`: pre-rotation display size (defines PAR); `mirror`
+    ///   applies before clockwise `rotation_degrees`.
     ///
     /// # Errors
-    /// Rejects (`INVALID_INPUT`) an unknown format or chroma siting, a layout or plane that does
-    /// not fit the data, a bad size or rotation, and an HDR frame the project's color pipeline
-    /// refuses.
+    /// Rejects with `INVALID_INPUT` for an unknown format or chroma siting, out-of-bounds plane
+    /// layout, invalid size or rotation, or HDR input refused by the project's color pipeline.
     #[wasm_bindgen(js_name = uploadYuvFrame)]
     #[allow(clippy::too_many_arguments)]
     pub fn upload_yuv_frame(
@@ -1337,7 +1342,7 @@ impl WebEffectRegistry {
         format: &str,
         coded_width: u32,
         coded_height: u32,
-        data: &[u8],
+        data: Vec<u8>,
         layout: &[u32],
         visible: &[u32],
         display_width: u32,
@@ -1349,7 +1354,9 @@ impl WebEffectRegistry {
         rotation_degrees: u32,
         mirror: bool,
     ) -> Result<JsValue, JsValue> {
-        self.ensure_device()?;
+        if let Backend::Gpu(gpu) = &self.backend {
+            gpu.ensure_device()?;
+        }
         let chroma_siting = chroma_siting_named(chroma_siting)?;
         let yuv_format = webcodecs_yuv_format(format)?;
         let color: ColorMetadata = serde_json::from_str(color)
@@ -1358,28 +1365,14 @@ impl WebEffectRegistry {
         if layout.len() != yuv_format.plane_count() * 2 || visible.len() != 4 {
             return Err(invalid_input("YUV frame layout does not match its format"));
         }
-        let (_, chroma_rows) = yuv_format.chroma_size(coded_width, coded_height);
-        // Luma, chroma, then alpha at luma size; planes the format does not store stay empty.
-        let plane = |index: usize| -> Result<alpha2_render::SourcePlane<'_>, JsValue> {
-            if index >= yuv_format.plane_count() {
-                return Ok(alpha2_render::SourcePlane {
-                    bytes: &[],
-                    stride: 0,
-                });
-            }
-            let rows = if index == 0 || index == plane_count {
-                coded_height
-            } else {
-                chroma_rows
-            };
-            let stride = layout[index * 2 + 1];
-            let offset = usize::try_from(layout[index * 2]).unwrap_or(usize::MAX);
-            let bytes = usize::try_from(u64::from(stride) * u64::from(rows))
-                .ok()
-                .and_then(|length| data.get(offset..offset.checked_add(length)?))
-                .ok_or_else(|| invalid_input("YUV plane runs past the frame data"))?;
-            Ok(alpha2_render::SourcePlane { bytes, stride })
-        };
+        let planes = yuv_plane_bounds(
+            yuv_format,
+            plane_count,
+            coded_width,
+            coded_height,
+            data.len(),
+            layout,
+        )?;
         let coded =
             RenderSize::new(coded_width, coded_height).map_err(|error| typed_error(&error))?;
         let output_size =
@@ -1407,44 +1400,44 @@ impl WebEffectRegistry {
                 "the project refuses HDR sources (its color pipeline's hdr is \"reject\"): {source_id}"
             )));
         }
-        let (prepared, _) = self
-            .renderer
-            .prepare_yuv_presented(
-                alpha2_render::YuvFrame {
-                    format: yuv_format,
-                    planes: [
-                        plane(0)?,
-                        plane(1)?,
-                        if plane_count == 3 {
-                            plane(2)?
-                        } else {
-                            alpha2_render::SourcePlane {
-                                bytes: &[],
-                                stride: 0,
-                            }
-                        },
-                    ],
-                    alpha_plane: yuv_format.alpha.then(|| plane(plane_count)).transpose()?,
-                    size: coded,
-                    alpha: 1.0,
-                    color: Some(color),
-                },
-                SourcePresentation {
-                    output_size,
-                    visible_rect: Rect {
-                        x: visible[0],
-                        y: visible[1],
-                        width: visible[2],
-                        height: visible[3],
-                    },
-                    orientation,
-                    sample_aspect_ratio: (sample_aspect_ratio.num, sample_aspect_ratio.den),
-                    chroma_siting,
-                },
+        let presentation = SourcePresentation {
+            output_size,
+            visible_rect: Rect {
+                x: visible[0],
+                y: visible[1],
+                width: visible[2],
+                height: visible[3],
+            },
+            orientation,
+            sample_aspect_ratio: (sample_aspect_ratio.num, sample_aspect_ratio.den),
+            chroma_siting,
+        };
+        match &mut self.backend {
+            Backend::Gpu(gpu) => gpu.upload_yuv_frame(
+                source_id,
+                media_time_ticks,
+                yuv_format,
+                coded,
+                &data,
+                planes,
+                color,
+                presentation,
                 policy,
-            )
-            .map_err(|error| typed_error(&error))?;
-        self.insert_presented_frame((source_id, media_time_ticks), prepared)
+                &mut self.source_uploads,
+            ),
+            Backend::Cpu(cpu) => cpu.upload_yuv_frame(
+                &source_id,
+                media_time_ticks,
+                yuv_format,
+                coded,
+                data,
+                planes,
+                color,
+                presentation,
+                policy,
+                &mut self.source_uploads,
+            ),
+        }
     }
 
     /// Uploads RGBA8 pixels at their own size and presents them into the output as the engine
@@ -1459,29 +1452,37 @@ impl WebEffectRegistry {
         media_time_ticks: i64,
         width: u32,
         height: u32,
-        pixels: &[u8],
+        pixels: Vec<u8>,
         premultiplied: bool,
         output_width: u32,
         output_height: u32,
     ) -> Result<JsValue, JsValue> {
-        self.ensure_device()?;
-        let texture = self.presented_rgba(
-            width,
-            height,
-            PresentedPixels::Rgba8 {
+        match &mut self.backend {
+            Backend::Gpu(gpu) => gpu.upload_presented_pixels(
+                source_id,
+                Some(media_time_ticks),
+                width,
+                height,
+                PresentedPixels::Rgba8 {
+                    pixels: &pixels,
+                    premultiplied,
+                },
+                output_width,
+                output_height,
+                &mut self.source_uploads,
+            ),
+            Backend::Cpu(cpu) => cpu.upload_presented_rgba(
+                source_id,
+                Some(media_time_ticks),
+                width,
+                height,
                 pixels,
                 premultiplied,
-            },
-            output_width,
-            output_height,
-        )?;
-        let retained_bytes = texture.retained_bytes();
-        let generation = self
-            .frames
-            .insert((source_id.to_owned(), media_time_ticks), texture)
-            .map_err(|refusal| working_set_refusal(refusal, source_id))?;
-        self.source_uploads = self.source_uploads.saturating_add(1);
-        frame_upload_receipt(generation, retained_bytes)
+                output_width,
+                output_height,
+                &mut self.source_uploads,
+            ),
+        }
     }
 
     /// Like [`Self::upload_presented_rgba_frame`], for premultiplied linear-light RGBA half
@@ -1499,21 +1500,28 @@ impl WebEffectRegistry {
         output_width: u32,
         output_height: u32,
     ) -> Result<JsValue, JsValue> {
-        self.ensure_device()?;
-        let texture = self.presented_rgba(
-            width,
-            height,
-            PresentedPixels::Linear(pixels),
-            output_width,
-            output_height,
-        )?;
-        let retained_bytes = texture.retained_bytes();
-        let generation = self
-            .frames
-            .insert((source_id.to_owned(), media_time_ticks), texture)
-            .map_err(|refusal| working_set_refusal(refusal, source_id))?;
-        self.source_uploads = self.source_uploads.saturating_add(1);
-        frame_upload_receipt(generation, retained_bytes)
+        match &mut self.backend {
+            Backend::Gpu(gpu) => gpu.upload_presented_pixels(
+                source_id,
+                Some(media_time_ticks),
+                width,
+                height,
+                PresentedPixels::Linear(pixels),
+                output_width,
+                output_height,
+                &mut self.source_uploads,
+            ),
+            Backend::Cpu(cpu) => cpu.upload_presented_linear(
+                source_id,
+                Some(media_time_ticks),
+                width,
+                height,
+                pixels,
+                output_width,
+                output_height,
+                &mut self.source_uploads,
+            ),
+        }
     }
 
     /// Like [`Self::upload_presented_linear_frame`], for a still shown at every time.
@@ -1527,21 +1535,28 @@ impl WebEffectRegistry {
         output_width: u32,
         output_height: u32,
     ) -> Result<JsValue, JsValue> {
-        self.ensure_device()?;
-        let texture = self.presented_rgba(
-            width,
-            height,
-            PresentedPixels::Linear(pixels),
-            output_width,
-            output_height,
-        )?;
-        let retained_bytes = texture.retained_bytes();
-        let generation = self
-            .frames
-            .insert_image(source_id.to_owned(), texture)
-            .map_err(|refusal| working_set_refusal(refusal, source_id))?;
-        self.source_uploads = self.source_uploads.saturating_add(1);
-        frame_upload_receipt(generation, retained_bytes)
+        match &mut self.backend {
+            Backend::Gpu(gpu) => gpu.upload_presented_pixels(
+                source_id,
+                None,
+                width,
+                height,
+                PresentedPixels::Linear(pixels),
+                output_width,
+                output_height,
+                &mut self.source_uploads,
+            ),
+            Backend::Cpu(cpu) => cpu.upload_presented_linear(
+                source_id,
+                None,
+                width,
+                height,
+                pixels,
+                output_width,
+                output_height,
+                &mut self.source_uploads,
+            ),
+        }
     }
 
     /// Like [`Self::upload_presented_rgba_frame`], for a still shown at every time.
@@ -1552,114 +1567,37 @@ impl WebEffectRegistry {
         source_id: &str,
         width: u32,
         height: u32,
-        pixels: &[u8],
+        pixels: Vec<u8>,
         premultiplied: bool,
         output_width: u32,
         output_height: u32,
     ) -> Result<JsValue, JsValue> {
-        self.ensure_device()?;
-        let texture = self.presented_rgba(
-            width,
-            height,
-            PresentedPixels::Rgba8 {
-                pixels,
-                premultiplied,
-            },
-            output_width,
-            output_height,
-        )?;
-        let retained_bytes = texture.retained_bytes();
-        let generation = self
-            .frames
-            .insert_image(source_id.to_owned(), texture)
-            .map_err(|refusal| working_set_refusal(refusal, source_id))?;
-        self.source_uploads = self.source_uploads.saturating_add(1);
-        frame_upload_receipt(generation, retained_bytes)
-    }
-
-    fn presented_rgba(
-        &self,
-        width: u32,
-        height: u32,
-        pixels: PresentedPixels<'_>,
-        output_width: u32,
-        output_height: u32,
-    ) -> Result<UploadedTexture, JsValue> {
-        validate_texture_extent(
-            self.renderer.limits().max_texture_dimension_2d,
-            width,
-            height,
-        )?;
-        let size = RenderSize::new(width, height).map_err(|error| typed_error(&error))?;
-        let output_size =
-            RenderSize::new(output_width, output_height).map_err(|error| typed_error(&error))?;
-        let presentation = SourcePresentation {
-            output_size,
-            visible_rect: Rect {
-                x: 0,
-                y: 0,
+        match &mut self.backend {
+            Backend::Gpu(gpu) => gpu.upload_presented_pixels(
+                source_id,
+                None,
                 width,
                 height,
-            },
-            orientation: Orientation::UPRIGHT,
-            sample_aspect_ratio: (1, 1),
-            chroma_siting: ChromaLocation::Unspecified,
-        };
-        let prepared = match pixels {
-            PresentedPixels::Rgba8 {
+                PresentedPixels::Rgba8 {
+                    pixels: &pixels,
+                    premultiplied,
+                },
+                output_width,
+                output_height,
+                &mut self.source_uploads,
+            ),
+            Backend::Cpu(cpu) => cpu.upload_presented_rgba(
+                source_id,
+                None,
+                width,
+                height,
                 pixels,
                 premultiplied,
-            } => {
-                let upload = self
-                    .renderer
-                    .upload_rgba8(size, pixels)
-                    .map_err(|error| typed_error(&error))?;
-                self.renderer.prepare_rgba_presented(
-                    upload,
-                    size,
-                    presentation,
-                    if premultiplied {
-                        alpha2_render::SourceAlpha::Premultiplied
-                    } else {
-                        alpha2_render::SourceAlpha::Straight
-                    },
-                )
-            }
-            PresentedPixels::Linear(pixels) => {
-                let upload = self
-                    .renderer
-                    .upload_linear_rgba16f(size, pixels)
-                    .map_err(|error| typed_error(&error))?;
-                self.renderer
-                    .prepare_linear_presented(upload, size, presentation)
-            }
+                output_width,
+                output_height,
+                &mut self.source_uploads,
+            ),
         }
-        .map_err(|error| typed_error(&error))?;
-        let (presented, pending) = prepared.into_parts();
-        let view = presented.view().clone();
-        let output_bytes = texture_byte_len(presented.size(), presented.format());
-        Ok(UploadedTexture {
-            backing: UploadedTextureBacking::Rendered {
-                _texture: presented,
-            },
-            view,
-            output_bytes,
-            pending,
-        })
-    }
-
-    /// Whether `frame` of `source_id` is HDR, by the project's declared color for the source
-    /// if any (as natively), else by the frame's own transfer.
-    fn shows_hdr(&self, source_id: &str, frame: &web_sys::VideoFrame) -> bool {
-        let declared = self.project.as_ref().and_then(|project| {
-            project
-                .project()
-                .sources
-                .iter()
-                .find(|source| source.id.as_str() == source_id)
-                .and_then(|source| source.color_metadata)
-        });
-        frame_shows_hdr(declared, frame)
     }
 
     /// Whether the loaded project declares `source_id` an HDR (PQ or HLG) source, whose frames
@@ -1679,15 +1617,8 @@ impl WebEffectRegistry {
     #[wasm_bindgen(js_name = sourceColorMetadata)]
     #[must_use]
     pub fn source_color_metadata(&self, source_id: &str) -> Option<String> {
-        self.project.as_ref().and_then(|project| {
-            project
-                .project()
-                .sources
-                .iter()
-                .find(|source| source.id.as_str() == source_id)
-                .and_then(|source| source.color_metadata)
-                .and_then(|color| serde_json::to_string(&color).ok())
-        })
+        self.declared_color(source_id)
+            .and_then(|color| serde_json::to_string(&color).ok())
     }
 
     /// Uploads tightly packed premultiplied RGBA8 pixels. Used by WebGL2, whose wgpu backend
@@ -1701,15 +1632,24 @@ impl WebEffectRegistry {
         height: u32,
         pixels: &[u8],
     ) -> Result<JsValue, JsValue> {
-        self.ensure_device()?;
-        let texture = self.rgba_texture(width, height, pixels)?;
-        let retained_bytes = texture.retained_bytes();
-        let generation = self
-            .frames
-            .insert((source_id.to_owned(), media_time_ticks), texture)
-            .map_err(|refusal| working_set_refusal(refusal, source_id))?;
-        self.source_uploads = self.source_uploads.saturating_add(1);
-        frame_upload_receipt(generation, retained_bytes)
+        match &mut self.backend {
+            Backend::Gpu(gpu) => gpu.upload_raw_rgba(
+                source_id,
+                Some(media_time_ticks),
+                width,
+                height,
+                pixels,
+                &mut self.source_uploads,
+            ),
+            Backend::Cpu(cpu) => cpu.upload_raw_rgba(
+                source_id,
+                Some(media_time_ticks),
+                width,
+                height,
+                pixels,
+                &mut self.source_uploads,
+            ),
+        }
     }
 
     /// Uploads one time-independent still image, kept until its generation is released.
@@ -1721,15 +1661,24 @@ impl WebEffectRegistry {
         height: u32,
         pixels: &[u8],
     ) -> Result<JsValue, JsValue> {
-        self.ensure_device()?;
-        let texture = self.rgba_texture(width, height, pixels)?;
-        let retained_bytes = texture.retained_bytes();
-        let generation = self
-            .frames
-            .insert_image(source_id.to_owned(), texture)
-            .map_err(|refusal| working_set_refusal(refusal, source_id))?;
-        self.source_uploads = self.source_uploads.saturating_add(1);
-        frame_upload_receipt(generation, retained_bytes)
+        match &mut self.backend {
+            Backend::Gpu(gpu) => gpu.upload_raw_rgba(
+                source_id,
+                None,
+                width,
+                height,
+                pixels,
+                &mut self.source_uploads,
+            ),
+            Backend::Cpu(cpu) => cpu.upload_raw_rgba(
+                source_id,
+                None,
+                width,
+                height,
+                pixels,
+                &mut self.source_uploads,
+            ),
+        }
     }
 
     /// Aliases a new exact source-time request to an already uploaded frame. Returns `false`
@@ -1745,17 +1694,27 @@ impl WebEffectRegistry {
         existing_media_time_ticks: i64,
         requested_media_time_ticks: i64,
     ) -> Result<bool, JsValue> {
-        let aliased = self
-            .frames
-            .alias(
-                &(source_id.to_owned(), existing_media_time_ticks),
-                (source_id.to_owned(), requested_media_time_ticks),
-            )
-            .map_err(|refusal| working_set_refusal(refusal, source_id))?;
-        if aliased {
-            self.physical_source_reuses = self.physical_source_reuses.saturating_add(1);
+        match &mut self.backend {
+            Backend::Gpu(gpu) => {
+                let aliased = gpu
+                    .frames
+                    .alias(
+                        &(source_id.to_owned(), existing_media_time_ticks),
+                        (source_id.to_owned(), requested_media_time_ticks),
+                    )
+                    .map_err(|refusal| working_set_refusal(refusal, source_id))?;
+                if aliased {
+                    self.physical_source_reuses = self.physical_source_reuses.saturating_add(1);
+                }
+                Ok(aliased)
+            }
+            Backend::Cpu(cpu) => cpu.alias_video_frame(
+                source_id,
+                existing_media_time_ticks,
+                requested_media_time_ticks,
+                &mut self.physical_source_reuses,
+            ),
         }
-        Ok(aliased)
     }
 
     /// Makes the frame kept at `following_media_time_ticks` the frame after the one kept at
@@ -1776,19 +1735,29 @@ impl WebEffectRegistry {
         presented_at_ticks: i64,
         at_ticks: i64,
     ) -> Result<bool, JsValue> {
-        self.frames
-            .alias_following(
-                (
-                    &(source_id.to_owned(), following_media_time_ticks),
-                    KeptFrame::Presented,
-                ),
-                (source_id.to_owned(), media_time_ticks),
-                FramePair {
-                    presented_at: presented_at_ticks,
-                    at: at_ticks,
-                },
-            )
-            .map_err(|refusal| working_set_refusal(refusal, source_id))
+        match &mut self.backend {
+            Backend::Gpu(gpu) => gpu
+                .frames
+                .alias_following(
+                    (
+                        &(source_id.to_owned(), following_media_time_ticks),
+                        KeptFrame::Presented,
+                    ),
+                    (source_id.to_owned(), media_time_ticks),
+                    FramePair {
+                        presented_at: presented_at_ticks,
+                        at: at_ticks,
+                    },
+                )
+                .map_err(|refusal| working_set_refusal(refusal, source_id)),
+            Backend::Cpu(cpu) => cpu.follow_video_frame(
+                source_id,
+                media_time_ticks,
+                following_media_time_ticks,
+                presented_at_ticks,
+                at_ticks,
+            ),
+        }
     }
 
     /// Records that no frame follows the one kept at `media_time_ticks`: it is its source's
@@ -1796,107 +1765,73 @@ impl WebEffectRegistry {
     /// Returns `false` when the time holds no frame.
     #[wasm_bindgen(js_name = holdVideoFrame)]
     pub fn hold_video_frame(&mut self, source_id: &str, media_time_ticks: i64) -> bool {
-        self.frames
-            .set_last((source_id.to_owned(), media_time_ticks))
-    }
-
-    fn rgba_texture(
-        &self,
-        width: u32,
-        height: u32,
-        pixels: &[u8],
-    ) -> Result<UploadedTexture, JsValue> {
-        validate_texture_extent(
-            self.renderer.limits().max_texture_dimension_2d,
-            width,
-            height,
-        )?;
-        let expected = usize::try_from(width)
-            .ok()
-            .and_then(|width| {
-                usize::try_from(height)
-                    .ok()
-                    .and_then(|height| width.checked_mul(height))
-            })
-            .and_then(|pixels| pixels.checked_mul(4))
-            .ok_or_else(|| invalid_input("RGBA frame dimensions overflow"))?;
-        if width == 0 || height == 0 || pixels.len() != expected {
-            return Err(invalid_input(
-                "RGBA frame byte length does not match its dimensions",
-            ));
+        match &mut self.backend {
+            Backend::Gpu(gpu) => gpu
+                .frames
+                .set_last((source_id.to_owned(), media_time_ticks)),
+            Backend::Cpu(cpu) => cpu
+                .frames
+                .set_last((source_id.to_owned(), media_time_ticks)),
         }
-        let size = RenderSize::new(width, height).map_err(|error| typed_error(&error))?;
-        let texture = self
-            .renderer
-            .acquire_rgba8_upload_texture(size)
-            .map_err(|error| typed_error(&error))?;
-        self.gpu.queue().write_texture(
-            wgpu::TexelCopyTextureInfo {
-                texture: texture.texture(),
-                mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
-            },
-            pixels,
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(width * 4),
-                rows_per_image: Some(height),
-            },
-            wgpu::Extent3d {
-                width,
-                height,
-                depth_or_array_layers: 1,
-            },
-        );
-        let view = texture.view().clone();
-        Ok(UploadedTexture {
-            backing: UploadedTextureBacking::Raw { _texture: texture },
-            view,
-            output_bytes: u64::try_from(expected)
-                .map_err(|_| invalid_input("RGBA frame byte length exceeds u64"))?,
-            pending: None,
-        })
     }
 
     /// Releases an uploaded source texture after decode-cache eviction.
     #[wasm_bindgen(js_name = releaseFrame)]
     pub fn release_frame(&mut self, source_id: &str, media_time_ticks: i64) -> bool {
-        self.frames.remove(source_id, media_time_ticks)
+        match &mut self.backend {
+            Backend::Gpu(gpu) => gpu.frames.remove(source_id, media_time_ticks),
+            Backend::Cpu(cpu) => cpu.frames.remove(source_id, media_time_ticks),
+        }
     }
 
     /// Releases exactly one uploaded generation, leaving any newer texture under the same
     /// source and timestamp.
     #[wasm_bindgen(js_name = releaseFrameGeneration)]
     pub fn release_frame_generation(&mut self, generation: u64) -> bool {
-        self.frames.release_generation(generation)
+        match &mut self.backend {
+            Backend::Gpu(gpu) => gpu.frames.release_generation(generation),
+            Backend::Cpu(cpu) => cpu.frames.release_generation(generation),
+        }
     }
 
     /// Whether the still `sourceId` is still the upload `generation` names. The store evicts
     /// stills on its own, so a host checks before skipping a re-upload.
     #[wasm_bindgen(js_name = holdsImage)]
     pub fn holds_image(&self, source_id: &str, generation: u64) -> bool {
-        self.frames.holds_image(source_id, generation)
+        match &self.backend {
+            Backend::Gpu(gpu) => gpu.frames.holds_image(source_id, generation),
+            Backend::Cpu(cpu) => cpu.frames.holds_image(source_id, generation),
+        }
     }
 
     /// Releases every uploaded frame and the still of one source whose media changed under the
     /// same ID and locator. Retired generations stay until released.
     #[wasm_bindgen(js_name = releaseSourceFrames)]
     pub fn release_source_frames(&mut self, source_id: &str) -> bool {
-        self.degraded_sources.remove(source_id);
-        self.frames.release_source(source_id)
+        match &mut self.backend {
+            Backend::Gpu(gpu) => {
+                gpu.degraded_sources.remove(source_id);
+                gpu.frames.release_source(source_id)
+            }
+            Backend::Cpu(cpu) => cpu.frames.release_source(source_id),
+        }
     }
 
     /// Releases all uploaded video frames, images, and retired generations.
     #[wasm_bindgen(js_name = clearFrames)]
     pub fn clear_frames(&mut self) {
-        self.degraded_sources.clear();
-        self.frames.clear();
+        match &mut self.backend {
+            Backend::Gpu(gpu) => {
+                gpu.degraded_sources.clear();
+                gpu.frames.clear();
+            }
+            Backend::Cpu(cpu) => cpu.frames.clear(),
+        }
     }
 
-    /// Sets the cache budget for live, image, and retired generations (default 1 GiB); aliases
-    /// count once and the oldest generations go first. A new frame larger than the budget is
-    /// kept alone.
+    /// Sets the cache budget for live, image, and retired generations (default 1 GiB on GPU,
+    /// 256 MiB on CPU); aliases count once and the oldest generations go first. A new frame
+    /// larger than the budget is kept alone.
     ///
     /// While an export frame waits for its sources, those it shows are pinned. The budget
     /// evicts everything else first, and an upload or alias that would push them over is
@@ -1910,12 +1845,16 @@ impl WebEffectRegistry {
             ));
         }
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // Checked above.
-        self.frames.set_video_byte_budget(bytes as u64);
+        let budget = bytes as u64;
+        match &mut self.backend {
+            Backend::Gpu(gpu) => gpu.frames.set_video_byte_budget(budget),
+            Backend::Cpu(cpu) => cpu.frames.set_video_byte_budget(budget),
+        }
         Ok(())
     }
 
     /// Lets rendered results (each clip's finished picture and the frame) use up to `bytes` of
-    /// GPU memory for reuse when a frame repeats; zero (the default) disables it. Only results
+    /// memory for reuse when a frame repeats; zero (the default) disables it. Only results
     /// from reused uploads hit: a still, or a frame uploaded once and drawn at several times.
     ///
     /// # Errors
@@ -1928,7 +1867,11 @@ impl WebEffectRegistry {
             ));
         }
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // Checked above.
-        self.renderer.set_result_cache_budget(bytes as u64);
+        let budget = bytes as u64;
+        match &mut self.backend {
+            Backend::Gpu(gpu) => gpu.renderer.set_result_cache_budget(budget),
+            Backend::Cpu(cpu) => cpu.renderer.set_result_cache_budget(budget),
+        }
         Ok(())
     }
 
@@ -1937,25 +1880,39 @@ impl WebEffectRegistry {
     /// what both need.
     #[wasm_bindgen(js_name = trimFramesBefore)]
     pub fn trim_frames_before(&mut self, source_id: &str, media_time_ticks: i64) {
-        self.frames.trim_before(source_id, media_time_ticks);
+        match &mut self.backend {
+            Backend::Gpu(gpu) => gpu.frames.trim_before(source_id, media_time_ticks),
+            Backend::Cpu(cpu) => cpu.frames.trim_before(source_id, media_time_ticks),
+        }
     }
 
     /// Returns replaced generations still awaiting explicit release.
     #[wasm_bindgen(getter, js_name = retiredFrameCount)]
     pub fn retired_frame_count(&self) -> usize {
-        self.frames.retired_len()
+        match &self.backend {
+            Backend::Gpu(gpu) => gpu.frames.retired_len(),
+            Backend::Cpu(cpu) => cpu.frames.retired_len(),
+        }
     }
 
     /// Returns the number of browser frames currently retained by the binding.
     #[wasm_bindgen(getter, js_name = uploadedFrameCount)]
     pub fn uploaded_frame_count(&self) -> usize {
-        self.frames.len()
+        match &self.backend {
+            Backend::Gpu(gpu) => gpu.frames.len(),
+            Backend::Cpu(cpu) => cpu.frames.len(),
+        }
     }
 
-    /// Returns GPU texture bytes retained by uploaded source generations.
+    /// Returns texture or picture bytes retained by uploaded source generations.
     #[wasm_bindgen(getter, js_name = uploadedFrameBytes)]
     pub fn uploaded_frame_bytes(&self) -> u64 {
-        self.frames.retained_bytes(UploadedTexture::retained_bytes)
+        match &self.backend {
+            Backend::Gpu(gpu) => gpu.frames.retained_bytes(UploadedTexture::retained_bytes),
+            Backend::Cpu(cpu) => cpu
+                .frames
+                .retained_bytes(crate::cpu_backend::CpuFrame::retained_bytes),
+        }
     }
 
     /// Whether decoded `VideoFrame`s can be imported without CPU copies. Both backends can,
@@ -1966,22 +1923,28 @@ impl WebEffectRegistry {
         true
     }
 
-    /// Destroys GPU memory kept only for reuse (idle pooled textures and buffers, kept graph
+    /// Destroys memory kept only for reuse (idle pooled textures and buffers, kept graph
     /// results) so the browser frees it now rather than at garbage collection, and returns the
     /// bytes destroyed. Nothing a render or readback holds is released. An export calls it
     /// when its byte budget stops it submitting.
     #[wasm_bindgen(js_name = releaseIdleMemory)]
     #[allow(clippy::cast_precision_loss)] // Byte counts stay far below 2^53.
     pub fn release_idle_memory(&self) -> f64 {
-        self.renderer.release_idle_memory() as f64
+        match &self.backend {
+            Backend::Gpu(gpu) => gpu.renderer.release_idle_memory() as f64,
+            Backend::Cpu(cpu) => cpu.renderer.release_idle_memory() as f64,
+        }
     }
 
     /// Whether the owning worker must recreate this binding: its device or context was lost,
     /// or the GPU stopped running work, after which every readback is refused. A frame the GPU
-    /// rejected with an error is not a loss; the binding renders on.
+    /// rejected with an error is not a loss; the binding renders on. Always `false` on the CPU.
     #[wasm_bindgen(getter, js_name = deviceLost)]
     pub fn device_lost(&self) -> bool {
-        self.device_lost.load(Ordering::Acquire) || self.renderer.gpu_lost().is_some()
+        match &self.backend {
+            Backend::Gpu(gpu) => gpu.device_lost(),
+            Backend::Cpu(_) => false,
+        }
     }
 
     /// After a loss ([`Self::device_lost`]), what the renderer's submission times say about it,
@@ -1990,57 +1953,22 @@ impl WebEffectRegistry {
     /// submission ran at least half the GPU watchdog, or `submissions` completed together did and
     /// ran more than twice their predicted time, so the loss was most likely this work's and
     /// rerunning it would stop the GPU again; the other fields describe that submission, else the
-    /// longest. `undefined` before any loss.
+    /// longest. `undefined` before any loss and on the CPU renderer.
     #[wasm_bindgen(getter, js_name = lossReport)]
     pub fn loss_report(&self) -> Option<String> {
-        if !self.device_lost() {
-            return None;
+        match &self.backend {
+            Backend::Gpu(gpu) => gpu.loss_report(),
+            Backend::Cpu(_) => None,
         }
-        let hung = self.renderer.hung_submission();
-        let is_hung = hung.is_some();
-        let longest = hung.or_else(|| self.renderer.longest_submission());
-        let frame = longest.as_ref().and_then(|report| report.frame);
-        Some(
-            serde_json::json!({
-                "hung": is_hung,
-                "gpuMs": longest.as_ref().map(|report| (report.gpu_ms * 10.0).round() / 10.0),
-                "measured": longest.as_ref().is_some_and(|report| report.measured),
-                "submissions": longest.as_ref().map(|report| report.submissions),
-                "watchdogMs": alpha2_gpu::watchdog_ms(),
-                "timeTicks": frame.map(|frame| frame.time_ticks.to_string()),
-                "frameIndex": frame.and_then(|frame| frame.frame_index),
-                "predictedMs": longest
-                    .as_ref()
-                    .and_then(|report| report.predicted_ms)
-                    .map(|ms| (ms * 10.0).round() / 10.0),
-                "effects": longest.map(|report| report.effects).unwrap_or_default(),
-            })
-            .to_string(),
-        )
     }
 
     /// Reconfigures the presentation surface after the host changes its canvas size.
     #[wasm_bindgen(js_name = resizeSurface)]
     pub fn resize_surface(&mut self, width: u32, height: u32) -> Result<(), JsValue> {
-        self.ensure_device()?;
-        validate_texture_extent(
-            self.renderer.limits().max_texture_dimension_2d,
-            width,
-            height,
-        )?;
-        let surface = self
-            .surface
-            .as_ref()
-            .ok_or_else(|| invalid_state("renderer was created without a canvas"))?;
-        let config = self
-            .surface_config
-            .as_mut()
-            .ok_or_else(|| invalid_state("surface configuration is unavailable"))?;
-        config.width = width;
-        config.height = height;
-        surface.configure(&self.device, config);
-        self.player.reset();
-        Ok(())
+        match &mut self.backend {
+            Backend::Gpu(gpu) => gpu.resize_surface(width, height),
+            Backend::Cpu(cpu) => cpu.resize_surface(width, height),
+        }
     }
 
     /// The shared capability report JSON (`alpha2-capabilities`) with runtime `browser`.
@@ -2053,186 +1981,62 @@ impl WebEffectRegistry {
     /// throws.
     #[wasm_bindgen(js_name = capabilityReport)]
     pub fn capability_report(&self) -> Result<String, JsValue> {
-        let mut report =
-            alpha2_engine::CapabilityReport::new(alpha2_engine::Runtime::Browser, &self.renderer);
-        report.gpu.software_adapter |= self.adapter_info.software();
-        let report = report
-            .with_feature("renderer.gpu", alpha2_engine::Feature::available())
-            .with_feature("frames.following", alpha2_engine::Feature::available())
-            .with_feature(
-                "renderer.cpu",
-                alpha2_engine::Feature::unavailable(
-                    "this renderer draws on a GPU; createCpu makes the one that draws on the CPU",
-                ),
-            )
-            .with_feature("effects.runtime", alpha2_engine::Feature::available());
-        let report = if self.browser_webgpu {
-            report
-        } else {
-            report.with_feature(
-                "uploads.webgl2-bitmap",
-                match crate::interop::webgl2_uploads()? {
-                    crate::interop::WebGl2Uploads::Bitmap { .. } => {
-                        alpha2_engine::Feature::available()
-                    }
-                    crate::interop::WebGl2Uploads::CpuPixels => alpha2_engine::Feature::unavailable(
-                        "this browser's WebGL2 does not upload canvas bitmaps; frames are uploaded as CPU pixels",
-                    ),
-                },
-            )
-        };
-        serde_json::to_string(&report).map_err(|error| internal_error(error.to_string()))
+        match &self.backend {
+            Backend::Gpu(gpu) => gpu.capability_report(),
+            Backend::Cpu(cpu) => cpu.capability_report(),
+        }
     }
 
     /// How frames rendered since the last call were split into GPU submissions to stay under
     /// the watchdog budget, as JSON `{ frames, splitFrames, maxPerFrame, maxPredictedMs,
     /// overBudget }` (the native host's `performance.gpuSubmissions`). Resets the counts.
+    ///
+    /// # Errors
+    /// Returns `INVALID_STATE` on the CPU renderer.
     #[wasm_bindgen(js_name = takeGpuSubmissionStats)]
-    pub fn take_gpu_submission_stats(&self) -> String {
-        let stats = self.renderer.take_gpu_submission_stats();
-        serde_json::json!({
-            "frames": stats.frames,
-            "splitFrames": stats.split_frames,
-            "maxPerFrame": stats.max_per_frame,
-            "maxPredictedMs": stats.max_predicted_ms.map(|ms| (ms * 10.0).round() / 10.0),
-            "overBudget": stats.over_budget,
-        })
-        .to_string()
+    pub fn take_gpu_submission_stats(&self) -> Result<String, JsValue> {
+        match &self.backend {
+            Backend::Gpu(gpu) => Ok(gpu.take_gpu_submission_stats()),
+            Backend::Cpu(_) => Err(invalid_state(
+                "takeGpuSubmissionStats requires a GPU renderer",
+            )),
+        }
     }
 
     /// Returns a JSON snapshot suitable for browser developer tooling.
     #[wasm_bindgen(js_name = diagnostics)]
     pub fn diagnostics(&self) -> Result<String, JsValue> {
-        let diagnostics = self.renderer.diagnostics();
-        let value = serde_json::json!({
-            "gpu": gpu_diagnostics_json(&self.health.log),
-            "resultCache": result_cache_json(diagnostics.result_cache),
-            "adapter": self.adapter_info.json(&diagnostics.adapter),
-            "passes": diagnostics.passes.iter().map(|pass| serde_json::json!({
-                "label": pass.label,
-                "nanoseconds": pass.nanoseconds,
-                "source": format!("{:?}", pass.source),
-            })).collect::<Vec<_>>(),
-            "textures": {
-                "created": diagnostics.textures.created,
-                "reused": diagnostics.textures.reused,
-                "active": diagnostics.textures.active,
-                "activeBytes": diagnostics.textures.active_bytes,
-                "highWaterBytes": diagnostics.textures.high_water_bytes,
-                "available": diagnostics.textures.available,
-                "availableBytes": diagnostics.textures.available_bytes,
-                "budgetBytes": diagnostics.textures.budget_bytes,
-                "evicted": diagnostics.textures.evicted,
-            },
-            "uploadTextures": {
-                "created": diagnostics.upload_textures.created,
-                "reused": diagnostics.upload_textures.reused,
-                "discarded": diagnostics.upload_textures.discarded,
-                "active": diagnostics.upload_textures.active,
-                "activeBytes": diagnostics.upload_textures.active_bytes,
-                "highWaterBytes": diagnostics.upload_textures.high_water_bytes,
-                "available": diagnostics.upload_textures.available,
-                "availableBytes": diagnostics.upload_textures.available_bytes,
-                "budgetBytes": diagnostics.upload_textures.budget_bytes,
-            },
-            "readbackBuffers": {
-                "created": diagnostics.readback_buffers.created,
-                "reused": diagnostics.readback_buffers.reused,
-                "discarded": diagnostics.readback_buffers.discarded,
-                "active": diagnostics.readback_buffers.active,
-                "activeBytes": diagnostics.readback_buffers.active_bytes,
-                "highWaterBytes": diagnostics.readback_buffers.high_water_bytes,
-                "available": diagnostics.readback_buffers.available,
-                "availableBytes": diagnostics.readback_buffers.available_bytes,
-            },
-            "uniformBuffers": {
-                "created": diagnostics.uniform_buffers.created,
-                "reused": diagnostics.uniform_buffers.reused,
-                "discarded": diagnostics.uniform_buffers.discarded,
-                "active": diagnostics.uniform_buffers.active,
-                "activeBytes": diagnostics.uniform_buffers.active_bytes,
-                "highWaterBytes": diagnostics.uniform_buffers.high_water_bytes,
-                "available": diagnostics.uniform_buffers.available,
-                "availableBytes": diagnostics.uniform_buffers.available_bytes,
-            },
-            "pipelines": {
-                "runtimeEffects": diagnostics.pipelines.runtime_effects,
-                "builtins": diagnostics.pipelines.builtins,
-            },
-            "bindGroups": {
-                "created": diagnostics.bind_groups.created,
-                "reused": diagnostics.bind_groups.reused,
-                "kept": diagnostics.bind_groups.kept,
-            },
-            "frames": {
-                "presented": diagnostics.presented_frames,
-                "dropped": diagnostics.dropped_frames,
-                "repeated": diagnostics.repeated_frames,
-            },
-            "sourceFrames": {
-                "count": self.frames.len(),
-                "retired": self.frames.retired_len(),
-                "retainedBytes": self.frames.retained_bytes(UploadedTexture::retained_bytes),
-                "uploads": self.source_uploads,
-                "physicalReuses": self.physical_source_reuses,
-            },
-            "decoderWaitNanoseconds": u64::try_from(diagnostics.decoder_wait.as_nanos())
-                .unwrap_or(u64::MAX),
-            "maxFilterSamples": diagnostics.max_filter_samples,
-            "webgl2Uploads": crate::interop::measured_webgl2_uploads()
-                .filter(|_| !self.browser_webgpu)
-                .map(crate::interop::WebGl2Uploads::name),
-            "degradations": diagnostics
-                .degradations
-                .iter()
-                .map(degradation_json)
-                .collect::<Vec<_>>(),
-            "work": {
-                "graphNodes": diagnostics.graph_nodes,
-                "graphRenderPasses": diagnostics.graph_passes,
-                "renderPasses": diagnostics.render_passes,
-                "sourceSubmissions": diagnostics.source_submissions,
-                "graphSubmissions": diagnostics.graph_submissions,
-                "readbackSubmissions": diagnostics.readback_submissions,
-                "frameSubmissions": diagnostics.frame_submissions,
-                "gpuCopyOperations": diagnostics.copy_operations,
-                "gpuCopyBytes": diagnostics.copy_bytes,
-            },
-        });
-        serde_json::to_string(&value).map_err(|error| internal_error(error.to_string()))
+        match &self.backend {
+            Backend::Gpu(gpu) => gpu.diagnostics(self.source_uploads, self.physical_source_reuses),
+            Backend::Cpu(cpu) => cpu.diagnostics(self.source_uploads, self.physical_source_reuses),
+        }
     }
 
     /// Draws an uploaded frame to the configured worker canvas.
+    ///
+    /// # Errors
+    /// Returns `INVALID_STATE` on the CPU renderer, `MISSING_INPUT` when absent, or a GPU error.
     #[wasm_bindgen(js_name = presentUploadedFrame)]
     pub fn present_uploaded_frame(
         &self,
         source_id: &str,
         media_time_ticks: i64,
     ) -> Result<(), JsValue> {
-        self.ensure_device()?;
-        let source = self
-            .frames
-            .get(source_id, media_time_ticks)
-            .ok_or_else(|| coded_error(Code::MISSING_INPUT, "uploaded frame key was not found"))?;
-        if let Some(pending) = source.pending.as_ref() {
-            self.renderer.submit_pending_source(pending);
+        match &self.backend {
+            Backend::Gpu(gpu) => gpu.present_uploaded_frame(source_id, media_time_ticks),
+            Backend::Cpu(_) => Err(invalid_state(
+                "presentUploadedFrame requires a GPU renderer",
+            )),
         }
-        present_texture(
-            self.surface.as_ref(),
-            self.surface_config.as_ref(),
-            self.presenter.as_ref(),
-            &self.device,
-            &self.gpu,
-            &self.device_lost,
-            &source.view,
-        )
     }
 
     /// Enables or disables per-pass GPU/CPU timing in `diagnostics()`. Off by default because
-    /// it reads a clock per pass and allocates GPU timestamp resources.
+    /// it reads a clock per pass and allocates GPU timestamp resources. No-op on the CPU renderer.
     #[wasm_bindgen(js_name = setPassTiming)]
     pub fn set_pass_timing(&self, enabled: bool) {
-        self.renderer.set_pass_timing_enabled(enabled);
+        if let Backend::Gpu(gpu) = &self.backend {
+            gpu.renderer.set_pass_timing_enabled(enabled);
+        }
     }
 
     /// Loads and validates a versioned project document.
@@ -2249,52 +2053,25 @@ impl WebEffectRegistry {
         let project = Project::from_json(json).map_err(|error| typed_error(&error))?;
         let snapshot = EngineProject::new(project).map_err(|error| typed_error(&error))?;
         let audio = self.audio.mixer_for(&snapshot)?;
-        // An editor reloads on every edit, so keep media for sources whose identity is
-        // unchanged.
-        if let Some(previous) = self.project.as_ref() {
-            let stale = crate::project_cache::stale_sources(previous.project(), snapshot.project());
-            self.frames.retain_sources(|source| !stale.contains(source));
-            self.degraded_sources
-                .retain(|source| !stale.contains(source));
-            let raw = |texture: &UploadedTexture| {
-                matches!(&texture.backing, UploadedTextureBacking::Raw { .. })
-            };
-            match crate::project_cache::stale_presentations(previous.project(), snapshot.project())
-            {
-                StalePresentations::All => self.frames.retain_values(raw),
-                StalePresentations::Sources(sources) => {
-                    if !sources.is_empty() {
-                        self.frames.retain_entries(|source, texture| {
-                            raw(texture) || !sources.contains(source)
-                        });
-                    }
-                }
-            }
-        } else {
-            self.degraded_sources.clear();
-            self.frames.clear();
+        match &mut self.backend {
+            Backend::Gpu(gpu) => gpu.retain_frames_for_project(self.project.as_ref(), &snapshot),
+            Backend::Cpu(cpu) => cpu.retain_frames_for_project(self.project.as_ref(), &snapshot),
         }
         self.audio.install(self.project.as_ref(), &snapshot, audio);
         self.project = Some(snapshot);
-        self.player.reset();
+        self.reset_player();
         self.exporter = None;
         Ok(())
     }
 
-    /// Uploads project-rate planar audio for one source.
+    /// Uploads project-rate planar audio for one source, replacing overlapping windows and joining
+    /// adjacent same-speaker windows.
     ///
-    /// `start_sample` is the first sample's index in the source at the project rate. `layout`
-    /// names each plane's speaker: an array of `FFmpeg` channel names in plane order
-    /// (`["FC", "FL", "FR"]`, `"UNK"` for none), or a channel count for `FFmpeg`'s default
-    /// layout (3 is 2.1, 4 is 4.0); 1 to 24 planes. `samples` holds the planes end to end. An
-    /// upload replaces windows it overlaps and joins same-speaker windows it meets.
-    ///
-    /// The mixer reads a window only where it holds every sample a block needs, so a host
-    /// decoding past a source's end uploads zeros there. Alternatively pass `ends_source` with
-    /// an upload that runs to the source's end, so the source is silent after it.
-    ///
-    /// `stream` is the audio stream an `audioNeeds` entry names (absent for the default one);
-    /// each stream of a source is held apart.
+    /// - `start_sample`: first sample index in the source at the project rate.
+    /// - `layout`: 1 to 24 `FFmpeg` speaker names in plane order (`"UNK"` for unnamed), or a
+    ///   channel count for `FFmpeg`'s default layout.
+    /// - `samples`: concatenated planes; set `ends_source` when the upload reaches the source end.
+    /// - `stream`: optional audio stream index from `audioNeeds` (isolated per stream).
     #[wasm_bindgen(js_name = uploadAudioBlock)]
     #[allow(clippy::too_many_arguments)] // The JS API's positional arguments.
     pub fn upload_audio_block(
@@ -2514,20 +2291,16 @@ impl WebEffectRegistry {
         self.audio.sample_rate()
     }
 
-    /// Starts a deterministic export over a half-open timeline range.
+    /// Starts a deterministic offscreen export at [`QualityProfile::export`] over a half-open
+    /// timeline range.
     ///
-    /// Resets the audio renderer so export audio inherits no preview DSP state, and keeps it
-    /// exact until `endExport`. Until then, an audio block missing a source mixes silence and
-    /// advances nothing (`audioMissingSources` names them), so re-rendering it after upload
-    /// continues exactly.
-    ///
-    /// Renders offscreen at [`QualityProfile::export`], independent of the canvas. Frames are
-    /// packed with the chroma siting of `codec` (`h264`, `hevc`, `vp9`, `av1`;
-    /// [`alpha2_media::YuvEncoding::export`]).
+    /// Resets export audio state until `endExport` (blocks missing a source return silence without
+    /// advancing DSP state) and packs frames with the chroma siting of `codec` (`h264`, `hevc`,
+    /// `vp9`, `av1`; [`alpha2_media::YuvEncoding::export`]).
     ///
     /// # Errors
-    /// Returns an error without a loaded project, for an empty range, an invalid frame rate, or
-    /// an unknown codec.
+    /// Returns an error without a loaded project, for an empty range, invalid frame rate, or
+    /// unknown codec.
     #[wasm_bindgen(js_name = beginExport)]
     pub fn begin_export(
         &mut self,
@@ -2537,17 +2310,17 @@ impl WebEffectRegistry {
         rate_den: u32,
         codec: &str,
     ) -> Result<(), JsValue> {
-        self.ensure_device()?;
-        let codec: VideoCodec =
-            codec
-                .parse()
-                .map_err(|error: <VideoCodec as std::str::FromStr>::Err| {
-                    invalid_input(error.to_string())
-                })?;
+        if let Backend::Gpu(gpu) = &self.backend {
+            gpu.ensure_device()?;
+        }
+        let codec = parse_codec(codec)?;
         let project = self
             .project
             .as_ref()
             .ok_or_else(|| invalid_state("no project is loaded"))?;
+        if let Backend::Cpu(cpu) = &self.backend {
+            cpu.require_effects(project.effects())?;
+        }
         let range = TimeRange::new(MediaTime(start_ticks), MediaTime(end_ticks))
             .map_err(|error| typed_error(&error))?;
         let frame_rate = if rate_num > 0 && rate_den > 0 {
@@ -2559,7 +2332,7 @@ impl WebEffectRegistry {
             Exporter::new(project, range, frame_rate, QualityProfile::export(), codec)
                 .map_err(|error| typed_error(&error))?,
         );
-        self.frames.unpin();
+        self.unpin_frames();
         self.audio.begin_export();
         Ok(())
     }
@@ -2568,7 +2341,7 @@ impl WebEffectRegistry {
     #[wasm_bindgen(js_name = endExport)]
     pub fn end_export(&mut self) {
         self.exporter = None;
-        self.frames.unpin();
+        self.unpin_frames();
         self.audio.end_export();
     }
 
@@ -2625,7 +2398,6 @@ impl WebEffectRegistry {
     /// `failure` when the readback times out, the device is lost, or the mapping fails.
     #[wasm_bindgen(js_name = exportFrame)]
     pub fn export_frame(&mut self) -> Result<web_sys::js_sys::Promise, JsValue> {
-        self.ensure_device()?;
         let project = self
             .project
             .as_ref()
@@ -2634,12 +2406,931 @@ impl WebEffectRegistry {
             .exporter
             .as_mut()
             .ok_or_else(|| invalid_state("no export is running"))?;
+        match &mut self.backend {
+            Backend::Gpu(gpu) => gpu.export_frame(project, exporter, &mut self.texts),
+            Backend::Cpu(cpu) => cpu.export_frame(project, exporter, &mut self.texts),
+        }
+    }
+
+    /// Starts the next export render and returns before its GPU readback maps.
+    ///
+    /// A rendered result carries a `readback` promise; calling again while it is pending keeps
+    /// two or three readbacks in flight. Waiting results do not advance the cursor.
+    #[wasm_bindgen(js_name = beginExportFrame)]
+    pub fn begin_export_frame(&mut self) -> Result<JsValue, JsValue> {
+        let project = self
+            .project
+            .as_ref()
+            .ok_or_else(|| invalid_state("no project is loaded"))?;
+        let exporter = self
+            .exporter
+            .as_mut()
+            .ok_or_else(|| invalid_state("no export is running"))?;
+        match &mut self.backend {
+            Backend::Gpu(gpu) => gpu.begin_export_frame(project, exporter, &mut self.texts),
+            Backend::Cpu(cpu) => cpu.begin_export_frame(project, exporter, &mut self.texts),
+        }
+    }
+
+    /// Renders the next export frame and presents it on this renderer's canvas instead of
+    /// reading it back (experimental): the page captures it with `new VideoFrame(canvas)`.
+    ///
+    /// The canvas must be sized to the export (`resizeSurface`) and serve only this export.
+    /// Capture it in the same task, before the next call replaces the drawing buffer. Returns
+    /// `{kind: "rendered", index, timeTicks}`, or the `waiting` and `complete` results of
+    /// `beginExportFrame`.
+    ///
+    /// # Errors
+    /// Returns an error on the CPU renderer, without a loaded project, a running export, or a
+    /// canvas, or when rendering or presentation fails.
+    #[wasm_bindgen(js_name = beginExportPresent)]
+    pub fn begin_export_present(&mut self) -> Result<JsValue, JsValue> {
+        let Backend::Gpu(gpu) = &mut self.backend else {
+            return Err(invalid_state("beginExportPresent requires a GPU renderer"));
+        };
+        let project = self
+            .project
+            .as_ref()
+            .ok_or_else(|| invalid_state("no project is loaded"))?;
+        let exporter = self
+            .exporter
+            .as_mut()
+            .ok_or_else(|| invalid_state("no export is running"))?;
+        gpu.begin_export_present(project, exporter, &mut self.texts)
+    }
+
+    /// Starts one offscreen export frame at `time_ticks` and returns its readback handle for
+    /// pipelined JavaScript scheduling.
+    ///
+    /// Packs frames for `codec` in `pixels` (`yuva420p` for alpha, `yuv420p10le` for 10-bit, or
+    /// I420 when omitted).
+    ///
+    /// # Errors
+    /// Returns an error without a loaded project, for an unknown codec or pixel format, or when
+    /// rendering or submission fails.
+    #[wasm_bindgen(js_name = beginExportAt)]
+    #[allow(clippy::needless_pass_by_value)] // wasm-bindgen hands an optional string over owned.
+    pub fn begin_export_at(
+        &mut self,
+        time_ticks: i64,
+        codec: &str,
+        pixels: Option<String>,
+    ) -> Result<JsValue, JsValue> {
+        if let Backend::Gpu(gpu) = &self.backend {
+            gpu.ensure_device()?;
+        }
+        let pixels = crate::interop::parse_pixels(pixels.as_deref())?;
+        let codec = parse_codec(codec)?;
+        let project = self
+            .project
+            .as_ref()
+            .ok_or_else(|| invalid_state("no project is loaded"))?;
+        match &mut self.backend {
+            Backend::Gpu(gpu) => {
+                gpu.begin_export_at(project, &mut self.texts, time_ticks, codec, pixels)
+            }
+            Backend::Cpu(cpu) => {
+                cpu.begin_export_at(project, &mut self.texts, time_ticks, codec, pixels)
+            }
+        }
+    }
+
+    /// Drops the held preview frame after a seek without changing the project.
+    #[wasm_bindgen(js_name = resetPlayer)]
+    pub fn reset_player(&mut self) {
+        match &mut self.backend {
+            Backend::Gpu(gpu) => gpu.player.reset(),
+            Backend::Cpu(cpu) => cpu.player.reset(),
+        }
+    }
+
+    /// Renders preview frames at `scale` times the project size from now on (default 0.5).
+    /// Drops the held frame so the next `renderAt` presents; resize the surface to
+    /// `previewSize` afterwards.
+    ///
+    /// # Errors
+    /// Rejects a scale that is not finite, above 0 and at most 8.
+    #[wasm_bindgen(js_name = setPreviewScale)]
+    pub fn set_preview_scale(&mut self, scale: f32) -> Result<(), JsValue> {
+        match &mut self.backend {
+            Backend::Gpu(gpu) => {
+                let player = Player::new(gpu.player.quality().with_resolution_scale(scale))
+                    .map_err(|error| typed_error(&error))?
+                    .with_missing_frame_policy(gpu.player.missing_frame_policy())
+                    .with_prefetch_frames(gpu.player.prefetch_frames());
+                gpu.player = player;
+                Ok(())
+            }
+            Backend::Cpu(cpu) => cpu.set_preview_scale(scale),
+        }
+    }
+
+    /// Averages preview layers marked `motion_blur` from at most `samples` shutter samples from
+    /// now on, rounded down to a power of two (default 8). Below 2 they are drawn unblurred;
+    /// `undefined` takes as many as the project's shutter allows. Export uses the project's.
+    ///
+    /// # Errors
+    /// Rejects more than 64 samples.
+    #[wasm_bindgen(js_name = setPreviewShutterSamples)]
+    pub fn set_preview_shutter_samples(&mut self, samples: Option<u32>) -> Result<(), JsValue> {
+        match &mut self.backend {
+            Backend::Gpu(gpu) => {
+                let player = Player::new(gpu.player.quality().with_shutter_samples(samples))
+                    .map_err(|error| typed_error(&error))?
+                    .with_missing_frame_policy(gpu.player.missing_frame_policy())
+                    .with_prefetch_frames(gpu.player.prefetch_frames());
+                gpu.player = player;
+                Ok(())
+            }
+            Backend::Cpu(cpu) => cpu.set_preview_shutter_samples(samples),
+        }
+    }
+
+    /// The loaded project's render size at the preview scale, `[width, height]`: what
+    /// `renderAt` renders and the surface should be.
+    ///
+    /// # Errors
+    /// Fails when no project is loaded.
+    #[wasm_bindgen(getter, js_name = previewSize)]
+    pub fn preview_size(&self) -> Result<Vec<u32>, JsValue> {
+        let project = self
+            .project
+            .as_ref()
+            .ok_or_else(|| invalid_state("no project is loaded"))?;
+        match &self.backend {
+            Backend::Gpu(gpu) => {
+                let size = gpu
+                    .player
+                    .render_size(project)
+                    .map_err(|error| typed_error(&error))?;
+                Ok(vec![size.width, size.height])
+            }
+            Backend::Cpu(cpu) => cpu.preview_size(project),
+        }
+    }
+
+    /// Exact clip/source/timestamp requests from the same snapshot `renderAt` uses. Hosts keep
+    /// separate decoder cursors per clip ID. Tick values are strings to preserve i64. A request
+    /// whose clip mixes frames carries `following: true`: the frame after it is needed with it
+    /// (`followVideoFrame`, `holdVideoFrame`).
+    #[wasm_bindgen(js_name = frameNeeds)]
+    pub fn frame_needs(&self, time_ticks: i64) -> Result<String, JsValue> {
+        let project = self
+            .project
+            .as_ref()
+            .ok_or_else(|| invalid_state("no project is loaded"))?;
+        let needs = project
+            .frame_needs(MediaTime(time_ticks))
+            .map_err(|error| typed_error(&error))?;
+        frame_needs_json(&needs)
+    }
+
+    /// Resolves when submitted WebGPU preview work completes, so the host can pace frames. The
+    /// returned promise releases the wasm borrow at once, allowing edits while waiting.
+    #[wasm_bindgen(js_name = submittedWorkDone)]
+    pub fn submitted_work_done(&self) -> web_sys::js_sys::Promise {
+        match &self.backend {
+            Backend::Gpu(gpu) => gpu.submitted_work_done(),
+            Backend::Cpu(_) => resolved(&JsValue::UNDEFINED),
+        }
+    }
+
+    /// Appends an OpenType font to the fallback stack for captions, text generators and
+    /// layouts. With the same fonts as the export host, preview text matches exported text
+    /// pixel for pixel.
+    ///
+    /// # Errors
+    /// Returns an error for malformed font bytes.
+    #[wasm_bindgen(js_name = addFont)]
+    pub fn add_font(
+        &mut self,
+        family: String,
+        bytes: Vec<u8>,
+        face_index: u32,
+    ) -> Result<(), JsValue> {
+        self.texts
+            .add_font(family, bytes, face_index)
+            .map_err(|error| typed_error(&error))
+    }
+
+    /// Appends every face of an OpenType font file (each weight of a `.ttc`) to the fallback
+    /// stack in file order, all checked before any is added.
+    ///
+    /// # Errors
+    /// Returns an error for malformed font bytes; no face is added.
+    #[wasm_bindgen(js_name = addFontFile)]
+    pub fn add_font_file(&mut self, family: &str, bytes: Vec<u8>) -> Result<(), JsValue> {
+        let faces = crate::text::file_faces(family, bytes)
+            .map_err(|error| typed_error(&alpha2_engine::TextError::Raster(error)))?;
+        for face in faces {
+            self.texts
+                .add_font(face.family, face.bytes, face.face_index)
+                .map_err(|error| typed_error(&error))?;
+        }
+        Ok(())
+    }
+
+    /// Drops every font, and the text drawn with them.
+    #[wasm_bindgen(js_name = clearFonts)]
+    pub fn clear_fonts(&mut self) {
+        self.texts = TextTextures::new();
+    }
+
+    /// The project's frame at `time_ticks`, drawn at export quality at `width` x `height` from the
+    /// frames uploaded so far, as straight-alpha sRGB RGBA8, without touching the canvas. Only the
+    /// CPU renderer has it, and earlier renders do not change its result.
+    ///
+    /// # Errors
+    /// `INVALID_STATE` on a GPU renderer or without a project, `MISSING_INPUT` when a source
+    /// frame it shows has not been uploaded, and what drawing the frame refuses.
+    #[wasm_bindgen(js_name = readRgbaAt)]
+    pub fn read_rgba_at(
+        &mut self,
+        time_ticks: i64,
+        width: u32,
+        height: u32,
+    ) -> Result<Vec<u8>, JsValue> {
+        let Backend::Cpu(cpu) = &mut self.backend else {
+            return Err(invalid_state("readRgbaAt requires the CPU renderer"));
+        };
+        let project = self
+            .project
+            .as_ref()
+            .ok_or_else(|| invalid_state("no project is loaded"))?;
+        cpu.read_rgba_at(project, &mut self.texts, time_ticks, width, height)
+    }
+
+    /// Evaluates and presents one project frame on the worker-owned canvas.
+    ///
+    /// Returns JSON `{ requestedTimeTicks, presentedTimeTicks, missingSources, missingFrames,
+    /// repeated, unchanged }`. `presentedTimeTicks` is `null` until a frame is presented;
+    /// `missingFrames` gives the exact source time each missing source was needed at;
+    /// `unchanged` means the frame equals the last one, so nothing was rendered or presented.
+    #[wasm_bindgen(js_name = renderAt)]
+    pub fn render_at(&mut self, time_ticks: i64) -> Result<String, JsValue> {
+        let project = self
+            .project
+            .as_ref()
+            .ok_or_else(|| invalid_state("no project is loaded"))?;
+        match &mut self.backend {
+            Backend::Gpu(gpu) => gpu.render_at(project, &mut self.texts, time_ticks),
+            Backend::Cpu(cpu) => cpu.render_at(project, &mut self.texts, time_ticks),
+        }
+    }
+}
+
+impl GpuState {
+    fn ensure_device(&self) -> Result<(), JsValue> {
+        if !self.device_lost.load(Ordering::Acquire) {
+            let context_lost = self
+                .context_loss
+                .as_ref()
+                .is_some_and(|listener| webgl_context_lost(listener.target.as_ref()));
+            if !context_lost {
+                return Ok(());
+            }
+            self.health
+                .mark_lost("webglcontextlost", "the WebGL context was lost");
+        }
+        Err(coded_error(
+            Code::GPU_DEVICE_LOST,
+            "the GPU device was lost; make the renderer again before using it",
+        ))
+    }
+
+    fn device_lost(&self) -> bool {
+        self.device_lost.load(Ordering::Acquire) || self.renderer.gpu_lost().is_some()
+    }
+
+    fn loss_report(&self) -> Option<String> {
+        if !self.device_lost() {
+            return None;
+        }
+        let hung = self.renderer.hung_submission();
+        let is_hung = hung.is_some();
+        let longest = hung.or_else(|| self.renderer.longest_submission());
+        let frame = longest.as_ref().and_then(|report| report.frame);
+        Some(
+            serde_json::json!({
+                "hung": is_hung,
+                "gpuMs": longest.as_ref().map(|report| (report.gpu_ms * 10.0).round() / 10.0),
+                "measured": longest.as_ref().is_some_and(|report| report.measured),
+                "submissions": longest.as_ref().map(|report| report.submissions),
+                "watchdogMs": alpha2_gpu::watchdog_ms(),
+                "timeTicks": frame.map(|frame| frame.time_ticks.to_string()),
+                "frameIndex": frame.and_then(|frame| frame.frame_index),
+                "predictedMs": longest
+                    .as_ref()
+                    .and_then(|report| report.predicted_ms)
+                    .map(|ms| (ms * 10.0).round() / 10.0),
+                "effects": longest.map(|report| report.effects).unwrap_or_default(),
+            })
+            .to_string(),
+        )
+    }
+
+    fn insert_presented_frame(
+        &mut self,
+        key: (String, i64),
+        prepared: alpha2_render::PreparedSourceTexture,
+        source_uploads: &mut u64,
+    ) -> Result<JsValue, JsValue> {
+        let retained_bytes = prepared.retained_bytes();
+        let (presented, pending) = prepared.into_parts();
+        let view = presented.view().clone();
+        let output_bytes = texture_byte_len(presented.size(), presented.format());
+        let source_id = key.0.clone();
+        let generation = self
+            .frames
+            .insert(
+                key,
+                UploadedTexture {
+                    backing: UploadedTextureBacking::Rendered {
+                        _texture: presented,
+                    },
+                    view,
+                    output_bytes,
+                    pending,
+                },
+            )
+            .map_err(|refusal| working_set_refusal(refusal, &source_id))?;
+        *source_uploads = source_uploads.saturating_add(1);
+        self.degraded_sources.remove(&source_id);
+        frame_upload_receipt(generation, retained_bytes)
+    }
+
+    fn presented_source_size(
+        &self,
+        source_id: &str,
+        image: &PresentedImage,
+        declared: Option<ColorMetadata>,
+        degraded: bool,
+    ) -> Result<RenderSize, JsValue> {
+        self.ensure_device()?;
+        let hdr = match image {
+            PresentedImage::Frame(frame) => frame_shows_hdr(declared, frame),
+            PresentedImage::Bitmap(_) => declared.is_some_and(alpha2_render::is_hdr),
+        };
+        if hdr && !degraded {
+            return Err(hdr_upload_refusal(source_id, image.kind()));
+        }
+        let (width, height) = image.size();
+        if width == 0 || height == 0 {
+            return Err(invalid_input(format!(
+                "{} dimensions must be non-zero",
+                image.kind()
+            )));
+        }
+        validate_texture_extent(
+            self.renderer.limits().max_texture_dimension_2d,
+            width,
+            height,
+        )?;
+        RenderSize::new(width, height).map_err(|error| typed_error(&error))
+    }
+
+    #[expect(
+        clippy::needless_pass_by_value,
+        clippy::too_many_arguments,
+        reason = "Takes ownership of the browser handle to close it on every path."
+    )]
+    fn upload_presented_inner(
+        &mut self,
+        source_id: String,
+        media_time_ticks: i64,
+        image: PresentedImage,
+        declared: Option<ColorMetadata>,
+        output_size: RenderSize,
+        orientation: Orientation,
+        degraded: bool,
+        source_uploads: &mut u64,
+    ) -> Result<JsValue, JsValue> {
+        let (width, height) = image.size();
+        let source_size = match self.presented_source_size(&source_id, &image, declared, degraded) {
+            Ok(size) => size,
+            Err(error) => {
+                image.close();
+                return Err(error);
+            }
+        };
+        let texture = match self.renderer.acquire_rgba8_upload_texture(source_size) {
+            Ok(texture) => texture,
+            Err(error) => {
+                image.close();
+                return Err(typed_error(&error));
+            }
+        };
+        let alpha = match &image {
+            PresentedImage::Frame(frame) if self.browser_webgpu => {
+                crate::interop::upload_frame_webgpu(
+                    self.gpu.queue(),
+                    frame,
+                    texture.texture(),
+                    width,
+                    height,
+                    &mut self.video_frame_copy,
+                )
+            }
+            PresentedImage::Frame(frame) => crate::interop::upload_frame_through_canvas(
+                &self.gpu,
+                frame,
+                texture.texture(),
+                width,
+                height,
+            ),
+            PresentedImage::Bitmap(bitmap) => crate::interop::upload_bitmap(
+                &self.gpu,
+                self.browser_webgpu,
+                bitmap,
+                texture.texture(),
+                width,
+                height,
+            ),
+        };
+        image.close();
+        let alpha = alpha?;
+        let prepared = self
+            .renderer
+            .prepare_rgba_presented(
+                texture,
+                source_size,
+                SourcePresentation {
+                    output_size,
+                    visible_rect: Rect {
+                        x: 0,
+                        y: 0,
+                        width,
+                        height,
+                    },
+                    orientation,
+                    sample_aspect_ratio: (1, 1),
+                    chroma_siting: ChromaLocation::Unspecified,
+                },
+                alpha,
+            )
+            .map_err(|error| typed_error(&error))?;
+        let receipt = self.insert_presented_frame(
+            (source_id.clone(), media_time_ticks),
+            prepared,
+            source_uploads,
+        )?;
+        if degraded {
+            self.degraded_sources.insert(source_id);
+        }
+        Ok(receipt)
+    }
+
+    #[expect(clippy::too_many_arguments, reason = "Internal YUV upload helper.")]
+    fn upload_yuv_frame(
+        &mut self,
+        source_id: String,
+        media_time_ticks: i64,
+        format: alpha2_media::YuvFormat,
+        coded: RenderSize,
+        data: &[u8],
+        planes: [(usize, usize, u32); 4],
+        color: ColorMetadata,
+        presentation: SourcePresentation,
+        policy: alpha2_render::ColorPolicy,
+        source_uploads: &mut u64,
+    ) -> Result<JsValue, JsValue> {
+        let plane = |index: usize| {
+            let (offset, length, stride) = planes[index];
+            alpha2_render::SourcePlane {
+                bytes: &data[offset..offset + length],
+                stride,
+            }
+        };
+        let (prepared, _) = self
+            .renderer
+            .prepare_yuv_presented(
+                alpha2_render::YuvFrame {
+                    format,
+                    planes: [plane(0), plane(1), plane(2)],
+                    alpha_plane: format.alpha.then(|| plane(3)),
+                    size: coded,
+                    alpha: 1.0,
+                    color: Some(color),
+                },
+                presentation,
+                policy,
+            )
+            .map_err(|error| typed_error(&error))?;
+        self.insert_presented_frame((source_id, media_time_ticks), prepared, source_uploads)
+    }
+
+    #[expect(clippy::too_many_arguments, reason = "Internal upload helper.")]
+    fn upload_presented_pixels(
+        &mut self,
+        source_id: &str,
+        time: Option<i64>,
+        width: u32,
+        height: u32,
+        pixels: PresentedPixels<'_>,
+        output_width: u32,
+        output_height: u32,
+        source_uploads: &mut u64,
+    ) -> Result<JsValue, JsValue> {
+        self.ensure_device()?;
+        let texture = self.presented_rgba(width, height, pixels, output_width, output_height)?;
+        let retained_bytes = texture.retained_bytes();
+        let generation = match time {
+            Some(time) => self.frames.insert((source_id.to_owned(), time), texture),
+            None => self.frames.insert_image(source_id.to_owned(), texture),
+        }
+        .map_err(|refusal| working_set_refusal(refusal, source_id))?;
+        *source_uploads = source_uploads.saturating_add(1);
+        frame_upload_receipt(generation, retained_bytes)
+    }
+
+    fn upload_raw_rgba(
+        &mut self,
+        source_id: &str,
+        time: Option<i64>,
+        width: u32,
+        height: u32,
+        pixels: &[u8],
+        source_uploads: &mut u64,
+    ) -> Result<JsValue, JsValue> {
+        self.ensure_device()?;
+        let texture = self.rgba_texture(width, height, pixels)?;
+        let retained_bytes = texture.retained_bytes();
+        let generation = match time {
+            Some(time) => self.frames.insert((source_id.to_owned(), time), texture),
+            None => self.frames.insert_image(source_id.to_owned(), texture),
+        }
+        .map_err(|refusal| working_set_refusal(refusal, source_id))?;
+        *source_uploads = source_uploads.saturating_add(1);
+        frame_upload_receipt(generation, retained_bytes)
+    }
+
+    fn presented_rgba(
+        &self,
+        width: u32,
+        height: u32,
+        pixels: PresentedPixels<'_>,
+        output_width: u32,
+        output_height: u32,
+    ) -> Result<UploadedTexture, JsValue> {
+        validate_texture_extent(
+            self.renderer.limits().max_texture_dimension_2d,
+            width,
+            height,
+        )?;
+        let size = RenderSize::new(width, height).map_err(|error| typed_error(&error))?;
+        let output_size =
+            RenderSize::new(output_width, output_height).map_err(|error| typed_error(&error))?;
+        let presentation = SourcePresentation {
+            output_size,
+            visible_rect: Rect {
+                x: 0,
+                y: 0,
+                width,
+                height,
+            },
+            orientation: Orientation::UPRIGHT,
+            sample_aspect_ratio: (1, 1),
+            chroma_siting: ChromaLocation::Unspecified,
+        };
+        let prepared = match pixels {
+            PresentedPixels::Rgba8 {
+                pixels,
+                premultiplied,
+            } => {
+                let upload = self
+                    .renderer
+                    .upload_rgba8(size, pixels)
+                    .map_err(|error| typed_error(&error))?;
+                self.renderer.prepare_rgba_presented(
+                    upload,
+                    size,
+                    presentation,
+                    if premultiplied {
+                        alpha2_render::SourceAlpha::Premultiplied
+                    } else {
+                        alpha2_render::SourceAlpha::Straight
+                    },
+                )
+            }
+            PresentedPixels::Linear(pixels) => {
+                let upload = self
+                    .renderer
+                    .upload_linear_rgba16f(size, pixels)
+                    .map_err(|error| typed_error(&error))?;
+                self.renderer
+                    .prepare_linear_presented(upload, size, presentation)
+            }
+        }
+        .map_err(|error| typed_error(&error))?;
+        let (presented, pending) = prepared.into_parts();
+        let view = presented.view().clone();
+        let output_bytes = texture_byte_len(presented.size(), presented.format());
+        Ok(UploadedTexture {
+            backing: UploadedTextureBacking::Rendered {
+                _texture: presented,
+            },
+            view,
+            output_bytes,
+            pending,
+        })
+    }
+
+    fn rgba_texture(
+        &self,
+        width: u32,
+        height: u32,
+        pixels: &[u8],
+    ) -> Result<UploadedTexture, JsValue> {
+        validate_texture_extent(
+            self.renderer.limits().max_texture_dimension_2d,
+            width,
+            height,
+        )?;
+        let expected = usize::try_from(width)
+            .ok()
+            .and_then(|width| {
+                usize::try_from(height)
+                    .ok()
+                    .and_then(|height| width.checked_mul(height))
+            })
+            .and_then(|pixels| pixels.checked_mul(4))
+            .ok_or_else(|| invalid_input("RGBA frame dimensions overflow"))?;
+        if width == 0 || height == 0 || pixels.len() != expected {
+            return Err(invalid_input(
+                "RGBA frame byte length does not match its dimensions",
+            ));
+        }
+        let size = RenderSize::new(width, height).map_err(|error| typed_error(&error))?;
+        let texture = self
+            .renderer
+            .acquire_rgba8_upload_texture(size)
+            .map_err(|error| typed_error(&error))?;
+        self.gpu.queue().write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: texture.texture(),
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            pixels,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(width * 4),
+                rows_per_image: Some(height),
+            },
+            wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+        );
+        let view = texture.view().clone();
+        Ok(UploadedTexture {
+            backing: UploadedTextureBacking::Raw { _texture: texture },
+            view,
+            output_bytes: u64::try_from(expected)
+                .map_err(|_| invalid_input("RGBA frame byte length exceeds u64"))?,
+            pending: None,
+        })
+    }
+
+    fn retain_frames_for_project(
+        &mut self,
+        previous: Option<&EngineProject>,
+        snapshot: &EngineProject,
+    ) {
+        if let Some(previous) = previous {
+            let stale = crate::project_cache::stale_sources(previous.project(), snapshot.project());
+            self.frames.retain_sources(|source| !stale.contains(source));
+            self.degraded_sources
+                .retain(|source| !stale.contains(source));
+            let raw = |texture: &UploadedTexture| {
+                matches!(&texture.backing, UploadedTextureBacking::Raw { .. })
+            };
+            match crate::project_cache::stale_presentations(previous.project(), snapshot.project())
+            {
+                StalePresentations::All => self.frames.retain_values(raw),
+                StalePresentations::Sources(sources) => {
+                    if !sources.is_empty() {
+                        self.frames.retain_entries(|source, texture| {
+                            raw(texture) || !sources.contains(source)
+                        });
+                    }
+                }
+            }
+        } else {
+            self.degraded_sources.clear();
+            self.frames.clear();
+        }
+    }
+
+    fn resize_surface(&mut self, width: u32, height: u32) -> Result<(), JsValue> {
+        self.ensure_device()?;
+        validate_texture_extent(
+            self.renderer.limits().max_texture_dimension_2d,
+            width,
+            height,
+        )?;
+        let surface = self
+            .surface
+            .as_ref()
+            .ok_or_else(|| invalid_state("renderer was created without a canvas"))?;
+        let config = self
+            .surface_config
+            .as_mut()
+            .ok_or_else(|| invalid_state("surface configuration is unavailable"))?;
+        config.width = width;
+        config.height = height;
+        surface.configure(&self.device, config);
+        self.player.reset();
+        Ok(())
+    }
+
+    fn capability_report(&self) -> Result<String, JsValue> {
+        let mut report =
+            alpha2_engine::CapabilityReport::new(alpha2_engine::Runtime::Browser, &self.renderer);
+        report.gpu.software_adapter |= self.adapter_info.software();
+        let report = report
+            .with_feature("renderer.gpu", alpha2_engine::Feature::available())
+            .with_feature("frames.following", alpha2_engine::Feature::available())
+            .with_feature(
+                "renderer.cpu",
+                alpha2_engine::Feature::unavailable(
+                    "this renderer draws on a GPU; createCpu makes the one that draws on the CPU",
+                ),
+            )
+            .with_feature("effects.runtime", alpha2_engine::Feature::available());
+        let report = if self.browser_webgpu {
+            report
+        } else {
+            report.with_feature(
+                "uploads.webgl2-bitmap",
+                match crate::interop::webgl2_uploads()? {
+                    crate::interop::WebGl2Uploads::Bitmap { .. } => {
+                        alpha2_engine::Feature::available()
+                    }
+                    crate::interop::WebGl2Uploads::CpuPixels => alpha2_engine::Feature::unavailable(
+                        "this browser's WebGL2 does not upload canvas bitmaps; frames are uploaded as CPU pixels",
+                    ),
+                },
+            )
+        };
+        serde_json::to_string(&report).map_err(|error| internal_error(error.to_string()))
+    }
+
+    fn take_gpu_submission_stats(&self) -> String {
+        let stats = self.renderer.take_gpu_submission_stats();
+        serde_json::json!({
+            "frames": stats.frames,
+            "splitFrames": stats.split_frames,
+            "maxPerFrame": stats.max_per_frame,
+            "maxPredictedMs": stats.max_predicted_ms.map(|ms| (ms * 10.0).round() / 10.0),
+            "overBudget": stats.over_budget,
+        })
+        .to_string()
+    }
+
+    fn diagnostics(
+        &self,
+        source_uploads: u64,
+        physical_source_reuses: u64,
+    ) -> Result<String, JsValue> {
+        let diagnostics = self.renderer.diagnostics();
+        let value = serde_json::json!({
+            "gpu": gpu_diagnostics_json(&self.health.log),
+            "resultCache": result_cache_json(diagnostics.result_cache),
+            "adapter": self.adapter_info.json(&diagnostics.adapter),
+            "passes": diagnostics.passes.iter().map(|pass| serde_json::json!({
+                "label": pass.label,
+                "nanoseconds": pass.nanoseconds,
+                "source": format!("{:?}", pass.source),
+            })).collect::<Vec<_>>(),
+            "textures": {
+                "created": diagnostics.textures.created,
+                "reused": diagnostics.textures.reused,
+                "active": diagnostics.textures.active,
+                "activeBytes": diagnostics.textures.active_bytes,
+                "highWaterBytes": diagnostics.textures.high_water_bytes,
+                "available": diagnostics.textures.available,
+                "availableBytes": diagnostics.textures.available_bytes,
+                "budgetBytes": diagnostics.textures.budget_bytes,
+                "evicted": diagnostics.textures.evicted,
+            },
+            "uploadTextures": {
+                "created": diagnostics.upload_textures.created,
+                "reused": diagnostics.upload_textures.reused,
+                "discarded": diagnostics.upload_textures.discarded,
+                "active": diagnostics.upload_textures.active,
+                "activeBytes": diagnostics.upload_textures.active_bytes,
+                "highWaterBytes": diagnostics.upload_textures.high_water_bytes,
+                "available": diagnostics.upload_textures.available,
+                "availableBytes": diagnostics.upload_textures.available_bytes,
+                "budgetBytes": diagnostics.upload_textures.budget_bytes,
+            },
+            "readbackBuffers": {
+                "created": diagnostics.readback_buffers.created,
+                "reused": diagnostics.readback_buffers.reused,
+                "discarded": diagnostics.readback_buffers.discarded,
+                "active": diagnostics.readback_buffers.active,
+                "activeBytes": diagnostics.readback_buffers.active_bytes,
+                "highWaterBytes": diagnostics.readback_buffers.high_water_bytes,
+                "available": diagnostics.readback_buffers.available,
+                "availableBytes": diagnostics.readback_buffers.available_bytes,
+            },
+            "uniformBuffers": {
+                "created": diagnostics.uniform_buffers.created,
+                "reused": diagnostics.uniform_buffers.reused,
+                "discarded": diagnostics.uniform_buffers.discarded,
+                "active": diagnostics.uniform_buffers.active,
+                "activeBytes": diagnostics.uniform_buffers.active_bytes,
+                "highWaterBytes": diagnostics.uniform_buffers.high_water_bytes,
+                "available": diagnostics.uniform_buffers.available,
+                "availableBytes": diagnostics.uniform_buffers.available_bytes,
+            },
+            "pipelines": {
+                "runtimeEffects": diagnostics.pipelines.runtime_effects,
+                "builtins": diagnostics.pipelines.builtins,
+            },
+            "bindGroups": {
+                "created": diagnostics.bind_groups.created,
+                "reused": diagnostics.bind_groups.reused,
+                "kept": diagnostics.bind_groups.kept,
+            },
+            "frames": {
+                "presented": diagnostics.presented_frames,
+                "dropped": diagnostics.dropped_frames,
+                "repeated": diagnostics.repeated_frames,
+            },
+            "sourceFrames": {
+                "count": self.frames.len(),
+                "retired": self.frames.retired_len(),
+                "retainedBytes": self.frames.retained_bytes(UploadedTexture::retained_bytes),
+                "uploads": source_uploads,
+                "physicalReuses": physical_source_reuses,
+            },
+            "decoderWaitNanoseconds": u64::try_from(diagnostics.decoder_wait.as_nanos())
+                .unwrap_or(u64::MAX),
+            "maxFilterSamples": diagnostics.max_filter_samples,
+            "webgl2Uploads": crate::interop::measured_webgl2_uploads()
+                .filter(|_| !self.browser_webgpu)
+                .map(crate::interop::WebGl2Uploads::name),
+            "degradations": diagnostics
+                .degradations
+                .iter()
+                .map(degradation_json)
+                .collect::<Vec<_>>(),
+            "work": {
+                "graphNodes": diagnostics.graph_nodes,
+                "graphRenderPasses": diagnostics.graph_passes,
+                "renderPasses": diagnostics.render_passes,
+                "sourceSubmissions": diagnostics.source_submissions,
+                "graphSubmissions": diagnostics.graph_submissions,
+                "readbackSubmissions": diagnostics.readback_submissions,
+                "frameSubmissions": diagnostics.frame_submissions,
+                "gpuCopyOperations": diagnostics.copy_operations,
+                "gpuCopyBytes": diagnostics.copy_bytes,
+            },
+        });
+        serde_json::to_string(&value).map_err(|error| internal_error(error.to_string()))
+    }
+
+    fn present_uploaded_frame(
+        &self,
+        source_id: &str,
+        media_time_ticks: i64,
+    ) -> Result<(), JsValue> {
+        self.ensure_device()?;
+        let source = self
+            .frames
+            .get(source_id, media_time_ticks)
+            .ok_or_else(|| coded_error(Code::MISSING_INPUT, "uploaded frame key was not found"))?;
+        if let Some(pending) = source.pending.as_ref() {
+            self.renderer.submit_pending_source(pending);
+        }
+        present_texture(
+            self.surface.as_ref(),
+            self.surface_config.as_ref(),
+            self.presenter.as_ref(),
+            &self.device,
+            &self.gpu,
+            &self.device_lost,
+            &source.view,
+        )
+    }
+
+    fn export_frame(
+        &mut self,
+        project: &EngineProject,
+        exporter: &mut Exporter,
+        texts: &mut TextTextures,
+    ) -> Result<web_sys::js_sys::Promise, JsValue> {
+        self.ensure_device()?;
         if let Some(time) = exporter.pending_time() {
             refuse_degraded(&self.degraded_sources, project, time)?;
             let size = exporter
                 .render_size(project)
                 .map_err(|error| typed_error(&error))?;
-            self.texts
+            texts
                 .prepare_at(&self.renderer, project, time, size)
                 .map_err(|error| typed_error(&error))?;
         }
@@ -2652,7 +3343,7 @@ impl WebEffectRegistry {
             .render_next(
                 project,
                 &self.renderer,
-                &FramesWithText::new(&self.frames, &self.texts),
+                &FramesWithText::new(&self.frames, texts),
             )
             .map_err(|error| typed_error(&error))?;
 
@@ -2691,27 +3382,19 @@ impl WebEffectRegistry {
         Ok(readback)
     }
 
-    /// Starts the next export render and returns before its GPU readback maps.
-    ///
-    /// A rendered result carries a `readback` promise; calling again while it is pending keeps
-    /// two or three readbacks in flight. Waiting results do not advance the cursor.
-    #[wasm_bindgen(js_name = beginExportFrame)]
-    pub fn begin_export_frame(&mut self) -> Result<JsValue, JsValue> {
+    fn begin_export_frame(
+        &mut self,
+        project: &EngineProject,
+        exporter: &mut Exporter,
+        texts: &mut TextTextures,
+    ) -> Result<JsValue, JsValue> {
         self.ensure_device()?;
-        let project = self
-            .project
-            .as_ref()
-            .ok_or_else(|| invalid_state("no project is loaded"))?;
-        let exporter = self
-            .exporter
-            .as_mut()
-            .ok_or_else(|| invalid_state("no export is running"))?;
         if let Some(time) = exporter.pending_time() {
             refuse_degraded(&self.degraded_sources, project, time)?;
             let size = exporter
                 .render_size(project)
                 .map_err(|error| typed_error(&error))?;
-            self.texts
+            texts
                 .prepare_at(&self.renderer, project, time, size)
                 .map_err(|error| typed_error(&error))?;
         }
@@ -2724,7 +3407,7 @@ impl WebEffectRegistry {
             .render_next(
                 project,
                 &self.renderer,
-                &FramesWithText::new(&self.frames, &self.texts),
+                &FramesWithText::new(&self.frames, texts),
             )
             .map_err(|error| typed_error(&error))?;
         let (index, time, readback) = match step {
@@ -2760,7 +3443,7 @@ impl WebEffectRegistry {
         );
         let result = web_sys::js_sys::Object::new();
         set(&result, "kind", &JsValue::from_str("rendered"))?;
-        #[allow(clippy::cast_precision_loss)] // A frame index stays below 2^53.
+        #[expect(clippy::cast_precision_loss, reason = "Frame index stays below 2^53.")]
         set(&result, "index", &JsValue::from_f64(index as f64))?;
         set(
             &result,
@@ -2776,34 +3459,19 @@ impl WebEffectRegistry {
         Ok(result.into())
     }
 
-    /// Renders the next export frame and presents it on this renderer's canvas instead of
-    /// reading it back (experimental): the page captures it with `new VideoFrame(canvas)`.
-    ///
-    /// The canvas must be sized to the export (`resizeSurface`) and serve only this export.
-    /// Capture it in the same task, before the next call replaces the drawing buffer. Returns
-    /// `{kind: "rendered", index, timeTicks}`, or the `waiting` and `complete` results of
-    /// `beginExportFrame`.
-    ///
-    /// # Errors
-    /// Returns an error without a loaded project, a running export, or a canvas, or when
-    /// rendering or presentation fails.
-    #[wasm_bindgen(js_name = beginExportPresent)]
-    pub fn begin_export_present(&mut self) -> Result<JsValue, JsValue> {
+    fn begin_export_present(
+        &mut self,
+        project: &EngineProject,
+        exporter: &mut Exporter,
+        texts: &mut TextTextures,
+    ) -> Result<JsValue, JsValue> {
         self.ensure_device()?;
-        let project = self
-            .project
-            .as_ref()
-            .ok_or_else(|| invalid_state("no project is loaded"))?;
-        let exporter = self
-            .exporter
-            .as_mut()
-            .ok_or_else(|| invalid_state("no export is running"))?;
         if let Some(time) = exporter.pending_time() {
             refuse_degraded(&self.degraded_sources, project, time)?;
             let size = exporter
                 .render_size(project)
                 .map_err(|error| typed_error(&error))?;
-            self.texts
+            texts
                 .prepare_at(&self.renderer, project, time, size)
                 .map_err(|error| typed_error(&error))?;
         }
@@ -2811,7 +3479,7 @@ impl WebEffectRegistry {
             .render_next_texture(
                 project,
                 &self.renderer,
-                &FramesWithText::new(&self.frames, &self.texts),
+                &FramesWithText::new(&self.frames, texts),
             )
             .map_err(|error| typed_error(&error))?;
         let (index, time, texture) = match step {
@@ -2843,8 +3511,7 @@ impl WebEffectRegistry {
             texture.view(),
         )?;
         if self.browser_webgpu {
-            // The presentation pass reads the texture after this returns, so keep it until the
-            // queue is done.
+            // WebGPU presentation reads the texture asynchronously on the GPU queue.
             let completion = crate::completion::Completion::default();
             let signal = completion.clone();
             self.gpu.on_submitted_work_done(move || signal.finish());
@@ -2855,7 +3522,7 @@ impl WebEffectRegistry {
         }
         let result = web_sys::js_sys::Object::new();
         set(&result, "kind", &JsValue::from_str("rendered"))?;
-        #[allow(clippy::cast_precision_loss)] // A frame index stays below 2^53.
+        #[expect(clippy::cast_precision_loss, reason = "Frame index stays below 2^53.")]
         set(&result, "index", &JsValue::from_f64(index as f64))?;
         set(
             &result,
@@ -2865,38 +3532,14 @@ impl WebEffectRegistry {
         Ok(result.into())
     }
 
-    /// Starts one exact timeline timestamp offscreen at export quality: the stateless
-    /// counterpart of [`Self::export_frame`] for a JavaScript-scheduled exporter.
-    ///
-    /// The readback promise is exposed separately so later frames can be submitted while
-    /// earlier mappings are in flight. Frames are packed for `codec` as [`Self::begin_export`]
-    /// does, in `pixels` (an `FFmpeg` pixel format: `yuva420p` keeps alpha and draws no
-    /// background, `yuv420p10le` is 10-bit; I420 when absent). Non-I420 layouts are packed into
-    /// tight planes with the `WebCodecs` `format` (`I420A`, `I420P10`).
-    ///
-    /// # Errors
-    /// Returns an error without a loaded project, for an unknown codec or pixel format, or when
-    /// rendering or submission fails.
-    #[wasm_bindgen(js_name = beginExportAt)]
-    #[allow(clippy::needless_pass_by_value)] // wasm-bindgen hands an optional string over owned.
-    pub fn begin_export_at(
+    fn begin_export_at(
         &mut self,
+        project: &EngineProject,
+        texts: &mut TextTextures,
         time_ticks: i64,
-        codec: &str,
-        pixels: Option<String>,
+        codec: VideoCodec,
+        pixels: alpha2_media::PixelLayout,
     ) -> Result<JsValue, JsValue> {
-        self.ensure_device()?;
-        let pixels = crate::interop::parse_pixels(pixels.as_deref())?;
-        let codec: VideoCodec =
-            codec
-                .parse()
-                .map_err(|error: <VideoCodec as std::str::FromStr>::Err| {
-                    invalid_input(error.to_string())
-                })?;
-        let project = self
-            .project
-            .as_ref()
-            .ok_or_else(|| invalid_state("no project is loaded"))?;
         let time = MediaTime(time_ticks);
         refuse_degraded(&self.degraded_sources, project, time)?;
         let mut frame = project
@@ -2906,7 +3549,6 @@ impl WebEffectRegistry {
             frame.background = None;
         }
         let quality = QualityProfile::export();
-        // An odd 4:2:0 size is refused before rendering, naming the nearest even size.
         let size = quality
             .export_size(&project.project().settings)
             .map_err(|error| typed_error(&error))?;
@@ -2914,10 +3556,10 @@ impl WebEffectRegistry {
             .set_texture_budget_bytes(quality.texture_budget_bytes);
         self.renderer
             .set_quality_controls(quality.max_filter_samples);
-        self.texts
+        texts
             .prepare(&self.renderer, &frame, size)
             .map_err(|error| typed_error(&error))?;
-        let provider = FramesWithText::new(&self.frames, &self.texts);
+        let provider = FramesWithText::new(&self.frames, texts);
         self.renderer.mark_frame(Some(alpha2_render::FrameMark {
             time_ticks,
             frame_index: None,
@@ -2976,82 +3618,7 @@ impl WebEffectRegistry {
         Ok(result.into())
     }
 
-    /// Drops the held preview frame after a seek without changing the project.
-    #[wasm_bindgen(js_name = resetPlayer)]
-    pub fn reset_player(&mut self) {
-        self.player.reset();
-    }
-
-    /// Renders preview frames at `scale` times the project size from now on (default 0.5).
-    /// Drops the held frame so the next `renderAt` presents; resize the surface to
-    /// `previewSize` afterwards.
-    ///
-    /// # Errors
-    /// Rejects a scale that is not finite, above 0 and at most 8.
-    #[wasm_bindgen(js_name = setPreviewScale)]
-    pub fn set_preview_scale(&mut self, scale: f32) -> Result<(), JsValue> {
-        let player = Player::new(self.player.quality().with_resolution_scale(scale))
-            .map_err(|error| typed_error(&error))?
-            .with_missing_frame_policy(self.player.missing_frame_policy())
-            .with_prefetch_frames(self.player.prefetch_frames());
-        self.player = player;
-        Ok(())
-    }
-
-    /// Averages preview layers marked `motion_blur` from at most `samples` shutter samples from
-    /// now on, rounded down to a power of two (default 8). Below 2 they are drawn unblurred;
-    /// `undefined` takes as many as the project's shutter allows. Export uses the project's.
-    ///
-    /// # Errors
-    /// Rejects more than 64 samples.
-    #[wasm_bindgen(js_name = setPreviewShutterSamples)]
-    pub fn set_preview_shutter_samples(&mut self, samples: Option<u32>) -> Result<(), JsValue> {
-        let player = Player::new(self.player.quality().with_shutter_samples(samples))
-            .map_err(|error| typed_error(&error))?
-            .with_missing_frame_policy(self.player.missing_frame_policy())
-            .with_prefetch_frames(self.player.prefetch_frames());
-        self.player = player;
-        Ok(())
-    }
-
-    /// The loaded project's render size at the preview scale, `[width, height]`: what
-    /// `renderAt` renders and the surface should be.
-    ///
-    /// # Errors
-    /// Fails when no project is loaded.
-    #[wasm_bindgen(getter, js_name = previewSize)]
-    pub fn preview_size(&self) -> Result<Vec<u32>, JsValue> {
-        let project = self
-            .project
-            .as_ref()
-            .ok_or_else(|| invalid_state("no project is loaded"))?;
-        let size = self
-            .player
-            .render_size(project)
-            .map_err(|error| typed_error(&error))?;
-        Ok(vec![size.width, size.height])
-    }
-
-    /// Exact clip/source/timestamp requests from the same snapshot `renderAt` uses. Hosts keep
-    /// separate decoder cursors per clip ID. Tick values are strings to preserve i64. A request
-    /// whose clip mixes frames carries `following: true`: the frame after it is needed with it
-    /// (`followVideoFrame`, `holdVideoFrame`).
-    #[wasm_bindgen(js_name = frameNeeds)]
-    pub fn frame_needs(&self, time_ticks: i64) -> Result<String, JsValue> {
-        let project = self
-            .project
-            .as_ref()
-            .ok_or_else(|| invalid_state("no project is loaded"))?;
-        let needs = project
-            .frame_needs(MediaTime(time_ticks))
-            .map_err(|error| typed_error(&error))?;
-        frame_needs_json(&needs)
-    }
-
-    /// Resolves when submitted WebGPU preview work completes, so the host can pace frames. The
-    /// returned promise releases the wasm borrow at once, allowing edits while waiting.
-    #[wasm_bindgen(js_name = submittedWorkDone)]
-    pub fn submitted_work_done(&self) -> web_sys::js_sys::Promise {
+    fn submitted_work_done(&self) -> web_sys::js_sys::Promise {
         let completion = crate::completion::Completion::default();
         if self.browser_webgpu {
             let signal = completion.clone();
@@ -3073,65 +3640,18 @@ impl WebEffectRegistry {
         })
     }
 
-    /// Appends an OpenType font to the fallback stack for captions, text generators and
-    /// layouts. With the same fonts as the export host, preview text matches exported text
-    /// pixel for pixel.
-    ///
-    /// # Errors
-    /// Returns an error for malformed font bytes.
-    #[wasm_bindgen(js_name = addFont)]
-    pub fn add_font(
+    fn render_at(
         &mut self,
-        family: String,
-        bytes: Vec<u8>,
-        face_index: u32,
-    ) -> Result<(), JsValue> {
-        self.texts
-            .add_font(family, bytes, face_index)
-            .map_err(|error| typed_error(&error))
-    }
-
-    /// Appends every face of an OpenType font file (each weight of a `.ttc`) to the fallback
-    /// stack in file order, all checked before any is added.
-    ///
-    /// # Errors
-    /// Returns an error for malformed font bytes; no face is added.
-    #[wasm_bindgen(js_name = addFontFile)]
-    pub fn add_font_file(&mut self, family: &str, bytes: Vec<u8>) -> Result<(), JsValue> {
-        let faces = crate::text::file_faces(family, bytes)
-            .map_err(|error| typed_error(&alpha2_engine::TextError::Raster(error)))?;
-        for face in faces {
-            self.texts
-                .add_font(face.family, face.bytes, face.face_index)
-                .map_err(|error| typed_error(&error))?;
-        }
-        Ok(())
-    }
-
-    /// Drops every font, and the text drawn with them.
-    #[wasm_bindgen(js_name = clearFonts)]
-    pub fn clear_fonts(&mut self) {
-        self.texts = TextTextures::new();
-    }
-
-    /// Evaluates and presents one project frame on the worker-owned canvas.
-    ///
-    /// Returns JSON `{ requestedTimeTicks, presentedTimeTicks, missingSources, missingFrames,
-    /// repeated, unchanged }`. `presentedTimeTicks` is `null` until a frame is presented;
-    /// `missingFrames` gives the exact source time each missing source was needed at;
-    /// `unchanged` means the frame equals the last one, so nothing was rendered or presented.
-    #[wasm_bindgen(js_name = renderAt)]
-    pub fn render_at(&mut self, time_ticks: i64) -> Result<String, JsValue> {
+        project: &EngineProject,
+        texts: &mut TextTextures,
+        time_ticks: i64,
+    ) -> Result<String, JsValue> {
         self.ensure_device()?;
-        let project = self
-            .project
-            .as_ref()
-            .ok_or_else(|| invalid_state("no project is loaded"))?;
         let size = self
             .player
             .render_size(project)
             .map_err(|error| typed_error(&error))?;
-        self.texts
+        texts
             .prepare_at(&self.renderer, project, MediaTime(time_ticks), size)
             .map_err(|error| typed_error(&error))?;
         self.renderer.mark_frame(Some(alpha2_render::FrameMark {
@@ -3143,7 +3663,7 @@ impl WebEffectRegistry {
             .render_at(
                 project,
                 &self.renderer,
-                &FramesWithText::new(&self.frames, &self.texts),
+                &FramesWithText::new(&self.frames, texts),
                 MediaTime(time_ticks),
             )
             .map_err(|error| typed_error(&error))?;

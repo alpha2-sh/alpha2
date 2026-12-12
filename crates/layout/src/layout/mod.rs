@@ -112,6 +112,19 @@ pub struct NodeBounds {
     pub advance_headroom: Option<f32>,
 }
 
+fn run_base(text: &EvaluatedText) -> alpha2_model::TextStyle {
+    alpha2_model::TextStyle {
+        font_family: text.font_family.clone(),
+        fill: text.fill.clone().into(),
+        letter_spacing: text.letter_spacing,
+        font_weight: text.font_weight,
+        font_synthesis_weight: text.font_synthesis_weight,
+        strokes: text.strokes.clone(),
+        shadows: text.shadows.clone(),
+        ..alpha2_model::TextStyle::default()
+    }
+}
+
 /// The text host request for a layout's text at `font_size` pixels, wrapped at `max_width`
 /// and cut by `clamp`.
 pub(crate) fn text_request(
@@ -121,19 +134,13 @@ pub(crate) fn text_request(
     clamp: Option<TextClamp>,
     content_version: u64,
 ) -> TextRasterRequest {
-    let base = alpha2_model::TextStyle {
-        font_family: text.font_family.clone(),
-        fill: text.fill.clone(),
-        letter_spacing: text.letter_spacing,
-        font_weight: text.font_weight,
-        strokes: text.strokes.clone(),
-        ..alpha2_model::TextStyle::default()
-    };
     let spans = crate::text_spans(
         &crate::TextAt::new(&text.content, alpha2_time::MediaTime::ZERO),
-        &base,
+        &run_base(text),
         font_size,
     );
+    let split_background = (!text.shadows.is_empty() || spans.iter().any(|span| span.caster != 0))
+        && spans.iter().any(|span| span.background.is_some());
     TextRasterRequest {
         text: text.content.text().into_owned(),
         font_size,
@@ -149,10 +156,11 @@ pub(crate) fn text_request(
         content_version,
         strokes: stroke_pixels(&text.strokes, font_size),
         background: None,
-        split_background: false,
+        split_background,
         font_family: text.font_family.clone(),
         letter_spacing: text.letter_spacing * font_size,
         font_weight: text.font_weight,
+        synthesize_bold: !text.font_synthesis_weight.is_none(),
         clamp,
         spans,
         advance_headroom: text.advance_headroom,
@@ -238,7 +246,7 @@ fn text_nodes<'a>(
                 text_nodes(child, index, out);
             }
         }
-        NodeContent::Empty | NodeContent::Shape(_) => {}
+        NodeContent::Empty | NodeContent::Shape(_) | NodeContent::Image(_) => {}
     }
 }
 
@@ -252,7 +260,7 @@ pub(crate) fn texts<'a>(node: &'a EvaluatedNode, out: &mut Vec<Option<&'a Evalua
                 texts(child, out);
             }
         }
-        NodeContent::Empty | NodeContent::Shape(_) => {}
+        NodeContent::Empty | NodeContent::Shape(_) | NodeContent::Image(_) => {}
     }
 }
 
@@ -316,7 +324,15 @@ pub fn layout_texts(
             .map(|clamp| text_clamp(clamp, rects.text_height + LAYOUT_WRAP_SLACK));
         let mut request = text_request(text, font_size, wrap(rects.text_width), clamp, 1);
         let shadows = crate::text::shadow_pixels(&text.shadows, request.font_size);
-        let key = layout_text_key(&request, &shadows, &text.animators);
+        let run_shadows = crate::run_shadows(
+            &crate::TextAt::new(&text.content, alpha2_time::MediaTime::ZERO),
+            &run_base(text),
+            request.font_size,
+        );
+        let key = crate::text::with_run_shadows(
+            layout_text_key(&request, &shadows, &text.animators),
+            &run_shadows,
+        );
         request.content_version = key;
         if !requests.iter().any(|(held, _)| *held == key) {
             let animation = (!text.animators.is_empty()).then(|| crate::TextAnimation {
@@ -329,6 +345,7 @@ pub fn layout_texts(
                 TextDraw {
                     request,
                     shadows,
+                    run_shadows,
                     animation,
                 },
             ));

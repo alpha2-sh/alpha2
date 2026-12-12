@@ -10,6 +10,7 @@ import test from "node:test";
 
 import { Alpha2NodeClient } from "../../dist/index.js";
 import { executable } from "../../../../../scripts/lib/cargo-target.mjs";
+import { prepackedPlugin } from "../../../../../scripts/lib/prepacked-plugins.mjs";
 import {
   dataHash,
   digestValues,
@@ -18,7 +19,11 @@ import {
 const root = resolve(import.meta.dirname, "..", "..", "..", "..", "..");
 const hostPath =
   process.env.ALPHA2_HOST_BINARY ?? executable("alpha2-host", "debug");
-const client = new Alpha2NodeClient({ hostPath, renderer: "cpu" });
+const client = new Alpha2NodeClient({
+  hostPath,
+  renderer: "cpu",
+  plugins: { root: "any" },
+});
 const scratch = await mkdtemp(join(tmpdir(), "alpha2-conformance-"));
 test.after(async () => {
   client.close();
@@ -38,6 +43,12 @@ function withoutTargetDirectory() {
 /** Packs the plugin crate at `path` (from the repository root) once: manifest path and SHA-256. */
 const packed = new Map();
 async function plugin(path) {
+  const prepacked = prepackedPlugin(path);
+  if (prepacked !== undefined && !packed.has(path))
+    packed.set(path, {
+      manifest: prepacked.manifest,
+      sha256: prepacked.sha256,
+    });
   if (!packed.has(path)) {
     const out = join(scratch, path);
     const plugins = join(root, "plugins");

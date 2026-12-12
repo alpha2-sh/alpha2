@@ -1,16 +1,16 @@
-// Writes third-party crate license texts for a build as Markdown (cargo-about, offline).
-//   node scripts/crate-licenses.mjs --target <triple> [--features <list>] --out <file> <package>...
+// Usage: node scripts/crate-licenses.mjs --target <triple> --out <file> [options] <pkg>...
 
-import { execFileSync } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { execFile, execFileSync } from "node:child_process";
+import { mkdirSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { parseArgs } from "node:util";
+import { parseArgs, promisify } from "node:util";
 
 const CARGO_ABOUT_VERSION = "0.9.2";
 
 const workspace = resolve(import.meta.dirname, "..");
 const { values, positionals } = parseArgs({
   options: {
+    "manifest-path": { type: "string" },
     target: { type: "string" },
     features: { type: "string" },
     out: { type: "string" },
@@ -19,17 +19,29 @@ const { values, positionals } = parseArgs({
 });
 if (!values.target || !values.out || positionals.length === 0) {
   console.error(
-    "usage: crate-licenses.mjs --target <triple> [--features <list>] --out <file> <package>...",
+    "usage: crate-licenses.mjs [--manifest-path <path>] --target <triple> [--features <list>] --out <file> <package>...",
   );
   process.exit(1);
 }
+const manifestArgs = values["manifest-path"]
+  ? ["--manifest-path", resolve(values["manifest-path"])]
+  : [];
 
-const cargo = (args) =>
-  execFileSync("cargo", args, {
-    cwd: workspace,
-    encoding: "utf8",
-    maxBuffer: 256 * 1024 * 1024,
-  });
+const cargoOptions = {
+  cwd: workspace,
+  encoding: /** @type {const} */ ("utf8"),
+  maxBuffer: 256 * 1024 * 1024,
+};
+const cargo = (args) => execFileSync("cargo", args, cargoOptions);
+const cargoAsync = async (args) => {
+  const { stdout, stderr } = await promisify(execFile)(
+    "cargo",
+    args,
+    cargoOptions,
+  );
+  process.stderr.write(stderr);
+  return stdout;
+};
 
 let aboutVersion;
 try {
@@ -47,38 +59,44 @@ if (aboutVersion !== CARGO_ABOUT_VERSION) {
 
 const manifests = new Map(
   JSON.parse(
-    cargo(["metadata", "--no-deps", "--format-version", "1"]),
+    cargo(["metadata", "--no-deps", "--format-version", "1", ...manifestArgs]),
   ).packages.map((pkg) => [pkg.name, pkg.manifest_path]),
 );
 
 // cargo-about resolves every platform's crates, but a build fetches only its target's.
-cargo(["fetch", "--locked"]);
+cargo(["fetch", "--locked", ...manifestArgs]);
 
-const texts = new Map();
 for (const name of positionals) {
-  const manifest = manifests.get(name);
-  if (!manifest) {
+  if (!manifests.has(name)) {
     console.error(`no workspace package ${name}`);
     process.exit(1);
   }
-  const report = JSON.parse(
-    cargo([
-      "about",
-      "generate",
-      "--format",
-      "json",
-      "--config",
-      join(workspace, "release/licenses/about.toml"),
-      "--manifest-path",
-      manifest,
-      "--target",
-      values.target,
-      ...(values.features ? ["--features", values.features] : []),
-      "--locked",
-      "--offline",
-      "--fail",
-    ]),
-  );
+}
+const reports = await Promise.all(
+  positionals.map(async (name) =>
+    JSON.parse(
+      await cargoAsync([
+        "about",
+        "generate",
+        "--format",
+        "json",
+        "--config",
+        join(workspace, "release/licenses/about.toml"),
+        "--manifest-path",
+        manifests.get(name),
+        "--target",
+        values.target,
+        ...(values.features ? ["--features", values.features] : []),
+        "--locked",
+        "--offline",
+        "--fail",
+      ]),
+    ),
+  ),
+);
+
+const texts = new Map();
+for (const report of reports) {
   for (const license of report.licenses) {
     const crates = license.used_by
       .map(({ crate }) => crate)
@@ -127,7 +145,8 @@ for (const entry of entries) {
 }
 
 mkdirSync(dirname(values.out), { recursive: true });
-writeFileSync(values.out, lines.join("\n"));
+writeFileSync(`${values.out}.tmp`, lines.join("\n"));
+renameSync(`${values.out}.tmp`, values.out);
 console.log(
   `${values.out}: ${entries.length} license texts for ${new Set(entries.flatMap((entry) => entry.crates)).size} crates`,
 );

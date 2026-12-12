@@ -5,8 +5,8 @@ use std::sync::Arc;
 
 use alpha2_backend_conformance::{ContainerBackend, conformance_tests};
 use alpha2_container::TrackInfo;
-use alpha2_host_core::audio_stream::WithPcm;
-use alpha2_host_core::video_stream::{
+use alpha2_host_media::audio_stream::WithPcm;
+use alpha2_host_media::video_stream::{
     BackendError, BackendKind, VideoBackends, VideoDecodeBackend,
 };
 
@@ -98,7 +98,7 @@ impl VideoBackends for OnlyKind {
 
 #[test]
 fn ten_bit_h264_is_refused_or_decoded_to_ten_bits() {
-    use alpha2_host_core::video_stream::{StreamOptions, VideoStream};
+    use alpha2_host_media::video_stream::{StreamOptions, VideoStream};
     use alpha2_media::{CancelToken, DecodeEvent, Decoder as _, PixelFormat};
 
     let high10_and_high444_predictive = ["h264-high10.mp4", "hdr-pq.mp4"];
@@ -142,11 +142,11 @@ mod encode {
     use std::sync::Arc;
 
     use alpha2_container::{Mp4Flavor, Mp4Writer, TrackKind};
-    use alpha2_host_core::audio_stream::{AudioStream, WithPcm};
-    use alpha2_host_core::encode::{
+    use alpha2_host_media::audio_stream::{AudioStream, WithPcm};
+    use alpha2_host_media::encode::{
         AudioEncodeConfig, AudioEncoders, EncodeSink, PlaneBuffer, VideoEncodeConfig, VideoEncoders,
     };
-    use alpha2_host_core::video_stream::{StreamOptions, VideoStream};
+    use alpha2_host_media::video_stream::{StreamOptions, VideoStream};
     use alpha2_media::{
         AudioBlock, AudioBlockSink, AudioCodec, BitrateMode, CancelToken, ColorMetadata,
         DecodeEvent, Decoder, PixelLayout, SpeakerLayout, VideoCodec, VideoRateControl,
@@ -367,7 +367,7 @@ mod encode {
             &WithPcm(AndroidAudio),
             48_000,
             None,
-            alpha2_host_core::DecodePolicy::default(),
+            alpha2_host_media::DecodePolicy::default(),
         )
         .expect("audio");
         let mut samples = Vec::new();

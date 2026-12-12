@@ -4,13 +4,15 @@ use std::collections::HashMap;
 
 use alpha2_model::{Project, ProviderSource};
 
+use crate::error::HostPipelineError;
+
 /// # Errors
-/// Returns an `INVALID_INPUT` message naming a source that is not an SVG or Lottie source of
+/// Returns an `INVALID_INPUT` error naming a source that is not an SVG or Lottie source of
 /// `project`.
 pub fn check_resources<T>(
     project: &Project,
     resources: &HashMap<String, HashMap<String, T>>,
-) -> Result<(), String> {
+) -> Result<(), HostPipelineError> {
     let mut named = resources.keys().collect::<Vec<_>>();
     named.sort();
     for id in named {
@@ -22,7 +24,7 @@ pub fn check_resources<T>(
                 )
         });
         if !reads_resources {
-            return Err(crate::protocol::code_tag(
+            return Err(HostPipelineError::coded(
                 "INVALID_INPUT",
                 format!(
                     "resources names {id}, which is not an SVG or Lottie source of the project: \
@@ -34,11 +36,11 @@ pub fn check_resources<T>(
     Ok(())
 }
 
-/// A provider failure as the protocol answers it: tagged with its code when it has one.
+/// A provider failure as a typed [`HostPipelineError`].
 #[allow(clippy::needless_pass_by_value)] // Taken by `map_err`.
-pub fn tagged(error: alpha2_host_core::providers::ProviderError) -> String {
+pub fn provider_error(error: alpha2_host_pipeline::providers::ProviderError) -> HostPipelineError {
     match error.code {
-        Some(code) => crate::protocol::code_tag(code, error.message),
-        None => error.message,
+        Some(code) => HostPipelineError::coded(code, error.message),
+        None => HostPipelineError::new(error.message),
     }
 }

@@ -28,6 +28,13 @@ def diagnose_project_json(json: str, options: str) -> str:
     Raises ValueError for options that do not parse.
     """
 
+def diagnose_plugin_manifest_json(json: str, options: str = "{}") -> str:
+    """Every problem in a plugin manifest given as text, as the diagnostics report's JSON.
+    ``options`` is JSON ``{fix?, text?, excerpt?, limit?}``.
+
+    Raises ValueError for options that do not parse.
+    """
+
 def project_end_ticks(json: str) -> int | None:
     """Where a whole-project export ends, in ticks, or None for a timeline that shows nothing.
 

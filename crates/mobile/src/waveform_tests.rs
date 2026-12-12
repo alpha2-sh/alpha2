@@ -2,7 +2,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use alpha2_audio::WaveformSummary;
-use alpha2_host_core::audio_stream::{PcmOnly, WithPcm};
+use alpha2_host_media::audio_stream::{PcmOnly, WithPcm};
 use alpha2_media::CancelToken;
 
 use super::*;

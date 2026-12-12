@@ -4,7 +4,8 @@ use std::sync::OnceLock;
 
 use super::requests::{SERVE_CHILD, ServeChild};
 use super::*;
-use alpha2_host_core::plugins::{TARGET, sha256_hex};
+use alpha2_host_plugins::{TARGET, sha256_hex};
+use alpha2_test_support::plugins::Prepacked;
 
 const VIDEO: &str = "h264-bt709-copy.mp4";
 
@@ -27,6 +28,12 @@ fn built() -> &'static Path {
                     "alpha2-plugin-fixture-scripted",
                     "-p",
                     "alpha2-plugin-fixture-supplied",
+                    "-p",
+                    "alpha2-plugin-fixture-lazy-mode",
+                    "-p",
+                    "alpha2-plugin-fixture-audio-gain",
+                    "-p",
+                    "alpha2-plugin-fixture-matte-box",
                 ])
                 .env_remove("CARGO_TARGET_DIR")
                 .env(
@@ -48,7 +55,7 @@ fn built() -> &'static Path {
 #[ignore = "the plugin worker a test host starts for a native plugin"]
 fn plugin_worker_child() {
     if std::env::var_os(crate::plugin_policy::TEST_WORKER_ENV).is_some() {
-        alpha2_host_core::plugins::worker::main();
+        alpha2_host_plugins::worker::main();
     }
 }
 
@@ -62,11 +69,42 @@ fn native_file(name: &str) -> String {
     }
 }
 
-/// Writes fixture `name` (`digest`, `scripted` or `supplied`) into `dir` as a plugin directory with
-/// relative URLs, offering wasm, native or both, and returns the manifest's path and SHA-256.
+fn fixture_files(name: &str) -> (PathBuf, PathBuf) {
+    Prepacked::with_native(&format!("fixtures/{name}"))
+        .and_then(|pack| {
+            Some((
+                pack.artifact("wasm", None)?,
+                pack.artifact("cdylib", Some(TARGET))?,
+            ))
+        })
+        .unwrap_or_else(|| {
+            let target_dir = built();
+            let library = format!("alpha2_plugin_fixture_{}", name.replace('-', "_"));
+            (
+                target_dir.join(format!("wasm32-unknown-unknown/release/{library}.wasm")),
+                target_dir
+                    .join(TARGET)
+                    .join("release")
+                    .join(native_file(&library)),
+            )
+        })
+}
+
+/// Writes fixture `name` into `dir` as a plugin directory with relative URLs, offering wasm,
+/// native or both, and returns the manifest's path and SHA-256.
 fn plugin_dir(dir: &Path, name: &str, wasm: bool, native: bool) -> (PathBuf, String) {
-    let target_dir = built();
-    let library = format!("alpha2_plugin_fixture_{name}");
+    plugin_dir_with_kind(dir, name, "extractor", wasm, native)
+}
+
+fn plugin_dir_with_kind(
+    dir: &Path,
+    name: &str,
+    kind: &str,
+    wasm: bool,
+    native: bool,
+) -> (PathBuf, String) {
+    let (wasm_path, native_path) = fixture_files(name);
+    let library = format!("alpha2_plugin_fixture_{}", name.replace('-', "_"));
     let mut artifacts = Vec::new();
     let mut place = |from: PathBuf, url: String, target: &str, kind: &str| {
         let bytes =
@@ -78,17 +116,15 @@ fn plugin_dir(dir: &Path, name: &str, wasm: bool, native: bool) -> (PathBuf, Str
                                "sha256": sha256_hex(&bytes), "bytes": bytes.len() }));
     };
     if wasm {
-        place(
-            target_dir.join(format!("wasm32-unknown-unknown/release/{library}.wasm")),
-            format!("{library}.wasm"),
-            "wasm32",
-            "wasm",
-        );
+        place(wasm_path, format!("{library}.wasm"), "wasm32", "wasm");
     }
     if native {
-        let file = native_file(&library);
+        let file = native_path
+            .file_name()
+            .expect("file name")
+            .to_string_lossy();
         place(
-            target_dir.join(TARGET).join("release").join(&file),
+            native_path.clone(),
             format!("{TARGET}/{file}"),
             TARGET,
             "cdylib",
@@ -103,7 +139,7 @@ fn plugin_dir(dir: &Path, name: &str, wasm: bool, native: bool) -> (PathBuf, Str
     )
     .expect("json");
     let mut manifest = json!({ "id": descriptor["id"], "version": "0.1.0", "abi": "alpha2-plugin/1",
-                               "kind": "extractor", "artifacts": artifacts, "descriptor": descriptor });
+                               "kind": kind, "artifacts": artifacts, "descriptor": descriptor });
     let slots = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join(format!("../../plugins/fixtures/{name}/resources.json"));
     if let Ok(slots) = std::fs::read(slots) {
@@ -177,6 +213,7 @@ fn a_wasm_plugin_records_the_bytes_the_rust_reader_pins() {
         .expect("recipe"),
     )
     .expect("json");
+    let serve_args = format!("--plugins native --plugin-root {}", dir.display());
     let mut serving = ServeChild::start(
         SERVE_CHILD,
         &[
@@ -184,7 +221,7 @@ fn a_wasm_plugin_records_the_bytes_the_rust_reader_pins() {
                 "ALPHA2_PLUGIN_CACHE",
                 dir.join("cache").to_str().expect("utf-8"),
             ),
-            ("ALPHA2_TEST_SERVE_ARGS", "--plugins native"),
+            ("ALPHA2_TEST_SERVE_ARGS", &serve_args),
         ],
     );
     for (id, plugin) in [
@@ -233,7 +270,10 @@ fn plugins_the_policy_or_the_pins_refuse_end_with_their_codes() {
     let (native_manifest, native_sha) = plugin_dir(&native_only, "digest", false, true);
     let both = scratch_directory("plugin-both");
     let (manifest, sha256) = plugin_dir(&both, "digest", true, true);
-    let mut serving = ServeChild::start(SERVE_CHILD, &[]);
+    let mut serving = ServeChild::start(
+        SERVE_CHILD,
+        &[("ALPHA2_TEST_SERVE_ARGS", "--plugin-root any")],
+    );
     let cases = [
         (
             "refused",
@@ -398,7 +438,7 @@ fn the_plugins_flag_decides_whether_plugins_and_native_code_run() {
     assert_eq!(off[0]["error"]["code"], "PLUGIN_REFUSED", "{}", off[0]);
 
     let default = run_with_flags(
-        "",
+        "--plugin-root any",
         &[
             (
                 "native-only",
@@ -417,8 +457,9 @@ fn the_plugins_flag_decides_whether_plugins_and_native_code_run() {
     );
     assert_eq!(ran_artifact(&default[1]), artifact_sha(&manifest, "wasm"));
 
+    let allowed_flags = format!("--plugins native --plugin-root {}", both.display());
     let allowed = run_with_flags_in(
-        "--plugins native",
+        &allowed_flags,
         &[(
             "ALPHA2_PLUGIN_CACHE",
             both.join("cache").to_str().expect("utf-8"),
@@ -477,16 +518,53 @@ fn local_manifests_and_origins_stay_where_the_operator_allows() {
     );
     assert_eq!(no_local[0]["error"]["code"], "PLUGIN_REFUSED");
 
-    // A reserved name that never resolves: a refusal here is not a failed connection.
     let remote = digest_request("remote", &manifest, &sha256, &json!({})).replace(
         &serde_json::to_string(&manifest).expect("json"),
         "\"https://plugins.invalid/manifest.json\"",
     );
-    let no_network = run_with_flags("--plugin-origins none", &[("remote", remote)]);
+    let no_network = run_with_flags("--plugin-origins none", &[("remote", remote.clone())]);
     assert_eq!(
         no_network[0]["error"]["code"], "PLUGIN_REFUSED",
         "{}",
         no_network[0]
+    );
+
+    let default_refused = run_with_flags(
+        "",
+        &[
+            (
+                "default-local",
+                digest_request("default-local", &manifest, &sha256, &json!({})),
+            ),
+            (
+                "default-remote",
+                remote.replace("\"remote\"", "\"default-remote\""),
+            ),
+        ],
+    );
+    assert_eq!(
+        default_refused[0]["error"]["code"], "PLUGIN_REFUSED",
+        "{}",
+        default_refused[0]
+    );
+    assert!(
+        default_refused[0]["error"]["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("--plugin-root")),
+        "{}",
+        default_refused[0]
+    );
+    assert_eq!(
+        default_refused[1]["error"]["code"], "PLUGIN_REFUSED",
+        "{}",
+        default_refused[1]
+    );
+    assert!(
+        default_refused[1]["error"]["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("--plugin-origins")),
+        "{}",
+        default_refused[1]
     );
 }
 
@@ -495,13 +573,11 @@ fn a_wasm_plugin_past_its_limits_fails_and_the_host_stays_ready() {
     let _gpu = gpu_test_lock();
     let dir = scratch_directory("plugin-limits");
     let (manifest, sha256) = plugin_dir(&dir, "scripted", true, false);
-    let mut serving = ServeChild::start(
-        SERVE_CHILD,
-        &[(
-            "ALPHA2_TEST_SERVE_ARGS",
-            "--plugin-call-timeout 300 --plugin-memory-limit 67108864",
-        )],
+    let serve_args = format!(
+        "--plugin-root {} --plugin-call-timeout 300 --plugin-memory-limit 67108864",
+        dir.display()
     );
+    let mut serving = ServeChild::start(SERVE_CHILD, &[("ALPHA2_TEST_SERVE_ARGS", &serve_args)]);
     for (id, params, code) in [
         ("spin", json!({ "spin_at": 1 }), "PLUGIN_LIMIT"),
         ("hog", json!({ "hog_at": 1 }), "PLUGIN_LIMIT"),
@@ -546,7 +622,8 @@ fn a_plugin_run_reports_its_stages_and_covered_span() {
     let _gpu = gpu_test_lock();
     let dir = scratch_directory("plugin-progress");
     let (manifest, sha256) = plugin_dir(&dir, "scripted", true, false);
-    let mut serving = ServeChild::start(SERVE_CHILD, &[]);
+    let serve_args = format!("--plugin-root {}", dir.display());
+    let mut serving = ServeChild::start(SERVE_CHILD, &[("ALPHA2_TEST_SERVE_ARGS", &serve_args)]);
     serving.write(&extract(
         "p",
         "alpha2.test.scripted",
@@ -595,10 +672,11 @@ fn a_cancel_stops_a_wasm_plugin_call_long_before_its_deadline() {
     let _gpu = gpu_test_lock();
     let dir = scratch_directory("plugin-cancel");
     let (manifest, sha256) = plugin_dir(&dir, "scripted", true, false);
-    let mut serving = ServeChild::start(
-        SERVE_CHILD,
-        &[("ALPHA2_TEST_SERVE_ARGS", "--plugin-call-timeout 300000")],
+    let serve_args = format!(
+        "--plugin-root {} --plugin-call-timeout 300000",
+        dir.display()
     );
+    let mut serving = ServeChild::start(SERVE_CHILD, &[("ALPHA2_TEST_SERVE_ARGS", &serve_args)]);
     serving.write(&extract(
         "spin",
         "alpha2.test.scripted",
@@ -649,7 +727,8 @@ fn a_manifest_naming_a_local_file_outside_its_directory_is_refused_unread() {
                                   "sha256": sha256_hex(b"a secret line"), "bytes": 13 }]);
     let text = serde_json::to_string_pretty(&named).expect("json");
     std::fs::write(&manifest, &text).expect("manifest");
-    let mut serving = ServeChild::start(SERVE_CHILD, &[]);
+    let serve_args = format!("--plugin-root {}", dir.display());
+    let mut serving = ServeChild::start(SERVE_CHILD, &[("ALPHA2_TEST_SERVE_ARGS", &serve_args)]);
     serving.write(&extract(
         "outside",
         "alpha2.test.scripted",
@@ -686,13 +765,11 @@ fn a_native_plugin_that_crashes_or_hangs_fails_its_request_and_the_host_serves_o
     let _gpu = gpu_test_lock();
     let dir = scratch_directory("plugin-isolated-faults");
     let (manifest, sha256) = plugin_dir(&dir, "scripted", false, true);
-    let mut serving = ServeChild::start(
-        SERVE_CHILD,
-        &[(
-            "ALPHA2_TEST_SERVE_ARGS",
-            "--plugins native --plugin-call-timeout 3000",
-        )],
+    let serve_args = format!(
+        "--plugins native --plugin-root {} --plugin-call-timeout 3000",
+        dir.display()
     );
+    let mut serving = ServeChild::start(SERVE_CHILD, &[("ALPHA2_TEST_SERVE_ARGS", &serve_args)]);
     for (id, params, code, detail) in [
         ("segv", json!({ "segv_at": 1 }), "PLUGIN_TRAPPED", None),
         ("abort", json!({ "abort_at": 1 }), "PLUGIN_TRAPPED", None),
@@ -735,10 +812,8 @@ fn a_cancel_stops_a_hung_native_call_in_its_worker() {
     let _gpu = gpu_test_lock();
     let dir = scratch_directory("plugin-isolated-cancel");
     let (manifest, sha256) = plugin_dir(&dir, "scripted", false, true);
-    let mut serving = ServeChild::start(
-        SERVE_CHILD,
-        &[("ALPHA2_TEST_SERVE_ARGS", "--plugins native")],
-    );
+    let serve_args = format!("--plugins native --plugin-root {}", dir.display());
+    let mut serving = ServeChild::start(SERVE_CHILD, &[("ALPHA2_TEST_SERVE_ARGS", &serve_args)]);
     serving.write(&scripted_native(
         "hang",
         &manifest,
@@ -776,14 +851,15 @@ fn a_native_call_in_its_worker_outlasts_the_request_stall_limit() {
     let _gpu = gpu_test_lock();
     let dir = scratch_directory("plugin-isolated-stall");
     let (manifest, sha256) = plugin_dir(&dir, "scripted", false, true);
+    let serve_args = format!(
+        "--plugins native --plugin-root {} --plugin-call-timeout 3000",
+        dir.display()
+    );
     let mut serving = ServeChild::start(
         SERVE_CHILD,
         &[
             ("ALPHA2_TEST_REQUEST_STALL_MS", "200"),
-            (
-                "ALPHA2_TEST_SERVE_ARGS",
-                "--plugins native --plugin-call-timeout 3000",
-            ),
+            ("ALPHA2_TEST_SERVE_ARGS", &serve_args),
         ],
     );
     let started = Instant::now();
@@ -817,13 +893,11 @@ fn a_native_plugin_in_process_still_runs_when_the_operator_asks() {
     let _gpu = gpu_test_lock();
     let dir = scratch_directory("plugin-in-process");
     let (manifest, sha256) = plugin_dir(&dir, "scripted", false, true);
-    let mut serving = ServeChild::start(
-        SERVE_CHILD,
-        &[(
-            "ALPHA2_TEST_SERVE_ARGS",
-            "--plugins native --plugin-isolation in-process",
-        )],
+    let serve_args = format!(
+        "--plugins native --plugin-root {} --plugin-isolation in-process",
+        dir.display()
     );
+    let mut serving = ServeChild::start(SERVE_CHILD, &[("ALPHA2_TEST_SERVE_ARGS", &serve_args)]);
     for (id, params, code) in [
         ("panic", json!({ "panic_at": 1 }), Some("PLUGIN_TRAPPED")),
         ("fail", json!({ "fail_at": 1 }), Some("EXTRACTOR_FAILED")),
@@ -888,7 +962,7 @@ fn a_request_fills_resource_slots_only_where_the_operator_allows() {
     };
     let filled = json!({ "model": models.join("model.bin"), "extra": models.join("extra") });
     let answers = run_with_flags(
-        "",
+        &format!("--plugin-root {}", dir.display()),
         &[(
             "default",
             request("default", json!({ "supplied": filled }), &["model"]),
@@ -907,26 +981,24 @@ fn a_request_fills_resource_slots_only_where_the_operator_allows() {
         answers[0]
     );
     let flags = format!(
-        "--plugins native --plugin-resource-root {}",
+        "--plugins native --plugin-root {} --plugin-resource-root {}",
+        dir.display(),
         models.display()
     );
+    let both = ["model", "extra/a.txt"];
     let answers = run_with_flags(
         &flags,
         &[
             (
                 "wasm",
-                request(
-                    "wasm",
-                    json!({ "supplied": filled }),
-                    &["model", "extra/a.txt"],
-                ),
+                request("wasm", json!({ "supplied": filled }), &both),
             ),
             (
                 "native",
                 request(
                     "native",
                     json!({ "supplied": filled, "allow_native": true }),
-                    &["model", "extra/a.txt"],
+                    &both,
                 ),
             ),
             ("missing", request("missing", json!({}), &[])),
@@ -978,22 +1050,58 @@ fn capabilities_report_what_the_operator_allows_plugins() {
         let answers = run_with_flags(flags, &[("caps", capabilities.to_owned())]);
         answers[0]["result"]["plugins"].clone()
     };
-    assert_eq!(
-        reported(""),
-        json!({ "mode": "wasm", "slots": false, "isolation": "process" })
-    );
+    let assert_gpu_shape = |gpu: &Value| {
+        assert!(gpu["allowed"].is_boolean(), "{gpu}");
+        assert!(
+            matches!(
+                gpu["adapterClass"].as_str(),
+                Some("discrete" | "apple_unified" | "integrated" | "mobile" | "none")
+            ),
+            "{gpu}"
+        );
+        assert!(
+            matches!(
+                gpu["backend"].as_str(),
+                Some("vulkan" | "metal" | "dx12" | "none")
+            ),
+            "{gpu}"
+        );
+    };
+
+    let disabled = json!({
+        "allowed": false,
+        "adapterClass": "none",
+        "backend": "none",
+    });
+
+    let default = reported("");
+    assert_eq!(default["mode"], "wasm");
+    assert_eq!(default["slots"], false);
+    assert_eq!(default["isolation"], "process");
+    assert_eq!(default["gpu"], disabled);
+
     let root = scratch_directory("plugin-capabilities");
-    assert_eq!(
-        reported(&format!(
-            "--plugins native --plugin-isolation in-process --plugin-resource-root {}",
-            root.display()
-        )),
-        json!({ "mode": "native", "slots": true, "isolation": "in-process" })
-    );
-    assert_eq!(
-        reported("--plugins off --plugin-resource-root any"),
-        json!({ "mode": "off", "slots": false, "isolation": "process" })
-    );
+    let native = reported(&format!(
+        "--plugins native --plugin-isolation in-process --plugin-resource-root {}",
+        root.display()
+    ));
+    assert_eq!(native["mode"], "native");
+    assert_eq!(native["slots"], true);
+    assert_eq!(native["isolation"], "in-process");
+    assert_gpu_shape(&native["gpu"]);
+
+    let off = reported("--plugins off --plugin-resource-root any");
+    assert_eq!(off["mode"], "off");
+    assert_eq!(off["slots"], false);
+    assert_eq!(off["isolation"], "process");
+    assert_eq!(off["gpu"], disabled);
+
+    let gpu_off = reported("--plugin-gpu off");
+    assert_eq!(gpu_off["gpu"], disabled);
+
+    let native_gpu_off = reported("--plugins native --plugin-gpu off");
+    assert_eq!(native_gpu_off["mode"], "native");
+    assert_eq!(native_gpu_off["gpu"], disabled);
 }
 
 #[test]
@@ -1001,6 +1109,7 @@ fn a_native_plugin_in_a_worker_digests_the_timeline_frames_a_wasm_one_does() {
     let _gpu = gpu_test_lock();
     let dir = scratch_directory("plugin-timeline");
     let (manifest, sha256) = plugin_dir(&dir, "digest", true, true);
+    let serve_args = format!("--plugins native --plugin-root {}", dir.display());
     let mut serving = ServeChild::start(
         SERVE_CHILD,
         &[
@@ -1008,7 +1117,7 @@ fn a_native_plugin_in_a_worker_digests_the_timeline_frames_a_wasm_one_does() {
                 "ALPHA2_PLUGIN_CACHE",
                 dir.join("cache").to_str().expect("utf-8"),
             ),
-            ("ALPHA2_TEST_SERVE_ARGS", "--plugins native"),
+            ("ALPHA2_TEST_SERVE_ARGS", &serve_args),
         ],
     );
     let mut digests = Vec::new();
@@ -1045,4 +1154,1545 @@ fn a_native_plugin_in_a_worker_digests_the_timeline_frames_a_wasm_one_does() {
     );
     assert_eq!(digests[0], digests[1]);
     assert_eq!(serving.finish(), Some(0));
+}
+
+fn answer_with_progress(serving: &ServeChild, id: &str) -> (Value, Vec<Value>) {
+    let mut progress = Vec::new();
+    loop {
+        let message = serving.message(Duration::from_secs(120));
+        if message["requestId"] != id {
+            continue;
+        }
+        if message["type"] == "progress" {
+            progress.push(message);
+            continue;
+        }
+        if message.get("ok").is_some() {
+            return (message, progress);
+        }
+    }
+}
+
+fn decode_stereo_wav_channels(path: &Path) -> (Vec<f32>, Vec<f32>) {
+    use alpha2_media::{CancelToken, DecodeEvent, Decoder};
+    use alpha2_native::NativeAudioDecoder;
+
+    let mut decoder = NativeAudioDecoder::open_stream(path, 48_000, None).expect("open out wav");
+    let cancel = CancelToken::default();
+    let mut left = Vec::new();
+    let mut right = Vec::new();
+    loop {
+        match decoder.decode_next(&cancel).expect("decode") {
+            DecodeEvent::Audio(block) => {
+                left.extend_from_slice(&block.channels[0]);
+                right.extend_from_slice(&block.channels[1]);
+            }
+            DecodeEvent::EndOfStream => return (left, right),
+            DecodeEvent::Video(_) | DecodeEvent::Retry => {}
+        }
+    }
+}
+
+fn write_stereo_test_wav(path: &Path) {
+    use alpha2_media::{AudioBlock, AudioBlockSink, CancelToken, SpeakerLayout};
+    use alpha2_native::NativeWavEncodeSink;
+
+    let cancel = CancelToken::default();
+    let speakers = SpeakerLayout::default_for(2).expect("stereo");
+    let mut sink = NativeWavEncodeSink::create_with_speakers(path, 48_000, speakers).expect("wav");
+    let block = AudioBlock {
+        start_sample: 0,
+        sample_rate: 48_000,
+        speakers,
+        channels: vec![vec![0.8_f32; 4800], vec![-0.4_f32; 4800]],
+    };
+    sink.write_audio(&block, &cancel).expect("write");
+    sink.finish_audio(&cancel).expect("finish");
+}
+
+#[test]
+fn process_plugin_audio_gain_writes_verified_float_wav() {
+    let _gpu = gpu_test_lock();
+    let dir = scratch_directory("process-audio-gain");
+    let plugin_root = dir.join("plugin");
+    let (manifest, sha256) =
+        plugin_dir_with_kind(&plugin_root, "audio-gain", "processor", true, true);
+
+    let input_wav = dir.join("input.wav");
+    write_stereo_test_wav(&input_wav);
+
+    let serve_args = format!("--plugins native --plugin-root {}", plugin_root.display());
+    let mut serving = ServeChild::start(
+        SERVE_CHILD,
+        &[
+            (
+                "ALPHA2_PLUGIN_CACHE",
+                dir.join("cache").to_str().expect("utf-8"),
+            ),
+            ("ALPHA2_TEST_SERVE_ARGS", &serve_args),
+        ],
+    );
+
+    let project = json!({
+        "schema_version": 1,
+        "id": "p",
+        "name": "P",
+        "settings": {
+            "width": 64,
+            "height": 64,
+            "frame_rate": { "num": 30, "den": 1 },
+            "sample_rate": 48_000
+        },
+        "sources": [{ "id": "a", "kind": "audio", "locator": "input.wav", "has_audio": true }],
+        "timeline": { "tracks": [] }
+    });
+
+    for (id, allow_native) in [("wasm", false), ("native", true)] {
+        let out_wav = dir.join(format!("out-{id}.wav"));
+        let request = json!({
+            "protocolVersion": 2,
+            "requestId": id,
+            "operation": "processPlugin",
+            "project": project,
+            "assets": { "a": input_wav },
+            "plugin": {
+                "manifest": manifest,
+                "sha256": sha256,
+                "allow_native": allow_native
+            },
+            "input": {
+                "from": "source",
+                "source_id": "a",
+                "range": { "start": 0, "end": 12_000 }
+            },
+            "params": { "gain": 0.25 },
+            "outputs": { "audio": out_wav }
+        });
+        serving.write(&request.to_string());
+        let (response, progress) = answer_with_progress(&serving, id);
+        assert_eq!(response["ok"], true, "{response}");
+        assert!(
+            progress.iter().any(|event| event["phase"] == "process"),
+            "{progress:?}"
+        );
+        let entry = &response["result"]["outputs"]["audio"];
+        assert_eq!(entry["kind"], "audio");
+        assert_eq!(entry["sampleRate"], 48_000);
+        assert_eq!(entry["channels"], 2);
+        assert_eq!(entry["frames"], 4800);
+        let bytes = std::fs::read(&out_wav).expect("output wav");
+        assert_eq!(entry["bytes"], bytes.len() as u64);
+        assert_eq!(entry["sha256"], sha256_hex(&bytes));
+        assert_eq!(
+            response["result"]["madeBy"]["processor"],
+            "alpha2.test.audio_gain"
+        );
+        assert_eq!(response["result"]["madeBy"]["version"], 1);
+        assert_eq!(
+            response["result"]["madeBy"]["plugin"]["manifest_sha256"],
+            sha256
+        );
+        assert!(
+            response["result"]["madeBy"]["plugin"]["artifact_sha256"]
+                .as_str()
+                .is_some_and(|hex| hex.len() == 64)
+        );
+        assert!(
+            response["result"]["madeBy"]["plugin"]
+                .get("manifestSha256")
+                .is_none()
+        );
+
+        let (left, right) = decode_stereo_wav_channels(&out_wav);
+        assert_eq!(left.len(), 4800, "{id}");
+        assert_eq!(right.len(), 4800, "{id}");
+        assert!((left[100] - 0.2).abs() < 1e-5, "{id}: {}", left[100]);
+        assert!((right[100] + 0.1).abs() < 1e-5, "{id}: {}", right[100]);
+    }
+    assert_eq!(serving.finish(), Some(0));
+}
+
+#[derive(Debug)]
+struct MatteTestYuvPlanes {
+    frame: alpha2_media::DecodedVideoFrame,
+    format: alpha2_media::YuvFormat,
+    size: alpha2_render::RenderSize,
+}
+
+impl alpha2_render::YuvPlanes for MatteTestYuvPlanes {
+    fn frame(&self) -> alpha2_render::YuvFrame<'_> {
+        crate::frames::yuv_source(&self.frame, self.format, self.size)
+    }
+}
+
+struct MatteOneCpuFrame(alpha2_render::CpuSource);
+
+impl alpha2_engine::FrameProvider for MatteOneCpuFrame {
+    fn texture_for(
+        &self,
+        _source_id: &alpha2_media::SourceId,
+        _time: alpha2_time::MediaTime,
+    ) -> Option<alpha2_render::SourceView<'_>> {
+        Some(alpha2_render::SourceView::cpu(&self.0))
+    }
+}
+
+fn matte_comp_project_json() -> serde_json::Value {
+    json!({
+        "schema_version": 1,
+        "id": "matte-comp",
+        "name": "Matte Comp",
+        "settings": {
+            "width": 256,
+            "height": 256,
+            "frame_rate": { "num": 30, "den": 1 },
+            "sample_rate": 48_000
+        },
+        "sources": [
+            { "id": "matte_src", "kind": "video", "locator": "matte.mp4" },
+            {
+                "id": "red_src",
+                "kind": "generated",
+                "generator": {
+                    "type": "fill",
+                    "paint": {
+                        "type": "solid",
+                        "color": { "red": 1.0, "green": 0.0, "blue": 0.0, "alpha": 1.0 }
+                    }
+                }
+            }
+        ],
+        "timeline": {
+            "tracks": [
+                {
+                    "id": "t_matte",
+                    "name": "Matte",
+                    "kind": "video",
+                    "clips": [{
+                        "id": "matte_clip",
+                        "source_id": "matte_src",
+                        "timeline_range": { "start": 0, "end": 12_000 },
+                        "source_range": { "start": 0, "end": 12_000 }
+                    }]
+                },
+                {
+                    "id": "t_fg",
+                    "name": "FG",
+                    "kind": "video",
+                    "clips": [{
+                        "id": "red_clip",
+                        "source_id": "red_src",
+                        "timeline_range": { "start": 0, "end": 12_000 },
+                        "source_range": { "start": 0, "end": 12_000 },
+                        "matte": { "source": "matte_clip", "mode": "luma" }
+                    }]
+                }
+            ]
+        }
+    })
+}
+
+fn render_matte_comp_cpu(
+    comp_project: &serde_json::Value,
+    decoded_frame: alpha2_media::DecodedVideoFrame,
+) -> Vec<u8> {
+    let parsed = alpha2_model::Project::from_json(&comp_project.to_string()).expect("comp project");
+    let engine_project = alpha2_engine::EngineProject::new(parsed).expect("engine project");
+    let mut evaluated = engine_project
+        .evaluate(alpha2_time::MediaTime(0))
+        .expect("evaluate");
+    evaluated.background = None;
+    let cpu_renderer = alpha2_render::CpuRenderer::new(1);
+    let size = alpha2_render::RenderSize::new(256, 256).expect("size");
+    let alpha2_media::PixelFormat::Yuv(yuv_format) = decoded_frame.pixel_format else {
+        panic!("expected YUV decoded matte frame");
+    };
+    let (cpu_source, _) = cpu_renderer
+        .present_yuv(
+            std::sync::Arc::new(MatteTestYuvPlanes {
+                frame: decoded_frame,
+                format: yuv_format,
+                size,
+            }),
+            alpha2_render::SourcePresentation {
+                visible_rect: alpha2_media::Rect {
+                    x: 0,
+                    y: 0,
+                    width: 256,
+                    height: 256,
+                },
+                sample_aspect_ratio: (1, 1),
+                orientation: alpha2_media::Orientation::UPRIGHT,
+                output_size: size,
+                chroma_siting: alpha2_media::ChromaLocation::Center,
+            },
+            alpha2_engine::color_policy(&engine_project.project().settings.color),
+        )
+        .expect("present cpu yuv");
+    let rendered = alpha2_engine::FrameRenderer::render_frame(
+        &cpu_renderer,
+        size,
+        &evaluated,
+        &MatteOneCpuFrame(cpu_source),
+    )
+    .expect("cpu render matte");
+    rendered.texture.expect("complete frame").read_rgba8()
+}
+
+fn assert_matte_rgba_samples(label: &str, rgba: &[u8]) {
+    let px = |x: usize, y: usize| -> [u8; 4] {
+        let i = (y * 256 + x) * 4;
+        [rgba[i], rgba[i + 1], rgba[i + 2], rgba[i + 3]]
+    };
+    let black = px(16, 16);
+    let white = px(128, 112);
+    let gray = px(128, 176);
+    assert_eq!(
+        black[3], 0,
+        "{label}: black region alpha must be 0, got {black:?}"
+    );
+    assert_eq!(
+        white,
+        [255, 0, 0, 255],
+        "{label}: white region must be opaque red, got {white:?}"
+    );
+    assert!(
+        gray[3].abs_diff(55) <= 3,
+        "{label}: mid-gray strip alpha expected ~55 (+/- 3), got {gray:?}"
+    );
+}
+
+fn decode_png_rgba(path: &Path) -> Vec<u8> {
+    let png_bytes = std::fs::read(path).expect("still png");
+    let mut reader = png::Decoder::new(std::io::Cursor::new(png_bytes))
+        .read_info()
+        .expect("png header");
+    let mut rgba = vec![0_u8; reader.output_buffer_size().expect("buf")];
+    let info = reader.next_frame(&mut rgba).expect("png pixels");
+    rgba.truncate(info.buffer_size());
+    rgba
+}
+
+#[test]
+fn process_plugin_matte_box_round_trips_full_range_through_luma_matte_cpu_and_gpu() {
+    use alpha2_media::{CancelToken, ColorRange, DecodeEvent, Decoder};
+    use alpha2_native::NativeDecoder;
+
+    let _gpu = gpu_test_lock();
+    let dir = scratch_directory("process-matte-box");
+    let plugin_root = dir.join("plugin");
+    let (manifest, sha256) =
+        plugin_dir_with_kind(&plugin_root, "matte-box", "processor", true, true);
+    let serve_args = format!("--plugins native --plugin-root {}", plugin_root.display());
+    let mut serving = ServeChild::start(
+        SERVE_CHILD,
+        &[
+            (
+                "ALPHA2_PLUGIN_CACHE",
+                dir.join("cache").to_str().expect("utf-8"),
+            ),
+            ("ALPHA2_TEST_SERVE_ARGS", &serve_args),
+        ],
+    );
+
+    let matte_mp4 = dir.join("matte.mp4");
+    let request = json!({
+        "protocolVersion": 2,
+        "requestId": "matte-1",
+        "operation": "processPlugin",
+        "project": project(),
+        "assets": { "v": corpus(VIDEO) },
+        "plugin": {
+            "manifest": manifest,
+            "sha256": sha256,
+            "allow_native": true
+        },
+        "input": {
+            "from": "source",
+            "source_id": "v",
+            "range": { "start": 0, "end": 12_000 },
+            "size": 128
+        },
+        "params": {},
+        "outputs": { "matte": matte_mp4 }
+    });
+    serving.write(&request.to_string());
+    let (response, progress) = answer_with_progress(&serving, "matte-1");
+    assert_eq!(response["ok"], true, "{response}");
+    assert!(
+        progress.iter().any(|event| event["phase"] == "process"),
+        "{progress:?}"
+    );
+    let entry = &response["result"]["outputs"]["matte"];
+    assert_eq!(entry["kind"], "video_matte");
+    assert_eq!(entry["codec"], "vp9");
+    assert_eq!(entry["width"], 256);
+    assert_eq!(entry["height"], 256);
+    let mp4_bytes = std::fs::read(&matte_mp4).expect("matte mp4");
+    assert_eq!(entry["bytes"], mp4_bytes.len() as u64);
+    assert_eq!(entry["sha256"], sha256_hex(&mp4_bytes));
+    assert_eq!(
+        response["result"]["madeBy"]["processor"],
+        "alpha2.test.matte_box"
+    );
+
+    let cancel = CancelToken::default();
+    let mut decoder = NativeDecoder::open(&matte_mp4).expect("open matte mp4");
+    let decoded_frame = loop {
+        match decoder.decode_next(&cancel).expect("decode matte") {
+            DecodeEvent::Video(frame) => break frame,
+            DecodeEvent::EndOfStream => panic!("matte mp4 had no video frames"),
+            DecodeEvent::Audio(_) | DecodeEvent::Retry => {}
+        }
+    };
+    assert_eq!(decoded_frame.color.expect("color").range, ColorRange::Full);
+    let y_plane = &decoded_frame.planes[0];
+    let stride = y_plane.stride as usize;
+    assert_eq!(y_plane.bytes[16 * stride + 16], 0);
+    assert_eq!(y_plane.bytes[112 * stride + 128], 255);
+    assert!(
+        y_plane.bytes[176 * stride + 128].abs_diff(128) <= 3,
+        "mid-gray luma decoded as {}",
+        y_plane.bytes[176 * stride + 128]
+    );
+
+    let comp_project = matte_comp_project_json();
+    let cpu_rgba = render_matte_comp_cpu(&comp_project, decoded_frame);
+    assert_matte_rgba_samples("cpu", &cpu_rgba);
+
+    let still_path = dir.join("still.png");
+    let still_req = json!({
+        "protocolVersion": 2,
+        "requestId": "matte-still",
+        "operation": "still",
+        "project": comp_project,
+        "assets": { "matte_src": matte_mp4 },
+        "alpha": true,
+        "stills": [{ "time": 0, "output": still_path }]
+    });
+    serving.write(&still_req.to_string());
+    let still_response = answer(&serving, "matte-still");
+    assert_eq!(still_response["ok"], true, "{still_response}");
+    assert_matte_rgba_samples("gpu", &decode_png_rgba(&still_path));
+
+    assert_eq!(serving.finish(), Some(0));
+}
+
+#[test]
+fn warm_workers_extract_and_process_plugin_run_repeatedly_with_on_and_off() {
+    let _gpu = gpu_test_lock();
+    let dir = scratch_directory("plugin-warm-workers-e2e");
+    let extract_root = dir.join("extract-plugin");
+    let (extract_manifest, extract_sha) = plugin_dir(&extract_root, "digest", false, true);
+    let process_root = dir.join("process-plugin");
+    let (process_manifest, process_sha) =
+        plugin_dir_with_kind(&process_root, "audio-gain", "processor", false, true);
+    let input_wav = dir.join("input.wav");
+    write_stereo_test_wav(&input_wav);
+
+    let audio_project = json!({
+        "schema_version": 1,
+        "id": "p",
+        "name": "P",
+        "settings": {
+            "width": 64,
+            "height": 64,
+            "frame_rate": { "num": 30, "den": 1 },
+            "sample_rate": 48_000
+        },
+        "sources": [{ "id": "a", "kind": "audio", "locator": "input.wav", "has_audio": true }],
+        "timeline": { "tracks": [] }
+    });
+
+    for mode in ["on", "off"] {
+        let serve_args = format!(
+            "--plugins native --plugin-root {} --plugin-warm-workers {mode}",
+            dir.display()
+        );
+        let cache = dir.join(format!("cache-{mode}"));
+        let mut serving = ServeChild::start(
+            SERVE_CHILD,
+            &[
+                ("ALPHA2_PLUGIN_CACHE", cache.to_str().expect("utf-8")),
+                ("ALPHA2_TEST_SERVE_ARGS", &serve_args),
+            ],
+        );
+
+        let mut extract_values = Vec::new();
+        for run in 0..2 {
+            let id = format!("extract-{mode}-{run}");
+            serving.write(&extract(
+                &id,
+                "alpha2.test.digest",
+                &extract_manifest,
+                &extract_sha,
+                &json!({ "allow_native": true }),
+                &json!({}),
+            ));
+            let response = answer(&serving, &id);
+            assert_eq!(response["ok"], true, "{mode} run {run}: {response}");
+            extract_values.push(response["result"]["dataSets"][0]["values"].clone());
+        }
+        assert_eq!(extract_values[0], extract_values[1]);
+
+        let mut output_shas = Vec::new();
+        for run in 0..2 {
+            let id = format!("process-{mode}-{run}");
+            let out_wav = dir.join(format!("out-{mode}-{run}.wav"));
+            let request = json!({
+                "protocolVersion": 2,
+                "requestId": id,
+                "operation": "processPlugin",
+                "project": audio_project,
+                "assets": { "a": input_wav },
+                "plugin": {
+                    "manifest": process_manifest,
+                    "sha256": process_sha,
+                    "allow_native": true
+                },
+                "input": {
+                    "from": "source",
+                    "source_id": "a",
+                    "range": { "start": 0, "end": 12_000 }
+                },
+                "params": { "gain": 0.25 },
+                "outputs": { "audio": out_wav }
+            });
+            serving.write(&request.to_string());
+            let (response, _) = answer_with_progress(&serving, &id);
+            assert_eq!(response["ok"], true, "{mode} process run {run}: {response}");
+            output_shas.push(response["result"]["outputs"]["audio"]["sha256"].clone());
+        }
+        assert_eq!(output_shas[0], output_shas[1]);
+        assert_eq!(serving.finish(), Some(0));
+    }
+}
+
+fn test_cpu_host() -> crate::host::Host {
+    crate::host::Host::new_cpu(
+        alpha2_render::CpuRenderer::new(1),
+        std::collections::HashSet::new(),
+        "test".to_owned(),
+    )
+}
+
+fn parse_extract_request(text: &str) -> crate::extract_request::ExtractHostRequest {
+    match crate::protocol::parse_request(text).expect("extract request") {
+        crate::protocol::Request::Extract(request) => *request,
+        _ => panic!("expected extract request"),
+    }
+}
+
+fn parse_process_request(text: &str) -> alpha2_host_protocol::requests::ProcessPluginHostRequest {
+    match crate::protocol::parse_request(text).expect("process request") {
+        crate::protocol::Request::ProcessPlugin(request) => *request,
+        _ => panic!("expected processPlugin request"),
+    }
+}
+
+fn leaked_native_options(warm_workers: bool) -> crate::extract_request::ExtractOptions {
+    use crate::plugin_policy::{PluginIsolation, PluginMode, PluginPolicy, Root};
+    let policy: &'static PluginPolicy = Box::leak(Box::new(PluginPolicy {
+        mode: PluginMode::Native,
+        root: Root::Any,
+        isolation: PluginIsolation::Process,
+        warm_workers,
+        ..PluginPolicy::DEFAULT
+    }));
+    crate::extract_request::ExtractOptions {
+        plugins: policy,
+        ..crate::extract_request::ExtractOptions::DEFAULT
+    }
+}
+
+#[test]
+fn warm_worker_pool_reuses_and_shuts_down_cleanly() {
+    use crate::serve_io::Responder;
+
+    let _gpu = gpu_test_lock();
+    let dir = scratch_directory("plugin-warm-worker-pool");
+    let digest_root = dir.join("digest");
+    let (digest_manifest, digest_sha) = plugin_dir(&digest_root, "digest", false, true);
+    let gain_root = dir.join("audio-gain");
+    let (gain_manifest, gain_sha) =
+        plugin_dir_with_kind(&gain_root, "audio-gain", "processor", false, true);
+    let input_wav = dir.join("input.wav");
+    write_stereo_test_wav(&input_wav);
+
+    let out = Responder::new(Box::new(std::io::sink()));
+    let warm_options = leaked_native_options(true);
+    let mut host = test_cpu_host();
+    assert_eq!(host.plugin_worker_pool().idle_count(), 0);
+
+    for run in 0..2 {
+        let req = parse_extract_request(&extract(
+            &format!("warm-{run}"),
+            "alpha2.test.digest",
+            &digest_manifest,
+            &digest_sha,
+            &json!({ "allow_native": true }),
+            &json!({}),
+        ));
+        let res = crate::extract_request::handle(&mut host, req, &out, warm_options);
+        assert!(res.is_ok(), "warm extract run {run}: {res:?}");
+        assert_eq!(host.plugin_worker_pool().idle_count(), 1);
+    }
+
+    let audio_project = json!({
+        "schema_version": 1,
+        "id": "p",
+        "name": "P",
+        "settings": {
+            "width": 64,
+            "height": 64,
+            "frame_rate": { "num": 30, "den": 1 },
+            "sample_rate": 48_000
+        },
+        "sources": [{ "id": "a", "kind": "audio", "locator": "input.wav", "has_audio": true }],
+        "timeline": { "tracks": [] }
+    });
+    for run in 0..2 {
+        let out_wav = dir.join(format!("pool-out-{run}.wav"));
+        let req = parse_process_request(
+            &json!({
+                "protocolVersion": 2,
+                "requestId": format!("proc-{run}"),
+                "operation": "processPlugin",
+                "project": audio_project,
+                "assets": { "a": input_wav },
+                "plugin": {
+                    "manifest": gain_manifest,
+                    "sha256": gain_sha,
+                    "allow_native": true
+                },
+                "input": {
+                    "from": "source",
+                    "source_id": "a",
+                    "range": { "start": 0, "end": 12_000 }
+                },
+                "params": { "gain": 0.5 },
+                "outputs": { "audio": out_wav }
+            })
+            .to_string(),
+        );
+        let res = crate::process_request::handle(&mut host, req, &out, warm_options);
+        assert!(res.is_ok(), "warm process run {run}: {res:?}");
+        assert_eq!(host.plugin_worker_pool().idle_count(), 2);
+    }
+
+    host.shutdown_plugin_workers();
+    assert_eq!(host.plugin_worker_pool().idle_count(), 0);
+}
+
+#[test]
+fn warm_worker_pool_discards_on_invalid_emit_and_when_disabled() {
+    use crate::serve_io::Responder;
+
+    let _gpu = gpu_test_lock();
+    let dir = scratch_directory("plugin-warm-worker-discard");
+    let digest_root = dir.join("digest");
+    let (digest_manifest, digest_sha) = plugin_dir(&digest_root, "digest", false, true);
+    let scripted_root = dir.join("scripted");
+    let (scripted_manifest, scripted_sha) = plugin_dir(&scripted_root, "scripted", false, true);
+    let out = Responder::new(Box::new(std::io::sink()));
+
+    let mut invalid_host = test_cpu_host();
+    let invalid_req = parse_extract_request(&extract(
+        "invalid-end",
+        "alpha2.test.scripted",
+        &scripted_manifest,
+        &scripted_sha,
+        &json!({ "allow_native": true }),
+        &json!({ "at_end": [{ "output": "levels", "time": 0, "values": [1e30, 0] }] }),
+    ));
+    let invalid_err = crate::extract_request::handle(
+        &mut invalid_host,
+        invalid_req,
+        &out,
+        leaked_native_options(true),
+    )
+    .expect_err("invalid emit at end");
+    assert_eq!(invalid_err.code, "INVALID_EMIT");
+    assert_eq!(invalid_host.plugin_worker_pool().idle_count(), 0);
+    invalid_host.shutdown_plugin_workers();
+
+    let mut cold_host = test_cpu_host();
+    let cold_req = parse_extract_request(&extract(
+        "cold",
+        "alpha2.test.digest",
+        &digest_manifest,
+        &digest_sha,
+        &json!({ "allow_native": true }),
+        &json!({}),
+    ));
+    assert!(
+        crate::extract_request::handle(
+            &mut cold_host,
+            cold_req,
+            &out,
+            leaked_native_options(false)
+        )
+        .is_ok()
+    );
+    assert_eq!(cold_host.plugin_worker_pool().idle_count(), 0);
+    cold_host.shutdown_plugin_workers();
+}
+
+#[cfg(unix)]
+fn process_alive(pid: &str) -> bool {
+    std::process::Command::new("kill")
+        .args(["-0", pid])
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
+#[cfg(windows)]
+fn process_alive(pid: &str) -> bool {
+    std::process::Command::new("tasklist")
+        .args(["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"])
+        .output()
+        .is_ok_and(|output| {
+            let text = String::from_utf8_lossy(&output.stdout);
+            text.contains(&format!(",\"{pid}\","))
+        })
+}
+
+fn process_gone_within(pid: &str, wait: Duration) -> bool {
+    let started = Instant::now();
+    while started.elapsed() < wait {
+        if !process_alive(pid) {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    false
+}
+
+#[test]
+fn warm_worker_with_blocking_destroy_delivers_result_and_host_keeps_serving() {
+    let _gpu = gpu_test_lock();
+    let dir = scratch_directory("plugin-warm-destroy-hang");
+    let (manifest, sha256) = plugin_dir(&dir, "scripted", false, true);
+    let report = dir.join("worker-report.txt");
+    let serve_args = format!(
+        "--plugins native --plugin-root {} --plugin-call-timeout 20000 --plugin-warm-workers on",
+        dir.display()
+    );
+    let mut serving = ServeChild::start(
+        SERVE_CHILD,
+        &[
+            ("ALPHA2_TEST_REQUEST_STALL_MS", "6000"),
+            ("ALPHA2_TEST_SERVE_ARGS", &serve_args),
+        ],
+    );
+
+    let started = Instant::now();
+    serving.write(&scripted_native(
+        "blocking-destroy",
+        &manifest,
+        &sha256,
+        &json!({
+            "report": report,
+            "sleep_at_destroy": true,
+            "at_end": [{ "output": "levels", "time": 0, "values": [3, 4] }],
+        }),
+    ));
+    let response = answer(&serving, "blocking-destroy");
+    let elapsed = started.elapsed();
+    assert_eq!(response["ok"], true, "{response}");
+    assert_eq!(response["hostState"], "ready", "{response}");
+    let levels = response["result"]["dataSets"]
+        .as_array()
+        .expect("dataSets")
+        .iter()
+        .find(|set| set["id"] == "levels")
+        .expect("levels dataSet");
+    assert_eq!(levels["values"], json!([3.0, 4.0]), "{response}");
+    assert!(
+        elapsed < Duration::from_secs(6),
+        "request took {elapsed:?}, past grace"
+    );
+
+    let worker_pid = std::fs::read_to_string(&report)
+        .expect("worker report")
+        .lines()
+        .next()
+        .expect("worker pid")
+        .trim()
+        .to_owned();
+    assert!(
+        process_gone_within(&worker_pid, Duration::from_secs(5)),
+        "worker {worker_pid} should exit after reset grace"
+    );
+
+    serving.write(&scripted_native(
+        "after-blocking-destroy",
+        &manifest,
+        &sha256,
+        &json!({ "at_end": [{ "output": "levels", "time": 0, "values": [5, 6] }] }),
+    ));
+    let follow_up = answer(&serving, "after-blocking-destroy");
+    assert_eq!(follow_up["ok"], true, "{follow_up}");
+    assert_eq!(follow_up["hostState"], "ready", "{follow_up}");
+    assert_eq!(serving.finish(), Some(0));
+}
+
+#[test]
+fn idle_pooled_worker_exits_when_host_retires_at_once() {
+    let _gpu = gpu_test_lock();
+    let dir = scratch_directory("plugin-warm-retire-exit");
+    let (manifest, sha256) = plugin_dir(&dir, "scripted", false, true);
+    let report = dir.join("worker-report.txt");
+    let serve_args = format!(
+        "--plugins native --plugin-root {} --plugin-warm-workers on",
+        dir.display()
+    );
+    let mut serving = ServeChild::start(
+        SERVE_CHILD,
+        &[
+            ("ALPHA2_TEST_REQUEST_STALL_MS", "1000"),
+            ("ALPHA2_TEST_REQUEST_STALL_AT", "encoder open"),
+            ("ALPHA2_TEST_TERMINATION_GRACE_MS", "1000"),
+            ("ALPHA2_TEST_SERVE_ARGS", &serve_args),
+        ],
+    );
+
+    serving.write(&scripted_native(
+        "warm-park",
+        &manifest,
+        &sha256,
+        &json!({
+            "report": report,
+            "at_end": [{ "output": "levels", "time": 0, "values": [1, 2] }],
+        }),
+    ));
+    let parked = answer(&serving, "warm-park");
+    assert_eq!(parked["ok"], true, "{parked}");
+    let worker_pid = std::fs::read_to_string(&report)
+        .expect("worker report")
+        .lines()
+        .next()
+        .expect("worker pid")
+        .trim()
+        .to_owned();
+    assert!(
+        process_alive(&worker_pid),
+        "pooled worker {worker_pid} should be alive while parked"
+    );
+
+    let tone_path = dir.join("tone.wav");
+    let samples = vec![0.0_f32; 48_000];
+    write_float_wav(&tone_path, 48_000, &samples);
+    let end = alpha2_time::TICKS_PER_SECOND;
+    let export_req = json!({
+        "protocolVersion": 2,
+        "operation": "export",
+        "requestId": "stall-export",
+        "project": image_and_tone_project(end, 48_000),
+        "assets": {
+            "image": Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../tests/corpus/cross_topology_parity.png"),
+            "tone": tone_path,
+        },
+        "startTicks": 0,
+        "endTicks": end,
+        "frameRate": { "num": 30, "den": 1 },
+        "videoCodec": "mpeg4-part2",
+        "output": dir.join("out.mp4"),
+    });
+    serving.write(&export_req.to_string());
+    let stalled = answer(&serving, "stall-export");
+    assert_eq!(stalled["error"]["code"], "ENCODE_STALLED", "{stalled}");
+    assert_eq!(stalled["hostState"], "draining", "{stalled}");
+    assert_eq!(serving.finish(), Some(1));
+
+    assert!(
+        process_gone_within(&worker_pid, Duration::from_secs(5)),
+        "pooled worker {worker_pid} survived immediate retire exit"
+    );
+}
+
+#[test]
+fn host_plugin_gpu_probe_is_skipped_when_disallowed_or_wasm_and_cached_on_native() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use alpha2_host_plugins::{AdapterClass, GpuBackend, GpuEnvironment, GpuPolicy, GpuProbe};
+
+    use crate::plugin_policy::{PluginIsolation, PluginMode, PluginPolicy, Root};
+    use crate::serve_io::Responder;
+
+    let _gpu = gpu_test_lock();
+    let dir = scratch_directory("plugin-lazy-gpu-probe");
+    let (manifest, sha256) = plugin_dir(&dir, "digest", true, true);
+    let out = Responder::new(Box::new(std::io::sink()));
+
+    let make_host = || {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&calls);
+        let probe = GpuProbe::lazy(move || {
+            counter.fetch_add(1, Ordering::SeqCst);
+            GpuEnvironment::from_parts(true, AdapterClass::Discrete, GpuBackend::Vulkan)
+        });
+        let host = crate::host::Host::new_cpu_with_gpu_probe(
+            alpha2_render::CpuRenderer::new(1),
+            std::collections::HashSet::new(),
+            "test".to_owned(),
+            probe,
+        );
+        (calls, host)
+    };
+    let options_for = |mode, gpu| {
+        let leaked: &'static PluginPolicy = Box::leak(Box::new(PluginPolicy {
+            mode,
+            root: Root::Any,
+            isolation: PluginIsolation::Process,
+            gpu,
+            warm_workers: false,
+            ..PluginPolicy::DEFAULT
+        }));
+        crate::extract_request::ExtractOptions {
+            plugins: leaked,
+            ..crate::extract_request::ExtractOptions::DEFAULT
+        }
+    };
+    let run_digest = |host: &mut crate::host::Host,
+                      id: &str,
+                      allow_native: bool,
+                      options: crate::extract_request::ExtractOptions| {
+        let req = parse_extract_request(&extract(
+            id,
+            "alpha2.test.digest",
+            &manifest,
+            &sha256,
+            &json!({ "allow_native": allow_native }),
+            &json!({}),
+        ));
+        crate::extract_request::handle(host, req, &out, options)
+    };
+
+    let (off_calls, mut off_host) = make_host();
+    let off_err = run_digest(
+        &mut off_host,
+        "off",
+        true,
+        options_for(PluginMode::Off, GpuPolicy::Auto),
+    )
+    .expect_err("off");
+    assert_eq!(off_err.code, "PLUGIN_REFUSED");
+    assert_eq!(off_calls.load(Ordering::SeqCst), 0);
+
+    let (gpu_off_calls, mut gpu_off_host) = make_host();
+    run_digest(
+        &mut gpu_off_host,
+        "gpu-off",
+        true,
+        options_for(PluginMode::Native, GpuPolicy::Off),
+    )
+    .expect("native run with gpu off");
+    assert_eq!(gpu_off_calls.load(Ordering::SeqCst), 0);
+
+    let (native_calls, mut native_host) = make_host();
+    let native_auto = options_for(PluginMode::Native, GpuPolicy::Auto);
+    run_digest(&mut native_host, "wasm-under-native", false, native_auto)
+        .expect("wasm run under native mode");
+    assert_eq!(native_calls.load(Ordering::SeqCst), 0);
+
+    run_digest(&mut native_host, "native-auto-1", true, native_auto)
+        .expect("first native run with auto");
+    assert_eq!(native_calls.load(Ordering::SeqCst), 1);
+
+    run_digest(&mut native_host, "native-auto-2", true, native_auto)
+        .expect("second native run with cached probe");
+    assert_eq!(native_calls.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn process_plugin_refuses_input_collision_and_honors_overwrite() {
+    use crate::serve_io::Responder;
+
+    let _gpu = gpu_test_lock();
+    let dir = scratch_directory("process-output-rules");
+    let gain_root = dir.join("audio-gain");
+    let (gain_manifest, gain_sha) =
+        plugin_dir_with_kind(&gain_root, "audio-gain", "processor", false, true);
+    let input_wav = dir.join("input.wav");
+    write_stereo_test_wav(&input_wav);
+    let original_input = std::fs::read(&input_wav).expect("input bytes");
+
+    let supplied_file = dir.join("supplied.bin");
+    std::fs::write(&supplied_file, b"supplied-sentinel").expect("supplied file");
+
+    let build_req = |output: &Path, overwrite: Option<bool>, supplied: Value| {
+        let mut req = json!({
+            "protocolVersion": 2,
+            "requestId": "proc-rules",
+            "operation": "processPlugin",
+            "project": audio_only_project_json(),
+            "assets": { "a": input_wav },
+            "plugin": {
+                "manifest": gain_manifest,
+                "sha256": gain_sha,
+                "allow_native": true,
+                "supplied": supplied
+            },
+            "input": { "from": "source", "source_id": "a", "range": { "start": 0, "end": 12_000 } },
+            "params": { "gain": 0.5 },
+            "outputs": { "audio": output }
+        });
+        if let Some(flag) = overwrite {
+            req["overwrite"] = json!(flag);
+        }
+        parse_process_request(&req.to_string())
+    };
+
+    let out = Responder::new(Box::new(std::io::sink()));
+    let options = leaked_native_options(false);
+    let mut host = test_cpu_host();
+
+    let asset_err = crate::process_request::handle(
+        &mut host,
+        build_req(&input_wav, Some(true), json!({})),
+        &out,
+        options,
+    )
+    .expect_err("output equal to asset must fail");
+    assert_eq!(asset_err.code, "INVALID_REQUEST", "{asset_err:?}");
+    assert_eq!(std::fs::read(&input_wav).expect("input"), original_input);
+
+    let supplied_err = crate::process_request::handle(
+        &mut host,
+        build_req(
+            &supplied_file,
+            Some(true),
+            json!({ "model": supplied_file }),
+        ),
+        &out,
+        options,
+    )
+    .expect_err("output equal to supplied file must fail");
+    assert_eq!(supplied_err.code, "INVALID_REQUEST", "{supplied_err:?}");
+    assert_eq!(
+        std::fs::read(&supplied_file).expect("supplied"),
+        b"supplied-sentinel"
+    );
+
+    let existing_out = dir.join("existing.wav");
+    std::fs::write(&existing_out, b"keep-me").expect("existing");
+    let no_overwrite = crate::process_request::handle(
+        &mut host,
+        build_req(&existing_out, None, json!({})),
+        &out,
+        options,
+    )
+    .expect_err("existing output without overwrite must fail");
+    assert_eq!(no_overwrite.code, "IO_ERROR", "{no_overwrite:?}");
+    assert!(
+        no_overwrite.message.contains("refusing to overwrite"),
+        "{no_overwrite:?}"
+    );
+    assert_eq!(std::fs::read(&existing_out).expect("existing"), b"keep-me");
+
+    let replaced = crate::process_request::handle(
+        &mut host,
+        build_req(&existing_out, Some(true), json!({})),
+        &out,
+        options,
+    )
+    .expect("overwrite true replaces existing output");
+    assert_eq!(replaced["outputs"]["audio"]["kind"], "audio");
+    let replaced_bytes = std::fs::read(&existing_out).expect("replaced");
+    assert_ne!(replaced_bytes, b"keep-me");
+    assert!(replaced_bytes.starts_with(b"RIFF"));
+
+    host.shutdown_plugin_workers();
+}
+
+#[test]
+fn process_plugin_fails_empty_audio_output_and_pads_leading_silence_from_range_start() {
+    use crate::serve_io::Responder;
+    use alpha2_media::{CancelToken, DecodeEvent, Decoder};
+    use alpha2_native::NativeAudioDecoder;
+
+    let _gpu = gpu_test_lock();
+    let dir = scratch_directory("process-empty-and-origin");
+    let gain_root = dir.join("audio-gain");
+    let (gain_manifest, gain_sha) =
+        plugin_dir_with_kind(&gain_root, "audio-gain", "processor", false, true);
+    let input_wav = dir.join("input.wav");
+    write_stereo_test_wav(&input_wav);
+
+    let audio_project = json!({
+        "schema_version": 1,
+        "id": "p",
+        "name": "P",
+        "settings": {
+            "width": 64,
+            "height": 64,
+            "frame_rate": { "num": 30, "den": 1 },
+            "sample_rate": 48_000
+        },
+        "sources": [{ "id": "a", "kind": "audio", "locator": "input.wav", "has_audio": true }],
+        "timeline": { "tracks": [] }
+    });
+
+    let out = Responder::new(Box::new(std::io::sink()));
+    let options = leaked_native_options(false);
+    let mut host = test_cpu_host();
+
+    let empty_out = dir.join("empty.wav");
+    let empty_req = parse_process_request(
+        &json!({
+            "protocolVersion": 2,
+            "requestId": "proc-empty-audio",
+            "operation": "processPlugin",
+            "project": audio_project,
+            "assets": { "a": input_wav },
+            "plugin": {
+                "manifest": gain_manifest,
+                "sha256": gain_sha,
+                "allow_native": true
+            },
+            "input": {
+                "from": "source",
+                "source_id": "a",
+                "range": { "start": 0, "end": 12_000 }
+            },
+            "params": { "gain": 0.5, "emit_nothing": true },
+            "outputs": { "audio": empty_out }
+        })
+        .to_string(),
+    );
+    let empty_err = crate::process_request::handle(&mut host, empty_req, &out, options)
+        .expect_err("empty audio output must fail");
+    assert_eq!(empty_err.code, "EXTRACTOR_FAILED", "{empty_err:?}");
+    assert!(!empty_out.exists(), "empty audio must write nothing");
+
+    let padded_out = dir.join("padded.wav");
+    let padded_req = parse_process_request(
+        &json!({
+            "protocolVersion": 2,
+            "requestId": "proc-padded-audio",
+            "operation": "processPlugin",
+            "project": audio_project,
+            "assets": { "a": input_wav },
+            "plugin": {
+                "manifest": gain_manifest,
+                "sha256": gain_sha,
+                "allow_native": true
+            },
+            "input": {
+                "from": "source",
+                "source_id": "a",
+                "range": { "start": 2_400, "end": 12_000 }
+            },
+            "params": { "gain": 0.5, "skip_leading_samples": 480 },
+            "outputs": { "audio": padded_out }
+        })
+        .to_string(),
+    );
+    let result = crate::process_request::handle(&mut host, padded_req, &out, options)
+        .expect("padded audio run");
+    assert_eq!(result["outputs"]["audio"]["frames"], json!(3840));
+
+    let cancel = CancelToken::default();
+    let mut decoder = NativeAudioDecoder::open(&padded_out, 48_000).expect("open padded wav");
+    let mut left = Vec::new();
+    loop {
+        match decoder.decode_next(&cancel).expect("decode") {
+            DecodeEvent::Audio(block) => left.extend_from_slice(&block.channels[0]),
+            DecodeEvent::EndOfStream => break,
+            DecodeEvent::Video(_) | DecodeEvent::Retry => {}
+        }
+    }
+    assert_eq!(left.len(), 3840);
+    assert!(left[..480].iter().all(|&s| s == 0.0));
+    assert!(left[480..].iter().any(|&s| s.abs() > 1e-4));
+
+    host.shutdown_plugin_workers();
+}
+
+struct CancelOnPassProgress {
+    request_id: String,
+    buffer: Vec<u8>,
+    seen_pass: usize,
+    cancel_after_passes: usize,
+}
+
+impl CancelOnPassProgress {
+    fn new(request_id: &str, cancel_after_passes: usize) -> Self {
+        Self {
+            request_id: request_id.to_owned(),
+            buffer: Vec::new(),
+            seen_pass: 0,
+            cancel_after_passes,
+        }
+    }
+}
+
+impl std::io::Write for CancelOnPassProgress {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.buffer.extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        let text = String::from_utf8_lossy(&self.buffer);
+        if text.contains("\"stage\":\"pass\"") {
+            self.seen_pass += 1;
+            if self.seen_pass >= self.cancel_after_passes {
+                crate::termination::terminations().cancel_request(&self.request_id);
+            }
+        }
+        self.buffer.clear();
+        Ok(())
+    }
+}
+
+fn has_partial_files(dir: &Path) -> bool {
+    std::fs::read_dir(dir)
+        .expect("read_dir")
+        .filter_map(Result::ok)
+        .any(|entry| {
+            entry
+                .file_name()
+                .to_str()
+                .is_some_and(|name| name.contains("a2partial"))
+        })
+}
+
+fn ffprobe_video_codec(path: &Path) -> Option<String> {
+    let output = std::process::Command::new("ffprobe")
+        .args([
+            "-v",
+            "error",
+            "-select_streams",
+            "v:0",
+            "-show_entries",
+            "stream=codec_name",
+            "-of",
+            "default=nw=1:nk=1",
+        ])
+        .arg(path)
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    Some(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+}
+
+fn audio_only_project_json() -> Value {
+    json!({
+        "schema_version": 1,
+        "id": "p",
+        "name": "P",
+        "settings": {
+            "width": 64,
+            "height": 64,
+            "frame_rate": { "num": 30, "den": 1 },
+            "sample_rate": 48_000
+        },
+        "sources": [{ "id": "a", "kind": "audio", "locator": "input.wav", "has_audio": true }],
+        "timeline": { "tracks": [] }
+    })
+}
+
+#[test]
+fn process_plugin_handle_round_trips_matte_and_audio_with_codec_and_model_made_by() {
+    use crate::serve_io::Responder;
+    use alpha2_media::{CancelToken, ColorRange, DecodeEvent, Decoder};
+    use alpha2_model::MadeByPlugin;
+    use alpha2_native::NativeDecoder;
+
+    let _gpu = gpu_test_lock();
+    let dir = scratch_directory("process-handle-ok");
+    let (matte_manifest, matte_sha) = plugin_dir_with_kind(
+        &dir.join("matte-box"),
+        "matte-box",
+        "processor",
+        false,
+        true,
+    );
+    let (gain_manifest, gain_sha) = plugin_dir_with_kind(
+        &dir.join("audio-gain"),
+        "audio-gain",
+        "processor",
+        false,
+        true,
+    );
+    let input_wav = dir.join("input.wav");
+    write_stereo_test_wav(&input_wav);
+
+    let options = leaked_native_options(false);
+    let mut host = test_cpu_host();
+    let sink_out = Responder::new(Box::new(std::io::sink()));
+
+    let matte_dir = dir.join("matte-ok");
+    std::fs::create_dir_all(&matte_dir).expect("matte-ok dir");
+    let matte_mp4 = matte_dir.join("matte.mp4");
+    let matte_req = parse_process_request(
+        &json!({
+            "protocolVersion": 2,
+            "requestId": "handle-matte-ok",
+            "operation": "processPlugin",
+            "project": project(),
+            "assets": { "v": corpus(VIDEO) },
+            "plugin": { "manifest": matte_manifest, "sha256": matte_sha, "allow_native": true },
+            "input": { "from": "source", "source_id": "v", "range": { "start": 0, "end": 12_000 }, "size": 128 },
+            "params": {},
+            "outputs": { "matte": matte_mp4 }
+        })
+        .to_string(),
+    );
+    let matte_answer = crate::process_request::handle(&mut host, matte_req, &sink_out, options)
+        .expect("matte-box handle ok");
+    let reported_codec = matte_answer["outputs"]["matte"]["codec"]
+        .as_str()
+        .expect("codec string");
+    assert!(matches!(reported_codec, "vp9" | "h264" | "av1"));
+    let parsed_plugin: MadeByPlugin =
+        serde_json::from_value(matte_answer["madeBy"]["plugin"].clone())
+            .expect("madeBy.plugin matches model MadeByPlugin");
+    assert_eq!(parsed_plugin.manifest_sha256, matte_sha);
+    assert_eq!(parsed_plugin.artifact_sha256.len(), 64);
+    if let Some(probed) = ffprobe_video_codec(&matte_mp4) {
+        assert_eq!(probed, reported_codec, "ffprobe codec must match reported");
+    }
+
+    let cancel = CancelToken::default();
+    let mut reader = NativeDecoder::open(&matte_mp4).expect("decode matte");
+    let frame = loop {
+        match reader.decode_next(&cancel).expect("frame") {
+            DecodeEvent::Video(frame) => break frame,
+            DecodeEvent::EndOfStream => panic!("no matte frames"),
+            DecodeEvent::Audio(_) | DecodeEvent::Retry => {}
+        }
+    };
+    assert_eq!(frame.color.expect("color").range, ColorRange::Full);
+    let y = &frame.planes[0];
+    assert_eq!(y.bytes[16 * y.stride as usize + 16], 0);
+    assert_eq!(y.bytes[112 * y.stride as usize + 128], 255);
+    assert!(!has_partial_files(&matte_dir));
+
+    let audio_dir = dir.join("audio-ok");
+    std::fs::create_dir_all(&audio_dir).expect("audio-ok dir");
+    let audio_wav = audio_dir.join("out.wav");
+    let audio_req = parse_process_request(
+        &json!({
+            "protocolVersion": 2,
+            "requestId": "handle-audio-ok",
+            "operation": "processPlugin",
+            "project": audio_only_project_json(),
+            "assets": { "a": input_wav },
+            "plugin": { "manifest": gain_manifest, "sha256": gain_sha, "allow_native": true },
+            "input": { "from": "source", "source_id": "a", "range": { "start": 0, "end": 12_000 } },
+            "params": { "gain": 0.25 },
+            "outputs": { "audio": audio_wav }
+        })
+        .to_string(),
+    );
+    let audio_answer = crate::process_request::handle(&mut host, audio_req, &sink_out, options)
+        .expect("audio-gain handle ok");
+    let audio_plugin: MadeByPlugin =
+        serde_json::from_value(audio_answer["madeBy"]["plugin"].clone())
+            .expect("audio madeBy.plugin matches model MadeByPlugin");
+    assert_eq!(audio_plugin.manifest_sha256, gain_sha);
+    let (left, right) = decode_stereo_wav_channels(&audio_wav);
+    assert_eq!(left.len(), 4800);
+    assert!((left[100] - 0.2).abs() < 1e-5);
+    assert!((right[100] + 0.1).abs() < 1e-5);
+    assert!(!has_partial_files(&audio_dir));
+
+    host.shutdown_plugin_workers();
+}
+
+fn assert_handle_cancelled(
+    host: &mut crate::host::Host,
+    req_id: &str,
+    request: alpha2_host_protocol::requests::ProcessPluginHostRequest,
+    options: crate::extract_request::ExtractOptions,
+) {
+    use crate::serve_io::Responder;
+
+    let guard = crate::termination::terminations().begin_request(req_id);
+    let cancel_out = Responder::new(Box::new(CancelOnPassProgress::new(req_id, 2)));
+    let err = crate::process_request::handle(host, request, &cancel_out, options)
+        .expect_err("cancelled request");
+    drop(guard);
+    assert_eq!(err.code, "CANCELLED", "{err:?}");
+}
+
+fn build_handle_matte_req(
+    id: &str,
+    manifest: &Path,
+    sha: &str,
+    end: i64,
+    params: &Value,
+    output: &Path,
+) -> alpha2_host_protocol::requests::ProcessPluginHostRequest {
+    parse_process_request(
+        &json!({
+            "protocolVersion": 2,
+            "requestId": id,
+            "operation": "processPlugin",
+            "project": project(),
+            "assets": { "v": corpus(VIDEO) },
+            "plugin": { "manifest": manifest, "sha256": sha, "allow_native": true },
+            "input": { "from": "source", "source_id": "v", "range": { "start": 0, "end": end }, "size": 128 },
+            "params": params,
+            "outputs": { "matte": output }
+        })
+        .to_string(),
+    )
+}
+
+fn build_handle_audio_req(
+    id: &str,
+    input_wav: &Path,
+    manifest: &Path,
+    sha: &str,
+    end: i64,
+    params: &Value,
+    output: &Path,
+) -> alpha2_host_protocol::requests::ProcessPluginHostRequest {
+    parse_process_request(
+        &json!({
+            "protocolVersion": 2,
+            "requestId": id,
+            "operation": "processPlugin",
+            "project": audio_only_project_json(),
+            "assets": { "a": input_wav },
+            "plugin": { "manifest": manifest, "sha256": sha, "allow_native": true },
+            "input": { "from": "source", "source_id": "a", "range": { "start": 0, "end": end } },
+            "params": params,
+            "outputs": { "audio": output }
+        })
+        .to_string(),
+    )
+}
+
+#[test]
+fn process_plugin_handle_cleans_up_on_plugin_failure_and_cancel() {
+    let output = std::process::Command::new(std::env::current_exe().expect("test binary"))
+        .args([
+            "--exact",
+            "tests::plugins::process_plugin_handle_cleans_up_on_plugin_failure_and_cancel_alone",
+            "--ignored",
+            "--test-threads=1",
+        ])
+        .stdin(std::process::Stdio::null())
+        .output()
+        .expect("child");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && stdout.contains("1 passed"),
+        "{stdout}{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+#[ignore = "run by process_plugin_handle_cleans_up_on_plugin_failure_and_cancel in a process of its own"]
+fn process_plugin_handle_cleans_up_on_plugin_failure_and_cancel_alone() {
+    use crate::serve_io::Responder;
+
+    let _gpu = gpu_test_lock();
+    let dir = scratch_directory("process-handle-fail-cancel");
+    let (matte_manifest, matte_sha) = plugin_dir_with_kind(
+        &dir.join("matte-box"),
+        "matte-box",
+        "processor",
+        false,
+        true,
+    );
+    let (gain_manifest, gain_sha) = plugin_dir_with_kind(
+        &dir.join("audio-gain"),
+        "audio-gain",
+        "processor",
+        false,
+        true,
+    );
+    let input_wav = dir.join("input.wav");
+    write_stereo_test_wav(&input_wav);
+
+    let options = leaked_native_options(false);
+    let mut host = test_cpu_host();
+    let sink_out = Responder::new(Box::new(std::io::sink()));
+
+    let fail_dir = dir.join("fail");
+    let cancel_dir = dir.join("cancel");
+    std::fs::create_dir_all(&fail_dir).expect("fail dir");
+    std::fs::create_dir_all(&cancel_dir).expect("cancel dir");
+
+    let fail_matte = fail_dir.join("matte.mp4");
+    let matte_err = crate::process_request::handle(
+        &mut host,
+        build_handle_matte_req(
+            "handle-matte-fail",
+            &matte_manifest,
+            &matte_sha,
+            12_000,
+            &json!({ "fail_at": 1 }),
+            &fail_matte,
+        ),
+        &sink_out,
+        options,
+    )
+    .expect_err("matte failure");
+    assert_eq!(matte_err.code, "EXTRACTOR_FAILED", "{matte_err:?}");
+
+    let fail_audio = fail_dir.join("audio.wav");
+    let audio_err = crate::process_request::handle(
+        &mut host,
+        build_handle_audio_req(
+            "handle-audio-fail",
+            &input_wav,
+            &gain_manifest,
+            &gain_sha,
+            12_000,
+            &json!({ "gain": 0.5, "fail_at": 1 }),
+            &fail_audio,
+        ),
+        &sink_out,
+        options,
+    )
+    .expect_err("audio failure");
+    assert_eq!(audio_err.code, "EXTRACTOR_FAILED", "{audio_err:?}");
+    assert!(!fail_matte.exists() && !fail_audio.exists() && !has_partial_files(&fail_dir));
+
+    let cancel_matte = cancel_dir.join("matte.mp4");
+    assert_handle_cancelled(
+        &mut host,
+        "handle-matte-cancel",
+        build_handle_matte_req(
+            "handle-matte-cancel",
+            &matte_manifest,
+            &matte_sha,
+            24_000,
+            &json!({}),
+            &cancel_matte,
+        ),
+        options,
+    );
+
+    let cancel_audio = cancel_dir.join("audio.wav");
+    assert_handle_cancelled(
+        &mut host,
+        "handle-audio-cancel",
+        build_handle_audio_req(
+            "handle-audio-cancel",
+            &input_wav,
+            &gain_manifest,
+            &gain_sha,
+            24_000,
+            &json!({ "gain": 0.5 }),
+            &cancel_audio,
+        ),
+        options,
+    );
+    assert!(!cancel_matte.exists() && !cancel_audio.exists() && !has_partial_files(&cancel_dir));
+
+    host.shutdown_plugin_workers();
 }

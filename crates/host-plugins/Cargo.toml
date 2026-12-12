@@ -1,0 +1,58 @@
+[package]
+name = "alpha2-host-plugins"
+version.workspace = true
+description = "Extractor plugin runtime for native alpha2 hosts: wasmtime sandbox, native platform loader, and worker process isolation."
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+keywords = ["video", "audio", "plugins", "wasmtime"]
+categories = ["multimedia::video", "multimedia::audio"]
+include = [
+  "/src/**",
+  "/build.rs",
+  "/README.md",
+  "/LICENSE.md",
+  "!/src/**/tests.rs",
+  "!/src/**/*_tests.rs",
+  "!/src/**/tests/**",
+]
+
+[features]
+default = []
+wire-fuzz = []
+linked-plugins = []
+linked-plugins-empty = []
+
+[dependencies]
+alpha2-engine.workspace = true
+alpha2-media.workspace = true
+alpha2-model.workspace = true
+alpha2-os.workspace = true
+alpha2-plugin-abi.workspace = true
+alpha2-time.workspace = true
+libloading = "0.8.9"
+serde.workspace = true
+serde_json.workspace = true
+sha2 = "0.11"
+wasmtime = { version = "50.0.4", default-features = false, features = ["cranelift", "pulley", "reexport-wasmparser", "runtime", "std"] }
+
+[dev-dependencies]
+alpha2-engine = { workspace = true, features = ["extract-fixtures"] }
+alpha2-test-support.workspace = true
+
+[target.'cfg(unix)'.dev-dependencies]
+libc = "0.2.189"
+
+[target.'cfg(windows)'.dev-dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_Threading"] }
+
+[lints.rust]
+unsafe_code = "deny"
+unsafe_op_in_unsafe_fn = "deny"
+missing_docs = "warn"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+undocumented_unsafe_blocks = "warn"

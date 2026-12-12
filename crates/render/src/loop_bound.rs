@@ -1,15 +1,4 @@
-//! Bounds the `for` loops in a runtime effect body.
-//!
-//! A fragment shader that never returns stalls the GPU until the driver resets it, losing the
-//! device for the process. `loop` and `while` are refused; `for` is kept but every loop spends
-//! one shared budget of [`MAX_LOOP_ITERATIONS`] per invocation and stops when it runs out.
-//!
-//! The budget is per invocation, not per loop, since a per-loop counter would multiply under
-//! nesting. It is the wrapper's `var<private>` [`BUDGET`], which bodies cannot name (`alpha2_`
-//! identifiers are reserved).
-//!
-//! A private variable is not uniform, so bounded loops are non-uniform control flow: take
-//! derivatives (`fwidth`, `textureSample`) before the loop.
+//! Rewrites runtime WGSL effect `for` loops to enforce a shared per-invocation iteration budget.
 
 use std::fmt::Write;
 

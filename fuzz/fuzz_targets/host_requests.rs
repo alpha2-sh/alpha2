@@ -2,7 +2,7 @@
 
 //! A request header through the host's parsers, as `serve` reads one.
 
-use alpha2_host_core::requests::{
+use alpha2_host_protocol::requests::{
     PROTOCOL_VERSION, Request, operation_from_header, parse_cancel, parse_request, parse_status,
     request_id_from_header,
 };
@@ -55,6 +55,12 @@ fuzz_target!(|bytes: &[u8]| {
                         .check()
                         .expect("an accepted extract passes its check again");
                     "extract"
+                }
+                Request::ProcessPlugin(process) => {
+                    process
+                        .check()
+                        .expect("an accepted processPlugin passes its check again");
+                    "processPlugin"
                 }
             };
             assert_eq!(operation.as_deref(), Some(name));

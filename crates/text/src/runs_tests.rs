@@ -1,6 +1,7 @@
 #![expect(
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,
+    clippy::cast_precision_loss,
     reason = "pixel indices from layout positions"
 )]
 
@@ -48,6 +49,7 @@ fn request(text: &str, size: f32) -> TextRasterRequest {
         font_family: None,
         letter_spacing: 0.0,
         font_weight: 400,
+        synthesize_bold: false,
         clamp: None,
         spans: Vec::new(),
         advance_headroom: 1.0,
@@ -63,12 +65,15 @@ fn span(request: &TextRasterRequest, bytes: Range<usize>) -> TextSpan {
         bytes,
         font_family: request.font_family.clone(),
         font_weight: request.font_weight,
+        synthesize_bold: false,
         font_style: FontStyle::Normal,
         font_size: request.font_size,
         letter_spacing: request.letter_spacing,
         fill: request.fill.clone(),
         strokes: request.strokes.clone(),
         background_color: None,
+        background: None,
+        caster: 0,
         underline: false,
         line_through: false,
     }
@@ -767,5 +772,324 @@ fn eight_strokes_stack_within_the_extent() {
             .expect("a span with eight bands")
             .ink,
         rasterizer.measure(&eight).expect("measures").ink
+    );
+}
+
+#[test]
+fn a_run_box_pads_its_run_and_moves_nothing() {
+    let mut rasterizer = rasterizer(&["Alpha2Fixture.ttf"]);
+    let base = TextRasterRequest {
+        max_width: 130.0,
+        ..request("aa bbb ccc", 30.0)
+    };
+    let look = TextBackground {
+        radius: 4.0,
+        border: Some(TextBoxBorder {
+            width: 2.0,
+            color: [255, 255, 0, 255],
+            dash: None,
+        }),
+        ..TextBackground::padded([0, 0, 255, 255], 6.0)
+    };
+    let boxed = with(
+        &base,
+        vec![TextSpan {
+            background: Some(look),
+            ..span(&base, 3..10)
+        }],
+    );
+    let plain = TextRasterRequest {
+        content_version: 10,
+        ..with(&base, vec![span(&base, 3..10)])
+    };
+    let (laid, unboxed) = (
+        rasterizer.layout(&boxed).expect("lays out"),
+        rasterizer.layout(&plain).expect("lays out"),
+    );
+    assert_eq!(laid.clusters, unboxed.clusters, "the box moves no cluster");
+    let (faces, shaping) = rasterizer.prepare(&boxed).expect("prepares");
+    let layout = TextRasterizer::lay_out(&faces, &shaping, &boxed).expect("lays out");
+    let paint = layout.paint(&faces, &shaping, boxed.align);
+    assert_eq!(paint.fragments.len(), 2, "one box per line fragment");
+    let drawn = rasterizer.rasterize(&boxed).expect("draws");
+    let unboxed = rasterizer.rasterize(&plain).expect("draws");
+    let texture = &drawn.descriptor;
+    assert_eq!(
+        (texture.layout_width, texture.layout_height),
+        (
+            unboxed.descriptor.layout_width,
+            unboxed.descriptor.layout_height
+        )
+    );
+    let pixel = |x: f32, y: f32| {
+        let at = ((texture.layout_y + y) as usize * texture.texture.width as usize
+            + (texture.layout_x + x) as usize)
+            * 4;
+        drawn.pixels.rgba8[at..at + 4].to_vec()
+    };
+    let [left, right, top, _] = paint.fragments[0].rect;
+    assert_eq!(
+        pixel(f32::midpoint(left, right), top - 4.0),
+        [0, 0, 255, 255],
+        "the padding is painted"
+    );
+    assert_eq!(
+        pixel(f32::midpoint(left, right), top - 5.5),
+        [255, 255, 0, 255],
+        "the border lies inside the padded edge"
+    );
+    assert_eq!(pixel(left - 8.0, top + 10.0), [0, 0, 0, 0]);
+    assert_eq!(drawn.casters.len(), 0);
+    let split = rasterizer
+        .rasterize(&TextRasterRequest {
+            split_background: true,
+            content_version: 20,
+            ..boxed.clone()
+        })
+        .expect("draws");
+    assert!(
+        split
+            .background
+            .as_ref()
+            .is_some_and(|plane| plane.chunks(4).any(|pixel| pixel == [0, 0, 255, 255])),
+        "a split background takes the run box"
+    );
+}
+
+#[test]
+fn caster_planes_hold_their_spans_glyphs_and_leave_the_pixels() {
+    let mut rasterizer = rasterizer(&["Alpha2Fixture.ttf"]);
+    let base = TextRasterRequest {
+        strokes: vec![TextStroke {
+            color: [0, 0, 0, 255],
+            width: 2.0,
+        }],
+        background: Some(TextBackground::padded([0, 0, 0, 128], 4.0)),
+        ..request("aa bbb ccc", 30.0)
+    };
+    let plain = with(&base, vec![span(&base, 3..6)]);
+    let cast = TextRasterRequest {
+        content_version: 30,
+        ..with(
+            &base,
+            vec![TextSpan {
+                caster: 2,
+                ..span(&base, 3..6)
+            }],
+        )
+    };
+    let expected = rasterizer.rasterize(&plain).expect("draws");
+    let drawn = rasterizer.rasterize(&cast).expect("draws");
+    assert_eq!(drawn.pixels.rgba8, expected.pixels.rgba8);
+    assert_eq!(
+        drawn.casters.len(),
+        3,
+        "a plane per caster up to the largest"
+    );
+    let texture = &drawn.descriptor;
+    let width = texture.texture.width as usize;
+    let info = rasterizer.layout(&cast).expect("lays out");
+    let spanned = info
+        .clusters
+        .iter()
+        .filter(|cluster| (3..6).contains(&cluster.bytes.start))
+        .fold((f32::MAX, f32::MIN), |(left, right), cluster| {
+            (left.min(cluster.x), right.max(cluster.x + cluster.advance))
+        });
+    let inked_columns = |plane: &[u8]| {
+        plane
+            .chunks(4)
+            .enumerate()
+            .filter(|(_, pixel)| pixel[3] > 0)
+            .map(|(index, _)| (index % width) as f32 - texture.layout_x)
+            .fold((f32::MAX, f32::MIN), |(low, high), x| {
+                (low.min(x), high.max(x))
+            })
+    };
+    let (low, high) = inked_columns(&drawn.casters[2]);
+    assert!(
+        low >= spanned.0 - 4.0 && high <= spanned.1 + 4.0,
+        "only the span's ink, strokes included: {low}..{high} in {spanned:?}"
+    );
+    assert!(drawn.casters[1].iter().all(|byte| *byte == 0));
+    let (low, high) = inked_columns(&drawn.casters[0]);
+    assert!(low < spanned.0 && high > spanned.1, "the rest of the text");
+    let boxes = drawn.casters[0]
+        .chunks(4)
+        .zip(drawn.casters[2].chunks(4))
+        .zip(drawn.pixels.rgba8.chunks(4))
+        .filter(|((first, last), _)| first[3] == 0 && last[3] == 0)
+        .all(|(_, pixel)| pixel[..3] == [0, 0, 0] && pixel[3] <= 128);
+    assert!(boxes, "the planes hold no boxes");
+    let refused = TextRasterRequest {
+        content_version: 31,
+        ..with(
+            &base,
+            vec![TextSpan {
+                caster: MAX_TEXT_CASTER + 1,
+                ..span(&base, 3..6)
+            }],
+        )
+    };
+    assert_eq!(
+        rasterizer.rasterize(&refused).map(|_| ()),
+        Err(TextRasterError::InvalidRequest)
+    );
+}
+
+fn bolded(request: &TextRasterRequest, weight: u16, synthesize_bold: bool) -> TextRasterRequest {
+    TextRasterRequest {
+        font_weight: weight,
+        synthesize_bold,
+        content_version: request.content_version
+            + u64::from(weight) * 2
+            + u64::from(synthesize_bold),
+        ..request.clone()
+    }
+}
+
+fn alpha_sum(result: &TextRasterResult) -> u64 {
+    result
+        .pixels
+        .rgba8
+        .chunks(4)
+        .map(|pixel| u64::from(pixel[3]))
+        .sum()
+}
+
+#[test]
+fn synthetic_bold_widens_a_light_faces_ink_and_keeps_its_layout() {
+    let mut rasterizer = rasterizer(&["Alpha2FixtureStyles.ttf"]);
+    let size = 96.0;
+    let text = TextRasterRequest {
+        font_family: Some(STYLES.into()),
+        ..request("HI TEL", size)
+    };
+    let regular = rasterizer
+        .rasterize(&bolded(&text, 400, true))
+        .expect("draws");
+    let unsynthesized = rasterizer
+        .rasterize(&bolded(&text, 700, false))
+        .expect("draws");
+    let synthesized = rasterizer
+        .rasterize(&bolded(&text, 700, true))
+        .expect("draws");
+    assert_eq!(unsynthesized.pixels.rgba8, regular.pixels.rgba8);
+    assert!(alpha_sum(&synthesized) > alpha_sum(&regular) * 11 / 10);
+    let plain = rasterizer
+        .layout(&bolded(&text, 700, false))
+        .expect("lays out");
+    let bold = rasterizer
+        .layout(&bolded(&text, 700, true))
+        .expect("lays out");
+    assert_eq!(bold, plain);
+    let inked = |synthesize| {
+        rasterizer
+            .layout_with_ink(&bolded(&text, 700, synthesize))
+            .expect("lays out")
+            .clusters[1]
+            .ink
+            .expect("inked")
+    };
+    let (thin, thick) = (inked(false), inked(true));
+    let reach = size * SYNTHETIC_BOLD_OFFSET;
+    for (edge, grown) in [thin, thick].map(|ink| ink[0]).iter().zip([0.0, -reach]) {
+        assert!((edge - thin[0] - grown).abs() < 1e-3, "{thin:?} {thick:?}");
+    }
+    assert!(
+        (thick[2] - thin[2] - reach).abs() < 1e-3,
+        "{thin:?} {thick:?}"
+    );
+    assert!(
+        (thick[3] - thin[3] - reach).abs() < 1e-3,
+        "{thin:?} {thick:?}"
+    );
+}
+
+#[test]
+fn synthetic_bold_waits_for_600_and_a_face_that_cannot_reach_it() {
+    let text = TextRasterRequest {
+        font_family: Some(STYLES.into()),
+        ..request("HI TEL", 64.0)
+    };
+    let mut light = rasterizer(&["Alpha2FixtureStyles.ttf"]);
+    let at = |rasterizer: &mut TextRasterizer, request: &TextRasterRequest, weight, synthesize| {
+        rasterizer
+            .rasterize(&bolded(request, weight, synthesize))
+            .expect("draws")
+            .pixels
+            .rgba8
+            .clone()
+    };
+    assert_eq!(
+        at(&mut light, &text, 599, true),
+        at(&mut light, &text, 599, false)
+    );
+    assert_ne!(
+        at(&mut light, &text, 600, true),
+        at(&mut light, &text, 600, false)
+    );
+    let mut paired = styles();
+    assert_eq!(
+        at(&mut paired, &text, 700, true),
+        at(&mut paired, &text, 700, false),
+        "a bold face is drawn as it is"
+    );
+    let mut variable = rasterizer(&["Alpha2FixtureVariable.ttf"]);
+    let stems = request("HI", 64.0);
+    assert_eq!(
+        at(&mut variable, &stems, 700, true),
+        at(&mut variable, &stems, 700, false),
+        "a wght axis reaching the weight draws it"
+    );
+}
+
+#[test]
+fn synthetic_bold_leaves_color_and_bitmap_glyphs_alone() {
+    for face in ["Alpha2FixtureEmojiBitmap.ttf", "Alpha2FixtureEmojiColr.ttf"] {
+        let mut rasterizer = rasterizer(&["Alpha2Fixture.ttf", face]);
+        let emoji = request("\u{2764}\u{fe0f}", 48.0);
+        let plain = rasterizer
+            .rasterize(&bolded(&emoji, 700, false))
+            .expect("draws");
+        let bold = rasterizer
+            .rasterize(&bolded(&emoji, 700, true))
+            .expect("draws");
+        assert!(alpha_sum(&plain) > 0, "{face}");
+        assert_eq!(bold.pixels.rgba8, plain.pixels.rgba8, "{face}");
+    }
+}
+
+#[test]
+fn a_span_synthesizes_bold_on_its_own() {
+    let rasterizer = rasterizer(&["Alpha2FixtureStyles.ttf"]);
+    let text = TextRasterRequest {
+        font_family: Some(STYLES.into()),
+        font_weight: 700,
+        ..request("HI HI", 64.0)
+    };
+    let spanned = with(
+        &text,
+        vec![TextSpan {
+            synthesize_bold: true,
+            ..span(&text, 3..5)
+        }],
+    );
+    let plain = rasterizer.layout_with_ink(&text).expect("lays out");
+    let mixed = rasterizer.layout_with_ink(&spanned).expect("lays out");
+    let width = |ink: Option<[f32; 4]>| ink.map_or(0.0, |ink| ink[2] - ink[0]);
+    assert_eq!(width(mixed.clusters[0].ink), width(plain.clusters[0].ink));
+    assert!(width(mixed.clusters[3].ink) > width(plain.clusters[3].ink));
+    assert_eq!(
+        mixed
+            .clusters
+            .iter()
+            .map(|cluster| cluster.x)
+            .collect::<Vec<_>>(),
+        plain
+            .clusters
+            .iter()
+            .map(|cluster| cluster.x)
+            .collect::<Vec<_>>()
     );
 }

@@ -21,7 +21,6 @@ fn main() {
         } else {
             pollster::block_on(GpuContext::request_product()).expect("GPU adapter")
         };
-        // Print the adapter first: a time means nothing without its GPU.
         let adapter = gpu.capabilities();
         println!(
             "adapter: {} on {} ({} {})",
@@ -50,7 +49,6 @@ fn main() {
     }
 }
 
-/// A high-performance device without optional features, like browser `WebGPU`.
 fn device_without_16_bit_norm() -> Result<GpuContext, alpha2_gpu::GpuError> {
     pollster::block_on(GpuContext::request_product_with(
         &alpha2_gpu::ProductRequest {
@@ -60,7 +58,6 @@ fn device_without_16_bit_norm() -> Result<GpuContext, alpha2_gpu::GpuError> {
     ))
 }
 
-/// Planes of `format` holding a moving ramp at the format's depth and alignment.
 #[allow(clippy::cast_possible_truncation)]
 fn planes(format: YuvFormat, (width, height): (u32, u32), frame: u32) -> [(Vec<u8>, u32); 3] {
     let bytes = format.bytes_per_sample();
@@ -103,7 +100,6 @@ fn plane_upload(
     (width, height): (u32, u32),
 ) {
     let size = RenderSize::new(width, height).expect("size");
-    // Two sets of planes, alternated, so no frame repeats the one before.
     let sources = [
         planes(format, (width, height), 0),
         planes(format, (width, height), 1),

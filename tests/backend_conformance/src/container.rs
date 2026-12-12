@@ -4,10 +4,10 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use alpha2_host_core::DecodePolicy;
-use alpha2_host_core::audio_stream::{AudioBackends, AudioStream};
-use alpha2_host_core::stills::{StillStream, still_format};
-use alpha2_host_core::video_stream::{StreamOptions, VideoBackends, VideoStream};
+use alpha2_host_media::DecodePolicy;
+use alpha2_host_media::audio_stream::{AudioBackends, AudioStream};
+use alpha2_host_media::stills::{StillStream, still_format};
+use alpha2_host_media::video_stream::{StreamOptions, VideoBackends, VideoStream};
 use alpha2_media::{DecodeError, Decoder};
 use alpha2_time::MediaTime;
 

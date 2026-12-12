@@ -41,7 +41,7 @@ rayon = "1.11.0"
 alpha2-test-support.workspace = true
 alpha2-os.workspace = true
 alpha2-model.workspace = true
-alpha2-gpu = { workspace = true, features = ["serial-acquisition"] }
+alpha2-gpu = { workspace = true, features = ["serial-acquisition", "validation-log"] }
 alpha2-golden-support.workspace = true
 png.workspace = true
 pollster.workspace = true

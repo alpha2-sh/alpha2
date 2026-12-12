@@ -39,6 +39,13 @@ export class Engine {
   /** What `supply` uploaded for the export frame not rendered yet. */
   #exportUploads = [];
 
+  /**
+   * @param {HTMLCanvasElement | OffscreenCanvas} canvas
+   * @param {any} sources
+   * @param {any} library
+   * @param {import("../types.js").RuntimeAssets} [runtimeAssets]
+   * @param {{ unreadableFrames?: string, videoConversion?: "engine" | "browser", opaqueEngineFrames?: "refuse" | "present-degraded", renderer?: "auto" | "gpu" | "cpu" }} [options]
+   */
   constructor(
     canvas,
     sources,

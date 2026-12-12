@@ -1,10 +1,5 @@
 #!/usr/bin/env node
-
-// Runs hardware-decoded GPU-resident exports and `alpha2 probe-hwdecode` behind the Khronos layer
-// with synchronization validation; fails on any hazard or unknown message.
-//
-// Needs a 1.4 layer (1.3.x crashes FFmpeg's video sessions) on VK_LAYER_PATH and LD_LIBRARY_PATH.
-// One log file per export, since the layer truncates the file it opens.
+// Usage: node scripts/test-vulkan-validation.mjs [--shard <i>/<n>]
 
 import { spawnSync } from "node:child_process";
 import {
@@ -18,7 +13,9 @@ import {
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
+import { parseShard, inShard } from "./lib/gpu-export/shard.mjs";
 import { readFrames, encodeFrame } from "./lib/host-frames.mjs";
+import { harnessTiming } from "./lib/test-report.mjs";
 import {
   checkValidationLog,
   DECODE_KNOWN,
@@ -72,19 +69,39 @@ const PROBES = [
   { name: "probe-hevc-main10", fixture: "hevc-main10-padded.mp4", frames: 8 },
 ];
 
+let itemStarted = performance.now();
+const options = parseArgs(process.argv.slice(2));
 const layer = findValidationLayer(process.env.VK_LAYER_PATH);
 if (layer.problem !== undefined) {
-  process.stdout.write(`FAIL ${layer.problem}\n`);
+  emit(`FAIL ${layer.problem}\n`);
   process.exit(1);
 }
+if (!options.skipBuild) {
+  for (const [given, args] of /** @type {[string | undefined, string[]][]} */ ([
+    [process.env.ALPHA2_HOST_BINARY, ["-p", "alpha2-host"]],
+    [
+      process.env.ALPHA2_NATIVE_BINARY,
+      ["-p", "alpha2-native", "--features", "hwdecode"],
+    ],
+  ])) {
+    if (given !== undefined) continue;
+    const build = spawnSync("cargo", ["build", "--release", ...args], {
+      stdio: ["ignore", "inherit", "inherit"],
+    });
+    if (build.status !== 0) {
+      emit(
+        `FAIL cargo build --release ${args.join(" ")} exited ${build.status ?? build.error ?? build.signal}\n`,
+      );
+      process.exit(1);
+    }
+  }
+}
 if (!existsSync(host)) {
-  process.stdout.write(
-    `FAIL no host at ${host}; run cargo build --release -p alpha2-host\n`,
-  );
+  emit(`FAIL no host at ${host}; run cargo build --release -p alpha2-host\n`);
   process.exit(1);
 }
 if (!existsSync(native)) {
-  process.stdout.write(
+  emit(
     `FAIL no alpha2 CLI at ${native}; run cargo build --release -p alpha2-native --features hwdecode\n`,
   );
   process.exit(1);
@@ -96,18 +113,51 @@ const logs =
 mkdirSync(logs, { recursive: true });
 let failures = 0;
 let adapter;
-try {
-  for (const testCase of CASES) {
+const items = [
+  ...CASES.map((testCase) => () => {
     const report = run(testCase);
-    if (report === null) failures += 1;
-    else adapter ??= report.adapter;
+    adapter ??= report?.adapter;
+    return report !== null;
+  }),
+  ...SERVES.map((testCase) => () => serve(testCase)),
+  ...PROBES.map((testCase) => () => probe(testCase, adapter)),
+];
+try {
+  for (const item of inShard(items, options.shard)) {
+    itemStarted = performance.now();
+    failures += item() ? 0 : 1;
   }
-  for (const testCase of SERVES) failures += serve(testCase) ? 0 : 1;
-  for (const testCase of PROBES) failures += probe(testCase, adapter) ? 0 : 1;
 } finally {
   rmSync(scratch, { recursive: true, force: true });
 }
 process.exit(failures === 0 ? 0 : 1);
+
+function parseArgs(argv) {
+  /** @type {{ shard: { index: number, count: number } | null, skipBuild: boolean }} */
+  const parsed = { shard: null, skipBuild: false };
+  try {
+    for (let index = 0; index < argv.length; index += 1) {
+      const flag = argv[index];
+      if (flag === "--shard") parsed.shard = parseShard(argv[(index += 1)]);
+      else if (flag === "--skip-build") parsed.skipBuild = true;
+      else throw new Error(`unknown argument ${flag}`);
+    }
+  } catch (error) {
+    emit(`FAIL ${error.message}\n`);
+    process.exit(1);
+  }
+  return parsed;
+}
+
+function emit(text) {
+  const at = text.indexOf("\n");
+  const suffix = harnessTiming(performance.now() - itemStarted);
+  process.stdout.write(
+    at < 0
+      ? `${text}${suffix}\n`
+      : `${text.slice(0, at)}${suffix}${text.slice(at)}`,
+  );
+}
 
 function layerEnvironment(log) {
   return {
@@ -150,30 +200,30 @@ function probe({ name, fixture, frames }, adapter) {
     /** @type {NodeJS.ErrnoException | undefined} */ (result.error)?.code ===
     "ETIMEDOUT"
   ) {
-    process.stdout.write(
+    emit(
       `FAIL ${name}: the probe did not finish within ${TIMEOUT_MS / 1000} s and was killed\n`,
     );
     return false;
   }
   if (result.status !== 0) {
-    process.stdout.write(
+    emit(
       `FAIL ${name}: probe-hwdecode exited ${result.status ?? result.signal}\n${result.stderr.slice(-2000)}\n`,
     );
     return false;
   }
   const submissions = /interop_submissions: (\d+)/.exec(result.stdout)?.[1];
   if (!(Number(submissions) > 0)) {
-    process.stdout.write(
+    emit(
       `FAIL ${name}: the probe submitted nothing\n${result.stdout.slice(-2000)}\n`,
     );
     return false;
   }
   const { problems, summary } = judge(log, DECODE_KNOWN);
   if (problems.length !== 0) {
-    process.stdout.write(`FAIL ${name}: ${problems.join("; ")} (log ${log})\n`);
+    emit(`FAIL ${name}: ${problems.join("; ")} (log ${log})\n`);
     return false;
   }
-  process.stdout.write(
+  emit(
     `ok ${name} (${submissions} submissions on ${adapter ?? "the host's adapter"}; known: ${summary})\n`,
   );
   return true;
@@ -229,13 +279,13 @@ function serve({ name, fixture, exports }) {
     /** @type {NodeJS.ErrnoException | undefined} */ (result.error)?.code ===
     "ETIMEDOUT"
   ) {
-    process.stdout.write(
+    emit(
       `FAIL ${name}: serve did not finish within ${(TIMEOUT_MS * exports) / 1000} s and was killed\n${stderr.slice(-2000)}\n`,
     );
     return false;
   }
   if (result.status !== 0) {
-    process.stdout.write(
+    emit(
       `FAIL ${name}: serve exited ${result.status ?? result.signal}\n${stderr.slice(-2000)}\n`,
     );
     return false;
@@ -248,19 +298,17 @@ function serve({ name, fixture, exports }) {
       answer.ok === true && answer.result?.videoPipeline === "gpu-resident",
   );
   if (answers.length !== exports || resident.length !== exports) {
-    process.stdout.write(
+    emit(
       `FAIL ${name}: ${resident.length} of ${exports} exports took the GPU-resident path (${answers.length} answers)\n${JSON.stringify(answers).slice(-2000)}\n`,
     );
     return false;
   }
   const { problems, summary } = judge(log, KNOWN);
   if (problems.length !== 0) {
-    process.stdout.write(`FAIL ${name}: ${problems.join("; ")} (log ${log})\n`);
+    emit(`FAIL ${name}: ${problems.join("; ")} (log ${log})\n`);
     return false;
   }
-  process.stdout.write(
-    `ok ${name} (${exports} exports in one process; known: ${summary})\n`,
-  );
+  emit(`ok ${name} (${exports} exports in one process; known: ${summary})\n`);
   return true;
 }
 
@@ -309,13 +357,13 @@ function run({
     /** @type {NodeJS.ErrnoException | undefined} */ (result.error)?.code ===
     "ETIMEDOUT"
   ) {
-    process.stdout.write(
+    emit(
       `FAIL ${name}: the export did not finish within ${TIMEOUT_MS / 1000} s and was killed\n${(result.stderr ?? "").slice(-2000)}\n`,
     );
     return null;
   }
   if (result.status !== 0) {
-    process.stdout.write(
+    emit(
       `FAIL ${name}: export exited ${result.status ?? result.signal}\n${result.stderr.slice(-2000)}\n`,
     );
     return null;
@@ -323,23 +371,23 @@ function run({
   const line = result.stdout.split("\n").find((text) => text.startsWith("{"));
   const report = JSON.parse(line ?? "{}").result ?? {};
   if (report.videoPipeline !== "gpu-resident") {
-    process.stdout.write(
+    emit(
       `FAIL ${name}: the export took ${report.videoPipeline}, not the GPU-resident path\n`,
     );
     return null;
   }
   if (report.videoTranscode !== transcode) {
-    process.stdout.write(
+    emit(
       `FAIL ${name}: videoTranscode is ${report.videoTranscode}, not ${transcode} (${report.yuvTranscodeIneligible})\n`,
     );
     return null;
   }
   const { problems, summary } = judge(log, KNOWN);
   if (problems.length !== 0) {
-    process.stdout.write(`FAIL ${name}: ${problems.join("; ")} (log ${log})\n`);
+    emit(`FAIL ${name}: ${problems.join("; ")} (log ${log})\n`);
     return null;
   }
-  process.stdout.write(
+  emit(
     `ok ${name} (${report.performance?.hardwareDecodedFrames ?? 0} hardware frames; known: ${summary})\n`,
   );
   return report;

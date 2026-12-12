@@ -94,6 +94,7 @@ impl std::error::Error for EngineError {
         match self {
             Self::Evaluate(error) => Some(error),
             Self::Render(error) => Some(error),
+            Self::Text(error) => Some(error),
             _ => None,
         }
     }

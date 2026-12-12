@@ -374,4 +374,21 @@ mod tests {
         names.dedup();
         assert_eq!(names.len(), ErrorCode::ALL.len());
     }
+
+    #[test]
+    fn text_error_source_chain_exposes_gpu_error_and_fault() {
+        let oom = EngineError::Text(TextError::Render(RenderError::Gpu {
+            kind: alpha2_gpu::GpuErrorKind::OutOfMemory,
+        }));
+        assert_eq!(
+            gpu_error_of(&oom),
+            Some(alpha2_gpu::GpuErrorKind::OutOfMemory)
+        );
+        let lost = EngineError::Text(TextError::Render(RenderError::ExternalTextureSync(Some(
+            GpuFault::DeviceLost,
+        ))));
+        assert_eq!(gpu_fault_of(&lost), Some(GpuFault::DeviceLost));
+        let raster = EngineError::Text(TextError::Raster(TextRasterError::NoFonts));
+        assert!(raster.source().and_then(Error::source).is_some());
+    }
 }

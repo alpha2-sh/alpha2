@@ -8,16 +8,16 @@
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-use alpha2_host_core::encode::{
+use alpha2_host_media::encode::{
     AudioEncodeBackend, AudioEncodeConfig, AudioEncoders, EncodePoll, EncodedPacket, PlaneBuffer,
     VideoEncodeBackend, VideoEncodeConfig, VideoEncoders,
 };
-use alpha2_host_core::export_policy::{AvcProfile, avc_level};
-use alpha2_host_core::parameter_sets::{
+use alpha2_host_media::export_policy::{AvcProfile, avc_level};
+use alpha2_host_media::parameter_sets::{
     avc_decoder_config, hevc_decoder_config, length_prefixed_units,
 };
-use alpha2_host_core::rate_control::AppliedRateControl;
-use alpha2_host_core::video_stream::{BackendError, Submit};
+use alpha2_host_media::rate_control::AppliedRateControl;
+use alpha2_host_media::video_stream::{BackendError, Submit};
 use alpha2_media::{
     AudioCodec, BitDepth, BitrateMode, Chroma, ColorMatrix, ColorPrimaries, ColorRange,
     EncodeError, EncoderRefusal, OpenFailureKind, PixelLayout, PlaneLayout, TransferFunction,

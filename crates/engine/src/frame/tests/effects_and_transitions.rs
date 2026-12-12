@@ -85,7 +85,7 @@ fn keyframed_effect_parameters_render_at_the_frame_time_and_clamp_only_overshoot
             max: Some(1.0),
             step: None,
             unit: ParamUnit::Normalized,
-            enum_values: Vec::new(),
+            enum_values: Vec::new(), description: None,
         }],
         ..runtime_tint_effect(
             "fn effect(_uv: vec2f, src: vec4f) -> vec4f { return vec4f(src.rgb * params.gain, src.a); }",
@@ -217,7 +217,7 @@ fn evaluated_frame_executes_active_transition_nodes() {
             resources: Vec::new(),
         wgsl_body: "fn transition(uv: vec2f) -> vec4f { return mix(from_color(uv), to_color(uv), progress()); }".into(),
         tier_min: CapabilityTier::TierB,
-        license: Some("MIT".into()),
+        license: Some("MIT".into()), description: None,
     }))
     .expect("transition compiles");
     let source = SourceId::new("source").expect("valid ID");

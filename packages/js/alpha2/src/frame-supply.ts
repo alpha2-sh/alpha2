@@ -362,6 +362,7 @@ export interface PlaybackResult {
  * methods are probed per call; a source that needs a missing one makes `supply` reject.
  */
 export interface FrameSupplyEngine {
+  readonly renderer?: string;
   readonly deviceLost: boolean;
   readonly supportsExternalVideoFrame: boolean;
   frameNeeds(timeTicks: bigint): string;
@@ -584,6 +585,7 @@ export class FrameSupply {
       );
     this.#presentsDegraded =
       opaqueEngineFrames === "present-degraded" &&
+      engine.renderer !== "cpu" &&
       typeof engine.uploadDegradedVideoFrame === "function";
     this.#retainer = new FrameGenerationRetainer(
       (generation) => this.#engine.releaseFrameGeneration(generation),
@@ -625,14 +627,11 @@ export class FrameSupply {
   }
 
   /**
-   * Uploads every source the engine needs at one timestamp.
-   *
-   * Resolves with upload receipts for the caller to pass to {@link FrameSupply.retire} after
-   * rendering, or `null` when `isCurrent` turned false mid-decode (decoded frames are closed).
-   *
-   * Rejects with a fatal `GPU_DEVICE_LOST` error when the device is lost, and with an `Error` when
-   * a source is unavailable, decodes to nothing or the wrong kind of frame, or an upload fails.
-   * Earlier uploads are then retired and remaining frames closed.
+   * Decode and upload every source frame needed at `timeTicks`.
+   * - Resolves with upload receipts for {@link FrameSupply.retire}, or `null` if `isCurrent`
+   *   became false mid-decode.
+   * - Rejects with fatal `GPU_DEVICE_LOST` on device loss, or `Error` on decode/upload failure
+   *   (retiring earlier uploads and closing remaining frames).
    */
   async supply(
     timeTicks: bigint,

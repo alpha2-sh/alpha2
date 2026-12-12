@@ -77,7 +77,7 @@ impl EncodeStageTimings {
     }
 }
 
-pub(crate) use alpha2_host_core::encode_watch::beat_encode_call;
+pub(crate) use alpha2_host_media::encode_watch::beat_encode_call;
 
 /// Runs `body`, an encoder or muxer call, adding its time to `total` and beating the watch.
 pub(crate) fn timed<T>(total: &mut Duration, body: impl FnOnce() -> T) -> T {
@@ -1099,6 +1099,50 @@ impl NativeWavEncodeSink {
         self.published = Some(report);
         self.complete = true;
         Ok(report)
+    }
+
+    /// Seals and hashes the partial WAV file without publishing it.
+    ///
+    /// # Errors
+    /// Returns an error on cancellation, seal failure, or hashing failure.
+    pub fn seal_report(
+        &mut self,
+        cancel: &CancelToken,
+    ) -> Result<crate::SealedFileReport, EncodeError> {
+        if cancel.is_cancelled() {
+            let _ = self.abort_audio();
+            return Err(EncodeError::Cancelled);
+        }
+        self.seal()?;
+        let (bytes, sha256) = crate::matte_encode::hash_file_sha256(self.partial.write_path())
+            .map_err(|error| self.partial.explain(error))?;
+        if cancel.is_cancelled() {
+            let _ = self.abort_audio();
+            return Err(EncodeError::Cancelled);
+        }
+        Ok(crate::SealedFileReport {
+            bytes,
+            sha256,
+            frames: self.frames_written,
+        })
+    }
+
+    /// Seals, hashes, and atomically publishes the WAV file, reporting its byte length and SHA-256.
+    ///
+    /// # Errors
+    /// Returns an error on cancellation, seal failure, hashing failure, or publish failure.
+    pub fn finish_report(
+        &mut self,
+        cancel: &CancelToken,
+    ) -> Result<crate::EncodedFileReport, EncodeError> {
+        let sealed = self.seal_report(cancel)?;
+        let publish = self.publish(cancel)?;
+        Ok(crate::EncodedFileReport {
+            bytes: sealed.bytes,
+            sha256: sealed.sha256,
+            frames: sealed.frames,
+            publish,
+        })
     }
 
     pub(crate) fn commit(&mut self, cancel: &CancelToken) -> Result<(), EncodeError> {

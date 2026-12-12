@@ -1,15 +1,7 @@
-//! `alpha2.scenes`: the cuts between shots, as instants, and the stretches of black in a video.
+//! `alpha2.scenes`: shot-cut and black-stretch video extractor plugin.
 //!
-//! A frame's picture is a 4x4 grid of luma histograms; the distance between two frames is the mean
-//! over the cells of the earth mover's distance between their histograms, in luma from 0 to 1, so
-//! it never exceeds the mean change of a pixel and a fade or a dissolve moves it a little a frame.
-//! A frame starts a new shot when its distance to the frame before is above `max(0.03, 3 x the
-//! median of the 15 distances before it)` times `(3 - 2 sensitivity) / (1 + 2 sensitivity)`, at
-//! least twice every other distance within 3 frames on either side, and at least `min_scene_ms`
-//! from every cut found before it in any pass; its `score` is `1 - threshold / distance`. Frames
-//! with a mean luma under `black_level` are black; runs of at least `min_black_ms` are stretches,
-//! scored by the mean of `1 - mean luma / black_level`. A param the descriptor does not declare or
-//! bound fails `begin`.
+//! Detects cuts using 4x4 luma histogram earth mover's distance and black runs below `black_level`.
+//! Params: `sensitivity`, `min_scene_ms`, `black_level`, `min_black_ms`.
 
 use std::collections::{BTreeSet, VecDeque};
 

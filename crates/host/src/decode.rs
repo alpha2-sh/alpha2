@@ -6,17 +6,18 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use crate::WORKER_RETRY_INTERVAL;
 use crate::encode::PipelineFailure;
+use crate::error::HostPipelineError;
 #[cfg(test)]
 pub use crate::heartbeat::InjectedStall;
 use crate::heartbeat::{CommandProgress, STALL_POLL, WorkerHeartbeat};
 use crate::metrics::ExportMetrics;
-use crate::{WORKER_RETRY_INTERVAL, error_message};
 use alpha2_engine::{EngineProject, ExportFrameNeeds, Exporter};
 use alpha2_eval::FrameNeed;
 #[cfg(test)]
-pub use alpha2_host_core::cursor::{BackwardRun, MAX_SEQUENTIAL_DECODE_GAP};
-pub use alpha2_host_core::cursor::{
+pub use alpha2_host_pipeline::cursor::{BackwardRun, MAX_SEQUENTIAL_DECODE_GAP};
+pub use alpha2_host_pipeline::cursor::{
     CursorReads, DecodeCursorKey, backward_run, cursor_time, decode_cursor_key, decodes_on,
 };
 use alpha2_media::{CancelToken, DecodeError, DecodeRequest, DecodeRequestKind, SourceId};
@@ -181,7 +182,7 @@ enum DecodeVideoFailure {
         reason: HardwareDecodeFallback,
         message: String,
     },
-    Fatal(String),
+    Fatal(HostPipelineError),
 }
 
 impl DecodeVideoFailure {
@@ -194,13 +195,14 @@ impl DecodeVideoFailure {
                 message: error.to_string(),
             }
         } else {
-            Self::Fatal(crate::error_message(error.clone()))
+            Self::Fatal(HostPipelineError::from_error(error.clone()))
         }
     }
 
-    fn into_message(self) -> String {
+    fn into_error(self) -> HostPipelineError {
         match self {
-            Self::Hardware { message, .. } | Self::Fatal(message) => message,
+            Self::Hardware { message, .. } => HostPipelineError::new(message),
+            Self::Fatal(error) => error,
         }
     }
 }
@@ -228,7 +230,7 @@ pub enum DecodeCommand {
 
 pub enum DecodeWorkerStatus {
     Finished,
-    Failed(String),
+    Failed(HostPipelineError),
 }
 
 #[derive(Default)]
@@ -254,7 +256,7 @@ impl DecodeBudget {
     ///
     /// # Errors
     /// A cancelled export.
-    pub fn reserve(&self, bytes: u64, cancel: &CancelToken) -> Result<(), String> {
+    pub fn reserve(&self, bytes: u64, cancel: &CancelToken) -> Result<(), HostPipelineError> {
         let limit = self.limit.holding(bytes);
         let mut state = self
             .state
@@ -264,7 +266,7 @@ impl DecodeBudget {
         // between the check and the wait cannot be missed.
         while state.bytes > 0 && state.bytes.saturating_add(bytes) > limit {
             if cancel.is_cancelled() {
-                return Err("decode worker was cancelled".to_owned());
+                return Err(HostPipelineError::new("decode worker was cancelled"));
             }
             state = self
                 .available
@@ -374,7 +376,7 @@ pub struct DecodeWorker {
 
 #[derive(Clone)]
 pub struct DecodeWorkerConfig {
-    pub providers: Arc<alpha2_host_core::providers::ProviderMedia>,
+    pub providers: Arc<alpha2_host_pipeline::providers::ProviderMedia>,
     pub decoding: Arc<crate::recovery::ExportDecoding>,
     pub depth: usize,
     pub byte_budget: crate::memory::ByteBudget,
@@ -411,11 +413,11 @@ impl DecodeWorker {
     /// A source without an uploaded asset, or an OS refusal of the pool thread.
     pub fn spawn(
         project: &Project,
-        assets: &HashMap<String, alpha2_host_core::remote::SourceLocation>,
+        assets: &HashMap<String, alpha2_host_media::remote::SourceLocation>,
         config: &DecodeWorkerConfig,
         cancel: CancelToken,
         failure: PipelineFailure,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, HostPipelineError> {
         let concurrency = config.concurrency.max(1);
         debug_assert!(config.decoder_shards <= concurrency);
         let decoder_shards = config.decoder_shards.clamp(1, concurrency);
@@ -479,10 +481,8 @@ impl DecodeWorker {
             available: Condvar::new(),
         });
         let waits = Arc::new(DecodePoolWaits::default());
-        let worker_budget = Arc::clone(&budget);
-        let worker_waits = Arc::clone(&waits);
-        let worker_cancel = cancel.clone();
-        let worker_failure = failure.clone();
+        let (worker_budget, worker_waits) = (Arc::clone(&budget), Arc::clone(&waits));
+        let (worker_cancel, worker_failure) = (cancel.clone(), failure.clone());
         let join = thread::Builder::new()
             .name("alpha2-decode".to_owned())
             .spawn(move || {
@@ -500,7 +500,9 @@ impl DecodeWorker {
                     },
                 );
             })
-            .map_err(|error| format!("failed to start native decode worker: {error}"))?;
+            .map_err(|error| {
+                HostPipelineError::new(format!("failed to start native decode worker: {error}"))
+            })?;
         Ok(Self {
             commands: Some(command_sender),
             frames: Some(frame_receiver),
@@ -520,11 +522,11 @@ impl DecodeWorker {
     /// Returns whether it had to wait. Like the encode worker's send, the wait ends on the take
     /// rather than a polling interval, and checks for a stuck pool as it goes. Cancellation and
     /// failure arrive as a channel disconnect, since the pool drops its receiver on every exit.
-    pub fn send(&self, job: DecodeJob) -> Result<bool, String> {
+    pub fn send(&self, job: DecodeJob) -> Result<bool, HostPipelineError> {
         let sender = self
             .commands
             .as_ref()
-            .ok_or_else(|| "decode worker is closed".to_owned())?;
+            .ok_or_else(|| HostPipelineError::new("decode worker is closed"))?;
         self.hand_over(sender, DecodeCommand::Frame(job), "a frame")
     }
 
@@ -534,12 +536,12 @@ impl DecodeWorker {
         sender: &SyncSender<DecodeCommand>,
         command: DecodeCommand,
         what: &str,
-    ) -> Result<bool, String> {
+    ) -> Result<bool, HostPipelineError> {
         self.check_status()?;
         if self.cancel.is_cancelled() {
             return Err(self
                 .failure
-                .cause_or("decode worker was cancelled".to_owned()));
+                .cause_or(HostPipelineError::new("decode worker was cancelled")));
         }
         let mut pending = command;
         let mut waited = false;
@@ -551,7 +553,9 @@ impl DecodeWorker {
                 Err(TrySendError::Full(command)) => pending = command,
                 Err(TrySendError::Disconnected(_)) => {
                     self.check_status()?;
-                    return Err(format!("decode worker stopped before accepting {what}"));
+                    return Err(HostPipelineError::new(format!(
+                        "decode worker stopped before accepting {what}"
+                    )));
                 }
             }
             waited = true;
@@ -561,40 +565,47 @@ impl DecodeWorker {
             if self.cancel.is_cancelled() {
                 return Err(self
                     .failure
-                    .cause_or("decode worker was cancelled".to_owned()));
+                    .cause_or(HostPipelineError::new("decode worker was cancelled")));
             }
         }
     }
 
-    pub fn try_result(&self) -> Result<Option<DecodedFrameSet>, String> {
+    pub fn try_result(&self) -> Result<Option<DecodedFrameSet>, HostPipelineError> {
         self.check_status()?;
         let frames = self
             .frames
             .as_ref()
-            .ok_or_else(|| "decode worker is closed".to_owned())?;
+            .ok_or_else(|| HostPipelineError::new("decode worker is closed"))?;
         match frames.try_recv() {
             Ok(frame) => Ok(Some(frame)),
             Err(TryRecvError::Empty) => self.check_stall().map(|()| None),
             Err(TryRecvError::Disconnected) => {
                 self.check_status()?;
-                Err("decode worker stopped without a frame".to_owned())
+                Err(HostPipelineError::new(
+                    "decode worker stopped without a frame",
+                ))
             }
         }
     }
 
-    pub fn result_timeout(&self, timeout: Duration) -> Result<Option<DecodedFrameSet>, String> {
+    pub fn result_timeout(
+        &self,
+        timeout: Duration,
+    ) -> Result<Option<DecodedFrameSet>, HostPipelineError> {
         crate::heartbeat::beat_request();
         self.check_status()?;
         let frames = self
             .frames
             .as_ref()
-            .ok_or_else(|| "decode worker is closed".to_owned())?;
+            .ok_or_else(|| HostPipelineError::new("decode worker is closed"))?;
         match frames.recv_timeout(timeout) {
             Ok(frame) => Ok(Some(frame)),
             Err(RecvTimeoutError::Timeout) => self.check_stall().map(|()| None),
             Err(RecvTimeoutError::Disconnected) => {
                 self.check_status()?;
-                Err("decode worker stopped without a frame".to_owned())
+                Err(HostPipelineError::new(
+                    "decode worker stopped without a frame",
+                ))
             }
         }
     }
@@ -603,11 +614,11 @@ impl DecodeWorker {
         self.budget.release(bytes);
     }
 
-    pub fn finish(&mut self) -> Result<(), String> {
+    pub fn finish(&mut self) -> Result<(), HostPipelineError> {
         let sender = self
             .commands
             .take()
-            .ok_or_else(|| "decode worker is already closed".to_owned())?;
+            .ok_or_else(|| HostPipelineError::new("decode worker is already closed"))?;
         // Releasing the receiver first makes a pool blocked on an unrequested frame report an error
         // instead of hanging here.
         drop(self.frames.take());
@@ -621,32 +632,34 @@ impl DecodeWorker {
                 Err(RecvTimeoutError::Timeout) if self.cancel.is_cancelled() => {
                     return Err(self
                         .failure
-                        .cause_or("decode worker was cancelled".to_owned()));
+                        .cause_or(HostPipelineError::new("decode worker was cancelled")));
                 }
                 Err(RecvTimeoutError::Timeout) => self.check_stall()?,
                 Err(RecvTimeoutError::Disconnected) => {
-                    return Err("decode worker stopped without a terminal result".to_owned());
+                    return Err(HostPipelineError::new(
+                        "decode worker stopped without a terminal result",
+                    ));
                 }
             }
         }
         if self.join.take().is_some_and(|join| join.join().is_err()) {
-            return Err("decode worker panicked".to_owned());
+            return Err(HostPipelineError::new("decode worker panicked"));
         }
         Ok(())
     }
 
     /// A failure the pool sent is reported as the export's first failure, which may be another
     /// part's.
-    pub fn check_status(&self) -> Result<(), String> {
+    pub fn check_status(&self) -> Result<(), HostPipelineError> {
         match self.status.try_recv() {
             Ok(DecodeWorkerStatus::Failed(error)) => Err(self.failure.cause_or(error)),
-            Ok(DecodeWorkerStatus::Finished) => {
-                Err("decode worker finished before scheduling closed".to_owned())
-            }
+            Ok(DecodeWorkerStatus::Finished) => Err(HostPipelineError::new(
+                "decode worker finished before scheduling closed",
+            )),
             Err(TryRecvError::Empty) => Ok(()),
-            Err(TryRecvError::Disconnected) => Err(self
-                .failure
-                .cause_or("decode worker status channel disconnected".to_owned())),
+            Err(TryRecvError::Disconnected) => Err(self.failure.cause_or(HostPipelineError::new(
+                "decode worker status channel disconnected",
+            ))),
         }
     }
 
@@ -656,7 +669,7 @@ impl DecodeWorker {
     /// The message says whether the shard had a hardware session
     /// ([`crate::protocol::HARDWARE_DECODE_STALL_MARKER`] and `HARDWARE_STALL` evidence), which
     /// tells a caller whether a software retry can help.
-    pub fn check_stall(&self) -> Result<(), String> {
+    pub fn check_stall(&self) -> Result<(), HostPipelineError> {
         crate::heartbeat::beat_request();
         let Some((shard, stalled_for, hardware, activity)) = self
             .heartbeats
@@ -692,20 +705,14 @@ impl DecodeWorker {
              that stopped answering"
                 .to_owned()
         };
-        let error = crate::failure::tag_phase(
-            crate::failure::ExportPhase::Decode,
-            None,
-            crate::failure::hardware_stall(
-                hardware && !provider,
-                format!(
-                    "{}decode shard {shard}{reading} has been inside one decoder operation for {} ms, past the {} ms limit, {cause}",
-                    crate::protocol::decode_stalled_tag(),
-                    stalled_for.as_millis(),
-                    self.stall_timeout.as_millis(),
-                ),
-            ),
-        );
-        self.failure.record(&error);
+        let error = HostPipelineError::decode_stalled(format!(
+            "decode shard {shard}{reading} has been inside one decoder operation for {} ms, past the {} ms limit, {cause}",
+            stalled_for.as_millis(),
+            self.stall_timeout.as_millis(),
+        ))
+        .with_hardware_stall(hardware && !provider)
+        .with_phase(crate::failure::ExportPhase::Decode, None);
+        self.failure.record(error.clone());
         self.cancel.cancel();
         self.budget.cancel();
         Err(self.failure.cause_or(error))
@@ -786,11 +793,11 @@ impl DecodeScheduler {
         project: &EngineProject,
         worker: &DecodeWorker,
         metrics: &mut ExportMetrics,
-    ) -> Result<(), String> {
+    ) -> Result<(), HostPipelineError> {
         let evaluate_started = Instant::now();
         let mut candidates = exporter
             .prefetch_needs(project, u32::try_from(self.depth).unwrap_or(u32::MAX))
-            .map_err(error_message)?
+            .map_err(HostPipelineError::from_error)?
             .into_iter()
             .filter(|frame| frame.index >= self.next_index)
             .collect::<Vec<_>>();
@@ -809,7 +816,7 @@ impl DecodeScheduler {
             let planned = self.plan_backward_runs(&candidates, position, &mut horizon, || {
                 exporter
                     .prefetch_needs(project, REVERSE_RUN_FRAMES)
-                    .map_err(error_message)
+                    .map_err(HostPipelineError::from_error)
             })?;
             for need in &candidates[position].needs {
                 self.last_cursor_times
@@ -846,8 +853,8 @@ impl DecodeScheduler {
         candidates: &[ExportFrameNeeds],
         position: usize,
         horizon: &mut Option<Vec<ExportFrameNeeds>>,
-        mut evaluate_horizon: impl FnMut() -> Result<Vec<ExportFrameNeeds>, String>,
-    ) -> Result<HashMap<DecodeCursorKey, Vec<MediaTime>>, String> {
+        mut evaluate_horizon: impl FnMut() -> Result<Vec<ExportFrameNeeds>, HostPipelineError>,
+    ) -> Result<HashMap<DecodeCursorKey, Vec<MediaTime>>, HostPipelineError> {
         let frame = &candidates[position];
         let mut runs = HashMap::new();
         for need in &frame.needs {
@@ -883,21 +890,25 @@ impl DecodeScheduler {
     }
 
     /// Fails when the set is not the one expected next.
-    pub fn accept(&mut self, frame: &DecodedFrameSet, expected_index: u64) -> Result<(), String> {
+    pub fn accept(
+        &mut self,
+        frame: &DecodedFrameSet,
+        expected_index: u64,
+    ) -> Result<(), HostPipelineError> {
         self.outstanding = self.outstanding.saturating_sub(1);
         if frame.generation != self.generation || frame.index != expected_index {
-            return Err(format!(
+            return Err(HostPipelineError::new(format!(
                 "decode worker returned generation {} frame {} while expecting generation {} frame {}",
                 frame.generation, frame.index, self.generation, expected_index
-            ));
+            )));
         }
         Ok(())
     }
 }
 
 /// The code and evidence stay the error's own; the IDs joined to it decide nothing.
-fn attributed(what: &str, error: &str) -> String {
-    format!("decoding {what}: {error}")
+fn attributed(what: &str, error: HostPipelineError) -> HostPipelineError {
+    error.prefix(format!("decoding {what}"))
 }
 
 pub fn describe_need(need: &FrameNeed) -> String {
@@ -928,9 +939,9 @@ enum NextRead {
 }
 
 pub struct ExportDecodeState {
-    pub providers: Arc<alpha2_host_core::providers::ProviderMedia>,
+    pub providers: Arc<alpha2_host_pipeline::providers::ProviderMedia>,
     pub decoding: Arc<crate::recovery::ExportDecoding>,
-    pub paths: HashMap<SourceId, alpha2_host_core::remote::SourceLocation>,
+    pub paths: HashMap<SourceId, alpha2_host_media::remote::SourceLocation>,
     pub kinds: HashMap<SourceId, MediaKind>,
     /// The color each video source's project declares, which its frames carry.
     pub declared_colors: HashMap<SourceId, alpha2_media::ColorMetadata>,
@@ -998,7 +1009,7 @@ pub struct ExportDecodeState {
 /// 1080p at 8-bit 4:2:0, until a window has measured it.
 const DEFAULT_REVERSE_FRAME_BYTES: u64 = 1920 * 1080 * 3 / 2;
 
-pub type ReverseWindow = alpha2_host_core::reverse_window::ReverseWindow<NativeVideoFrame>;
+pub type ReverseWindow = alpha2_host_media::reverse_window::ReverseWindow<NativeVideoFrame>;
 
 fn frame_bytes(frame: &NativeVideoFrame) -> u64 {
     frame.retained_bytes()
@@ -1016,8 +1027,8 @@ impl ExportDecodeState {
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn new(
         project: &Project,
-        assets: &HashMap<String, alpha2_host_core::remote::SourceLocation>,
-    ) -> Result<Self, String> {
+        assets: &HashMap<String, alpha2_host_media::remote::SourceLocation>,
+    ) -> Result<Self, HostPipelineError> {
         Self::new_with_limits(
             project,
             assets,
@@ -1029,11 +1040,11 @@ impl ExportDecodeState {
 
     pub fn new_with_limits(
         project: &Project,
-        assets: &HashMap<String, alpha2_host_core::remote::SourceLocation>,
+        assets: &HashMap<String, alpha2_host_media::remote::SourceLocation>,
         decoder_threads: i64,
         max_sessions: usize,
         max_reverse_cache_bytes: u64,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, HostPipelineError> {
         Self::new_with_limits_and_vulkan(
             project,
             assets,
@@ -1056,7 +1067,7 @@ impl ExportDecodeState {
 
     pub fn new_with_limits_and_vulkan(
         project: &Project,
-        assets: &HashMap<String, alpha2_host_core::remote::SourceLocation>,
+        assets: &HashMap<String, alpha2_host_media::remote::SourceLocation>,
         decoder_threads: i64,
         max_sessions: usize,
         max_reverse_cache_bytes: u64,
@@ -1074,7 +1085,7 @@ impl ExportDecodeState {
             feature = "hwdecode"
         ))]
         hardware_required: bool,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, HostPipelineError> {
         let mut paths = HashMap::new();
         let mut kinds = HashMap::new();
         for source in project
@@ -1087,7 +1098,7 @@ impl ExportDecodeState {
                 continue;
             }
             let path = assets.get(source.id.as_str()).ok_or_else(|| {
-                crate::protocol::missing_input(format!(
+                HostPipelineError::missing_input(format!(
                     "missing uploaded asset {}",
                     source.id.as_str()
                 ))
@@ -1095,7 +1106,7 @@ impl ExportDecodeState {
             paths.insert(source.id.clone(), path.clone());
         }
         Ok(Self {
-            providers: alpha2_host_core::providers::ProviderMedia::none(),
+            providers: alpha2_host_pipeline::providers::ProviderMedia::none(),
             decoding: Arc::default(),
             paths,
             kinds,
@@ -1152,7 +1163,7 @@ impl ExportDecodeState {
         &mut self,
         job: DecodeJob,
         cancel: &CancelToken,
-    ) -> Result<DecodedFrameSet, String> {
+    ) -> Result<DecodedFrameSet, HostPipelineError> {
         let _work = self.heartbeat.begin_work();
         #[cfg(test)]
         if let Some(slow) = self.slow_jobs {
@@ -1177,7 +1188,7 @@ impl ExportDecodeState {
         &mut self,
         mut job: DecodeJob,
         cancel: &CancelToken,
-    ) -> Result<DecodedFrameSet, String> {
+    ) -> Result<DecodedFrameSet, HostPipelineError> {
         self.generation = job.generation;
         self.frame_index = job.index;
         let started = Instant::now();
@@ -1212,7 +1223,7 @@ impl ExportDecodeState {
         for (position, need) in job.needs.into_iter().enumerate() {
             self.job_position = position;
             if cancel.is_cancelled() {
-                return Err("decode worker was cancelled".to_owned());
+                return Err(HostPipelineError::new("decode worker was cancelled"));
             }
             if self.kinds.get(&need.source_id) == Some(&MediaKind::Image)
                 && frames.iter().any(|frame| frame.source == need.source_id)
@@ -1228,7 +1239,7 @@ impl ExportDecodeState {
             // A decoder's own message names a stage, not the source, clip or time.
             let decoded = self
                 .decode_need(&need, cancel)
-                .map_err(|error| attributed(&what, &error))?;
+                .map_err(|error| attributed(&what, error))?;
             if let Some(frame) = decoded {
                 frames.push(frame);
             }
@@ -1262,7 +1273,11 @@ impl ExportDecodeState {
         })
     }
 
-    fn open_session(&mut self, cursor: &DecodeCursorKey, kind: MediaKind) -> Result<(), String> {
+    fn open_session(
+        &mut self,
+        cursor: &DecodeCursorKey,
+        kind: MediaKind,
+    ) -> Result<(), HostPipelineError> {
         self.evict_decoder_session();
         let decoder = self.open_decoder(&cursor.0, kind)?;
         self.insert_session(cursor, kind, decoder);
@@ -1310,12 +1325,12 @@ impl ExportDecodeState {
         &mut self,
         source: &SourceId,
         kind: MediaKind,
-    ) -> Result<NativeExportDecoder, String> {
+    ) -> Result<NativeExportDecoder, HostPipelineError> {
         let path = self
             .paths
             .get(source)
             .ok_or_else(|| {
-                crate::protocol::missing_input(format!(
+                HostPipelineError::missing_input(format!(
                     "missing source path for {}",
                     source.as_str()
                 ))
@@ -1381,7 +1396,9 @@ impl ExportDecodeState {
                 Some(Ok(decoder)) => return self.hardware_session(source, &path, decoder),
                 Some(Err(error)) => {
                     if self.hardware_required {
-                        return Err(format!("hardware decode is required: {error}"));
+                        return Err(HostPipelineError::new(format!(
+                            "hardware decode is required: {error}"
+                        )));
                     }
                     self.record_fallback(error.reason, &error.source.to_string());
                     // Later cursors and reopens would fail the same way, each paying a full
@@ -1412,15 +1429,15 @@ impl ExportDecodeState {
     fn hardware_session(
         &self,
         source: &SourceId,
-        path: &alpha2_host_core::remote::SourceLocation,
+        path: &alpha2_host_media::remote::SourceLocation,
         decoder: NativeExportDecoder,
-    ) -> Result<NativeExportDecoder, String> {
+    ) -> Result<NativeExportDecoder, HostPipelineError> {
         if self.hardware_required && decoder.decodes_alpha_stream() {
-            return Err(format!(
+            return Err(HostPipelineError::new(format!(
                 "hardware decode is required: source {} carries VP9 alpha, whose alpha plane \
                  decodes on the CPU",
                 source.as_str()
-            ));
+            )));
         }
         if let Some(dropped) = decoder.dropped_layer() {
             self.decoding.note_dropped_layer(source, dropped);
@@ -1436,12 +1453,12 @@ impl ExportDecodeState {
     fn open_software(
         &self,
         source: &SourceId,
-        path: &alpha2_host_core::remote::SourceLocation,
-    ) -> Result<NativeExportDecoder, String> {
+        path: &alpha2_host_media::remote::SourceLocation,
+    ) -> Result<NativeExportDecoder, HostPipelineError> {
         let decoder = NativeExportDecoder::open_with_threads(path, self.decoder_threads)
-            .map_err(error_message)?
+            .map_err(HostPipelineError::from_error)?
             .with_declared_color(self.declared_colors.get(source).copied())
-            .map_err(|error| error_message(error.source))?;
+            .map_err(|error| HostPipelineError::from_error(error.source))?;
         if let Some(dropped) = decoder.dropped_layer() {
             self.decoding.note_dropped_layer(source, dropped);
         }
@@ -1483,14 +1500,17 @@ impl ExportDecodeState {
         cursor: &DecodeCursorKey,
         reason: HardwareDecodeFallback,
         message: &str,
-    ) -> Result<(), String> {
+    ) -> Result<(), HostPipelineError> {
         self.record_fallback(reason, message);
         self.software_only.insert(cursor.0.clone());
         self.decoders.remove(cursor);
         self.decoded.remove(cursor);
         self.drop_reverse_window(cursor);
         let path = self.paths.get(&cursor.0).ok_or_else(|| {
-            crate::protocol::missing_input(format!("missing source path for {}", cursor.0.as_str()))
+            HostPipelineError::missing_input(format!(
+                "missing source path for {}",
+                cursor.0.as_str()
+            ))
         })?;
         self.heartbeat.beat();
         let decoder = crate::recovery::export(
@@ -1513,12 +1533,10 @@ impl ExportDecodeState {
         &mut self,
         need: &FrameNeed,
         cancel: &CancelToken,
-    ) -> Result<Option<DecodedSourceFrame>, String> {
-        let kind = self
-            .kinds
-            .get(&need.source_id)
-            .copied()
-            .ok_or_else(|| format!("unknown source {}", need.source_id.as_str()))?;
+    ) -> Result<Option<DecodedSourceFrame>, HostPipelineError> {
+        let kind = self.kinds.get(&need.source_id).copied().ok_or_else(|| {
+            HostPipelineError::new(format!("unknown source {}", need.source_id.as_str()))
+        })?;
         if kind == MediaKind::Audio {
             return Ok(None);
         }
@@ -1531,7 +1549,7 @@ impl ExportDecodeState {
                     self.frame_index,
                     Some(&crate::heartbeat::ProviderHeartbeat(&self.heartbeat)),
                 )
-                .map_err(crate::providers::tagged)?;
+                .map_err(crate::providers::provider_error)?;
             let following = if need.following && kind == MediaKind::Video {
                 let after = self
                     .providers
@@ -1541,7 +1559,7 @@ impl ExportDecodeState {
                         self.frame_index,
                         Some(&crate::heartbeat::ProviderHeartbeat(&self.heartbeat)),
                     )
-                    .map_err(crate::providers::tagged)?
+                    .map_err(crate::providers::provider_error)?
                     .map(|after| Arc::new(NativeVideoFrame::Cpu(after)));
                 Some(DecodedFollowing::of(after.as_ref()))
             } else {
@@ -1566,13 +1584,16 @@ impl ExportDecodeState {
             let decoder = self
                 .decoders
                 .get_mut(&cursor)
-                .ok_or_else(|| "decoder disappeared".to_owned())?;
+                .ok_or_else(|| HostPipelineError::new("decoder disappeared"))?;
             self.heartbeat.beat();
-            let Some(frame) = decoder.decode_video_next(cancel).map_err(error_message)? else {
-                return Err(format!(
+            let Some(frame) = decoder
+                .decode_video_next(cancel)
+                .map_err(HostPipelineError::from_error)?
+            else {
+                return Err(HostPipelineError::new(format!(
                     "image source {} did not decode a frame",
                     need.source_id.as_str()
-                ));
+                )));
             };
             self.decoders.remove(&cursor);
             self.session_use.remove(&cursor);
@@ -1607,22 +1628,22 @@ impl ExportDecodeState {
         requested: MediaTime,
         following: bool,
         cancel: &CancelToken,
-    ) -> Result<DecodedPair, String> {
+    ) -> Result<DecodedPair, HostPipelineError> {
         let source = &cursor.0;
         match self.decode_video_once(cursor, requested, following, cancel) {
             Ok(frame) => Ok(frame),
-            Err(DecodeVideoFailure::Fatal(message)) => Err(message),
+            Err(DecodeVideoFailure::Fatal(error)) => Err(error),
             Err(DecodeVideoFailure::Hardware { reason, message }) => {
                 if self.requires_hardware() {
-                    return Err(format!(
+                    return Err(HostPipelineError::new(format!(
                         "hardware decode is required but source {} cannot use it ({}): {message}",
                         source.as_str(),
                         reason.as_str()
-                    ));
+                    )));
                 }
                 self.fall_back_to_software(cursor, reason, &message)?;
                 self.decode_video_once(cursor, requested, following, cancel)
-                    .map_err(DecodeVideoFailure::into_message)
+                    .map_err(DecodeVideoFailure::into_error)
             }
         }
     }
@@ -1644,10 +1665,9 @@ impl ExportDecodeState {
                 return Ok(frame);
             }
         }
-        let decoder = self
-            .decoders
-            .get_mut(cursor)
-            .ok_or_else(|| DecodeVideoFailure::Fatal("decoder disappeared".to_owned()))?;
+        let decoder = self.decoders.get_mut(cursor).ok_or_else(|| {
+            DecodeVideoFailure::Fatal(HostPipelineError::new("decoder disappeared"))
+        })?;
         let mut tally = DecodeTally::default();
         let previous = self.decoded.remove(cursor);
         let mut position =
@@ -1691,7 +1711,7 @@ impl ExportDecodeState {
                 .decode_video_next(cancel)
                 .map_err(|error| DecodeVideoFailure::classify(&error, decoder))?
                 .ok_or_else(|| {
-                    DecodeVideoFailure::Fatal("a peeked frame disappeared".to_owned())
+                    DecodeVideoFailure::Fatal(HostPipelineError::new("a peeked frame disappeared"))
                 })?;
             tally.count(&frame);
             position.frame = Arc::new(frame);
@@ -1889,10 +1909,10 @@ impl ExportDecodeState {
         }
         let hardware_window = ordered.len() <= surfaces;
         if !hardware_window && self.requires_hardware() {
-            return Err(DecodeVideoFailure::Fatal(format!(
+            return Err(DecodeVideoFailure::Fatal(HostPipelineError::new(format!(
                 "hardware decode is required but source {} runs backward and ALPHA2_REVERSE_DECODE_SURFACES allows no reverse window",
                 source.as_str()
-            )));
+            ))));
         }
         if !hardware_window
             && self
@@ -1914,7 +1934,7 @@ impl ExportDecodeState {
                     .map_err(DecodeVideoFailure::Fatal)?
             } else {
                 let path = self.paths.get(source).ok_or_else(|| {
-                    DecodeVideoFailure::Fatal(crate::protocol::missing_input(format!(
+                    DecodeVideoFailure::Fatal(HostPipelineError::missing_input(format!(
                         "missing source path for {}",
                         source.as_str()
                     )))
@@ -1931,10 +1951,9 @@ impl ExportDecodeState {
             self.insert_session(cursor, MediaKind::Video, decoder);
         }
         self.drop_reverse_window(cursor);
-        let decoder = self
-            .decoders
-            .get_mut(cursor)
-            .ok_or_else(|| DecodeVideoFailure::Fatal("decoder disappeared".to_owned()))?;
+        let decoder = self.decoders.get_mut(cursor).ok_or_else(|| {
+            DecodeVideoFailure::Fatal(HostPipelineError::new("decoder disappeared"))
+        })?;
         self.heartbeat.beat();
         let first = decoder
             .seek_video(
@@ -1980,7 +1999,9 @@ impl ExportDecodeState {
                     .decode_video_next(cancel)
                     .map_err(|error| DecodeVideoFailure::classify(&error, decoder))?
                     .ok_or_else(|| {
-                        DecodeVideoFailure::Fatal("a peeked frame disappeared".to_owned())
+                        DecodeVideoFailure::Fatal(HostPipelineError::new(
+                            "a peeked frame disappeared",
+                        ))
                     })?;
                 tally.count(&frame);
                 current = Arc::new(frame);
@@ -2053,7 +2074,7 @@ enum DecodeShardCommand {
 
 struct DecodeShardResult {
     shard: usize,
-    result: Result<DecodedFrameSet, String>,
+    result: Result<DecodedFrameSet, HostPipelineError>,
 }
 
 pub struct DecodePoolContext<'a> {
@@ -2069,7 +2090,7 @@ pub struct DecodePoolContext<'a> {
 /// destruction must not race the driver's exit-time teardown.
 struct DecodeShards {
     senders: Vec<SyncSender<DecodeShardCommand>>,
-    joins: Vec<thread::JoinHandle<Result<(), String>>>,
+    joins: Vec<thread::JoinHandle<Result<(), HostPipelineError>>>,
 }
 
 impl DecodeShards {
@@ -2082,13 +2103,13 @@ impl DecodeShards {
 
     /// # Errors
     /// The first shard's failure to close its decoders.
-    fn join(&mut self) -> Result<(), String> {
+    fn join(&mut self) -> Result<(), HostPipelineError> {
         self.senders.clear();
         let mut result = Ok(());
         for join in self.joins.drain(..) {
             let closed = join
                 .join()
-                .unwrap_or_else(|_| Err("decode shard panicked".to_owned()));
+                .unwrap_or_else(|_| Err(HostPipelineError::new("decode shard panicked")));
             result = result.and(closed);
         }
         result
@@ -2177,13 +2198,11 @@ pub fn decode_pool_loop(
             }) {
             Ok(join) => join,
             Err(error) => {
-                let message = crate::failure::tag_phase(
-                    crate::failure::ExportPhase::Decode,
-                    None,
-                    format!("failed to start native decode shard: {error}"),
-                );
-                failure.record_unless_cancelled(cancel, &message);
-                let _ = status_sender.send(DecodeWorkerStatus::Failed(message));
+                let error =
+                    HostPipelineError::new(format!("failed to start native decode shard: {error}"))
+                        .with_phase(crate::failure::ExportPhase::Decode, None);
+                failure.record_unless_cancelled(cancel, &error);
+                let _ = status_sender.send(DecodeWorkerStatus::Failed(error));
                 cancel.cancel();
                 budget.cancel();
                 return;
@@ -2241,7 +2260,7 @@ pub fn decode_pool_loop(
                         .is_err()
                     {
                         fail_decode_pool(
-                            "decode shard stopped before accepting a frame".to_owned(),
+                            HostPipelineError::new("decode shard stopped before accepting a frame"),
                             Some(job.index),
                             status_sender,
                             cancel,
@@ -2263,7 +2282,7 @@ pub fn decode_pool_loop(
                 for _ in 0..active.len() {
                     let Ok(shard_result) = result_receiver.recv() else {
                         fail_decode_pool(
-                            "decode shard stopped without a result".to_owned(),
+                            HostPipelineError::new("decode shard stopped without a result"),
                             Some(job.index),
                             status_sender,
                             cancel,
@@ -2274,7 +2293,7 @@ pub fn decode_pool_loop(
                     };
                     if !active.contains(&shard_result.shard) {
                         fail_decode_pool(
-                            "decode shard returned an unexpected result".to_owned(),
+                            HostPipelineError::new("decode shard returned an unexpected result"),
                             Some(job.index),
                             status_sender,
                             cancel,
@@ -2377,23 +2396,26 @@ pub fn decode_pool_loop(
 }
 
 /// A defect, not the media's or device's fault.
-fn shard_panicked(shard: usize, doing: &str, payload: &(dyn std::any::Any + Send)) -> String {
-    format!(
-        "{}decode shard {shard} panicked {doing}: {}",
-        crate::protocol::internal_tag(),
+fn shard_panicked(
+    shard: usize,
+    doing: &str,
+    payload: &(dyn std::any::Any + Send),
+) -> HostPipelineError {
+    HostPipelineError::internal(format!(
+        "decode shard {shard} panicked {doing}: {}",
         crate::failure::panic_message(payload)
-    )
+    ))
 }
 
 fn fail_decode_pool(
-    error: String,
+    error: HostPipelineError,
     frame: Option<u64>,
     status: &mpsc::Sender<DecodeWorkerStatus>,
     cancel: &CancelToken,
     budget: &DecodeBudget,
     failure: &PipelineFailure,
 ) {
-    let error = crate::failure::tag_phase(crate::failure::ExportPhase::Decode, frame, error);
+    let error = error.with_phase(crate::failure::ExportPhase::Decode, frame);
     // Recorded before the cancel, so a shard's own "cancelled" is not reported as the cause.
     failure.record_unless_cancelled(cancel, &error);
     let _ = status.send(DecodeWorkerStatus::Failed(error));

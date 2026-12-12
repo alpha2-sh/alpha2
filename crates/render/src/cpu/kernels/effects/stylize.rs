@@ -8,8 +8,9 @@ use super::{
 };
 use crate::cpu::image::PixelBox;
 use crate::cpu::kernels::{
-    builtin_hash, builtin_hash3, builtin_interval_coverage, builtin_smoothstep, builtin_unit,
-    builtin_value_noise, fract, fwidth_fine, mix, mix4, pcg, smoothstep,
+    builtin_hash, builtin_hash3, builtin_interval_coverage, builtin_premultiply,
+    builtin_smoothstep, builtin_unit, builtin_value_noise, fract, fwidth_fine, mix, mix4, pcg,
+    smoothstep,
 };
 
 /// The kernel for the built-in `id` (version 1), if this module has it.
@@ -28,6 +29,8 @@ pub(super) fn kernel(id: &str) -> Option<&'static dyn CpuKernel> {
         "alpha2.effect.light-leak" => &LightLeak,
         "alpha2.effect.letterbox" => &Letterbox,
         "alpha2.effect.oil-paint" => &OilPaint,
+        "alpha2.effect.lens-flare" => &LensFlare,
+        "alpha2.effect.light-sweep" => &LightSweep,
         _ => return None,
     })
 }
@@ -50,12 +53,35 @@ impl CpuKernel for Vignette {
         let amount = context.float("amount");
         let radius = context.float("radius");
         let softness = context.float("softness");
+        let center = context.vec2("center");
+        let roundness = context.float("roundness");
+        let color = context.vec4("color");
+        #[expect(clippy::float_cmp, reason = "the defaults draw as before")]
+        let classic = center == [0.5, 0.5] && roundness == 0.0 && color == [0.0, 0.0, 0.0, 1.0];
+        if classic {
+            return effect_row(context, y, x0, out, |_, uv, src| {
+                let (dx, dy) = (uv[0] - 0.5, uv[1] - 0.5);
+                // The shader's 1.41421356 is this f32.
+                let distance = (dx * dx + dy * dy).sqrt() * std::f32::consts::SQRT_2;
+                let shade =
+                    1.0 - amount * smoothstep(radius - softness, radius + softness, distance);
+                [src[0] * shade, src[1] * shade, src[2] * shade, src[3]]
+            });
+        }
+        let aspect = aspect(context);
+        let span = (aspect[0] * aspect[0] + aspect[1] * aspect[1]).sqrt();
+        let scale =
+            aspect.map(|side| mix(std::f32::consts::SQRT_2, side * (2.0 / span), roundness));
         effect_row(context, y, x0, out, |_, uv, src| {
-            let (dx, dy) = (uv[0] - 0.5, uv[1] - 0.5);
-            // The shader's 1.41421356 is this f32.
-            let distance = (dx * dx + dy * dy).sqrt() * std::f32::consts::SQRT_2;
+            let (dx, dy) = (
+                (uv[0] - center[0]) * scale[0],
+                (uv[1] - center[1]) * scale[1],
+            );
+            let distance = (dx * dx + dy * dy).sqrt();
             let shade = 1.0 - amount * smoothstep(radius - softness, radius + softness, distance);
-            [src[0] * shade, src[1] * shade, src[2] * shade, src[3]]
+            let toward = (1.0 - shade) * color[3];
+            let rgb = straight(src, 0.0001);
+            output([0, 1, 2].map(|c| mix(rgb[c], color[c], toward)), src[3])
         });
     }
 }
@@ -83,6 +109,9 @@ impl CpuKernel for FilmGrain {
         let ticks = context.time_ticks();
         let seed = pcg(ticks[0] ^ pcg(ticks[1]));
         let resolution = context.resolution();
+        let colored = context.float("colored");
+        let response = context.float("response");
+        let mono = colored == 0.0 && response == 0.0;
         effect_row(context, y, x0, out, |_, uv, src| {
             if src[3] <= 0.0001 {
                 return [0.0; 4];
@@ -94,8 +123,23 @@ impl CpuKernel for FilmGrain {
             let cell = pixel.map(|value| value.wrapping_mul(256).wrapping_add(128) / size);
             let hash = pcg(cell[0] ^ pcg(cell[1] ^ seed));
             let noise = (hash >> 8) as f32 / 16_777_216.0 - 0.5;
-            let grain = noise * amount;
-            let rgb = [0, 1, 2].map(|c| saturate(src[c] / src[3] + grain));
+            if mono {
+                let grain = noise * amount;
+                let rgb = [0, 1, 2].map(|c| saturate(src[c] / src[3] + grain));
+                return premultiplied(rgb, src[3]);
+            }
+            let green = pcg(hash);
+            let blue = pcg(green);
+            let own = [
+                noise,
+                (green >> 8) as f32 / 16_777_216.0 - 0.5,
+                (blue >> 8) as f32 / 16_777_216.0 - 0.5,
+            ];
+            let straight = [0, 1, 2].map(|c| src[c] / src[3]);
+            let luma = saturate(luminance(straight));
+            let strength = amount * mix(1.0, 4.0 * luma * (1.0 - luma), response);
+            let rgb =
+                [0, 1, 2].map(|c| saturate(straight[c] + mix(noise, own[c], colored) * strength));
             premultiplied(rgb, src[3])
         });
     }
@@ -354,6 +398,12 @@ impl CpuKernel for Halftone {
     fn row(&self, context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [[f32; 4]]) {
         let grid = Grid::new(context);
         let color = context.choice("mode") == 1;
+        let ink_color = context.vec4("ink");
+        let paper = context.vec4("paper");
+        let ink_premul = builtin_premultiply(ink_color);
+        let paper_premul = builtin_premultiply(paper);
+        #[expect(clippy::float_cmp, reason = "the defaults draw as before")]
+        let classic = color || (ink_color == [0.0, 0.0, 0.0, 1.0] && paper == [1.0; 4]);
         let size = context.size;
         effect_row(context, y, x0, out, |x, uv, src| {
             let (p, cell) = grid.cell(uv);
@@ -367,6 +417,13 @@ impl CpuKernel for Halftone {
             let from_center = (dx * dx + dy * dy).sqrt();
             let width = fwidth_fine(size, x, y, |uv| grid.distance(uv)).max(0.000_000_1);
             let rgb = straight(context.sample_src(center_uv), 0.0001);
+            if !classic {
+                let radius = (1.0 - gray(rgb)).sqrt() * 0.7071;
+                let ink = 1.0 - saturate(0.5 + (from_center - radius) / width);
+                let printed = mix4(paper_premul, ink_premul, ink);
+                let alpha = saturate(src[3]);
+                return printed.map(|value| saturate(value) * alpha);
+            }
             let dots = if color {
                 rgb.map(|value| saturate(0.5 - (from_center - value.sqrt() * 0.7071) / width))
             } else {
@@ -666,6 +723,141 @@ impl CpuKernel for OilPaint {
                 total += weight;
             }
             weighted.map(|value| value / total)
+        });
+    }
+}
+
+struct Ghost {
+    along: f32,
+    radius: f32,
+    weight: f32,
+    tint: [f32; 3],
+}
+
+const fn ghost(along: f32, radius: f32, weight: f32, tint: [f32; 3]) -> Ghost {
+    Ghost {
+        along,
+        radius,
+        weight,
+        tint,
+    }
+}
+
+const LENS_FLARE_GHOSTS: [Ghost; 8] = [
+    ghost(0.35, 0.1, 0.3, [1.0, 0.8, 0.5]),
+    ghost(0.65, 0.2, 0.15, [0.6, 1.0, 0.7]),
+    ghost(1.2, 0.08, 0.35, [0.6, 0.8, 1.0]),
+    ghost(1.45, 0.28, 0.12, [1.0, 0.6, 0.8]),
+    ghost(1.7, 0.14, 0.22, [0.8, 1.0, 0.6]),
+    ghost(2.0, 0.4, 0.08, [0.5, 0.7, 1.0]),
+    ghost(2.4, 0.18, 0.18, [1.0, 0.7, 0.4]),
+    ghost(2.9, 0.56, 0.06, [0.7, 0.6, 1.0]),
+];
+
+fn lens_flare_ghost(
+    p: [f32; 2],
+    axis: [f32; 2],
+    along: f32,
+    radius: f32,
+    count: f32,
+    index: f32,
+) -> f32 {
+    let weight = (count - index).clamp(0.0, 1.0);
+    let dx = p[0] - axis[0] * along;
+    let dy = p[1] - axis[1] * along;
+    let distance = (dx * dx + dy * dy).sqrt();
+    weight * (1.0 - builtin_smoothstep(radius * 0.5, radius, distance))
+}
+
+struct LensFlare;
+
+impl CpuKernel for LensFlare {
+    fn bounds(&self, context: &KernelContext<'_>) -> PixelBox {
+        context.source_a.bounds()
+    }
+
+    #[expect(clippy::cast_precision_loss, reason = "ghost indices below 8")]
+    fn row(&self, context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [[f32; 4]]) {
+        let aspect = aspect(context);
+        let center = context.vec2("center");
+        let axis = [(0.5 - center[0]) * aspect[0], (0.5 - center[1]) * aspect[1]];
+        let s = context.float("size");
+        let streak = context.float("streak");
+        let count = context.float("ghosts");
+        let color = context.vec4("color");
+        let gain = context.float("intensity") * color[3];
+        effect_row(context, y, x0, out, |_, uv, src| {
+            let p = [
+                (uv[0] - center[0]) * aspect[0],
+                (uv[1] - center[1]) * aspect[1],
+            ];
+            let squared = p[0] * p[0] + p[1] * p[1];
+            let core = libm::expf(-squared / (0.0016 * s * s));
+            let halo = 0.4 * libm::expf(-squared / (0.09 * s * s));
+            let ring_offset = (squared.sqrt() - 0.6 * s) / (0.03 * s);
+            let ring = 0.12 * libm::expf(-ring_offset * ring_offset);
+            let thin = p[1] / (0.01 * s);
+            let streak = streak * libm::expf(-p[0].abs() / (1.5 * s)) * libm::expf(-thin * thin);
+            let mut ghosts = [0.0_f32; 3];
+            for (index, ghost) in LENS_FLARE_GHOSTS.iter().enumerate() {
+                let shape =
+                    lens_flare_ghost(p, axis, ghost.along, ghost.radius * s, count, index as f32);
+                let lit = ghost.weight * shape;
+                for (sum, tint) in ghosts.iter_mut().zip(ghost.tint) {
+                    *sum += tint * lit;
+                }
+            }
+            let glow = core + halo + ring + streak;
+            let rgb = straight(src, 0.0001);
+            let screened = [0, 1, 2].map(|c| {
+                let flare = saturate(color[c] * (glow + ghosts[c]) * gain);
+                1.0 - (1.0 - rgb[c]) * (1.0 - flare)
+            });
+            output(screened, src[3])
+        });
+    }
+}
+
+struct LightSweep;
+
+impl CpuKernel for LightSweep {
+    fn bounds(&self, context: &KernelContext<'_>) -> PixelBox {
+        context.source_a.bounds()
+    }
+
+    fn row(&self, context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [[f32; 4]]) {
+        let aspect = aspect(context);
+        let turned = context.float("angle").to_radians();
+        let normal = [libm::cosf(turned), libm::sinf(turned)];
+        let center = context.vec2("center");
+        let half_width = context.float("width") * 0.5;
+        let shape = context.choice("shape");
+        let footprint = (normal[0].abs() + normal[1].abs()) / context.resolution()[1];
+        let thickness = context.float("edge_thickness");
+        let reach = [thickness / aspect[0], thickness / aspect[1]];
+        let intensity = context.float("intensity");
+        let edge_intensity = context.float("edge_intensity");
+        let color = context.vec4("color");
+        effect_row(context, y, x0, out, |_, uv, src| {
+            let offset = [
+                (uv[0] - center[0]) * aspect[0],
+                (uv[1] - center[1]) * aspect[1],
+            ];
+            let across = (offset[0] * normal[0] + offset[1] * normal[1]).abs();
+            let mut band = (1.0 - across / half_width).max(0.0);
+            if shape == 1 {
+                band = band * band * (3.0 - 2.0 * band);
+            } else if shape == 2 {
+                band = saturate((half_width - across) / footprint + 0.5);
+            }
+            let alpha = |du: f32, dv: f32| context.sample_src([uv[0] + du, uv[1] + dv])[3];
+            let inner = alpha(reach[0], 0.0)
+                .min(alpha(-reach[0], 0.0))
+                .min(alpha(0.0, reach[1]).min(alpha(0.0, -reach[1])));
+            let edge = saturate(src[3] - inner);
+            let strength = band * (intensity + edge_intensity * edge) * color[3];
+            let rgb = straight(src, 0.0001);
+            output([0, 1, 2].map(|c| rgb[c] + color[c] * strength), src[3])
         });
     }
 }

@@ -11,7 +11,7 @@ use crate::{
     MAX_IN_FLIGHT_VIDEO_FRAMES, MAX_REVERSE_HARDWARE_SURFACES,
 };
 
-pub use alpha2_host_core::requests::{ExportStrategy, VideoInputPolicy};
+pub use alpha2_host_protocol::requests::{ExportStrategy, VideoInputPolicy};
 
 /// `ALPHA2_GPU_TIMEOUT_MS` (default 30 s, enough for slow GPUs rendering large frames).
 pub fn configured_gpu_wait_timeout() -> std::time::Duration {
@@ -555,7 +555,7 @@ impl DecoderSessionLimit {
 pub struct DecoderSessionCount {
     pub sessions: usize,
     pub limit: DecoderSessionLimit,
-    /// Peak decoder cursors reading at once ([`alpha2_host_core::cursor::visual_decode_reads`]).
+    /// Peak decoder cursors reading at once ([`alpha2_host_pipeline::cursor::visual_decode_reads`]).
     pub peak: usize,
 }
 
@@ -686,16 +686,12 @@ pub fn codec_thread_policy_for(
     } else if matches!(setting, Ok(Some(_))) {
         "explicit"
     } else {
-        // The encoder takes what is left after decode is sized to its demand, not an even share.
         "output-weighted"
     }
 }
 
 pub fn decoder_thread_policy(hardware_decode: bool, software_video_encoder: bool) -> &'static str {
     if hardware_decode {
-        // A device-resident session decodes nothing on the CPU, so it opens with a fixed count; a
-        // fallback from it takes the even share. On the pinned FFmpeg the count sizes no surface
-        // pool.
         "hardware-fixed"
     } else if software_video_encoder {
         "source-area"

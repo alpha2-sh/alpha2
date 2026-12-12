@@ -11,7 +11,7 @@ use alpha2_time::MediaTime;
 use serde::{Deserialize, Serialize};
 
 use crate::animation::{valid_keyframes, valid_scalar_values};
-use crate::{Animated, FontStyle, Paint, Rgba, TextStroke, Vec2};
+use crate::{Animated, Easing, FontStyle, Paint, Rgba, TextStroke, Vec2};
 
 /// Most runs one text holds.
 pub const MAX_TEXT_RUNS: usize = 512;
@@ -23,11 +23,17 @@ pub const MAX_RUN_CLASSES: usize = 8;
 pub const MAX_CLASS_NAME_BYTES: usize = 64;
 
 /// Most animators one text style holds.
-pub const MAX_TEXT_ANIMATORS: usize = 8;
+pub const MAX_TEXT_ANIMATORS: usize = 16;
 
 /// How far a Range selector in index units reaches past either end: `[-N, 2N]` units for
 /// `N` of this.
 pub const MAX_RANGE_INDEX: f32 = 4_096.0;
+
+/// Largest `step` of an Nth selector.
+pub const MAX_NTH_STEP: u32 = 4_096;
+
+/// Most wiggles a second of a Wiggly selector.
+pub const MAX_WIGGLES_PER_SECOND: f32 = 100.0;
 
 /// The range a percent Range selector's start, end and offset take.
 pub const RANGE_PERCENT: std::ops::RangeInclusive<f32> = -100.0..=200.0;
@@ -169,6 +175,14 @@ impl TextContent {
         self.runs().iter().any(|run| run.style.is_some())
     }
 
+    pub(crate) fn has_keyed_run_values(&self) -> bool {
+        self.runs().iter().any(|run| {
+            run.style
+                .as_ref()
+                .is_some_and(TextRunStyle::has_keyed_values)
+        })
+    }
+
     /// Whether a run's `font_scale` changes over time, so the text lays out again as it does.
     #[must_use]
     pub fn varies(&self) -> bool {
@@ -182,6 +196,7 @@ impl TextContent {
 
     pub(crate) fn invalid_run_style(&self, base: FontSelection<'_>) -> Option<usize> {
         let mut selections = Vec::new();
+        let mut shadow_lists = Vec::new();
         for (index, run) in self.runs().iter().enumerate() {
             let style = run.style.as_ref();
             if style.is_some_and(|style| !style.is_valid()) {
@@ -193,6 +208,17 @@ impl TextContent {
                     return Some(index);
                 }
                 selections.push(selection);
+            }
+            if let Some(style) = style
+                && let Some(shadows) = &style.shadows
+            {
+                let list = (shadows, style.font_scale.as_ref());
+                if !shadow_lists.contains(&list) {
+                    if shadow_lists.len() == crate::MAX_TEXT_RUN_SHADOW_LISTS {
+                        return Some(index);
+                    }
+                    shadow_lists.push(list);
+                }
             }
         }
         None
@@ -218,6 +244,9 @@ pub struct TextRunStyle {
     /// The weight in `[1, 1000]`, as a text style's `font_weight`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub font_weight: Option<u16>,
+    /// As a text style's `font_synthesis_weight`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub font_synthesis_weight: Option<crate::FontSynthesis>,
     /// The face style, as a text style's `font_style`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub font_style: Option<FontStyle>,
@@ -230,9 +259,9 @@ pub struct TextRunStyle {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub letter_spacing: Option<f32>,
     /// What paints the run's glyphs; gradient positions are in the text's layout box, as the
-    /// text's fill.
+    /// text's fill. Bare or keyframed, as the text's fill.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub fill: Option<Paint>,
+    pub fill: Option<crate::Styled<Paint>>,
     /// The run's bands, as a text style's `strokes`, widths in fractions of the run's size.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[serde(deserialize_with = "crate::bounded::option_seq::<_, _, { crate::MAX_TEXT_STROKES }>")]
@@ -242,6 +271,22 @@ pub struct TextRunStyle {
     /// `background-color` paints an inline box.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub background_color: Option<Rgba>,
+    /// A box behind the run on each line over its advances and em box, padded, moved, rounded,
+    /// bordered and painted as a text style's `background`, lengths in fractions of the run's
+    /// size, as CSS paints an inline box's background, padding and border. Its `extent` is
+    /// `line`, it does not bleed and it follows the layout; not with `background_color`. It
+    /// moves nothing: padding paints over neighbors.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background: Option<crate::TextBackground>,
+    /// Shadows of the run's glyphs in place of the text's, as CSS `text-shadow` set on an
+    /// inline box, lengths in fractions of the run's size; empty casts none. At most
+    /// [`crate::MAX_TEXT_SHADOWS`]; a text's runs set at most
+    /// [`crate::MAX_TEXT_RUN_SHADOW_LISTS`] distinct lists, a list counted once per distinct
+    /// `font_scale`. Every shadow lies beneath every glyph.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(deserialize_with = "crate::bounded::option_seq::<_, _, { crate::MAX_TEXT_SHADOWS }>")]
+    #[cfg_attr(feature = "schema", schemars(length(max = crate::MAX_TEXT_SHADOWS)))]
+    pub shadows: Option<Vec<crate::TextShadow>>,
     /// See [`crate::TextStyle::underline`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub underline: Option<bool>,
@@ -251,9 +296,9 @@ pub struct TextRunStyle {
 }
 
 impl TextRunStyle {
-    /// `base` with every face, spacing, paint and decoration field this style sets replaced.
-    /// The size stays the base's: `font_scale` multiplies it where the run is laid out, and
-    /// `background_color` has no text-wide counterpart.
+    /// `base` with every face, spacing, paint, shadow and decoration field this style sets
+    /// replaced. The size stays the base's: `font_scale` multiplies it where the run is laid out,
+    /// and `background_color` and `background` have no text-wide counterpart.
     #[must_use]
     pub fn apply(&self, base: &crate::TextStyle) -> crate::TextStyle {
         let mut style = base.clone();
@@ -262,6 +307,9 @@ impl TextRunStyle {
         }
         if let Some(weight) = self.font_weight {
             style.font_weight = weight;
+        }
+        if let Some(synthesis) = self.font_synthesis_weight {
+            style.font_synthesis_weight = synthesis;
         }
         if let Some(font_style) = self.font_style {
             style.font_style = font_style;
@@ -274,6 +322,9 @@ impl TextRunStyle {
         }
         if let Some(strokes) = &self.strokes {
             style.strokes.clone_from(strokes);
+        }
+        if let Some(shadows) = &self.shadows {
+            style.shadows.clone_from(shadows);
         }
         if let Some(underline) = self.underline {
             style.underline = underline;
@@ -299,12 +350,35 @@ impl TextRunStyle {
             && self
                 .letter_spacing
                 .is_none_or(|spacing| crate::LETTER_SPACING_RANGE.contains(&spacing))
-            && self.fill.as_ref().is_none_or(Paint::is_valid)
+            && self.fill.as_ref().is_none_or(crate::Styled::valid_paint)
             && self
                 .strokes
                 .as_deref()
                 .is_none_or(crate::text::valid_strokes)
             && self.background_color.is_none_or(Rgba::is_valid)
+            && self.background.as_ref().is_none_or(|background| {
+                self.background_color.is_none()
+                    && background.extent == crate::TextBoxExtent::Line
+                    && !background.bleed.any()
+                    && background.follow == crate::TextBoxFollow::Layout
+                    && background.is_valid()
+            })
+            && self
+                .shadows
+                .as_deref()
+                .is_none_or(crate::text::valid_shadows)
+    }
+
+    /// Whether a paint, stroke, shadow or box value of the style has keyframes.
+    #[must_use]
+    pub fn has_keyed_values(&self) -> bool {
+        self.fill.as_ref().is_some_and(crate::Styled::varies)
+            || self.strokes.iter().flatten().any(crate::TextStroke::varies)
+            || self.shadows.iter().flatten().any(crate::TextShadow::varies)
+            || self
+                .background
+                .as_ref()
+                .is_some_and(crate::TextBackground::varies)
     }
 
     /// Whether the run takes only fields a layout text's run may: no keyframed font scale.
@@ -374,6 +448,12 @@ pub struct TextRun {
     /// Changes to the holder's style for this run's characters.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub style: Option<TextRunStyle>,
+    /// Whether the engine made this run (a caption's speaker label) rather than the document.
+    /// No selector counts its characters and the layout report marks them. Never read from or
+    /// written to a document.
+    #[serde(skip)]
+    #[cfg_attr(feature = "schema", schemars(skip))]
+    pub generated: bool,
 }
 
 impl TextRun {
@@ -413,7 +493,8 @@ pub struct RunTime {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct TextAnimator {
-    /// Gives each character its selection, in `[0, 1]`.
+    /// Gives each character its selection, in `[0, 1]` unless a Range selector's easing or a
+    /// Wave or Wiggly selector's range leaves it.
     pub selector: TextSelector,
     /// Applied to each character in proportion to its selection.
     #[serde(default)]
@@ -449,6 +530,18 @@ pub enum TextSelector {
         /// The selection's scale, in `[0, 1]`. Default 1.
         #[serde(default = "one")]
         amount: Animated<f32>,
+        /// Eases each unit's selection, as `shape` gives it, before `amount` scales it, as After
+        /// Effects' Ease High and Ease Low do. An output past `[0, 1]` carries offset, scale,
+        /// rotation and tracking past their values; opacity, colors and reveal stop at theirs.
+        /// Default linear.
+        #[serde(default = "linear", skip_serializing_if = "is_linear")]
+        easing: Easing,
+        /// The order the range counts units in. Default forward.
+        #[serde(default, skip_serializing_if = "RangeOrder::is_forward")]
+        order: RangeOrder,
+        /// Seeds the permutation of the `random` order. Default 0.
+        #[serde(default, skip_serializing_if = "is_zero")]
+        seed: u32,
     },
     /// Characters of timed runs, by the run's time against the current time.
     Timing {
@@ -467,6 +560,75 @@ pub enum TextSelector {
         /// The class name.
         class: String,
     },
+    /// Every `step`th unit from `offset`, as CSS `:nth-child(an+b)` with units counted from 0.
+    Nth {
+        /// What it counts: characters (the default), non-space characters, words, or lines.
+        #[serde(default)]
+        based_on: TextUnit,
+        /// Units from one selected unit to the next, in `[1, 4096]`.
+        step: u32,
+        /// The index of the first selected unit, below `step`. Default 0.
+        #[serde(default)]
+        offset: u32,
+        /// The selection of each selected unit, in `[0, 1]`. Default 1.
+        #[serde(default = "one")]
+        amount: Animated<f32>,
+    },
+    /// A periodic selection over the unit index, running from `min` to `max` and back once each
+    /// `wavelength` units. `min` and `max` in `[-1, 1]`: a negative selection moves, turns and
+    /// tracks a unit the other way and shrinks a scale toward 0, while opacity, colors and reveal
+    /// take it as 0.
+    Wave {
+        /// What it counts: characters (the default), non-space characters, words, or lines.
+        #[serde(default)]
+        based_on: TextUnit,
+        /// The wave's form over one cycle. Default sine.
+        #[serde(default)]
+        waveform: TextWaveform,
+        /// Units a cycle, above 0 and at most [`MAX_RANGE_INDEX`].
+        wavelength: f32,
+        /// How far the wave has moved toward later units, in cycles. Keyed with linear
+        /// extrapolation it travels. Default 0.
+        #[serde(default = "zero")]
+        phase: Animated<f32>,
+        /// The selection at the wave's trough, in `[-1, 1]`. Default 0.
+        #[serde(default = "zero")]
+        min: Animated<f32>,
+        /// The selection at its crest, in `[-1, 1]`. Default 1.
+        #[serde(default = "one")]
+        max: Animated<f32>,
+    },
+    /// Each unit's selection wanders between `min_amount` and `max_amount` over time, as After
+    /// Effects' Wiggly selector: smooth value noise over the unit index and time, drawn from
+    /// `seed`. A negative selection acts as a Wave selector's does.
+    Wiggly {
+        /// What it counts: characters (the default), non-space characters, words, or lines.
+        #[serde(default)]
+        based_on: TextUnit,
+        /// The least selection, in `[-1, 1]`. Default -1.
+        #[serde(default = "minus_one")]
+        min_amount: Animated<f32>,
+        /// The largest selection, in `[-1, 1]`. Default 1.
+        #[serde(default = "one")]
+        max_amount: Animated<f32>,
+        /// How many new random values a second each unit moves through, in `[0, 100]`; 0 holds
+        /// them. Default 2.
+        #[serde(default = "two")]
+        wiggles_per_second: f32,
+        /// How alike neighboring units move, in `[0, 1]`: 1 moves every unit together and 0
+        /// gives each its own sequence. Default 0.5.
+        #[serde(default = "half")]
+        correlation: f32,
+        /// Moves every unit along its sequence, in wiggles. Default 0.
+        #[serde(default = "zero")]
+        temporal_phase: Animated<f32>,
+        /// Moves the units across the noise, in units of uncorrelated distance. Default 0.
+        #[serde(default = "zero")]
+        spatial_phase: Animated<f32>,
+        /// Draws a different noise. Default 0.
+        #[serde(default)]
+        seed: u32,
+    },
 }
 
 const fn zero() -> Animated<f32> {
@@ -479,6 +641,50 @@ const fn hundred() -> Animated<f32> {
 
 const fn one() -> Animated<f32> {
     Animated::Constant { value: 1.0 }
+}
+
+const fn minus_one() -> Animated<f32> {
+    Animated::Constant { value: -1.0 }
+}
+
+const fn two() -> f32 {
+    2.0
+}
+
+const fn half() -> f32 {
+    0.5
+}
+
+const fn linear() -> Easing {
+    Easing::Linear
+}
+
+fn is_linear(easing: &Easing) -> bool {
+    matches!(easing, Easing::Linear)
+}
+
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde's skip_serializing_if passes a reference"
+)]
+const fn is_zero(value: &u32) -> bool {
+    *value == 0
+}
+
+/// The form of a Wave selector over one cycle, which starts at the trough.
+#[derive(Copy, Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum TextWaveform {
+    /// A raised cosine: trough at the start of the cycle, crest at its middle.
+    #[default]
+    Sine,
+    /// Straight lines from the trough to the crest at the middle and back.
+    Triangle,
+    /// The trough for the first half of the cycle, the crest for the second.
+    Square,
+    /// A straight rise from the trough to the crest over the cycle.
+    Sawtooth,
 }
 
 /// The units a Range selector counts.
@@ -529,6 +735,35 @@ pub enum RangeShape {
     Smooth,
 }
 
+/// The order a Range selector counts units in: each unit takes a rank, and the range runs over
+/// ranks, so units of one rank are selected alike.
+#[derive(Copy, Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum RangeOrder {
+    /// First to last.
+    #[default]
+    Forward,
+    /// Last to first.
+    Reverse,
+    /// Outward from the middle; the two middle units of an even count share the first rank.
+    FromCenter,
+    /// Inward from both ends; the first and last unit share the first rank.
+    FromEdges,
+    /// A permutation of the units drawn from `seed`, as After Effects' Randomize Order.
+    Random,
+}
+
+impl RangeOrder {
+    #[expect(
+        clippy::trivially_copy_pass_by_ref,
+        reason = "serde's skip_serializing_if passes a reference"
+    )]
+    const fn is_forward(&self) -> bool {
+        matches!(self, Self::Forward)
+    }
+}
+
 /// Which runs a Timing selector selects.
 #[derive(Copy, Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -551,11 +786,11 @@ pub struct TextAnimatorProperties {
     /// Moves the character, in font sizes, +y down.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub offset: Option<Animated<Vec2>>,
-    /// Scales the character about its centre; 1 is none. Each axis in `[0, 10]`. The scales of
+    /// Scales the character about its center; 1 is none. Each axis in `[0, 10]`. The scales of
     /// several animators multiply, and the product is at most 10 on each axis.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scale: Option<Animated<Vec2>>,
-    /// Turns the character about its centre, clockwise degrees.
+    /// Turns the character about its center, clockwise degrees.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rotation_degrees: Option<Animated<f32>>,
     /// The opacity a fully selected character takes, in `[0, 1]`.
@@ -567,6 +802,11 @@ pub struct TextAnimatorProperties {
     /// The color every stroke of a fully selected character takes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stroke: Option<Animated<Rgba>>,
+    /// How far the strokes of a fully selected character reach together, in font sizes, as After
+    /// Effects' Stroke Width: the outermost stroke's extent, each stroke scaled in proportion; in
+    /// `[0, 0.5]`. A character without strokes is unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stroke_width: Option<Animated<f32>>,
     /// Space added after the character, in font sizes, in `[-0.5, 1]`, as letter spacing adds
     /// it. Lines are not re-broken.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -640,6 +880,7 @@ impl TextAnimatorProperties {
             && self.opacity.is_none()
             && self.fill.is_none()
             && self.stroke.is_none()
+            && self.stroke_width.is_none()
             && self.tracking.is_none()
             && self.reveal.is_none()
     }
@@ -691,6 +932,11 @@ impl TextAnimatorProperties {
             })
             && self.fill.as_ref().is_none_or(color)
             && self.stroke.as_ref().is_none_or(color)
+            && self.stroke_width.as_ref().is_none_or(|width| {
+                valid_scalar_values(width, |value| {
+                    (0.0..=crate::MAX_TEXT_STROKE_EXTENT).contains(&value)
+                })
+            })
             && self.tracking.as_ref().is_none_or(|tracking| {
                 valid_scalar_values(tracking, |value| {
                     crate::LETTER_SPACING_RANGE.contains(&value)
@@ -710,6 +956,7 @@ impl TextSelector {
                 end,
                 offset,
                 amount,
+                easing,
                 ..
             } => {
                 let range = match units {
@@ -720,27 +967,77 @@ impl TextSelector {
                     .into_iter()
                     .all(|value| valid_scalar_values(value, |value| range.contains(&value)))
                     && valid_scalar_values(amount, |value| (0.0..=1.0).contains(&value))
+                    && easing.is_valid()
             }
             Self::Timing { ramp, .. } => ramp.ticks() >= 0,
             Self::Class { class } => valid_class_name(class),
+            Self::Nth {
+                step,
+                offset,
+                amount,
+                ..
+            } => {
+                (1..=MAX_NTH_STEP).contains(step)
+                    && offset < step
+                    && valid_scalar_values(amount, |value| (0.0..=1.0).contains(&value))
+            }
+            Self::Wave {
+                wavelength,
+                phase,
+                min,
+                max,
+                ..
+            } => {
+                wavelength.is_finite()
+                    && *wavelength > 0.0
+                    && *wavelength <= MAX_RANGE_INDEX
+                    && valid_scalar_values(phase, |_| true)
+                    && [min, max]
+                        .into_iter()
+                        .all(|value| valid_scalar_values(value, |value| value.abs() <= 1.0))
+            }
+            Self::Wiggly {
+                min_amount,
+                max_amount,
+                wiggles_per_second,
+                correlation,
+                temporal_phase,
+                spatial_phase,
+                ..
+            } => {
+                (0.0..=MAX_WIGGLES_PER_SECOND).contains(wiggles_per_second)
+                    && (0.0..=1.0).contains(correlation)
+                    && [min_amount, max_amount]
+                        .into_iter()
+                        .all(|value| valid_scalar_values(value, |value| value.abs() <= 1.0))
+                    && [temporal_phase, spatial_phase]
+                        .into_iter()
+                        .all(|value| valid_scalar_values(value, |_| true))
+            }
         }
     }
 }
 
-/// Whether `animators` are at most [`MAX_TEXT_ANIMATORS`] valid animators, using only Range
-/// selectors when `range_only`.
-pub(crate) fn valid_animators(animators: &[TextAnimator], range_only: bool) -> bool {
+/// Whether `animators` are at most [`MAX_TEXT_ANIMATORS`] valid animators, with no selector
+/// that picks runs by their time or class when `runs_static`.
+pub(crate) fn valid_animators(animators: &[TextAnimator], runs_static: bool) -> bool {
     animators.len() <= MAX_TEXT_ANIMATORS
         && animators.iter().all(|animator| {
             animator.selector.is_valid()
                 && animator.properties.is_valid()
-                && (!range_only || matches!(animator.selector, TextSelector::Range { .. }))
+                && !(runs_static
+                    && matches!(
+                        animator.selector,
+                        TextSelector::Timing { .. } | TextSelector::Class { .. }
+                    ))
         })
 }
 
-/// Whether any value of `animators` has keyframes or data.
+/// Whether any value of `animators` has keyframes or data, or a Wiggly selector moves with time.
 pub(crate) fn animators_have_keyframes(animators: &[TextAnimator]) -> bool {
-    let mut keyed = false;
+    let mut keyed = animators.iter().any(|animator| {
+        matches!(animator.selector, TextSelector::Wiggly { wiggles_per_second, .. } if wiggles_per_second > 0.0)
+    });
     for_each_keyed_animator(animators, "", &mut |_, _| keyed = true);
     keyed
 }
@@ -768,6 +1065,38 @@ pub(crate) fn for_each_keyed_animator(
             visit_keyed(&format!("{at}.selector.offset"), offset, visit);
             visit_keyed(&format!("{at}.selector.amount"), amount, visit);
         }
+        if let TextSelector::Nth { amount, .. } = &animator.selector {
+            visit_keyed(&format!("{at}.selector.amount"), amount, visit);
+        }
+        if let TextSelector::Wave {
+            phase, min, max, ..
+        } = &animator.selector
+        {
+            visit_keyed(&format!("{at}.selector.phase"), phase, visit);
+            visit_keyed(&format!("{at}.selector.min"), min, visit);
+            visit_keyed(&format!("{at}.selector.max"), max, visit);
+        }
+        if let TextSelector::Wiggly {
+            min_amount,
+            max_amount,
+            temporal_phase,
+            spatial_phase,
+            ..
+        } = &animator.selector
+        {
+            visit_keyed(&format!("{at}.selector.min_amount"), min_amount, visit);
+            visit_keyed(&format!("{at}.selector.max_amount"), max_amount, visit);
+            visit_keyed(
+                &format!("{at}.selector.temporal_phase"),
+                temporal_phase,
+                visit,
+            );
+            visit_keyed(
+                &format!("{at}.selector.spatial_phase"),
+                spatial_phase,
+                visit,
+            );
+        }
         let properties = &animator.properties;
         let at = format!("{at}.properties");
         if let Some(value) = &properties.offset {
@@ -787,6 +1116,9 @@ pub(crate) fn for_each_keyed_animator(
         }
         if let Some(value) = &properties.stroke {
             visit_keyed(&format!("{at}.stroke"), value, visit);
+        }
+        if let Some(value) = &properties.stroke_width {
+            visit_keyed(&format!("{at}.stroke_width"), value, visit);
         }
         if let Some(value) = &properties.tracking {
             visit_keyed(&format!("{at}.tracking"), value, visit);

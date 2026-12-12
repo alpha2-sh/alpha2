@@ -862,7 +862,8 @@ function nonCanonical(value, path, found) {
   for (const [key, field] of Object.entries(value)) {
     const at = `${path}.${key}`;
     if (key === "color" && typeof field === "string") found.push(at);
-    if (key === "padding" || key === "margin" || key === "translate") {
+    const layoutPadding = key === "padding" && !path.endsWith(".background");
+    if (layoutPadding || key === "margin" || key === "translate") {
       const sides =
         field?.mode === "constant"
           ? [field.value]
@@ -1108,6 +1109,46 @@ test("canonicalProject shares what it does not change and leaves what it cannot 
   const read = canonicalProject(broken);
   assert.equal(read.sources[0].generator.paint, "#ggg");
   assert.match(validateProject(read).join(" "), /invalid color "#ggg"/);
+});
+
+test("canonicalProject narrows styled text paints, highlight colors, and background colors", () => {
+  const red = { red: 1, green: 0, blue: 0, alpha: 1 };
+  const green = { red: 0, green: 1, blue: 0, alpha: 1 };
+  const blue = { red: 0, green: 0, blue: 1, alpha: 1 };
+  const project = generatedProject({
+    type: "text",
+    text: "Hello",
+    style: {
+      fill: "#f00",
+      strokes: [{ color: "#0f0", width: 0.05 }],
+      background: {
+        color: "#00f",
+        border: { color: "#f00", width: 0.02 },
+      },
+      highlight: { color: "#0f0" },
+    },
+  });
+  const canonical = canonicalProject(project);
+  const style = canonical.sources[0].generator.style;
+  assert.deepEqual(style.fill, { type: "solid", color: red });
+  assert.deepEqual(style.strokes[0].color, green);
+  assert.deepEqual(style.background.color, blue);
+  assert.deepEqual(style.background.border.color, red);
+  assert.deepEqual(style.highlight.color, green);
+
+  const taggedHighlight = canonicalProject(
+    generatedProject({
+      type: "text",
+      text: "Hello",
+      style: {
+        highlight: { color: { type: "solid", color: "#f00" } },
+      },
+    }),
+  );
+  assert.deepEqual(taggedHighlight.sources[0].generator.style.highlight.color, {
+    type: "solid",
+    color: red,
+  });
 });
 
 function generatedProject(generator) {

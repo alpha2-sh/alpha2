@@ -8,6 +8,8 @@
 //! documented only with the `wgpu-interop` feature, which also re-exports `wgpu` and follows its
 //! major version. Without the feature they are hidden and not part of the public API.
 
+#![cfg_attr(not(all(feature = "validation-log", windows)), forbid(unsafe_code))]
+
 mod acquisition;
 mod adapter_choice;
 mod adapter_pin;
@@ -17,6 +19,7 @@ mod diagnostic;
 mod error;
 mod instance;
 mod rate;
+#[cfg(feature = "validation-log")]
 pub mod validation_log;
 mod watchdog;
 
@@ -27,11 +30,13 @@ pub use adapter_choice::{
 };
 pub use adapter_pin::{AdapterPolicy, gl_version_supported, high_performance_rank, product_order};
 pub use capabilities::{
-    Capabilities, CapabilityTier, IntermediateFormat, software_adapter, software_renderer_name,
+    Capabilities, CapabilityTier, IntermediateFormat, PluginAdapterClass, PluginGpuBackend,
+    PluginGpuInfo, classify_plugin_gpu, classify_plugin_gpu_from_adapters, software_adapter,
+    software_renderer_name,
 };
 pub use context::{
     AcceptedDevice, AdapterRefusals, ExternalQueueLock, GpuContext, ProductRequest,
-    SoftwareAdapters, SubmitTimings, product_backends,
+    SoftwareAdapters, SubmitTimings, probe_plugin_gpu, product_backends,
 };
 pub use diagnostic::{
     GpuDiagnostic, GpuDiagnosticHandler, GpuDiagnosticLog, GpuDiagnosticSnapshot, GpuErrorKind,

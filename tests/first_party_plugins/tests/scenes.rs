@@ -8,7 +8,7 @@ use alpha2_engine::extract::{
 };
 use alpha2_eval::edit::{DataRef, EditRequest, Target, Times, apply};
 use alpha2_first_party_plugins::{MANIFEST_SHA256, Packed, packed};
-use alpha2_host_core::plugins::{LoadRequest, Policy, load, parse_manifest};
+use alpha2_host_plugins::{LoadRequest, Policy, load, parse_manifest};
 use alpha2_media::CancelToken;
 use alpha2_model::{DataSet, DataValues, Project};
 use alpha2_time::MediaTime;
@@ -329,6 +329,6 @@ fn the_packed_scenes_manifest_names_the_plugin_and_its_outputs_for_interfaces() 
     let about = manifest.about.expect("about");
     assert_eq!(about.name, "Scenes");
     let outputs = &manifest.descriptor.outputs;
-    assert_eq!(outputs[0].label.as_deref(), Some("Cuts"));
-    assert_eq!(outputs[1].label.as_deref(), Some("Black"));
+    assert_eq!(outputs[0].label(), Some("Cuts"));
+    assert_eq!(outputs[1].label(), Some("Black"));
 }

@@ -825,19 +825,25 @@ fn copy_region(
     destination: &wgpu::Texture,
     region: PixelRect,
 ) {
-    let at = |texture| wgpu::TexelCopyTextureInfo {
+    copy_rect(encoder, source, destination, region, [region.x, region.y]);
+}
+
+pub(crate) fn copy_rect(
+    encoder: &mut wgpu::CommandEncoder,
+    source: &wgpu::Texture,
+    destination: &wgpu::Texture,
+    region: PixelRect,
+    to: [u32; 2],
+) {
+    let at = |texture, [x, y]: [u32; 2]| wgpu::TexelCopyTextureInfo {
         texture,
         mip_level: 0,
-        origin: wgpu::Origin3d {
-            x: region.x,
-            y: region.y,
-            z: 0,
-        },
+        origin: wgpu::Origin3d { x, y, z: 0 },
         aspect: wgpu::TextureAspect::All,
     };
     encoder.copy_texture_to_texture(
-        at(source),
-        at(destination),
+        at(source, [region.x, region.y]),
+        at(destination, to),
         wgpu::Extent3d {
             width: region.width,
             height: region.height,
@@ -875,6 +881,25 @@ impl PixelRect {
 
     pub(crate) fn area(self) -> u64 {
         u64::from(self.width) * u64::from(self.height)
+    }
+
+    pub(crate) fn clamped(rect: alpha2_geometry::IRect, size: RenderSize) -> Self {
+        let clamp = |value: i32, most: u32| u32::try_from(value.max(0)).unwrap_or(0).min(most);
+        let (x0, y0) = (clamp(rect.x0, size.width), clamp(rect.y0, size.height));
+        let (x1, y1) = (clamp(rect.x1, size.width), clamp(rect.y1, size.height));
+        if x1 <= x0 || y1 <= y0 {
+            return Self::EMPTY;
+        }
+        Self {
+            x: x0,
+            y: y0,
+            width: x1 - x0,
+            height: y1 - y0,
+        }
+    }
+
+    pub(crate) const fn is_empty(self) -> bool {
+        self.width == 0 || self.height == 0
     }
 
     pub(crate) fn intersection(self, other: Self) -> Self {

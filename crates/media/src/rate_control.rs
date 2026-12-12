@@ -254,16 +254,6 @@ impl fmt::Display for RateControlError {
 
 impl std::error::Error for RateControlError {}
 
-// Level to rate:
-//
-// bitrate = REFERENCE_BITRATE[level]
-//         * (pixels / REFERENCE_PIXELS) ^ RESOLUTION_EXPONENT
-//         * (fps / REFERENCE_FPS) ^ FRAME_RATE_EXPONENT
-//         * codec_factor(codec)
-//
-// rounded to 1 kbps and clamped below at MIN_VIDEO_BITRATE. The constants are PSNR-Y measurements
-// of this project's export path, not encoder defaults.
-
 /// Luma samples of the reference output the level table is stated at.
 pub const REFERENCE_PIXELS: u64 = 1920 * 1080;
 /// Frame rate the level table is stated at.

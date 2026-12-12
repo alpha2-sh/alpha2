@@ -11,6 +11,7 @@ from .types import (
     AlignContent,
     AlignItems,
     Animated,
+    AnimatedPath,
     AnimatedPoint,
     AnimatorGrouping,
     AudioEffect,
@@ -42,6 +43,7 @@ from .types import (
     CompositionNode,
     CorrectionRef,
     Dash,
+    DataMeasure,
     DataRemap,
     DataSetId,
     DataSpace,
@@ -64,6 +66,7 @@ from .types import (
     FlexWrap,
     FontSizeFit,
     FontStyle,
+    FontSynthesis,
     FrameInterpolation,
     FrameRate,
     Generator,
@@ -77,8 +80,12 @@ from .types import (
     JustifyContent,
     Keyframe,
     Keyframed,
+    LabelPlacement,
+    LabelWhen,
     LayoutBorder,
+    LayoutClipPath,
     LayoutFontSizeFit,
+    LayoutImage,
     LayoutInset,
     LayoutLength,
     LayoutNode,
@@ -90,6 +97,7 @@ from .types import (
     LineJoin,
     LinearPrimaries,
     LoopMode,
+    MadeByPlugin,
     MaskMode,
     Matte,
     MatteMode,
@@ -101,6 +109,8 @@ from .types import (
     MissingFrames,
     NodeId,
     NodeOp,
+    NodeTimeMap,
+    ObjectFit,
     Orient,
     Overflow,
     Paint,
@@ -110,6 +120,7 @@ from .types import (
     PolystarKind,
     Position,
     ProviderSource,
+    RangeOrder,
     RangeShape,
     RangeUnits,
     Rgba,
@@ -122,16 +133,22 @@ from .types import (
     ShapeTransform,
     Shutter,
     SourceId,
+    SourceMadeBy,
+    SpeakerLabel,
     Spread,
     StepPosition,
     StreamTopology,
+    Styled,
     Subpath,
+    SuppliedFile,
     TextAlign,
     TextAnimator,
     TextAnimatorProperties,
     TextBackground,
+    TextBoxBleed,
     TextBoxBorder,
     TextBoxExtent,
+    TextBoxFollow,
     TextContent,
     TextDash,
     TextHighlight,
@@ -145,6 +162,7 @@ from .types import (
     TextStyle,
     TextStylePatch,
     TextUnit,
+    TextWaveform,
     TimeKeyframe,
     TimeMap,
     TimeRange,
@@ -195,7 +213,7 @@ MOTION_KIND_VALUES: tuple[MotionKind, ...] = ("fade", "rise", "slide", "scale")
 REVEAL_KIND_VALUES: tuple[RevealKind, ...] = ("fade", "rise")
 """Every `RevealKind`, in the model's order."""
 
-REVEAL_UNIT_VALUES: tuple[RevealUnit, ...] = ("word", "line")
+REVEAL_UNIT_VALUES: tuple[RevealUnit, ...] = ("character", "word", "line")
 """Every `RevealUnit`, in the model's order."""
 
 SPRING_KIND_VALUES: tuple[SpringKind, ...] = ("spring",)
@@ -722,6 +740,15 @@ class EffectUseFill(TypedDict):
     """The built-in's version."""
 
 
+class EffectUseShadowsHighlights(TypedDict):
+    effect: Literal["shadows-highlights"]
+    highlights: NotRequired[float | EffectRamp_number | EffectKeys_number]
+    shadows: NotRequired[float | EffectRamp_number | EffectKeys_number]
+    tonal_width: NotRequired[float | EffectRamp_number | EffectKeys_number]
+    version: NotRequired[Literal[1]]
+    """The built-in's version."""
+
+
 class EffectUseChromaKey(TypedDict):
     distance_mode: NotRequired[Literal["rgb", "chroma"] | EffectRamp_choice | EffectKeys_choice]
     effect: Literal["chroma-key"]
@@ -848,16 +875,21 @@ class EffectUseSurfaceBlur(TypedDict):
 
 class EffectUseVignette(TypedDict):
     amount: NotRequired[float | EffectRamp_number | EffectKeys_number]
+    center: NotRequired[list[float] | EffectRamp_vec2 | EffectKeys_vec2]
+    color: NotRequired[Rgba | EffectRamp_color | EffectKeys_color]
     effect: Literal["vignette"]
     radius: NotRequired[float | EffectRamp_number | EffectKeys_number]
+    roundness: NotRequired[float | EffectRamp_number | EffectKeys_number]
     softness: NotRequired[float | EffectRamp_number | EffectKeys_number]
     version: NotRequired[Literal[1]]
     """The built-in's version."""
 
 
 class EffectUseGlow(TypedDict):
+    color: NotRequired[Rgba | EffectRamp_color | EffectKeys_color]
     effect: Literal["glow"]
     intensity: NotRequired[float | EffectRamp_number | EffectKeys_number]
+    knee: NotRequired[float | EffectRamp_number | EffectKeys_number]
     radius: NotRequired[float | EffectRamp_number | EffectKeys_number]
     threshold: NotRequired[float | EffectRamp_number | EffectKeys_number]
     version: NotRequired[Literal[1]]
@@ -866,7 +898,9 @@ class EffectUseGlow(TypedDict):
 
 class EffectUseFilmGrain(TypedDict):
     amount: NotRequired[float | EffectRamp_number | EffectKeys_number]
+    colored: NotRequired[float | EffectRamp_number | EffectKeys_number]
     effect: Literal["film-grain"]
+    response: NotRequired[float | EffectRamp_number | EffectKeys_number]
     size: NotRequired[float | EffectRamp_number | EffectKeys_number]
     version: NotRequired[Literal[1]]
     """The built-in's version."""
@@ -918,7 +952,9 @@ class EffectUseHalftone(TypedDict):
     angle: NotRequired[float | EffectRamp_number | EffectKeys_number]
     cells: NotRequired[float | EffectRamp_number | EffectKeys_number]
     effect: Literal["halftone"]
+    ink: NotRequired[Rgba | EffectRamp_color | EffectKeys_color]
     mode: NotRequired[Literal["mono", "color"] | EffectRamp_choice | EffectKeys_choice]
+    paper: NotRequired[Rgba | EffectRamp_color | EffectKeys_color]
     version: NotRequired[Literal[1]]
     """The built-in's version."""
 
@@ -990,6 +1026,45 @@ class EffectUseOilPaint(TypedDict):
     """The built-in's version."""
 
 
+class EffectUseGlint(TypedDict):
+    angle: NotRequired[float | EffectRamp_number | EffectKeys_number]
+    arms: NotRequired[Literal["two", "four", "six", "eight"] | EffectRamp_choice | EffectKeys_choice]
+    color: NotRequired[Rgba | EffectRamp_color | EffectKeys_color]
+    effect: Literal["glint"]
+    intensity: NotRequired[float | EffectRamp_number | EffectKeys_number]
+    knee: NotRequired[float | EffectRamp_number | EffectKeys_number]
+    length: NotRequired[float | EffectRamp_number | EffectKeys_number]
+    threshold: NotRequired[float | EffectRamp_number | EffectKeys_number]
+    version: NotRequired[Literal[1]]
+    """The built-in's version."""
+
+
+class EffectUseLensFlare(TypedDict):
+    center: NotRequired[list[float] | EffectRamp_vec2 | EffectKeys_vec2]
+    color: NotRequired[Rgba | EffectRamp_color | EffectKeys_color]
+    effect: Literal["lens-flare"]
+    ghosts: NotRequired[float | EffectRamp_number | EffectKeys_number]
+    intensity: NotRequired[float | EffectRamp_number | EffectKeys_number]
+    size: NotRequired[float | EffectRamp_number | EffectKeys_number]
+    streak: NotRequired[float | EffectRamp_number | EffectKeys_number]
+    version: NotRequired[Literal[1]]
+    """The built-in's version."""
+
+
+class EffectUseLightSweep(TypedDict):
+    angle: NotRequired[float | EffectRamp_number | EffectKeys_number]
+    center: NotRequired[list[float] | EffectRamp_vec2 | EffectKeys_vec2]
+    color: NotRequired[Rgba | EffectRamp_color | EffectKeys_color]
+    edge_intensity: NotRequired[float | EffectRamp_number | EffectKeys_number]
+    edge_thickness: NotRequired[float | EffectRamp_number | EffectKeys_number]
+    effect: Literal["light-sweep"]
+    intensity: NotRequired[float | EffectRamp_number | EffectKeys_number]
+    shape: NotRequired[Literal["linear", "smooth", "sharp"] | EffectRamp_choice | EffectKeys_choice]
+    version: NotRequired[Literal[1]]
+    """The built-in's version."""
+    width: NotRequired[float | EffectRamp_number | EffectKeys_number]
+
+
 class EffectUsePixelate(TypedDict):
     blocks: NotRequired[float | EffectRamp_number | EffectKeys_number]
     effect: Literal["pixelate"]
@@ -1044,6 +1119,7 @@ class EffectUseWaveWarp(TypedDict):
     speed: NotRequired[float | EffectRamp_number | EffectKeys_number]
     version: NotRequired[Literal[1]]
     """The built-in's version."""
+    wave: NotRequired[Literal["sine", "square", "triangle", "sawtooth", "noise"] | EffectRamp_choice | EffectKeys_choice]
     wavelength: NotRequired[float | EffectRamp_number | EffectKeys_number]
 
 
@@ -1152,7 +1228,20 @@ class EffectUseTile(TypedDict):
     """The built-in's version."""
 
 
-EffectUse: TypeAlias = "EffectUseColorControls | EffectUseLut3d | EffectUseInvert | EffectUseBlackAndWhite | EffectUseSepia | EffectUseDuotone | EffectUseGradientMap | EffectUsePosterize | EffectUseThreshold | EffectUseLevels | EffectUseHueSaturation | EffectUseVibrance | EffectUseChannelMixer | EffectUseLiftGammaGain | EffectUseColorIsolate | EffectUseSolarize | EffectUseFill | EffectUseChromaKey | EffectUseLumaKey | EffectUseSpillSuppress | EffectUseAlphaAdjust | EffectUseMatteChoker | EffectUseSetMatte | EffectUseGaussianBlur | EffectUseSharpen | EffectUseDirectionalBlur | EffectUseRadialBlur | EffectUseUnsharpMask | EffectUseTiltShift | EffectUseLensBlur | EffectUseSurfaceBlur | EffectUseVignette | EffectUseGlow | EffectUseFilmGrain | EffectUseRgbSplit | EffectUseGlitch | EffectUseCrt | EffectUseVhs | EffectUseHalftone | EffectUseEmboss | EffectUseEdgeDetect | EffectUseDropShadow | EffectUseOutline | EffectUseLightLeak | EffectUseLetterbox | EffectUseOilPaint | EffectUsePixelate | EffectUseCrop | EffectUseMirror | EffectUseSwirl | EffectUseBulge | EffectUseWaveWarp | EffectUseRipple | EffectUseLensDistortion | EffectUsePolarCoordinates | EffectUseOffset | EffectUseCornerPin | EffectUseShake | EffectUseTurbulentDisplace | EffectUseDisplacementMap | EffectUseKaleidoscope | EffectUseTile | dict[str, Any]"
+class EffectUseFracture(TypedDict):
+    cells: NotRequired[float | EffectRamp_number | EffectKeys_number]
+    displacement: NotRequired[float | EffectRamp_number | EffectKeys_number]
+    edge: NotRequired[Literal["transparent", "clamp", "repeat", "mirror"] | EffectRamp_choice | EffectKeys_choice]
+    edge_color: NotRequired[Rgba | EffectRamp_color | EffectKeys_color]
+    edge_width: NotRequired[float | EffectRamp_number | EffectKeys_number]
+    effect: Literal["fracture"]
+    seed: NotRequired[float | EffectRamp_number | EffectKeys_number]
+    shade: NotRequired[float | EffectRamp_number | EffectKeys_number]
+    version: NotRequired[Literal[1]]
+    """The built-in's version."""
+
+
+EffectUse: TypeAlias = "EffectUseColorControls | EffectUseLut3d | EffectUseInvert | EffectUseBlackAndWhite | EffectUseSepia | EffectUseDuotone | EffectUseGradientMap | EffectUsePosterize | EffectUseThreshold | EffectUseLevels | EffectUseHueSaturation | EffectUseVibrance | EffectUseChannelMixer | EffectUseLiftGammaGain | EffectUseColorIsolate | EffectUseSolarize | EffectUseFill | EffectUseShadowsHighlights | EffectUseChromaKey | EffectUseLumaKey | EffectUseSpillSuppress | EffectUseAlphaAdjust | EffectUseMatteChoker | EffectUseSetMatte | EffectUseGaussianBlur | EffectUseSharpen | EffectUseDirectionalBlur | EffectUseRadialBlur | EffectUseUnsharpMask | EffectUseTiltShift | EffectUseLensBlur | EffectUseSurfaceBlur | EffectUseVignette | EffectUseGlow | EffectUseFilmGrain | EffectUseRgbSplit | EffectUseGlitch | EffectUseCrt | EffectUseVhs | EffectUseHalftone | EffectUseEmboss | EffectUseEdgeDetect | EffectUseDropShadow | EffectUseOutline | EffectUseLightLeak | EffectUseLetterbox | EffectUseOilPaint | EffectUseGlint | EffectUseLensFlare | EffectUseLightSweep | EffectUsePixelate | EffectUseCrop | EffectUseMirror | EffectUseSwirl | EffectUseBulge | EffectUseWaveWarp | EffectUseRipple | EffectUseLensDistortion | EffectUsePolarCoordinates | EffectUseOffset | EffectUseCornerPin | EffectUseShake | EffectUseTurbulentDisplace | EffectUseDisplacementMap | EffectUseKaleidoscope | EffectUseTile | EffectUseFracture | dict[str, Any]"
 """One effect: a built-in by its short name, or any effect by its full id, with its parameters by name. A parameter is a constant, a ramp or keys; a named image input is a node."""
 
 
@@ -1227,7 +1316,23 @@ class GeneratorUseGrid(TypedDict):
     """The built-in's version."""
 
 
-GeneratorUse: TypeAlias = "GeneratorUseFractalNoise | GeneratorUseCellularNoise | GeneratorUseCheckerboard | GeneratorUseGrid | dict[str, Any]"
+class GeneratorUseRadialLines(TypedDict):
+    center: NotRequired[list[float] | EffectRamp_vec2 | EffectKeys_vec2]
+    color: NotRequired[Rgba | EffectRamp_color | EffectKeys_color]
+    count: NotRequired[float | EffectRamp_number | EffectKeys_number]
+    density: NotRequired[float | EffectRamp_number | EffectKeys_number]
+    effect: Literal["radial-lines"]
+    evolution: NotRequired[float | EffectRamp_number | EffectKeys_number]
+    inner_radius: NotRequired[float | EffectRamp_number | EffectKeys_number]
+    length_jitter: NotRequired[float | EffectRamp_number | EffectKeys_number]
+    rotation: NotRequired[float | EffectRamp_number | EffectKeys_number]
+    seed: NotRequired[float | EffectRamp_number | EffectKeys_number]
+    thickness: NotRequired[float | EffectRamp_number | EffectKeys_number]
+    version: NotRequired[Literal[1]]
+    """The built-in's version."""
+
+
+GeneratorUse: TypeAlias = "GeneratorUseFractalNoise | GeneratorUseCellularNoise | GeneratorUseCheckerboard | GeneratorUseGrid | GeneratorUseRadialLines | dict[str, Any]"
 """One generator: a built-in by its short name, or any generator by its full id, with its parameters by name. A parameter is a constant, a ramp or keys."""
 
 
@@ -1235,7 +1340,7 @@ class GeometryRect(TypedDict):
     """A rectangle, optionally with rounded corners."""
 
     center: NotRequired[Anim2 | None]
-    """Centre. Default `[0.5, 0.5]`."""
+    """Center. Default `[0.5, 0.5]`."""
     corner_radius: NotRequired[Anim | None]
     """Corner radius. Default 0."""
     rotation: NotRequired[Anim | None]
@@ -1249,7 +1354,7 @@ class GeometryEllipse(TypedDict):
     """An ellipse."""
 
     center: NotRequired[Anim2 | None]
-    """Centre. Default `[0.5, 0.5]`."""
+    """Center. Default `[0.5, 0.5]`."""
     rotation: NotRequired[Anim | None]
     """Clockwise turn in degrees. Default 0."""
     shape: Literal["ellipse"]
@@ -1261,11 +1366,11 @@ class GeometryPolygon(TypedDict):
     """A regular polygon."""
 
     center: NotRequired[Anim2 | None]
-    """Centre. Default `[0.5, 0.5]`."""
+    """Center. Default `[0.5, 0.5]`."""
     points: int
     """Corners, 3 or more."""
     radius: NotRequired[Anim | None]
-    """Distance of the corners from the centre. Default 0.5."""
+    """Distance of the corners from the center. Default 0.5."""
     rotation: NotRequired[Anim | None]
     """Clockwise turn in degrees. Default 0."""
     roundness: NotRequired[Anim | None]
@@ -1277,11 +1382,11 @@ class GeometryStar(TypedDict):
     """A star."""
 
     center: NotRequired[Anim2 | None]
-    """Centre. Default `[0.5, 0.5]`."""
+    """Center. Default `[0.5, 0.5]`."""
     inner_radius: NotRequired[Anim | None]
-    """Distance of the inner corners from the centre. Default 0.25."""
+    """Distance of the inner corners from the center. Default 0.25."""
     outer_radius: NotRequired[Anim | None]
-    """Distance of the tips from the centre. Default 0.5."""
+    """Distance of the tips from the center. Default 0.5."""
     points: int
     """Tips, 3 or more."""
     rotation: NotRequired[Anim | None]
@@ -1311,7 +1416,7 @@ class Gradient(TypedDict):
     start. Default 180 for linear (downward), 0 for conic.
     """
     center: NotRequired[list[float] | None]
-    """A radial or conic gradient's centre. Default `[0.5, 0.5]`."""
+    """A radial or conic gradient's center. Default `[0.5, 0.5]`."""
     radius: NotRequired[float | None]
     """A radial gradient's radius. Default 0.5."""
     stops: list[Stop]
@@ -1476,7 +1581,7 @@ class NodeSequence(TypedDict):
     id: NotRequired[str | None]
     """The node's name, for other nodes to refer to."""
     transition: NotRequired[TransitionChoice | None]
-    """What joins neighbours: a transition overlaps them by its duration, and their sound
+    """What joins neighbors: a transition overlaps them by its duration, and their sound
     crosses over it. Default `none`. Only single pictures (media, text, color, layout) can
     transition into each other; anything else, or a part shorter than the transition,
     joins by crossfade.
@@ -1808,6 +1913,12 @@ class NodeLayout(TypedDict):
     """How it goes out, ending at its end."""
     id: NotRequired[str | None]
     """The node's name, for other nodes to refer to."""
+    inputs: NotRequired[dict[str, Node]]
+    """The pictures its `image` boxes show, by the name a box gives as `input`; at most 8, each
+    shown by a box. Each is drawn over the layout's time as a group draws its children and
+    shown at the canvas's size, except a `media` node of a still image that sets nothing but
+    its `path` (and `id`, `kind`), which is shown as the image itself, at its own size.
+    """
     inset: NotRequired[Inset | None]
     """Pixels kept clear inside the parent's area: one number, or `[top, right, bottom, left]`."""
     root: LayoutNode
@@ -2612,14 +2723,26 @@ Ramp2.__doc__ = "A change from one value to another; before it the value is `fro
 
 
 class Reveal(TypedDict):
-    """A text revealed a unit at a time. Each unit moves at a constant rate over `duration`."""
+    """A text revealed a unit at a time. Each unit changes over `duration` along `easing`."""
 
     by: RevealUnit
-    """The unit: `word` (words holding a letter or digit) or `line` (laid-out lines)."""
+    """The unit: `character` (characters other than white space), `word` (words holding a letter
+    or digit) or `line` (laid-out lines).
+    """
     distance: NotRequired[float | None]
     """How far a `rise` moves, in pixels. Default half the font size."""
     duration: NotRequired[float | None]
-    """Seconds each unit takes. Default: the theme's fade length."""
+    """Seconds each unit takes. Default: a spring's settling time, else the theme's fade length."""
+    easing: NotRequired[EasingChoice | None]
+    """The timing curve of each unit's change. A curve past its end carries a `rise` past its
+    place; the fade stops at full and none. Default linear.
+    """
+    order: NotRequired[RangeOrder | None]
+    """The order the units come in: `forward`, `reverse`, `from_center`, `from_edges` or
+    `random`. Default `forward`.
+    """
+    seed: NotRequired[int | None]
+    """Seeds the `random` order. Default 0."""
     stagger: NotRequired[float | None]
     """Seconds between one unit's start and the next's. Default half the duration."""
     type: NotRequired[RevealKind | None]
@@ -2630,7 +2753,7 @@ RevealKind: TypeAlias = Literal["fade", "rise"]
 """How a revealed unit appears."""
 
 
-RevealUnit: TypeAlias = Literal["word", "line"]
+RevealUnit: TypeAlias = Literal["character", "word", "line"]
 """The unit a text is revealed by."""
 
 
@@ -2788,10 +2911,10 @@ ThemeToken: TypeAlias = Literal["text", "background", "surface", "panel", "accen
 
 
 class Transition(TypedDict):
-    """The transition between two neighbours of a sequence."""
+    """The transition between two neighbors of a sequence."""
 
     duration: float
-    """How long the neighbours overlap, in seconds."""
+    """How long the neighbors overlap, in seconds."""
     easing: NotRequired[Easing | None]
     """The timing curve. Default linear."""
     params: NotRequired[dict[str, Animated[EffectValue]]]

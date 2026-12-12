@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -31,14 +31,14 @@ impl KeptRenderer {
     pub(crate) fn prepare(
         &mut self,
         (project, snapshot): (&Project, &EngineProject),
-        assets: &HashMap<String, PathBuf>,
+        effect_assets: &HashMap<String, PathBuf>,
         effects: EffectSet,
     ) -> Result<(), Alpha2Error> {
         let wanted = project
             .effect_resources
             .iter()
             .map(|resource| {
-                let path = assets.get(resource.id.as_str());
+                let path = effect_assets.get(resource.id.as_str());
                 let file = path.map(|path| file_identity(path));
                 (
                     resource.id.as_str(),
@@ -59,11 +59,15 @@ impl KeptRenderer {
             .iter()
             .filter(|resource| !self.resources.contains_key(resource.id.as_str()))
             .collect::<Vec<_>>();
-        for resource in read_resources(unregistered, assets) {
+        for resource in read_resources(unregistered, effect_assets) {
             let (id, data) = resource.map_err(Alpha2Error::invalid)?;
-            self.drawing
-                .register_lut3d(id, &data)
-                .map_err(|reason| failed("RENDER_FAILED", reason))?;
+            self.drawing.register_lut3d(id, &data).map_err(|error| {
+                failed(
+                    alpha2_engine::ErrorCode::of(&error)
+                        .map_or("ALPHA2_ERROR", alpha2_engine::ErrorCode::as_str),
+                    error.to_string(),
+                )
+            })?;
             self.resources.insert(id.to_owned(), wanted[id].clone());
         }
         self.effects.apply(self.drawing.effect_registry(), effects);
@@ -99,13 +103,13 @@ fn file_identity(path: &Path) -> Option<(u64, Option<std::time::SystemTime>)> {
 struct Slot {
     renderer: Option<KeptRenderer>,
     busy: bool,
+    discard: bool,
 }
 
 #[derive(Default)]
 pub(crate) struct KeptSlot {
     slot: Mutex<Slot>,
     freed: Condvar,
-    discard: AtomicBool,
     opened: AtomicU64,
 }
 
@@ -116,11 +120,18 @@ impl KeptSlot {
         config: &EngineConfig,
         body: impl FnOnce(&mut KeptRenderer) -> Result<T, Alpha2Error>,
     ) -> Result<T, Alpha2Error> {
-        let mut lease = self.lease(cancel)?;
-        gate.wait(cancel);
-        if cancel.is_cancelled() {
-            return Err(Alpha2Error::Aborted);
-        }
+        let mut lease = loop {
+            gate.wait(cancel);
+            if cancel.is_cancelled() {
+                return Err(Alpha2Error::Aborted);
+            }
+            let lease = self.lease(cancel)?;
+            if gate.is_paused() {
+                drop(lease);
+                continue;
+            }
+            break lease;
+        };
         let renderer = match &mut lease.renderer {
             Some(renderer) => renderer,
             empty => empty.insert(self.open(config)?),
@@ -134,9 +145,10 @@ impl KeptSlot {
         let idle = {
             let mut slot = self.lock();
             if slot.busy {
-                self.discard.store(true, Ordering::Release);
+                slot.discard = true;
                 None
             } else {
+                slot.discard = false;
                 slot.renderer.take()
             }
         };
@@ -171,6 +183,7 @@ impl KeptSlot {
                 .0;
         }
         slot.busy = true;
+        slot.discard = false;
         let renderer = slot.renderer.take().filter(|renderer| !renderer.lost());
         drop(slot);
         Ok(Lease {
@@ -206,11 +219,7 @@ struct Lease<'a> {
 
 impl Drop for Lease<'_> {
     fn drop(&mut self) {
-        let discard = self.kept.discard.swap(false, Ordering::AcqRel);
-        let renderer = self
-            .renderer
-            .take()
-            .filter(|renderer| !discard && !renderer.lost());
+        let renderer = self.renderer.take();
         #[cfg(target_vendor = "apple")]
         let renderer = renderer.map(|mut renderer| {
             renderer.end_job();
@@ -218,10 +227,11 @@ impl Drop for Lease<'_> {
         });
         let dropped = {
             let mut slot = self.kept.lock();
+            let discard = std::mem::take(&mut slot.discard);
             slot.busy = false;
             match renderer {
-                Some(renderer) => slot.renderer.replace(renderer),
-                None => None,
+                Some(renderer) if !discard && !renderer.lost() => slot.renderer.replace(renderer),
+                other => other,
             }
         };
         self.kept.freed.notify_one();
@@ -467,5 +477,113 @@ mod tests {
             "{refused:?}"
         );
         let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn racing_lease_drop_and_discard_never_leaks_a_renderer() {
+        let kept = Arc::new(KeptSlot::default());
+        for _ in 0..200 {
+            let started = Arc::new(Barrier::new(2));
+            let worker = {
+                let (kept, started) = (Arc::clone(&kept), Arc::clone(&started));
+                std::thread::spawn(move || {
+                    kept.with(
+                        (&PauseGate::default(), &CancelToken::default()),
+                        &cpu(),
+                        |_| {
+                            started.wait();
+                            Ok(())
+                        },
+                    )
+                    .expect("worker");
+                })
+            };
+            started.wait();
+            kept.discard();
+            worker.join().expect("worker");
+            let slot = kept.lock();
+            assert!(slot.renderer.is_none());
+            assert!(!slot.busy);
+            assert!(!slot.discard);
+        }
+        kept.with(
+            (&PauseGate::default(), &CancelToken::default()),
+            &cpu(),
+            |_| Ok(()),
+        )
+        .expect("reopen");
+        assert!(kept.lock().renderer.is_some());
+    }
+
+    #[test]
+    fn stills_releases_kept_lease_when_paused_mid_batch() {
+        let engine = session(cpu());
+        let request = StillsRequest {
+            project_json: std::fs::read_to_string(tests_file(
+                "cases/host-parity-layout-project.json",
+            ))
+            .expect("project"),
+            assets: HashMap::from([(
+                "still".to_owned(),
+                tests_file("corpus/parity-image.png")
+                    .to_string_lossy()
+                    .into_owned(),
+            )]),
+            overwrite: true,
+            ..StillsRequest::default()
+        };
+        let (paused_tx, paused_rx) = std::sync::mpsc::channel();
+        let worker = {
+            let engine = Arc::clone(&engine);
+            std::thread::spawn(move || {
+                let gate = engine.pause_gate();
+                let kept = engine.kept();
+                let config = engine.engine_config().clone();
+                let fonts = engine.fonts();
+                let budget = engine.frame_budget(64 << 20);
+                let mut seen = Vec::new();
+                crate::stills::render_each(
+                    &request,
+                    (&gate, &CancelToken::default()),
+                    (&kept, &config, &fonts),
+                    (engine.video_backends(), engine.decode_preference()),
+                    &budget,
+                    [(0, 0), (1, 4_000)],
+                    |index, frame| {
+                        frame?;
+                        seen.push(index);
+                        if index == 0 {
+                            engine.pause();
+                            let _ = paused_tx.send(());
+                        }
+                        Ok(())
+                    },
+                )
+                .expect("stills");
+                seen
+            })
+        };
+        paused_rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("first frame paused");
+        let kept = engine.kept();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            let slot = kept.lock();
+            if !slot.busy && slot.renderer.is_none() {
+                break;
+            }
+            drop(slot);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        {
+            let slot = kept.lock();
+            assert!(!slot.busy);
+            assert!(slot.renderer.is_none());
+        }
+        engine.resume();
+        let seen = worker.join().expect("worker");
+        assert_eq!(seen, [0, 1]);
+        assert_eq!(engine.kept().opened(), 2);
     }
 }

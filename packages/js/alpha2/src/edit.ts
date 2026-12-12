@@ -1,30 +1,12 @@
 /**
- * Document editing operations (split, trim, ripple, roll, slip, slide, retime, move, insert,
- * overwrite, append) as pure functions from one valid project to another.
- *
- * Each returns a new project that passes {@link validateProject}, or a typed error, and never
- * modifies its input. Undo history, selection and snapping are the host's job.
- *
- * Times, deltas and durations are whole ticks (`invalid_time` otherwise). A clip keeps its speed
- * across an edit, so a reversed clip trimmed at its start loses the end of its source.
- *
- * A clip's composition keeps its own time: moving a clip moves its animation with it, trimming the
- * start by `delta` adds `delta * scale` to the offset, and splitting gives the right half a copy
- * ({@link copyComposition}).
- *
- * Edits may not read before a source's start or past its fingerprint's `duration_ticks`
- * (`outside_source`).
- *
- * Ripple edits move later content on the edited track and on `syncTracks` by the same amount. A
- * sync track with content across the edit point, or where pulled content would land on content
- * that stays, refuses the whole edit (`sync_conflict`). The track and bus keyframes of every track
- * a ripple reaches move with it; a ripple that reaches every track also edits the master bus keys
- * and timeline-anchored data sets, as the engine's `remove_ranges` with `ripple: "timeline"` does.
- * Time the edit closes is cut out of them and time it opens opens in them. Source-anchored data
- * never changes. A ripple's result reports the change in `timeline`, so a host can move its own
- * timeline items (markers) by the same rule.
- *
- * Use {@link deferValidation} for a batch of edits that is valid only as a whole.
+ * Pure document editing operations from one valid project to another.
+ * - Never mutates input; returns a {@link validateProject}-valid project or typed error (use
+ *   {@link deferValidation} for multi-step batches).
+ * - Times/durations are whole ticks (`invalid_time`); edits stay within source bounds
+ *   (`outside_source`).
+ * - Ripple edits shift later content and track/bus keyframes on edited and `syncTracks`
+ *   (`sync_conflict` on overlap); full-timeline ripples also update master keys and
+ *   timeline-anchored data sets, reporting changes in `timeline`.
  */
 
 import type {

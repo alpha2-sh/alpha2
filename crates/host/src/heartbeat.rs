@@ -82,7 +82,7 @@ impl Drop for HardwareOpen<'_> {
 /// source are idle, work of their own beats.
 pub struct ProviderHeartbeat<'a>(pub &'a Arc<WorkerHeartbeat>);
 
-impl alpha2_host_core::providers::ProviderWatch for ProviderHeartbeat<'_> {
+impl alpha2_host_pipeline::providers::ProviderWatch for ProviderHeartbeat<'_> {
     type Waiting = HeartbeatIdle;
 
     fn waiting(&self) -> HeartbeatIdle {
@@ -476,9 +476,9 @@ pub struct Watched<'a> {
 pub fn run_watched<T: Send + 'static>(
     watched: &Watched<'_>,
     body: impl FnOnce(&dyn Fn(u64)) -> T + Send + 'static,
-    progress: &mut dyn FnMut(u64) -> Result<(), String>,
-    stalled: &dyn Fn(Duration) -> String,
-) -> Result<T, String> {
+    progress: &mut dyn FnMut(u64) -> Result<(), crate::error::HostPipelineError>,
+    stalled: &dyn Fn(Duration) -> crate::error::HostPipelineError,
+) -> Result<T, crate::error::HostPipelineError> {
     let (events, received) = std::sync::mpsc::channel();
     let beat = Arc::clone(&watched.heartbeat);
     let join = thread::Builder::new()
@@ -492,7 +492,12 @@ pub fn run_watched<T: Send + 'static>(
             drop(work);
             let _ = events.send(WatchedEvent::Done(result));
         })
-        .map_err(|error| format!("failed to start the {}: {error}", watched.what))?;
+        .map_err(|error| {
+            crate::error::HostPipelineError::new(format!(
+                "failed to start the {}: {error}",
+                watched.what
+            ))
+        })?;
     let mut failed = None;
     loop {
         beat_request();
@@ -532,11 +537,10 @@ pub fn run_watched<T: Send + 'static>(
                     || "no message".to_owned(),
                     |payload| crate::failure::panic_message(&*payload).to_owned(),
                 );
-                return Err(format!(
-                    "{}the {} panicked: {message}",
-                    crate::protocol::internal_tag(),
+                return Err(crate::error::HostPipelineError::internal(format!(
+                    "the {} panicked: {message}",
                     watched.what
-                ));
+                )));
             }
         }
     }
@@ -665,7 +669,7 @@ pub fn watch_request(
     let work = watch.heartbeat.begin_work();
     request_watches().push(Arc::clone(&watch));
     CURRENT_REQUEST.with(|current| current.replace(Some(Arc::clone(&watch))));
-    let core = alpha2_host_core::request_watch::watch_request(beat_request);
+    let core = alpha2_host_media::request_watch::watch_request(beat_request);
     let bands = {
         let heartbeat = Arc::clone(&watch.heartbeat);
         alpha2_render::report_band_progress(Arc::new(move || heartbeat.progressed()))
@@ -681,7 +685,7 @@ pub fn watch_request(
 pub struct RequestWatchGuard {
     watch: Arc<RequestWatch>,
     _work: HeartbeatWork,
-    _core: alpha2_host_core::request_watch::RequestWatchGuard,
+    _core: alpha2_host_media::request_watch::RequestWatchGuard,
     _bands: alpha2_render::BandProgress,
 }
 

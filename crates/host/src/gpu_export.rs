@@ -6,6 +6,7 @@
 use std::collections::HashMap;
 use std::time::Instant;
 
+use crate::WORKER_RETRY_INTERVAL;
 use crate::config::{ResolvedAudioRate, configured_encode_channel_depth};
 use crate::config::{codec_thread_policy, configured_cancel_at_frame, decoder_thread_policy};
 use crate::decode::{DecodeScheduler, DecodeWorker};
@@ -13,6 +14,7 @@ use crate::encode::{
     EncodeCommand, EncodeProgressState, EncodeWorker, GpuFrameBound, NativeExportSink,
     PipelineFailure, drain_encode_worker, encode_event_bytes, handle_encode_worker_event,
 };
+use crate::error::HostPipelineError;
 use crate::failure::ExportPhase;
 use crate::gpu_output::GpuOutputRefusal;
 use crate::host::{Host, cancelled_export, effective_range_json, normalize_export_audio};
@@ -23,7 +25,6 @@ use crate::metrics::{
 use crate::protocol::{HostError, LoudnessRequest};
 use crate::trace::{AudioBlockTrace, ExportTrace, VideoFrameTrace};
 use crate::yuv_transcode::{TranscodeFrame, TranscodePlan};
-use crate::{WORKER_RETRY_INTERVAL, error_message};
 use alpha2_audio::TransportState;
 use alpha2_engine::{
     AudioRenderer, EngineProject, ExportStepTimings, Exporter, FramesWithText, QualityProfile,
@@ -44,16 +45,19 @@ pub(crate) enum GpuEncodeOutcome {
     /// nothing else opens.
     Busy(String),
     /// Falling back would redo paid-for decode and render work and hide a real failure.
-    Failed(String),
+    Failed(HostPipelineError),
     /// The device is still usable, so the export may start over on the readback path's encoder.
     EncoderRejected { reason: String, frame: u64 },
 }
 
 impl GpuEncodeOutcome {
-    pub(crate) fn failed(message: String) -> Self {
-        match crate::protocol::take_encoder_rejected(message) {
-            (Some(frame), reason) => Self::EncoderRejected { reason, frame },
-            (None, message) => Self::Failed(message),
+    pub(crate) fn failed(mut error: HostPipelineError) -> Self {
+        match error.take_encoder_rejected() {
+            Some(frame) => Self::EncoderRejected {
+                reason: error.message,
+                frame,
+            },
+            None => Self::Failed(error),
         }
     }
 }
@@ -279,7 +283,7 @@ impl Host {
         &self,
         project: &alpha2_model::Project,
         snapshot: &EngineProject,
-        assets: &HashMap<String, alpha2_host_core::remote::SourceLocation>,
+        assets: &HashMap<String, alpha2_host_media::remote::SourceLocation>,
         range: TimeRange,
         rate: FrameRate,
         has_audio: bool,
@@ -344,7 +348,7 @@ impl Host {
                 HardwareEncodeOpenError::Refused(reason) => GpuEncodeOutcome::Unavailable(reason),
                 HardwareEncodeOpenError::Busy(reason) => GpuEncodeOutcome::Busy(reason),
                 HardwareEncodeOpenError::Failed(error) => {
-                    GpuEncodeOutcome::Failed(error_message(error))
+                    GpuEncodeOutcome::Failed(HostPipelineError::from_error(error))
                 }
             })?;
         let encoder_open = open_started.elapsed();
@@ -441,7 +445,7 @@ impl Host {
             .transpose()
             .map_err(GpuEncodeOutcome::failed)?;
         let mut audio_renderer = has_audio
-            .then(|| AudioRenderer::new(snapshot, 2, 4_096).map_err(error_message))
+            .then(|| AudioRenderer::new(snapshot, 2, 4_096).map_err(HostPipelineError::from_error))
             .transpose()
             .map_err(GpuEncodeOutcome::failed)?;
         let effective_range = exporter.effective_range();
@@ -450,7 +454,7 @@ impl Host {
         let (audio_start_sample, audio_frames) = if has_audio {
             let window = exporter
                 .audio_window(sample_rate)
-                .map_err(|error| GpuEncodeOutcome::Failed(error_message(error)))?;
+                .map_err(|error| GpuEncodeOutcome::Failed(HostPipelineError::from_error(error)))?;
             (window.start_sample, window.frames)
         } else {
             (0, 0)
@@ -485,7 +489,7 @@ impl Host {
         // Set when the run stopped itself, so the report names the cancel instead of the encode
         // worker's "cancelled" notice.
         let mut cancelled_at = None;
-        let result = (|| -> Result<(), String> {
+        let result = (|| -> Result<(), HostPipelineError> {
             decode_scheduler.refill(&exporter, snapshot, &decode_worker, &mut metrics)?;
             metrics.phases.setup = started.elapsed();
             loop {
@@ -507,17 +511,17 @@ impl Host {
                 if !take_video {
                     self.failure.enter(ExportPhase::Decode, None);
                     let count = (audio_frames - audio_produced).min(4_096);
-                    let renderer = audio_renderer
-                        .as_mut()
-                        .ok_or_else(|| "audio renderer was not initialized".to_owned())?;
-                    let sources = audio_sources
-                        .as_mut()
-                        .ok_or_else(|| "audio sources were not initialized".to_owned())?;
+                    let renderer = audio_renderer.as_mut().ok_or_else(|| {
+                        HostPipelineError::new("audio renderer was not initialized")
+                    })?;
+                    let sources = audio_sources.as_mut().ok_or_else(|| {
+                        HostPipelineError::new("audio sources were not initialized")
+                    })?;
                     let absolute = audio_start_sample
                         .saturating_add(i64::try_from(audio_produced).unwrap_or(i64::MAX));
                     let needs = renderer
                         .audio_needs(snapshot, absolute, count)
-                        .map_err(error_message)?;
+                        .map_err(HostPipelineError::from_error)?;
                     let decode_started = Instant::now();
                     crate::heartbeat::request_step(
                         crate::heartbeat::RequestSide::Input,
@@ -525,7 +529,7 @@ impl Host {
                     );
                     sources
                         .prepare(&needs, &cancel)
-                        .map_err(crate::audio::window_error_message)?;
+                        .map_err(crate::audio::window_error)?;
                     metrics.audio_decode = metrics
                         .audio_decode
                         .saturating_add(decode_started.elapsed());
@@ -534,10 +538,10 @@ impl Host {
                     let mix_started = Instant::now();
                     let status = renderer
                         .render(snapshot, absolute, count, sources, TransportState::Playing)
-                        .map_err(error_message)?;
+                        .map_err(HostPipelineError::from_error)?;
                     metrics.audio_mix = metrics.audio_mix.saturating_add(mix_started.elapsed());
                     if !status.missing_sources.is_empty() {
-                        return Err(crate::protocol::missing_input(format!(
+                        return Err(HostPipelineError::missing_input(format!(
                             "native audio mix is missing sources: {:?}",
                             status.missing_sources
                         )));
@@ -629,7 +633,10 @@ impl Host {
                 // A transcoded frame is copied into the encoder's planes once acquired; anything
                 // else is installed now. The set's bytes are released after its last use.
                 let (picture, rendered) = match transcode_plan {
-                    Some(plan) => match plan.take(decoded, size, exporter.encoding())? {
+                    Some(plan) => match plan
+                        .take(decoded, size, exporter.encoding())
+                        .map_err(HostPipelineError::new)?
+                    {
                         TranscodeFrame::Repack(picture) => (Some(picture), None),
                         TranscodeFrame::Render(decoded, reason) => {
                             if !transcode_refused {
@@ -673,7 +680,9 @@ impl Host {
                     frame_trace.surface_acquired = sink.now();
                 }
                 let plane_wait = Instant::now();
-                let frame = input.begin_frame(lease.surface()).map_err(error_message)?;
+                let frame = input
+                    .begin_frame(lease.surface())
+                    .map_err(HostPipelineError::from_error)?;
                 metrics.encoder_plane_wait = metrics
                     .encoder_plane_wait
                     .saturating_add(plane_wait.elapsed());
@@ -713,7 +722,10 @@ impl Host {
                     // The surface's lease holds it until the copy completes.
                     drop(picture);
                     decode_worker.release(bytes);
-                    match exporter.take_next().map_err(error_message)? {
+                    match exporter
+                        .take_next()
+                        .map_err(HostPipelineError::from_error)?
+                    {
                         Some((index, time)) => {
                             alpha2_engine::ExportPlaneStep::Rendered { index, time }
                         }
@@ -727,7 +739,7 @@ impl Host {
                     if let Some(time) = exporter.pending_time() {
                         texts
                             .prepare_at(self.gpu_renderer(), snapshot, time, size)
-                            .map_err(error_message)?;
+                            .map_err(HostPipelineError::from_error)?;
                     }
                     let frame_provider = FramesWithText::new(&gpu_frames, &texts);
                     self.failure.enter(ExportPhase::Render, Some(frame_index));
@@ -739,7 +751,7 @@ impl Host {
                             targets,
                             &mut step_timings,
                         )
-                        .map_err(error_message)?
+                        .map_err(HostPipelineError::from_error)?
                 };
                 metrics.frame_submit_stages = metrics.frame_submit_stages.merged(step_timings);
                 metrics.frame_submit = metrics
@@ -754,7 +766,7 @@ impl Host {
                     alpha2_engine::ExportPlaneStep::Waiting {
                         missing_sources, ..
                     } => {
-                        return Err(crate::protocol::missing_input(format!(
+                        return Err(HostPipelineError::missing_input(format!(
                             "native export is missing sources: {missing_sources:?}"
                         )));
                     }
@@ -763,7 +775,7 @@ impl Host {
 
                 input
                     .submit(frame, lease.surface_mut())
-                    .map_err(error_message)?;
+                    .map_err(HostPipelineError::from_error)?;
                 input.set_time(
                     lease.surface_mut(),
                     MediaTime::from_ticks(time.ticks().saturating_sub(video_origin.ticks())),
@@ -810,7 +822,7 @@ impl Host {
                     || crate::termination::requested().is_some()
                 {
                     cancelled_at = Some(encode_state.completed_video);
-                    return Err(crate::protocol::cancelled("native export was cancelled"));
+                    return Err(HostPipelineError::cancelled("native export was cancelled"));
                 }
                 decode_scheduler.refill(&exporter, snapshot, &decode_worker, &mut metrics)?;
             }
@@ -819,13 +831,13 @@ impl Host {
             self.failure.enter(ExportPhase::Render, None);
             self.gpu_renderer()
                 .confirm_gpu_work()
-                .map_err(error_message)?;
+                .map_err(HostPipelineError::from_error)?;
             Ok(())
         })();
         if let Err(error) = result {
             // Recorded before the cancel, which makes the workers fail with "cancelled".
             if cancelled_at.is_none() {
-                pipeline_failure.record(&error);
+                pipeline_failure.record(error.clone());
             }
             // Release in reverse acquisition order: joining the encode worker tears the session
             // down and removes the partial file; dropping the input then waits on in-flight
@@ -851,12 +863,12 @@ impl Host {
             .map_err(GpuEncodeOutcome::failed)?;
         let finish_started = Instant::now();
         self.failure.enter(ExportPhase::Mux, None);
-        let mut finish = || -> Result<(), String> {
+        let mut finish = || -> Result<(), HostPipelineError> {
             progress(crate::protocol::Progress::finalizing(
                 encode_state.completed_video,
                 total_frames,
             ))
-            .map_err(|error| error.message)?;
+            .map_err(|error| HostPipelineError::coded(error.code, error.message))?;
             let _ = encode_worker.send(EncodeCommand::Finish)?;
             loop {
                 let event = encode_worker.result()?;
@@ -887,10 +899,10 @@ impl Host {
         metrics.encoder_input_copy_bytes = pool.copy_bytes;
         // Same order as the cancel path: handoffs are waited on before the planes they read drop.
         metrics.retired_leases_at_exit = self.clean_up_after_output(&output.path, || {
-            input.finish().map_err(error_message)?;
+            input.finish().map_err(HostPipelineError::from_error)?;
             self.gpu_renderer()
                 .reclaim_external_leases()
-                .map_err(error_message)
+                .map_err(HostPipelineError::from_error)
         });
         let completed = encode_state.completed_video;
         // A profiling file must not fail an export whose output is already written.

@@ -1,18 +1,29 @@
 //! Text animators applied to a laid-out text: each cluster's selection and resulting state.
 //!
 //! Selection follows After Effects' text animators. A Range selector counts units
-//! (characters, non-space characters, words or lines) and shapes its range at the ends. A
-//! Timing selector picks the characters of runs by the run's time against the current time.
-//! A Class selector picks the characters of runs that carry a class. Only `+ - * /` and
-//! `sqrt` enter the selection, so native and wasm agree bit for bit.
+//! (characters, non-space characters, words or lines) in an order, and shapes and eases its
+//! range at the ends. A Timing selector picks the characters of runs by the run's time against
+//! the current time. A Class selector picks the characters of runs that carry a class. An Nth
+//! selector picks every so many units, a Wave selector weighs units by a periodic function of
+//! their index, and a Wiggly selector by smooth noise over their index and time. Only integer
+//! arithmetic, `+ - * /`, `sqrt` and `libm` enter the selection, so native and wasm agree bit
+//! for bit.
 
 use alpha2_eval::{SampledAnimator, SampledSelector};
-use alpha2_model::{RangeShape, RangeUnits, RunState, RunTime, TextRun, TextUnit};
-use alpha2_text::{ClusterState, ColorMix, MAX_CLUSTER_SCALE, RevealEdge, TextLayout};
+use alpha2_model::{
+    Easing, RangeOrder, RangeShape, RangeUnits, RunState, RunTime, TextRun, TextUnit,
+};
+use alpha2_text::{
+    ClusterState, ColorMix, MAX_CLUSTER_SCALE, RevealEdge, StrokeWidthMix, TextLayout,
+};
 use alpha2_time::MediaTime;
 
-/// The selection in `[0, 1]` that `selector` gives each cluster of `layout`, at `time` for a
-/// Timing selector. `runs` is empty for a plain string.
+const _: () = assert!(alpha2_text::MAX_REVEAL_EDGES >= alpha2_model::MAX_TEXT_ANIMATORS);
+const _: () = assert!(alpha2_text::MAX_TEXT_SPANS > alpha2_model::MAX_TEXT_RUNS);
+
+/// The selection that `selector` gives each cluster of `layout`, at `time` for a Timing
+/// selector: in `[0, 1]`, except where a Range selector's easing leaves that interval and in
+/// `[-1, 1]` for a Wave or Wiggly selector. `runs` is empty for a plain string.
 #[must_use]
 pub fn selection(
     selector: &SampledSelector,
@@ -29,8 +40,18 @@ pub fn selection(
             offset,
             shape,
             amount,
+            easing,
+            order,
+            seed,
         } => {
-            let (unit_of, count) = units_of(layout, *based_on);
+            let (mut unit_of, mut count) = units_of(layout, *based_on);
+            if *order != RangeOrder::Forward {
+                let (ranks, distinct) = crate::text_selectors::ranks(*order, count, *seed);
+                for unit in unit_of.iter_mut().flatten() {
+                    *unit = ranks[*unit as usize];
+                }
+                count = distinct;
+            }
             #[allow(clippy::cast_precision_loss)]
             let count_f = count as f32;
             let (mut s, mut e) = match units {
@@ -45,7 +66,11 @@ pub fn selection(
             }
             unit_of
                 .iter()
-                .map(|unit| unit.map_or(0.0, |unit| range_value(*shape, unit, s, e) * amount))
+                .map(|unit| {
+                    unit.map_or(0.0, |unit| {
+                        eased(easing, range_value(*shape, unit, s, e)) * amount
+                    })
+                })
                 .collect()
         }
         SampledSelector::Timing { state, ramp, sweep } => {
@@ -61,6 +86,11 @@ pub fn selection(
                     if selected { 1.0 } else { 0.0 }
                 })
                 .collect()
+        }
+        SampledSelector::Nth { based_on, .. }
+        | SampledSelector::Wave { based_on, .. }
+        | SampledSelector::Wiggly { based_on, .. } => {
+            crate::text_selectors::unit_weights(selector, &units_of(layout, *based_on).0)
         }
     }
 }
@@ -139,6 +169,17 @@ fn range_value(shape: RangeShape, unit: u32, s: f32, e: f32) -> f32 {
             let t = triangle(ramp());
             t * t * (3.0 - 2.0 * t)
         }
+    }
+}
+
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "an eased selection, near [0, 1]"
+)]
+fn eased(easing: &Easing, value: f32) -> f32 {
+    match easing {
+        Easing::Linear => value,
+        easing => easing.apply(f64::from(value)) as f32,
     }
 }
 
@@ -228,7 +269,8 @@ fn timing(
 /// it would without animators. `base_fill` and `base_stroke` are where color mixes start.
 ///
 /// No selector counts the ellipsis of a clamped text. It takes the state of the cluster before
-/// it, so it moves and fades with the text it ends.
+/// it, so it moves and fades with the text it ends. No selector counts the clusters of a
+/// [`TextRun::generated`] run either; they keep the identity state.
 #[must_use]
 pub fn cluster_states(
     layout: &TextLayout,
@@ -237,6 +279,36 @@ pub fn cluster_states(
     time: MediaTime,
     font_size: f32,
 ) -> (Vec<ClusterState>, u64) {
+    if runs.iter().any(|run| run.generated) {
+        let generated = run_of_clusters(layout, runs)
+            .into_iter()
+            .map(|run| run.is_some_and(|run| runs[run].generated))
+            .collect::<Vec<_>>();
+        let kept = runs
+            .iter()
+            .filter(|run| !run.generated)
+            .cloned()
+            .collect::<Vec<_>>();
+        let (states, hash) = cluster_states(
+            &without_clusters(layout, &generated),
+            &kept,
+            animators,
+            time,
+            font_size,
+        );
+        let mut states = states.into_iter();
+        let all = generated
+            .iter()
+            .map(|&generated| {
+                if generated {
+                    ClusterState::IDENTITY
+                } else {
+                    states.next().unwrap_or(ClusterState::IDENTITY)
+                }
+            })
+            .collect();
+        return (all, hash);
+    }
     let Some(mark) = layout.clusters.iter().position(|cluster| cluster.ellipsis) else {
         return text_states(layout, runs, animators, time, font_size);
     };
@@ -254,6 +326,48 @@ pub fn cluster_states(
     (states, hash)
 }
 
+fn without_clusters(layout: &TextLayout, dropped: &[bool]) -> TextLayout {
+    let mut clusters = Vec::with_capacity(layout.clusters.len());
+    let mut lines = Vec::<alpha2_text::LineInfo>::new();
+    let (mut removed_bytes, mut words, mut line_of) = (0, Vec::<u32>::new(), None);
+    for (cluster, &dropped) in layout.clusters.iter().zip(dropped) {
+        if dropped {
+            removed_bytes += cluster.bytes.len();
+            continue;
+        }
+        let mut kept = cluster.clone();
+        kept.bytes = kept.bytes.start - removed_bytes..kept.bytes.end - removed_bytes;
+        kept.word = cluster.word.map(|word| {
+            let at = words
+                .iter()
+                .position(|&held| held == word)
+                .unwrap_or_else(|| {
+                    words.push(word);
+                    words.len() - 1
+                });
+            u32::try_from(at).unwrap_or(u32::MAX)
+        });
+        if line_of != Some(cluster.line) {
+            line_of = Some(cluster.line);
+            let line = &layout.lines[cluster.line as usize];
+            lines.push(alpha2_text::LineInfo {
+                clusters: clusters.len()..clusters.len(),
+                ..line.clone()
+            });
+        }
+        kept.line = u32::try_from(lines.len() - 1).unwrap_or(u32::MAX);
+        clusters.push(kept);
+        if let Some(line) = lines.last_mut() {
+            line.clusters.end = clusters.len();
+        }
+    }
+    TextLayout {
+        clusters,
+        lines,
+        font_size: layout.font_size,
+    }
+}
+
 fn text_states(
     layout: &TextLayout,
     runs: &[TextRun],
@@ -267,38 +381,42 @@ fn text_states(
     for animator in animators {
         let weights = selection(&animator.selector, layout, runs, time);
         for ((state, degrees), weight) in states.iter_mut().zip(&mut degrees).zip(weights) {
-            if weight <= 0.0 {
+            if weight == 0.0 {
                 continue;
             }
+            let share = weight.clamp(0.0, 1.0);
             if let Some([x, y]) = animator.offset {
                 state.offset[0] += weight * x * font_size;
                 state.offset[1] += weight * y * font_size;
             }
             if let Some(scale) = animator.scale {
                 for (axis, target) in state.scale.iter_mut().zip(scale) {
-                    *axis *= 1.0 + weight * (target - 1.0);
+                    *axis *= (1.0 + weight * (target - 1.0)).max(0.0);
                 }
                 if animator.advance_follows_scale {
-                    state.advance_scale *= 1.0 + weight * (scale[0] - 1.0);
+                    state.advance_scale *= (1.0 + weight * (scale[0] - 1.0)).max(0.0);
                 }
             }
             if let Some(rotation) = animator.rotation_degrees {
                 *degrees += weight * rotation;
             }
             if let Some(opacity) = animator.opacity {
-                state.opacity *= 1.0 + weight * (opacity - 1.0);
+                state.opacity *= 1.0 + share * (opacity - 1.0);
             }
-            if let Some(target) = animator.fill {
-                state.fill = Some(mix_toward(state.fill, target, weight));
+            if let Some(target) = animator.fill.filter(|_| share > 0.0) {
+                state.fill = Some(mix_toward(state.fill, target, share));
             }
-            if let Some(target) = animator.stroke {
-                state.stroke = Some(mix_toward(state.stroke, target, weight));
+            if let Some(target) = animator.stroke.filter(|_| share > 0.0) {
+                state.stroke = Some(mix_toward(state.stroke, target, share));
+            }
+            if let Some(width) = animator.stroke_width.filter(|_| share > 0.0) {
+                state.stroke_width = Some(widened(state.stroke_width, width * font_size, share));
             }
             if let Some(tracking) = animator.tracking {
                 state.tracking += weight * tracking * font_size;
             }
             if let Some(reveal) = animator.reveal {
-                let progress = 1.0 + weight * (reveal.progress - 1.0);
+                let progress = 1.0 + share * (reveal.progress - 1.0);
                 if progress < 1.0
                     && let Some(slot) = state.reveals.iter_mut().find(|slot| slot.is_none())
                 {
@@ -342,6 +460,10 @@ fn text_states(
         }
         if state.advance_scale.to_bits() != 1.0_f32.to_bits() {
             feed(state.advance_scale);
+        }
+        if let Some(mix) = state.stroke_width {
+            feed(mix.keep);
+            feed(mix.add);
         }
         for edge in state.reveals.iter().flatten() {
             for value in [
@@ -433,6 +555,17 @@ fn mix_toward(mix: Option<ColorMix>, target: [f32; 4], weight: f32) -> ColorMix 
         add: std::array::from_fn(|channel| {
             mix.add[channel] * (1.0 - weight) + target[channel] * weight
         }),
+    }
+}
+
+fn widened(mix: Option<StrokeWidthMix>, reach: f32, weight: f32) -> StrokeWidthMix {
+    let mix = mix.unwrap_or(StrokeWidthMix {
+        keep: 1.0,
+        add: 0.0,
+    });
+    StrokeWidthMix {
+        keep: mix.keep * (1.0 - weight),
+        add: mix.add * (1.0 - weight) + reach.min(crate::MAX_STROKE_PIXELS) * weight,
     }
 }
 

@@ -446,3 +446,46 @@ fn a_busy_server_is_media_busy_with_its_delay() {
     assert_eq!(details["source"], "tone");
     assert_eq!(server.requests().len(), 1, "not tried again");
 }
+
+#[test]
+fn shared_transport_refuses_301_to_disallowed_origin_on_repeated_reads() {
+    use alpha2_host_media::remote::{
+        RangeRequest, RangeTransport, RefusalPolicy, TransportFailure,
+    };
+
+    let (elsewhere, _) = serving(wav(1));
+    let target = elsewhere.url(&format!("/tone.wav?{SECRET}"));
+    let listed = HttpsServer::start(move |_: &TestRequest| {
+        TestResponse::status(301).header("Location", &target)
+    });
+    crate::media_fetch::trust_test_root(listed.root());
+    let policy = MediaPolicy {
+        origins: MediaOrigins::List(vec![
+            crate::origin::Origin::of_url(&listed.origin()).expect("origin"),
+        ]),
+        private_addresses: PrivateAddresses::Allow,
+    };
+    let transport = Arc::new(crate::media_fetch::MediaTransport::new(policy));
+    let request = RangeRequest {
+        url: listed.url("/tone.wav"),
+        first: 0,
+        last: 15,
+        precondition: None,
+    };
+    for attempt in 1..=2 {
+        let Err(error) = transport.get(&request) else {
+            panic!("attempt {attempt} must refuse 301 to unlisted origin");
+        };
+        assert!(
+            matches!(
+                error,
+                TransportFailure::Refused {
+                    policy: RefusalPolicy::Redirect,
+                    ref message,
+                } if !message.contains(SECRET)
+            ),
+            "attempt {attempt}: {error:?}"
+        );
+        assert_eq!(elsewhere.connections(), 0);
+    }
+}

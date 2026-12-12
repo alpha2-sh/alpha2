@@ -1,0 +1,86 @@
+{
+  "id": "alpha2.matte",
+  "version": 1,
+  "recommended_backend": "gpu",
+  "input": {
+    "media": "video",
+    "from": ["source", "timeline"],
+    "format": "rgba8",
+    "max_size": 512
+  },
+  "params_schema": {
+    "type": "object",
+    "properties": {
+      "subject": {
+        "type": "string",
+        "enum": ["person"],
+        "title": "Subject",
+        "description": "What to separate from the background. Future versions extend this list to general subjects.",
+        "default": "person",
+        "x-alpha2-order": 1
+      },
+      "quality": {
+        "type": "string",
+        "enum": ["auto", "fast", "balanced"],
+        "title": "Quality",
+        "description": "Resolution and speed preset. Auto selects the landscape model for widescreen frames and the square model otherwise.",
+        "default": "auto",
+        "x-alpha2-order": 2
+      },
+      "temporal_smoothing": {
+        "type": "number",
+        "minimum": 0,
+        "maximum": 0.9,
+        "title": "Temporal smoothing",
+        "description": "Reduces frame-to-frame edge flicker while relaxing automatically during fast motion.",
+        "default": 0.3,
+        "x-alpha2-display": "percent",
+        "x-alpha2-step": 0.05,
+        "x-alpha2-order": 3
+      },
+      "threshold": {
+        "type": "number",
+        "minimum": 0.1,
+        "maximum": 0.9,
+        "title": "Threshold",
+        "description": "Foreground probability midpoint mapped to mid-gray.",
+        "default": 0.5,
+        "x-alpha2-display": "percent",
+        "x-alpha2-step": 0.05,
+        "x-alpha2-advanced": true,
+        "x-alpha2-order": 4
+      },
+      "softness": {
+        "type": "number",
+        "minimum": 0,
+        "maximum": 1,
+        "title": "Softness",
+        "description": "Width of the semi-transparent edge transition around the threshold; 0 produces a crisp cutoff and 1 preserves smooth probabilities.",
+        "default": 0.5,
+        "x-alpha2-display": "percent",
+        "x-alpha2-step": 0.05,
+        "x-alpha2-advanced": true,
+        "x-alpha2-order": 5
+      },
+      "device": {
+        "type": "string",
+        "enum": ["auto", "cpu", "gpu"],
+        "default": "auto",
+        "title": "Device",
+        "description": "auto uses a discrete or Apple unified GPU when the host permits one; cpu runs on CPU; gpu requires a host-permitted hardware GPU.",
+        "x-alpha2-advanced": true,
+        "x-alpha2-order": 6
+      }
+    },
+    "additionalProperties": false
+  },
+  "outputs": [
+    {
+      "name": "matte",
+      "kind": "video_matte",
+      "format": "luma8",
+      "label": "Foreground matte",
+      "description": "Soft full-range grayscale matte (white foreground, black background) for Matte clips and matte composition nodes."
+    }
+  ]
+}

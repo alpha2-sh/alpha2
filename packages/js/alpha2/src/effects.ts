@@ -37,9 +37,12 @@ export interface BuiltinEffectCatalogEntry {
   readonly kind: EffectKind;
   readonly inputs: readonly EffectInputSpec[];
   readonly label: string;
+  /** What it draws, in a sentence or two; for a direction, angle or centre, which way is which. */
+  readonly description: string;
   readonly group: string;
   readonly params: readonly (EffectParameter & {
     readonly label: string;
+    readonly description: string;
     readonly step?: number;
     /** Whether keyframes interpolate; enum and bool keyframes only hold. */
     readonly animatable: boolean;
@@ -120,16 +123,11 @@ export interface EffectDefinition {
   readonly id: string;
   readonly version: number;
   /**
-   * Which function `wgslBody` defines and where a project names the definition:
-   * - `"effect"`: `effect(uv: vec2f, src: vec4f) -> vec4f`, in an effect node.
-   * - `"transition"`: `transition(uv: vec2f) -> vec4f` over `from_color(uv)` and `to_color(uv)` at
-   *   `progress()`, in a transition.
-   * - `"generator"`: `generate(uv: vec2f) -> vec4f`, the whole picture from no input, as a
-   *   generated source's or a generator node's `{ type: "effect" }` generator. `time()` and
-   *   `time_ticks()` give the picture's time: the source time its clip selects, or composition
-   *   time in a node.
-   *
-   * `uv` is `(0, 0)` at the top left, and every color is premultiplied and sRGB-encoded.
+   * Entry-point contract for `wgslBody` (`uv` top-left `(0, 0)`, premultiplied sRGB colors):
+   * - `"effect"`: `effect(uv: vec2f, src: vec4f) -> vec4f`.
+   * - `"transition"`: `transition(uv: vec2f) -> vec4f` using `from_color(uv)`, `to_color(uv)`,
+   *   and `progress()`.
+   * - `"generator"`: `generate(uv: vec2f) -> vec4f` using `time()` and `time_ticks()`.
    */
   readonly kind: EffectKind;
   /**
@@ -341,18 +339,12 @@ export interface WasmCanvasRenderer extends WasmEffectRegistry {
   frameNeeds(timeTicks: bigint): string;
   renderAt(timeTicks: bigint): string;
   /**
-   * Uploads project-rate planar audio; `startSample` is the source sample index of the first
-   * sample. `layout` is the speaker per plane, or a channel count for `FFmpeg`'s default layout
-   * (3 is 2.1, 4 is 4.0). The 1 to 24 planes are concatenated; the engine folds them into the
-   * project's channels by speaker.
-   *
-   * Missing samples mean audio not yet arrived, not silence, so a mix needs every sample of its
-   * block. Upload zeros past a source's end, or pass `endsSource` when the upload reaches it.
-   *
-   * An upload replaces overlapping windows and joins adjacent ones. Throws `RESOURCE_LIMIT` (not
-   * fatal) over 600 s or the store's 512 MiB, and `INVALID_INPUT` when malformed. `stream` is the
-   * audio stream an {@link audioNeeds} entry names, absent for the default one; each stream of a
-   * source is held apart.
+   * Upload project-rate planar audio (`samples` = 1..24 concatenated planes) at `startSample`.
+   * - `layout`: speaker list per plane, or channel count using FFmpeg's default layout.
+   * - `endsSource`: marks end of source (missing samples block mixing rather than reading silence).
+   * - `stream`: optional audio stream ID from {@link audioNeeds}.
+   * - Replaces overlapping windows and joins adjacent ones; throws `RESOURCE_LIMIT` (>600 s or
+   *   512 MiB) or `INVALID_INPUT`.
    */
   uploadAudioBlock(
     sourceId: string,

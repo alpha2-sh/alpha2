@@ -1,6 +1,6 @@
 //! Talks to `alpha2-host serve` in protocol frames.
 
-use alpha2_host_core::host_frames::{
+use alpha2_host_protocol::host_frames::{
     FrameLimits, ReadFrame, frame_bytes, read_frame, skip_to_magic,
 };
 

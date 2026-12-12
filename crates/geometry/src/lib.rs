@@ -1,14 +1,8 @@
-//! Deterministic vector geometry for alpha2 shapes.
+//! Deterministic vector geometry and tile coverage rasterization for alpha2 shapes.
 //!
-//! A shape content tree evaluated at one time ([`EvaluatedItem`]) becomes a [`VectorScene`] of
-//! fills and stroke outlines in device pixels, in drawing order, with their group layers.
-//! [`raster::rasterize`] turns a path into tile coverage, and queries (bounds, hit tests,
-//! lengths, trims) share the same code.
-//!
-//! Results are bit-identical on every target: geometry is `f64`, trigonometry uses `libm`, arc
-//! lengths and flattening use only `+ - * /` and `sqrt`, and coverage accumulates in scalar `f32`
-//! in a fixed order. If another crate enables kurbo's `std`, stroke outlines and scene keys may
-//! differ in the last bits, so shared hash goldens compare coverage only.
+//! Evaluates shape trees ([`EvaluatedItem`]) into [`VectorScene`]s and rasterizes paths via
+//! [`raster::rasterize`] using scalar `f64`/`libm` math and fixed-order `f32` accumulation for
+//! bit-identical coverage across targets.
 
 pub mod affine;
 pub mod arclen;

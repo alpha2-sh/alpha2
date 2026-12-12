@@ -16,9 +16,13 @@ use std::fmt;
 /// The per-set limits below bound one set; together they admit far more than a document holds.
 /// The byte cap ([`crate::MAX_PROJECT_JSON_BYTES`]) binds first: about 6 million values of full
 /// precision fill it, and every writer refuses a project past it.
-pub const MAX_DATA_SETS: usize = 256;
+pub const MAX_DATA_SETS: usize = 1024;
 /// Most channels of one `points` or `scalars` data set.
 pub const MAX_DATA_CHANNELS: usize = 64;
+/// Fewest channels a path bound to a `points` set names, one per vertex.
+pub const MIN_PATH_CHANNELS: usize = 3;
+/// Most channels a path bound to a `points` set names, one per vertex.
+pub const MAX_PATH_CHANNELS: usize = 64;
 /// Most values (numbers or lost markers) of one sampled data set.
 pub const MAX_DATA_VALUES: usize = 4_000_000;
 /// Most words of one `words` data set.
@@ -278,7 +282,7 @@ pub struct MadeBy {
     pub plugin: Option<MadeByPlugin>,
 }
 
-/// The plugin build that made a data set.
+/// The plugin build that made a data set or derived media source.
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
@@ -314,7 +318,7 @@ pub struct SuppliedFile {
 }
 
 impl MadeByPlugin {
-    fn is_valid(&self) -> bool {
+    pub(crate) fn is_valid(&self) -> bool {
         !self.version.is_empty()
             && valid_sha256(&self.artifact_sha256)
             && valid_sha256(&self.manifest_sha256)
@@ -654,6 +658,72 @@ impl Serialize for DataSet {
     }
 }
 
+/// A path that follows channels of a `points` data set at render time, one vertex per channel
+/// joined by straight segments: the `data` mode of a mask's path geometry.
+///
+/// Each vertex reads its channel as a position bound with the same `data`, `via` and `space`
+/// would, so it holds through lost samples and follows the reader's time map.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct PathBinding {
+    /// The data set, a `points` one.
+    pub data: DataSetId,
+    /// The vertices' channels in order, distinct.
+    #[serde(deserialize_with = "path_channels")]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(length(min = MIN_PATH_CHANNELS, max = MAX_PATH_CHANNELS))
+    )]
+    pub channels: Vec<String>,
+    /// Whether a segment joins the last vertex back to the first.
+    #[serde(default, skip_serializing_if = "is_open")]
+    pub closed: bool,
+    /// The reader whose time map gives source time, as for a point.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub via: Option<DataVia>,
+    /// Where the vertices are read, as for a point.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub space: Option<DataSpace>,
+}
+
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde's skip_serializing_if passes a reference"
+)]
+const fn is_open(closed: &bool) -> bool {
+    !*closed
+}
+
+fn path_channels<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<String>, D::Error> {
+    let channels: Vec<String> = crate::bounded::seq::<_, _, MAX_PATH_CHANNELS>(deserializer)?;
+    if channels.len() < MIN_PATH_CHANNELS {
+        return Err(serde::de::Error::custom(format_args!(
+            "a path takes {MIN_PATH_CHANNELS} to {MAX_PATH_CHANNELS} channels, not {}",
+            channels.len()
+        )));
+    }
+    Ok(channels)
+}
+
+impl PathBinding {
+    /// The point binding of vertex `channel`.
+    #[must_use]
+    pub fn vertex(&self, channel: &str) -> DataBinding {
+        DataBinding {
+            data: self.data.clone(),
+            channel: channel.to_owned(),
+            via: self.via.clone(),
+            space: self.space,
+            offset: None,
+            remap: None,
+            measure: DataMeasure::Position,
+        }
+    }
+}
+
 /// A value that follows a channel of a data set at render time: the `data` value mode.
 ///
 /// A source-anchored set is read through a reader (`via`) whose time map gives source time, so
@@ -679,6 +749,10 @@ pub struct DataBinding {
     /// A linear map of the value (scalars only).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remap: Option<DataRemap>,
+    /// Whether a point is read as a position or as a width and height (points only; an extent
+    /// takes no `offset`).
+    #[serde(default, skip_serializing_if = "DataMeasure::is_position")]
+    pub measure: DataMeasure,
 }
 
 /// The reader whose clock maps time onto a source-anchored data set.
@@ -688,8 +762,12 @@ pub struct DataBinding {
 pub enum DataVia {
     /// A timeline clip showing the anchor's source; its picture time map gives source time.
     Clip(ClipId),
-    /// A `media` node of the same composition reading the anchor's source; its start plus the
-    /// composition time gives source time.
+    /// A `media` node of the same composition reading the anchor's source, whose start plus the
+    /// composition time, or whose time map, gives source time; or the composition's `clip`
+    /// node, where every timeline clip showing the composition, directly or through groups,
+    /// shows the anchor's source and gives source time as that node shows it. Where no clip
+    /// shows the composition (a composition source) a value read through the `clip` node has
+    /// no samples.
     Node(NodeId),
 }
 
@@ -703,6 +781,28 @@ pub enum DataSpace {
     /// Normalized canvas coordinates through the `via` clip's presentation and evaluated
     /// visual: another clip's position.
     Canvas,
+}
+
+/// What a bound point is read as.
+#[derive(Copy, Clone, Debug, Default, Deserialize, Eq, PartialEq, Hash, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum DataMeasure {
+    /// A position, mapped into its space with the space's scale and translation.
+    #[default]
+    Position,
+    /// A width and height, mapped with the space's scale only: the contained picture's size,
+    /// and with `space: canvas` through a clip also the absolute scale of the clip's correction
+    /// and visual. Never rotated; a rotation follows its own channel.
+    Extent,
+}
+
+impl DataMeasure {
+    /// Whether this is the default, a position.
+    #[must_use]
+    pub const fn is_position(&self) -> bool {
+        matches!(self, Self::Position)
+    }
 }
 
 /// A linear map from `input` to `output`, clamped to `output`.
@@ -874,10 +974,14 @@ pub enum BindingProblem {
     ViaWrongReader,
     /// `via` names no timeline clip.
     UnknownViaClip,
-    /// `via` names no node of the composition, or one that is not a `media` node.
+    /// `via` names no node of the composition, or one that is neither a `media` nor a `clip`
+    /// node.
     InvalidViaNode,
     /// The reader does not show the data set's source.
     ViaShowsOtherSource,
+    /// `via` names the composition's `clip` node, and this timeline clip showing the
+    /// composition does not show the data set's source.
+    ClipShowsOtherSource(ClipId),
     /// A point read through `via` needs `space`.
     SpaceRequired,
     /// `space`, `offset` or `remap` where it does not apply, or `canvas` through a node.
@@ -913,11 +1017,17 @@ impl fmt::Display for BindingProblem {
                 formatter.write_str("names a reader of the wrong kind for its clock")
             }
             Self::UnknownViaClip => formatter.write_str("reads through an unknown clip"),
-            Self::InvalidViaNode => formatter
-                .write_str("reads through a node that is not a media node of its composition"),
+            Self::InvalidViaNode => formatter.write_str(
+                "reads through a node that is not a media or clip node of its composition",
+            ),
             Self::ViaShowsOtherSource => {
                 formatter.write_str("reads through a reader of another source")
             }
+            Self::ClipShowsOtherSource(clip) => write!(
+                formatter,
+                "reads through the clip node, and clip {clip} shows the composition from another \
+                 source"
+            ),
             Self::SpaceRequired => {
                 formatter.write_str("needs `space` for a point read through `via`")
             }
@@ -970,7 +1080,7 @@ pub fn value_in_bounds(kind: DataKind, component: usize, value: f32) -> bool {
         }
 }
 
-/// Checks a word's own fields (order against its neighbours is checked by the caller).
+/// Checks a word's own fields (order against its neighbors is checked by the caller).
 #[must_use]
 pub fn valid_word(word: &DataWord) -> bool {
     word.start.ticks() >= 0
@@ -980,7 +1090,7 @@ pub fn valid_word(word: &DataWord) -> bool {
         && word.speaker.as_deref().is_none_or(valid_label)
 }
 
-/// Checks an interval's own fields (order against its neighbours is checked by the caller).
+/// Checks an interval's own fields (order against its neighbors is checked by the caller).
 #[must_use]
 pub fn valid_interval(interval: &DataInterval) -> bool {
     interval.start.ticks() >= 0

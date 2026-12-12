@@ -1,0 +1,132 @@
+{
+  "schema_version": 1,
+  "id": "text-alternating-tilt",
+  "name": "Recipe: letters tilted alternately left and right",
+  "settings": {
+    "width": 320,
+    "height": 180,
+    "frame_rate": {
+      "num": 30,
+      "den": 1
+    },
+    "sample_rate": 48000
+  },
+  "sources": [
+    {
+      "id": "backdrop",
+      "kind": "generated",
+      "generator": {
+        "type": "fill",
+        "paint": "#1c2440"
+      }
+    },
+    {
+      "id": "title",
+      "kind": "generated",
+      "generator": {
+        "type": "text",
+        "text": "Tilt and tilt back",
+        "style": {
+          "font_family": "Alpha2 Fixture",
+          "font_size": 0.14,
+          "position": {
+            "x": 0.5,
+            "y": 0.5
+          },
+          "anchor": {
+            "x": 0.5,
+            "y": 0.5
+          },
+          "fill": "#ffffff",
+          "max_width": 0.95,
+          "animators": [
+            {
+              "selector": {
+                "type": "nth",
+                "based_on": "characters_excluding_spaces",
+                "step": 2,
+                "offset": 0
+              },
+              "properties": {
+                "rotation_degrees": {
+                  "mode": "constant",
+                  "value": -10.0
+                },
+                "offset": {
+                  "mode": "constant",
+                  "value": {
+                    "x": 0.0,
+                    "y": -0.06
+                  }
+                }
+              }
+            },
+            {
+              "selector": {
+                "type": "nth",
+                "based_on": "characters_excluding_spaces",
+                "step": 2,
+                "offset": 1
+              },
+              "properties": {
+                "rotation_degrees": {
+                  "mode": "constant",
+                  "value": 10.0
+                },
+                "offset": {
+                  "mode": "constant",
+                  "value": {
+                    "x": 0.0,
+                    "y": 0.06
+                  }
+                }
+              }
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "timeline": {
+    "tracks": [
+      {
+        "id": "back",
+        "name": "Back",
+        "kind": "video",
+        "clips": [
+          {
+            "id": "backdrop",
+            "source_id": "backdrop",
+            "timeline_range": {
+              "start": 0,
+              "end": 240000
+            },
+            "source_range": {
+              "start": 0,
+              "end": 240000
+            }
+          }
+        ]
+      },
+      {
+        "id": "titles",
+        "name": "Titles",
+        "kind": "video",
+        "clips": [
+          {
+            "id": "title",
+            "source_id": "title",
+            "timeline_range": {
+              "start": 0,
+              "end": 240000
+            },
+            "source_range": {
+              "start": 0,
+              "end": 240000
+            }
+          }
+        ]
+      }
+    ]
+  }
+}

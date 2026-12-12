@@ -9,7 +9,7 @@ use alpha2_engine::extract::{
 };
 use alpha2_eval::edit::{DataRef, EditRequest, Ranges, Ripple, Target, apply};
 use alpha2_first_party_plugins::{MANIFEST_SHA256, Packed, packed};
-use alpha2_host_core::plugins::{LoadRequest, Policy, load, parse_manifest};
+use alpha2_host_plugins::{LoadRequest, Policy, load, parse_manifest};
 use alpha2_media::CancelToken;
 use alpha2_model::{DataSet, DataValues, Project};
 use alpha2_time::MediaTime;
@@ -332,7 +332,7 @@ fn the_packed_manifest_names_the_plugin_and_its_output_for_interfaces() {
     assert_eq!(about.name, "Silence");
     assert_eq!(about.license.as_deref(), Some("MIT"));
     let output = &manifest.descriptor.outputs[0];
-    assert_eq!(output.label.as_deref(), Some("Silences"));
+    assert_eq!(output.label(), Some("Silences"));
     let threshold = &manifest.descriptor.params_schema["properties"]["threshold"];
     assert_eq!(threshold["x-alpha2-display"], "percent");
 }

@@ -4,11 +4,12 @@
 use crate::animation::{Keyed, PlaceType, bindings_of, point_bindings_of, visit_keyed};
 use crate::{
     BindingProblem, Clip, ClipId, Composition, CompositionId, DataAnchor, DataBinding, DataKind,
-    DataOwner, DataSet, DataSetId, DataSpace, DataVia, EffectParamType, Generator, MediaKind,
-    MediaSource, ModelError, NodeOp, Project, TrackKind, VisualProperties,
+    DataMeasure, DataOwner, DataSet, DataSetId, DataSpace, DataVia, EffectParamType, Generator,
+    MediaKind, MediaSource, ModelError, NodeOp, Project, TrackKind, VisualProperties,
 };
 use alpha2_media::SourceId;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::sync::OnceLock;
 
 /// The clock a value's keyframes are on.
 #[derive(Copy, Clone)]
@@ -27,6 +28,8 @@ enum Slot {
     Point,
     Vec2,
     Scalar,
+    /// A path's vertex.
+    Vertex,
     /// An effect parameter of a known type, or of a host effect whose type the model lacks.
     Param(Option<EffectParamType>),
     Other,
@@ -44,6 +47,8 @@ struct Places<'a> {
     clips: HashMap<&'a ClipId, (&'a Clip, TrackKind)>,
     compositions: HashMap<&'a CompositionId, &'a Composition>,
     follows: Vec<Follow<'a>>,
+    project: &'a Project,
+    shown_by: OnceLock<HashMap<&'a CompositionId, Vec<&'a Clip>>>,
 }
 
 /// Checks every data set, then every binding, correction and caption words reference.
@@ -100,6 +105,8 @@ pub(crate) fn validate_data(
             .map(|composition| (&composition.id, composition))
             .collect(),
         follows: Vec::new(),
+        project,
+        shown_by: OnceLock::new(),
     };
     places.walk_timeline(project)?;
     places.walk_compositions(project)?;
@@ -114,6 +121,7 @@ const fn slot_of(place: PlaceType) -> Slot {
         PlaceType::Vec2 => Slot::Vec2,
         PlaceType::Scalar => Slot::Scalar,
         PlaceType::Effect => Slot::Param(None),
+        PlaceType::Vertex => Slot::Vertex,
         PlaceType::Other => Slot::Other,
     }
 }
@@ -150,10 +158,14 @@ fn collect(
     walk: impl FnOnce(&mut dyn FnMut(&str, Keyed<'_>)),
 ) -> Vec<(String, DataBinding, PlaceType)> {
     let mut found = Vec::new();
-    walk(&mut |at, keyed| {
-        if let Keyed::Data(binding, place) = keyed {
-            found.push((at.to_owned(), binding.clone(), place));
-        }
+    walk(&mut |at, keyed| match keyed {
+        Keyed::Data(binding, place) => found.push((at.to_owned(), binding.clone(), place)),
+        Keyed::Path(path) => found.extend(
+            path.channels
+                .iter()
+                .map(|channel| (at.to_owned(), path.vertex(channel), PlaceType::Vertex)),
+        ),
+        Keyed::Times(..) => {}
     });
     found
 }
@@ -411,6 +423,7 @@ impl<'a> Places<'a> {
             }
             NodeOp::Generator {
                 generator: Generator::Effect { effect },
+                ..
             } => param_type(effect, at.strip_prefix("generator.effect.params.")?),
             NodeOp::Group { composition, .. } => {
                 let name = at.strip_prefix("controls.")?;
@@ -467,6 +480,7 @@ impl<'a> Places<'a> {
                 &[DataKind::Points, DataKind::Scalars]
             }
             Slot::Scalar | Slot::Param(Some(EffectParamType::Float)) => &[DataKind::Scalars],
+            Slot::Vertex => &[DataKind::Points],
             Slot::Param(Some(_)) | Slot::Other => {
                 return Err(refuse(BindingProblem::TypeRefusesData));
             }
@@ -493,6 +507,14 @@ impl<'a> Places<'a> {
         }
         if !points && binding.space.is_some() {
             return Err(refuse(BindingProblem::FieldNotApplicable("space")));
+        }
+        if binding.measure == DataMeasure::Extent {
+            if !points {
+                return Err(refuse(BindingProblem::FieldNotApplicable("measure")));
+            }
+            if binding.offset.is_some() {
+                return Err(refuse(BindingProblem::FieldNotApplicable("offset")));
+            }
         }
         let source = match (&set.anchor, clock) {
             (_, Clock::Picture) | (DataAnchor::Timeline, Clock::Composition(_)) => {
@@ -549,11 +571,25 @@ impl<'a> Places<'a> {
                     .nodes
                     .iter()
                     .find(|candidate| &candidate.id == node);
-                let Some(NodeOp::Media { source_id, .. }) = reads.map(|node| &node.op) else {
-                    return Err(refuse(BindingProblem::InvalidViaNode));
-                };
-                if source_id != source {
-                    return Err(refuse(BindingProblem::ViaShowsOtherSource));
+                match reads.map(|node| &node.op) {
+                    Some(NodeOp::Media { source_id, .. }) if source_id != source => {
+                        return Err(refuse(BindingProblem::ViaShowsOtherSource));
+                    }
+                    Some(NodeOp::Media { .. }) => {}
+                    Some(NodeOp::Clip {}) => {
+                        if let Some(clip) = self
+                            .shown_by()
+                            .get(&composition.id)
+                            .into_iter()
+                            .flatten()
+                            .find(|clip| &clip.source_id != source)
+                        {
+                            return Err(refuse(BindingProblem::ClipShowsOtherSource(
+                                clip.id.clone(),
+                            )));
+                        }
+                    }
+                    _ => return Err(refuse(BindingProblem::InvalidViaNode)),
                 }
                 if binding.space == Some(DataSpace::Canvas) {
                     return Err(refuse(BindingProblem::FieldNotApplicable("space")));
@@ -562,6 +598,11 @@ impl<'a> Places<'a> {
             }
             _ => Err(refuse(BindingProblem::ViaWrongReader)),
         }
+    }
+
+    fn shown_by(&self) -> &HashMap<&'a CompositionId, Vec<&'a Clip>> {
+        self.shown_by
+            .get_or_init(|| compute_shown_by(self.project, |_| {}))
     }
 
     fn check_correction(
@@ -749,4 +790,88 @@ impl FollowGraph {
         }
         (component, depth)
     }
+}
+
+pub(crate) fn compute_shown_by(
+    project: &Project,
+    mut on_extend: impl FnMut(usize),
+) -> HashMap<&CompositionId, Vec<&Clip>> {
+    let clips: Vec<&Clip> = project
+        .timeline
+        .tracks
+        .iter()
+        .flat_map(|track| &track.clips)
+        .collect();
+    let count = project.compositions.len();
+    let comp_index: HashMap<&CompositionId, usize> = project
+        .compositions
+        .iter()
+        .enumerate()
+        .map(|(index, composition)| (&composition.id, index))
+        .collect();
+    let targets: Vec<Vec<usize>> = project
+        .compositions
+        .iter()
+        .map(|composition| {
+            let mut children: Vec<usize> = composition
+                .nodes
+                .iter()
+                .filter_map(|node| match &node.op {
+                    NodeOp::Group { composition, .. } => comp_index.get(composition).copied(),
+                    _ => None,
+                })
+                .collect();
+            children.sort_unstable();
+            children.dedup();
+            children
+        })
+        .collect();
+    let mut shown: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); count];
+    let mut queue = VecDeque::new();
+    let mut queued = vec![false; count];
+    for (index, clip) in clips.iter().enumerate() {
+        if let Some(composition) = &clip.composition
+            && let Some(&target) = comp_index.get(&composition.id)
+        {
+            shown[target].insert(index);
+            if !queued[target] {
+                queued[target] = true;
+                queue.push_back(target);
+            }
+        }
+    }
+    while let Some(parent) = queue.pop_front() {
+        queued[parent] = false;
+        for &child in &targets[parent] {
+            if child == parent {
+                continue;
+            }
+            let (outer, inner) = if parent < child {
+                let (left, right) = shown.split_at_mut(child);
+                (&left[parent], &mut right[0])
+            } else {
+                let (left, right) = shown.split_at_mut(parent);
+                (&right[0], &mut left[child])
+            };
+            on_extend(outer.len());
+            let before = inner.len();
+            inner.extend(outer.iter().copied());
+            if inner.len() > before && !queued[child] {
+                queued[child] = true;
+                queue.push_back(child);
+            }
+        }
+    }
+    project
+        .compositions
+        .iter()
+        .zip(shown)
+        .filter(|(_, indices)| !indices.is_empty())
+        .map(|(composition, indices)| {
+            (
+                &composition.id,
+                indices.into_iter().map(|index| clips[index]).collect(),
+            )
+        })
+        .collect()
 }

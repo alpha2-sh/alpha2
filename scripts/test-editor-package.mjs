@@ -1,5 +1,4 @@
-// Installs the packed alpha2 and @alpha2-sh/editor into the editor consumer fixture and checks what
-// a downstream app sees. `--browser edge|safari|firefox` (or ALPHA2_BROWSER) overrides Chrome.
+// Usage: node scripts/test-editor-package.mjs [--browser chrome|edge|safari|firefox]
 import {
   mkdtemp,
   readFile,
@@ -14,8 +13,8 @@ import { realpathSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { resolve, join, extname } from "node:path";
-import { browserForRun, runBrowserPage } from "./lib/browser-page.mjs";
-import { probeRun } from "./lib/browser-probe.mjs";
+import { browserForRun, openBrowserSession } from "./lib/browser-page.mjs";
+import { probePage, probeRun } from "./lib/browser-probe.mjs";
 import {
   recordSkip,
   virtualMachineEncoderStall,
@@ -26,11 +25,11 @@ import {
   largeLottie,
   refusedProviderFiles,
 } from "./lib/extension-import-fixtures.mjs";
+import { harnessTiming } from "./lib/test-report.mjs";
 const pageBrowser = browserForRun({
   argv: process.argv.slice(2),
   required: true,
 });
-await probeRun("editor-package", pageBrowser);
 // The long form of the path: Windows' temp directory has an 8.3 short name (RUNNER~1), and Vite
 // switches to the native realpath, which expands it, partway through a build, so one module could
 // be bundled under both names.
@@ -51,6 +50,8 @@ const npm = (args, options) =>
     ? run(process.execPath, [process.env.npm_execpath, ...args], options)
     : run("npm", args, { shell: process.platform === "win32", ...options });
 let server;
+/** @type {import("./lib/browser-page.mjs").BrowserSession | null} */
+let session = null;
 try {
   const tarballs = [];
   for (const name of ["alpha2", "editor"]) {
@@ -174,11 +175,13 @@ try {
     try {
       res.setHeader("Cross-Origin-Opener-Policy", "same-origin");
       res.setHeader("Cross-Origin-Embedder-Policy", "require-corp");
-      const path =
-        new URL(req.url ?? "/", "http://localhost").pathname.replace(
-          /^\/editor\/?/,
-          "",
-        ) || "index.html";
+      const pathname = new URL(req.url ?? "/", "http://localhost").pathname;
+      if (pathname === "/__probe") {
+        res.setHeader("Content-Type", "text/html; charset=utf-8");
+        res.end(probePage());
+        return;
+      }
+      const path = pathname.replace(/^\/editor\/?/, "") || "index.html";
       res.setHeader(
         "Content-Type",
         {
@@ -197,14 +200,54 @@ try {
   const { port } = /** @type {import("node:net").AddressInfo} */ (
     server.address()
   );
-  const browser = JSON.parse(
-    decodeURIComponent(
-      await runBrowserPage(
-        pageBrowser,
-        `http://127.0.0.1:${port}/editor/?test`,
-        { timeoutMs: 120000 },
-      ),
-    ),
+  try {
+    session = await openBrowserSession(pageBrowser);
+  } catch (error) {
+    process.stdout.write(`FAIL browser could not start: ${error.message}\n`);
+    process.exit(1);
+  }
+  await probeRun("editor-package", pageBrowser, {
+    session,
+    url: `http://127.0.0.1:${port}/__probe`,
+  });
+  const ensureSession = async () => {
+    if (session === null || session.tainted) {
+      await session?.close();
+      session = await openBrowserSession(pageBrowser);
+    }
+    return session;
+  };
+  const reportPage = (name, ok, detail, started) => {
+    const timing = harnessTiming(performance.now() - started);
+    if (ok) {
+      process.stdout.write(`ok ${name}${timing}\n`);
+    } else {
+      const reason =
+        typeof detail === "string"
+          ? detail
+          : (detail?.error ?? JSON.stringify(detail));
+      process.stdout.write(`FAIL ${name}: ${reason}${timing}\n`);
+    }
+  };
+  const openPage = async (name, query, autoReport = true) => {
+    const started = performance.now();
+    const url = `http://127.0.0.1:${port}/editor/?test${query ? `&${query}` : ""}`;
+    try {
+      const encoded = await (
+        await ensureSession()
+      ).runPage(url, { timeoutMs: 120000 });
+      const data = JSON.parse(decodeURIComponent(encoded));
+      if (autoReport) reportPage(name, data.ok === true, data, started);
+      return { data, started };
+    } catch (error) {
+      reportPage(name, false, error?.message ?? String(error), started);
+      throw error;
+    }
+  };
+  const { data: browser, started: browserStarted } = await openPage(
+    "browser",
+    "",
+    false,
   );
   console.log(
     `editor preview renderer: ${browser.rendererBackend ?? "unknown"}; the 1080p decode: ${JSON.stringify(browser.fullHdDecode ?? null)}`,
@@ -226,32 +269,18 @@ try {
       presentation = error.message;
     }
   }
-  const fallback = JSON.parse(
-    decodeURIComponent(
-      await runBrowserPage(
-        pageBrowser,
-        `http://127.0.0.1:${port}/editor/?test&fallback`,
-        { timeoutMs: 120000 },
-      ),
-    ),
+  reportPage(
+    "browser",
+    browser.ok && presentation === undefined,
+    presentation ?? browser,
+    browserStarted,
   );
-  const contextLoss = JSON.parse(
-    decodeURIComponent(
-      await runBrowserPage(
-        pageBrowser,
-        `http://127.0.0.1:${port}/editor/?test&context-loss`,
-        { timeoutMs: 120000 },
-      ),
-    ),
-  );
-  const noGpu = JSON.parse(
-    decodeURIComponent(
-      await runBrowserPage(
-        pageBrowser,
-        `http://127.0.0.1:${port}/editor/?test&gpu=none`,
-        { timeoutMs: 120000 },
-      ),
-    ),
+  const { data: fallback } = await openPage("fallback", "fallback");
+  const { data: contextLoss } = await openPage("contextLoss", "context-loss");
+  const { data: noGpu, started: noGpuStarted } = await openPage(
+    "noGpu",
+    "gpu=none",
+    false,
   );
   // A retry is a failure unless every earlier attempt stalled in a virtual machine's encoder.
   let noGpuOk = noGpu.ok;
@@ -274,48 +303,29 @@ try {
       noGpu.required = error.message;
     }
   }
-  const incompleteGraph = JSON.parse(
-    decodeURIComponent(
-      await runBrowserPage(
-        pageBrowser,
-        `http://127.0.0.1:${port}/editor/?test&incomplete-graph`,
-        { timeoutMs: 120000 },
-      ),
-    ),
+  reportPage("noGpu", noGpuOk, noGpu, noGpuStarted);
+  const { data: incompleteGraph } = await openPage(
+    "incompleteGraph",
+    "incomplete-graph",
   );
-  const extensions = JSON.parse(
-    decodeURIComponent(
-      await runBrowserPage(
-        pageBrowser,
-        `http://127.0.0.1:${port}/editor/?test&extensions`,
-        { timeoutMs: 120000 },
-      ),
-    ),
+  const { data: extensions } = await openPage("extensions", "extensions");
+  const { data: webkitStorage } = await openPage(
+    "webkitStorage",
+    "export=webkit-storage",
   );
-  const exportPage = async (mode) =>
-    JSON.parse(
-      decodeURIComponent(
-        await runBrowserPage(
-          pageBrowser,
-          `http://127.0.0.1:${port}/editor/?test&export=${mode}`,
-          { timeoutMs: 120000 },
-        ),
-      ),
-    );
-  const webkitStorage = await exportPage("webkit-storage");
-  const noAudioEncoder = await exportPage("no-audio-encoder");
-  const noCreateWritable = await exportPage("no-create-writable");
-  const consumerPage = async (query) =>
-    JSON.parse(
-      decodeURIComponent(
-        await runBrowserPage(
-          pageBrowser,
-          `http://127.0.0.1:${port}/editor/?test&${query}`,
-          { timeoutMs: 120000 },
-        ),
-      ),
-    );
-  const proxyInMemory = await consumerPage("proxy=no-create-writable");
+  const { data: noAudioEncoder } = await openPage(
+    "noAudioEncoder",
+    "export=no-audio-encoder",
+  );
+  const { data: noCreateWritable } = await openPage(
+    "noCreateWritable",
+    "export=no-create-writable",
+  );
+  const { data: proxyInMemory, started: proxyInMemoryStarted } = await openPage(
+    "proxyInMemory",
+    "proxy=no-create-writable",
+    false,
+  );
   let proxyInMemoryOk = proxyInMemory.ok;
   const decoderLosses = (proxyInMemory.reported ?? []).map(
     virtualMachineWorkerDecoder,
@@ -338,9 +348,96 @@ try {
       proxyInMemory.required = error.message;
     }
   }
-  const noAudioDecoder = await consumerPage("import=no-audio-decoder");
-  const exactRate = await exportPage("exact-rate");
-  const exportButton = await exportPage("button");
+  reportPage(
+    "proxyInMemory",
+    proxyInMemoryOk,
+    proxyInMemory,
+    proxyInMemoryStarted,
+  );
+  const { data: noAudioDecoder } = await openPage(
+    "noAudioDecoder",
+    "import=no-audio-decoder",
+  );
+  const { data: exactRate } = await openPage("exactRate", "export=exact-rate");
+  const { data: exportButton } = await openPage(
+    "exportButton",
+    "export=button",
+  );
+  await session?.close();
+  session = null;
+  const installedEditorManifest = JSON.parse(
+    await readFile(
+      join(dir, "node_modules/@alpha2-sh/editor/package.json"),
+      "utf8",
+    ),
+  );
+  const reactPackageManifest = JSON.parse(
+    await readFile(resolve("packages/js/react/package.json"), "utf8"),
+  );
+  if (
+    installedEditorManifest.peerDependencies?.react !== ">=18" ||
+    installedEditorManifest.peerDependencies?.react !==
+      reactPackageManifest.peerDependencies?.react
+  ) {
+    throw Error(
+      `@alpha2-sh/editor react peerDependency must be ">=18" (got ${JSON.stringify(installedEditorManifest.peerDependencies?.react)})`,
+    );
+  }
+  const react18StubDir = join(dir, "react18-stub");
+  await mkdir(react18StubDir, { recursive: true });
+  await writeFile(
+    join(react18StubDir, "package.json"),
+    JSON.stringify({
+      name: "react",
+      version: "18.3.1",
+      type: "module",
+      exports: { ".": "./index.js" },
+    }),
+  );
+  await writeFile(
+    join(react18StubDir, "index.js"),
+    `let currentContext = null;
+export function createContext(defaultValue) {
+  return { _currentValue: defaultValue, Provider: Symbol("Provider") };
+}
+export function createElement(type, props, ...children) {
+  return { type, props, children };
+}
+export function useContext(ctx) {
+  return currentContext ?? ctx._currentValue;
+}
+export function useEffect() {}
+export function useRef(initial) {
+  return { current: initial };
+}
+export function useSyncExternalStore(_subscribe, getSnapshot) {
+  return getSnapshot();
+}
+export function __withProvider(value, fn) {
+  const prev = currentContext;
+  currentContext = value;
+  try {
+    return fn();
+  } finally {
+    currentContext = prev;
+  }
+}
+`,
+  );
+  npm([
+    "install",
+    "--ignore-scripts",
+    "--prefer-offline",
+    "--no-audit",
+    "--no-fund",
+    react18StubDir,
+  ]);
+  npm(["ls", "--all"]);
+  run(process.execPath, [
+    "--input-type=module",
+    "-e",
+    `import * as React from 'react';import {createEditor} from '@alpha2-sh/editor';import {EditorProvider,useEditorSelector} from '@alpha2-sh/editor/react';const editor=createEditor();const el=EditorProvider({editor,children:null});if(!el||el.props.value!==editor)throw Error('React 18 EditorProvider');const name=React.__withProvider(editor,()=>useEditorSelector(s=>s.document.project.name));if(!name.includes('Untitled')||editor.disposed)throw Error('React 18 selector contract');await editor.dispose();`,
+  ]);
   npm([
     "install",
     "--ignore-scripts",
@@ -389,6 +486,7 @@ export const app=<EditorProvider editor={editor}><Selected/><EditorPreview bridg
     base: "/editor/",
     installedFromTarballs: true,
     rootWithoutDOM: true,
+    react18PeerCompatible: true,
     reactPublicEntrypoint: true,
     typecheck: true,
     javascriptBytes: jsBytes,
@@ -419,6 +517,7 @@ export const app=<EditorProvider editor={editor}><Selected/><EditorPreview bridg
     process.exitCode = 1;
   }
 } finally {
+  await session?.close();
   server?.close();
   await rm(dir, { recursive: true, force: true });
 }

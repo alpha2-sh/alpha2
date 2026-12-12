@@ -8,6 +8,7 @@ import {
   collectRecords,
   compareVersions,
   expired,
+  harnessTiming,
   judge,
   markdownSummary,
   parseJunit,
@@ -179,6 +180,54 @@ java.lang.AssertionError
     "failed Alpha2Tests.PlayerTests testExports",
     "failed sh.alpha2.test.ExportTest exportsOnce",
   ]);
+});
+
+test("a trailing timing on harness lines becomes the record's seconds", () => {
+  const output = `ok export-roundtrip (1.23s)
+ok export-roundtrip-details {"frames":3} (0.50s)
+FAIL audio-clock-tracking: drifted 40 ms (12s)
+skip webcodecs-hevc: [webcodecs-video] no encoder (the page: {"a":1}) (0.07s)
+ok untimed {"frames":3}
+FAIL untimed-failure: exited (vulkan)
+ok alpha2_render-0123456789abcdef on lavapipe (vulkan) (3 VUID-x) (4.00s)
+`;
+  assert.deepEqual(
+    parseTestLog(output, { lane: "x", step: "cases" }).map(
+      ({ test, outcome, seconds }) => [test, outcome, seconds],
+    ),
+    [
+      ["export-roundtrip", "passed", 1.23],
+      ["export-roundtrip-details", "passed", 0.5],
+      ["audio-clock-tracking", "failed", 12],
+      ["webcodecs-hevc", "skipped", 0.07],
+      ["untimed", "passed", null],
+      ["untimed-failure", "failed", null],
+      ["alpha2_render", "passed", 4],
+    ],
+  );
+});
+
+test("an ok line keeps a multi-word case name and drops its details", () => {
+  const output = `ok the export reports the GPU-resident path (0.50s)
+ok a frame drawn on the GPU matches (12 frames)
+FAIL a frame drawn on the GPU matches: off by 3
+ok shard 1/2 has none of the 7 test binaries
+`;
+  assert.deepEqual(brief(parseTestLog(output, { lane: "x", step: "gpu" })), [
+    "passed gpu the export reports the GPU-resident path",
+    "passed gpu a frame drawn on the GPU matches",
+    "failed gpu a frame drawn on the GPU matches",
+    "passed gpu shard 1/2 has none of the 7 test binaries",
+  ]);
+});
+
+test("the harness timing suffix round-trips through the parser", () => {
+  assert.equal(harnessTiming(1234.5), " (1.23s)");
+  const [record] = parseTestLog(`FAIL case: why${harnessTiming(61_250)}\n`, {
+    lane: "x",
+    step: "cases",
+  });
+  assert.deepEqual([record.test, record.seconds], ["case", 61.25]);
 });
 
 test("JUnit from Node's test runner names tests by their describe blocks", () => {
@@ -360,6 +409,29 @@ test("the summary lists failures, and for an observe lane the ledger's view", ()
   const observe = markdownSummary(records, { lane: "x", verdict });
   assert.match(observe, /Not in the known-failure ledger\*\* \(1\)/);
   assert.match(observe, /\| failed \| alpha2_mobile \| a \| emulator encoder/);
+});
+
+test("the summary lists the slowest timed records, and none when nothing is timed", () => {
+  const timed = (test, seconds) => ({ ...record(test, "passed"), seconds });
+  const records = [
+    timed("fast", 0.1),
+    record("untimed", "passed"),
+    timed("slowest", 30),
+    timed("middle", 2.5),
+  ];
+  const summary = markdownSummary(records, { lane: "x", slowest: 2 });
+  assert.match(summary, /\*\*Slowest cases\*\* \(2\)/);
+  assert.match(
+    summary,
+    /\| 30\.00 \| passed \| alpha2_mobile \| slowest \|\n\| 2\.50 \| passed \| alpha2_mobile \| middle \|\n\n/,
+  );
+  assert.doesNotMatch(summary, /\| fast \|/);
+  const verdict = judge(records, {}, [], at);
+  assert.match(
+    markdownSummary(records, { lane: "x", verdict }),
+    /Slowest cases\*\* \(3\)/,
+  );
+  assert.doesNotMatch(markdownSummary([record("a")], { lane: "x" }), /Slowest/);
 });
 
 test("the workspace version is read from Cargo.toml", () => {

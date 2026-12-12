@@ -67,7 +67,7 @@ fn a_generator_effect_is_valid_as_a_source_and_as_a_node() {
     assert!(project.sources[0].generator.as_ref().is_some_and(drawn));
     assert!(matches!(
         &project.compositions[0].nodes[0].op,
-        NodeOp::Generator { generator } if drawn(generator)
+        NodeOp::Generator { generator, .. } if drawn(generator)
     ));
     let written: Value =
         serde_json::from_str(&project.to_json().expect("a writable project")).expect("JSON");
@@ -314,6 +314,7 @@ fn the_catalog_lists_generators_and_none_declares_inputs() {
             "alpha2.generator.cellular-noise",
             "alpha2.generator.checkerboard",
             "alpha2.generator.grid",
+            "alpha2.generator.radial-lines",
         ]
     );
     for entry in generators {
@@ -368,5 +369,54 @@ fn keyframes_of_a_generator_effect_that_no_clip_reaches_are_reported() {
     assert_eq!(
         unreached(&document(&fill, &made(&wire))),
         ["generator.effect.params.density"]
+    );
+}
+
+#[test]
+fn keyframes_of_a_text_runs_style_that_no_clip_reaches_are_reported() {
+    let fill = json!({ "type": "fill", "paint": { "red": 1, "green": 1, "blue": 1, "alpha": 1 } });
+    let color = |red: f32| json!({ "red": red, "green": 0, "blue": 0, "alpha": 1 });
+    let keyed = |value: Value, later: Value| {
+        json!({ "mode": "keyframes", "keyframes": [
+            { "time": 0, "value": value, "interpolation": { "type": "linear" } },
+            { "time": 240_000, "value": later, "interpolation": { "type": "linear" } },
+            { "time": 480_000, "value": later, "interpolation": { "type": "linear" } }
+        ] })
+    };
+    let text = json!({ "type": "text", "style": { "font_size": 0.1 }, "text": [
+        { "text": "Plain " },
+        { "text": "keyed", "style": {
+            "fill": keyed(color(1.0), color(0.5)),
+            "strokes": [{ "color": color(0.0), "width": keyed(json!(0.05), json!(0.1)) }],
+            "font_scale": keyed(json!(1.0), json!(1.5)) } }
+    ] });
+    let unreached = |document: &Value| {
+        let mut found = load(document)
+            .expect("a valid project")
+            .lint()
+            .into_iter()
+            .filter_map(|issue| match issue {
+                crate::LintIssue::UnreachedKeyframe { property, .. } => Some(property),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        found.dedup();
+        found
+    };
+    assert_eq!(
+        unreached(&document(&text, &made(&fill))),
+        [
+            "text[1].style.font_scale",
+            "text[1].style.fill",
+            "text[1].style.strokes[0].width"
+        ]
+    );
+    assert_eq!(
+        unreached(&document(&fill, &made(&text))),
+        [
+            "generator.text[1].style.font_scale",
+            "generator.text[1].style.fill",
+            "generator.text[1].style.strokes[0].width"
+        ]
     );
 }

@@ -19,6 +19,7 @@ fn a_caption_track_holds_as_many_cues_as_a_track_holds_clips() {
         );
         track.captions = Some(Captions {
             from_words: None,
+            speaker_label: None,
             style: TextStyle::default(),
             styles: std::collections::BTreeMap::new(),
             cues,
@@ -69,6 +70,7 @@ fn caption_tracks_hold_ordered_cues_and_nothing_else() {
     let captions = |cues| {
         Some(Captions {
             from_words: None,
+            speaker_label: None,
             style: TextStyle::default(),
             styles: std::collections::BTreeMap::new(),
             cues,
@@ -136,17 +138,10 @@ fn a_caption_look_is_held_to_its_limits() {
     use crate::{CaptionCue, Captions, TextStyle};
 
     fn stroke(width: f32) -> crate::TextStroke {
-        crate::TextStroke {
-            color: crate::Rgba::new(0.0, 0.0, 0.0, 1.0),
-            width,
-        }
+        crate::TextStroke::new(crate::Rgba::new(0.0, 0.0, 0.0, 1.0), width)
     }
     fn shadow(offset: crate::Vec2, blur: f32) -> crate::TextShadow {
-        crate::TextShadow {
-            color: crate::Rgba::new(0.0, 0.0, 0.0, 1.0),
-            offset,
-            blur,
-        }
+        crate::TextShadow::new(crate::Rgba::new(0.0, 0.0, 0.0, 1.0), offset, blur)
     }
 
     let mut project = project();
@@ -157,6 +152,7 @@ fn a_caption_look_is_held_to_its_limits() {
     );
     track.captions = Some(Captions {
         from_words: None,
+        speaker_label: None,
         style: TextStyle::default(),
         styles: std::collections::BTreeMap::new(),
         cues: vec![CaptionCue {
@@ -212,6 +208,7 @@ fn styled_captions(
 ) -> (Project, crate::Captions) {
     let captions = crate::Captions {
         from_words: None,
+        speaker_label: None,
         style: crate::TextStyle::default(),
         styles: styles
             .iter()
@@ -236,9 +233,12 @@ fn styled_captions(
 
 fn red() -> crate::TextStylePatch {
     crate::TextStylePatch {
-        fill: Some(crate::Paint::Solid {
-            color: crate::Rgba::new(1.0, 0.0, 0.0, 1.0),
-        }),
+        fill: Some(
+            crate::Paint::Solid {
+                color: crate::Rgba::new(1.0, 0.0, 0.0, 1.0),
+            }
+            .into(),
+        ),
         ..crate::TextStylePatch::default()
     }
 }
@@ -269,10 +269,7 @@ fn cue_style_resolves_by_name_then_speaker_then_base() {
 
 #[test]
 fn a_patch_replaces_whole_lists() {
-    let stroke = |width| crate::TextStroke {
-        color: crate::Rgba::new(0.0, 0.0, 0.0, 1.0),
-        width,
-    };
+    let stroke = |width| crate::TextStroke::new(crate::Rgba::new(0.0, 0.0, 0.0, 1.0), width);
     let base = crate::TextStyle {
         strokes: vec![stroke(0.05), stroke(0.1)],
         ..crate::TextStyle::default()
@@ -283,13 +280,10 @@ fn a_patch_replaces_whole_lists() {
         ..crate::TextStylePatch::default()
     }
     .apply(&crate::TextStyle {
-        background: Some(crate::TextBackground {
-            color: crate::Rgba::new(0.0, 0.0, 0.0, 0.5),
-            padding: crate::TextInsets::all(0.2),
-            radius: 0.0,
-            border: None,
-            extent: crate::TextBoxExtent::Line,
-        }),
+        background: Some(crate::TextBackground::padded(
+            crate::Rgba::new(0.0, 0.0, 0.0, 0.5),
+            0.2,
+        )),
         ..base.clone()
     });
     assert_eq!(patched.strokes, vec![stroke(0.2)]);
@@ -343,6 +337,7 @@ fn run_times_lie_in_their_cue() {
             end: MediaTime(end),
         }),
         style: None,
+        generated: false,
     };
     for (runs, valid) in [
         (vec![run(0, 500), run(500, 1_000)], true),
@@ -377,6 +372,126 @@ fn style_patch_has_every_text_style_field() {
     assert_eq!(
         properties(schemars::schema_for!(crate::TextStylePatch)),
         properties(schemars::schema_for!(crate::TextStyle))
+    );
+}
+
+fn spoken(start: i64, speaker: Option<&str>, text: crate::TextContent) -> crate::CaptionCue {
+    crate::CaptionCue {
+        speaker: speaker.map(Into::into),
+        ..crate::CaptionCue::new(
+            TimeRange::new(MediaTime(start), MediaTime(start + 1_000)).expect("range"),
+            text,
+        )
+    }
+}
+
+fn labels(label: &crate::SpeakerLabel, cues: &mut [crate::CaptionCue]) -> Vec<Option<String>> {
+    label.apply(cues);
+    cues.iter()
+        .map(|cue| {
+            cue.text
+                .runs()
+                .first()
+                .filter(|run| run.generated)
+                .map(|run| run.text.clone())
+        })
+        .collect()
+}
+
+#[test]
+fn a_speaker_label_names_each_cue_with_a_speaker_before_its_text() {
+    let label: crate::SpeakerLabel = serde_json::from_str("{}").expect("defaults");
+    let timed = crate::TextRun {
+        text: "again".into(),
+        time: Some(crate::RunTime {
+            start: MediaTime(0),
+            end: MediaTime(500),
+        }),
+        ..crate::TextRun::default()
+    };
+    let mut cues = [
+        spoken(0, Some("Ada"), "Hello".into()),
+        spoken(1_000, None, "Narration".into()),
+        spoken(
+            2_000,
+            Some("Ada"),
+            crate::TextContent::Runs(vec![timed.clone()]),
+        ),
+    ];
+    assert_eq!(
+        labels(&label, &mut cues),
+        [Some("Ada: ".into()), None, Some("Ada: ".into())]
+    );
+    assert_eq!(cues[0].text.text(), "Ada: Hello");
+    assert!(!cues[0].text.runs()[1].generated);
+    assert_eq!(cues[1].text, crate::TextContent::from("Narration"));
+    let runs = cues[2].text.runs();
+    assert_eq!(runs[1], timed, "the cue's own runs follow unchanged");
+    assert_eq!((runs[0].time, runs[0].class.len()), (None, 0));
+    assert_eq!(runs[0].style, None, "a plain label adds no style");
+}
+
+#[test]
+fn a_speaker_label_on_change_skips_a_repeated_speaker_and_can_take_its_own_line() {
+    let label: crate::SpeakerLabel = serde_json::from_value(serde_json::json!({
+        "placement": "line",
+        "text": "[{speaker}] {speaker}",
+        "style": { "font_weight": 700 },
+        "when": "change",
+    }))
+    .expect("label");
+    let mut cues = [
+        spoken(0, Some("Ada"), "one".into()),
+        spoken(1_000, Some("Ada"), "two".into()),
+        spoken(2_000, Some("Grace"), "three".into()),
+        spoken(3_000, None, "four".into()),
+        spoken(4_000, Some("Grace"), "five".into()),
+    ];
+    assert_eq!(
+        labels(&label, &mut cues),
+        [
+            Some("[Ada] Ada\n".into()),
+            None,
+            Some("[Grace] Grace\n".into()),
+            None,
+            Some("[Grace] Grace\n".into()),
+        ]
+    );
+    assert_eq!(
+        cues[0].text.runs()[0]
+            .style
+            .as_ref()
+            .and_then(|style| style.font_weight),
+        Some(700)
+    );
+}
+
+#[test]
+fn a_speaker_label_is_checked_and_its_generated_runs_are_never_written() {
+    let valid = |label: serde_json::Value| {
+        serde_json::from_value::<crate::SpeakerLabel>(label)
+            .expect("label")
+            .is_valid()
+    };
+    assert!(valid(
+        serde_json::json!({ "text": "x".repeat(crate::MAX_SPEAKER_LABEL_BYTES) })
+    ));
+    for label in [
+        serde_json::json!({ "text": "" }),
+        serde_json::json!({ "text": "x".repeat(crate::MAX_SPEAKER_LABEL_BYTES + 1) }),
+        serde_json::json!({ "text": "{speaker}\n" }),
+        serde_json::json!({ "style": { "font_scale": { "mode": "constant", "value": 20 } } }),
+    ] {
+        assert!(!valid(label.clone()), "{label}");
+    }
+    let defaults: crate::SpeakerLabel = serde_json::from_str("{}").expect("defaults");
+    assert_eq!(serde_json::to_string(&defaults).expect("json"), "{}");
+    let mut cues = [spoken(0, Some("Ada"), "Hello".into())];
+    defaults.apply(&mut cues);
+    let written = serde_json::to_value(&cues[0].text).expect("json");
+    assert_eq!(
+        written,
+        serde_json::json!([{ "text": "Ada: " }, { "text": "Hello" }])
     );
 }
 
@@ -471,6 +586,7 @@ fn as_explicit_cues(cues: Vec<crate::CaptionCue>) -> Result<(), crate::ModelErro
     let mut track = Track::new(id(TrackId::new, "baked"), "Baked", TrackKind::Caption);
     track.captions = Some(crate::Captions {
         from_words: None,
+        speaker_label: None,
         style: crate::TextStyle::default(),
         styles: std::collections::BTreeMap::new(),
         cues,
@@ -556,5 +672,61 @@ fn words_group_in_time_linear_in_their_count() {
         200_000 / alpha2_scaling_support::GROWTH,
         contiguous,
         |words| crate::group_words(words, u32::MAX),
+    );
+}
+
+#[test]
+fn a_speaker_label_takes_shadows_and_a_box_as_any_run() {
+    let label = |style: serde_json::Value| {
+        serde_json::from_value::<crate::SpeakerLabel>(serde_json::json!({ "style": style }))
+            .expect("label")
+    };
+    let lit = label(serde_json::json!({
+        "shadows": [{ "color": "#000000", "blur": 0.2 }],
+        "background": { "color": "#0000ff", "padding": 0.1 }
+    }));
+    assert!(lit.is_valid());
+    for refused in [
+        serde_json::json!({ "background": { "color": "#0000ff", "extent": "block" } }),
+        serde_json::json!({ "background": { "color": "#0000ff", "follow": "units" } }),
+        serde_json::json!({ "background": { "color": "#0000ff", "bleed": { "top": true } } }),
+    ] {
+        assert!(!label(refused.clone()).is_valid(), "{refused}");
+    }
+    let shadowed = |blur: f32| crate::TextRun {
+        text: format!("{blur} "),
+        style: Some(
+            serde_json::from_value(serde_json::json!({
+                "shadows": [{ "color": "#ff0000", "blur": blur }]
+            }))
+            .expect("style"),
+        ),
+        ..crate::TextRun::default()
+    };
+    let with_lists = |count: usize| {
+        let mut project = project();
+        let mut track = Track::new(id(TrackId::new, "said"), "Said", TrackKind::Caption);
+        track.captions = Some(crate::Captions {
+            from_words: None,
+            speaker_label: Some(lit.clone()),
+            style: crate::TextStyle::default(),
+            styles: std::collections::BTreeMap::new(),
+            cues: vec![spoken(
+                0,
+                Some("Ada"),
+                crate::TextContent::Runs(
+                    (1..=count)
+                        .map(|step| shadowed(0.1 * f32::from(u8::try_from(step).expect("small"))))
+                        .collect(),
+                ),
+            )],
+        });
+        project.timeline.tracks.push(track);
+        project.validate()
+    };
+    with_lists(crate::MAX_TEXT_RUN_SHADOW_LISTS - 1).expect("the label's list fits");
+    assert!(
+        with_lists(crate::MAX_TEXT_RUN_SHADOW_LISTS).is_err(),
+        "the label's shadows count with the cue's runs"
     );
 }

@@ -1,0 +1,1145 @@
+// Timeline audio. The engine owns the mix (gain, fades, panning, buses, limiter); this module only
+// moves samples, so preview and export cannot drift apart.
+//
+// Preview needs `SharedArrayBuffer`, so the page must be cross-origin isolated (COOP/COEP).
+// Without isolation, preview is silent and export still writes engine-mixed audio.
+
+import {
+  AudioPlaybackClock,
+  AudioPump,
+  AudioRingBuffer,
+  canShareAudioMemory,
+} from "alpha2/audio-timeline";
+import type {
+  AudioLatencySource,
+  TimelineAudioSource,
+} from "alpha2/audio-timeline";
+import {
+  Alpha2AudioWorkletHost,
+  configureEngineMixedAudio,
+  disposeAudioWorklet,
+  loadAlpha2AudioWorkletWasm,
+  resetAudioWorklet,
+  useAudioRing,
+} from "alpha2/audio-worklet";
+import type { AudioStreamFacts } from "alpha2/assets";
+import { MediabunnyAudioDecoder } from "alpha2/mediabunny";
+import type { AudioSpeaker, BrowserAudioBlock } from "alpha2/media";
+import type { AudioNodeRef } from "alpha2/project";
+import { EditorError } from "../../core/document.js";
+import type { AudioLevels, RuntimeAssets } from "../types.js";
+import type { MediaFile } from "./assets.js";
+import * as engineBinding from "alpha2/wasm";
+
+const TICKS_PER_SECOND = 120_000n;
+/** Most planes an audio upload carries (the engine's limit). */
+const MAX_PLANES = 24;
+const PREFETCH_TICKS = 2n * TICKS_PER_SECOND;
+/** How much of a source is kept behind the earliest tick a mix reads (backward prefetch). */
+const KEEP_BEHIND_TICKS = PREFETCH_TICKS;
+/** How far that point moves forward before the source is trimmed again. */
+const TRIM_STEP_TICKS = PREFETCH_TICKS;
+
+export interface AudioProjectLike {
+  readonly settings: { readonly sample_rate: number };
+  readonly sources: readonly {
+    readonly id: string;
+    readonly kind: string;
+    readonly has_audio?: boolean;
+  }[];
+}
+
+export interface AudioAssetLike {
+  readonly file?: MediaFile;
+  readonly hasAudio?: boolean;
+  readonly audioDecodable?: boolean;
+  readonly audioBuffer?: AudioBuffer | null;
+  readonly audioStreams?: readonly AudioStreamFacts[];
+}
+
+export interface AudioAssetLookup {
+  get(id: string): AudioAssetLike | null | undefined;
+}
+
+export interface AudioSupplyEngine {
+  audioNeeds(startSample: bigint, frames: number): string;
+  audioRetainedWindows(sourceId: string, stream?: number): string;
+  trimAudioBefore(sourceId: string, beforeTicks: bigint): void;
+  uploadAudioBlock(
+    sourceId: string,
+    startSample: bigint,
+    sampleRate: number,
+    channelsOrSpeakers: number | readonly AudioSpeaker[],
+    samples: Float32Array,
+    endOfStream: boolean,
+    stream?: number,
+  ): void;
+}
+
+export interface AudioMixEngine extends AudioSupplyEngine {
+  renderAudio(
+    startSample: bigint,
+    frames: number,
+    playing: boolean,
+  ): Float32Array;
+  audioChannels(): number;
+  audioMissingSources(): string;
+  setAudioContinuity(mode: string): void;
+  setAudioLevels(enabled: boolean): void;
+  audioLevels(): string;
+  resetAudio(): void;
+}
+
+export interface AudioWindowSupplierOptions {
+  readonly onError?: (error: unknown) => void;
+}
+
+export interface AudioSupplyOptions {
+  readonly signal?: AbortSignal;
+  readonly forceSources?: Iterable<string>;
+  readonly silentSources?: ReadonlySet<string>;
+}
+
+export interface EngineAudioMixerOptions {
+  readonly enabled?: boolean;
+  readonly onInterrupted?: (state: AudioContextState) => void;
+}
+
+interface TickRange {
+  start: bigint;
+  end: bigint;
+}
+
+interface AudioNeedRecord {
+  readonly sourceId: string;
+  readonly stream?: number;
+  readonly startTicks: string | number;
+  readonly endTicks: string | number;
+}
+
+interface AudioRetainedWindow {
+  readonly startSample: number;
+  readonly endSample: number;
+}
+
+interface RawAudioLevelRecord {
+  readonly node: AudioNodeRef | null;
+  readonly startSample: number;
+  readonly frames: number;
+  readonly peak: readonly [number, number];
+  readonly rms: readonly [number, number];
+}
+
+interface DecoderEntry {
+  readonly sourceId: string;
+  readonly file: MediaFile;
+  readonly promise: Promise<MediabunnyAudioDecoder>;
+}
+
+interface SilentLaneEntry {
+  readonly file: MediaFile;
+  readonly planes: number;
+}
+
+/** Sorts a source's needed tick ranges, joining those closer than a prefetch into one window. */
+function coalesceRanges(ranges: readonly TickRange[]): TickRange[] {
+  const sorted = [...ranges].sort((a, b) =>
+    a.start < b.start ? -1 : a.start > b.start ? 1 : 0,
+  );
+  const merged: TickRange[] = [];
+  for (const range of sorted) {
+    const last = merged.at(-1);
+    if (last && range.start - last.end <= PREFETCH_TICKS) {
+      if (range.end > last.end) last.end = range.end;
+    } else {
+      merged.push({ ...range });
+    }
+  }
+  return merged;
+}
+
+function minBigInt(a: bigint, b: bigint): bigint {
+  return a < b ? a : b;
+}
+
+/** One audio stream of a source as `audioNeeds` names it; `stream` is undefined for the default. */
+function laneKey(sourceId: string, stream: number | undefined): string {
+  return stream === undefined ? sourceId : JSON.stringify([sourceId, stream]);
+}
+
+/**
+ * Sources that contribute to the mix, with their browser-side asset. A video file with a sound
+ * track declares `has_audio`, so its clip on a video track is mixed without a separate audio clip.
+ */
+export function audibleSources(
+  project: AudioProjectLike,
+  library: AudioAssetLookup,
+): { id: string; asset: AudioAssetLike }[] {
+  const items: { id: string; asset: AudioAssetLike }[] = [];
+  for (const source of project.sources) {
+    if (source.kind !== "audio" && source.has_audio !== true) continue;
+    const asset = library.get(source.id);
+    if (asset?.hasAudio || asset?.audioBuffer)
+      items.push({ id: source.id, asset });
+  }
+  return items;
+}
+
+/**
+ * Supplies bounded source windows requested by the engine. Page-synthesized audio keeps its
+ * AudioBuffer, but only the requested slice enters wasm.
+ *
+ * With `onError` (preview), a stream this browser cannot decode or the file does not have plays
+ * silent for the rest of the session and is reported to it once; without it (export) its supply
+ * rejects.
+ */
+export class AudioWindowSupplier {
+  #library: AudioAssetLookup;
+  #onError: ((error: unknown) => void) | null;
+  /** Silent streams by `laneKey`, each with the file found unplayable and the planes uploaded. */
+  #silentLanes = new Map<string, SilentLaneEntry>();
+  #engine: AudioSupplyEngine | null = null;
+  #sampleRate = 48_000;
+  #generation = 0;
+  #controller = new AbortController();
+  /** Open decoders by `laneKey`. */
+  #decoders = new Map<string, DecoderEntry>();
+  /** Per source stream (`laneKey`), the earliest tick the previous request needed. */
+  #lastStarts = new Map<string, bigint>();
+  /** Per source, the tick the engine's audio was last trimmed below (or would have been). */
+  #trimmed = new Map<string, bigint>();
+  /** The earliest tick each running `supply` needs, per source. */
+  #inFlight = new Set<Map<string, bigint>>();
+
+  constructor(
+    library: AudioAssetLookup,
+    { onError }: AudioWindowSupplierOptions = {},
+  ) {
+    this.#library = library;
+    this.#onError = onError ?? null;
+  }
+
+  configure(engine: AudioSupplyEngine, project: AudioProjectLike): void {
+    this.#controller.abort(new DOMException("Project reloaded", "AbortError"));
+    this.#controller = new AbortController();
+    this.#engine = engine;
+    this.#sampleRate = project.settings.sample_rate;
+    this.#generation += 1;
+    this.#lastStarts.clear();
+    this.#trimmed.clear();
+
+    const audible = new Set(
+      audibleSources(project, this.#library).map(({ id }) => id),
+    );
+    for (const [lane, entry] of this.#decoders) {
+      const asset = this.#library.get(entry.sourceId);
+      if (audible.has(entry.sourceId) && asset?.file === entry.file) continue;
+      closeDecoder(entry.promise);
+      this.#decoders.delete(lane);
+    }
+  }
+
+  /**
+   * Uploads what the engine needs for `frames` samples from `startSample`. `forceSources` are
+   * uploaded again even where the engine holds a window; `silentSources` are uploaded as silence
+   * that covers any channel map.
+   */
+  async supply(
+    startSample: number,
+    frames: number,
+    {
+      signal,
+      forceSources = [],
+      silentSources = new Set<string>(),
+    }: AudioSupplyOptions = {},
+  ): Promise<void> {
+    const engine = this.#engine;
+    if (!engine) throw new Error("audio supplier has no loaded project");
+    throwIfAborted(signal);
+    const generation = this.#generation;
+    const combined = combineSignals(this.#controller.signal, signal);
+    let running: Map<string, bigint> | null = null;
+    try {
+      const needs = JSON.parse(
+        engine.audioNeeds(BigInt(startSample), frames),
+      ) as AudioNeedRecord[];
+      const forced = new Set(forceSources);
+      const byLane = new Map<
+        string,
+        { sourceId: string; stream: number | undefined; ranges: TickRange[] }
+      >();
+      for (const need of needs) {
+        const lane = laneKey(need.sourceId, need.stream);
+        const entry = byLane.get(lane) ?? {
+          sourceId: need.sourceId,
+          stream: need.stream,
+          ranges: [],
+        };
+        entry.ranges.push({
+          start: BigInt(need.startTicks),
+          end: BigInt(need.endTicks),
+        });
+        byLane.set(lane, entry);
+      }
+      // Trimming drops every stream of a source, so it stops short of the earliest of them.
+      const earliest = new Map<string, bigint>();
+      for (const { sourceId, ranges } of byLane.values())
+        for (const { start } of ranges)
+          earliest.set(
+            sourceId,
+            minBigInt(earliest.get(sourceId) ?? start, start),
+          );
+      running = earliest;
+      this.#inFlight.add(running);
+      for (const [sourceId, start] of earliest) this.#trim(sourceId, start);
+      // The engine replaces any window an upload overlaps, so one stream's requests run in order
+      // and each prefetch stops short of the next request.
+      await Promise.all(
+        [...byLane].map(async ([lane, { sourceId, stream, ranges }]) => {
+          const requests = coalesceRanges(ranges);
+          // Reversed clips and ping-pong backward passes read backwards, so prefetch goes that way.
+          const previous = this.#lastStarts.get(lane);
+          const backward =
+            previous !== undefined &&
+            requests[0].start < previous &&
+            previous - requests[0].start <= TICKS_PER_SECOND;
+          this.#lastStarts.set(lane, requests[0].start);
+          for (let index = 0; index < requests.length; index += 1) {
+            const { start, end } = requests[index];
+            const neighbour = requests[backward ? index - 1 : index + 1];
+            const gap = neighbour
+              ? backward
+                ? start - neighbour.end
+                : neighbour.start - end
+              : null;
+            const prefetch =
+              gap === null
+                ? PREFETCH_TICKS
+                : minBigInt(PREFETCH_TICKS, gap / 2n);
+            const window = backward
+              ? { start: start > prefetch ? start - prefetch : 0n, end }
+              : { start, end: end + prefetch };
+            await this.#supplyRange(
+              engine,
+              sourceId,
+              stream,
+              start,
+              end,
+              window,
+              {
+                forced: forced.has(sourceId),
+                silent: silentSources.has(sourceId),
+                generation,
+                signal: combined.signal,
+              },
+            );
+          }
+        }),
+      );
+    } finally {
+      if (running) this.#inFlight.delete(running);
+      combined.dispose();
+    }
+  }
+
+  /**
+   * Drops what the engine holds of `sourceId` well before `start`, short of the earliest tick any
+   * running mix needs. Runs once per `TRIM_STEP_TICKS` of progress; seeking back resets it.
+   */
+  #trim(sourceId: string, start: bigint): void {
+    const engine = this.#engine;
+    if (!engine) return;
+    let floor = start;
+    for (const running of this.#inFlight) {
+      const other = running.get(sourceId);
+      if (other !== undefined) floor = minBigInt(floor, other);
+    }
+    const before = floor - KEEP_BEHIND_TICKS;
+    if (before <= 0n) return;
+    const last = this.#trimmed.get(sourceId);
+    if (last !== undefined && before < last) {
+      this.#trimmed.set(sourceId, before);
+      return;
+    }
+    if (last !== undefined && before - last < TRIM_STEP_TICKS) return;
+    engine.trimAudioBefore(sourceId, before);
+    this.#trimmed.set(sourceId, before);
+  }
+
+  async #supplyRange(
+    engine: AudioSupplyEngine,
+    sourceId: string,
+    stream: number | undefined,
+    startTicks: bigint,
+    endTicks: bigint,
+    decodeWindow: TickRange,
+    {
+      forced,
+      silent,
+      generation,
+      signal,
+    }: {
+      forced: boolean;
+      silent: boolean;
+      generation: number;
+      signal: AbortSignal;
+    },
+  ): Promise<void> {
+    const requiredStart = Math.max(
+      0,
+      ticksToSampleFloor(startTicks, this.#sampleRate) - 2,
+    );
+    const requiredEnd = ticksToSampleCeil(endTicks, this.#sampleRate) + 2;
+    // The engine extends, replaces and drops windows itself, so ask what it holds.
+    const uploadSilence = (planes: number): void =>
+      engine.uploadAudioBlock(
+        sourceId,
+        BigInt(requiredStart),
+        this.#sampleRate,
+        planes,
+        new Float32Array(planes * Math.max(1, requiredEnd - requiredStart)),
+        false,
+        stream,
+      );
+    if (silent) {
+      uploadSilence(MAX_PLANES);
+      return;
+    }
+    const retained = JSON.parse(
+      engine.audioRetainedWindows(sourceId, stream),
+    ) as AudioRetainedWindow[];
+    if (
+      !forced &&
+      retained.some(
+        (window) =>
+          window.startSample <= requiredStart &&
+          window.endSample >= requiredEnd,
+      )
+    )
+      return;
+
+    const asset = this.#library.get(sourceId);
+    if (!asset) throw new Error(`audio source ${sourceId} is unavailable`);
+    // A page-made `AudioBuffer` is a single stream; another stream of it is covering silence.
+    if (asset.audioBuffer && (stream ?? 0) > 0) {
+      uploadSilence(MAX_PLANES);
+      return;
+    }
+    if (asset.audioDecodable === false && !asset.audioBuffer) {
+      // Undecodable here (`RuntimeAsset.audioDecodable`): silent, though the document keeps it.
+      uploadSilence(streamPlanes(asset, stream));
+      return;
+    }
+    const lane = laneKey(sourceId, stream);
+    const silenced = this.#silentLanes.get(lane);
+    if (silenced && silenced.file === asset.file) {
+      uploadSilence(silenced.planes);
+      return;
+    }
+    let block: BrowserAudioBlock;
+    try {
+      block = asset.audioBuffer
+        ? blockFromAudioBuffer(
+            sourceId,
+            asset.audioBuffer,
+            decodeWindow.start,
+            decodeWindow.end,
+            this.#sampleRate,
+            generation,
+          )
+        : await this.#decode(
+            sourceId,
+            stream,
+            asset,
+            decodeWindow.start,
+            decodeWindow.end,
+            generation,
+            signal,
+          );
+    } catch (error) {
+      const planes = this.#silence(lane, sourceId, stream, asset, error);
+      if (planes === null) throw error;
+      uploadSilence(planes);
+      return;
+    }
+    throwIfAborted(signal);
+    if (generation !== this.#generation) return;
+    engine.uploadAudioBlock(
+      sourceId,
+      block.startSample,
+      block.sampleRate,
+      block.speakers ?? block.channels.length,
+      flattenPlanes(block.channels),
+      false,
+      stream,
+    );
+  }
+
+  /**
+   * Marks `lane` silent when `error` says this browser cannot decode its stream or the file lacks
+   * it, reporting it once; returns the planes its silence takes, or null to let `error` through.
+   */
+  #silence(
+    lane: string,
+    sourceId: string,
+    stream: number | undefined,
+    asset: AudioAssetLike,
+    error: unknown,
+  ): number | null {
+    const code = errorCodeOf(error);
+    if (
+      !this.#onError ||
+      !asset.file ||
+      (code !== "DECODE_UNAVAILABLE" && code !== "AUDIO_STREAM_MISSING")
+    )
+      return null;
+    const planes =
+      code === "AUDIO_STREAM_MISSING"
+        ? MAX_PLANES
+        : streamPlanes(asset, stream);
+    this.#silentLanes.set(lane, { file: asset.file, planes });
+    const which = stream === undefined ? "" : ` (audio stream ${stream})`;
+    const message = error instanceof Error ? error.message : String(error);
+    this.#onError(
+      new EditorError(
+        "audio_unavailable",
+        `The sound of ${sourceId}${which} cannot be played here (${message}); it plays silent`,
+        "play",
+        sourceId,
+        true,
+        { cause: error },
+      ),
+    );
+    return planes;
+  }
+
+  async close(): Promise<void> {
+    this.#controller.abort();
+    this.#generation += 1;
+    const closing = [...this.#decoders.values()].map((entry) =>
+      entry.promise.then((decoder) => decoder.close()).catch(() => {}),
+    );
+    this.#decoders.clear();
+    this.#engine = null;
+    await Promise.allSettled(closing);
+  }
+
+  async #decode(
+    sourceId: string,
+    stream: number | undefined,
+    asset: AudioAssetLike,
+    startTicks: bigint,
+    endTicks: bigint,
+    generation: number,
+    signal: AbortSignal,
+  ): Promise<BrowserAudioBlock> {
+    if (!asset.file)
+      throw new Error(`audio source ${sourceId} has no decodable file`);
+    const lane = laneKey(sourceId, stream);
+    let entry = this.#decoders.get(lane);
+    if (!entry || entry.file !== asset.file) {
+      if (entry) closeDecoder(entry.promise);
+      entry = {
+        sourceId,
+        file: asset.file,
+        // The engine's own resampler, as on native; alpha2/wasm is loaded by now.
+        promise: MediabunnyAudioDecoder.open(
+          sourceId,
+          asset.file,
+          engineBinding,
+          stream === undefined ? {} : { stream },
+        ),
+      };
+      // A failed open is not kept, so the next supply opens again (or plays silent).
+      const opened = entry;
+      opened.promise.catch(() => {
+        if (this.#decoders.get(lane) === opened) this.#decoders.delete(lane);
+      });
+      this.#decoders.set(lane, entry);
+    }
+    const decoder = await entry.promise;
+    return decoder.refill(
+      {
+        sourceId,
+        startMediaTimeTicks: startTicks,
+        endMediaTimeTicks: endTicks,
+        generation,
+      },
+      this.#sampleRate,
+      signal,
+    );
+  }
+}
+
+/** Mixes one block through the engine, returning planar channels. */
+export function mixBlock(
+  engine: Pick<AudioMixEngine, "renderAudio" | "audioChannels">,
+  startSample: number,
+  frames: number,
+  playing = true,
+): Float32Array[] {
+  const flat = engine.renderAudio(BigInt(startSample), frames, playing);
+  const channels = engine.audioChannels();
+  const planes: Float32Array[] = [];
+  for (let channel = 0; channel < channels; channel += 1) {
+    planes.push(flat.subarray(channel * frames, (channel + 1) * frames));
+  }
+  return planes;
+}
+
+/** Sources the most recent mix could not read, as reported by the engine. */
+export function missingAudioSources(
+  engine: Pick<AudioMixEngine, "audioMissingSources">,
+): string[] {
+  try {
+    return JSON.parse(engine.audioMissingSources()) as string[];
+  } catch {
+    return [];
+  }
+}
+
+const RING_SECONDS = 0.5;
+const PUMP_INTERVAL_MS = 40;
+/** Mixes in a row that may wait for the same missing sources before they play silent. */
+const MAX_WAITING_MIXES = 3;
+
+/**
+ * Preview transport for engine-mixed audio. A timer keeps the shared ring ahead of the audio
+ * thread; the worklet applies no second master chain.
+ */
+export class EngineAudioMixer {
+  readonly runtimeAssets: RuntimeAssets;
+  #enabled = true;
+  #clock: AudioPlaybackClock | null = null;
+  #onInterrupted: ((state: AudioContextState) => void) | null = null;
+  /** User A/V offset in milliseconds, for output delay the browser does not report. */
+  #offsetMs = 0;
+  #context: AudioContext | null = null;
+  #node: AudioWorkletNode | null = null;
+  #setup: Promise<void> | null = null;
+  #ring: AudioRingBuffer | null = null;
+  #pump: AudioPump | null = null;
+  #timer: ReturnType<typeof setInterval> | null = null;
+  #transport = new AbortController();
+  #engine: AudioMixEngine | null = null;
+  #supplier: AudioWindowSupplier | null = null;
+  #sampleRate = 48000;
+  #onUnderrun: (() => void) | null = null;
+  #onError: ((error: unknown) => void) | null = null;
+  #priming = false;
+  #onLevels: ((levels: AudioLevels) => void) | null = null;
+  #levelQueue: AudioLevels[] = [];
+  #levelTimer: ReturnType<typeof setTimeout> | null = null;
+  volume = 1;
+
+  /**
+   * `onInterrupted` is called after the mixer stops because output stopped under playing audio
+   * (context suspended or interrupted by the system, as when another app takes the device).
+   */
+  constructor(
+    runtimeAssets: RuntimeAssets = {},
+    { enabled = true, onInterrupted }: EngineAudioMixerOptions = {},
+  ) {
+    this.runtimeAssets = runtimeAssets;
+    this.#enabled = enabled;
+    this.#onInterrupted = onInterrupted ?? null;
+  }
+
+  get tick(): number | null {
+    return this.#clock ? Number(this.#clock.timelineTicks) : null;
+  }
+
+  /** Where the playing clock's output latency comes from (`AudioLatencySource`), else null. */
+  get latencySource(): AudioLatencySource | null {
+    return this.#clock?.latencySource ?? null;
+  }
+
+  /** Sets the A/V offset in milliseconds (positive shows the picture later), playing or not. */
+  setLatencyOffset(ms: number): void {
+    this.#offsetMs = ms;
+    if (this.#clock) this.#clock.latencyOffsetSeconds = ms / 1000;
+  }
+
+  get supported(): boolean {
+    return this.#enabled && canShareAudioMemory();
+  }
+
+  get context(): AudioContext | null {
+    return this.#context;
+  }
+
+  /**
+   * Associates a loaded project with the preview mixer. Safe to call again. Worklet creation waits
+   * for `resume()`, since a suspended AudioContext may not construct an AudioWorkletProcessor
+   * before a user gesture.
+   */
+  async attach(
+    engine: AudioMixEngine,
+    project: AudioProjectLike,
+    supplier: AudioWindowSupplier,
+    onUnderrun?: (() => void) | null,
+    onError?: ((error: unknown) => void) | null,
+  ): Promise<boolean> {
+    this.stop();
+    if (!this.supported) return false;
+    const sampleRate = project.settings.sample_rate;
+    if (this.#context && this.#sampleRate !== sampleRate) await this.close();
+    // Continue across gaps of a block or less instead of replaying effect history; seeks reset and
+    // export is exact either way.
+    engine.setAudioContinuity("continue-small-gaps");
+    this.#engine = engine;
+    this.#supplier = supplier;
+    this.#onUnderrun = onUnderrun ?? null;
+    this.#onError = onError ?? null;
+    this.#sampleRate = sampleRate;
+    if (this.#onLevels) engine.setAudioLevels(true);
+    if (this.#node) await configureEngineMixedAudio(this.#node);
+    return true;
+  }
+
+  async #create(context: AudioContext): Promise<void> {
+    const wasm = await loadAlpha2AudioWorkletWasm(
+      this.runtimeAssets.audioWasmUrl,
+    );
+    const node = await Alpha2AudioWorkletHost.create(context, wasm, {
+      processorUrl: this.runtimeAssets.workletUrl,
+      numberOfInputs: 0,
+      outputChannelCount: [2],
+      projectSampleRate: this.#sampleRate,
+    });
+    node.port.addEventListener("message", (event: MessageEvent) => {
+      const data = event.data as { type?: unknown } | null;
+      if (data?.type === "alpha2-underrun" && !this.#priming)
+        this.#onUnderrun?.();
+    });
+    node.connect(context.destination);
+    this.#ring = AudioRingBuffer.create(
+      2,
+      Math.ceil(this.#sampleRate * RING_SECONDS),
+    );
+    // Play only once the node plays the ring, or a quantum runs absent input through the master.
+    try {
+      await useAudioRing(node, this.#ring.transfer);
+      await configureEngineMixedAudio(node);
+    } catch (error) {
+      disposeAudioWorklet(node);
+      this.#ring = null;
+      throw error;
+    }
+    this.#node = node;
+  }
+
+  #beginSetup(context: AudioContext): Promise<void> {
+    if (this.#setup) return this.#setup;
+    const setup = this.#create(context);
+    this.#setup = setup;
+    // A rejected setup must be retryable on a later Play, even if its caller was interrupted.
+    void setup.catch(() => {
+      if (this.#setup === setup) this.#setup = null;
+    });
+    return setup;
+  }
+
+  setMasterVolume(value: number): void {
+    this.volume = value;
+  }
+
+  /**
+   * Measures levels while `listener` is set and calls it with each block's levels as the block is
+   * heard (`AudioLevels`); `null` stops measuring. Levels are the project's, before the monitor
+   * volume.
+   */
+  setLevelsListener(listener: ((levels: AudioLevels) => void) | null): void {
+    this.#onLevels = listener ?? null;
+    this.#engine?.setAudioLevels(this.#onLevels !== null);
+    if (this.#onLevels === null) this.#clearLevels();
+  }
+
+  #queueLevels(json: string): void {
+    const blocks = new Map<
+      number,
+      {
+        timelineSample: number;
+        frames: number;
+        nodes: {
+          node: AudioNodeRef | "master";
+          peak: readonly [number, number];
+          rms: readonly [number, number];
+        }[];
+      }
+    >();
+    const raw = JSON.parse(json) as RawAudioLevelRecord[];
+    for (const { node, startSample, frames, peak, rms } of raw) {
+      const block = blocks.get(startSample) ?? {
+        timelineSample: startSample,
+        frames,
+        nodes: [],
+      };
+      block.nodes.push({ node: node ?? "master", peak, rms });
+      blocks.set(startSample, block);
+    }
+    for (const block of blocks.values()) {
+      const at = this.#levelQueue.findIndex(
+        (queued) => queued.timelineSample > block.timelineSample,
+      );
+      this.#levelQueue.splice(at < 0 ? this.#levelQueue.length : at, 0, block);
+    }
+    this.#scheduleLevels();
+  }
+
+  #scheduleLevels(): void {
+    const next = this.#levelQueue[0];
+    if (this.#levelTimer !== null || !this.#clock || !next) return;
+    const wait =
+      ((next.timelineSample - this.#clock.sample) / this.#sampleRate) * 1000;
+    this.#levelTimer = setTimeout(
+      () => {
+        this.#levelTimer = null;
+        this.#deliverLevels();
+      },
+      Math.max(0, wait),
+    );
+  }
+
+  #deliverLevels(): void {
+    const listener = this.#onLevels;
+    if (!this.#clock || !listener) return;
+    const heard = this.#clock.sample;
+    while (
+      this.#levelQueue.length > 0 &&
+      this.#levelQueue[0].timelineSample <= heard
+    ) {
+      const levels = this.#levelQueue.shift();
+      if (!levels) break;
+      try {
+        listener(levels);
+      } catch (error) {
+        queueMicrotask(() => {
+          throw error;
+        });
+      }
+    }
+    this.#scheduleLevels();
+  }
+
+  #clearLevels(): void {
+    if (this.#levelTimer !== null) clearTimeout(this.#levelTimer);
+    this.#levelTimer = null;
+    this.#levelQueue = [];
+  }
+
+  async resume(): Promise<void> {
+    if (!this.supported || !this.#engine) return;
+    // Construct and resume before the first await to keep Play's user activation.
+    let context = this.#context;
+    if (!context) {
+      const created = new AudioContext({ sampleRate: this.#sampleRate });
+      created.addEventListener("statechange", () => {
+        // Only while playing; stopping clears the clock, so a stop reports once.
+        if (!this.#clock || this.#context !== created) return;
+        if (created.state !== "suspended" && created.state !== "interrupted")
+          return;
+        this.stop();
+        this.#onInterrupted?.(created.state);
+      });
+      context = created;
+    }
+    this.#context = context;
+    const resumed =
+      context.state === "suspended" ? context.resume() : Promise.resolve();
+    const setup = this.#node ? Promise.resolve() : this.#beginSetup(context);
+    await Promise.all([resumed, setup]);
+  }
+
+  /** Starts pumping mixed audio from timeline tick `fromTick`, a non-negative integer. */
+  async start(fromTick: number, rate = 1): Promise<void> {
+    const startingSignal = this.#transport.signal;
+    await this.resume();
+    if (startingSignal.aborted) return;
+    if (
+      !this.#node ||
+      !this.#ring ||
+      !this.#engine ||
+      !this.#supplier ||
+      !this.#context
+    )
+      return;
+    // Playback rate is preview-only; the engine always mixes at 1x.
+    if (rate !== 1) {
+      this.stop();
+      return;
+    }
+    this.stop();
+    const signal = this.#transport.signal;
+    const startSample = playbackStartSample(fromTick, this.#sampleRate);
+    this.#pump = new AudioPump(
+      this.#source(this.#engine, this.#supplier, signal),
+      this.#ring,
+      startSample,
+      {
+        blockFrames: 1024,
+        targetFrames: Math.floor(this.#ring.capacity * 0.75),
+      },
+    );
+    this.#ring.clear();
+    this.#priming = true;
+    try {
+      // Cleared before the first sample from the new position reaches the worklet.
+      await resetAudioWorklet(this.#node);
+      if (signal.aborted) return;
+      this.#engine.resetAudio();
+      await this.#pump.fill();
+    } catch (error) {
+      // A stop or close during the first block's decode ends this start quietly.
+      if (signal.aborted) return;
+      // Nothing may play from a ring this start filled in part.
+      this.stop();
+      throw error;
+    } finally {
+      if (this.#transport.signal === signal) this.#priming = false;
+    }
+    if (signal.aborted) return;
+    this.#clock = new AudioPlaybackClock(
+      this.#pump,
+      this.#ring,
+      this.#context,
+      {
+        processing: Alpha2AudioWorkletHost.latency(this.#node),
+        latencyOffsetSeconds: this.#offsetMs / 1000,
+      },
+    );
+    this.#scheduleLevels();
+    this.#timer = setInterval(() => {
+      void this.#pump?.fill().catch((error: unknown) => {
+        if (error instanceof Error && error.name === "AbortError") return;
+        this.stop();
+        this.#onError?.(error);
+      });
+    }, PUMP_INTERVAL_MS);
+  }
+
+  stop(): void {
+    this.#clock = null;
+    this.#transport.abort(
+      new DOMException("Audio transport stopped", "AbortError"),
+    );
+    this.#transport = new AbortController();
+    if (this.#timer !== null) clearInterval(this.#timer);
+    this.#timer = null;
+    this.#pump = null;
+    this.#priming = false;
+    this.#ring?.clear();
+    this.#clearLevels();
+  }
+
+  async close(): Promise<void> {
+    this.stop();
+    // Let in-flight setup settle so it cannot resurrect a closed node.
+    await this.#setup?.catch(() => {});
+    this.#setup = null;
+    if (this.#node) disposeAudioWorklet(this.#node);
+    this.#node = null;
+    this.#ring = null;
+    await this.#context?.close();
+    this.#context = null;
+    this.#supplier = null;
+  }
+
+  #source(
+    engine: AudioMixEngine,
+    supplier: AudioWindowSupplier,
+    signal: AbortSignal,
+  ): TimelineAudioSource {
+    const onError = this.#onError;
+    const volume = (): number => this.volume;
+    // Sources still missing after a forced supply, mixes in a row they held up, and the sources
+    // that play silent for the rest of this start.
+    let waitingFor = "",
+      waits = 0;
+    const silent = new Set<string>();
+    return {
+      sampleRate: this.#sampleRate,
+      channels: 2,
+      mix: async (startSample, frames) => {
+        await supplier.supply(startSample, frames, {
+          signal,
+          silentSources: silent,
+        });
+        let planes = mixBlock(engine, startSample, frames, true);
+        let missing = missingAudioSources(engine);
+        if (missing.length > 0) {
+          await supplier.supply(startSample, frames, {
+            signal,
+            forceSources: missing,
+            silentSources: silent,
+          });
+          planes = mixBlock(engine, startSample, frames, true);
+          missing = missingAudioSources(engine);
+        }
+        const key = JSON.stringify([...missing].sort());
+        waits = missing.length > 0 && key === waitingFor ? waits + 1 : 1;
+        waitingFor = missing.length > 0 ? key : "";
+        if (missing.length > 0 && waits <= MAX_WAITING_MIXES)
+          return { kind: "waiting", missingSources: missing };
+        if (missing.length > 0) {
+          // A source that never arrives would hold the other lanes back forever.
+          for (const id of missing) silent.add(id);
+          onError?.(
+            new EditorError(
+              "audio_unavailable",
+              `No sound arrives from ${missing.join(", ")}; ${missing.length === 1 ? "it plays" : "they play"} silent until playback starts again`,
+              "play",
+              missing[0],
+            ),
+          );
+          await supplier.supply(startSample, frames, {
+            signal,
+            forceSources: missing,
+            silentSources: silent,
+          });
+          planes = mixBlock(engine, startSample, frames, true);
+          waitingFor = "";
+          waits = 0;
+        }
+        if (this.#onLevels && !signal.aborted)
+          this.#queueLevels(engine.audioLevels());
+        // Preview volume is a monitor control, not part of the project.
+        const level = volume();
+        if (level !== 1) {
+          for (const plane of planes) {
+            for (let index = 0; index < plane.length; index += 1)
+              plane[index] *= level;
+          }
+        }
+        return { kind: "mixed", planes };
+      },
+    };
+  }
+}
+
+function errorCodeOf(error: unknown): unknown {
+  if (typeof error !== "object" || error === null || !("code" in error))
+    return undefined;
+  return (error as { code?: unknown }).code;
+}
+
+function blockFromAudioBuffer(
+  sourceId: string,
+  buffer: AudioBuffer,
+  startTicks: bigint,
+  endTicks: bigint,
+  sampleRate: number,
+  generation: number,
+): BrowserAudioBlock {
+  if (buffer.sampleRate !== sampleRate)
+    throw new Error(
+      `generated audio ${sourceId} uses ${buffer.sampleRate} Hz, expected ${sampleRate} Hz`,
+    );
+  const first = Math.max(0, ticksToSampleFloor(startTicks, sampleRate) - 2);
+  const last = Math.max(first + 1, ticksToSampleCeil(endTicks, sampleRate) + 2);
+  const channels = Array.from(
+    { length: Math.min(MAX_PLANES, buffer.numberOfChannels) },
+    (_, channel) => {
+      const output = new Float32Array(last - first);
+      const sourceStart = Math.min(buffer.length, first);
+      const sourceEnd = Math.min(buffer.length, last);
+      if (sourceEnd > sourceStart) {
+        output.set(
+          buffer.getChannelData(channel).subarray(sourceStart, sourceEnd),
+          sourceStart - first,
+        );
+      }
+      return output;
+    },
+  );
+  return {
+    sourceId,
+    startSample: BigInt(first),
+    generation,
+    sampleRate,
+    channels,
+  };
+}
+
+/**
+ * Planes stream `stream` of `asset` decodes to (the default stream when undefined), from its
+ * recorded facts; 1 when they are unknown.
+ */
+function streamPlanes(
+  asset: AudioAssetLike,
+  stream: number | undefined,
+): number {
+  const streams = asset.audioStreams ?? [];
+  const facts =
+    stream === undefined
+      ? (streams.find((each) => each.default) ?? streams[0])
+      : streams[stream];
+  const channels = facts?.channels;
+  return typeof channels === "number" &&
+    Number.isInteger(channels) &&
+    channels > 0
+    ? Math.min(MAX_PLANES, channels)
+    : 1;
+}
+
+function flattenPlanes(channels: readonly Float32Array[]): Float32Array {
+  const frames = channels[0]?.length ?? 0;
+  const flat = new Float32Array(channels.length * frames);
+  for (let channel = 0; channel < channels.length; channel += 1)
+    flat.set(channels[channel], channel * frames);
+  return flat;
+}
+
+/**
+ * The first sample at or after `tick`. The audio clock reports the tick at or before the sample
+ * heard, so rounding to nearest could be heard a frame early.
+ */
+export function playbackStartSample(tick: number, sampleRate: number): number {
+  return ticksToSampleCeil(BigInt(Math.max(0, tick)), sampleRate);
+}
+
+function ticksToSampleFloor(ticks: bigint, sampleRate: number): number {
+  return Number((ticks * BigInt(sampleRate)) / TICKS_PER_SECOND);
+}
+
+function ticksToSampleCeil(ticks: bigint, sampleRate: number): number {
+  const rate = BigInt(sampleRate);
+  return Number((ticks * rate + TICKS_PER_SECOND - 1n) / TICKS_PER_SECOND);
+}
+
+function closeDecoder(promise: Promise<MediabunnyAudioDecoder>): void {
+  void promise.then((decoder) => decoder.close()).catch(() => {});
+}
+
+function combineSignals(
+  primary: AbortSignal,
+  secondary?: AbortSignal,
+): { signal: AbortSignal; dispose(): void } {
+  const controller = new AbortController();
+  const abort = (signal: AbortSignal): void =>
+    controller.abort(
+      signal.reason ?? new DOMException("Audio decode aborted", "AbortError"),
+    );
+  const onPrimary = (): void => abort(primary);
+  const onSecondary = (): void => {
+    if (secondary) abort(secondary);
+  };
+  if (primary.aborted) abort(primary);
+  else primary.addEventListener("abort", onPrimary, { once: true });
+  if (secondary?.aborted) abort(secondary);
+  else secondary?.addEventListener("abort", onSecondary, { once: true });
+  return {
+    signal: controller.signal,
+    dispose() {
+      primary.removeEventListener("abort", onPrimary);
+      secondary?.removeEventListener("abort", onSecondary);
+    },
+  };
+}
+
+function throwIfAborted(signal?: AbortSignal): void {
+  if (signal?.aborted)
+    throw (
+      signal.reason ?? new DOMException("Audio decode aborted", "AbortError")
+    );
+}

@@ -13,7 +13,7 @@ use rsmpeg::ffi;
 
 use crate::capabilities::NativeAudioCodec;
 use crate::convert::encode_adapter_error;
-pub(crate) use alpha2_host_core::audio_frames::EncoderAudioInput;
+pub(crate) use alpha2_host_media::audio_frames::EncoderAudioInput;
 
 /// The audio stream an export encodes, beside its video or alone.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
@@ -119,7 +119,7 @@ pub(crate) fn encoder_sample_format(codec: &AVCodecRef<'_>) -> Option<ffi::AVSam
 }
 
 /// The rate `codec` encodes a `project_rate` project at
-/// ([`alpha2_host_core::audio_frames::encoder_sample_rate`]).
+/// ([`alpha2_host_media::audio_frames::encoder_sample_rate`]).
 pub(crate) fn encoder_sample_rate(codec: &AVCodecRef<'_>, project_rate: u32) -> u32 {
     let rates = codec.supported_samplerates().map(|rates| {
         rates
@@ -127,5 +127,5 @@ pub(crate) fn encoder_sample_rate(codec: &AVCodecRef<'_>, project_rate: u32) -> 
             .filter_map(|rate| u32::try_from(*rate).ok())
             .collect::<Vec<_>>()
     });
-    alpha2_host_core::audio_frames::encoder_sample_rate(rates.as_deref(), project_rate)
+    alpha2_host_media::audio_frames::encoder_sample_rate(rates.as_deref(), project_rate)
 }

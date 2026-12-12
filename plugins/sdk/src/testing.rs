@@ -1,6 +1,7 @@
 //! An in-process host for plugin tests. It drives a native plugin table as a loader would and
 //! keeps what the plugin emitted, decoded.
 
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ffi::c_void;
@@ -8,6 +9,8 @@ use std::path::PathBuf;
 
 use alpha2_plugin_abi::records::{Record, decode};
 use alpha2_plugin_abi::{ABI_MAJOR, HOST_V1_BASE_BYTES, HostV1, PluginV1, status};
+
+use crate::GpuHints;
 
 /// What the plugin sent the host.
 #[derive(Debug, Default)]
@@ -20,6 +23,22 @@ pub struct Received {
     pub logs: Vec<(u32, String)>,
     /// Calls to `emit` the host refused because their batch did not decode.
     pub refused: usize,
+}
+
+impl Received {
+    /// Emitted [`Record::AudioBlock`] records in order.
+    pub fn audio_blocks(&self) -> impl Iterator<Item = &Record> {
+        self.records
+            .iter()
+            .filter(|record| matches!(record, Record::AudioBlock { .. }))
+    }
+
+    /// Emitted [`Record::MaskFrame`] records in order.
+    pub fn mask_frames(&self) -> impl Iterator<Item = &Record> {
+        self.records
+            .iter()
+            .filter(|record| matches!(record, Record::MaskFrame { .. }))
+    }
 }
 
 /// What a test host offers a plugin.
@@ -38,14 +57,21 @@ struct State {
     offered: Offered,
     /// Paths handed out, kept until the instance is destroyed.
     handed: Vec<String>,
+    retired_resources: Vec<HashMap<String, Vec<u8>>>,
+}
+
+struct HostSlot {
+    table: HostV1,
+    state: RefCell<State>,
 }
 
 /// A plugin instance on a test host.
 pub struct Instance {
     table: PluginV1,
     handle: *mut c_void,
-    // Boxed so the host table's context pointer stays put.
-    host: Box<(HostV1, RefCell<State>)>,
+    host: *mut HostSlot,
+    /// Optional GPU hints injected into `begin` context JSON when set.
+    pub gpu: Option<GpuHints>,
 }
 
 /// Borrows `len` bytes at `ptr`.
@@ -194,9 +220,10 @@ impl Instance {
             received: Received::default(),
             offered,
             handed: Vec::new(),
+            retired_resources: Vec::new(),
         });
-        let mut host = Box::new((
-            HostV1 {
+        let host = Box::into_raw(Box::new(HostSlot {
+            table: HostV1 {
                 abi: ABI_MAJOR,
                 size: u32::try_from(size).expect("a small table"),
                 context: std::ptr::null_mut(),
@@ -207,15 +234,23 @@ impl Instance {
                 resource_path,
             },
             state,
-        ));
-        host.0.context = (&raw const host.1).cast_mut().cast();
+        }));
+        // SAFETY: `host` is a newly allocated, live `HostSlot` with no active references.
+        unsafe {
+            (*host).table.context = (&raw mut (*host).state).cast();
+        }
         // SAFETY: the host table outlives the instance, which `Drop` destroys first.
-        let handle = unsafe { (table.create)(&raw const host.0) };
-        assert!(!handle.is_null(), "create returned null");
+        let handle = unsafe { (table.create)(&raw const (*host).table) };
+        if handle.is_null() {
+            // SAFETY: `create` returned null, so no instance holds `host`.
+            unsafe { drop(Box::from_raw(host)) };
+            panic!("create returned null");
+        }
         Self {
             table,
             handle,
             host,
+            gpu: None,
         }
     }
 
@@ -231,10 +266,54 @@ impl Instance {
         String::from_utf8(descriptor.to_vec()).expect("descriptor is UTF-8")
     }
 
+    fn context_with_gpu<'a>(&self, context: &'a str) -> Cow<'a, str> {
+        let Some(gpu) = self.gpu else {
+            return Cow::Borrowed(context);
+        };
+        let Ok(mut value) = serde_json::from_str::<serde_json::Value>(context) else {
+            return Cow::Borrowed(context);
+        };
+        let Some(object) = value.as_object_mut() else {
+            return Cow::Borrowed(context);
+        };
+        object.insert(
+            "gpu".to_owned(),
+            serde_json::to_value(gpu).expect("GpuHints serializes to JSON"),
+        );
+        Cow::Owned(value.to_string())
+    }
+
+    /// Sets optional GPU hints injected into `begin` context JSON.
+    pub fn set_gpu(&mut self, gpu: Option<GpuHints>) {
+        self.gpu = gpu;
+    }
+
     /// `begin` with `context` as JSON.
     pub fn begin(&mut self, context: &str) -> i32 {
+        let context = self.context_with_gpu(context);
         // SAFETY: a live instance; the context is borrowed for the call.
         unsafe { (self.table.begin)(self.handle, context.as_ptr(), context.len()) }
+    }
+
+    /// Replaces the resources exposed to `Host::resource`, simulating per-run lazy resolution.
+    pub fn set_resources(&mut self, resources: HashMap<String, Vec<u8>>) {
+        // SAFETY: `host` is live for `Self`'s lifetime and no host callback is running.
+        let state = unsafe { &(*self.host).state };
+        let mut state = state.borrow_mut();
+        let previous = std::mem::replace(&mut state.offered.resources, resources);
+        if !previous.is_empty() {
+            state.retired_resources.push(previous);
+        }
+    }
+
+    /// Replaces the resources exposed to `Host::resource` and calls `begin` with `context`.
+    pub fn begin_with_resources(
+        &mut self,
+        context: &str,
+        resources: HashMap<String, Vec<u8>>,
+    ) -> i32 {
+        self.set_resources(resources);
+        self.begin(context)
     }
 
     /// `pass`.
@@ -292,13 +371,45 @@ impl Instance {
 
     /// What the plugin has sent so far, taken out of the host.
     pub fn take(&mut self) -> Received {
-        std::mem::take(&mut self.host.1.borrow_mut().received)
+        // SAFETY: `host` is live for `Self`'s lifetime and no host callback is running.
+        let state = unsafe { &(*self.host).state };
+        std::mem::take(&mut state.borrow_mut().received)
     }
 }
 
 impl Drop for Instance {
     fn drop(&mut self) {
-        // SAFETY: the instance is live and destroyed once.
-        unsafe { (self.table.destroy)(self.handle) }
+        // SAFETY: the instance is live and destroyed once, before `host` is freed.
+        unsafe { (self.table.destroy)(self.handle) };
+        // SAFETY: `host` came from `Box::into_raw` and the plugin has been destroyed.
+        unsafe { drop(Box::from_raw(self.host)) };
     }
+}
+
+/// RAII guard that injects a GPU failure on the current thread for fallback tests.
+pub struct GpuFaultGuard {
+    previous: Option<crate::gpu::GpuTestFault>,
+}
+
+impl Drop for GpuFaultGuard {
+    fn drop(&mut self) {
+        crate::gpu::set_test_fault(self.previous.take());
+    }
+}
+
+/// Injects a GPU preparation error on the current thread until the returned guard drops.
+#[must_use]
+pub fn fail_gpu_prepare(message: impl Into<String>) -> GpuFaultGuard {
+    let previous =
+        crate::gpu::set_test_fault(Some(crate::gpu::GpuTestFault::Prepare(message.into())));
+    GpuFaultGuard { previous }
+}
+
+/// Injects a first-inference GPU error on the current thread until the returned guard drops.
+#[must_use]
+pub fn fail_gpu_first_inference(message: impl Into<String>) -> GpuFaultGuard {
+    let previous = crate::gpu::set_test_fault(Some(crate::gpu::GpuTestFault::FirstInference(
+        message.into(),
+    )));
+    GpuFaultGuard { previous }
 }

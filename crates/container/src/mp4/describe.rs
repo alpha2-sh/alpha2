@@ -727,6 +727,16 @@ const LAYOUT_TAGS: &[(u32, &[i64])] = &[
     (179, &[6, 2, 7, 0, 1, 9, 8, 10]),
     (180, &[6, 7, 0, 1, 9, 10, 4, 5, 3]),
     (181, &[6, 2, 7, 0, 1, 9, 8, 10, 3]),
+    (
+        145,
+        &[0, 1, 2, 13, 33, 34, 9, 10, 12, 14, 31, 32, 0x300, 8, 3, 35],
+    ),
+    (
+        146,
+        &[
+            0, 1, 2, 13, 33, 34, 9, 10, 12, 14, 31, 32, 0x300, 8, 3, 35, 6, 7, 0x300, 0x300, 0x300,
+        ],
+    ),
 ];
 
 /// ISO/IEC 23001-8 channel configurations by `FFmpeg` channel number.
@@ -834,16 +844,18 @@ fn dolby_layout(enhanced: bool, payload: &[u8]) -> Option<Vec<i64>> {
 }
 
 fn chan_layout(payload: &[u8], channels: u32) -> Option<Vec<i64>> {
-    let mut reader = Reader::new(payload, "chan");
-    reader.skip(4).ok()?;
-    let size = payload.len().checked_sub(4)?;
-    if size < 12 {
+    chan_body_layout(payload.get(4..)?, channels)
+}
+
+pub(crate) fn chan_body_layout(body: &[u8], channels: u32) -> Option<Vec<i64>> {
+    let mut reader = Reader::new(body, "chan");
+    if body.len() < 12 {
         return None;
     }
     let tag = reader.u32().ok()?;
     let bitmap = reader.u32().ok()?;
     let descriptions = reader.u32().ok()?;
-    if (size as u64) < 12 + u64::from(descriptions) * 20 {
+    if (body.len() as u64) < 12 + u64::from(descriptions) * 20 {
         return None;
     }
     match tag {
@@ -919,10 +931,14 @@ fn spatial_audio_layout(payload: &[u8]) -> Option<Vec<i64>> {
 }
 
 fn chnl_layout(payload: &[u8], channels: u32) -> Option<Vec<i64>> {
-    let mut reader = Reader::new(payload, "chnl");
-    if reader.u32().ok()? != 0 {
+    if payload.get(..4) != Some(&[0, 0, 0, 0]) {
         return None;
     }
+    chnl_body_layout(&payload[4..], channels)
+}
+
+pub(crate) fn chnl_body_layout(body: &[u8], channels: u32) -> Option<Vec<i64>> {
+    let mut reader = Reader::new(body, "chnl");
     let structure = reader.u8().ok()?;
     if structure & 1 == 0 {
         return None;
@@ -959,6 +975,269 @@ fn chnl_layout(payload: &[u8], channels: u32) -> Option<Vec<i64>> {
             .take(channels as usize)
             .collect(),
     )
+}
+
+fn declared_channels(channels: Vec<i64>) -> Option<SpeakerLayout> {
+    let speakers = channels
+        .into_iter()
+        .map(Speaker::from_ffmpeg_channel)
+        .collect::<Vec<_>>();
+    if speakers.iter().all(|speaker| *speaker == Speaker::Unnamed) {
+        return None;
+    }
+    SpeakerLayout::new(&speakers)
+}
+
+/// Speakers declared by a `QuickTime` `chan` payload after its version and flags, per
+/// `FFmpeg`'s `ff_mov_read_chan`.
+#[must_use]
+pub fn mov_chan_speakers(chan: &[u8], channels: u32) -> Option<SpeakerLayout> {
+    if channels == 0 || channels as usize > MAX_AUDIO_CHANNELS {
+        return None;
+    }
+    declared_channels(chan_body_layout(chan, channels)?)
+}
+
+/// Speakers declared by an ISO `chnl` payload after its version and flags, per
+/// `FFmpeg`'s `ff_mov_read_chnl`.
+#[must_use]
+pub fn iso_chnl_speakers(chnl: &[u8], channels: u32) -> Option<SpeakerLayout> {
+    if channels == 0 || channels as usize > MAX_AUDIO_CHANNELS {
+        return None;
+    }
+    declared_channels(chnl_body_layout(chnl, channels)?)
+}
+
+const MAX_RAW_LAYOUT_DEPTH: usize = 8;
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum RawBoxContext {
+    Track,
+    SampleEntry,
+}
+
+enum RawLayoutBox<'a> {
+    Chan(&'a [u8]),
+    Chnl(&'a [u8]),
+}
+
+struct RawBoxes<'a> {
+    bytes: &'a [u8],
+    at: usize,
+    end: usize,
+}
+
+fn iter_raw_boxes(bytes: &[u8], start: usize, end: usize) -> RawBoxes<'_> {
+    let end = end.min(bytes.len());
+    RawBoxes {
+        bytes,
+        at: start.min(end),
+        end,
+    }
+}
+
+impl Iterator for RawBoxes<'_> {
+    type Item = ([u8; 4], usize, usize);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.at.checked_add(8).is_none_or(|next| next > self.end) {
+            return None;
+        }
+        let bytes = self.bytes;
+        let at = self.at;
+        let size32 = u32::from_be_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]]);
+        let kind = [bytes[at + 4], bytes[at + 5], bytes[at + 6], bytes[at + 7]];
+        let (size, header) = if size32 == 1 {
+            if at.checked_add(16).is_none_or(|next| next > self.end) {
+                self.at = self.end;
+                return None;
+            }
+            let wide = u64::from_be_bytes([
+                bytes[at + 8],
+                bytes[at + 9],
+                bytes[at + 10],
+                bytes[at + 11],
+                bytes[at + 12],
+                bytes[at + 13],
+                bytes[at + 14],
+                bytes[at + 15],
+            ]);
+            let Ok(size) = usize::try_from(wide) else {
+                self.at = self.end;
+                return None;
+            };
+            (size, 16)
+        } else if size32 == 0 {
+            (self.end - at, 8)
+        } else {
+            (size32 as usize, 8)
+        };
+        let Some(next) = at.checked_add(size) else {
+            self.at = self.end;
+            return None;
+        };
+        if size < header || next > self.end {
+            self.at = self.end;
+            return None;
+        }
+        self.at = next;
+        Some((kind, at + header, next))
+    }
+}
+
+fn is_raw_box_list(bytes: &[u8], start: usize, end: usize) -> bool {
+    let mut at = start;
+    let mut count = 0_usize;
+    for (kind, _, box_end) in iter_raw_boxes(bytes, start, end) {
+        let size32 = u32::from_be_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]]);
+        if size32 == 0 {
+            return false;
+        }
+        if kind != [0; 4] && !kind.iter().all(|byte| matches!(byte, 0x20..=0x7e)) {
+            return false;
+        }
+        at = box_end;
+        count += 1;
+    }
+    count > 0 && at == end
+}
+
+fn find_raw_layout_box(
+    bytes: &[u8],
+    start: usize,
+    end: usize,
+    depth: usize,
+    context: RawBoxContext,
+) -> Option<RawLayoutBox<'_>> {
+    if depth == 0 {
+        return None;
+    }
+    for (kind, payload, box_end) in iter_raw_boxes(bytes, start, end) {
+        match &kind {
+            b"chan" => {
+                if let Some(body) = bytes.get(payload..box_end).and_then(|body| body.get(4..)) {
+                    return Some(RawLayoutBox::Chan(body));
+                }
+            }
+            b"chnl" => {
+                let body = bytes.get(payload..box_end)?;
+                if body.get(..4) == Some(&[0, 0, 0, 0]) {
+                    return Some(RawLayoutBox::Chnl(&body[4..]));
+                }
+            }
+            b"moov" | b"trak" | b"mdia" | b"minf" | b"stbl" | b"wave" => {
+                if let Some(found) =
+                    find_raw_layout_box(bytes, payload, box_end, depth - 1, context)
+                {
+                    return Some(found);
+                }
+            }
+            b"stsd" if context == RawBoxContext::Track => {
+                if payload.checked_add(8).is_none_or(|start| start > box_end) {
+                    continue;
+                }
+                for (_, entry_payload, entry_end) in iter_raw_boxes(bytes, payload + 8, box_end) {
+                    if entry_payload
+                        .checked_add(10)
+                        .is_none_or(|limit| limit > entry_end)
+                    {
+                        continue;
+                    }
+                    let version =
+                        u16::from_be_bytes([bytes[entry_payload + 8], bytes[entry_payload + 9]]);
+                    // QuickTime sound descriptions grow by 16 (v1) or 36 (v2) bytes; ISO v1 does not.
+                    let offsets: &[usize] = match version {
+                        2 => &[56],
+                        1 => &[36, 20],
+                        _ => &[20],
+                    };
+                    for &offset in offsets {
+                        let Some(start_at) = entry_payload.checked_add(8 + offset) else {
+                            continue;
+                        };
+                        if start_at > entry_end {
+                            continue;
+                        }
+                        if offsets.len() > 1 && !is_raw_box_list(bytes, start_at, entry_end) {
+                            continue;
+                        }
+                        if let Some(found) = find_raw_layout_box(
+                            bytes,
+                            start_at,
+                            entry_end,
+                            depth - 1,
+                            RawBoxContext::SampleEntry,
+                        ) {
+                            return Some(found);
+                        }
+                        break;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn raw_track_id(bytes: &[u8], payload: usize, end: usize) -> Option<u32> {
+    for (kind, tkhd_payload, tkhd_end) in iter_raw_boxes(bytes, payload, end) {
+        if &kind != b"tkhd" {
+            continue;
+        }
+        let body = bytes.get(tkhd_payload..tkhd_end)?;
+        let version = *body.first()?;
+        let at = if version == 1 { 20 } else { 12 };
+        let id_bytes = body.get(at..at + 4)?;
+        return Some(u32::from_be_bytes([
+            id_bytes[0],
+            id_bytes[1],
+            id_bytes[2],
+            id_bytes[3],
+        ]));
+    }
+    None
+}
+
+/// Speakers declared by a `chan` or version-0 `chnl` box inside a `moov` box for `track_id`,
+/// falling back to the first track with a layout box if `track_id` does not match.
+#[must_use]
+pub fn mp4_moov_speakers(moov: &[u8], track_id: u32, channels: u32) -> Option<SpeakerLayout> {
+    if moov.len() < 8 {
+        return None;
+    }
+    let size32 = u32::from_be_bytes([moov[0], moov[1], moov[2], moov[3]]);
+    let children_start = if size32 == 1 { 16 } else { 8 };
+    if children_start > moov.len() {
+        return None;
+    }
+    let mut first = None;
+    let mut chosen = None;
+    for (kind, payload, end) in iter_raw_boxes(moov, children_start, moov.len()) {
+        if &kind != b"trak" {
+            continue;
+        }
+        let Some(found) = find_raw_layout_box(
+            moov,
+            payload,
+            end,
+            MAX_RAW_LAYOUT_DEPTH,
+            RawBoxContext::Track,
+        ) else {
+            continue;
+        };
+        if raw_track_id(moov, payload, end) == Some(track_id) {
+            chosen = Some(found);
+            break;
+        }
+        if first.is_none() {
+            first = Some(found);
+        }
+    }
+    match chosen.or(first)? {
+        RawLayoutBox::Chan(body) => mov_chan_speakers(body, channels),
+        RawLayoutBox::Chnl(body) => iso_chnl_speakers(body, channels),
+    }
 }
 
 /// Whether the first VPS of an `hvcC` declares an auxiliary alpha layer

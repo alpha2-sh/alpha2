@@ -31,6 +31,7 @@ pub(super) fn kernel(id: &str) -> Option<&'static dyn CpuKernel> {
         "alpha2.effect.color-isolate" => &ColorIsolate,
         "alpha2.effect.solarize" => &Solarize,
         "alpha2.effect.fill" => &Fill,
+        "alpha2.effect.shadows-highlights" => &ShadowsHighlights,
         _ => return None,
     })
 }
@@ -537,6 +538,30 @@ impl CpuKernel for Fill {
         let strength = context.float("amount") * color[3];
         grade_row(context, y, x0, out, |rgb| {
             mix3(rgb, rgb_of(color), strength)
+        });
+    }
+}
+
+struct ShadowsHighlights;
+
+impl CpuKernel for ShadowsHighlights {
+    fn bounds(&self, context: &KernelContext<'_>) -> PixelBox {
+        context.source_a.bounds()
+    }
+
+    fn row(&self, context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [[f32; 4]]) {
+        let shadows = context.float("shadows");
+        let highlights = context.float("highlights");
+        let width = context.float("tonal_width");
+        grade_row(context, y, x0, out, |rgb| {
+            let luma = saturate(luminance(rgb));
+            let shadow = 1.0 - builtin_smoothstep(0.0, width, luma);
+            let highlight = builtin_smoothstep(1.0 - width, 1.0, luma);
+            let amount = shadows * shadow + highlights * highlight;
+            let gain = 1.0 + amount * (1.0 - luma);
+            let peak = rgb[0].max(rgb[1].max(rgb[2]));
+            let limited = if peak * gain > 1.0 { 1.0 / peak } else { gain };
+            rgb.map(|value| value * limited)
         });
     }
 }

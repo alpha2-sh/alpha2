@@ -1,16 +1,4 @@
-//! Hardware video encode from renderer-packed planes.
-//!
-//! The contract every GPU-resident export backend implements, opened on the renderer's device and
-//! split across two threads:
-//!
-//! - [`HardwareEncodeInput`] (coordinator): hands out encoder surfaces, names the plane textures
-//!   the renderer packs into, and moves those planes into the surface on the GPU.
-//! - [`HardwareEncodeSession`] (encode worker): submits surfaces to the encoder and muxes the
-//!   packets, with audio, into a transactional output file.
-//!
-//! A surface moves `acquire -> begin -> (render) -> submit -> encode` and is reused only after
-//! every GPU access and codec reference is released. The backend enforces this; dropping the host's
-//! last handle does not mean nothing still reads the image.
+//! GPU-resident hardware video encode backends fed from renderer-packed NV12 planes.
 // Platforms without a backend compile the contract with nothing behind it, so the host
 // loop is the same everywhere.
 #![cfg_attr(

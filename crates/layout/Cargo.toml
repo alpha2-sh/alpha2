@@ -1,7 +1,7 @@
 [package]
 name = "alpha2-layout"
 version.workspace = true
-description = "Text and layout boxes measures for alpha2"
+description = "Text and flexbox/grid layout measurement for alpha2, without a GPU."
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true

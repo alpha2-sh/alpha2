@@ -59,6 +59,18 @@ class ExtractProgress:
     span: int
 
 
+@dataclass(frozen=True)
+class ProcessProgress:
+    """Progress of a ``processPlugin`` run."""
+
+    completed: int
+    total: int | None
+    stage: Literal["begin", "pass", "end"] | None = None
+    pass_index: int | None = None
+    covered: int | None = None
+    span: int | None = None
+
+
 def _text(value: object, what: str) -> str:
     if not isinstance(value, str):
         raise ValueError(f"{what} must be a string, not {value!r}")

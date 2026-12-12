@@ -3,10 +3,49 @@ import { join, resolve } from "node:path";
 import { executable as cargoExecutable } from "../cargo-target.mjs";
 
 export const root = resolve(import.meta.dirname, "..", "..", "..");
-export const executable = resolve(
-  process.env.ALPHA2_HOST_BINARY ?? cargoExecutable("alpha2-host", "debug"),
-);
-export const mediaExecutable = cargoExecutable("alpha2", "debug");
+
+/**
+ * Resolves the Cargo profile (`debug` or `release`) from `--release` or `ALPHA2_HOST_PROFILE`.
+ *
+ * @param {string[]} [argv]
+ * @param {NodeJS.ProcessEnv} [env]
+ * @returns {"debug" | "release"}
+ */
+export function hostProfile(argv = process.argv.slice(2), env = process.env) {
+  const requested = argv.includes("--release")
+    ? "release"
+    : env.ALPHA2_HOST_PROFILE || "debug";
+  if (requested !== "debug" && requested !== "release")
+    throw new Error(
+      `unknown ALPHA2_HOST_PROFILE ${JSON.stringify(requested)}: expected debug or release`,
+    );
+  return requested;
+}
+
+/**
+ * Resolves `alpha2-host` and `alpha2` binary paths from env overrides and the active profile.
+ *
+ * @param {{ argv?: string[], env?: NodeJS.ProcessEnv }} [options]
+ */
+export function hostBinaries({
+  argv = process.argv.slice(2),
+  env = process.env,
+} = {}) {
+  const profile = hostProfile(argv, env);
+  return {
+    profile,
+    executable: resolve(
+      env.ALPHA2_HOST_BINARY ?? cargoExecutable("alpha2-host", profile),
+    ),
+    mediaExecutable: resolve(
+      env.ALPHA2_MEDIA_BINARY ?? cargoExecutable("alpha2", profile),
+    ),
+  };
+}
+
+const binaries = hostBinaries();
+export const executable = binaries.executable;
+export const mediaExecutable = binaries.mediaExecutable;
 export const projectPath = join(
   root,
   "tests",

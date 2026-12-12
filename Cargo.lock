@@ -58,7 +58,7 @@ checksum = "683d7910e743518b0e34f1186f92494becacb047c7b6bf616c96772180fef923"
 
 [[package]]
 name = "alpha2"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "alpha2-audio",
  "alpha2-engine",
@@ -74,7 +74,7 @@ dependencies = [
 
 [[package]]
 name = "alpha2-alloc-budget"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "alpha2-audio",
  "alpha2-build-support",
@@ -97,11 +97,11 @@ dependencies = [
 
 [[package]]
 name = "alpha2-android-media"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "alpha2-backend-conformance",
  "alpha2-container",
- "alpha2-host-core",
+ "alpha2-host-media",
  "alpha2-media",
  "alpha2-reader-conformance",
  "alpha2-test-support",
@@ -113,11 +113,11 @@ dependencies = [
 
 [[package]]
 name = "alpha2-apple-media"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "alpha2-backend-conformance",
  "alpha2-container",
- "alpha2-host-core",
+ "alpha2-host-media",
  "alpha2-media",
  "alpha2-reader-conformance",
  "alpha2-test-support",
@@ -135,7 +135,7 @@ dependencies = [
 
 [[package]]
 name = "alpha2-assets"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "alpha2-media",
  "alpha2-model",
@@ -147,7 +147,7 @@ dependencies = [
 
 [[package]]
 name = "alpha2-audio"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "alpha2-media",
  "alpha2-time",
@@ -157,7 +157,7 @@ dependencies = [
 
 [[package]]
 name = "alpha2-audio-determinism"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "alpha2-audio",
  "alpha2-engine",
@@ -169,7 +169,7 @@ dependencies = [
 
 [[package]]
 name = "alpha2-audio-worklet"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "alpha2-audio",
  "alpha2-model",
@@ -178,10 +178,10 @@ dependencies = [
 
 [[package]]
 name = "alpha2-backend-conformance"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "alpha2-container",
- "alpha2-host-core",
+ "alpha2-host-media",
  "alpha2-media",
  "alpha2-provider-contract",
  "alpha2-time",
@@ -189,7 +189,7 @@ dependencies = [
 
 [[package]]
 name = "alpha2-build-support"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "alpha2-test-support",
  "bindgen",
@@ -198,7 +198,7 @@ dependencies = [
 
 [[package]]
 name = "alpha2-compose"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "alpha2-diagnose",
  "alpha2-eval",
@@ -218,7 +218,7 @@ dependencies = [
 
 [[package]]
 name = "alpha2-compose-wasm"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "alpha2-compose",
  "js-sys",
@@ -227,7 +227,7 @@ dependencies = [
 
 [[package]]
 name = "alpha2-container"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "alpha2-media",
  "alpha2-scaling-support",
@@ -240,7 +240,7 @@ dependencies = [
 
 [[package]]
 name = "alpha2-diagnose"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "schemars",
  "serde",
@@ -249,7 +249,7 @@ dependencies = [
 
 [[package]]
 name = "alpha2-engine"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "alpha2-audio",
  "alpha2-compose",
@@ -264,7 +264,6 @@ dependencies = [
  "alpha2-plugin-abi",
  "alpha2-render",
  "alpha2-scaling-support",
- "alpha2-shaders",
  "alpha2-text",
  "alpha2-time",
  "libm",
@@ -278,7 +277,7 @@ dependencies = [
 
 [[package]]
 name = "alpha2-eval"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "alpha2-geometry",
  "alpha2-media",
@@ -293,7 +292,7 @@ dependencies = [
 
 [[package]]
 name = "alpha2-extension-raster-pins"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "alpha2-extensions",
  "alpha2-model",
@@ -305,7 +304,7 @@ dependencies = [
 
 [[package]]
 name = "alpha2-extensions"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "alpha2-model",
  "alpha2-scaling-support",
@@ -342,14 +341,14 @@ dependencies = [
 
 [[package]]
 name = "alpha2-extensions-pdf-web"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "alpha2-extensions-web",
 ]
 
 [[package]]
 name = "alpha2-extensions-web"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "alpha2-extensions",
  "alpha2-model",
@@ -361,7 +360,7 @@ dependencies = [
 
 [[package]]
 name = "alpha2-facade-without-wgpu"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "alpha2",
  "alpha2-gpu",
@@ -370,7 +369,7 @@ dependencies = [
 
 [[package]]
 name = "alpha2-ffmpeg-bridge"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "alpha2-build-support",
  "alpha2-media",
@@ -381,20 +380,26 @@ dependencies = [
 
 [[package]]
 name = "alpha2-first-party-plugins"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "alpha2-engine",
  "alpha2-eval",
- "alpha2-host-core",
+ "alpha2-gpu",
+ "alpha2-host-media",
+ "alpha2-host-pipeline",
+ "alpha2-host-plugins",
  "alpha2-media",
  "alpha2-model",
+ "alpha2-render",
+ "alpha2-test-support",
  "alpha2-time",
+ "pollster",
  "serde_json",
 ]
 
 [[package]]
 name = "alpha2-geometry"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "alpha2-model",
  "kurbo",
@@ -404,7 +409,7 @@ dependencies = [
 
 [[package]]
 name = "alpha2-golden-support"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "png",
  "serde_json",
@@ -412,7 +417,7 @@ dependencies = [
 
 [[package]]
 name = "alpha2-gpu"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "alpha2-gpu",
  "alpha2-test-support",
@@ -427,7 +432,7 @@ dependencies = [
 
 [[package]]
 name = "alpha2-host"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "alpha2-assets",
  "alpha2-audio",
@@ -436,9 +441,11 @@ dependencies = [
  "alpha2-engine",
  "alpha2-eval",
  "alpha2-extensions",
- "alpha2-ffmpeg-bridge",
  "alpha2-gpu",
- "alpha2-host-core",
+ "alpha2-host-media",
+ "alpha2-host-pipeline",
+ "alpha2-host-plugins",
+ "alpha2-host-protocol",
  "alpha2-layout",
  "alpha2-media",
  "alpha2-model",
@@ -450,7 +457,6 @@ dependencies = [
  "alpha2-test-support",
  "alpha2-text",
  "alpha2-time",
- "bytemuck",
  "bytes",
  "flate2",
  "png",
@@ -466,46 +472,95 @@ dependencies = [
 ]
 
 [[package]]
-name = "alpha2-host-core"
-version = "0.10.0"
+name = "alpha2-host-media"
+version = "0.11.0"
 dependencies = [
  "alpha2-assets",
  "alpha2-audio",
- "alpha2-compose",
  "alpha2-container",
- "alpha2-engine",
- "alpha2-eval",
- "alpha2-extensions",
- "alpha2-gpu",
  "alpha2-media",
  "alpha2-model",
  "alpha2-os",
- "alpha2-plugin-abi",
- "alpha2-render",
  "alpha2-test-support",
  "alpha2-time",
- "bytemuck",
  "bytes",
  "cpal",
  "image-webp",
- "libc",
- "libloading",
  "png",
- "pollster",
  "serde",
  "serde_json",
  "sha2 0.11.0",
  "unicode-normalization",
- "wasmtime",
- "wgpu",
- "windows-sys 0.61.2",
  "zune-core",
  "zune-jpeg",
 ]
 
 [[package]]
+name = "alpha2-host-pipeline"
+version = "0.11.0"
+dependencies = [
+ "alpha2-audio",
+ "alpha2-container",
+ "alpha2-engine",
+ "alpha2-eval",
+ "alpha2-extensions",
+ "alpha2-gpu",
+ "alpha2-host-media",
+ "alpha2-media",
+ "alpha2-model",
+ "alpha2-os",
+ "alpha2-render",
+ "alpha2-test-support",
+ "alpha2-time",
+ "bytemuck",
+ "bytes",
+ "pollster",
+ "serde_json",
+ "wgpu",
+]
+
+[[package]]
+name = "alpha2-host-plugins"
+version = "0.11.0"
+dependencies = [
+ "alpha2-engine",
+ "alpha2-media",
+ "alpha2-model",
+ "alpha2-os",
+ "alpha2-plugin-abi",
+ "alpha2-test-support",
+ "alpha2-time",
+ "libc",
+ "libloading",
+ "serde",
+ "serde_json",
+ "sha2 0.11.0",
+ "wasmtime",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "alpha2-host-protocol"
+version = "0.11.0"
+dependencies = [
+ "alpha2-assets",
+ "alpha2-compose",
+ "alpha2-engine",
+ "alpha2-gpu",
+ "alpha2-host-media",
+ "alpha2-media",
+ "alpha2-model",
+ "alpha2-render",
+ "alpha2-test-support",
+ "alpha2-time",
+ "serde",
+ "serde_json",
+ "wgpu",
+]
+
+[[package]]
 name = "alpha2-layout"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "alpha2-eval",
  "alpha2-geometry",
@@ -520,7 +575,7 @@ dependencies = [
 
 [[package]]
 name = "alpha2-media"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "alpha2-time",
  "bytes",
@@ -531,7 +586,7 @@ dependencies = [
 
 [[package]]
 name = "alpha2-mobile"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "alpha2-android-media",
  "alpha2-apple-media",
@@ -544,7 +599,10 @@ dependencies = [
  "alpha2-eval",
  "alpha2-extensions",
  "alpha2-gpu",
- "alpha2-host-core",
+ "alpha2-host-media",
+ "alpha2-host-pipeline",
+ "alpha2-host-plugins",
+ "alpha2-host-protocol",
  "alpha2-layout",
  "alpha2-media",
  "alpha2-model",
@@ -570,7 +628,7 @@ dependencies = [
 
 [[package]]
 name = "alpha2-model"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "alpha2-diagnose",
  "alpha2-media",
@@ -584,7 +642,7 @@ dependencies = [
 
 [[package]]
 name = "alpha2-native"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "alpha2-audio",
  "alpha2-backend-conformance",
@@ -593,7 +651,8 @@ dependencies = [
  "alpha2-engine",
  "alpha2-ffmpeg-bridge",
  "alpha2-gpu",
- "alpha2-host-core",
+ "alpha2-host-media",
+ "alpha2-host-pipeline",
  "alpha2-media",
  "alpha2-model",
  "alpha2-native-gpu",
@@ -614,7 +673,7 @@ dependencies = [
 
 [[package]]
 name = "alpha2-native-gpu"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "alpha2-build-support",
  "alpha2-ffmpeg-bridge",
@@ -635,7 +694,7 @@ dependencies = [
 
 [[package]]
 name = "alpha2-os"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "libc",
  "windows-sys 0.61.2",
@@ -643,11 +702,11 @@ dependencies = [
 
 [[package]]
 name = "alpha2-plugin-abi"
-version = "0.10.0"
+version = "0.11.0"
 
 [[package]]
 name = "alpha2-provider-contract"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "alpha2-extensions",
  "alpha2-media",
@@ -660,10 +719,11 @@ dependencies = [
 
 [[package]]
 name = "alpha2-python"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "alpha2-compose",
  "alpha2-diagnose",
+ "alpha2-engine",
  "alpha2-eval",
  "alpha2-layout",
  "alpha2-media",
@@ -676,11 +736,11 @@ dependencies = [
 
 [[package]]
 name = "alpha2-reader-conformance"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "alpha2-backend-conformance",
  "alpha2-engine",
- "alpha2-host-core",
+ "alpha2-host-pipeline",
  "alpha2-media",
  "alpha2-model",
  "alpha2-render",
@@ -690,7 +750,7 @@ dependencies = [
 
 [[package]]
 name = "alpha2-render"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "alpha2-geometry",
  "alpha2-golden-support",
@@ -715,7 +775,7 @@ dependencies = [
 
 [[package]]
 name = "alpha2-render-determinism"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "alpha2-engine",
  "alpha2-geometry",
@@ -728,21 +788,21 @@ dependencies = [
 
 [[package]]
 name = "alpha2-scaling-support"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "alpha2-os",
 ]
 
 [[package]]
 name = "alpha2-shaders"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "wesl",
 ]
 
 [[package]]
 name = "alpha2-test-support"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "libc",
  "serde_json",
@@ -751,7 +811,7 @@ dependencies = [
 
 [[package]]
 name = "alpha2-text"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "ab_glyph_rasterizer",
  "alpha2-media",
@@ -769,7 +829,7 @@ dependencies = [
 
 [[package]]
 name = "alpha2-time"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "schemars",
  "serde",
@@ -778,17 +838,18 @@ dependencies = [
 
 [[package]]
 name = "alpha2-uniffi-bindgen"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "uniffi",
 ]
 
 [[package]]
 name = "alpha2-wasm"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "alpha2-assets",
  "alpha2-audio",
+ "alpha2-container",
  "alpha2-engine",
  "alpha2-eval",
  "alpha2-geometry",
@@ -799,7 +860,6 @@ dependencies = [
  "alpha2-provider-contract",
  "alpha2-render",
  "alpha2-scaling-support",
- "alpha2-shaders",
  "alpha2-text",
  "alpha2-time",
  "bytes",
@@ -4108,9 +4168,9 @@ dependencies = [
 
 [[package]]
 name = "serde"
-version = "1.0.229"
+version = "1.0.230"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4148590afebada386688f18773da617792bf2ef03ffc1e4cbd2b1d45b023e0ba"
+checksum = "8437a8b4601ee770ce0c773480d21c760ee62f8fd64acfa662c4ab70a984f7a9"
 dependencies = [
  "serde_core",
  "serde_derive",
@@ -4118,18 +4178,18 @@ dependencies = [
 
 [[package]]
 name = "serde_core"
-version = "1.0.229"
+version = "1.0.230"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "67dca2c9c51e58a4791a4b1ed58308b39c64224d349a935ab5039aa360942a48"
+checksum = "10d1b8f4d9b0d838d1d99669695e4f1624eee663c864b8082bf19e9ee97d9d28"
 dependencies = [
  "serde_derive",
 ]
 
 [[package]]
 name = "serde_derive"
-version = "1.0.229"
+version = "1.0.230"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e7a5d71263a5a7d47b41f6b3f06ba276f10cc18b0931f1799f710578e2309348"
+checksum = "b0ae7ca74a3d1f19b1f0505dd53c9be96d8f4b54175516764124da7422cfb85e"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -4149,9 +4209,9 @@ dependencies = [
 
 [[package]]
 name = "serde_json"
-version = "1.0.151"
+version = "1.0.157"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c841b55ecdae098c80dcae9cf767f6f8a0c2cdb3416bbef72181df4d0fe73f14"
+checksum = "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"
 dependencies = [
  "itoa",
  "memchr",

@@ -4,10 +4,10 @@
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
-use alpha2_host_core::remote::{
+use alpha2_host_media::remote::{
     RefusalPolicy, RemoteError, RemoteFailure, TransportFailure, shown_url,
 };
-use alpha2_host_core::requests::MediaLocation;
+use alpha2_host_protocol::requests::MediaLocation;
 use serde_json::{Value, json};
 
 use crate::origin::Origin;
@@ -22,14 +22,7 @@ pub enum MediaOrigins {
     List(Vec<Origin>),
 }
 
-/// Whether the host connects to an address that is not global unicast.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PrivateAddresses {
-    /// Never.
-    Refuse,
-    /// Like any other.
-    Allow,
-}
+pub use crate::net_policy::PrivateAddresses;
 
 /// The operator's remote media policy.
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -272,6 +272,7 @@ fn media_nodes_show_visual_sources_only() {
         source_id: SourceId::new(source).expect("non-empty"),
         start: MediaTime(0),
         frame_interpolation: crate::FrameInterpolation::Hold,
+        time_map: None,
     };
     project.compositions[0].nodes[4].op = media("source-a");
     project.validate().expect("a video source");
@@ -282,6 +283,107 @@ fn media_nodes_show_visual_sources_only() {
             Err(ModelError::InvalidNodeSource { .. })
         ));
     }
+}
+
+fn time_key(time: i64, source_time: i64) -> crate::TimeKeyframe {
+    crate::TimeKeyframe {
+        time: MediaTime(time),
+        source_time: MediaTime(source_time),
+        interpolation: crate::Interpolation::Linear,
+    }
+}
+
+fn mapped(start: i64, keyframes: Vec<crate::TimeKeyframe>) -> NodeOp {
+    NodeOp::Media {
+        source_id: SourceId::new("source-a").expect("non-empty"),
+        start: MediaTime(start),
+        frame_interpolation: crate::FrameInterpolation::Hold,
+        time_map: Some(crate::NodeTimeMap {
+            keyframes,
+            before: crate::Extrapolation::Hold,
+            after: crate::Extrapolation::Repeat,
+        }),
+    }
+}
+
+#[test]
+fn a_media_node_time_map_round_trips_and_its_absence_writes_nothing() {
+    let mut project = branched();
+    project.compositions[0].nodes[4].op = mapped(0, vec![time_key(0, 0), time_key(1_000, 2_000)]);
+    project.validate().expect("valid");
+    let json = serde_json::to_value(&project.compositions[0].nodes[4]).expect("serializes");
+    assert_eq!(
+        json["op"]["time_map"],
+        serde_json::json!({
+            "keyframes": [
+                { "time": 0, "source_time": 0, "interpolation": { "type": "linear" } },
+                { "time": 1000, "source_time": 2000, "interpolation": { "type": "linear" } }
+            ],
+            "after": "repeat"
+        })
+    );
+    let back: CompositionNode = serde_json::from_value(json).expect("deserializes");
+    assert_eq!(back, project.compositions[0].nodes[4]);
+    let plain = serde_json::to_value(&branched().compositions[0].nodes[4]).expect("serializes");
+    assert!(plain["op"].get("time_map").is_none());
+}
+
+#[test]
+fn a_media_node_time_map_is_refused_with_what_is_wrong() {
+    use crate::NodeTimeMapProblem as Problem;
+    let problem = |op: NodeOp| {
+        let mut project = branched();
+        project.compositions[0].nodes[4].op = op;
+        match project.validate() {
+            Err(ModelError::InvalidNodeTimeMap { problem, node, .. }) => {
+                assert_eq!(node.as_str(), project.compositions[0].nodes[4].id.as_str());
+                Some(problem)
+            }
+            Err(other) => panic!("{other}"),
+            Ok(()) => None,
+        }
+    };
+    assert_eq!(problem(mapped(0, vec![time_key(5, 7)])), None);
+    assert_eq!(
+        problem(mapped(1, vec![time_key(0, 0)])),
+        Some(Problem::WithStart)
+    );
+    assert_eq!(
+        problem(mapped(0, Vec::new())),
+        Some(Problem::KeyframeCount { found: 0 })
+    );
+    assert_eq!(
+        problem(mapped(0, vec![time_key(5, 0), time_key(5, 1)])),
+        Some(Problem::TimeOrder { keyframe: 1 })
+    );
+    assert_eq!(
+        problem(mapped(0, vec![time_key(0, 0), time_key(5, -1)])),
+        Some(Problem::NegativeSource { keyframe: 1 })
+    );
+    let mut bent = time_key(0, 0);
+    bent.interpolation = crate::Interpolation::CubicBezier(crate::CubicBezier {
+        x1: 2.0,
+        y1: 0.0,
+        x2: 0.5,
+        y2: 1.0,
+    });
+    assert_eq!(
+        problem(mapped(0, vec![bent, time_key(5, 1)])),
+        Some(Problem::Interpolation { keyframe: 0 })
+    );
+}
+
+#[test]
+fn a_composition_source_takes_a_time_map() {
+    let mut project = project_with_composition_sources();
+    if let NodeOp::Media { time_map, .. } = &mut project.compositions[1].nodes[0].op {
+        *time_map = Some(crate::NodeTimeMap {
+            keyframes: vec![time_key(0, 0)],
+            before: crate::Extrapolation::Hold,
+            after: crate::Extrapolation::Hold,
+        });
+    }
+    project.validate().expect("valid");
 }
 
 #[test]
@@ -546,6 +648,7 @@ fn sources_read_through_a_shown_composition_are_used() {
         source_id: still.clone(),
         start: MediaTime(0),
         frame_interpolation: crate::FrameInterpolation::Hold,
+        time_map: None,
     };
     project.validate().expect("valid");
     assert_eq!(used(&project), ["source-a"]);
@@ -712,6 +815,7 @@ fn compositions_may_not_use_themselves() {
             source_id: alpha2_media::SourceId::new("wrapped").expect("non-empty"),
             start: MediaTime::ZERO,
             frame_interpolation: crate::FrameInterpolation::Hold,
+            time_map: None,
         },
     ));
     assert!(matches!(
@@ -735,6 +839,7 @@ fn project_with_composition_sources() -> Project {
                     color: crate::Rgba::new(1.0, 0.0, 0.0, 1.0),
                 },
             },
+            inputs: BTreeMap::new(),
         },
     )];
     drawn.output = input("fill");
@@ -745,6 +850,7 @@ fn project_with_composition_sources() -> Project {
             source_id: alpha2_media::SourceId::new("title").expect("non-empty"),
             start: MediaTime::ZERO,
             frame_interpolation: crate::FrameInterpolation::Hold,
+            time_map: None,
         },
     )];
     reads.output = input("title");
@@ -845,6 +951,7 @@ fn compositions_nest_at_most_the_depth_drawing_one_recurses_through() {
         source_id: alpha2_media::SourceId::new("last").expect("non-empty"),
         start: MediaTime::ZERO,
         frame_interpolation: crate::FrameInterpolation::Hold,
+        time_map: None,
     };
     assert!(matches!(
         project.validate(),

@@ -1,16 +1,10 @@
-//! alpha2's own media container layer, for hosts without libavformat.
+//! Pure-Rust media container demuxer and muxer for hosts without `libavformat`.
 //!
-//! [`open`] sniffs a file and returns a [`ContainerReader`] that lists its tracks and hands out
-//! compressed packets per track; [`ContainerWriter`]s write MP4/MOV and Matroska/WebM. Timestamps
-//! are in each track's timescale, on the presentation timeline after edit lists, and match what
-//! `FFmpeg`'s demuxer reports for the same file, which the tests use as the oracle.
+//! [`open`] sniffs MP4/MOV and Matroska/WebM into a [`ContainerReader`] on the presentation
+//! timeline; [`ContainerWriter`] writes MP4/MOV and Matroska/WebM.
 //!
-//! Inputs are untrusted: sizes, counts and dimensions are bounded before anything is allocated
-//! (frames at most 16384 pixels per side and 2^26 pixels in all, as the engine refuses larger).
-//! Arithmetic with an operand from the file uses the `checked_`, `saturating_` or `wrapping_`
-//! method that says what an out-of-range result means, since release builds panic on overflow.
-//! Memory is bounded per file, not only per allocation: at most 256 tracks and 2^23
-//! MP4 index entries over all tracks.
+//! Inputs are untrusted: dimensions (<= 16384 per side, <= 2^26 pixels), track counts (<= 256),
+//! and index entries (<= 2^23) are bounded before allocation with checked arithmetic.
 
 use std::path::Path;
 
@@ -26,9 +20,16 @@ mod error;
 mod matroska;
 mod mp4;
 
+pub use audio::layout::{
+    AacLayout, CodecLayout, aac_channel_configuration, aac_program_config_elements, aac_speakers,
+    ac3_speakers, codec_layout, codec_speakers, decoder_order_key, dts_speakers,
+    flac_comment_speakers, flac_description_speakers, opus_mapping_family, speakers_of_mask,
+    speakers_with_lfe, wav_fmt_speakers,
+};
 pub use audio::{WavWriter, vorbis_order, wave_channel_layout};
 pub use error::{DemuxError, MuxError};
 pub use matroska::{MatroskaFlavor, MatroskaReader, MatroskaWriter};
+pub use mp4::describe::{iso_chnl_speakers, mov_chan_speakers, mp4_moov_speakers};
 pub use mp4::{Mp4Flavor, Mp4Reader, Mp4Writer};
 
 /// A track's number within its container (MP4 `track_ID`, Matroska `TrackNumber`).

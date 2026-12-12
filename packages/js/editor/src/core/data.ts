@@ -1,6 +1,7 @@
 import { dataReferences, describeDataReference } from "alpha2/project";
 import type {
   Animated,
+  DataMeasure,
   DataRemap,
   DataReference,
   DataSpace,
@@ -20,6 +21,8 @@ export interface DataValueOptions {
   readonly via?: DataVia;
   /** Whether a point read through `via` lands in the clip's `picture` or on the `canvas`. */
   readonly space?: DataSpace;
+  /** Whether a point is mapped as a `position` (default) or an `extent` (width and height). */
+  readonly measure?: DataMeasure;
   /** `[x, y]` added to a point after the space mapping. */
   readonly offset?: readonly [number, number];
   /** A linear map of a scalar. */
@@ -29,7 +32,7 @@ export interface DataValueOptions {
 /**
  * A value bound to a data channel, for a `clip.update`, `track.update` or `graph.node.update`
  * patch. Only the given options are written; validation of the command checks them against the
- * set (kind, channel, `via`, `space`).
+ * set (kind, channel, `via`, `space`, `measure`).
  */
 export function dataValue(options: DataValueOptions): DataBoundValue {
   return {
@@ -38,6 +41,7 @@ export function dataValue(options: DataValueOptions): DataBoundValue {
     channel: options.channel,
     ...(options.via === undefined ? {} : { via: options.via }),
     ...(options.space === undefined ? {} : { space: options.space }),
+    ...(options.measure === undefined ? {} : { measure: options.measure }),
     ...(options.offset === undefined ? {} : { offset: options.offset }),
     ...(options.remap === undefined ? {} : { remap: options.remap }),
   };

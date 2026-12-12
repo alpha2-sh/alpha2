@@ -1,0 +1,825 @@
+use alpha2_audio::{ChannelLayout, Interpolator, Stretch};
+use alpha2_eval::ActiveAudioClip;
+use alpha2_media::{AudioBlock, AudioBlockProvider, SourceId};
+use alpha2_model::{LOOP_FADE_SECONDS, LoopMode, TimeMap};
+use alpha2_time::{MediaTime, TICKS_PER_SECOND, TimeRange};
+
+use crate::EngineProject;
+use crate::downmix::{ChannelMix, Downmix};
+
+use super::curve_read::curve_requests;
+use super::stretch_read::{stretched_request, stretches};
+use super::{AudioNeed, AudioRenderer, Fill, MAX_CACHED_WEIGHTS};
+
+impl AudioRenderer {
+    /// Reads one clip's source window into `clip_a` (or only checks it, with [`Fill::Presence`]).
+    /// Returns whether every requested sample came from supplied media.
+    pub(super) fn fill_clip(
+        &mut self,
+        snapshot: &EngineProject,
+        clip: &ActiveAudioClip,
+        read: &ClipRead,
+        provider: &dyn AudioBlockProvider,
+        fill: Fill,
+    ) -> bool {
+        let (first_sample, count, content) = (read.first, read.window.count, read.window.content);
+        if fill == Fill::Samples {
+            for channel in 0..self.layout.channels() {
+                self.clip_a[channel][..count].fill(0.0);
+            }
+        }
+        // Past the clip's end is the silence that flushes its chain.
+        let count = content;
+        if count == 0 {
+            return true;
+        }
+        let rate = self.sample_rate;
+        match clip.time_map {
+            // A frozen clip is silent.
+            TimeMap::Freeze { .. } => true,
+            TimeMap::Forward | TimeMap::Reverse if stretches(clip) => {
+                self.read_stretched(clip, None, first_sample, 0, count, provider, fill)
+            }
+            TimeMap::Forward | TimeMap::Reverse => {
+                let reversed = *clip.time_map == TimeMap::Reverse;
+                SourceMap::stretched(clip, reversed, rate).is_some_and(|map| {
+                    self.read_source(clip, &map, first_sample, 0, count, provider, fill)
+                })
+            }
+            TimeMap::Loop { mode } => {
+                self.fill_loop(clip, *mode, first_sample, count, provider, fill)
+            }
+            TimeMap::Curve { .. } => {
+                self.fill_curve(snapshot, clip, first_sample, count, provider, fill)
+            }
+        }
+    }
+
+    /// Reads a looping clip one pass at a time. A repeating loop fades out and in around each wrap.
+    fn fill_loop(
+        &mut self,
+        clip: &ActiveAudioClip,
+        mode: LoopMode,
+        first_sample: i64,
+        count: usize,
+        provider: &dyn AudioBlockProvider,
+        fill: Fill,
+    ) -> bool {
+        let rate = self.sample_rate;
+        let end = clip.timeline_range.end().ticks();
+        let fade = wrap_fade(rate);
+        let mut complete = true;
+        let mapped = loop_pieces(clip, mode, first_sample, count, rate, |piece| {
+            complete &= self.read_source(
+                clip,
+                &piece.map,
+                piece.sample,
+                piece.index,
+                piece.length,
+                provider,
+                fill,
+            );
+            if mode == LoopMode::Repeat && fill == Fill::Samples {
+                // Fade around wraps inside the clip only; its own ends have authored fades.
+                let fade_in = (piece.pass > 0).then(|| sample_at_or_after(piece.pass_start, rate));
+                let fade_out = (piece.pass_end < end).then_some(piece.piece_end);
+                self.fade_wraps(
+                    piece.sample,
+                    piece.index,
+                    piece.length,
+                    fade_in,
+                    fade_out,
+                    fade,
+                );
+            }
+        });
+        mapped && complete
+    }
+
+    /// Applies a linear `fade`-sample ramp after the wrap at `fade_in` and before the one at
+    /// `fade_out`, centred between the samples either side of the wrap.
+    pub(super) fn fade_wraps(
+        &mut self,
+        first_sample: i64,
+        offset: usize,
+        count: usize,
+        fade_in: Option<i64>,
+        fade_out: Option<i64>,
+        fade: i64,
+    ) {
+        #[allow(clippy::cast_precision_loss)]
+        let fade = fade as f64;
+        for index in 0..count {
+            let sample = first_sample + i64::try_from(index).unwrap_or(i64::MAX);
+            #[allow(clippy::cast_precision_loss)]
+            let after = fade_in.map_or(f64::INFINITY, |wrap| (sample - wrap) as f64 + 0.5);
+            #[allow(clippy::cast_precision_loss)]
+            let before = fade_out.map_or(f64::INFINITY, |wrap| (wrap - sample) as f64 - 0.5);
+            let distance = after.min(before);
+            if distance >= fade {
+                continue;
+            }
+            #[allow(clippy::cast_possible_truncation)]
+            let gain = (distance / fade).clamp(0.0, 1.0) as f32;
+            for channel in 0..self.layout.channels() {
+                self.clip_a[channel][offset + index] *= gain;
+            }
+        }
+    }
+
+    /// Reads `count` project samples from `first_sample` through `map` into `clip_a` at `offset`.
+    /// Returns whether every requested sample came from supplied media.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn read_source(
+        &mut self,
+        clip: &ActiveAudioClip,
+        map: &SourceMap,
+        first_sample: i64,
+        offset: usize,
+        count: usize,
+        provider: &dyn AudioBlockProvider,
+        fill: Fill,
+    ) -> bool {
+        // Positions are exact rationals, so a source aligned with the project grid copies unchanged.
+        let Some((request_start, request_end)) = map.request(first_sample, count) else {
+            return false;
+        };
+        let request_frames =
+            usize::try_from(request_end.saturating_sub(request_start)).unwrap_or(0);
+        let Some(span) = provider.block(
+            clip.source_id,
+            clip.audio.stream,
+            request_start,
+            request_frames,
+        ) else {
+            return false;
+        };
+        // An uncovered part of the window is media that has not arrived, not silence.
+        if !span.covers(request_start, request_end) {
+            return false;
+        }
+        let source = span.block;
+        if source.sample_rate != self.sample_rate {
+            return false;
+        }
+
+        let Some(downmix) = clip_downmix(clip, source, self.layout) else {
+            return false;
+        };
+        if fill == Fill::Presence {
+            return true;
+        }
+        #[cfg(test)]
+        {
+            self.samples_read += count;
+        }
+        let read = SourceRead {
+            planes: source.channels.as_slice(),
+            downmix: &downmix,
+            start: source.start_sample,
+            offset,
+            count,
+        };
+        match (map.cursor(first_sample), map.interpolator()) {
+            // The divisor does not fit the cursor, so divide per sample.
+            (None, interpolator) => self.read_divided(&read, map, first_sample, interpolator),
+            (Some(cursor), None) => self.read_copied(&read, cursor),
+            (Some(cursor), Some(interpolator)) => {
+                self.read_filtered(&read, map, cursor, interpolator);
+            }
+        }
+        true
+    }
+
+    /// [`Self::read_source`] where every position lands on a whole source sample.
+    fn read_copied(&mut self, read: &SourceRead<'_>, cursor: RationalCursor) {
+        let Some(first) = cursor.whole.checked_sub(read.start) else {
+            return;
+        };
+        for channel in 0..self.layout.channels() {
+            let mix = read.downmix.channel(channel);
+            let mut at = first;
+            let outputs = &mut self.clip_a[channel][read.offset..read.offset + read.count];
+            if let Some(plane) = mix.unity() {
+                let plane = read.planes[plane].as_slice();
+                for output in outputs {
+                    *output = copied(plane, at);
+                    at = at.wrapping_add(cursor.step_whole);
+                }
+            } else {
+                for output in outputs {
+                    *output = mixed_sample(mix, read.planes, at);
+                    at = at.wrapping_add(cursor.step_whole);
+                }
+            }
+        }
+    }
+
+    /// [`Self::read_source`] through `interpolator`. When the fractional positions repeat with a
+    /// short period (small speed ratios), each phase's weights are computed once per read.
+    fn read_filtered(
+        &mut self,
+        read: &SourceRead<'_>,
+        map: &SourceMap,
+        mut cursor: RationalCursor,
+        interpolator: Interpolator,
+    ) {
+        let mut weights = std::mem::take(&mut self.weights);
+        let reach = interpolator.half_taps() - 1;
+        let taps = usize::try_from(2 * interpolator.half_taps()).unwrap_or(0);
+        let phases = usize::try_from(cursor.period())
+            .ok()
+            .filter(|&period| period <= read.count / 2 && period * taps <= MAX_CACHED_WEIGHTS);
+        if let Some(phases) = phases {
+            weights.resize(phases * taps, 0.0);
+            let mut scratch = std::mem::take(&mut self.phase_weights);
+            let mut walk = cursor;
+            for row in weights.chunks_exact_mut(taps) {
+                interpolator.weights(map.fraction(&walk).1, &mut scratch);
+                row.copy_from_slice(&scratch);
+                walk.advance();
+            }
+            self.phase_weights = scratch;
+        }
+        let mut phase = 0;
+        for index in 0..read.count {
+            let (whole, fraction) = map.fraction(&cursor);
+            cursor.advance();
+            let row = if let Some(phases) = phases {
+                let row = phase;
+                phase = if phase + 1 == phases { 0 } else { phase + 1 };
+                &weights[row * taps..(row + 1) * taps]
+            } else {
+                interpolator.weights(fraction, &mut weights);
+                &weights[..]
+            };
+            let Some(first) = whole
+                .checked_sub(read.start)
+                .and_then(|at| at.checked_sub(reach))
+            else {
+                continue;
+            };
+            for channel in 0..self.layout.channels() {
+                self.clip_a[channel][read.offset + index] =
+                    filtered_sample(read.downmix.channel(channel), read.planes, first, row);
+            }
+        }
+        self.weights = weights;
+    }
+
+    /// [`Self::read_source`] for a map whose divisor does not fit a cursor.
+    fn read_divided(
+        &mut self,
+        read: &SourceRead<'_>,
+        map: &SourceMap,
+        first_sample: i64,
+        interpolator: Option<Interpolator>,
+    ) {
+        let mut weights = std::mem::take(&mut self.weights);
+        for index in 0..read.count {
+            let sample = first_sample + i64::try_from(index).unwrap_or(0);
+            let Some((whole, fraction)) = map.position(sample) else {
+                continue;
+            };
+            let Some(at) = whole.checked_sub(read.start) else {
+                continue;
+            };
+            if let Some(interpolator) = interpolator {
+                interpolator.weights(fraction, &mut weights);
+            }
+            for channel in 0..self.layout.channels() {
+                let mix = read.downmix.channel(channel);
+                self.clip_a[channel][read.offset + index] = match interpolator {
+                    None => mixed_sample(mix, read.planes, at),
+                    Some(interpolator) => filtered_sample(
+                        mix,
+                        read.planes,
+                        at - interpolator.half_taps() + 1,
+                        &weights,
+                    ),
+                };
+            }
+        }
+        self.weights = weights;
+    }
+}
+
+pub(super) fn ticks_at(sample: i64, sample_rate: u32) -> i64 {
+    checked_ticks_at(sample, sample_rate).unwrap_or(i64::MAX)
+}
+
+/// The tick position of a sample, or `None` when it does not fit in ticks.
+pub(super) fn checked_ticks_at(sample: i64, sample_rate: u32) -> Option<i64> {
+    let rate = i128::from(sample_rate.max(1));
+    i64::try_from((i128::from(sample) * i128::from(TICKS_PER_SECOND)).div_euclid(rate)).ok()
+}
+
+/// A source block and where its samples go in `clip_a`.
+pub(super) struct SourceRead<'a> {
+    pub(super) planes: &'a [Vec<f32>],
+    pub(super) downmix: &'a Downmix,
+    /// The source sample the planes start at.
+    pub(super) start: i64,
+    pub(super) offset: usize,
+    pub(super) count: usize,
+}
+
+/// How one block reads one clip: see [`AudioRenderer::clip_read`].
+pub(super) struct ClipRead {
+    pub(super) bus: usize,
+    pub(super) bus_input: i64,
+    pub(super) slot: Option<(usize, usize)>,
+    /// The project sample of the clip's first read sample.
+    pub(super) first: i64,
+    pub(super) window: ClipWindow,
+}
+
+/// Where a clip lands in one block of its chain's input.
+#[derive(Clone, Copy)]
+pub(super) struct ClipWindow {
+    /// First block sample the clip covers.
+    pub(super) offset: usize,
+    /// Samples the chain runs for, including the flush.
+    pub(super) count: usize,
+    /// Of those, samples read from the source; the rest are silence.
+    pub(super) content: usize,
+}
+
+/// The first tick at or after a sample, or `None` when it does not fit.
+pub(super) fn ticks_at_or_after(sample: i64, sample_rate: u32) -> Option<i64> {
+    let rate = i128::from(sample_rate.max(1));
+    let numerator = i128::from(sample) * i128::from(TICKS_PER_SECOND);
+    i64::try_from(numerator.div_euclid(rate) + i128::from(numerator.rem_euclid(rate) != 0)).ok()
+}
+
+pub(crate) fn clip_downmix(
+    clip: &ActiveAudioClip,
+    source: &AudioBlock,
+    layout: ChannelLayout,
+) -> Option<Downmix> {
+    if source.speakers.channels() != source.channels.len() {
+        return None;
+    }
+    match &clip.audio.channel_map {
+        Some(map) => Downmix::mapped(map, source.channels.len(), layout),
+        None => Downmix::new(source.speakers.speakers(), layout),
+    }
+}
+
+/// Adds `source_range` to `needs`, merged with every need of that source stream it overlaps or
+/// touches.
+pub(super) fn merge_need(
+    needs: &mut Vec<AudioNeed>,
+    source_id: &SourceId,
+    stream: Option<u32>,
+    mut source_range: TimeRange,
+) {
+    // A new range can bridge two existing needs, so keep absorbing until none touch.
+    while let Some(index) = needs.iter().position(|need| {
+        need.source_id == *source_id
+            && need.stream == stream
+            && need.source_range.start() <= source_range.end()
+            && source_range.start() <= need.source_range.end()
+    }) {
+        let existing = needs.remove(index).source_range;
+        let merged_start = existing.start().min(source_range.start());
+        let merged_end = existing.end().max(source_range.end());
+        if let Ok(merged) = TimeRange::new(merged_start, merged_end) {
+            source_range = merged;
+        }
+    }
+    needs.push(AudioNeed {
+        source_id: source_id.clone(),
+        stream,
+        source_range,
+    });
+}
+
+/// Calls `request` with each source window `[from, to)` that [`AudioRenderer::fill_clip`] would
+/// read for the same arguments.
+pub(super) fn source_requests(
+    snapshot: &EngineProject,
+    stretch: &Stretch,
+    clip: &ActiveAudioClip,
+    first_sample: i64,
+    count: usize,
+    rate: u32,
+    mut request: impl FnMut(i64, i64),
+) {
+    if count == 0 {
+        return;
+    }
+    match clip.time_map {
+        TimeMap::Freeze { .. } => {}
+        TimeMap::Curve { .. } => {
+            curve_requests(snapshot, stretch, clip, first_sample, count, rate, request);
+        }
+        TimeMap::Forward | TimeMap::Reverse if stretches(clip) => {
+            if let Some((from, to)) =
+                stretched_request(stretch, clip, None, first_sample, count, rate)
+            {
+                request(from, to);
+            }
+        }
+        TimeMap::Forward | TimeMap::Reverse => {
+            let reversed = *clip.time_map == TimeMap::Reverse;
+            if let Some((from, to)) = SourceMap::stretched(clip, reversed, rate)
+                .and_then(|map| map.request(first_sample, count))
+            {
+                request(from, to);
+            }
+        }
+        TimeMap::Loop { mode } => {
+            loop_pieces(clip, *mode, first_sample, count, rate, |piece| {
+                if let Some((from, to)) = piece.map.request(piece.sample, piece.length) {
+                    request(from, to);
+                }
+            });
+        }
+    }
+}
+
+pub(super) fn wrap_fade(rate: u32) -> i64 {
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let samples = (f64::from(rate) * LOOP_FADE_SECONDS).round() as i64;
+    samples.max(1)
+}
+
+/// One pass's share of a looping clip's read.
+struct LoopPiece {
+    /// The project sample the piece starts at; `index` is its offset into the read.
+    sample: i64,
+    index: usize,
+    length: usize,
+    /// The pass number; `pass_start` and `pass_end` are in timeline ticks.
+    pass: i64,
+    pass_start: i64,
+    pass_end: i64,
+    /// The first project sample of the next pass.
+    piece_end: i64,
+    map: SourceMap,
+}
+
+/// Cuts a looping clip's read at its wraps and calls `piece` for each pass. Returns false if the
+/// clip cannot be mapped.
+fn loop_pieces(
+    clip: &ActiveAudioClip,
+    mode: LoopMode,
+    first_sample: i64,
+    count: usize,
+    rate: u32,
+    mut piece: impl FnMut(LoopPiece),
+) -> bool {
+    let Some(period) = clip.source_range.duration().map(MediaTime::ticks) else {
+        return false;
+    };
+    if period <= 0 {
+        return false;
+    }
+    let start = clip.timeline_range.start().ticks();
+    let mut index = 0;
+    while index < count {
+        let sample = first_sample + i64::try_from(index).unwrap_or(i64::MAX);
+        let pass = (ticks_at(sample, rate) - start).div_euclid(period);
+        let Some(pass_start) = pass
+            .checked_mul(period)
+            .and_then(|ticks| ticks.checked_add(start))
+        else {
+            return false;
+        };
+        let pass_end = pass_start.saturating_add(period);
+        let piece_end = sample_at_or_after(pass_end, rate);
+        let length = usize::try_from(piece_end.saturating_sub(sample))
+            .unwrap_or(usize::MAX)
+            .clamp(1, count - index);
+        let reversed = mode == LoopMode::PingPong && pass.rem_euclid(2) == 1;
+        let Some(map) = SourceMap::pass(clip, pass_start, reversed, rate) else {
+            return false;
+        };
+        piece(LoopPiece {
+            sample,
+            index,
+            length,
+            pass,
+            pass_start,
+            pass_end,
+            piece_end,
+            map,
+        });
+        index += length;
+    }
+    true
+}
+
+pub(super) fn sample_at_or_after(ticks: i64, sample_rate: u32) -> i64 {
+    let rate = i128::from(sample_rate.max(1));
+    let numerator = i128::from(ticks) * rate;
+    let denominator = i128::from(TICKS_PER_SECOND);
+    let value =
+        numerator.div_euclid(denominator) + i128::from(numerator.rem_euclid(denominator) != 0);
+    i64::try_from(value).unwrap_or(i64::MAX)
+}
+
+pub(super) fn mixed_sample(mix: &ChannelMix, planes: &[Vec<f32>], index: i64) -> f32 {
+    if let Some(plane) = mix.unity() {
+        return copied(&planes[plane], index);
+    }
+    let mut sum = 0.0;
+    for &(plane, weight) in mix.terms() {
+        sum += weight * copied(&planes[plane], index);
+    }
+    sum
+}
+
+/// Like [`mixed_sample`], filtering source samples `first..` by `weights`.
+pub(super) fn filtered_sample(
+    mix: &ChannelMix,
+    planes: &[Vec<f32>],
+    first: i64,
+    weights: &[f64],
+) -> f32 {
+    if let Some(plane) = mix.unity() {
+        return filtered(&planes[plane], first, weights);
+    }
+    let mut sum = 0.0;
+    for &(plane, weight) in mix.terms() {
+        sum += weight * filtered(&planes[plane], first, weights);
+    }
+    sum
+}
+
+/// Source sample `index` of `plane`. Samples outside the plane or non-finite are silence; reads
+/// happen only where the block covers the request, so this matches explicit zeros.
+fn copied(plane: &[f32], index: i64) -> f32 {
+    let value = usize::try_from(index)
+        .ok()
+        .and_then(|index| plane.get(index).copied())
+        .unwrap_or(0.0);
+    if value.is_finite() { value } else { 0.0 }
+}
+
+/// The weighted sum of `plane[first..first + weights.len()]`, treating samples as [`copied`] does.
+pub(super) fn filtered(plane: &[f32], first: i64, weights: &[f64]) -> f32 {
+    let mut sum = weighed(plane, first, weights, false);
+    if !sum.is_finite() {
+        sum = weighed(plane, first, weights, true);
+    }
+    #[allow(clippy::cast_possible_truncation)]
+    let value = sum as f32;
+    if value.is_finite() { value } else { 0.0 }
+}
+
+/// The sum behind [`filtered`]. Four interleaved running sums added pairwise give a fixed order
+/// (identical on every platform) without one long dependency chain.
+fn weighed(plane: &[f32], first: i64, weights: &[f64], finite_only: bool) -> f64 {
+    let inside = usize::try_from(first).ok().filter(|&from| {
+        from.checked_add(weights.len())
+            .is_some_and(|end| end <= plane.len())
+    });
+    let mut sums = [0.0_f64; 4];
+    match inside {
+        Some(from) if !finite_only => {
+            let (weight_quads, weight_rest) = weights.as_chunks::<4>();
+            let (sample_quads, sample_rest) = plane[from..from + weights.len()].as_chunks::<4>();
+            for (weight, value) in weight_quads.iter().zip(sample_quads) {
+                for lane in 0..4 {
+                    sums[lane] += weight[lane] * f64::from(value[lane]);
+                }
+            }
+            for (lane, (weight, value)) in weight_rest.iter().zip(sample_rest).enumerate() {
+                sums[lane] += weight * f64::from(*value);
+            }
+        }
+        _ => {
+            for (index, (at, weight)) in (first..).zip(weights).enumerate() {
+                let value = usize::try_from(at)
+                    .ok()
+                    .and_then(|at| plane.get(at).copied())
+                    .unwrap_or(0.0);
+                if value.is_finite() {
+                    sums[index % 4] += weight * f64::from(value);
+                }
+            }
+        }
+    }
+    (sums[0] + sums[1]) + (sums[2] + sums[3])
+}
+
+/// Where each project sample of a clip reads its source, in source samples.
+///
+/// `p(n) = (a + n * b) / d` with integer terms, so positions are exact and independent of the
+/// tick grid.
+pub(super) struct SourceMap {
+    pub(super) a: i128,
+    pub(super) b: i128,
+    pub(super) d: i128,
+}
+
+impl SourceMap {
+    /// A forward or reverse clip's timeline range stretched over its source range. Reversed reads
+    /// the forward positions in the opposite order.
+    pub(super) fn stretched(clip: &ActiveAudioClip, reversed: bool, rate: u32) -> Option<Self> {
+        let timeline = clip.timeline_range;
+        let forward = Self::line(
+            i128::from(timeline.start().ticks()),
+            i128::from(clip.source_range.start().ticks()),
+            i128::from(timeline.duration()?.ticks()),
+            i128::from(clip.source_range.duration()?.ticks()),
+            rate,
+        )?;
+        if !reversed {
+            return Some(forward);
+        }
+        forward.mirrored(
+            sample_at_or_after(timeline.start().ticks(), rate),
+            sample_at_or_after(timeline.end().ticks(), rate),
+        )
+    }
+
+    /// One loop pass starting at timeline tick `pass_start`, at source speed.
+    pub(super) fn pass(
+        clip: &ActiveAudioClip,
+        pass_start: i64,
+        reversed: bool,
+        rate: u32,
+    ) -> Option<Self> {
+        let period = clip.source_range.duration()?.ticks();
+        let forward = Self::line(
+            i128::from(pass_start),
+            i128::from(clip.source_range.start().ticks()),
+            i128::from(period),
+            i128::from(period),
+            rate,
+        )?;
+        if !reversed {
+            return Some(forward);
+        }
+        forward.mirrored(
+            sample_at_or_after(pass_start, rate),
+            sample_at_or_after(pass_start.checked_add(period)?, rate),
+        )
+    }
+
+    /// This map mirrored over `first..last`: sample `n` reads what `first + last - 1 - n` reads.
+    pub(super) fn mirrored(&self, first: i64, last: i64) -> Option<Self> {
+        let pivot = i128::from(first)
+            .checked_add(i128::from(last))?
+            .checked_sub(1)?;
+        Some(Self {
+            a: self.a.checked_add(pivot.checked_mul(self.b)?)?,
+            b: self.b.checked_neg()?,
+            d: self.d,
+        })
+    }
+
+    /// The line through source tick `s0` at timeline tick `t0`, advancing
+    /// `source` ticks per `timeline` ticks: backwards when `source` is negative.
+    pub(super) fn line(
+        t0: i128,
+        s0: i128,
+        timeline: i128,
+        source: i128,
+        rate: u32,
+    ) -> Option<Self> {
+        if timeline <= 0 || source == 0 {
+            return None;
+        }
+        let divisor = gcd(timeline, source);
+        let (timeline, source) = (timeline / divisor, source / divisor);
+        let rate = i128::from(rate);
+        let ticks = i128::from(TICKS_PER_SECOND);
+        // p(n) = (s0 + (n * TPS / rate - t0) * source / timeline) * rate / TPS
+        let a = rate.checked_mul(
+            s0.checked_mul(timeline)?
+                .checked_sub(t0.checked_mul(source)?)?,
+        )?;
+        let b = ticks.checked_mul(source)?;
+        let d = ticks.checked_mul(timeline)?;
+        Some(Self { a, b, d })
+    }
+
+    /// The source sample at or before `sample`, and the fraction toward the next.
+    pub(super) fn position(&self, sample: i64) -> Option<(i64, f64)> {
+        let numerator = self
+            .a
+            .checked_add(i128::from(sample).checked_mul(self.b)?)?;
+        let whole = i64::try_from(numerator.div_euclid(self.d)).ok()?;
+        let remainder = numerator.rem_euclid(self.d);
+        #[allow(clippy::cast_precision_loss)]
+        let fraction = remainder as f64 / self.d as f64;
+        Some((whole, fraction))
+    }
+
+    /// The interpolation filter, or `None` at unity speed with every position on a source sample.
+    pub(super) fn interpolator(&self) -> Option<Interpolator> {
+        if self.b.unsigned_abs() == self.d.unsigned_abs() && self.a.rem_euclid(self.d) == 0 {
+            return None;
+        }
+        #[allow(clippy::cast_precision_loss)]
+        let speed = self.b.unsigned_abs() as f64 / self.d.unsigned_abs() as f64;
+        Some(Interpolator::new(speed))
+    }
+
+    /// The source window `[from, to)` that reading `count` samples from `first_sample` touches,
+    /// including [`Interpolator`] taps. The map is linear, so the endpoints bound it.
+    pub(super) fn request(&self, first_sample: i64, count: usize) -> Option<(i64, i64)> {
+        let last_sample = first_sample.checked_add(i64::try_from(count).ok()?.checked_sub(1)?)?;
+        let (first, _) = self.position(first_sample)?;
+        let (last, _) = self.position(last_sample)?;
+        let (low, high) = (first.min(last), first.max(last));
+        let Some(interpolator) = self.interpolator() else {
+            return Some((low.max(0), high.saturating_add(1)));
+        };
+        let half = interpolator.half_taps();
+        Some((
+            low.saturating_sub(half - 1).max(0),
+            high.saturating_add(half + 1),
+        ))
+    }
+
+    /// A cursor stepping one project sample at a time from `sample`, or `None` if it would not fit.
+    pub(super) fn cursor(&self, sample: i64) -> Option<RationalCursor> {
+        let numerator = self
+            .a
+            .checked_add(i128::from(sample).checked_mul(self.b)?)?;
+        RationalCursor::new(numerator, self.b, self.d)
+    }
+
+    /// What [`Self::position`] returns at the cursor's sample, bit for bit.
+    pub(super) fn fraction(&self, cursor: &RationalCursor) -> (i64, f64) {
+        // The u64 remainder converts to f64 exactly as the i128 one would.
+        #[allow(clippy::cast_precision_loss)]
+        let fraction = cursor.remainder as f64 / self.d as f64;
+        (cursor.whole, fraction)
+    }
+}
+
+/// Walks `(numerator + n * step) / divisor` over consecutive `n` with additions instead of 128-bit
+/// divisions. The caller bounds the walk so every floor fits in `i64`.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct RationalCursor {
+    pub(super) whole: i64,
+    pub(super) remainder: u64,
+    pub(super) step_whole: i64,
+    pub(super) step_remainder: u64,
+    pub(super) divisor: u64,
+}
+
+impl RationalCursor {
+    pub(super) fn new(numerator: i128, step: i128, divisor: i128) -> Option<Self> {
+        // A divisor below 2^63 keeps `remainder + step_remainder` in a u64.
+        if divisor <= 0 || divisor > i128::from(i64::MAX) {
+            return None;
+        }
+        Some(Self {
+            whole: i64::try_from(numerator.div_euclid(divisor)).ok()?,
+            remainder: u64::try_from(numerator.rem_euclid(divisor)).ok()?,
+            step_whole: i64::try_from(step.div_euclid(divisor)).ok()?,
+            step_remainder: u64::try_from(step.rem_euclid(divisor)).ok()?,
+            divisor: u64::try_from(divisor).ok()?,
+        })
+    }
+
+    /// Steps until the remainder repeats.
+    pub(super) const fn period(&self) -> u64 {
+        let (mut a, mut b) = (self.step_remainder, self.divisor);
+        while b != 0 {
+            (a, b) = (b, a % b);
+        }
+        self.divisor / a
+    }
+
+    pub(super) fn advance(&mut self) {
+        self.whole = self.whole.wrapping_add(self.step_whole);
+        self.remainder += self.step_remainder;
+        if self.remainder >= self.divisor {
+            self.remainder -= self.divisor;
+            self.whole = self.whole.wrapping_add(1);
+        }
+    }
+}
+
+/// [`ticks_at`] for consecutive samples, without a division per sample.
+pub(super) fn tick_cursor(sample: i64, sample_rate: u32) -> RationalCursor {
+    let ticks = i128::from(TICKS_PER_SECOND);
+    RationalCursor::new(
+        i128::from(sample) * ticks,
+        ticks,
+        i128::from(sample_rate.max(1)),
+    )
+    // Unreachable for blocks `render` accepts; saturates like `ticks_at`.
+    .unwrap_or(RationalCursor {
+        whole: i64::MAX,
+        remainder: 0,
+        step_whole: 0,
+        step_remainder: 0,
+        divisor: 1,
+    })
+}
+
+fn gcd(mut a: i128, mut b: i128) -> i128 {
+    while b != 0 {
+        (a, b) = (b, a % b);
+    }
+    a.abs().max(1)
+}

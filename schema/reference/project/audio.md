@@ -164,7 +164,7 @@ gain is 0 dB while `2 (x - T) < -W`, `(1/R - 1) (x - T + W/2)^2 / (2 W)` while
 | `attack_ms` | `number` | required |  | Attack time in milliseconds, positive and at most `MAX_ENVELOPE_MS` (10000). |
 | `detector` | [`Detector`](#detector) | default `"peak"` |  | How the level is measured. |
 | `detector_filter` | [`DetectorFilter`](#detectorfilter)` \| null` | optional |  | A filter before the detector. |
-| `knee_db` | [`Animated`](animation.md#animated)`<number>` | default `{"mode":"constant","value":0}` |  | Animated width of the knee centred on the threshold, in decibels from 0 (a hard knee) to `MAX_KNEE_DB` (24). |
+| `knee_db` | [`Animated`](animation.md#animated)`<number>` | default `{"mode":"constant","value":0}` |  | Animated width of the knee centered on the threshold, in decibels from 0 (a hard knee) to `MAX_KNEE_DB` (24). |
 | `lookahead_ms` | `number` | default `0` |  | Lookahead in milliseconds, at most `MAX_LOOKAHEAD_MS` (100). Reported as graph latency. |
 | `makeup_db` | [`Animated`](animation.md#animated)`<number>` | default `{"mode":"constant","value":0}` |  | Animated gain applied after the reduction, in decibels, at most `MAX_MAKEUP_DB` (24) either way. |
 | `ratio` | [`Animated`](animation.md#animated)`<number>` | required |  | Animated downward ratio, from one (unity) to `MAX_COMPRESSOR_RATIO` (100). |
@@ -261,9 +261,9 @@ The filter shape of one equalizer band, by the Audio EQ Cookbook's second-order 
 | `"high_pass"` | Second-order high-pass. |
 | `"low_shelf"` | Raises or lowers everything below the corner by `gain_db`, half of it at the corner. |
 | `"high_shelf"` | Raises or lowers everything above the corner by `gain_db`, half of it at the corner. |
-| `"notch"` | Removes the centre frequency and passes the rest. |
-| `"band_pass"` | Passes the centre frequency at unity and falls away on both sides. |
-| `"all_pass"` | Passes every frequency at unity and turns the phase through 180 degrees at the centre. |
+| `"notch"` | Removes the center frequency and passes the rest. |
+| `"band_pass"` | Passes the center frequency at unity and falls away on both sides. |
+| `"all_pass"` | Passes every frequency at unity and turns the phase through 180 degrees at the center. |
 
 ## Limiter
 
@@ -290,7 +290,7 @@ of the detected signal drives the gain. A compressor with a high-pass here is a 
 
 | Field | Type | Required | Limits | Text |
 |---|---|---|---|---|
-| `frequency_hz` | `number` | required |  | Centre or corner frequency in hertz, within `EQ_FREQUENCY_RANGE_HZ`. |
+| `frequency_hz` | `number` | required |  | Center or corner frequency in hertz, within `EQ_FREQUENCY_RANGE_HZ`. |
 | `kind` | [`EqBandKind`](#eqbandkind) | required |  | Filter shape. A peaking or shelving shape has a gain of 0 dB. |
 | `q` | `number` | required |  | Resonance, within `EQ_Q_RANGE`. |
 

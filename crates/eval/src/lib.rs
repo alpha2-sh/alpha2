@@ -24,12 +24,13 @@ mod shutter;
 #[cfg(test)]
 mod tests;
 mod text_animation;
+mod text_style;
 mod time_curve;
 
 pub use animation::{
     EffectParamValue, path_angle, sample_effect_param, sample_hold, sample_insets, sample_length,
-    sample_paint, sample_path, sample_point, sample_rgba, sample_scalar, sample_vec2,
-    sample_visual,
+    sample_paint, sample_path, sample_path_at, sample_point, sample_rgba, sample_scalar,
+    sample_vec2, sample_visual,
 };
 pub use audio::{
     ActiveAudioClip, AudioSpan, AudioSpanDesc, AudioSpanScratch, evaluate_audio, evaluate_audio_in,
@@ -37,8 +38,8 @@ pub use audio::{
 pub use captions::caption_cues;
 pub(crate) use composition::IndexedComposition;
 pub use composition::{
-    ActiveComposition, CompositionPlan, MAX_PLAN_BYTES, PlanError, Step, StepLayer, StepOp,
-    plan_composition, plan_source_composition,
+    ActiveComposition, CompositionPlan, MAX_PLAN_BYTES, MappedSteps, MediaClock, PlanError, Step,
+    StepLayer, StepOp, plan_composition, plan_source_composition,
 };
 pub use data::{
     Correction, DataIndex, SampleContext, bound_kind, bound_scalar, bound_vec2, contained_picture,
@@ -58,8 +59,8 @@ pub(crate) use interval_tree::{
 };
 pub use knots::next_knot;
 pub use layout::{
-    EvaluatedLayout, EvaluatedNode, EvaluatedText, GeneratorPlan, LayoutPlan, NodeContent,
-    NodeLayout, NodePaint, NodeVisual, Sides,
+    EvaluatedImage, EvaluatedLayout, EvaluatedNode, EvaluatedText, GeneratorPlan, ImagePicture,
+    LayoutPlan, NodeContent, NodeLayout, NodePaint, NodeVisual, Sides,
 };
 pub use retime::{
     ClipTimes, Direction, Stretch, picture_source_time, source_instant_to_timeline,
@@ -71,6 +72,9 @@ pub use shutter::sample_shutter;
 pub use text_animation::{
     SampledAnimator, SampledReveal, SampledSelector, advance_headroom, hash_sampled_animators,
     sample_text_animators,
+};
+pub use text_style::{
+    sample_background, sample_shadows, sample_strokes, sample_styled_paint, sample_text_style,
 };
 pub use time_curve::{
     PieceMotion, SpeedPoint, TimeControlSegment, TimeCurve, TimeCurveError, TimeCurveSample,

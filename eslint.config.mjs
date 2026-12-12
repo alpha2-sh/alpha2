@@ -1,11 +1,8 @@
-// Lints `packages/` and the editor consumer fixture under `tests/fixtures/`, not `scripts/`.
-
 import js from "@eslint/js";
 import prettier from "eslint-config-prettier/flat";
 import globals from "globals";
 import tseslint from "typescript-eslint";
 
-// Rest siblings are how these modules omit a key.
 const unusedVars = {
   argsIgnorePattern: "^_",
   varsIgnorePattern: "^_",
@@ -14,7 +11,13 @@ const unusedVars = {
 
 export default tseslint.config(
   {
-    ignores: ["**/dist/**", "**/wasm/**", "**/node_modules/**", "**/target/**"],
+    ignores: [
+      "**/dist/**",
+      "**/wasm/**",
+      "**/node_modules/**",
+      "**/target/**",
+      ".local/**",
+    ],
   },
   {
     files: ["packages/js/*/src/**/*.{ts,tsx}"],

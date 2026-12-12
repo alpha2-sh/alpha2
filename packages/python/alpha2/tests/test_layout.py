@@ -9,7 +9,7 @@ from conftest import corpus
 
 import alpha2
 from alpha2 import key, keyframes
-from alpha2.layout import box, layout, shape, text
+from alpha2.layout import box, image, layout, shape, text
 from alpha2.shapes import (
     circle,
     ellipse,
@@ -41,7 +41,33 @@ def build(call: dict[str, Any]) -> Any:
         return text(call["content"], **props)
     if call["builder"] == "shape":
         return shape(call["items"], **props)
+    if call["builder"] == "image":
+        return image(call["input"], **props)
     raise AssertionError(call["builder"])
+
+
+def project_showing(generator: Any, inputs: list[str]) -> Any:
+    project = project_of({"type": "fill", "paint": "#ff0000"}).build()
+    project["sources"].append({"id": "i", "kind": "image", "locator": "photo.png"})
+    project["compositions"] = [
+        {
+            "id": "k",
+            "nodes": [
+                {"id": "m", "op": {"type": "media", "source_id": "i"}},
+                {
+                    "id": "n",
+                    "op": {
+                        "type": "generator",
+                        "generator": generator,
+                        "inputs": dict.fromkeys(inputs, "m"),
+                    },
+                },
+            ],
+            "output": "n",
+        }
+    ]
+    project["timeline"]["tracks"][0]["clips"][0]["composition"] = {"id": "k"}
+    return project
 
 
 def test_the_builder_writes_the_shared_cases_documents_as_the_ts_builder_does() -> None:
@@ -49,7 +75,11 @@ def test_the_builder_writes_the_shared_cases_documents_as_the_ts_builder_does() 
     for case in corpus("layout-builder-cases.json")["cases"]:
         generator = layout(build(case["root"]))
         assert generator == case["document"], case["name"]
-        assert alpha2.validate_project(project_of(generator).build()) == [], case["name"]
+        if "inputs" in case:
+            project = project_showing(generator, case["inputs"])
+        else:
+            project = project_of(generator).build()
+        assert alpha2.validate_project(project) == [], case["name"]
 
 
 def test_props_are_lifted_and_absent_ones_stay_absent() -> None:
@@ -95,6 +125,14 @@ def test_animated_text_holds_between_its_keys() -> None:
     eased = {"type": "cubic_bezier", "x1": 0.2, "y1": 0, "x2": 0, "y2": 1}
     with pytest.raises(ValueError, match="only holds"):
         text(keyframes(key(0, "0", easing=eased), key(1, "1")))  # type: ignore[arg-type]
+
+
+def test_a_keyframed_text_fill_is_written_as_keyframes_and_validates() -> None:
+    fade = keyframes(key(0, "#ff0000"), key(1, "#0000ff"))
+    node = text("Fade", fill=fade, font_size=0.1)
+    assert node["fill"] == fade
+    generator = layout(box(node, justify_content="center"))
+    assert alpha2.validate_project(project_of(generator).build()) == []
 
 
 def test_a_count_up_is_one_layout_text_that_validates() -> None:

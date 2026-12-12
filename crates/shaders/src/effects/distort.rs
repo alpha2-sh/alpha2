@@ -37,3 +37,5 @@ pub const KALEIDOSCOPE_EFFECT: &str =
     include_str!("../../shaders/runtime/effects/kaleidoscope.wgsl");
 /// Built-in tile body.
 pub const TILE: &str = include_str!("../../shaders/runtime/effects/tile.wgsl");
+/// Built-in fracture body: the picture broken into moved, shaded shards.
+pub const FRACTURE: &str = include_str!("../../shaders/runtime/effects/fracture.wgsl");

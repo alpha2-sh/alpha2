@@ -26,6 +26,19 @@ export function exportAudioWindow(engine) {
  * mixes and encodes every block up to `seconds` past the output's zero (`Infinity` for the rest).
  * Each block's tap `i` of the engine (`setAudioTaps`) goes to `stems[i]`, and `onBlock` hears the
  * samples written after each block. Create it after `beginExport`.
+ *
+ * @param {{
+ *   engine: any,
+ *   audioSupplier: any,
+ *   sink: any,
+ *   stems?: readonly any[],
+ *   sampleRate: number,
+ *   signal?: AbortSignal,
+ *   metrics: any,
+ *   enter: any,
+ *   onBlock?: (written: number) => void,
+ * }} params
+ * @returns {(seconds: number) => Promise<void>}
  */
 export function exportAudioWriter({
   engine,

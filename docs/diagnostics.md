@@ -6,13 +6,13 @@ It runs locally inside the engine, with the schemas built in. It makes no networ
 
 ## Calling it
 
-| Surface | Project | Spec, template |
+| Surface | Project | Spec, template, plugin manifest |
 | --- | --- | --- |
-| JavaScript (`alpha2`) | `diagnoseProject(binding, projectOrText, options?)` in `alpha2/project` | `diagnoseSpec`, `diagnoseTemplate` in `alpha2/compose` |
-| Python (`alpha2`) | `alpha2.diagnose_project(project_or_text, ...)` | `alpha2.compose.diagnose(document, kind=..., ...)` |
-| Command line | `python -m alpha2 diagnose FILE`, `alpha2-node diagnose FILE` | the same, `--kind spec` or `--kind template` |
+| JavaScript (`alpha2`) | `diagnoseProject(binding, projectOrText, options?)` in `alpha2/project` | `diagnoseSpec`, `diagnoseTemplate` in `alpha2/compose`; `diagnosePluginManifest`, `diagnose` in `alpha2/diagnostics` |
+| Python (`alpha2`) | `alpha2.diagnose_project(project_or_text, ...)` | `alpha2.compose.diagnose(document, kind=..., ...)`; `alpha2.diagnose_plugin_manifest(manifest_or_text, ...)` |
+| Command line | `python -m alpha2 diagnose FILE`, `alpha2-node diagnose FILE` | the same, `--kind spec`, `--kind template` or `--kind plugin_manifest` |
 | Host protocol | the `diagnose` operation, `document: "project"` | `document: "spec"`, `"template"`, `"plugin_manifest"` |
-| Swift, Kotlin | `diagnoseProject` | `diagnoseSpec`, `diagnoseTemplate` |
+| Swift, Kotlin | `diagnoseProject` | `diagnoseSpec`, `diagnoseTemplate`, `diagnosePluginManifest` |
 | Rust | `alpha2_model::diagnose_project` | `alpha2_compose::diagnose_spec`, `diagnose_template`; `alpha2_engine::extract::diagnose_manifest` |
 
 Every surface takes the same options and answers the same report as JSON:
@@ -103,7 +103,7 @@ A code is `layer.name`. The layers:
 
 An edit is one of `replace`, `rename_key`, `remove`, `insert` and `move` on a path, or `text` (an offset, a length and a replacement), the syntax recoveries' own kind.
 
-- `certain`: the document's meaning cannot change. Syntax recoveries, `1920.0` spelt `1920` where an integer belongs, a field written in another case or with other separators when exactly one field of the type matches (`sourceId` for `source_id`). With `fix: true` the engine applies these and diagnoses the result.
+- `certain`: the document's meaning cannot change. Syntax recoveries, `1920.0` spelled `1920` where an integer belongs, a field written in another case or with other separators when exactly one field of the type matches (`sourceId` for `source_id`). With `fix: true` the engine applies these and diagnoses the result.
 - `likely`: probably right and never applied by the engine: a close name, a field moved one level, a bare value wrapped in its tagged form, seconds written as ticks. A program may apply one after its own checks.
 
 Two certain fixes on one place are both left unapplied.

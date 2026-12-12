@@ -137,3 +137,137 @@ export interface DiagnoseOptions {
   /** The most diagnostics answered; the rest are counted in `omitted`. Default 50. */
   readonly limit?: number;
 }
+
+/** The document kinds the diagnostics functions read. */
+export type DocumentKind = "project" | "spec" | "template" | "plugin_manifest";
+
+/** The wasm binding method {@link diagnosePluginManifest} calls. */
+export interface DiagnosePluginManifestBinding {
+  diagnosePluginManifest(text: string, options: string): string;
+}
+
+/** Bindings used by {@link diagnose} to dispatch across document kinds. */
+export interface DiagnoseBindings {
+  readonly diagnoseProject?: (text: string, options: string) => string;
+  readonly diagnosePluginManifest?: (text: string, options: string) => string;
+  readonly composeDiagnose?: (
+    document: string,
+    text: string,
+    options: string,
+    fonts: Uint8Array[],
+  ) => string;
+}
+
+/** Options accepted by {@link diagnose}. */
+export interface UnifiedDiagnoseOptions extends DiagnoseOptions {
+  /** Explicit document kind; inferred with {@link documentKind} when omitted. */
+  readonly kind?: DocumentKind;
+  readonly facts?: unknown;
+  readonly fonts?: Uint8Array[];
+  readonly templates?: readonly unknown[];
+  readonly theme?: unknown;
+  readonly data?: unknown;
+}
+
+const TEMPLATE_HEADER = /"template"\s*:\s*\{/;
+const PLUGIN_MANIFEST_KEY = /"(?:abi|artifacts)"\s*:/;
+
+function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/**
+ * Which document `input` holds: `"project"` when it has `schema_version` and `timeline`,
+ * `"template"` when it has a `template` header object, `"plugin_manifest"` when it has `abi` or
+ * `artifacts`, else `"spec"`. Text that is not JSON is judged by the keys it spells.
+ */
+export function documentKind(
+  input: Readonly<Record<string, unknown>> | string,
+): DocumentKind {
+  let parsed: unknown = null;
+  if (typeof input === "string") {
+    try {
+      parsed = JSON.parse(input);
+    } catch {
+      // Unparseable text falls back to key inspection below.
+    }
+  } else {
+    parsed = input;
+  }
+  if (isRecord(parsed)) {
+    if ("schema_version" in parsed && "timeline" in parsed) return "project";
+    if (isRecord(parsed.template)) return "template";
+    if ("abi" in parsed || "artifacts" in parsed) return "plugin_manifest";
+    return "spec";
+  }
+  if (typeof input === "string") {
+    if (input.includes('"schema_version"') && input.includes('"timeline"'))
+      return "project";
+    if (TEMPLATE_HEADER.test(input)) return "template";
+    if (PLUGIN_MANIFEST_KEY.test(input)) return "plugin_manifest";
+  }
+  return "spec";
+}
+
+/**
+ * Every problem the engine finds in a plugin manifest, which need not be JSON, as a report. An
+ * object's spans index its `JSON.stringify` text.
+ *
+ * @throws The binding's `INVALID_INPUT` error for options it does not take.
+ */
+export function diagnosePluginManifest(
+  binding: DiagnosePluginManifestBinding,
+  manifest: Readonly<Record<string, unknown>> | string,
+  options: DiagnoseOptions = {},
+): DiagnosticReport {
+  return JSON.parse(
+    binding.diagnosePluginManifest(
+      typeof manifest === "string" ? manifest : JSON.stringify(manifest),
+      JSON.stringify(options),
+    ),
+  ) as DiagnosticReport;
+}
+
+/**
+ * Every problem in a project, compose spec, template or plugin manifest, dispatching by
+ * `options.kind` or {@link documentKind}.
+ *
+ * @throws When `binding` lacks the method for the resolved document kind, or the binding rejects
+ * invalid options.
+ */
+export function diagnose(
+  binding: DiagnoseBindings,
+  document: Readonly<Record<string, unknown>> | string,
+  options: UnifiedDiagnoseOptions = {},
+): DiagnosticReport {
+  const { kind, fonts = [], ...rest } = options;
+  const text =
+    typeof document === "string" ? document : JSON.stringify(document);
+  const resolved = kind ?? documentKind(document);
+  if (resolved === "project") {
+    if (binding.diagnoseProject === undefined)
+      throw new Error("diagnose requires a binding with diagnoseProject");
+    return JSON.parse(
+      binding.diagnoseProject(text, JSON.stringify(rest)),
+    ) as DiagnosticReport;
+  }
+  if (resolved === "plugin_manifest") {
+    if (binding.diagnosePluginManifest === undefined)
+      throw new Error(
+        "diagnose requires a binding with diagnosePluginManifest",
+      );
+    return JSON.parse(
+      binding.diagnosePluginManifest(text, JSON.stringify(rest)),
+    ) as DiagnosticReport;
+  }
+  if (binding.composeDiagnose === undefined)
+    throw new Error("diagnose requires a binding with composeDiagnose");
+  return JSON.parse(
+    binding.composeDiagnose(
+      resolved,
+      text,
+      JSON.stringify(rest),
+      resolved === "spec" ? fonts : [],
+    ),
+  ) as DiagnosticReport;
+}

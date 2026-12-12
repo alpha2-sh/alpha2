@@ -106,7 +106,7 @@ pub(crate) struct ProjectWire {
     /// Master bus applied to the summed track audio.
     #[serde(default)]
     pub(crate) audio: MasterAudio,
-    /// Values derived from media, which properties and caption tracks can follow. At most 256.
+    /// Values derived from media that properties and caption tracks can follow. At most 1024.
     #[serde(default)]
     #[serde(deserialize_with = "crate::bounded::seq::<_, _, { crate::MAX_DATA_SETS }>")]
     #[cfg_attr(feature = "schema", schemars(length(max = crate::MAX_DATA_SETS)))]
@@ -354,7 +354,7 @@ impl Project {
                 .any(|source| source.generator.as_ref().is_some_and(is_text))
             || self.compositions.iter().any(|composition| {
                 composition.nodes.iter().any(|node| {
-                    matches!(&node.op, crate::NodeOp::Generator { generator } if is_text(generator))
+                    matches!(&node.op, crate::NodeOp::Generator { generator, .. } if is_text(generator))
                 })
             })
     }
@@ -1300,6 +1300,13 @@ fn validate_source_content(
             source: source.id.clone(),
         });
     }
+    if let Some(made_by) = &source.made_by
+        && (source.kind == MediaKind::Generated || !made_by.is_valid())
+    {
+        return Err(ModelError::InvalidSourceMadeBy {
+            source: source.id.clone(),
+        });
+    }
     if source
         .color_metadata
         .is_some_and(|color| !color.is_consistent())
@@ -1323,6 +1330,7 @@ fn validate_source_content(
             && source.color_metadata.is_none()
             && source.fingerprint.is_none()
             && source.provider.is_none()
+            && source.made_by.is_none()
             && !source.has_audio;
         return if valid {
             Ok(())
@@ -1338,35 +1346,7 @@ fn validate_source_content(
         });
     }
     if source.kind == MediaKind::Generated {
-        if let Some(Err(issue)) = source
-            .generator
-            .as_ref()
-            .map(|generator| generator.validate_on(canvas.0, canvas.1))
-            && let Some(error) = generator_error(GeneratorOwner::Source(&source.id), issue)
-        {
-            return Err(error);
-        }
-        let valid = source.generator.as_ref().is_some_and(Generator::is_valid)
-            && source.locator.is_empty()
-            && source.color_metadata.is_none()
-            && !source.has_audio;
-        if !valid {
-            return Err(ModelError::InvalidGenerator {
-                source: source.id.clone(),
-            });
-        }
-        if let Some(Generator::Effect { effect }) = &source.generator
-            && let Some(resource) = effect
-                .resources
-                .values()
-                .find(|resource| !effect_resources.contains(resource))
-        {
-            return Err(ModelError::UnknownSourceResource {
-                source: source.id.clone(),
-                resource: resource.clone(),
-            });
-        }
-        return Ok(());
+        return validate_generated_source(source, canvas, effect_resources);
     }
     if source.generator.is_some() {
         return Err(ModelError::InvalidGenerator {
@@ -1402,6 +1382,42 @@ fn validate_fileless_source(source: &MediaSource) -> Option<Result<(), ModelErro
             })
         }
     })
+}
+
+fn validate_generated_source(
+    source: &MediaSource,
+    canvas: (u32, u32),
+    effect_resources: &HashSet<&EffectResourceId>,
+) -> Result<(), ModelError> {
+    if let Some(Err(issue)) = source.generator.as_ref().map(|generator| {
+        generator
+            .validate_on(canvas.0, canvas.1)
+            .and_then(|()| generator.check_image_inputs(None))
+    }) && let Some(error) = generator_error(GeneratorOwner::Source(&source.id), issue)
+    {
+        return Err(error);
+    }
+    let valid = source.generator.as_ref().is_some_and(Generator::is_valid)
+        && source.locator.is_empty()
+        && source.color_metadata.is_none()
+        && !source.has_audio;
+    if !valid {
+        return Err(ModelError::InvalidGenerator {
+            source: source.id.clone(),
+        });
+    }
+    if let Some(Generator::Effect { effect }) = &source.generator
+        && let Some(resource) = effect
+            .resources
+            .values()
+            .find(|resource| !effect_resources.contains(resource))
+    {
+        return Err(ModelError::UnknownSourceResource {
+            source: source.id.clone(),
+            resource: resource.clone(),
+        });
+    }
+    Ok(())
 }
 
 fn ensure_id<T: fmt::Display>(id: &T) -> Result<(), ModelError> {

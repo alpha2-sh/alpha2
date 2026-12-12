@@ -21,7 +21,6 @@ const FRAMES: u32 = 30;
 
 fn main() {
     let gpu = pollster::block_on(GpuContext::request_product()).expect("GPU adapter");
-    // Print the adapter first: a time means nothing without its GPU.
     let adapter = gpu.capabilities();
     println!(
         "adapter: {} on {} ({} {})",
@@ -90,7 +89,6 @@ fn readback(renderer: &Renderer, size: RenderSize) {
 }
 
 fn texture_churn(renderer: &Renderer) {
-    // Fill the idle pool with one size, then cap the budget at what it holds.
     let held = (0..4)
         .map(|_| {
             renderer

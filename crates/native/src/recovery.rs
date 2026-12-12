@@ -1,5 +1,5 @@
 //! `FFmpeg` error classification for the host-core decode recovery.
-pub(crate) use alpha2_host_core::recovery::*;
+pub(crate) use alpha2_host_media::recovery::*;
 
 use crate::convert::adapter_error;
 use alpha2_media::DecodeError;

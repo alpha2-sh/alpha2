@@ -383,6 +383,10 @@ fn the_schema_offers_value_curves_only_where_the_model_takes_them() {
             crate::Insets::default().takes_value_curve(),
         ),
         (
+            "Keyframe_TextInsets",
+            crate::TextInsets::all(0.0).takes_value_curve(),
+        ),
+        (
             "Keyframe_TextContent",
             crate::TextContent::from("text").takes_value_curve(),
         ),
@@ -838,7 +842,7 @@ fn the_schema_offers_each_type_the_extrapolation_it_takes() {
     let paint = crate::Paint::Solid {
         color: crate::Rgba::new(0.0, 0.0, 0.0, 0.0),
     };
-    let cases: [(&str, Vec<String>); 12] = [
+    let cases: [(&str, Vec<String>); 15] = [
         ("Animated_float", taken(&|word| 0.0_f32.extrapolates(word))),
         (
             "Animated_Vec2",
@@ -855,7 +859,7 @@ fn the_schema_offers_each_type_the_extrapolation_it_takes() {
         ),
         ("Keyframed_Paint", taken(&|word| paint.extrapolates(word))),
         (
-            "Keyframed_Path",
+            "AnimatedPath",
             taken(&|word| crate::Path::default().extrapolates(word)),
         ),
         (
@@ -873,6 +877,15 @@ fn the_schema_offers_each_type_the_extrapolation_it_takes() {
         (
             "Keyframed_Insets",
             taken(&|word| crate::Insets::default().extrapolates(word)),
+        ),
+        ("Keyframed_float", taken(&|word| 0.0_f32.extrapolates(word))),
+        (
+            "Keyframed_Vec2",
+            taken(&|word| crate::Vec2::default().extrapolates(word)),
+        ),
+        (
+            "Keyframed_TextInsets",
+            taken(&|word| crate::TextInsets::all(0.0).extrapolates(word)),
         ),
         (
             "Keyframed_TextContent",

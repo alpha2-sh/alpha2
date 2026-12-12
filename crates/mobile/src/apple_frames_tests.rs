@@ -7,12 +7,12 @@ use std::sync::{Arc, Mutex, PoisonError};
 use alpha2_apple_media::AppleVideo;
 use alpha2_engine::{EngineProject, Exporter, QualityProfile, TextTextures};
 use alpha2_gpu::GpuContext;
-use alpha2_host_core::encode::PlaneBuffer;
-use alpha2_host_core::export::{
-    ExportRenderer, FrameBudget, StreamSources, SurfaceImport, VideoSink, export_video,
-};
-use alpha2_host_core::video_stream::{
+use alpha2_host_media::encode::PlaneBuffer;
+use alpha2_host_media::video_stream::{
     BackendImage, DecodePreference, StreamOptions, VideoBackends, VideoStream,
+};
+use alpha2_host_pipeline::export::{
+    ExportRenderer, FrameBudget, StreamSources, SurfaceImport, VideoSink, export_video,
 };
 use alpha2_media::{CancelToken, EncodeError, PixelLayout, SourceId};
 use alpha2_render::Renderer;
@@ -342,7 +342,7 @@ const READ_ONLY: u64 = 1;
 type Input = (Vec<u8>, Vec<u8>);
 
 struct Inputs {
-    encoder: Box<dyn alpha2_host_core::encode::VideoEncodeBackend>,
+    encoder: Box<dyn alpha2_host_media::encode::VideoEncodeBackend>,
     frames: Vec<Input>,
     size: (usize, usize),
 }
@@ -373,16 +373,16 @@ impl VideoSink for Inputs {
         Ok(())
     }
 
-    fn lender(&mut self) -> Option<&mut dyn alpha2_host_core::export::SinkLender> {
+    fn lender(&mut self) -> Option<&mut dyn alpha2_host_pipeline::export::SinkLender> {
         Some(self)
     }
 }
 
-impl alpha2_host_core::export::SinkLender for Inputs {
-    fn lend(&mut self) -> Result<alpha2_host_core::encode::LentBuffer, EncodeError> {
+impl alpha2_host_pipeline::export::SinkLender for Inputs {
+    fn lend(&mut self) -> Result<alpha2_host_media::encode::LentBuffer, EncodeError> {
         match self.encoder.lender().expect("lends").lend()? {
-            alpha2_host_core::encode::Lend::Buffer(buffer) => Ok(buffer),
-            alpha2_host_core::encode::Lend::Busy => Err(EncodeError::Adapter("busy".into())),
+            alpha2_host_media::encode::Lend::Buffer(buffer) => Ok(buffer),
+            alpha2_host_media::encode::Lend::Busy => Err(EncodeError::Adapter("busy".into())),
         }
     }
 
@@ -390,7 +390,7 @@ impl alpha2_host_core::export::SinkLender for Inputs {
         &mut self,
         _index: u64,
         _time: MediaTime,
-        buffer: alpha2_host_core::encode::LentBuffer,
+        buffer: alpha2_host_media::encode::LentBuffer,
     ) -> Result<(), EncodeError> {
         let (width, height) = self.size;
         let pixels = buffer.surface();
@@ -421,7 +421,7 @@ fn encoder_inputs(
     name: &str,
     lend: bool,
 ) -> (Vec<Input>, u64) {
-    use alpha2_host_core::encode::{VideoEncodeConfig, VideoEncoders};
+    use alpha2_host_media::encode::{VideoEncodeConfig, VideoEncoders};
     let config = VideoEncodeConfig {
         codec: alpha2_media::VideoCodec::H264,
         width: 320,

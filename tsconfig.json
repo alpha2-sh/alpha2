@@ -1,15 +1,11 @@
 {
+  "extends": "./tsconfig.base.json",
   "compilerOptions": {
     "noEmit": true,
-    "target": "ES2022",
-    "module": "NodeNext",
-    "moduleResolution": "NodeNext",
-    "strict": true,
-    "declaration": true,
-    "verbatimModuleSyntax": true,
-    "skipLibCheck": true,
-    "allowJs": true,
-    "jsx": "react-jsx"
+    "paths": {
+      "alpha2": ["./packages/js/alpha2/src/index.ts"],
+      "alpha2/*": ["./packages/js/alpha2/src/*.ts"]
+    }
   },
   "include": [
     "packages/js/*/src/**/*.ts",

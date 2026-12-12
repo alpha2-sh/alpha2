@@ -112,10 +112,17 @@ fn run_recording(serving: &mut ServeChild, id: &str) -> (Value, Vec<Value>) {
 
 /// The same run in process, with the Rust digest fixture over the host-core reader.
 fn in_process(end: i64) -> Vec<alpha2_model::DataSet> {
+    in_process_of(
+        VIDEO,
+        &json!({ "from": "source", "source_id": "v", "range": { "start": 0, "end": end }, "size": 64 }),
+    )
+}
+
+fn in_process_of(video: &str, input: &Value) -> Vec<alpha2_model::DataSet> {
     let project = alpha2_model::Project::from_json(&project().to_string()).expect("project");
     let request: alpha2_engine::extract::ExtractRequest = serde_json::from_value(json!({
         "extractor": "alpha2.test.digest", "version": 1,
-        "input": { "from": "source", "source_id": "v", "range": { "start": 0, "end": end }, "size": 64 },
+        "input": input,
         "outputs": { "digest": "frames" }
     }))
     .expect("request");
@@ -126,17 +133,17 @@ fn in_process(end: i64) -> Vec<alpha2_model::DataSet> {
         ),
     );
     let renderer = alpha2_render::CpuRenderer::new(1);
-    let decoder = alpha2_native::NativeDecoder::open(corpus(VIDEO)).expect("decoder");
-    let reader = alpha2_host_core::extract::VideoReader::new(
+    let decoder = alpha2_native::NativeDecoder::open(corpus(video)).expect("decoder");
+    let reader = alpha2_host_pipeline::extract::VideoReader::new(
         decoder,
         SourceId::new("v").expect("id"),
         alpha2_media::CancelToken::default(),
     );
-    let mut supplier = alpha2_host_core::extract::ReaderSupplier::<
+    let mut supplier = alpha2_host_pipeline::extract::ReaderSupplier::<
         _,
         alpha2_native::NativeAudioDecoder,
     >::new(&renderer, Some(reader), None);
-    alpha2_host_core::extract::run(&project, request, &mut extractor, &mut supplier, None)
+    alpha2_host_pipeline::extract::run(&project, request, &mut extractor, &mut supplier, None)
         .expect("run")
 }
 
@@ -430,9 +437,9 @@ fn export_mix_from_zero(project: &Value, assets: &Value, frames: usize) -> Stere
     .expect("sources");
     let snapshot = alpha2_engine::EngineProject::new(project).expect("snapshot");
     let mut mix = StereoMix::default();
-    alpha2_host_core::render_project_audio(
+    alpha2_host_pipeline::render_project_audio(
         &snapshot,
-        &alpha2_host_core::ProjectAudioRequest {
+        &alpha2_host_pipeline::ProjectAudioRequest {
             channels: 2,
             start_sample: 0,
             total_frames: frames,
@@ -507,5 +514,197 @@ fn an_unknown_node_is_refused_before_anything_is_decoded() {
         "{answer}"
     );
     assert_eq!(steps, 0);
+    assert_eq!(serving.finish(), Some(0));
+}
+
+fn digests(sets: &[alpha2_model::DataSet]) -> Vec<(i64, Vec<Option<f32>>)> {
+    let alpha2_model::DataValues::Scalars(samples) = &sets[0].values else {
+        panic!("scalars")
+    };
+    let width = samples.channels.len();
+    samples
+        .times
+        .iter()
+        .zip(samples.values.chunks(width))
+        .map(|(time, values)| (time.ticks(), values.to_vec()))
+        .collect()
+}
+
+#[test]
+fn a_source_read_at_a_frame_rate_gets_the_frame_shown_at_each_grid_time() {
+    for (video, end, rate) in [
+        (VIDEO, 60_000, (5, 1)),
+        ("vfr.mp4", 120_000, (10, 1)),
+        ("frame-index-90fps.mov", 40_000, (24_000, 1_001)),
+    ] {
+        let input = |frame_rate: Option<(u32, u32)>| {
+            let mut input = json!({ "from": "source", "source_id": "v",
+                                    "range": { "start": 0, "end": end }, "size": 64 });
+            if let Some((num, den)) = frame_rate {
+                input["frame_rate"] = json!({ "num": num, "den": den });
+            }
+            input
+        };
+        let every = digests(&in_process_of(video, &input(None)));
+        let gridded = digests(&in_process_of(video, &input(Some(rate))));
+        let rate = alpha2_time::FrameRate::new(rate.0, rate.1).expect("rate");
+        let mut expected: Vec<(i64, Vec<Option<f32>>)> = Vec::new();
+        let mut frame = 0;
+        while let Some(time) = rate.frame_start(frame).filter(|time| time.ticks() < end) {
+            let shown = every
+                .iter()
+                .rev()
+                .find(|(pts, _)| *pts <= time.ticks())
+                .unwrap_or(&every[0]);
+            if expected.last().map(|(pts, _)| *pts) != Some(shown.0) {
+                expected.push(shown.clone());
+            }
+            frame += 1;
+        }
+        assert!(
+            expected.len() > 1 && expected.len() < every.len(),
+            "{video}"
+        );
+        assert_eq!(gridded, expected, "{video}");
+    }
+}
+
+#[test]
+fn pipelined_requests_past_the_queue_limit_do_not_deadlock_an_extract_or_cancel() {
+    let _gpu = gpu_test_lock();
+    let mut serving = ServeChild::start(
+        SERVE_CHILD,
+        &[("ALPHA2_TEST_SERVE_ARGS", "--max-running 1")],
+    );
+    serving.write(&extract("x", 40_000));
+    let begin = loop {
+        let message = serving.message(Duration::from_secs(60));
+        if message["type"] == "extract.step" && message["step"] == "begin" {
+            break message;
+        }
+    };
+
+    let pad = "p".repeat(96 * 1024 * 1024);
+    for id in ["pad-1", "pad-2", "pad-3"] {
+        serving.write(&format!(
+            r#"{{"protocolVersion":2,"requestId":"{id}","operation":"compose","action":"templates","pad":"{pad}"}}"#
+        ));
+    }
+    serving.write(&format!(
+        r#"{{"protocolVersion":2,"requestId":"overflow-export","operation":"export","pad":"{pad}"}}"#
+    ));
+    serving.write(&format!(
+        r#"{{"protocolVersion":2,"requestId":"overflow-compose","operation":"compose","action":"templates","pad":"{pad}"}}"#
+    ));
+    drop(pad);
+
+    serving.write(
+        &json!({
+            "protocolVersion": 2,
+            "operation": "extract.ack",
+            "requestId": "x",
+            "seq": begin["seq"],
+            "emits": []
+        })
+        .to_string(),
+    );
+    serving.write(
+        r#"{"protocolVersion":2,"requestId":"cancel-pad","operation":"cancel","target":"pad-2"}"#,
+    );
+
+    let mut answers = std::collections::HashMap::new();
+    while !answers.contains_key("x")
+        || !answers.contains_key("overflow-export")
+        || !answers.contains_key("overflow-compose")
+        || !answers.contains_key("cancel-pad")
+    {
+        let (message, attachments) = serving.message_with_attachments(Duration::from_secs(120));
+        if message["type"] == "extract.step" {
+            answer_step(&mut serving, "x", &message, &attachments);
+        } else if message.get("ok").is_some() {
+            let id = message["requestId"].as_str().unwrap_or_default().to_owned();
+            answers.insert(id, message);
+        }
+    }
+
+    assert_eq!(answers["x"]["ok"], true, "{}", answers["x"]);
+    assert_eq!(
+        answers["overflow-export"]["error"]["code"], "RESOURCE_LIMIT",
+        "{}",
+        answers["overflow-export"]
+    );
+    assert_eq!(
+        answers["overflow-export"]["error"]["message"], "queued request bytes exceed limit",
+        "{}",
+        answers["overflow-export"]
+    );
+    assert_eq!(
+        answers["overflow-export"]["error"]["failure"]["hostCode"], "RESOURCE_LIMIT",
+        "{}",
+        answers["overflow-export"]
+    );
+    assert_eq!(
+        answers["overflow-compose"]["error"]["code"], "RESOURCE_LIMIT",
+        "{}",
+        answers["overflow-compose"]
+    );
+    assert!(
+        answers["overflow-compose"]["error"]
+            .get("failure")
+            .is_none()
+    );
+    assert_eq!(
+        answers["cancel-pad"]["ok"], true,
+        "{}",
+        answers["cancel-pad"]
+    );
+    assert_eq!(answers["cancel-pad"]["result"]["target"], "pad-2");
+    assert_eq!(serving.finish(), Some(0));
+}
+
+#[test]
+fn spamming_extract_acks_on_serve_does_not_block_or_break_cancellation() {
+    let _gpu = gpu_test_lock();
+    let mut serving = ServeChild::start(
+        SERVE_CHILD,
+        &[("ALPHA2_TEST_SERVE_ARGS", "--max-running 1")],
+    );
+    serving.write(&extract("x", 40_000));
+    loop {
+        let message = serving.message(Duration::from_secs(60));
+        if message["type"] == "extract.step" && message["step"] == "begin" {
+            break;
+        }
+    }
+
+    for seq in 10_000..10_100 {
+        serving.write(
+            &json!({
+                "protocolVersion": 2,
+                "operation": "extract.ack",
+                "requestId": "x",
+                "seq": seq,
+                "emits": []
+            })
+            .to_string(),
+        );
+    }
+    serving
+        .write(r#"{"protocolVersion":2,"requestId":"cancel-x","operation":"cancel","target":"x"}"#);
+
+    let mut answers = std::collections::HashMap::new();
+    while !answers.contains_key("x") || !answers.contains_key("cancel-x") {
+        let message = serving.message(Duration::from_secs(60));
+        if message.get("ok").is_some() {
+            let id = message["requestId"].as_str().unwrap_or_default().to_owned();
+            answers.insert(id, message);
+        }
+    }
+    assert_eq!(answers["cancel-x"]["ok"], true, "{}", answers["cancel-x"]);
+    assert_eq!(
+        answers["x"]["error"]["code"], "CANCELLED",
+        "{}",
+        answers["x"]
+    );
     assert_eq!(serving.finish(), Some(0));
 }

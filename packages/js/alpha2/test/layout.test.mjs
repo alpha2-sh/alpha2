@@ -2,7 +2,14 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 
-import { box, layout, measureLayout, shape, text } from "../dist/layout.js";
+import {
+  box,
+  image,
+  layout,
+  measureLayout,
+  shape,
+  text,
+} from "../dist/layout.js";
 import { parseLength, parseSize } from "../dist/layout-values.js";
 import { validateProject } from "../dist/project.js";
 
@@ -111,6 +118,30 @@ test("props become the document, CSS value strings as written", () => {
   assert.deepEqual(validateProject(projectOf(layout(box({}, root)))), []);
 });
 
+function projectShowing(generator, inputs) {
+  const project = projectOf({ type: "fill", paint: red });
+  project.sources.push({ id: "i", kind: "image", locator: "photo.png" });
+  project.compositions = [
+    {
+      id: "k",
+      nodes: [
+        { id: "m", op: { type: "media", source_id: "i" } },
+        {
+          id: "n",
+          op: {
+            type: "generator",
+            generator,
+            inputs: Object.fromEntries(inputs.map((name) => [name, "m"])),
+          },
+        },
+      ],
+      output: "n",
+    },
+  ];
+  project.timeline.tracks[0].clips[0].composition = { id: "k" };
+  return project;
+}
+
 test("the builder writes the shared cases' documents, as the Python builder does", async () => {
   // Shared with packages/python/alpha2/tests/test_layout.py.
   const { cases } = JSON.parse(
@@ -130,14 +161,19 @@ test("the builder writes the shared cases' documents, as the Python builder does
         return text(call.content, call.props);
       case "shape":
         return shape(call.items, call.props);
+      case "image":
+        return image(call.input, call.props);
       default:
         throw new Error(`unknown builder ${call.builder}`);
     }
   };
-  for (const { name, root, document } of cases) {
+  for (const { name, root, document, inputs } of cases) {
     const generator = layout(build(root));
     assert.deepEqual(generator, document, name);
-    assert.deepEqual(validateProject(projectOf(generator)), [], name);
+    const project = inputs
+      ? projectShowing(generator, inputs)
+      : projectOf(generator);
+    assert.deepEqual(validateProject(project), [], name);
   }
 });
 
@@ -202,6 +238,40 @@ test("a built grid with inherited style is a valid project document", () => {
   ]);
   huge.settings.height = 1440;
   assert.deepEqual(validateProject(huge), []);
+});
+
+test("a keyframed fill is written as keyframes and a text takes every layout selector", () => {
+  const keyed = {
+    mode: "keyframes",
+    keyframes: [
+      { time: 0, value: "#ff0000", interpolation: { type: "linear" } },
+      { time: 60000, value: "#0000ff", interpolation: { type: "linear" } },
+    ],
+  };
+  const node = text("Wave", {
+    fill: keyed,
+    text_animators: [
+      {
+        selector: { type: "wave", wavelength: 3 },
+        properties: { offset: constant({ x: 0, y: 0.2 }) },
+      },
+      {
+        selector: { type: "wiggly", wiggles_per_second: 2 },
+        properties: { rotation_degrees: constant(8) },
+      },
+    ],
+  });
+  assert.deepEqual(node.fill, keyed);
+  assert.equal(text("Bare", { fill: "#ff0000" }).fill, "#ff0000");
+  const project = projectOf(layout(box({}, node)));
+  assert.deepEqual(validateProject(project), []);
+  project.sources[0].generator.root.children[0].text_animators[0].selector = {
+    type: "class",
+    class: "key",
+  };
+  assert.deepEqual(validateProject(project), [
+    "source g has an invalid layout: root.children[0].text_animators has a value out of range",
+  ]);
 });
 
 test("measureLayout sends a layout generator and its canvas and reads the engine's bounds", () => {

@@ -10,6 +10,7 @@ import { join, posix, win32 } from "node:path";
 import { BrowserStartError } from "./browser-errors.mjs";
 import {
   browserForCheck,
+  Cdp,
   chromeArguments,
   chromeExecutable,
   chromeGpuMode,
@@ -17,6 +18,7 @@ import {
   fromThisMachine,
   gpuProcessEnvironment,
   gpuProcessRecord,
+  openChromeSession,
   runWithGpuProcessRerun,
   reportSkippedBrowser,
   runChromePage,
@@ -719,3 +721,282 @@ test("stopping Chrome waits for every process it reported", async () => {
   assert.ok(Date.now() - before < 3_000);
   assert.ok(Date.now() - started < 10_000);
 });
+
+class FakeSocket extends EventTarget {
+  sent = [];
+  closed = false;
+
+  send(data) {
+    this.sent.push(JSON.parse(data));
+  }
+
+  emitMessage(payload) {
+    this.dispatchEvent(
+      new MessageEvent("message", { data: JSON.stringify(payload) }),
+    );
+  }
+
+  close() {
+    if (this.closed) return;
+    this.closed = true;
+    this.dispatchEvent(new Event("close"));
+  }
+}
+
+test("Cdp routes events and target crashes only to the owning session", async () => {
+  const socket = new FakeSocket();
+  const cdp = new Cdp(socket);
+  cdp.watchSession("s1");
+  cdp.watchSession("s2");
+  const seen1 = [];
+  const seen2 = [];
+  cdp.onSessionEvent("s1", (message) => seen1.push(message.method));
+  cdp.onSessionEvent("s2", (message) => seen2.push(message.method));
+
+  const call1 = cdp.send("Runtime.evaluate", { expression: "1" }, "s1");
+  const call2 = cdp.send("Runtime.evaluate", { expression: "2" }, "s2");
+  const within1 = cdp.within(new Promise(() => {}), 5_000, "setup", "s1");
+
+  socket.emitMessage({ method: "Page.loadEventFired", sessionId: "s2" });
+  assert.deepEqual(seen1, []);
+  assert.deepEqual(seen2, ["Page.loadEventFired"]);
+
+  socket.emitMessage({ method: "Inspector.targetCrashed", sessionId: "s1" });
+  await assert.rejects(call1, /the browser page crashed/);
+  await assert.rejects(within1, /the browser page crashed/);
+  await assert.rejects(
+    cdp.send("Runtime.evaluate", {}, "s1"),
+    /the browser page crashed/,
+  );
+
+  const id2 = socket.sent.find((entry) => entry.sessionId === "s2").id;
+  socket.emitMessage({ id: id2, result: { result: { value: "ok" } } });
+  assert.deepEqual(await call2, { result: { value: "ok" } });
+  assert.equal(cdp.closed, false);
+
+  const pendingAfter = cdp.send("Runtime.evaluate", {}, "s2");
+  socket.close();
+  assert.equal(cdp.closed, true);
+  await assert.rejects(pendingAfter, /Chrome closed the DevTools connection/);
+});
+
+const fakeChromeCdpScript = `
+import { createHash } from "node:crypto";
+import { appendFileSync } from "node:fs";
+import { createServer } from "node:http";
+
+const logPath = process.env.FAKE_CHROME_LOG;
+const note = (entry) => appendFileSync(logPath, JSON.stringify(entry) + "\\n");
+let nextId = 0;
+const sessions = new Map();
+
+function encodeTextFrame(text) {
+  const payload = Buffer.from(text, "utf8");
+  if (payload.length < 126) {
+    return Buffer.concat([Buffer.from([0x81, payload.length]), payload]);
+  }
+  const header = Buffer.alloc(4);
+  header[0] = 0x81;
+  header[1] = 126;
+  header.writeUInt16BE(payload.length, 2);
+  return Buffer.concat([header, payload]);
+}
+
+function parseFrames(buffer, onMessage) {
+  let offset = 0;
+  while (offset + 2 <= buffer.length) {
+    const first = buffer[offset];
+    const second = buffer[offset + 1];
+    const masked = (second & 0x80) !== 0;
+    let length = second & 0x7f;
+    let cursor = offset + 2;
+    if (length === 126) {
+      if (cursor + 2 > buffer.length) break;
+      length = buffer.readUInt16BE(cursor);
+      cursor += 2;
+    } else if (length === 127) {
+      if (cursor + 8 > buffer.length) break;
+      length = Number(buffer.readBigUInt64BE(cursor));
+      cursor += 8;
+    }
+    const maskBytes = masked ? 4 : 0;
+    if (cursor + maskBytes + length > buffer.length) break;
+    const mask = masked ? buffer.subarray(cursor, cursor + 4) : null;
+    cursor += maskBytes;
+    const payload = Buffer.from(buffer.subarray(cursor, cursor + length));
+    if (mask) {
+      for (let i = 0; i < payload.length; i += 1) payload[i] ^= mask[i % 4];
+    }
+    offset = cursor + length;
+    if ((first & 0x0f) === 0x01) onMessage(payload.toString("utf8"));
+  }
+  return buffer.subarray(offset);
+}
+
+const server = createServer();
+server.on("upgrade", (request, socket) => {
+  const key = request.headers["sec-websocket-key"];
+  const accept = createHash("sha1")
+    .update(key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11")
+    .digest("base64");
+  socket.write(
+    "HTTP/1.1 101 Switching Protocols\\r\\n" +
+      "Upgrade: websocket\\r\\n" +
+      "Connection: Upgrade\\r\\n" +
+      "Sec-WebSocket-Accept: " + accept + "\\r\\n\\r\\n",
+  );
+  const send = (payload) => socket.write(encodeTextFrame(JSON.stringify(payload)));
+  let buffer = Buffer.alloc(0);
+  socket.on("data", (chunk) => {
+    buffer = Buffer.concat([buffer, chunk]);
+    buffer = parseFrames(buffer, (raw) => {
+      const msg = JSON.parse(raw);
+      note({ method: msg.method, params: msg.params, sessionId: msg.sessionId ?? null });
+      if (msg.method === "Browser.getVersion") {
+        send({ id: msg.id, result: { product: "Chrome/130.0.0.0", userAgent: "FakeChrome" } });
+        return;
+      }
+      if (msg.method === "SystemInfo.getProcessInfo") {
+        send({ id: msg.id, result: { processInfo: [{ id: process.pid, type: "browser" }, { id: 9001, type: "gpu" }] } });
+        return;
+      }
+      if (msg.method === "Target.createBrowserContext") {
+        send({ id: msg.id, result: { browserContextId: "ctx-" + (++nextId) } });
+        return;
+      }
+      if (msg.method === "Target.createTarget") {
+        send({ id: msg.id, result: { targetId: "tgt-" + (++nextId) } });
+        return;
+      }
+      if (msg.method === "Target.attachToTarget") {
+        const sid = "sid-" + (++nextId);
+        sessions.set(sid, { url: "about:blank", title: "pending" });
+        send({ id: msg.id, result: { sessionId: sid } });
+        return;
+      }
+      if (msg.method === "Page.navigate") {
+        const state = sessions.get(msg.sessionId);
+        state.url = msg.params.url;
+        send({ id: msg.id, result: {} });
+        if (state.url.includes("crash")) {
+          setTimeout(() => send({ method: "Inspector.targetCrashed", sessionId: msg.sessionId }), 30);
+        } else if (state.url.includes("gpu-exit")) {
+          process.stderr.write("GPU process exited unexpectedly: exit_code=1\\n");
+          state.title = encodeURIComponent(JSON.stringify({ ok: true, url: state.url }));
+        } else if (state.url.includes("hang")) {
+          state.title = "pending";
+        } else {
+          setTimeout(() => {
+            state.title = encodeURIComponent(JSON.stringify({ ok: true, url: state.url }));
+          }, 50);
+        }
+        return;
+      }
+      if (msg.method === "Runtime.evaluate") {
+        const state = sessions.get(msg.sessionId);
+        send({ id: msg.id, result: { result: { value: state?.title ?? "" } } });
+        return;
+      }
+      send({ id: msg.id, result: {} });
+    });
+  });
+});
+
+server.listen(0, "127.0.0.1", () => {
+  const { port } = server.address();
+  process.stderr.write("DevTools listening on ws://127.0.0.1:" + port + "/devtools/browser/fake\\n");
+});
+`;
+
+async function withFakeChromeCdp(run) {
+  const directory = await mkdtemp(join(tmpdir(), "alpha2-fake-cdp-"));
+  const previousLog = process.env.FAKE_CHROME_LOG;
+  try {
+    const serverScript = join(directory, "server.mjs");
+    const wrapper = join(directory, "chrome");
+    const logPath = join(directory, "log.jsonl");
+    await writeFile(serverScript, fakeChromeCdpScript);
+    await writeFile(logPath, "");
+    await writeFile(
+      wrapper,
+      `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(serverScript)} "$@"\n`,
+    );
+    await chmod(wrapper, 0o755);
+    process.env.FAKE_CHROME_LOG = logPath;
+    const outcome = await run(wrapper);
+    const entries = (
+      await (await import("node:fs/promises")).readFile(logPath, "utf8")
+    )
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => JSON.parse(line));
+    return { outcome, entries };
+  } finally {
+    if (previousLog === undefined) delete process.env.FAKE_CHROME_LOG;
+    else process.env.FAKE_CHROME_LOG = previousLog;
+    await rm(directory, { recursive: true, force: true });
+  }
+}
+
+test(
+  "openChromeSession isolates concurrent BrowserContexts, disposes on crash and timeout, and tracks GPU exits",
+  { skip: process.platform === "win32" && "the fake Chrome is a shell script" },
+  async () => {
+    const { entries } = await withFakeChromeCdp(async (command) => {
+      const session = await openChromeSession(command);
+      try {
+        assert.equal(session.version().product, "Chrome/130.0.0.0");
+        assert.equal(session.tainted, false);
+
+        const [okResult, crashResult] = await Promise.allSettled([
+          session.runPage("http://127.0.0.1/good", { timeoutMs: 5_000 }),
+          session.runPage("http://127.0.0.1/crash", { timeoutMs: 5_000 }),
+        ]);
+        assert.equal(okResult.status, "fulfilled");
+        assert.deepEqual(JSON.parse(decodeURIComponent(okResult.value)), {
+          ok: true,
+          url: "http://127.0.0.1/good",
+        });
+        assert.equal(crashResult.status, "rejected");
+        assert.match(crashResult.reason.message, /the browser page crashed/);
+        assert.equal(session.tainted, false);
+
+        await assert.rejects(
+          session.runPage("http://127.0.0.1/hang", { timeoutMs: 300 }),
+          /browser page timed out at pending/,
+        );
+
+        /** @type {import("./chrome-cdp.mjs").GpuProcessRecord | undefined} */
+        let gpuRecord;
+        const afterGpuExit = await session.runPage(
+          "http://127.0.0.1/gpu-exit",
+          {
+            timeoutMs: 5_000,
+            onGpuProcess: (record) => (gpuRecord = record),
+          },
+        );
+        assert.equal(JSON.parse(decodeURIComponent(afterGpuExit)).ok, true);
+        assert.ok(gpuRecord);
+        assert.equal(gpuRecord.restarted, true);
+        assert.equal(gpuRecord.exits, 1);
+        assert.equal(session.gpuProcessExits(), 1);
+        assert.equal(session.tainted, true);
+      } finally {
+        await session.close();
+      }
+    });
+
+    const createdContexts = entries.filter(
+      (entry) => entry.method === "Target.createBrowserContext",
+    );
+    const disposedContexts = entries.filter(
+      (entry) => entry.method === "Target.disposeBrowserContext",
+    );
+    const closedTargets = entries.filter(
+      (entry) => entry.method === "Target.closeTarget",
+    );
+    assert.equal(createdContexts.length, 4);
+    assert.equal(disposedContexts.length, 4);
+    assert.equal(closedTargets.length, 4);
+  },
+);

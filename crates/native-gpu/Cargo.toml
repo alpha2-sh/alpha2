@@ -61,7 +61,7 @@ alpha2-ffmpeg-bridge = { workspace = true, optional = true }
 
 [dev-dependencies]
 alpha2-test-support.workspace = true
-alpha2-gpu = { workspace = true, features = ["serial-acquisition"] }
+alpha2-gpu = { workspace = true, features = ["serial-acquisition", "validation-log"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 alpha2-gpu = { workspace = true, optional = true, features = ["wgpu-interop"] }

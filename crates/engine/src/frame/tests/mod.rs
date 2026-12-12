@@ -29,10 +29,12 @@ mod effects_and_transitions;
 mod export_steps;
 mod frame_mix;
 mod generators;
+mod image_boxes;
 mod layers;
 mod layout;
 mod missing_sources;
 mod player;
+mod recipes;
 mod rich_text;
 mod shapes;
 mod shutter;
@@ -79,6 +81,9 @@ fn chain(effects: &'static [ClipEffect], time: MediaTime) -> Option<ActiveCompos
         output: steps.len() - 1,
         steps,
         media: Vec::new(),
+        media_time_maps: Vec::new(),
+        mapped: Vec::new(),
+        clip_nodes: Vec::new(),
     });
     Some(ActiveComposition::new(plan, time))
 }
@@ -221,11 +226,13 @@ fn runtime_tint_effect(wgsl_body: &str) -> EffectDef {
             step: None,
             unit: ParamUnit::Color,
             enum_values: Vec::new(),
+            description: None,
         }],
         resources: Vec::new(),
         wgsl_body: wgsl_body.into(),
         tier_min: CapabilityTier::TierB,
         license: Some("MIT".into()),
+        description: None,
     }
 }
 

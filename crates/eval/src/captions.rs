@@ -7,21 +7,15 @@ use alpha2_model::{
 use alpha2_time::MediaTime;
 use std::collections::BTreeMap;
 
-/// The cues a caption track shows, its own or its `from_words` words grouped in timeline time.
+/// Returns the ordered, disjoint cues for a caption track (explicit cues or words grouped from
+/// `from_words` in timeline time).
 ///
-/// A source-anchored word set contributes through each clip of the named track showing its
-/// source with a forward, loop or curve time map (reversed sound is unintelligible and a freeze
-/// is silent). A word is mapped through the clip's inverse time map, clipped to the clip, and
-/// dropped when its midpoint lies outside the clip's source range. Words are grouped per clip
-/// and per stretch over which the clip's shown time moves one way (a loop pass, a rise or a
-/// fall of a curve), so a cue never spans a cut; where cues of neighbouring clips overlap, each
-/// ends where the next starts.
-///
-/// Every cue passes the checks of an explicit cue, and the cues are ordered and disjoint.
+/// Source-anchored words map through each forward, loop, or curve clip on the target track,
+/// clipped per clip and monotonic time stretch so cues never span cuts.
 ///
 /// # Errors
-/// [`ModelError::TooManyDerivedCues`] naming `track` when the words map to more than
-/// [`alpha2_model::MAX_DATA_WORDS`] instances or group into more than [`MAX_DERIVED_CUES`] cues.
+/// Returns [`ModelError::TooManyDerivedCues`] if mapped words exceed
+/// [`alpha2_model::MAX_DATA_WORDS`] or grouped cues exceed [`MAX_DERIVED_CUES`].
 pub fn caption_cues(
     project: &Project,
     track: &TrackId,

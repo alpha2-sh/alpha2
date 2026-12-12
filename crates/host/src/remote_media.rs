@@ -5,10 +5,10 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use alpha2_host_core::remote::{
+use alpha2_host_media::remote::{
     RemoteCounts, RemoteFailure, RemoteObject, RemoteSession, SourceLocation,
 };
-use alpha2_host_core::requests::{MediaLocation, RemoteContentHash};
+use alpha2_host_protocol::requests::{MediaLocation, RemoteContentHash};
 use serde_json::{Value, json};
 
 use crate::media_policy::{media_error, refuse_unlisted};
@@ -78,7 +78,7 @@ impl RemoteInputs {
             Ok(object) => Ok(Located::Found(SourceLocation::Remote(object))),
             Err(error) => match error.failure {
                 RemoteFailure::Offline => {
-                    Ok(Located::Offline(alpha2_host_core::remote::shown_url(url)))
+                    Ok(Located::Offline(alpha2_host_media::remote::shown_url(url)))
                 }
                 RemoteFailure::Empty => Ok(Located::Unsupported(error.message)),
                 _ => Err(media_error(source, url, &error)),
@@ -124,7 +124,7 @@ pub fn name_source(mut error: HostError, assets: &HashMap<String, MediaLocation>
         .filter(|(_, location)| {
             location
                 .url()
-                .is_some_and(|own| alpha2_host_core::remote::shown_url(own) == url)
+                .is_some_and(|own| alpha2_host_media::remote::shown_url(own) == url)
         })
         .map(|(id, _)| id.as_str())
         .collect::<Vec<_>>();

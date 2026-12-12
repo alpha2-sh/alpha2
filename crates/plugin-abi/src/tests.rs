@@ -2,7 +2,10 @@ use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 
-use crate::records::{Limits, Record, RecordError, decode, encode, records};
+use crate::records::{
+    AUDIO_BLOCK, DEFAULT_MAX_AUDIO_CHANNELS, DEFAULT_MAX_AUDIO_FRAMES, DEFAULT_MAX_MASK_PIXELS,
+    Limits, MASK_FRAME, Record, RecordError, decode, encode, mask_format, records,
+};
 use crate::{HOST_V1_BASE_BYTES, HostV1, PluginV1};
 
 fn batch(records: &[Record]) -> Vec<u8> {
@@ -61,6 +64,38 @@ fn every_kind() -> Vec<Record> {
             label: None,
             score: None,
         },
+        Record::AudioBlock {
+            output: 0,
+            start_sample: -480,
+            frames: 3,
+            rate: 48_000,
+            channels: 2,
+            samples: vec![0.25, -0.5, 1.0, -1.0, 0.0, 0.125],
+        },
+        Record::AudioBlock {
+            output: 5,
+            start_sample: 0,
+            frames: 0,
+            rate: 48_000,
+            channels: 1,
+            samples: Vec::new(),
+        },
+        Record::MaskFrame {
+            output: 1,
+            time: 12_000,
+            width: 3,
+            height: 2,
+            format: mask_format::LUMA8,
+            data: vec![0, 64, 128, 192, 255, 1],
+        },
+        Record::MaskFrame {
+            output: 6,
+            time: 0,
+            width: 0,
+            height: 0,
+            format: mask_format::LUMA8,
+            data: Vec::new(),
+        },
     ]
 }
 
@@ -91,6 +126,40 @@ fn the_layout_is_the_documented_one() {
     expected.extend_from_slice(&1.0_f32.to_le_bytes());
     expected.extend_from_slice(&0.0_f32.to_le_bytes());
     assert_eq!(bytes, expected);
+
+    let audio = batch(&[Record::AudioBlock {
+        output: 1,
+        start_sample: 480,
+        frames: 2,
+        rate: 48_000,
+        channels: 2,
+        samples: vec![0.5, -0.5, 0.25, -0.25],
+    }]);
+    let mut expected_audio = vec![AUDIO_BLOCK, 0, 1, 0, 36, 0, 0, 0];
+    expected_audio.extend_from_slice(&480_i64.to_le_bytes());
+    expected_audio.extend_from_slice(&2_u32.to_le_bytes());
+    expected_audio.extend_from_slice(&48_000_u32.to_le_bytes());
+    expected_audio.extend_from_slice(&2_u32.to_le_bytes());
+    for sample in [0.5_f32, -0.5, 0.25, -0.25] {
+        expected_audio.extend_from_slice(&sample.to_le_bytes());
+    }
+    assert_eq!(audio, expected_audio);
+
+    let mask = batch(&[Record::MaskFrame {
+        output: 3,
+        time: 4_000,
+        width: 2,
+        height: 2,
+        format: mask_format::LUMA8,
+        data: vec![0, 128, 255, 42],
+    }]);
+    let mut expected_mask = vec![MASK_FRAME, 0, 3, 0, 24, 0, 0, 0];
+    expected_mask.extend_from_slice(&4_000_i64.to_le_bytes());
+    expected_mask.extend_from_slice(&2_u32.to_le_bytes());
+    expected_mask.extend_from_slice(&2_u32.to_le_bytes());
+    expected_mask.extend_from_slice(&mask_format::LUMA8.to_le_bytes());
+    expected_mask.extend_from_slice(&[0, 128, 255, 42]);
+    assert_eq!(mask, expected_mask);
 }
 
 #[test]
@@ -155,6 +224,116 @@ fn malformed_batches_name_the_record_and_the_reason() {
 }
 
 #[test]
+fn malformed_media_records_are_refused() {
+    let mut short_audio_header = vec![AUDIO_BLOCK, 0, 0, 0, 16, 0, 0, 0];
+    short_audio_header.extend_from_slice(&[0; 16]);
+    assert_eq!(
+        decode(&short_audio_header),
+        Err(RecordError {
+            index: 0,
+            reason: "the audio block's fields end early"
+        })
+    );
+
+    let mut overflow_audio = vec![AUDIO_BLOCK, 0, 0, 0, 20, 0, 0, 0];
+    overflow_audio.extend_from_slice(&0_i64.to_le_bytes());
+    overflow_audio.extend_from_slice(&u32::MAX.to_le_bytes());
+    overflow_audio.extend_from_slice(&48_000_u32.to_le_bytes());
+    overflow_audio.extend_from_slice(&u32::MAX.to_le_bytes());
+    assert_eq!(
+        decode(&overflow_audio),
+        Err(RecordError {
+            index: 0,
+            reason: "the audio block's fields end early"
+        })
+    );
+
+    let mut trailing_audio = batch(&[Record::AudioBlock {
+        output: 0,
+        start_sample: 0,
+        frames: 1,
+        rate: 48_000,
+        channels: 1,
+        samples: vec![0.0],
+    }]);
+    trailing_audio[4] = 25;
+    trailing_audio.push(0);
+    assert_eq!(
+        decode(&trailing_audio),
+        Err(RecordError {
+            index: 0,
+            reason: "the body is longer than its fields"
+        })
+    );
+
+    let mut short_audio_samples = batch(&[Record::AudioBlock {
+        output: 0,
+        start_sample: 0,
+        frames: 2,
+        rate: 48_000,
+        channels: 1,
+        samples: vec![0.0, 0.0],
+    }]);
+    short_audio_samples[4] = 24;
+    short_audio_samples.truncate(short_audio_samples.len() - 4);
+    assert_eq!(
+        decode(&short_audio_samples),
+        Err(RecordError {
+            index: 0,
+            reason: "the audio block's fields end early"
+        })
+    );
+
+    let mut bad_mask_format = batch(&[Record::MaskFrame {
+        output: 0,
+        time: 0,
+        width: 1,
+        height: 1,
+        format: mask_format::LUMA8,
+        data: vec![0],
+    }]);
+    bad_mask_format[8 + 16..8 + 20].copy_from_slice(&1_u32.to_le_bytes());
+    assert_eq!(
+        decode(&bad_mask_format),
+        Err(RecordError {
+            index: 0,
+            reason: "unknown mask frame format"
+        })
+    );
+
+    let mut overflow_mask = vec![MASK_FRAME, 0, 0, 0, 20, 0, 0, 0];
+    overflow_mask.extend_from_slice(&0_i64.to_le_bytes());
+    overflow_mask.extend_from_slice(&u32::MAX.to_le_bytes());
+    overflow_mask.extend_from_slice(&u32::MAX.to_le_bytes());
+    overflow_mask.extend_from_slice(&mask_format::LUMA8.to_le_bytes());
+    assert_eq!(
+        decode(&overflow_mask),
+        Err(RecordError {
+            index: 0,
+            reason: "the mask frame's fields end early"
+        })
+    );
+
+    let mut trailing_mask = batch(&[Record::MaskFrame {
+        output: 0,
+        time: 0,
+        width: 1,
+        height: 1,
+        format: mask_format::LUMA8,
+        data: vec![255],
+    }]);
+    trailing_mask[4] = 22;
+    trailing_mask.push(0);
+    assert_eq!(
+        decode(&trailing_mask),
+        Err(RecordError {
+            index: 0,
+            reason: "the body is longer than its fields"
+        })
+    );
+}
+
+#[test]
 fn the_record_iterator_reads_what_decode_reads() {
     let every = batch(&every_kind());
     assert_eq!(
@@ -179,7 +358,13 @@ fn a_record_past_the_limits_is_refused() {
     let limits = Limits {
         max_values: 256,
         max_text_bytes: 256,
+        max_audio_frames: 64,
+        max_audio_channels: 4,
+        max_mask_pixels: 16,
     };
+    assert_eq!(DEFAULT_MAX_AUDIO_FRAMES, 65_536);
+    assert_eq!(DEFAULT_MAX_AUDIO_CHANNELS, 8);
+    assert_eq!(DEFAULT_MAX_MASK_PIXELS, 2048 * 2048);
     let sample = |count: usize| Record::Sample {
         output: 0,
         time: 0,
@@ -199,7 +384,29 @@ fn a_record_past_the_limits_is_refused() {
         text: String::from("a"),
         speaker: Some("b".repeat(speaker)),
     };
-    for inside in [sample(256), interval(256), word(256)] {
+    let audio = |frames: u32, channels: u32| Record::AudioBlock {
+        output: 0,
+        start_sample: 0,
+        frames,
+        rate: 48_000,
+        channels,
+        samples: vec![0.0; (frames * channels) as usize],
+    };
+    let mask = |width: u32, height: u32| Record::MaskFrame {
+        output: 0,
+        time: 0,
+        width,
+        height,
+        format: mask_format::LUMA8,
+        data: vec![0; (width * height) as usize],
+    };
+    for inside in [
+        sample(256),
+        interval(256),
+        word(256),
+        audio(64, 4),
+        mask(4, 4),
+    ] {
         let bytes = batch(core::slice::from_ref(&inside));
         assert_eq!(
             records(&bytes, limits).collect::<Vec<_>>(),
@@ -210,6 +417,18 @@ fn a_record_past_the_limits_is_refused() {
         (sample(257), "a sample has more values than the host takes"),
         (interval(1 << 20), "a text is longer than the host takes"),
         (word(257), "a text is longer than the host takes"),
+        (
+            audio(65, 1),
+            "an audio block has more frames than the host takes",
+        ),
+        (
+            audio(1, 5),
+            "an audio block has more channels than the host takes",
+        ),
+        (
+            mask(5, 4),
+            "a mask frame has more pixels than the host takes",
+        ),
     ] {
         let bytes = batch(&[sample(1), past]);
         assert_eq!(

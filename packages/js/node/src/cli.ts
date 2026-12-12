@@ -2,7 +2,6 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 
-import { documentKind } from "./document-kind.js";
 import type { DiagnoseDocument } from "./index.js";
 import {
   Alpha2HostInstallError,
@@ -123,7 +122,8 @@ async function diagnose(
     return 2;
   }
   const document =
-    (values.kind as DiagnoseDocument | undefined) ?? documentKind(text);
+    (values.kind as DiagnoseDocument | undefined) ??
+    (await import("alpha2/diagnostics")).documentKind(text);
   const { Alpha2HostError, Alpha2NodeClient } = await import("./index.js");
   const client = new Alpha2NodeClient();
   try {

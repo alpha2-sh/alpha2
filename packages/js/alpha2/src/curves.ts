@@ -1,20 +1,8 @@
 /**
- * Keyframe curves for editors.
- *
- * The curve arithmetic (`cubicBezierAt`, `valueCurveAt`, `curveValueAt`, `timeHandlesValid`,
- * `timingCurveBetween`, `valueCurveBetween`, `stepsAt`, `pointsAt`) runs in JavaScript and gives
- * the engine's bits. The services below it are computed in wasm by the evaluator's own code, so a
- * graph editor draws and edits exactly what is rendered: control points, speed, range, keyframes
- * inserted without changing the curve, conversions between timing curves and value curves,
- * computed tangents, and extrapolation written out as keyframes.
- *
- * The time services at the end do the same for a clip's time map: a time curve made from speeds,
- * its source time and speed at a time, its control points, a keyframe inserted, computed
- * tangents, and where a clip shows a source time.
- *
- * Times are in ticks, velocities in value per second. Every service throws an `INVALID_INPUT`
- * error for a value a project cannot hold (keyframes out of order, an invalid interpolation, a
- * number that is not finite) and for a time that is not a whole number of ticks.
+ * Keyframe curve evaluation and wasm-backed editor curve/time-map services.
+ * - Pure JS helpers match engine arithmetic; wasm services compute control points, tangents,
+ *   conversions, materialization, and clip time maps.
+ * - Times are whole ticks, velocities are value/sec; invalid inputs throw `INVALID_INPUT`.
  */
 
 import type { PictureSize } from "./geometry.js";
@@ -297,17 +285,11 @@ export function toTimingCurves(
 }
 
 /**
- * Writes handles at the keyframes at `keys` (every keyframe when omitted), computed from their
- * neighbours:
- *
- * - `smooth`: the slope from the previous keyframe to the next (Catmull-Rom).
- * - `monotone`: the steepest slope that keeps the curve inside the range of each pair of
- *   neighbouring keyframes.
- * - `flat`: no slope.
- * - `linear`: each side's own straight line.
- *
- * Each segment beside a chosen keyframe becomes an unweighted `value_bezier` that keeps the slope
- * at its other end. `hold` segments stay.
+ * Compute unweighted `value_bezier` handles at `keys` (or all keyframes) from neighbors (`hold` segments stay):
+ * - `smooth`: Catmull-Rom slope from previous to next keyframe.
+ * - `monotone`: steepest slope staying within neighboring keyframe values.
+ * - `flat`: zero slope.
+ * - `linear`: straight line on each side.
  */
 export function autoTangents(
   binding: CurvesBinding,
@@ -413,12 +395,8 @@ export function containCurve<T extends Interpolation>(
 }
 
 /**
- * Writes out as keyframes what an animated number's `before` and `after` show over `range`, and
- * sets each side the range reaches to `hold`: copies of the keyframes for every pass of a
- * repeating mode, one keyframe at the range's edge for `linear`.
- *
- * The result shows the old curve inside `range` only: past it a written side holds, and a
- * repeating side the range does not reach repeats all the keyframes there now are.
+ * Materialize `before`/`after` extrapolation over `range` into explicit keyframes and set reached
+ * sides to `hold`.
  *
  * @throws When the result would hold more than `MAX_KEYFRAMES` keyframes.
  */
@@ -433,13 +411,8 @@ export function materializeCurve(
 }
 
 /**
- * Position keyframes that show what a position on a path (`mode: "path"`) shows over `range`, in a
- * picture of `size`: the same path at the same speed, as an editor's "convert to keyframes".
- *
- * Next to a cut, where the distance turns back or passes a vertex between two ticks, the result is
- * off by at most the travel of one tick. Both sides of the result hold. A keyed position points the
- * way it travels, so where the distance backs up, `orient: "path"` turns half a turn from what the
- * path position shows. A constant distance gives a constant position.
+ * Convert a `mode: "path"` animated position over `range` in `size` into explicit position
+ * keyframes (both sides `hold`; off by at most 1 tick near reversals/vertices).
  *
  * @throws When `position` is not on a path, its distance is bound to data, or the result would hold
  * more than `MAX_KEYFRAMES` keyframes.
@@ -605,11 +578,8 @@ function tickArray(times: readonly Ticks[]): BigInt64Array {
 }
 
 /**
- * The time curve of a speed that is linear between `points`, playing `sourceStart` at the first
- * point's time. Two points at one time are a jump in speed. Each keyframe holds the integral of
- * the speed from the first point, rounded down to a tick, and between keyframes the curve stays
- * within one tick of that integral. A ramp is one unweighted `value_bezier` segment; a ramp over
- * very long source times is cut into several.
+ * Build a `value_bezier` time curve from piecewise-linear `points` starting at `sourceStart`
+ * (duplicate timestamps represent speed jumps; stays within 1 tick of the integral).
  *
  * @throws When the points lie at fewer than two times or are out of order, or the curve reaches
  * a source time beyond ticks.

@@ -1,45 +1,50 @@
 # alpha2 LGPL FFmpeg 8 runtime
 
-alpha2 does not track FFmpeg archives in Git. `manifest.toml` is the lock file for the generic shared-SDK release used to build and package native alpha2 releases. It pins the release tag, every platform archive and report hash, FFmpeg source and signature identity, seven-library ABI, license policy, and supported OS floors. `patches` lists the FFmpeg patches the SDK applies to `source_tag`, in order, each with its upstream commit or `pending` for a fix upstream does not have yet; each patch file is an asset of the pinned release and part of the corresponding source, and the runtime still reports `source_tag`.
+alpha2 does not track FFmpeg binaries in Git. `manifest.toml` locks the shared-SDK release used to build and package native releases: the upstream `repository` and `release_tag`, platform archive and report hashes, FFmpeg `source_tag` and signature identity, seven-library ABI, license policy, OS floors, and ordered `patches` (each referencing an upstream commit or `pending`). `scripts/fetch-ffmpeg-sdk.sh` reads `manifest.toml` and downloads the verified SDK into `target/ffmpeg-sdk-cache/` (never committed).
 
-The source of truth for FFmpeg binaries is the `release_tag` release of the independent GitHub repository named by `repository` in `manifest.toml`, the only place that names it; the fetch script, the archives' source record and the release notes all read it from there. `scripts/fetch-ffmpeg-sdk.sh` downloads and verifies exactly the locked asset into `target/ffmpeg-sdk-cache/`, which is never committed.
+## Policy enforcement
 
-## What enforces this, and where
-
-`verify-runtime.sh` **reads the policy out of `manifest.toml`** and holds a downloaded or packaged runtime to it: the required and forbidden configure options, the seven-library ABI for the target, and the notices that must ship beside it. `scripts/fetch-ffmpeg-sdk.sh` runs it on every SDK download and `scripts/build-native-release.sh` runs it again on the packaged archive. It is the only enforcement, so editing the lock file changes what is enforced.
+`verify-runtime.sh` enforces the policy defined in `manifest.toml`: required and forbidden configure options, the seven-library target ABI, and required notices. Both `scripts/fetch-ffmpeg-sdk.sh` (on SDK download) and `scripts/build-native-release.sh` (on archive packaging) run it.
 
 ## Local use
 
 ```sh
-# Prints the extracted SDK directory. The target may be omitted for the host.
+# Print the extracted SDK directory (target defaults to host).
 scripts/fetch-ffmpeg-sdk.sh linux-x64
 
-# Build the self-contained (bundled) archive, the only kind released.
+# Build the self-contained bundled release archive.
 scripts/build-native-release.sh bundled linux-x64
 
-# Name the archive a target releases, without building.
+# Print the release archive name without building.
 ALPHA2_RELEASE_PLAN=1 scripts/build-native-release.sh bundled win-x64
 ```
 
-There is no archive that loads a system FFmpeg: no supported system ships FFmpeg's ABI 62 (Homebrew is at 63, and no LTS Linux distribution has it), and on Windows such a program would find the FFmpeg DLLs through the default search order, where the current folder comes before `PATH`. A host for a system FFmpeg 8 is built from source (`cargo install alpha2-host`).
+No release archive links a system FFmpeg (no supported distro ships FFmpeg ABI 62, and Windows DLL search order checks the current working directory before `PATH`). To build against a system FFmpeg 8, run `cargo install alpha2-host`.
 
-The bundled archive contains the seven locked LGPL shared libraries and uses a private runtime directory:
+Each bundled archive ships the seven locked LGPL shared libraries in a private runtime layout:
 
 - Linux: `bin/alpha2` uses `$ORIGIN/../lib` RUNPATH.
-- macOS: `bin/alpha2` uses `@executable_path/../lib`, and every FFmpeg install name, in the executables and in the dylibs, is `@rpath/`; release signing must cover the dylibs before signing the executable/archive.
-- Windows: the seven DLLs are placed beside `alpha2.exe` in `bin/`, the application folder Windows searches first.
+- macOS: `bin/alpha2` uses `@executable_path/../lib`, and every FFmpeg install name is `@rpath/`; sign the dylibs before signing the executables or archive.
+- Windows: the seven DLLs live beside `alpha2.exe` in `bin/`.
 
-`smoke-archive.sh` holds every bundled archive to that. It unpacks the archive into a fresh directory and starts both executables from there with no loader environment (`LD_LIBRARY_PATH`, `DYLD_*` unset; on Linux also without the `ld.so` cache, and with every FFmpeg library required to resolve inside the archive; on macOS after asserting the `@rpath/` install names; on Windows with only the Windows directories on `PATH`). A smoke run that sets the loader path proves only that the binaries run once told where the libraries are: that path is searched before RUNPATH, also for the libraries' own dependencies, which the executables' RUNPATH does not cover. In the same environment it then runs them: `alpha2 features` must list `hwdecode`, `hwencode` and `timeline`, `alpha2-host serve` must answer a `capabilities` request on the CPU renderer, and `alpha2-host export --renderer cpu` must export `tests/cases/host-parity-complex-project.json`. `--loader-only` skips these runs, for the stand-in executables of the script's own tests.
+## Archive verification
 
-Headers, pkg-config files, and import libraries are build inputs only. They stay in the generic SDK release and are not copied into an alpha2 runtime archive.
+`smoke-archive.sh` verifies every bundled archive in a clean directory with no loader overrides:
 
-Every native archive carries the exact lock file, platform configure/runtime audit, alpha2 third-party notices, FFmpeg, zlib, dav1d, libopus, libvpx and SVT-AV1 notices (and, on Linux, Vulkan-Headers; on Linux and Windows, nv-codec-headers; on Windows, the DirectX Shader Compiler license), and a source/provenance record. Consumers may replace the bundled libraries with a build of the same FFmpeg release series (8.1.x) and the same configuration; another series can change the layout of structures the hardware paths read while keeping the same library names. Patent and codec distribution rules remain the distributor's responsibility even when the software license is LGPL.
+- Unsets `LD_LIBRARY_PATH` and `DYLD_*`; on Linux also bypasses the `ld.so` cache and verifies every FFmpeg library resolves inside the archive; on macOS asserts `@rpath/` install names; on Windows restricts `PATH` to system directories.
+- Runs `alpha2 features` (must list `hwdecode`, `hwencode`, `timeline`), `alpha2-host serve` (`capabilities` on CPU), and `alpha2-host export --renderer cpu` on `tests/cases/host-parity-complex-project.json`. Pass `--loader-only` to skip binary execution when testing stand-in executables.
+
+## Compliance and library replacement
+
+- Headers, pkg-config files, and import libraries are build inputs only and are excluded from runtime archives.
+- Every archive includes the lock file, platform configure/runtime audit, source/provenance record, alpha2 third-party notices, and notices for FFmpeg, zlib, dav1d, libopus, libvpx, and SVT-AV1 (plus Vulkan-Headers on Linux, nv-codec-headers on Linux/Windows, and DirectX Shader Compiler on Windows).
+- Users may replace the bundled shared libraries with another build of the same FFmpeg 8.1.x series and configuration; other series can alter struct layouts read by hardware paths. Patent and codec distribution obligations remain the distributor's responsibility.
 
 ## Signing on macOS
 
-The macOS archive is signed ad hoc, so replacing a library there needs nothing but an ad hoc signature of the new file (`codesign --force --sign - <library>`). An application that signs the host into its own bundle ([Signing the macOS host into an application](../../docs/native.md#signing-the-macos-host-into-an-application)) chooses one of two entitlement sets, and with it what replacing a library takes:
+The macOS archive is signed ad hoc, so replacing a library requires only an ad hoc re-sign (`codesign --force --sign - <library>`). An application bundling the host ([Signing the macOS host into an application](../../docs/native.md#signing-the-macos-host-into-an-application)) selects one of two entitlement sets:
 
-- Library validation on (`release/macos/library-validation.entitlements`, no entitlement): the host loads only code signed by the same team as itself. A user who replaces an FFmpeg library must sign the library and the host again with one identity of their own (an ad hoc identity does), which the LGPL lets them do and which voids the application's notarization; Cisco's OpenH264 does not load at all.
-- Library validation off for the host (`release/macos/disable-library-validation.entitlements`): a replaced library and Cisco's OpenH264 load as they are, signed by anyone.
+- Library validation enabled (`release/macos/library-validation.entitlements`, no entitlement): the host loads only same-team code. Replacing an FFmpeg library requires re-signing both the library and the host with a user identity (which voids notarization), and Cisco's OpenH264 cannot load.
+- Library validation disabled (`release/macos/disable-library-validation.entitlements`): replaced FFmpeg libraries and Cisco's OpenH264 load with any valid signature.
 
-The integrator decides which set their distribution offers, and documents for their users how a library is replaced under it.
+Integrators choose which entitlement set to ship and document library replacement accordingly.

@@ -179,15 +179,10 @@ export interface StagedAsset {
 /** Decodes and probes files for import. `createMediaAdapter` makes the default one. */
 export interface BrowserMediaAdapter {
   /**
-   * Stages one file. The bridge stages at most four files of one import at once.
-   *
-   * Rejects with an `EditorError` coded `unsupported_media` for a file the adapter does not import
-   * or a video this browser decodes none of (its `cause` a `DecodeUnavailableError` with the
-   * track's `facts`), `unreadable_media` when this browser or an extension provider cannot read it
-   * (the reason is the message and `cause`), `too_large` for Lottie, dotLottie or SVG past the
-   * engine's parse limits (`MAX_LOTTIE_DOCUMENT_BYTES`, `MAX_PROVIDER_DOCUMENT_BYTES`,
-   * `MAX_SVG_DOCUMENT_BYTES`),
-   * `provider_stalled` past `EXTENSIONS_CALL_TIMEOUT_MS`, and when `signal` aborts.
+   * Stage one file for import (at most 4 concurrent per import).
+   * - Rejects with `EditorError`: `unsupported_media` (with `DecodeUnavailableError` `cause`),
+   *   `unreadable_media`, `too_large` (exceeding Lottie/provider/SVG byte limits),
+   *   `provider_stalled` (past `EXTENSIONS_CALL_TIMEOUT_MS`), or abort when `signal` fires.
    */
   stage(
     file: File | RangeFile,
@@ -259,14 +254,11 @@ export interface BrowserBridgeOptions {
    */
   readonly previewShutterSamples?: number | null;
   /**
-   * Who converts decoded SDR video frames to the engine's pixels, in preview and export (an export
-   * may override it with `BrowserExportOptions.videoConversion`). `engine` (the default) copies the
-   * planes out and converts them with the engine's shader, as a native export does. `browser`
-   * saves that copy (1 to 4 ms per frame per video layer) but ignores the stream's chroma siting,
-   * so sharp chroma edges can differ from a native export (Chrome places H.264 and HEVC chroma half
-   * a sample off). HDR frames and sources whose color the project declares always use the engine.
-   * Another value is refused when the bridge is made, with an `EditorError`
-   * `invalid_video_conversion`.
+   * SDR video pixel conversion path for preview and export (defaults to `engine`; HDR and
+   * declared-color sources always use `engine`).
+   * - `engine`: copies planes and converts via engine shader (matches native export).
+   * - `browser`: skips the copy (faster) but ignores stream chroma siting.
+   * - Invalid values throw `EditorError` `invalid_video_conversion`.
    */
   readonly videoConversion?: "engine" | "browser";
   /**
@@ -590,20 +582,12 @@ export interface BrowserBridge {
   /** The engine's built-in effects and transitions; `null` until a preview is bound. */
   readonly catalog: BuiltinEffectCatalog | null;
   /**
-   * Adds runtime effects and transitions beyond the built-in catalog, addressable by `id@version`.
-   * They belong to the bridge, not the document, so they outlast loading another project. Each
-   * renderer the bridge makes registers them, including a preview remade after GPU loss.
-   *
-   * With a preview bound, the definitions compile on its device all or none, and the call rejects
-   * with `invalid_effect` naming the first one the engine refuses. Without one they are kept
-   * unchecked; `bindPreview` compiles them and drops any refused one, reporting it to `onError` as
-   * `invalid_effect`. An export attempt in which the engine refuses one fails with
-   * `invalid_effect`.
-   *
-   * Registering the same definition under an `id@version` again is skipped; a different one is
-   * refused with `effect_conflict` (change the version instead). Also rejects with `invalid_effect`
-   * for a definition without a string `id` and an integer `version`, and with `disposed` after the
-   * bridge is disposed.
+   * Register bridge-scoped runtime effects and transitions (`id@version`), persisting across
+   * project loads and GPU recovery.
+   * - With a preview bound, compiles all-or-none; without one, compiles on `bindPreview` (reporting
+   *   refusals via `onError` as `invalid_effect`).
+   * - Re-registering an identical definition is a no-op; a conflicting definition rejects with
+   *   `effect_conflict`. Also rejects with `invalid_effect` or `disposed`.
    */
   registerEffects(definitions: readonly EffectDefinition[]): Promise<void>;
   /**
@@ -645,15 +629,11 @@ export interface BrowserBridge {
     dispose(): Promise<void>;
   }>;
   /**
-   * Stages `files` and adds them to the document in one undoable transaction. With `relinkId`,
-   * the single file replaces that asset's media, keeping its ID and clips. A
-   * {@link MediaReference} is read by range from its URL rather than held, and a reference whose
-   * URL does not answer range requests is refused (`unreadable_media`).
-   *
-   * Rejects when staging fails, when `signal` aborts, when the session loads another project
-   * meanwhile (`stale_import`), for an unknown relink target (`missing_asset`), and for a relink
-   * that is not one file of the same kind and recorded media (`relink_conflict`). Nothing is added
-   * when any file fails.
+   * Stage `files` and add them to the document in one undoable transaction (all-or-none).
+   * - `relinkId`: replaces that single asset's media while keeping its ID and clips.
+   * - {@link MediaReference} URLs must support range requests (`unreadable_media` otherwise).
+   * - Rejects on staging failure, `signal` abort, `stale_import`, `missing_asset`, or
+   *   `relink_conflict`.
    */
   importFiles(
     files: readonly (File | MediaReference)[],
@@ -695,14 +675,11 @@ export interface BrowserBridge {
    */
   seek(tick: number): Promise<boolean>;
   /**
-   * Plays from the playhead at `rate` (negative plays backwards) under a playback `policy`
-   * (default `drop_video_keep_audio`), stopping at the end of the export range (else of the
-   * content), or looping with `loop`. Sound plays only at rate 1 under a policy that allows it;
-   * when it fails to start or cannot start within 3 s the picture plays silently and `onError`
-   * hears why (`audio_unavailable`). A source whose stream this browser cannot decode, or which
-   * the file it reads (a proxy, say) does not have, plays silent and is reported once; so is a
-   * source whose sound does not arrive for a few mixes in a row, until playback starts again.
-   * Rejects a zero or non-finite rate (`invalid_rate`) and an unknown policy (`invalid_policy`).
+   * Start playback from the playhead at `rate` (negative reverses) under `policy` (default
+   * `drop_video_keep_audio`), stopping at export/content end or looping with `loop`.
+   * - Audio plays only at `rate === 1` when allowed; audio startup failures (>3 s) or undecodable
+   *   streams fall back to silence and report `audio_unavailable` via `onError`.
+   * - Rejects with `invalid_rate` (zero/non-finite) or `invalid_policy`.
    */
   play(
     rate?: number,
@@ -711,14 +688,10 @@ export interface BrowserBridge {
   /** Stops playback and audio; the playhead stays where it was. */
   pause(): void;
   /**
-   * Reads a subtitle file (`.srt`, or `.vtt` for WebVTT) into a captions asset in the bin, and
-   * `skipped` counts blocks that were not cues. Nothing reaches the timeline until
-   * `captionTrackCommands` inserts the asset.
-   *
-   * Rejects with an `EditorError` `invalid_captions` for a file larger than
-   * `MAX_CAPTION_FILE_BYTES` (not read), a WebVTT file without its header, more than
-   * `MAX_CAPTION_FILE_CUES` cues, or cues that need more caption tracks than a project holds, and
-   * with `invalid_text` for a file that is neither UTF-8 nor UTF-16 with a byte order mark.
+   * Import an `.srt` or WebVTT `.vtt` subtitle file into a captions bin asset (`skipped` counts
+   * non-cue blocks; use `captionTrackCommands` to place on the timeline).
+   * - Rejects with `EditorError` `invalid_captions` (over `MAX_CAPTION_FILE_BYTES`, missing WebVTT
+   *   header, over `MAX_CAPTION_FILE_CUES`, or too many tracks) or `invalid_text` (not UTF-8/UTF-16 BOM).
    */
   importCaptions(file: File): Promise<{ assetId: string; skipped: number }>;
   /**
@@ -762,14 +735,10 @@ export interface BrowserBridge {
     options?: Pick<BrowserExportOptions, "media">,
   ): Promise<import("../native-client/index.js").NativeAsset[]>;
   /**
-   * Runs an engine edit operation (`remove_ranges`, `split_at`, `bake`) on the committed document
-   * with this runtime's engine and commits it as one undo step (`EditorSession.applyEdit`), with
-   * `then` in the same step. Waits for the engine to load, so it can be called right away.
-   *
-   * Rejects with the engine's refusal (an `Alpha2Error` whose `details.refusal` names it), with
-   * `stale_edit` when the document changed while the engine loaded, with what
-   * `EditorSession.applyEdit` refuses, when `signal` aborts before the edit runs, and after the
-   * bridge is disposed (`disposed`).
+   * Run an engine edit (`remove_ranges`, `split_at`, `bake`) and commit it with `then` as one undo
+   * step (`EditorSession.applyEdit`), waiting for engine load if needed.
+   * - Rejects with engine `Alpha2Error` (`details.refusal`), `stale_edit`, `EditorSession.applyEdit`
+   *   refusals, abort on `signal`, or `disposed`.
    */
   applyEdit(
     request: import("alpha2/apply-edit").EditRequest,
@@ -789,29 +758,16 @@ export interface BrowserBridge {
    */
   extractCapabilities(): import("alpha2/plugins").PluginCapabilities;
   /**
-   * Runs an extractor over a source's original media or the timeline on this page (`runExtractor`
-   * from `alpha2/extract`), with an app's `extractor` or a `plugin`: one the app loaded with
-   * `loadPlugin` from `alpha2/plugins`, which many runs share (its module compiles once), or a
-   * manifest and its SHA-256 for the bridge to load for this run, with `fetch` when the app fetches
-   * the plugin's files itself (a cache, a proxy). `onProgress` reports the plugin's files as they
-   * arrive (`phase: "load"`), then the extraction. Resolves with the result and the read taken when
-   * the run started; commit them with `EditorSession.applyExtraction(result, { read })`.
-   *
-   * Timeline frames are drawn as the CPU renderer draws them at export quality, as every surface
-   * reads them. The timeline's sound is what an export mixes, on an engine of its own: the master
-   * output after the limiter, or the track or bus `run.input.node` names, read at
-   * `run.input.tap`, without an export's loudness normalization.
-   *
-   * Rejects without exactly one of `plugin` and `extractor` (`invalid_command`), without the
-   * source's original in this session or, for a timeline input, a file the timeline shows or
-   * plays (`missing_asset`), for a timeline that draws runtime effects or HDR video this browser
-   * cannot read, or plays sound it cannot decode when the extractor reads sound
-   * (`unsupported_media`), with the plugin loader's and the extractor's errors (`PLUGIN_*`,
-   * `INVALID_INPUT`, `INVALID_EMIT`, `EXTRACTOR_FAILED`, `DECODE_UNAVAILABLE`,
-   * `PLANAR_DECODE_UNAVAILABLE`, `FRAME_UNREADABLE`), with `cancelled` when `signal` aborts or the
-   * bridge is disposed, and after disposal (`disposed`). A decode refusal (`DECODE_UNAVAILABLE`,
-   * `PLANAR_DECODE_UNAVAILABLE`) carries `facts` (`TrackDecodeFacts` of `alpha2`), on the page and
-   * from the worker alike.
+   * Run a client `extractor` or wasm `plugin` (preloaded via `loadPlugin` or `{ manifest, sha256 }`)
+   * over a source's original media or the timeline; commit `{ result, read }` with
+   * `EditorSession.applyExtraction`.
+   * - Timeline video renders via the CPU renderer at export quality; audio is mixed without
+   *   loudness normalization (master post-limiter or `run.input.node`/`tap`).
+   * - `onProgress` reports plugin loading (`phase: "load"`) and extraction progress.
+   * - Rejects with `invalid_command` (must pass exactly one of `plugin`/`extractor`),
+   *   `missing_asset`, `unsupported_media`, `PLUGIN_*`, `INVALID_INPUT`, `INVALID_EMIT`,
+   *   `EXTRACTOR_FAILED`, `DECODE_UNAVAILABLE` / `PLANAR_DECODE_UNAVAILABLE` (with `facts`),
+   *   `FRAME_UNREADABLE`, `cancelled`, or `disposed`.
    */
   extract(
     run: import("alpha2/extractor").ExtractRun,
@@ -853,15 +809,10 @@ export interface BrowserBridge {
     document?: import("../core/document.js").EditorDocument,
   ): Promise<ConformReport>;
   /**
-   * Makes and keeps a proxy of a source whose original this session holds. Proxies are made one at
-   * a time and never during an export: this waits for a running export or another proxy, and an
-   * export that starts restarts the conversion from 0 once it ends. Rejects for a source without a
-   * single video file (`unsupported_media`, including HDR video), without its original in this
-   * session (`missing_asset`), with a proxy already being made (`proxy_busy`), when the conversion
-   * makes no progress for 30 s (`proxy_stalled`; preview keeps reading the original), when
-   * `signal` aborts, or when the bridge is disposed (`disposed`). Opening another project does not
-   * stop it: the proxy is kept in origin storage and used only while a document this session can
-   * show has that media.
+   * Generate and store a proxy in origin storage for a single-file SDR video source (serialized
+   * behind active exports/proxies; restarts if preempted by an export; survives project switches).
+   * - Rejects with `unsupported_media`, `missing_asset`, `proxy_busy`, `proxy_stalled` (30 s
+   *   without progress), `signal` abort, or `disposed`.
    */
   generateProxy(id: string, options?: { signal?: AbortSignal }): Promise<void>;
   /** Whether a source has a kept proxy, the progress of one being made, and what preview reads. */
@@ -912,16 +863,10 @@ export interface BrowserBridge {
   /** What {@link BrowserBridge.setPreviewMedia} last set. */
   readonly previewMedia: "original" | "proxies";
   /**
-   * Adds or replaces a source whose provider reads no file, such as `{ format: "latex", ... }`,
-   * in one undoable `asset.put`. With an existing `id` its clips keep showing it with the new
-   * settings. The source is opened first, so its bin thumbnail and size are known. `then` runs in
-   * the same undo step after the `asset.put`, such as the commands that place a clip of it; as a
-   * function it is called with the source's ID and the size it opened at (`null` without one).
-   *
-   * Rejects with `EditorError` `unsupported_media` for a provider that reads a file (use
-   * {@link BrowserBridge.importFiles}), `unreadable_media` when the source does not open,
-   * `stale_import` when the session loads another project meanwhile, and with the refusal of a
-   * `then` command (nothing is committed).
+   * Open and add/replace a file-less provider source (e.g. `{ format: "latex", ... }`) plus
+   * optional `then` commands in one undoable `asset.put`.
+   * - Rejects with `EditorError` `unsupported_media` (file-backed provider; use
+   *   {@link BrowserBridge.importFiles}), `unreadable_media`, `stale_import`, or a `then` refusal.
    */
   putProviderSource(
     source: {
@@ -955,20 +900,12 @@ export interface BrowserBridge {
     primaries: import("alpha2").LinearPrimaries | null,
   ): void;
   /**
-   * Exports the document as it is now; later edits do not affect the job. The engine's asset
-   * decisions must be loaded: call {@link BrowserBridge.conform} first, or pass `assetDecisions`.
-   *
-   * Throws synchronously when the bridge is disposed (`disposed`), another export runs
-   * (`export_busy`), `frameRate` is not one the engine reads (`invalid_frame_rate`), `videoDecode`
-   * is not `auto` or `software` (`invalid_video_decode`), `videoConversion` is not `engine` or
-   * `browser` (`invalid_video_conversion`), the asset decisions are not loaded (`conform_pending`),
-   * the media is not ready (`ConformError`), the document does not compile, it shows an HDR
-   * source this browser previews only degraded (`unsupported_media`, its `cause` a
-   * `PlanarDecodeUnavailableError` naming the sources), `undecodableAudio` is not `refuse` or
-   * `silence` (`invalid_undecodable_audio`), or it would write audio this browser cannot decode
-   * (`unsupported_media`, its `cause` a `DecodeUnavailableError` and `details.sources` each
-   * source's `id`, `name` and import-time `facts`). `conform` for an export purpose decodes a trial
-   * of such audio again first. Later failures arrive through the job's `result`.
+   * Start an export snapshot of the current document (requires loaded asset decisions via
+   * {@link BrowserBridge.conform} or `assetDecisions`); asynchronous failures arrive on `job.result`.
+   * - Throws synchronously on: `disposed`, `export_busy`, `invalid_frame_rate`,
+   *   `invalid_video_decode`, `invalid_video_conversion`, `invalid_undecodable_audio`,
+   *   `conform_pending`, `ConformError`, compile errors, or `unsupported_media` (degraded HDR or
+   *   undecodable audio with `DecodeUnavailableError` / `PlanarDecodeUnavailableError` `cause`).
    */
   startExport(options?: BrowserExportOptions): ExportJob;
   /**

@@ -1,14 +1,4 @@
-//! Destroying what the renderer's pools let go of.
-//!
-//! Browser `WebGPU` frees a dropped texture or buffer only at garbage collection, which is blind
-//! to GPU memory, so every resource a pool releases is destroyed explicitly (also freeing it
-//! sooner on `wgpu-core`).
-//!
-//! A pool can release a texture an unsubmitted encoder still uses (a graph returns
-//! intermediates once read), and destroying it would invalidate that submission. So every
-//! renderer encoder holds an [`EncodeScope`] until submission, and the last scope to close
-//! destroys what waited. Destroying resources used by already submitted work is valid; the work
-//! completes first.
+//! Deferred explicit destruction of pooled GPU resources once active encoders submit.
 
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};

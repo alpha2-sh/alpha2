@@ -1,22 +1,8 @@
-"""Videos described by intent, compiled into plain project documents.
+"""High-level compose specs compiled into project documents.
 
-A :class:`Video` holds a compose spec (:class:`alpha2.compose_types.VideoSpec`): a body, overlays
-and audio, built from plain ``dict`` nodes. :meth:`Video.compile` describes the named files with
-the host's ``conform`` (no GPU) and compiles a :class:`Compiled` project::
-
-    import alpha2
-    from alpha2 import compose as c
-
-    video = c.Video(
-        canvas="shorts",
-        body=c.Media("talk.mp4"),
-        overlays=[c.Captions("talk.srt", style="bar-bottom"), c.Logo("logo.png", size=180)],
-        loudness=-14,
-    )
-    alpha2.export(video.compile(fonts=["DejaVuSans-Bold.ttf"]), "out.mp4")
-
-Times are seconds and lengths are canvas pixels. The compiled project is an ordinary document that
-may be edited before export.
+:class:`Video` holds a :class:`alpha2.compose_types.VideoSpec` (body, overlays, audio).
+:meth:`Video.compile` probes named files via host ``conform`` and returns a :class:`Compiled`
+project. Times are in seconds and lengths are in canvas pixels.
 """
 
 from __future__ import annotations
@@ -441,22 +427,19 @@ def Media(
     at: float | None = None,
     duration: float | None = None,
 ) -> Node:
-    """A video or still file. ``fit`` is ``contain`` (default), ``cover``, ``fill`` or ``none``;
-    ``zoom`` is a multiple or its change (:func:`Ramp`, :func:`Keys`); ``label`` names its cell
-    in a comparison grid. ``when_short`` (``freeze``, ``loop``, ``stretch``, ``blank``,
-    ``error``) and ``when_long`` (``trim``, ``stretch``, ``error``) say what a video does when its
-    node outlasts it or it outlasts its node. At a ``speed`` other than 1 its sound keeps its pitch
-    unless ``preserve_pitch`` is false; ``pitch_cents`` (-2400 to 2400) shifts the pitch of its
-    sound without changing its length, which suits speech and intervals of a few semitones. A
-    video that loops (``loop``, ``when_short="loop"`` or a ``longest_loop`` grid) takes only speed
-    1 and no pitch shift. ``speed_points`` (``{"at": seconds, "speed": speed}``, from the node's
-    start) change a video's speed over time: linear between points, 0 holds the frame, and the
-    video lasts until they have played it. ``reverse`` plays a video backward, at its ``speed``
-    or stretched to fit. Neither goes with a loop or with the other, and ``speed_points`` go
-    with no ``speed`` other than 1 and no ``stretch``. ``motion_blur`` draws its movement
-    (``enter``, ``exit``, ``zoom``) averaged over the video's ``shutter``.
-    ``frame_interpolation`` says what a video shows at a time between two of its frames:
-    ``hold`` (default) keeps the earlier one, ``mix`` blends the two."""
+    """Video or still media node.
+
+    - ``fit``: ``contain`` (default), ``cover``, ``fill``, or ``none``; ``zoom`` takes a scale or
+      :func:`Ramp`/:func:`Keys`; ``label`` names a comparison grid cell.
+    - ``when_short`` (``freeze``, ``loop``, ``stretch``, ``blank``, ``error``) and ``when_long``
+      (``trim``, ``stretch``, ``error``) control duration mismatch.
+    - ``speed``, ``preserve_pitch``, ``pitch_cents`` (-2400..2400), ``speed_points`` (``{"at",
+      "speed"}``), and ``reverse`` control timing/pitch. Loops require ``speed=1`` and no pitch
+      shift, ``reverse``, or ``speed_points``; ``speed_points`` cannot combine with ``reverse``,
+      non-1 ``speed``, or ``stretch``.
+    - ``motion_blur`` averages movement over ``shutter``; ``frame_interpolation`` is ``hold``
+      (default) or ``mix``.
+    """
     return _node(
         "media",
         **_rename_loop(
@@ -655,6 +638,7 @@ def Captions(
 def Layout(
     root: Mapping[str, Any],
     *,
+    inputs: Mapping[str, Node] | None = None,
     align: Align | None = None,
     inset: float | abc.Sequence[float] | None = None,
     enter: Mapping[str, Any] | None = None,
@@ -664,10 +648,11 @@ def Layout(
     duration: float | None = None,
 ) -> Node:
     """A layout generator's root box, as the project writes it
-    (:class:`alpha2.types.LayoutNode`)."""
+    (:class:`alpha2.types.LayoutNode`). ``inputs`` names the nodes its ``image`` boxes show."""
     return _node(
         "layout",
         root=root,
+        inputs=dict(inputs) if inputs else None,
         align=align,
         inset=inset,
         enter=enter,
@@ -1156,10 +1141,14 @@ def Reveal(
     stagger: float | None = None,
     duration: float | None = None,
     distance: float | None = None,
+    easing: str | Mapping[str, Any] | None = None,
+    order: str | None = None,
+    seed: int | None = None,
 ) -> dict[str, Any]:
-    """A :func:`Text` ``reveal`` by ``word`` or ``line``: each unit fades in (``kind="rise"``
-    also moves it up ``distance`` pixels) over ``duration`` seconds, ``stagger`` seconds after the
-    one before."""
+    """A :func:`Text` ``reveal`` by ``character``, ``word`` or ``line``: each unit fades in
+    (``kind="rise"`` also moves it up ``distance`` pixels) over ``duration`` seconds along
+    ``easing``, ``stagger`` seconds after the one before. ``order`` is ``forward``, ``reverse``,
+    ``from_center``, ``from_edges`` or ``random`` (drawn from ``seed``)."""
     return cast(
         "dict[str, Any]",
         _plain(
@@ -1169,6 +1158,9 @@ def Reveal(
                 "stagger": stagger,
                 "duration": duration,
                 "distance": distance,
+                "easing": easing,
+                "order": order,
+                "seed": seed,
             }
         ),
     )
@@ -1414,18 +1406,14 @@ def diagnose(
     theme: str | Mapping[str, Any] | None = None,
     data: Mapping[str, Any] | None = None,
 ) -> Report:
-    """Every problem in a spec or a template: syntax, shape, and what parsing, binding and
-    compiling refuse, each with a code, a path and, where it can be known, help and fixes.
+    """Diagnose syntax, schema, binding, and compile errors in a spec or template.
 
-    ``document`` is a mapping, a :class:`Video` or the document's JSON text; text that is not
-    quite JSON is read as far as it can be and reported. ``kind`` defaults to ``template`` for a
-    document with a ``template`` header, else ``spec``. A spec is compiled with ``facts`` (see
-    :func:`gather_facts`; without them only a spec that names no files is compiled), ``fonts``,
-    ``templates`` and ``theme``; a template is linted and bound to ``data`` (sample data when
-    absent). The other options are :func:`alpha2.diagnose_project`'s.
-
-    Raises ``ValueError`` for an option the kind does not take, and
-    :class:`~alpha2.Alpha2ComposeError` for options the engine refuses.
+    - ``document``: mapping, :class:`Video`, or JSON string.
+    - ``kind``: ``template`` if a ``template`` header is present, else ``spec``.
+    - Spec options: ``facts`` (:func:`gather_facts`), ``fonts``, ``templates``, ``theme``.
+    - Template options: ``data`` (defaults to sample data), ``templates``.
+    - Raises ``ValueError`` for mismatched kind options and :class:`~alpha2.Alpha2ComposeError`
+      on engine errors.
     """
     source = document_text(document.spec if isinstance(document, Video) else _plain(document))
     if kind is None:
@@ -1463,17 +1451,14 @@ def compile(  # noqa: A001 - the module's verb, as `re.compile`
     client: _client.HostClient | None = None,
     templates: abc.Sequence[Mapping[str, Any]] = (),
 ) -> Compiled:
-    """Compiles ``spec`` into a project.
+    """Compile ``spec`` into a :class:`Compiled` project.
 
-    ``facts`` describes files the spec names (``{"media": {path: {width, height, frame_rate,
-    duration_ticks, has_audio}}, "texts": {path: text}}``); missing ones are gathered with
-    :func:`gather_facts`, which needs a host. ``fonts`` measure text that must fit and pass to the
-    export via :attr:`Compiled.fonts`.
-
-    The spec may name templates (``owner/name`` node types) from ``templates`` and
-    :data:`TEMPLATES`; bind a template's data with :func:`bind` first.
-
-    Raises :class:`~alpha2.Alpha2ComposeError` naming where in the spec it does not compile.
+    - ``facts``: pre-gathered media/text facts; missing entries are fetched via
+      :func:`gather_facts`.
+    - ``fonts``: font paths used for layout measurement and forwarded via :attr:`Compiled.fonts`.
+    - ``templates``: extra ``owner/name`` templates alongside :data:`TEMPLATES` (bind first with
+      :func:`bind`).
+    - Raises :class:`~alpha2.Alpha2ComposeError` if compilation fails.
     """
     if templates:
         spec = bind(json.loads(_spec_json(spec)), templates=templates)
@@ -1495,15 +1480,14 @@ def compile(  # noqa: A001 - the module's verb, as `re.compile`
 
 
 class Video:
-    """A compose spec: a ``body``, the ``overlays`` drawn over it, and the ``audio`` under it.
+    """Compose spec holding ``body``, ``overlays``, and ``audio`` (plain dict in :attr:`spec`).
 
-    ``canvas`` is a preset (``youtube-1080p``, the default; ``youtube-4k``, ``youtube-720p``,
-    ``shorts``, ``square``, ``portrait``) or ``{"preset", "width", "height", "frame_rate",
-    "background"}``; ``theme`` a built-in name (:data:`THEMES`) or a theme dict. ``loudness`` is
-    LUFS (under -1 dBTP) or ``{"target_lufs", "true_peak_ceiling_dbtp"}``. ``shutter`` is the
-    part of each frame nodes marked ``motion_blur`` are averaged over, ``{"angle_degrees",
-    "phase_degrees", "samples"}`` (default 180 degrees centred on the frame time, 16 samples).
-    :attr:`spec` is the plain spec.
+    - ``canvas``: preset (``youtube-1080p`` default, ``youtube-4k``, ``youtube-720p``, ``shorts``,
+      ``square``, ``portrait``) or ``{"preset", "width", "height", "frame_rate", "background"}``.
+    - ``theme``: built-in name (:data:`THEMES`) or theme dict.
+    - ``loudness``: target LUFS (at -1 dBTP) or ``{"target_lufs", "true_peak_ceiling_dbtp"}``.
+    - ``shutter``: ``{"angle_degrees", "phase_degrees", "samples"}`` for ``motion_blur`` nodes
+      (default 180 degrees centered, 16 samples).
     """
 
     def __init__(

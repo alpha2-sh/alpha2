@@ -12,8 +12,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use alpha2_container::{Packet, TrackInfo, VideoCodec};
-use alpha2_host_core::parameter_sets::{ParameterSetCodec, sequence_facts, vp9_format};
-use alpha2_host_core::video_stream::{
+use alpha2_host_media::parameter_sets::{ParameterSetCodec, sequence_facts, vp9_format};
+use alpha2_host_media::video_stream::{
     BackendError, BackendFrame, BackendImage, BackendKind, Poll, Submit, VideoBackends,
     VideoDecodeBackend,
 };
@@ -1216,7 +1216,7 @@ impl VideoBackends for AndroidVideo {
 
 #[cfg(test)]
 mod tests {
-    use alpha2_host_core::video_stream::BackendError;
+    use alpha2_host_media::video_stream::BackendError;
     use alpha2_media::YuvFormat;
 
     use alpha2_container::{TrackKind, VideoCodec};

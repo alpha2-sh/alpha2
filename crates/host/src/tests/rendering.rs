@@ -390,7 +390,7 @@ fn text_exports_with_the_requested_fonts() {
         let mut host = create_host(VideoDecodePolicy::Software).expect("host");
         let error = export(&mut host, project, &format!("{name}-no-fonts.mp4"))
             .expect_err("text needs fonts");
-        assert!(error.contains("no fonts"), "{name}: {error}");
+        assert!(error.message.contains("no fonts"), "{name}: {error}");
 
         host.set_fonts(&[corpus("../fonts/Alpha2Fixture.ttf")])
             .expect("the fixture font");
@@ -414,6 +414,7 @@ fn text_exports_with_the_requested_fonts() {
 
 #[test]
 fn a_font_collection_registers_every_face() {
+    let _gpu = gpu_test_lock();
     let mut host = create_host(VideoDecodePolicy::Software).expect("host");
     let files = host
         .set_fonts(&[
@@ -495,8 +496,8 @@ fn hdr_sources_decode_and_tone_map_or_are_refused_in_words() {
         )
         .err()
         .unwrap_or_else(|| panic!("{name}: refused"));
-        assert!(refused.contains("refuses HDR"), "{refused}");
-        assert_eq!(HostError::classify(refused).code, "INVALID_INPUT", "{name}");
+        assert!(refused.message.contains("refuses HDR"), "{refused}");
+        assert_eq!(HostError::from(refused).code, "INVALID_INPUT", "{name}");
         let upload = crate::frames::upload_frame(&renderer, size, tone, &frame)
             .unwrap_or_else(|error| panic!("{name}: {error}"));
         assert!(renderer.submit_pending_source(upload.texture.pending.as_ref().expect("pending")));
@@ -1075,7 +1076,7 @@ fn export_generated(
         "videoQuality": "very-high",
         "output": output
     });
-    let mut host = crate::create_host_with(VideoDecodePolicy::Software, renderer)?;
+    let mut host = create_host_with(VideoDecodePolicy::Software, renderer)?;
     host.handle(
         parse_request(&request.to_string()).expect("request"),
         &mut |_| Ok(()),
@@ -1187,8 +1188,7 @@ fn a_ten_bit_rgb_source_exports_its_colour_on_both_renderers() {
             "videoQuality": "very-high",
             "output": output
         });
-        let mut host =
-            crate::create_host_with(VideoDecodePolicy::Software, renderer).expect("host");
+        let mut host = create_host_with(VideoDecodePolicy::Software, renderer).expect("host");
         host.handle(
             parse_request(&request.to_string()).expect("request"),
             &mut |_| Ok(()),

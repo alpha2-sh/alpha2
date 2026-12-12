@@ -321,10 +321,14 @@ fn text_animator_reveal_golden() {
 
 /// A layout generator whose one text node has `animators`.
 fn animated_layout(animators: &str) -> crate::EngineProject {
+    layout_text(r#""Layout""#, animators)
+}
+
+fn layout_text(text: &str, animators: &str) -> crate::EngineProject {
     let source = format!(
         r##"{{ "id": "title", "kind": "generated", "generator": {{ "type": "layout", "root": {{
             "justify_content": "center", "align_items": "center", "fill": "#ffffff",
-            "children": [ {{ "text": {{ "mode": "constant", "value": "Layout" }},
+            "children": [ {{ "text": {{ "mode": "constant", "value": {text} }},
                              "font_size": {{ "mode": "constant", "value": 0.2 }},
                              "text_animators": {animators} }} ] }} }} }},"##
     );
@@ -371,6 +375,98 @@ fn a_layout_text_node_animates_its_characters() {
         60_000,
     );
     assert_eq!(unselected, still);
+}
+
+#[test]
+fn a_layout_text_node_takes_nth_wave_and_wiggly_selectors() {
+    let _lock = gpu_test_lock();
+    let renderer = builtin_renderer();
+    let frame = |animators: &str, ticks| {
+        gpu_frame(
+            &renderer,
+            &mut fixture_texts(),
+            &animated_layout(animators),
+            ticks,
+        )
+    };
+    let still = frame("[]", 60_000);
+    let every_other = frame(
+        r#"[ { "selector": { "type": "nth", "step": 2 },
+               "properties": { "opacity": { "mode": "constant", "value": 0 } } } ]"#,
+        60_000,
+    );
+    assert_ne!(every_other, still);
+    let wave = frame(
+        r#"[ { "selector": { "type": "wave", "wavelength": 3 },
+               "properties": { "offset": { "mode": "constant", "value": { "x": 0, "y": 0.3 } } } } ]"#,
+        60_000,
+    );
+    assert_ne!(wave, still);
+    let wiggly = r#"[ { "selector": { "type": "wiggly", "wiggles_per_second": 3, "seed": 5 },
+        "properties": { "offset": { "mode": "constant", "value": { "x": 0, "y": 0.4 } } } } ]"#;
+    let early = frame(wiggly, 30_000);
+    assert_ne!(early, still);
+    assert_ne!(early, frame(wiggly, 150_000));
+    assert_eq!(early, frame(wiggly, 30_000));
+}
+
+#[test]
+fn a_layout_text_run_fill_keyed_in_picture_time_changes_with_it() {
+    let _lock = gpu_test_lock();
+    let renderer = builtin_renderer();
+    let project = layout_text(
+        r##"[ { "text": "Re", "style": { "fill": { "mode": "keyframes", "keyframes": [
+                { "time": 0, "value": "#ff0000", "interpolation": { "type": "hold" } },
+                { "time": 120000, "value": "#0000ff", "interpolation": { "type": "hold" } } ] } } },
+              { "text": "d" } ]"##,
+        "[]",
+    );
+    let count = |pixels: &[u8], keep: fn(&[u8]) -> bool| {
+        pixels.chunks(4).filter(|pixel| keep(pixel)).count()
+    };
+    let red = |pixel: &[u8]| pixel[0] > 200 && pixel[1] < 60 && pixel[2] < 60;
+    let blue = |pixel: &[u8]| pixel[2] > 200 && pixel[0] < 60 && pixel[1] < 60;
+    let early = gpu_frame(&renderer, &mut fixture_texts(), &project, 30_000);
+    let late = gpu_frame(&renderer, &mut fixture_texts(), &project, 180_000);
+    assert!(count(&early, red) > 20 && count(&early, blue) == 0);
+    assert!(count(&late, blue) > 20 && count(&late, red) == 0);
+}
+
+#[test]
+fn a_layout_run_box_casts_no_shadow_and_a_run_background_color_still_does() {
+    let _lock = gpu_test_lock();
+    let renderer = builtin_renderer();
+    let shadowed = |run: &str| {
+        let source = format!(
+            r##"{{ "id": "title", "kind": "generated", "generator": {{ "type": "layout", "root": {{
+                "justify_content": "center", "align_items": "center", "fill": "#00000000",
+                "shadows": [ {{ "color": "#ff0000", "offset": {{ "x": 0, "y": 0.4 }} }} ],
+                "children": [ {{ "text": {{ "mode": "constant", "value": [
+                    {{ "text": "a" }}, {{ "text": "    ", "style": {run} }}, {{ "text": "b" }} ] }},
+                    "font_size": {{ "mode": "constant", "value": 0.2 }} }} ] }} }} }},"##
+        );
+        let project = text_project(
+            &source,
+            "",
+            r#", { "id": "titles", "name": "Titles", "kind": "video", "clips": [
+                { "id": "t", "source_id": "title", "timeline_range": { "start": 0, "end": 240000 },
+                  "source_range": { "start": 0, "end": 240000 } } ] }"#,
+        );
+        let pixels = gpu_frame(&renderer, &mut fixture_texts(), &project, 60_000);
+        let white = pixels
+            .chunks(4)
+            .filter(|pixel| pixel.iter().take(3).all(|channel| *channel > 200))
+            .count();
+        let red = pixels
+            .chunks(4)
+            .filter(|pixel| pixel[0] > 200 && pixel[1] < 60 && pixel[2] < 60)
+            .count();
+        (white, red)
+    };
+    let (white, red) = shadowed(r##"{ "background": { "color": "#ffffff" } }"##);
+    assert!(white > 20 && red == 0, "{white} {red}");
+    let (white, red) = shadowed(r##"{ "background_color": "#ffffff" }"##);
+    assert!(white > 20 && red > 20, "{white} {red}");
 }
 
 /// A caption track `id` with one project-long cue "Rise" at height `y` over `background`,

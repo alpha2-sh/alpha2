@@ -3,7 +3,7 @@
 
 use alpha2_native::{EncoderRefusal, NativeVideoCodec, OpenFailureKind};
 
-use crate::protocol::code_tag;
+use crate::error::HostPipelineError;
 
 /// The `videoEncoderFallbacks` entries for the encoders tried before the one that opened.
 pub fn fallbacks_json(rejected: &[alpha2_native::NativeVideoEncoderFallback]) -> serde_json::Value {
@@ -35,13 +35,13 @@ pub fn encoders_refused_error(
     refusals: &[EncoderRefusal],
     gpu_busy: Option<&EncoderRefusal>,
     gpu_minimum: Option<GpuEncoderMinimum>,
-) -> Option<String> {
+) -> Option<HostPipelineError> {
     if let Some(busy) = gpu_busy
         .into_iter()
         .chain(refusals)
         .find(|refusal| refusal.kind == OpenFailureKind::Busy)
     {
-        return Some(code_tag(
+        return Some(HostPipelineError::coded(
             "ENCODER_BUSY",
             format!(
                 "every hardware {} encoder here is busy ({}: {}); retry when another export \
@@ -95,7 +95,7 @@ pub fn encoders_refused_error(
     } else {
         "export at least that size or another codec".to_owned()
     };
-    Some(code_tag(
+    Some(HostPipelineError::coded(
         "INVALID_INPUT",
         format!(
             "{}x{} is below the smallest size every {} encoder here accepts ({list}); {remedy}",

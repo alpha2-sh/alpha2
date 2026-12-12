@@ -2089,6 +2089,71 @@
         {
           "additionalProperties": false,
           "properties": {
+            "effect": {
+              "const": "shadows-highlights"
+            },
+            "highlights": {
+              "anyOf": [
+                {
+                  "maximum": 1.0,
+                  "minimum": -1.0,
+                  "title": "Highlights",
+                  "type": "number"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_number"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_number"
+                }
+              ]
+            },
+            "shadows": {
+              "anyOf": [
+                {
+                  "maximum": 1.0,
+                  "minimum": -1.0,
+                  "title": "Shadows",
+                  "type": "number"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_number"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_number"
+                }
+              ]
+            },
+            "tonal_width": {
+              "anyOf": [
+                {
+                  "maximum": 1.0,
+                  "minimum": 0.05000000074505806,
+                  "title": "Tonal Width",
+                  "type": "number"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_number"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_number"
+                }
+              ]
+            },
+            "version": {
+              "const": 1,
+              "description": "The built-in's version."
+            }
+          },
+          "required": [
+            "effect"
+          ],
+          "title": "Shadows/Highlights",
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
             "distance_mode": {
               "anyOf": [
                 {
@@ -2960,6 +3025,41 @@
                 }
               ]
             },
+            "center": {
+              "anyOf": [
+                {
+                  "items": {
+                    "maximum": 1.5,
+                    "minimum": -0.5,
+                    "type": "number"
+                  },
+                  "maxItems": 2,
+                  "minItems": 2,
+                  "title": "Center",
+                  "type": "array"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_vec2"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_vec2"
+                }
+              ]
+            },
+            "color": {
+              "anyOf": [
+                {
+                  "$ref": "https://alpha2.sh/schema/project.v1.json#/$defs/Rgba",
+                  "title": "Color"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_color"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_color"
+                }
+              ]
+            },
             "effect": {
               "const": "vignette"
             },
@@ -2969,6 +3069,22 @@
                   "maximum": 1.5,
                   "minimum": 0.0,
                   "title": "Radius",
+                  "type": "number"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_number"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_number"
+                }
+              ]
+            },
+            "roundness": {
+              "anyOf": [
+                {
+                  "maximum": 1.0,
+                  "minimum": 0.0,
+                  "title": "Roundness",
                   "type": "number"
                 },
                 {
@@ -3009,6 +3125,20 @@
         {
           "additionalProperties": false,
           "properties": {
+            "color": {
+              "anyOf": [
+                {
+                  "$ref": "https://alpha2.sh/schema/project.v1.json#/$defs/Rgba",
+                  "title": "Color"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_color"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_color"
+                }
+              ]
+            },
             "effect": {
               "const": "glow"
             },
@@ -3018,6 +3148,22 @@
                   "maximum": 3.0,
                   "minimum": 0.0,
                   "title": "Intensity",
+                  "type": "number"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_number"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_number"
+                }
+              ]
+            },
+            "knee": {
+              "anyOf": [
+                {
+                  "maximum": 1.0,
+                  "minimum": 0.0,
+                  "title": "Knee",
                   "type": "number"
                 },
                 {
@@ -3090,8 +3236,40 @@
                 }
               ]
             },
+            "colored": {
+              "anyOf": [
+                {
+                  "maximum": 1.0,
+                  "minimum": 0.0,
+                  "title": "Colored",
+                  "type": "number"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_number"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_number"
+                }
+              ]
+            },
             "effect": {
               "const": "film-grain"
+            },
+            "response": {
+              "anyOf": [
+                {
+                  "maximum": 1.0,
+                  "minimum": 0.0,
+                  "title": "Response",
+                  "type": "number"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_number"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_number"
+                }
+              ]
             },
             "size": {
               "anyOf": [
@@ -3515,6 +3693,20 @@
             "effect": {
               "const": "halftone"
             },
+            "ink": {
+              "anyOf": [
+                {
+                  "$ref": "https://alpha2.sh/schema/project.v1.json#/$defs/Rgba",
+                  "title": "Ink"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_color"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_color"
+                }
+              ]
+            },
             "mode": {
               "anyOf": [
                 {
@@ -3529,6 +3721,20 @@
                 },
                 {
                   "$ref": "#/$defs/EffectKeys_choice"
+                }
+              ]
+            },
+            "paper": {
+              "anyOf": [
+                {
+                  "$ref": "https://alpha2.sh/schema/project.v1.json#/$defs/Rgba",
+                  "title": "Paper"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_color"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_color"
                 }
               ]
             },
@@ -4054,6 +4260,402 @@
         {
           "additionalProperties": false,
           "properties": {
+            "angle": {
+              "anyOf": [
+                {
+                  "maximum": 360.0,
+                  "minimum": -360.0,
+                  "title": "Angle",
+                  "type": "number"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_number"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_number"
+                }
+              ]
+            },
+            "arms": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "two",
+                    "four",
+                    "six",
+                    "eight"
+                  ],
+                  "title": "Arms"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_choice"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_choice"
+                }
+              ]
+            },
+            "color": {
+              "anyOf": [
+                {
+                  "$ref": "https://alpha2.sh/schema/project.v1.json#/$defs/Rgba",
+                  "title": "Color"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_color"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_color"
+                }
+              ]
+            },
+            "effect": {
+              "const": "glint"
+            },
+            "intensity": {
+              "anyOf": [
+                {
+                  "maximum": 10.0,
+                  "minimum": 0.0,
+                  "title": "Intensity",
+                  "type": "number"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_number"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_number"
+                }
+              ]
+            },
+            "knee": {
+              "anyOf": [
+                {
+                  "maximum": 1.0,
+                  "minimum": 0.0,
+                  "title": "Knee",
+                  "type": "number"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_number"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_number"
+                }
+              ]
+            },
+            "length": {
+              "anyOf": [
+                {
+                  "maximum": 0.5,
+                  "minimum": 0.0,
+                  "title": "Length",
+                  "type": "number"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_number"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_number"
+                }
+              ]
+            },
+            "threshold": {
+              "anyOf": [
+                {
+                  "maximum": 1.0,
+                  "minimum": 0.0,
+                  "title": "Threshold",
+                  "type": "number"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_number"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_number"
+                }
+              ]
+            },
+            "version": {
+              "const": 1,
+              "description": "The built-in's version."
+            }
+          },
+          "required": [
+            "effect"
+          ],
+          "title": "Glint",
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "center": {
+              "anyOf": [
+                {
+                  "items": {
+                    "maximum": 2.0,
+                    "minimum": -1.0,
+                    "type": "number"
+                  },
+                  "maxItems": 2,
+                  "minItems": 2,
+                  "title": "Center",
+                  "type": "array"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_vec2"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_vec2"
+                }
+              ]
+            },
+            "color": {
+              "anyOf": [
+                {
+                  "$ref": "https://alpha2.sh/schema/project.v1.json#/$defs/Rgba",
+                  "title": "Color"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_color"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_color"
+                }
+              ]
+            },
+            "effect": {
+              "const": "lens-flare"
+            },
+            "ghosts": {
+              "anyOf": [
+                {
+                  "maximum": 8.0,
+                  "minimum": 0.0,
+                  "title": "Ghosts",
+                  "type": "number"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_number"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_number"
+                }
+              ]
+            },
+            "intensity": {
+              "anyOf": [
+                {
+                  "maximum": 2.0,
+                  "minimum": 0.0,
+                  "title": "Intensity",
+                  "type": "number"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_number"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_number"
+                }
+              ]
+            },
+            "size": {
+              "anyOf": [
+                {
+                  "maximum": 1.0,
+                  "minimum": 0.009999999776482582,
+                  "title": "Size",
+                  "type": "number"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_number"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_number"
+                }
+              ]
+            },
+            "streak": {
+              "anyOf": [
+                {
+                  "maximum": 1.0,
+                  "minimum": 0.0,
+                  "title": "Streak",
+                  "type": "number"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_number"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_number"
+                }
+              ]
+            },
+            "version": {
+              "const": 1,
+              "description": "The built-in's version."
+            }
+          },
+          "required": [
+            "effect"
+          ],
+          "title": "Lens Flare",
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "angle": {
+              "anyOf": [
+                {
+                  "maximum": 360.0,
+                  "minimum": -360.0,
+                  "title": "Angle",
+                  "type": "number"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_number"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_number"
+                }
+              ]
+            },
+            "center": {
+              "anyOf": [
+                {
+                  "items": {
+                    "maximum": 2.0,
+                    "minimum": -1.0,
+                    "type": "number"
+                  },
+                  "maxItems": 2,
+                  "minItems": 2,
+                  "title": "Center",
+                  "type": "array"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_vec2"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_vec2"
+                }
+              ]
+            },
+            "color": {
+              "anyOf": [
+                {
+                  "$ref": "https://alpha2.sh/schema/project.v1.json#/$defs/Rgba",
+                  "title": "Color"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_color"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_color"
+                }
+              ]
+            },
+            "edge_intensity": {
+              "anyOf": [
+                {
+                  "maximum": 4.0,
+                  "minimum": 0.0,
+                  "title": "Edge Intensity",
+                  "type": "number"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_number"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_number"
+                }
+              ]
+            },
+            "edge_thickness": {
+              "anyOf": [
+                {
+                  "maximum": 0.05000000074505806,
+                  "minimum": 0.0,
+                  "title": "Edge Thickness",
+                  "type": "number"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_number"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_number"
+                }
+              ]
+            },
+            "effect": {
+              "const": "light-sweep"
+            },
+            "intensity": {
+              "anyOf": [
+                {
+                  "maximum": 2.0,
+                  "minimum": 0.0,
+                  "title": "Intensity",
+                  "type": "number"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_number"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_number"
+                }
+              ]
+            },
+            "shape": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "linear",
+                    "smooth",
+                    "sharp"
+                  ],
+                  "title": "Shape"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_choice"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_choice"
+                }
+              ]
+            },
+            "version": {
+              "const": 1,
+              "description": "The built-in's version."
+            },
+            "width": {
+              "anyOf": [
+                {
+                  "maximum": 2.0,
+                  "minimum": 0.0010000000474974513,
+                  "title": "Width",
+                  "type": "number"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_number"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_number"
+                }
+              ]
+            }
+          },
+          "required": [
+            "effect"
+          ],
+          "title": "Light Sweep",
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
             "blocks": {
               "anyOf": [
                 {
@@ -4494,6 +5096,26 @@
             "version": {
               "const": 1,
               "description": "The built-in's version."
+            },
+            "wave": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "sine",
+                    "square",
+                    "triangle",
+                    "sawtooth",
+                    "noise"
+                  ],
+                  "title": "Wave"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_choice"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_choice"
+                }
+              ]
             },
             "wavelength": {
               "anyOf": [
@@ -5458,6 +6080,136 @@
           "type": "object"
         },
         {
+          "additionalProperties": false,
+          "properties": {
+            "cells": {
+              "anyOf": [
+                {
+                  "maximum": 64.0,
+                  "minimum": 2.0,
+                  "title": "Cells",
+                  "type": "number"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_number"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_number"
+                }
+              ]
+            },
+            "displacement": {
+              "anyOf": [
+                {
+                  "maximum": 0.5,
+                  "minimum": 0.0,
+                  "title": "Displacement",
+                  "type": "number"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_number"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_number"
+                }
+              ]
+            },
+            "edge": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "transparent",
+                    "clamp",
+                    "repeat",
+                    "mirror"
+                  ],
+                  "title": "Edge"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_choice"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_choice"
+                }
+              ]
+            },
+            "edge_color": {
+              "anyOf": [
+                {
+                  "$ref": "https://alpha2.sh/schema/project.v1.json#/$defs/Rgba",
+                  "title": "Edge Color"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_color"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_color"
+                }
+              ]
+            },
+            "edge_width": {
+              "anyOf": [
+                {
+                  "maximum": 0.05000000074505806,
+                  "minimum": 0.0,
+                  "title": "Edge Width",
+                  "type": "number"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_number"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_number"
+                }
+              ]
+            },
+            "effect": {
+              "const": "fracture"
+            },
+            "seed": {
+              "anyOf": [
+                {
+                  "maximum": 1000.0,
+                  "minimum": 0.0,
+                  "title": "Seed",
+                  "type": "number"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_number"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_number"
+                }
+              ]
+            },
+            "shade": {
+              "anyOf": [
+                {
+                  "maximum": 1.0,
+                  "minimum": 0.0,
+                  "title": "Shade",
+                  "type": "number"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_number"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_number"
+                }
+              ]
+            },
+            "version": {
+              "const": 1,
+              "description": "The built-in's version."
+            }
+          },
+          "required": [
+            "effect"
+          ],
+          "title": "Fracture",
+          "type": "object"
+        },
+        {
           "additionalProperties": true,
           "description": "A host's effect by its full id, with its parameters by name.",
           "properties": {
@@ -6129,6 +6881,186 @@
           "type": "object"
         },
         {
+          "additionalProperties": false,
+          "properties": {
+            "center": {
+              "anyOf": [
+                {
+                  "items": {
+                    "maximum": 2.0,
+                    "minimum": -1.0,
+                    "type": "number"
+                  },
+                  "maxItems": 2,
+                  "minItems": 2,
+                  "title": "Center",
+                  "type": "array"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_vec2"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_vec2"
+                }
+              ]
+            },
+            "color": {
+              "anyOf": [
+                {
+                  "$ref": "https://alpha2.sh/schema/project.v1.json#/$defs/Rgba",
+                  "title": "Color"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_color"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_color"
+                }
+              ]
+            },
+            "count": {
+              "anyOf": [
+                {
+                  "maximum": 256.0,
+                  "minimum": 4.0,
+                  "title": "Count",
+                  "type": "number"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_number"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_number"
+                }
+              ]
+            },
+            "density": {
+              "anyOf": [
+                {
+                  "maximum": 1.0,
+                  "minimum": 0.0,
+                  "title": "Density",
+                  "type": "number"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_number"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_number"
+                }
+              ]
+            },
+            "effect": {
+              "const": "radial-lines"
+            },
+            "evolution": {
+              "anyOf": [
+                {
+                  "maximum": 360000.0,
+                  "minimum": -360000.0,
+                  "title": "Evolution",
+                  "type": "number"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_number"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_number"
+                }
+              ]
+            },
+            "inner_radius": {
+              "anyOf": [
+                {
+                  "maximum": 2.0,
+                  "minimum": 0.0,
+                  "title": "Inner Radius",
+                  "type": "number"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_number"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_number"
+                }
+              ]
+            },
+            "length_jitter": {
+              "anyOf": [
+                {
+                  "maximum": 1.0,
+                  "minimum": 0.0,
+                  "title": "Length Jitter",
+                  "type": "number"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_number"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_number"
+                }
+              ]
+            },
+            "rotation": {
+              "anyOf": [
+                {
+                  "maximum": 3600.0,
+                  "minimum": -3600.0,
+                  "title": "Rotation",
+                  "type": "number"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_number"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_number"
+                }
+              ]
+            },
+            "seed": {
+              "anyOf": [
+                {
+                  "maximum": 65535.0,
+                  "minimum": 0.0,
+                  "title": "Seed",
+                  "type": "number"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_number"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_number"
+                }
+              ]
+            },
+            "thickness": {
+              "anyOf": [
+                {
+                  "maximum": 1.0,
+                  "minimum": 0.0,
+                  "title": "Thickness",
+                  "type": "number"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_number"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_number"
+                }
+              ]
+            },
+            "version": {
+              "const": 1,
+              "description": "The built-in's version."
+            }
+          },
+          "required": [
+            "effect"
+          ],
+          "title": "Radial Lines",
+          "type": "object"
+        },
+        {
           "additionalProperties": true,
           "description": "A host's generator by its full id, with its parameters by name.",
           "properties": {
@@ -6166,7 +7098,7 @@
                   "type": "null"
                 }
               ],
-              "description": "Centre. Default `[0.5, 0.5]`."
+              "description": "Center. Default `[0.5, 0.5]`."
             },
             "corner_radius": {
               "anyOf": [
@@ -6224,7 +7156,7 @@
                   "type": "null"
                 }
               ],
-              "description": "Centre. Default `[0.5, 0.5]`."
+              "description": "Center. Default `[0.5, 0.5]`."
             },
             "rotation": {
               "anyOf": [
@@ -6271,7 +7203,7 @@
                   "type": "null"
                 }
               ],
-              "description": "Centre. Default `[0.5, 0.5]`."
+              "description": "Center. Default `[0.5, 0.5]`."
             },
             "points": {
               "description": "Corners, 3 or more.",
@@ -6289,7 +7221,7 @@
                   "type": "null"
                 }
               ],
-              "description": "Distance of the corners from the centre. Default 0.5."
+              "description": "Distance of the corners from the center. Default 0.5."
             },
             "rotation": {
               "anyOf": [
@@ -6337,7 +7269,7 @@
                   "type": "null"
                 }
               ],
-              "description": "Centre. Default `[0.5, 0.5]`."
+              "description": "Center. Default `[0.5, 0.5]`."
             },
             "inner_radius": {
               "anyOf": [
@@ -6348,7 +7280,7 @@
                   "type": "null"
                 }
               ],
-              "description": "Distance of the inner corners from the centre. Default 0.25."
+              "description": "Distance of the inner corners from the center. Default 0.25."
             },
             "outer_radius": {
               "anyOf": [
@@ -6359,7 +7291,7 @@
                   "type": "null"
                 }
               ],
-              "description": "Distance of the tips from the centre. Default 0.5."
+              "description": "Distance of the tips from the center. Default 0.5."
             },
             "points": {
               "description": "Tips, 3 or more.",
@@ -6424,7 +7356,7 @@
           ]
         },
         "center": {
-          "description": "A radial or conic gradient's centre. Default `[0.5, 0.5]`.",
+          "description": "A radial or conic gradient's center. Default `[0.5, 0.5]`.",
           "items": {
             "format": "float",
             "type": "number"
@@ -6814,7 +7746,7 @@
                   "type": "null"
                 }
               ],
-              "description": "Centre. Default `[0.5, 0.5]`."
+              "description": "Center. Default `[0.5, 0.5]`."
             },
             "corner_radius": {
               "anyOf": [
@@ -6871,7 +7803,7 @@
                   "type": "null"
                 }
               ],
-              "description": "Centre. Default `[0.5, 0.5]`."
+              "description": "Center. Default `[0.5, 0.5]`."
             },
             "rotation": {
               "anyOf": [
@@ -6917,7 +7849,7 @@
                   "type": "null"
                 }
               ],
-              "description": "Centre. Default `[0.5, 0.5]`."
+              "description": "Center. Default `[0.5, 0.5]`."
             },
             "points": {
               "description": "Corners, 3 or more.",
@@ -6935,7 +7867,7 @@
                   "type": "null"
                 }
               ],
-              "description": "Distance of the corners from the centre. Default 0.5."
+              "description": "Distance of the corners from the center. Default 0.5."
             },
             "rotation": {
               "anyOf": [
@@ -6982,7 +7914,7 @@
                   "type": "null"
                 }
               ],
-              "description": "Centre. Default `[0.5, 0.5]`."
+              "description": "Center. Default `[0.5, 0.5]`."
             },
             "inner_radius": {
               "anyOf": [
@@ -6993,7 +7925,7 @@
                   "type": "null"
                 }
               ],
-              "description": "Distance of the inner corners from the centre. Default 0.25."
+              "description": "Distance of the inner corners from the center. Default 0.25."
             },
             "outer_radius": {
               "anyOf": [
@@ -7004,7 +7936,7 @@
                   "type": "null"
                 }
               ],
-              "description": "Distance of the tips from the centre. Default 0.5."
+              "description": "Distance of the tips from the center. Default 0.5."
             },
             "points": {
               "description": "Tips, 3 or more.",
@@ -7272,7 +8204,7 @@
                   "type": "null"
                 }
               ],
-              "description": "What joins neighbours: a transition overlaps them by its duration, and their sound\ncrosses over it. Default `none`. Only single pictures (media, text, color, layout) can\ntransition into each other; anything else, or a part shorter than the transition,\njoins by crossfade."
+              "description": "What joins neighbors: a transition overlaps them by its duration, and their sound\ncrosses over it. Default `none`. Only single pictures (media, text, color, layout) can\ntransition into each other; anything else, or a part shorter than the transition,\njoins by crossfade."
             },
             "type": {
               "const": "sequence",
@@ -8297,6 +9229,13 @@
                 "string",
                 "null"
               ]
+            },
+            "inputs": {
+              "additionalProperties": {
+                "$ref": "#/$defs/Node"
+              },
+              "description": "The pictures its `image` boxes show, by the name a box gives as `input`; at most 8, each\nshown by a box. Each is drawn over the layout's time as a group draws its children and\nshown at the canvas's size, except a `media` node of a still image that sets nothing but\nits `path` (and `id`, `kind`), which is shown as the image itself, at its own size.",
+              "type": "object"
             },
             "inset": {
               "anyOf": [
@@ -10850,11 +11789,11 @@
     },
     "Reveal": {
       "additionalProperties": false,
-      "description": "A text revealed a unit at a time. Each unit moves at a constant rate over `duration`.",
+      "description": "A text revealed a unit at a time. Each unit changes over `duration` along `easing`.",
       "properties": {
         "by": {
           "$ref": "#/$defs/RevealUnit",
-          "description": "The unit: `word` (words holding a letter or digit) or `line` (laid-out lines)."
+          "description": "The unit: `character` (characters other than white space), `word` (words holding a letter\nor digit) or `line` (laid-out lines)."
         },
         "distance": {
           "description": "How far a `rise` moves, in pixels. Default half the font size.",
@@ -10865,10 +11804,42 @@
           ]
         },
         "duration": {
-          "description": "Seconds each unit takes. Default: the theme's fade length.",
+          "description": "Seconds each unit takes. Default: a spring's settling time, else the theme's fade length.",
           "format": "double",
           "type": [
             "number",
+            "null"
+          ]
+        },
+        "easing": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EasingChoice"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The timing curve of each unit's change. A curve past its end carries a `rise` past its\nplace; the fade stops at full and none. Default linear."
+        },
+        "order": {
+          "anyOf": [
+            {
+              "$ref": "https://alpha2.sh/schema/project.v1.json#/$defs/RangeOrder"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The order the units come in: `forward`, `reverse`, `from_center`, `from_edges` or\n`random`. Default `forward`."
+        },
+        "seed": {
+          "description": "Seeds the `random` order. Default 0.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": [
+            "integer",
             "null"
           ]
         },
@@ -10915,6 +11886,11 @@
     "RevealUnit": {
       "description": "The unit a text is revealed by.",
       "oneOf": [
+        {
+          "const": "character",
+          "description": "Characters other than white space; white space shows throughout.",
+          "type": "string"
+        },
         {
           "const": "word",
           "description": "Words that hold a letter or digit; other characters show throughout.",
@@ -11420,10 +12396,10 @@
     },
     "Transition": {
       "additionalProperties": false,
-      "description": "The transition between two neighbours of a sequence.",
+      "description": "The transition between two neighbors of a sequence.",
       "properties": {
         "duration": {
-          "description": "How long the neighbours overlap, in seconds.",
+          "description": "How long the neighbors overlap, in seconds.",
           "format": "double",
           "type": "number"
         },
@@ -11649,7 +12625,7 @@
           "type": "null"
         }
       ],
-      "description": "The part of each frame over which nodes marked `motion_blur` are averaged: the project's\n`settings.shutter`. Default: 180 degrees centred on the frame time, 16 samples."
+      "description": "The part of each frame over which nodes marked `motion_blur` are averaged: the project's\n`settings.shutter`. Default: 180 degrees centered on the frame time, 16 samples."
     },
     "theme": {
       "$ref": "#/$defs/ThemeChoice",

@@ -1,14 +1,4 @@
-//! Path coverage in 16 by 16 tiles: per pixel, the average winding number over its area, mapped
-//! by the fill rule.
-//!
-//! [`rasterize`] accumulates lines only in the columns an edge touches, one tile row at a time.
-//! Tiles no edge reaches take the winding of their run and become [`Full`] or [`Empty`]. The
-//! prefix sums add the same non-zero terms in the same order as [`dense::rasterize_dense`], so
-//! both produce the same bytes. All code is scalar in a fixed order (`f64` geometry, `f32`
-//! accumulation, no FMA), so coverage is identical on every target.
-//!
-//! [`Full`]: TileState::Full
-//! [`Empty`]: TileState::Empty
+//! Deterministic scalar 16x16-tile path coverage rasterization.
 
 mod accumulate;
 mod cache;

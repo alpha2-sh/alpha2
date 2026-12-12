@@ -1,17 +1,23 @@
 //! Spans resolved to looks: the face, size, spacing and paint each byte of a request draws with.
 
-use super::{FontStyle, MAX_FONT_SIZE, MAX_TEXT_SPANS, TextFill, TextRasterRequest, TextStroke};
+use super::{
+    FontStyle, MAX_FONT_SIZE, MAX_TEXT_SPANS, TextBackground, TextFill, TextRasterRequest,
+    TextStroke,
+};
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Look {
     pub(crate) family: Option<String>,
     pub(crate) weight: u16,
+    pub(crate) synthesize_bold: bool,
     pub(crate) style: FontStyle,
     pub(crate) size: f32,
     pub(crate) spacing: f32,
     pub(crate) fill: TextFill,
     pub(crate) strokes: Vec<TextStroke>,
     pub(crate) background: Option<[u8; 4]>,
+    pub(crate) run_box: Option<TextBackground>,
+    pub(crate) caster: u8,
     pub(crate) underline: bool,
     pub(crate) line_through: bool,
 }
@@ -21,12 +27,15 @@ impl Look {
         Self {
             family: request.font_family.clone(),
             weight: request.font_weight,
+            synthesize_bold: request.synthesize_bold,
             style: FontStyle::Normal,
             size: request.font_size,
             spacing: request.letter_spacing,
             fill: request.fill.clone(),
             strokes: request.strokes.clone(),
             background: None,
+            run_box: None,
+            caster: 0,
             underline: false,
             line_through: false,
         }
@@ -35,6 +44,7 @@ impl Look {
     pub(crate) fn shapes_like(&self, other: &Self) -> bool {
         self.family == other.family
             && self.weight == other.weight
+            && self.synthesize_bold == other.synthesize_bold
             && self.style == other.style
             && self.size.to_bits() == other.size.to_bits()
             && self.spacing.to_bits() == other.spacing.to_bits()
@@ -46,6 +56,8 @@ pub(crate) fn paints_per_cluster(request: &TextRasterRequest) -> bool {
         span.fill != request.fill
             || span.strokes != request.strokes
             || span.background_color.is_some()
+            || span.background.is_some()
+            || span.caster != 0
             || span.underline
             || span.line_through
     })
@@ -72,6 +84,12 @@ pub(crate) fn valid_spans(request: &TextRasterRequest) -> bool {
                 && (1..=1000).contains(&span.font_weight)
                 && span.fill.is_valid()
                 && super::valid_strokes(&span.strokes)
+                && span.background.as_ref().is_none_or(|background| {
+                    background.is_valid()
+                        && !background.bleeds()
+                        && background.follow == super::BoxFollow::Layout
+                })
+                && span.caster <= super::MAX_TEXT_CASTER
         })
 }
 
@@ -91,12 +109,15 @@ impl Shaping {
             let look = Look {
                 family: span.font_family.clone(),
                 weight: span.font_weight,
+                synthesize_bold: span.synthesize_bold,
                 style: span.font_style,
                 size: span.font_size,
                 spacing: span.letter_spacing,
                 fill: span.fill.clone(),
                 strokes: span.strokes.clone(),
                 background: span.background_color,
+                run_box: span.background.clone(),
+                caster: span.caster,
                 underline: span.underline,
                 line_through: span.line_through,
             };

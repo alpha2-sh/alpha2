@@ -15,9 +15,9 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from conftest import ROOT, require_or_skip
+from conftest import ROOT, prepacked_plugin, require_or_skip
 
-from alpha2 import Alpha2AbortError, Alpha2HostError, HostClient
+from alpha2 import Alpha2AbortError, Alpha2HostError, HostClient, ProcessProgress, validate_project
 from alpha2.client import ExtractPlugin
 from alpha2.extract import Emitter, ExtractAudio, ExtractFrame, ExtractProgress
 
@@ -322,22 +322,49 @@ def host_triple() -> str:
     return next(line[6:] for line in output.splitlines() if line.startswith("host: "))
 
 
-def plugin_dir(tmp: Path, name: str, *, wasm: bool = True, native: bool = False) -> tuple[str, str]:
-    """Builds fixture ``name`` and writes it as a plugin directory: the manifest's path and hash."""
-    plugins = ROOT / "plugins"
-    triple = host_triple()
+def fixture_files(name: str, triple: str) -> tuple[Path, Path]:
+    prepacked = prepacked_plugin(f"fixtures/{name}")
+    if prepacked is not None:
+        wasm, native = prepacked.artifact("wasm"), prepacked.artifact("cdylib", triple)
+        if wasm is not None and native is not None:
+            return wasm, native
+    target_dir = ROOT / "plugins" / "target" / "e2e-fixtures"
+    env = {key: value for key, value in os.environ.items() if key != "CARGO_TARGET_DIR"}
+    env["CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS"] = (
+        '-Ctarget-feature=+simd128,-relaxed-simd --cfg getrandom_backend="unsupported"'
+    )
     for target in ("wasm32-unknown-unknown", triple):
         subprocess.run(
             [
                 "cargo", "build", "--release", "--target", target,
-                "--manifest-path", str(plugins / "Cargo.toml"),
-                "--target-dir", str(plugins / "target"),
+                "--manifest-path", str(ROOT / "plugins" / "Cargo.toml"),
+                "--target-dir", str(target_dir),
                 "-p", f"alpha2-plugin-fixture-{name}",
             ],
             check=True,
-            env={**os.environ, "CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS": "-Ctarget-feature=-relaxed-simd"},
+            env=env,
         )  # fmt: skip
-    library = f"alpha2_plugin_fixture_{name}"
+    library = f"alpha2_plugin_fixture_{name.replace('-', '_')}"
+    if "windows" in triple:
+        file = f"{library}.dll"
+    elif "apple" in triple:
+        file = f"lib{library}.dylib"
+    else:
+        file = f"lib{library}.so"
+    return (
+        target_dir / "wasm32-unknown-unknown" / "release" / f"{library}.wasm",
+        target_dir / triple / "release" / file,
+    )
+
+
+def plugin_dir(
+    tmp: Path, name: str, *, wasm: bool = True, native: bool = False, kind: str = "extractor"
+) -> tuple[str, str]:
+    """Builds fixture ``name`` and writes it as a plugin directory: the manifest's path and hash."""
+    plugins = ROOT / "plugins"
+    triple = host_triple()
+    wasm_file, native_file = fixture_files(name, triple)
+    library = f"alpha2_plugin_fixture_{name.replace('-', '_')}"
     artifacts = []
 
     def place(source: Path, url: str, target: str, kind: str) -> None:
@@ -349,25 +376,13 @@ def plugin_dir(tmp: Path, name: str, *, wasm: bool = True, native: bool = False)
             {"target": target, "type": kind, "url": url, "sha256": digest, "bytes": len(data)}
         )
 
-    release = plugins / "target"
     if wasm:
-        place(
-            release / "wasm32-unknown-unknown/release" / f"{library}.wasm",
-            f"{library}.wasm",
-            "wasm32",
-            "wasm",
-        )
+        place(wasm_file, f"{library}.wasm", "wasm32", "wasm")
     if native:
-        if "windows" in triple:
-            file = f"{library}.dll"
-        elif "apple" in triple:
-            file = f"lib{library}.dylib"
-        else:
-            file = f"lib{library}.so"
-        place(release / triple / "release" / file, f"{triple}/{file}", triple, "cdylib")
+        place(native_file, f"{triple}/{native_file.name}", triple, "cdylib")
     descriptor = json.loads((plugins / "fixtures" / name / "descriptor.json").read_text())
     manifest: dict[str, Any] = {
-        "id": descriptor["id"], "version": "0.1.0", "abi": "alpha2-plugin/1", "kind": "extractor",
+        "id": descriptor["id"], "version": "0.1.0", "abi": "alpha2-plugin/1", "kind": kind,
         "artifacts": artifacts,
     }  # fmt: skip
     slots = plugins / "fixtures" / name / "resources.json"
@@ -401,28 +416,40 @@ def test_a_plugin_the_host_runs_records_the_bytes_the_rust_reader_pins(
 ) -> None:
     pinned = json.loads((ROOT / "tests/golden/extract-recipe.json").read_text())
     manifest, sha256 = plugin_dir(tmp_path, "digest")
-    result = client.extract(
-        PROJECT,
-        plugin_request("alpha2.test.digest", {"digest": "frames"}, {}),
-        plugin={"manifest": manifest, "sha256": sha256},
-        assets=video(),
-    )
-    (found,) = result["dataSets"]
-    values = found["values"]
-    hashes = [
-        [time, f"{round(values[i * 2] * 65536) * 65536 + round(values[i * 2 + 1] * 65536):08x}"]
-        for i, time in enumerate(found["times"])
-    ]
-    assert hashes == pinned["h264-bt709-copy.mp4"]
-    assert found["made_by"]["plugin"]["version"] == "0.1.0"
-    with pytest.raises(Alpha2HostError) as raised:
+    with HostClient(host_path=HOST, plugins={"root": tmp_path}) as plugin_client:
+        result = plugin_client.extract(
+            PROJECT,
+            plugin_request("alpha2.test.digest", {"digest": "frames"}, {}),
+            plugin={"manifest": manifest, "sha256": sha256},
+            assets=video(),
+        )
+        (found,) = result["dataSets"]
+        values = found["values"]
+        hashes = [
+            [
+                time,
+                f"{round(values[i * 2] * 65536) * 65536 + round(values[i * 2 + 1] * 65536):08x}",
+            ]
+            for i, time in enumerate(found["times"])
+        ]
+        assert hashes == pinned["h264-bt709-copy.mp4"]
+        assert found["made_by"]["plugin"]["version"] == "0.1.0"
+        with pytest.raises(Alpha2HostError) as raised:
+            plugin_client.extract(
+                PROJECT,
+                plugin_request("alpha2.test.digest", {"digest": "frames"}, {}),
+                plugin={"manifest": manifest, "sha256": "0" * 64},
+                assets=video(),
+            )
+        assert raised.value.code == "PLUGIN_HASH_MISMATCH"
+    with pytest.raises(Alpha2HostError) as default_refused:
         client.extract(
             PROJECT,
             plugin_request("alpha2.test.digest", {"digest": "frames"}, {}),
-            plugin={"manifest": manifest, "sha256": "0" * 64},
+            plugin={"manifest": manifest, "sha256": sha256},
             assets=video(),
         )
-    assert raised.value.code == "PLUGIN_HASH_MISMATCH"
+    assert default_refused.value.code == "PLUGIN_REFUSED"
 
 
 def test_a_native_plugin_that_crashes_in_its_worker_fails_its_request_alone(
@@ -431,7 +458,7 @@ def test_a_native_plugin_that_crashes_in_its_worker_fails_its_request_alone(
     manifest, sha256 = plugin_dir(tmp_path, "scripted", wasm=False, native=True)
     outputs = {"track": "t", "levels": "l", "correction": "c", "words": "w", "quiet": "q"}
     allowed: ExtractPlugin = {"manifest": manifest, "sha256": sha256, "allow_native": True}
-    with HostClient(host_path=HOST, plugins={"mode": "native"}) as native:
+    with HostClient(host_path=HOST, plugins={"mode": "native", "root": tmp_path}) as native:
         with pytest.raises(Alpha2HostError) as crashed:
             native.extract(
                 PROJECT,
@@ -464,7 +491,9 @@ def test_a_plugin_reads_the_files_a_request_supplies_within_the_resource_root(
     request = plugin_request(
         "alpha2.test.supplied", {"files": "files"}, {"read": ["model", "extra/a.txt"]}
     )
-    with HostClient(host_path=HOST, plugins={"mode": "native", "resource_root": models}) as allowed:
+    with HostClient(
+        host_path=HOST, plugins={"mode": "native", "root": tmp_path, "resource_root": models}
+    ) as allowed:
         for allow_native in (False, True):
             plugin: ExtractPlugin = {
                 "manifest": manifest,
@@ -488,7 +517,7 @@ def test_a_plugin_reads_the_files_a_request_supplies_within_the_resource_root(
             )
         assert missing.value.code == "PLUGIN_RESOURCE_INVALID"
         assert missing.value.details == {"slot": "model", "reason": "missing"}
-    with HostClient(host_path=HOST) as refusing:
+    with HostClient(host_path=HOST, plugins={"root": tmp_path}) as refusing:
         with pytest.raises(Alpha2HostError) as refused:
             refusing.extract(
                 PROJECT,
@@ -504,30 +533,30 @@ def test_a_plugin_reads_the_files_a_request_supplies_within_the_resource_root(
     sys.platform == "win32", reason="the crash is an abort, which Windows reports by dialog"
 )
 def test_a_native_plugin_in_the_host_process_that_ends_it_fails_and_the_pool_starts_another(
-    client: HostClient, tmp_path: Path
+    tmp_path: Path,
 ) -> None:
     manifest, sha256 = plugin_dir(tmp_path, "scripted", wasm=False, native=True)
     outputs = {"track": "t", "levels": "l", "correction": "c", "words": "w", "quiet": "q"}
-    with pytest.raises(Alpha2HostError) as refused:
-        client.extract(
-            PROJECT,
-            plugin_request("alpha2.test.scripted", outputs, {"abort_at": 1}),
-            plugin={"manifest": manifest, "sha256": sha256},
-            assets=video(),
-        )
-    assert refused.value.code == "PLUGIN_NATIVE_REFUSED"
     allowed: ExtractPlugin = {"manifest": manifest, "sha256": sha256, "allow_native": True}
-    # A host started without `--plugins native` ignores `allow_native`.
-    with pytest.raises(Alpha2HostError) as ignored:
-        client.extract(
-            PROJECT,
-            plugin_request("alpha2.test.scripted", outputs, {}),
-            plugin=allowed,
-            assets=video(),
-        )
-    assert ignored.value.code == "PLUGIN_NATIVE_REFUSED"
+    with HostClient(host_path=HOST, plugins={"root": tmp_path}) as wasm_only:
+        with pytest.raises(Alpha2HostError) as refused:
+            wasm_only.extract(
+                PROJECT,
+                plugin_request("alpha2.test.scripted", outputs, {"abort_at": 1}),
+                plugin={"manifest": manifest, "sha256": sha256},
+                assets=video(),
+            )
+        assert refused.value.code == "PLUGIN_NATIVE_REFUSED"
+        with pytest.raises(Alpha2HostError) as ignored:
+            wasm_only.extract(
+                PROJECT,
+                plugin_request("alpha2.test.scripted", outputs, {}),
+                plugin=allowed,
+                assets=video(),
+            )
+        assert ignored.value.code == "PLUGIN_NATIVE_REFUSED"
     with HostClient(
-        host_path=HOST, plugins={"mode": "native", "isolation": "in-process"}
+        host_path=HOST, plugins={"mode": "native", "root": tmp_path, "isolation": "in-process"}
     ) as native:
         with pytest.raises(Alpha2HostError) as ended:
             native.extract(
@@ -606,3 +635,146 @@ def test_a_project_with_a_lut_extracts_its_source_without_it_and_its_timeline_wi
     plain = run("timeline", effect_assets={"grade": identity})
     assert len(graded["dataSets"][0]["times"]) == len(plain["dataSets"][0]["times"])
     assert graded["dataSets"][0]["values"] != plain["dataSets"][0]["values"]
+
+
+def test_process_plugin_runs_audio_gain_and_matte_box_over_nonzero_start_range(
+    client: HostClient, tmp_path: Path
+) -> None:
+    audio_dir = tmp_path / "audio-gain"
+    matte_dir = tmp_path / "matte-box"
+    audio_dir.mkdir()
+    matte_dir.mkdir()
+    audio_manifest, audio_sha = plugin_dir(audio_dir, "audio-gain", kind="processor")
+    matte_manifest, matte_sha = plugin_dir(matte_dir, "matte-box", kind="processor")
+    media = ROOT / "tests" / "corpus" / "h264-bt709-copy.mp4"
+    process_project = {
+        **PROJECT,
+        "sources": [{"id": "v", "kind": "video", "locator": "v.mp4", "has_audio": True}],
+    }
+    range_spec = {"start": 60_000, "end": 120_000}
+    audio_path = tmp_path / "audio-gain.wav"
+    matte_path = tmp_path / "matte-box.mp4"
+
+    with HostClient(host_path=HOST, plugins={"root": tmp_path}) as plugin_client:
+        progress: list[ProcessProgress] = []
+        audio_result = plugin_client.process_plugin(
+            process_project,
+            {"manifest": audio_manifest, "sha256": audio_sha},
+            {"from": "source", "source_id": "v", "range": range_spec},
+            {"audio": audio_path},
+            params={"gain": 0.5},
+            assets={"v": media},
+            on_progress=progress.append,
+        )
+        assert progress
+        audio_out = audio_result["outputs"]["audio"]
+        assert audio_out["kind"] == "audio"
+        assert audio_out["sampleRate"] == 48_000
+        assert audio_out["channels"] == 2
+        assert 23_000 <= audio_out["frames"] <= 25_000
+        assert audio_result["madeBy"]["processor"] == "alpha2.test.audio_gain"
+        assert audio_result["madeBy"]["plugin"]["version"] == "0.1.0"
+        assert audio_result["madeBy"]["plugin"]["manifest_sha256"] == audio_sha
+        assert len(audio_result["madeBy"]["plugin"]["artifact_sha256"]) == 64
+
+        wav_bytes = audio_path.read_bytes()
+        assert len(wav_bytes) == audio_out["bytes"]
+        assert hashlib.sha256(wav_bytes).hexdigest() == audio_out["sha256"]
+        assert wav_bytes[:4] == b"RIFF"
+        assert wav_bytes[8:12] == b"WAVE"
+        audio_format, channels, sample_rate = struct.unpack_from("<HHI", wav_bytes, 20)
+        assert (audio_format, channels, sample_rate) == (3, 2, 48_000)
+        data_offset = wav_bytes.find(b"data", 12)
+        assert data_offset >= 36
+        (data_bytes,) = struct.unpack_from("<I", wav_bytes, data_offset + 4)
+        assert data_bytes == audio_out["frames"] * 2 * 4
+        sample_count = data_bytes // 4
+        samples = struct.unpack_from(f"<{sample_count}f", wav_bytes, data_offset + 8)
+        assert any(abs(sample) > 1e-6 for sample in samples)
+
+        with pytest.raises(Alpha2HostError) as exists:
+            plugin_client.process_plugin(
+                process_project,
+                {"manifest": audio_manifest, "sha256": audio_sha},
+                {"from": "source", "source_id": "v", "range": range_spec},
+                {"audio": audio_path},
+                params={"gain": 0.25},
+                assets={"v": media},
+            )
+        assert exists.value.code == "IO_ERROR"
+        assert "refusing to overwrite" in str(exists.value)
+
+        overwritten = plugin_client.process_plugin(
+            process_project,
+            {"manifest": audio_manifest, "sha256": audio_sha},
+            {"from": "source", "source_id": "v", "range": range_spec},
+            {"audio": audio_path},
+            params={"gain": 0.25},
+            assets={"v": media},
+            overwrite=True,
+        )
+        assert overwritten["outputs"]["audio"]["sha256"] != audio_out["sha256"]
+
+        matte_result = plugin_client.process_plugin(
+            PROJECT,
+            {"manifest": matte_manifest, "sha256": matte_sha},
+            {"from": "source", "source_id": "v", "range": range_spec, "size": 128},
+            {"matte": matte_path},
+            assets={"v": media},
+        )
+        matte_out = matte_result["outputs"]["matte"]
+        assert matte_out["kind"] == "video_matte"
+        assert matte_out["width"] == 256
+        assert matte_out["height"] == 256
+        assert 10 <= matte_out["frames"] <= 20
+        assert matte_out["codec"] in ("vp9", "h264", "av1")
+        assert matte_result["madeBy"]["processor"] == "alpha2.test.matte_box"
+        assert matte_result["madeBy"]["plugin"]["manifest_sha256"] == matte_sha
+        assert len(matte_result["madeBy"]["plugin"]["artifact_sha256"]) == 64
+
+        matte_bytes = matte_path.read_bytes()
+        assert len(matte_bytes) == matte_out["bytes"]
+        assert hashlib.sha256(matte_bytes).hexdigest() == matte_out["sha256"]
+        assert matte_bytes[4:8] == b"ftyp"
+
+        derived_project = {
+            **PROJECT,
+            "sources": [
+                *PROJECT["sources"],
+                {
+                    "id": "matte",
+                    "kind": "video",
+                    "locator": "matte-box.mp4",
+                    "made_by": {
+                        "processor": matte_result["madeBy"]["processor"],
+                        "version": matte_result["madeBy"]["version"],
+                        "output": "matte",
+                        "source_id": "v",
+                        "range": range_spec,
+                        "params": matte_result["madeBy"]["params"],
+                        "plugin": matte_result["madeBy"]["plugin"],
+                    },
+                },
+            ],
+        }
+        assert validate_project(derived_project) == []
+        extractor = Digest({"media": "video", "from": ["source"], "format": "luma8"})
+        read_back = client.extract(
+            derived_project,
+            {
+                "extractor": "alpha2.test.digest",
+                "version": 1,
+                "input": {
+                    "from": "source",
+                    "source_id": "matte",
+                    "range": {"start": 0, "end": 60_000},
+                    "size": 64,
+                },
+                "outputs": {"digest": "matte-frames"},
+            },
+            extractor,
+            assets={"v": media, "matte": matte_path},
+        )
+        (matte_set,) = read_back["dataSets"]
+        assert len(matte_set["times"]) >= 10
+        assert matte_set["times"][0] == 0

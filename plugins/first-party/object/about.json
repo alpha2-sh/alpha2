@@ -1,0 +1,7 @@
+{
+  "name": "Object",
+  "summary": "Detects and tracks common objects across up to eight slots, or follows a single picked box with a neural tracker.",
+  "author": "alpha2",
+  "homepage": "https://github.com/alpha2-sh/alpha2/tree/main/plugins#readme",
+  "license": "MIT"
+}

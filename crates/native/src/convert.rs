@@ -1240,6 +1240,24 @@ fn gpu_fault(error: &dyn std::any::Any) -> Option<alpha2_media::GpuFault> {
         .and_then(alpha2_ffmpeg_bridge::BridgeError::gpu_fault)
 }
 
+/// The device fault reported by a failed native GPU call anywhere in `error`'s source chain.
+#[must_use]
+pub fn native_gpu_fault_of(
+    error: &(dyn std::error::Error + 'static),
+) -> Option<alpha2_media::GpuFault> {
+    let mut cause = Some(error);
+    while let Some(current) = cause {
+        if let Some(fault) = current
+            .downcast_ref::<alpha2_ffmpeg_bridge::BridgeError>()
+            .and_then(alpha2_ffmpeg_bridge::BridgeError::gpu_fault)
+        {
+            return Some(fault);
+        }
+        cause = current.source();
+    }
+    None
+}
+
 /// `error` as a decoder adapter failure, keeping a GPU fault typed ([`DecodeError::Gpu`]).
 pub(crate) fn adapter_error(error: impl std::fmt::Display + 'static) -> DecodeError {
     match gpu_fault(&error) {
@@ -1272,5 +1290,58 @@ pub(crate) fn encode_adapter_error_at(
             message: format!("{context}: {error}"),
         },
         None => EncodeError::Adapter(format!("{context}: {error}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[derive(Debug)]
+    struct Wrapped(alpha2_ffmpeg_bridge::BridgeError);
+
+    impl std::fmt::Display for Wrapped {
+        fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            write!(formatter, "wrapped: {}", self.0)
+        }
+    }
+
+    impl std::error::Error for Wrapped {
+        fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+            Some(&self.0)
+        }
+    }
+
+    #[test]
+    fn native_gpu_fault_of_reads_direct_and_chained_bridge_failures() {
+        use alpha2_ffmpeg_bridge::{BridgeError, NativeGpuBackend, NativeGpuFailure};
+        use alpha2_media::GpuFault;
+
+        let direct = BridgeError::NativeGpu(NativeGpuFailure {
+            backend: NativeGpuBackend::Vulkan,
+            operation: "encode copy slot",
+            step: "fence wait",
+            status: 2,
+            fault: Some(GpuFault::Timeout),
+        });
+        assert_eq!(native_gpu_fault_of(&direct), Some(GpuFault::Timeout));
+
+        let chained = Wrapped(BridgeError::NativeGpu(NativeGpuFailure {
+            backend: NativeGpuBackend::D3D12,
+            operation: "encode copy",
+            step: "queue submit",
+            status: -4,
+            fault: Some(GpuFault::DeviceLost),
+        }));
+        assert_eq!(native_gpu_fault_of(&chained), Some(GpuFault::DeviceLost));
+
+        let unnamed = BridgeError::NativeGpu(NativeGpuFailure {
+            backend: NativeGpuBackend::Vulkan,
+            operation: "encode copy",
+            step: "queue submit",
+            status: -3,
+            fault: None,
+        });
+        assert_eq!(native_gpu_fault_of(&unnamed), None);
     }
 }

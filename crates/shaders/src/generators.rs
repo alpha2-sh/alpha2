@@ -10,3 +10,5 @@ pub const CELLULAR_NOISE: &str = include_str!("../shaders/runtime/generators/cel
 pub const CHECKERBOARD: &str = include_str!("../shaders/runtime/generators/checkerboard.wgsl");
 /// Built-in grid body.
 pub const GRID: &str = include_str!("../shaders/runtime/generators/grid.wgsl");
+/// Built-in radial lines body: lines converging on a point.
+pub const RADIAL_LINES: &str = include_str!("../shaders/runtime/generators/radial-lines.wgsl");

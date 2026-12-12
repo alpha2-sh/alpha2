@@ -2,7 +2,7 @@ use super::*;
 use crate::{ActiveIndex, EvalError, FrameNeed, SourceRead, evaluate, frame_needs};
 use alpha2_model::{
     ClipComposition, CompositionNode, MediaSource, MergeLayer, NodeOp, Project, ProjectId,
-    ProjectSettings, TimeMap, TimeScale, Track, TrackId, TrackKind,
+    ProjectSettings, TimeMap, TimeScale, Track, TrackId, TrackKind, Vec2,
 };
 use alpha2_time::{FrameRate, TimeRange};
 use std::collections::BTreeMap;
@@ -178,6 +178,7 @@ fn a_key_mix_plans_its_mask_only_when_connected_and_bypasses_to_its_backdrop() {
                     source_id: SourceId::new("other").expect("non-empty"),
                     start: MediaTime::ZERO,
                     frame_interpolation: alpha2_model::FrameInterpolation::Hold,
+                    time_map: None,
                 },
             ),
             mix,
@@ -311,6 +312,7 @@ fn frame_needs_follow_what_the_output_draws() {
                 source_id: SourceId::new(source).expect("id"),
                 start: MediaTime(start),
                 frame_interpolation: alpha2_model::FrameInterpolation::Hold,
+                time_map: None,
             },
         )
     };
@@ -381,6 +383,7 @@ fn frame_needs_past_the_scanned_ones_are_found_through_the_set() {
                     source_id: SourceId::new(source).expect("id"),
                     start: MediaTime(start),
                     frame_interpolation: alpha2_model::FrameInterpolation::Hold,
+                    time_map: None,
                 },
             )
         })
@@ -528,6 +531,7 @@ fn a_composition_source_draws_its_composition_at_the_source_time() {
             source_id: SourceId::new("other").expect("non-empty"),
             start: MediaTime(100),
             frame_interpolation: alpha2_model::FrameInterpolation::Hold,
+            time_map: None,
         },
     )];
     title.output = Some(node_id("video"));
@@ -539,6 +543,7 @@ fn a_composition_source_draws_its_composition_at_the_source_time() {
                 source_id: SourceId::new("title").expect("non-empty"),
                 start: MediaTime(1_000),
                 frame_interpolation: alpha2_model::FrameInterpolation::Hold,
+                time_map: None,
             },
         ),
         node("blur", effect("title")),
@@ -778,6 +783,7 @@ fn big(keyframes: usize) -> Composition {
                             color: alpha2_model::Rgba::new(1.0, 0.0, 0.0, 1.0),
                         },
                     },
+                    inputs: std::collections::BTreeMap::new(),
                 },
             ),
             keyframed_effect("fx", "fill", keyframes),
@@ -984,6 +990,7 @@ fn a_group_needs_only_the_ports_its_definition_reads() {
                 source_id: SourceId::new("other").expect("non-empty"),
                 start: MediaTime::ZERO,
                 frame_interpolation: alpha2_model::FrameInterpolation::Hold,
+                time_map: None,
             },
         );
         for second in [None, Some("other")] {
@@ -1028,6 +1035,7 @@ fn a_composition_source_the_clip_does_not_draw_is_neither_read_nor_required() {
                 source_id: SourceId::new("fill").expect("non-empty"),
                 start: MediaTime::ZERO,
                 frame_interpolation: alpha2_model::FrameInterpolation::Hold,
+                time_map: None,
             },
         )],
         "fill",
@@ -1039,6 +1047,7 @@ fn a_composition_source_the_clip_does_not_draw_is_neither_read_nor_required() {
             source_id: SourceId::new("other").expect("non-empty"),
             start: MediaTime::ZERO,
             frame_interpolation: alpha2_model::FrameInterpolation::Hold,
+            time_map: None,
         },
     )];
     reads.output = Some(node_id("video"));
@@ -1080,6 +1089,7 @@ fn a_clips_composition_and_its_composition_source_read_through_their_own_cursors
                     source_id: SourceId::new("other").expect("non-empty"),
                     start: MediaTime::ZERO,
                     frame_interpolation: alpha2_model::FrameInterpolation::Hold,
+                    time_map: None,
                 },
             ),
             node(
@@ -1101,6 +1111,7 @@ fn a_clips_composition_and_its_composition_source_read_through_their_own_cursors
             source_id: SourceId::new("other").expect("non-empty"),
             start: MediaTime(100),
             frame_interpolation: alpha2_model::FrameInterpolation::Hold,
+            time_map: None,
         },
     )];
     title.output = Some(node_id("v"));
@@ -1186,6 +1197,7 @@ fn reads_and_effects_of_a_shared_composition_are_counted_per_clip_and_walked_onc
                     source_id: SourceId::new("other").expect("non-empty"),
                     start: MediaTime::ZERO,
                     frame_interpolation: alpha2_model::FrameInterpolation::Hold,
+                    time_map: None,
                 },
             ),
             node(
@@ -1286,6 +1298,7 @@ fn named_inputs_are_planned_before_their_effect_in_name_order() {
                     source_id: SourceId::new("other").expect("non-empty"),
                     start: MediaTime::ZERO,
                     frame_interpolation: alpha2_model::FrameInterpolation::Hold,
+                    time_map: None,
                 },
             ),
             node("blur", effect("clip")),
@@ -1333,6 +1346,7 @@ fn a_bypassed_effect_plans_none_of_its_named_inputs() {
                     source_id: SourceId::new("other").expect("non-empty"),
                     start: MediaTime::ZERO,
                     frame_interpolation: alpha2_model::FrameInterpolation::Hold,
+                    time_map: None,
                 },
             ),
             fx,
@@ -1398,4 +1412,159 @@ fn the_named_inputs_of_an_effect_in_a_group_read_the_group_inputs() {
     };
     assert_eq!(*input, 0);
     assert_eq!(inputs, &[("glow".to_owned(), 1)]);
+}
+
+#[test]
+fn the_largest_parity_fixture_plans_into_the_bytes_it_always_did() {
+    let project = alpha2_model::Project::from_json(include_str!(
+        "../../../tests/cases/host-parity-effects-project.json"
+    ))
+    .expect("a valid project");
+    let lookup = Lookup::new(
+        &project.compositions,
+        &project.sources,
+        (project.settings.width, project.settings.height),
+    );
+    let mut budget = PlanBudget::new(MAX_PLAN_BYTES);
+    for composition in &project.compositions {
+        plan_composition_within(composition, &lookup, &mut budget).expect("plans");
+    }
+    assert_eq!(MAX_PLAN_BYTES - budget.left, 39_703);
+}
+
+fn image_panel(inputs: &[(&str, Option<&str>)]) -> NodeOp {
+    let generator: Generator = serde_json::from_value(serde_json::json!({
+        "type": "layout",
+        "root": { "children": [ { "image": { "input": "photo", "fit": "contain" } } ] }
+    }))
+    .expect("a layout");
+    NodeOp::Generator {
+        generator,
+        inputs: inputs
+            .iter()
+            .map(|(name, node)| ((*name).to_owned(), node.map(node_id)))
+            .collect(),
+    }
+}
+
+fn shown_image(plan: &CompositionPlan) -> crate::EvaluatedImage {
+    let StepOp::Generator {
+        plan: Some(generator),
+        ..
+    } = &plan.steps[plan.output].op
+    else {
+        panic!("the output is the layout");
+    };
+    let layout = generator.layout().expect("a layout plan");
+    let crate::NodeContent::Children(children) = &layout.evaluate(MediaTime::ZERO).root.content
+    else {
+        panic!("a container");
+    };
+    let crate::NodeContent::Image(image) = &children[0].content else {
+        panic!("an image box");
+    };
+    (**image).clone()
+}
+
+#[test]
+fn a_layouts_image_inputs_are_planned_before_it_and_only_the_shown_ones() {
+    let media = |id: &str, source: &str| {
+        node(
+            id,
+            NodeOp::Media {
+                source_id: SourceId::new(source).expect("id"),
+                start: MediaTime(0),
+                frame_interpolation: alpha2_model::FrameInterpolation::Hold,
+                time_map: None,
+            },
+        )
+    };
+    let mut project = project(composition(
+        vec![
+            node(
+                "panel",
+                image_panel(&[
+                    ("photo", Some("cam")),
+                    ("spare", Some("other")),
+                    ("loose", None),
+                ]),
+            ),
+            media("cam", "main"),
+            media("other", "other"),
+        ],
+        "panel",
+    ));
+    let planned = plan(&project).expect("complete");
+    assert_eq!(step_nodes(&planned), ["cam", "panel"]);
+    let StepOp::Generator { inputs, .. } = &planned.steps[1].op else {
+        panic!("the layout");
+    };
+    assert_eq!(inputs, &[("photo".to_owned(), 0)]);
+    let index = ActiveIndex::build(&project).expect("indexes");
+    let needs = frame_needs(&project, &index, MediaTime(1_250)).expect("needs");
+    assert_eq!(
+        needs
+            .iter()
+            .map(|need| (need.reader.as_ref().map(NodeId::as_str), need.media_time))
+            .collect::<Vec<_>>(),
+        [(Some("cam"), MediaTime(250))]
+    );
+    let image = shown_image(&planned);
+    assert_eq!(
+        (image.size, image.share),
+        (Vec2::new(1.0, 1.0), Vec2::new(1.0, 1.0))
+    );
+    let before = planned.steps[1].clone();
+
+    project.sources[0].fingerprint = Some(
+        serde_json::from_value(serde_json::json!({
+            "byte_length": 1, "streams": { "video": { "width": 32, "height": 8 } }
+        }))
+        .expect("a fingerprint"),
+    );
+    project.validate().expect("valid");
+    let recorded = plan(&project).expect("complete");
+    let image = shown_image(&recorded);
+    assert_eq!(image.size, Vec2::new(2.0, 0.5));
+    assert_eq!(image.share, Vec2::new(1.0, 0.25));
+    let StepOp::Generator {
+        plan: Some(sized), ..
+    } = &recorded.steps[1].op
+    else {
+        panic!("the layout");
+    };
+    let StepOp::Generator {
+        plan: Some(canvas_sized),
+        ..
+    } = &before.op
+    else {
+        panic!("the layout");
+    };
+    assert_ne!(
+        sized
+            .layout()
+            .expect("layout")
+            .evaluate(MediaTime::ZERO)
+            .key,
+        canvas_sized
+            .layout()
+            .expect("layout")
+            .evaluate(MediaTime::ZERO)
+            .key
+    );
+}
+
+#[test]
+fn an_unconnected_shown_input_is_a_missing_input() {
+    let project = project(composition(
+        vec![node("panel", image_panel(&[("photo", None)]))],
+        "panel",
+    ));
+    assert_eq!(
+        plan(&project),
+        Err(PlanError::MissingInput {
+            node: node_id("panel"),
+            input: "inputs.photo".into(),
+        })
+    );
 }

@@ -12,8 +12,7 @@ await wasm.default({
     join(packageRoot, "wasm", "alpha2_wasm_bg.wasm"),
   ),
 });
-const { WasmTextRasterizer } =
-  await import("../packages/js/alpha2/dist/text.js");
+const { WasmTextRasterizer } = await import("alpha2/text");
 
 const golden = JSON.parse(
   await readFile(join(root, "tests", "golden", "text_raster.json"), "utf8"),
@@ -82,8 +81,7 @@ whole.close();
 boldOnly.close();
 console.log("verified a font collection registers every face in wasm");
 
-const { summarizeWaveform } =
-  await import("../packages/js/alpha2/dist/waveform.js");
+const { summarizeWaveform } = await import("alpha2/waveform");
 const frames = 48_000 + 123;
 const planes = [0, 1].map((channel) =>
   Float32Array.from({ length: frames }, (_, index) =>
@@ -128,7 +126,7 @@ console.log(
 
 // Loudness: a -23 dBFS stereo 1 kHz sine is -23 LUFS (EBU Tech 3341 case 1).
 const { measureLoudness, planLoudnessNormalization } =
-  await import("../packages/js/alpha2/dist/loudness.js");
+  await import("alpha2/loudness");
 const rate = 48_000;
 const tone = Float32Array.from({ length: rate * 20 }, (_, index) =>
   Math.fround(
@@ -173,8 +171,7 @@ console.log(
   `verified the wasm loudness meter: ${report.integratedLufs.toFixed(3)} LUFS for EBU Tech 3341 case 1`,
 );
 
-const { parseCaptions, captionTrack } =
-  await import("../packages/js/alpha2/dist/captions.js");
+const { parseCaptions, captionTrack } = await import("alpha2/captions");
 const imported = parseCaptions(
   wasm,
   "1\n00:00:01,000 --> 00:00:03,000\n<i>One</i>\n\n2\n00:00:02,000 --> 00:00:04,500\nTwo\n\nbroken\n",
@@ -204,7 +201,7 @@ console.log(
   "verified the wasm caption parser splits overlapping cues onto rows",
 );
 
-const { lintProject } = await import("../packages/js/alpha2/dist/project.js");
+const { lintProject } = await import("alpha2/project");
 const lintCorpus = JSON.parse(
   await readFile(join(root, "tests", "cases", "lint-corpus.json"), "utf8"),
 );
@@ -217,10 +214,8 @@ for (const fixture of lintCorpus) {
 }
 console.log(`verified ${lintCorpus.length} lint cases through the wasm engine`);
 
-const { diagnoseProject } =
-  await import("../packages/js/alpha2/dist/project.js");
-const { diagnoseSpec, diagnoseTemplate } =
-  await import("../packages/js/alpha2/dist/compose.js");
+const { diagnoseProject } = await import("alpha2/project");
+const { diagnoseSpec, diagnoseTemplate } = await import("alpha2/compose");
 const compose = await import("../packages/js/alpha2/wasm/alpha2_compose.js");
 compose.initSync({
   module: await readFile(join(packageRoot, "wasm", "alpha2_compose_bg.wasm")),
@@ -262,8 +257,7 @@ const geometryGolden = JSON.parse(
   ),
 );
 assert.deepEqual(JSON.parse(wasm.geometryParityAnswers()), geometryGolden);
-const { pathLength, trimPath, hitTest } =
-  await import("../packages/js/alpha2/dist/geometry.js");
+const { pathLength, trimPath, hitTest } = await import("alpha2/geometry");
 const curve = {
   subpaths: [
     {
@@ -297,7 +291,7 @@ const square = {
     },
   ],
 };
-/** @type {import("../packages/js/alpha2/dist/project.js").ShapeItem[]} */
+/** @type {import("alpha2/project").ShapeItem[]} */
 const filled = [
   { type: "path", path: { mode: "constant", value: square } },
   {
@@ -318,8 +312,8 @@ const curveGolden = JSON.parse(
   await readFile(join(root, "tests", "golden", "curve_services.json"), "utf8"),
 );
 assert.deepEqual(JSON.parse(wasm.curveParityAnswers()), curveGolden);
-const curves = await import("../packages/js/alpha2/dist/curves.js");
-/** @type {import("../packages/js/alpha2/dist/project.js").Animated<number>} */
+const curves = await import("alpha2/curves");
+/** @type {import("alpha2/project").Animated<number>} */
 const ramp = {
   mode: "keyframes",
   after: "repeat",
@@ -423,8 +417,7 @@ const moved = curves.insertPointKey(
 );
 assert.ok(moved.mode === "keyframes");
 assert.equal(moved.keyframes.length, 3);
-const { EASING_PRESETS } =
-  await import("../packages/js/alpha2/dist/project.js");
+const { EASING_PRESETS } = await import("alpha2/project");
 const presetNames = Object.keys(EASING_PRESETS);
 assert.equal(presetNames.length, 37);
 for (const key of presetNames) {
@@ -438,7 +431,7 @@ for (const key of presetNames) {
 assert.throws(() => curves.easingPreset(wasm, "easeIn"), {
   code: "INVALID_INPUT",
 });
-/** @type {import("../packages/js/alpha2/dist/project.js").AnimatedPoint} */
+/** @type {import("alpha2/project").AnimatedPoint} */
 const onAPath = {
   mode: "path",
   path: {
@@ -501,7 +494,7 @@ assert.throws(
     ),
   { code: "INVALID_INPUT" },
 );
-const { motionPath } = await import("../packages/js/alpha2/dist/geometry.js");
+const { motionPath } = await import("alpha2/geometry");
 assert.deepEqual(
   motionPath(wasm, onAPath, size),
   JSON.parse(geometryGolden.motionPathOnAPath),
@@ -523,7 +516,7 @@ const timeCurveGolden = JSON.parse(
   ),
 );
 assert.deepEqual(JSON.parse(wasm.timeCurveParityAnswers()), timeCurveGolden);
-/** @type {import("../packages/js/alpha2/dist/curves.js").TimeCurve} */
+/** @type {import("alpha2/curves").TimeCurve} */
 const line = {
   type: "curve",
   keyframes: [
@@ -609,7 +602,7 @@ console.log(
 const layoutGolden = JSON.parse(
   await readFile(join(root, "tests", "golden", "layout_measure.json"), "utf8"),
 );
-const { measureLayout } = await import("../packages/js/alpha2/dist/layout.js");
+const { measureLayout } = await import("alpha2/layout");
 const measurer = new wasm.WasmTextMeasurer();
 measurer.addFont(
   "Alpha2 Fixture",
@@ -706,7 +699,7 @@ const layersGolden = JSON.parse(
     "utf8",
   ),
 );
-const { evaluateLayers } = await import("../packages/js/alpha2/dist/layers.js");
+const { evaluateLayers } = await import("alpha2/layers");
 for (const layersCase of layersGolden.cases) {
   const projectJson = await readFile(join(root, layersCase.project), "utf8");
   assert.equal(

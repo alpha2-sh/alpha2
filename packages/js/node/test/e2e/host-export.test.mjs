@@ -183,7 +183,7 @@ test("the client reports the host's encode capabilities", async () => {
   assert.ok(capabilities.effectCatalog.effects.length > 0);
   assert.deepEqual(
     capabilities.effectCatalog.generators.map((entry) => entry.kind),
-    ["generator", "generator", "generator", "generator"],
+    ["generator", "generator", "generator", "generator", "generator"],
   );
   assert.ok(
     typeof capabilities.adapter === "string" && capabilities.adapter.length > 0,

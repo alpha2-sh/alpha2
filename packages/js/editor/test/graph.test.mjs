@@ -1251,3 +1251,323 @@ test("a draft whose time offsets double what they draw is walked within what a p
     [],
   );
 });
+
+const layoutGenerator = (...names) => ({
+  type: "layout",
+  root: {
+    children: names.map((input) => ({ image: { input } })),
+  },
+});
+
+test("a generator node's named inputs follow model rules for keys, reads, and bypass", async () => {
+  const {
+    inputKeys,
+    inputOf,
+    acceptsInput,
+    withInput,
+    withoutEffectInput,
+    neededInputs,
+    compositionReads,
+    shownSources,
+  } = await import("../dist/index.js");
+  const op = {
+    type: "generator",
+    generator: {
+      type: "layout",
+      root: {
+        children: [
+          { image: { input: "photo" } },
+          { children: [{ image: { input: "badge" } }] },
+        ],
+      },
+    },
+    inputs: { spare: "unused", photo: "clip", badge: null },
+  };
+  assert.deepEqual(inputKeys(op), [
+    "inputs.badge",
+    "inputs.photo",
+    "inputs.spare",
+  ]);
+  assert.equal(inputOf(op, "inputs.photo"), "clip");
+  assert.equal(inputOf(op, "inputs.badge"), undefined);
+  assert.equal(inputOf(op, "inputs.missing"), undefined);
+  assert.equal(inputOf(op, "input"), undefined);
+  assert.equal(acceptsInput(op, "inputs.photo"), true);
+  assert.equal(acceptsInput(op, "inputs._extra"), true);
+  assert.equal(acceptsInput(op, "inputs.2bad"), false);
+  assert.equal(acceptsInput(op, "input"), false);
+  assert.deepEqual(withInput(op, "inputs.badge", "still").inputs, {
+    spare: "unused",
+    photo: "clip",
+    badge: "still",
+  });
+  assert.deepEqual(withInput(op, "inputs.photo", null).inputs, {
+    spare: "unused",
+    photo: null,
+    badge: null,
+  });
+  assert.throws(() => withInput(op, "input", "clip"), /no input/);
+  assert.throws(() => withInput(op, "inputs.a-b", "clip"), /no input/);
+  const dropped = withoutEffectInput(
+    withoutEffectInput(withoutEffectInput(op, "spare"), "photo"),
+    "badge",
+  );
+  assert.equal("inputs" in dropped, false);
+  assert.equal(withoutEffectInput(op, "absent"), op);
+
+  assert.deepEqual(neededInputs({ id: "card", op }), [
+    "inputs.badge",
+    "inputs.photo",
+  ]);
+  assert.deepEqual(neededInputs({ id: "card", bypass: true, op }), []);
+  assert.deepEqual(
+    neededInputs({
+      id: "solid",
+      op: {
+        type: "generator",
+        generator: {
+          type: "fill",
+          paint: {
+            type: "solid",
+            color: { red: 1, green: 1, blue: 1, alpha: 1 },
+          },
+        },
+        inputs: { spare: "clip" },
+      },
+    }),
+    [],
+  );
+
+  const compositions = [
+    {
+      id: "shown-clip",
+      nodes: [
+        { id: "clip", op: { type: "clip" } },
+        {
+          id: "card",
+          op: {
+            type: "generator",
+            generator: layoutGenerator("photo"),
+            inputs: { photo: "clip" },
+          },
+        },
+      ],
+      output: "card",
+    },
+    {
+      id: "unused-clip",
+      nodes: [
+        { id: "clip", op: { type: "clip" } },
+        {
+          id: "card",
+          op: {
+            type: "generator",
+            generator: layoutGenerator("photo"),
+            inputs: { photo: null, spare: "clip" },
+          },
+        },
+      ],
+      output: "card",
+    },
+    {
+      id: "group-def",
+      inputs: ["Shown", "Unused"],
+      nodes: [
+        { id: "in0", op: { type: "group_input", index: 0 } },
+        { id: "in1", op: { type: "group_input", index: 1 } },
+        {
+          id: "card",
+          op: {
+            type: "generator",
+            generator: layoutGenerator("photo"),
+            inputs: { photo: "in0", spare: "in1" },
+          },
+        },
+      ],
+      output: "card",
+    },
+  ];
+  const reads = compositionReads(compositions);
+  assert.equal(reads.drawsClip("shown-clip"), true);
+  assert.equal(reads.drawsClip("unused-clip"), false);
+  assert.equal(reads.readsPort("group-def", 0), true);
+  assert.equal(reads.readsPort("group-def", 1), false);
+
+  const project = {
+    ...document().project,
+    sources: [
+      ...document().project.sources,
+      { id: "unused-img", kind: "image", locator: "test://unused.png" },
+    ],
+    compositions: [
+      {
+        id: "card-comp",
+        nodes: [
+          { id: "shown-media", op: { type: "media", source_id: "i" } },
+          { id: "spare-media", op: { type: "media", source_id: "unused-img" } },
+          {
+            id: "card",
+            op: {
+              type: "generator",
+              generator: layoutGenerator("photo"),
+              inputs: { photo: "shown-media", spare: "spare-media" },
+            },
+          },
+        ],
+        output: "card",
+      },
+    ],
+    timeline: {
+      tracks: [
+        {
+          ...document().project.timeline.tracks[0],
+          clips: [
+            {
+              ...document().project.timeline.tracks[0].clips[0],
+              composition: { id: "card-comp" },
+            },
+          ],
+        },
+      ],
+    },
+  };
+  assert.deepEqual([...shownSources(project)].sort(), ["i", "s"]);
+});
+
+test("graph commands connect, disconnect, remove, group, and ungroup through generator inputs", () => {
+  const e = createEditor({ document: document() });
+  const ok = (command) => {
+    const result = e.dispatch(command);
+    assert.equal(result.ok, true, result.error?.message);
+  };
+  ok({ type: "graph.create", clipId: "c" });
+  const id = "c-fx";
+  ok({
+    type: "graph.node.add",
+    compositionId: id,
+    node: { id: "still", op: { type: "media", source_id: "i" } },
+  });
+  ok({
+    type: "graph.node.add",
+    compositionId: id,
+    node: { id: "soft", op: { type: "effect", input: "still", effect: blur } },
+  });
+  ok({
+    type: "graph.node.add",
+    compositionId: id,
+    node: {
+      id: "card",
+      op: {
+        type: "generator",
+        generator: layoutGenerator("photo"),
+        inputs: { photo: null, spare: null },
+      },
+    },
+  });
+  ok({ type: "graph.output", compositionId: id, nodeId: "card" });
+  const project = () => e.document.project;
+  const composition = () => project().compositions.find((c) => c.id === id);
+  assert.deepEqual(graphIssues(composition(), "clip", project()), [
+    { kind: "missing_input", node: "card", input: "inputs.photo" },
+  ]);
+
+  ok({
+    type: "graph.connect",
+    compositionId: id,
+    from: "soft",
+    to: "card",
+    input: "inputs.photo",
+  });
+  assert.deepEqual(nodes(e).card.op.inputs, { photo: "soft", spare: null });
+  assert.deepEqual(graphIssues(composition(), "clip", project()), []);
+  assert.equal(
+    e.dispatch({
+      type: "graph.connect",
+      compositionId: id,
+      from: "soft",
+      to: "card",
+      input: "input",
+    }).ok,
+    false,
+  );
+  assert.equal(
+    e.dispatch({
+      type: "graph.connect",
+      compositionId: id,
+      from: "soft",
+      to: "card",
+      input: "inputs.not-a-name",
+    }).ok,
+    false,
+  );
+
+  ok({
+    type: "graph.group",
+    compositionId: id,
+    ids: ["still", "soft"],
+    groupId: "photo-source",
+    definitionId: "photo-source-def",
+  });
+  assert.deepEqual(nodes(e).card.op.inputs, {
+    photo: "photo-source",
+    spare: null,
+  });
+  ok({ type: "graph.ungroup", compositionId: id, nodeId: "photo-source" });
+  assert.deepEqual(nodes(e).card.op.inputs, {
+    photo: "photo-source-soft",
+    spare: null,
+  });
+  assert.deepEqual(graphIssues(composition(), "clip", project()), []);
+
+  ok({
+    type: "graph.group",
+    compositionId: id,
+    ids: ["card"],
+    groupId: "framed",
+    definitionId: "framed-def",
+  });
+  assert.deepEqual(nodes(e).framed.op.inputs, ["photo-source-soft"]);
+  const definition = project().compositions.find((c) => c.id === "framed-def");
+  const inner = Object.fromEntries(definition.nodes.map((n) => [n.id, n]));
+  assert.deepEqual(inner.card.op.inputs, { photo: "input-1", spare: null });
+  ok({ type: "graph.ungroup", compositionId: id, nodeId: "framed" });
+  assert.deepEqual(nodes(e)["framed-card"].op.inputs, {
+    photo: "photo-source-soft",
+    spare: null,
+  });
+
+  ok({
+    type: "graph.node.remove",
+    compositionId: id,
+    ids: ["photo-source-soft"],
+  });
+  assert.deepEqual(nodes(e)["framed-card"].op.inputs, {
+    photo: null,
+    spare: null,
+  });
+  assert.deepEqual(graphIssues(composition(), "clip", project()), [
+    { kind: "missing_input", node: "framed-card", input: "inputs.photo" },
+  ]);
+
+  ok({
+    type: "graph.connect",
+    compositionId: id,
+    from: "clip",
+    to: "framed-card",
+    input: "inputs.photo",
+  });
+  assert.deepEqual(nodes(e)["framed-card"].op.inputs, {
+    photo: "clip",
+    spare: null,
+  });
+  ok({
+    type: "graph.disconnect",
+    compositionId: id,
+    to: "framed-card",
+    input: "inputs.photo",
+  });
+  assert.deepEqual(nodes(e)["framed-card"].op.inputs, {
+    photo: null,
+    spare: null,
+  });
+});

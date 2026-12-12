@@ -1,0 +1,872 @@
+import {
+  ALL_FORMATS,
+  EncodedPacketSink,
+  Input,
+  type InputVideoTrack,
+  type Source,
+  type VideoSample,
+  VideoSampleSink,
+} from "mediabunny";
+import { throwIfAborted } from "../abort.js";
+import type { ChromaSiting } from "../chroma-siting.js";
+import { decodeFailureOf, withDecoderFallback } from "../decoder-fallback.js";
+import { nextSampleOrStall } from "../decoder-stall.js";
+import { isUnreadableFrame, withReadbackRetries } from "../frame-intake.js";
+import { DecodeUnavailableError, decodeRefusalMessage } from "../hdr-frames.js";
+import {
+  type BrowserDecodedFrame,
+  type BrowserVideoDecoder,
+  type BrowserVideoDecoderOptions,
+  type DecoderRefillRequest,
+  microsecondsToTicks,
+  presentationSlackTicks,
+  readVideoOrientation,
+  roundingQuantum,
+  validateStallTimeout,
+  type VideoOrientation,
+} from "../media.js";
+import { mediaSource } from "../media-source.js";
+import { streamChromaSiting, videoTrackFacts } from "./probe.js";
+import {
+  DEFAULT_STALL_TIMEOUT_MS,
+  firstPacketTimes,
+  type MediabunnyInput,
+  TICKS_PER_SECOND,
+} from "./shared.js";
+
+// Up to 2 s ahead decodes forward instead of seeking; also the longest step of a backward run.
+const MAX_SEQUENTIAL_DECODE_GAP_TICKS = 240_000n;
+const DEFAULT_MAX_DECODED_FRAME_BYTES = 64 * 1024 * 1024;
+// See the same limit in media.ts: each frame holds a decoder surface from a small fixed pool.
+const DEFAULT_MAX_CACHED_FRAMES = 2;
+const MIN_CACHED_FRAMES = 2;
+const DEFAULT_MAX_REVERSE_FRAME_BYTES = 128 * 1024 * 1024;
+
+/** Limits for {@link MediabunnyVideoDecoder.open}, on top of the shared decoder options. */
+export interface MediabunnyVideoDecoderOptions extends BrowserVideoDecoderOptions {
+  /**
+   * Bytes of copied frames for backward playback (default 128 MiB); copies hold no decoder
+   * surfaces.
+   */
+  readonly maxReverseFrameBytes?: number;
+  /** Default `"no-preference"`; a failing decoder is replaced once by a software one. */
+  readonly hardwareAcceleration?: HardwareAcceleration;
+}
+
+/**
+ * Optional mediabunny demux/decode adapter for alpha2's decoder contract. Forward requests share
+ * one sequential decode; a backward run (reversed clip, ping-pong loop) decodes windows of frames
+ * copied out of the decoder, so each keyframe interval is decoded a few times instead of per frame.
+ */
+export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
+  readonly #sourceId: string;
+  readonly #input: Input;
+  readonly #track: InputVideoTrack;
+  #sink: VideoSampleSink;
+  readonly #openedAcceleration: HardwareAcceleration;
+  #hardwareAcceleration: HardwareAcceleration;
+  #softwareFallback?: string;
+  #decodedAny = false;
+  readonly #packets: EncodedPacketSink;
+  readonly #chromaSiting: ChromaSiting;
+  readonly #stallTimeoutMs: number;
+  #iterator?: AsyncIterator<VideoSample>;
+  #generation?: number;
+  #lastTargetTicks?: bigint;
+  #cursorTicks?: bigint;
+  #leadTicks?: bigint;
+  #headSinceSeek = false;
+  #backwardSteps = 0;
+  #closed = false;
+  readonly #orientation: VideoOrientation;
+  readonly #cache: MediabunnyFrameWindow;
+  readonly #reverse: ReverseFrameWindow;
+  readonly #slack: bigint;
+  #reverseCacheHits = 0;
+  #reverseWindowsBuilt = 0;
+
+  private constructor(
+    sourceId: string,
+    input: Input,
+    track: InputVideoTrack,
+    hardwareAcceleration: HardwareAcceleration,
+    packets: EncodedPacketSink,
+    chromaSiting: ChromaSiting,
+    orientation: VideoOrientation,
+    slack: bigint,
+    limits: Required<
+      Pick<
+        MediabunnyVideoDecoderOptions,
+        | "maxCachedFrameBytes"
+        | "maxCachedFrames"
+        | "maxReverseFrameBytes"
+        | "stallTimeoutMs"
+      >
+    >,
+  ) {
+    this.#sourceId = sourceId;
+    this.#input = input;
+    this.#track = track;
+    this.#openedAcceleration = hardwareAcceleration;
+    this.#hardwareAcceleration = hardwareAcceleration;
+    this.#sink = new VideoSampleSink(track, { hardwareAcceleration });
+    this.#packets = packets;
+    this.#chromaSiting = chromaSiting;
+    this.#orientation = orientation;
+    this.#stallTimeoutMs = limits.stallTimeoutMs;
+    this.#slack = slack;
+    this.#cache = new MediabunnyFrameWindow(
+      limits.maxCachedFrameBytes,
+      limits.maxCachedFrames,
+      slack,
+    );
+    this.#reverse = new ReverseFrameWindow(limits.maxReverseFrameBytes, slack);
+  }
+
+  /**
+   * Opens `resource`'s primary video track. Rejects when it has none or this browser cannot decode
+   * it; with `"prefer-software"` and no software decoder, with `code:
+   * "software_decode_unavailable"`.
+   */
+  static async open(
+    sourceId: string,
+    resource: MediabunnyInput,
+    options: MediabunnyVideoDecoderOptions = {},
+  ): Promise<MediabunnyVideoDecoder> {
+    const limits = {
+      maxCachedFrameBytes:
+        options.maxCachedFrameBytes ?? DEFAULT_MAX_DECODED_FRAME_BYTES,
+      maxCachedFrames: options.maxCachedFrames ?? DEFAULT_MAX_CACHED_FRAMES,
+      maxReverseFrameBytes:
+        options.maxReverseFrameBytes ?? DEFAULT_MAX_REVERSE_FRAME_BYTES,
+      stallTimeoutMs: options.stallTimeoutMs ?? DEFAULT_STALL_TIMEOUT_MS,
+    };
+    for (const [name, value] of Object.entries(limits)) {
+      if (!Number.isSafeInteger(value) || value <= 0)
+        throw new RangeError(`${name} must be a positive safe integer`);
+    }
+    if (limits.maxCachedFrames < MIN_CACHED_FRAMES)
+      throw new RangeError(
+        `maxCachedFrames must be at least ${MIN_CACHED_FRAMES}`,
+      );
+    validateStallTimeout(limits.stallTimeoutMs);
+    const source: Source = mediaSource(resource);
+    const input = new Input({ source, formats: ALL_FORMATS });
+    try {
+      const track = await input.getPrimaryVideoTrack();
+      if (track === null)
+        throw new Error("mediabunny input has no video track");
+      if (!(await track.canDecode())) {
+        const facts = await videoTrackFacts(track);
+        throw new DecodeUnavailableError(
+          decodeRefusalMessage(sourceId, facts),
+          facts,
+        );
+      }
+      // `canDecode` does not ask for a software decoder, so a hardware-only codec would open and
+      // then fail on its first read.
+      if (
+        options.hardwareAcceleration === "prefer-software" &&
+        typeof VideoDecoder !== "undefined"
+      ) {
+        const config = await track.getDecoderConfig();
+        const support =
+          config === null
+            ? { supported: false }
+            : await VideoDecoder.isConfigSupported({
+                ...config,
+                hardwareAcceleration: "prefer-software",
+              });
+        if (support.supported !== true)
+          throw Object.assign(
+            new Error(
+              `this browser has no software decoder for ${config?.codec ?? track.codec ?? "the video track"}`,
+            ),
+            { code: "software_decode_unavailable" },
+          );
+      }
+      // mediabunny reports no mirroring and reads mirrored matrices differently from `FFmpeg`.
+      const orientation = (await readVideoOrientation(resource, track.id)) ?? {
+        rotationDegrees: track.rotation,
+        mirror: false,
+      };
+      const packets = new EncodedPacketSink(track);
+      return new MediabunnyVideoDecoder(
+        sourceId,
+        input,
+        track,
+        options.hardwareAcceleration ?? "no-preference",
+        packets,
+        await streamChromaSiting(track, packets),
+        orientation,
+        await trackPresentationSlack(track, packets),
+        limits,
+      );
+    } catch (error) {
+      input.dispose();
+      throw error;
+    }
+  }
+
+  get cachedFrameBytes(): number {
+    return this.#cache.bytes + this.#reverse.bytes;
+  }
+
+  get reverseCacheHits(): number {
+    return this.#reverseCacheHits;
+  }
+
+  get reverseWindowsBuilt(): number {
+    return this.#reverseWindowsBuilt;
+  }
+
+  /** Why decoding moved to software after the browser's first pick failed, if it did. */
+  get softwareFallback(): string | undefined {
+    return this.#softwareFallback;
+  }
+
+  /**
+   * The frame presented at the request's time. A decoder failure (Chromium's VA-API decoders report
+   * `EncodingError`) retries once with a software decoder; if that fails, rejects with
+   * {@link DecodeUnavailableError} when no frame was ever decoded, else with the failure, and the
+   * next request decodes with the acceleration the decoder was opened with. A `device-recovery`
+   * request also returns a decoder that fell back to that acceleration.
+   */
+  async refill(
+    request: DecoderRefillRequest,
+    signal?: AbortSignal,
+  ): Promise<BrowserDecodedFrame> {
+    if (
+      request.reason === "device-recovery" &&
+      !this.#closed &&
+      this.#hardwareAcceleration !== this.#openedAcceleration
+    )
+      await this.#useAcceleration(this.#openedAcceleration);
+    try {
+      const frame = await withDecoderFallback(
+        () => this.#refill(request, signal),
+        this.#closed ||
+          this.#hardwareAcceleration === "prefer-software" ||
+          signal?.aborted === true
+          ? undefined
+          : async (cause) => {
+              await this.#useAcceleration("prefer-software");
+              this.#softwareFallback = `${cause.name}: ${cause.message}`;
+            },
+        () => this.#useAcceleration(this.#openedAcceleration),
+      );
+      this.#decodedAny = true;
+      return frame;
+    } catch (error) {
+      if (this.#decodedAny || this.#closed || signal?.aborted === true)
+        throw error;
+      throw decodeFailureOf(
+        error,
+        this.#sourceId,
+        await videoTrackFacts(this.#track),
+        false,
+      );
+    }
+  }
+
+  async #useAcceleration(acceleration: HardwareAcceleration): Promise<void> {
+    await this.#resetIterator();
+    this.#cache.clear();
+    this.#reverse.clear();
+    this.#backwardSteps = 0;
+    this.#hardwareAcceleration = acceleration;
+    if (acceleration === this.#openedAcceleration)
+      this.#softwareFallback = undefined;
+    this.#sink = new VideoSampleSink(this.#track, {
+      hardwareAcceleration: acceleration,
+    });
+  }
+
+  async #refill(
+    request: DecoderRefillRequest,
+    signal?: AbortSignal,
+  ): Promise<BrowserDecodedFrame> {
+    const shown = await this.#refillShown(request, signal);
+    if (request.following !== true) return shown;
+    try {
+      const frame = await this.#frameAfter(
+        shown.decodedTimeTicks,
+        request.generation,
+        signal,
+      );
+      return {
+        ...shown,
+        following:
+          frame === null
+            ? null
+            : { frame, decodedTimeTicks: ticksFromVideoFrame(frame) },
+      };
+    } catch (error) {
+      shown.frame.close();
+      throw error;
+    }
+  }
+
+  async #frameAfter(
+    shown: bigint,
+    generation: number,
+    signal?: AbortSignal,
+  ): Promise<VideoFrame | null> {
+    const reversed = this.#reverse.after(shown);
+    if (reversed !== undefined) return reversed;
+    for (;;) {
+      const kept = this.#cache.after(shown);
+      if (kept !== undefined) return kept;
+      if (this.#cache.endsAt(shown)) return null;
+      if (this.#iterator === undefined) {
+        this.#cache.clear();
+        const start = await this.#keyframeStart(shown + this.#slack);
+        this.#iterator = this.#sink
+          .samples(start.seconds)
+          [Symbol.asyncIterator]();
+        this.#generation = generation;
+        this.#cursorTicks = shown;
+      }
+      let next: IteratorResult<VideoSample>;
+      try {
+        next = await this.#nextSample(this.#iterator, signal);
+      } catch (error) {
+        this.#iterator = undefined;
+        this.#generation = undefined;
+        this.#lastTargetTicks = undefined;
+        this.#cursorTicks = undefined;
+        this.#cache.clear();
+        throw error;
+      }
+      if (next.done) {
+        this.#iterator = undefined;
+        this.#cache.markEnd();
+        return this.#cache.after(shown) ?? null;
+      }
+      const sample = next.value;
+      try {
+        throwIfAborted(signal);
+        const frame = sample.toVideoFrame();
+        this.#cache.add(frame);
+        frame.close();
+        this.#headSinceSeek = false;
+      } finally {
+        sample.close();
+      }
+    }
+  }
+
+  async #refillShown(
+    request: DecoderRefillRequest,
+    signal?: AbortSignal,
+  ): Promise<BrowserDecodedFrame> {
+    if (this.#closed) throw new Error("mediabunny decoder is closed");
+    if (request.sourceId !== this.#sourceId) {
+      throw new Error(`decoder source mismatch: ${request.sourceId}`);
+    }
+    throwIfAborted(signal);
+    if (
+      this.#generation !== undefined &&
+      this.#generation !== request.generation
+    ) {
+      await this.#resetIterator();
+      this.#cache.clear();
+      this.#reverse.clear();
+      this.#backwardSteps = 0;
+    }
+    const target =
+      this.#leadTicks !== undefined && request.mediaTimeTicks < this.#leadTicks
+        ? this.#leadTicks
+        : request.mediaTimeTicks;
+    const last = this.#lastTargetTicks;
+    const backward = last !== undefined && target < last;
+    // A longer jump back (scrubbing) lands beyond any window the last one left.
+    if (last !== undefined && target !== last)
+      this.#backwardSteps =
+        backward && last - target <= MAX_SEQUENTIAL_DECODE_GAP_TICKS
+          ? this.#backwardSteps + 1
+          : 0;
+    const answer = (presented: PresentedFrame): BrowserDecodedFrame => ({
+      sourceId: this.#sourceId,
+      requestedTimeTicks: request.mediaTimeTicks,
+      decodedTimeTicks: ticksFromVideoFrame(presented.frame),
+      generation: request.generation,
+      frame: presented.frame,
+      rotationDegrees: this.#orientation.rotationDegrees,
+      mirror: this.#orientation.mirror,
+      chromaSiting: this.#chromaSiting,
+    });
+    const windowed =
+      this.#reverse.presentedAt(target) ?? this.#cache.presentedAt(target);
+    if (windowed !== undefined) {
+      this.#lastTargetTicks = target;
+      this.#reverseCacheHits += 1;
+      return answer(windowed);
+    }
+    const seek =
+      request.reason === "seek" || request.reason === "device-recovery";
+    // One step back is a seek (a loop's wrap); two in a row is a backward run.
+    if (!seek && this.#backwardSteps >= 2) {
+      await this.#fillReverseWindow(target, signal, request.following === true);
+      this.#generation = request.generation;
+      this.#lastTargetTicks = target;
+      const reversed = this.#reverse.presentedAt(target);
+      if (reversed !== undefined) return answer(reversed);
+    }
+    const mustSeek =
+      seek ||
+      this.#iterator === undefined ||
+      this.#generation !== request.generation ||
+      this.#cursorTicks === undefined ||
+      target <= this.#cursorTicks ||
+      target - this.#cursorTicks > MAX_SEQUENTIAL_DECODE_GAP_TICKS;
+    if (mustSeek) {
+      await this.#resetIterator();
+      this.#cache.clear();
+      // Starting at the keyframe makes the stall timeout measure the decoder, not the GOP length.
+      const start = await this.#keyframeStart(target + this.#slack);
+      this.#iterator = this.#sink
+        .samples(start.seconds)
+        [Symbol.asyncIterator]();
+      this.#generation = request.generation;
+      this.#headSinceSeek = start.head;
+    }
+    this.#lastTargetTicks = target;
+    this.#cursorTicks = target;
+    for (;;) {
+      const iterator = this.#iterator;
+      if (iterator === undefined) {
+        throw new RangeError(
+          "mediabunny source ended before the requested frame",
+        );
+      }
+      let next: IteratorResult<VideoSample>;
+      try {
+        next = await this.#nextSample(iterator, signal);
+      } catch (error) {
+        this.#iterator = undefined;
+        this.#generation = undefined;
+        this.#lastTargetTicks = undefined;
+        this.#cursorTicks = undefined;
+        this.#cache.clear();
+        throw error;
+      }
+      if (next.done) {
+        this.#iterator = undefined;
+        this.#cache.markEnd();
+        const presented = this.#cache.presentedAt(target, true);
+        if (presented !== undefined) return answer(presented);
+        throw new RangeError(
+          "mediabunny source ended before the requested frame",
+        );
+      }
+      const sample = next.value;
+      try {
+        throwIfAborted(signal);
+        const frame = sample.toVideoFrame();
+        const ticks = ticksFromVideoFrame(frame);
+        this.#cache.add(frame);
+        frame.close();
+        const head = this.#headSinceSeek;
+        this.#headSinceSeek = false;
+        const presented = this.#cache.presentedAt(target);
+        if (presented !== undefined) return answer(presented);
+        if (ticks > target + this.#slack) {
+          // From the first keyframe, a late first frame means the stream starts there; from any
+          // other keyframe it is a bad key index and answers this request only.
+          if (head) this.#leadTicks = ticks;
+          const first = this.#cache.presentedAt(ticks);
+          if (first !== undefined) return answer(first);
+        }
+      } finally {
+        sample.close();
+      }
+    }
+  }
+
+  async flush(): Promise<void> {
+    await this.#resetIterator();
+    this.#cache.clear();
+    this.#reverse.clear();
+    this.#backwardSteps = 0;
+  }
+
+  close(): void {
+    if (this.#closed) return;
+    this.#closed = true;
+    const closing = this.#iterator?.return?.();
+    void closing?.catch(() => {});
+    this.#iterator = undefined;
+    this.#cache.clear();
+    this.#reverse.clear();
+    this.#input.dispose();
+  }
+
+  /** Drops the previous window and the forward cursor, then decodes and copies a new window. */
+  async #fillReverseWindow(
+    target: bigint,
+    signal: AbortSignal | undefined,
+    following: boolean,
+  ): Promise<void> {
+    await this.#resetIterator();
+    this.#cache.clear();
+    this.#reverse.clear();
+    const iterator = this.#sink
+      .samples(await this.#keyframeSeconds(target))
+      [Symbol.asyncIterator]();
+    let floor: bigint | undefined;
+    try {
+      for (;;) {
+        throwIfAborted(signal);
+        const next = await this.#nextSample(iterator, signal);
+        if (next.done) {
+          this.#reverse.seal();
+          break;
+        }
+        const sample = next.value;
+        try {
+          const ticks = microsecondsToTicks(sample.microsecondTimestamp);
+          if (ticks > target + this.#slack) {
+            this.#reverse.end(ticks);
+            if (following) await this.#reverse.add(sample, ticks);
+            break;
+          }
+          floor ??= target - this.#reverse.span(sample);
+          if (ticks >= floor) await this.#reverse.add(sample, ticks);
+        } finally {
+          sample.close();
+        }
+      }
+    } catch (error) {
+      if (!(error instanceof UnreadableFrameError)) throw error;
+      // The forward path answers this request; it decodes and reads frames again.
+      this.#reverse.clear();
+      this.#backwardSteps = 0;
+      return;
+    } finally {
+      await iterator.return?.();
+    }
+    this.#reverseWindowsBuilt += 1;
+  }
+
+  /** A hardware decoder with all surfaces held waits silently, so every read has a stall limit. */
+  #nextSample(
+    iterator: AsyncIterator<VideoSample>,
+    signal?: AbortSignal,
+  ): Promise<IteratorResult<VideoSample>> {
+    return nextSampleOrStall(iterator, {
+      stallMs: this.#stallTimeoutMs,
+      signal,
+      sourceId: this.#sourceId,
+      kind: "video",
+    });
+  }
+
+  async #keyframeSeconds(target: bigint): Promise<number> {
+    return (await this.#keyframeStart(target)).seconds;
+  }
+
+  async #keyframeStart(
+    target: bigint,
+  ): Promise<{ readonly seconds: number; readonly head: boolean }> {
+    const seconds = Number(target) / TICKS_PER_SECOND;
+    const key = await this.#packets.getKeyPacket(seconds, {
+      verifyKeyPackets: true,
+    });
+    if (key !== null)
+      return { seconds: Math.min(seconds, key.timestamp), head: false };
+    const first = await this.#packets.getFirstKeyPacket({
+      verifyKeyPackets: true,
+    });
+    return {
+      seconds: Math.min(seconds, first?.timestamp ?? seconds),
+      head: true,
+    };
+  }
+
+  async #resetIterator(): Promise<void> {
+    await this.#iterator?.return?.();
+    this.#iterator = undefined;
+    this.#generation = undefined;
+    this.#lastTargetTicks = undefined;
+    this.#cursorTicks = undefined;
+    this.#headSinceSeek = false;
+  }
+}
+
+interface PresentedFrame {
+  readonly frame: VideoFrame;
+}
+
+interface MediabunnyCachedFrame extends PresentedFrame {
+  readonly ticks: bigint;
+  readonly bytes: number;
+}
+
+class MediabunnyFrameWindow {
+  readonly #limit: number;
+  readonly #maxFrames: number;
+  readonly #slack: bigint;
+  /** The stream's last frame once decoding reached the end; answers every later time. */
+  #endTicks?: bigint;
+  #entries: MediabunnyCachedFrame[] = [];
+  #bytes = 0;
+
+  constructor(limit: number, maxFrames: number, slack: bigint) {
+    this.#limit = limit;
+    this.#maxFrames = maxFrames;
+    this.#slack = slack;
+  }
+
+  get bytes(): number {
+    return this.#bytes;
+  }
+
+  add(frame: VideoFrame): void {
+    const ticks = ticksFromVideoFrame(frame);
+    const existing = this.#entries.findIndex((entry) => entry.ticks === ticks);
+    const clone = frame.clone();
+    const bytes = mediabunnyVideoFrameBytes(clone);
+    if (existing >= 0) {
+      const [replaced] = this.#entries.splice(existing, 1);
+      if (replaced !== undefined) {
+        this.#bytes -= replaced.bytes;
+        replaced.frame.close();
+      }
+    }
+    this.#entries.push({ ticks, frame: clone, bytes });
+    this.#entries.sort((left, right) =>
+      left.ticks < right.ticks ? -1 : left.ticks > right.ticks ? 1 : 0,
+    );
+    this.#bytes += bytes;
+    while (
+      (this.#bytes > this.#limit && this.#entries.length > MIN_CACHED_FRAMES) ||
+      this.#entries.length > this.#maxFrames
+    ) {
+      const evicted = this.#entries.shift();
+      if (evicted === undefined) break;
+      this.#bytes -= evicted.bytes;
+      evicted.frame.close();
+    }
+  }
+
+  markEnd(): void {
+    this.#endTicks = this.#entries.at(-1)?.ticks;
+  }
+
+  after(ticks: bigint): VideoFrame | undefined {
+    return this.#entries.find((entry) => entry.ticks > ticks)?.frame.clone();
+  }
+
+  endsAt(ticks: bigint): boolean {
+    return this.#endTicks === ticks;
+  }
+
+  /** A clone of the presented frame, or `undefined` when no later frame proves it yet. */
+  presentedAt(target: bigint, final = false): PresentedFrame | undefined {
+    const deadline = target + this.#slack;
+    let index = -1;
+    for (const [position, entry] of this.#entries.entries()) {
+      if (entry.ticks > deadline) break;
+      index = position;
+    }
+    const entry = this.#entries[index];
+    if (entry === undefined) return undefined;
+    if (
+      entry.ticks < target &&
+      index === this.#entries.length - 1 &&
+      !final &&
+      entry.ticks !== this.#endTicks
+    )
+      return undefined;
+    return { frame: entry.frame.clone() };
+  }
+
+  clear(): void {
+    for (const entry of this.#entries.splice(0)) entry.frame.close();
+    this.#bytes = 0;
+  }
+}
+
+interface ReverseEntry extends PresentedFrame {
+  readonly start: bigint;
+  /** `undefined` until the next frame is read, `null` when none follows. */
+  end: bigint | null | undefined;
+  readonly bytes: number;
+}
+
+/** Owned copies of consecutive decoded frames; evicts the earliest first. */
+class ReverseFrameWindow {
+  readonly #limit: number;
+  readonly #slack: bigint;
+  #entries: ReverseEntry[] = [];
+  #bytes = 0;
+
+  constructor(limit: number, slack: bigint) {
+    this.#limit = limit;
+    this.#slack = slack;
+  }
+
+  get bytes(): number {
+    return this.#bytes;
+  }
+
+  span(sample: VideoSample): bigint {
+    const bytes = sampleBytes(sample);
+    const frames = Math.max(1, Math.floor(this.#limit / bytes));
+    // Unknown durations count as 30 fps; a wrong guess costs copies, never a wrong frame.
+    const duration =
+      sample.microsecondDuration > 0 ? sample.microsecondDuration : 33_333;
+    return microsecondsToTicks(frames * duration);
+  }
+
+  async add(sample: VideoSample, ticks: bigint): Promise<void> {
+    const decoded = sample.toVideoFrame();
+    let frame: VideoFrame;
+    try {
+      frame = await detachVideoFrame(decoded);
+    } finally {
+      decoded.close();
+    }
+    this.end(ticks);
+    const bytes = ownedFrameBytes(frame);
+    this.#entries.push({
+      start: ticks,
+      end: undefined,
+      frame,
+      bytes,
+    });
+    this.#bytes += bytes;
+    while (this.#bytes > this.#limit && this.#entries.length > 1) {
+      const evicted = this.#entries.shift();
+      if (evicted === undefined) break;
+      this.#bytes -= evicted.bytes;
+      evicted.frame.close();
+    }
+  }
+
+  end(ticks: bigint): void {
+    const newest = this.#entries.at(-1);
+    if (newest !== undefined && newest.end === undefined) newest.end = ticks;
+  }
+
+  seal(): void {
+    const newest = this.#entries.at(-1);
+    if (newest !== undefined && newest.end === undefined) newest.end = null;
+  }
+
+  after(start: bigint): VideoFrame | null | undefined {
+    const index = this.#entries.findIndex((entry) => entry.start === start);
+    const entry = this.#entries[index];
+    if (entry === undefined) return undefined;
+    if (entry.end === null) return null;
+    return this.#entries[index + 1]?.frame.clone();
+  }
+
+  presentedAt(target: bigint): PresentedFrame | undefined {
+    const deadline = target + this.#slack;
+    const entry = this.#entries.find(
+      (candidate) =>
+        candidate.start <= deadline &&
+        candidate.end !== undefined &&
+        (candidate.end === null || deadline < candidate.end),
+    );
+    return entry === undefined ? undefined : { frame: entry.frame.clone() };
+  }
+
+  clear(): void {
+    for (const entry of this.#entries.splice(0)) entry.frame.close();
+    this.#bytes = 0;
+  }
+}
+
+async function trackPresentationSlack(
+  track: InputVideoTrack,
+  packets: EncodedPacketSink,
+): Promise<bigint> {
+  const first = await firstPacketTimes(track, packets);
+  if (first === undefined) return presentationSlackTicks();
+  return presentationSlackTicks(
+    first.resolution,
+    roundingQuantum(first.timestamps),
+  );
+}
+
+/** A planar frame whose planes the browser would not copy out, even after retries. */
+class UnreadableFrameError extends Error {}
+
+/**
+ * A copy that holds no decoder resources. Opaque (GPU) frames and layouts the copy cannot express
+ * are drawn into a bitmap; a planar frame the browser refuses to copy is retried, then rejected
+ * with {@link UnreadableFrameError}, since the drawn conversion would differ from a decoded frame.
+ */
+async function detachVideoFrame(frame: VideoFrame): Promise<VideoFrame> {
+  const format = frame.format;
+  if (format !== null) {
+    try {
+      const rect = frame.visibleRect ?? {
+        x: 0,
+        y: 0,
+        width: frame.codedWidth,
+        height: frame.codedHeight,
+      };
+      const buffer = new ArrayBuffer(frame.allocationSize());
+      const layout = await withReadbackRetries(() => frame.copyTo(buffer));
+      // `transfer` is missing from the DOM typings.
+      const init: VideoFrameBufferInit & { transfer: ArrayBuffer[] } = {
+        format,
+        codedWidth: rect.width,
+        codedHeight: rect.height,
+        layout,
+        timestamp: frame.timestamp,
+        duration: frame.duration ?? undefined,
+        displayWidth: frame.displayWidth,
+        displayHeight: frame.displayHeight,
+        colorSpace: frame.colorSpace.toJSON(),
+        transfer: [buffer],
+      };
+      return new VideoFrame(buffer, init);
+    } catch (error) {
+      if (isUnreadableFrame(error))
+        throw new UnreadableFrameError("the browser could not read a frame", {
+          cause: error,
+        });
+      // A layout the copy cannot express falls through to a drawn copy.
+    }
+  }
+  const bitmap = await createImageBitmap(frame);
+  try {
+    return new VideoFrame(bitmap, {
+      timestamp: frame.timestamp,
+      duration: frame.duration ?? undefined,
+    });
+  } finally {
+    bitmap.close();
+  }
+}
+
+function sampleBytes(sample: VideoSample): number {
+  try {
+    return Math.max(1, sample.allocationSize());
+  } catch {
+    return Math.max(1, sample.codedWidth * sample.codedHeight * 4);
+  }
+}
+
+function ownedFrameBytes(frame: VideoFrame): number {
+  try {
+    return Math.max(1, frame.allocationSize());
+  } catch {
+    return mediabunnyVideoFrameBytes(frame);
+  }
+}
+
+function ticksFromVideoFrame(frame: VideoFrame): bigint {
+  return microsecondsToTicks(frame.timestamp);
+}
+
+function mediabunnyVideoFrameBytes(frame: VideoFrame): number {
+  const width = Math.max(1, frame.codedWidth || frame.displayWidth || 1);
+  const height = Math.max(1, frame.codedHeight || frame.displayHeight || 1);
+  return width * height * 4;
+}

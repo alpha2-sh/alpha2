@@ -17,6 +17,9 @@ pub const MAX_CAPTION_STYLES: usize = 32;
 /// Most bytes of a caption style's name or a cue's speaker.
 pub const MAX_CAPTION_NAME_BYTES: usize = 64;
 
+/// Most bytes of a speaker label's template.
+pub const MAX_SPEAKER_LABEL_BYTES: usize = 256;
+
 /// What a caption track shows: its cues, in its style.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -38,6 +41,149 @@ pub struct Captions {
     /// Cues built at evaluation from a `words` data set, instead of `cues`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from_words: Option<crate::CaptionsFromWords>,
+    /// Text drawn before the text of cues that name a speaker, derived cues included.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speaker_label: Option<SpeakerLabel>,
+}
+
+/// Text the engine puts before a cue's text naming its speaker, as CSS `::before` content
+/// with `attr()`. It is a run of its own with no class and no time, so no selector counts it,
+/// the highlight and timed runs pass it by, and it draws in the cue's style changed by `style`.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct SpeakerLabel {
+    /// Where the label goes. Default `inline`.
+    #[serde(default, skip_serializing_if = "LabelPlacement::is_inline")]
+    pub placement: LabelPlacement,
+    /// The label, each `{speaker}` replaced by the cue's speaker: 1 to
+    /// [`MAX_SPEAKER_LABEL_BYTES`] bytes on one line. Default `"{speaker}: "`; an `inline` label
+    /// is spaced from the text by its own characters.
+    #[serde(
+        default = "speaker_template",
+        skip_serializing_if = "is_speaker_template"
+    )]
+    pub text: String,
+    /// Changes to the cue's style for the label's characters, as a run's `style`.
+    #[serde(default, skip_serializing_if = "is_plain_run_style")]
+    pub style: crate::TextRunStyle,
+    /// Which cues are labeled. Default `always`.
+    #[serde(default, skip_serializing_if = "LabelWhen::is_always")]
+    pub when: LabelWhen,
+}
+
+/// Where a [`SpeakerLabel`] goes.
+#[derive(Copy, Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum LabelPlacement {
+    /// On the cue's first line, before its text.
+    #[default]
+    Inline,
+    /// On a line of its own above the cue's text.
+    Line,
+}
+
+impl LabelPlacement {
+    /// Whether this is `inline`.
+    #[must_use]
+    pub const fn is_inline(&self) -> bool {
+        matches!(self, Self::Inline)
+    }
+}
+
+/// Which cues a [`SpeakerLabel`] labels; a cue without a speaker never is.
+#[derive(Copy, Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum LabelWhen {
+    /// Every cue with a speaker.
+    #[default]
+    Always,
+    /// A cue whose speaker differs from the previous cue's, as a script names a speaker only
+    /// when the speaker changes.
+    Change,
+}
+
+impl LabelWhen {
+    /// Whether this is `always`.
+    #[must_use]
+    pub const fn is_always(&self) -> bool {
+        matches!(self, Self::Always)
+    }
+}
+
+fn speaker_template() -> String {
+    "{speaker}: ".into()
+}
+
+fn is_speaker_template(text: &str) -> bool {
+    text == "{speaker}: "
+}
+
+fn is_plain_run_style(style: &crate::TextRunStyle) -> bool {
+    *style == crate::TextRunStyle::default()
+}
+
+impl SpeakerLabel {
+    pub(crate) fn is_valid(&self) -> bool {
+        !self.text.is_empty()
+            && self.text.len() <= MAX_SPEAKER_LABEL_BYTES
+            && !self.text.contains('\n')
+            && self.style.is_valid()
+    }
+
+    /// `cues`, in order, with this label put before the text of each cue it labels, as a run
+    /// marked [`crate::TextRun::generated`]. A `line` label ends with a line break.
+    pub fn apply(&self, cues: &mut [CaptionCue]) {
+        let mut previous: Option<String> = None;
+        for cue in cues {
+            let speaker = cue.speaker.clone();
+            let shows = speaker.as_ref().is_some_and(|speaker| {
+                self.when == LabelWhen::Always || previous.as_ref() != Some(speaker)
+            });
+            if let (true, Some(speaker)) = (shows, &speaker) {
+                let label = self.run(speaker);
+                let runs =
+                    match std::mem::replace(&mut cue.text, crate::TextContent::Runs(Vec::new())) {
+                        crate::TextContent::Plain(text) => vec![crate::TextRun {
+                            text,
+                            ..crate::TextRun::default()
+                        }],
+                        crate::TextContent::Runs(runs) => runs,
+                    };
+                cue.text = crate::TextContent::Runs([label].into_iter().chain(runs).collect());
+            }
+            previous = speaker;
+        }
+    }
+
+    fn run(&self, speaker: &str) -> crate::TextRun {
+        let mut text = self.text.replace("{speaker}", speaker);
+        if self.placement == LabelPlacement::Line {
+            text.push('\n');
+        }
+        crate::TextRun {
+            text,
+            class: Vec::new(),
+            time: None,
+            style: (!is_plain_run_style(&self.style)).then(|| self.style.clone()),
+            generated: true,
+        }
+    }
+
+    fn labelled(&self, cue: &CaptionCue) -> Option<crate::TextContent> {
+        let speaker = cue.speaker.as_deref()?;
+        let crate::TextContent::Runs(runs) = &cue.text else {
+            return None;
+        };
+        Some(crate::TextContent::Runs(
+            [self.run(speaker)]
+                .into_iter()
+                .chain(runs.iter().cloned())
+                .collect(),
+        ))
+    }
 }
 
 /// Text shown over one timeline interval.
@@ -91,7 +237,7 @@ pub struct TextStylePatch {
     pub font_size: Option<f32>,
     /// See [`TextStyle::fill`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub fill: Option<Paint>,
+    pub fill: Option<crate::Styled<Paint>>,
     /// See [`TextStyle::line_height`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub line_height: Option<f32>,
@@ -101,6 +247,9 @@ pub struct TextStylePatch {
     /// See [`TextStyle::font_weight`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub font_weight: Option<u16>,
+    /// See [`TextStyle::font_synthesis_weight`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub font_synthesis_weight: Option<crate::FontSynthesis>,
     /// See [`TextStyle::font_style`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub font_style: Option<crate::FontStyle>,
@@ -210,6 +359,9 @@ impl TextStylePatch {
         if let Some(weight) = self.font_weight {
             style.font_weight = weight;
         }
+        if let Some(synthesis) = self.font_synthesis_weight {
+            style.font_synthesis_weight = synthesis;
+        }
         if let Some(font_style) = self.font_style {
             style.font_style = font_style;
         }
@@ -307,6 +459,10 @@ impl Captions {
         let name = |name: &str| !name.is_empty() && name.len() <= MAX_CAPTION_NAME_BYTES;
         let valid = (self.from_words.is_none() || self.cues.is_empty())
             && self.style.is_valid(MAX_CAPTION_FONT_SIZE)
+            && self
+                .speaker_label
+                .as_ref()
+                .is_none_or(SpeakerLabel::is_valid)
             && self.styles.len() <= MAX_CAPTION_STYLES
             && self.styles.keys().all(|key| name(key))
             && self.cues.iter().all(|cue| {
@@ -333,9 +489,14 @@ impl Captions {
                 });
             }
             let style = self.cue_style(cue);
+            let labelled = self
+                .speaker_label
+                .as_ref()
+                .and_then(|label| label.labelled(cue));
             if (self.cue_patch(cue).is_some() && !style.is_valid(MAX_CAPTION_FONT_SIZE))
-                || cue
-                    .text
+                || labelled
+                    .as_ref()
+                    .unwrap_or(&cue.text)
                     .invalid_run_style(crate::text_animation::FontSelection::of(&style))
                     .is_some()
             {
@@ -420,18 +581,11 @@ pub const WORD_PAUSE_TICKS: i64 = 72_000;
 /// Most cues a caption track derives from words, as many as one subtitle file holds.
 pub const MAX_DERIVED_CUES: usize = crate::MAX_CAPTION_FILE_CUES;
 
-/// Words grouped into cues that end at `max_chars` characters, a sentence's end, a pause longer
-/// than [`WORD_PAUSE_TICKS`], a change of speaker, or before the text would pass
-/// [`MAX_TEXT_CONTENT_BYTES`] or [`crate::MAX_TEXT_RUNS`] runs. Each cue has one run per word
-/// (with the separator that follows it), timed from the cue's start, so Timing selectors follow
-/// the speech. A word whose text trims to nothing is skipped.
+/// Groups start-ordered `words` into ordered, disjoint [`CaptionCue`]s with one timed run per word.
 ///
-/// Words are joined by a space, except between two characters of scripts written without word
-/// spaces (line breaking classes ID, CJ and SA of UAX #14).
-///
-/// `words` are in start order, each ending after it starts. Every cue is a valid explicit cue,
-/// and the cues are ordered and disjoint: where words overlap, each cue ends where the next
-/// starts, and of two cues with one start only the later is kept.
+/// Breaks cues at `max_chars`, sentence boundaries, pauses over [`WORD_PAUSE_TICKS`], speaker
+/// changes, or before exceeding [`MAX_TEXT_CONTENT_BYTES`] or [`crate::MAX_TEXT_RUNS`]. Joins
+/// words with spaces except between UAX #14 `ID`, `CJ`, and `SA` script characters.
 #[must_use]
 pub fn group_words(words: &[crate::DataWord], max_chars: u32) -> Vec<CaptionCue> {
     // Each cue being built: its start, end, speaker, words with their times, and its length in
@@ -508,6 +662,7 @@ pub fn group_words(words: &[crate::DataWord], max_chars: u32) -> Vec<CaptionCue>
                             end: alpha2_time::MediaTime(to - start),
                         }),
                         style: None,
+                        generated: false,
                     }
                 })
                 .collect();

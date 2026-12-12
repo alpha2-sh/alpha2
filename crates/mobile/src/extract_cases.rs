@@ -58,6 +58,7 @@ pub(crate) fn request(table: &Value, case: &Value) -> ExtractRequest {
         assets,
         made_from_json: None,
         effects_json: None,
+        effect_assets: HashMap::new(),
     }
 }
 

@@ -1,6 +1,6 @@
 //! The pure-Rust still decoder against the `FFmpeg` host on every still fixture.
 
-use alpha2_host_core::stills::{StillFormat, decode_still};
+use alpha2_host_media::stills::{StillFormat, decode_still};
 
 use super::*;
 

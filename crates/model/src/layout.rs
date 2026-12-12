@@ -5,9 +5,9 @@
 //! A length is a number (a fraction of the picture's shorter side), `"<n>px"` (project canvas
 //! pixels), or, for sizes and insets, `"<n>%"` of the parent's content box (see
 //! [`crate::layout_values`]). Boxes are `border-box`. Text style fields (`font_family`,
-//! `font_size`, `fill`, `font_weight`, `line_height`, `letter_spacing`, `text_align`,
-//! `strokes`, `shadows`) may be set on any box and inherit as in CSS. `font_size_fit`,
-//! `line_clamp` and `text_animators` apply to the box's own text only.
+//! `font_size`, `fill`, `font_weight`, `font_synthesis_weight`, `line_height`, `letter_spacing`,
+//! `text_align`, `strokes`, `shadows`) may be set on any box and inherit as in CSS.
+//! `font_size_fit`, `line_clamp` and `text_animators` apply to the box's own text only.
 
 use crate::animation::visit_keyed;
 use crate::checks::{
@@ -31,9 +31,10 @@ pub const MAX_LAYOUT_NODES: usize = 256;
 /// Deepest nesting of one layout tree; the root is depth 1.
 pub const MAX_LAYOUT_DEPTH: usize = 16;
 /// Most nodes with text in one layout tree.
-pub const MAX_LAYOUT_TEXTS: usize = 64;
-/// Most isolated nodes (with a visual field or hidden overflow) in one layout tree.
-pub const MAX_LAYOUT_ISOLATED: usize = 16;
+pub const MAX_LAYOUT_TEXTS: usize = 256;
+/// Most isolated nodes (with a visual field, blend mode, clip path, or hidden overflow) in one
+/// layout tree.
+pub const MAX_LAYOUT_ISOLATED: usize = 64;
 /// Largest font size of a layout's text, as a fraction of the picture's shorter side.
 pub const MAX_LAYOUT_FONT_SIZE: f32 = 1.0;
 /// Largest flex grow or shrink factor.
@@ -55,6 +56,7 @@ pub const LAYOUT_TEXT_DEFAULTS: LayoutTextStyle = LayoutTextStyle {
     line_height: 1.2,
     letter_spacing: 0.0,
     font_weight: 400,
+    font_synthesis_weight: crate::FontSynthesis::None,
     text_align: TextAlign::Start,
     strokes: Vec::new(),
     shadows: Vec::new(),
@@ -75,6 +77,8 @@ pub struct LayoutTextStyle {
     pub letter_spacing: f32,
     /// The weight its faces are matched by.
     pub font_weight: u16,
+    /// Whether a bold its faces lack is drawn.
+    pub font_synthesis_weight: crate::FontSynthesis,
     /// How lines align within the content width.
     pub text_align: TextAlign,
     /// Bands around the glyphs, innermost first; widths are fractions of the font size.
@@ -87,9 +91,13 @@ pub struct LayoutTextStyle {
 /// One box of a layout tree.
 ///
 /// A box lays its children out by flexbox (the default) or grid. It is a container with
-/// children, a leaf with text or shape content, and empty otherwise (a spacer or decoration).
+/// children, a leaf with text, shape or image content, and empty otherwise (a spacer or
+/// decoration).
 /// Each box draws background, then border, then content. Boxes draw in document order;
 /// reversed directions and grid placement move them but do not change paint order.
+/// A layout tree holds at most [`MAX_LAYOUT_NODES`] nodes, [`MAX_LAYOUT_DEPTH`] deep, with at most
+/// [`MAX_LAYOUT_TEXTS`] text nodes and [`MAX_LAYOUT_ISOLATED`] isolated nodes (opacity, transform,
+/// blend mode, clip path, or hidden overflow).
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
@@ -109,6 +117,10 @@ pub struct LayoutNode {
     /// `text`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shape: Option<LayoutShape>,
+    /// A picture drawn in the box's content box, as CSS draws a replaced element such as an
+    /// `<img>`. Not with `children`, `text` or `shape`, and no container field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image: Option<LayoutImage>,
 
     /// How the box lays its children out. Default `flex`. Like every container field, not on a
     /// box with text or shape content.
@@ -244,9 +256,10 @@ pub struct LayoutNode {
     /// Inherited; the root's is 0.05.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub font_size: Option<Animated<LayoutSize>>,
-    /// What paints the text's glyphs, as a text style's `fill`. Inherited; the root's is white.
+    /// What paints the text's glyphs, as a text style's `fill`, bare or keyframed. Inherited; the
+    /// root's is white.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub fill: Option<Paint>,
+    pub fill: Option<crate::Styled<Paint>>,
     /// Baseline-to-baseline distance in font sizes, in `[0.5, 3]`, as a text style's
     /// `line_height`. Inherited; the root's is 1.2.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -259,6 +272,10 @@ pub struct LayoutNode {
     /// `font_weight`. Not animated. Inherited; the root's is 400.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub font_weight: Option<u16>,
+    /// Whether a bold the faces lack is drawn, as a text style's `font_synthesis_weight`.
+    /// Inherited; the root's is `none`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub font_synthesis_weight: Option<crate::FontSynthesis>,
     /// How lines align within the content width. Inherited; the root's is `start`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text_align: Option<TextAlign>,
@@ -284,10 +301,11 @@ pub struct LayoutNode {
     /// box's height. The box's automatic height ends at the clamp point. Not inherited.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub line_clamp: Option<crate::LineClamp>,
-    /// Per-character motion of the box's own text, Range selectors only (layout text has no
-    /// runs). At most [`crate::MAX_TEXT_ANIMATORS`], keyed in picture time. Not inherited. They
-    /// never change layout, except that one whose advance follows its scale makes the text wrap,
-    /// and measure as wide, with room for its largest scale.
+    /// Per-character motion of the box's own text, with any selector but `timing` and `class`
+    /// (a layout text's runs have no times or classes). At most [`crate::MAX_TEXT_ANIMATORS`],
+    /// keyed in picture time. Not inherited. They never change layout, except that one whose
+    /// advance follows its scale makes the text wrap, and measure as wide, with room for its
+    /// largest scale.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[serde(deserialize_with = "crate::bounded::seq::<_, _, { crate::MAX_TEXT_ANIMATORS }>")]
     #[cfg_attr(feature = "schema", schemars(length(max = crate::MAX_TEXT_ANIMATORS)))]
@@ -308,13 +326,76 @@ pub struct LayoutNode {
     /// CSS `translate` writes them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub translate: Option<Animated<LayoutOffset>>,
-    /// Per-axis scale of the box and everything in it about its border-box centre, after layout.
+    /// Per-axis scale of the box and everything in it about its border-box center, after layout.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scale: Option<Animated<Vec2>>,
-    /// Clockwise rotation of the box and everything in it about its border-box centre, in
+    /// Clockwise rotation of the box and everything in it about its border-box center, in
     /// degrees, after layout.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rotation_degrees: Option<Animated<f32>>,
+    /// How the box and everything in it blend with what is drawn before it inside its nearest
+    /// box drawn as one group (the whole picture at the root), as CSS `mix-blend-mode`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blend_mode: Option<crate::ClipBlendMode>,
+    /// The outline outside which the box and everything in it are not drawn, as CSS
+    /// `clip-path: <shape> padding-box`; it moves with the box's translate, scale and rotation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clip_path: Option<LayoutClipPath>,
+}
+
+/// A box's clip path: a mask outline in the box's padding box, so x is a fraction of its width,
+/// y of its height, and a corner radius of its shorter side.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct LayoutClipPath {
+    /// The outline, as a shape mask's, keyed in picture time.
+    pub shape: crate::ShapeGeometry,
+    /// Which regions of the outline are inside it.
+    #[serde(default)]
+    pub fill_rule: crate::FillRule,
+}
+
+/// A box's picture: an input of the generator node the layout belongs to, sized and placed in
+/// the box's content box as CSS `object-fit` and `object-position` place a replaced element's
+/// content, and cut off at the content box.
+///
+/// The picture's natural size is its media source's displayed size in project pixels when the
+/// input is a `media` node of a video or image source whose fingerprint records it, and the
+/// canvas otherwise. A box with an auto width or height takes it from the natural size, through
+/// the natural aspect ratio when the other side is known.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct LayoutImage {
+    /// The name of the input of the generator node that is shown: a key of its `inputs`.
+    pub input: String,
+    /// How the picture is sized in the content box. Default `fill`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fit: Option<ObjectFit>,
+    /// Where the sized picture lies in the content box, as CSS `object-position` in fractions:
+    /// the point at this fraction of the picture lies on the point at this fraction of the
+    /// content box. Keyed in picture time. Default `{ "x": 0.5, "y": 0.5 }`, centered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub position: Option<Animated<Vec2>>,
+}
+
+/// How a box's picture is sized in its content box, as CSS `object-fit`.
+#[derive(Copy, Clone, Debug, Default, Deserialize, Eq, Hash, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum ObjectFit {
+    /// Stretched to the content box.
+    #[default]
+    Fill,
+    /// As large as fits inside the content box, keeping its aspect ratio.
+    Contain,
+    /// As small as covers the content box, keeping its aspect ratio; the rest is cut off.
+    Cover,
+    /// At its natural size.
+    None,
+    /// As `none` or `contain`, whichever is smaller.
+    ScaleDown,
 }
 
 /// The font sizes a layout text is fitted between, as a text style's
@@ -533,7 +614,8 @@ pub enum LayoutProblem {
     TooDeep,
     /// More than [`MAX_LAYOUT_TEXTS`] nodes with text.
     TooManyTexts,
-    /// More than [`MAX_LAYOUT_ISOLATED`] nodes with a visual field or hidden overflow.
+    /// More than [`MAX_LAYOUT_ISOLATED`] nodes with a visual field, blend mode, clip path, or
+    /// hidden overflow.
     TooManyIsolated,
     /// A node with more than one of children, text, and shape.
     MixedContent,
@@ -573,6 +655,14 @@ pub enum LayoutProblem {
     TextKeyframesInterpolate,
     /// A text run with a class, a time or a keyframed font scale.
     TextRunNotStatic,
+    /// A node with an image and children, text, or shape.
+    ImageWithOtherContent,
+    /// `display` or a container field on a node with an image.
+    ContainerFieldOnImage,
+    /// An image whose input the layout's generator node does not name.
+    UnknownImageInput,
+    /// An image in a layout that is a generated source, which has no inputs.
+    ImageWithoutInputs,
 }
 
 impl fmt::Display for LayoutProblem {
@@ -609,7 +699,8 @@ impl fmt::Display for LayoutProblem {
             Self::TooDeep => "nests nodes too deeply",
             Self::TooManyTexts => "has more text nodes than a layout may hold",
             Self::TooManyIsolated => {
-                "has more nodes with opacity, transforms, or hidden overflow than a layout may hold"
+                "has more nodes with opacity, transforms, blend mode, clip path, or hidden overflow \
+                 than a layout may hold"
             }
             Self::MixedContent => "has more than one of children, text, and shape",
             Self::DisplayOnLeaf => "sets display on a node with text or shape content",
@@ -632,6 +723,14 @@ impl fmt::Display for LayoutProblem {
             Self::PaintKeyframesDiffer => "has paint keyframes that differ in kind or stops",
             Self::TextKeyframesInterpolate => "has text keyframes that do not hold",
             Self::TextRunNotStatic => "has a run with a class, a time or a keyframed font scale",
+            Self::ImageWithOtherContent => "has an image and children, text, or shape",
+            Self::ContainerFieldOnImage => {
+                "sets display or a container field on a node with an image"
+            }
+            Self::UnknownImageInput => "shows an input its generator node does not name",
+            Self::ImageWithoutInputs => {
+                "shows an image, which a generated source has no inputs to give"
+            }
             Self::GridFieldOnFlex(_)
             | Self::FlexFieldOnGrid(_)
             | Self::FlexItemFieldInGrid(_)
@@ -650,7 +749,7 @@ pub struct LayoutIssue {
 }
 
 impl LayoutIssue {
-    fn new(at: impl Into<String>, problem: LayoutProblem) -> Self {
+    pub(crate) fn new(at: impl Into<String>, problem: LayoutProblem) -> Self {
         Self {
             at: at.into(),
             problem,
@@ -766,18 +865,8 @@ fn validate_node<'a>(
     if depth > MAX_LAYOUT_DEPTH {
         return issue(LayoutProblem::TooDeep);
     }
-    let contents = usize::from(!node.children.is_empty())
-        + usize::from(node.text.is_some())
-        + usize::from(node.shape.is_some());
-    if contents > 1 {
-        return issue(LayoutProblem::MixedContent);
-    }
-    let leaf = node.text.is_some() || node.shape.is_some();
-    if leaf && node.display.is_some() {
-        return issue(LayoutProblem::DisplayOnLeaf);
-    }
-    if leaf && node.has_container_field() {
-        return issue(LayoutProblem::ContainerFieldOnLeaf);
+    if let Some(problem) = content_problem(node) {
+        return issue(problem);
     }
     let display = node.display.unwrap_or_default();
     let mismatch = match display {
@@ -837,6 +926,14 @@ fn validate_node<'a>(
         )
         .map_err(GeneratorIssue::Shape)?;
     }
+    if let Some(clip) = &node.clip_path {
+        clip.shape
+            .validate(&format!("{at}.clip_path.shape"))
+            .map_err(GeneratorIssue::Shape)?;
+    }
+    if let Some(image) = &node.image {
+        validate_image(image, &format!("{at}.image"))?;
+    }
     let inner = Context {
         shorter_side: context.shorter_side,
         parent: Some(display),
@@ -853,6 +950,37 @@ fn validate_node<'a>(
         )?;
     }
     Ok(())
+}
+
+fn content_problem(node: &LayoutNode) -> Option<LayoutProblem> {
+    let contents = usize::from(!node.children.is_empty())
+        + usize::from(node.text.is_some())
+        + usize::from(node.shape.is_some());
+    let container = node.display.is_some() || node.has_container_field();
+    if contents > 1 {
+        Some(LayoutProblem::MixedContent)
+    } else if node.image.is_some() && contents > 0 {
+        Some(LayoutProblem::ImageWithOtherContent)
+    } else if node.image.is_some() && container {
+        Some(LayoutProblem::ContainerFieldOnImage)
+    } else if contents == 0 || !node.children.is_empty() {
+        None
+    } else if node.display.is_some() {
+        Some(LayoutProblem::DisplayOnLeaf)
+    } else if node.has_container_field() {
+        Some(LayoutProblem::ContainerFieldOnLeaf)
+    } else {
+        None
+    }
+}
+
+fn validate_image(image: &LayoutImage, at: &str) -> LayoutChecked {
+    if !crate::effect::valid_binding_name(&image.input) {
+        return Err(LayoutIssue::new(format!("{at}.input"), LayoutProblem::OutOfRange).into());
+    }
+    optional(image.position.as_ref(), |position| {
+        vec2(position, &format!("{at}.position"), |_| true)
+    })
 }
 
 fn optional<T, E>(value: Option<&T>, check: impl FnOnce(&T) -> Result<(), E>) -> LayoutChecked
@@ -1034,8 +1162,11 @@ fn validate_style(node: &LayoutNode, at: &str, shorter_side: Option<f32>) -> Lay
             value.value().is_finite() && value.value() > 0.0 && fraction <= MAX_LAYOUT_FONT_SIZE
         })
     })?;
-    if node.fill.as_ref().is_some_and(|fill| !fill.is_valid()) {
-        return out_of_range("fill");
+    if let Some(fill) = &node.fill {
+        if !fill.valid(Paint::is_valid) {
+            return out_of_range("fill");
+        }
+        validate_paint(fill.animation(), &format!("{at}.fill"))?;
     }
     if node
         .line_height
@@ -1268,11 +1399,14 @@ impl LayoutNode {
             || self.rotation_degrees.is_some()
     }
 
-    /// Whether the node is drawn into its own composite (a visual field or hidden overflow).
-    /// Presence decides, not values.
+    /// Whether the node is drawn into its own composite (a visual field, a blend mode, a clip
+    /// path or hidden overflow). Presence decides, not values.
     #[must_use]
     pub const fn is_isolated(&self) -> bool {
-        self.has_visual() || matches!(self.overflow, Some(Overflow::Hidden))
+        self.has_visual()
+            || self.blend_mode.is_some()
+            || self.clip_path.is_some()
+            || matches!(self.overflow, Some(Overflow::Hidden))
     }
 
     /// Whether the node, its subtree, or a shape in it changes over time.
@@ -1325,8 +1459,31 @@ impl LayoutNode {
             || keyed_option(self.rotation_degrees.as_ref())
             || keyed_option(self.text.as_ref())
             || shape
+            || self
+                .clip_path
+                .as_ref()
+                .is_some_and(|clip| clip.shape.is_animated())
+            || keyed_option(
+                self.image
+                    .as_ref()
+                    .and_then(|image| image.position.as_ref()),
+            )
             || crate::text_animation::animators_have_keyframes(&self.text_animators)
+            || self.has_keyed_text_style()
             || self.children.iter().any(Self::is_animated)
+    }
+
+    /// Each image of the tree in preorder, with its node's path from the root.
+    pub fn for_each_image<'a>(&'a self, mut visit: impl FnMut(&str, &'a LayoutImage)) {
+        fn go<'a>(node: &'a LayoutNode, at: &str, visit: &mut impl FnMut(&str, &'a LayoutImage)) {
+            if let Some(image) = &node.image {
+                visit(at, image);
+            }
+            for (index, child) in node.children.iter().enumerate() {
+                go(child, &format!("{at}.children[{index}]"), visit);
+            }
+        }
+        go(self, "root", &mut visit);
     }
 
     /// Every node of the tree in preorder, with its path from the root.
@@ -1350,9 +1507,30 @@ impl LayoutNode {
         let field = |name: &str| format!("{at}.{name}");
         if let Some(text) = &self.text {
             visit_keyed(&field("text"), text, visit);
+            match text {
+                Animated::Constant { value } => {
+                    crate::text::for_each_keyed_run_style(value, &field("text.value"), visit);
+                }
+                Animated::Keyframes { keyframes, .. } => {
+                    for (index, key) in keyframes.iter().enumerate() {
+                        crate::text::for_each_keyed_run_style(
+                            &key.value,
+                            &field(&format!("text.keyframes[{index}].value")),
+                            visit,
+                        );
+                    }
+                }
+                Animated::Data(_) | Animated::Split { .. } => {}
+            }
         }
         if let Some(shape) = &self.shape {
             crate::shapes::for_each_keyed_item(&shape.items, &field("shape.items"), visit);
+        }
+        if let Some(clip) = &self.clip_path {
+            clip.shape.for_each_keyed(&field("clip_path.shape"), visit);
+        }
+        if let Some(image) = &self.image {
+            visit_option(&field("image.position"), image.position.as_ref(), visit);
         }
         crate::text_animation::for_each_keyed_animator(
             &self.text_animators,
@@ -1401,9 +1579,32 @@ impl LayoutNode {
             self.rotation_degrees.as_ref(),
             visit,
         );
+        if let Some(fill) = &self.fill {
+            visit_keyed(&field("fill"), fill.animation(), visit);
+        }
+        crate::text::for_each_keyed_look(
+            self.strokes.as_deref().unwrap_or_default(),
+            self.shadows.as_deref().unwrap_or_default(),
+            at,
+            visit,
+        );
         for (index, child) in self.children.iter().enumerate() {
             child.for_each_keyed(&format!("{at}.children[{index}]"), visit);
         }
+    }
+
+    fn has_keyed_text_style(&self) -> bool {
+        let keyed_runs = match &self.text {
+            Some(Animated::Constant { value }) => value.has_keyed_run_values(),
+            Some(Animated::Keyframes { keyframes, .. }) => {
+                keyframes.iter().any(|key| key.value.has_keyed_run_values())
+            }
+            Some(Animated::Data(_) | Animated::Split { .. }) | None => false,
+        };
+        self.fill.as_ref().is_some_and(crate::Styled::varies)
+            || self.strokes.iter().flatten().any(crate::TextStroke::varies)
+            || self.shadows.iter().flatten().any(crate::TextShadow::varies)
+            || keyed_runs
     }
 
     /// The tree with every pixel length converted to a fraction of a picture `shorter_side`

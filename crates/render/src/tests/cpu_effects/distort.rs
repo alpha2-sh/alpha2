@@ -2,6 +2,8 @@
 
 use alpha2_time::MediaTime;
 
+use crate::RenderSize;
+
 use super::{
     EffectInputs, EffectParams, EffectResources, EffectRuntime, ParamValue, Params, Parity,
     Tolerance, check_effect, coverage_picture, effect, float, params, size, small_layer, test_card,
@@ -91,6 +93,33 @@ fn bulge_matches() {
             (bulge([0.2, 0.3], 0.3, 0.6, 3), Tolerance::Edges),
         ],
     );
+}
+
+#[test]
+fn wave_warp_shapes_match_at_several_times() {
+    let wave = |shape, amplitude, wavelength, angle, speed, phase| {
+        vec![
+            ("wave", choice(shape)),
+            ("amplitude", float(amplitude)),
+            ("wavelength", float(wavelength)),
+            ("angle", float(angle)),
+            ("speed", float(speed)),
+            ("phase", float(phase)),
+        ]
+    };
+    for ticks in TIMES {
+        check_card_at(
+            "wave-warp",
+            &[
+                (wave(1, 0.05, 0.3, 30.0, 1.0, 45.0), Tolerance::Edges),
+                (wave(2, 0.2, 2.0, -120.0, -7.5, -200.0), Tolerance::Edges),
+                (wave(3, 0.02, 0.05, 90.0, 0.35, 0.0), Tolerance::Edges),
+                (wave(4, 0.05, 0.25, 0.0, 2.0, 90.0), Tolerance::Edges),
+                (wave(4, 0.2, 0.01, 45.0, 0.0, 0.0), Tolerance::Edges),
+            ],
+            ticks,
+        );
+    }
 }
 
 #[test]
@@ -479,4 +508,137 @@ fn corner_pin_stays_finite_on_any_quad() {
             }
         }
     }
+}
+
+#[test]
+fn fracture_matches() {
+    let parity = Parity::new();
+    let card = parity.picture(size(), &test_card(size(), false));
+    let ramp = parity.picture(size(), &coverage_picture(size(), 2));
+    let shards = |cells, displacement, shade, edge_width, seed, edge| {
+        vec![
+            ("cells", float(cells)),
+            ("displacement", float(displacement)),
+            ("shade", float(shade)),
+            ("edge_width", float(edge_width)),
+            ("edge_color", ParamValue::Color([0.9, 0.95, 1.0, 0.8])),
+            ("seed", float(seed)),
+            ("edge", choice(edge)),
+        ]
+    };
+    let cases = [
+        (Vec::new(), parity.filtered(Tolerance::Edges)),
+        (
+            shards(2.0, 0.5, 1.0, 0.05, 1000.0, 0),
+            parity.filtered(Tolerance::Edges),
+        ),
+        (
+            shards(64.0, 0.0, 0.0, 0.0, 0.0, 1),
+            parity.filtered(Tolerance::Edges),
+        ),
+        (
+            shards(11.0, 0.2, 0.5, 0.01, 7.0, 2),
+            parity.filtered(Tolerance::Edges),
+        ),
+        (
+            shards(5.5, 0.1, 0.3, 0.004, 3.0, 3),
+            parity.filtered(Tolerance::Edges),
+        ),
+    ];
+    for picture in [&card, &ramp] {
+        check_effect(
+            &parity,
+            picture,
+            &effect("fracture"),
+            &cases,
+            EffectRuntime::default(),
+        );
+    }
+}
+
+fn fractured(size: RenderSize, rgba8: &[u8], values: &Params) -> Vec<u8> {
+    let renderer = crate::CpuRenderer::new(1);
+    let picture = crate::CpuSource::image(std::sync::Arc::new(
+        crate::CpuImage::from_premultiplied_rgba8(size, rgba8).expect("picture"),
+    ));
+    let mut graph = crate::RenderGraph::new(size);
+    let source = graph.add_source(crate::SourceView::cpu(&picture));
+    let output = graph
+        .add_effect(
+            effect("fracture"),
+            source,
+            params(values),
+            EffectRuntime::default(),
+        )
+        .expect("effect");
+    graph.set_output(output).expect("output");
+    renderer.execute_graph(&graph).expect("draws").read_rgba8()
+}
+
+#[test]
+fn fracture_without_displacement_shade_or_edges_is_the_picture() {
+    let size = RenderSize::new(64, 48).expect("size");
+    let card = test_card(size, false);
+    let out = fractured(
+        size,
+        &card,
+        &vec![
+            ("displacement", float(0.0)),
+            ("shade", float(0.0)),
+            ("edge_width", float(0.0)),
+        ],
+    );
+    assert_eq!(out, card);
+}
+
+#[test]
+fn fracture_moves_and_shades_each_shard_as_one_piece() {
+    let size = RenderSize::new(64, 64).expect("size");
+    let grey = [128_u8, 128, 128, 255].repeat(64 * 64);
+    let out = fractured(
+        size,
+        &grey,
+        &vec![
+            ("cells", float(4.0)),
+            ("displacement", float(0.0)),
+            ("shade", float(1.0)),
+            ("edge_width", float(0.0)),
+        ],
+    );
+    let mut shades = out.chunks(4).map(|pixel| pixel[0]).collect::<Vec<_>>();
+    shades.sort_unstable();
+    shades.dedup();
+    assert!(shades.len() > 4, "shards differ in brightness: {shades:?}");
+    let centre_of_a_cell = |x: usize, y: usize| out[(y * 64 + x) * 4];
+    assert_eq!(centre_of_a_cell(8, 8), centre_of_a_cell(9, 8));
+}
+
+#[test]
+fn fracture_edges_are_drawn_between_shards_in_their_color() {
+    let size = RenderSize::new(64, 64).expect("size");
+    let black = [0_u8, 0, 0, 255].repeat(64 * 64);
+    let out = fractured(
+        size,
+        &black,
+        &vec![
+            ("cells", float(4.0)),
+            ("displacement", float(0.0)),
+            ("shade", float(0.0)),
+            ("edge_width", float(0.05)),
+            ("edge_color", ParamValue::Color([1.0, 0.0, 0.0, 1.0])),
+        ],
+    );
+    let red = out.chunks(4).filter(|pixel| pixel[0] == 255).count();
+    let untouched = out
+        .chunks(4)
+        .filter(|pixel| pixel == &[0, 0, 0, 255])
+        .count();
+    assert!(
+        red > 64 && untouched > 64 * 64 / 2,
+        "{red} red, {untouched} untouched"
+    );
+    assert!(
+        out.chunks(4)
+            .all(|pixel| pixel[1] == 0 && pixel[2] == 0 && pixel[3] == 255)
+    );
 }

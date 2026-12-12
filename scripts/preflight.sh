@@ -5,23 +5,28 @@ set -uo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
 
-QUICK=(
-  fmt fuzz-fmt plugins-fmt metadata
-  clippy clippy-native fuzz-clippy plugins-clippy plugins-clippy-wasm wasm-clippy
+LINT=(
+  fmt fuzz-fmt plugins-fmt bundle-fmt metadata clippy-configs
+  clippy clippy-native fuzz-clippy plugins-clippy plugins-clippy-wasm bundle-clippy wasm-clippy
   clippy-windows clippy-macos clippy-android check-no-default-features
   schema extension-features native-features deny
-  js-format js-lint js-typecheck npm-package python-lint
+  js-format js-lint
 )
+QUICK=("${LINT[@]}" js-typecheck npm-package python-lint)
 FULL=(
-  "${QUICK[@]}"
+  "${LINT[@]}" js-build js-typecheck npm-package python-lint
   rust-tests-all-features rust-tests-no-default-features plugins-test determinism
-  js-build js-tests pytest browser-chrome browser-firefox
+  mobile-plugin-runs js-tests pytest browser-chrome browser-firefox
 )
+NATIVE_PLUGIN_CHECKS=" rust-tests-all-features rust-tests-no-default-features js-tests pytest "
 SKIPPED=77
+PLUGINS_DIR="$root/target/preflight-plugins"
+RUN=$$
+passed=()
 MOBILE_PACKAGES=(
-  -p alpha2-os -p alpha2-native-gpu -p alpha2-extensions -p alpha2-text -p alpha2-host-core
-  -p alpha2-container -p alpha2-backend-conformance -p alpha2-android-media -p alpha2-apple-media
-  -p alpha2-mobile
+  -p alpha2-os -p alpha2-native-gpu -p alpha2-extensions -p alpha2-text -p alpha2-host-media
+  -p alpha2-host-plugins -p alpha2-host-protocol -p alpha2-host-pipeline -p alpha2-container
+  -p alpha2-backend-conformance -p alpha2-android-media -p alpha2-apple-media -p alpha2-mobile
 )
 
 skip() {
@@ -46,15 +51,49 @@ gpu_env() {
         ALPHA2_GPU_ADAPTER="${ALPHA2_GPU_ADAPTER:-llvmpipe}" && break
     done
   fi
+  return 0
 }
 
 plugin_fixtures() {
-  scripts/pack-plugins.sh --fixtures "$root/target/preflight-plugins" "$@"
+  if [ ! -f "$PLUGINS_DIR/.packed-$RUN" ]; then
+    rm -rf "$PLUGINS_DIR"
+    if [ "$PACK_WASM_ONLY" = true ]; then
+      scripts/pack-plugins.sh --fast --fixtures "$PLUGINS_DIR" --no-native
+    else
+      scripts/pack-plugins.sh --fast --fixtures "$PLUGINS_DIR"
+    fi
+    touch "$PLUGINS_DIR/.packed-$RUN"
+  fi
+  export ALPHA2_PLUGINS_DIR="$PLUGINS_DIR"
+}
+
+passed_here() {
+  local check
+  for check in ${passed[@]+"${passed[@]}"}; do
+    [ "$check" = "$1" ] && return 0
+  done
+  return 1
+}
+
+workspace_crates() {
+  cargo metadata --locked --no-deps --format-version 1 | node -e '
+    const metadata = JSON.parse(require("fs").readFileSync(0, "utf8"));
+    const members = new Set(metadata.workspace_members);
+    const featured = process.argv[1] === "with";
+    for (const crate of metadata.packages)
+      if (members.has(crate.id) && (Object.keys(crate.features).length > 0) === featured)
+        console.log(crate.name);
+  ' "$1"
 }
 
 target_installed() {
   rustup target list --installed | grep -qx "$1" ||
     skip "rustup target add $1"
+}
+
+wasm_built() {
+  [ -d packages/js/alpha2/wasm ] ||
+    skip "needs the wasm artifacts built: npm run build:wasm --workspace alpha2 (or preflight.sh full)"
 }
 
 packages_built() {
@@ -67,25 +106,47 @@ python_env() {
     skip "needs packages/python/alpha2/.venv: cd packages/python/alpha2 && uv venv -p 3.11 .venv && uv pip install --group dev && uv pip install --no-deps -e ."
 }
 
-check_fmt() { cargo fmt --check; }
+check_fmt() { cargo fmt --all --check; }
 check_fuzz_fmt() { cargo fmt --manifest-path fuzz/Cargo.toml --check; }
 check_plugins_fmt() { cargo fmt --manifest-path plugins/Cargo.toml --all --check; }
+check_bundle_fmt() { cargo fmt --manifest-path plugins/mobile-bundle/Cargo.toml --check; }
 check_metadata() { cargo metadata --locked --format-version 1 > /dev/null; }
+check_clippy_configs() { node scripts/generate-clippy-configs.mjs --check; }
 check_clippy() { ffmpeg_env && npm run lint:rust; }
 check_clippy_native() { ffmpeg_env && cargo clippy -p alpha2-native --all-targets -- -D warnings; }
 check_fuzz_clippy() { cargo clippy --manifest-path fuzz/Cargo.toml --locked --bins -- -D warnings; }
+check_bundle_clippy() {
+  cargo clippy --manifest-path plugins/mobile-bundle/Cargo.toml --locked --all-targets -- -D warnings
+}
 check_plugins_clippy() {
   (cd plugins && cargo clippy --locked --all-targets -- -D warnings)
 }
 check_plugins_clippy_wasm() {
-  (cd plugins && cargo clippy --locked --target wasm32-unknown-unknown \
-    -p alpha2-plugin-sdk -p alpha2-plugin-fixture-digest -p alpha2-plugin-fixture-scripted \
-    -p alpha2-plugin-fixture-supplied -p alpha2-plugin-beats -p alpha2-plugin-scenes \
-    -p alpha2-plugin-track \
-    -- -D warnings)
+  local packages=() crate
+  for crate in $(cargo metadata --locked --no-deps --format-version 1 \
+    --manifest-path plugins/Cargo.toml | node -e '
+    const metadata = JSON.parse(require("fs").readFileSync(0, "utf8"));
+    const members = new Set(metadata.workspace_members);
+    for (const crate of metadata.packages) {
+      if (!members.has(crate.id)) continue;
+      const isWasmCandidate = crate.name === "alpha2-plugin-sdk"
+        || crate.name.startsWith("alpha2-plugin-fixture-")
+        || crate.targets.some((t) => t.crate_types.includes("cdylib"));
+      if (isWasmCandidate && crate.metadata?.["alpha2-plugin"]?.wasm !== false)
+        console.log(crate.name);
+    }
+  '); do
+    packages+=(-p "$crate")
+  done
+  (cd plugins && \
+    CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS='-Ctarget-feature=+simd128,-relaxed-simd --cfg getrandom_backend="unsupported"' \
+    cargo clippy --locked --target wasm32-unknown-unknown \
+    "${packages[@]}" -- -D warnings)
 }
 check_wasm_clippy() {
-  cargo clippy -p alpha2-wasm -p alpha2-audio-worklet --target wasm32-unknown-unknown -- -D warnings
+  cargo clippy -p alpha2-wasm -p alpha2-compose-wasm -p alpha2-audio-worklet \
+    -p alpha2-extensions-web --target wasm32-unknown-unknown -- -D warnings
+  cargo clippy -p alpha2-extensions-pdf-web --target wasm32-unknown-unknown -- -D warnings
 }
 check_clippy_windows() {
   [ "$(uname -s)" = Linux ] || skip "the cross clippy runs on Linux; Windows runs platform-lint natively"
@@ -97,7 +158,7 @@ check_clippy_macos() {
   [ "$(uname -s)" = Linux ] || skip "the cross clippy runs on Linux; a Mac runs platform-lint natively"
   target_installed aarch64-apple-darwin
   local excluded=(--exclude alpha2-python) crate
-  for crate in $(cargo tree -i wasmtime --target aarch64-apple-darwin --all-features \
+  for crate in $(cargo tree --workspace -i wasmtime --target aarch64-apple-darwin --all-features \
     -e normal,build,dev --prefix none | awk '$1 ~ /^alpha2/ { print $1 }' | sort -u); do
     excluded+=(--exclude "$crate")
   done
@@ -117,7 +178,8 @@ check_clippy_android() {
   export "AR_$var=$tc/bin/llvm-ar" "CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=$tc/bin/${target}29-clang"
   export "BINDGEN_EXTRA_CLANG_ARGS_$var=--sysroot=$tc/sysroot"
   cargo clippy --locked "${MOBILE_PACKAGES[@]}" --all-targets --target "$target" -- -D warnings
-  cargo clippy --locked -p alpha2 -p alpha2-compose -p alpha2-host-core -p alpha2-mobile --all-features \
+  cargo clippy --locked -p alpha2 -p alpha2-compose -p alpha2-host-media -p alpha2-host-plugins \
+    -p alpha2-host-protocol -p alpha2-host-pipeline -p alpha2-mobile --all-features \
     --all-targets --target "$target" -- -D warnings
 }
 check_check_no_default_features() {
@@ -130,10 +192,12 @@ check_deny() {
   command -v cargo-deny > /dev/null || skip "cargo install cargo-deny --locked"
   cargo deny check
   cargo deny --manifest-path plugins/Cargo.toml check
+  cargo deny --manifest-path plugins/mobile-bundle/Cargo.toml check
+  cargo deny --manifest-path fuzz/Cargo.toml check bans licenses sources
 }
 check_js_format() { npm run format:check; }
 check_js_lint() { npm run lint; }
-check_js_typecheck() { packages_built && npm run typecheck; }
+check_js_typecheck() { wasm_built && npm run typecheck; }
 check_npm_package() { packages_built && npm run test:package; }
 check_python_lint() {
   python_env
@@ -150,30 +214,53 @@ check_rust_tests_all_features() {
 }
 check_rust_tests_no_default_features() {
   ffmpeg_env && gpu_env && plugin_fixtures
-  cargo test --workspace --no-default-features --no-fail-fast
+  local packages=() crate
+  for crate in $(workspace_crates with); do
+    packages+=(-p "$crate")
+  done
+  cargo test "${packages[@]}" --no-default-features --no-fail-fast
 }
 check_plugins_test() { (cd plugins && cargo test --locked); }
+determinism_packages() {
+  local featureless crate
+  featureless=" $(workspace_crates without | tr '\n' ' ') "
+  for crate in "$@"; do
+    if passed_here rust-tests-all-features && [[ $featureless == *" $crate "* ]]; then
+      echo "$crate passed in rust-tests-all-features" >&2
+    else
+      printf -- '-p\n%s\n' "$crate"
+    fi
+  done
+}
 check_determinism() {
-  cargo test -p alpha2-audio -p alpha2-audio-determinism -p alpha2-eval -p alpha2-text --no-fail-fast
+  local packages
+  packages=$(determinism_packages alpha2-audio alpha2-audio-determinism alpha2-eval alpha2-text)
+  [ -z "$packages" ] || cargo test $packages --no-fail-fast
   cargo test -p alpha2-render --lib cpu_determinism --no-fail-fast
-  cargo test -p alpha2-render-determinism -p alpha2-extension-raster-pins --no-fail-fast
+  packages=$(determinism_packages alpha2-render-determinism alpha2-extension-raster-pins)
+  [ -z "$packages" ] || cargo test $packages --no-fail-fast
+}
+check_mobile_plugin_runs() {
+  ffmpeg_env && plugin_fixtures
+  cargo test --release --locked -p alpha2-mobile --features plugins --lib plugin_runs_tests \
+    -- --ignored
 }
 check_js_build() { npm run build; }
-check_js_tests() { packages_built && npm run test:js; }
+check_js_tests() { packages_built && plugin_fixtures && npm run test:js; }
 check_pytest() {
   python_env
-  ffmpeg_env
+  ffmpeg_env && plugin_fixtures
   cd packages/python/alpha2
   .venv/bin/pytest
 }
 check_browser_chrome() {
   packages_built
-  gpu_env && plugin_fixtures --no-native
+  gpu_env && plugin_fixtures
   ALPHA2_CHROME_GPU="${ALPHA2_CHROME_GPU:-swiftshader}" node scripts/test-wasm-browser.mjs
 }
 check_browser_firefox() {
   packages_built
-  gpu_env && plugin_fixtures --no-native
+  gpu_env && plugin_fixtures
   node scripts/test-wasm-browser.mjs --browser firefox
 }
 
@@ -188,7 +275,7 @@ case $1 in
   full) checks=("${FULL[@]}") ;;
   list)
     echo "quick: ${QUICK[*]}"
-    echo "full adds: ${FULL[*]:${#QUICK[@]}}"
+    echo "full: ${FULL[*]}"
     exit 0
     ;;
   *) checks=("$@") ;;
@@ -200,6 +287,10 @@ for check in "${checks[@]}"; do
   }
 done
 
+PACK_WASM_ONLY=true
+for check in "${checks[@]}"; do
+  [[ $NATIVE_PLUGIN_CHECKS == *" $check "* ]] && PACK_WASM_ONLY=false
+done
 failed=()
 skipped=()
 report=()
@@ -211,7 +302,7 @@ for check in "${checks[@]}"; do
   [ -z "${GITHUB_ACTIONS:-}" ] || echo "::endgroup::"
   took=$((SECONDS - started))
   case $status in
-    0) report+=("ok    $check (${took}s)") ;;
+    0) passed+=("$check") && report+=("ok    $check (${took}s)") ;;
     "$SKIPPED")
       if [ -n "${GITHUB_ACTIONS:-}" ]; then
         failed+=("$check") && report+=("FAIL  $check (skipped in CI)")

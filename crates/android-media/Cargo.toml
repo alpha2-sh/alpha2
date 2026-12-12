@@ -1,7 +1,7 @@
 [package]
 name = "alpha2-android-media"
 version.workspace = true
-description = "Android media backend for alpha2: video and audio through the NDK's MediaCodec, behind the host-core decoder traits."
+description = "Android MediaCodec video and audio backend implementing alpha2-host-media traits."
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -12,7 +12,7 @@ publish = false
 
 [target.'cfg(target_os = "android")'.dependencies]
 alpha2-container.workspace = true
-alpha2-host-core = { workspace = true, default-features = false }
+alpha2-host-media.workspace = true
 alpha2-media.workspace = true
 alpha2-time.workspace = true
 bytes.workspace = true

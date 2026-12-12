@@ -117,7 +117,7 @@ fn still_pixels(engine: &Alpha2, size: StillSize, time_ticks: i64, directory: &P
     .expect("JSON");
     assert_eq!(answer["stills"][0]["width"], size.width);
     assert_eq!(answer["stills"][0]["height"], size.height);
-    alpha2_host_core::stills::decode_still(&std::fs::read(output).expect("png"))
+    alpha2_host_media::stills::decode_still(&std::fs::read(output).expect("png"))
         .expect("decodes")
         .rgba
 }
@@ -185,7 +185,7 @@ fn a_frame_is_the_still_of_its_time_at_the_size() {
         panic!("{heard:?}");
     };
     assert_eq!(file.pixels, Vec::<u8>::new());
-    let png = alpha2_host_core::stills::decode_still(&std::fs::read(&written).expect("png"))
+    let png = alpha2_host_media::stills::decode_still(&std::fs::read(&written).expect("png"))
         .expect("decodes");
     assert!(png.rgba == still, "the PNG holds the same pixels");
     let (large, heard) = run(&engine, request(4096, vec![at(0)]));
@@ -461,9 +461,9 @@ fn source_pictures_are_drawn_on_the_kept_renderer() {
 #[test]
 fn a_source_picture_is_close_to_the_picture_an_extractor_is_given() {
     let file = tests_file("corpus/exif-orientation-6.jpg");
-    let still = alpha2_host_core::stills::decode_still(&std::fs::read(&file).expect("jpeg"))
+    let still = alpha2_host_media::stills::decode_still(&std::fs::read(&file).expect("jpeg"))
         .expect("decodes");
-    let given = alpha2_host_core::extract::present_for_extraction(
+    let given = alpha2_host_pipeline::extract::present_for_extraction(
         &alpha2_render::CpuRenderer::new(1),
         Arc::new(still.into_video_frame()),
         32,
@@ -519,4 +519,35 @@ fn a_source_is_one_clip_filling_a_canvas_of_its_displayed_shape() {
         duration - 1
     );
     assert_eq!(clip_time(MediaKind::Image, wide, 4_000), 0);
+}
+
+#[test]
+fn cancelling_frames_while_paused_returns_aborted_without_resume() {
+    let engine = session();
+    engine.pause();
+    let (send, _heard) = channel();
+    let handle = engine
+        .frames(
+            request(64, vec![at(0), at(4_000)]),
+            Arc::new(Listener(Mutex::new(send))),
+        )
+        .expect("started");
+    std::thread::sleep(Duration::from_millis(50));
+    assert!(!handle.is_finished());
+    let (done_tx, done_rx) = channel();
+    let waiter = {
+        let handle = Arc::clone(&handle);
+        std::thread::spawn(move || {
+            let outcome = pollster::block_on(handle.outcome());
+            let _ = done_tx.send(outcome);
+        })
+    };
+    let started = Instant::now();
+    handle.cancel();
+    let outcome = done_rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("cancel while paused did not unblock frames");
+    assert!(matches!(outcome, Err(Alpha2Error::Aborted)), "{outcome:?}");
+    assert!(started.elapsed() < Duration::from_secs(1));
+    waiter.join().expect("waiter");
 }

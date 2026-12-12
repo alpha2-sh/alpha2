@@ -23,6 +23,7 @@ The project document, its settings and the sources its clips read.
 - [`AudioStreamShape`](project/document.md#audiostreamshape): An audio stream's channel count and sample rate.
 - [`MissingFrames`](project/document.md#missingframes): How an image sequence shows a frame missing from its numbering.
 - [`ProviderSource`](project/document.md#providersource): A source whose media an extension provider supplies, not the host's video and image decoders.
+- [`SourceMadeBy`](project/document.md#sourcemadeby): Which processor made a derived media source.
 - [`LoopMode`](project/document.md#loopmode): How each pass of a `TimeMap::Loop` follows the one before.
 - [`EffectResource`](project/document.md#effectresource): Host-resolved, non-media data consumed by one or more visual effects.
 - [`EffectResourceId`](project/document.md#effectresourceid): A stable effect-resource identifier.
@@ -61,6 +62,7 @@ Animated values, keyframes, interpolation and easing, and the value types they h
 - [`Animated`](project/animation.md#animated): A value that is constant, controlled by sorted keyframes, split into one animated number per component, or following a data set.
 - [`Keyframed`](project/animation.md#keyframed): A value that is constant or controlled by sorted keyframes.
 - [`Keyframe`](project/animation.md#keyframe): One timestamped control value.
+- [`Styled`](project/animation.md#styled): A text style value: the bare value, or an object with `mode` that is constant or controlled by sorted keyframes.
 - [`AnimatedPoint`](project/animation.md#animatedpoint): A position that can move along curves between its keyframes.
 - [`PointKeyframe`](project/animation.md#pointkeyframe): One keyframe of an `AnimatedPoint`.
 - [`Interpolation`](project/animation.md#interpolation): Interpolation from one keyframe to the next.
@@ -88,6 +90,7 @@ Effect invocations and the composition graphs that build a clip's picture.
 - [`CompositionNode`](project/effects.md#compositionnode): One image operation in a `Composition`.
 - [`NodeId`](project/effects.md#nodeid): A stable identifier of a node within one composition graph.
 - [`NodeOp`](project/effects.md#nodeop): The operation of a `CompositionNode`.
+- [`NodeTimeMap`](project/effects.md#nodetimemap): Source time keyed over composition time: a media node's time remap.
 - [`MergeLayer`](project/effects.md#mergelayer): One layer of a `NodeOp::Merge`.
 
 ### [Generators, shapes and paths](project/generators.md)
@@ -102,6 +105,7 @@ Generated sources, vector shapes and paths, and the paints that fill them.
 - [`ShapeGeometry`](project/generators.md#shapegeometry): A geometry alone, as a mask's outline is.
 - [`ShapeTransform`](project/generators.md#shapetransform): A group's placement.
 - [`PolystarKind`](project/generators.md#polystarkind): What kind of figure a polystar is.
+- [`AnimatedPath`](project/generators.md#animatedpath): A path that is constant, controlled by sorted keyframes, or (in a mask) following one `points` channel per vertex.
 - [`Path`](project/generators.md#path): One or more subpaths.
 - [`Subpath`](project/generators.md#subpath): A run of vertices joined by cubic Bezier segments.
 - [`PathVertex`](project/generators.md#pathvertex): A path vertex and its tangents.
@@ -122,6 +126,7 @@ Text content, its style, its boxes and the animators that move it by unit.
 - [`TextStylePatch`](project/text.md#textstylepatch): Changes to a `TextStyle`.
 - [`TextAlign`](project/text.md#textalign): How lines of text align within it.
 - [`FontStyle`](project/text.md#fontstyle): Which faces of a family text prefers, as CSS `font-style`.
+- [`FontSynthesis`](project/text.md#fontsynthesis): Whether text may draw a bold its faces lack, as CSS `font-synthesis-weight`.
 - [`FontSizeFit`](project/text.md#fontsizefit): The font sizes a text is fitted between, as fractions of the canvas's shorter side.
 - [`LineClamp`](project/text.md#lineclamp): Lines past a clamp point are discarded, as CSS Overflow 4 `line-clamp` discards them.
 - [`BlockEllipsis`](project/text.md#blockellipsis): What ends a line that a clamp cuts, as CSS `block-ellipsis`.
@@ -129,8 +134,10 @@ Text content, its style, its boxes and the animators that move it by unit.
 - [`TextDash`](project/text.md#textdash): Dashes along a box border, as SVG `stroke-dasharray` and `stroke-dashoffset`: they start at the end of the top-left corner and run clockwise.
 - [`TextShadow`](project/text.md#textshadow): A shadow of a text's glyphs and strokes, behind them.
 - [`TextBackground`](project/text.md#textbackground): A box behind each line of text, as CSS draws an inline box's background with `box-decoration-break: clone`: each line's box has its own padding, radius and border.
+- [`TextBoxBleed`](project/text.md#textboxbleed): Which edges of a text box run on to the edge of the text's frame (`TextBackground::bleed`).
 - [`TextBoxBorder`](project/text.md#textboxborder): The border of a text box, drawn inside the box's edge.
 - [`TextBoxExtent`](project/text.md#textboxextent): Which part of each line a text's background box spans, where tracking and pushing place its characters.
+- [`TextBoxFollow`](project/text.md#textboxfollow): What a text's boxes move with (`TextBackground::follow`).
 - [`TextInsets`](project/text.md#textinsets): A length on each side of a text box, as fractions of the font size: one number for every side, the CSS shorthand of one to four numbers ("0.1 0.3": top first, clockwise), or the sides object, missing sides 0.
 - [`TextHighlight`](project/text.md#texthighlight): A box over the timed run being said, sliding from run to run, drawn over the background boxes and under the glyphs.
 - [`HighlightGap`](project/text.md#highlightgap): What a highlight does after its run ends, before the next starts.
@@ -141,6 +148,8 @@ Text content, its style, its boxes and the animators that move it by unit.
 - [`TextAnimatorProperties`](project/text.md#textanimatorproperties): What an animator does to each character, in proportion to its selection.
 - [`TextSelector`](project/text.md#textselector): How an animator selects characters.
 - [`RangeShape`](project/text.md#rangeshape): How selection rises and falls across a Range selector's range.
+- [`RangeOrder`](project/text.md#rangeorder): The order a Range selector counts units in: each unit takes a rank, and the range runs over ranks, so units of one rank are selected alike.
+- [`TextWaveform`](project/text.md#textwaveform): The form of a Wave selector over one cycle, which starts at the trough.
 - [`RangeUnits`](project/text.md#rangeunits): What a Range selector's start, end and offset count in.
 - [`RunState`](project/text.md#runstate): Which runs a Timing selector selects.
 - [`RunTime`](project/text.md#runtime): A run's time span.
@@ -163,6 +172,9 @@ Boxes laid out by CSS flexbox and grid rules, and the lengths they take.
 - [`TrackList`](project/layout.md#tracklist): A grid track list as CSS writes it: "1fr 2fr 120px", "repeat(3, minmax(100px, 1fr))", "repeat(auto-fill, 160px)", "auto min-content max-content", "fit-content(200px)".
 - [`Overflow`](project/layout.md#overflow): Whether content past a box's padding box is drawn.
 - [`LayoutBorder`](project/layout.md#layoutborder): A border inside the border box, as wide on every side.
+- [`LayoutClipPath`](project/layout.md#layoutclippath): A box's clip path: a mask outline in the box's padding box, so x is a fraction of its width, y of its height, and a corner radius of its shorter side.
+- [`LayoutImage`](project/layout.md#layoutimage): A box's picture: an input of the generator node the layout belongs to, sized and placed in the box's content box as CSS `object-fit` and `object-position` place a replaced element's content, and cut off at the content box.
+- [`ObjectFit`](project/layout.md#objectfit): How a box's picture is sized in its content box, as CSS `object-fit`.
 - [`LayoutInset`](project/layout.md#layoutinset): Where an absolute box lies in its parent's padding box.
 - [`LayoutFontSizeFit`](project/layout.md#layoutfontsizefit): The font sizes a layout text is fitted between, as a text style's `FontSizeFit`, in layout sizes.
 - [`LayoutLength`](project/layout.md#layoutlength): A length: a number is a fraction of the layout picture's shorter side, "<n>px" pixels of the project canvas, "<n>%" a percent of the parent's content box along the field's axis.
@@ -199,6 +211,9 @@ Caption cues and captions made from word times.
 - [`Captions`](project/captions.md#captions): What a caption track shows: its cues, in its style.
 - [`CaptionCue`](project/captions.md#captioncue): Text shown over one timeline interval.
 - [`CaptionsFromWords`](project/captions.md#captionsfromwords): Caption cues built from a `words` data set.
+- [`SpeakerLabel`](project/captions.md#speakerlabel): Text the engine puts before a cue's text naming its speaker, as CSS `::before` content with `attr()`.
+- [`LabelPlacement`](project/captions.md#labelplacement): Where a `SpeakerLabel` goes.
+- [`LabelWhen`](project/captions.md#labelwhen): Which cues a `SpeakerLabel` labels; a cue without a speaker never is.
 
 ### [Data sets](project/data.md)
 
@@ -209,13 +224,14 @@ Data sets that values follow, how they are anchored, and who made them.
 - [`DataAnchor`](project/data.md#dataanchor)
 - [`DataVia`](project/data.md#datavia): The reader whose clock maps time onto a source-anchored data set.
 - [`DataSpace`](project/data.md#dataspace): Where a bound point is read.
+- [`DataMeasure`](project/data.md#datameasure): What a bound point is read as.
 - [`DataRemap`](project/data.md#dataremap): A linear map from `input` to `output`, clamped to `output`.
 - [`DataInterpolation`](project/data.md#datainterpolation): How a sampled data set reads between its samples.
 - [`DataInterval`](project/data.md#datainterval): One timed range; `start == end` is an instant.
 - [`DataWord`](project/data.md#dataword): One timed word.
 - [`CorrectionRef`](project/data.md#correctionref): A `similarity` data set applied to a clip's own picture before its transform.
 - [`MadeBy`](project/data.md#madeby): Which extractor made a data set.
-- [`MadeByPlugin`](project/data.md#madebyplugin): The plugin build that made a data set.
+- [`MadeByPlugin`](project/data.md#madebyplugin): The plugin build that made a data set or derived media source.
 - [`SuppliedFile`](project/data.md#suppliedfile): A file of a resource slot that a plugin run read, by name and content, never by path.
 
 ### [Color](project/color.md)
@@ -264,7 +280,7 @@ Nodes that arrange other nodes: in turn, over each other, in a grid, as one laye
 - [`adjustment`](compose/containers.md#adjustment): No picture of its own: its effects apply to everything under it.
 - [`box`](compose/containers.md#box) (also `BoxNode`): Boxes laid out by CSS flexbox or grid around text, shapes and any other node.
 - [`TransitionChoice`](compose/containers.md#transitionchoice): A sequence's transitions: none, the theme's, or one given.
-- [`Transition`](compose/containers.md#transition): The transition between two neighbours of a sequence.
+- [`Transition`](compose/containers.md#transition): The transition between two neighbors of a sequence.
 - [`GridLength`](compose/containers.md#gridlength): How long a grid of clips of different lengths lasts.
 - [`GroupTransform`](compose/containers.md#grouptransform): A group's movement, about `anchor`.
 - [`BoxChild`](compose/containers.md#boxchild): A box's child: a node, or `{"box": item fields, "node": node}` when it has item fields (size, flex or grid placement, `aspect_ratio`, `border_radius`, `margin`).
@@ -379,209 +395,215 @@ Nodes that take project types as they are; the core schema leaves them out.
 
 The built-in effects of the groups Color, Keying, Blur & Sharpen, Stylize, Distort, with their parameters.
 
-- [`alpha2.effect.color-controls`](effects/effects.md#alpha2effectcolor-controls) (also `color-controls`): Color Controls (Color).
-- [`alpha2.effect.lut-3d`](effects/effects.md#alpha2effectlut-3d) (also `lut-3d`): 3D LUT (Color).
-- [`alpha2.effect.invert`](effects/effects.md#alpha2effectinvert) (also `invert`): Invert (Color).
-- [`alpha2.effect.black-and-white`](effects/effects.md#alpha2effectblack-and-white) (also `black-and-white`): Black & White (Color).
-- [`alpha2.effect.sepia`](effects/effects.md#alpha2effectsepia) (also `sepia`): Sepia (Color).
-- [`alpha2.effect.duotone`](effects/effects.md#alpha2effectduotone) (also `duotone`): Duotone (Color).
-- [`alpha2.effect.gradient-map`](effects/effects.md#alpha2effectgradient-map) (also `gradient-map`): Gradient Map (Color).
-- [`alpha2.effect.posterize`](effects/effects.md#alpha2effectposterize) (also `posterize`): Posterize (Color).
-- [`alpha2.effect.threshold`](effects/effects.md#alpha2effectthreshold) (also `threshold`): Threshold (Color).
-- [`alpha2.effect.levels`](effects/effects.md#alpha2effectlevels) (also `levels`): Levels (Color).
-- [`alpha2.effect.hue-saturation`](effects/effects.md#alpha2effecthue-saturation) (also `hue-saturation`): Hue/Saturation (Color).
-- [`alpha2.effect.vibrance`](effects/effects.md#alpha2effectvibrance) (also `vibrance`): Vibrance (Color).
-- [`alpha2.effect.channel-mixer`](effects/effects.md#alpha2effectchannel-mixer) (also `channel-mixer`): Channel Mixer (Color).
-- [`alpha2.effect.lift-gamma-gain`](effects/effects.md#alpha2effectlift-gamma-gain) (also `lift-gamma-gain`): Lift Gamma Gain (Color).
-- [`alpha2.effect.color-isolate`](effects/effects.md#alpha2effectcolor-isolate) (also `color-isolate`): Color Isolate (Color).
-- [`alpha2.effect.solarize`](effects/effects.md#alpha2effectsolarize) (also `solarize`): Solarize (Color).
-- [`alpha2.effect.fill`](effects/effects.md#alpha2effectfill) (also `fill`): Fill (Color).
-- [`alpha2.effect.chroma-key`](effects/effects.md#alpha2effectchroma-key) (also `chroma-key`): Chroma Key (Keying).
-- [`alpha2.effect.luma-key`](effects/effects.md#alpha2effectluma-key) (also `luma-key`): Luma Key (Keying).
-- [`alpha2.effect.spill-suppress`](effects/effects.md#alpha2effectspill-suppress) (also `spill-suppress`): Spill Suppress (Keying).
-- [`alpha2.effect.alpha-adjust`](effects/effects.md#alpha2effectalpha-adjust) (also `alpha-adjust`): Alpha Adjust (Keying).
-- [`alpha2.effect.matte-choker`](effects/effects.md#alpha2effectmatte-choker) (also `matte-choker`): Matte Choker (Keying).
-- [`alpha2.effect.set-matte`](effects/effects.md#alpha2effectset-matte) (also `set-matte`): Set Matte (Keying).
-- [`alpha2.effect.gaussian-blur`](effects/effects.md#alpha2effectgaussian-blur) (also `gaussian-blur`): Gaussian Blur (Blur & Sharpen).
-- [`alpha2.effect.sharpen`](effects/effects.md#alpha2effectsharpen) (also `sharpen`): Sharpen (Blur & Sharpen).
-- [`alpha2.effect.directional-blur`](effects/effects.md#alpha2effectdirectional-blur) (also `directional-blur`): Directional Blur (Blur & Sharpen).
-- [`alpha2.effect.radial-blur`](effects/effects.md#alpha2effectradial-blur) (also `radial-blur`): Radial Blur (Blur & Sharpen).
-- [`alpha2.effect.unsharp-mask`](effects/effects.md#alpha2effectunsharp-mask) (also `unsharp-mask`): Unsharp Mask (Blur & Sharpen).
-- [`alpha2.effect.tilt-shift`](effects/effects.md#alpha2effecttilt-shift) (also `tilt-shift`): Tilt Shift (Blur & Sharpen).
-- [`alpha2.effect.lens-blur`](effects/effects.md#alpha2effectlens-blur) (also `lens-blur`): Lens Blur (Blur & Sharpen).
-- [`alpha2.effect.surface-blur`](effects/effects.md#alpha2effectsurface-blur) (also `surface-blur`): Surface Blur (Blur & Sharpen).
-- [`alpha2.effect.vignette`](effects/effects.md#alpha2effectvignette) (also `vignette`): Vignette (Stylize).
-- [`alpha2.effect.glow`](effects/effects.md#alpha2effectglow) (also `glow`): Glow (Stylize).
-- [`alpha2.effect.film-grain`](effects/effects.md#alpha2effectfilm-grain) (also `film-grain`): Film Grain (Stylize).
-- [`alpha2.effect.rgb-split`](effects/effects.md#alpha2effectrgb-split) (also `rgb-split`): RGB Split (Stylize).
-- [`alpha2.effect.glitch`](effects/effects.md#alpha2effectglitch) (also `glitch`): Glitch (Stylize).
-- [`alpha2.effect.crt`](effects/effects.md#alpha2effectcrt) (also `crt`): CRT (Stylize).
-- [`alpha2.effect.vhs`](effects/effects.md#alpha2effectvhs) (also `vhs`): VHS (Stylize).
-- [`alpha2.effect.halftone`](effects/effects.md#alpha2effecthalftone) (also `halftone`): Halftone (Stylize).
-- [`alpha2.effect.emboss`](effects/effects.md#alpha2effectemboss) (also `emboss`): Emboss (Stylize).
-- [`alpha2.effect.edge-detect`](effects/effects.md#alpha2effectedge-detect) (also `edge-detect`): Edge Detect (Stylize).
-- [`alpha2.effect.drop-shadow`](effects/effects.md#alpha2effectdrop-shadow) (also `drop-shadow`): Drop Shadow (Stylize).
-- [`alpha2.effect.outline`](effects/effects.md#alpha2effectoutline) (also `outline`): Outline (Stylize).
-- [`alpha2.effect.light-leak`](effects/effects.md#alpha2effectlight-leak) (also `light-leak`): Light Leak (Stylize).
-- [`alpha2.effect.letterbox`](effects/effects.md#alpha2effectletterbox) (also `letterbox`): Letterbox (Stylize).
-- [`alpha2.effect.oil-paint`](effects/effects.md#alpha2effectoil-paint) (also `oil-paint`): Oil Paint (Stylize).
-- [`alpha2.effect.pixelate`](effects/effects.md#alpha2effectpixelate) (also `pixelate`): Pixelate (Distort).
-- [`alpha2.effect.crop`](effects/effects.md#alpha2effectcrop) (also `crop`): Crop (Distort).
-- [`alpha2.effect.mirror`](effects/effects.md#alpha2effectmirror) (also `mirror`): Mirror (Distort).
-- [`alpha2.effect.swirl`](effects/effects.md#alpha2effectswirl) (also `swirl`): Swirl (Distort).
-- [`alpha2.effect.bulge`](effects/effects.md#alpha2effectbulge) (also `bulge`): Bulge (Distort).
-- [`alpha2.effect.wave-warp`](effects/effects.md#alpha2effectwave-warp) (also `wave-warp`): Wave Warp (Distort).
-- [`alpha2.effect.ripple`](effects/effects.md#alpha2effectripple) (also `ripple`): Ripple (Distort).
-- [`alpha2.effect.lens-distortion`](effects/effects.md#alpha2effectlens-distortion) (also `lens-distortion`): Lens Distortion (Distort).
-- [`alpha2.effect.polar-coordinates`](effects/effects.md#alpha2effectpolar-coordinates) (also `polar-coordinates`): Polar Coordinates (Distort).
-- [`alpha2.effect.offset`](effects/effects.md#alpha2effectoffset) (also `offset`): Offset (Distort).
-- [`alpha2.effect.corner-pin`](effects/effects.md#alpha2effectcorner-pin) (also `corner-pin`): Corner Pin (Distort).
-- [`alpha2.effect.shake`](effects/effects.md#alpha2effectshake) (also `shake`): Shake (Distort).
-- [`alpha2.effect.turbulent-displace`](effects/effects.md#alpha2effectturbulent-displace) (also `turbulent-displace`): Turbulent Displace (Distort).
-- [`alpha2.effect.displacement-map`](effects/effects.md#alpha2effectdisplacement-map) (also `displacement-map`): Displacement Map (Distort).
-- [`alpha2.effect.kaleidoscope`](effects/effects.md#alpha2effectkaleidoscope) (also `kaleidoscope`): Kaleidoscope (Distort).
-- [`alpha2.effect.tile`](effects/effects.md#alpha2effecttile) (also `tile`): Tile (Distort).
+- [`alpha2.effect.color-controls`](effects/effects.md#alpha2effectcolor-controls) (also `color-controls`): Color Controls (Color): Grades the picture in linear light with exposure, white balance, contrast around middle gray and saturation, then encodes it back to sRGB.
+- [`alpha2.effect.lut-3d`](effects/effects.md#alpha2effectlut-3d) (also `lut-3d`): 3D LUT (Color): Recolors the picture through a 3D lookup table, the .cube file given as its lut resource: each straight sRGB-encoded color is looked up with trilinear interpolation, colors outside the table's domain clamped to its edge.
+- [`alpha2.effect.invert`](effects/effects.md#alpha2effectinvert) (also `invert`): Invert (Color): Turns the picture into its negative: each sRGB-encoded channel becomes one minus itself.
+- [`alpha2.effect.black-and-white`](effects/effects.md#alpha2effectblack-and-white) (also `black-and-white`): Black & White (Color): Turns the picture gray from a weighted sum of its red, green and blue in linear light, clamped to 0..1 and encoded back to sRGB; the default weights are the BT.709 luminance.
+- [`alpha2.effect.sepia`](effects/effects.md#alpha2effectsepia) (also `sepia`): Sepia (Color): Tones the picture warm brown with the common sepia matrix on sRGB-encoded values; white becomes a pale cream.
+- [`alpha2.effect.duotone`](effects/effects.md#alpha2effectduotone) (also `duotone`): Duotone (Color): Recolors the picture with two colors: each pixel's gray (BT.709 luminance, sRGB-encoded) picks a color on a straight blend from `shadows` at black to `highlights` at white.
+- [`alpha2.effect.gradient-map`](effects/effects.md#alpha2effectgradient-map) (also `gradient-map`): Gradient Map (Color): Recolors the picture through a three-color gradient: each pixel's gray (BT.709 luminance, sRGB-encoded) picks a color blended from `shadows` at black through `midtones` at `midpoint` to `highlights` at white.
+- [`alpha2.effect.posterize`](effects/effects.md#alpha2effectposterize) (also `posterize`): Posterize (Color): Reduces the colors to flat bands by rounding each sRGB-encoded channel to the nearest of `levels` values.
+- [`alpha2.effect.threshold`](effects/effects.md#alpha2effectthreshold) (also `threshold`): Threshold (Color): Turns the picture pure black and white: pixels whose gray (BT.709 luminance, sRGB-encoded) is above `level` become white, the others black.
+- [`alpha2.effect.levels`](effects/effects.md#alpha2effectlevels) (also `levels`): Levels (Color): Remaps tones on sRGB-encoded values, for all channels or one: the input range is stretched to 0..1, bent by a gamma and placed in the output range.
+- [`alpha2.effect.hue-saturation`](effects/effects.md#alpha2effecthue-saturation) (also `hue-saturation`): Hue/Saturation (Color): Rotates hue and scales saturation in HSV on sRGB-encoded values, then mixes the result toward white or black.
+- [`alpha2.effect.vibrance`](effects/effects.md#alpha2effectvibrance) (also `vibrance`): Vibrance (Color): Raises or lowers saturation mostly in muted colors, protecting colors that are already strong; works on sRGB-encoded values around their BT.709 luminance.
+- [`alpha2.effect.channel-mixer`](effects/effects.md#alpha2effectchannel-mixer) (also `channel-mixer`): Channel Mixer (Color): Rebuilds each output channel as a weighted sum of the input red, green and blue plus a constant, on sRGB-encoded values.
+- [`alpha2.effect.lift-gamma-gain`](effects/effects.md#alpha2effectlift-gamma-gain) (also `lift-gamma-gain`): Lift Gamma Gain (Color): Grades shadows, midtones and highlights with three color wheels on sRGB-encoded values: lift raises the blacks, gamma bends the midtones, gain scales toward the whites.
+- [`alpha2.effect.color-isolate`](effects/effects.md#alpha2effectcolor-isolate) (also `color-isolate`): Color Isolate (Color): Turns every color gray except hues near `hue`, for a color-pop look; nearly gray pixels are never kept.
+- [`alpha2.effect.solarize`](effects/effects.md#alpha2effectsolarize) (also `solarize`): Solarize (Color): Inverts every sRGB-encoded channel above `threshold` and leaves the rest, like a print exposed to light while developing.
+- [`alpha2.effect.fill`](effects/effects.md#alpha2effectfill) (also `fill`): Fill (Color): Paints the picture one flat color while keeping its alpha, so shapes and soft edges stay and only their color changes.
+- [`alpha2.effect.shadows-highlights`](effects/effects.md#alpha2effectshadows-highlights) (also `shadows-highlights`): Shadows/Highlights (Color): Brightens or darkens the dark and bright tones separately, like the Shadows and Highlights controls of photo editors.
+- [`alpha2.effect.chroma-key`](effects/effects.md#alpha2effectchroma-key) (also `chroma-key`): Chroma Key (Keying): Makes pixels close to `key_color` transparent, for green and blue screens, comparing straight sRGB-encoded colors; edge pixels fade over `softness` and lose the screen's tint.
+- [`alpha2.effect.luma-key`](effects/effects.md#alpha2effectluma-key) (also `luma-key`): Luma Key (Keying): Makes the dark or the bright parts of the picture transparent by their gray (BT.709 luminance, sRGB-encoded); colors are kept and only alpha falls.
+- [`alpha2.effect.spill-suppress`](effects/effects.md#alpha2effectspill-suppress) (also `spill-suppress`): Spill Suppress (Keying): Removes the green or blue cast a screen leaves on a keyed subject: the screen's channel is held at most at the average of the other two, on sRGB-encoded values.
+- [`alpha2.effect.alpha-adjust`](effects/effects.md#alpha2effectalpha-adjust) (also `alpha-adjust`): Alpha Adjust (Keying): Applies levels to alpha alone: the alpha between `black` and `white` is stretched to fully transparent through fully opaque, curved by a gamma and optionally inverted.
+- [`alpha2.effect.matte-choker`](effects/effects.md#alpha2effectmatte-choker) (also `matte-choker`): Matte Choker (Keying): Shrinks or spreads the edges of the picture's alpha by sampling a ring around each pixel; a spread edge takes the color of the pixels it grows from.
+- [`alpha2.effect.set-matte`](effects/effects.md#alpha2effectset-matte) (also `set-matte`): Set Matte (Keying): Keeps the picture only where its matte input covers it, by the matte's alpha or luminance, like a track matte; color and alpha are scaled together.
+- [`alpha2.effect.gaussian-blur`](effects/effects.md#alpha2effectgaussian-blur) (also `gaussian-blur`): Gaussian Blur (Blur & Sharpen): Blurs the picture with a Gaussian of the same width in every direction.
+- [`alpha2.effect.sharpen`](effects/effects.md#alpha2effectsharpen) (also `sharpen`): Sharpen (Blur & Sharpen): Sharpens fine detail by pushing each pixel's straight sRGB-encoded color away from the average of its four neighbours one project pixel away.
+- [`alpha2.effect.directional-blur`](effects/effects.md#alpha2effectdirectional-blur) (also `directional-blur`): Directional Blur (Blur & Sharpen): Blurs the picture along one straight line only, like motion blur, with a Gaussian spread in both directions along the line.
+- [`alpha2.effect.radial-blur`](effects/effects.md#alpha2effectradial-blur) (also `radial-blur`): Radial Blur (Blur & Sharpen): Blurs the picture outward from a centre (`zoom`) or around it (`spin`); the blur grows with distance from the centre and pixels at the centre stay sharp.
+- [`alpha2.effect.unsharp-mask`](effects/effects.md#alpha2effectunsharp-mask) (also `unsharp-mask`): Unsharp Mask (Blur & Sharpen): Sharpens the picture by pushing each pixel's straight sRGB-encoded color away from a Gaussian-blurred copy of the picture.
+- [`alpha2.effect.tilt-shift`](effects/effects.md#alpha2effecttilt-shift) (also `tilt-shift`): Tilt Shift (Blur & Sharpen): Gives a miniature look: a straight band stays sharp and the picture blurs more and more with distance from it on both sides.
+- [`alpha2.effect.lens-blur`](effects/effects.md#alpha2effectlens-blur) (also `lens-blur`): Lens Blur (Blur & Sharpen): Blurs the picture over a round disc, like an out-of-focus camera lens, and can let bright spots bloom into bokeh discs.
+- [`alpha2.effect.surface-blur`](effects/effects.md#alpha2effectsurface-blur) (also `surface-blur`): Surface Blur (Blur & Sharpen): Smooths flat areas such as skin or sky while keeping edges sharp: each pixel is averaged only with nearby pixels of similar color and alpha.
+- [`alpha2.effect.vignette`](effects/effects.md#alpha2effectvignette) (also `vignette`): Vignette (Stylize): Darkens the picture toward its edges and corners by scaling its sRGB-encoded color down, or fades it toward `color`.
+- [`alpha2.effect.glow`](effects/effects.md#alpha2effectglow) (also `glow`): Glow (Stylize): Adds a soft glow around the bright parts: what each sRGB-encoded channel has above `threshold` is blurred, tinted by `color` and added back.
+- [`alpha2.effect.film-grain`](effects/effects.md#alpha2effectfilm-grain) (also `film-grain`): Film Grain (Stylize): Adds random grain over the picture, monochrome unless `colored` is set, with a new pattern at every point in time.
+- [`alpha2.effect.rgb-split`](effects/effects.md#alpha2effectrgb-split) (also `rgb-split`): RGB Split (Stylize): Separates the red and blue channels into offset copies, like chromatic aberration; green stays in place.
+- [`alpha2.effect.glitch`](effects/effects.md#alpha2effectglitch) (also `glitch`): Glitch (Stylize): Makes random horizontal rows of the picture jump sideways with their red and blue channels split apart, changing pattern over time like a damaged digital signal.
+- [`alpha2.effect.crt`](effects/effects.md#alpha2effectcrt) (also `crt`): CRT (Stylize): Makes the picture look like an old tube screen: curved glass, scanlines, an aperture mask and darkened corners.
+- [`alpha2.effect.vhs`](effects/effects.md#alpha2effectvhs) (also `vhs`): VHS (Stylize): Makes the picture look like worn video tape: wobbling rows, a rolling tracking band that tears rows, color bleeding to the right and flickering grain, all moving over time.
+- [`alpha2.effect.halftone`](effects/effects.md#alpha2effecthalftone) (also `halftone`): Halftone (Stylize): Redraws the picture as a printed grid of round dots, each sized by the color at its cell's centre; `mono` mode prints `ink` on `paper`.
+- [`alpha2.effect.emboss`](effects/effects.md#alpha2effectemboss) (also `emboss`): Emboss (Stylize): Turns the picture into a gray relief by comparing the brightness on either side of each pixel along one direction; the edges of transparent areas stand out too.
+- [`alpha2.effect.edge-detect`](effects/effects.md#alpha2effectedge-detect) (also `edge-detect`): Edge Detect (Stylize): Draws the picture's edges as bright lines on black, using a Sobel filter that also finds the edges of transparent areas.
+- [`alpha2.effect.drop-shadow`](effects/effects.md#alpha2effectdrop-shadow) (also `drop-shadow`): Drop Shadow (Stylize): Draws a blurred, offset copy of the picture's alpha in a solid color under the picture.
+- [`alpha2.effect.outline`](effects/effects.md#alpha2effectoutline) (also `outline`): Outline (Stylize): Draws a solid stroke around the outside of the picture's visible shapes, under the picture, so it shows only where the picture is transparent.
+- [`alpha2.effect.light-leak`](effects/effects.md#alpha2effectlight-leak) (also `light-leak`): Light Leak (Stylize): Screens two soft blobs of colored light over the picture that drift slowly over time, like light leaking into a film camera.
+- [`alpha2.effect.letterbox`](effects/effects.md#alpha2effectletterbox) (also `letterbox`): Letterbox (Stylize): Covers the picture outside a centred window of a given aspect ratio with solid bars, transparent areas included.
+- [`alpha2.effect.oil-paint`](effects/effects.md#alpha2effectoil-paint) (also `oil-paint`): Oil Paint (Stylize): Repaints the picture in flat, painterly patches while keeping edges sharp, using a Kuwahara filter.
+- [`alpha2.effect.glint`](effects/effects.md#alpha2effectglint) (also `glint`): Glint (Stylize): Adds star-shaped streaks of light across the bright parts, like a star filter on a lens: what each sRGB-encoded channel has above `threshold` is blurred along each arm's line, tinted by `color` and added back.
+- [`alpha2.effect.lens-flare`](effects/effects.md#alpha2effectlens-flare) (also `lens-flare`): Lens Flare (Stylize): A camera lens flare: a bright core and halo, a faint ring, a horizontal streak and up to eight ghosts along the line from the source through the frame's centre, screened over the picture.
+- [`alpha2.effect.light-sweep`](effects/effects.md#alpha2effectlight-sweep) (also `light-sweep`): Light Sweep (Stylize): A band of light through `center` at `angle`, added to the picture inside its alpha and brighter on the alpha's inner edges, like a glint passing over a logo.
+- [`alpha2.effect.pixelate`](effects/effects.md#alpha2effectpixelate) (also `pixelate`): Pixelate (Distort): Breaks the picture into flat blocks, each filled with the color at its centre, as squares or hexagons.
+- [`alpha2.effect.crop`](effects/effects.md#alpha2effectcrop) (also `crop`): Crop (Distort): Cuts the picture's sides away to transparent, with a soft edge along each cut; the picture does not move or scale.
+- [`alpha2.effect.mirror`](effects/effects.md#alpha2effectmirror) (also `mirror`): Mirror (Distort): Reflects one half of the picture onto the other, making it symmetric about its vertical or horizontal centre line.
+- [`alpha2.effect.swirl`](effects/effects.md#alpha2effectswirl) (also `swirl`): Swirl (Distort): Twists the picture around a centre: most at the centre, easing smoothly to nothing at `radius`.
+- [`alpha2.effect.bulge`](effects/effects.md#alpha2effectbulge) (also `bulge`): Bulge (Distort): Magnifies or pinches the picture inside a circle around a centre, returning smoothly to normal at `radius`.
+- [`alpha2.effect.wave-warp`](effects/effects.md#alpha2effectwave-warp) (also `wave-warp`): Wave Warp (Distort): Bends the picture with a wave travelling in one direction, shifting pixels across it; the wave is a sine unless `wave` names another shape.
+- [`alpha2.effect.ripple`](effects/effects.md#alpha2effectripple) (also `ripple`): Ripple (Distort): Sends circular ripples out of a centre, pushing pixels toward and away from it, fading with distance.
+- [`alpha2.effect.lens-distortion`](effects/effects.md#alpha2effectlens-distortion) (also `lens-distortion`): Lens Distortion (Distort): Bends the picture about its centre like a camera lens (the Brown-Conrady radial model), as barrel or pincushion distortion, then zooms it.
+- [`alpha2.effect.polar-coordinates`](effects/effects.md#alpha2effectpolar-coordinates) (also `polar-coordinates`): Polar Coordinates (Distort): Wraps the picture around its centre into a disc, or unwraps a disc into a rectangle, by swapping rectangular and polar coordinates.
+- [`alpha2.effect.offset`](effects/effects.md#alpha2effectoffset) (also `offset`): Offset (Distort): Shifts the picture across the frame; what moves out on one side comes back per `edge`, by default wrapping in from the opposite side.
+- [`alpha2.effect.corner-pin`](effects/effects.md#alpha2effectcorner-pin) (also `corner-pin`): Corner Pin (Distort): Warps the picture in perspective so its four corners land on four chosen points; everything outside the resulting shape is transparent.
+- [`alpha2.effect.shake`](effects/effects.md#alpha2effectshake) (also `shake`): Shake (Distort): Moves, turns and zooms the whole picture by smooth random noise, like a handheld camera; every pixel moves alike.
+- [`alpha2.effect.turbulent-displace`](effects/effects.md#alpha2effectturbulent-displace) (also `turbulent-displace`): Turbulent Displace (Distort): Warps the picture with fractal noise, moving each pixel by its own random offset, like heat haze.
+- [`alpha2.effect.displacement-map`](effects/effects.md#alpha2effectdisplacement-map) (also `displacement-map`): Displacement Map (Distort): Moves each pixel by two channels of the `map` input, read at the same place in the frame; a value of 0.5 moves nothing.
+- [`alpha2.effect.kaleidoscope`](effects/effects.md#alpha2effectkaleidoscope) (also `kaleidoscope`): Kaleidoscope (Distort): Repeats one wedge of the picture around a centre, every other copy mirrored, like a kaleidoscope; neighbouring copies meet without seams.
+- [`alpha2.effect.tile`](effects/effects.md#alpha2effecttile) (also `tile`): Tile (Distort): Repeats the picture in a grid of scaled-down copies, one centred on the frame's centre.
+- [`alpha2.effect.fracture`](effects/effects.md#alpha2effectfracture) (also `fracture`): Fracture (Distort): Breaks the picture into irregular shards (Voronoi cells), each moved, shaded and outlined on its own, like a shattered pane.
 
 ### [Transitions](effects/transitions.md)
 
 The built-in transitions of the groups Classic, Wipes, Shapes, Zoom & Blur, with their parameters.
 
-- [`alpha2.transition.fade`](effects/transitions.md#alpha2transitionfade) (also `fade`): Fade (Classic).
-- [`alpha2.transition.directional`](effects/transitions.md#alpha2transitiondirectional) (also `directional`): Directional (Classic).
-- [`alpha2.transition.circle-open`](effects/transitions.md#alpha2transitioncircle-open) (also `circle-open`): Circle Open (Classic).
-- [`alpha2.transition.angular`](effects/transitions.md#alpha2transitionangular) (also `angular`): Angular (Classic).
-- [`alpha2.transition.pixelize`](effects/transitions.md#alpha2transitionpixelize) (also `pixelize`): Pixelize (Classic).
-- [`alpha2.transition.directional-wipe`](effects/transitions.md#alpha2transitiondirectional-wipe) (also `directional-wipe`): Directional Wipe (Classic).
-- [`alpha2.transition.circle`](effects/transitions.md#alpha2transitioncircle) (also `circle`): Circle (Classic).
-- [`alpha2.transition.cross-warp`](effects/transitions.md#alpha2transitioncross-warp) (also `cross-warp`): Cross Warp (Classic).
-- [`alpha2.transition.dreamy`](effects/transitions.md#alpha2transitiondreamy) (also `dreamy`): Dreamy (Classic).
-- [`alpha2.transition.radial`](effects/transitions.md#alpha2transitionradial) (also `radial`): Radial (Classic).
-- [`alpha2.transition.bounce`](effects/transitions.md#alpha2transitionbounce) (also `bounce`): Bounce (Classic).
-- [`alpha2.transition.directional-scaled`](effects/transitions.md#alpha2transitiondirectional-scaled) (also `directional-scaled`): Directional Scaled (Classic).
-- [`alpha2.transition.slides`](effects/transitions.md#alpha2transitionslides) (also `slides`): Slides (Classic).
-- [`alpha2.transition.fold`](effects/transitions.md#alpha2transitionfold) (also `fold`): Fold (Classic).
-- [`alpha2.transition.directional-easing`](effects/transitions.md#alpha2transitiondirectional-easing) (also `directional-easing`): Directional Easing (Classic).
-- [`alpha2.transition.hsv-fade`](effects/transitions.md#alpha2transitionhsv-fade) (also `hsv-fade`): HSV Fade (Classic).
-- [`alpha2.transition.left-right`](effects/transitions.md#alpha2transitionleft-right) (also `left-right`): Left Right (Classic).
-- [`alpha2.transition.top-bottom`](effects/transitions.md#alpha2transitiontop-bottom) (also `top-bottom`): Top Bottom (Classic).
-- [`alpha2.transition.multiply-blend`](effects/transitions.md#alpha2transitionmultiply-blend) (also `multiply-blend`): Multiply Blend (Classic).
-- [`alpha2.transition.rolls`](effects/transitions.md#alpha2transitionrolls) (also `rolls`): Rolls (Classic).
-- [`alpha2.transition.split-slide-in-horizontal`](effects/transitions.md#alpha2transitionsplit-slide-in-horizontal) (also `split-slide-in-horizontal`): Split Slide In Horizontal (Classic).
-- [`alpha2.transition.split-slide-in-vertical`](effects/transitions.md#alpha2transitionsplit-slide-in-vertical) (also `split-slide-in-vertical`): Split Slide In Vertical (Classic).
-- [`alpha2.transition.split-slide-out-horizontal`](effects/transitions.md#alpha2transitionsplit-slide-out-horizontal) (also `split-slide-out-horizontal`): Split Slide Out Horizontal (Classic).
-- [`alpha2.transition.split-slide-out-vertical`](effects/transitions.md#alpha2transitionsplit-slide-out-vertical) (also `split-slide-out-vertical`): Split Slide Out Vertical (Classic).
-- [`alpha2.transition.split-slide-in-out-horizontal`](effects/transitions.md#alpha2transitionsplit-slide-in-out-horizontal) (also `split-slide-in-out-horizontal`): Split Slide In Out Horizontal (Classic).
-- [`alpha2.transition.split-slide-in-out-vertical`](effects/transitions.md#alpha2transitionsplit-slide-in-out-vertical) (also `split-slide-in-out-vertical`): Split Slide In Out Vertical (Classic).
-- [`alpha2.transition.rotate`](effects/transitions.md#alpha2transitionrotate) (also `rotate`): Rotate (Classic).
-- [`alpha2.transition.x-axis-translation`](effects/transitions.md#alpha2transitionx-axis-translation) (also `x-axis-translation`): X Axis Translation (Classic).
-- [`alpha2.transition.cover`](effects/transitions.md#alpha2transitioncover) (also `cover`): Cover (Classic).
-- [`alpha2.transition.uncover`](effects/transitions.md#alpha2transitionuncover) (also `uncover`): Uncover (Classic).
-- [`alpha2.transition.wipe-up`](effects/transitions.md#alpha2transitionwipe-up) (also `wipe-up`): Wipe Up (Wipes).
-- [`alpha2.transition.wipe-down`](effects/transitions.md#alpha2transitionwipe-down) (also `wipe-down`): Wipe Down (Wipes).
-- [`alpha2.transition.wipe-left`](effects/transitions.md#alpha2transitionwipe-left) (also `wipe-left`): Wipe Left (Wipes).
-- [`alpha2.transition.wipe-right`](effects/transitions.md#alpha2transitionwipe-right) (also `wipe-right`): Wipe Right (Wipes).
-- [`alpha2.transition.window-blinds`](effects/transitions.md#alpha2transitionwindow-blinds) (also `window-blinds`): Window Blinds (Wipes).
-- [`alpha2.transition.window-slice`](effects/transitions.md#alpha2transitionwindow-slice) (also `window-slice`): Window Slice (Wipes).
-- [`alpha2.transition.wind`](effects/transitions.md#alpha2transitionwind) (also `wind`): Wind (Wipes).
-- [`alpha2.transition.pinwheel`](effects/transitions.md#alpha2transitionpinwheel) (also `pinwheel`): Pinwheel (Wipes).
-- [`alpha2.transition.heart`](effects/transitions.md#alpha2transitionheart) (also `heart`): Heart (Wipes).
-- [`alpha2.transition.horizontal-open`](effects/transitions.md#alpha2transitionhorizontal-open) (also `horizontal-open`): Horizontal Open (Wipes).
-- [`alpha2.transition.horizontal-close`](effects/transitions.md#alpha2transitionhorizontal-close) (also `horizontal-close`): Horizontal Close (Wipes).
-- [`alpha2.transition.vertical-open`](effects/transitions.md#alpha2transitionvertical-open) (also `vertical-open`): Vertical Open (Wipes).
-- [`alpha2.transition.vertical-close`](effects/transitions.md#alpha2transitionvertical-close) (also `vertical-close`): Vertical Close (Wipes).
-- [`alpha2.transition.screen-melt`](effects/transitions.md#alpha2transitionscreen-melt) (also `screen-melt`): Screen Melt (Wipes).
-- [`alpha2.transition.squares-wire`](effects/transitions.md#alpha2transitionsquares-wire) (also `squares-wire`): Squares Wire (Wipes).
-- [`alpha2.transition.static-wipe`](effects/transitions.md#alpha2transitionstatic-wipe) (also `static-wipe`): Static Wipe (Wipes).
-- [`alpha2.transition.zoom-left-wipe`](effects/transitions.md#alpha2transitionzoom-left-wipe) (also `zoom-left-wipe`): Zoom Left Wipe (Wipes).
-- [`alpha2.transition.zoom-right-wipe`](effects/transitions.md#alpha2transitionzoom-right-wipe) (also `zoom-right-wipe`): Zoom Right Wipe (Wipes).
-- [`alpha2.transition.gradient-wipe`](effects/transitions.md#alpha2transitiongradient-wipe) (also `gradient-wipe`): Gradient Wipe (Wipes).
-- [`alpha2.transition.box`](effects/transitions.md#alpha2transitionbox) (also `box`): Box (Shapes).
-- [`alpha2.transition.chessboard`](effects/transitions.md#alpha2transitionchessboard) (also `chessboard`): Chessboard (Shapes).
-- [`alpha2.transition.bow-tie`](effects/transitions.md#alpha2transitionbow-tie) (also `bow-tie`): Bow Tie (Shapes).
-- [`alpha2.transition.bow-tie-horizontal`](effects/transitions.md#alpha2transitionbow-tie-horizontal) (also `bow-tie-horizontal`): Bow Tie Horizontal (Shapes).
-- [`alpha2.transition.bow-tie-vertical`](effects/transitions.md#alpha2transitionbow-tie-vertical) (also `bow-tie-vertical`): Bow Tie Vertical (Shapes).
-- [`alpha2.transition.fragment`](effects/transitions.md#alpha2transitionfragment) (also `fragment`): Fragment (Shapes).
-- [`alpha2.transition.polar-function`](effects/transitions.md#alpha2transitionpolar-function) (also `polar-function`): Polar Function (Shapes).
-- [`alpha2.transition.rectangle`](effects/transitions.md#alpha2transitionrectangle) (also `rectangle`): Rectangle (Shapes).
-- [`alpha2.transition.rectangle-crop`](effects/transitions.md#alpha2transitionrectangle-crop) (also `rectangle-crop`): Rectangle Crop (Shapes).
-- [`alpha2.transition.star-wipe`](effects/transitions.md#alpha2transitionstar-wipe) (also `star-wipe`): Star Wipe (Shapes).
-- [`alpha2.transition.shape-wipe`](effects/transitions.md#alpha2transitionshape-wipe) (also `shape-wipe`): Shape Wipe (Shapes).
-- [`alpha2.transition.defocus-blur`](effects/transitions.md#alpha2transitiondefocus-blur) (also `defocus-blur`): Defocus Blur (Zoom & Blur).
-- [`alpha2.transition.dreamy-zoom`](effects/transitions.md#alpha2transitiondreamy-zoom) (also `dreamy-zoom`): Dreamy Zoom (Zoom & Blur).
-- [`alpha2.transition.revolve`](effects/transitions.md#alpha2transitionrevolve) (also `revolve`): Revolve (Zoom & Blur).
-- [`alpha2.transition.linear-blur`](effects/transitions.md#alpha2transitionlinear-blur) (also `linear-blur`): Linear Blur (Zoom & Blur).
-- [`alpha2.transition.mosaic-tiles`](effects/transitions.md#alpha2transitionmosaic-tiles) (also `mosaic-tiles`): Mosaic Tiles (Zoom & Blur).
-- [`alpha2.transition.rotate-scale-fade`](effects/transitions.md#alpha2transitionrotate-scale-fade) (also `rotate-scale-fade`): Rotate Scale Fade (Zoom & Blur).
-- [`alpha2.transition.rotate-scale-vanish`](effects/transitions.md#alpha2transitionrotate-scale-vanish) (also `rotate-scale-vanish`): Rotate Scale Vanish (Zoom & Blur).
-- [`alpha2.transition.scale-in`](effects/transitions.md#alpha2transitionscale-in) (also `scale-in`): Scale In (Zoom & Blur).
-- [`alpha2.transition.simple-zoom-out`](effects/transitions.md#alpha2transitionsimple-zoom-out) (also `simple-zoom-out`): Simple Zoom Out (Zoom & Blur).
-- [`alpha2.transition.zoom-in-circles`](effects/transitions.md#alpha2transitionzoom-in-circles) (also `zoom-in-circles`): Zoom In Circles (Zoom & Blur).
-- [`alpha2.transition.zoom-in-out`](effects/transitions.md#alpha2transitionzoom-in-out) (also `zoom-in-out`): Zoom In Out (Zoom & Blur).
-- [`alpha2.transition.zoom-blur`](effects/transitions.md#alpha2transitionzoom-blur) (also `zoom-blur`): Zoom Blur (Zoom & Blur).
-- [`alpha2.transition.whip-pan`](effects/transitions.md#alpha2transitionwhip-pan) (also `whip-pan`): Whip Pan (Zoom & Blur).
+- [`alpha2.transition.fade`](effects/transitions.md#alpha2transitionfade) (also `fade`): Fade (Classic): Cross-fades from the outgoing picture to the incoming one, mixing their sRGB-encoded values and alpha linearly.
+- [`alpha2.transition.directional`](effects/transitions.md#alpha2transitiondirectional) (also `directional`): Directional (Classic): Pushes the outgoing picture off the frame at constant speed while the incoming picture slides in right behind it from the opposite side.
+- [`alpha2.transition.circle-open`](effects/transitions.md#alpha2transitioncircle-open) (also `circle-open`): Circle Open (Classic): Reveals the incoming picture through a circle that opens from the centre until it reaches the corners, or closes the outgoing picture onto the centre.
+- [`alpha2.transition.angular`](effects/transitions.md#alpha2transitionangular) (also `angular`): Angular (Classic): Sweeps a clock-hand wipe counter-clockwise around the centre, revealing the incoming picture in the growing wedge behind the hand.
+- [`alpha2.transition.pixelize`](effects/transitions.md#alpha2transitionpixelize) (also `pixelize`): Pixelize (Classic): Cross-fades from the outgoing picture to the incoming one while the image breaks into blocks that grow up to the midpoint and shrink back to full detail at the end.
+- [`alpha2.transition.directional-wipe`](effects/transitions.md#alpha2transitiondirectional-wipe) (also `directional-wipe`): Directional Wipe (Classic): Wipes the incoming picture across the outgoing one behind a straight, soft edge that travels along `direction`; by default from the top-left corner toward the bottom-right.
+- [`alpha2.transition.circle`](effects/transitions.md#alpha2transitioncircle) (also `circle`): Circle (Classic): Closes the outgoing picture into a circle shrinking onto `center`, with `back_color` around it, then opens the incoming picture from a circle growing out of the same point.
+- [`alpha2.transition.cross-warp`](effects/transitions.md#alpha2transitioncross-warp) (also `cross-warp`): Cross Warp (Classic): Cross-fades while the outgoing picture zooms into its centre and the incoming one zooms out from its centre to full size; the change sweeps across from the right edge to the left, warping the pictures as it passes.
+- [`alpha2.transition.dreamy`](effects/transitions.md#alpha2transitiondreamy) (also `dreamy`): Dreamy (Classic): Cross-fades while both pictures ripple up and down in a wave running across the frame: the outgoing picture's ripple grows as it fades out and the incoming picture's settles as it fades in.
+- [`alpha2.transition.radial`](effects/transitions.md#alpha2transitionradial) (also `radial`): Radial (Classic): Sweeps the incoming picture in like a radar beam: an edge from the centre turns counter-clockwise from the left (9 o'clock), past the bottom, right and top, until it has covered the frame.
+- [`alpha2.transition.bounce`](effects/transitions.md#alpha2transitionbounce) (also `bounce`): Bounce (Classic): Drops the outgoing picture out through the bottom of the frame, bouncing back up a few times, each time lower, to reveal the incoming picture above it.
+- [`alpha2.transition.directional-scaled`](effects/transitions.md#alpha2transitiondirectional-scaled) (also `directional-scaled`): Directional Scaled (Classic): Pushes like `directional`, starting and stopping gently, while both pictures shrink to `scale` at the midpoint and grow back to full size; the space around shrunken pictures is transparent.
+- [`alpha2.transition.slides`](effects/transitions.md#alpha2transitionslides) (also `slides`): Slides (Classic): Shrinks the outgoing picture into `origin`, an edge, corner or the centre, uncovering the incoming picture behind it; with `slide_in`, the incoming picture grows out of `origin` instead.
+- [`alpha2.transition.fold`](effects/transitions.md#alpha2transitionfold) (also `fold`): Fold (Classic): Squeezes the outgoing picture toward the right edge while the incoming picture stretches in from the left edge, each scaled horizontally to fill its part of the frame.
+- [`alpha2.transition.directional-easing`](effects/transitions.md#alpha2transitiondirectional-easing) (also `directional-easing`): Directional Easing (Classic): Pushes like `directional`, but starting fast and easing to a stop.
+- [`alpha2.transition.hsv-fade`](effects/transitions.md#alpha2transitionhsv-fade) (also `hsv-fade`): HSV Fade (Classic): Cross-fades in HSV: brightness and alpha mix linearly, while hue and saturation blend across the color wheel, so hues turn the shorter way round and saturation dips between far-apart hues.
+- [`alpha2.transition.left-right`](effects/transitions.md#alpha2transitionleft-right) (also `left-right`): Left Right (Classic): Slides the incoming picture in from the right edge over the outgoing picture, which shrinks toward the centre to about 70% and fades to `back_color`.
+- [`alpha2.transition.top-bottom`](effects/transitions.md#alpha2transitiontop-bottom) (also `top-bottom`): Top Bottom (Classic): Slides the incoming picture up from the bottom edge over the outgoing picture, which shrinks toward the centre to about 70% and fades to `back_color`.
+- [`alpha2.transition.multiply-blend`](effects/transitions.md#alpha2transitionmultiply-blend) (also `multiply-blend`): Multiply Blend (Classic): Fades the outgoing picture into a multiply blend of both pictures (dark where either is dark) at the midpoint, then from that blend into the incoming picture.
+- [`alpha2.transition.rolls`](effects/transitions.md#alpha2transitionrolls) (also `rolls`): Rolls (Classic): Rolls the outgoing picture off the frame by turning it 90 degrees about one of its corners, uncovering the incoming picture behind it.
+- [`alpha2.transition.split-slide-in-horizontal`](effects/transitions.md#alpha2transitionsplit-slide-in-horizontal) (also `split-slide-in-horizontal`): Split Slide In Horizontal (Classic): Slides the incoming picture in over the still outgoing picture in two halves: the top half enters from the left and the bottom half from the right.
+- [`alpha2.transition.split-slide-in-vertical`](effects/transitions.md#alpha2transitionsplit-slide-in-vertical) (also `split-slide-in-vertical`): Split Slide In Vertical (Classic): Slides the incoming picture in over the still outgoing picture in two halves: the left half enters from the top and the right half from the bottom.
+- [`alpha2.transition.split-slide-out-horizontal`](effects/transitions.md#alpha2transitionsplit-slide-out-horizontal) (also `split-slide-out-horizontal`): Split Slide Out Horizontal (Classic): Slides the outgoing picture away in two halves, uncovering the still incoming picture: the top half leaves to the left and the bottom half to the right.
+- [`alpha2.transition.split-slide-out-vertical`](effects/transitions.md#alpha2transitionsplit-slide-out-vertical) (also `split-slide-out-vertical`): Split Slide Out Vertical (Classic): Slides the outgoing picture away in two halves, uncovering the still incoming picture: the left half leaves through the top and the right half through the bottom.
+- [`alpha2.transition.split-slide-in-out-horizontal`](effects/transitions.md#alpha2transitionsplit-slide-in-out-horizontal) (also `split-slide-in-out-horizontal`): Split Slide In Out Horizontal (Classic): Pushes in two halves: in the top half both pictures move left, the incoming one entering from the right; in the bottom half both move right, the incoming one entering from the left.
+- [`alpha2.transition.split-slide-in-out-vertical`](effects/transitions.md#alpha2transitionsplit-slide-in-out-vertical) (also `split-slide-in-out-vertical`): Split Slide In Out Vertical (Classic): Pushes in two halves: in the left half both pictures move up, the incoming one entering from the bottom; in the right half both move down, the incoming one entering from the top.
+- [`alpha2.transition.rotate`](effects/transitions.md#alpha2transitionrotate) (also `rotate`): Rotate (Classic): Spins both pictures one full turn clockwise about the centre while cross-fading from the outgoing to the incoming one; the corners show wrapped copies of the pictures.
+- [`alpha2.transition.x-axis-translation`](effects/transitions.md#alpha2transitionx-axis-translation) (also `x-axis-translation`): X Axis Translation (Classic): Slides the outgoing picture off to the right; the area it uncovers on the left cross-fades from the outgoing picture to the incoming one.
+- [`alpha2.transition.cover`](effects/transitions.md#alpha2transitioncover) (also `cover`): Cover (Classic): Slides the incoming picture in over the outgoing picture, which stays still, until it sits in place.
+- [`alpha2.transition.uncover`](effects/transitions.md#alpha2transitionuncover) (also `uncover`): Uncover (Classic): Slides the outgoing picture off the frame, revealing the incoming picture, which stays still behind it.
+- [`alpha2.transition.wipe-up`](effects/transitions.md#alpha2transitionwipe-up) (also `wipe-up`): Wipe Up (Wipes): Wipes a hard horizontal edge from the bottom of the frame to the top, uncovering the incoming picture below it.
+- [`alpha2.transition.wipe-down`](effects/transitions.md#alpha2transitionwipe-down) (also `wipe-down`): Wipe Down (Wipes): Wipes a hard horizontal edge from the top of the frame to the bottom, uncovering the incoming picture above it.
+- [`alpha2.transition.wipe-left`](effects/transitions.md#alpha2transitionwipe-left) (also `wipe-left`): Wipe Left (Wipes): Wipes a hard vertical edge from the right side of the frame to the left, uncovering the incoming picture to its right.
+- [`alpha2.transition.wipe-right`](effects/transitions.md#alpha2transitionwipe-right) (also `wipe-right`): Wipe Right (Wipes): Wipes a hard vertical edge from the left side of the frame to the right, uncovering the incoming picture to its left.
+- [`alpha2.transition.window-blinds`](effects/transitions.md#alpha2transitionwindow-blinds) (also `window-blinds`): Window Blinds (Wipes): Crossfades through horizontal blinds: alternate horizontal bands run ahead of the rest, briefly overshooting the incoming picture's colors, and grow more numerous and thinner as the transition runs until they even out over the last fifth.
+- [`alpha2.transition.window-slice`](effects/transitions.md#alpha2transitionwindow-slice) (also `window-slice`): Window Slice (Wipes): Opens the frame like vertical blinds from left to right: as a soft front sweeps right, each slice reveals the incoming picture from its right side toward its left.
+- [`alpha2.transition.wind`](effects/transitions.md#alpha2transitionwind) (also `wind`): Wind (Wipes): Blows the incoming picture in from the left edge toward the right as a ragged front of horizontal streaks, each pixel row offset at random.
+- [`alpha2.transition.pinwheel`](effects/transitions.md#alpha2transitionpinwheel) (also `pinwheel`): Pinwheel (Wipes): Reveals the incoming picture in eight pinwheel blades around the centre of the frame that widen while the pinwheel turns; the blades meet and fill the frame at about 79% of the way through.
+- [`alpha2.transition.heart`](effects/transitions.md#alpha2transitionheart) (also `heart`): Heart (Wipes): Grows the incoming picture inside an upright heart shape from a point just below the centre of the frame until it covers the whole frame.
+- [`alpha2.transition.horizontal-open`](effects/transitions.md#alpha2transitionhorizontal-open) (also `horizontal-open`): Horizontal Open (Wipes): Opens a horizontal slit across the middle of the frame that widens up and down with soft edges, showing the incoming picture inside it.
+- [`alpha2.transition.horizontal-close`](effects/transitions.md#alpha2transitionhorizontal-close) (also `horizontal-close`): Horizontal Close (Wipes): Closes in from the top and bottom edges toward the horizontal centre line with soft edges, the incoming picture covering the outgoing one from both sides.
+- [`alpha2.transition.vertical-open`](effects/transitions.md#alpha2transitionvertical-open) (also `vertical-open`): Vertical Open (Wipes): Opens a vertical slit down the middle of the frame that widens left and right with soft edges, showing the incoming picture inside it.
+- [`alpha2.transition.vertical-close`](effects/transitions.md#alpha2transitionvertical-close) (also `vertical-close`): Vertical Close (Wipes): Closes in from the left and right edges toward the vertical centre line with soft edges, the incoming picture covering the outgoing one from both sides.
+- [`alpha2.transition.screen-melt`](effects/transitions.md#alpha2transitionscreen-melt) (also `screen-melt`): Screen Melt (Wipes): Melts the outgoing picture down the screen in vertical columns that slide down at different speeds, uncovering the still incoming picture from the top; every column has left the frame by the end.
+- [`alpha2.transition.squares-wire`](effects/transitions.md#alpha2transitionsquares-wire) (also `squares-wire`): Squares Wire (Wipes): Reveals the incoming picture through a grid of squares, one centred in each cell, that grow until they fill their cells as a front sweeps across the frame.
+- [`alpha2.transition.static-wipe`](effects/transitions.md#alpha2transitionstatic-wipe) (also `static-wipe`): Static Wipe (Wipes): Wipes a horizontal edge across the frame with a band of opaque gray TV static around it that is widest at the midpoint.
+- [`alpha2.transition.zoom-left-wipe`](effects/transitions.md#alpha2transitionzoom-left-wipe) (also `zoom-left-wipe`): Zoom Left Wipe (Wipes): Zooms the outgoing picture in to 2x on its centre and back out during the first half, then wipes a hard vertical edge from the right side of the frame to the left, uncovering the incoming picture.
+- [`alpha2.transition.zoom-right-wipe`](effects/transitions.md#alpha2transitionzoom-right-wipe) (also `zoom-right-wipe`): Zoom Right Wipe (Wipes): Zooms the outgoing picture in to 2x on its centre and back out during the first half, then wipes a hard vertical edge from the left side of the frame to the right, uncovering the incoming picture.
+- [`alpha2.transition.gradient-wipe`](effects/transitions.md#alpha2transitiongradient-wipe) (also `gradient-wipe`): Gradient Wipe (Wipes): Switches each pixel from the outgoing to the incoming picture when progress passes its value in a gradient, so the edge takes the chosen shape; shapes keep their proportions on any frame, and both pictures stay still.
+- [`alpha2.transition.box`](effects/transitions.md#alpha2transitionbox) (also `box`): Box (Shapes): Shrinks the outgoing picture inside a box closing onto `location`, uncovering the incoming picture around it, or with `rect_in` off reveals the incoming picture in a box growing out of `location`.
+- [`alpha2.transition.chessboard`](effects/transitions.md#alpha2transitionchessboard) (also `chessboard`): Chessboard (Shapes): Switches to the incoming picture square by square on a checkerboard: in the first half every other square wipes over from left to right, starting with the bottom-left square, and in the second half the remaining squares do.
+- [`alpha2.transition.bow-tie`](effects/transitions.md#alpha2transitionbow-tie) (also `bow-tie`): Bow Tie (Shapes): Closes the incoming picture in from the top and bottom edges as two triangles pointing at each other until their tips meet on the horizontal centre line, then shrinks the two remaining wedges of the outgoing picture into the left and right edges.
+- [`alpha2.transition.bow-tie-horizontal`](effects/transitions.md#alpha2transitionbow-tie-horizontal) (also `bow-tie-horizontal`): Bow Tie Horizontal (Shapes): Reveals the incoming picture through two triangles that grow from the middles of the left and right edges, pointing inward, until they meet in the centre and cover the frame.
+- [`alpha2.transition.bow-tie-vertical`](effects/transitions.md#alpha2transitionbow-tie-vertical) (also `bow-tie-vertical`): Bow Tie Vertical (Shapes): Reveals the incoming picture through two triangles that grow from the middles of the top and bottom edges, pointing inward, until they meet in the centre and cover the frame.
+- [`alpha2.transition.fragment`](effects/transitions.md#alpha2transitionfragment) (also `fragment`): Fragment (Shapes): Breaks the outgoing picture into ten shards of a fixed irregular pattern that fly off up and to the right at different speeds, revealing the incoming picture behind them.
+- [`alpha2.transition.polar-function`](effects/transitions.md#alpha2transitionpolar-function) (also `polar-function`): Polar Function (Shapes): Reveals the incoming picture through a flower-shaped iris growing from the centre: a circle with `segments` gentle lobes.
+- [`alpha2.transition.rectangle`](effects/transitions.md#alpha2transitionrectangle) (also `rectangle`): Rectangle (Shapes): Grows a box of `bg_color` from the centre over the outgoing picture until it fills the frame, then shrinks it back onto the centre to uncover the incoming picture.
+- [`alpha2.transition.rectangle-crop`](effects/transitions.md#alpha2transitionrectangle-crop) (also `rectangle-crop`): Rectangle Crop (Shapes): Crops the outgoing picture with a window shrinking onto the centre, with `bg_color` outside it, then uncovers the incoming picture through a window growing from the centre.
+- [`alpha2.transition.star-wipe`](effects/transitions.md#alpha2transitionstar-wipe) (also `star-wipe`): Star Wipe (Shapes): Reveals the incoming picture through a five-pointed star growing from `star_center`, edged with a band of `border_color`.
+- [`alpha2.transition.shape-wipe`](effects/transitions.md#alpha2transitionshape-wipe) (also `shape-wipe`): Shape Wipe (Shapes): Opens an iris in the chosen `shape` from `center`, showing the incoming picture inside it, until it covers the frame; with `closing`, the outgoing picture shrinks inside the shape onto `center` instead.
+- [`alpha2.transition.defocus-blur`](effects/transitions.md#alpha2transitiondefocus-blur) (also `defocus-blur`): Defocus Blur (Zoom & Blur): Crossfades from the outgoing to the incoming picture while blurring both with a round, lens-like blur that grows to its largest at the midpoint and sharpens again by the end.
+- [`alpha2.transition.dreamy-zoom`](effects/transitions.md#alpha2transitiondreamy-zoom) (also `dreamy-zoom`): Dreamy Zoom (Zoom & Blur): Turns and zooms the outgoing picture into the centre of the frame while it brightens to a white flash at the midpoint, then turns and zooms the incoming picture back out of the flash to rest.
+- [`alpha2.transition.revolve`](effects/transitions.md#alpha2transitionrevolve) (also `revolve`): Revolve (Zoom & Blur): Spins and zooms the frame around `center` with a swirl, barrel distortion, motion blur and a darkened border, switching from the outgoing to the incoming picture mid-motion.
+- [`alpha2.transition.linear-blur`](effects/transitions.md#alpha2transitionlinear-blur) (also `linear-blur`): Linear Blur (Zoom & Blur): Crossfades from the outgoing to the incoming picture while blurring both with a square box blur, equal in every direction, that is strongest at the midpoint.
+- [`alpha2.transition.mosaic-tiles`](effects/transitions.md#alpha2transitionmosaic-tiles) (also `mosaic-tiles`): Mosaic Tiles (Zoom & Blur): Zooms out onto a wall of tiles, each a copy of the outgoing or incoming picture chosen at random and turned by a random quarter turn, pans across it (three tiles wide at the midpoint) and zooms in on the end tile, which shows the incoming picture upright.
+- [`alpha2.transition.rotate-scale-fade`](effects/transitions.md#alpha2transitionrotate-scale-fade) (also `rotate-scale-fade`): Rotate Scale Fade (Zoom & Blur): Spins the picture around `center` while zooming in to `scale` at the midpoint and back out, crossfading from the outgoing to the incoming picture over the whole transition.
+- [`alpha2.transition.rotate-scale-vanish`](effects/transitions.md#alpha2transitionrotate-scale-vanish) (also `rotate-scale-vanish`): Rotate Scale Vanish (Zoom & Blur): Shrinks the outgoing picture to nothing at the centre of the frame while it turns one full turn counter-clockwise, and fades the incoming picture in over the whole transition.
+- [`alpha2.transition.scale-in`](effects/transitions.md#alpha2transitionscale-in) (also `scale-in`): Scale In (Zoom & Blur): Crossfades to the incoming picture while it zooms out from a close-up of its centre to its normal size; the outgoing picture stays still.
+- [`alpha2.transition.simple-zoom-out`](effects/transitions.md#alpha2transitionsimple-zoom-out) (also `simple-zoom-out`): Simple Zoom Out (Zoom & Blur): Zooms the incoming picture out from its centre point to its normal size over the end of the transition, over the still outgoing picture.
+- [`alpha2.transition.zoom-in-circles`](effects/transitions.md#alpha2transitionzoom-in-circles) (also `zoom-in-circles`): Zoom In Circles (Zoom & Blur): Splits the outgoing picture into a centre disc and concentric rings around the centre of the frame, each ring zoomed in a little more than the one inside it; over the last fifth the rings rush outward and the disc, crossfaded to the incoming picture, fills the frame.
+- [`alpha2.transition.zoom-in-out`](effects/transitions.md#alpha2transitionzoom-in-out) (also `zoom-in-out`): Zoom In Out (Zoom & Blur): Zooms deep into the centre of the outgoing picture, crossfades around the midpoint to the incoming picture zoomed in just as far, and zooms back out to it.
+- [`alpha2.transition.zoom-blur`](effects/transitions.md#alpha2transitionzoom-blur) (also `zoom-blur`): Zoom Blur (Zoom & Blur): Blurs both pictures in streaks toward `center`, most at the midpoint, and switches from the outgoing to the incoming picture with a soft crossfade around the middle of the transition.
+- [`alpha2.transition.whip-pan`](effects/transitions.md#alpha2transitionwhip-pan) (also `whip-pan`): Whip Pan (Zoom & Blur): Pushes the outgoing picture off the frame with the incoming one following right behind it, both blurred along the motion, most at the midpoint, like a fast camera pan.
 
 ### [Stylized transitions](effects/transitions-stylized.md)
 
 The built-in transitions of the groups Stylized, 3D, Glitch, with their parameters.
 
-- [`alpha2.transition.color-phase`](effects/transitions-stylized.md#alpha2transitioncolor-phase) (also `color-phase`): Color Phase (Stylized).
-- [`alpha2.transition.fade-color`](effects/transitions-stylized.md#alpha2transitionfade-color) (also `fade-color`): Fade Color (Stylized).
-- [`alpha2.transition.fade-grayscale`](effects/transitions-stylized.md#alpha2transitionfade-grayscale) (also `fade-grayscale`): Fade Grayscale (Stylized).
-- [`alpha2.transition.morph`](effects/transitions-stylized.md#alpha2transitionmorph) (also `morph`): Morph (Stylized).
-- [`alpha2.transition.ripple`](effects/transitions-stylized.md#alpha2transitionripple) (also `ripple`): Ripple (Stylized).
-- [`alpha2.transition.squeeze`](effects/transitions-stylized.md#alpha2transitionsqueeze) (also `squeeze`): Squeeze (Stylized).
-- [`alpha2.transition.simple-zoom`](effects/transitions-stylized.md#alpha2transitionsimple-zoom) (also `simple-zoom`): Simple Zoom (Stylized).
-- [`alpha2.transition.circle-crop`](effects/transitions-stylized.md#alpha2transitioncircle-crop) (also `circle-crop`): Circle Crop (Stylized).
-- [`alpha2.transition.colour-distance`](effects/transitions-stylized.md#alpha2transitioncolour-distance) (also `colour-distance`): Colour Distance (Stylized).
-- [`alpha2.transition.polka-dots-curtain`](effects/transitions-stylized.md#alpha2transitionpolka-dots-curtain) (also `polka-dots-curtain`): Polka Dots Curtain (Stylized).
-- [`alpha2.transition.directional-warp`](effects/transitions-stylized.md#alpha2transitiondirectional-warp) (also `directional-warp`): Directional Warp (Stylized).
-- [`alpha2.transition.block-dissolve`](effects/transitions-stylized.md#alpha2transitionblock-dissolve) (also `block-dissolve`): Block Dissolve (Stylized).
-- [`alpha2.transition.random-squares`](effects/transitions-stylized.md#alpha2transitionrandom-squares) (also `random-squares`): Random Squares (Stylized).
-- [`alpha2.transition.burn-noise`](effects/transitions-stylized.md#alpha2transitionburn-noise) (also `burn-noise`): Burn Noise (Stylized).
-- [`alpha2.transition.perlin`](effects/transitions-stylized.md#alpha2transitionperlin) (also `perlin`): Perlin (Stylized).
-- [`alpha2.transition.film-burn`](effects/transitions-stylized.md#alpha2transitionfilm-burn) (also `film-burn`): Film Burn (Stylized).
-- [`alpha2.transition.overexposure`](effects/transitions-stylized.md#alpha2transitionoverexposure) (also `overexposure`): Overexposure (Stylized).
-- [`alpha2.transition.advanced-mosaic`](effects/transitions-stylized.md#alpha2transitionadvanced-mosaic) (also `advanced-mosaic`): Advanced Mosaic (Stylized).
-- [`alpha2.transition.burn`](effects/transitions-stylized.md#alpha2transitionburn) (also `burn`): Burn (Stylized).
-- [`alpha2.transition.crosshatch`](effects/transitions-stylized.md#alpha2transitioncrosshatch) (also `crosshatch`): Crosshatch (Stylized).
-- [`alpha2.transition.butterfly-wave-scrawler`](effects/transitions-stylized.md#alpha2transitionbutterfly-wave-scrawler) (also `butterfly-wave-scrawler`): Butterfly Wave Scrawler (Stylized).
-- [`alpha2.transition.crazy-parametric-fun`](effects/transitions-stylized.md#alpha2transitioncrazy-parametric-fun) (also `crazy-parametric-fun`): Crazy Parametric Fun (Stylized).
-- [`alpha2.transition.edge`](effects/transitions-stylized.md#alpha2transitionedge) (also `edge`): Edge (Stylized).
-- [`alpha2.transition.fly-eye`](effects/transitions-stylized.md#alpha2transitionfly-eye) (also `fly-eye`): Fly Eye (Stylized).
-- [`alpha2.transition.hexagonalize`](effects/transitions-stylized.md#alpha2transitionhexagonalize) (also `hexagonalize`): Hexagonalize (Stylized).
-- [`alpha2.transition.kaleidoscope`](effects/transitions-stylized.md#alpha2transitionkaleidoscope) (also `kaleidoscope`): Kaleidoscope (Stylized).
-- [`alpha2.transition.luma-burn`](effects/transitions-stylized.md#alpha2transitionluma-burn) (also `luma-burn`): Luma Burn (Stylized).
-- [`alpha2.transition.luminance-melt`](effects/transitions-stylized.md#alpha2transitionluminance-melt) (also `luminance-melt`): Luminance Melt (Stylized).
-- [`alpha2.transition.power-kaleido`](effects/transitions-stylized.md#alpha2transitionpower-kaleido) (also `power-kaleido`): Power Kaleido (Stylized).
-- [`alpha2.transition.random-noise`](effects/transitions-stylized.md#alpha2transitionrandom-noise) (also `random-noise`): Random Noise (Stylized).
-- [`alpha2.transition.swirl`](effects/transitions-stylized.md#alpha2transitionswirl) (also `swirl`): Swirl (Stylized).
-- [`alpha2.transition.undulating-burn-out`](effects/transitions-stylized.md#alpha2transitionundulating-burn-out) (also `undulating-burn-out`): Undulating Burn Out (Stylized).
-- [`alpha2.transition.water-drop`](effects/transitions-stylized.md#alpha2transitionwater-drop) (also `water-drop`): Water Drop (Stylized).
-- [`alpha2.transition.cube`](effects/transitions-stylized.md#alpha2transitioncube) (also `cube`): Cube (3D).
-- [`alpha2.transition.doorway`](effects/transitions-stylized.md#alpha2transitiondoorway) (also `doorway`): Doorway (3D).
-- [`alpha2.transition.swap`](effects/transitions-stylized.md#alpha2transitionswap) (also `swap`): Swap (3D).
-- [`alpha2.transition.grid-flip`](effects/transitions-stylized.md#alpha2transitiongrid-flip) (also `grid-flip`): Grid Flip (3D).
-- [`alpha2.transition.tiles-wave`](effects/transitions-stylized.md#alpha2transitiontiles-wave) (also `tiles-wave`): Tiles Wave (3D).
-- [`alpha2.transition.book-flip`](effects/transitions-stylized.md#alpha2transitionbook-flip) (also `book-flip`): Book Flip (3D).
-- [`alpha2.transition.simple-flip`](effects/transitions-stylized.md#alpha2transitionsimple-flip) (also `simple-flip`): Simple Flip (3D).
-- [`alpha2.transition.page-peel`](effects/transitions-stylized.md#alpha2transitionpage-peel) (also `page-peel`): Page Peel (3D).
-- [`alpha2.transition.strip-datamosh-glitch`](effects/transitions-stylized.md#alpha2transitionstrip-datamosh-glitch) (also `strip-datamosh-glitch`): Strip Datamosh Glitch (Glitch).
-- [`alpha2.transition.drop-zone-flicker`](effects/transitions-stylized.md#alpha2transitiondrop-zone-flicker) (also `drop-zone-flicker`): Drop Zone Flicker (Glitch).
-- [`alpha2.transition.glitch-displace`](effects/transitions-stylized.md#alpha2transitionglitch-displace) (also `glitch-displace`): Glitch Displace (Glitch).
-- [`alpha2.transition.old-tv-lost-signal`](effects/transitions-stylized.md#alpha2transitionold-tv-lost-signal) (also `old-tv-lost-signal`): Old TV Lost Signal (Glitch).
-- [`alpha2.transition.static-fade`](effects/transitions-stylized.md#alpha2transitionstatic-fade) (also `static-fade`): Static Fade (Glitch).
-- [`alpha2.transition.tv-static`](effects/transitions-stylized.md#alpha2transitiontv-static) (also `tv-static`): TV Static (Glitch).
-- [`alpha2.transition.parametric-glitch`](effects/transitions-stylized.md#alpha2transitionparametric-glitch) (also `parametric-glitch`): Parametric Glitch (Glitch).
-- [`alpha2.transition.glitch`](effects/transitions-stylized.md#alpha2transitionglitch) (also `glitch`): Glitch (Glitch).
+- [`alpha2.transition.color-phase`](effects/transitions-stylized.md#alpha2transitioncolor-phase) (also `color-phase`): Color Phase (Stylized): Cross-fades red, green, blue and alpha each on its own schedule, so the frame passes through color-shifted mixes of the outgoing and incoming pictures.
+- [`alpha2.transition.fade-color`](effects/transitions-stylized.md#alpha2transitionfade-color) (also `fade-color`): Fade Color (Stylized): Fades the outgoing picture to a solid color, then fades from the color to the incoming picture.
+- [`alpha2.transition.fade-grayscale`](effects/transitions-stylized.md#alpha2transitionfade-grayscale) (also `fade-grayscale`): Fade Grayscale (Stylized): Drains the color from the outgoing picture, cross-fades in grayscale to the incoming picture and brings its color back.
+- [`alpha2.transition.morph`](effects/transitions-stylized.md#alpha2transitionmorph) (also `morph`): Morph (Stylized): Cross-fades while pushing each pixel along an offset taken from the colors of both pictures at that point, so the outgoing picture flows apart and the incoming one flows into place along its own color structure.
+- [`alpha2.transition.ripple`](effects/transitions-stylized.md#alpha2transitionripple) (also `ripple`): Ripple (Stylized): Ripples the outgoing picture in rings around the frame centre, growing with progress, while the incoming picture fades in from progress 0.2.
+- [`alpha2.transition.squeeze`](effects/transitions-stylized.md#alpha2transitionsqueeze) (also `squeeze`): Squeeze (Stylized): Squeezes the outgoing picture vertically into the horizontal centre line, with red and blue fringes, revealing the still incoming picture above and below it.
+- [`alpha2.transition.simple-zoom`](effects/transitions-stylized.md#alpha2transitionsimple-zoom) (also `simple-zoom`): Simple Zoom (Stylized): Zooms the outgoing picture into the frame centre until it is lost, while cross-fading to the still incoming picture.
+- [`alpha2.transition.circle-crop`](effects/transitions-stylized.md#alpha2transitioncircle-crop) (also `circle-crop`): Circle Crop (Stylized): Shrinks a circle of the outgoing picture to nothing at the frame centre over `back_color`, then grows a circle of the incoming picture from the centre until it fills the frame.
+- [`alpha2.transition.colour-distance`](effects/transitions-stylized.md#alpha2transitioncolour-distance) (also `colour-distance`): Colour Distance (Stylized): Switches each pixel to the incoming picture once progress passes the color difference between the two pictures there, so similar areas change first, while an overall fade finishes the change.
+- [`alpha2.transition.polka-dots-curtain`](effects/transitions-stylized.md#alpha2transitionpolka-dots-curtain) (also `polka-dots-curtain`): Polka Dots Curtain (Stylized): Reveals the incoming picture through a grid of growing dots over the outgoing picture; dots near `center` grow first and fastest.
+- [`alpha2.transition.directional-warp`](effects/transitions-stylized.md#alpha2transitiondirectional-warp) (also `directional-warp`): Directional Warp (Stylized): Wipes the incoming picture over the outgoing one with a straight soft edge; both pictures are pulled toward the frame centre inside the edge band.
+- [`alpha2.transition.block-dissolve`](effects/transitions-stylized.md#alpha2transitionblock-dissolve) (also `block-dissolve`): Block Dissolve (Stylized): Switches the frame from the outgoing to the incoming picture block by block, each block at its own random moment.
+- [`alpha2.transition.random-squares`](effects/transitions-stylized.md#alpha2transitionrandom-squares) (also `random-squares`): Random Squares (Stylized): Switches the frame from the outgoing to the incoming picture cell by cell, each cell at its own random moment.
+- [`alpha2.transition.burn-noise`](effects/transitions-stylized.md#alpha2transitionburn-noise) (also `burn-noise`): Burn Noise (Stylized): Burns the outgoing picture away in cloudy patches of fixed fractal noise, revealing the incoming picture, with a glowing edge along the burn front.
+- [`alpha2.transition.perlin`](effects/transitions-stylized.md#alpha2transitionperlin) (also `perlin`): Perlin (Stylized): Dissolves the outgoing picture into the incoming one in smooth random patches of value noise.
+- [`alpha2.transition.film-burn`](effects/transitions-stylized.md#alpha2transitionfilm-burn) (also `film-burn`): Film Burn (Stylized): Cuts through a film burn: warm, flickering light flares wander over the frame and peak at the midpoint while the pictures blur and zoom slightly, and the switch to the incoming picture happens quickly around the midpoint.
+- [`alpha2.transition.overexposure`](effects/transitions-stylized.md#alpha2transitionoverexposure) (also `overexposure`): Overexposure (Stylized): Cross-fades through a bright flash: both pictures are brightened by an amount that peaks at the midpoint and clips to white.
+- [`alpha2.transition.advanced-mosaic`](effects/transitions-stylized.md#alpha2transitionadvanced-mosaic) (also `advanced-mosaic`): Advanced Mosaic (Stylized): Pixelates the pictures into blocks, centred on the frame centre, that grow to `pixel_size` at the midpoint and shrink back, while cross-fading from the outgoing to the incoming picture.
+- [`alpha2.transition.burn`](effects/transitions-stylized.md#alpha2transitionburn) (also `burn`): Burn (Stylized): Cross-fades while adding a colored light that builds up on the outgoing picture and fades off the incoming one, brightest at the midpoint.
+- [`alpha2.transition.crosshatch`](effects/transitions-stylized.md#alpha2transitioncrosshatch) (also `crosshatch`): Crosshatch (Stylized): Reveals the incoming picture in random one-pixel horizontal and vertical lines that spread outward from `center`.
+- [`alpha2.transition.butterfly-wave-scrawler`](effects/transitions-stylized.md#alpha2transitionbutterfly-wave-scrawler) (also `butterfly-wave-scrawler`): Butterfly Wave Scrawler (Stylized): Cross-fades while shifting both pictures diagonally (up-right or down-left) by vertical wave bands that vary across the frame: the outgoing picture scrawls apart with color fringes and the incoming one settles into place.
+- [`alpha2.transition.crazy-parametric-fun`](effects/transitions-stylized.md#alpha2transitioncrazy-parametric-fun) (also `crazy-parametric-fun`): Crazy Parametric Fun (Stylized): Distorts the outgoing picture with a wild ripple out from the frame centre whose horizontal and vertical frequencies follow a hypocycloid curve, while the incoming picture fades in from progress 0.2.
+- [`alpha2.transition.edge`](effects/transitions-stylized.md#alpha2transitionedge) (also `edge`): Edge (Stylized): Turns the outgoing picture into glowing outlines over black in the first half, then grows the incoming picture out of its own outlines in the second half.
+- [`alpha2.transition.fly-eye`](effects/transitions-stylized.md#alpha2transitionfly-eye) (also `fly-eye`): Fly Eye (Stylized): Cross-fades through a grid of lens-like cells, like an insect's compound eye: the outgoing picture breaks up into the cells with color fringes while the incoming one settles out of them.
+- [`alpha2.transition.hexagonalize`](effects/transitions-stylized.md#alpha2transitionhexagonalize) (also `hexagonalize`): Hexagonalize (Stylized): Breaks the pictures into flat-colored regular hexagons that grow to their largest at the midpoint and shrink back, while cross-fading from the outgoing to the incoming picture.
+- [`alpha2.transition.kaleidoscope`](effects/transitions-stylized.md#alpha2transitionkaleidoscope) (also `kaleidoscope`): Kaleidoscope (Stylized): Folds the pictures into a turning kaleidoscope pattern that is strongest at the midpoint, while cross-fading from the outgoing to the incoming picture.
+- [`alpha2.transition.luma-burn`](effects/transitions-stylized.md#alpha2transitionluma-burn) (also `luma-burn`): Luma Burn (Stylized): Burns the outgoing picture away from its darkest to its brightest parts: each pixel switches to the incoming picture at a progress set by its brightness (black at the midpoint, white at the end), glowing through the burn colors just before.
+- [`alpha2.transition.luminance-melt`](effects/transitions-stylized.md#alpha2transitionluminance-melt) (also `luminance-melt`): Luminance Melt (Stylized): Melts the outgoing picture away in ragged vertical streaks spreading from a right-hand corner: pixels on the chosen side of a luminance threshold switch to the incoming picture as the melt reaches them, the rest fade over late.
+- [`alpha2.transition.power-kaleido`](effects/transitions-stylized.md#alpha2transitionpower-kaleido) (also `power-kaleido`): Power Kaleido (Stylized): Turns the pictures into a rotating three-mirror kaleidoscope that is strongest at the midpoint, while cross-fading from the outgoing to the incoming picture with an eased curve.
+- [`alpha2.transition.random-noise`](effects/transitions-stylized.md#alpha2transitionrandom-noise) (also `random-noise`): Random Noise (Stylized): Switches each pixel from the outgoing to the incoming picture at its own random moment, like a dissolve through static.
+- [`alpha2.transition.swirl`](effects/transitions-stylized.md#alpha2transitionswirl) (also `swirl`): Swirl (Stylized): Twists the pictures clockwise around the frame centre, most strongly near the centre (up to four turns at the midpoint), then unwinds them, while cross-fading from the outgoing to the incoming picture.
+- [`alpha2.transition.undulating-burn-out`](effects/transitions-stylized.md#alpha2transitionundulating-burn-out) (also `undulating-burn-out`): Undulating Burn Out (Stylized): Burns a hole with a wavy rim outward from `center`: the incoming picture shows inside, edged by a thin contrasting fringe and a band of `color`, with the outgoing picture outside.
+- [`alpha2.transition.water-drop`](effects/transitions-stylized.md#alpha2transitionwater-drop) (also `water-drop`): Water Drop (Stylized): Drops water on the outgoing picture: a circle growing from the frame centre ripples the outgoing picture inside it, while the whole frame cross-fades to the incoming picture.
+- [`alpha2.transition.cube`](effects/transitions-stylized.md#alpha2transitioncube) (also `cube`): Cube (3D): Turns the pictures as two faces of a cube: the outgoing face swings away to the right while the incoming one comes round from the left, the cube pulling back mid-way over a floor that reflects it.
+- [`alpha2.transition.doorway`](effects/transitions-stylized.md#alpha2transitiondoorway) (also `doorway`): Doorway (3D): Opens the outgoing picture like a pair of doors: its left half swings out to the left and its right half to the right, while the incoming picture comes forward from the distance through the opening, above a reflecting floor.
+- [`alpha2.transition.swap`](effects/transitions-stylized.md#alpha2transitionswap) (also `swap`): Swap (3D): Swaps the pictures like two cards: the outgoing card recedes against the left edge with its right side turned away, while the incoming card comes forward against the right edge.
+- [`alpha2.transition.grid-flip`](effects/transitions-stylized.md#alpha2transitiongrid-flip) (also `grid-flip`): Grid Flip (3D): Splits the outgoing picture into a grid of tiles that each turn over about their vertical centre line, at random moments, to show the incoming picture.
+- [`alpha2.transition.tiles-wave`](effects/transitions-stylized.md#alpha2transitiontiles-wave) (also `tiles-wave`): Tiles Wave (3D): Turns the picture over one tile at a time, column by column from the left and from the bottom to the top within each column; each tile changes from the outgoing to the incoming picture as it turns.
+- [`alpha2.transition.book-flip`](effects/transitions-stylized.md#alpha2transitionbook-flip) (also `book-flip`): Book Flip (3D): Turns the right half of the outgoing picture over like a book page, hinged on the vertical centre line: it folds over to the left, uncovering the right half of the incoming picture, and lands as the incoming picture's left half.
+- [`alpha2.transition.simple-flip`](effects/transitions-stylized.md#alpha2transitionsimple-flip) (also `simple-flip`): Simple Flip (3D): Turns the picture like a card about its vertical centre line: the outgoing picture narrows to a line at the midpoint and the incoming one widens from it, without perspective.
+- [`alpha2.transition.page-peel`](effects/transitions-stylized.md#alpha2transitionpage-peel) (also `page-peel`): Page Peel (3D): Peels the outgoing picture back like a sheet of paper: it curls over a cylinder that sweeps across the frame and lies face down over the part still flat, uncovering the incoming picture behind the fold.
+- [`alpha2.transition.strip-datamosh-glitch`](effects/transitions-stylized.md#alpha2transitionstrip-datamosh-glitch) (also `strip-datamosh-glitch`): Strip Datamosh Glitch (Glitch): Cross-fades the pictures through datamosh damage that peaks mid-way: horizontal bands tear sideways and switch at their own moments, vertical slits drag, color channels split, with noise, scanlines and flashes.
+- [`alpha2.transition.drop-zone-flicker`](effects/transitions-stylized.md#alpha2transitiondrop-zone-flicker) (also `drop-zone-flicker`): Drop Zone Flicker (Glitch): Switches between the pictures in a scripted 24-step flicker: the incoming picture breaks in by blocks, drops back to the outgoing one and returns, with shake, channel split, red and cyan washes and scanlines on the glitch steps.
+- [`alpha2.transition.glitch-displace`](effects/transitions-stylized.md#alpha2transitionglitch-displace) (also `glitch-displace`): Glitch Displace (Glitch): Displaces each picture by the colors of the other: the outgoing picture washes toward a bright gray of the displaced pictures, then near the midpoint the incoming picture takes over, first warped by the outgoing picture's red and green values, and settles into place.
+- [`alpha2.transition.old-tv-lost-signal`](effects/transitions-stylized.md#alpha2transitionold-tv-lost-signal) (also `old-tv-lost-signal`): Old TV Lost Signal (Glitch): Cross-fades the pictures like a failing analog signal: a random few of 120 thin horizontal bands per frame height shift sideways and flicker every frame, over faint scanlines, strongest mid-way.
+- [`alpha2.transition.static-fade`](effects/transitions-stylized.md#alpha2transitionstatic-fade) (also `static-fade`): Static Fade (Glitch): Covers the outgoing picture with spreading cells of colored static until the frame is all static around the midpoint, then cuts to the incoming picture and lets the static clear.
+- [`alpha2.transition.tv-static`](effects/transitions-stylized.md#alpha2transitiontv-static) (also `tv-static`): TV Static (Glitch): Cuts from the outgoing picture to full-frame gray TV static and then to the incoming picture.
+- [`alpha2.transition.parametric-glitch`](effects/transitions-stylized.md#alpha2transitionparametric-glitch) (also `parametric-glitch`): Parametric Glitch (Glitch): Cross-fades to the incoming picture while the outgoing one breaks apart: each of its pixels is displaced by an amount that depends on its own color and position and grows over the transition.
+- [`alpha2.transition.glitch`](effects/transitions-stylized.md#alpha2transitionglitch) (also `glitch`): Glitch (Glitch): Switches the pictures row by row, each row at its own random moment, while rows jump sideways with their red and blue channels split, strongest mid-way.
 
 ### [Generators](effects/generators.md)
 
 The built-in generators of the groups Noise, Patterns, with their parameters.
 
-- [`alpha2.generator.fractal-noise`](effects/generators.md#alpha2generatorfractal-noise) (also `fractal-noise`): Fractal Noise (Noise).
-- [`alpha2.generator.cellular-noise`](effects/generators.md#alpha2generatorcellular-noise) (also `cellular-noise`): Cellular Noise (Noise).
-- [`alpha2.generator.checkerboard`](effects/generators.md#alpha2generatorcheckerboard) (also `checkerboard`): Checkerboard (Patterns).
-- [`alpha2.generator.grid`](effects/generators.md#alpha2generatorgrid) (also `grid`): Grid (Patterns).
+- [`alpha2.generator.fractal-noise`](effects/generators.md#alpha2generatorfractal-noise) (also `fractal-noise`): Fractal Noise (Noise): Draws opaque grey fractal noise as sRGB-encoded values, summing up to `complexity` layers of smooth value noise, each finer and weaker than the one before.
+- [`alpha2.generator.cellular-noise`](effects/generators.md#alpha2generatorcellular-noise) (also `cellular-noise`): Cellular Noise (Noise): Draws opaque grey cellular (Worley) noise as sRGB-encoded values: one random point per cell, shaded by the distance to the nearest points or flat per cell.
+- [`alpha2.generator.checkerboard`](effects/generators.md#alpha2generatorcheckerboard) (also `checkerboard`): Checkerboard (Patterns): Draws an antialiased checkerboard of `color_a` and `color_b` squares, a square corner at the pattern's origin.
+- [`alpha2.generator.grid`](effects/generators.md#alpha2generatorgrid) (also `grid`): Grid (Patterns): Draws an antialiased grid of `color` lines over `background`, one line crossing at the pattern's origin.
+- [`alpha2.generator.radial-lines`](effects/generators.md#alpha2generatorradial-lines) (also `radial-lines`): Radial Lines (Patterns): Speed lines: thin wedges converging on `center`, one per sector of the turn, each tapering to a point at its inner end.
 
 ## diagnostics
 
@@ -647,13 +669,13 @@ Every code a diagnosis answers, with its severity, its level and what it means.
 - [`model.empty_locator`](diagnostics/codes.md#modelempty_locator): A source locator was empty.
 - [`model.frame_draws_too_many_nodes`](diagnostics/codes.md#modelframe_draws_too_many_nodes): The clips at one instant draw more than `MAX_FRAME_INLINED_NODES` composition nodes together.
 - [`model.incompatible_clip_source`](diagnostics/codes.md#modelincompatible_clip_source): A source cannot be placed on the selected track kind.
-- [`model.invalid_adjustment_source`](diagnostics/codes.md#modelinvalid_adjustment_source): An adjustment source has more than an ID and its kind: a locator, generator, composition, color, fingerprint, provider or audio.
+- [`model.invalid_adjustment_source`](diagnostics/codes.md#modelinvalid_adjustment_source): An adjustment source has more than an ID and its kind: a locator, generator, composition, color, fingerprint, provider, `made_by` or audio.
 - [`model.invalid_adjustment_transition`](diagnostics/codes.md#modelinvalid_adjustment_transition): A transition from or to an adjustment clip is not `alpha2.transition.fade`.
 - [`model.invalid_audio_bus`](diagnostics/codes.md#modelinvalid_audio_bus): A bus has an invalid gain, pan or effect parameter, or too many sends.
 - [`model.invalid_audio_properties`](diagnostics/codes.md#modelinvalid_audio_properties): A clip has an invalid gain, pan, fade, or audio effect parameter.
 - [`model.invalid_audio_send`](diagnostics/codes.md#modelinvalid_audio_send): A send has an invalid gain.
 - [`model.invalid_background`](diagnostics/codes.md#modelinvalid_background): A background component is non-finite or outside `0..=1`.
-- [`model.invalid_caption_cue_style`](diagnostics/codes.md#modelinvalid_caption_cue_style): A caption cue's style (its track's with the cue's patch applied), or the style of one of its runs over it, is out of range, or its runs draw in more than `MAX_TEXT_FONT_SELECTIONS` font selections.
+- [`model.invalid_caption_cue_style`](diagnostics/codes.md#modelinvalid_caption_cue_style): A caption cue's style (its track's with the cue's patch applied), or the style of one of its runs over it, is out of range, or its runs and its speaker label draw in more than `MAX_TEXT_FONT_SELECTIONS` font selections or set more than `MAX_TEXT_RUN_SHADOW_LISTS` shadow lists.
 - [`model.invalid_captions`](diagnostics/codes.md#modelinvalid_captions): A caption track has no captions, has clips or transitions, or has invalid cues or style; or another track has captions.
 - [`model.invalid_clip_composition`](diagnostics/codes.md#modelinvalid_clip_composition): A clip's composition has a non-positive scale, reaches a composition time past `MAX_SERIALIZED_TICKS` before the clip ends, or is on an audio clip.
 - [`model.invalid_clip_mask`](diagnostics/codes.md#modelinvalid_clip_mask): A clip has more than `MAX_CLIP_MASKS` masks, a mask with a negative or non-finite value, or masks on an audio track.
@@ -673,10 +695,12 @@ Every code a diagnosis answers, with its severity, its level and what it means.
 - [`model.invalid_node`](diagnostics/codes.md#modelinvalid_node): A node has an invalid setting: effect identity, version, parameter or value; transform, progress, opacity or mask out of range; too many merge layers or masks; or a bypass on a node without inputs.
 - [`model.invalid_node_id`](diagnostics/codes.md#modelinvalid_node_id): A node ID contains `/`, which is reserved for joining the IDs of inlined group and media nodes.
 - [`model.invalid_node_source`](diagnostics/codes.md#modelinvalid_node_source): A media node names an absent source or one that is not visual.
+- [`model.invalid_node_time_map`](diagnostics/codes.md#modelinvalid_node_time_map): A media node's time map cannot be played: a `start` beside it, or unusable keyframes.
 - [`model.invalid_provider`](diagnostics/codes.md#modelinvalid_provider): A source's provider does not fit it (wrong source kind, audio, or incoherent settings), or a generated source has one.
 - [`model.invalid_shape`](diagnostics/codes.md#modelinvalid_shape): A shapes content tree or mask outline breaks a limit, has a value out of range, or has keyframes that cannot interpolate.
 - [`model.invalid_shutter`](diagnostics/codes.md#modelinvalid_shutter): A field of the project's shutter is out of range.
-- [`model.invalid_text_run_style`](diagnostics/codes.md#modelinvalid_text_run_style): A text generator's run has a style out of range once applied, or the runs draw in more than `MAX_TEXT_FONT_SELECTIONS` font selections from this run on.
+- [`model.invalid_source_made_by`](diagnostics/codes.md#modelinvalid_source_made_by): A source's `made_by` is malformed, or a non-host-supplied source has one.
+- [`model.invalid_text_run_style`](diagnostics/codes.md#modelinvalid_text_run_style): A text generator's run has a style out of range once applied, or the runs draw in more than `MAX_TEXT_FONT_SELECTIONS` font selections or set more than `MAX_TEXT_RUN_SHADOW_LISTS` shadow lists from this run on.
 - [`model.invalid_time_map`](diagnostics/codes.md#modelinvalid_time_map): A clip's time map cannot be played: a freeze outside the source range, or a curve with unusable keyframes.
 - [`model.invalid_time_offset`](diagnostics/codes.md#modelinvalid_time_offset): A time offset node reads what has no other time.
 - [`model.invalid_track_audio`](diagnostics/codes.md#modelinvalid_track_audio): A track bus has an invalid gain, pan or effect parameter, or too many sends.

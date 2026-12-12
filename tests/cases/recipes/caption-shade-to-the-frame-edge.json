@@ -1,0 +1,296 @@
+{
+  "schema_version": 1,
+  "id": "caption-shade-to-the-frame-edge",
+  "name": "Recipe: a shade behind the caption lines that fades up from the frame's bottom edge",
+  "settings": {
+    "width": 320,
+    "height": 180,
+    "frame_rate": {
+      "num": 30,
+      "den": 1
+    },
+    "sample_rate": 48000
+  },
+  "sources": [
+    {
+      "id": "scene",
+      "kind": "generated",
+      "generator": {
+        "type": "shapes",
+        "items": [
+          {
+            "type": "group",
+            "items": [
+              {
+                "type": "ellipse",
+                "center": {
+                  "mode": "constant",
+                  "value": {
+                    "x": 0.72,
+                    "y": 0.28
+                  }
+                },
+                "size": {
+                  "mode": "constant",
+                  "value": {
+                    "x": 0.12,
+                    "y": 0.2133
+                  }
+                }
+              },
+              {
+                "type": "fill",
+                "paint": {
+                  "mode": "constant",
+                  "value": {
+                    "type": "solid",
+                    "color": "#fff4cc"
+                  }
+                }
+              }
+            ]
+          },
+          {
+            "type": "group",
+            "items": [
+              {
+                "type": "rectangle",
+                "center": {
+                  "mode": "constant",
+                  "value": {
+                    "x": 0.56,
+                    "y": 0.7
+                  }
+                },
+                "size": {
+                  "mode": "constant",
+                  "value": {
+                    "x": 0.08,
+                    "y": 0.14
+                  }
+                }
+              },
+              {
+                "type": "fill",
+                "paint": {
+                  "mode": "constant",
+                  "value": {
+                    "type": "solid",
+                    "color": "#c8402c"
+                  }
+                }
+              }
+            ]
+          },
+          {
+            "type": "group",
+            "items": [
+              {
+                "type": "ellipse",
+                "center": {
+                  "mode": "constant",
+                  "value": {
+                    "x": 0.28,
+                    "y": 1.0
+                  }
+                },
+                "size": {
+                  "mode": "constant",
+                  "value": {
+                    "x": 1.0,
+                    "y": 0.7
+                  }
+                }
+              },
+              {
+                "type": "fill",
+                "paint": {
+                  "mode": "constant",
+                  "value": {
+                    "type": "solid",
+                    "color": "#24482e"
+                  }
+                }
+              }
+            ]
+          },
+          {
+            "type": "group",
+            "items": [
+              {
+                "type": "ellipse",
+                "center": {
+                  "mode": "constant",
+                  "value": {
+                    "x": 0.85,
+                    "y": 1.05
+                  }
+                },
+                "size": {
+                  "mode": "constant",
+                  "value": {
+                    "x": 0.9,
+                    "y": 0.62
+                  }
+                }
+              },
+              {
+                "type": "fill",
+                "paint": {
+                  "mode": "constant",
+                  "value": {
+                    "type": "solid",
+                    "color": "#3d7046"
+                  }
+                }
+              }
+            ]
+          },
+          {
+            "type": "group",
+            "items": [
+              {
+                "type": "rectangle",
+                "center": {
+                  "mode": "constant",
+                  "value": {
+                    "x": 0.5,
+                    "y": 0.5
+                  }
+                },
+                "size": {
+                  "mode": "constant",
+                  "value": {
+                    "x": 1.0,
+                    "y": 1.0
+                  }
+                }
+              },
+              {
+                "type": "fill",
+                "paint": {
+                  "mode": "constant",
+                  "value": {
+                    "type": "linear_gradient",
+                    "start": {
+                      "x": 0.4,
+                      "y": 0.0
+                    },
+                    "end": {
+                      "x": 0.6,
+                      "y": 0.75
+                    },
+                    "stops": [
+                      {
+                        "offset": 0.0,
+                        "color": "#2c5c9c"
+                      },
+                      {
+                        "offset": 1.0,
+                        "color": "#f2b46c"
+                      }
+                    ]
+                  }
+                }
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ],
+  "timeline": {
+    "tracks": [
+      {
+        "id": "video",
+        "name": "Video",
+        "kind": "video",
+        "clips": [
+          {
+            "id": "shot",
+            "source_id": "scene",
+            "timeline_range": {
+              "start": 0,
+              "end": 240000
+            },
+            "source_range": {
+              "start": 0,
+              "end": 240000
+            }
+          }
+        ]
+      },
+      {
+        "id": "subs",
+        "name": "Subtitles",
+        "kind": "caption",
+        "captions": {
+          "style": {
+            "font_family": "Alpha2 Fixture",
+            "font_size": 0.07,
+            "position": {
+              "x": 0.5,
+              "y": 0.9
+            },
+            "anchor": {
+              "x": 0.5,
+              "y": 1.0
+            },
+            "fill": "#ffffff",
+            "max_width": 0.8,
+            "background": {
+              "color": {
+                "type": "linear_gradient",
+                "start": {
+                  "x": 0.5,
+                  "y": 0.0
+                },
+                "end": {
+                  "x": 0.5,
+                  "y": 1.0
+                },
+                "stops": [
+                  {
+                    "offset": 0.0,
+                    "color": "#00000000"
+                  },
+                  {
+                    "offset": 0.45,
+                    "color": "#00000099"
+                  },
+                  {
+                    "offset": 1.0,
+                    "color": "#000000cc"
+                  }
+                ]
+              },
+              "padding": "0.8 0 0.3",
+              "extent": "block",
+              "bleed": {
+                "left": true,
+                "right": true,
+                "bottom": true
+              }
+            }
+          },
+          "cues": [
+            {
+              "timeline_range": {
+                "start": 0,
+                "end": 120000
+              },
+              "text": "A shade grows with the lines\nand reaches the frame's edge"
+            },
+            {
+              "timeline_range": {
+                "start": 120000,
+                "end": 240000
+              },
+              "text": "One line or two, the edge stays covered"
+            }
+          ]
+        }
+      }
+    ]
+  }
+}

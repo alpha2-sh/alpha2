@@ -20,7 +20,7 @@ fn renderer() -> Renderer {
             resources: Vec::new(),
             wgsl_body: "fn transition(uv: vec2f) -> vec4f { return mix(from_color(uv), to_color(uv), progress()); }".into(),
             tier_min: CapabilityTier::TierB,
-            license: Some("MIT".into()),
+            license: Some("MIT".into()), description: None,
         },
         alpha2_render::generator_definition(),
         alpha2_render::track_matte_definition(),
@@ -492,12 +492,14 @@ fn effect_with_inputs(
                 step: None,
                 unit: alpha2_render::ParamUnit::Normalized,
                 enum_values: Vec::new(),
+                description: None,
             })
             .collect(),
         resources: Vec::new(),
         wgsl_body: body.into(),
         tier_min: CapabilityTier::TierB,
         license: None,
+        description: None,
     }
 }
 

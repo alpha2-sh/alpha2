@@ -814,6 +814,109 @@ fn a_word_reveal_sweeps_a_range_selector() {
     assert!((rise * font - 27.0).abs() < 1e-3, "{rise}");
 }
 
+fn reveal_selector(reveal: &Value) -> Value {
+    let compiled = compile(&json!({
+        "body": {"type": "text", "text": "One two three", "duration": 3, "reveal": reveal},
+    }));
+    compiled["project"]["sources"][0]["generator"]["style"]["animators"][0]["selector"].clone()
+}
+
+#[test]
+fn a_character_reveal_counts_the_characters_that_are_not_space() {
+    let selector = reveal_selector(&json!({"by": "character"}));
+    assert_eq!(selector["based_on"], "characters_excluding_spaces");
+    assert!(selector.get("easing").is_none(), "{selector}");
+    assert!(selector.get("order").is_none(), "{selector}");
+}
+
+#[test]
+fn a_reveal_takes_its_order_and_seed_to_the_range_selector() {
+    let selector = reveal_selector(&json!({"by": "word", "order": "random", "seed": 7}));
+    assert_eq!(selector["order"], "random");
+    assert_eq!(selector["seed"], 7);
+    let selector = reveal_selector(&json!({"by": "line", "order": "from_center"}));
+    assert_eq!(selector["order"], "from_center");
+    assert!(selector.get("seed").is_none(), "{selector}");
+    let error = compile_error(&json!({
+        "body": {"type": "text", "text": "Hi", "reveal": {"by": "word", "seed": 3}},
+    }));
+    assert!(
+        error.contains("spec.body.reveal.seed: seed is for a random order only"),
+        "{error}"
+    );
+}
+
+#[test]
+fn each_unit_of_a_reveal_changes_along_its_easing() {
+    for (choice, curve) in [
+        (
+            json!("ease-out"),
+            alpha2_model::easing_presets::named("ease-out"),
+        ),
+        (
+            json!("ease-in-out-back"),
+            alpha2_model::easing_presets::named("ease-in-out-back"),
+        ),
+        (json!("steps(4, jump-start)"), None),
+        (json!("steps(3, jump-none)"), None),
+        (
+            json!({"type": "spring", "stiffness": 170, "damping": 12}),
+            None,
+        ),
+    ] {
+        let selector = reveal_selector(&json!({"by": "word", "easing": choice}));
+        let turned: alpha2_model::Easing =
+            serde_json::from_value(selector["easing"].clone()).expect("an easing");
+        let own = curve.unwrap_or_else(|| {
+            let lowered = crate::compile::Context::easing(
+                "x",
+                Some(&serde_json::from_value(choice.clone()).expect("a choice")),
+            );
+            lowered.expect("an easing")
+        });
+        for step in 1..20 {
+            let u = f64::from(step) / 20.0 + 0.013;
+            let shown = 1.0 - turned.apply(1.0 - u);
+            assert!(
+                (shown - own.apply(u)).abs() < 2e-3,
+                "{choice} at {u}: {shown} against {}",
+                own.apply(u)
+            );
+        }
+        assert!(
+            turned.apply(0.0).abs() < 1e-9,
+            "{choice}: a shown unit is unselected"
+        );
+        assert!(
+            (turned.apply(1.0) - 1.0).abs() < 1e-9,
+            "{choice}: a hidden unit is selected"
+        );
+    }
+}
+
+#[test]
+fn a_reveal_refuses_steps_that_leave_a_shown_unit_partly_hidden() {
+    for easing in ["steps(4)", "step-end", "steps(2, jump-both)"] {
+        let error = compile_error(&json!({
+            "body": {"type": "text", "text": "Hi", "reveal": {"by": "word", "easing": easing}},
+        }));
+        assert!(
+            error.contains("spec.body.reveal.easing: a reveal's steps"),
+            "{error}"
+        );
+    }
+}
+
+#[test]
+fn a_reveal_with_a_spring_lasts_until_the_spring_settles() {
+    let spring = json!({"type": "spring", "stiffness": 170, "damping": 26});
+    let settled = reveal_selector(&json!({"by": "word", "easing": spring, "stagger": 0.1}));
+    let timed =
+        reveal_selector(&json!({"by": "word", "easing": spring, "stagger": 0.1, "duration": 0.2}));
+    assert_eq!(timed["end"]["value"], 2.0);
+    assert!(settled["end"]["value"].as_f64() > Some(2.0), "{settled}");
+}
+
 #[test]
 fn a_counter_holds_each_value_on_the_frame_grid() {
     let compiled = compile(&json!({
@@ -2853,12 +2956,15 @@ fn box_with_leaves_after_a_picture(leaves: usize) -> Value {
 
 #[test]
 fn a_box_with_a_picture_names_how_many_leaves_it_can_hide() {
-    compile(&box_with_leaves_after_a_picture(15));
-    let error = compile_error(&box_with_leaves_after_a_picture(16));
+    let most = alpha2_model::MAX_LAYOUT_ISOLATED - 1;
+    compile(&box_with_leaves_after_a_picture(most));
+    let error = compile_error(&box_with_leaves_after_a_picture(most + 1));
     assert_eq!(
         error,
-        "spec.body: a box with a picture hides the leaves on the other side of it, and holds at \
-         most 15 of them"
+        format!(
+            "spec.body: a box with a picture hides the leaves on the other side of it, and holds \
+             at most {most} of them"
+        )
     );
 }
 
@@ -3093,4 +3199,104 @@ fn an_adjustment_in_a_group_reaches_only_the_children_before_it() {
         ]},
     }));
     assert!(late.contains("starts with the group"), "{late}");
+}
+
+fn image_box_layout(inputs: &Value) -> Value {
+    let length = |value: f64| json!({"mode": "constant", "value": value});
+    json!({"duration": 2, "body": {"type": "layout", "inputs": inputs, "root": {"children": [
+        {"width": length(0.4), "height": length(0.3), "border_radius": length(0.02),
+         "overflow": "hidden", "image": {"input": "logo", "fit": "cover"}},
+        {"width": length(0.4), "height": length(0.3), "image": {"input": "card"}}]}}})
+}
+
+#[test]
+fn a_layout_shows_its_inputs_in_image_boxes_through_a_generator_node() {
+    let compiled = compile(&image_box_layout(&json!({
+        "logo": {"type": "media", "path": "logo.png"},
+        "card": {"type": "text", "text": "Card", "duration": 2},
+    })));
+    let project = &compiled["project"];
+    let clip = &project["timeline"]["tracks"][0]["clips"][0];
+    let shown = project["sources"]
+        .as_array()
+        .expect("sources")
+        .iter()
+        .find(|source| source["id"] == clip["source_id"])
+        .expect("the clip's source");
+    assert_eq!(shown["kind"], "composition");
+    let composition = project["compositions"]
+        .as_array()
+        .expect("compositions")
+        .iter()
+        .find(|composition| composition["id"] == shown["composition"])
+        .expect("the layout's composition");
+    let nodes = composition["nodes"].as_array().expect("nodes");
+    let node = |id: &Value| {
+        nodes
+            .iter()
+            .find(|node| &node["id"] == id)
+            .expect("a node")
+            .clone()
+    };
+    let layout = node(&composition["output"]);
+    assert_eq!(layout["op"]["type"], "generator");
+    assert_eq!(layout["op"]["generator"]["type"], "layout");
+    let inputs = layout["op"]["inputs"].as_object().expect("inputs");
+    assert_eq!(inputs.keys().collect::<Vec<_>>(), ["card", "logo"]);
+    let logo = node(&inputs["logo"]);
+    assert_eq!(logo["op"]["type"], "media");
+    let image = project["sources"]
+        .as_array()
+        .expect("sources")
+        .iter()
+        .find(|source| source["id"] == logo["op"]["source_id"])
+        .expect("the logo's source");
+    assert_eq!(image["locator"], "logo.png");
+    assert_eq!(
+        image["fingerprint"],
+        json!({"streams": {"video": {"width": 512, "height": 512}}})
+    );
+    assert_eq!(node(&inputs["card"])["op"]["type"], "merge");
+    let id = image["id"].as_str().expect("an id");
+    assert_eq!(compiled["assets"][id], "logo.png");
+}
+
+#[test]
+fn a_layout_without_inputs_compiles_to_a_generated_source_as_before() {
+    let compiled = compile(&json!({"duration": 1, "body": {"type": "layout",
+        "root": {"children": [{"width": {"mode": "constant", "value": 0.5}}]}}}));
+    let project = &compiled["project"];
+    assert_eq!(project["sources"][0]["kind"], "generated");
+    assert!(
+        project
+            .get("compositions")
+            .is_none_or(|all| all == &json!([]))
+    );
+}
+
+#[test]
+fn image_boxes_refuse_inputs_they_do_not_match() {
+    let error = compile_error(&image_box_layout(&json!({
+        "logo": {"type": "media", "path": "logo.png"},
+    })));
+    assert!(
+        error.starts_with(
+            "spec.body.root: an image box shows \"card\", which `inputs` does not name"
+        ),
+        "{error}"
+    );
+    let error = compile_error(&image_box_layout(&json!({
+        "logo": {"type": "media", "path": "logo.png"},
+        "card": {"type": "color"},
+        "spare": {"type": "color"},
+    })));
+    assert!(
+        error.starts_with("spec.body.inputs.spare: no image box shows this input"),
+        "{error}"
+    );
+    let error = compile_error(&json!({"body": {"type": "box", "image": {"input": "logo"}}}));
+    assert!(
+        error.starts_with("spec.body.image: a box shows a picture as a child node"),
+        "{error}"
+    );
 }

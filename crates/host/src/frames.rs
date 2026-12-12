@@ -5,19 +5,19 @@ use std::time::{Duration, Instant};
 use crate::decode::{
     DecodeCursorKey, DecodedFollowing, DecodedFrameSet, DecodedSourceFrame, decode_cursor_key,
 };
-use crate::error_message;
+use crate::error::HostPipelineError;
 use alpha2_engine::{Following, FollowingFrame, FrameProvider};
-#[cfg(all(target_os = "windows", feature = "hwdecode"))]
-use alpha2_ffmpeg_bridge::D3D12FrameLease;
-#[cfg(all(target_os = "macos", feature = "hwdecode"))]
-use alpha2_ffmpeg_bridge::VideoToolboxFrameLease;
-#[cfg(all(target_os = "linux", feature = "hwdecode"))]
-use alpha2_ffmpeg_bridge::VulkanFrameLease;
 use alpha2_media::{
     CancelToken, DecodeEvent, DecodeRequest, DecodeRequestKind, DecodedVideoFrame, Decoder,
     PixelFormat, SourceId,
 };
 use alpha2_model::{MediaKind, Project};
+#[cfg(all(target_os = "windows", feature = "hwdecode"))]
+use alpha2_native::D3D12FrameLease;
+#[cfg(all(target_os = "macos", feature = "hwdecode"))]
+use alpha2_native::VideoToolboxFrameLease;
+#[cfg(all(target_os = "linux", feature = "hwdecode"))]
+use alpha2_native::VulkanFrameLease;
 use alpha2_native::{NativeDecoder, NativeVideoFrame};
 #[cfg(all(target_os = "windows", feature = "hwdecode"))]
 use alpha2_native_gpu::{D3D12CopyLease, SharedD3D12Context, SurfaceBudget, SurfaceReservation};
@@ -73,34 +73,34 @@ impl SourceUploadTimings {
 pub(crate) enum SurfaceError {
     /// The frame's own failure (an import or per-frame allocation); its pixels can still be
     /// downloaded and uploaded.
-    Import(String),
+    Import(HostPipelineError),
     /// The device or the surface budget could not serve the frame. A download waits on the same
     /// device with no timeout, so falling back would turn a bounded `GPU_TIMEOUT` into a hang.
-    Device(String),
+    Device(HostPipelineError),
 }
 
 impl SurfaceError {
-    pub(crate) fn into_message(self) -> String {
+    pub(crate) fn into_error(self) -> HostPipelineError {
         match self {
-            Self::Import(message) | Self::Device(message) => message,
+            Self::Import(error) | Self::Device(error) => error,
         }
     }
 }
 
-impl From<String> for SurfaceError {
+impl From<HostPipelineError> for SurfaceError {
     /// A failure is the frame's own unless it names a device fault.
-    fn from(message: String) -> Self {
-        if crate::protocol::names_device_fault(&message) {
-            Self::Device(message)
+    fn from(error: HostPipelineError) -> Self {
+        if error.is_device_fault() {
+            Self::Device(error)
         } else {
-            Self::Import(message)
+            Self::Import(error)
         }
     }
 }
 
 impl From<&str> for SurfaceError {
     fn from(message: &str) -> Self {
-        Self::from(message.to_owned())
+        Self::Import(HostPipelineError::new(message))
     }
 }
 
@@ -413,7 +413,9 @@ impl NativeGpuFrames {
     #[cfg(test)]
     fn injected_import_failure(&self, frame: &NativeVideoFrame) -> Result<(), SurfaceError> {
         if self.fail_imports && frame.is_hardware() {
-            return Err(SurfaceError::Import("injected import failure".to_owned()));
+            return Err(SurfaceError::Import(HostPipelineError::new(
+                "injected import failure",
+            )));
         }
         Ok(())
     }
@@ -474,16 +476,15 @@ impl NativeGpuFrames {
         renderer: &Renderer,
         frame: &NativeVideoFrame,
         metrics: &mut FrameInstallMetrics,
-    ) -> Result<(NativeUpload, bool), String> {
+    ) -> Result<(NativeUpload, bool), HostPipelineError> {
         match self.upload_native(renderer, frame) {
             Ok(upload) => Ok((upload, true)),
             Err(SurfaceError::Import(error)) if frame.is_hardware() && self.import_fallback => {
                 let download = Instant::now();
                 let cpu = frame.to_cpu().map_err(|download| {
-                    format!(
-                        "{error}; downloading the surface instead also failed: {}",
-                        error_message(download)
-                    )
+                    HostPipelineError::from_error(download).prefix(format!(
+                        "{error}; downloading the surface instead also failed"
+                    ))
                 })?;
                 metrics.source_download =
                     metrics.source_download.saturating_add(download.elapsed());
@@ -493,10 +494,10 @@ impl NativeGpuFrames {
                 metrics.import_fallbacks = metrics.import_fallbacks.saturating_add(1);
                 let upload = self
                     .upload_native(renderer, &NativeVideoFrame::Cpu(cpu))
-                    .map_err(SurfaceError::into_message)?;
+                    .map_err(SurfaceError::into_error)?;
                 Ok((upload, false))
             }
-            Err(error) => Err(error.into_message()),
+            Err(error) => Err(error.into_error()),
         }
     }
 
@@ -524,7 +525,7 @@ impl NativeGpuFrames {
         &mut self,
         renderer: &Renderer,
         decoded: DecodedFrameSet,
-    ) -> Result<FrameInstallMetrics, String> {
+    ) -> Result<FrameInstallMetrics, HostPipelineError> {
         let started = Instant::now();
         let mut metrics = FrameInstallMetrics::default();
         let generation = decoded.generation;
@@ -592,11 +593,10 @@ impl NativeGpuFrames {
             .iter()
             .find(|source| !self.images.contains_key(*source))
         {
-            return Err(format!(
-                "{}still {} reached frame {index} without its picture",
-                crate::protocol::internal_tag(),
+            return Err(HostPipelineError::internal(format!(
+                "still {} reached frame {index} without its picture",
                 missing.as_str(),
-            ));
+            )));
         }
         metrics.resident_stills = self.images.len();
         metrics.duration = started.elapsed();
@@ -619,7 +619,7 @@ impl NativeGpuFrames {
         generation: u64,
         decoded: &DecodedSourceFrame,
         metrics: &mut FrameInstallMetrics,
-    ) -> Result<(), String> {
+    ) -> Result<(), HostPipelineError> {
         if self.frames.contains(&decoded.source, decoded.requested) {
             return Ok(());
         }
@@ -639,7 +639,7 @@ impl NativeGpuFrames {
         picture: &PhysicalFrameKey,
         frame: &NativeVideoFrame,
         metrics: &mut FrameInstallMetrics,
-    ) -> Result<Arc<UploadedTexture>, String> {
+    ) -> Result<Arc<UploadedTexture>, HostPipelineError> {
         if let Some(uploaded) = self.physical_frames.get(picture) {
             metrics.physical_reuses = metrics.physical_reuses.saturating_add(1);
             return Ok(Arc::clone(uploaded));
@@ -658,7 +658,7 @@ impl NativeGpuFrames {
         decoded: &DecodedSourceFrame,
         following: &DecodedFollowing,
         metrics: &mut FrameInstallMetrics,
-    ) -> Result<(), String> {
+    ) -> Result<(), HostPipelineError> {
         if self.following.contains(&decoded.source, decoded.requested) {
             return Ok(());
         }
@@ -773,9 +773,9 @@ pub struct SourceSupplyMetrics {
 pub struct NativeFrames {
     pub size: RenderSize,
     cache_scope: u64,
-    pub providers: std::sync::Arc<alpha2_host_core::providers::ProviderMedia>,
+    pub providers: std::sync::Arc<alpha2_host_pipeline::providers::ProviderMedia>,
     pub color: ColorPolicy,
-    pub paths: HashMap<SourceId, alpha2_host_core::remote::SourceLocation>,
+    pub paths: HashMap<SourceId, alpha2_host_media::remote::SourceLocation>,
     pub kinds: HashMap<SourceId, MediaKind>,
     pub declared_colors: HashMap<SourceId, alpha2_media::ColorMetadata>,
     pub decoders: HashMap<DecodeCursorKey, NativeDecoder>,
@@ -807,9 +807,9 @@ impl NativeFrames {
         size: RenderSize,
         cache_scope: u64,
         project: &Project,
-        assets: &HashMap<String, alpha2_host_core::remote::SourceLocation>,
+        assets: &HashMap<String, alpha2_host_media::remote::SourceLocation>,
         decoding: std::sync::Arc<crate::recovery::ExportDecoding>,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, HostPipelineError> {
         let mut paths = HashMap::new();
         let mut kinds = HashMap::new();
         for source in project
@@ -822,7 +822,7 @@ impl NativeFrames {
                 continue;
             }
             let path = assets.get(source.id.as_str()).ok_or_else(|| {
-                crate::protocol::missing_input(format!(
+                HostPipelineError::missing_input(format!(
                     "missing uploaded asset {}",
                     source.id.as_str()
                 ))
@@ -832,7 +832,7 @@ impl NativeFrames {
         Ok(Self {
             size,
             cache_scope,
-            providers: alpha2_host_core::providers::ProviderMedia::none(),
+            providers: alpha2_host_pipeline::providers::ProviderMedia::none(),
             color: alpha2_engine::color_policy(&project.settings.color),
             paths,
             kinds,
@@ -854,7 +854,7 @@ impl NativeFrames {
         &mut self,
         renderer: &Renderer,
         needs: &[alpha2_eval::FrameNeed],
-    ) -> Result<SourceSupplyMetrics, String> {
+    ) -> Result<SourceSupplyMetrics, HostPipelineError> {
         let mut metrics = SourceSupplyMetrics::default();
         self.supplied += 1;
         // Keep only this frame's requests so long exports do not retain a texture per frame.
@@ -912,21 +912,21 @@ impl NativeFrames {
         renderer: &Renderer,
         need: &alpha2_eval::FrameNeed,
         metrics: &mut SourceSupplyMetrics,
-    ) -> Result<(), String> {
+    ) -> Result<(), HostPipelineError> {
         let cursor = decode_cursor_key(need);
         let frame = if self.providers.supplies(&need.source_id) {
             let shown = self
                 .providers
                 .frame(&cursor, need.media_time, self.supplied)
-                .map_err(crate::providers::tagged)?;
+                .map_err(crate::providers::provider_error)?;
             self.providers
                 .following_watched(
                     &cursor,
                     &shown,
                     self.supplied,
-                    None::<&alpha2_host_core::providers::Unwatched>,
+                    None::<&alpha2_host_pipeline::providers::Unwatched>,
                 )
-                .map_err(crate::providers::tagged)?
+                .map_err(crate::providers::provider_error)?
                 .map(Arc::new)
         } else if let (Some(decoder), Some(position)) = (
             self.decoders.get_mut(&cursor),
@@ -937,11 +937,11 @@ impl NativeFrames {
             if position.following.is_none()
                 && decoder
                     .peek_video_pts(&CancelToken::default())
-                    .map_err(error_message)?
+                    .map_err(HostPipelineError::from_error)?
                     .is_some()
                 && let DecodeEvent::Video(frame) = decoder
                     .decode_next(&CancelToken::default())
-                    .map_err(error_message)?
+                    .map_err(HostPipelineError::from_error)?
             {
                 metrics.software_decoded_frames = metrics.software_decoded_frames.saturating_add(1);
                 position.following = Some(Arc::new(frame));
@@ -984,25 +984,24 @@ impl NativeFrames {
         cursor: DecodeCursorKey,
         requested: MediaTime,
         metrics: &mut SourceSupplyMetrics,
-    ) -> Result<(), String> {
+    ) -> Result<(), HostPipelineError> {
         let source = cursor.0.clone();
-        let kind = self
-            .kinds
-            .get(&source)
-            .copied()
-            .ok_or_else(|| format!("unknown source {}", source.as_str()))?;
+        let kind =
+            self.kinds.get(&source).copied().ok_or_else(|| {
+                HostPipelineError::new(format!("unknown source {}", source.as_str()))
+            })?;
         if self.providers.supplies(&source) {
             return self.supply_provided(renderer, &cursor, kind, requested, metrics);
         }
         if !self.decoders.contains_key(&cursor) {
             let path = self.paths.get(&source).ok_or_else(|| {
-                crate::protocol::missing_input(format!(
+                HostPipelineError::missing_input(format!(
                     "missing source path for {}",
                     source.as_str()
                 ))
             })?;
             let decode_started = Instant::now();
-            let mut decoder = NativeDecoder::open(path).map_err(error_message)?;
+            let mut decoder = NativeDecoder::open(path).map_err(HostPipelineError::from_error)?;
             decoder.declare_color(self.declared_colors.get(&source).copied());
             self.decoders.insert(
                 cursor.clone(),
@@ -1023,7 +1022,7 @@ impl NativeFrames {
         kind: MediaKind,
         requested: MediaTime,
         metrics: &mut SourceSupplyMetrics,
-    ) -> Result<(), String> {
+    ) -> Result<(), HostPipelineError> {
         let source = cursor.0.clone();
         if kind == MediaKind::Image && self.images.contains_key(&source) {
             return Ok(());
@@ -1032,7 +1031,7 @@ impl NativeFrames {
         let frame = Arc::new(
             self.providers
                 .frame(cursor, requested, self.supplied)
-                .map_err(crate::providers::tagged)?,
+                .map_err(crate::providers::provider_error)?,
         );
         metrics.decode = metrics.decode.saturating_add(decode_started.elapsed());
         let mut upload = |frames: &Self| {
@@ -1042,7 +1041,7 @@ impl NativeFrames {
                 .convert_upload
                 .saturating_add(upload_started.elapsed());
             metrics.rgba_fallback_frames = metrics.rgba_fallback_frames.saturating_add(1);
-            Ok::<_, String>(upload.texture)
+            Ok::<_, HostPipelineError>(upload.texture)
         };
         if kind == MediaKind::Image {
             let texture = upload(self)?;
@@ -1075,21 +1074,21 @@ impl NativeFrames {
         renderer: &Renderer,
         cursor: &DecodeCursorKey,
         metrics: &mut SourceSupplyMetrics,
-    ) -> Result<(), String> {
+    ) -> Result<(), HostPipelineError> {
         let source = cursor.0.clone();
         let decoder = self
             .decoders
             .get_mut(cursor)
-            .ok_or_else(|| "decoder disappeared".to_owned())?;
+            .ok_or_else(|| HostPipelineError::new("decoder disappeared"))?;
         let decode_started = Instant::now();
         let DecodeEvent::Video(frame) = decoder
             .decode_next(&CancelToken::default())
-            .map_err(error_message)?
+            .map_err(HostPipelineError::from_error)?
         else {
-            return Err(format!(
+            return Err(HostPipelineError::new(format!(
                 "image source {} did not decode a frame",
                 source.as_str()
-            ));
+            )));
         };
         metrics.decode = metrics.decode.saturating_add(decode_started.elapsed());
         let upload_started = Instant::now();
@@ -1115,13 +1114,13 @@ impl NativeFrames {
         cursor: DecodeCursorKey,
         requested: MediaTime,
         metrics: &mut SourceSupplyMetrics,
-    ) -> Result<(), String> {
+    ) -> Result<(), HostPipelineError> {
         let decode_started = Instant::now();
         let source = cursor.0.clone();
         let decoder = self
             .decoders
             .get_mut(&cursor)
-            .ok_or_else(|| "decoder disappeared".to_owned())?;
+            .ok_or_else(|| HostPipelineError::new("decoder disappeared"))?;
         let previous = self.decoded.remove(&cursor);
         let mut position = if let Some(position) =
             previous.filter(|item| crate::decode::decodes_on(item.requested, requested))
@@ -1138,12 +1137,12 @@ impl NativeFrames {
                     },
                     &CancelToken::default(),
                 )
-                .map_err(error_message)?;
+                .map_err(HostPipelineError::from_error)?;
             let DecodeEvent::Video(frame) = result.event else {
-                return Err(format!(
+                return Err(HostPipelineError::new(format!(
                     "video source {} did not decode a frame",
                     source.as_str()
-                ));
+                )));
             };
             metrics.software_decoded_frames = metrics.software_decoded_frames.saturating_add(1);
             DecodedPosition {
@@ -1160,12 +1159,12 @@ impl NativeFrames {
         while position.following.is_none()
             && decoder
                 .peek_video_pts(&CancelToken::default())
-                .map_err(error_message)?
+                .map_err(HostPipelineError::from_error)?
                 .is_some_and(|pts| pts <= deadline)
         {
             match decoder
                 .decode_next(&CancelToken::default())
-                .map_err(error_message)?
+                .map_err(HostPipelineError::from_error)?
             {
                 DecodeEvent::Video(frame) => {
                     metrics.software_decoded_frames =
@@ -1173,10 +1172,10 @@ impl NativeFrames {
                     position.frame = Arc::new(frame);
                 }
                 event => {
-                    return Err(format!(
+                    return Err(HostPipelineError::new(format!(
                         "video source {} returned {event:?} for a peeked frame",
                         source.as_str()
-                    ));
+                    )));
                 }
             }
         }
@@ -1258,7 +1257,7 @@ fn imported_plane_format(
 ))]
 fn cpu_alpha_plane(
     alpha: Option<&alpha2_media::Plane>,
-) -> Result<Option<alpha2_render::CpuAlphaPlane<'_>>, String> {
+) -> Result<Option<alpha2_render::CpuAlphaPlane<'_>>, HostPipelineError> {
     alpha
         .map(|plane| {
             Ok(alpha2_render::CpuAlphaPlane {
@@ -1266,7 +1265,8 @@ fn cpu_alpha_plane(
                     bytes: &plane.bytes,
                     stride: plane.stride,
                 },
-                size: RenderSize::new(plane.width, plane.height).map_err(error_message)?,
+                size: RenderSize::new(plane.width, plane.height)
+                    .map_err(HostPipelineError::from_error)?,
             })
         })
         .transpose()
@@ -1290,16 +1290,16 @@ fn reserve_surface(
     let waited = Instant::now();
     let _ = renderer
         .reclaim_external_leases()
-        .map_err(|error| SurfaceError::Device(error_message(error)))?;
+        .map_err(|error| SurfaceError::Device(HostPipelineError::from_error(error)))?;
     let reclaimed = budget.try_reserve(bytes).map_err(|_| {
         let usage = budget.usage();
-        SurfaceError::Device(format!(
+        SurfaceError::Device(HostPipelineError::new(format!(
             "the decoder surface budget cannot hold this frame: {bytes} more bytes are needed \
              while {} surfaces and {} bytes are retained by work in flight. Raise \
              ALPHA2_DECODE_SURFACES or ALPHA2_DECODE_SURFACE_BYTES, or lower \
              ALPHA2_DECODE_LOOKAHEAD.",
             usage.surfaces, usage.bytes
-        ))
+        )))
     })?;
     Ok((reclaimed, true, waited.elapsed()))
 }
@@ -1336,22 +1336,23 @@ pub fn upload_native_frame(
         } => {
             #[cfg(all(target_os = "linux", feature = "hwdecode"))]
             {
-                let context = vulkan
-                    .ok_or_else(|| "hardware frame has no shared Vulkan context".to_owned())?;
+                let context = vulkan.ok_or("hardware frame has no shared Vulkan context")?;
                 let lease = Arc::clone(surface)
                     .into_any()
                     .downcast::<VulkanFrameLease>()
-                    .map_err(|_| "hardware frame is not an FFmpeg Vulkan surface".to_owned())?;
+                    .map_err(|_| "hardware frame is not an FFmpeg Vulkan surface")?;
                 // Reserve before frame/queue acquire so pressure cannot leave a decoder surface
                 // locked while waiting for budget.
                 let (reservation, stalled, surface_budget_wait) =
                     reserve_surface(renderer, surface_budget, surface.retained_bytes())?;
                 let import_started = Instant::now();
-                let imported = context.import_surface(lease).map_err(error_message)?;
+                let imported = context
+                    .import_surface(lease)
+                    .map_err(HostPipelineError::from_error)?;
                 // Normalize against the imported image's own extent so the shader cannot disagree
                 // with the texture it samples.
                 let coded = RenderSize::new(imported.coded_size[0], imported.coded_size[1])
-                    .map_err(error_message)?;
+                    .map_err(HostPipelineError::from_error)?;
                 let presentation = SourcePresentation {
                     output_size: size,
                     visible_rect: metadata.visible_rect,
@@ -1382,7 +1383,7 @@ pub fn upload_native_frame(
                         external,
                         cpu_alpha_plane(alpha.as_ref())?,
                     )
-                    .map_err(error_message)?;
+                    .map_err(HostPipelineError::from_error)?;
                 if diagnostics
                     .iter()
                     .any(|item| matches!(item, alpha2_render::ColorDiagnostic::UnsupportedHdr))
@@ -1415,24 +1416,25 @@ pub fn upload_native_frame(
             }
             #[cfg(all(target_os = "macos", feature = "hwdecode"))]
             {
-                let context =
-                    metal.ok_or_else(|| "hardware frame has no shared Metal context".to_owned())?;
+                let context = metal.ok_or("hardware frame has no shared Metal context")?;
                 if metadata.device_identity != context.identity().device {
                     return Err("VideoToolbox frame belongs to another Metal device".into());
                 }
                 let lease = Arc::clone(surface)
                     .into_any()
                     .downcast::<VideoToolboxFrameLease>()
-                    .map_err(|_| "hardware frame is not a VideoToolbox surface".to_owned())?;
+                    .map_err(|_| "hardware frame is not a VideoToolbox surface")?;
                 let (reservation, stalled, surface_budget_wait) =
                     reserve_surface(renderer, surface_budget, surface.retained_bytes())?;
                 let import_started = Instant::now();
-                let imported = context.import_surface(lease).map_err(error_message)?;
+                let imported = context
+                    .import_surface(lease)
+                    .map_err(HostPipelineError::from_error)?;
                 let surface_color = videotoolbox_color(metadata.color, &imported);
                 // Normalize against the imported image's own extent so the shader cannot disagree
                 // with the texture it samples.
                 let coded = RenderSize::new(imported.coded_size[0], imported.coded_size[1])
-                    .map_err(error_message)?;
+                    .map_err(HostPipelineError::from_error)?;
                 let presentation = native_presentation(size, metadata, imported.visible_rect);
                 let external: Arc<dyn ExternalTextureLease> = Arc::new(HostMetalLease {
                     import: Arc::clone(&imported.lease),
@@ -1454,7 +1456,7 @@ pub fn upload_native_frame(
                         external,
                         cpu_alpha_plane(alpha.as_ref())?,
                     )
-                    .map_err(error_message)?;
+                    .map_err(HostPipelineError::from_error)?;
                 if diagnostics
                     .iter()
                     .any(|item| matches!(item, alpha2_render::ColorDiagnostic::UnsupportedHdr))
@@ -1480,24 +1482,25 @@ pub fn upload_native_frame(
             }
             #[cfg(all(target_os = "windows", feature = "hwdecode"))]
             {
-                let context =
-                    d3d12.ok_or_else(|| "hardware frame has no shared D3D12 context".to_owned())?;
+                let context = d3d12.ok_or("hardware frame has no shared D3D12 context")?;
                 if metadata.device_identity != context.identity().device {
                     return Err("D3D12VA frame belongs to another D3D12 device".into());
                 }
                 let lease = Arc::clone(surface)
                     .into_any()
                     .downcast::<D3D12FrameLease>()
-                    .map_err(|_| "hardware frame is not a D3D12VA surface".to_owned())?;
+                    .map_err(|_| "hardware frame is not a D3D12VA surface")?;
                 let (reservation, stalled, surface_budget_wait) = reserve_surface(
                     renderer,
                     surface_budget,
                     surface.retained_bytes().saturating_mul(2),
                 )?;
                 let import_started = Instant::now();
-                let imported = context.copy_surface(lease).map_err(error_message)?;
-                let coded =
-                    RenderSize::new(imported.width, imported.height).map_err(error_message)?;
+                let imported = context
+                    .copy_surface(lease)
+                    .map_err(HostPipelineError::from_error)?;
+                let coded = RenderSize::new(imported.width, imported.height)
+                    .map_err(HostPipelineError::from_error)?;
                 let presentation = native_presentation(
                     size,
                     metadata,
@@ -1528,7 +1531,7 @@ pub fn upload_native_frame(
                         external,
                         cpu_alpha_plane(alpha.as_ref())?,
                     )
-                    .map_err(error_message)?;
+                    .map_err(HostPipelineError::from_error)?;
                 if diagnostics
                     .iter()
                     .any(|item| matches!(item, alpha2_render::ColorDiagnostic::UnsupportedHdr))
@@ -1656,9 +1659,9 @@ impl ExternalTextureLease for HostD3D12Lease {
 pub(crate) fn refuse_hdr(
     color: ColorPolicy,
     frame: Option<alpha2_media::ColorMetadata>,
-) -> Result<(), String> {
+) -> Result<(), HostPipelineError> {
     if color == ColorPolicy::RejectHdr && frame.is_some_and(alpha2_render::is_hdr) {
-        return Err(crate::protocol::code_tag(
+        return Err(HostPipelineError::coded(
             "INVALID_INPUT",
             "the project refuses HDR sources (its color pipeline's hdr is \"reject\")",
         ));
@@ -1712,13 +1715,14 @@ pub fn upload_frame(
     size: RenderSize,
     color: ColorPolicy,
     frame: &DecodedVideoFrame,
-) -> Result<NativeUpload, String> {
+) -> Result<NativeUpload, HostPipelineError> {
     refuse_hdr(color, frame.color)?;
     let coded = frame
         .planes
         .first()
-        .ok_or_else(|| "native decoder frame has no planes".to_owned())?;
-    let coded_size = RenderSize::new(coded.width, coded.height).map_err(error_message)?;
+        .ok_or_else(|| HostPipelineError::new("native decoder frame has no planes"))?;
+    let coded_size =
+        RenderSize::new(coded.width, coded.height).map_err(HostPipelineError::from_error)?;
     let presentation = SourcePresentation {
         output_size: size,
         visible_rect: frame.visible_rect,
@@ -1742,24 +1746,26 @@ pub fn upload_frame(
     let (prepared, direct_yuv) = match frame.pixel_format {
         PixelFormat::Yuv(format) => {
             if frame.planes.len() != format.plane_count() {
-                return Err(format!(
+                return Err(HostPipelineError::new(format!(
                     "native YUV decoder frame must contain {} planes",
                     format.plane_count()
-                ));
+                )));
             }
             let (prepared, diagnostics) = renderer
                 .prepare_yuv_presented(yuv_source(frame, format, coded_size), presentation, color)
-                .map_err(error_message)?;
+                .map_err(HostPipelineError::from_error)?;
             if diagnostics.iter().any(|diagnostic| {
                 matches!(diagnostic, alpha2_render::ColorDiagnostic::UnsupportedHdr)
             }) {
-                return Err("the project skips HDR sources".to_owned());
+                return Err(HostPipelineError::new("the project skips HDR sources"));
             }
             (prepared, true)
         }
         format @ (PixelFormat::Rgba8 | PixelFormat::Rgba8Premultiplied) => {
             if frame.planes.len() != 1 {
-                return Err("native RGBA decoder frame must contain one plane".to_owned());
+                return Err(HostPipelineError::new(
+                    "native RGBA decoder frame must contain one plane",
+                ));
             }
             let alpha = if format == PixelFormat::Rgba8Premultiplied {
                 alpha2_render::SourceAlpha::Premultiplied
@@ -1768,22 +1774,28 @@ pub fn upload_frame(
             };
             let prepared = renderer
                 .prepare_rgba8_presented(plane(0), coded_size, presentation, alpha)
-                .map_err(error_message)?;
+                .map_err(HostPipelineError::from_error)?;
             (prepared, false)
         }
         PixelFormat::LinearRgbaF16 => {
             if frame.planes.len() != 1 {
-                return Err("a linear RGBA frame must contain one plane".to_owned());
+                return Err(HostPipelineError::new(
+                    "a linear RGBA frame must contain one plane",
+                ));
             }
             let upload = renderer
                 .write_linear_rgba16f(coded_size, plane(0))
-                .map_err(error_message)?;
+                .map_err(HostPipelineError::from_error)?;
             let prepared = renderer
                 .prepare_linear_presented(upload, coded_size, presentation)
-                .map_err(error_message)?;
+                .map_err(HostPipelineError::from_error)?;
             (prepared, false)
         }
-        other => return Err(format!("native decoder returned {other:?}")),
+        other => {
+            return Err(HostPipelineError::new(format!(
+                "native decoder returned {other:?}"
+            )));
+        }
     };
     let (presented, pending) = prepared.into_parts();
     let view = presented.view().clone();
@@ -1976,17 +1988,16 @@ impl NativeGpuFrames {
         targets: alpha2_render::Nv12PlaneTargets<'_>,
         encoding: alpha2_media::YuvEncoding,
         timings: &mut alpha2_render::FrameSubmitTimings,
-    ) -> Result<NativeRepack, String> {
-        check_repackable(&frame.metadata(), self.size, encoding)?;
+    ) -> Result<NativeRepack, HostPipelineError> {
+        check_repackable(&frame.metadata(), self.size, encoding).map_err(HostPipelineError::new)?;
         let repack = match self.repack_native(renderer, frame, targets, timings) {
             Ok(repack) => repack,
             Err(SurfaceError::Import(error)) if frame.is_hardware() && self.import_fallback => {
                 let download = Instant::now();
                 let cpu = frame.to_cpu().map_err(|download| {
-                    format!(
-                        "{error}; downloading the surface instead also failed: {}",
-                        error_message(download)
-                    )
+                    HostPipelineError::from_error(download).prefix(format!(
+                        "{error}; downloading the surface instead also failed"
+                    ))
                 })?;
                 let download = download.elapsed();
                 let mut repack = repack_cpu(renderer, &cpu, targets, timings)?;
@@ -1995,7 +2006,7 @@ impl NativeGpuFrames {
                 repack.download = download;
                 repack
             }
-            Err(error) => return Err(error.into_message()),
+            Err(error) => return Err(error.into_error()),
         };
         let (native_surface_bytes, native_surfaces) = self.surface_usage();
         Ok(NativeRepack {
@@ -2060,15 +2071,17 @@ impl NativeGpuFrames {
             let context = self
                 .vulkan
                 .as_ref()
-                .ok_or_else(|| "hardware frame has no shared Vulkan context".to_owned())?;
+                .ok_or("hardware frame has no shared Vulkan context")?;
             let lease = Arc::clone(surface)
                 .into_any()
                 .downcast::<VulkanFrameLease>()
-                .map_err(|_| "hardware frame is not an FFmpeg Vulkan surface".to_owned())?;
+                .map_err(|_| "hardware frame is not an FFmpeg Vulkan surface")?;
             let (reservation, stalled, surface_budget_wait) =
                 reserve_surface(renderer, &self.surface_budget, surface.retained_bytes())?;
             let import_started = Instant::now();
-            let imported = context.import_surface(lease).map_err(error_message)?;
+            let imported = context
+                .import_surface(lease)
+                .map_err(HostPipelineError::from_error)?;
             let external: Arc<dyn ExternalTextureLease> = Arc::new(HostVulkanLease {
                 import: Arc::clone(&imported.lease),
                 _reservation: reservation,
@@ -2099,18 +2112,20 @@ impl NativeGpuFrames {
             let context = self
                 .metal
                 .as_ref()
-                .ok_or_else(|| "hardware frame has no shared Metal context".to_owned())?;
+                .ok_or("hardware frame has no shared Metal context")?;
             if metadata.device_identity != context.identity().device {
                 return Err("VideoToolbox frame belongs to another Metal device".into());
             }
             let lease = Arc::clone(surface)
                 .into_any()
                 .downcast::<VideoToolboxFrameLease>()
-                .map_err(|_| "hardware frame is not a VideoToolbox surface".to_owned())?;
+                .map_err(|_| "hardware frame is not a VideoToolbox surface")?;
             let (reservation, stalled, surface_budget_wait) =
                 reserve_surface(renderer, &self.surface_budget, surface.retained_bytes())?;
             let import_started = Instant::now();
-            let imported = context.import_surface(lease).map_err(error_message)?;
+            let imported = context
+                .import_surface(lease)
+                .map_err(HostPipelineError::from_error)?;
             let surface_color = videotoolbox_color(metadata.color, &imported);
             let [x, y, width, height] = imported.visible_rect;
             let external: Arc<dyn ExternalTextureLease> = Arc::new(HostMetalLease {
@@ -2149,16 +2164,14 @@ impl NativeGpuFrames {
             let context = self
                 .d3d12
                 .as_ref()
-                .ok_or_else(|| "hardware frame has no shared D3D12 context".to_owned())?;
+                .ok_or("hardware frame has no shared D3D12 context")?;
             if metadata.device_identity != context.identity().device {
-                return Err("D3D12VA frame belongs to another D3D12 device"
-                    .to_owned()
-                    .into());
+                return Err("D3D12VA frame belongs to another D3D12 device".into());
             }
             let lease = Arc::clone(surface)
                 .into_any()
                 .downcast::<D3D12FrameLease>()
-                .map_err(|_| "hardware frame is not a D3D12VA surface".to_owned())?;
+                .map_err(|_| "hardware frame is not a D3D12VA surface")?;
             let retained_bytes = surface.retained_bytes();
             let (reservation, stalled, surface_budget_wait) = reserve_surface(
                 renderer,
@@ -2166,7 +2179,9 @@ impl NativeGpuFrames {
                 retained_bytes.saturating_mul(2),
             )?;
             let import_started = Instant::now();
-            let imported = context.copy_surface(lease).map_err(error_message)?;
+            let imported = context
+                .copy_surface(lease)
+                .map_err(HostPipelineError::from_error)?;
             let external: Arc<dyn ExternalTextureLease> = Arc::new(HostD3D12Lease {
                 import: Arc::clone(&imported.lease),
                 _reservation: reservation,
@@ -2234,9 +2249,9 @@ fn repack_imported(
     timings: &mut alpha2_render::FrameSubmitTimings,
     import: SourceUploadTimings,
     surface_budget_stalled: bool,
-) -> Result<NativeRepack, String> {
-    let size =
-        RenderSize::new(planes.coded_size[0], planes.coded_size[1]).map_err(error_message)?;
+) -> Result<NativeRepack, HostPipelineError> {
+    let size = RenderSize::new(planes.coded_size[0], planes.coded_size[1])
+        .map_err(HostPipelineError::from_error)?;
     renderer
         .repack_nv12_timed(
             alpha2_render::RepackSource::Gpu {
@@ -2255,7 +2270,7 @@ fn repack_imported(
             targets,
             timings,
         )
-        .map_err(error_message)?;
+        .map_err(HostPipelineError::from_error)?;
     Ok(NativeRepack {
         hardware_import: true,
         surface_budget_stalled,
@@ -2270,15 +2285,18 @@ fn repack_cpu(
     frame: &DecodedVideoFrame,
     targets: alpha2_render::Nv12PlaneTargets<'_>,
     timings: &mut alpha2_render::FrameSubmitTimings,
-) -> Result<NativeRepack, String> {
+) -> Result<NativeRepack, HostPipelineError> {
     let PixelFormat::Yuv(format) = frame.pixel_format else {
-        return Err(format!("a decoded picture is {:?}", frame.pixel_format));
+        return Err(HostPipelineError::new(format!(
+            "a decoded picture is {:?}",
+            frame.pixel_format
+        )));
     };
     let coded = frame
         .planes
         .first()
-        .ok_or_else(|| "native decoder frame has no planes".to_owned())?;
-    let size = RenderSize::new(coded.width, coded.height).map_err(error_message)?;
+        .ok_or_else(|| HostPipelineError::new("native decoder frame has no planes"))?;
+    let size = RenderSize::new(coded.width, coded.height).map_err(HostPipelineError::from_error)?;
     let plane = |index: usize| {
         frame.planes.get(index).map_or(
             SourcePlane {
@@ -2306,7 +2324,7 @@ fn repack_cpu(
             targets,
             timings,
         )
-        .map_err(error_message)?;
+        .map_err(HostPipelineError::from_error)?;
     Ok(NativeRepack {
         upload_bytes: frame
             .planes

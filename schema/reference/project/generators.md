@@ -64,7 +64,7 @@ A color or gradient.
 
 Gradients interpolate premultiplied stops in linear light, so a gradient between two colors
 passes through their physical mix and a stop fading to transparent does not darken its
-neighbour. A bare color is read as a solid paint; paints are written back tagged.
+neighbor. A bare color is read as a solid paint; paints are written back tagged.
 
 | Form | Limits | Text |
 |---|---|---|
@@ -96,7 +96,7 @@ neighbour. A bare color is read as a solid paint; paints are written back tagged
 | Field | Type | Required | Limits | Text |
 |---|---|---|---|---|
 | `center` | [`Vec2`](animation.md#vec2) | required |  | Where offset 0 lies. |
-| `radius` | `number` | required |  | The distance of offset 1 from the centre, as a fraction of the picture's shorter side. Positive. |
+| `radius` | `number` | required |  | The distance of offset 1 from the center, as a fraction of the picture's shorter side. Positive. |
 | `spread` | [`Spread`](#spread) | default `"pad"` |  | What lies beyond the first and last offsets. |
 | `stops` | [`GradientStop`](#gradientstop)`[]` | required | items <= 16 | Two to `MAX_GRADIENT_STOPS` (16) stops. |
 | `type` | `"radial_gradient"` | required |  |  |
@@ -154,9 +154,9 @@ A rectangle, optionally with rounded corners.
 
 | Field | Type | Required | Limits | Text |
 |---|---|---|---|---|
-| `center` | [`AnimatedPoint`](animation.md#animatedpoint) | required |  | Centre. |
+| `center` | [`AnimatedPoint`](animation.md#animatedpoint) | required |  | Center. |
 | `corner_radius` | [`Animated`](animation.md#animated)`<number>` | default `{"mode":"constant","value":0}` |  | Corner radius, as a fraction of the shorter side. Non-negative; capped at half the rectangle. |
-| `rotation_degrees` | [`Animated`](animation.md#animated)`<number>` | default `{"mode":"constant","value":0}` |  | Clockwise rotation about the centre, in degrees. |
+| `rotation_degrees` | [`Animated`](animation.md#animated)`<number>` | default `{"mode":"constant","value":0}` |  | Clockwise rotation about the center, in degrees. |
 | `size` | [`Animated`](animation.md#animated)`<`[`Vec2`](animation.md#vec2)`>` | required |  | Full width and height before rotation: x a fraction of the picture's width, y of its height. Non-negative. |
 
 ### type: "ellipse"
@@ -165,8 +165,8 @@ An ellipse.
 
 | Field | Type | Required | Limits | Text |
 |---|---|---|---|---|
-| `center` | [`AnimatedPoint`](animation.md#animatedpoint) | required |  | Centre. |
-| `rotation_degrees` | [`Animated`](animation.md#animated)`<number>` | default `{"mode":"constant","value":0}` |  | Clockwise rotation about the centre, in degrees. |
+| `center` | [`AnimatedPoint`](animation.md#animatedpoint) | required |  | Center. |
+| `rotation_degrees` | [`Animated`](animation.md#animated)`<number>` | default `{"mode":"constant","value":0}` |  | Clockwise rotation about the center, in degrees. |
 | `size` | [`Animated`](animation.md#animated)`<`[`Vec2`](animation.md#vec2)`>` | required |  | Full width and height before rotation: x a fraction of the picture's width, y of its height. Non-negative. |
 
 ### type: "polystar"
@@ -175,14 +175,14 @@ A regular polygon or star.
 
 | Field | Type | Required | Limits | Text |
 |---|---|---|---|---|
-| `center` | [`AnimatedPoint`](animation.md#animatedpoint) | required |  | Centre. |
-| `inner_radius` | [`Animated`](animation.md#animated)`<number>` | default `{"mode":"constant","value":0}` |  | A star's distance of its inner corners from the centre. Non-negative. |
+| `center` | [`AnimatedPoint`](animation.md#animatedpoint) | required |  | Center. |
+| `inner_radius` | [`Animated`](animation.md#animated)`<number>` | default `{"mode":"constant","value":0}` |  | A star's distance of its inner corners from the center. Non-negative. |
 | `inner_roundness` | [`Animated`](animation.md#animated)`<number>` | default `{"mode":"constant","value":0}` |  | How round a star's inner corners are, in `0..=1`. |
 | `kind` | [`PolystarKind`](#polystarkind) | required |  | A polygon or a star. |
-| `outer_radius` | [`Animated`](animation.md#animated)`<number>` | required |  | Distance of the points from the centre, as a fraction of the shorter side. Non-negative. |
+| `outer_radius` | [`Animated`](animation.md#animated)`<number>` | required |  | Distance of the points from the center, as a fraction of the shorter side. Non-negative. |
 | `outer_roundness` | [`Animated`](animation.md#animated)`<number>` | default `{"mode":"constant","value":0}` |  | How round the outer corners are, in `0..=1`: 0 sharp, 1 a smooth curve through them. |
 | `points` | [`Animated`](animation.md#animated)`<number>` | required |  | Number of points (polygon corners or star tips), from `MIN_POLYSTAR_POINTS` (3) to `MAX_POLYSTAR_POINTS` (100). A fraction is dropped when drawn, as Lottie does, so an animated count changes one whole point at a time. |
-| `rotation_degrees` | [`Animated`](animation.md#animated)`<number>` | default `{"mode":"constant","value":0}` |  | Clockwise rotation about the centre, in degrees. |
+| `rotation_degrees` | [`Animated`](animation.md#animated)`<number>` | default `{"mode":"constant","value":0}` |  | Clockwise rotation about the center, in degrees. |
 
 ### type: "path"
 
@@ -190,7 +190,7 @@ A Bezier path.
 
 | Field | Type | Required | Limits | Text |
 |---|---|---|---|---|
-| `path` | [`Keyframed`](animation.md#keyframed)`<`[`Path`](#path)`>` | required |  | The path. |
+| `path` | [`AnimatedPath`](#animatedpath) | required |  | The path. |
 
 ### type: "fill"
 
@@ -238,9 +238,9 @@ A rectangle, optionally with rounded corners.
 
 | Field | Type | Required | Limits | Text |
 |---|---|---|---|---|
-| `center` | [`AnimatedPoint`](animation.md#animatedpoint) | required |  | Centre. |
+| `center` | [`AnimatedPoint`](animation.md#animatedpoint) | required |  | Center. |
 | `corner_radius` | [`Animated`](animation.md#animated)`<number>` | default `{"mode":"constant","value":0}` |  | Corner radius, as a fraction of the shorter side. Non-negative; capped at half the rectangle. |
-| `rotation_degrees` | [`Animated`](animation.md#animated)`<number>` | default `{"mode":"constant","value":0}` |  | Clockwise rotation about the centre, in degrees. |
+| `rotation_degrees` | [`Animated`](animation.md#animated)`<number>` | default `{"mode":"constant","value":0}` |  | Clockwise rotation about the center, in degrees. |
 | `size` | [`Animated`](animation.md#animated)`<`[`Vec2`](animation.md#vec2)`>` | required |  | Full width and height before rotation: x a fraction of the picture's width, y of its height. Non-negative. |
 
 ### type: "ellipse"
@@ -249,8 +249,8 @@ An ellipse.
 
 | Field | Type | Required | Limits | Text |
 |---|---|---|---|---|
-| `center` | [`AnimatedPoint`](animation.md#animatedpoint) | required |  | Centre. |
-| `rotation_degrees` | [`Animated`](animation.md#animated)`<number>` | default `{"mode":"constant","value":0}` |  | Clockwise rotation about the centre, in degrees. |
+| `center` | [`AnimatedPoint`](animation.md#animatedpoint) | required |  | Center. |
+| `rotation_degrees` | [`Animated`](animation.md#animated)`<number>` | default `{"mode":"constant","value":0}` |  | Clockwise rotation about the center, in degrees. |
 | `size` | [`Animated`](animation.md#animated)`<`[`Vec2`](animation.md#vec2)`>` | required |  | Full width and height before rotation: x a fraction of the picture's width, y of its height. Non-negative. |
 
 ### type: "polystar"
@@ -259,14 +259,14 @@ A regular polygon or star.
 
 | Field | Type | Required | Limits | Text |
 |---|---|---|---|---|
-| `center` | [`AnimatedPoint`](animation.md#animatedpoint) | required |  | Centre. |
-| `inner_radius` | [`Animated`](animation.md#animated)`<number>` | default `{"mode":"constant","value":0}` |  | A star's distance of its inner corners from the centre. Non-negative. |
+| `center` | [`AnimatedPoint`](animation.md#animatedpoint) | required |  | Center. |
+| `inner_radius` | [`Animated`](animation.md#animated)`<number>` | default `{"mode":"constant","value":0}` |  | A star's distance of its inner corners from the center. Non-negative. |
 | `inner_roundness` | [`Animated`](animation.md#animated)`<number>` | default `{"mode":"constant","value":0}` |  | How round a star's inner corners are, in `0..=1`. |
 | `kind` | [`PolystarKind`](#polystarkind) | required |  | A polygon or a star. |
-| `outer_radius` | [`Animated`](animation.md#animated)`<number>` | required |  | Distance of the points from the centre, as a fraction of the shorter side. Non-negative. |
+| `outer_radius` | [`Animated`](animation.md#animated)`<number>` | required |  | Distance of the points from the center, as a fraction of the shorter side. Non-negative. |
 | `outer_roundness` | [`Animated`](animation.md#animated)`<number>` | default `{"mode":"constant","value":0}` |  | How round the outer corners are, in `0..=1`: 0 sharp, 1 a smooth curve through them. |
 | `points` | [`Animated`](animation.md#animated)`<number>` | required |  | Number of points (polygon corners or star tips), from `MIN_POLYSTAR_POINTS` (3) to `MAX_POLYSTAR_POINTS` (100). A fraction is dropped when drawn, as Lottie does, so an animated count changes one whole point at a time. |
-| `rotation_degrees` | [`Animated`](animation.md#animated)`<number>` | default `{"mode":"constant","value":0}` |  | Clockwise rotation about the centre, in degrees. |
+| `rotation_degrees` | [`Animated`](animation.md#animated)`<number>` | default `{"mode":"constant","value":0}` |  | Clockwise rotation about the center, in degrees. |
 
 ### type: "path"
 
@@ -274,7 +274,7 @@ A Bezier path.
 
 | Field | Type | Required | Limits | Text |
 |---|---|---|---|---|
-| `path` | [`Keyframed`](animation.md#keyframed)`<`[`Path`](#path)`>` | required |  | The path. |
+| `path` | [`AnimatedPath`](#animatedpath) | required |  | The path. |
 
 ## ShapeTransform
 
@@ -297,6 +297,44 @@ What kind of figure a polystar is.
 |---|---|
 | `"star"` | Points joined by inner corners. |
 | `"polygon"` | Points joined by straight sides. |
+
+## AnimatedPath
+
+A path that is constant, controlled by sorted keyframes, or (in a mask) following one `points` channel per vertex.
+
+### mode: "constant"
+
+A value without animation.
+
+| Field | Type | Required | Limits | Text |
+|---|---|---|---|---|
+| `value` | [`Path`](#path) | required |  | Value used at every timestamp. |
+
+### mode: "keyframes"
+
+Values evaluated from their keyframe sequence.
+
+| Field | Type | Required | Limits | Text |
+|---|---|---|---|---|
+| `after` | [`ExtrapolationWithoutOffset`](animation.md#extrapolationwithoutoffset) | optional |  | What the value does after the last keyframe. |
+| `before` | [`ExtrapolationWithoutOffset`](animation.md#extrapolationwithoutoffset) | optional |  | What the value does before the first keyframe. |
+| `keyframes` | [`Keyframe`](animation.md#keyframe)`<`[`Path`](#path)`>[]` | required | items <= 100000 | Strictly ascending keyframes. |
+
+### mode: "data"
+
+A path that follows channels of a `points` data set at render time, one vertex per channel
+joined by straight segments: the `data` mode of a mask's path geometry.
+
+Each vertex reads its channel as a position bound with the same `data`, `via` and `space`
+would, so it holds through lost samples and follows the reader's time map.
+
+| Field | Type | Required | Limits | Text |
+|---|---|---|---|---|
+| `channels` | `string[]` | required | items >= 3, items <= 64 | The vertices' channels in order, distinct. |
+| `closed` | `boolean` | optional |  | Whether a segment joins the last vertex back to the first. |
+| `data` | [`DataSetId`](data.md#datasetid) | required |  | The data set, a `points` one. |
+| `space` | [`DataSpace`](data.md#dataspace)` \| null` | optional |  | Where the vertices are read, as for a point. |
+| `via` | [`DataVia`](data.md#datavia)` \| null` | optional |  | The reader whose time map gives source time, as for a point. |
 
 ## Path
 

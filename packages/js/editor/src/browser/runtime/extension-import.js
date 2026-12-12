@@ -474,6 +474,8 @@ async function frameShape(file) {
  * match the first one's format and size. `openExr(file)` returns the provider module's thumbnail
  * and report for an OpenEXR first frame (see {@link exrFirstFrame}). `id` names the source (a
  * relink uses the asset's own), new by default.
+ * @param {readonly any[]} files
+ * @param {{ frameRate: { readonly num: number, readonly den: number }, missing?: "reject" | "hold" | "blank", openExr?: any, id?: string }} options
  */
 export async function stageSequence(
   files,

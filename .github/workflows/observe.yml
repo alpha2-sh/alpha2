@@ -10,6 +10,11 @@ on:
         type: string
         default: ""
   workflow_call:
+    inputs:
+      wasm-artifact:
+        description: Prebuilt WASM artifact name to reuse instead of running build-wasm
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -38,8 +43,14 @@ jobs:
       actions: read
       contents: read
     outputs:
-      native: ${{ steps.areas.outputs.native }}
+      core_rust: ${{ steps.areas.outputs.core_rust }}
+      host_native: ${{ steps.areas.outputs.host_native }}
+      wasm: ${{ steps.areas.outputs.wasm }}
+      mobile: ${{ steps.areas.outputs.mobile }}
+      plugins: ${{ steps.areas.outputs.plugins }}
+      js: ${{ steps.areas.outputs.js }}
       browser: ${{ steps.areas.outputs.browser }}
+      native: ${{ steps.areas.outputs.native }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -51,8 +62,11 @@ jobs:
 
   build-wasm:
     if: >-
-      ${{ (!inputs.jobs || contains(format(',{0},', inputs.jobs), ',browser-platforms,')) &&
-      needs.changes.outputs.browser == 'true' }}
+      ${{ !inputs.wasm-artifact &&
+      (!inputs.jobs || contains(format(',{0},', inputs.jobs), ',browser-platforms,')) &&
+      (needs.changes.outputs.core_rust == 'true' || needs.changes.outputs.wasm == 'true' ||
+      needs.changes.outputs.js == 'true' || needs.changes.outputs.plugins == 'true' ||
+      needs.changes.outputs.browser == 'true') }}
     needs: changes
     runs-on: ubuntu-24.04
     timeout-minutes: 25
@@ -61,6 +75,8 @@ jobs:
       - uses: ./.github/actions/setup-rust
         with:
           cache: ${{ !startsWith(github.ref, 'refs/tags/') }}
+          shared-key: linux-x64-wasm
+          save-cache: "false"
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 22
@@ -84,8 +100,13 @@ jobs:
 
   browser-platforms:
     if: >-
-      ${{ (!inputs.jobs || contains(format(',{0},', inputs.jobs), ',browser-platforms,')) &&
-      needs.changes.outputs.browser == 'true' }}
+      ${{ !cancelled() && needs.changes.result == 'success' &&
+      (needs.build-wasm.result == 'success' ||
+      (inputs.wasm-artifact != '' && needs.build-wasm.result == 'skipped')) &&
+      (!inputs.jobs || contains(format(',{0},', inputs.jobs), ',browser-platforms,')) &&
+      (needs.changes.outputs.core_rust == 'true' || needs.changes.outputs.wasm == 'true' ||
+      needs.changes.outputs.js == 'true' || needs.changes.outputs.plugins == 'true' ||
+      needs.changes.outputs.browser == 'true') }}
     name: ${{ matrix.name }}
     needs: [changes, build-wasm]
     runs-on: ${{ matrix.runner }}
@@ -107,8 +128,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup-rust
         with:
-          cache-key: ${{ matrix.key }}
+          shared-key: plugins-${{ runner.os }}
           cache-workspaces: plugins -> target
+          save-cache: "false"
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 22
@@ -116,11 +138,13 @@ jobs:
       - run: npm ci
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: alpha2-build-observe
+          name: ${{ inputs.wasm-artifact || 'alpha2-build-observe' }}
           path: packages/js
       - name: Build the plugins the browser cases load
         id: ready
-        run: scripts/pack-plugins.sh --fixtures "$RUNNER_TEMP/plugins" --no-native
+        run: |
+          scripts/pack-plugins.sh --fast --fixtures "$RUNNER_TEMP/plugins" --no-native
+          echo "ALPHA2_PLUGINS_DIR=$RUNNER_TEMP/plugins" >> "$GITHUB_ENV"
       - id: wgsl
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         continue-on-error: true
@@ -143,7 +167,7 @@ jobs:
           node scripts/test-wgsl-browser.mjs --browser edge 2>&1 | tee target/test-logs/edge.log || status=1
           node scripts/test-wasm-browser.mjs --browser edge 2>&1 | tee -a target/test-logs/edge.log || status=1
           exit "$status"
-      - name: With no GPU in the browser, auto renders on the CPU (page and worker)
+      - name: Verify browser auto CPU fallback (page and worker)
         id: cpu-auto
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         continue-on-error: true
@@ -166,7 +190,7 @@ jobs:
   mobile-test:
     if: >-
       ${{ (!inputs.jobs || contains(format(',{0},', inputs.jobs), ',mobile-test,')) &&
-      needs.changes.outputs.native == 'true' }}
+      (needs.changes.outputs.core_rust == 'true' || needs.changes.outputs.mobile == 'true') }}
     name: Mobile tests (Android ${{ matrix.api }} emulator)
     needs: changes
     runs-on: ubuntu-24.04
@@ -188,7 +212,8 @@ jobs:
       - uses: ./.github/actions/setup-rust
         with:
           targets: x86_64-linux-android
-          cache-key: mobile-test
+          shared-key: linux-x64-android
+          save-cache: ${{ matrix.api == 36 && 'auto' || 'false' }}
       - uses: ./.github/actions/android-ndk
         with:
           targets: x86_64-linux-android
@@ -200,14 +225,17 @@ jobs:
             jq -r 'select(.reason == "compiler-artifact" and .executable != null) | .executable' |
             xargs -I{} cp {} target/mobile-tests/
           ls -la target/mobile-tests
-      - name: Install Gradle 8.11 and cargo-ndk for the library's instrumentation tests
+      - name: Install Gradle 8.11 for the library's instrumentation tests
         if: matrix.instrumentation
         run: |
           curl -sSfL -o "$RUNNER_TEMP/gradle.zip" https://services.gradle.org/distributions/gradle-8.11-bin.zip
           echo "57dafb5c2622c6cc08b993c85b7c06956a2f53536432a30ead46166dbca0f1e9  $RUNNER_TEMP/gradle.zip" | sha256sum -c -
           unzip -q "$RUNNER_TEMP/gradle.zip" -d "$RUNNER_TEMP"
           echo "$RUNNER_TEMP/gradle-8.11/bin" >> "$GITHUB_PATH"
-          cargo install cargo-ndk --version 4.1.2 --locked
+      - if: matrix.instrumentation
+        uses: taiki-e/cache-cargo-install-action@9ee83daaa7b96a6fab930949ecf1122bba04a389 # v3.0.8
+        with:
+          tool: cargo-ndk@4.1.2
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         if: matrix.instrumentation
         with:
@@ -255,7 +283,7 @@ jobs:
   mobile-test-ios:
     if: >-
       ${{ (!inputs.jobs || contains(format(',{0},', inputs.jobs), ',mobile-test-ios,')) &&
-      needs.changes.outputs.native == 'true' }}
+      (needs.changes.outputs.core_rust == 'true' || needs.changes.outputs.mobile == 'true') }}
     name: Mobile tests (iOS simulator)
     needs: changes
     runs-on: macos-26
@@ -264,8 +292,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup-rust
         with:
-          targets: aarch64-apple-ios aarch64-apple-ios-sim
-          cache-key: mobile-test-ios
+          targets: aarch64-apple-ios-sim
+          shared-key: macos-arm64-ios
+          save-cache: "auto"
       - id: ready
         uses: ./.github/actions/xcode
         with:
@@ -293,7 +322,7 @@ jobs:
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         continue-on-error: true
         run: |
-          scripts/build-ios.sh
+          ALPHA2_IOS_SLICES=aarch64-apple-ios-sim scripts/build-ios.sh
           cd packages/swift
           xcodebuild test -scheme Alpha2 -destination "platform=iOS Simulator,id=$SIMULATOR" 2>&1 |
             tee "$GITHUB_WORKSPACE/target/test-logs/swift.log"
@@ -308,7 +337,7 @@ jobs:
   gpu-validation:
     if: >-
       ${{ (!inputs.jobs || contains(format(',{0},', inputs.jobs), ',gpu-validation,')) &&
-      needs.changes.outputs.native == 'true' }}
+      (needs.changes.outputs.core_rust == 'true' || needs.changes.outputs.host_native == 'true') }}
     name: GPU validation (${{ matrix.backend }})
     needs: changes
     runs-on: ${{ matrix.runner }}
@@ -333,9 +362,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup-rust
         with:
-          cache-workspaces: |
-            . -> target
-            plugins -> target
+          shared-key: ${{ matrix.target }}-release
+          save-cache: "false"
+          plugins-cache: ${{ contains(matrix.crates, 'alpha2-host') }}
       - name: Install Mesa software GPU drivers and the Khronos validation layer
         if: runner.os == 'Linux'
         timeout-minutes: 15
@@ -372,10 +401,12 @@ jobs:
         if: runner.os == 'Windows'
         run: echo "ALPHA2_GPU_ADAPTER=Microsoft Basic Render" >> "$GITHUB_ENV"
       - name: Adapters
-        run: cargo run -q -p alpha2-gpu --example adapters
+        run: cargo run -q --release -p alpha2-gpu --example adapters
       - name: Build the plugins the host tests pack
         if: contains(matrix.crates, 'alpha2-host')
-        run: scripts/pack-plugins.sh --fixtures "$RUNNER_TEMP/plugins"
+        run: |
+          scripts/pack-plugins.sh --fast --fixtures "$RUNNER_TEMP/plugins"
+          echo "ALPHA2_PLUGINS_DIR=$RUNNER_TEMP/plugins" >> "$GITHUB_ENV"
       - name: GPU suites under ${{ matrix.backend }} validation
         id: validation
         continue-on-error: true
@@ -384,10 +415,10 @@ jobs:
           CRATES: ${{ matrix.crates }}
         run: |
           status=0
-          node scripts/test-gpu-validation.mjs --backend "$BACKEND" $CRATES 2>&1 |
+          node scripts/test-gpu-validation.mjs --release --backend "$BACKEND" $CRATES 2>&1 |
             tee target/test-logs/validation.log || status=1
-          for log in target/gpu-validation/*.log; do
-            [ -f "$log" ] && cp "$log" "target/test-logs/validation.$(basename "$log")"
+          for log in target/gpu-validation/*/*.log; do
+            [ -f "$log" ] && cp "$log" "target/test-logs/validation.$(basename "$(dirname "$log")").$(basename "$log")"
           done
           exit "$status"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

@@ -152,14 +152,14 @@ One keyframe of a `TimeMap::Curve`.
 | Field | Type | Required | Limits | Text |
 |---|---|---|---|---|
 | `interpolation` | [`Interpolation`](animation.md#interpolation) | required |  | Interpolation from this keyframe to its successor. A `value_bezier`'s `leave` and `arrive` are in ticks of source time. |
-| `source_time` | [`MediaTime`](#mediatime) | required |  | Source time shown at `time`; from the start of the clip's source range to its end. |
-| `time` | [`MediaTime`](#mediatime) | required |  | Timeline time of this value. |
+| `source_time` | [`MediaTime`](#mediatime) | required |  | Source time shown at `time`: on a clip from the start of its source range to its end, on a media node zero or later. |
+| `time` | [`MediaTime`](#mediatime) | required |  | Time of this value: timeline time on a clip, composition time on a media node. |
 
 ## VisualProperties
 
 Resolution-independent visual presentation controls for a clip.
 
-Omitted fields default to the source centred on the canvas, unscaled, unrotated and opaque.
+Omitted fields default to the source centered on the canvas, unscaled, unrotated and opaque.
 
 | Field | Type | Required | Limits | Text |
 |---|---|---|---|---|

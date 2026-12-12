@@ -14,6 +14,10 @@ An animated value is an object with a `mode`:
 | `path` | a position a fraction of the way along a path (see [Positions](#positions)) |
 | `data` | a channel of a data set, followed at render time |
 
+A mask's path (a clip's `masks` or a `shape_mask` node's) also takes a `data` form that names `channels` instead of one `channel`: 3 to 64 distinct channels of a `points` set, one vertex each, joined by straight segments and joined back to the first when `closed`. Each vertex reads its channel as a position bound with the path's `data`, `via` and `space` would, and `bake` writes the path as path keyframes.
+
+A text style value (a text's or a caption's `fill`, a stroke's `color` and `width`, a shadow's `color`, `offset` and `blur`, a text box's `color`, `padding`, `radius`, `offset` and border, a layout box's `fill`, `strokes` and `shadows`) is written bare when it is constant, or as a `constant` or `keyframes` value, told apart by its `mode` key. Its keyframes are on the clock of the text that holds it, as the text's animators are, and it takes no `split` or `data` mode. A run of a layout text takes constant ones only.
+
 A keyframe is `{ "time", "value", "interpolation" }`. `time` is in ticks on the clock of whatever holds the value: timeline time for a clip's `visual`, masks and transitions and for bus settings, composition time for an effect node's parameters, picture time for shapes and layout generators. On a keyframe the value is exactly the keyframe's `value`, whatever the curve.
 
 ## Interpolation
@@ -57,7 +61,7 @@ A `keyframes` value says what it does before its first keyframe (`before`) and a
 
 The keyed range, from the first keyframe's time to the last's, is one period. Under `after: "repeat"` and `after: "repeat_offset"` the last keyframe's time already belongs to the next pass: it shows the first keyframe's value (plus the offset), so a period is exact and a looped render has no doubled frame. `ping_pong` and `repeat_offset` are continuous there. The slope `linear` continues is that of the end's first control leg that has a time extent: a `hold` or `steps` segment continues level, a `linear` one along itself.
 
-`linear` is refused where a value only holds (text, `enum` and `bool` effect parameters), and `repeat_offset` where a value has no difference to add (colours, paints, paths, layout lengths, text). A value with one keyframe is that keyframe everywhere.
+`linear` is refused where a value only holds (text, `enum` and `bool` effect parameters), and `repeat_offset` where a value has no difference to add (colors, paints, paths, layout lengths, text). A value with one keyframe is that keyframe everywhere.
 
 ## Split values
 
@@ -89,7 +93,7 @@ A position can also be put on a path directly:
     { "time": 120000, "value": 1, "interpolation": { "type": "hold" } } ] } }
 ```
 
-`path` has one subpath of 2 to `MAX_MOTION_PATH_VERTICES` (256) vertices. `distance` is an animated number, the fraction of the path's length travelled: 0 is the first vertex and 1 the end. On an open path it is clamped to `0..=1`; on a closed one it wraps, so 1.25 is a quarter of the way round again. Being a number, it takes value curves, `before` and `after`, and a data binding (`<property>.distance`).
+`path` has one subpath of 2 to `MAX_MOTION_PATH_VERTICES` (256) vertices. `distance` is an animated number, the fraction of the path's length traveled: 0 is the first vertex and 1 the end. On an open path it is clamped to `0..=1`; on a closed one it wraps, so 1.25 is a quarter of the way round again. Being a number, it takes value curves, `before` and `after`, and a data binding (`<property>.distance`).
 
 `"orient": "path"` on visual properties adds the direction of the position's path to `rotation_degrees`: of the spatial curve between two keyframes, or of a `path` position's path. It is the path's direction, not the travel's, so a value that backs up along its path (an overshooting curve, a `ping_pong` pass) keeps pointing forwards. While a keyed position holds, it keeps the direction the next move starts with, and after the last move the one that move ended with. A constant, split or data-bound position has no path and adds nothing.
 
@@ -105,7 +109,14 @@ A clip's `time_map` says which source time it shows at each timeline time: `forw
   { "time": 240000, "source_time": 120000, "interpolation": { "type": "linear" } } ] }
 ```
 
-A time keyframe is `{ "time", "source_time", "interpolation" }`: `time` in timeline ticks, strictly ascending, and `source_time` in ticks of the source, from the start of the clip's `source_range` to its end. There are 2 to `MAX_KEYFRAMES` of them, and they may lie outside the clip's timeline range. `interpolation` is any kind a number takes; a `value_bezier`'s `leave` and `arrive` are in ticks of source time. `before` and `after` are the words of [Before and after the keyframes](#before-and-after-the-keyframes), so a ramp can go on at its last speed (`linear`), a pattern of speeds can repeat while the source moves on (`repeat_offset`), and a range can play forward and backward in turn (`ping_pong`). A clip may play at most `MAX_KEYFRAMES` segments, counting each repetition of the keyed range inside its timeline range.
+Time keyframe rules:
+
+- Shape: `{ "time", "source_time", "interpolation" }` with 2 to `MAX_KEYFRAMES` keyframes.
+- `time`: strictly ascending timeline ticks; keyframes may lie outside the clip's timeline range.
+- `source_time`: source ticks within the clip's `source_range`.
+- `interpolation`: any numeric interpolation kind; `value_bezier` `leave` and `arrive` are in ticks of source time.
+- `before` and `after`: same extrapolation modes as [Before and after the keyframes](#before-and-after-the-keyframes) (`linear` continues at the end speed, `repeat_offset` repeats a speed pattern while advancing source time, `ping_pong` alternates forward and backward).
+- Segment limit: at most `MAX_KEYFRAMES` segments inside the clip's timeline range, counting repetitions.
 
 The speed is the curve's slope: 1 is the source's own speed, 0 a held frame, a falling curve plays backwards. At a timeline tick the clip shows the curve's value rounded down to a tick and then held inside the source range. `hold`, `linear` and `steps` segments and the placement outside the keyframes are integer arithmetic on ticks; the curved kinds are evaluated in 64-bit floating point between the two tick values. `clipSourceTime` in `@alpha2-sh/editor` computes the same tick, and `tests/golden/time-rules-corpus.json` pins it.
 
@@ -114,6 +125,10 @@ Three curves are the other time maps exactly: two `linear` keyframes from the ti
 Decoding a falling stretch costs what a reversed clip costs: the native host and the mediabunny adapter decode backward a window at a time, while the mobile streams and the WebCodecs adapter seek for every frame played backward, and a curve that turns often seeks at each turn.
 
 The curve is a function of timeline time and does not read the clip's ranges. Trimming a clip changes its timeline range only, a split gives each part the keyframes that decide it, and a move shifts the keyframes, so the parts show and sound what the whole did. The clip's `source_range` is the window the curve may name and what the clip asks of its source.
+
+### On a media node
+
+A `media` node of a composition takes a `time_map` in place of its `start`: `{ "keyframes", "before", "after" }`, with 1 to `MAX_KEYFRAMES` time keyframes as above, `time` in ticks of the composition's time and `source_time` in ticks of the source from its beginning, zero or later. It is After Effects' time remap. One keyframe is a freeze. The node shows the curve's value rounded down to a tick and held at zero or later, with no source range to hold it inside; for a composition source it is the time that composition is drawn at. A value bound to data read through the node follows the curve, and `bake` writes it over the composition times the node shows. A `time_map` beside a non-zero `start` is refused.
 
 ### Between two frames
 
@@ -148,7 +163,7 @@ Data on a source's clock read through a clip (`via`), captions made from a sourc
 | `timeCurveSegments` (`time_curve_segments`) | each segment's ends and control points in (timeline tick, source tick), for drawing the curve and its handles |
 | `clipStretches` (`clip_stretches`) | the spans of a clip over which its picture's source time rises, falls or stands still, each with the least and greatest source tick it shows |
 | `insertTimeKey` (`insert_time_key`) | a keyframe added at a time, after which the curve names source times within one tick of those it named |
-| `timeAutoTangents` (`time_auto_tangents`) | `value_bezier` handles from the neighbouring keyframes, by the modes of `autoTangents`; `monotone` keeps a rising run rising, so a ramp never plays backward |
+| `timeAutoTangents` (`time_auto_tangents`) | `value_bezier` handles from the neighboring keyframes, by the modes of `autoTangents`; `monotone` keeps a rising run rising, so a ramp never plays backward |
 | `clipSourceTimes` (`picture_source_time`) | the source tick a clip's picture shows at each timeline time |
 | `clipTimelineRanges` (`ClipTimes::timeline_ranges`) | for a range of source time, every timeline range at which the clip shows a time inside it |
 | `clipTimelineTimes` (`ClipTimes::timeline_times`) | for a source instant, the timeline time at which each stretch that passes it reaches it |
@@ -190,7 +205,7 @@ A compose spec's easing is any of the names above, a CSS function (`cubic-bezier
 | `curveRange` | the least and greatest value over a range, including what a curve shows between keyframes |
 | `insertKey`, `insertPointKey` | a keyframe added without changing the curve, or a position's path and its speed along it |
 | `toValueCurves`, `toTimingCurves` | timing curves and straight lines as value curves, and back (not between equal keyframes) |
-| `autoTangents` | handles computed from the neighbouring keyframes: `smooth` (Catmull-Rom), `monotone` (never leaves the range of two neighbours), `flat`, `linear` |
+| `autoTangents` | handles computed from the neighboring keyframes: `smooth` (Catmull-Rom), `monotone` (never leaves the range of two neighbors), `flat`, `linear` |
 | `curveFromSlopes`, `curveFromHandlePoints`, `curveFromSpeedInfluence`, `containCurve` | a value curve from another tool's numbers (see the table below) |
 | `materializeCurve` | what `before` and `after` show over a range, written out as keyframes |
 | `pathAngle` | what `orient: "path"` adds at a time |
@@ -200,7 +215,12 @@ A compose spec's easing is any of the names above, a CSS function (`cubic-bezier
 
 A part of a curve is the curve: both Bezier kinds are cut by subdivision, and the part's handles are rounded to 32-bit floats. A timing curve whose part ends where it began (the value went out and came back) becomes a value curve, the only kind that can draw it. A part of a `steps` segment is `hold` keyframes, one where each value starts; a part of a `points` segment is the points inside it.
 
-`pathToKeys` writes out the distance over the range as `materializeCurve` does and cuts it where it turns back and where it passes a vertex of the path, or an end of an open one. Each part becomes the piece of one cubic of the path it covers, cut by subdivision, with the part's own timing curve; a value curve becomes the timing curve that draws the same line, and a `steps` segment held keyframes. A cut falls on a whole tick, so next to one the keyframes can be off by the travel of one tick. Both sides of the result hold. A keyed position points the way it travels, so where the distance backs up, `orient: "path"` turns half a turn from what it shows on the path.
+`pathToKeys` converts a `path` position into position keyframes over a range:
+
+- Materializes `distance` over the range (like `materializeCurve`) and cuts it wherever direction reverses, at each path vertex, and at open path ends.
+- Subdivides each covered path cubic into its own segment with its timing curve; a `value_bezier` becomes the equivalent timing curve, and `steps` becomes held keyframes.
+- Cuts fall on whole ticks, so adjacent keyframes may differ by up to one tick of travel; both sides of the result hold.
+- Because a keyed position points in the direction of travel, `orient: "path"` flips 180 degrees where `distance` backs up compared to the `path` mode.
 
 `curveFromSpeedInfluence` follows the formula the After Effects scripting community documents for speed and influence. It has not been checked against the application.
 
@@ -224,6 +244,32 @@ A part of a curve is the curve: both Bezier kinds are cut by subdivision, and th
 | CSS `linear()` | `points` | only tables that start at 0, end at 1 and rise in input |
 | Penner back, quad, cubic (in, out) | exact `cubic_bezier` with `x1 = 1/3`, `x2 = 2/3` | none |
 | Other Penner forms, springs | a `points` table | the tolerance |
+
+## Motion blur
+
+Motion blur is configured by two fields in the project document: `settings.shutter` (project-wide shutter settings) and `motion_blur: true` on a video clip or composition `transform` node.
+
+### Shutter settings (`settings.shutter`)
+
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `angle_degrees` | `180` | Open shutter duration per frame (`360` is one full frame). |
+| `phase_degrees` | `-90` | Offset of the shutter interval start from the frame time (`-90` centers the default `180` degree interval on the frame). |
+| `samples` | `16` | Maximum sample count per frame; a power of two from `2` to `64`. |
+
+### Layer behavior
+
+- A video clip or composition `transform` node with `motion_blur: true` averages its transform placements (`position`, `scale`, `rotation_degrees` including `orient`, and `opacity`) at the midpoints of equal sub-intervals of the shutter window, in the project's blend space.
+- The placed picture is rendered once at the frame time, so internal motion (video content, shape and text animation, effect parameters) is not blurred.
+- Each sample evaluates keyframed transform values at its own sub-frame time, so `steps` and `hold` segments jump at their exact tick inside the interval.
+- A `transform` node's shutter interval is one project frame of composition time.
+- A layer that does not move during the shutter interval renders identically (byte for byte) to having `motion_blur` off.
+- A moving layer uses the smallest power-of-two sample count that is at least the distance in project pixels traveled by its fastest corner over the interval, clamped to `[2, samples]`, so sample count is independent of render resolution.
+
+### Precision and cost
+
+- Samples are accumulated in a single pass and stored once: an 8-bit intermediate renderer matches a half-float renderer within 1 code for the blurred layer itself, and within 10 codes where faint blurred edges composite over a backdrop (similar to any stored soft edge).
+- Each sample filters the source picture as an unblurred layer does, so downscaled layers pay their filter taps once per sample on both GPU and CPU renderers.
 
 ## Edits
 

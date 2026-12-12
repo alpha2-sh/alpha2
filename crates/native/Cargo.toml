@@ -23,16 +23,17 @@ features = ["hwdecode", "hwencode", "timeline"]
 
 [features]
 default = []
-cpal-host = ["alpha2-host-core/cpal-host"]
+cpal-host = ["alpha2-host-media/cpal-host"]
 # Shared renderer device for FFmpeg hardware contexts; enable `hwdecode`/`hwencode` instead.
 hwdevice = ["alpha2-ffmpeg-bridge/hwdevice", "dep:alpha2-native-gpu", "dep:wgpu"]
 hwdecode = ["hwdevice"]
 hwencode = ["hwdevice", "dep:alpha2-gpu", "dep:pollster"]
-timeline = ["dep:alpha2-engine", "alpha2-host-core/engine"]
+timeline = ["dep:alpha2-engine", "dep:alpha2-host-pipeline"]
 
 [[bin]]
 name = "alpha2"
 path = "src/main.rs"
+doc = false
 
 [dependencies]
 alpha2-engine = { workspace = true, optional = true }
@@ -40,7 +41,8 @@ alpha2-audio.workspace = true
 alpha2-media.workspace = true
 alpha2-time.workspace = true
 alpha2-ffmpeg-bridge.workspace = true
-alpha2-host-core.workspace = true
+alpha2-host-media.workspace = true
+alpha2-host-pipeline = { workspace = true, optional = true }
 alpha2-os.workspace = true
 bytes.workspace = true
 alpha2-native-gpu = { workspace = true, features = ["hwdevice"], optional = true }
@@ -54,9 +56,9 @@ sha2 = "0.11"
 alpha2-backend-conformance.workspace = true
 alpha2-container.workspace = true
 alpha2-reader-conformance.workspace = true
-alpha2-host-core = { workspace = true, features = ["test-hooks"] }
+alpha2-host-media = { workspace = true, features = ["test-hooks"] }
 alpha2-test-support.workspace = true
-alpha2-gpu = { workspace = true, features = ["serial-acquisition"] }
+alpha2-gpu = { workspace = true, features = ["serial-acquisition", "validation-log"] }
 alpha2-provider-contract = { workspace = true, default-features = false }
 alpha2-model.workspace = true
 image-webp = "0.2.4"

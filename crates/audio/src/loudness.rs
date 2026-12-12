@@ -1,21 +1,4 @@
-//! Loudness measurement: ITU-R BS.1770-4 and EBU R128.
-//!
-//! [`LoudnessMeter`] measures planar audio streamed in blocks of any size:
-//!
-//! - **Momentary** (400 ms) and **short-term** (3 s) loudness, EBU Tech 3341.
-//! - **Loudness range**, EBU Tech 3342: the spread between the 10th and 95th
-//!   percentiles of short-term loudness, gated at -70 LUFS and 20 LU below.
-//! - **True peak** (BS.1770-4 Annex 2): the peak of the signal oversampled
-//!   four times (twice at 96 kHz) through a polyphase interpolator.
-//!
-//! Filtering and sums run in `f64` with `libm`, so measurements are bit-identical natively and
-//! in wasm.
-//!
-//! Gated values use fixed histograms of 0.01 LU bins from the absolute gate to +30 LUFS, each
-//! keeping a count and summed power (libebur128's histogram mode with sums), so measuring never
-//! allocates. A bin straddling the relative gate counts by the loudness of its mean. Compared
-//! with keeping every value, integrated loudness stays within 0.01 LU and range within 0.02 LU;
-//! EBU Tech 3341 and 3342 allow 0.1 and 1 LU.
+//! Loudness and true-peak measurement per ITU-R BS.1770-4 and EBU R128.
 
 use alpha2_media::{Speaker, SpeakerLayout};
 use libm::{log10, pow, tan};
@@ -315,16 +298,12 @@ impl LoudnessMeter {
         Self::for_speakers(sample_rate, layout.speakers())
     }
 
-    /// A meter for planes feeding `speakers`, weighted per BS.1770-4 Annex 1 Table 4: LFE 0,
-    /// ear-height surrounds 60 to 120 degrees off centre 1.41, everything else 1.0.
-    ///
-    /// Side speakers get 1.41, as do back speakers in layouts without sides (5.0 and 5.1
-    /// surrounds, which `FFmpeg` calls back left and right). With sides present, the back pair is
-    /// a 7.1 rear and weighs 1.0. Height, bottom and unnamed speakers weigh 1.0.
+    /// A meter for planes feeding `speakers`, weighted per BS.1770-4 Annex 1 Table 4 (LFE 0,
+    /// ear-height surrounds 1.41, all other channels 1.0; back speakers weigh 1.41 when no side
+    /// speakers are present).
     ///
     /// # Errors
-    /// Returns [`LoudnessError::InvalidShape`] for no speakers or a rate
-    /// outside 8 to 96 kHz.
+    /// Returns [`LoudnessError::InvalidShape`] for no speakers or a rate outside 8 to 96 kHz.
     pub fn for_speakers(sample_rate: u32, speakers: &[Speaker]) -> Result<Self, LoudnessError> {
         const SURROUND: f64 = 1.41;
         let has_sides = speakers

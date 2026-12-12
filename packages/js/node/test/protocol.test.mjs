@@ -1723,6 +1723,13 @@ serve((request) => respond(request, { ok: true, result: { status: "ready", capab
   assert.deepEqual(await flagsOf({ resourceRoot: "any" }), [
     ["--plugin-resource-root", "any"],
   ]);
+  assert.deepEqual(await flagsOf({ gpu: "force", warmWorkers: false }), [
+    ["--plugin-gpu", "force", "--plugin-warm-workers", "off"],
+  ]);
+  assert.deepEqual(await flagsOf({ gpu: "off", warmWorkers: true }), [
+    ["--plugin-gpu", "off", "--plugin-warm-workers", "on"],
+  ]);
+  assert.deepEqual(await flagsOf({ gpu: "auto" }), [["--plugin-gpu", "auto"]]);
   await rm(starts, { force: true });
   for (const plugins of [
     { mode: "all" },
@@ -1732,6 +1739,8 @@ serve((request) => respond(request, { ok: true, result: { status: "ready", capab
     { root: "" },
     { isolation: "worker" },
     { resourceRoot: "" },
+    { gpu: "always" },
+    { warmWorkers: "on" },
     "native",
   ])
     assert.throws(
@@ -2757,10 +2766,14 @@ test("every code the client makes is classified in the shared table", async () =
       "utf8",
     ),
   );
-  const source = await readFile(
-    new URL("../src/index.ts", import.meta.url),
-    "utf8",
-  );
+  const srcDir = new URL("../src/", import.meta.url);
+  const source = (
+    await Promise.all(
+      readdirSync(srcDir)
+        .filter((name) => name.endsWith(".ts"))
+        .map((name) => readFile(new URL(name, srcDir), "utf8")),
+    )
+  ).join("\n");
   const made = new Set(
     [
       ...source.matchAll(/new Alpha2HostError\(\s*"([A-Z_]+)"/g),
@@ -4301,4 +4314,134 @@ test("an extractor's params are refused alike with and without interface annotat
   } finally {
     await client.close();
   }
+});
+
+test("remoteContentHash is sent on conform, export, still and extract only when set, and invalid values are refused", async () => {
+  const root = await scratch("alpha2-node-remote-content-hash-");
+  const log = join(root, "log");
+  const client = new KeptHostsClient({
+    hostPath: await fakeHost(root, PATHS_HOST(log)),
+  });
+  const base = exportRequest(join(root, "out.mp4"));
+  const extractor = {
+    describe: () => ({
+      id: "example.levels",
+      version: 1,
+      input: { media: "video", from: ["source"], format: "rgba8" },
+      params_schema: { type: "object" },
+      outputs: [],
+    }),
+  };
+  const extractRun = {
+    extractor: "example.levels",
+    version: 1,
+    input: { from: "source", source_id: "clip-a", range: { start: 0, end: 1 } },
+    outputs: {},
+  };
+  try {
+    await client.conform({ project: base.project, assets: base.assets });
+    await client.conform({
+      project: base.project,
+      assets: base.assets,
+      remoteContentHash: "verify",
+    });
+    await client.exportProject(base);
+    await client.exportProject({ ...base, remoteContentHash: "verify" });
+    await client.exportProject({
+      project: base.project,
+      assets: base.assets,
+      startTicks: base.startTicks,
+      endTicks: base.endTicks,
+      frameRate: base.frameRate,
+      includeVideo: false,
+      output: join(root, "mix.wav"),
+      remoteContentHash: "skip",
+    });
+    await client.still({
+      project: base.project,
+      assets: base.assets,
+      time: 0,
+      output: join(root, "frame.png"),
+    });
+    await client.still({
+      project: base.project,
+      assets: base.assets,
+      time: 0,
+      output: join(root, "frame-verify.png"),
+      remoteContentHash: "verify",
+    });
+    await client.extract(
+      { project: base.project, assets: base.assets, request: extractRun },
+      extractor,
+    );
+    await client.extract(
+      {
+        project: base.project,
+        assets: base.assets,
+        request: extractRun,
+        remoteContentHash: "verify",
+      },
+      extractor,
+    );
+    for (const bad of ["always", "", true]) {
+      await assert.rejects(
+        client.conform({
+          project: base.project,
+          assets: base.assets,
+          remoteContentHash: bad,
+        }),
+        { code: "INVALID_INPUT" },
+      );
+      await assert.rejects(
+        client.exportProject({ ...base, remoteContentHash: bad }),
+        { code: "INVALID_INPUT" },
+      );
+      await assert.rejects(
+        client.still({
+          project: base.project,
+          assets: base.assets,
+          time: 0,
+          output: join(root, "bad.png"),
+          remoteContentHash: bad,
+        }),
+        { code: "INVALID_INPUT" },
+      );
+      await assert.rejects(
+        client.extract(
+          {
+            project: base.project,
+            assets: base.assets,
+            request: extractRun,
+            remoteContentHash: bad,
+          },
+          extractor,
+        ),
+        { code: "INVALID_INPUT" },
+      );
+    }
+  } finally {
+    await client.close();
+  }
+  const requests = (await startsIn(log))
+    .map((line) => JSON.parse(line))
+    .filter((line) => line.request)
+    .map((line) => line.request);
+  assert.deepEqual(
+    requests.map((request) => [
+      request.operation,
+      "remoteContentHash" in request,
+      request.remoteContentHash,
+    ]),
+    [
+      ["conform", false, undefined],
+      ["conform", true, "verify"],
+      ["export", false, undefined],
+      ["export", true, "verify"],
+      ["export", true, "skip"],
+      ["still", false, undefined],
+      ["still", true, "verify"],
+      ["extract", false, undefined],
+      ["extract", true, "verify"],
+    ],
+  );
 });

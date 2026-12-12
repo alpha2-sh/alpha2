@@ -107,11 +107,11 @@ pub enum EqBandKind {
     LowShelf,
     /// Raises or lowers everything above the corner by `gain_db`, half of it at the corner.
     HighShelf,
-    /// Removes the centre frequency and passes the rest.
+    /// Removes the center frequency and passes the rest.
     Notch,
-    /// Passes the centre frequency at unity and falls away on both sides.
+    /// Passes the center frequency at unity and falls away on both sides.
     BandPass,
-    /// Passes every frequency at unity and turns the phase through 180 degrees at the centre.
+    /// Passes every frequency at unity and turns the phase through 180 degrees at the center.
     AllPass,
 }
 
@@ -136,7 +136,7 @@ pub enum Detector {
 pub struct DetectorFilter {
     /// Filter shape. A peaking or shelving shape has a gain of 0 dB.
     pub kind: EqBandKind,
-    /// Centre or corner frequency in hertz, within [`EQ_FREQUENCY_RANGE_HZ`].
+    /// Center or corner frequency in hertz, within [`EQ_FREQUENCY_RANGE_HZ`].
     pub frequency_hz: f32,
     /// Resonance, within [`EQ_Q_RANGE`].
     pub q: f32,
@@ -407,7 +407,7 @@ pub enum AudioEffect {
         threshold_db: Animated<f32>,
         /// Animated downward ratio, from one (unity) to [`MAX_COMPRESSOR_RATIO`].
         ratio: Animated<f32>,
-        /// Animated width of the knee centred on the threshold, in decibels from 0 (a hard
+        /// Animated width of the knee centered on the threshold, in decibels from 0 (a hard
         /// knee) to [`MAX_KNEE_DB`].
         #[serde(default = "zero")]
         knee_db: Animated<f32>,
@@ -1117,7 +1117,7 @@ pub struct AudioBus {
 }
 
 impl AudioBus {
-    /// A bus with unity gain, centre pan, no effects and its output on the master.
+    /// A bus with unity gain, center pan, no effects and its output on the master.
     #[must_use]
     pub fn new(id: BusId) -> Self {
         Self {

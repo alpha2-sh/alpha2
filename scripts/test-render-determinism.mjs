@@ -28,6 +28,7 @@ const [
   nativeSources,
   nativeRichText,
   nativeGenerators,
+  nativeTextSelectors,
   times,
 ] = cargo(["run", "--quiet", "--release", "-p", "alpha2-render-determinism"])
   .trim()
@@ -139,6 +140,15 @@ assert.equal(
 );
 console.log(
   `verified the built-in generators hash to ${nativeGenerators} natively and as wasm`,
+);
+const wasmTextSelectors = hex(determinism.cpuTextSelectorsHash());
+assert.equal(
+  wasmTextSelectors,
+  nativeTextSelectors,
+  `wasm text selectors ${wasmTextSelectors} != native`,
+);
+console.log(
+  `verified the text selectors frames hash to ${nativeTextSelectors} natively and as wasm`,
 );
 
 const rasterGlue = await mkdtemp(

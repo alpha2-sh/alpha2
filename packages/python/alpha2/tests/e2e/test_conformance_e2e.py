@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from conftest import ROOT, require_or_skip
+from conftest import ROOT, prepacked_plugin, require_or_skip
 
 from alpha2 import Alpha2HostError, HostClient
 from alpha2.extract import Emitter, ExtractAudio, ExtractFrame
@@ -92,7 +92,7 @@ class Digest:
 
 @pytest.fixture(scope="module")
 def client() -> Iterator[HostClient]:
-    with HostClient(host_path=HOST, renderer="cpu") as client:
+    with HostClient(host_path=HOST, renderer="cpu", plugins={"root": "any"}) as client:
         yield client
 
 
@@ -104,6 +104,9 @@ def packed(tmp_path_factory: pytest.TempPathFactory) -> Any:
     env = {key: value for key, value in os.environ.items() if key != "CARGO_TARGET_DIR"}
 
     def pack(path: str) -> dict[str, str]:
+        prepacked = prepacked_plugin(path)
+        if prepacked is not None:
+            return {"manifest": str(prepacked.manifest), "sha256": prepacked.sha256}
         if path not in done:
             plugins = ROOT / "plugins"
             subprocess.run(

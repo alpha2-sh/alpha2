@@ -11,12 +11,13 @@
 
 use serde_json::{Value, json};
 
+use crate::error::HostPipelineError;
 use crate::{
     DEFAULT_AUDIO_WINDOW_BYTES, DEFAULT_DECODE_QUEUE_BYTES, DEFAULT_DECODER_SESSION_BYTES,
     DEFAULT_EXPORT_IN_FLIGHT_BYTES, DEFAULT_PROVIDER_SOURCE_BYTES, DEFAULT_REVERSE_CACHE_BYTES,
 };
 
-pub use alpha2_host_core::requests::MemoryRequest;
+pub use alpha2_host_protocol::requests::MemoryRequest;
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub enum BudgetSource {
@@ -63,7 +64,7 @@ pub struct Budget {
 
 /// What a budget may use, and how far `memory.scale` may be undone for one working set; a
 /// retry's scale asks for less in flight, not for an export that cannot run.
-pub use alpha2_host_core::audio_windows::ByteBudget;
+pub use alpha2_host_pipeline::audio_windows::ByteBudget;
 
 impl Budget {
     fn resolve(requested: Option<u64>, variable: &str, default: u64) -> Self {
@@ -179,7 +180,7 @@ impl MemoryPolicy {
                 return Err(format!("memory.{field} must be a positive byte count"));
             }
         }
-        let least = alpha2_host_core::remote::MIN_CACHE_BYTES;
+        let least = alpha2_host_media::remote::MIN_CACHE_BYTES;
         if request
             .remote_cache_bytes
             .is_some_and(|bytes| bytes < least)
@@ -226,7 +227,7 @@ impl MemoryPolicy {
             remote_cache: Budget::resolve(
                 request.remote_cache_bytes,
                 "ALPHA2_REMOTE_CACHE_BYTES",
-                alpha2_host_core::remote::DEFAULT_CACHE_BYTES,
+                alpha2_host_media::remote::DEFAULT_CACHE_BYTES,
             ),
             scale,
             machine: MachineMemory {
@@ -293,7 +294,7 @@ impl MemoryPolicy {
         MACHINE_BUDGET_FLOOR,
         MACHINE_BUDGET_FLOOR,
         MACHINE_BUDGET_FLOOR,
-        alpha2_host_core::remote::MIN_CACHE_BYTES,
+        alpha2_host_media::remote::MIN_CACHE_BYTES,
     ];
 
     fn budgets_mut(&mut self) -> [&mut Budget; 7] {
@@ -312,7 +313,7 @@ impl MemoryPolicy {
     pub fn remote_cache_bytes(&self) -> u64 {
         self.remote_cache
             .bytes
-            .max(alpha2_host_core::remote::MIN_CACHE_BYTES)
+            .max(alpha2_host_media::remote::MIN_CACHE_BYTES)
     }
 
     #[allow(
@@ -424,35 +425,17 @@ impl MemoryPolicy {
     }
 }
 
-crate::tag::tags! {
-    /// A budget cannot hold the least the export needs.
-    pub fn resource_limit_tag = "RESOURCE_LIMIT] ";
+pub fn resource_limit(message: impl std::fmt::Display) -> HostPipelineError {
+    HostPipelineError::resource_limit(message.to_string())
 }
 
-pub fn resource_limit(message: impl std::fmt::Display) -> String {
-    format!("{}{message}", resource_limit_tag())
+pub fn machine_memory_limit(message: impl std::fmt::Display) -> HostPipelineError {
+    HostPipelineError::new(message.to_string()).with_stage(RefusalStage::MachineMemory)
 }
 
-crate::tag::tags! {
-    /// Refused before any output opened: the least working set exceeds what the machine has
-    /// available.
-    fn machine_memory_tag = "STAGE=machine-memory] ";
-    /// Stopped because the cgroup's memory reached its limit.
-    fn memory_limit_reached_tag = "STAGE=memory-limit-reached] ";
-}
-
-pub fn machine_memory_limit(message: impl std::fmt::Display) -> String {
-    format!("{}{}{message}", resource_limit_tag(), machine_memory_tag())
-}
-
-// Only the Linux watchdog stops an export this way.
 #[cfg_attr(not(any(target_os = "linux", target_os = "android")), allow(dead_code))]
-pub fn memory_limit_reached(message: impl std::fmt::Display) -> String {
-    format!(
-        "{}{}{message}",
-        resource_limit_tag(),
-        memory_limit_reached_tag()
-    )
+pub fn memory_limit_reached(message: impl std::fmt::Display) -> HostPipelineError {
+    HostPipelineError::new(message.to_string()).with_stage(RefusalStage::MemoryLimitReached)
 }
 
 /// Tests may substitute the capacity per thread.
@@ -529,7 +512,10 @@ impl LeastWorkingSet {
 ///
 /// # Errors
 /// A `RESOURCE_LIMIT` refusal with `failure.stage` `machine-memory` naming both numbers.
-pub fn admit(least: LeastWorkingSet, capacity: &alpha2_os::MemoryCapacity) -> Result<(), String> {
+pub fn admit(
+    least: LeastWorkingSet,
+    capacity: &alpha2_os::MemoryCapacity,
+) -> Result<(), HostPipelineError> {
     let Some(headroom) = capacity.headroom() else {
         return Ok(());
     };
@@ -650,7 +636,7 @@ impl MemoryWatchdog {
                     let newest = watchdogs().last() == Some(&watched);
                     if newest && let Some(reached) = Self::reached(usage()) {
                         if !recorded {
-                            failure.record(&reached);
+                            failure.record(reached);
                             recorded = true;
                         }
                         crate::termination::terminations().stop_for_recorded_cause(request);
@@ -672,7 +658,7 @@ impl MemoryWatchdog {
     }
 
     #[cfg(any(target_os = "linux", target_os = "android"))]
-    fn reached(usage: Option<(u64, u64)>) -> Option<String> {
+    fn reached(usage: Option<(u64, u64)>) -> Option<HostPipelineError> {
         let (used, limit) = usage?;
         (used.saturating_mul(100) >= limit.saturating_mul(Self::LIMIT_PERCENT)).then(|| {
             memory_limit_reached(format!(
@@ -708,16 +694,6 @@ impl RefusalStage {
             Self::MachineMemory => "machine-memory",
             Self::MemoryLimitReached => "memory-limit-reached",
         }
-    }
-}
-
-pub fn take_stage(message: &str) -> Option<RefusalStage> {
-    if message.contains(machine_memory_tag()) {
-        Some(RefusalStage::MachineMemory)
-    } else if message.contains(memory_limit_reached_tag()) {
-        Some(RefusalStage::MemoryLimitReached)
-    } else {
-        None
     }
 }
 
@@ -764,18 +740,29 @@ mod tests {
         let watchdog = MemoryWatchdog::start_with(newer_failure.clone(), reader(&percent));
         percent.store(96, Ordering::Relaxed);
         wait_for("the newest watchdog fired", &|| {
-            newer_failure.cause_or("").contains("memory limit")
+            newer_failure
+                .cause_or(HostPipelineError::new(""))
+                .message
+                .contains("memory limit")
         });
         std::thread::sleep(MemoryWatchdog::INTERVAL * 4);
         assert!(!older_token.is_cancelled(), "the older export runs on");
-        assert_eq!(older_failure.cause_or("none"), "none");
+        assert_eq!(
+            older_failure
+                .cause_or(HostPipelineError::new("none"))
+                .message,
+            "none"
+        );
         let token = crate::termination::export_cancel();
         assert!(
             token.is_cancelled(),
             "a token made after the watchdog fired"
         );
         assert_eq!(
-            crate::termination::cancelled_by_request_or_termination("export stopped".to_owned()),
+            crate::termination::cancelled_by_request_or_termination(HostPipelineError::new(
+                "export stopped"
+            ))
+            .message,
             "export stopped",
             "the recorded cause is reported, not a cancel"
         );
@@ -785,13 +772,18 @@ mod tests {
         wait_for("the older export stops once the newer has gone", &|| {
             older_token.is_cancelled()
         });
-        assert!(older_failure.cause_or("").contains("memory limit"));
+        assert!(
+            older_failure
+                .cause_or(HostPipelineError::new(""))
+                .message
+                .contains("memory limit")
+        );
         drop(older_end);
     }
 
     #[test]
     fn a_remote_cache_is_at_least_its_least_block_budget() {
-        let least = alpha2_host_core::remote::MIN_CACHE_BYTES;
+        let least = alpha2_host_media::remote::MIN_CACHE_BYTES;
         let refused = MemoryPolicy::resolve(MemoryRequest {
             remote_cache_bytes: Some(least - 1),
             ..MemoryRequest::default()
@@ -1078,8 +1070,10 @@ mod tests {
         };
         let refusal = admit(least, &full).expect_err("refused");
         assert!(
-            refusal.contains(&format!("a working set of {}", (2_u64 << 30) - (1 << 20)))
-                && refusal.contains(&format!(
+            refusal
+                .message
+                .contains(&format!("a working set of {}", (2_u64 << 30) - (1 << 20)))
+                && refusal.message.contains(&format!(
                     "({} charged with file cache)",
                     (2_u64 << 30) - (1 << 20)
                 )),

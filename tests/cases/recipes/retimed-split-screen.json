@@ -1,0 +1,390 @@
+{
+  "schema_version": 1,
+  "id": "retimed-split-screen",
+  "name": "Recipe: a split screen with its own clock per pane, retimed as a whole",
+  "settings": {
+    "width": 320,
+    "height": 180,
+    "frame_rate": {
+      "num": 30,
+      "den": 1
+    },
+    "sample_rate": 48000
+  },
+  "sources": [
+    {
+      "id": "runner",
+      "kind": "generated",
+      "generator": {
+        "type": "shapes",
+        "items": [
+          {
+            "type": "group",
+            "items": [
+              {
+                "type": "ellipse",
+                "center": {
+                  "mode": "constant",
+                  "value": {
+                    "x": 0.0,
+                    "y": 0.0
+                  }
+                },
+                "size": {
+                  "mode": "constant",
+                  "value": {
+                    "x": 0.12,
+                    "y": 0.2133
+                  }
+                }
+              },
+              {
+                "type": "fill",
+                "paint": {
+                  "mode": "constant",
+                  "value": {
+                    "type": "solid",
+                    "color": "#ffd040"
+                  }
+                }
+              }
+            ],
+            "transform": {
+              "position": {
+                "mode": "keyframes",
+                "keyframes": [
+                  {
+                    "time": 0,
+                    "value": {
+                      "x": 0.3,
+                      "y": 0.6
+                    },
+                    "interpolation": {
+                      "type": "linear"
+                    }
+                  },
+                  {
+                    "time": 240000,
+                    "value": {
+                      "x": 0.7,
+                      "y": 0.6
+                    },
+                    "interpolation": {
+                      "type": "linear"
+                    }
+                  }
+                ]
+              }
+            }
+          },
+          {
+            "type": "group",
+            "items": [
+              {
+                "type": "rectangle",
+                "center": {
+                  "mode": "constant",
+                  "value": {
+                    "x": 0.5,
+                    "y": 0.85
+                  }
+                },
+                "size": {
+                  "mode": "constant",
+                  "value": {
+                    "x": 1.0,
+                    "y": 0.3
+                  }
+                }
+              },
+              {
+                "type": "fill",
+                "paint": {
+                  "mode": "constant",
+                  "value": {
+                    "type": "solid",
+                    "color": "#3d7046"
+                  }
+                }
+              }
+            ]
+          },
+          {
+            "type": "group",
+            "items": [
+              {
+                "type": "rectangle",
+                "center": {
+                  "mode": "constant",
+                  "value": {
+                    "x": 0.5,
+                    "y": 0.5
+                  }
+                },
+                "size": {
+                  "mode": "constant",
+                  "value": {
+                    "x": 1.0,
+                    "y": 1.0
+                  }
+                }
+              },
+              {
+                "type": "fill",
+                "paint": {
+                  "mode": "constant",
+                  "value": {
+                    "type": "solid",
+                    "color": "#7ab0e0"
+                  }
+                }
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "split",
+      "kind": "composition",
+      "composition": "panes"
+    }
+  ],
+  "compositions": [
+    {
+      "id": "panes",
+      "output": "panes",
+      "nodes": [
+        {
+          "id": "left",
+          "op": {
+            "type": "media",
+            "source_id": "runner"
+          }
+        },
+        {
+          "id": "left-placed",
+          "op": {
+            "type": "transform",
+            "input": "left",
+            "transform": {
+              "position": {
+                "mode": "constant",
+                "value": {
+                  "x": 0.25,
+                  "y": 0.5
+                }
+              }
+            }
+          }
+        },
+        {
+          "id": "left-pane",
+          "op": {
+            "type": "shape_mask",
+            "input": "left-placed",
+            "masks": [
+              {
+                "shape": {
+                  "type": "rectangle",
+                  "center": {
+                    "mode": "constant",
+                    "value": {
+                      "x": 0.25,
+                      "y": 0.5
+                    }
+                  },
+                  "size": {
+                    "mode": "constant",
+                    "value": {
+                      "x": 0.5,
+                      "y": 1.0
+                    }
+                  }
+                }
+              }
+            ]
+          }
+        },
+        {
+          "id": "right",
+          "op": {
+            "type": "media",
+            "source_id": "runner",
+            "time_map": {
+              "keyframes": [
+                {
+                  "time": 0,
+                  "source_time": 0,
+                  "interpolation": {
+                    "type": "linear"
+                  }
+                },
+                {
+                  "time": 240000,
+                  "source_time": 120000,
+                  "interpolation": {
+                    "type": "linear"
+                  }
+                }
+              ]
+            }
+          }
+        },
+        {
+          "id": "right-placed",
+          "op": {
+            "type": "transform",
+            "input": "right",
+            "transform": {
+              "position": {
+                "mode": "constant",
+                "value": {
+                  "x": 0.75,
+                  "y": 0.5
+                }
+              }
+            }
+          }
+        },
+        {
+          "id": "right-pane",
+          "op": {
+            "type": "shape_mask",
+            "input": "right-placed",
+            "masks": [
+              {
+                "shape": {
+                  "type": "rectangle",
+                  "center": {
+                    "mode": "constant",
+                    "value": {
+                      "x": 0.75,
+                      "y": 0.5
+                    }
+                  },
+                  "size": {
+                    "mode": "constant",
+                    "value": {
+                      "x": 0.5,
+                      "y": 1.0
+                    }
+                  }
+                }
+              }
+            ]
+          }
+        },
+        {
+          "id": "divider",
+          "op": {
+            "type": "generator",
+            "generator": {
+              "type": "shapes",
+              "items": [
+                {
+                  "type": "group",
+                  "items": [
+                    {
+                      "type": "rectangle",
+                      "center": {
+                        "mode": "constant",
+                        "value": {
+                          "x": 0.5,
+                          "y": 0.5
+                        }
+                      },
+                      "size": {
+                        "mode": "constant",
+                        "value": {
+                          "x": 0.01,
+                          "y": 1.0
+                        }
+                      }
+                    },
+                    {
+                      "type": "fill",
+                      "paint": {
+                        "mode": "constant",
+                        "value": {
+                          "type": "solid",
+                          "color": "#ffffff"
+                        }
+                      }
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "id": "panes",
+          "op": {
+            "type": "merge",
+            "layers": [
+              {
+                "input": "left-pane"
+              },
+              {
+                "input": "right-pane"
+              },
+              {
+                "input": "divider"
+              }
+            ]
+          }
+        }
+      ]
+    }
+  ],
+  "timeline": {
+    "tracks": [
+      {
+        "id": "video",
+        "name": "Video",
+        "kind": "video",
+        "clips": [
+          {
+            "id": "split",
+            "source_id": "split",
+            "timeline_range": {
+              "start": 0,
+              "end": 240000
+            },
+            "source_range": {
+              "start": 0,
+              "end": 240000
+            },
+            "time_map": {
+              "type": "curve",
+              "keyframes": [
+                {
+                  "time": 0,
+                  "source_time": 0,
+                  "interpolation": {
+                    "type": "linear"
+                  }
+                },
+                {
+                  "time": 120000,
+                  "source_time": 60000,
+                  "interpolation": {
+                    "type": "linear"
+                  }
+                },
+                {
+                  "time": 240000,
+                  "source_time": 240000,
+                  "interpolation": {
+                    "type": "linear"
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      }
+    ]
+  }
+}

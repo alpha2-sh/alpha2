@@ -1,18 +1,16 @@
 # alpha2 for Python
 
-Build, validate and render [alpha2](https://github.com/alpha2-sh/alpha2) project documents from
-Python. A project is a plain `dict` in the engine's `project.v1` shape (typed as
-`alpha2.types.Project`). Validation runs the engine's own validator in-process; rendering runs the
-native `alpha2-host` process on the GPU, or on the CPU where there is none.
+Build, validate, and render [alpha2](https://github.com/alpha2-sh/alpha2) project documents from Python. A project is a plain `dict` in the engine's `project.v1` shape (`alpha2.types.Project`). Validation runs in-process; rendering runs the native `alpha2-host` process on the GPU, or on the CPU when no GPU is available.
+
+## Install
 
 ```sh
 pip install alpha2
 ```
 
-On Linux (glibc 2.35 or later; not musl) x86_64 and aarch64, macOS arm64 and Windows x64 this
-also installs `alpha2-host`, the native renderer, as a platform wheel of the same version.
-Elsewhere build `alpha2-host` from source (`cargo install alpha2-host` with FFmpeg 8 development
-files) and set `ALPHA2_HOST_PATH`; see [Finding `alpha2-host`](#finding-alpha2-host).
+On Linux (glibc 2.35+, not musl) `x86_64`/`aarch64`, macOS `arm64`, and Windows `x64`, this installs the matching `alpha2-host` platform wheel. On other platforms, build `alpha2-host` from source (`cargo install alpha2-host` with FFmpeg 8 development files) and set `ALPHA2_HOST_PATH`; see [Finding `alpha2-host`](#finding-alpha2-host).
+
+## Quickstart
 
 ```python
 import alpha2
@@ -287,12 +285,7 @@ with alpha2.HostClient() as client:
   `EXTRACTOR_TIMEOUT`. `cancel=` and `on_progress=` work as for `export`. An extraction's
   progress (`alpha2.extract.ExtractProgress`) has `stage` (`begin`, `pass` or `end`),
   `pass_index`, `completed`, `total` (`None` for source frames) and `covered` of `span` ticks.
-- A [plugin](../../../docs/plugin-abi.md) runs inside the host instead: pass
-  `plugin={"manifest": ..., "sha256": ...}` and no extractor. The host fetches the manifest (an
-  `https:` URL or a path), checks every file against its pinned SHA-256 and runs the wasm artifact
-  sandboxed. A plugin that is refused, does not load, traps or runs past its limits fails with a
-  `PLUGIN_*` code; the error's `details` carries what the host sent with it, such as
-  `{"slot", "reason"}` for `PLUGIN_RESOURCE_INVALID`.
+- A [plugin](https://github.com/alpha2-sh/alpha2/blob/main/docs/plugin-abi.md) runs inside the host instead: pass `plugin={"manifest": ..., "sha256": ...}` without an extractor. The host verifies every file against its pinned SHA-256 and runs the wasm artifact sandboxed; failures return `PLUGIN_*` codes with `error.details`.
 - A plugin whose manifest declares resource slots takes the user's own files, such as a model
   already on disk: `"supplied"` in `plugin=` maps a slot to a path (relative paths resolve against
   the working directory). The data records the files the plugin read by name and SHA-256 in
@@ -301,10 +294,19 @@ with alpha2.HostClient() as client:
   by default, or `"native"`), `"origins"` (`"none"` or the `https:` origins manifests and files
   may come from), `"root"` (the directory local manifests must lie under, or `"none"`),
   `"isolation"` (`"process"` by default: a native artifact runs in a worker process per run, so a
-  crash or a hang fails the request and not the host; or `"in-process"`) and `"resource_root"`
-  (where supplied files may lie: `"none"` by default, `"any"` or a directory). Only under
-  `"mode": "native"` does a request's `"allow_native": True` let a native artifact run, with the
-  host's rights.
+  crash or a hang fails the request and not the host; or `"in-process"`), `"resource_root"`
+  (where supplied files may lie: `"none"` by default, `"any"` or a directory), `"gpu"` (`"auto"`
+  by default, `"off"` to deny native plugin GPU access, or `"force"`), and `"warm_workers"`
+  (`True` by default on multi-request hosts; `False` disposes each isolated native worker after
+  its run). Only under `"mode": "native"` does a request's `"allow_native": True` let a native
+  artifact run, with the host's rights.
+- `HostClient.process_plugin(project, plugin, input, outputs, *, params=..., assets=..., overwrite=False, on_progress=..., cancel=...)`
+  runs a processor plugin inside the host and writes each requested derived-media output (`audio`
+  as WAV, `video_matte` as MP4) to its path in `outputs`. Existing outputs are refused unless
+  `overwrite=True` is set, and overwriting an input is always refused; multiple outputs publish
+  only once every sink succeeds. Each output reports its `path`, `sha256`, `bytes`, `frames`,
+  media parameters, and `codec` (`"vp9"`, `"h264"`, or `"av1"`) for `video_matte`;
+  `result["madeBy"]["plugin"]` is in the project model's `MadeByPlugin` shape.
 - An `https:` URL in `assets` or `resources` is read by range by the host, which must be allowed to:
   `HostClient(remote_media={"origins": ["https://media.example"]})` passes `--media-origins` to
   every host it starts (`"none"` by default), and `"private_addresses": "allow"` lets it reach a
@@ -331,12 +333,7 @@ edited = alpha2.edit.apply(
 )
 ```
 
-Kept moments render as before for clip picture and sound, clip keyframes, captions,
-timeline-anchored data and track, bus and master automation; a matte or a binding read through another clip follows the part beside it
-or the edit is refused (`matte_source`, `read_through`). The host protocol lists what is not exact
-in this release. `project_json` is the same bytes on every surface.
-A refusal raises `alpha2.Alpha2EditError`, whose `refusal` names why (`unknown_data`,
-`empty_target`, ...). [The host protocol](../../../docs/host-protocol.md#edit) lists the fields.
+Kept moments render as before for clip picture and sound, clip keyframes, captions, timeline-anchored data, and track, bus, and master automation; `project_json` is byte-identical across surfaces. Refusals raise `alpha2.Alpha2EditError` with `refusal` (`unknown_data`, `empty_target`, `matte_source`, `read_through`, ...). See [Edit operations](https://github.com/alpha2-sh/alpha2/blob/main/docs/host-protocol.md#edit) for the full specification.
 
 ## Renderer and video decode
 
@@ -349,7 +346,8 @@ decoded, on `HostClient(...)` for every request or per call to `export`, `still`
 - `auto` renders on a hardware GPU when there is one and on the CPU otherwise, never on a software
   GPU adapter (lavapipe, llvmpipe, WARP, SwiftShader). `gpu` renders on a hardware adapter, or on a
   software one only when `ALPHA2_GPU_ADAPTER` pins it, and fails with `GPU_INIT_FAILED` otherwise;
-  `cpu` opens no graphics driver.
+  `cpu` renders on the CPU without opening a graphics driver (for native plugins, set
+  `plugins={"gpu": "off"}` to disable plugin GPU access).
 - Results and capabilities report `renderer` (`"gpu"` or `"cpu"`), `rendererReason` (why the host
   renders on the CPU), `softwareAdapter` (a pinned software adapter renders) and, on the CPU,
   `rendererThreads`; the capability report's
@@ -446,15 +444,7 @@ in any release, while the schemas are the contract.
 
 ## Diagnostics
 
-`alpha2.diagnose_project(document)` reports every problem the engine finds in a project document,
-not only the first: syntax, shape, the engine's own checks and, for a valid project, likely
-mistakes (`lint.*` warnings). Each diagnostic has a `code` (`shape.unknown_field`, listed in
-`schema/diagnostic-codes.v1.json`), a `path` (`project.timeline.tracks[0].clips[0].visual`), a
-`span` in the text, a `message` and, where it can be known, `help` and `fixes`. The document may be
-a dict or its JSON text; text that is not quite JSON (a code fence, a trailing comma, a cut end) is
-read as far as it can be and reported. `text=True` adds a plain-text rendering written for a model
-to read, and `fix=True` applies every certain fix and reports on the result (in `fixed`).
-`alpha2.compose.diagnose(spec_or_template)` does the same for compose specs and templates.
+`alpha2.diagnose_project(document)` reports every syntax, schema, engine, and lint (`lint.*`) problem in a project dict or JSON text (even malformed JSON with trailing commas or code fences). Each diagnostic includes `code`, `path`, `span`, `message`, and optional `help` and `fixes`. Pass `text=True` for model-readable text output and `fix=True` to apply safe fixes (`report["fixed"]`). `alpha2.compose.diagnose(spec_or_template)` does the same for compose specs and templates.
 
 ```python
 report = alpha2.diagnose_project(document, text=True)
@@ -462,110 +452,57 @@ if not report["valid"]:
     print(report["text"])
 ```
 
-`validate_project` answers the same errors as one `path: message` line each, and
-`ProjectBuilder.build()` raises `ValueError` with the text rendering. From a shell,
-`python -m alpha2 diagnose FILE` prints the rendering and exits 1 when the document has an error;
-`--fix --output FIXED` writes the fixed document, `--json` prints the report, and `--kind` names
-the document when its keys do not (`project`, `spec` or `template`). Switch on `code`, `severity`
-and `path`: messages, help and the rendering may change between releases.
+- `validate_project` returns errors as `path: message` lines; `ProjectBuilder.build()` raises `ValueError` with the text rendering.
+- CLI: `python -m alpha2 diagnose FILE` (`--fix --output FIXED`, `--json`, `--kind project|spec|template`). Switch on `code`, `severity`, and `path`; messages may change between releases.
 
 ## MCP server
 
-`python -m alpha2 mcp` serves compose, templates and rendering as MCP tools on standard input and
-output, for an agent to list templates, fill in their data, check, look at a frame and render the
-video, or write a spec from the compose reference one node type at a time. `compose_reference` and
-`project_reference` answer sections of the [schema reference](#schemas-and-the-schema-reference)
-and the names each refers to. A spec, template or project with problems is answered with its
-[diagnostics](#diagnostics), the text rendering first: `check` when a spec does not compile,
-`lint_template`, and `describe_project` (with `fix` to apply the certain fixes).
+`python -m alpha2 mcp` serves compose, templates, schema reference (`compose_reference`, `project_reference`), diagnostics (`check`, `lint_template`, `describe_project`), and rendering (`render_frame`, `render_video`) as MCP tools over stdio:
 
 ```sh
 claude mcp add alpha2 -- python -m alpha2 mcp --font Inter.ttf --templates ./templates
 ```
 
-`--font` gives the fonts text is drawn with (text needs one), `--templates` a directory of template
-JSON files beside the built-in ones, and `--host` the `alpha2-host` binary. Relative paths in specs
-are read from the server's working directory. `render_frame` (given an `output`, which must be a
-`.png` file) and `render_video` write files, replacing one only with `overwrite`, and are marked
-destructive; the other tools only read. A call that fails, however malformed, is answered with an
-error and the server keeps serving.
-
-The tools read and write only under the server's roots: the working directory, or each `--root DIR`
-given instead. That covers spec, template and project files, the media and caption files a spec
-names, and outputs, with links resolved; a link as an output is refused. The `--templates`
-directories and `--font` files are read at start without a root. A file argument must be a regular
-file no larger than a project document may be. `--read-only` leaves out the two writing tools.
-`--max-seconds` (default 3600) bounds the range `render_video` renders and `--max-pixels` (default
-7680 x 4320) the canvas of either render tool.
+- `--font` supplies fonts for text rendering; `--templates` loads extra template JSON files; `--host` sets the `alpha2-host` binary.
+- All file reads and writes are confined to `--root DIR` (default: working directory) with symlinks resolved and symlink outputs refused; `--templates` and `--font` are read at startup outside roots.
+- `--read-only` omits `render_frame` and `render_video`. `--max-seconds` (default `3600`) and `--max-pixels` (default `7680 x 4320`) cap render bounds.
 
 ## Finding `alpha2-host`
 
-In this order: the `host_path` argument, `ALPHA2_HOST_PATH`, the `alpha2-host` wheel of this
-version, the archive of this version in the shared cache, then `PATH`.
+Lookup order: `host_path` argument, `ALPHA2_HOST_PATH`, matching `alpha2-host` wheel, shared cache archive for this version, then `PATH`.
 
-`python -m alpha2 install` downloads the release archive into the cache (`ALPHA2_HOST_CACHE_DIR`,
-else `~/.cache/alpha2`, `~/Library/Caches/alpha2` or `%LOCALAPPDATA%\alpha2`), the one
-`@alpha2-sh/node` uses, so one download serves both. It checks the archive against the SHA-256
-the published wheel pins for it, so a mirror cannot substitute one; a source checkout, which has no
-pin, checks against the release's `checksums.sha256` instead (`InstallResult.verified_by` says
-which). Or unpack the archive from the GitHub release
-yourself and point `ALPHA2_HOST_PATH` at its `bin/alpha2-host`. On macOS an archive downloaded
-with a browser is quarantined, and the client refuses it (`HOST_QUARANTINED`): run
-`xattr -dr com.apple.quarantine <unpacked dir>`, or download with `curl -LO`. To use a system
-FFmpeg 8, build the host from source (`cargo install alpha2-host`).
-
-Downloads honour `HTTPS_PROXY` (and `NO_PROXY`) and verify with the operating system's certificate
-store on macOS and Windows (through `truststore`), and with OpenSSL's store on Linux, or `certifi`'s
-roots where the system has none. A proxy that inspects TLS needs its root certificate in the system
-store (or in `SSL_CERT_FILE` on Linux). `ALPHA2_HOST_DOWNLOAD_URL` (or the `download_url` argument)
-names a mirror laid out like `https://github.com/alpha2-sh/alpha2/releases/download`. On Linux the
-command refuses musl systems and glibc older than 2.35 before downloading anything. The Microsoft
-Store's Python keeps what it writes under `%LOCALAPPDATA%` private to itself, so the command warns
-there: set `ALPHA2_HOST_CACHE_DIR` to a folder outside `%LOCALAPPDATA%` to share the install.
+- `python -m alpha2 install` downloads the platform release archive into the shared cache (`ALPHA2_HOST_CACHE_DIR`, else `~/.cache/alpha2`, `~/Library/Caches/alpha2`, or `%LOCALAPPDATA%\alpha2`), verified against the wheel's pinned SHA-256 (or `checksums.sha256` in a source checkout; reported in `InstallResult.verified_by`).
+- Downloads honor `HTTPS_PROXY` and `NO_PROXY`, verifying via the OS certificate store (`truststore` on macOS/Windows, OpenSSL or `certifi` on Linux; `SSL_CERT_FILE` on Linux for custom roots). `ALPHA2_HOST_DOWNLOAD_URL` (or `download_url`) overrides the mirror base URL.
+- On macOS, clear browser quarantine with `xattr -dr com.apple.quarantine <dir>` (or download with `curl -LO`) to avoid `HOST_QUARANTINED`. On Linux, musl and glibc < 2.35 are refused before downloading. Under Microsoft Store Python, set `ALPHA2_HOST_CACHE_DIR` outside `%LOCALAPPDATA%` to share the cache.
+- To use system FFmpeg 8, build from source (`cargo install alpha2-host`) and set `ALPHA2_HOST_PATH`.
 
 ## Software H.264 (OpenH264)
 
-Where no hardware H.264 encoder is available, `alpha2-host` can encode H.264 in software with
-Cisco's OpenH264 library, which it loads at run time. Neither this package nor the `alpha2-host`
-wheel includes that library, and nothing downloads it unless you ask: Cisco's patent licence covers
-its binary only when the user fetches it from Cisco.
+Where no hardware H.264 encoder is available, `alpha2-host` can load Cisco's OpenH264 binary at runtime. Neither this package nor the `alpha2-host` wheel bundles it; install it explicitly so Cisco's patent license applies:
 
 ```sh
 python -m alpha2 install --openh264
 ```
 
-This downloads Cisco's OpenH264 2.7.0 binary for the platform from
-`https://ciscobinary.openh264.org`, checks the download and the library in it against their
-SHA-256s, and puts the library in the shared cache, in `openh264-2.7.0-<target>/`, where
-`alpha2-host` finds it. It installs only the library, not `alpha2-host`. `--force` downloads again,
-`alpha2.install_openh264()` does the same from code, and `ALPHA2_OPENH264_DOWNLOAD_URL` (or the
-`download_url` argument) names a mirror. A `HostClient` made with `cache_directory` gives its hosts
-that directory, so they find a library installed there. After `install_openh264()` downloads, the
-clients of this process start new hosts and probe capabilities again; an install made by another
-process is not seen by a running client. Every run prints Cisco's notice:
+- Downloads and SHA-256-verifies Cisco's OpenH264 binary into the shared cache (`alpha2.install_openh264()` does the same from code; `--force` re-downloads; `ALPHA2_OPENH264_DOWNLOAD_URL` / `download_url` sets a mirror).
+- Active `HostClient` instances in the same process restart hosts and re-probe capabilities after `install_openh264()`.
+- Set `ALPHA2_OPENH264=0` to disable loading. See [native archives](https://github.com/alpha2-sh/alpha2/blob/main/docs/native.md) for license terms and runtime details.
 
-```text
-OpenH264 Video Codec provided by Cisco Systems, Inc.
-```
+## Releases
 
-The library is Cisco's binary, under [Cisco's terms](https://www.openh264.org/BINARY_LICENSE.txt).
-Set `ALPHA2_OPENH264=0` to keep `alpha2-host` from using it.
+This package, the `alpha2-host` wheel, and the other alpha2 packages must all be on the same release; before 1.0, releases are not cross-compatible, and a mismatched host fails with `HOST_VERSION_MISMATCH`. Documents are validated strictly against the running release (`schema_version` stays `1` until 1.0); see [Releases](https://github.com/alpha2-sh/alpha2/blob/main/docs/host-protocol.md#releases).
 
 ## Development
 
-The extension module is the Rust crate `crates/python`; maturin builds it into the package.
+The extension module lives in `crates/python` and builds with `maturin`. See [Development](https://github.com/alpha2-sh/alpha2/blob/main/docs/development.md) for full setup, or run from `packages/python/alpha2`:
 
 ```sh
-cd packages/python/alpha2
 uv venv -p 3.11 && uv pip install --group dev
-uv pip install --no-deps -e .         # rebuild after changing the Rust crate
-.venv/bin/pytest                       # end-to-end tests use ALPHA2_HOST_BINARY or target/debug/alpha2-host
+uv pip install --no-deps -e .
+.venv/bin/pytest
 .venv/bin/mypy && .venv/bin/ruff check
 ```
 
-`--no-deps` because the pinned `alpha2-host` wheel exists only once a release is published; the
-tests find a host through `ALPHA2_HOST_BINARY`, `ALPHA2_HOST_PATH` or the cache instead.
-`src/alpha2/types.py` and `src/alpha2/compose_types.py` are generated from the project and compose
-schemas by `npm run generate:schema`. The extension module builds in the workspace's `schema/`
-directory, which `alpha2.schemas` and `alpha2.reference` read, so reinstall after regenerating it.
-`packages/python/host` builds the `alpha2-host` wheel from a release archive.
+## License
+
+MIT, copyright Alpha2 contributors. The `alpha2-host` wheel bundles LGPL FFmpeg; see [native archives](https://github.com/alpha2-sh/alpha2/blob/main/docs/native.md).

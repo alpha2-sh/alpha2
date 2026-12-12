@@ -6,8 +6,8 @@
 
 use crate::time_curve::Motion;
 use alpha2_model::{
-    Clip, ClipId, DataAnchor, DataBinding, DataInterpolation, DataKind, DataSamples, DataSet,
-    DataSetId, DataSpace, DataValues, DataVia, NodeId, Project, TimeMap, Vec2,
+    Clip, ClipId, DataAnchor, DataBinding, DataInterpolation, DataKind, DataMeasure, DataSamples,
+    DataSet, DataSetId, DataSpace, DataValues, DataVia, NodeId, Project, TimeMap, Vec2,
 };
 use alpha2_time::MediaTime;
 use std::collections::HashMap;
@@ -122,6 +122,7 @@ struct Scope<'a> {
     project: &'a Project,
     index: &'a DataIndex,
     nodes: Option<Nodes<'a>>,
+    shown_by: Option<(crate::composition::ShowingClip<'a>, MediaTime)>,
 }
 
 /// Where a composition-time value finds the `media` node it reads through.
@@ -134,12 +135,22 @@ enum Nodes<'a> {
 }
 
 impl Nodes<'_> {
-    fn media_start(&self, via: &NodeId) -> Option<MediaTime> {
+    fn reader(&self, via: &NodeId) -> Option<crate::composition::Reader<'_>> {
+        use crate::composition::Reader;
         match self {
-            Self::Step(plan, step) => plan.media_start(*step, via),
+            Self::Step(plan, step) => plan.reader(*step, via),
             Self::Composition(composition) => {
                 composition.nodes.iter().find_map(|node| match &node.op {
-                    alpha2_model::NodeOp::Media { start, .. } if &node.id == via => Some(*start),
+                    alpha2_model::NodeOp::Media {
+                        start, time_map, ..
+                    } if &node.id == via => Some(Reader::Media(
+                        time_map
+                            .as_ref()
+                            .map_or(crate::MediaClock::Start(*start), crate::MediaClock::Map),
+                    )),
+                    alpha2_model::NodeOp::Clip {} if &node.id == via => {
+                        Some(Reader::Clip { shown: true })
+                    }
                     _ => None,
                 })
             }
@@ -168,6 +179,7 @@ impl PartialEq for SampleContext<'_> {
                         (Some(a), Some(b)) => a.same(&b),
                         _ => false,
                     }
+                    && left.shown_by == right.shown_by
             }
             _ => false,
         }
@@ -195,6 +207,7 @@ impl<'a> SampleContext<'a> {
                 project,
                 index,
                 nodes: None,
+                shown_by: None,
             }),
         }
     }
@@ -211,6 +224,7 @@ impl<'a> SampleContext<'a> {
                 project,
                 index,
                 nodes: Some(Nodes::Composition(composition)),
+                shown_by: None,
             }),
         }
     }
@@ -222,6 +236,19 @@ impl<'a> SampleContext<'a> {
         Self {
             scope: self.scope.map(|scope| Scope {
                 nodes: Some(Nodes::Step(plan, step)),
+                shown_by: None,
+                ..scope
+            }),
+        }
+    }
+
+    pub(crate) fn shown_by(
+        &self,
+        clip: Option<(crate::composition::ShowingClip<'a>, MediaTime)>,
+    ) -> Self {
+        Self {
+            scope: self.scope.map(|scope| Scope {
+                shown_by: clip,
                 ..scope
             }),
         }
@@ -233,6 +260,7 @@ impl<'a> SampleContext<'a> {
         Self {
             scope: self.scope.map(|scope| Scope {
                 nodes: None,
+                shown_by: None,
                 ..scope
             }),
         }
@@ -387,8 +415,14 @@ fn anchor_time(
             )
         }
         (DataAnchor::Source { .. }, Some(DataVia::Node(node))) => {
-            let start = scope.nodes?.media_start(node)?;
-            Some(MediaTime(start.ticks().saturating_add(time.ticks())))
+            match scope.nodes?.reader(node)? {
+                crate::composition::Reader::Media(clock) => Some(clock.source_time(time)),
+                crate::composition::Reader::Clip { shown: false } => None,
+                crate::composition::Reader::Clip { shown: true } => {
+                    let (clip, frame) = scope.shown_by?;
+                    clip.shifted_source_time(MediaTime(time.ticks().saturating_sub(frame.ticks())))
+                }
+            }
         }
         (DataAnchor::Source { .. }, None) => None,
     }
@@ -445,13 +479,21 @@ pub fn bound_vec2(
                     let aspect = context.canvas_aspect();
                     let picture = scope.index.picture_sizes[index]
                         .map_or(Vec2::new(1.0, 1.0), |size| contained_picture(size, aspect));
-                    let layer = picture_to_layer(point, picture);
-                    match (space, &binding.via) {
+                    let canvas_clip = match (space, &binding.via) {
                         (DataSpace::Canvas, Some(DataVia::Clip(clip))) => {
-                            let clip = scope.index.clip(scope.project, clip)?;
-                            layer_to_canvas(clip, layer, time, context)
+                            Some(scope.index.clip(scope.project, clip)?)
                         }
-                        _ => layer,
+                        _ => None,
+                    };
+                    match (binding.measure, canvas_clip) {
+                        (DataMeasure::Position, None) => picture_to_layer(point, picture),
+                        (DataMeasure::Position, Some(clip)) => {
+                            layer_to_canvas(clip, picture_to_layer(point, picture), time, context)
+                        }
+                        (DataMeasure::Extent, None) => extent_on_layer(point, picture),
+                        (DataMeasure::Extent, Some(clip)) => {
+                            extent_on_canvas(clip, extent_on_layer(point, picture), time, context)
+                        }
                     }
                 }
             };
@@ -460,6 +502,28 @@ pub fn bound_vec2(
         }
         DataValues::Similarity(_) | DataValues::Words(_) | DataValues::Intervals(_) => None,
     }
+}
+
+fn extent_on_layer(extent: Vec2, picture: Vec2) -> Vec2 {
+    Vec2::new(
+        finite(f64::from(extent.x) * f64::from(picture.x)),
+        finite(f64::from(extent.y) * f64::from(picture.y)),
+    )
+}
+
+fn extent_on_canvas(
+    clip: &Clip,
+    extent: Vec2,
+    time: MediaTime,
+    context: &SampleContext<'_>,
+) -> Vec2 {
+    let corrected = correction_at(clip, time, context)
+        .map_or(1.0, |correction| f64::from(correction.scale).abs());
+    let visual = crate::sample_visual(&clip.visual, time, context.canvas_aspect(), context);
+    Vec2::new(
+        finite(f64::from(extent.x) * corrected * f64::from(visual.scale.x).abs()),
+        finite(f64::from(extent.y) * corrected * f64::from(visual.scale.y).abs()),
+    )
 }
 
 /// A point of `clip`'s layer at `time` in normalized canvas coordinates: through its correction,

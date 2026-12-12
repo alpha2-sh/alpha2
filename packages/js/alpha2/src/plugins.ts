@@ -8,6 +8,10 @@ import type {
   ExtractFrame,
   Extractor,
   ExtractorDescriptor,
+  PluginDescriptor,
+  ProcessEmitter,
+  Processor,
+  ProcessorDescriptor,
 } from "./extractor.js";
 import {
   resolveSupplied,
@@ -17,11 +21,15 @@ import {
 } from "./plugin-supplied.js";
 import {
   MAX_MANIFEST_BYTES,
+  PLUGIN_ABI,
   PluginError,
+  type PinnedPluginResource,
   type PluginAbout,
+  type PluginKind,
   type PluginManifest,
   parsePluginManifest,
   readPluginDescriptor,
+  resolveLazyResources,
 } from "./plugin-manifest.js";
 
 export {
@@ -40,18 +48,37 @@ export {
   MAX_PLUGIN_RESOURCES,
   MAX_PLUGIN_RESOURCES_TOTAL_BYTES,
   MAX_PLUGIN_SLOTS,
+  MAX_RESOURCE_WHEN_KEYS,
+  MAX_RESOURCE_WHEN_VALUES,
   MAX_SLOT_ACCEPT,
   MAX_SLOT_ACCEPT_BYTES,
   MAX_SLOT_NAME_BYTES,
   PLUGIN_ABI,
   PluginError,
   parsePluginManifest,
+  resolveLazyResources,
 } from "./plugin-manifest.js";
 export { MAX_SLOT_DEPTH, type SuppliedSource } from "./plugin-supplied.js";
 export type {
+  AudioOutputSpec,
+  BackendRecommendation,
+  DataOutputSpec,
+  OutputSpec,
+  PluginDescriptor,
+  PluginRunInput,
+  ProcessEmitter,
+  Processor,
+  ProcessorDescriptor,
+  ProcessProgress,
+  ProcessRun,
+  VideoMatteOutputSpec,
+} from "./extractor.js";
+export type {
+  ParamScalar,
   PinnedPluginResource,
   PluginAbout,
   PluginArtifact,
+  PluginKind,
   PluginManifest,
   PluginResource,
   SuppliedPluginResource,
@@ -147,19 +174,51 @@ export interface LoadPluginOptions {
   readonly supplied?: Readonly<Record<string, SuppliedSource>>;
 }
 
-/** A loaded plugin: its manifest's identity and an extractor per run. */
+/** Options for {@link LoadedPlugin.prefetch} and lazy resource fetches during `begin`. */
+export interface PrefetchPluginOptions {
+  /** Fetches uncached lazy resources; defaults to `loadPlugin`'s `fetch` or `globalThis.fetch`. */
+  readonly fetch?: typeof fetch;
+  readonly signal?: AbortSignal;
+  /** Called as each lazy resource arrives, after each chunk of its body. */
+  readonly onProgress?: (progress: PluginLoadProgress) => void;
+}
+
+/** A loaded plugin: its manifest's identity, lazy resource prefetcher, and per-run handle. */
 export interface LoadedPlugin {
   readonly id: string;
   readonly version: string;
+  readonly kind: PluginKind;
   /** SHA-256 of the artifact that runs, as `made_by.plugin` records it. */
   readonly artifactSha256: string;
   /** SHA-256 of the manifest's bytes in lowercase, as `made_by.plugin` records it. */
   readonly manifestSha256: string;
   /** What the manifest's `about` says for an interface, when it has one. */
   readonly about?: PluginAbout;
-  readonly descriptor: ExtractorDescriptor;
-  /** An extractor that runs the module with `params`; each run instantiates it anew. */
-  extractor(params?: Readonly<Record<string, unknown>>): Extractor;
+  readonly descriptor: PluginDescriptor;
+  /**
+   * Fetches and SHA-256-verifies any `lazy: true` pinned resources matching `params` that are not
+   * yet cached on this plugin, caching them for subsequent runs and `transferablePlugin` handoff.
+   */
+  prefetch(
+    params?: Readonly<Record<string, unknown>>,
+    options?: PrefetchPluginOptions,
+  ): Promise<void>;
+  /**
+   * An extractor that runs the module with `params`; each run instantiates it anew. Throws
+   * `PLUGIN_LOAD_FAILED` when `kind !== "extractor"`.
+   */
+  extractor(
+    params?: Readonly<Record<string, unknown>>,
+    options?: PrefetchPluginOptions,
+  ): Extractor;
+  /**
+   * A processor that runs the module with `params`; each run instantiates it anew. Throws
+   * `PLUGIN_LOAD_FAILED` when `kind !== "processor"`.
+   */
+  processor(
+    params?: Readonly<Record<string, unknown>>,
+    options?: PrefetchPluginOptions,
+  ): Processor;
 }
 
 async function sha256Hex(bytes: BufferSource): Promise<string> {
@@ -359,8 +418,25 @@ function sharesMemory(bytes: Uint8Array): boolean {
   return false;
 }
 
+/** `format` of a `mask_frame` record: one byte per pixel, full range `0..=255`. */
+export const MASK_FORMAT_LUMA8 = 0;
+
+/** Mirrors `alpha2_plugin_abi::records::DEFAULT_MAX_AUDIO_FRAMES`. */
+export const DEFAULT_MAX_AUDIO_FRAMES = 65_536;
+/** Mirrors `alpha2_plugin_abi::records::DEFAULT_MAX_AUDIO_CHANNELS`. */
+export const DEFAULT_MAX_AUDIO_CHANNELS = 8;
+/** Mirrors `alpha2_plugin_abi::records::DEFAULT_MAX_MASK_PIXELS`. */
+export const DEFAULT_MAX_MASK_PIXELS = 2048 * 2048;
+
+/** Bounds checked by {@link decodeRecords} before allocating for media records. */
+export interface DecodeRecordLimits {
+  readonly maxAudioFrames?: number;
+  readonly maxAudioChannels?: number;
+  readonly maxMaskPixels?: number;
+}
+
 /** One record of an `emit` batch, as `docs/plugin-abi.md` lays it out. */
-type PluginRecord =
+export type PluginRecord =
   | {
       readonly kind: "sample";
       readonly output: number;
@@ -382,12 +458,37 @@ type PluginRecord =
       readonly end: number;
       readonly label?: string;
       readonly score?: number;
+    }
+  | {
+      readonly kind: "audio_block";
+      readonly output: number;
+      readonly startSample: number;
+      readonly frames: number;
+      readonly rate: number;
+      readonly channels: number;
+      readonly samples: Float32Array;
+    }
+  | {
+      readonly kind: "mask_frame";
+      readonly output: number;
+      readonly time: number;
+      readonly width: number;
+      readonly height: number;
+      readonly format: number;
+      readonly data: Uint8Array;
     };
 
 const ABSENT = 0xffffffff;
 
 /** Reads a whole batch; throws a reason for the first record that does not read. */
-export function decodeRecords(batch: Uint8Array): PluginRecord[] {
+export function decodeRecords(
+  batch: Uint8Array,
+  limits: DecodeRecordLimits = {},
+): PluginRecord[] {
+  const maxAudioFrames = limits.maxAudioFrames ?? DEFAULT_MAX_AUDIO_FRAMES;
+  const maxAudioChannels =
+    limits.maxAudioChannels ?? DEFAULT_MAX_AUDIO_CHANNELS;
+  const maxMaskPixels = limits.maxMaskPixels ?? DEFAULT_MAX_MASK_PIXELS;
   const view = new DataView(batch.buffer, batch.byteOffset, batch.byteLength);
   const text = new TextDecoder("utf-8", { fatal: true });
   const records: PluginRecord[] = [];
@@ -466,6 +567,56 @@ export function decodeRecords(batch: Uint8Array): PluginRecord[] {
         ...(label === undefined ? {} : { label }),
         ...(flags === 1 ? { score } : {}),
       });
+    } else if (tag === 4) {
+      const startSample = i64();
+      const frames = u32();
+      const rate = u32();
+      const channels = u32();
+      if (frames > maxAudioFrames)
+        fail("an audio block has more frames than the host takes");
+      if (channels > maxAudioChannels)
+        fail("an audio block has more channels than the host takes");
+      const totalSamples = BigInt(frames) * BigInt(channels);
+      const availableSamples = BigInt(Math.floor((end - cursor) / 4));
+      if (totalSamples > availableSamples)
+        fail("the audio block's fields end early");
+      const count = Number(totalSamples);
+      const from = need(count * 4);
+      const samples = new Float32Array(count);
+      for (let sample = 0; sample < count; sample += 1)
+        samples[sample] = view.getFloat32(from + sample * 4, true);
+      records.push({
+        kind: "audio_block",
+        output,
+        startSample,
+        frames,
+        rate,
+        channels,
+        samples,
+      });
+    } else if (tag === 5) {
+      const time = i64();
+      const width = u32();
+      const height = u32();
+      const format = u32();
+      if (format !== MASK_FORMAT_LUMA8) fail("unknown mask frame format");
+      const pixels = BigInt(width) * BigInt(height);
+      if (pixels > BigInt(maxMaskPixels))
+        fail("a mask frame has more pixels than the host takes");
+      const length = Number(pixels);
+      if (pixels > BigInt(end - cursor))
+        fail("the mask frame's fields end early");
+      const from = need(length);
+      const data = batch.slice(from, from + length);
+      records.push({
+        kind: "mask_frame",
+        output,
+        time,
+        width,
+        height,
+        format,
+        data,
+      });
     } else fail("unknown record tag");
     if (cursor !== end) fail("the body is longer than its fields");
     at = end;
@@ -519,7 +670,7 @@ function utf8Cut(bytes: Uint8Array, max: number): number {
  */
 class Run {
   #exports!: Exports;
-  readonly #descriptor: ExtractorDescriptor;
+  readonly #descriptor: PluginDescriptor;
   readonly #memoryBytes: number;
   #records: PluginRecord[] = [];
   #undecodable: PluginError | undefined;
@@ -529,19 +680,20 @@ class Run {
   /** A failed read of a resource, which ends the call it happened in whatever it returns. */
   #readFailure: PluginError | undefined;
 
-  private constructor(descriptor: ExtractorDescriptor, memoryBytes: number) {
+  private constructor(descriptor: PluginDescriptor, memoryBytes: number) {
     this.#descriptor = descriptor;
     this.#memoryBytes = memoryBytes;
   }
 
   static async start(
     parts: PluginParts,
+    resources: ReadonlyMap<string, Uint8Array>,
     supplied: SuppliedReader | undefined,
   ): Promise<Run> {
     const run = new Run(parts.descriptor, parts.memoryBytes);
     const instance = await WebAssembly.instantiate(
       parts.module,
-      run.#imports(parts.resources, supplied),
+      run.#imports(resources, supplied),
     );
     run.#exports = instance.exports as unknown as Exports;
     if (run.#exports.alpha2_abi() !== 1)
@@ -732,7 +884,6 @@ class Run {
     return this.#exports;
   }
 
-  /** Hands `records` to `out` by output name. */
   deliver(records: readonly PluginRecord[], out: ExtractEmitter): void {
     for (const record of records) {
       const output = this.#descriptor.outputs[record.output]?.name;
@@ -745,7 +896,7 @@ class Run {
         out.sample(output, record.time, record.values);
       else if (record.kind === "word")
         out.word(output, record.start, record.end, record.text, record.speaker);
-      else
+      else if (record.kind === "interval")
         out.interval(
           output,
           record.start,
@@ -753,6 +904,56 @@ class Run {
           record.label,
           record.score,
         );
+      else
+        throw new PluginError(
+          "INVALID_EMIT",
+          `extractor plugins cannot emit ${record.kind} records`,
+        );
+    }
+  }
+
+  deliverProcess(records: readonly PluginRecord[], out: ProcessEmitter): void {
+    for (const record of records) {
+      const spec = this.#descriptor.outputs[record.output];
+      if (spec === undefined)
+        throw new PluginError(
+          "INVALID_EMIT",
+          `the plugin emitted to output ${record.output}, which it does not declare`,
+        );
+      if (record.kind === "audio_block") {
+        if (spec.kind !== "audio")
+          throw new PluginError(
+            "INVALID_EMIT",
+            `output ${spec.name} is ${spec.kind}, not audio`,
+          );
+        out.audioBlock(
+          spec.name,
+          record.startSample,
+          record.frames,
+          record.rate,
+          record.channels,
+          record.samples,
+        );
+      } else if (record.kind === "mask_frame") {
+        if (spec.kind !== "video_matte")
+          throw new PluginError(
+            "INVALID_EMIT",
+            `output ${spec.name} is ${spec.kind}, not video_matte`,
+          );
+        out.maskFrame(
+          spec.name,
+          record.time,
+          record.width,
+          record.height,
+          record.format,
+          record.data,
+        );
+      } else {
+        throw new PluginError(
+          "INVALID_EMIT",
+          `processor plugins cannot emit ${record.kind} records`,
+        );
+      }
     }
   }
 }
@@ -848,6 +1049,7 @@ export async function loadPlugin(
     });
   }
   const parsed = parsePluginManifest(decoded);
+  const descriptor = parsed.descriptor;
   const artifact = parsed.artifacts.find(
     (entry) => entry.target === "wasm32" && entry.type === "wasm",
   );
@@ -859,12 +1061,18 @@ export async function loadPlugin(
   const supplied = await resolveSupplied(parsed, options.supplied ?? {});
   const bytes = await verified(fetcher, base, artifact, options);
   const resources = new Map<string, Uint8Array<ArrayBuffer>>();
-  for (const resource of parsed.resources ?? [])
-    if (resource.supplied === undefined)
-      resources.set(
-        resource.name,
-        await verified(fetcher, base, resource, options),
-      );
+  const lazyResources: PinnedPluginResource[] = [];
+  for (const resource of parsed.resources ?? []) {
+    if (resource.supplied !== undefined) continue;
+    if (resource.lazy === true) {
+      lazyResources.push(resource);
+      continue;
+    }
+    resources.set(
+      resource.name,
+      await verified(fetcher, base, resource, options),
+    );
+  }
   let module: WebAssembly.Module;
   try {
     module = await WebAssembly.compile(bytes);
@@ -883,54 +1091,80 @@ export async function loadPlugin(
   const parts: PluginParts = {
     id: parsed.id,
     version: parsed.version,
+    kind: parsed.kind,
     artifactSha256: artifact.sha256,
     manifestSha256: found,
+    manifestBaseUrl: base.href,
     ...(parsed.about === undefined ? {} : { about: parsed.about }),
-    descriptor: parsed.descriptor,
+    descriptor,
     module,
     resources,
+    lazyResources,
     supplied,
     memoryBytes,
   };
-  const described = (await Run.start(parts, undefined)).describe();
+  const described = (await Run.start(parts, resources, undefined)).describe();
   let own: unknown;
   try {
-    own = readPluginDescriptor(JSON.parse(described));
+    own = readPluginDescriptor(JSON.parse(described), parsed.kind);
   } catch (cause) {
     throw new PluginError(
       "PLUGIN_DESCRIPTOR_MISMATCH",
-      `the artifact ${artifact.url} describes no extractor: ${String(cause)}`,
+      `the artifact ${artifact.url} describes no ${parsed.kind}: ${String(cause)}`,
       { cause },
     );
   }
   if (!sameJson(own, parsed.descriptor))
     throw new PluginError(
       "PLUGIN_DESCRIPTOR_MISMATCH",
-      `the artifact ${artifact.url} describes another extractor than the manifest`,
+      `the artifact ${artifact.url} describes another ${parsed.kind} than the manifest`,
     );
-  return pluginOf(parts);
+  return pluginOf(parts, {
+    ...(options.fetch === undefined ? {} : { fetch: options.fetch }),
+    ...(options.onProgress === undefined
+      ? {}
+      : { onProgress: options.onProgress }),
+  });
 }
 
 /** What a loaded plugin is made of, every part of which `structuredClone` copies. */
 export interface PluginParts {
   readonly id: string;
   readonly version: string;
+  readonly kind: PluginKind;
   readonly artifactSha256: string;
   readonly manifestSha256: string;
+  readonly manifestBaseUrl: string;
   readonly about?: PluginAbout;
-  readonly descriptor: ExtractorDescriptor;
+  readonly descriptor: PluginDescriptor;
   readonly module: WebAssembly.Module;
-  readonly resources: ReadonlyMap<string, Uint8Array>;
+  readonly resources: Map<string, Uint8Array>;
+  readonly lazyResources: readonly PinnedPluginResource[];
   readonly supplied: SuppliedSet;
   readonly memoryBytes: number;
 }
 
+interface InFlightLazyResource {
+  readonly controller: AbortController;
+  readonly promise: Promise<Uint8Array<ArrayBuffer>>;
+  waiters: number;
+  readonly progressListeners: Set<(progress: PluginLoadProgress) => void>;
+}
+
+interface LazyFetchState {
+  readonly fetch?: typeof fetch;
+  readonly onProgress?: (progress: PluginLoadProgress) => void;
+  readonly inFlight: Map<string, InFlightLazyResource>;
+}
+
 const partsOf = new WeakMap<LoadedPlugin, PluginParts>();
+const lazyStateOf = new WeakMap<PluginParts, LazyFetchState>();
 
 /**
  * A loaded plugin as a value `postMessage` copies to a worker of the same page: its compiled
- * module, its checked resources and the files that fill its slots. {@link restorePlugin} makes it
- * a plugin again there, without fetching or compiling anything.
+ * module, its checked resources (including any lazy resources prefetched beforehand) and the files
+ * that fill its slots. {@link restorePlugin} makes it a plugin again there, without fetching or
+ * compiling anything already cached.
  */
 export interface TransferablePlugin {
   readonly alpha2Plugin: PluginParts;
@@ -949,100 +1183,329 @@ export function restorePlugin(transferred: TransferablePlugin): LoadedPlugin {
   return pluginOf(transferred.alpha2Plugin);
 }
 
-function pluginOf(parts: PluginParts): LoadedPlugin {
+function manifestForLazyResolution(parts: PluginParts): PluginManifest {
+  return {
+    id: parts.id,
+    version: parts.version,
+    abi: PLUGIN_ABI,
+    kind: parts.kind,
+    artifacts: [],
+    resources: parts.lazyResources,
+    descriptor: parts.descriptor,
+  };
+}
+
+function stateFor(
+  parts: PluginParts,
+  defaults?: {
+    readonly fetch?: typeof fetch;
+    readonly onProgress?: (progress: PluginLoadProgress) => void;
+  },
+): LazyFetchState {
+  let state = lazyStateOf.get(parts);
+  if (state === undefined) {
+    state = {
+      ...(defaults?.fetch === undefined ? {} : { fetch: defaults.fetch }),
+      ...(defaults?.onProgress === undefined
+        ? {}
+        : { onProgress: defaults.onProgress }),
+      inFlight: new Map(),
+    };
+    lazyStateOf.set(parts, state);
+  }
+  return state;
+}
+
+function abortReasonOf(signal: AbortSignal): Error {
+  if (signal.reason instanceof Error) return signal.reason;
+  return new DOMException(
+    signal.reason === undefined
+      ? "The operation was aborted."
+      : String(signal.reason),
+    "AbortError",
+  );
+}
+
+async function ensureLazyResources(
+  parts: PluginParts,
+  params: Readonly<Record<string, unknown>>,
+  options: PrefetchPluginOptions = {},
+): Promise<PinnedPluginResource[]> {
+  if (parts.lazyResources.length === 0) return [];
+  const matched = resolveLazyResources(
+    manifestForLazyResolution(parts),
+    params,
+  );
+  if (matched.length === 0) return [];
+  const state = stateFor(parts);
+  const fetcher =
+    options.fetch ?? state.fetch ?? globalThis.fetch.bind(globalThis);
+  const onProgress = options.onProgress ?? state.onProgress;
+  const base = new URL(parts.manifestBaseUrl);
+  for (const resource of matched) {
+    if (parts.resources.has(resource.name)) continue;
+    if (options.signal?.aborted === true) throw abortReasonOf(options.signal);
+    let entry = state.inFlight.get(resource.name);
+    if (entry === undefined) {
+      const controller = new AbortController();
+      const progressListeners = new Set<
+        (progress: PluginLoadProgress) => void
+      >();
+      const emitProgress = (progress: PluginLoadProgress): void => {
+        for (const listener of progressListeners) listener(progress);
+      };
+      const created: InFlightLazyResource = {
+        controller,
+        waiters: 0,
+        progressListeners,
+        promise: verified(fetcher, base, resource, {
+          signal: controller.signal,
+          onProgress: emitProgress,
+        }).then(
+          (bytes) => {
+            parts.resources.set(resource.name, bytes);
+            if (state.inFlight.get(resource.name) === created)
+              state.inFlight.delete(resource.name);
+            return bytes;
+          },
+          (error) => {
+            if (state.inFlight.get(resource.name) === created)
+              state.inFlight.delete(resource.name);
+            throw error;
+          },
+        ),
+      };
+      void created.promise.catch(() => undefined);
+      state.inFlight.set(resource.name, created);
+      entry = created;
+    }
+    const active = entry;
+    active.waiters += 1;
+    if (onProgress !== undefined) active.progressListeners.add(onProgress);
+    await new Promise<Uint8Array<ArrayBuffer>>((resolve, reject) => {
+      let settled = false;
+      const cleanup = (): void => {
+        options.signal?.removeEventListener("abort", onAbort);
+        if (onProgress !== undefined)
+          active.progressListeners.delete(onProgress);
+        active.waiters -= 1;
+      };
+      const onAbort = (): void => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        if (active.waiters === 0 && !parts.resources.has(resource.name)) {
+          if (state.inFlight.get(resource.name) === active)
+            state.inFlight.delete(resource.name);
+          active.controller.abort();
+        }
+        reject(abortReasonOf(options.signal!));
+      };
+      if (options.signal?.aborted === true) {
+        onAbort();
+        return;
+      }
+      options.signal?.addEventListener("abort", onAbort, { once: true });
+      active.promise.then(
+        (bytes) => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          resolve(bytes);
+        },
+        (error: unknown) => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          reject(error instanceof Error ? error : new Error(String(error)));
+        },
+      );
+    });
+  }
+  return matched;
+}
+
+function resourcesForRun(
+  parts: PluginParts,
+  matchedLazy: readonly PinnedPluginResource[],
+): Map<string, Uint8Array> {
+  if (parts.lazyResources.length === 0) return parts.resources;
+  const lazyNames = new Set(parts.lazyResources.map((entry) => entry.name));
+  const visible = new Map<string, Uint8Array>();
+  for (const [name, bytes] of parts.resources)
+    if (!lazyNames.has(name)) visible.set(name, bytes);
+  for (const resource of matchedLazy) {
+    const bytes = parts.resources.get(resource.name);
+    if (bytes !== undefined) visible.set(resource.name, bytes);
+  }
+  return visible;
+}
+
+function contextParams(
+  context: ExtractContext,
+): Readonly<Record<string, unknown>> | undefined {
+  const candidate = (context as { params?: unknown }).params;
+  return typeof candidate === "object" &&
+    candidate !== null &&
+    !Array.isArray(candidate)
+    ? (candidate as Readonly<Record<string, unknown>>)
+    : undefined;
+}
+
+function pluginOf(
+  parts: PluginParts,
+  defaults?: {
+    readonly fetch?: typeof fetch;
+    readonly onProgress?: (progress: PluginLoadProgress) => void;
+  },
+): LoadedPlugin {
+  stateFor(parts, defaults);
   const { descriptor } = parts;
+  const makeSession = <TEmitter>(
+    params: Readonly<Record<string, unknown>> | undefined,
+    options: PrefetchPluginOptions | undefined,
+    deliver: (
+      live: Run,
+      records: readonly PluginRecord[],
+      out: TEmitter,
+    ) => void,
+  ) => {
+    let run: Run | undefined;
+    const reader = new SuppliedReader(parts.supplied);
+    const current = (): Run => {
+      if (run === undefined)
+        throw new PluginError("PLUGIN_LOAD_FAILED", "the run has not begun");
+      return run;
+    };
+    return {
+      madeByPlugin: () => ({
+        version: parts.version,
+        artifact_sha256: parts.artifactSha256,
+        manifest_sha256: parts.manifestSha256,
+        ...(parts.supplied.files.size === 0
+          ? {}
+          : { supplied: reader.supplied() }),
+      }),
+      async begin(context: ExtractContext) {
+        const runParams = params ?? contextParams(context) ?? {};
+        const matchedLazy = await ensureLazyResources(
+          parts,
+          runParams,
+          options,
+        );
+        const visibleResources = resourcesForRun(parts, matchedLazy);
+        await reader.prepare();
+        run = await Run.start(parts, visibleResources, reader);
+        const live = run;
+        const json = new TextEncoder().encode(
+          abiContext(context, runParams, parts.supplied),
+        );
+        const records = live.withBytes(json, 1, (ptr) =>
+          live.exports.alpha2_begin(ptr, json.byteLength),
+        );
+        nothingEmitted(records, "begin");
+      },
+      pass({
+        pass,
+        direction,
+      }: {
+        readonly pass: number;
+        readonly direction: "forward" | "backward";
+      }) {
+        const live = current();
+        nothingEmitted(
+          live.call(() =>
+            live.exports.alpha2_pass(pass, direction === "backward" ? 1 : 0),
+          ),
+          "a pass start",
+        );
+      },
+      video(frame: ExtractFrame, out: TEmitter) {
+        const live = current();
+        deliver(
+          live,
+          live.withBytes(frame.data, 1, (ptr) =>
+            live.exports.alpha2_video(
+              BigInt(frame.time),
+              frame.width,
+              frame.height,
+              frame.format === "luma8" ? 1 : 0,
+              ptr,
+              frame.data.byteLength,
+            ),
+          ),
+          out,
+        );
+      },
+      audio(block: ExtractAudio, out: TEmitter) {
+        const live = current();
+        const data = new Uint8Array(
+          block.samples.buffer,
+          block.samples.byteOffset,
+          block.samples.byteLength,
+        );
+        deliver(
+          live,
+          live.withBytes(data, 4, (ptr) =>
+            live.exports.alpha2_audio(
+              BigInt(block.start),
+              BigInt(block.startSample),
+              block.frames,
+              block.rate,
+              block.channels,
+              ptr,
+              block.samples.length,
+            ),
+          ),
+          out,
+        );
+      },
+      end(out: TEmitter) {
+        const live = current();
+        deliver(
+          live,
+          live.call(() => live.exports.alpha2_end()),
+          out,
+        );
+        run = undefined;
+      },
+    };
+  };
   const plugin: LoadedPlugin = {
     id: parts.id,
     version: parts.version,
+    kind: parts.kind,
     artifactSha256: parts.artifactSha256,
     manifestSha256: parts.manifestSha256,
     ...(parts.about === undefined ? {} : { about: parts.about }),
     descriptor,
-    extractor(params = {}) {
-      let run: Run | undefined;
-      const reader = new SuppliedReader(parts.supplied);
-      const current = (): Run => {
-        if (run === undefined)
-          throw new PluginError("PLUGIN_LOAD_FAILED", "the run has not begun");
-        return run;
-      };
+    async prefetch(params = {}, options = {}) {
+      await ensureLazyResources(parts, params, options);
+    },
+    extractor(params, options) {
+      if (parts.kind !== "extractor")
+        throw new PluginError(
+          "PLUGIN_LOAD_FAILED",
+          `plugin ${parts.id} is a ${parts.kind} and cannot run as an extractor`,
+        );
       return {
-        describe: () => descriptor,
-        madeByPlugin: () => ({
-          version: parts.version,
-          artifact_sha256: parts.artifactSha256,
-          manifest_sha256: parts.manifestSha256,
-          ...(parts.supplied.files.size === 0
-            ? {}
-            : { supplied: reader.supplied() }),
-        }),
-        async begin(context: ExtractContext) {
-          await reader.prepare();
-          run = await Run.start(parts, reader);
-          const live = run;
-          const json = new TextEncoder().encode(
-            abiContext(context, params, parts.supplied),
-          );
-          const records = live.withBytes(json, 1, (ptr) =>
-            live.exports.alpha2_begin(ptr, json.byteLength),
-          );
-          nothingEmitted(records, "begin");
-        },
-        pass({ pass, direction }) {
-          const live = current();
-          nothingEmitted(
-            live.call(() =>
-              live.exports.alpha2_pass(pass, direction === "backward" ? 1 : 0),
-            ),
-            "a pass start",
-          );
-        },
-        video(frame: ExtractFrame, out: ExtractEmitter) {
-          const live = current();
-          live.deliver(
-            live.withBytes(frame.data, 1, (ptr) =>
-              live.exports.alpha2_video(
-                BigInt(frame.time),
-                frame.width,
-                frame.height,
-                frame.format === "luma8" ? 1 : 0,
-                ptr,
-                frame.data.byteLength,
-              ),
-            ),
-            out,
-          );
-        },
-        audio(block: ExtractAudio, out: ExtractEmitter) {
-          const live = current();
-          const data = new Uint8Array(
-            block.samples.buffer,
-            block.samples.byteOffset,
-            block.samples.byteLength,
-          );
-          live.deliver(
-            live.withBytes(data, 4, (ptr) =>
-              live.exports.alpha2_audio(
-                BigInt(block.start),
-                BigInt(block.startSample),
-                block.frames,
-                block.rate,
-                block.channels,
-                ptr,
-                block.samples.length,
-              ),
-            ),
-            out,
-          );
-        },
-        end(out: ExtractEmitter) {
-          const live = current();
-          live.deliver(
-            live.call(() => live.exports.alpha2_end()),
-            out,
-          );
-          run = undefined;
-        },
+        describe: () => descriptor as ExtractorDescriptor,
+        ...makeSession<ExtractEmitter>(params, options, (live, records, out) =>
+          live.deliver(records, out),
+        ),
+      };
+    },
+    processor(params, options) {
+      if (parts.kind !== "processor")
+        throw new PluginError(
+          "PLUGIN_LOAD_FAILED",
+          `plugin ${parts.id} is an ${parts.kind} and cannot run as a processor`,
+        );
+      return {
+        describe: () => descriptor as ProcessorDescriptor,
+        ...makeSession<ProcessEmitter>(params, options, (live, records, out) =>
+          live.deliverProcess(records, out),
+        ),
       };
     },
   };

@@ -1,14 +1,4 @@
-//! Exports that copy their source's compressed video packets instead of rendering.
-//!
-//! The video is copied only when the engine says the range is its sources shown untouched
-//! ([`alpha2_engine::passthrough_plan`]) and the native side says the packets decode on their own
-//! into exactly the rendered frames ([`alpha2_native::plan_packet_copy`]). Audio does not decide
-//! this: untouched source audio over the whole file is copied too, anything else is mixed as a
-//! render mixes it and encoded beside the copied video.
-//!
-//! Planning and copying run on watched worker threads ([`crate::heartbeat::run_watched`]), so a
-//! read or write that never returns (a hard-mounted share) fails with `DECODE_STALLED` or
-//! `ENCODE_STALLED` and a termination's cancel is still answered.
+//! Watched host export path for copying compressed video packets without rendering.
 
 use std::cell::Cell;
 use std::collections::HashMap;
@@ -17,6 +7,7 @@ use std::time::{Duration, Instant};
 
 use crate::audio::WindowedAudioSources;
 use crate::config::ResolvedAudioRate;
+use crate::error::HostPipelineError;
 use crate::failure::ExportPhase;
 #[cfg(test)]
 use crate::heartbeat::InjectedStall;
@@ -38,7 +29,7 @@ use serde_json::{Value, json};
 /// Owns its parts because the plan reads the sources on its own worker thread.
 pub(crate) struct CopyRequest {
     pub project: Project,
-    pub assets: HashMap<String, alpha2_host_core::remote::SourceLocation>,
+    pub assets: HashMap<String, alpha2_host_media::remote::SourceLocation>,
     pub effective_range: TimeRange,
     pub rate: FrameRate,
     pub frames: u64,
@@ -86,7 +77,7 @@ fn copy_worker_watch(stage: &str) -> (Arc<WorkerHeartbeat>, Duration) {
 /// worker that panicked or could not start); the inner error is the plan's reason not to copy.
 pub(crate) fn watched_packet_copy_plan(
     request: CopyRequest,
-) -> Result<Result<CopyPlan, String>, String> {
+) -> Result<Result<CopyPlan, String>, HostPipelineError> {
     let (heartbeat, limit) = copy_worker_watch("plan");
     let cancel = request.cancel.clone();
     let beat = Arc::clone(&heartbeat);
@@ -103,16 +94,12 @@ pub(crate) fn watched_packet_copy_plan(
         },
         &mut |_| Ok(()),
         &|stalled_for| {
-            crate::failure::tag_phase(
-                ExportPhase::Decode,
-                None,
-                format!(
-                    "{}the packet copy's plan has been inside one read of its sources for {} ms, past the {} ms limit: FFmpeg is blocked, most likely reading a source that stopped answering",
-                    crate::protocol::decode_stalled_tag(),
-                    stalled_for.as_millis(),
-                    limit.as_millis(),
-                ),
-            )
+            HostPipelineError::decode_stalled(format!(
+                "the packet copy's plan has been inside one read of its sources for {} ms, past the {} ms limit: FFmpeg is blocked, most likely reading a source that stopped answering",
+                stalled_for.as_millis(),
+                limit.as_millis(),
+            ))
+            .with_phase(ExportPhase::Decode, None)
         },
     )
 }
@@ -186,7 +173,7 @@ pub(crate) fn packet_copy_plan(request: &CopyRequest) -> Result<CopyPlan, String
             .assets
             .get(segment.source_id.as_str())
             .ok_or_else(|| format!("source {} has no file", segment.source_id))?;
-        let source = alpha2_host_core::remote::SourceLocation::from(source);
+        let source = alpha2_host_media::remote::SourceLocation::from(source);
         let frame_times = shown
             .iter()
             .map(|time| segment.source_time(*time))
@@ -231,6 +218,7 @@ pub(crate) struct ExportAudioFeed {
     frames: usize,
     produced: usize,
     cancel: CancelToken,
+    last_error: Option<HostPipelineError>,
 }
 
 impl ExportAudioFeed {
@@ -242,18 +230,19 @@ impl ExportAudioFeed {
     pub(crate) fn new(
         snapshot: Arc<EngineProject>,
         project: &Project,
-        assets: &HashMap<String, alpha2_host_core::remote::SourceLocation>,
+        assets: &HashMap<String, alpha2_host_media::remote::SourceLocation>,
         range: TimeRange,
         loudness: Option<LoudnessRequest>,
         cancel: CancelToken,
         audio_window_bytes: crate::memory::ByteBudget,
         decoding: Arc<crate::recovery::ExportDecoding>,
-    ) -> Result<(Self, Option<Value>, Duration), String> {
+    ) -> Result<(Self, Option<Value>, Duration), HostPipelineError> {
         let sample_rate = project.settings.sample_rate;
-        let window =
-            alpha2_engine::export_audio_window(range, sample_rate).map_err(crate::error_message)?;
+        let window = alpha2_engine::export_audio_window(range, sample_rate)
+            .map_err(HostPipelineError::from_error)?;
         let (start_sample, frames) = (window.start_sample, window.frames);
-        let mut renderer = AudioRenderer::new(&snapshot, 2, 4_096).map_err(crate::error_message)?;
+        let mut renderer =
+            AudioRenderer::new(&snapshot, 2, 4_096).map_err(HostPipelineError::from_error)?;
         let loudness_started = Instant::now();
         let report = loudness
             .map(|request| {
@@ -287,15 +276,14 @@ impl ExportAudioFeed {
                 frames,
                 produced: 0,
                 cancel,
+                last_error: None,
             },
             report,
             loudness_time,
         ))
     }
-}
 
-impl AudioBlockFeed for ExportAudioFeed {
-    fn next_block(&mut self) -> Result<Option<AudioBlock>, String> {
+    fn next_block_typed(&mut self) -> Result<Option<AudioBlock>, HostPipelineError> {
         if self.produced >= self.frames {
             return Ok(None);
         }
@@ -306,10 +294,10 @@ impl AudioBlockFeed for ExportAudioFeed {
         let needs = self
             .renderer
             .audio_needs(&self.snapshot, absolute, count)
-            .map_err(crate::error_message)?;
+            .map_err(HostPipelineError::from_error)?;
         self.sources
             .prepare(&needs, &self.cancel)
-            .map_err(crate::audio::window_error_message)?;
+            .map_err(crate::audio::window_error)?;
         let status = self
             .renderer
             .render(
@@ -319,9 +307,9 @@ impl AudioBlockFeed for ExportAudioFeed {
                 &self.sources,
                 TransportState::Playing,
             )
-            .map_err(crate::error_message)?;
+            .map_err(HostPipelineError::from_error)?;
         if !status.missing_sources.is_empty() {
-            return Err(crate::protocol::missing_input(format!(
+            return Err(HostPipelineError::missing_input(format!(
                 "native audio mix is missing sources: {:?}",
                 status.missing_sources
             )));
@@ -330,6 +318,16 @@ impl AudioBlockFeed for ExportAudioFeed {
         block.start_sample = i64::try_from(self.produced).unwrap_or(i64::MAX);
         self.produced += count;
         Ok(Some(block))
+    }
+}
+
+impl AudioBlockFeed for ExportAudioFeed {
+    fn next_block(&mut self) -> Result<Option<AudioBlock>, String> {
+        self.next_block_typed().map_err(|error| {
+            let message = error.message.clone();
+            self.last_error = Some(error);
+            message
+        })
     }
 }
 
@@ -344,7 +342,7 @@ fn copy_with_audio(
     cancel: &CancelToken,
     reached: &dyn Fn(u64),
 ) -> (
-    Result<alpha2_native::PacketCopyReport, String>,
+    Result<alpha2_native::PacketCopyReport, HostPipelineError>,
     Option<AudioRenderer>,
 ) {
     let audio = match feed.as_mut() {
@@ -359,30 +357,29 @@ fn copy_with_audio(
         alpha2_native::copy_packets(plan, output, container, audio, cancel, &mut |copied| {
             reached(copied);
         });
-    (
-        copied.map_err(crate::error_message),
-        feed.map(|feed| feed.renderer),
-    )
+    let feed_error = feed.as_mut().and_then(|feed| feed.last_error.take());
+    let result = match (copied, feed_error) {
+        (Ok(report), _) => Ok(report),
+        (Err(_), Some(error)) => Err(error),
+        (Err(error), None) => Err(HostPipelineError::from_error(error)),
+    };
+    (result, feed.map(|feed| feed.renderer))
 }
 
-fn copy_stall(phase: ExportPhase, stalled_for: Duration, limit: Duration) -> String {
-    crate::failure::tag_phase(
-        phase,
-        None,
-        format!(
-            "{}the packet copy has been inside one muxer call for {} ms, past the {} ms limit: FFmpeg is blocked, most likely writing an output that stopped answering",
-            crate::protocol::encode_stalled_tag(),
-            stalled_for.as_millis(),
-            limit.as_millis(),
-        ),
-    )
+fn copy_stall(phase: ExportPhase, stalled_for: Duration, limit: Duration) -> HostPipelineError {
+    HostPipelineError::encode_stalled(format!(
+        "the packet copy has been inside one muxer call for {} ms, past the {} ms limit: FFmpeg is blocked, most likely writing an output that stopped answering",
+        stalled_for.as_millis(),
+        limit.as_millis(),
+    ))
+    .with_phase(phase, None)
 }
 
 pub(crate) struct CopyExport<'a> {
     pub plan: &'a CopyPlan,
     pub snapshot: &'a EngineProject,
     pub project: &'a Project,
-    pub assets: &'a HashMap<String, alpha2_host_core::remote::SourceLocation>,
+    pub assets: &'a HashMap<String, alpha2_host_media::remote::SourceLocation>,
     pub effective_range: TimeRange,
     pub container: alpha2_media::Container,
     pub audio_codec: NativeAudioCodec,
@@ -400,7 +397,7 @@ impl Host {
         &self,
         export: &CopyExport<'_>,
         progress: &mut dyn FnMut(crate::protocol::Progress) -> Result<(), HostError>,
-    ) -> Result<Value, String> {
+    ) -> Result<Value, HostPipelineError> {
         let plan = &export.plan.video;
         let total = plan.video_packets();
         let cancel = crate::termination::export_cancel();
@@ -494,7 +491,7 @@ impl Host {
                 self.failure.enter(ExportPhase::Encode, Some(copied));
                 if copied.is_multiple_of(30) {
                     progress(crate::protocol::Progress::frames(copied, total))
-                        .map_err(|error| error.message)?;
+                        .map_err(|error| HostPipelineError::coded(error.code, error.message))?;
                 }
                 Ok(())
             },

@@ -1,0 +1,18 @@
+[
+  {
+    "name": "person_square.tflite",
+    "lazy": true,
+    "when": {
+      "subject": ["person"],
+      "quality": ["auto", "balanced"]
+    }
+  },
+  {
+    "name": "person_landscape.tflite",
+    "lazy": true,
+    "when": {
+      "subject": ["person"],
+      "quality": ["auto", "fast"]
+    }
+  }
+]

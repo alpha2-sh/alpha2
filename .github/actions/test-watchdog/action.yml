@@ -1,5 +1,12 @@
 name: Test watchdog
 description: Builds the cargo test runner that stops a stuck test binary, and makes cargo run tests through it.
+inputs:
+  binary-path:
+    description: Prebuilt alpha2-test-watchdog binary to reuse instead of building
+    default: ""
+  profile:
+    description: Cargo profile when building locally (debug or release)
+    default: "debug"
 runs:
   using: composite
   steps:
@@ -11,11 +18,33 @@ runs:
         timeout 300 sudo apt-get -o Acquire::Retries=3 update &&
           timeout 300 sudo apt-get -o Acquire::Retries=3 install --yes gdb ||
           echo "::warning title=gdb not installed::The watchdog still stops a stuck test, without the stacks of its threads."
-    - name: Build the test watchdog
+    - name: Build or select the test watchdog
       shell: bash
+      env:
+        BINARY_PATH: ${{ inputs.binary-path }}
+        PROFILE: ${{ inputs.profile }}
       run: |
-        cargo build --locked -p alpha2-test-support --bin alpha2-test-watchdog
         triple="$(rustc -vV | sed -n 's/^host: //p')"
-        runner="$GITHUB_WORKSPACE/target/debug/alpha2-test-watchdog"
-        if [ "$RUNNER_OS" = Windows ]; then runner="$(cygpath -m "$runner.exe")"; fi
+        if [ -n "$BINARY_PATH" ] && [ -f "$BINARY_PATH" ]; then
+          chmod +x "$BINARY_PATH" 2>/dev/null || true
+        fi
+        if [ -n "$BINARY_PATH" ] && [ -x "$BINARY_PATH" ]; then
+          runner="$BINARY_PATH"
+        else
+          profile_flag=()
+          profile_dir=debug
+          if [ "$PROFILE" = release ]; then
+            profile_flag=(--release)
+            profile_dir=release
+          fi
+          cargo build --locked ${profile_flag[@]+"${profile_flag[@]}"} -p alpha2-test-support --bin alpha2-test-watchdog
+          runner="$GITHUB_WORKSPACE/target/$profile_dir/alpha2-test-watchdog"
+        fi
+        if [ "$RUNNER_OS" = Windows ]; then
+          case "$runner" in
+            *.exe) ;;
+            *) runner="$runner.exe" ;;
+          esac
+          runner="$(cygpath -m "$runner")"
+        fi
         echo "CARGO_TARGET_$(echo "$triple" | tr 'a-z-' 'A-Z_')_RUNNER=$runner" | tee -a "$GITHUB_ENV"

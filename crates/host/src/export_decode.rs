@@ -34,13 +34,13 @@ pub struct ExportDecodePlan {
     /// software encoder; zero otherwise.
     pub source_frame_pixels: u64,
     pub source_probe: Duration,
-    pub providers: Arc<alpha2_host_core::providers::ProviderMedia>,
+    pub providers: Arc<alpha2_host_pipeline::providers::ProviderMedia>,
 }
 
 impl ExportDecodePlan {
     pub(crate) fn new(
         split: ExportCodecSplit,
-        providers: Arc<alpha2_host_core::providers::ProviderMedia>,
+        providers: Arc<alpha2_host_pipeline::providers::ProviderMedia>,
     ) -> Self {
         providers.share_budget_between_sequences(split.sequence_peak);
         Self {
@@ -147,8 +147,8 @@ impl Host {
         &self,
         project: &Project,
         size: RenderSize,
-    ) -> Arc<alpha2_host_core::providers::ProviderMedia> {
-        let providers = Arc::new(alpha2_host_core::providers::ProviderMedia::new(
+    ) -> Arc<alpha2_host_pipeline::providers::ProviderMedia> {
+        let providers = Arc::new(alpha2_host_pipeline::providers::ProviderMedia::new(
             project,
             self.provider_files.clone(),
             (size.width, size.height),
@@ -163,7 +163,7 @@ impl Host {
     pub(crate) fn export_codec_split(
         &self,
         project: &Project,
-        assets: &HashMap<String, alpha2_host_core::remote::SourceLocation>,
+        assets: &HashMap<String, alpha2_host_media::remote::SourceLocation>,
         range: TimeRange,
         pipeline_enabled: bool,
         (software_video_encoder, encoder_fixed_threads): (bool, Option<usize>),
@@ -171,13 +171,13 @@ impl Host {
         // The synchronous comparison path decodes in software on the coordinator.
         let hardware_decode = pipeline_enabled && self.hardware_decode_ready();
         let decode_lookahead = configured_decode_lookahead(pipeline_enabled);
-        let alpha2_host_core::cursor::VisualDecodeReads {
+        let alpha2_host_pipeline::cursor::VisualDecodeReads {
             decoder_peak: workload_parallelism,
             frame_peak,
             provider_peak,
             sequence_peak,
             reads,
-        } = alpha2_host_core::cursor::visual_decode_reads(project, range);
+        } = alpha2_host_pipeline::cursor::visual_decode_reads(project, range);
         let probe_started = Instant::now();
         let admitted = *self
             .largest_video_frames

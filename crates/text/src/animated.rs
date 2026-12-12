@@ -10,8 +10,8 @@
 //! bilinearly in fixed point. Integer and `libm` arithmetic keep native and wasm output identical.
 
 use super::{
-    BoxExtent, Drawing, DrawingKey, Faces, HashMap, HostTexture, HostTexturePixels, Layout,
-    PixelBox, PixelLook, Premultiplication, RasterColorSpace, RequestLook, TextFill,
+    BoxExtent, Drawing, DrawingKey, Faces, GlyphLayer, HashMap, HostTexture, HostTexturePixels,
+    Layout, PixelBox, PixelLook, Premultiplication, RasterColorSpace, RequestLook, TextFill,
     TextRasterError, TextRasterRequest, TextRasterResult, TextRasterizer, TextStroke, TextTexture,
     decoration_extents, dilate, disc_extent, drawing_key, gradient, normalize_mapped, over, paint,
     point, raster_bytes_per_pixel, raster_pixels, stroke_radius, validate_request,
@@ -88,11 +88,22 @@ pub struct ColorMix {
     pub add: [f32; 4],
 }
 
+/// A change of the reach of a cluster's strokes together, `base * keep + add` pixels, each stroke
+/// scaled in proportion. Mixing toward a reach by `w` is `keep = 1 - w`, `add = w * reach`; mixes
+/// compose.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct StrokeWidthMix {
+    /// Factor on the base reach, in `[0, 1]`.
+    pub keep: f32,
+    /// Pixels added, at least 0.
+    pub add: f32,
+}
+
 /// Largest scale of a [`ClusterState`] on either axis.
 pub const MAX_CLUSTER_SCALE: f32 = 10.0;
 
 /// Most reveal edges a [`ClusterState`] takes.
-pub const MAX_REVEAL_EDGES: usize = 8;
+pub const MAX_REVEAL_EDGES: usize = 16;
 
 /// A straight edge that shows a cluster's unit (its group's box, outset by the text's strokes) up
 /// to it, as a linear wipe. In the unit's own frame, before its transform, the edge's centre lies
@@ -184,6 +195,8 @@ pub struct ClusterState {
     pub fill: Option<ColorMix>,
     /// Stroke color change; `None` keeps them.
     pub stroke: Option<ColorMix>,
+    /// Stroke reach change, at most the request's stroke limit; `None` keeps them.
+    pub stroke_width: Option<StrokeWidthMix>,
     /// Extra space after the cluster in pixels, like letter spacing.
     pub tracking: f32,
     /// How much its advance widens, in `[0, MAX_CLUSTER_SCALE]`: mapped about its group's pivot,
@@ -202,6 +215,7 @@ impl ClusterState {
         opacity: 1.0,
         fill: None,
         stroke: None,
+        stroke_width: None,
         tracking: 0.0,
         advance_scale: 1.0,
         reveals: [None; MAX_REVEAL_EDGES],
@@ -244,6 +258,9 @@ impl ClusterState {
             && self.reveals.iter().flatten().all(RevealEdge::is_valid)
             && mix(&self.fill)
             && mix(&self.stroke)
+            && self.stroke_width.is_none_or(|mix| {
+                (0.0..=1.0).contains(&mix.keep) && mix.add.is_finite() && mix.add >= 0.0
+            })
     }
 }
 
@@ -486,6 +503,14 @@ struct ClusterLook<'a> {
     color_owner: Vec<u32>,
     solid: Vec<Option<[u8; 4]>>,
     strokes: Vec<Vec<[u8; 4]>>,
+    casters: Vec<u8>,
+}
+
+impl ClusterLook<'_> {
+    fn caster_of(&self, owner: u32) -> Option<u8> {
+        let look = self.cluster_looks.get(owner as usize)?;
+        self.casters.get(usize::from(*look)).copied()
+    }
 }
 
 impl PixelLook for ClusterLook<'_> {
@@ -515,15 +540,28 @@ impl PixelLook for ClusterLook<'_> {
             .unwrap_or_else(|| self.looks[0].band(stroke, index))
     }
 
-    /// Opacity of the owning cluster: fill, else color glyph, else innermost band.
+    /// Opacity of the owning cluster (of those in `caster` when given): fill, else color
+    /// glyph, else innermost band.
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    fn fade(&self, index: usize) -> Option<u32> {
+    fn fade(&self, index: usize, caster: Option<u8>) -> Option<u32> {
         let owner = [self.fill_owner[index], self.color_owner[index]]
             .into_iter()
             .chain(self.band_owner.iter().map(|owners| owners[index]))
-            .find(|&owner| owner != u32::MAX)?;
+            .find(|&owner| {
+                owner != u32::MAX
+                    && caster.is_none_or(|caster| self.caster_of(owner) == Some(caster))
+            })?;
         let opacity = (self.states.get(owner as usize)?.opacity * 255.0).round() as u32;
         (opacity < 255).then_some(opacity)
+    }
+
+    fn caster(&self, layer: GlyphLayer, index: usize) -> u8 {
+        let owner = match layer {
+            GlyphLayer::Fill => self.fill_owner[index],
+            GlyphLayer::Color => self.color_owner[index],
+            GlyphLayer::Band(stroke) => self.band_owner[stroke][index],
+        };
+        self.caster_of(owner).unwrap_or(0)
     }
 
     fn color_alpha(&self, index: usize) -> u32 {
@@ -699,10 +737,21 @@ impl TextRasterizer {
         let mut drawings = HashMap::<DrawingKey, Drawing>::new();
         let (mut ink_ascent, mut ink_descent) = (layout.ascent, layout.descent);
         let pushed = Pushed::of(&layout, &shaping, request, states);
+        let sized_strokes = states
+            .iter()
+            .zip(&layout.clusters)
+            .map(|(state, cluster)| {
+                state.stroke_width.map(|mix| {
+                    sized_strokes(&shaping.looks[usize::from(cluster.look)].strokes, mix)
+                })
+            })
+            .collect::<Vec<_>>();
         let outset = shaping
             .looks
             .iter()
-            .filter_map(|look| stroke_radius(&look.strokes))
+            .map(|look| look.strokes.as_slice())
+            .chain(sized_strokes.iter().flatten().map(Vec::as_slice))
+            .filter_map(stroke_radius)
             .fold(0.0_f32, f32::max);
         let revealing = request
             .background
@@ -771,8 +820,11 @@ impl TextRasterizer {
             );
         }
         let run_boxes = std::mem::take(&mut decorations.boxes);
+        let fragments = std::mem::take(&mut decorations.fragments);
         let cluster_strokes = |cluster: usize| -> &[TextStroke] {
-            &shaping.looks[usize::from(layout.clusters[cluster].look)].strokes
+            sized_strokes[cluster]
+                .as_deref()
+                .unwrap_or(&shaping.looks[usize::from(layout.clusters[cluster].look)].strokes)
         };
         let decorations = decorations
             .decorations
@@ -811,13 +863,12 @@ impl TextRasterizer {
                 affine[5] - whole[1],
             ];
             let (bounds, color) = cluster_box(&drawings, glyphs, local);
+            let look_key = sized_strokes[cluster].as_ref().map_or_else(
+                || look_keys[usize::from(layout.clusters[cluster].look)],
+                |strokes| look_key(request, strokes),
+            );
             planned.push(Some(PlannedCluster {
-                key: cluster_key(
-                    look_keys[usize::from(layout.clusters[cluster].look)],
-                    &faces,
-                    glyphs,
-                    local,
-                ),
+                key: cluster_key(look_key, &faces, glyphs, local),
                 whole: [whole[0] as i64, whole[1] as i64],
                 local,
                 bounds,
@@ -829,7 +880,9 @@ impl TextRasterizer {
         let outline = shaping
             .looks
             .iter()
-            .filter_map(|look| stroke_radius(&look.strokes).map(disc_extent))
+            .map(|look| look.strokes.as_slice())
+            .chain(sized_strokes.iter().flatten().map(Vec::as_slice))
+            .filter_map(|strokes| stroke_radius(strokes).map(disc_extent))
             .max()
             .unwrap_or(0);
         let band_count = shaping
@@ -865,6 +918,25 @@ impl TextRasterizer {
                 .filter(|&index| layout.lines[index].width > 0.0)
                 .map(line_box)
                 .collect(),
+        };
+        let pieces = match request.background.as_ref() {
+            Some(background) if background.follow == super::BoxFollow::Units => {
+                let units = pushed
+                    .units
+                    .iter()
+                    .map(|unit| outset_box(*unit, outset))
+                    .collect::<Vec<_>>();
+                box_pieces(
+                    background,
+                    &layout,
+                    &line_boxes,
+                    states,
+                    &affines,
+                    &drawn_extents,
+                    &units,
+                )
+            }
+            _ => Vec::new(),
         };
         let highlight = request
             .highlight
@@ -909,6 +981,13 @@ impl TextRasterizer {
                     .iter()
                     .map(|&[left, right, top, bottom]| [left, top, right, bottom]),
             )
+            .chain(
+                super::run_layers(&shaping.looks, &fragments, [0, 0])
+                    .iter()
+                    .flat_map(|(_, shapes, _)| shapes)
+                    .map(|shape| [shape.left, shape.top, shape.right, shape.bottom]),
+            )
+            .chain(pieces.iter().map(|piece| piece.reach))
         {
             boxes_x = boxes_x
                 .max((-left).ceil() as i64)
@@ -1129,15 +1208,17 @@ impl TextRasterizer {
             color_owner,
             solid,
             strokes,
+            casters: shaping.looks.iter().map(|look| look.caster).collect(),
         };
-        let (rgba8, background) = super::compose(
+        let run_layers = super::run_layers(&shaping.looks, &fragments, margins);
+        let (rgba8, background, casters) = super::compose(
             request,
             &coverage,
             colors.as_deref(),
             width,
             margins,
             &line_boxes,
-            &run_boxes,
+            (&run_boxes, &run_layers, &pieces),
             &highlight,
             &bands,
             &look,
@@ -1163,6 +1244,8 @@ impl TextRasterizer {
             },
             pixels: HostTexturePixels { texture, rgba8 },
             background,
+            casters,
+            bleed: super::bleed_boxes(request, margins, &line_boxes),
         })
     }
 }
@@ -1259,7 +1342,144 @@ fn revealed_boxes(
     boxes
 }
 
+pub(crate) struct BoxPiece {
+    line: usize,
+    strip: [f32; 2],
+    inverse: Affine,
+    opacity: f32,
+    keep: Keep,
+    pub(crate) reach: [f32; 4],
+}
+
+impl BoxPiece {
+    pub(crate) fn sample(
+        &self,
+        [x, y]: [f32; 2],
+        margin: [f32; 2],
+    ) -> Option<(usize, [f32; 2], f32)> {
+        let drawn = [x + 0.5 - margin[0], y + 0.5 - margin[1]];
+        let [local_x, local_y] = apply(self.inverse, drawn);
+        let strip =
+            (self.strip[1].min(local_x + 0.5) - self.strip[0].max(local_x - 0.5)).clamp(0.0, 1.0);
+        let weight = strip * self.opacity * self.keep.share(drawn);
+        (weight > 0.0).then_some((
+            self.line,
+            [local_x - 0.5 + margin[0], local_y - 0.5 + margin[1]],
+            weight,
+        ))
+    }
+}
+
+fn same_motion(
+    states: &[ClusterState],
+    affines: &[Affine],
+    units: &[[f32; 4]],
+    a: usize,
+    b: usize,
+) -> bool {
+    let (first, second) = (&states[a], &states[b]);
+    affines[a].map(f32::to_bits) == affines[b].map(f32::to_bits)
+        && first.opacity.to_bits() == second.opacity.to_bits()
+        && first.reveals() == second.reveals()
+        && (!first.reveals()
+            || (first.reveals == second.reveals
+                && units[a].map(f32::to_bits) == units[b].map(f32::to_bits)))
+}
+
+fn box_pieces(
+    background: &super::TextBackground,
+    layout: &Layout,
+    boxes: &[(f32, f32, f32, f32)],
+    states: &[ClusterState],
+    affines: &[Affine],
+    drawn: &[Option<(f32, f32)>],
+    units: &[[f32; 4]],
+) -> Vec<BoxPiece> {
+    let piece = |line: usize, strip: [f32; 2], owner: usize| -> Option<BoxPiece> {
+        let keep = Keep::of(&states[owner], affines[owner], units[owner]);
+        if matches!(keep, Keep::Nothing) || states[owner].opacity <= 0.0 {
+            return None;
+        }
+        let inverse = invert(affines[owner])?;
+        let &(left, width, top, height) = boxes.get(line)?;
+        let shape =
+            super::boxes::LineBox::padded(background, [left, left + width, top, top + height]);
+        let (from, to) = (strip[0].max(shape.left), strip[1].min(shape.right));
+        let corners = [
+            [from, shape.top],
+            [to, shape.top],
+            [to, shape.bottom],
+            [from, shape.bottom],
+        ]
+        .map(|corner| apply(affines[owner], corner));
+        let reach =
+            corners
+                .iter()
+                .fold([f32::MAX, f32::MAX, f32::MIN, f32::MIN], |held, [x, y]| {
+                    [
+                        held[0].min(*x),
+                        held[1].min(*y),
+                        held[2].max(*x),
+                        held[3].max(*y),
+                    ]
+                });
+        Some(BoxPiece {
+            line,
+            strip,
+            inverse,
+            opacity: states[owner].opacity,
+            keep,
+            reach,
+        })
+    };
+    let mut pieces = Vec::new();
+    let mut still = true;
+    let mut add = |piece: Option<BoxPiece>, owner: usize| {
+        still &= affines[owner] == IDENTITY_AFFINE
+            && states[owner].opacity >= 1.0
+            && !states[owner].reveals();
+        pieces.extend(piece);
+    };
+    if background.extent == BoxExtent::Block {
+        if let Some(owner) = (0..drawn.len()).find(|&cluster| drawn[cluster].is_some()) {
+            add(piece(0, [f32::NEG_INFINITY, f32::INFINITY], owner), owner);
+        }
+    } else {
+        let lines = (0..layout.lines.len()).filter(|&index| layout.lines[index].width > 0.0);
+        for (line, index) in lines.enumerate() {
+            let mut clusters = layout.lines[index]
+                .glyphs
+                .iter()
+                .map(|glyph| glyph.cluster)
+                .filter_map(|cluster| Some((drawn[cluster]?.0, cluster)))
+                .collect::<Vec<_>>();
+            clusters.sort_by(|a, b| a.0.total_cmp(&b.0));
+            clusters.dedup_by_key(|(_, cluster)| *cluster);
+            let mut start = 0;
+            while start < clusters.len() {
+                let owner = clusters[start].1;
+                let end = (start..clusters.len())
+                    .find(|&at| !same_motion(states, affines, units, owner, clusters[at].1))
+                    .unwrap_or(clusters.len());
+                let from = if start == 0 {
+                    f32::NEG_INFINITY
+                } else {
+                    clusters[start].0
+                };
+                let to = clusters.get(end).map_or(f32::INFINITY, |next| next.0);
+                add(piece(line, [from, to], owner), owner);
+                start = end;
+            }
+        }
+    }
+    if still { Vec::new() } else { pieces }
+}
+
 /// How much of a cluster's tiles its reveal edges keep.
+#[expect(
+    clippy::large_enum_variant,
+    reason = "one short-lived value per drawn cluster"
+)]
 enum Keep {
     /// All of them: no edge cuts its unit.
     Whole,
@@ -1294,6 +1514,24 @@ impl Keep {
             inverse,
             unit,
             edges: state.reveals,
+        }
+    }
+
+    fn share(&self, point: [f32; 2]) -> f32 {
+        match self {
+            Self::Whole => 1.0,
+            Self::Nothing => 0.0,
+            Self::Part {
+                inverse,
+                unit,
+                edges,
+            } => {
+                let point = apply(*inverse, point);
+                edges
+                    .iter()
+                    .flatten()
+                    .fold(1.0_f32, |share, edge| share * edge.keep(*unit, point))
+            }
         }
     }
 
@@ -1823,6 +2061,23 @@ impl TileCache {
     }
 }
 
+fn sized_strokes(strokes: &[TextStroke], mix: StrokeWidthMix) -> Vec<TextStroke> {
+    let Some(base) = stroke_radius(strokes) else {
+        return Vec::new();
+    };
+    let reach = (base * mix.keep + mix.add).min(super::MAX_STROKE_EXTENT);
+    if reach <= 0.0 {
+        return Vec::new();
+    }
+    strokes
+        .iter()
+        .map(|stroke| TextStroke {
+            color: stroke.color,
+            width: (stroke.width * reach / base).max(f32::MIN_POSITIVE),
+        })
+        .collect()
+}
+
 /// FNV-1a over the request fields that affect cluster drawing besides glyphs and maps.
 fn look_key(request: &TextRasterRequest, strokes: &[TextStroke]) -> u64 {
     let mut hash = Fnv::default();
@@ -1843,6 +2098,9 @@ fn cluster_key(look: u64, faces: &Faces<'_>, glyphs: &[Placed], affine: Affine) 
         hash.feed(&font.to_le_bytes());
         hash.feed(&weight.to_le_bytes());
         hash.feed(&[u8::from(italic), u8::from(glyph.key.shear)]);
+        if glyph.key.bold {
+            hash.feed(&[0xb0]);
+        }
         hash.feed(&glyph.key.size.to_le_bytes());
         hash.feed(&glyph.key.foreground);
         hash.feed(&glyph.key.glyph.to_le_bytes());

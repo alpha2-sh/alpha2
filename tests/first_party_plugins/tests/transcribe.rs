@@ -8,7 +8,7 @@ use alpha2_engine::extract::{
     WASM_TARGET, drive,
 };
 use alpha2_first_party_plugins::{MANIFEST_SHA256, Packed, isolated, native_allowed, packed};
-use alpha2_host_core::plugins::{
+use alpha2_host_plugins::{
     LoadRequest, Policy, ResourceRoot, TARGET, codes, load, parse_manifest, sha256_hex,
 };
 use alpha2_media::CancelToken;
@@ -264,10 +264,7 @@ fn the_packed_manifest_offers_native_artifacts_only_which_need_native_code_allow
     assert_eq!(refused.code, codes::NATIVE_REFUSED, "{refused}");
     let about = manifest.about.as_ref().expect("about");
     assert_eq!(about.name, "Transcribe");
-    assert_eq!(
-        manifest.descriptor.outputs[0].label.as_deref(),
-        Some("Words")
-    );
+    assert_eq!(manifest.descriptor.outputs[0].label(), Some("Words"));
 }
 
 #[test]

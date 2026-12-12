@@ -161,7 +161,7 @@ pub enum Generator {
 ///
 /// Gradients interpolate premultiplied stops in linear light, so a gradient between two colors
 /// passes through their physical mix and a stop fading to transparent does not darken its
-/// neighbour. A bare color is read as a solid paint; paints are written back tagged.
+/// neighbor. A bare color is read as a solid paint; paints are written back tagged.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[cfg_attr(
@@ -198,7 +198,7 @@ pub enum Paint {
     RadialGradient {
         /// Where offset 0 lies.
         center: Vec2,
-        /// The distance of offset 1 from the centre, as a fraction of the picture's shorter side.
+        /// The distance of offset 1 from the center, as a fraction of the picture's shorter side.
         /// Positive.
         radius: f32,
         /// Two to [`MAX_GRADIENT_STOPS`] stops.
@@ -270,6 +270,47 @@ pub enum Spread {
 }
 
 impl Generator {
+    /// The names of the generator node inputs a layout's image boxes show.
+    #[must_use]
+    pub fn image_inputs(&self) -> std::collections::BTreeSet<&str> {
+        let mut names = std::collections::BTreeSet::new();
+        if let Self::Layout { root } = self {
+            root.for_each_image(|_, image| {
+                names.insert(image.input.as_str());
+            });
+        }
+        names
+    }
+
+    pub(crate) fn check_image_inputs(
+        &self,
+        inputs: Option<&std::collections::BTreeMap<String, Option<crate::NodeId>>>,
+    ) -> Result<(), GeneratorIssue> {
+        let Self::Layout { root } = self else {
+            return Ok(());
+        };
+        let mut found = None;
+        root.for_each_image(|at, image| {
+            if found.is_some() {
+                return;
+            }
+            found = match inputs {
+                None => Some(crate::LayoutIssue::new(
+                    format!("{at}.image"),
+                    crate::LayoutProblem::ImageWithoutInputs,
+                )),
+                Some(inputs) if !inputs.contains_key(&image.input) => {
+                    Some(crate::LayoutIssue::new(
+                        format!("{at}.image.input"),
+                        crate::LayoutProblem::UnknownImageInput,
+                    ))
+                }
+                Some(_) => None,
+            };
+        });
+        found.map_or(Ok(()), |issue| Err(GeneratorIssue::Layout(issue)))
+    }
+
     /// Whether every field is in range, as a project needs it to be.
     #[must_use]
     pub fn is_valid(&self) -> bool {

@@ -6,13 +6,14 @@ use std::sync::Arc;
 
 use alpha2_container::{MatroskaFlavor, MatroskaWriter, Mp4Flavor, Mp4Writer, WavWriter};
 use alpha2_engine::{AudioTap, EngineProject, MAX_AUDIO_TAPS, TapPoint};
-use alpha2_host_core::audio_file::{AudioFileEncoding, AudioFileSink};
-use alpha2_host_core::audio_windows::AudioWindowError;
-use alpha2_host_core::encode::AudioEncodeConfig;
-use alpha2_host_core::partial::{
+use alpha2_host_media::audio_file::{AudioFileEncoding, AudioFileSink};
+use alpha2_host_media::encode::AudioEncodeConfig;
+use alpha2_host_media::partial::{
     ExistingOutput, OutputTarget, PartialOutput, SeekNeed, output_key,
 };
-use alpha2_host_core::{LoudnessOutcome, LoudnessTarget, OfflineAudioError, ProjectAudioRequest};
+use alpha2_host_media::{LoudnessOutcome, LoudnessTarget};
+use alpha2_host_pipeline::audio_windows::AudioWindowError;
+use alpha2_host_pipeline::{ProjectAudioError, ProjectAudioRequest};
 use alpha2_media::{
     AudioBlock, AudioBlockSink, CancelToken, Container, ContainerError, EncodeError,
     ExportAudioCodec, ExportFormatRequest, SpeakerLayout,
@@ -341,32 +342,38 @@ pub(crate) fn mix(
     snapshot: &EngineProject,
     request: &ProjectAudioRequest<'_>,
     loudness: Option<LoudnessTarget>,
-    sources: &mut dyn alpha2_host_core::ProjectAudioSources,
+    sources: &mut dyn alpha2_host_pipeline::ProjectAudioSources,
     sinks: (&mut dyn AudioBlockSink, &mut [&mut dyn AudioBlockSink]),
     cancel: &CancelToken,
-) -> Result<Option<LoudnessOutcome>, OfflineAudioError> {
+) -> Result<Option<LoudnessOutcome>, ProjectAudioError> {
     match loudness {
-        Some(target) => alpha2_host_core::render_project_audio_normalized(
+        Some(target) => alpha2_host_pipeline::render_project_audio_normalized(
             snapshot, request, target, sources, sinks, cancel,
         )
         .map(Some),
-        None => alpha2_host_core::render_project_audio_with_taps(
+        None => alpha2_host_pipeline::render_project_audio_with_taps(
             snapshot, request, sources, sinks.0, sinks.1, cancel,
         )
         .map(|()| None),
     }
 }
 
-pub(crate) fn mix_error(error: OfflineAudioError) -> Alpha2Error {
+pub(crate) fn mix_error(error: ProjectAudioError) -> Alpha2Error {
     match error {
-        OfflineAudioError::Sink(error) => error.into(),
-        OfflineAudioError::Sources(AudioWindowError::MissingInput(why)) => {
-            failed("MISSING_INPUT", why)
-        }
-        OfflineAudioError::Sources(AudioWindowError::ResourceLimit(why)) => {
-            failed("RESOURCE_LIMIT", why)
-        }
-        error => failed("AUDIO_RENDER_FAILED", error.to_string()),
+        ProjectAudioError::InvalidInput => Alpha2Error::invalid(error.to_string()),
+        ProjectAudioError::Sink(error) => error.into(),
+        ProjectAudioError::Engine(error) => failed(error.code().as_str(), error.to_string()),
+        ProjectAudioError::MissingSources(_) => failed("MISSING_INPUT", error.to_string()),
+        ProjectAudioError::Sources(error) => match error.downcast::<AudioWindowError>() {
+            Ok(window) => match *window {
+                AudioWindowError::MissingInput(why) => failed("MISSING_INPUT", why),
+                AudioWindowError::ResourceLimit(why) => failed("RESOURCE_LIMIT", why),
+                AudioWindowError::Decode(decode) => decode.into(),
+                AudioWindowError::Broken(why) => failed("INTERNAL", why),
+            },
+            Err(error) => failed("ALPHA2_ERROR", error.to_string()),
+        },
+        other => failed("ALPHA2_ERROR", other.to_string()),
     }
 }
 
@@ -423,7 +430,7 @@ pub(crate) fn export_without_video(
     let effective = alpha2_engine::export_effective_range(range, rate)
         .map_err(|error| Alpha2Error::invalid(error.to_string()))?;
     let window = alpha2_engine::export_audio_window(effective, settings.sample_rate)
-        .map_err(|error| failed("RENDER_FAILED", error.to_string()))?;
+        .map_err(|error| failed(error.code().as_str(), error.to_string()))?;
     let assets = request
         .assets
         .iter()

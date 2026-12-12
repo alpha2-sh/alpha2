@@ -2,32 +2,50 @@
 // this session supplies silence for it.
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 
 import { probeVideo } from "../dist/browser/runtime/assets.js";
-import { wasmSkip } from "./support/wasm.mjs";
+import { wasmDirectory, wasmSkip } from "./support/wasm.mjs";
 
 const skip = wasmSkip(import.meta.url);
+if (!skip) {
+  const wasm = await import(
+    pathToFileURL(join(wasmDirectory, "alpha2_wasm.js")).href
+  );
+  wasm.initSync({
+    module: readFileSync(join(wasmDirectory, "alpha2_wasm_bg.wasm")),
+  });
+}
 const { AudioWindowSupplier } = skip
   ? {}
   : await import("../dist/browser/runtime/audio.js");
 
 const corpus = new URL("../../../../tests/corpus/", import.meta.url);
 
-test("a video's audio stream is recorded whether or not this browser decodes it", async () => {
-  assert.equal(typeof AudioDecoder, "undefined", "Node has no AudioDecoder");
-  const file = new File(
-    [await readFile(new URL("h264-bt709-copy.mp4", corpus))],
-    "clip.mp4",
-  );
-  const probe = await probeVideo(file);
-  assert.equal(probe.hasAudio, true, "the file has an AAC stream");
-  assert.equal(probe.audioDecodable, false, "this realm cannot decode it");
-  const silent = await probeVideo(
-    new File([await readFile(new URL("video-only.mp4", corpus))], "silent.mp4"),
-  );
-  assert.equal(silent.hasAudio, false);
-});
+test(
+  "a video's audio stream is recorded whether or not this browser decodes it",
+  { skip },
+  async () => {
+    assert.equal(typeof AudioDecoder, "undefined", "Node has no AudioDecoder");
+    const file = new File(
+      [await readFile(new URL("h264-bt709-copy.mp4", corpus))],
+      "clip.mp4",
+    );
+    const probe = await probeVideo(file);
+    assert.equal(probe.hasAudio, true, "the file has an AAC stream");
+    assert.equal(probe.audioDecodable, false, "this realm cannot decode it");
+    const silent = await probeVideo(
+      new File(
+        [await readFile(new URL("video-only.mp4", corpus))],
+        "silent.mp4",
+      ),
+    );
+    assert.equal(silent.hasAudio, false);
+  },
+);
 
 test(
   "a source this browser cannot decode is supplied as silence, not left missing",

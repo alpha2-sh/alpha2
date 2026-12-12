@@ -105,7 +105,7 @@ fn a_fingerprint_that_differs_is_a_mismatch_with_its_fields() {
         Some("preview"),
     ));
     assert_eq!(mismatched_fields(&rehashed), json!(["content"]));
-    let hash = alpha2_host_core::probe::sha256(&path, &CancelToken::default()).expect("hash");
+    let hash = alpha2_host_media::probe::sha256(&path, &CancelToken::default()).expect("hash");
     assert_eq!(
         rehashed["catalog"]["assets"][0]["original"]["fingerprint"]["content_sha256"],
         hash.as_str(),

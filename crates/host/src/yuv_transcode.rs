@@ -1,16 +1,6 @@
-//! The YUV transcode: decoded pictures handed to the encoder unchanged.
-//!
-//! When a copy is impossible but every output frame is one source picture shown as it is, the
-//! render graph's YUV-to-RGB-to-YUV round trip changes only the rounding. On the GPU-resident path
-//! each decoded picture is copied plane for plane into the encoder's NV12 input instead.
-//!
-//! The project side is a copy's ([`alpha2_engine::passthrough_plan`]). The file side
-//! ([`alpha2_native::check_yuv_transcode`]) allows any container, codec and frame grid, but keeps
-//! everything the render would have changed: size, orientation, pixel shape, color, 8-bit 4:2:0
-//! and chroma siting. Each picture is checked again as it arrives, since a stream may change
-//! mid-way; a picture that no longer qualifies is rendered instead.
+//! Direct YUV plane-to-encoder transcode path bypassing RGB rendering when eligible.
 
-use alpha2_host_core::remote::SourceLocation;
+use alpha2_host_media::remote::SourceLocation;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 

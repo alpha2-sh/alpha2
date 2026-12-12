@@ -4133,5 +4133,1916 @@
         ]
       }
     }
+  },
+  {
+    "name": "processor-audio",
+    "valid": true,
+    "manifest": {
+      "id": "com.example.denoise",
+      "version": "1.0.0",
+      "abi": "alpha2-plugin/1",
+      "kind": "processor",
+      "artifacts": [
+        {
+          "target": "wasm32",
+          "type": "wasm",
+          "url": "plugin.wasm",
+          "sha256": "000000000000000000000000000000000000000000000000000000000000000a",
+          "bytes": 4
+        }
+      ],
+      "descriptor": {
+        "id": "com.example.denoise",
+        "version": 1,
+        "input": {
+          "media": "audio",
+          "from": [
+            "source",
+            "timeline"
+          ],
+          "format": "f32",
+          "sample_rate": 48000,
+          "channels": "source",
+          "block_frames": 480
+        },
+        "params_schema": {
+          "type": "object",
+          "properties": {
+            "quality": {
+              "type": "string",
+              "enum": [
+                "high",
+                "fast"
+              ],
+              "default": "high"
+            }
+          }
+        },
+        "outputs": [
+          {
+            "name": "audio",
+            "kind": "audio",
+            "format": "f32",
+            "sample_rate": 48000,
+            "channels": "source",
+            "label": "Denoised audio",
+            "description": "Cleaned 48 kHz audio."
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "processor-video-matte",
+    "valid": true,
+    "manifest": {
+      "id": "com.example.matte",
+      "version": "1.0.0",
+      "abi": "alpha2-plugin/1",
+      "kind": "processor",
+      "artifacts": [
+        {
+          "target": "wasm32",
+          "type": "wasm",
+          "url": "plugin.wasm",
+          "sha256": "000000000000000000000000000000000000000000000000000000000000000a",
+          "bytes": 4
+        }
+      ],
+      "descriptor": {
+        "id": "com.example.matte",
+        "version": 1,
+        "input": {
+          "media": "video",
+          "from": [
+            "source",
+            "timeline"
+          ],
+          "format": "rgba8",
+          "max_size": 512
+        },
+        "params_schema": {
+          "type": "object",
+          "properties": {
+            "subject": {
+              "type": "string",
+              "enum": [
+                "person"
+              ],
+              "default": "person"
+            }
+          }
+        },
+        "outputs": [
+          {
+            "name": "matte",
+            "kind": "video_matte",
+            "format": "luma8",
+            "max_size": 512,
+            "label": "Foreground matte",
+            "description": "Soft grayscale matte."
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "extractor-lazy-when",
+    "valid": true,
+    "manifest": {
+      "id": "com.example.object",
+      "version": "1.0.0",
+      "abi": "alpha2-plugin/1",
+      "kind": "extractor",
+      "artifacts": [
+        {
+          "target": "wasm32",
+          "type": "wasm",
+          "url": "plugin.wasm",
+          "sha256": "000000000000000000000000000000000000000000000000000000000000000a",
+          "bytes": 4
+        }
+      ],
+      "resources": [
+        {
+          "name": "tracker.onnx",
+          "url": "resources/tracker.onnx",
+          "sha256": "000000000000000000000000000000000000000000000000000000000000000a",
+          "bytes": 100,
+          "lazy": true,
+          "when": {
+            "mode": [
+              "track"
+            ]
+          }
+        },
+        {
+          "name": "detector.onnx",
+          "url": "resources/detector.onnx",
+          "sha256": "000000000000000000000000000000000000000000000000000000000000000a",
+          "bytes": 200,
+          "lazy": true,
+          "when": {
+            "mode": [
+              "detect"
+            ]
+          }
+        }
+      ],
+      "descriptor": {
+        "id": "com.example.object",
+        "version": 1,
+        "input": {
+          "media": "video",
+          "from": [
+            "source",
+            "timeline"
+          ],
+          "format": "rgba8",
+          "max_size": 960
+        },
+        "params_schema": {
+          "type": "object",
+          "properties": {
+            "mode": {
+              "type": "string",
+              "enum": [
+                "detect",
+                "track"
+              ],
+              "default": "detect"
+            }
+          }
+        },
+        "outputs": [
+          {
+            "name": "objects",
+            "kind": "points",
+            "channels": [
+              "obj0.center"
+            ],
+            "interpolation": "linear"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "processor-lazy-when-scalars",
+    "valid": true,
+    "manifest": {
+      "id": "com.example.denoise",
+      "version": "1.0.0",
+      "abi": "alpha2-plugin/1",
+      "kind": "processor",
+      "artifacts": [
+        {
+          "target": "wasm32",
+          "type": "wasm",
+          "url": "plugin.wasm",
+          "sha256": "000000000000000000000000000000000000000000000000000000000000000a",
+          "bytes": 4
+        }
+      ],
+      "descriptor": {
+        "id": "com.example.denoise",
+        "version": 1,
+        "input": {
+          "media": "audio",
+          "from": [
+            "source",
+            "timeline"
+          ],
+          "format": "f32",
+          "sample_rate": 48000,
+          "channels": "source",
+          "block_frames": 480
+        },
+        "params_schema": {
+          "type": "object",
+          "properties": {
+            "quality": {
+              "type": "string",
+              "default": "high"
+            },
+            "passes": {
+              "type": "integer",
+              "default": 2
+            },
+            "gain": {
+              "type": "number",
+              "default": 0.5
+            },
+            "fast_path": {
+              "type": "boolean",
+              "default": false
+            }
+          }
+        },
+        "outputs": [
+          {
+            "name": "audio",
+            "kind": "audio",
+            "format": "f32",
+            "sample_rate": 48000,
+            "channels": "source",
+            "label": "Denoised audio",
+            "description": "Cleaned 48 kHz audio."
+          }
+        ]
+      },
+      "resources": [
+        {
+          "name": "shared.bin",
+          "url": "resources/shared.bin",
+          "sha256": "000000000000000000000000000000000000000000000000000000000000000a",
+          "bytes": 8
+        },
+        {
+          "name": "always-lazy.bin",
+          "url": "resources/always-lazy.bin",
+          "sha256": "000000000000000000000000000000000000000000000000000000000000000a",
+          "bytes": 16,
+          "lazy": true
+        },
+        {
+          "name": "conditional.onnx",
+          "url": "resources/conditional.onnx",
+          "sha256": "000000000000000000000000000000000000000000000000000000000000000a",
+          "bytes": 32,
+          "lazy": true,
+          "when": {
+            "fast_path": [
+              false
+            ],
+            "gain": [
+              0.5
+            ],
+            "passes": [
+              1,
+              2
+            ],
+            "quality": [
+              "high"
+            ]
+          }
+        },
+        {
+          "name": "custom",
+          "supplied": {
+            "shape": "file",
+            "required": false
+          }
+        }
+      ]
+    }
+  },
+  {
+    "name": "extractor-with-audio-output",
+    "valid": false,
+    "rejected_by_schema": false,
+    "error": "invalid",
+    "manifest": {
+      "id": "com.example.denoise",
+      "version": "1.0.0",
+      "abi": "alpha2-plugin/1",
+      "kind": "extractor",
+      "artifacts": [
+        {
+          "target": "wasm32",
+          "type": "wasm",
+          "url": "plugin.wasm",
+          "sha256": "000000000000000000000000000000000000000000000000000000000000000a",
+          "bytes": 4
+        }
+      ],
+      "descriptor": {
+        "id": "com.example.denoise",
+        "version": 1,
+        "input": {
+          "media": "audio",
+          "from": [
+            "source",
+            "timeline"
+          ],
+          "format": "f32",
+          "sample_rate": 48000,
+          "channels": "source",
+          "block_frames": 480
+        },
+        "params_schema": {
+          "type": "object",
+          "properties": {
+            "quality": {
+              "type": "string",
+              "enum": [
+                "high",
+                "fast"
+              ],
+              "default": "high"
+            }
+          }
+        },
+        "outputs": [
+          {
+            "name": "audio",
+            "kind": "audio",
+            "format": "f32",
+            "sample_rate": 48000,
+            "channels": "source",
+            "label": "Denoised audio",
+            "description": "Cleaned 48 kHz audio."
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "extractor-with-video-matte-output",
+    "valid": false,
+    "rejected_by_schema": false,
+    "error": "invalid",
+    "manifest": {
+      "id": "com.example.matte",
+      "version": "1.0.0",
+      "abi": "alpha2-plugin/1",
+      "kind": "extractor",
+      "artifacts": [
+        {
+          "target": "wasm32",
+          "type": "wasm",
+          "url": "plugin.wasm",
+          "sha256": "000000000000000000000000000000000000000000000000000000000000000a",
+          "bytes": 4
+        }
+      ],
+      "descriptor": {
+        "id": "com.example.matte",
+        "version": 1,
+        "input": {
+          "media": "video",
+          "from": [
+            "source",
+            "timeline"
+          ],
+          "format": "rgba8",
+          "max_size": 512
+        },
+        "params_schema": {
+          "type": "object",
+          "properties": {
+            "subject": {
+              "type": "string",
+              "enum": [
+                "person"
+              ],
+              "default": "person"
+            }
+          }
+        },
+        "outputs": [
+          {
+            "name": "matte",
+            "kind": "video_matte",
+            "format": "luma8",
+            "max_size": 512,
+            "label": "Foreground matte",
+            "description": "Soft grayscale matte."
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "processor-with-data-output",
+    "valid": false,
+    "rejected_by_schema": false,
+    "error": "invalid",
+    "manifest": {
+      "id": "com.example.object",
+      "version": "1.0.0",
+      "abi": "alpha2-plugin/1",
+      "kind": "processor",
+      "artifacts": [
+        {
+          "target": "wasm32",
+          "type": "wasm",
+          "url": "plugin.wasm",
+          "sha256": "000000000000000000000000000000000000000000000000000000000000000a",
+          "bytes": 4
+        }
+      ],
+      "resources": [
+        {
+          "name": "tracker.onnx",
+          "url": "resources/tracker.onnx",
+          "sha256": "000000000000000000000000000000000000000000000000000000000000000a",
+          "bytes": 100,
+          "lazy": true,
+          "when": {
+            "mode": [
+              "track"
+            ]
+          }
+        },
+        {
+          "name": "detector.onnx",
+          "url": "resources/detector.onnx",
+          "sha256": "000000000000000000000000000000000000000000000000000000000000000a",
+          "bytes": 200,
+          "lazy": true,
+          "when": {
+            "mode": [
+              "detect"
+            ]
+          }
+        }
+      ],
+      "descriptor": {
+        "id": "com.example.object",
+        "version": 1,
+        "input": {
+          "media": "video",
+          "from": [
+            "source",
+            "timeline"
+          ],
+          "format": "rgba8",
+          "max_size": 960
+        },
+        "params_schema": {
+          "type": "object",
+          "properties": {
+            "mode": {
+              "type": "string",
+              "enum": [
+                "detect",
+                "track"
+              ],
+              "default": "detect"
+            }
+          }
+        },
+        "outputs": [
+          {
+            "name": "objects",
+            "kind": "points",
+            "channels": [
+              "obj0.center"
+            ],
+            "interpolation": "linear"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "audio-output-bad-format",
+    "valid": false,
+    "rejected_by_schema": true,
+    "error": "invalid",
+    "manifest": {
+      "id": "com.example.denoise",
+      "version": "1.0.0",
+      "abi": "alpha2-plugin/1",
+      "kind": "processor",
+      "artifacts": [
+        {
+          "target": "wasm32",
+          "type": "wasm",
+          "url": "plugin.wasm",
+          "sha256": "000000000000000000000000000000000000000000000000000000000000000a",
+          "bytes": 4
+        }
+      ],
+      "descriptor": {
+        "id": "com.example.denoise",
+        "version": 1,
+        "input": {
+          "media": "audio",
+          "from": [
+            "source",
+            "timeline"
+          ],
+          "format": "f32",
+          "sample_rate": 48000,
+          "channels": "source",
+          "block_frames": 480
+        },
+        "params_schema": {
+          "type": "object",
+          "properties": {
+            "quality": {
+              "type": "string",
+              "enum": [
+                "high",
+                "fast"
+              ],
+              "default": "high"
+            }
+          }
+        },
+        "outputs": [
+          {
+            "name": "audio",
+            "kind": "audio",
+            "format": "i16",
+            "sample_rate": 48000,
+            "channels": "source",
+            "label": "Denoised audio",
+            "description": "Cleaned 48 kHz audio."
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "audio-output-missing-channels",
+    "valid": false,
+    "rejected_by_schema": true,
+    "error": "invalid",
+    "manifest": {
+      "id": "com.example.denoise",
+      "version": "1.0.0",
+      "abi": "alpha2-plugin/1",
+      "kind": "processor",
+      "artifacts": [
+        {
+          "target": "wasm32",
+          "type": "wasm",
+          "url": "plugin.wasm",
+          "sha256": "000000000000000000000000000000000000000000000000000000000000000a",
+          "bytes": 4
+        }
+      ],
+      "descriptor": {
+        "id": "com.example.denoise",
+        "version": 1,
+        "input": {
+          "media": "audio",
+          "from": [
+            "source",
+            "timeline"
+          ],
+          "format": "f32",
+          "sample_rate": 48000,
+          "channels": "source",
+          "block_frames": 480
+        },
+        "params_schema": {
+          "type": "object",
+          "properties": {
+            "quality": {
+              "type": "string",
+              "enum": [
+                "high",
+                "fast"
+              ],
+              "default": "high"
+            }
+          }
+        },
+        "outputs": [
+          {
+            "name": "audio",
+            "kind": "audio",
+            "format": "f32",
+            "sample_rate": 48000,
+            "label": "Denoised audio",
+            "description": "Cleaned 48 kHz audio."
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "audio-output-bad-sample-rate",
+    "valid": false,
+    "rejected_by_schema": false,
+    "error": "invalid",
+    "manifest": {
+      "id": "com.example.denoise",
+      "version": "1.0.0",
+      "abi": "alpha2-plugin/1",
+      "kind": "processor",
+      "artifacts": [
+        {
+          "target": "wasm32",
+          "type": "wasm",
+          "url": "plugin.wasm",
+          "sha256": "000000000000000000000000000000000000000000000000000000000000000a",
+          "bytes": 4
+        }
+      ],
+      "descriptor": {
+        "id": "com.example.denoise",
+        "version": 1,
+        "input": {
+          "media": "audio",
+          "from": [
+            "source",
+            "timeline"
+          ],
+          "format": "f32",
+          "sample_rate": 48000,
+          "channels": "source",
+          "block_frames": 480
+        },
+        "params_schema": {
+          "type": "object",
+          "properties": {
+            "quality": {
+              "type": "string",
+              "enum": [
+                "high",
+                "fast"
+              ],
+              "default": "high"
+            }
+          }
+        },
+        "outputs": [
+          {
+            "name": "audio",
+            "kind": "audio",
+            "format": "f32",
+            "sample_rate": 4000,
+            "channels": "source",
+            "label": "Denoised audio",
+            "description": "Cleaned 48 kHz audio."
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "video-matte-output-bad-format",
+    "valid": false,
+    "rejected_by_schema": true,
+    "error": "invalid",
+    "manifest": {
+      "id": "com.example.matte",
+      "version": "1.0.0",
+      "abi": "alpha2-plugin/1",
+      "kind": "processor",
+      "artifacts": [
+        {
+          "target": "wasm32",
+          "type": "wasm",
+          "url": "plugin.wasm",
+          "sha256": "000000000000000000000000000000000000000000000000000000000000000a",
+          "bytes": 4
+        }
+      ],
+      "descriptor": {
+        "id": "com.example.matte",
+        "version": 1,
+        "input": {
+          "media": "video",
+          "from": [
+            "source",
+            "timeline"
+          ],
+          "format": "rgba8",
+          "max_size": 512
+        },
+        "params_schema": {
+          "type": "object",
+          "properties": {
+            "subject": {
+              "type": "string",
+              "enum": [
+                "person"
+              ],
+              "default": "person"
+            }
+          }
+        },
+        "outputs": [
+          {
+            "name": "matte",
+            "kind": "video_matte",
+            "format": "rgba8",
+            "max_size": 512,
+            "label": "Foreground matte",
+            "description": "Soft grayscale matte."
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "video-matte-output-zero-max-size",
+    "valid": false,
+    "rejected_by_schema": false,
+    "error": "invalid",
+    "manifest": {
+      "id": "com.example.matte",
+      "version": "1.0.0",
+      "abi": "alpha2-plugin/1",
+      "kind": "processor",
+      "artifacts": [
+        {
+          "target": "wasm32",
+          "type": "wasm",
+          "url": "plugin.wasm",
+          "sha256": "000000000000000000000000000000000000000000000000000000000000000a",
+          "bytes": 4
+        }
+      ],
+      "descriptor": {
+        "id": "com.example.matte",
+        "version": 1,
+        "input": {
+          "media": "video",
+          "from": [
+            "source",
+            "timeline"
+          ],
+          "format": "rgba8",
+          "max_size": 512
+        },
+        "params_schema": {
+          "type": "object",
+          "properties": {
+            "subject": {
+              "type": "string",
+              "enum": [
+                "person"
+              ],
+              "default": "person"
+            }
+          }
+        },
+        "outputs": [
+          {
+            "name": "matte",
+            "kind": "video_matte",
+            "format": "luma8",
+            "max_size": 0,
+            "label": "Foreground matte",
+            "description": "Soft grayscale matte."
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "when-without-lazy",
+    "valid": false,
+    "rejected_by_schema": false,
+    "error": "invalid",
+    "manifest": {
+      "id": "com.example.object",
+      "version": "1.0.0",
+      "abi": "alpha2-plugin/1",
+      "kind": "extractor",
+      "artifacts": [
+        {
+          "target": "wasm32",
+          "type": "wasm",
+          "url": "plugin.wasm",
+          "sha256": "000000000000000000000000000000000000000000000000000000000000000a",
+          "bytes": 4
+        }
+      ],
+      "resources": [
+        {
+          "name": "tracker.onnx",
+          "url": "resources/tracker.onnx",
+          "sha256": "000000000000000000000000000000000000000000000000000000000000000a",
+          "bytes": 100,
+          "when": {
+            "mode": [
+              "track"
+            ]
+          }
+        },
+        {
+          "name": "detector.onnx",
+          "url": "resources/detector.onnx",
+          "sha256": "000000000000000000000000000000000000000000000000000000000000000a",
+          "bytes": 200,
+          "lazy": true,
+          "when": {
+            "mode": [
+              "detect"
+            ]
+          }
+        }
+      ],
+      "descriptor": {
+        "id": "com.example.object",
+        "version": 1,
+        "input": {
+          "media": "video",
+          "from": [
+            "source",
+            "timeline"
+          ],
+          "format": "rgba8",
+          "max_size": 960
+        },
+        "params_schema": {
+          "type": "object",
+          "properties": {
+            "mode": {
+              "type": "string",
+              "enum": [
+                "detect",
+                "track"
+              ],
+              "default": "detect"
+            }
+          }
+        },
+        "outputs": [
+          {
+            "name": "objects",
+            "kind": "points",
+            "channels": [
+              "obj0.center"
+            ],
+            "interpolation": "linear"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "when-with-lazy-false",
+    "valid": false,
+    "rejected_by_schema": false,
+    "error": "invalid",
+    "manifest": {
+      "id": "com.example.object",
+      "version": "1.0.0",
+      "abi": "alpha2-plugin/1",
+      "kind": "extractor",
+      "artifacts": [
+        {
+          "target": "wasm32",
+          "type": "wasm",
+          "url": "plugin.wasm",
+          "sha256": "000000000000000000000000000000000000000000000000000000000000000a",
+          "bytes": 4
+        }
+      ],
+      "resources": [
+        {
+          "name": "tracker.onnx",
+          "url": "resources/tracker.onnx",
+          "sha256": "000000000000000000000000000000000000000000000000000000000000000a",
+          "bytes": 100,
+          "lazy": false,
+          "when": {
+            "mode": [
+              "track"
+            ]
+          }
+        },
+        {
+          "name": "detector.onnx",
+          "url": "resources/detector.onnx",
+          "sha256": "000000000000000000000000000000000000000000000000000000000000000a",
+          "bytes": 200,
+          "lazy": true,
+          "when": {
+            "mode": [
+              "detect"
+            ]
+          }
+        }
+      ],
+      "descriptor": {
+        "id": "com.example.object",
+        "version": 1,
+        "input": {
+          "media": "video",
+          "from": [
+            "source",
+            "timeline"
+          ],
+          "format": "rgba8",
+          "max_size": 960
+        },
+        "params_schema": {
+          "type": "object",
+          "properties": {
+            "mode": {
+              "type": "string",
+              "enum": [
+                "detect",
+                "track"
+              ],
+              "default": "detect"
+            }
+          }
+        },
+        "outputs": [
+          {
+            "name": "objects",
+            "kind": "points",
+            "channels": [
+              "obj0.center"
+            ],
+            "interpolation": "linear"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "when-unknown-param-key",
+    "valid": false,
+    "rejected_by_schema": false,
+    "error": "invalid",
+    "manifest": {
+      "id": "com.example.object",
+      "version": "1.0.0",
+      "abi": "alpha2-plugin/1",
+      "kind": "extractor",
+      "artifacts": [
+        {
+          "target": "wasm32",
+          "type": "wasm",
+          "url": "plugin.wasm",
+          "sha256": "000000000000000000000000000000000000000000000000000000000000000a",
+          "bytes": 4
+        }
+      ],
+      "resources": [
+        {
+          "name": "tracker.onnx",
+          "url": "resources/tracker.onnx",
+          "sha256": "000000000000000000000000000000000000000000000000000000000000000a",
+          "bytes": 100,
+          "lazy": true,
+          "when": {
+            "unknown_param": [
+              "track"
+            ]
+          }
+        },
+        {
+          "name": "detector.onnx",
+          "url": "resources/detector.onnx",
+          "sha256": "000000000000000000000000000000000000000000000000000000000000000a",
+          "bytes": 200,
+          "lazy": true,
+          "when": {
+            "mode": [
+              "detect"
+            ]
+          }
+        }
+      ],
+      "descriptor": {
+        "id": "com.example.object",
+        "version": 1,
+        "input": {
+          "media": "video",
+          "from": [
+            "source",
+            "timeline"
+          ],
+          "format": "rgba8",
+          "max_size": 960
+        },
+        "params_schema": {
+          "type": "object",
+          "properties": {
+            "mode": {
+              "type": "string",
+              "enum": [
+                "detect",
+                "track"
+              ],
+              "default": "detect"
+            }
+          }
+        },
+        "outputs": [
+          {
+            "name": "objects",
+            "kind": "points",
+            "channels": [
+              "obj0.center"
+            ],
+            "interpolation": "linear"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "when-without-params-properties",
+    "valid": false,
+    "rejected_by_schema": false,
+    "error": "invalid",
+    "manifest": {
+      "id": "com.example.object",
+      "version": "1.0.0",
+      "abi": "alpha2-plugin/1",
+      "kind": "extractor",
+      "artifacts": [
+        {
+          "target": "wasm32",
+          "type": "wasm",
+          "url": "plugin.wasm",
+          "sha256": "000000000000000000000000000000000000000000000000000000000000000a",
+          "bytes": 4
+        }
+      ],
+      "resources": [
+        {
+          "name": "tracker.onnx",
+          "url": "resources/tracker.onnx",
+          "sha256": "000000000000000000000000000000000000000000000000000000000000000a",
+          "bytes": 100,
+          "lazy": true,
+          "when": {
+            "mode": [
+              "track"
+            ]
+          }
+        },
+        {
+          "name": "detector.onnx",
+          "url": "resources/detector.onnx",
+          "sha256": "000000000000000000000000000000000000000000000000000000000000000a",
+          "bytes": 200,
+          "lazy": true,
+          "when": {
+            "mode": [
+              "detect"
+            ]
+          }
+        }
+      ],
+      "descriptor": {
+        "id": "com.example.object",
+        "version": 1,
+        "input": {
+          "media": "video",
+          "from": [
+            "source",
+            "timeline"
+          ],
+          "format": "rgba8",
+          "max_size": 960
+        },
+        "params_schema": {
+          "type": "object"
+        },
+        "outputs": [
+          {
+            "name": "objects",
+            "kind": "points",
+            "channels": [
+              "obj0.center"
+            ],
+            "interpolation": "linear"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "when-empty-values",
+    "valid": false,
+    "rejected_by_schema": true,
+    "error": "invalid",
+    "manifest": {
+      "id": "com.example.object",
+      "version": "1.0.0",
+      "abi": "alpha2-plugin/1",
+      "kind": "extractor",
+      "artifacts": [
+        {
+          "target": "wasm32",
+          "type": "wasm",
+          "url": "plugin.wasm",
+          "sha256": "000000000000000000000000000000000000000000000000000000000000000a",
+          "bytes": 4
+        }
+      ],
+      "resources": [
+        {
+          "name": "tracker.onnx",
+          "url": "resources/tracker.onnx",
+          "sha256": "000000000000000000000000000000000000000000000000000000000000000a",
+          "bytes": 100,
+          "lazy": true,
+          "when": {
+            "mode": []
+          }
+        },
+        {
+          "name": "detector.onnx",
+          "url": "resources/detector.onnx",
+          "sha256": "000000000000000000000000000000000000000000000000000000000000000a",
+          "bytes": 200,
+          "lazy": true,
+          "when": {
+            "mode": [
+              "detect"
+            ]
+          }
+        }
+      ],
+      "descriptor": {
+        "id": "com.example.object",
+        "version": 1,
+        "input": {
+          "media": "video",
+          "from": [
+            "source",
+            "timeline"
+          ],
+          "format": "rgba8",
+          "max_size": 960
+        },
+        "params_schema": {
+          "type": "object",
+          "properties": {
+            "mode": {
+              "type": "string",
+              "enum": [
+                "detect",
+                "track"
+              ],
+              "default": "detect"
+            }
+          }
+        },
+        "outputs": [
+          {
+            "name": "objects",
+            "kind": "points",
+            "channels": [
+              "obj0.center"
+            ],
+            "interpolation": "linear"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "when-too-many-values",
+    "valid": false,
+    "rejected_by_schema": true,
+    "error": "invalid",
+    "manifest": {
+      "id": "com.example.object",
+      "version": "1.0.0",
+      "abi": "alpha2-plugin/1",
+      "kind": "extractor",
+      "artifacts": [
+        {
+          "target": "wasm32",
+          "type": "wasm",
+          "url": "plugin.wasm",
+          "sha256": "000000000000000000000000000000000000000000000000000000000000000a",
+          "bytes": 4
+        }
+      ],
+      "resources": [
+        {
+          "name": "tracker.onnx",
+          "url": "resources/tracker.onnx",
+          "sha256": "000000000000000000000000000000000000000000000000000000000000000a",
+          "bytes": 100,
+          "lazy": true,
+          "when": {
+            "mode": [
+              "v0",
+              "v1",
+              "v2",
+              "v3",
+              "v4",
+              "v5",
+              "v6",
+              "v7",
+              "v8",
+              "v9",
+              "v10",
+              "v11",
+              "v12",
+              "v13",
+              "v14",
+              "v15",
+              "v16"
+            ]
+          }
+        },
+        {
+          "name": "detector.onnx",
+          "url": "resources/detector.onnx",
+          "sha256": "000000000000000000000000000000000000000000000000000000000000000a",
+          "bytes": 200,
+          "lazy": true,
+          "when": {
+            "mode": [
+              "detect"
+            ]
+          }
+        }
+      ],
+      "descriptor": {
+        "id": "com.example.object",
+        "version": 1,
+        "input": {
+          "media": "video",
+          "from": [
+            "source",
+            "timeline"
+          ],
+          "format": "rgba8",
+          "max_size": 960
+        },
+        "params_schema": {
+          "type": "object",
+          "properties": {
+            "mode": {
+              "type": "string",
+              "enum": [
+                "detect",
+                "track"
+              ],
+              "default": "detect"
+            }
+          }
+        },
+        "outputs": [
+          {
+            "name": "objects",
+            "kind": "points",
+            "channels": [
+              "obj0.center"
+            ],
+            "interpolation": "linear"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "when-too-many-keys",
+    "valid": false,
+    "rejected_by_schema": true,
+    "error": "invalid",
+    "manifest": {
+      "id": "com.example.object",
+      "version": "1.0.0",
+      "abi": "alpha2-plugin/1",
+      "kind": "extractor",
+      "artifacts": [
+        {
+          "target": "wasm32",
+          "type": "wasm",
+          "url": "plugin.wasm",
+          "sha256": "000000000000000000000000000000000000000000000000000000000000000a",
+          "bytes": 4
+        }
+      ],
+      "resources": [
+        {
+          "name": "tracker.onnx",
+          "url": "resources/tracker.onnx",
+          "sha256": "000000000000000000000000000000000000000000000000000000000000000a",
+          "bytes": 100,
+          "lazy": true,
+          "when": {
+            "k0": [
+              "v"
+            ],
+            "k1": [
+              "v"
+            ],
+            "k2": [
+              "v"
+            ],
+            "k3": [
+              "v"
+            ],
+            "k4": [
+              "v"
+            ],
+            "k5": [
+              "v"
+            ],
+            "k6": [
+              "v"
+            ],
+            "k7": [
+              "v"
+            ],
+            "k8": [
+              "v"
+            ],
+            "k9": [
+              "v"
+            ],
+            "k10": [
+              "v"
+            ],
+            "k11": [
+              "v"
+            ],
+            "k12": [
+              "v"
+            ],
+            "k13": [
+              "v"
+            ],
+            "k14": [
+              "v"
+            ],
+            "k15": [
+              "v"
+            ],
+            "k16": [
+              "v"
+            ]
+          }
+        },
+        {
+          "name": "detector.onnx",
+          "url": "resources/detector.onnx",
+          "sha256": "000000000000000000000000000000000000000000000000000000000000000a",
+          "bytes": 200,
+          "lazy": true,
+          "when": {
+            "mode": [
+              "detect"
+            ]
+          }
+        }
+      ],
+      "descriptor": {
+        "id": "com.example.object",
+        "version": 1,
+        "input": {
+          "media": "video",
+          "from": [
+            "source",
+            "timeline"
+          ],
+          "format": "rgba8",
+          "max_size": 960
+        },
+        "params_schema": {
+          "type": "object",
+          "properties": {
+            "k0": {
+              "type": "string"
+            },
+            "k1": {
+              "type": "string"
+            },
+            "k2": {
+              "type": "string"
+            },
+            "k3": {
+              "type": "string"
+            },
+            "k4": {
+              "type": "string"
+            },
+            "k5": {
+              "type": "string"
+            },
+            "k6": {
+              "type": "string"
+            },
+            "k7": {
+              "type": "string"
+            },
+            "k8": {
+              "type": "string"
+            },
+            "k9": {
+              "type": "string"
+            },
+            "k10": {
+              "type": "string"
+            },
+            "k11": {
+              "type": "string"
+            },
+            "k12": {
+              "type": "string"
+            },
+            "k13": {
+              "type": "string"
+            },
+            "k14": {
+              "type": "string"
+            },
+            "k15": {
+              "type": "string"
+            },
+            "k16": {
+              "type": "string"
+            }
+          }
+        },
+        "outputs": [
+          {
+            "name": "objects",
+            "kind": "points",
+            "channels": [
+              "obj0.center"
+            ],
+            "interpolation": "linear"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "when-non-scalar-value",
+    "valid": false,
+    "rejected_by_schema": true,
+    "error": "invalid",
+    "manifest": {
+      "id": "com.example.object",
+      "version": "1.0.0",
+      "abi": "alpha2-plugin/1",
+      "kind": "extractor",
+      "artifacts": [
+        {
+          "target": "wasm32",
+          "type": "wasm",
+          "url": "plugin.wasm",
+          "sha256": "000000000000000000000000000000000000000000000000000000000000000a",
+          "bytes": 4
+        }
+      ],
+      "resources": [
+        {
+          "name": "tracker.onnx",
+          "url": "resources/tracker.onnx",
+          "sha256": "000000000000000000000000000000000000000000000000000000000000000a",
+          "bytes": 100,
+          "lazy": true,
+          "when": {
+            "mode": [
+              null
+            ]
+          }
+        },
+        {
+          "name": "detector.onnx",
+          "url": "resources/detector.onnx",
+          "sha256": "000000000000000000000000000000000000000000000000000000000000000a",
+          "bytes": 200,
+          "lazy": true,
+          "when": {
+            "mode": [
+              "detect"
+            ]
+          }
+        }
+      ],
+      "descriptor": {
+        "id": "com.example.object",
+        "version": 1,
+        "input": {
+          "media": "video",
+          "from": [
+            "source",
+            "timeline"
+          ],
+          "format": "rgba8",
+          "max_size": 960
+        },
+        "params_schema": {
+          "type": "object",
+          "properties": {
+            "mode": {
+              "type": "string",
+              "enum": [
+                "detect",
+                "track"
+              ],
+              "default": "detect"
+            }
+          }
+        },
+        "outputs": [
+          {
+            "name": "objects",
+            "kind": "points",
+            "channels": [
+              "obj0.center"
+            ],
+            "interpolation": "linear"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "lazy-null",
+    "valid": false,
+    "rejected_by_schema": true,
+    "error": "invalid",
+    "manifest": {
+      "id": "com.example.object",
+      "version": "1.0.0",
+      "abi": "alpha2-plugin/1",
+      "kind": "extractor",
+      "artifacts": [
+        {
+          "target": "wasm32",
+          "type": "wasm",
+          "url": "plugin.wasm",
+          "sha256": "000000000000000000000000000000000000000000000000000000000000000a",
+          "bytes": 4
+        }
+      ],
+      "resources": [
+        {
+          "name": "tracker.onnx",
+          "url": "resources/tracker.onnx",
+          "sha256": "000000000000000000000000000000000000000000000000000000000000000a",
+          "bytes": 100,
+          "lazy": null
+        },
+        {
+          "name": "detector.onnx",
+          "url": "resources/detector.onnx",
+          "sha256": "000000000000000000000000000000000000000000000000000000000000000a",
+          "bytes": 200,
+          "lazy": true,
+          "when": {
+            "mode": [
+              "detect"
+            ]
+          }
+        }
+      ],
+      "descriptor": {
+        "id": "com.example.object",
+        "version": 1,
+        "input": {
+          "media": "video",
+          "from": [
+            "source",
+            "timeline"
+          ],
+          "format": "rgba8",
+          "max_size": 960
+        },
+        "params_schema": {
+          "type": "object",
+          "properties": {
+            "mode": {
+              "type": "string",
+              "enum": [
+                "detect",
+                "track"
+              ],
+              "default": "detect"
+            }
+          }
+        },
+        "outputs": [
+          {
+            "name": "objects",
+            "kind": "points",
+            "channels": [
+              "obj0.center"
+            ],
+            "interpolation": "linear"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "when-null",
+    "valid": false,
+    "rejected_by_schema": true,
+    "error": "invalid",
+    "manifest": {
+      "id": "com.example.object",
+      "version": "1.0.0",
+      "abi": "alpha2-plugin/1",
+      "kind": "extractor",
+      "artifacts": [
+        {
+          "target": "wasm32",
+          "type": "wasm",
+          "url": "plugin.wasm",
+          "sha256": "000000000000000000000000000000000000000000000000000000000000000a",
+          "bytes": 4
+        }
+      ],
+      "resources": [
+        {
+          "name": "tracker.onnx",
+          "url": "resources/tracker.onnx",
+          "sha256": "000000000000000000000000000000000000000000000000000000000000000a",
+          "bytes": 100,
+          "lazy": true,
+          "when": null
+        },
+        {
+          "name": "detector.onnx",
+          "url": "resources/detector.onnx",
+          "sha256": "000000000000000000000000000000000000000000000000000000000000000a",
+          "bytes": 200,
+          "lazy": true,
+          "when": {
+            "mode": [
+              "detect"
+            ]
+          }
+        }
+      ],
+      "descriptor": {
+        "id": "com.example.object",
+        "version": 1,
+        "input": {
+          "media": "video",
+          "from": [
+            "source",
+            "timeline"
+          ],
+          "format": "rgba8",
+          "max_size": 960
+        },
+        "params_schema": {
+          "type": "object",
+          "properties": {
+            "mode": {
+              "type": "string",
+              "enum": [
+                "detect",
+                "track"
+              ],
+              "default": "detect"
+            }
+          }
+        },
+        "outputs": [
+          {
+            "name": "objects",
+            "kind": "points",
+            "channels": [
+              "obj0.center"
+            ],
+            "interpolation": "linear"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "supplied-with-lazy",
+    "valid": false,
+    "rejected_by_schema": true,
+    "error": "invalid",
+    "manifest": {
+      "id": "com.example.object",
+      "version": "1.0.0",
+      "abi": "alpha2-plugin/1",
+      "kind": "extractor",
+      "artifacts": [
+        {
+          "target": "wasm32",
+          "type": "wasm",
+          "url": "plugin.wasm",
+          "sha256": "000000000000000000000000000000000000000000000000000000000000000a",
+          "bytes": 4
+        }
+      ],
+      "resources": [
+        {
+          "name": "weights",
+          "supplied": {
+            "shape": "file"
+          },
+          "lazy": true
+        }
+      ],
+      "descriptor": {
+        "id": "com.example.object",
+        "version": 1,
+        "input": {
+          "media": "video",
+          "from": [
+            "source",
+            "timeline"
+          ],
+          "format": "rgba8",
+          "max_size": 960
+        },
+        "params_schema": {
+          "type": "object",
+          "properties": {
+            "mode": {
+              "type": "string",
+              "enum": [
+                "detect",
+                "track"
+              ],
+              "default": "detect"
+            }
+          }
+        },
+        "outputs": [
+          {
+            "name": "objects",
+            "kind": "points",
+            "channels": [
+              "obj0.center"
+            ],
+            "interpolation": "linear"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "recommended-backend-cpu",
+    "valid": true,
+    "manifest": {
+      "id": "com.example.silence",
+      "version": "1.0.0",
+      "abi": "alpha2-plugin/1",
+      "kind": "extractor",
+      "artifacts": [
+        {
+          "target": "wasm32",
+          "type": "wasm",
+          "url": "silence.wasm",
+          "sha256": "000000000000000000000000000000000000000000000000000000000000000a",
+          "bytes": 4
+        }
+      ],
+      "descriptor": {
+        "id": "com.example.silence",
+        "version": 1,
+        "input": {
+          "media": "audio",
+          "from": [
+            "source"
+          ],
+          "format": "f32",
+          "sample_rate": 16000,
+          "channels": "mono",
+          "block_frames": 512
+        },
+        "params_schema": {
+          "type": "object"
+        },
+        "outputs": [
+          {
+            "name": "silence",
+            "kind": "intervals",
+            "suggest": "remove_ranges"
+          }
+        ],
+        "recommended_backend": "cpu"
+      }
+    }
+  },
+  {
+    "name": "recommended-backend-gpu",
+    "valid": true,
+    "manifest": {
+      "id": "com.example.object",
+      "version": "1.0.0",
+      "abi": "alpha2-plugin/1",
+      "kind": "extractor",
+      "artifacts": [
+        {
+          "target": "wasm32",
+          "type": "wasm",
+          "url": "plugin.wasm",
+          "sha256": "000000000000000000000000000000000000000000000000000000000000000a",
+          "bytes": 4
+        }
+      ],
+      "descriptor": {
+        "id": "com.example.object",
+        "version": 1,
+        "input": {
+          "media": "video",
+          "from": [
+            "source",
+            "timeline"
+          ],
+          "format": "rgba8",
+          "max_size": 960
+        },
+        "params_schema": {
+          "type": "object"
+        },
+        "outputs": [
+          {
+            "name": "objects",
+            "kind": "points",
+            "channels": [
+              "obj0.center"
+            ],
+            "interpolation": "linear"
+          }
+        ],
+        "recommended_backend": "gpu"
+      }
+    }
+  },
+  {
+    "name": "recommended-backend-invalid",
+    "valid": false,
+    "rejected_by_schema": true,
+    "error": "invalid",
+    "manifest": {
+      "id": "com.example.object",
+      "version": "1.0.0",
+      "abi": "alpha2-plugin/1",
+      "kind": "extractor",
+      "artifacts": [
+        {
+          "target": "wasm32",
+          "type": "wasm",
+          "url": "plugin.wasm",
+          "sha256": "000000000000000000000000000000000000000000000000000000000000000a",
+          "bytes": 4
+        }
+      ],
+      "descriptor": {
+        "id": "com.example.object",
+        "version": 1,
+        "input": {
+          "media": "video",
+          "from": [
+            "source"
+          ],
+          "format": "rgba8",
+          "max_size": 960
+        },
+        "params_schema": {
+          "type": "object"
+        },
+        "outputs": [
+          {
+            "name": "objects",
+            "kind": "points",
+            "channels": [
+              "obj0.center"
+            ],
+            "interpolation": "linear"
+          }
+        ],
+        "recommended_backend": "tpu"
+      }
+    }
   }
 ]

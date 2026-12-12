@@ -1,6 +1,6 @@
 //! Standalone Linux Vulkan hardware-decode probe for the CLI.
 
-use alpha2_host_core::remote::SourceLocation;
+use alpha2_host_media::remote::SourceLocation;
 use std::collections::HashSet;
 use std::ffi::CString;
 

@@ -110,22 +110,8 @@ impl AudioStore {
         )
     }
 
-    /// Adds an upload as its own window, replacing the windows it overlaps and joining the
-    /// ones it meets.
-    ///
-    /// `samples` holds one equal-length plane per speaker, end to end, starting at
-    /// `start_sample` at the project rate. With `ends_source`, the source is silent after the
-    /// upload. NaN or infinite samples are kept; the mixer reads them as silence.
-    ///
-    /// # Errors
-    /// The [`UploadRefusal`] [`Self::admits`] answers; the store is then unchanged.
-    ///
-    /// A joined window keeps the whole upload and as much of its neighbours as fits, samples
-    /// after the upload first since playback reads forward. Dropping samples before the upload
-    /// drops another [`SLIDE_FRACTION`] of a window, and a window continued after its end grows
-    /// by doubling, so samples move a few times per window rather than on every upload. Other
-    /// sources' windows are evicted, least recently uploaded first, before allocating, and
-    /// never just to make spare room.
+    /// Inserts a planar audio window at `start_sample`, replacing overlapping windows and joining
+    /// adjacent ones; returns [`UploadRefusal`] without modifying the store if rejected.
     #[allow(clippy::too_many_arguments)] // `uploadAudioBlock`'s arguments, passed through.
     pub(crate) fn upload_from<S: UploadSamples + ?Sized>(
         &mut self,

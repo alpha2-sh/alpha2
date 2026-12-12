@@ -34,12 +34,14 @@ fn tint_effect() -> EffectDef {
             step: None,
             unit: ParamUnit::Color,
             enum_values: Vec::new(),
+            description: None,
         }],
         resources: Vec::new(),
         wgsl_body: "fn effect(_uv: vec2f, src: vec4f) -> vec4f { return src * params.tint; }"
             .into(),
         tier_min: CapabilityTier::TierB,
         license: Some("MIT".into()),
+        description: None,
     }
 }
 
@@ -111,7 +113,6 @@ fn report(case: &str, size: RenderSize, mut times: Vec<Duration>) {
 
 fn main() {
     let gpu = pollster::block_on(GpuContext::request_product()).expect("GPU adapter");
-    // Print the adapter first: a time means nothing without its GPU.
     let adapter = gpu.capabilities();
     println!(
         "adapter: {} on {} ({} {})",

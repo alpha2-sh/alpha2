@@ -31,10 +31,10 @@ fn imported_cues_whose_last_line_is_blank_after_markup_are_drawn() {
     for style in [
         TextStyle::default(),
         TextStyle {
-            strokes: vec![alpha2_model::TextStroke {
-                color: Rgba::new(0.0, 0.0, 0.0, 1.0),
-                width: 0.08,
-            }],
+            strokes: vec![alpha2_model::TextStroke::new(
+                Rgba::new(0.0, 0.0, 0.0, 1.0),
+                0.08,
+            )],
             ..TextStyle::default()
         },
     ] {
@@ -386,12 +386,15 @@ fn the_request_hash_covers_the_background_box_and_the_emoji_policy() {
         request(r##", "background": { "color": "#ff0000", "padding": 0.2 }"##),
         request(r##", "background": { "color": "#0000ff", "padding": 0.2 }"##),
         request(r##", "background": { "color": "#ff0000", "padding": 0.6 }"##),
+        request(r##", "background": { "color": "#ff0000", "padding": 0.6, "bleed": { "left": true } }"##),
+        request(r##", "background": { "color": "#ff0000", "padding": 0.6, "bleed": { "top": true } }"##),
+        request(r##", "background": { "color": "#ff0000", "padding": 0.6, "follow": "units" }"##),
         request(""),
     ]
     .iter()
     .map(|request| layout_text_key(request, &[], &[]))
     .collect::<std::collections::BTreeSet<_>>();
-    assert_eq!(keys.len(), 4);
+    assert_eq!(keys.len(), 7);
     let plain = request("");
     let monochrome = TextRasterRequest {
         emoji_policy: alpha2_media::EmojiPolicy::Monochrome,
@@ -401,6 +404,87 @@ fn the_request_hash_covers_the_background_box_and_the_emoji_policy() {
         layout_text_key(&plain, &[], &[]),
         layout_text_key(&monochrome, &[], &[])
     );
+}
+
+fn looked(stroke: &str, fill: &str, offset: &str, padding: &str) -> TextStyle {
+    keyed_style(&format!(
+        r##", "fill": {fill}, "strokes": [{{ "color": "#000000", "width": {stroke} }}],
+        "shadows": [{{ "color": "#000000", "offset": {offset} }}],
+        "background": {{ "color": "#00000080", "padding": {padding} }}"##
+    ))
+}
+
+fn two_keys(from: &str, to: &str) -> String {
+    format!(
+        r#"{{ "mode": "keyframes", "keyframes": [
+            {{ "time": 0, "value": {from}, "interpolation": {{ "type": "linear" }} }},
+            {{ "time": 1000, "value": {to}, "interpolation": {{ "type": "linear" }} }}] }}"#
+    )
+}
+
+const RED: &str = r##"{ "type": "linear_gradient", "start": { "x": 0, "y": 0 }, "end": { "x": 1, "y": 0 },
+    "stops": [{ "offset": 0, "color": "#ff0000" }, { "offset": 1, "color": "#000000" }] }"##;
+const BLUE: &str = r##"{ "type": "linear_gradient", "start": { "x": 0, "y": 0 }, "end": { "x": 1, "y": 0 },
+    "stops": [{ "offset": 0, "color": "#0000ff" }, { "offset": 1, "color": "#000000" }] }"##;
+
+#[test]
+fn a_style_value_written_as_a_tagged_constant_keys_and_asks_as_the_bare_one() {
+    let size = PictureSize::new(640, 360).expect("size");
+    let constant = |value: &str| format!(r#"{{ "mode": "constant", "value": {value} }}"#);
+    let bare = looked("0.1", RED, r#"{ "x": 0, "y": 0.1 }"#, "0.2");
+    let tagged = looked(
+        &constant("0.1"),
+        &constant(RED),
+        &constant(r#"{ "x": 0, "y": 0.1 }"#),
+        &constant("0.2"),
+    );
+    let text = TextAt::from("Hello");
+    assert_eq!(text_key(&text, &bare, size), text_key(&text, &tagged, size));
+    assert_eq!(
+        text_request(&text, &bare, size, 1),
+        text_request(&text, &tagged, size, 1)
+    );
+    assert_eq!(
+        text_draw_of(&text, &bare, size),
+        text_draw_of(&text, &tagged, size)
+    );
+}
+
+fn text_draw_of(text: &TextAt<'_>, style: &TextStyle, size: PictureSize) -> TextDraw {
+    text_draw(text, style, size, 1, font_pixels(style, size))
+}
+
+#[test]
+fn a_keyframed_style_asks_for_its_value_at_the_text_time() {
+    let size = PictureSize::new(640, 360).expect("size");
+    let keyed = looked(
+        &two_keys("0.1", "0.3"),
+        &two_keys(RED, BLUE),
+        &two_keys(r#"{ "x": 0, "y": 0 }"#, r#"{ "x": 0.2, "y": 0.4 }"#),
+        &two_keys("0.2", "0.6"),
+    );
+    let content = alpha2_model::TextContent::from("Hello");
+    for (ticks, expected) in [
+        (0, looked("0.1", RED, r#"{ "x": 0, "y": 0 }"#, "0.2")),
+        (
+            1000,
+            looked("0.3", BLUE, r#"{ "x": 0.2, "y": 0.4 }"#, "0.6"),
+        ),
+    ] {
+        let at = TextAt::new(&content, MediaTime(ticks));
+        assert_eq!(text_key(&at, &keyed, size), text_key(&at, &expected, size));
+        assert_eq!(
+            text_request(&at, &keyed, size, 1),
+            text_request(&at, &expected, size, 1)
+        );
+        assert_eq!(
+            text_draw_of(&at, &keyed, size),
+            text_draw_of(&at, &expected, size)
+        );
+    }
+    let start = text_key(&TextAt::new(&content, MediaTime(0)), &keyed, size);
+    let middle = text_key(&TextAt::new(&content, MediaTime(500)), &keyed, size);
+    assert_ne!(start, middle);
 }
 
 fn runs(json: serde_json::Value) -> alpha2_model::TextContent {
@@ -465,6 +549,45 @@ fn a_run_style_changes_the_text_key() {
     .collect::<std::collections::BTreeSet<_>>();
     assert_eq!(keys.len(), 7);
     assert!(!keys.contains(&plain));
+}
+
+#[test]
+fn font_synthesis_reaches_the_request_and_its_spans_and_keys_the_text() {
+    use alpha2_model::FontSynthesis;
+    let size = PictureSize::new(1920, 1080).expect("size");
+    let plain = TextStyle {
+        font_weight: 700,
+        ..TextStyle::default()
+    };
+    let synthesized = TextStyle {
+        font_synthesis_weight: FontSynthesis::Auto,
+        ..plain.clone()
+    };
+    let hello = TextAt::from("Hello");
+    assert!(!text_request(&hello, &plain, size, 1).synthesize_bold);
+    assert!(text_request(&hello, &synthesized, size, 1).synthesize_bold);
+    assert_ne!(
+        text_key(&hello, &plain, size),
+        text_key(&hello, &synthesized, size)
+    );
+    let content = runs(serde_json::json!([
+        { "text": "Hel", "style": { "font_synthesis_weight": "none" } },
+        { "text": "lo" }
+    ]));
+    let spanned = text_request(
+        &TextAt::new(&content, MediaTime::ZERO),
+        &synthesized,
+        size,
+        1,
+    );
+    assert_eq!(
+        spanned
+            .spans
+            .iter()
+            .map(|span| span.synthesize_bold)
+            .collect::<Vec<_>>(),
+        [false, true]
+    );
 }
 
 fn growing() -> alpha2_model::TextContent {
@@ -777,4 +900,118 @@ fn a_settled_highlight_shares_its_key() {
     );
     let highlight = request.highlight.expect("a highlight");
     assert_eq!(highlight.steps, [(0..4, 1.0), (4..7, 0.5)]);
+}
+
+fn shadowed_runs() -> alpha2_model::TextContent {
+    serde_json::from_value(serde_json::json!([
+        { "text": "own " },
+        { "text": "same ", "style": { "shadows": [
+            { "color": "#000000", "offset": { "x": 0.1, "y": 0.1 } }
+        ] } },
+        { "text": "lit ", "style": {
+            "shadows": [{ "color": "#ff0000", "blur": 0.2 }],
+            "background": { "color": "#0000ff", "padding": 0.25 }
+        } },
+        { "text": "big", "style": {
+            "font_scale": { "mode": "constant", "value": 2 },
+            "shadows": [{ "color": "#ff0000", "blur": 0.2 }]
+        } }
+    ]))
+    .expect("runs")
+}
+
+#[test]
+fn runs_cast_from_a_plane_per_distinct_list_in_pixels() {
+    let size = PictureSize::new(640, 360).expect("size");
+    let style = TextStyle {
+        shadows: vec![alpha2_model::TextShadow::new(
+            Rgba::new(0.0, 0.0, 0.0, 1.0),
+            alpha2_model::Vec2::new(0.1, 0.1),
+            0.0,
+        )],
+        ..TextStyle::default()
+    };
+    let content = shadowed_runs();
+    let text = TextAt::new(&content, MediaTime::ZERO);
+    let draw = text_draw_of(&text, &style, size);
+    let font = draw.request.font_size;
+    assert_eq!(
+        draw.request
+            .spans
+            .iter()
+            .map(|span| span.caster)
+            .collect::<Vec<_>>(),
+        [0, 0, 1, 2],
+        "a run with the text's list casts with the text; a list at another size is its own"
+    );
+    assert_eq!(draw.run_shadows.len(), 2);
+    assert_eq!(draw.run_shadows[0][0].sigma, 0.2 * font * 0.5);
+    assert_eq!(draw.run_shadows[1][0].sigma, 0.2 * 2.0 * font * 0.5);
+    let run_box = draw.request.spans[2]
+        .background
+        .as_ref()
+        .expect("a run box");
+    assert_eq!(run_box.padding, [0.25 * font; 4]);
+    assert_eq!(run_box.color, [0, 0, 255, 255]);
+    assert!(
+        draw.request.split_background,
+        "shadows lie over the run box"
+    );
+    let plain = text_draw_of(&TextAt::from("own same lit big"), &style, size);
+    assert_eq!(plain.run_shadows.len(), 0);
+    let unshadowed = serde_json::from_value::<alpha2_model::TextContent>(serde_json::json!([
+        { "text": "own " }, { "text": "same " }, { "text": "lit " }, { "text": "big",
+          "style": { "font_scale": { "mode": "constant", "value": 2 } } }
+    ]))
+    .expect("runs");
+    let without = TextAt::new(&unshadowed, MediaTime::ZERO);
+    assert_ne!(
+        text_key(&text, &style, size),
+        text_key(&without, &style, size)
+    );
+    let fonts = TextRasterizer::new(vec![TextFont {
+        family: "Alpha2 Fixture".into(),
+        bytes: std::fs::read("../../tests/fonts/Alpha2Fixture.ttf")
+            .expect("fixture font")
+            .into(),
+        face_index: 0,
+    }])
+    .expect("font");
+    assert_eq!(
+        crate::text_layout(&fonts, &text, &style, size).expect("report"),
+        crate::text_layout(&fonts, &without, &style, size).expect("report"),
+        "run shadows and boxes leave the layout report"
+    );
+}
+
+#[test]
+fn the_report_marks_a_generated_label() {
+    let rasterizer = fixture();
+    let size = PictureSize::new(640, 360).expect("size");
+    let mut content = runs(serde_json::json!([{ "text": "Ada: " }, { "text": "Hello" }]));
+    if let alpha2_model::TextContent::Runs(runs) = &mut content {
+        runs[0].generated = true;
+    }
+    let style = TextStyle {
+        font_family: Some("Alpha2 Fixture".into()),
+        ..TextStyle::default()
+    };
+    let report = crate::text_layout(
+        &rasterizer,
+        &TextAt::new(&content, MediaTime::ZERO),
+        &style,
+        size,
+    )
+    .expect("lays out");
+    let generated = report
+        .clusters
+        .iter()
+        .map(|cluster| cluster.generated)
+        .collect::<Vec<_>>();
+    assert_eq!(generated, [[true; 5].as_slice(), &[false; 5]].concat());
+    let plain = runs(serde_json::json!([{ "text": "Ada: " }, { "text": "Hello" }]));
+    assert_ne!(
+        text_key(&TextAt::new(&content, MediaTime::ZERO), &style, size),
+        text_key(&TextAt::new(&plain, MediaTime::ZERO), &style, size),
+    );
 }

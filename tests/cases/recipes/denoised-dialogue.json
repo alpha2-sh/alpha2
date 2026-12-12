@@ -1,0 +1,71 @@
+{
+  "schema_version": 1,
+  "id": "denoised-dialogue",
+  "name": "Recipe: denoised dialogue from alpha2.denoise",
+  "settings": {
+    "width": 320,
+    "height": 180,
+    "frame_rate": {
+      "num": 30,
+      "den": 1
+    },
+    "sample_rate": 48000
+  },
+  "sources": [
+    {
+      "id": "interview",
+      "kind": "video",
+      "locator": "interview.mp4"
+    },
+    {
+      "id": "dialogue_clean",
+      "kind": "audio",
+      "locator": "dialogue-clean.wav"
+    }
+  ],
+  "timeline": {
+    "tracks": [
+      {
+        "id": "video",
+        "name": "Video",
+        "kind": "video",
+        "clips": [
+          {
+            "id": "shot",
+            "source_id": "interview",
+            "timeline_range": {
+              "start": 0,
+              "end": 240000
+            },
+            "source_range": {
+              "start": 0,
+              "end": 240000
+            },
+            "audio": {
+              "muted": true
+            }
+          }
+        ]
+      },
+      {
+        "id": "dialogue",
+        "name": "Dialogue",
+        "kind": "audio",
+        "clips": [
+          {
+            "id": "clean",
+            "source_id": "dialogue_clean",
+            "timeline_range": {
+              "start": 0,
+              "end": 240000
+            },
+            "source_range": {
+              "start": 0,
+              "end": 240000
+            }
+          }
+        ]
+      }
+    ]
+  }
+}

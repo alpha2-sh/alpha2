@@ -32,27 +32,29 @@ const drawn = async (output, timeTicks) => {
   engine.loadProject(project(output));
   const needs = JSON.parse(engine.frameNeeds(timeTicks)).map((need) => [need.readerId ?? null, need.mediaTimeTicks]);
   const asked = [];
-  await new FrameSupply(engine).supply(timeTicks, {
-    width, height,
-    liveSourceIds: new Set(["s"]),
-    getLayer: () => ({ id: "s", kind: "video" }),
-    pixelsFor: async (_layer, seconds, options) => {
-      const ticks = Math.round(seconds * 120000);
-      asked.push([options.consumerId, ticks]);
-      const planes = new Uint8Array(width * height + 2 * cw * ch).fill(128);
-      planes.fill(lumaOf(ticks), 0, width * height);
-      return {
-        kind: "video-frame",
-        frame: new VideoFrame(planes, { format: "I420", codedWidth: width, codedHeight: height,
-          timestamp: Math.round(seconds * 1e6), layout, colorSpace }),
-        chromaSiting: "left",
-      };
-    },
-    isCurrent: () => true,
+  const rendered = await duringVideoImport(async () => {
+    await new FrameSupply(engine).supply(timeTicks, {
+      width, height,
+      liveSourceIds: new Set(["s"]),
+      getLayer: () => ({ id: "s", kind: "video" }),
+      pixelsFor: async (_layer, seconds, options) => {
+        const ticks = Math.round(seconds * 120000);
+        asked.push([options.consumerId, ticks]);
+        const planes = new Uint8Array(width * height + 2 * cw * ch).fill(128);
+        planes.fill(lumaOf(ticks), 0, width * height);
+        return {
+          kind: "video-frame",
+          frame: new VideoFrame(planes, { format: "I420", codedWidth: width, codedHeight: height,
+            timestamp: Math.round(seconds * 1e6), layout, colorSpace }),
+          chromaSiting: "left",
+        };
+      },
+      isCurrent: () => true,
+    });
+    const ticket = engine.beginExportAt(timeTicks, "h264");
+    return ticket.kind === "rendered" ? await ticket.readback : ticket;
   });
-  const ticket = engine.beginExportAt(timeTicks, "h264");
-  const rendered = ticket.kind === "rendered" ? await ticket.readback : ticket;
-  if (rendered.kind !== "rendered") throw new Error("the frame did not render: " + JSON.stringify(ticket));
+  if (rendered.kind !== "rendered") throw new Error("the frame did not render: " + JSON.stringify(rendered));
   const luma = rendered.pixels[rendered.layout[0].offset + 8 * rendered.layout[0].stride + 32];
   engine.free();
   return { needs, asked, luma };

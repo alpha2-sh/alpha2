@@ -6,8 +6,8 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test, { after } from "node:test";
 
+import { documentKind } from "alpha2/diagnostics";
 import { Alpha2NodeClient } from "../dist/index.js";
-import { documentKind } from "../dist/document-kind.js";
 
 const IO = JSON.stringify(new URL("./fake-host-io.mjs", import.meta.url).href);
 const CLI = fileURLToPath(new URL("../dist/cli.js", import.meta.url));
@@ -162,6 +162,9 @@ test("a document's kind is taken from its keys, also when it is not JSON", () =>
     ['```json\n{"template": {"id": "a/b"\n', "template"],
     ['{"id": "x", "abi": "alpha2-plugin/1"}', "plugin_manifest"],
     ['{"id": "x", "abi": "alpha2-plugin/1",', "plugin_manifest"],
+    ['{"abi": ', "plugin_manifest"],
+    ['{"artifacts": []}', "plugin_manifest"],
+    ['{"template": "not-an-object"}', "spec"],
     ['{"duration": 1, "body": {"type": "color"}}', "spec"],
     ['{"schema_version": 1}', "spec"],
     ["not json", "spec"],

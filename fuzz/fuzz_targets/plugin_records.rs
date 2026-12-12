@@ -17,6 +17,9 @@ fuzz_target!(|data: &[u8]| {
     let limits = Limits {
         max_values: 256,
         max_text_bytes: 256,
+        max_audio_frames: 256,
+        max_audio_channels: 8,
+        max_mask_pixels: 4_096,
     };
     let bounded = records(data, limits).collect::<Vec<_>>();
     assert!(bounded.iter().rev().skip(1).all(Result::is_ok));

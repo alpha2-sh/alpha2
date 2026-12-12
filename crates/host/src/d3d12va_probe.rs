@@ -1,14 +1,4 @@
-//! The D3D12VA test encode, run in a child process of this host.
-//!
-//! A device that claims a codec must still encode one frame before an export is offered the GPU
-//! path ([`alpha2_native::probe_d3d12va_encode`]). Some drivers occasionally hang or crash inside
-//! `FFmpeg`'s D3D12VA encode submission, and a thread cannot contain a crash, so the encode runs in
-//! `alpha2-host probe-d3d12va-encode`. A crash, an exit without an answer, or no answer within the
-//! GPU wait timeout is a refusal, and the export takes the readback path.
-//!
-//! Answers are kept per process by adapter LUID and codec as [`ChildProbeEnd::keep`] says: a busy,
-//! unstarted or lost child is asked again. The host asks for every candidate codec in parallel as
-//! it starts, so startup waits for one child, not one per codec.
+//! Out-of-process D3D12VA encode probe caching per adapter LUID and codec.
 
 use std::io::Read;
 use std::process::{Command, Stdio};
@@ -16,7 +6,7 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use alpha2_gpu::GpuContext;
-use alpha2_host_core::probe_cache::{ChildProbeEnd, KeptAnswers};
+use alpha2_host_media::probe_cache::{ChildProbeEnd, KeptAnswers};
 use alpha2_native::{D3D12EncodeProbe, NativeVideoCodec};
 use alpha2_native_gpu::{D3D12EncodeCodec, SharedD3D12Context};
 use serde_json::{Value, json};

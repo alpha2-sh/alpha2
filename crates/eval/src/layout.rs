@@ -18,14 +18,36 @@ use alpha2_model::{
 use alpha2_time::MediaTime;
 use std::sync::Arc;
 
+/// What an image box's input shows, as the plan knows it before any frame is drawn.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct ImagePicture {
+    /// The natural width and height in project pixels.
+    pub size: (u32, u32),
+    /// The part of the input's picture it covers, centred, as fractions of its width and
+    /// height: `(1, 1)` for the whole picture.
+    pub share: Vec2,
+}
+
+impl ImagePicture {
+    /// The whole picture of a canvas of `(width, height)` pixels.
+    #[must_use]
+    pub const fn canvas(canvas: (u32, u32)) -> Self {
+        Self {
+            size: canvas,
+            share: Vec2::new(1.0, 1.0),
+        }
+    }
+}
+
 /// A layout tree, evaluated once when it does not animate.
 #[derive(Clone, Debug)]
 pub struct LayoutPlan {
     /// The tree with its pixels turned into fractions.
     root: Box<LayoutNode>,
-    /// Each shape node's plan, in preorder, with a digest of its items.
+    images: std::collections::BTreeMap<String, (Vec2, Vec2)>,
+    /// Each clip path's and shape node's plan, in preorder, with a digest of its items.
     shapes: Vec<(Arc<ShapesPlan>, u128)>,
-    /// Whether a shape node animates, making the time part of the key.
+    /// Whether a clip path or shape node animates, making the time part of the key.
     shapes_animate: bool,
     /// The whole tree, when nothing in it animates.
     fixed: Option<Arc<EvaluatedLayout>>,
@@ -33,29 +55,61 @@ pub struct LayoutPlan {
 
 impl PartialEq for LayoutPlan {
     fn eq(&self, other: &Self) -> bool {
-        self.root == other.root
+        self.root == other.root && self.images == other.images
     }
 }
 
 impl LayoutPlan {
-    /// Plans `root` for a canvas of `(width, height)` pixels.
+    /// Plans `root` for a canvas of `(width, height)` pixels. Every image box shows a picture
+    /// the size of the canvas.
     #[must_use]
     pub fn new(root: &LayoutNode, canvas: (u32, u32)) -> Self {
+        Self::with_images(root, canvas, &std::collections::BTreeMap::new())
+    }
+
+    /// [`Self::new`] with the pictures image boxes show, by input name; an input not named shows
+    /// a picture the size of the canvas.
+    #[must_use]
+    pub fn with_images(
+        root: &LayoutNode,
+        canvas: (u32, u32),
+        pictures: &std::collections::BTreeMap<String, ImagePicture>,
+    ) -> Self {
         #[allow(clippy::cast_precision_loss)]
         let shorter_side = canvas.0.min(canvas.1).max(1) as f32;
+        let mut images = std::collections::BTreeMap::new();
+        root.for_each_image(|_, image| {
+            let picture = pictures
+                .get(&image.input)
+                .copied()
+                .unwrap_or(ImagePicture::canvas(canvas));
+            #[expect(clippy::cast_precision_loss, reason = "picture sides far below 2^24")]
+            let size = Vec2::new(
+                picture.size.0 as f32 / shorter_side,
+                picture.size.1 as f32 / shorter_side,
+            );
+            images.insert(image.input.clone(), (size, picture.share));
+        });
         let root = root.without_px(shorter_side);
         let mut shapes = Vec::new();
+        let mut add = |items: &[alpha2_model::ShapeItem]| {
+            let mut hash = StableHash::new();
+            hash.bytes(format!("{items:?}").as_bytes());
+            shapes.push((Arc::new(ShapesPlan::new(items)), hash.finish()));
+        };
         root.walk(|_, node| {
+            if let Some(clip) = &node.clip_path {
+                add(&clip_path_items(clip));
+            }
             if let Some(shape) = &node.shape {
-                let mut hash = StableHash::new();
-                hash.bytes(format!("{:?}", shape.items).as_bytes());
-                shapes.push((Arc::new(ShapesPlan::new(&shape.items)), hash.finish()));
+                add(&shape.items);
             }
         });
         let shapes_animate = shapes.iter().any(|(plan, _)| plan.is_animated());
         let animated = root.is_animated();
         let mut plan = Self {
             root: Box::new(root),
+            images,
             shapes,
             shapes_animate,
             fixed: None,
@@ -88,7 +142,12 @@ impl LayoutPlan {
 
     fn evaluate_now(&self, time: MediaTime) -> EvaluatedLayout {
         let mut shapes = self.shapes.iter();
-        let root = evaluate_node(&self.root, time, &mut shapes, &LAYOUT_TEXT_DEFAULTS);
+        let root = evaluate_node(
+            &self.root,
+            time,
+            (&mut shapes, &self.images),
+            &LAYOUT_TEXT_DEFAULTS,
+        );
         let mut hash = StableHash::new();
         hash_node(&mut hash, &root, &self.shapes);
         if self.shapes_animate {
@@ -124,6 +183,10 @@ pub struct EvaluatedNode {
     pub visual: Option<NodeVisual>,
     /// Whether content past the padding box is clipped.
     pub clip: bool,
+    /// How the node blends with what is drawn before it in its nearest group, when set.
+    pub blend_mode: Option<alpha2_model::ClipBlendMode>,
+    /// The node's clip path as white fills in its padding box, when set.
+    pub clip_path: Option<Arc<ShapesPlan>>,
     /// Children, text, a shape, or nothing.
     pub content: NodeContent,
 }
@@ -132,7 +195,7 @@ impl EvaluatedNode {
     /// Whether the node is drawn into its own composite.
     #[must_use]
     pub const fn is_isolated(&self) -> bool {
-        self.visual.is_some() || self.clip
+        self.visual.is_some() || self.clip || self.blend_mode.is_some() || self.clip_path.is_some()
     }
 }
 
@@ -240,6 +303,24 @@ pub enum NodeContent {
     Text(Box<EvaluatedText>),
     /// Shapes, evaluated at draw time because spatial curves need the post-layout aspect.
     Shape(Arc<ShapesPlan>),
+    /// A picture of one of the generator node's inputs.
+    Image(Box<EvaluatedImage>),
+}
+
+/// An image box's picture and how it lies in the content box.
+#[derive(Clone, Debug, PartialEq)]
+pub struct EvaluatedImage {
+    /// The generator node input it shows.
+    pub input: String,
+    /// How it is sized in the content box.
+    pub fit: alpha2_model::ObjectFit,
+    /// Where it lies in the content box, as CSS `object-position` in fractions.
+    pub position: Vec2,
+    /// Its natural width and height, fractions of the picture's shorter side.
+    pub size: Vec2,
+    /// The part of the input's picture it covers, centred, as fractions of its width and
+    /// height.
+    pub share: Vec2,
 }
 
 /// A text node's sampled text and the style it inherits.
@@ -259,6 +340,8 @@ pub struct EvaluatedText {
     pub letter_spacing: f32,
     /// The weight its faces are matched by.
     pub font_weight: u16,
+    /// Whether a bold its faces lack is drawn.
+    pub font_synthesis_weight: alpha2_model::FontSynthesis,
     /// How lines align in the content width.
     pub text_align: TextAlign,
     /// Bands around the glyphs, innermost first.
@@ -387,26 +470,63 @@ fn text_style(node: &LayoutNode, time: MediaTime, inherited: &LayoutTextStyle) -
         font_size: node.font_size.as_ref().map_or(inherited.font_size, |size| {
             sample_size(size, time).max(f32::MIN_POSITIVE)
         }),
-        fill: node.fill.clone().unwrap_or_else(|| inherited.fill.clone()),
+        fill: node.fill.as_ref().map_or_else(
+            || inherited.fill.clone(),
+            |fill| crate::sample_styled_paint(fill, time),
+        ),
         line_height: node.line_height.unwrap_or(inherited.line_height),
         letter_spacing: node.letter_spacing.unwrap_or(inherited.letter_spacing),
         font_weight: node.font_weight.unwrap_or(inherited.font_weight),
+        font_synthesis_weight: node
+            .font_synthesis_weight
+            .unwrap_or(inherited.font_synthesis_weight),
         text_align: node.text_align.unwrap_or(inherited.text_align),
-        strokes: node
-            .strokes
-            .clone()
-            .unwrap_or_else(|| inherited.strokes.clone()),
-        shadows: node
-            .shadows
-            .clone()
-            .unwrap_or_else(|| inherited.shadows.clone()),
+        strokes: node.strokes.as_ref().map_or_else(
+            || inherited.strokes.clone(),
+            |strokes| crate::sample_strokes(strokes, time),
+        ),
+        shadows: node.shadows.as_ref().map_or_else(
+            || inherited.shadows.clone(),
+            |shadows| crate::sample_shadows(shadows, time),
+        ),
     }
 }
+
+fn sample_run_styles(
+    mut content: alpha2_model::TextContent,
+    time: MediaTime,
+) -> alpha2_model::TextContent {
+    if let alpha2_model::TextContent::Runs(runs) = &mut content {
+        for style in runs.iter_mut().filter_map(|run| run.style.as_mut()) {
+            if !style.has_keyed_values() {
+                continue;
+            }
+            if let Some(fill) = &mut style.fill {
+                *fill = alpha2_model::Styled::new(crate::sample_styled_paint(fill, time));
+            }
+            if let Some(strokes) = &mut style.strokes {
+                *strokes = crate::sample_strokes(strokes, time);
+            }
+            if let Some(shadows) = &mut style.shadows {
+                *shadows = crate::sample_shadows(shadows, time);
+            }
+            if let Some(background) = &mut style.background {
+                *background = crate::sample_background(background, time);
+            }
+        }
+    }
+    content
+}
+
+type ImageSizes = std::collections::BTreeMap<String, (Vec2, Vec2)>;
 
 fn evaluate_node<'a>(
     node: &LayoutNode,
     time: MediaTime,
-    shapes: &mut impl Iterator<Item = &'a (Arc<ShapesPlan>, u128)>,
+    (shapes, images): (
+        &mut impl Iterator<Item = &'a (Arc<ShapesPlan>, u128)>,
+        &ImageSizes,
+    ),
     inherited: &LayoutTextStyle,
 ) -> EvaluatedNode {
     let border = node.border.as_ref().map(|border| {
@@ -440,15 +560,20 @@ fn evaluate_node<'a>(
         }),
     });
     let style = text_style(node, time, inherited);
+    let clip_path = node.clip_path.as_ref().map(|_| {
+        let (plan, _) = shapes.next().expect("one plan per clip path");
+        Arc::clone(plan)
+    });
     let content = if let Some(text) = &node.text {
         NodeContent::Text(Box::new(EvaluatedText {
-            content: sample_hold(text, time),
+            content: sample_run_styles(sample_hold(text, time), time),
             font_family: style.font_family,
             font_size: style.font_size,
             fill: style.fill.clone(),
             line_height: style.line_height,
             letter_spacing: style.letter_spacing,
             font_weight: style.font_weight,
+            font_synthesis_weight: style.font_synthesis_weight,
             text_align: style.text_align,
             strokes: style.strokes.clone(),
             shadows: style.shadows.clone(),
@@ -465,13 +590,31 @@ fn evaluate_node<'a>(
     } else if node.shape.is_some() {
         let (plan, _) = shapes.next().expect("one plan per shape node");
         NodeContent::Shape(Arc::clone(plan))
+    } else if let Some(image) = &node.image {
+        let (size, share) = images
+            .get(&image.input)
+            .copied()
+            .unwrap_or((Vec2::new(1.0, 1.0), Vec2::new(1.0, 1.0)));
+        NodeContent::Image(Box::new(EvaluatedImage {
+            input: image.input.clone(),
+            fit: image.fit.unwrap_or_default(),
+            position: image
+                .position
+                .as_ref()
+                .map_or(Vec2::new(0.5, 0.5), |value| {
+                    let position = sample_vec2(value, time, &SampleContext::NONE);
+                    Vec2::new(fraction(position.x), fraction(position.y))
+                }),
+            size,
+            share,
+        }))
     } else if node.children.is_empty() {
         NodeContent::Empty
     } else {
         NodeContent::Children(
             node.children
                 .iter()
-                .map(|child| evaluate_node(child, time, shapes, &style))
+                .map(|child| evaluate_node(child, time, (&mut *shapes, images), &style))
                 .collect(),
         )
     };
@@ -480,8 +623,30 @@ fn evaluate_node<'a>(
         paint,
         visual,
         clip: matches!(node.overflow, Some(Overflow::Hidden)),
+        blend_mode: node.blend_mode,
+        clip_path,
         content,
     }
+}
+
+fn clip_path_items(clip: &alpha2_model::LayoutClipPath) -> [alpha2_model::ShapeItem; 2] {
+    use alpha2_model::{ShapeGeometry, ShapeItem};
+    let outline = match &clip.shape {
+        ShapeGeometry::Rectangle(geometry) => ShapeItem::Rectangle(geometry.clone()),
+        ShapeGeometry::Ellipse(geometry) => ShapeItem::Ellipse(geometry.clone()),
+        ShapeGeometry::Polystar(geometry) => ShapeItem::Polystar(geometry.clone()),
+        ShapeGeometry::Path(geometry) => ShapeItem::Path(geometry.clone()),
+    };
+    let fill = ShapeItem::Fill {
+        paint: Animated::Constant {
+            value: Paint::Solid {
+                color: Rgba::new(1.0, 1.0, 1.0, 1.0),
+            },
+        },
+        opacity: Animated::Constant { value: 1.0 },
+        rule: clip.fill_rule,
+    };
+    [outline, fill]
 }
 
 fn hash_length(hash: &mut StableHash, length: Option<LayoutLength>) {
@@ -540,18 +705,21 @@ fn hash_run_styles(hash: &mut StableHash, runs: &[alpha2_model::TextRun]) {
                 .font_style
                 .map_or(0, |font_style| font_style as u32 + 1),
         );
+        if let Some(synthesis) = style.font_synthesis_weight {
+            hash.u32(0x5b00 + synthesis as u32);
+        }
         hash.f32(style.font_scale.as_ref().map_or(1.0, |scale| {
             crate::sample_scalar(scale, MediaTime::ZERO, &SampleContext::NONE)
         }));
         hash.f32(style.letter_spacing.unwrap_or(f32::NAN));
-        hash_paint(hash, style.fill.as_ref());
+        hash_paint(hash, style.fill.as_ref().map(alpha2_model::Styled::get));
         match &style.strokes {
             None => hash.u32(0),
             Some(strokes) => {
                 hash.u64(strokes.len() as u64 + 1);
                 for stroke in strokes {
-                    hash_color(hash, stroke.color);
-                    hash.f32(stroke.width);
+                    hash_color(hash, *stroke.color.get());
+                    hash.f32(*stroke.width.get());
                 }
             }
         }
@@ -564,6 +732,67 @@ fn hash_run_styles(hash: &mut StableHash, runs: &[alpha2_model::TextRun]) {
         }
         for flag in [style.underline, style.line_through] {
             hash.u32(flag.map_or(0, |flag| u32::from(flag) + 1));
+        }
+        if let Some(shadows) = &style.shadows {
+            hash.u32(0x5ad0);
+            hash_shadows(hash, shadows);
+        }
+        if let Some(background) = &style.background {
+            hash.u32(0xb0c5);
+            hash_box(hash, background);
+        }
+    }
+}
+
+fn hash_shadows(hash: &mut StableHash, shadows: &[TextShadow]) {
+    hash.u64(shadows.len() as u64);
+    for shadow in shadows {
+        hash_color(hash, *shadow.color.get());
+        hash.f32(shadow.offset.get().x);
+        hash.f32(shadow.offset.get().y);
+        hash.f32(*shadow.blur.get());
+    }
+}
+
+fn hash_box(hash: &mut StableHash, background: &alpha2_model::TextBackground) {
+    hash_paint(hash, Some(background.color.get()));
+    let padding = background.padding.get();
+    let offset = background.offset.get();
+    for value in [
+        padding.top,
+        padding.right,
+        padding.bottom,
+        padding.left,
+        *background.radius.get(),
+        offset.x,
+        offset.y,
+        background.min_size.x,
+        background.min_size.y,
+    ] {
+        hash.f32(value);
+    }
+    hash.u32(background.extent as u32);
+    hash.u32(background.follow as u32);
+    let bleed = background.bleed;
+    for edge in [bleed.left, bleed.right, bleed.top, bleed.bottom] {
+        hash.u32(u32::from(edge));
+    }
+    match &background.border {
+        None => hash.u32(0),
+        Some(border) => {
+            hash.u32(1);
+            hash.f32(*border.width.get());
+            hash_color(hash, *border.color.get());
+            match &border.dash {
+                None => hash.u32(0),
+                Some(dash) => {
+                    hash.u64(dash.pattern.len() as u64 + 1);
+                    for value in &dash.pattern {
+                        hash.f32(*value);
+                    }
+                    hash.f32(dash.offset);
+                }
+            }
         }
     }
 }
@@ -705,23 +934,12 @@ fn hash_text_motion(hash: &mut StableHash, text: &EvaluatedText) {
     }
 }
 
-fn hash_node_in(
+fn hash_group(
     hash: &mut StableHash,
     node: &EvaluatedNode,
     shapes: &[(Arc<ShapesPlan>, u128)],
     shape_index: &mut usize,
 ) {
-    hash_layout(hash, &node.layout);
-    hash_paint(hash, node.paint.background.as_ref());
-    match &node.paint.border {
-        None => hash.u32(0),
-        Some((width, paint)) => {
-            hash.u32(1);
-            hash.f32(*width);
-            hash_paint(hash, Some(paint));
-        }
-    }
-    hash.f32(node.paint.border_radius);
     match node.visual {
         None => hash.u32(0),
         Some(visual) => {
@@ -739,6 +957,36 @@ fn hash_node_in(
         }
     }
     hash.u32(u32::from(node.clip));
+    if let Some(mode) = node.blend_mode {
+        hash.u32(0xb1e);
+        hash.u32(mode as u32);
+    }
+    if node.clip_path.is_some() {
+        hash.u32(0xc1b);
+        let digest = shapes.get(*shape_index).map_or(0, |(_, digest)| *digest);
+        *shape_index += 1;
+        hash.bytes(&digest.to_le_bytes());
+    }
+}
+
+fn hash_node_in(
+    hash: &mut StableHash,
+    node: &EvaluatedNode,
+    shapes: &[(Arc<ShapesPlan>, u128)],
+    shape_index: &mut usize,
+) {
+    hash_layout(hash, &node.layout);
+    hash_paint(hash, node.paint.background.as_ref());
+    match &node.paint.border {
+        None => hash.u32(0),
+        Some((width, paint)) => {
+            hash.u32(1);
+            hash.f32(*width);
+            hash_paint(hash, Some(paint));
+        }
+    }
+    hash.f32(node.paint.border_radius);
+    hash_group(hash, node, shapes, shape_index);
     match &node.content {
         NodeContent::Empty => hash.u32(0),
         NodeContent::Children(children) => {
@@ -764,19 +1012,16 @@ fn hash_node_in(
             hash.f32(text.line_height);
             hash.f32(text.letter_spacing);
             hash.u32(u32::from(text.font_weight));
+            if !text.font_synthesis_weight.is_none() {
+                hash.u32(0x5b01);
+            }
             hash.u32(text.text_align as u32);
             hash.u64(text.strokes.len() as u64);
             for stroke in &text.strokes {
-                hash_color(hash, stroke.color);
-                hash.f32(stroke.width);
+                hash_color(hash, *stroke.color.get());
+                hash.f32(*stroke.width.get());
             }
-            hash.u64(text.shadows.len() as u64);
-            for shadow in &text.shadows {
-                hash_color(hash, shadow.color);
-                hash.f32(shadow.offset.x);
-                hash.f32(shadow.offset.y);
-                hash.f32(shadow.blur);
-            }
+            hash_shadows(hash, &text.shadows);
             // Nothing for a text without animators, so a static layout keeps its key.
             if !text.animators.is_empty() {
                 crate::hash_sampled_animators(hash, &text.animators);
@@ -804,6 +1049,21 @@ fn hash_node_in(
             let digest = shapes.get(*shape_index).map_or(0, |(_, digest)| *digest);
             *shape_index += 1;
             hash.bytes(&digest.to_le_bytes());
+        }
+        NodeContent::Image(image) => {
+            hash.u32(4);
+            hash.bytes(image.input.as_bytes());
+            hash.u32(image.fit as u32);
+            for value in [
+                image.position.x,
+                image.position.y,
+                image.size.x,
+                image.size.y,
+                image.share.x,
+                image.share.y,
+            ] {
+                hash.f32(value);
+            }
         }
     }
 }
@@ -864,6 +1124,14 @@ pub(crate) fn layout_bytes(
             .shape
             .as_ref()
             .map_or(0, |shape| shape_items_bytes(&shape.items))
+        + node
+            .clip_path
+            .as_ref()
+            .map_or(0, |clip| shape_items_bytes(&clip_path_items(clip)))
+        + node
+            .image
+            .as_ref()
+            .map_or(0, |image| image.input.len() + keys(image.position.as_ref()))
         + [
             &node.gap,
             &node.row_gap,
@@ -918,11 +1186,22 @@ impl GeneratorPlan {
     /// The plan for `generator` on a canvas of `canvas` pixels, if it needs one.
     #[must_use]
     pub fn new(generator: &alpha2_model::Generator, canvas: (u32, u32)) -> Option<Self> {
+        Self::with_images(generator, canvas, &std::collections::BTreeMap::new())
+    }
+
+    /// [`Self::new`] with the pictures a layout's image boxes show, as
+    /// [`LayoutPlan::with_images`] takes them.
+    #[must_use]
+    pub fn with_images(
+        generator: &alpha2_model::Generator,
+        canvas: (u32, u32),
+        pictures: &std::collections::BTreeMap<String, ImagePicture>,
+    ) -> Option<Self> {
         match generator {
             alpha2_model::Generator::Shapes { items } => Some(Self::Shapes(ShapesPlan::new(items))),
-            alpha2_model::Generator::Layout { root } => {
-                Some(Self::Layout(LayoutPlan::new(root, canvas)))
-            }
+            alpha2_model::Generator::Layout { root } => Some(Self::Layout(
+                LayoutPlan::with_images(root, canvas, pictures),
+            )),
             alpha2_model::Generator::Fill { .. }
             | alpha2_model::Generator::Text { .. }
             | alpha2_model::Generator::Effect { .. } => None,

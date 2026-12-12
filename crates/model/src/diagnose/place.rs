@@ -559,6 +559,7 @@ fn error_place<'a>(
         E::AudioOnImage { source } => (Anchor::Source(source.as_str()), field("has_audio")),
         E::InvalidProvider { source } => (Anchor::Source(source.as_str()), field("provider")),
         E::InvalidFingerprint { source } => (Anchor::Source(source.as_str()), field("fingerprint")),
+        E::InvalidSourceMadeBy { source } => (Anchor::Source(source.as_str()), field("made_by")),
         E::ContradictoryColor { source } => {
             (Anchor::Source(source.as_str()), field("color_metadata"))
         }
@@ -665,6 +666,15 @@ fn error_place<'a>(
                 node: node.as_str(),
             },
             Inner::Text(source.as_str()),
+        ),
+        E::InvalidNodeTimeMap {
+            composition, node, ..
+        } => (
+            Anchor::Node {
+                composition: composition.as_str(),
+                node: node.as_str(),
+            },
+            field("time_map"),
         ),
         E::UnknownGroupComposition {
             composition,

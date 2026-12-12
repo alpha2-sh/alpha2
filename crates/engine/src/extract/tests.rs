@@ -1,7 +1,7 @@
 use super::fixtures::{Digest, Scripted, audio_input, digest_values, fnv1a, video_input};
 use super::*;
 use alpha2_model::{DataInterval, DataKind, DataValues, DataWord, Project};
-use alpha2_time::{MediaTime, TimeRange};
+use alpha2_time::{FrameRate, MediaTime, TimeRange};
 
 fn project() -> Project {
     Project::from_json(
@@ -52,8 +52,8 @@ fn request(
             .iter()
             .map(|output| {
                 (
-                    output.name.clone(),
-                    alpha2_model::DataSetId::new(format!("set-{}", output.name)).expect("id"),
+                    output.name().to_owned(),
+                    alpha2_model::DataSetId::new(format!("set-{}", output.name())).expect("id"),
                 )
             })
             .collect(),
@@ -299,7 +299,7 @@ fn the_delivered_size_rounds_half_up_and_never_upscales() {
 
 #[test]
 fn two_passes_from_a_seed_meet_without_repeating_it() {
-    let outputs = vec![OutputSpec {
+    let outputs = vec![OutputSpec::Data(DataOutputSpec {
         name: "track".into(),
         kind: DataKind::Points,
         channels: vec!["a".into()],
@@ -307,7 +307,7 @@ fn two_passes_from_a_seed_meet_without_repeating_it() {
         suggest: None,
         label: None,
         description: None,
-    }];
+    })];
     let sample = |time: i64| Emit::Sample {
         output: "track".into(),
         time: MediaTime(time),
@@ -361,7 +361,7 @@ fn two_passes_from_a_seed_meet_without_repeating_it() {
 
 #[test]
 fn a_time_emitted_twice_is_refused_at_finish() {
-    let outputs = vec![OutputSpec {
+    let outputs = vec![OutputSpec::Data(DataOutputSpec {
         name: "track".into(),
         kind: DataKind::Scalars,
         channels: vec!["a".into()],
@@ -369,7 +369,7 @@ fn a_time_emitted_twice_is_refused_at_finish() {
         suggest: None,
         label: None,
         description: None,
-    }];
+    })];
     let sample = |time: i64| Emit::Sample {
         output: "track".into(),
         time: MediaTime(time),
@@ -443,7 +443,7 @@ fn emit_error(emits: Vec<Emit>, outputs: Vec<OutputSpec>) -> SessionError {
 }
 
 fn scalar_output() -> Vec<OutputSpec> {
-    vec![OutputSpec {
+    vec![OutputSpec::Data(DataOutputSpec {
         name: "s".into(),
         kind: DataKind::Scalars,
         channels: vec!["a".into()],
@@ -451,7 +451,7 @@ fn scalar_output() -> Vec<OutputSpec> {
         suggest: None,
         label: None,
         description: None,
-    }]
+    })]
 }
 
 #[test]
@@ -494,7 +494,7 @@ fn emits_that_break_a_rule_are_refused() {
 #[test]
 fn words_and_intervals_follow_their_rules() {
     let outputs = vec![
-        OutputSpec {
+        OutputSpec::Data(DataOutputSpec {
             name: "w".into(),
             kind: DataKind::Words,
             channels: vec![],
@@ -502,8 +502,8 @@ fn words_and_intervals_follow_their_rules() {
             suggest: None,
             label: None,
             description: None,
-        },
-        OutputSpec {
+        }),
+        OutputSpec::Data(DataOutputSpec {
             name: "i".into(),
             kind: DataKind::Intervals,
             channels: vec![],
@@ -511,7 +511,7 @@ fn words_and_intervals_follow_their_rules() {
             suggest: None,
             label: None,
             description: None,
-        },
+        }),
     ];
     let word = |start, end, text: &str| Emit::Word {
         output: "w".into(),
@@ -613,14 +613,16 @@ fn refused_at(result: Result<(), SessionError>) -> usize {
 
 #[test]
 fn an_emit_past_a_data_limit_is_refused_when_it_is_emitted() {
-    let output = |name: &str, kind: DataKind, channels: usize| OutputSpec {
-        name: name.into(),
-        kind,
-        channels: (0..channels).map(|channel| format!("c{channel}")).collect(),
-        interpolation: None,
-        suggest: None,
-        label: None,
-        description: None,
+    let output = |name: &str, kind: DataKind, channels: usize| {
+        OutputSpec::Data(DataOutputSpec {
+            name: name.into(),
+            kind,
+            channels: (0..channels).map(|channel| format!("c{channel}")).collect(),
+            interpolation: None,
+            suggest: None,
+            label: None,
+            description: None,
+        })
     };
     let interval = |name: &str, score: f32| Emit::Interval {
         output: name.into(),
@@ -1067,6 +1069,23 @@ fn a_manifest_finds_its_artifacts_by_target_and_kind() {
     );
 }
 
+#[test]
+fn relative_references_refuse_query_and_fragment_while_https_keeps_them() {
+    for refused in [
+        "a?/../../etc/passwd",
+        "a#../../etc/passwd",
+        "a.wasm?v=1",
+        "a.wasm#frag",
+    ] {
+        assert!(reference(refused).is_err(), "{refused}");
+    }
+    assert_eq!(
+        reference("https://example.com/a.wasm?token=1#frag"),
+        Ok(Reference::Https("https://example.com/a.wasm?token=1#frag"))
+    );
+    assert_eq!(reference("x/a.wasm"), Ok(Reference::Relative("x/a.wasm")));
+}
+
 /// The project with source `v` fingerprinted at `duration` ticks.
 fn project_with_duration(duration: i64) -> Project {
     let mut project = project();
@@ -1387,4 +1406,311 @@ fn a_node_or_tap_the_input_cannot_take_is_refused() {
         ),
         "video input takes no audio fields"
     );
+}
+
+fn gridded(range: TimeRange, passes: Vec<Pass>, rate: (u32, u32)) -> (Digest, ExtractSession) {
+    let digest = Digest::new(video_input(VideoFormat::Rgba8, 960));
+    let descriptor = digest.describe().clone();
+    let mut request = request(&descriptor, InputFrom::Source, range, passes);
+    request.input.frame_rate = Some(FrameRate::new(rate.0, rate.1).expect("rate"));
+    let session = ExtractSession::new(&project(), &descriptor, request).expect("session");
+    (digest, session)
+}
+
+fn starts(fake: &Fake) -> Vec<i64> {
+    fake.asked
+        .iter()
+        .map(|need| match need {
+            Need::SourceFrame {
+                from: FrameFrom::Start(time),
+                ..
+            } => time.ticks(),
+            other => panic!("a grid asks for the frame shown at a time, not {other:?}"),
+        })
+        .collect()
+}
+
+#[test]
+fn a_source_read_at_a_frame_rate_delivers_the_frame_shown_at_each_grid_time() {
+    let thirty = (0..30).map(|frame| frame * 4_000).collect::<Vec<_>>();
+    let (digest, session) = gridded(range(0, 120_000), vec![], (5, 1));
+    assert_eq!(
+        session.context().frame_rate.map(FrameRate::numerator),
+        Some(5)
+    );
+    assert_eq!(session.progress()[0].total, Some(5));
+    let mut fake = Fake::new(thirty.clone());
+    let sets = drive(session, &mut digest.clone(), &mut fake).expect("run");
+    assert_eq!(digest_times(&sets), vec![0, 24_000, 48_000, 72_000, 96_000]);
+    assert_eq!(starts(&fake), vec![0, 24_000, 48_000, 72_000, 96_000]);
+
+    let backward = vec![Pass {
+        start: MediaTime(119_999),
+        direction: Direction::Backward,
+    }];
+    let (digest, session) = gridded(range(0, 120_000), backward, (5, 1));
+    let mut fake = Fake::new(thirty);
+    let sets = drive(session, &mut digest.clone(), &mut fake).expect("run");
+    assert_eq!(digest_times(&sets), vec![0, 24_000, 48_000, 72_000, 96_000]);
+    assert_eq!(starts(&fake), vec![96_000, 72_000, 48_000, 24_000, 0]);
+}
+
+#[test]
+fn a_frame_shown_at_several_grid_times_is_delivered_once_at_its_own_time() {
+    let uneven = vec![0, 1_000, 9_000, 10_000, 30_000, 31_000, 50_000, 70_000];
+    let (digest, session) = gridded(range(0, 60_000), vec![], (10, 1));
+    let mut fake = Fake::new(uneven.clone());
+    let sets = drive(session, &mut digest.clone(), &mut fake).expect("run");
+    assert_eq!(digest_times(&sets), vec![0, 10_000, 31_000]);
+    assert_eq!(starts(&fake), vec![0, 12_000, 24_000, 36_000, 48_000]);
+
+    let backward = vec![Pass {
+        start: MediaTime(59_999),
+        direction: Direction::Backward,
+    }];
+    let (digest, session) = gridded(range(0, 60_000), backward, (10, 1));
+    let mut fake = Fake::new(uneven);
+    let sets = drive(session, &mut digest.clone(), &mut fake).expect("run");
+    assert_eq!(digest_times(&sets), vec![0, 10_000, 31_000]);
+    assert_eq!(starts(&fake), vec![48_000, 24_000, 0]);
+}
+
+#[test]
+fn a_grid_before_the_first_frame_waits_for_it_and_ends_at_the_range_end() {
+    let late = vec![30_000, 34_000, 38_000, 130_000];
+    let (digest, session) = gridded(range(0, 120_000), vec![], (5, 1));
+    let mut fake = Fake::new(late);
+    let sets = drive(session, &mut digest.clone(), &mut fake).expect("run");
+    assert_eq!(digest_times(&sets), vec![30_000, 38_000]);
+    assert_eq!(starts(&fake), vec![0, 48_000, 72_000, 96_000]);
+}
+
+#[test]
+fn extract_session_refuses_media_outputs() {
+    let audio_descriptor = Descriptor {
+        id: "com.example.denoise".to_owned(),
+        version: 1,
+        input: audio_input(480),
+        params_schema: serde_json::json!({ "type": "object" }),
+        outputs: vec![OutputSpec::Audio {
+            name: "audio".to_owned(),
+            format: AudioFormat::F32,
+            sample_rate: Some(48_000),
+            channels: AudioChannels::Source,
+            label: None,
+            description: None,
+        }],
+        recommended_backend: None,
+    };
+    let req = request(
+        &audio_descriptor,
+        InputFrom::Timeline,
+        range(0, 12_000),
+        vec![],
+    );
+    assert!(matches!(
+        ExtractSession::new(&project(), &audio_descriptor, req),
+        Err(RequestError::InvalidDescriptor(_))
+    ));
+
+    let matte_descriptor = Descriptor {
+        id: "com.example.matte".to_owned(),
+        version: 1,
+        input: video_input(VideoFormat::Rgba8, 512),
+        params_schema: serde_json::json!({ "type": "object" }),
+        outputs: vec![OutputSpec::VideoMatte {
+            name: "matte".to_owned(),
+            format: MaskFormat::Luma8,
+            max_size: Some(512),
+            label: None,
+            description: None,
+        }],
+        recommended_backend: None,
+    };
+    let req = request(
+        &matte_descriptor,
+        InputFrom::Timeline,
+        range(0, 12_000),
+        vec![],
+    );
+    assert!(matches!(
+        ExtractSession::new(&project(), &matte_descriptor, req),
+        Err(RequestError::InvalidDescriptor(_))
+    ));
+}
+
+#[test]
+fn resolve_lazy_resources_merges_schema_defaults_and_evaluates_when_predicates() {
+    let hash = "0".repeat(64);
+    let manifest = PluginManifest::from_json(
+        &serde_json::json!({
+            "id": "com.example.multi",
+            "version": "1.0.0",
+            "abi": "alpha2-plugin/1",
+            "kind": "processor",
+            "artifacts": [
+                { "target": "wasm32", "type": "wasm", "url": "p.wasm", "sha256": hash, "bytes": 4 }
+            ],
+            "resources": [
+                { "name": "eager.bin", "url": "resources/eager.bin", "sha256": hash, "bytes": 4 },
+                { "name": "always-lazy.bin", "url": "resources/always-lazy.bin", "sha256": hash, "bytes": 4, "lazy": true },
+                {
+                    "name": "high.onnx",
+                    "url": "resources/high.onnx",
+                    "sha256": hash,
+                    "bytes": 4,
+                    "lazy": true,
+                    "when": { "quality": ["high"], "passes": [1, 2], "fast": [false] }
+                },
+                {
+                    "name": "square.tflite",
+                    "url": "resources/square.tflite",
+                    "sha256": hash,
+                    "bytes": 4,
+                    "lazy": true,
+                    "when": { "quality": ["auto", "balanced"], "scale": [0.5] }
+                },
+                {
+                    "name": "optional.bin",
+                    "url": "resources/optional.bin",
+                    "sha256": hash,
+                    "bytes": 4,
+                    "lazy": true,
+                    "when": { "extra": ["yes"] }
+                },
+                { "name": "weights", "supplied": { "shape": "file", "required": false } }
+            ],
+            "descriptor": {
+                "id": "com.example.multi",
+                "version": 1,
+                "input": { "media": "video", "from": ["source"], "format": "rgba8", "max_size": 512 },
+                "params_schema": {
+                    "type": "object",
+                    "properties": {
+                        "quality": { "type": "string", "default": "high" },
+                        "passes": { "type": "integer", "default": 2 },
+                        "fast": { "type": "boolean", "default": false },
+                        "scale": { "type": "number", "default": 0.5 },
+                        "extra": { "type": "string" }
+                    }
+                },
+                "outputs": [
+                    { "name": "matte", "kind": "video_matte", "format": "luma8" }
+                ]
+            }
+        })
+        .to_string(),
+    )
+    .expect("manifest");
+
+    let names = |params: serde_json::Value| -> Vec<&str> {
+        let map = params.as_object().cloned().expect("object");
+        resolve_lazy_resources(&manifest, &map)
+            .into_iter()
+            .map(|r| r.name.as_str())
+            .collect()
+    };
+
+    assert_eq!(
+        names(serde_json::json!({})),
+        vec!["always-lazy.bin", "high.onnx"]
+    );
+    assert_eq!(
+        names(serde_json::json!({ "quality": "fast" })),
+        vec!["always-lazy.bin"]
+    );
+    assert_eq!(
+        names(serde_json::json!({ "quality": "balanced" })),
+        vec!["always-lazy.bin", "square.tflite"]
+    );
+    assert_eq!(
+        names(serde_json::json!({ "quality": "high", "passes": 1.0, "extra": "yes" })),
+        vec!["always-lazy.bin", "high.onnx", "optional.bin"]
+    );
+    assert_eq!(
+        names(serde_json::json!({ "quality": null })),
+        vec!["always-lazy.bin"]
+    );
+    assert_eq!(
+        names(serde_json::json!({ "fast": true })),
+        vec!["always-lazy.bin"]
+    );
+}
+
+#[test]
+fn descriptor_round_trips_recommended_backend() {
+    let base = serde_json::json!({
+        "id": "com.example.backend",
+        "version": 1,
+        "input": { "media": "video", "from": ["source"], "format": "rgba8" },
+        "outputs": [{ "name": "level", "kind": "scalars", "channels": ["y"] }]
+    });
+    let omitted: Descriptor = serde_json::from_value(base.clone()).expect("omitted");
+    assert_eq!(omitted.recommended_backend, None);
+    let omitted_value = serde_json::to_value(&omitted).expect("serialize omitted");
+    assert!(omitted_value.get("recommended_backend").is_none());
+
+    for (wire, expected) in [
+        ("cpu", BackendRecommendation::Cpu),
+        ("gpu", BackendRecommendation::Gpu),
+    ] {
+        let mut with_backend = base.clone();
+        with_backend["recommended_backend"] = serde_json::json!(wire);
+        let parsed: Descriptor = serde_json::from_value(with_backend).expect(wire);
+        assert_eq!(parsed.recommended_backend, Some(expected));
+        let serialized = serde_json::to_value(&parsed).expect("serialize");
+        assert_eq!(serialized["recommended_backend"], serde_json::json!(wire));
+    }
+}
+
+#[test]
+fn gpu_hints_round_trips_json_and_honors_probe_and_preference() {
+    let hardware = alpha2_gpu::PluginGpuInfo {
+        allowed: true,
+        adapter_class: alpha2_gpu::PluginAdapterClass::Discrete,
+        backend: alpha2_gpu::PluginGpuBackend::Vulkan,
+    };
+    let software = alpha2_gpu::PluginGpuInfo::default();
+
+    let from_auto = GpuHints::from_probe(hardware, GpuPreference::Auto);
+    assert_eq!(
+        from_auto,
+        GpuHints {
+            allowed: true,
+            preference: GpuPreference::Auto,
+            adapter_class: AdapterClass::Discrete,
+            backend: GpuBackend::Vulkan,
+        }
+    );
+    let json = serde_json::to_value(from_auto).expect("serialize");
+    assert_eq!(
+        json,
+        serde_json::json!({
+            "allowed": true,
+            "preference": "auto",
+            "adapter_class": "discrete",
+            "backend": "vulkan"
+        })
+    );
+    assert_eq!(
+        serde_json::from_value::<GpuHints>(json).expect("deserialize"),
+        from_auto
+    );
+
+    let prefer_gpu = GpuHints::from_probe(hardware, GpuPreference::Gpu);
+    assert!(prefer_gpu.allowed);
+    assert_eq!(prefer_gpu.preference, GpuPreference::Gpu);
+
+    let force_cpu = GpuHints::from_probe(hardware, GpuPreference::Cpu);
+    assert!(!force_cpu.allowed);
+    assert_eq!(force_cpu.preference, GpuPreference::Cpu);
+    assert_eq!(force_cpu.adapter_class, AdapterClass::Discrete);
+    assert_eq!(force_cpu.backend, GpuBackend::Vulkan);
+
+    for preference in [GpuPreference::Auto, GpuPreference::Gpu, GpuPreference::Cpu] {
+        assert_eq!(
+            GpuHints::from_probe(software, preference),
+            GpuHints::disabled()
+        );
+    }
 }

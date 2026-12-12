@@ -1,8 +1,8 @@
 {
   "name": "@alpha2-sh/react",
-  "version": "0.10.0",
+  "version": "0.11.0",
   "license": "MIT",
-  "description": "A React canvas for the alpha2 browser player.",
+  "description": "React canvas component for the alpha2 media engine browser player.",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/alpha2-sh/alpha2.git",
@@ -17,7 +17,7 @@
   },
   "type": "module",
   "scripts": {
-    "build": "node -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\" && tsc -p tsconfig.json",
+    "build": "node -e \"const fs=require('node:fs');fs.rmSync('dist',{recursive:true,force:true});fs.rmSync('../../../target/tsbuildinfo/react.tsbuildinfo',{force:true})\" && tsc -b tsconfig.json",
     "test": "npm run build && node --test test/*.test.mjs"
   },
   "exports": {
@@ -32,7 +32,7 @@
     "LICENSE.md"
   ],
   "peerDependencies": {
-    "alpha2": "0.10.0",
+    "alpha2": "0.11.0",
     "react": ">=18"
   },
   "devDependencies": {

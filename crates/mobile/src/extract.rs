@@ -1,26 +1,4 @@
-//! Runs extractors an app writes in Swift or Kotlin. The session runs in the library and reads
-//! source frames and audio through the platform's decoders, in software so frames carry planes and
-//! present alike on every surface. Timeline frames come from the still path, timeline audio from
-//! the project mixer an export uses, and each delivery goes to the app's [`Extractor`].
-//!
-//! ```kotlin
-//! class Brightness : Extractor {
-//!     override fun describe() = """{"id":"com.example.brightness","version":1,
-//!         "input":{"media":"video","from":["source"],"format":"luma8"},
-//!         "outputs":[{"name":"level","kind":"scalars","channels":["y"]}]}"""
-//!     override fun begin(contextJson: String) {}
-//!     override fun pass(pass: UInt, backward: Boolean) {}
-//!     override fun video(frame: ExtractVideoFrame): String {
-//!         val mean = frame.data.sumOf { it.toInt() and 0xff } / (frame.data.size * 255.0)
-//!         return """[{"output":"level","time":${frame.time},"values":[$mean]}]"""
-//!     }
-//!     override fun audio(block: ExtractAudioBlock) = "[]"
-//!     override fun end() = "[]"
-//! }
-//!
-//! val sets = engine.extract(ExtractRequest(project, request, mapOf("v" to path), null),
-//!     Brightness()).outcome()
-//! ```
+//! Runs Swift and Kotlin [`Extractor`] implementations over decoded source or timeline media.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -31,11 +9,11 @@ use alpha2_engine::extract::{
     ExtractorError, InputSpec, Need, PassInfo, RunContext, SuppliedAudio, SuppliedFrame, Supplier,
     VideoInput, client_context_json, delivered_size, emit_from_json,
 };
-use alpha2_host_core::audio_stream::{AudioBackends, AudioStream, PcmOnly, WithPcm};
-use alpha2_host_core::audio_windows::WindowedAudioSources;
-use alpha2_host_core::extract::{AudioReader, ReaderSupplier, RunError, VideoReader, run};
-use alpha2_host_core::timeline_audio::TimelineAudioSupplier;
-use alpha2_host_core::video_stream::{DecodePreference, StreamOptions, VideoStream};
+use alpha2_host_media::audio_stream::{AudioBackends, AudioStream, PcmOnly, WithPcm};
+use alpha2_host_media::video_stream::{DecodePreference, StreamOptions, VideoStream};
+use alpha2_host_pipeline::audio_windows::WindowedAudioSources;
+use alpha2_host_pipeline::extract::{AudioReader, ReaderSupplier, RunError, VideoReader, run};
+use alpha2_host_pipeline::timeline_audio::TimelineAudioSupplier;
 use alpha2_media::{CancelToken, SourceId};
 use alpha2_model::{MediaFingerprint, Project};
 use alpha2_render::CpuRenderer;
@@ -132,7 +110,7 @@ pub trait Extractor: Send + Sync {
 }
 
 /// What to extract.
-#[derive(Clone, Debug, uniffi::Record)]
+#[derive(Clone, Debug, Default, uniffi::Record)]
 pub struct ExtractRequest {
     /// The project document.
     pub project_json: String,
@@ -146,6 +124,9 @@ pub struct ExtractRequest {
     /// [`crate::StillsRequest::effects_json`]; timeline frames draw them.
     #[uniffi(default = None)]
     pub effects_json: Option<String>,
+    /// Effect resource files in the app's sandbox, by resource ID; timeline frames draw them.
+    #[uniffi(default)]
+    pub effect_assets: HashMap<String, String>,
 }
 
 /// Calls the app's extractor as the engine's.
@@ -245,7 +226,7 @@ impl TimelineFrames {
     fn start(
         session: &Alpha2,
         project: &Project,
-        assets: HashMap<String, String>,
+        (assets, effect_assets): (HashMap<String, String>, HashMap<String, String>),
         effects_json: Option<String>,
         (width, height): (u32, u32),
         cancel: CancelToken,
@@ -262,6 +243,7 @@ impl TimelineFrames {
             overwrite: false,
             effects_json,
             size: Some(crate::StillSize { width, height }),
+            effect_assets,
         };
         let kept = session.kept();
         let config = session.engine_config().clone();
@@ -308,7 +290,7 @@ impl TimelineFrames {
                             pts: time,
                             width: size.width,
                             height: size.height,
-                            rgba: alpha2_host_core::tools::unpremultiplied(pixels),
+                            rgba: alpha2_host_media::tools::unpremultiplied(pixels),
                         };
                         deliver.send(Ok(frame)).map_err(|_| Alpha2Error::Aborted)
                     })
@@ -319,7 +301,7 @@ impl TimelineFrames {
                         code: "INTERNAL".into(),
                         reason: format!(
                             "the timeline renderer panicked: {}",
-                            alpha2_host_core::panic_text(&*payload)
+                            alpha2_host_media::panic_text(&*payload)
                         ),
                     })
                 });
@@ -407,8 +389,8 @@ impl TimelineAudio {
             }
         };
         supplier.supply(need).map_err(|error| match error {
-            alpha2_host_core::OfflineAudioError::Sources(error) => error.to_string(),
-            alpha2_host_core::OfflineAudioError::MissingSources(sources) => {
+            alpha2_host_pipeline::ProjectAudioError::Sources(error) => error.to_string(),
+            alpha2_host_pipeline::ProjectAudioError::MissingSources(sources) => {
                 format!("the timeline's audio mix is missing sources: {sources:?}")
             }
             other => other.to_string(),
@@ -416,7 +398,7 @@ impl TimelineAudio {
     }
 }
 
-struct MobileSupplier<'a> {
+pub(crate) struct MobileSupplier<'a> {
     reader: ReaderSupplier<'a, VideoStream, AudioStream>,
     timeline: Option<TimelineFrames>,
     timeline_audio: Option<TimelineAudio>,
@@ -451,8 +433,124 @@ impl Supplier for MobileSupplier<'_> {
     }
 }
 
+pub(crate) struct MediaInputs<'a> {
+    pub project: &'a Project,
+    pub input: &'a alpha2_engine::extract::RequestInput,
+    pub descriptor_input: &'a InputSpec,
+    pub assets: &'a HashMap<String, String>,
+    pub effect_assets: &'a HashMap<String, String>,
+    pub effects_json: Option<&'a str>,
+    pub pcm_audio_fallback: bool,
+}
+
+pub(crate) fn open_supplier<'a>(
+    session: &Alpha2,
+    renderer: &'a CpuRenderer,
+    inputs: &MediaInputs<'_>,
+    cancel: &CancelToken,
+) -> Result<MobileSupplier<'a>, Alpha2Error> {
+    let path = |id: &SourceId| {
+        inputs
+            .assets
+            .get(id.as_str())
+            .map(std::path::PathBuf::from)
+            .ok_or_else(|| Alpha2Error::Failed {
+                details: None,
+                code: "MISSING_INPUT".into(),
+                reason: format!("no media for source {id}"),
+            })
+    };
+    let source = inputs.input.source_id.clone();
+    let video = match (&source, inputs.descriptor_input, session.video_backends()) {
+        (Some(id), InputSpec::Video { .. }, Some(backends)) => {
+            let options = StreamOptions {
+                preference: DecodePreference::Software,
+                ..StreamOptions::default()
+            };
+            let stream = VideoStream::open_file(&path(id)?, backends, options)?;
+            Some(VideoReader::new(stream, id.clone(), cancel.clone()))
+        }
+        (Some(_), InputSpec::Video { .. }, None) => {
+            return Err(Alpha2Error::Unsupported {
+                reason: "this build has no video decoders".into(),
+            });
+        }
+        _ => None,
+    };
+    let audio_backends = session.audio_backends().or_else(|| {
+        inputs
+            .pcm_audio_fallback
+            .then(|| Arc::new(WithPcm(PcmOnly)) as Arc<dyn AudioBackends>)
+    });
+    let audio = match (&source, inputs.descriptor_input, audio_backends) {
+        (Some(id), InputSpec::Audio { sample_rate, .. }, Some(backends)) => {
+            let rate = inputs
+                .input
+                .sample_rate
+                .or(*sample_rate)
+                .unwrap_or(inputs.project.settings.sample_rate);
+            let stream = AudioStream::open_file(
+                &path(id)?,
+                backends.as_ref(),
+                rate,
+                inputs.input.stream,
+                alpha2_host_media::recovery::DecodePolicy::default(),
+            )?;
+            Some(AudioReader::new(stream, id.clone(), rate, cancel.clone()))
+        }
+        (Some(_), InputSpec::Audio { .. }, None) => {
+            return Err(Alpha2Error::Unsupported {
+                reason: "this build has no audio decoders".into(),
+            });
+        }
+        _ => None,
+    };
+    let timeline = match (&source, inputs.descriptor_input) {
+        (None, InputSpec::Video { max_size, .. }) => {
+            let size = inputs.input.size.unwrap_or(*max_size);
+            let delivered = delivered_size(
+                (
+                    inputs.project.settings.width,
+                    inputs.project.settings.height,
+                ),
+                size,
+            );
+            Some(TimelineFrames::start(
+                session,
+                inputs.project,
+                (inputs.assets.clone(), inputs.effect_assets.clone()),
+                inputs.effects_json.map(str::to_owned),
+                delivered,
+                cancel.clone(),
+            )?)
+        }
+        _ => None,
+    };
+    let timeline_audio = match (&source, inputs.descriptor_input) {
+        (None, InputSpec::Audio { .. }) => Some(TimelineAudio {
+            project: inputs.project.clone(),
+            assets: inputs
+                .assets
+                .iter()
+                .map(|(id, path)| (id.clone(), std::path::PathBuf::from(path)))
+                .collect(),
+            decoders: session
+                .audio_backends()
+                .unwrap_or_else(|| Arc::new(WithPcm(PcmOnly))),
+            cancel: cancel.clone(),
+            supplier: None,
+        }),
+        _ => None,
+    };
+    Ok(MobileSupplier {
+        reader: ReaderSupplier::new(renderer, video, audio),
+        timeline,
+        timeline_audio,
+        cancel: cancel.clone(),
+    })
+}
+
 /// Runs `extractor` over the request on the calling thread.
-#[allow(clippy::too_many_lines)]
 fn extract(
     session: &Alpha2,
     request: &ExtractRequest,
@@ -470,95 +568,21 @@ fn extract(
         .map(serde_json::from_str)
         .transpose()
         .map_err(|error| invalid(&error))?;
-    let path = |id: &SourceId| {
-        request
-            .assets
-            .get(id.as_str())
-            .map(std::path::PathBuf::from)
-            .ok_or_else(|| Alpha2Error::Failed {
-                details: None,
-                code: "MISSING_INPUT".into(),
-                reason: format!("no media for source {id}"),
-            })
-    };
-    let source = run_request.input.source_id.clone();
-    let video = match (&source, &descriptor.input, session.video_backends()) {
-        (Some(id), InputSpec::Video { .. }, Some(backends)) => {
-            let options = StreamOptions {
-                preference: DecodePreference::Software,
-                ..StreamOptions::default()
-            };
-            let stream = VideoStream::open_file(&path(id)?, backends, options)?;
-            Some(VideoReader::new(stream, id.clone(), cancel.clone()))
-        }
-        (Some(_), InputSpec::Video { .. }, None) => {
-            return Err(Alpha2Error::Unsupported {
-                reason: "this build has no video decoders".into(),
-            });
-        }
-        _ => None,
-    };
-    let audio = match (&source, &descriptor.input, session.audio_backends()) {
-        (Some(id), InputSpec::Audio { sample_rate, .. }, Some(backends)) => {
-            let rate = run_request
-                .input
-                .sample_rate
-                .or(*sample_rate)
-                .unwrap_or(project.settings.sample_rate);
-            let stream = AudioStream::open_file(
-                &path(id)?,
-                backends.as_ref(),
-                rate,
-                run_request.input.stream,
-                alpha2_host_core::recovery::DecodePolicy::default(),
-            )?;
-            Some(AudioReader::new(stream, id.clone(), rate, cancel.clone()))
-        }
-        (Some(_), InputSpec::Audio { .. }, None) => {
-            return Err(Alpha2Error::Unsupported {
-                reason: "this build has no audio decoders".into(),
-            });
-        }
-        _ => None,
-    };
-    let timeline = match (&source, &descriptor.input) {
-        (None, InputSpec::Video { max_size, .. }) => {
-            let size = run_request.input.size.unwrap_or(*max_size);
-            let delivered = delivered_size((project.settings.width, project.settings.height), size);
-            Some(TimelineFrames::start(
-                session,
-                &project,
-                request.assets.clone(),
-                request.effects_json.clone(),
-                delivered,
-                cancel.clone(),
-            )?)
-        }
-        _ => None,
-    };
-    let timeline_audio = match (&source, &descriptor.input) {
-        (None, InputSpec::Audio { .. }) => Some(TimelineAudio {
-            project: project.clone(),
-            assets: request
-                .assets
-                .iter()
-                .map(|(id, path)| (id.clone(), std::path::PathBuf::from(path)))
-                .collect(),
-            decoders: session
-                .audio_backends()
-                .unwrap_or_else(|| Arc::new(WithPcm(PcmOnly))),
-            cancel: cancel.clone(),
-            supplier: None,
-        }),
-        _ => None,
-    };
     let renderer = CpuRenderer::new(1);
-    let mut supplier = MobileSupplier {
-        reader: ReaderSupplier::new(&renderer, video, audio),
-        timeline,
-        timeline_audio,
-        cancel: cancel.clone(),
-    };
+    let mut supplier = open_supplier(
+        session,
+        &renderer,
+        &MediaInputs {
+            project: &project,
+            input: &run_request.input,
+            descriptor_input: &descriptor.input,
+            assets: &request.assets,
+            effect_assets: &request.effect_assets,
+            effects_json: request.effects_json.as_deref(),
+            pcm_audio_fallback: false,
+        },
+        cancel,
+    )?;
     run(
         &project,
         run_request,
@@ -575,7 +599,9 @@ fn extract(
         }
         RunError::Drive(alpha2_engine::extract::DriveError::Extractor(error)) => {
             Alpha2Error::Failed {
-                details: None,
+                details: error
+                    .details
+                    .map(|details| serde_json::Value::Object(details).to_string()),
                 code: error.code.unwrap_or("EXTRACTOR_FAILED").into(),
                 reason: error.message,
             }
@@ -593,7 +619,7 @@ fn extract(
         }
         RunError::Drive(error) => Alpha2Error::Failed {
             details: None,
-            code: "SOURCE_FAILED".into(),
+            code: "ALPHA2_ERROR".into(),
             reason: error.to_string(),
         },
     })
@@ -634,18 +660,30 @@ impl Alpha2 {
         let cancel = handle.job.cancel_token().clone();
         handle.job.spawn("alpha2-extract", move || {
             let mut built = make(&cancel)?;
-            let mut sets = extract(&self, &request, &mut *built.extractor, &cancel)?;
+            let mut sets = match extract(&self, &request, &mut *built.extractor, &cancel) {
+                Ok(sets) => sets,
+                Err(error) => {
+                    built.extractor.discard();
+                    return Err(error);
+                }
+            };
             let plugin = built.extractor.made_by();
             for set in &mut sets {
                 if let (Some(plugin), Some(made_by)) = (&plugin, &mut set.made_by) {
                     made_by.plugin = Some(plugin.clone());
                 }
             }
-            serde_json::to_string(&sets).map_err(|error| Alpha2Error::Failed {
-                details: None,
-                code: "INTERNAL".into(),
-                reason: error.to_string(),
-            })
+            match serde_json::to_string(&sets) {
+                Ok(json) => Ok(json),
+                Err(error) => {
+                    built.extractor.discard();
+                    Err(Alpha2Error::Failed {
+                        details: None,
+                        code: "INTERNAL".into(),
+                        reason: error.to_string(),
+                    })
+                }
+            }
         })?;
         Ok(handle)
     }
@@ -915,6 +953,7 @@ mod tests {
             assets: HashMap::new(),
             made_from_json: None,
             effects_json: None,
+            effect_assets: HashMap::new(),
         }
     }
 
@@ -1130,6 +1169,80 @@ mod tests {
             Err(Alpha2Error::Failed { code, reason, .. }) => {
                 assert_eq!(code, "INTERNAL");
                 assert!(reason.contains("no extractor"), "{reason}");
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn extractor_error_details_survive_as_json_in_alpha2_error() {
+        struct Detailed(Descriptor);
+        impl Engine for Detailed {
+            fn describe(&self) -> &Descriptor {
+                &self.0
+            }
+
+            fn begin(&mut self, _context: &RunContext) -> Result<(), ExtractorError> {
+                let mut details = serde_json::Map::new();
+                details.insert("slot".into(), serde_json::json!("weights"));
+                details.insert("reason".into(), serde_json::json!("corrupt"));
+                Err(
+                    ExtractorError::with_code("PLUGIN_RESOURCE_INVALID", "bad resource")
+                        .with_details(details),
+                )
+            }
+
+            fn pass(&mut self, _pass: &PassInfo) -> Result<(), ExtractorError> {
+                Ok(())
+            }
+
+            fn video(
+                &mut self,
+                _frame: &VideoInput,
+                _out: &mut Emitter,
+            ) -> Result<(), ExtractorError> {
+                Ok(())
+            }
+
+            fn audio(
+                &mut self,
+                _block: &AudioInput,
+                _out: &mut Emitter,
+            ) -> Result<(), ExtractorError> {
+                Ok(())
+            }
+
+            fn end(&mut self, _out: &mut Emitter) -> Result<(), ExtractorError> {
+                Ok(())
+            }
+        }
+        impl Run for Detailed {}
+
+        let descriptor: Descriptor = serde_json::from_str(&Mean::default().describe()).expect("d");
+        let handle = engine()
+            .start_extraction(
+                request(""),
+                Box::new(move |_| {
+                    Ok(RunExtractor {
+                        extractor: Box::new(Detailed(descriptor)),
+                    })
+                }),
+            )
+            .expect("started");
+        match outcome(handle) {
+            Err(Alpha2Error::Failed {
+                code,
+                reason,
+                details,
+            }) => {
+                assert_eq!(code, "PLUGIN_RESOURCE_INVALID");
+                assert_eq!(reason, "bad resource");
+                let parsed: serde_json::Value =
+                    serde_json::from_str(details.as_deref().expect("details")).expect("json");
+                assert_eq!(
+                    parsed,
+                    serde_json::json!({ "slot": "weights", "reason": "corrupt" })
+                );
             }
             other => panic!("{other:?}"),
         }
