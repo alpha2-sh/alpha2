@@ -1296,7 +1296,7 @@ test("runProcessor drives fixture audio-gain and matte-box through wasm ProcessS
       recordSkip({
         suite: suiteOf(import.meta.url),
         test: t.name,
-        capability: "plugin-fixtures",
+        capability: "packed-plugins",
         reason: "packed fixture plugins are not available",
       }),
     );

@@ -1,8 +1,13 @@
 import type { EncodedPacketSink, InputTrack } from "mediabunny";
+import type {
+  AudioDecoderBinding,
+  AudioResampler,
+  AudioResamplerBinding,
+  MediabunnyInput,
+} from "../audio-binding.js";
 import type { AudioLayoutBinding, ByteReader } from "../audio-layout.js";
 import {
   isRangeReader,
-  type RangeReader,
   ROUNDING_SCAN_BYTES,
   ROUNDING_SCAN_FRAMES,
 } from "../media.js";
@@ -10,40 +15,13 @@ import {
 export const DEFAULT_STALL_TIMEOUT_MS = 5_000;
 export const TICKS_PER_SECOND = 120_000;
 
-/** Media to read: a `Blob`, bytes, or a {@link RangeReader} read by byte range. */
-export type MediabunnyInput =
-  Blob | ArrayBuffer | ArrayBufferView | RangeReader;
-
-/** The part of `alpha2/wasm` the audio adapter resamples with. */
-export interface AudioResamplerBinding {
-  readonly AudioResampler: new (
-    sourceRate: number,
-    targetRate: number,
-  ) => AudioResampler;
-}
-
-/** The part of `alpha2/wasm` the audio adapter parses layouts and resamples with. */
-export type AudioDecoderBinding = AudioResamplerBinding & AudioLayoutBinding;
-
-export type { AudioLayoutBinding };
-
-/**
- * One `alpha2/wasm` `AudioResampler`. Source positions are at the source rate, outputs at the
- * project rate.
- */
-export interface AudioResampler {
-  sourceStart(targetStart: number): number;
-  sourceEnd(targetEnd: number): number;
-  targetAtOrAfter(source: number): number;
-  /** The source is silent outside `input`. */
-  resample(
-    input: Float32Array,
-    inputStart: number,
-    targetStart: number,
-    frames: number,
-  ): Float32Array;
-  free?(): void;
-}
+export type {
+  AudioDecoderBinding,
+  AudioLayoutBinding,
+  AudioResampler,
+  AudioResamplerBinding,
+  MediabunnyInput,
+};
 
 export async function firstPacketTimes(
   track: InputTrack,

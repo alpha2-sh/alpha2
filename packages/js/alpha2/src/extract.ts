@@ -31,12 +31,9 @@ export type {
   ExtractorDescriptor,
 } from "./extractor.js";
 export { collectEmits, schemaProblem } from "./extractor.js";
+import type { AudioDecoderBinding, MediabunnyInput } from "./audio-binding.js";
 import type { DataSet, Project } from "./generated/project-schema.js";
-import {
-  type AudioDecoderBinding,
-  MediabunnyAudioDecoder,
-  type MediabunnyInput,
-} from "./mediabunny.js";
+import { MediabunnyAudioDecoder } from "./mediabunny.js";
 
 /** Stepping and input-supply methods shared by wasm `ExtractSession` and `ProcessSession`. */
 export interface WasmStepSession {
