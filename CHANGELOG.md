@@ -2,6 +2,15 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.11.1] - 2026-12-13
+
+### Fixed
+
+- Browser extraction of mono source audio from a multichannel source with no declared speaker layout
+  (plain PCM WAV, float WAV, Matroska PCM) failed with `"mono audio needs the source's speakers"`;
+  it now applies `FFmpeg`'s default layout for the channel count, matching the native host. Affects
+  `alpha2.beats`, `alpha2.silence`, and `alpha2.transcribe` in the browser and the editor.
+
 ## [0.11.0] - 2026-12-12
 
 ### Breaking

@@ -67,17 +67,38 @@ fn in_process(table: &Value, case: &Value) -> Value {
         serde_json::from_value(case["extractor"]["client"].clone()).expect("descriptor");
     let mut extractor = alpha2_engine::extract::fixtures::Digest::new(descriptor.input);
     let renderer = alpha2_render::CpuRenderer::new(1);
-    let path = assets(case)["v"].as_str().expect("path").to_owned();
-    let decoder = alpha2_native::NativeDecoder::open(PathBuf::from(path)).expect("decoder");
-    let reader = alpha2_host_pipeline::extract::VideoReader::new(
-        decoder,
-        SourceId::new("v").expect("id"),
-        alpha2_media::CancelToken::default(),
-    );
-    let mut supplier = alpha2_host_pipeline::extract::ReaderSupplier::<
-        _,
-        alpha2_native::NativeAudioDecoder,
-    >::new(&renderer, Some(reader), None);
+    let source_id = case["request"]["input"]["source_id"]
+        .as_str()
+        .expect("source_id");
+    let path = assets(case)[source_id].as_str().expect("path").to_owned();
+    let (video, audio) = if case["extractor"]["client"]["input"]["media"] == "audio" {
+        let rate = request
+            .input
+            .sample_rate
+            .unwrap_or(project.settings.sample_rate);
+        let decoder = alpha2_native::NativeAudioDecoder::open_stream(
+            PathBuf::from(path),
+            rate,
+            request.input.stream,
+        )
+        .expect("decoder");
+        let reader = alpha2_host_pipeline::extract::AudioReader::new(
+            decoder,
+            SourceId::new(source_id).expect("id"),
+            rate,
+            alpha2_media::CancelToken::default(),
+        );
+        (None, Some(reader))
+    } else {
+        let decoder = alpha2_native::NativeDecoder::open(PathBuf::from(path)).expect("decoder");
+        let reader = alpha2_host_pipeline::extract::VideoReader::new(
+            decoder,
+            SourceId::new(source_id).expect("id"),
+            alpha2_media::CancelToken::default(),
+        );
+        (Some(reader), None)
+    };
+    let mut supplier = alpha2_host_pipeline::extract::ReaderSupplier::new(&renderer, video, audio);
     let sets =
         alpha2_host_pipeline::extract::run(&project, request, &mut extractor, &mut supplier, None)
             .expect("run");

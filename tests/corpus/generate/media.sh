@@ -241,6 +241,8 @@ done
   -flags:a +bitexact -metadata title=Tone audio-f32-list.wav
 "${FFMPEG[@]}" -f lavfi -i sine=frequency=440:sample_rate=8000 -af atrim=end_sample=101 \
   -c:a pcm_u8 -flags:a +bitexact -metadata title=Tone audio-u8-odd.wav
+"${FFMPEG[@]}" -f lavfi -i "aevalsrc=0.3*sin(2*PI*300*t)|0.2*sin(2*PI*500*t):c=stereo:s=48000:d=0.1" \
+  -c:a pcm_s16le -flags:a +bitexact audio-stereo-pcm.wav
 # Two audio streams, stereo then quad, for clip stream and channel selection.
 "${FFMPEG[@]}" -f lavfi -i "aevalsrc=0.1|0.2:c=stereo:s=48000:d=0.1" \
   -f lavfi -i "aevalsrc=0.3|0.4|0.5|0.6:c=quad:s=48000:d=0.1" -map 0:a -map 1:a \

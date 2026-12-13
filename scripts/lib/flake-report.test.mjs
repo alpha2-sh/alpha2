@@ -120,7 +120,7 @@ test("the report counts green runs and finds jobs and tests that changed at one 
     ],
   );
   const markdown = flakeMarkdown(result, {
-    branch: "prerelease-v0.6.0",
+    branch: "release/v0.6.0",
     runs: 3,
   });
   assert.match(markdown, /\| ci \| 3 \| 33% \| 2 \| 50% \|/);

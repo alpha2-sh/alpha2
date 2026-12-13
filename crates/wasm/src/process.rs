@@ -208,7 +208,8 @@ impl WebProcessSession {
         self.driver.supply_end()
     }
 
-    /// Answers an audio need with planar samples, downmixing to mono by `speakers` when asked.
+    /// Answers an audio need with planar samples, downmixing to mono by `speakers` (or `FFmpeg`'s
+    /// default layout when absent) when asked.
     ///
     /// # Errors
     /// `INVALID_INPUT` for a supply the session did not ask for or of the wrong length, or

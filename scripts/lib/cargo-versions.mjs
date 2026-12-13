@@ -16,6 +16,11 @@ export const pluginsSections = (version) => ({
   "workspace.package": [workspaceVersion, version],
 });
 
+/** What `version:set` writes in `plugins/mobile-bundle/Cargo.toml`, by section. */
+export const mobileBundleSections = (version) => ({
+  package: [workspaceVersion, version],
+});
+
 /**
  * Rewrites, in each `[section]` of `sections`, the lines its pattern matches to `$1"<value>"`.
  * `sections` maps a section name to `[pattern, value]`. Returns the text and the number of lines.

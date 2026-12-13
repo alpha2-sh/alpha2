@@ -1279,6 +1279,44 @@
     ]
    ]
   },
+  "audio-stereo-pcm.wav": {
+   "codec": "pcm_s16le",
+   "sample_rate": 48000,
+   "channels": 2,
+   "layout": null,
+   "timescale": 48000,
+   "duration": 4800,
+   "bits_per_sample": 16,
+   "initial_padding": 0,
+   "extradata_sha256": null,
+   "default": false,
+   "title": null,
+   "language": null,
+   "packet_count": 2,
+   "packets_sha256": "0a10557183f5095b83cdaa1842d353b21a9718deee5289a1a7809139d4cb0b30",
+   "packets": [
+    [
+     0,
+     0,
+     4096,
+     true,
+     16384,
+     "4b357e8180209348c30eefa5b227ff54b86fa64a3b93c1b85acec3258f38b769",
+     0,
+     0
+    ],
+    [
+     4096,
+     4096,
+     704,
+     true,
+     2816,
+     "83546fe6a6732cb40aa5177c696ec7cbebf4bfe15cd54f5b0f72f6ea23da680a",
+     0,
+     0
+    ]
+   ]
+  },
   "audio-u8-odd.wav": {
    "codec": "pcm_u8",
    "sample_rate": 8000,
