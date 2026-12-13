@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import {
+  mobileBundleSections,
   pluginsSections,
   setCargoVersions,
   workspaceSections,
@@ -53,6 +54,11 @@ const writeCargoVersions = (manifest, sections, minimum) => {
 };
 writeCargoVersions("Cargo.toml", workspaceSections(version), 2);
 writeCargoVersions("plugins/Cargo.toml", pluginsSections(version), 1);
+writeCargoVersions(
+  "plugins/mobile-bundle/Cargo.toml",
+  mobileBundleSections(version),
+  1,
+);
 
 // The Python package's own version comes from Cargo; only its `alpha2-host` pin is written here.
 const pyprojectPath = join(
@@ -74,7 +80,12 @@ if (pinned === pyproject && !pyproject.includes(`"alpha2-host==${version};`))
 writeFileSync(pyprojectPath, pinned);
 console.log(`alpha2 (Python) depends on alpha2-host==${version}`);
 
-for (const manifest of ["Cargo.toml", "fuzz/Cargo.toml", "plugins/Cargo.toml"])
+for (const manifest of [
+  "Cargo.toml",
+  "fuzz/Cargo.toml",
+  "plugins/Cargo.toml",
+  "plugins/mobile-bundle/Cargo.toml",
+])
   execFileSync(
     "cargo",
     [

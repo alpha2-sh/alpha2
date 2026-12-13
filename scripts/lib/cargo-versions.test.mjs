@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  mobileBundleSections,
   pluginsSections,
   setCargoVersions,
   workspaceSections,
@@ -47,5 +48,19 @@ test("the plugins workspace takes the version as written", () => {
   assert.equal(
     text,
     '[workspace.package]\nversion = "0.6.1"\nedition = "2024"',
+  );
+});
+
+test("the mobile bundle package takes the version as written", () => {
+  const manifest =
+    '[workspace]\nmembers = ["."]\n\n[package]\nname = "alpha2-mobile-bundle"\nversion = "0.11.0"';
+  const { text, lines } = setCargoVersions(
+    manifest,
+    mobileBundleSections("0.11.1"),
+  );
+  assert.equal(lines, 1);
+  assert.equal(
+    text,
+    '[workspace]\nmembers = ["."]\n\n[package]\nname = "alpha2-mobile-bundle"\nversion = "0.11.1"',
   );
 });
