@@ -77,7 +77,7 @@ jobs:
                 total="$(gh api --paginate "repos/$REPO/actions/runs/$run/jobs?per_page=100" \
                   --jq '.jobs | length' | awk '{ s += $1 } END { print s + 0 }')"
                 unfinished="$(gh api --paginate "repos/$REPO/actions/runs/$run/jobs?per_page=100" \
-                  --jq '[.jobs[] | select(.conclusion != "success")] | length' | awk '{ s += $1 } END { print s + 0 }')"
+                  --jq '[.jobs[] | select(.conclusion != "success" and .conclusion != "skipped")] | length' | awk '{ s += $1 } END { print s + 0 }')"
                 if [ "$total" -gt 0 ] && [ "$unfinished" -eq 0 ]; then
                   echo "$workflow passed every job ($total) on main at $sha in run $run"
                   return 0

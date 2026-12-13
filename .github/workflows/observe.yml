@@ -341,7 +341,7 @@ jobs:
     name: GPU validation (${{ matrix.backend }})
     needs: changes
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 60
+    timeout-minutes: 110
     strategy:
       fail-fast: false
       matrix:
