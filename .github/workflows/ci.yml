@@ -132,6 +132,37 @@ jobs:
             target/debug/alpha2-host
             target/debug/alpha2
 
+  build-plugins-linux:
+    if: >-
+      ${{ (!inputs.jobs || contains(format(',{0},', inputs.jobs), ',build-plugins-linux,') ||
+      contains(format(',{0},', inputs.jobs), ',rust-tests,') ||
+      contains(format(',{0},', inputs.jobs), ',cpu-renderer,') ||
+      contains(format(',{0},', inputs.jobs), ',platform-e2e,') ||
+      contains(format(',{0},', inputs.jobs), ',browser,')) &&
+      (needs.changes.outputs.core_rust == 'true' || needs.changes.outputs.host_native == 'true' ||
+      needs.changes.outputs.wasm == 'true' || needs.changes.outputs.mobile == 'true' ||
+      needs.changes.outputs.plugins == 'true' || needs.changes.outputs.js == 'true' ||
+      needs.changes.outputs.python == 'true' || needs.changes.outputs.e2e == 'true' ||
+      needs.changes.outputs.browser == 'true') }}
+    needs: changes
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup-rust
+        with:
+          shared-key: plugins-fast-Linux
+          cache-workspaces: plugins -> target
+          save-cache: "auto"
+      - name: Build fast Linux and wasm32 plugins
+        run: scripts/pack-plugins.sh --fast --fixtures "$RUNNER_TEMP/plugins"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: alpha2-plugins-linux-x64
+          if-no-files-found: error
+          retention-days: 1
+          path: ${{ runner.temp }}/plugins
+
   rust-lint:
     if: >-
       ${{ (!inputs.jobs || contains(format(',{0},', inputs.jobs), ',rust-lint,')) &&
@@ -252,7 +283,7 @@ jobs:
       (needs.changes.outputs.core_rust == 'true' || needs.changes.outputs.host_native == 'true' ||
       needs.changes.outputs.wasm == 'true' || needs.changes.outputs.mobile == 'true' ||
       needs.changes.outputs.plugins == 'true') }}
-    needs: [changes, build-watchdog]
+    needs: [changes, build-watchdog, build-plugins-linux]
     name: Rust tests (--${{ matrix.features }})
     strategy:
       fail-fast: false
@@ -280,7 +311,6 @@ jobs:
         with:
           shared-key: linux-x64-dev
           save-cache: ${{ matrix.features == 'all-features' && 'auto' || 'false' }}
-          plugins-cache: "true"
       - uses: ./.github/actions/ffmpeg-sdk
         with:
           target: linux-x64
@@ -297,10 +327,12 @@ jobs:
             echo "ALPHA2_FFPROBE=$tools/ffprobe"
             echo "ALPHA2_FFMPEG=$tools/ffmpeg"
           } >> "$GITHUB_ENV"
-      - name: Build the plugins the tests pack
-        run: |
-          scripts/pack-plugins.sh --fast --fixtures "$RUNNER_TEMP/plugins"
-          echo "ALPHA2_PLUGINS_DIR=$RUNNER_TEMP/plugins" >> "$GITHUB_ENV"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: alpha2-plugins-linux-x64
+          path: ${{ runner.temp }}/plugins
+      - name: Point tests at prepacked plugins
+        run: echo "ALPHA2_PLUGINS_DIR=$RUNNER_TEMP/plugins" >> "$GITHUB_ENV"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: alpha2-test-watchdog-linux-x64
@@ -674,7 +706,7 @@ jobs:
       ${{ (!inputs.jobs || contains(format(',{0},', inputs.jobs), ',cpu-renderer,')) &&
       (needs.changes.outputs.core_rust == 'true' || needs.changes.outputs.host_native == 'true' ||
       needs.changes.outputs.plugins == 'true') }}
-    needs: [changes, build-watchdog]
+    needs: [changes, build-watchdog, build-plugins-linux]
     name: CPU renderer (${{ matrix.suite }})
     strategy:
       fail-fast: false
@@ -697,15 +729,16 @@ jobs:
         with:
           shared-key: linux-x64-release
           save-cache: ${{ matrix.suite == 'host' && 'auto' || 'false' }}
-          plugins-cache: "true"
       - uses: ./.github/actions/ffmpeg-sdk
         with:
           target: linux-x64
-      - name: Build the plugins the tests pack
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: alpha2-plugins-linux-x64
+          path: ${{ runner.temp }}/plugins
+      - name: Point tests at prepacked plugins
         id: ready
-        run: |
-          scripts/pack-plugins.sh --fast --fixtures "$RUNNER_TEMP/plugins"
-          echo "ALPHA2_PLUGINS_DIR=$RUNNER_TEMP/plugins" >> "$GITHUB_ENV"
+        run: echo "ALPHA2_PLUGINS_DIR=$RUNNER_TEMP/plugins" >> "$GITHUB_ENV"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: alpha2-test-watchdog-linux-x64
@@ -1380,7 +1413,7 @@ jobs:
       needs.changes.outputs.python == 'true' || needs.changes.outputs.e2e == 'true' ||
       needs.changes.outputs.plugins == 'true') }}
     name: End-to-end clients (${{ matrix.target }})
-    needs: [changes, build-host-linux]
+    needs: [changes, build-host-linux, build-plugins-linux]
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     strategy:
@@ -1409,7 +1442,7 @@ jobs:
         with:
           shared-key: ${{ matrix.target }}-dev
           save-cache: "false"
-          plugins-cache: "true"
+          plugins-cache: ${{ runner.os != 'Linux' && 'true' || 'false' }}
       - name: Install macOS build tools
         if: runner.os == 'macOS'
         timeout-minutes: 15
@@ -1452,10 +1485,17 @@ jobs:
           uv pip install --group dev
           MATURIN_PEP517_ARGS="--profile dev" uv pip install --no-deps -e .
           if [ -d .venv/Scripts ]; then echo "PY=$PWD/.venv/Scripts" >> "$GITHUB_ENV"; else echo "PY=$PWD/.venv/bin" >> "$GITHUB_ENV"; fi
-      - name: Build the plugins the tests pack
+      - if: runner.os == 'Linux'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: alpha2-plugins-linux-x64
+          path: ${{ runner.temp }}/plugins
+      - name: Prepare the plugins the tests pack
         id: ready
         run: |
-          scripts/pack-plugins.sh --fast --fixtures "$RUNNER_TEMP/plugins"
+          if [ "$RUNNER_OS" != Linux ]; then
+            scripts/pack-plugins.sh --fast --fixtures "$RUNNER_TEMP/plugins"
+          fi
           echo "ALPHA2_PLUGINS_DIR=$RUNNER_TEMP/plugins" >> "$GITHUB_ENV"
       - id: node-e2e
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
@@ -1866,13 +1906,14 @@ jobs:
   browser:
     if: >-
       ${{ !cancelled() && needs.changes.result == 'success' &&
+      needs.build-plugins-linux.result == 'success' &&
       (needs.release-wasm.result == 'success' ||
       (inputs.wasm-artifact != '' && needs.release-wasm.result == 'skipped')) &&
       (!inputs.jobs || contains(format(',{0},', inputs.jobs), ',browser,')) &&
       (needs.changes.outputs.core_rust == 'true' || needs.changes.outputs.wasm == 'true' ||
       needs.changes.outputs.js == 'true' || needs.changes.outputs.plugins == 'true' ||
       needs.changes.outputs.browser == 'true') }}
-    needs: [changes, release-wasm]
+    needs: [changes, release-wasm, build-plugins-linux]
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     env:
@@ -1880,16 +1921,13 @@ jobs:
       ALPHA2_CHROME_GPU: swiftshader
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: ./.github/actions/setup-rust
-        with:
-          shared-key: plugins-${{ runner.os }}
-          cache-workspaces: plugins -> target
-          save-cache: "false"
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 22
           cache: npm
-      - run: npm ci
+      - run: |
+          npm ci
+          mkdir -p target/test-logs target/test-results
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/test-browsers
@@ -1905,12 +1943,15 @@ jobs:
       - id: wgsl
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         run: npm run test:wgsl-browser 2>&1 | tee target/test-logs/wgsl.log
-      - name: Build the plugins the browser cases load
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        with:
+          name: alpha2-plugins-linux-x64
+          path: ${{ runner.temp }}/plugins
+      - name: Point browser cases at prepacked plugins
         id: plugins
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
-        run: |
-          scripts/pack-plugins.sh --fast --fixtures "$RUNNER_TEMP/plugins" --no-native
-          echo "ALPHA2_PLUGINS_DIR=$RUNNER_TEMP/plugins" >> "$GITHUB_ENV"
+        run: echo "ALPHA2_PLUGINS_DIR=$RUNNER_TEMP/plugins" >> "$GITHUB_ENV"
       - name: The wasm-browser cases in Chrome
         id: chrome
         if: ${{ !cancelled() && steps.plugins.outcome == 'success' }}

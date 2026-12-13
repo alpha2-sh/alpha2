@@ -42,13 +42,15 @@ runs:
         shared-key: ${{ inputs.shared-key }}
         workspaces: ${{ inputs.cache-workspaces }}
         cache-bin: false
+        cache-on-failure: "true"
         save-if: ${{ inputs.save-cache != 'false' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/v')) }}
     - if: inputs.cache == 'true' && inputs.plugins-cache == 'true'
       uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
       with:
-        shared-key: plugins-${{ runner.os }}
+        shared-key: plugins-fast-${{ runner.os }}
         workspaces: plugins -> target
         cache-bin: false
+        cache-on-failure: "true"
         save-if: ${{ inputs.save-plugins-cache != 'false' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/v')) }}
     - name: Directories the test steps write to
       shell: bash
