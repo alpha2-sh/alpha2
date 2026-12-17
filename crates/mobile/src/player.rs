@@ -2760,6 +2760,57 @@ mod tests {
         assert!(with(1.0, None, None).is_ok());
     }
 
+    #[test]
+    #[ignore = "reverse play over a range past a shortened timeline panics in clamp"]
+    fn reverse_play_keeps_running_when_the_timeline_ends_before_its_range() {
+        let frame_rate = FrameRate::new(30, 1).expect("rate");
+        let options = PlayOptions {
+            start_ticks: Some(1_200_000),
+            end_ticks: Some(2_400_000),
+            looping: false,
+            rate: -1.0,
+        };
+        let content_end = MediaTime::from_ticks(600_000);
+        let mut run = Run::new(MediaTime::from_ticks(2_000_000), options, frame_rate);
+        let time = match run.turn(0.0, None, content_end) {
+            Turn::Show(time) | Turn::End(time) | Turn::Wrap(time) => time,
+        };
+        assert!(time >= MediaTime::ZERO && time < content_end, "{time:?}");
+    }
+
+    #[test]
+    #[ignore = "a looping range past a shortened timeline holds no frame"]
+    fn a_looping_range_past_a_shortened_timeline_still_holds_a_frame() {
+        let frame_rate = FrameRate::new(30, 1).expect("rate");
+        let options = PlayOptions {
+            start_ticks: Some(1_200_000),
+            end_ticks: Some(2_400_000),
+            looping: true,
+            rate: 1.0,
+        };
+        let (start, end) = options.range(MediaTime::from_ticks(600_000));
+        assert!(
+            start <= last_frame(frame_rate, end),
+            "{start:?}..{end:?} has no frame to clamp a position into"
+        );
+    }
+
+    #[test]
+    #[ignore = "a forward loop over an empty range wraps at once with no frame shown"]
+    fn a_forward_loop_over_a_shortened_timeline_shows_a_frame_before_wrapping() {
+        let frame_rate = FrameRate::new(30, 1).expect("rate");
+        let options = PlayOptions {
+            start_ticks: Some(1_200_000),
+            end_ticks: Some(2_400_000),
+            looping: true,
+            rate: 1.0,
+        };
+        let content_end = MediaTime::from_ticks(600_000);
+        let (start, _) = options.range(content_end);
+        let mut run = Run::new(start, options, frame_rate);
+        assert_ne!(run.turn(0.0, None, content_end), Turn::Wrap(start));
+    }
+
     fn frames_asked(rate: f64, from: i64, range: (i64, i64)) -> (Vec<i64>, Turn) {
         let frame_rate = FrameRate::new(30, 1).expect("rate");
         let options = PlayOptions {
