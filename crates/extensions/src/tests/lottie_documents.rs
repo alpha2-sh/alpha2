@@ -1069,3 +1069,32 @@ fn lottie_gradient_fill(stops: u32, alphas: u32) -> Vec<u8> {
     });
     super::hostile::lottie_root(&[shape], &[])
 }
+
+#[cfg(feature = "lottie")]
+fn lottie_long_key(key_bytes: usize, items: usize) -> Vec<u8> {
+    let mut json =
+        serde_json::json!({"v": "5.7.4", "fr": 30, "ip": 0, "op": 1, "w": 1, "h": 1, "layers": []});
+    json["k".repeat(key_bytes)] = serde_json::Value::Array(vec![serde_json::Value::from(0); items]);
+    serde_json::to_vec(&json).expect("json")
+}
+
+#[cfg(feature = "lottie")]
+#[test]
+#[ignore = "the feature scan formats the full path of every node, so a long key costs its length per item"]
+fn a_long_key_over_a_large_array_is_refused_or_probed_about_as_fast_as_a_short_one() {
+    let probed = |file: Vec<u8>| {
+        let start = std::time::Instant::now();
+        let outcome = crate::VisualProvider::probe(&crate::LottieProvider, &file)
+            .map(|probe| probe.map(drop));
+        (outcome, start.elapsed())
+    };
+    let (short_outcome, short) = probed(lottie_long_key(1, 100_000));
+    assert!(matches!(short_outcome, Some(Ok(()))), "{short_outcome:?}");
+    let (long_outcome, long) = probed(lottie_long_key(256 * 1024, 100_000));
+    if matches!(long_outcome, Some(Ok(()))) {
+        assert!(
+            long < short * 10,
+            "a 256 KiB key over 100,000 items probed in {long:?} against {short:?} for a 1-byte key"
+        );
+    }
+}

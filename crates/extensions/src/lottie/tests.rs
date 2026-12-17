@@ -173,3 +173,62 @@ fn a_covering_clip_rasterizes_to_full_coverage() {
         );
     }
 }
+
+fn package_with_a_decoy_end_record(files: u32) -> Vec<u8> {
+    const DECOY: usize = 56;
+    let mut bytes = vec![0_u8; DECOY];
+    bytes.extend_from_slice(b"PK\x03\x04");
+    bytes.resize(DECOY + 30, 0);
+    let directory = bytes.len();
+    for index in 0..files {
+        let name = format!("f{index:07}");
+        bytes.extend_from_slice(b"PK\x01\x02");
+        bytes.extend_from_slice(&20_u16.to_le_bytes());
+        bytes.extend_from_slice(&20_u16.to_le_bytes());
+        bytes.extend_from_slice(&[0; 20]);
+        bytes.extend_from_slice(&u16::try_from(name.len()).expect("short").to_le_bytes());
+        bytes.extend_from_slice(&[0; 16]);
+        bytes.extend_from_slice(name.as_bytes());
+    }
+    let directory_size = (bytes.len() - directory) as u64;
+    let end64 = |bytes: &mut Vec<u8>, files: u64, size: u64, offset: u64| {
+        bytes.extend_from_slice(b"PK\x06\x06");
+        bytes.extend_from_slice(&44_u64.to_le_bytes());
+        bytes.extend_from_slice(&[45, 0, 45, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        bytes.extend_from_slice(&files.to_le_bytes());
+        bytes.extend_from_slice(&files.to_le_bytes());
+        bytes.extend_from_slice(&size.to_le_bytes());
+        bytes.extend_from_slice(&offset.to_le_bytes());
+    };
+    let decoy = bytes.len() as u64;
+    end64(&mut bytes, 1, 54, 0);
+    end64(
+        &mut bytes,
+        u64::from(files),
+        directory_size,
+        (directory - DECOY) as u64,
+    );
+    bytes.extend_from_slice(b"PK\x06\x07\0\0\0\0");
+    bytes.extend_from_slice(&decoy.to_le_bytes());
+    bytes.extend_from_slice(&1_u32.to_le_bytes());
+    bytes.extend_from_slice(
+        b"PK\x05\x06\0\0\0\0\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\0\0",
+    );
+    bytes
+}
+
+#[test]
+#[ignore = "the directory guard reads a decoy ZIP64 end record the ZIP reader skips"]
+fn the_directory_guard_counts_the_files_the_zip_reader_indexes() {
+    let files = 20_000;
+    let bytes = package_with_a_decoy_end_record(files);
+    let indexed =
+        zip::ZipArchive::new(std::io::Cursor::new(bytes.as_slice())).map(|archive| archive.len());
+    let guard = check_directory(&bytes);
+    let read = Package::read(&bytes).map(|_| ());
+    assert!(
+        matches!(guard, Err(ExtensionError::Budget(_))),
+        "{} bytes: guard {guard:?}, the ZIP reader indexes {indexed:?}, then {read:?}",
+        bytes.len()
+    );
+}
