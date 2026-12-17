@@ -166,13 +166,21 @@ mod android {
                 .downcast_ref::<AndroidSurface>()
                 .ok_or_else(|| "the surface is not an Android decoder buffer".to_owned())?;
             let owner: Box<dyn Send> = Box::new(Arc::clone(lease));
-            // SAFETY: `owner` holds the decoder's image, so its buffer lives and the decoder does
-            // not write it until the importer drops `owner` after the conversion.
-            let imported = unsafe {
-                self.importer
-                    .import(surface.hardware_buffer(), surface.ten_bit(), owner)
-            }
-            .map_err(|error| error.to_string())?;
+            #[cfg(test)]
+            let refused = hooks::refuse_import();
+            #[cfg(not(test))]
+            let refused = false;
+            let imported = if refused {
+                Err("the decoder buffer is refused by a test".to_owned())
+            } else {
+                // SAFETY: `owner` holds the decoder's image, so its buffer lives and the decoder
+                // does not write it until the importer drops `owner` after the conversion.
+                unsafe {
+                    self.importer
+                        .import(surface.hardware_buffer(), surface.ten_bit(), owner)
+                }
+                .map_err(|error| error.to_string())
+            }?;
             self.imported.fetch_add(1, Ordering::Relaxed);
             let coded = RenderSize::new(imported.coded_size[0], imported.coded_size[1])
                 .map_err(|error| error.to_string())?;
@@ -205,6 +213,25 @@ mod android {
 
         fn collect(&self) {
             let _ = self.importer.collect();
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) mod hooks {
+        use std::sync::atomic::{AtomicU64, Ordering};
+
+        static REFUSALS: AtomicU64 = AtomicU64::new(0);
+
+        pub(crate) fn refuse_imports(count: u64) {
+            REFUSALS.store(count, Ordering::SeqCst);
+        }
+
+        pub(super) fn refuse_import() -> bool {
+            REFUSALS
+                .try_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
+                    left.checked_sub(1)
+                })
+                .is_ok()
         }
     }
 }
@@ -626,5 +653,7 @@ mod apple {
     }
 }
 
+#[cfg(all(test, target_os = "android"))]
+pub(crate) use android::hooks;
 #[cfg(all(test, target_vendor = "apple"))]
 pub(crate) use apple::hooks;

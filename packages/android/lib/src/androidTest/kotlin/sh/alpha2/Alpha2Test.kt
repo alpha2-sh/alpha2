@@ -11,16 +11,22 @@ import java.io.File
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.takeWhile
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.yield
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Assume.assumeFalse
+import org.junit.Assume.assumeTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -359,6 +365,51 @@ class Alpha2Test {
                 player.pause()
                 val seen = withTimeout(20_000) { events.await() }
                 assertTrue("$seen", seen.firstOrNull() is PlayerEvent.Playing)
+            }
+        }
+    }
+
+    private suspend fun pausedWithin(heard: Channel<PlayerEvent>, millis: Long) =
+        withTimeoutOrNull(millis) {
+            while (heard.receive() !is PlayerEvent.Paused) {}
+            true
+        } == true
+
+    private suspend fun listening(player: Player, heard: Channel<PlayerEvent>) {
+        repeat(40) {
+            player.play()
+            player.pause()
+            if (pausedWithin(heard, 250)) return
+        }
+        fail("the flow heard no event")
+    }
+
+    @Test
+    fun endingAnOlderEventsFlowKeepsTheNewerOneListening(): Unit = runBlocking {
+        assumeTrue(
+            "ending an older events flow clears the newer flow's listener",
+            InstrumentationRegistry.getArguments().getString("alpha2RunIgnored") == "1",
+        )
+        engine().use { engine ->
+            val request = PlayerRequest(
+                projectJson = text("host-audio-export-project.json"),
+                assets = audioAssets,
+                frames = emptyMap(),
+                resources = emptyMap(),
+            )
+            Player(engine, request).use { player ->
+                val olderHeard = Channel<PlayerEvent>(Channel.UNLIMITED)
+                val older = launch { player.events().collect { olderHeard.send(it) } }
+                listening(player, olderHeard)
+                val newerHeard = Channel<PlayerEvent>(Channel.UNLIMITED)
+                val newer = launch { player.events().collect { newerHeard.send(it) } }
+                listening(player, newerHeard)
+                older.cancelAndJoin()
+                player.play()
+                player.pause()
+                val heard = pausedWithin(newerHeard, 5_000)
+                newer.cancelAndJoin()
+                assertTrue("the newer flow heard nothing after the older one ended", heard)
             }
         }
     }

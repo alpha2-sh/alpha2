@@ -310,6 +310,8 @@ struct Shared {
     shortfall: AtomicU64,
     #[cfg(all(test, any(target_os = "android", target_os = "ios")))]
     rendered: Mutex<Option<(u32, u32)>>,
+    #[cfg(all(test, any(target_os = "android", target_os = "ios")))]
+    lose_device: AtomicBool,
     error: Mutex<Option<String>>,
     events: Notifier,
     /// Set when the player ends: work stops at its next check and no further command runs.
@@ -722,6 +724,11 @@ impl Player {
             given,
             thread: Mutex::new(Some(thread)),
         }))
+    }
+
+    #[cfg(all(test, any(target_os = "android", target_os = "ios")))]
+    pub(crate) fn lose_device(&self) {
+        self.shared.lose_device.store(true, Ordering::Release);
     }
 
     #[cfg(all(test, any(target_os = "android", target_os = "ios")))]
@@ -1802,6 +1809,12 @@ impl State {
         if self.defer(session).is_some() {
             return;
         }
+        #[cfg(all(test, any(target_os = "android", target_os = "ios")))]
+        if shared.lose_device.swap(false, Ordering::AcqRel)
+            && let Some(output) = self.output.as_ref()
+        {
+            output.gpu.device().destroy();
+        }
         match self.render(session, shared, cancel) {
             Ok(()) => {}
             Err(_) if cancel.is_cancelled() => {
@@ -2520,6 +2533,104 @@ mod tests {
         )
         .expect("player");
         (player, dropped)
+    }
+
+    fn silent_wav(path: &std::path::Path) {
+        let frames: u32 = 48_000;
+        let bytes = frames * 4;
+        let mut wav = Vec::new();
+        wav.extend(b"RIFF");
+        wav.extend((36 + bytes).to_le_bytes());
+        wav.extend(b"WAVEfmt ");
+        wav.extend(16_u32.to_le_bytes());
+        wav.extend([1, 0, 2, 0]);
+        wav.extend(48_000_u32.to_le_bytes());
+        wav.extend(192_000_u32.to_le_bytes());
+        wav.extend([4, 0, 16, 0]);
+        wav.extend(b"data");
+        wav.extend(bytes.to_le_bytes());
+        wav.resize(wav.len() + bytes as usize, 0);
+        std::fs::write(path, wav).expect("wav");
+    }
+
+    #[test]
+    #[ignore = "an update that supplies a missing audio asset leaves the preview silent"]
+    fn an_update_that_supplies_a_missing_audio_asset_starts_the_sound() {
+        let tests = crate::extract_cases::tests_dir();
+        let wav = std::env::temp_dir().join(format!(
+            "alpha2-mobile-{}-preview-silence.wav",
+            std::process::id()
+        ));
+        silent_wav(&wav);
+        let showing = |audio: bool, revision: u64| {
+            let mut assets = HashMap::from([(
+                "image-source".to_owned(),
+                tests
+                    .join("corpus/cross_topology_parity.png")
+                    .to_string_lossy()
+                    .into_owned(),
+            )]);
+            if audio {
+                assets.insert(
+                    "audio-source".to_owned(),
+                    wav.to_string_lossy().into_owned(),
+                );
+            }
+            Showing::new(
+                PlayerRequest {
+                    project_json: std::fs::read_to_string(
+                        tests.join("cases/host-audio-export-project.json"),
+                    )
+                    .expect("project"),
+                    assets,
+                    ..PlayerRequest::default()
+                },
+                Vec::new(),
+                revision,
+            )
+            .expect("loads")
+        };
+        let engine = Alpha2::new(crate::EngineConfig::default());
+        let session = Session {
+            video: engine.video_backends(),
+            audio: Some(Arc::new(alpha2_host_media::audio_stream::WithPcm(
+                alpha2_host_media::audio_stream::PcmOnly,
+            ))),
+            preference: engine.decode_preference(),
+            gpu_frames: engine.gpu_frames_allowed(),
+            paused: engine.pause_gate(),
+            budget: engine.frame_budget(PREVIEW_FRAME_BYTES),
+        };
+        let shared = Arc::new(Shared::default());
+        let mut heard = State::new(&session, showing(true, 0), &shared);
+        heard.apply(Command::Play(PlayOptions::default()), &session, &shared);
+        let output = heard.audio.is_some();
+        drop(heard);
+        if !output {
+            std::fs::remove_file(&wav).expect("cleanup");
+            eprintln!("no audio output opens here; skipped");
+            return;
+        }
+        let shared = Arc::new(Shared::default());
+        let mut state = State::new(&session, showing(false, 0), &shared);
+        state.apply(Command::Play(PlayOptions::default()), &session, &shared);
+        let before = state.audio.is_some();
+        state.apply(
+            Command::Update(Box::new(showing(true, 1)), CancelToken::default()),
+            &session,
+            &shared,
+        );
+        let (after, sounding) = (
+            state.audio.is_some(),
+            shared.sounding.load(Ordering::Acquire),
+        );
+        drop(state);
+        std::fs::remove_file(&wav).expect("cleanup");
+        assert!(!before, "the missing asset plays silent at first");
+        assert!(
+            after && sounding,
+            "after the update supplies the asset: audio {after}, sounding {sounding}"
+        );
     }
 
     #[test]
