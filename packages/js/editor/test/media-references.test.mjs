@@ -414,6 +414,69 @@ test(
   },
 );
 
+test(
+  "cancelling an import of a URL whose range reads stall rejects at once",
+  {
+    skip: skip || "range reads after the first probe take no abort signal",
+  },
+  async () => {
+    const engine = await import(
+      pathToFileURL(join(wasmDirectory, "alpha2_wasm.js")).href
+    );
+    engine.initSync({
+      module: readFileSync(join(wasmDirectory, "alpha2_wasm_bg.wasm")),
+    });
+    const editor = createEditor();
+    const bridge = createBrowserBridge({
+      editor,
+      audio: false,
+      assetDecisions: engine,
+    });
+    const realFetch = globalThis.fetch;
+    let reads = 0;
+    globalThis.fetch = async (_url, init) => {
+      if (init?.headers?.range === "bytes=0-0")
+        return new Response(new Uint8Array(1), {
+          status: 206,
+          headers: {
+            "content-type": "video/mp4",
+            "content-range": "bytes 0-0/1000000",
+          },
+        });
+      reads += 1;
+      return new Promise(() => {});
+    };
+    try {
+      const controller = new AbortController();
+      const reason = new Error("import cancelled");
+      const importing = bridge.importFiles(
+        [{ url: "https://media.invalid/clip.mp4", name: "clip.mp4" }],
+        { signal: controller.signal },
+      );
+      importing.catch(() => {});
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      assert.ok(reads > 0, "a range read is pending");
+      controller.abort(reason);
+      let timer;
+      const outcome = await Promise.race([
+        importing.then(
+          () => "resolved",
+          (error) => error,
+        ),
+        new Promise((resolve) => {
+          timer = setTimeout(() => resolve("still pending"), 1000);
+        }),
+      ]);
+      clearTimeout(timer);
+      assert.equal(outcome, reason);
+    } finally {
+      globalThis.fetch = realFetch;
+      await bridge.dispose();
+      editor.dispose();
+    }
+  },
+);
+
 test("a native export sends a file by its path instead of uploading it", async () => {
   const calls = [];
   let sent;
