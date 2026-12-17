@@ -296,4 +296,48 @@ mod tests {
         );
         assert_eq!((again, registered), (vec![None], 1));
     }
+
+    #[test]
+    #[ignore = "a request waiting for another definition of an effect ignores its cancel"]
+    fn a_cancelled_request_stops_waiting_for_a_held_effect() {
+        let registrations = Arc::new(Registrations::default());
+        registrations.hold(
+            Kind::Effect,
+            &[(effect("fade"), "first".to_owned())],
+            &mut Vec::new(),
+            &mut |_| None,
+            &mut |_| panic!("nothing to unregister"),
+        );
+        let id = "registration-wait-cancelled";
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let waiting = {
+            let registrations = Arc::clone(&registrations);
+            std::thread::spawn(move || {
+                let _request = crate::termination::terminations().begin_request(id);
+                sender.send("waiting").expect("send");
+                registrations.hold(
+                    Kind::Effect,
+                    &[(effect("fade"), "second".to_owned())],
+                    &mut Vec::new(),
+                    &mut |_| None,
+                    &mut |_| {},
+                );
+                sender.send("returned").expect("send");
+            })
+        };
+        assert_eq!(receiver.recv().expect("started"), "waiting");
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(
+            crate::termination::terminations().cancel_request(id),
+            "running"
+        );
+        let returned = receiver.recv_timeout(Duration::from_secs(1));
+        registrations.release(&[effect("fade")]);
+        waiting.join().expect("join");
+        assert_eq!(
+            returned,
+            Ok("returned"),
+            "the cancelled request still waits for the other holder"
+        );
+    }
 }

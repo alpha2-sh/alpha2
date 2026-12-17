@@ -84,3 +84,28 @@ fn process_plugin_request_checks_outputs_and_paths() {
         Some("INVALID_REQUEST")
     );
 }
+
+#[test]
+#[ignore = "control requests answer a missing or non-integer version as an invalid request"]
+fn a_control_request_without_an_integer_version_is_an_unsupported_protocol() {
+    let codes = [
+        r#"{"requestId":"c","operation":"cancel","target":"1"}"#,
+        r#"{"protocolVersion":"2","requestId":"c","operation":"cancel","target":"1"}"#,
+    ]
+    .map(|line| parse_cancel(line).expect_err("refused").code)
+    .into_iter()
+    .chain(
+        [
+            r#"{"requestId":"s","operation":"status"}"#,
+            r#"{"protocolVersion":"2","requestId":"s","operation":"status"}"#,
+        ]
+        .map(|line| parse_status(line).expect_err("refused").code),
+    )
+    .chain(
+        parse_request(r#"{"requestId":"e","operation":"export"}"#)
+            .err()
+            .map(|error| error.code),
+    )
+    .collect::<Vec<_>>();
+    assert_eq!(codes, ["UNSUPPORTED_PROTOCOL"; 5]);
+}

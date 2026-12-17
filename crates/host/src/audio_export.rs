@@ -793,3 +793,7 @@ fn audio_only_metadata(render_ms: f64) -> Value {
         "ffmpegPinnedSdkMismatch": ffmpeg.pinned_sdk_mismatch(),
     })
 }
+
+#[cfg(test)]
+#[path = "audio_export_tests.rs"]
+mod tests;

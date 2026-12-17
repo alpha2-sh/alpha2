@@ -1161,4 +1161,36 @@ mod tests {
         assert!(samples[480..].iter().all(|&s| (s - 0.5).abs() < 1e-6));
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "a cancel whose partial output cannot be removed answers an output error"]
+    fn a_cancel_answers_cancelled_when_the_partial_output_cannot_be_removed() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = scratch_dir("cancel-discard");
+        let cancel = CancelToken::default();
+        let outputs = BTreeMap::from([("a".to_owned(), dir.join("a.wav"))]);
+        let mut sinks = HostMediaSinks::new(
+            &two_audio_descriptor(),
+            &outputs,
+            FrameRate::new(30, 1).expect("fps"),
+            MediaTime(0),
+            ExistingOutput::Replace,
+            &cancel,
+        )
+        .expect("sinks");
+        sinks
+            .audio_block("a", 0, 16, 48_000, 1, &[0.25; 16])
+            .expect("write a");
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).expect("read only");
+        cancel.cancel();
+        let written = sinks.audio_block("a", 16, 16, 48_000, 1, &[0.25; 16]);
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).expect("restore");
+        let error = written
+            .map_err(|message| sinks.take_error(message))
+            .expect_err("cancelled write");
+        drop(sinks);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(error.code, "CANCELLED", "{error:?}");
+    }
 }

@@ -410,6 +410,28 @@ fn a_request_with_attachments_is_refused_by_its_id() {
 }
 
 #[test]
+#[ignore = "an acknowledgement with attachments is answered under the extraction's id"]
+fn an_extract_ack_with_attachments_is_not_answered_under_the_extraction_id() {
+    use alpha2_host_protocol::host_frames::frame_bytes;
+    let input = frame_bytes(
+        br#"{"protocolVersion":2,"requestId":"7","operation":"extract.ack","seq":3,"emits":[],"attachments":[{"type":"a/b","bytes":1}]}"#,
+        &[b"x"],
+    )
+    .expect("frame");
+    let captured = crate::serve_io::Captured::default();
+    let out = captured.responder();
+    let mut serving = Serving::new(VideoDecodePolicy::Software);
+    serving.create = no_gpu;
+    let requests = crate::serve_io::requests_of(&input, &out, &serving.lifecycle);
+    serve_requests(&mut serving, &requests, &out, &|_| None).expect("serve");
+    let answers = answers_of(&captured.bytes());
+    assert!(
+        answers.iter().all(|answer| answer["requestId"] != "7"),
+        "a second answer for the running extraction: {answers:?}"
+    );
+}
+
+#[test]
 fn serve_answers_oversized_requests_and_then_the_next() {
     let _gpu = gpu_test_lock();
     let host = create_host(VideoDecodePolicy::Software).expect("host");

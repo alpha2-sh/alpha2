@@ -225,6 +225,22 @@ mod tests {
         );
     }
 
+    #[test]
+    #[ignore = "a relative Location with a colon in its query is taken as absolute"]
+    fn a_relative_redirect_with_a_colon_after_its_path_resolves_against_the_url() {
+        let from = "https://cdn.example/v/a.mp4";
+        assert_eq!(
+            [
+                redirect_target(from, "b.mp4?sig=x:y"),
+                redirect_target(from, "b.mp4?range=0:100"),
+            ],
+            [
+                "https://cdn.example/v/b.mp4?sig=x:y",
+                "https://cdn.example/v/b.mp4?range=0:100",
+            ]
+        );
+    }
+
     fn range_request(url: String) -> RangeRequest {
         RangeRequest {
             url,
