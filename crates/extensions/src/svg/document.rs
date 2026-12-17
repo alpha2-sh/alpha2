@@ -1051,4 +1051,111 @@ mod tests {
         // Each marker costs its two elements at each of the path's 1001 vertices.
         assert!(outside < 1000, "{outside} markers placed");
     }
+
+    fn held(text: &str) -> (u64, u64, usize) {
+        fn walk(group: &resvg::usvg::Group, held: &mut (u64, u64, HashSet<usize>)) {
+            for node in group.children() {
+                match node {
+                    resvg::usvg::Node::Group(group) => walk(group, held),
+                    resvg::usvg::Node::Path(path) => {
+                        held.0 += path.data().points().len() as u64;
+                        if let Some(resvg::usvg::Paint::LinearGradient(gradient)) =
+                            path.fill().map(resvg::usvg::Fill::paint)
+                        {
+                            held.1 += gradient.stops().len() as u64;
+                            held.2.insert(std::sync::Arc::as_ptr(gradient) as usize);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let tree =
+            resvg::usvg::Tree::from_str(text, &resvg::usvg::Options::default()).expect("converts");
+        let mut held = (0, 0, HashSet::new());
+        walk(tree.root(), &mut held);
+        (held.0, held.1, held.2.len())
+    }
+
+    #[test]
+    #[ignore = "a path copied by use is charged once, not for each copy usvg converts"]
+    fn a_long_path_copied_by_use_is_charged_for_every_copy() {
+        let document = |pairs: usize, copies: usize| {
+            format!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><defs><path id="p" d="M0 0 {}"/></defs>{}</svg>"#,
+                "1 1 0 0 ".repeat(pairs),
+                r##"<use href="#p"/>"##.repeat(copies)
+            )
+        };
+        let small = document(25_000, 200);
+        let (points, _, _) = held(&small);
+        let charged = conversion(&parse(&small), u64::MAX, usize::MAX)
+            .expect("counted")
+            .steps;
+        let large = document(125_000, 10_000);
+        let refused = conversion(
+            &parse(&large),
+            super::super::MAX_READING,
+            super::super::MAX_NESTING,
+        );
+        assert!(
+            charged >= points && refused.is_err(),
+            "{points} points held by 200 copies against {charged} steps charged; \
+             10,000 copies of 250,000 points: {:?}",
+            refused.map(|counted| counted.steps)
+        );
+    }
+
+    #[test]
+    #[ignore = "a gradient's stops are charged once, not for each path usvg copies them into"]
+    fn gradient_stops_are_charged_for_every_path_that_holds_them() {
+        use std::fmt::Write as _;
+        let document = |stops: u32, rects: usize| {
+            let mut text = String::from(
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><defs><linearGradient id="g">"#,
+            );
+            for at in 0..stops {
+                let _ = write!(
+                    text,
+                    r#"<stop offset="{:.7}" stop-color="red"/>"#,
+                    f64::from(at) / f64::from(stops)
+                );
+            }
+            text.push_str("</linearGradient></defs>");
+            text.push_str(&r#"<rect width="1" height="1" fill="url(#g)"/>"#.repeat(rects));
+            text.push_str("</svg>");
+            text
+        };
+        let small = document(20_000, 200);
+        let (_, stops, gradients) = held(&small);
+        let charged = conversion(&parse(&small), u64::MAX, usize::MAX)
+            .expect("counted")
+            .steps;
+        let large = document(400_000, 10_000);
+        let refused = conversion(
+            &parse(&large),
+            super::super::MAX_READING,
+            super::super::MAX_NESTING,
+        );
+        assert!(
+            charged >= stops && refused.is_err(),
+            "{stops} stops held in {gradients} gradients by 200 paths against {charged} steps \
+             charged; 10,000 paths of 400,000 stops: {:?}",
+            refused.map(|counted| counted.steps)
+        );
+    }
+
+    #[test]
+    #[ignore = "a use ring through two groups is counted as one copy"]
+    fn a_use_ring_through_two_groups_is_refused() {
+        let doc = parse(
+            r##"<svg xmlns="http://www.w3.org/2000/svg"><defs><g id="a"><rect/><use href="#b"/></g><g id="b"><use href="#a"/></g></defs><use href="#a"/></svg>"##,
+        );
+        let counted = conversion(&doc, super::super::MAX_READING, super::super::MAX_NESTING);
+        assert!(
+            counted.is_err(),
+            "accepted at depth {:?}",
+            counted.map(|counted| counted.depth)
+        );
+    }
 }

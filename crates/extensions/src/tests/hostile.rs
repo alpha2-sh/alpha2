@@ -674,7 +674,7 @@ pub(crate) fn pdf_far_path() -> Vec<u8> {
 }
 
 #[cfg(feature = "lottie")]
-fn lottie_root(layers: &[serde_json::Value], assets: &[serde_json::Value]) -> Vec<u8> {
+pub(crate) fn lottie_root(layers: &[serde_json::Value], assets: &[serde_json::Value]) -> Vec<u8> {
     serde_json::to_vec(&serde_json::json!({
         "v": "5.7.4", "fr": 30, "ip": 0, "op": 30, "w": 1920, "h": 1080, "nm": "hostile",
         "ddd": 0, "assets": assets, "layers": layers,
@@ -683,7 +683,7 @@ fn lottie_root(layers: &[serde_json::Value], assets: &[serde_json::Value]) -> Ve
 }
 
 #[cfg(feature = "lottie")]
-fn lottie_transform() -> serde_json::Value {
+pub(crate) fn lottie_transform() -> serde_json::Value {
     serde_json::json!({
         "o": {"a": 0, "k": 100}, "r": {"a": 0, "k": 0}, "p": {"a": 0, "k": [0, 0, 0]},
         "a": {"a": 0, "k": [0, 0, 0]}, "s": {"a": 0, "k": [100, 100, 100]},

@@ -1153,3 +1153,80 @@ fn generated_svg_can_widen_to_ink_past_its_own_size() {
     let alphas = row.chunks(4).map(|pixel| pixel[3]).collect::<Vec<_>>();
     assert_eq!(alphas, [128, 255, 255, 255, 255, 255, 255, 128]);
 }
+
+#[cfg(feature = "svg")]
+fn svg_opened(document: &str) -> Result<(u32, u32), ExtensionError> {
+    let source = Registry::with_defaults().open(
+        &ProviderSource::Svg,
+        Some(Arc::from(document.as_bytes())),
+        Arc::new(NoResources),
+    )?;
+    Ok((source.report().width, source.report().height))
+}
+
+#[cfg(feature = "svg")]
+#[test]
+#[ignore = "a filter in a layer nested in a layer left of the canvas is not counted"]
+fn a_filter_nested_in_a_layer_left_of_the_canvas_is_counted_where_resvg_draws_it() {
+    let filtered = |x: i32, body: &str| {
+        svg_document(
+            1920,
+            1080,
+            &format!(
+                r#"<filter id="f" filterUnits="userSpaceOnUse" x="{x}" y="0" width="3800" height="1080"><feMorphology operator="dilate" radius="400"/></filter>{}"#,
+                body.replace(
+                    "{blue}",
+                    &format!(
+                        r#"<rect x="{x}" width="3800" height="1080" fill="blue" filter="url(#f)"/>"#
+                    )
+                )
+            ),
+        )
+    };
+    // resvg draws the nested layer here, inside the root window.
+    refused_as(svg_opened(&filtered(-3840, "{blue}")), "feMorphology");
+    // The parent layer starts at -3840, so resvg draws the child 3840 pixels further right.
+    refused_as(
+        svg_opened(&filtered(
+            -7680,
+            r#"<g opacity="0.5"><rect width="1920" height="1080" fill="red"/>{blue}</g>"#,
+        )),
+        "feMorphology",
+    );
+}
+
+#[cfg(feature = "svg")]
+#[test]
+#[ignore = "a gradient fill is charged the same whatever its stop count"]
+fn a_gradient_of_many_stops_is_refused_or_drawn_about_as_fast_as_two_stops() {
+    use std::fmt::Write as _;
+    let gradient = |stops: usize| {
+        let mut body = String::from(r#"<linearGradient id="g">"#);
+        for at in 0..stops {
+            let _ = write!(
+                body,
+                r#"<stop offset="{:.6}" stop-color="{}"/>"#,
+                at as f64 / (stops - 1) as f64,
+                if at % 2 == 0 { "red" } else { "blue" }
+            );
+        }
+        body.push_str(r#"</linearGradient><rect width="1920" height="1080" fill="url(#g)"/>"#);
+        svg_document(1920, 1080, &body)
+    };
+    let timed = |document: &str| {
+        let start = std::time::Instant::now();
+        let drawn = svg_drawn(document, (0, 0));
+        (drawn, start.elapsed())
+    };
+    let (two, two_took) = timed(&gradient(2));
+    two.expect("two stops draw");
+    let (many, many_took) = timed(&gradient(20_000));
+    if matches!(many, Err(ExtensionError::Budget(_))) {
+        return;
+    }
+    many.expect("many stops draw");
+    assert!(
+        many_took < two_took * 10,
+        "20,000 stops took {many_took:?} against {two_took:?} for 2"
+    );
+}

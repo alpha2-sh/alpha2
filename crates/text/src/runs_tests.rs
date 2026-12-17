@@ -1093,3 +1093,62 @@ fn a_span_synthesizes_bold_on_its_own() {
             .collect::<Vec<_>>()
     );
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "a decoration across tracked clusters is drawn before the frame size is checked"]
+fn a_decoration_across_tracked_clusters_is_refused_before_its_tile_is_allocated() {
+    let peak_kib = || {
+        std::fs::read_to_string("/proc/self/status")
+            .expect("status")
+            .lines()
+            .find_map(|line| line.strip_prefix("VmHWM:"))
+            .and_then(|value| {
+                value
+                    .trim()
+                    .trim_end_matches("kB")
+                    .trim()
+                    .parse::<u64>()
+                    .ok()
+            })
+            .expect("peak")
+    };
+    let mut rasterizer = styles();
+    let text = format!("a{}", "\u{200b}".repeat(2000));
+    let base = styled_base(&text, 256.0);
+    let underlined = with(
+        &base,
+        vec![TextSpan {
+            underline: true,
+            ..span(&base, 0..text.len())
+        }],
+    );
+    let clusters = rasterizer
+        .layout(&underlined)
+        .expect("lays out")
+        .clusters
+        .len();
+    assert_eq!(
+        clusters, 2001,
+        "each zero width space is a cluster of its own"
+    );
+    let states = vec![
+        ClusterState {
+            tracking: 4096.0,
+            ..ClusterState::IDENTITY
+        };
+        clusters
+    ];
+    std::fs::write("/proc/self/clear_refs", "5").expect("peak reset");
+    let before = peak_kib();
+    let drawn = rasterizer.rasterize_animated(&underlined, &states);
+    let grown = peak_kib().saturating_sub(before);
+    assert!(
+        matches!(drawn, Err(TextRasterError::TooLarge)) && grown < 64 << 10,
+        "{:?} after the peak grew by {grown} KiB",
+        drawn.map(|result| (
+            result.descriptor.texture.width,
+            result.descriptor.texture.height
+        ))
+    );
+}

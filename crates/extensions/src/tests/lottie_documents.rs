@@ -971,3 +971,101 @@ fn a_lottie_frame_is_held_to_its_offscreen_layers_at_the_size_drawn() {
         large.err()
     );
 }
+
+#[cfg(feature = "lottie")]
+fn lottie_timed(
+    file: Vec<u8>,
+    fit: (u32, u32),
+) -> Option<(std::time::Duration, std::time::Duration)> {
+    let start = std::time::Instant::now();
+    let mut source = match lottie_opened(file) {
+        Err(ExtensionError::Budget(_)) => return None,
+        opened => opened.expect("opens"),
+    };
+    let opened = start.elapsed();
+    let start = std::time::Instant::now();
+    source.render(ms(0), fit).expect("draws");
+    Some((opened, start.elapsed()))
+}
+
+#[cfg(feature = "lottie")]
+#[test]
+#[ignore = "a layer's parent chain is not charged, and velato walks it for every layer"]
+fn a_long_parent_chain_is_refused_or_drawn_about_as_fast_as_unparented_layers() {
+    let (_, flat) = lottie_timed(lottie_null_layers(20_000, false), (100, 100))
+        .expect("unparented layers open");
+    if let Some((_, chained)) = lottie_timed(lottie_null_layers(20_000, true), (100, 100)) {
+        assert!(
+            chained < flat * 4,
+            "20,000 chained layers drew in {chained:?} against {flat:?} unparented"
+        );
+    }
+}
+
+#[cfg(feature = "lottie")]
+#[test]
+#[ignore = "a gradient fill is charged the same whatever its stop count"]
+fn a_lottie_gradient_of_many_stops_is_refused_or_drawn_about_as_fast_as_two_stops() {
+    let (_, two) = lottie_timed(lottie_gradient_fill(2, 0), (0, 0)).expect("two stops open");
+    if let Some((_, many)) = lottie_timed(lottie_gradient_fill(20_000, 0), (0, 0)) {
+        assert!(
+            many < two * 10,
+            "20,000 stops drew in {many:?} against {two:?} for 2"
+        );
+    }
+}
+
+#[cfg(feature = "lottie")]
+#[test]
+#[ignore = "a gradient's color and alpha stops are not counted at open"]
+fn a_lottie_gradient_opens_in_time_linear_in_its_stops_or_is_refused() {
+    let opened = |stops: u32| {
+        lottie_timed(lottie_gradient_fill(stops, 2 * stops), (16, 16)).map(|(opened, _)| opened)
+    };
+    let Some(half) = opened(12_500) else { return };
+    if let Some(full) = opened(25_000) {
+        assert!(
+            full < half * 3,
+            "25,000 stops opened in {full:?} against {half:?} for 12,500"
+        );
+    }
+}
+
+#[cfg(feature = "lottie")]
+fn lottie_null_layers(count: usize, chained: bool) -> Vec<u8> {
+    let layers: Vec<serde_json::Value> = (1..=count)
+        .map(|index| {
+            let mut layer = serde_json::json!({"ddd": 0, "ind": index, "ty": 3, "nm": "n", "sr": 1,
+                                               "ks": super::hostile::lottie_transform(), "ip": 0, "op": 30, "st": 0});
+            if chained && index > 1 {
+                layer["parent"] = serde_json::json!(index - 1);
+            }
+            layer
+        })
+        .collect();
+    super::hostile::lottie_root(&layers, &[])
+}
+
+#[cfg(feature = "lottie")]
+fn lottie_gradient_fill(stops: u32, alphas: u32) -> Vec<u8> {
+    let mut values = Vec::new();
+    for at in 0..stops {
+        let red = f64::from(at % 2);
+        values.extend([f64::from(at) / f64::from(stops - 1), red, 0.0, 1.0 - red]);
+    }
+    for at in 0..alphas {
+        values.extend([f64::from(at) / f64::from(alphas.max(2) - 1), 1.0]);
+    }
+    let shape = serde_json::json!({
+        "ddd": 0, "ind": 1, "ty": 4, "nm": "s", "sr": 1, "ks": super::hostile::lottie_transform(), "ao": 0,
+        "shapes": [{"ty": "gr", "nm": "g", "it": [
+            {"ty": "rc", "d": 1, "p": {"a": 0, "k": [960, 540]}, "s": {"a": 0, "k": [1920, 1080]}, "r": {"a": 0, "k": 0}},
+            {"ty": "gf", "o": {"a": 0, "k": 100}, "r": 1, "t": 1,
+             "s": {"a": 0, "k": [0, 0]}, "e": {"a": 0, "k": [1920, 0]},
+             "g": {"p": stops, "k": {"a": 0, "k": values}}},
+            {"ty": "tr", "p": {"a": 0, "k": [0, 0]}, "a": {"a": 0, "k": [0, 0]}, "s": {"a": 0, "k": [100, 100]}, "r": {"a": 0, "k": 0}, "o": {"a": 0, "k": 100}},
+        ]}],
+        "ip": 0, "op": 30, "st": 0, "bm": 0,
+    });
+    super::hostile::lottie_root(&[shape], &[])
+}

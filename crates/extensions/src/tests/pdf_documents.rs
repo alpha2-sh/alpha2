@@ -151,6 +151,7 @@ fn text_in_a_font_the_pdf_does_not_embed_is_drawn_with_a_standard_font_and_repor
     assert_eq!(drawn("Courier"), Vec::new());
 }
 
+#[track_caller]
 fn refused_saying(file: Vec<u8>, says: &str) {
     match open(file.into(), &pdf_source(1, WHITE)) {
         Err(ExtensionError::Budget(reason)) if reason.contains(says) => {}
@@ -435,4 +436,151 @@ fn malformed_and_empty_documents_are_refused() {
         open(Arc::from(&b"<svg/>"[..]), &pdf_source(1, WHITE)),
         Err(ExtensionError::Mismatch(_))
     ));
+}
+
+fn hex(data: &[u8]) -> Vec<u8> {
+    let mut text: Vec<u8> = data
+        .iter()
+        .flat_map(|byte| format!("{byte:02x}").into_bytes())
+        .collect();
+    text.push(b'>');
+    text
+}
+
+#[test]
+#[ignore = "a codec after another filter is sized by the image dictionary"]
+fn an_image_codec_after_another_filter_is_sized_from_its_own_coded_data() {
+    refused_saying(
+        pdf_coded_image(
+            "/Height 1 /BitsPerComponent 8 /Filter /JPXDecode",
+            &j2k_codestream(12_000),
+            1,
+        ),
+        "decode to more than",
+    );
+    refused_saying(
+        pdf_coded_image(
+            "/Height 1 /BitsPerComponent 8 /Filter [/ASCIIHexDecode /JPXDecode]",
+            &hex(&j2k_codestream(12_000)),
+            1,
+        ),
+        "decode to more than",
+    );
+    refused_saying(
+        pdf_coded_image(
+            "/Height 1 /BitsPerComponent 8 /Filter [/Crypt /JPXDecode]",
+            &j2k_codestream(12_000),
+            1,
+        ),
+        "decode to more than",
+    );
+    refused_saying(
+        pdf_coded_image(
+            "/Height 1 /BitsPerComponent 1 /Filter [/ASCIIHexDecode /JBIG2Decode]",
+            &hex(&jbig2_page(12_000)),
+            1,
+        ),
+        "decode to more than",
+    );
+}
+
+#[test]
+#[ignore = "CCITT columns are read from other decode parameters than hayro decodes with"]
+fn a_ccitt_image_is_sized_from_the_parameters_hayro_decodes_it_with() {
+    let ccitt = |entries: &str| {
+        pdf_coded_image(
+            &format!("/BitsPerComponent 1 {entries}"),
+            &[0, 0x10, 1, 0, 0x10, 1],
+            1,
+        )
+    };
+    refused_saying(
+        ccitt("/Height 30000 /Filter /CCITTFaxDecode /DecodeParms << /K -1 /Columns 10000 >>"),
+        "decode to more than",
+    );
+    // hayro reads `DP` before `DecodeParms` for a single filter.
+    refused_saying(
+        ccitt(
+            "/Height 30000 /Filter /CCITTFaxDecode /DecodeParms << /K -1 /Columns 1 >> /DP << /K -1 /Columns 10000 >>",
+        ),
+        "decode to more than",
+    );
+    // hayro ignores a dictionary for a filter array and decodes 1728 columns.
+    refused_saying(
+        ccitt("/Height 100000 /Filter [/CCITTFaxDecode] /DecodeParms << /K -1 /Columns 1 >>"),
+        "decode to more than",
+    );
+    // hayro takes the entry at the filter's place in the array, unknown filters included.
+    refused_saying(
+        ccitt(
+            "/Height 30000 /Filter [/Foo /CCITTFaxDecode] /DecodeParms [<< /Columns 1 >> << /K -1 /Columns 10000 >>]",
+        ),
+        "decode to more than",
+    );
+}
+
+fn lzw_runs(cycles: usize, codes: usize, early_change: bool) -> (Vec<u8>, usize) {
+    let width = |entries: usize| match entries + 258 + usize::from(early_change) {
+        ..512 => 9,
+        512..1024 => 10,
+        1024..2048 => 11,
+        _ => 12,
+    };
+    let (mut out, mut bits, mut held) = (Vec::new(), 0_u64, 0_u32);
+    let mut put = |code: usize, width: u32| {
+        bits = (bits << width) | code as u64;
+        held += width;
+        while held >= 8 {
+            held -= 8;
+            out.push(u8::try_from((bits >> held) & 0xff).expect("byte"));
+        }
+    };
+    let mut decoded = 0;
+    let mut current = 9;
+    for _ in 0..cycles {
+        put(256, current);
+        put(usize::from(b'a'), 9);
+        decoded += 1;
+        for at in 1..codes {
+            put(258 + at - 1, width(at - 1));
+            decoded += at + 1;
+        }
+        current = width(codes - 1);
+    }
+    put(257, current);
+    put(0, 7);
+    (out, decoded)
+}
+
+#[test]
+#[ignore = "LZW EarlyChange is read only from a DecodeParms dictionary"]
+fn an_lzw_stream_is_decoded_with_the_early_change_hayro_reads() {
+    let image = |entries: &str, early_change: bool| {
+        let (coded, decoded) = lzw_runs(42, 3800, early_change);
+        assert!(decoded as u64 > 256 << 20, "{decoded}");
+        pdf_coded_image(
+            &format!("/Height 1 /BitsPerComponent 8 {entries}"),
+            &coded,
+            1,
+        )
+    };
+    refused_saying(image("/Filter /LZWDecode", true), "decode to more than");
+    refused_saying(
+        image(
+            "/Filter /LZWDecode /DecodeParms << /EarlyChange 0 >>",
+            false,
+        ),
+        "decode to more than",
+    );
+    refused_saying(
+        image(
+            "/Filter [/LZWDecode] /DecodeParms [<< /EarlyChange 0 >>]",
+            false,
+        ),
+        "decode to more than",
+    );
+    refused_saying(
+        image("/Filter /LZWDecode /DP << /EarlyChange 0 >>", false),
+        "decode to more than",
+    );
 }
