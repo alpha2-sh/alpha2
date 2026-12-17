@@ -108,3 +108,68 @@ test(
     staged.dispose();
   },
 );
+
+test(
+  "a font import cancelled while it is fingerprinted leaves no face registered",
+  {
+    skip: skip || "a cancelled font stage keeps its FontFace in document.fonts",
+  },
+  async () => {
+    const wasm = await import(
+      pathToFileURL(join(wasmDirectory, "alpha2_wasm.js")).href
+    );
+    wasm.initSync({
+      module: readFileSync(join(wasmDirectory, "alpha2_wasm_bg.wasm")),
+    });
+    const controller = new AbortController();
+    const registered = new Set();
+    const saved = {
+      FontFace: globalThis.FontFace,
+      document: globalThis.document,
+    };
+    globalThis.FontFace = class {
+      constructor(family) {
+        this.family = family;
+      }
+      async load() {
+        return this;
+      }
+    };
+    globalThis.document = {
+      fonts: {
+        add(face) {
+          registered.add(face);
+          controller.abort(new Error("cancelled"));
+        },
+        delete(face) {
+          return registered.delete(face);
+        },
+      },
+    };
+    try {
+      const adapter = createMediaAdapter({
+        hashWorkerFactory: () => ({
+          onmessage: null,
+          onerror: null,
+          postMessage() {},
+          terminate() {},
+        }),
+      });
+      const fixture = readFileSync(
+        join(root, "tests", "fonts", "Alpha2Fixture.ttf"),
+      );
+      await assert.rejects(
+        adapter.stage(
+          new File([fixture], "Alpha2Fixture.ttf"),
+          controller.signal,
+        ),
+        /cancelled/,
+      );
+      assert.equal(registered.size, 0);
+    } finally {
+      for (const [key, value] of Object.entries(saved))
+        if (value === undefined) delete globalThis[key];
+        else globalThis[key] = value;
+    }
+  },
+);

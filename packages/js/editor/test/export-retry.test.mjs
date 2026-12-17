@@ -501,3 +501,32 @@ test("a cancel that arrives after the attempt finished releases what it made and
   assert.equal(exporting.attempts[0].outcome, "cancelled");
   assert.equal(exporting.progress.phase, "cancelled");
 });
+
+test(
+  "a cancel that arrives after the attempt finished also releases its stem files",
+  { skip: "a cancelled finished export releases its main file only" },
+  async () => {
+    const released = [];
+    let finish;
+    const exporting = job({
+      run: () => new Promise((resolve) => (finish = resolve)),
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const cancelling = exporting.cancel();
+    const file = (name) => ({
+      kind: "file",
+      name,
+      file: new File([], name),
+      release: async () => {
+        released.push(name);
+      },
+    });
+    finish({ ...file("out.mp4"), stems: [file("stem-0.wav")] });
+    await cancelling;
+    await assert.rejects(
+      exporting.result,
+      (error) => error.code === "cancelled",
+    );
+    assert.deepEqual(released.sort(), ["out.mp4", "stem-0.wav"]);
+  },
+);

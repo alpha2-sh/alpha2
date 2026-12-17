@@ -266,3 +266,33 @@ test("a request unanswered past its active-time deadline fails the worker with a
   await preview.dispose();
   assert.ok(worker.terminated);
 });
+
+test(
+  "a caption track whose cues come from words loads in the worker",
+  { skip: skip || "the worker reads captions.cues.length without a cues key" },
+  async () => {
+    const { scope, worker } = channel();
+    const installed = installEditorWorker(scope);
+    const preview = createWorkerPreview(worker);
+    await preview.ready;
+    const words = project("words");
+    words.data = [
+      {
+        id: "w",
+        kind: "words",
+        anchor: { type: "timeline" },
+        words: [{ start: 0, end: 120000, text: "Hello" }],
+      },
+    ];
+    words.timeline.tracks.unshift({
+      id: "c",
+      name: "Words",
+      kind: "caption",
+      clips: [],
+      captions: { from_words: { data: "w", max_chars: 32 } },
+    });
+    await preview.replaceProject(words, 1);
+    await preview.dispose();
+    await installed.dispose();
+  },
+);
