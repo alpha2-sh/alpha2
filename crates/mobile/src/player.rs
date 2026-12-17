@@ -2523,6 +2523,42 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "playing without a window never advances or ends"]
+    fn playing_without_a_window_advances_and_ends_at_the_range_end() {
+        let engine = Alpha2::new(crate::EngineConfig::default());
+        let player = Player::new(
+            engine,
+            PlayerRequest {
+                project_json: project_json(&[("a", "a.mp4")]),
+                ..PlayerRequest::default()
+            },
+        )
+        .expect("player");
+        let end = SECOND / 4;
+        player
+            .play_with(PlayOptions {
+                start_ticks: Some(0),
+                end_ticks: Some(end),
+                ..PlayOptions::default()
+            })
+            .expect("plays");
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !player.is_playing() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(player.is_playing(), "playing starts");
+        while player.is_playing() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let (playing, position) = (player.is_playing(), player.position_ticks());
+        player.end();
+        assert!(
+            !playing && position > 0 && position < end,
+            "playing {playing} at {position} two seconds after a quarter-second range began"
+        );
+    }
+
+    #[test]
     fn detach_window_does_not_return_until_surface_is_dropped() {
         let (player, dropped) = player_with_surface(Duration::from_millis(80));
         let started = Instant::now();
@@ -2894,6 +2930,68 @@ mod tests {
         assert_eq!(
             backwards.turn(40.0, None, MediaTime::from_ticks(60 * frame)),
             Turn::Wrap(MediaTime::from_ticks(5 * frame))
+        );
+    }
+
+    fn state_at_rate(numerator: u32) -> (State, Arc<Shared>) {
+        let engine = Alpha2::new(crate::EngineConfig::default());
+        let mut project: serde_json::Value =
+            serde_json::from_str(&project_json(&[])).expect("JSON");
+        project["settings"]["frame_rate"] = serde_json::json!({"num": numerator, "den": 1});
+        let shown = Showing::new(
+            PlayerRequest {
+                project_json: project.to_string(),
+                ..PlayerRequest::default()
+            },
+            Vec::new(),
+            0,
+        )
+        .expect("loads");
+        let session = Session {
+            video: engine.video_backends(),
+            audio: engine.audio_backends(),
+            preference: engine.decode_preference(),
+            gpu_frames: engine.gpu_frames_allowed(),
+            paused: engine.pause_gate(),
+            budget: engine.frame_budget(PREVIEW_FRAME_BYTES),
+        };
+        let shared = Arc::new(Shared::default());
+        let state = State::new(&session, shown, &shared);
+        (state, shared)
+    }
+
+    #[test]
+    #[ignore = "frames are numbered by a truncated frame length"]
+    fn playing_every_frame_in_turn_counts_none_dropped_at_rates_that_do_not_divide_a_second() {
+        for numerator in [144, 90] {
+            let (mut state, shared) = state_at_rate(numerator);
+            let rate = state.showing.frame_rate;
+            let length = state.showing.frame_length;
+            for frame in 0..5000 {
+                let time = rate.frame_start(frame).expect("frame start");
+                state.play_frame(time, length, &shared);
+            }
+            assert_eq!(shared.dropped.load(Ordering::Acquire), 0, "{numerator} fps");
+        }
+    }
+
+    #[test]
+    #[ignore = "the wait for the next frame aims at a truncated frame length"]
+    fn the_wait_for_the_next_frame_lasts_until_it_starts_at_rates_that_do_not_divide_a_second() {
+        let (mut state, _shared) = state_at_rate(144);
+        let rate = state.showing.frame_rate;
+        let frame = 2000;
+        let from = rate.frame_start(frame).expect("frame start");
+        let next = rate.frame_start(frame + 1).expect("next frame start");
+        state.run = Some(Run::new(from, PlayOptions::default(), rate));
+        let wait = state.until_next_frame(frame);
+        let whole = Duration::from_nanos(
+            u64::try_from((next.ticks() - from.ticks()) * 1_000_000_000 / SECOND).expect("ahead"),
+        );
+        assert!(
+            wait >= whole.mul_f64(0.75),
+            "waits {wait:?} of the {whole:?} until frame {} starts",
+            frame + 1
         );
     }
 

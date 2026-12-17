@@ -421,6 +421,45 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "a full queue of failures drops the oldest state event"]
+    fn state_events_arrive_behind_a_long_run_of_failures() {
+        let notifier = Notifier::default();
+        let listener = Arc::new(Latched::default());
+        notifier.set_listener(Some(Arc::clone(&listener) as Arc<dyn PlayerListener>));
+        notifier.post(PlayerEvent::Failed {
+            message: "first".into(),
+        });
+        until("the first event is being delivered", || {
+            listener.entered.load(Ordering::Acquire)
+        });
+        notifier.post(PlayerEvent::Paused { position_ticks: 10 });
+        for frame in 0..70 {
+            notifier.post(PlayerEvent::Failed {
+                message: format!("frame {frame}"),
+            });
+        }
+        notifier.post(PlayerEvent::Ended { position_ticks: 20 });
+        listener.open();
+        until("the last event arrives", || {
+            listener
+                .heard()
+                .contains(&PlayerEvent::Ended { position_ticks: 20 })
+        });
+        let heard = listener.heard();
+        let paused = heard
+            .iter()
+            .position(|event| *event == PlayerEvent::Paused { position_ticks: 10 });
+        let ended = heard
+            .iter()
+            .position(|event| *event == PlayerEvent::Ended { position_ticks: 20 });
+        assert!(
+            paused.is_some_and(|paused| ended.is_some_and(|ended| paused < ended)),
+            "paused at {paused:?}, ended at {ended:?} of {} events",
+            heard.len()
+        );
+    }
+
+    #[test]
     fn no_event_arrives_after_the_listener_is_cleared() {
         let notifier = Notifier::default();
         let listener = Arc::new(Latched::default());

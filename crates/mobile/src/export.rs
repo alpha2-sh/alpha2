@@ -1064,6 +1064,7 @@ mod tests {
         hardware_fails_at: Option<u64>,
         /// The audio encoder fails every frame.
         audio_fails: bool,
+        audio_finish_fails: bool,
         /// Whether each video encoder opened was asked for software.
         video_opened: std::sync::Mutex<Vec<bool>>,
         audio_opened: std::sync::atomic::AtomicUsize,
@@ -1139,6 +1140,7 @@ mod tests {
 
     struct FakeAudio {
         fails: bool,
+        finish_fails: bool,
         queued: std::collections::VecDeque<i64>,
         ended: bool,
     }
@@ -1186,6 +1188,11 @@ mod tests {
         }
 
         fn finish_input(&mut self) -> Result<(), EncodeError> {
+            if self.finish_fails {
+                return Err(EncodeError::Adapter(
+                    "the audio session broke at the end".into(),
+                ));
+            }
             self.ended = true;
             Ok(())
         }
@@ -1230,6 +1237,7 @@ mod tests {
             self.audio_configs.lock().expect("lock").push(*config);
             Ok(Box::new(FakeAudio {
                 fails: self.audio_fails,
+                finish_fails: self.audio_finish_fails,
                 queued: std::collections::VecDeque::new(),
                 ended: false,
             }))
@@ -2168,6 +2176,39 @@ mod tests {
         );
         for path in [video, beside, stem_path] {
             std::fs::remove_file(path).expect("cleanup");
+        }
+    }
+
+    #[test]
+    #[ignore = "stems are published before the main output is sealed"]
+    fn a_main_output_that_fails_to_seal_leaves_no_stem_behind() {
+        let encoders = Arc::new(Encoders {
+            audio_finish_fails: true,
+            ..Encoders::default()
+        });
+        for (name, include_video) in [("sealed.mkv", true), ("sealed.m4a", false)] {
+            let (main, beside) = (temp_output(name), temp_output(&format!("{name}.stem.wav")));
+            let failed = export_tone(
+                &encoders,
+                &main,
+                crate::ExportRequest {
+                    include_video: Some(include_video),
+                    video_codec: include_video.then(|| "vp9".into()),
+                    include_audio: true,
+                    audio_codec: Some("aac".into()),
+                    stems: vec![stem(&beside)],
+                    ..crate::ExportRequest::default()
+                },
+            );
+            let (main_left, stem_left) = (main.exists(), beside.exists());
+            for path in [&main, &beside] {
+                let _ = std::fs::remove_file(path);
+            }
+            assert!(failed.is_err(), "{name}: {failed:?}");
+            assert!(
+                !main_left && !stem_left,
+                "{name}: after {failed:?} the main output is left {main_left}, the stem {stem_left}"
+            );
         }
     }
 
