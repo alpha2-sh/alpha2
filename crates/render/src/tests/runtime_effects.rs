@@ -503,11 +503,16 @@ fn an_effect_registered_after_a_frame_is_prepared_never_overruns_its_uniform_are
         .expect("effect");
     graph.set_output(effect).expect("output");
     let _held = renderer.frame_lock.hold();
+    let mut encoder = renderer.command_encoder("late registration encoder");
     let start = renderer
-        .prepare_graph(&graph, &[], crate::prepared_frame::FramePack::Nothing)
+        .prepare_graph(
+            &encoder,
+            &graph,
+            &[],
+            crate::prepared_frame::FramePack::Nothing,
+        )
         .expect("the frame prepares");
     renderer.register_compiled(compiled).expect("registers");
-    let mut encoder = renderer.command_encoder("late registration encoder");
     let frame = renderer.encode_graph(start, &graph, &mut encoder, &[], None);
     assert!(
         matches!(frame, Err(GraphError::Render(RenderError::UnknownEffect))),

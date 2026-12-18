@@ -1029,3 +1029,146 @@ fn gpu_linear_uploads_write_non_finite_halves_as_zero_or_the_largest_half() {
         );
     }
 }
+
+#[test]
+fn gpu_planes_with_an_alpha_plane_short_of_the_visible_rect_are_refused_or_drawn_alike() {
+    let _lock = gpu_test_lock();
+    let renderer = Renderer::new(gpu());
+    let (width, height, coded_height) = (8_u32, 4_u32, 6_u32);
+    let luma = vec![128_u8; (width * coded_height) as usize];
+    let chroma = vec![128_u8; (width * coded_height / 2) as usize];
+    let (y, uv) = nv12_test_planes(&renderer, width, coded_height, &luma, &chroma);
+    let y_view = y.create_view(&wgpu::TextureViewDescriptor::default());
+    let uv_view = uv.create_view(&wgpu::TextureViewDescriptor::default());
+    let picture = RenderSize::new(width, height).expect("size");
+    let coded = RenderSize::new(width, coded_height).expect("size");
+    let format = alpha2_media::YuvFormat::NV12.with_alpha();
+    let scope = renderer
+        .gpu
+        .device()
+        .push_error_scope(wgpu::ErrorFilter::Validation);
+    let present = |alpha: &[u8], rows: u32| {
+        let submitted = Arc::new(AtomicBool::new(false));
+        renderer
+            .prepare_gpu_yuv_presented(
+                GpuVideoPlanes {
+                    y: &y_view,
+                    chroma: &uv_view,
+                    v: None,
+                    format,
+                    size: coded,
+                    alpha: 1.0,
+                    color: Some(full_range_bt709()),
+                },
+                SourcePresentation::identity(picture),
+                ColorPolicy::RejectHdr,
+                Arc::new(TestExternalLease::new(&submitted)),
+                Some(crate::CpuAlphaPlane {
+                    plane: plane(alpha, 8),
+                    size: RenderSize::new(width, rows).expect("size"),
+                }),
+            )
+            .map(|(prepared, _)| {
+                let (texture, pending) = prepared.into_parts();
+                assert!(renderer.submit_pending_source(&pending.expect("pending conversion")));
+                read_rgba8(&renderer, &texture)
+            })
+    };
+    let short = vec![255_u8; (width * 2) as usize];
+    let first = present(&short, 2);
+    let full = present(&vec![200_u8; (width * coded_height) as usize], coded_height)
+        .expect("a full alpha plane draws");
+    let again = present(&short, 2);
+    assert!(pollster::block_on(scope.pop()).is_none(), "validation");
+    let alphas = |pixels: &[u8]| {
+        pixels
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|pixel| pixel[3])
+            .collect::<Vec<_>>()
+    };
+    drop(full);
+    match (first, again) {
+        (Err(first), Err(again)) => assert!(
+            matches!(first, RenderError::InvalidImageData)
+                && matches!(again, RenderError::InvalidImageData),
+            "{first:?} {again:?}"
+        ),
+        (first, again) => assert!(
+            first.as_ref().ok().map(|pixels| alphas(pixels))
+                == again.as_ref().ok().map(|pixels| alphas(pixels)),
+            "one short alpha plane drawn twice: first {:?}, after another frame {:?}",
+            first.as_ref().map(|pixels| alphas(pixels)),
+            again.as_ref().map(|pixels| alphas(pixels))
+        ),
+    }
+}
+
+#[test]
+fn gpu_planes_with_an_alpha_plane_are_refused_for_an_overflowing_or_uncovered_visible_rect() {
+    let _lock = gpu_test_lock();
+    let renderer = Renderer::new(gpu());
+    let (width, height, coded_height) = (8_u32, 4_u32, 6_u32);
+    let luma = vec![128_u8; (width * coded_height) as usize];
+    let chroma = vec![128_u8; (width * coded_height / 2) as usize];
+    let (y, uv) = nv12_test_planes(&renderer, width, coded_height, &luma, &chroma);
+    let y_view = y.create_view(&wgpu::TextureViewDescriptor::default());
+    let uv_view = uv.create_view(&wgpu::TextureViewDescriptor::default());
+    let picture = RenderSize::new(width, height).expect("size");
+    let coded = RenderSize::new(width, coded_height).expect("size");
+    let alpha = vec![255_u8; (width * coded_height) as usize];
+    let scope = renderer
+        .gpu
+        .device()
+        .push_error_scope(wgpu::ErrorFilter::Validation);
+    let present = |visible_rect: Rect, rows: u32| {
+        let submitted = Arc::new(AtomicBool::new(false));
+        renderer
+            .prepare_gpu_yuv_presented(
+                GpuVideoPlanes {
+                    y: &y_view,
+                    chroma: &uv_view,
+                    v: None,
+                    format: alpha2_media::YuvFormat::NV12.with_alpha(),
+                    size: coded,
+                    alpha: 1.0,
+                    color: Some(full_range_bt709()),
+                },
+                SourcePresentation {
+                    visible_rect,
+                    ..SourcePresentation::identity(picture)
+                },
+                ColorPolicy::RejectHdr,
+                Arc::new(TestExternalLease::new(&submitted)),
+                Some(crate::CpuAlphaPlane {
+                    plane: plane(&alpha, 8),
+                    size: RenderSize::new(width, rows).expect("size"),
+                }),
+            )
+            .map(|(prepared, _)| {
+                let (_, pending) = prepared.into_parts();
+                assert!(renderer.submit_pending_source(&pending.expect("pending conversion")));
+            })
+    };
+    let visible = |x: u32, y: u32, width: u32, height: u32| Rect {
+        x,
+        y,
+        width,
+        height,
+    };
+    for (rect, rows) in [
+        (visible(u32::MAX, 0, 1, height), height),
+        (visible(0, u32::MAX, width, 1), height),
+        (visible(0, 0, width, height), height - 1),
+        (visible(0, 2, width, height), height + 1),
+    ] {
+        assert!(
+            matches!(present(rect, rows), Err(RenderError::InvalidImageData)),
+            "{rect:?} with {rows} alpha rows"
+        );
+    }
+    let drawn = present(visible(0, 2, width, height), height + 2);
+    assert!(drawn.is_ok(), "{drawn:?}");
+    assert!(pollster::block_on(scope.pop()).is_none(), "validation");
+}
