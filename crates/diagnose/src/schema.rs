@@ -263,7 +263,8 @@ pub struct SchemaNode {
     /// one with a distinct constant.
     pub tag: Option<String>,
     /// For a union whose forms are not all tagged: a property that, where a form has it, holds
-    /// a distinct constant in at least two forms. A value with it picks among those forms; a
+    /// a distinct constant in at least two forms, or in one beside a form where it holds none. A
+    /// value with it picks among those forms, and is judged by the one whose constant it holds; a
     /// value without it among the rest.
     pub partial_tag: Option<String>,
     /// `$ref`, checked as well as the node's own keywords.
@@ -633,6 +634,7 @@ impl Schema {
             .into_iter()
             .find(|name| {
                 let mut seen: Vec<&Node> = Vec::new();
+                let mut open = false;
                 for form in &forms {
                     if self.node(*form).property(name).is_none() {
                         continue;
@@ -642,10 +644,10 @@ impl Schema {
                             seen.push(value);
                         }
                         Some(_) => return false,
-                        None => {}
+                        None => open = true,
                     }
                 }
-                seen.len() >= 2
+                seen.len() >= 2 || (open && !seen.is_empty())
             })
             .map(str::to_owned)
     }

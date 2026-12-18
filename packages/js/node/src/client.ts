@@ -36,6 +36,7 @@ import {
   checkOverwrite,
   checkRenderer,
   checkVideoDecode,
+  extractStepTimeoutFlags,
   framesPayload,
   invalidShape,
   mediaRecord,
@@ -109,15 +110,11 @@ export class Alpha2NodeClient {
     }
     checkVideoDecode("videoDecode", options.videoDecode);
     checkRenderer("renderer", options.renderer);
-    const serveFlags = [
-      ...pluginFlags(options.plugins, options.cwd ?? process.cwd()),
-      ...remoteMediaFlags(options.remoteMedia),
-    ];
     this.#pool = new HostPool(
       resolveHostBinary(options),
       concurrency,
       checkHostStartTimeout(options.hostStartTimeoutMs),
-      serveFlags,
+      serveFlagsOf(options),
     );
     this.#videoDecode = options.videoDecode;
     this.#renderer = options.renderer;
@@ -241,7 +238,7 @@ export class Alpha2NodeClient {
   /**
    * Compiles a compose spec or binds, lints or describes a template without a GPU, with the
    * functions `alpha2/compose` and Python's `alpha2.compose` use. `compile` takes
-   * `{spec, facts?, fonts?, templates?}`, `bind` `{template, data?, theme?, templates?}`,
+   * `{spec, facts?, fonts?, theme?, templates?}`, `bind` `{template, data?, theme?, templates?}`,
    * `dataSchema` `{template}`, `lint` `{template, data?, templates?}`, `requirements` `{spec}`
    * and `templates` nothing. Rejects with {@link Alpha2HostError} `INVALID_INPUT`, whose `path`
    * and `problem` name where a spec, template or data fails.
@@ -810,18 +807,31 @@ function sharedClient(options: Alpha2NodeOptions): Alpha2NodeClient {
     options.cacheDirectory === undefined
       ? undefined
       : resolve(options.cwd ?? process.cwd(), options.cacheDirectory);
-  const key = `${concurrency}\0${hostStartTimeoutMs}\0${binary}\0${cacheDirectory ?? ""}`;
+  const shared: Alpha2NodeOptions = {
+    hostPath: binary,
+    concurrency,
+    hostStartTimeoutMs,
+    ...(cacheDirectory === undefined ? {} : { cacheDirectory }),
+    ...(options.extractStepTimeoutMs === undefined
+      ? {}
+      : { extractStepTimeoutMs: options.extractStepTimeoutMs }),
+  };
+  const flags = JSON.stringify(serveFlagsOf(shared));
+  const key = `${concurrency}\0${hostStartTimeoutMs}\0${binary}\0${cacheDirectory ?? ""}\0${flags}`;
   let client = convenienceClients.get(key);
   if (client === undefined) {
-    client = new Alpha2NodeClient({
-      hostPath: binary,
-      concurrency,
-      hostStartTimeoutMs,
-      ...(cacheDirectory === undefined ? {} : { cacheDirectory }),
-    });
+    client = new Alpha2NodeClient(shared);
     convenienceClients.set(key, client);
   }
   return client;
+}
+
+function serveFlagsOf(options: Alpha2NodeOptions): string[] {
+  return [
+    ...extractStepTimeoutFlags(options.extractStepTimeoutMs),
+    ...pluginFlags(options.plugins, options.cwd ?? process.cwd()),
+    ...remoteMediaFlags(options.remoteMedia),
+  ];
 }
 
 /** `callback` with its next report marked `restarted`. */

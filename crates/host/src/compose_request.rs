@@ -99,7 +99,7 @@ pub fn answer(request: &ComposeRequest) -> Result<Value, HostError> {
     match request.action.as_str() {
         "compile" => {
             let mut spec = required(request.spec.as_ref(), "spec")?.clone();
-            if !request.templates.is_empty() {
+            if !request.templates.is_empty() || request.theme.is_some() {
                 spec = parsed(
                     &alpha2_compose::bind_json(&spec.to_string(), "null", &options())
                         .map_err(|error| refused(&error))?,
@@ -212,6 +212,24 @@ mod tests {
             listed["templates"]
                 .as_array()
                 .is_some_and(|list| !list.is_empty())
+        );
+    }
+
+    #[test]
+    fn compile_applies_the_request_theme_without_templates() {
+        let spec = json!({"duration": 1, "body": {"type": "text", "text": "Hi"}});
+        let compile = |fields: Value| {
+            let mut fields = fields;
+            fields["action"] = json!("compile");
+            answer(&request(&fields)).expect("compiles")["project"].clone()
+        };
+        let mut themed_spec = spec.clone();
+        themed_spec["theme"] = json!("clean-light");
+        let themed = compile(json!({"spec": themed_spec}));
+        assert_ne!(themed, compile(json!({"spec": spec})));
+        assert_eq!(
+            compile(json!({"spec": spec, "theme": "clean-light"})),
+            themed
         );
     }
 

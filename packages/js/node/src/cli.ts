@@ -125,8 +125,9 @@ async function diagnose(
     (values.kind as DiagnoseDocument | undefined) ??
     (await import("alpha2/diagnostics")).documentKind(text);
   const { Alpha2HostError, Alpha2NodeClient } = await import("./index.js");
-  const client = new Alpha2NodeClient();
+  let client: InstanceType<typeof Alpha2NodeClient> | undefined;
   try {
+    client = new Alpha2NodeClient();
     const report = await client.diagnose({
       document,
       text,
@@ -143,7 +144,7 @@ async function diagnose(
     console.error(`alpha2-node diagnose: ${error.code}: ${error.message}`);
     return 2;
   } finally {
-    await client.close();
+    await client?.close();
   }
 }
 

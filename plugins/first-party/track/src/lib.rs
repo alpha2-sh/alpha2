@@ -1,13 +1,14 @@
 //! `alpha2.track`: follows the box `region` picks on the first frame of each pass through the
 //! frames the pass delivers, emitting its centre (`center`) and its motion from the picked frame
-//! (`motion`) on every frame.
+//! (`motion`) for every frame at the end of the run, or for every k-th frame when one data set
+//! cannot hold them all.
 //!
 //! Shi-Tomasi corners inside the box are followed by pyramidal Lucas-Kanade, dropped when tracking
 //! them back misses their start, and a similarity from the picked frame is fitted to them by RANSAC
 //! with a fixed-seed sampler. Corners are re-seeded inside the box when too few remain. A frame is
 //! lost when the box, carried back by that similarity, correlates with the picked box below
 //! `confidence`; the box is then searched for around where it was last seen until it is found.
-//! A time a previous pass emitted is not emitted again.
+//! A time an earlier pass reached keeps that pass's values.
 
 mod appearance;
 mod corners;
@@ -15,11 +16,11 @@ mod fit;
 mod flow;
 mod image;
 
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 
 use alpha2_plugin_sdk::{
     Context, Direction, Emitter, Error, Extractor, Frame, Host, MAX_DATA_COORDINATE,
-    MAX_DATA_ROTATION_DEGREES, MAX_DATA_SCALE, NumberParam, VideoFormat,
+    MAX_DATA_ROTATION_DEGREES, MAX_DATA_SCALE, MAX_DATA_VALUES, NumberParam, VideoFormat,
 };
 
 use appearance::Template;
@@ -326,26 +327,28 @@ impl PassState {
     }
 }
 
+const MOTION_VALUES: usize = 4;
+
+type Values = Option<([f32; 2], [f32; MOTION_VALUES])>;
+
+fn samples_per_emitted(samples: usize) -> usize {
+    samples.div_ceil(MAX_DATA_VALUES / MOTION_VALUES).max(1)
+}
+
 /// The extractor.
 pub struct Track {
     region: Region,
     confidence: f32,
-    emitted: BTreeSet<i64>,
+    samples: BTreeMap<i64, Values>,
     pass: Option<PassState>,
 }
 
 impl Track {
-    fn emit(&mut self, out: &mut Emitter, time: i64, values: Option<([f32; 2], [f32; 4])>) {
-        if !self.emitted.insert(time) {
-            return;
-        }
-        if let Some((point, motion)) = values {
-            out.sample("center", time, &point.map(Some));
-            out.sample("motion", time, &motion.map(Some));
-        } else {
-            out.sample("center", time, &[None; 2]);
-            out.sample("motion", time, &[None; 4]);
-        }
+    fn thinned(&self) -> impl Iterator<Item = (i64, Values)> + '_ {
+        self.samples
+            .iter()
+            .step_by(samples_per_emitted(self.samples.len()))
+            .map(|(&time, &values)| (time, values))
     }
 
     #[expect(
@@ -391,7 +394,7 @@ impl Extractor for Track {
         Ok(Self {
             region,
             confidence,
-            emitted: BTreeSet::new(),
+            samples: BTreeMap::new(),
             pass: None,
         })
     }
@@ -401,7 +404,7 @@ impl Extractor for Track {
         Ok(())
     }
 
-    fn video(&mut self, frame: &Frame<'_>, out: &mut Emitter) -> Result<(), Error> {
+    fn video(&mut self, frame: &Frame<'_>, _out: &mut Emitter) -> Result<(), Error> {
         if frame.format != VideoFormat::Luma8 {
             return Err("frames must be luma8".into());
         }
@@ -430,7 +433,20 @@ impl Extractor for Track {
                 values
             }
         };
-        self.emit(out, frame.time, values);
+        self.samples.entry(frame.time).or_insert(values);
+        Ok(())
+    }
+
+    fn end(&mut self, out: &mut Emitter) -> Result<(), Error> {
+        for (time, values) in self.thinned() {
+            if let Some((point, motion)) = values {
+                out.sample("center", time, &point.map(Some));
+                out.sample("motion", time, &motion.map(Some));
+            } else {
+                out.sample("center", time, &[None; 2]);
+                out.sample("motion", time, &[None; MOTION_VALUES]);
+            }
+        }
         Ok(())
     }
 }
@@ -473,5 +489,42 @@ mod tests {
             Some(2),
             "region and confidence only"
         );
+    }
+
+    fn tracked(samples: usize) -> Track {
+        let values = Some(([0.5, 0.5], [0.0, 0.0, 0.0, 1.0]));
+        Track {
+            region: Region {
+                x: 0.25,
+                y: 0.25,
+                width: 0.5,
+                height: 0.5,
+            },
+            confidence: 0.5,
+            samples: (0..i64::try_from(samples).expect("samples"))
+                .map(|time| (time, values))
+                .collect(),
+            pass: None,
+        }
+    }
+
+    #[test]
+    fn a_range_longer_than_the_data_limit_is_thinned_or_refused_at_begin() {
+        let track = tracked(MAX_DATA_VALUES / MOTION_VALUES + 1);
+        let times: Vec<i64> = track.thinned().map(|(time, _)| time).collect();
+        assert!(
+            times.len() * MOTION_VALUES <= MAX_DATA_VALUES,
+            "{} samples",
+            times.len()
+        );
+        assert_eq!(times[..3], [0, 2, 4]);
+    }
+
+    #[test]
+    fn as_many_samples_as_one_data_set_holds_are_all_emitted() {
+        let samples = MAX_DATA_VALUES / MOTION_VALUES;
+        assert_eq!(tracked(samples).thinned().count(), samples);
+        assert_eq!(tracked(3).thinned().count(), 3);
+        assert_eq!(tracked(0).thinned().count(), 0);
     }
 }

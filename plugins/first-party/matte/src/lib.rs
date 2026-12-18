@@ -56,7 +56,8 @@ pub enum Subject {
     Person,
 }
 
-/// Resolution and speed preset selected by `params.quality`.
+/// Model detail and speed preset selected by `params.quality`; the matte has the frame's size
+/// whatever the model.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Quality {
     /// Picks landscape for widescreen frames and square otherwise.
@@ -81,7 +82,12 @@ pub struct Matte {
     backend: BackendState,
     post: PostProcessor,
     probs: Vec<f32>,
+    scaled: Vec<f32>,
     luma: Vec<u8>,
+}
+
+const fn even_side(side: u32) -> u32 {
+    if side < 2 { 2 } else { side & !1 }
 }
 
 impl Processor for Matte {
@@ -129,6 +135,7 @@ impl Processor for Matte {
             backend,
             post: PostProcessor::new(temporal_smoothing as f32, threshold as f32, softness as f32),
             probs: Vec::new(),
+            scaled: Vec::new(),
             luma: Vec::new(),
         })
     }
@@ -150,11 +157,16 @@ impl Processor for Matte {
         if let Some(warning) = backend.take_warning() {
             out.log(log_level::WARN, &warning);
         }
-        let (out_w, out_h) = backend.output_size();
-        let pixel_count = (out_w as usize) * (out_h as usize);
-        if self.probs.len() != pixel_count {
-            self.probs.resize(pixel_count, 0.0);
-            self.luma.resize(pixel_count, 0);
+        let (model_w, model_h) = backend.output_size();
+        let model_pixels = (model_w as usize) * (model_h as usize);
+        if self.probs.len() != model_pixels {
+            self.probs.resize(model_pixels, 0.0);
+        }
+        let (out_w, out_h) = (even_side(frame.width), even_side(frame.height));
+        let out_pixels = (out_w as usize) * (out_h as usize);
+        if self.luma.len() != out_pixels {
+            self.scaled.resize(out_pixels, 0.0);
+            self.luma.resize(out_pixels, 0);
         }
 
         let inferred = backend.infer(
@@ -167,7 +179,16 @@ impl Processor for Matte {
             out.log(log_level::WARN, &warning);
         }
         inferred?;
-        self.post.process(&self.probs, &mut self.luma);
+        let smoothed = self.post.smooth(&self.probs);
+        post::resample(
+            smoothed,
+            model_w as usize,
+            model_h as usize,
+            &mut self.scaled,
+            out_w as usize,
+            out_h as usize,
+        );
+        self.post.tone_map(&self.scaled, &mut self.luma);
         out.mask_frame(OUTPUT_MATTE, frame.time, out_w, out_h, &self.luma);
         Ok(())
     }

@@ -381,7 +381,14 @@ impl ContainerReader for Mp4Reader {
             state.next = 0;
             return Ok(None);
         }
-        let chosen = (0..state.index.entries.len())
+        let shown = (0..state.index.entries.len())
+            .rev()
+            .find(|at| {
+                state.index.entries[*at].flags & index::DISCARD == 0
+                    && state.times(*at, &[]).0 <= pts
+            })
+            .unwrap_or(0);
+        let chosen = (0..=shown)
             .rev()
             .find(|at| state.keyframe(*at) && state.times(*at, &[]).0 <= pts)
             .unwrap_or(0);
@@ -409,6 +416,7 @@ impl ContainerReader for Mp4Reader {
         let state = &mut self.states[position];
         let (pts, dts, duration) = state.times(at, &data);
         let keyframe = state.keyframe(at);
+        let hidden = entry.flags & index::DISCARD != 0;
         state.next = at + 1;
         let skip = std::mem::take(&mut state.pending_skip);
         Ok(Some(Packet {
@@ -419,6 +427,7 @@ impl ContainerReader for Mp4Reader {
             keyframe,
             data: Bytes::from(data),
             discard: (skip, 0),
+            hidden,
         }))
     }
 }

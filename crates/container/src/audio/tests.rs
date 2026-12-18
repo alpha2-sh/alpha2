@@ -667,6 +667,7 @@ fn written_wav(name: &str, track: &TrackInfo, chunks: &[Vec<u8>]) -> PathBuf {
                 keyframe: true,
                 data: Bytes::copy_from_slice(chunk),
                 discard: (0, 0),
+                hidden: false,
             })
             .expect("packet");
         pts += frames;
@@ -780,6 +781,7 @@ fn a_wav_writer_refuses_what_a_wave_file_cannot_hold() {
         keyframe: true,
         data: Bytes::from(vec![0; bytes]),
         discard: (0, 0),
+        hidden: false,
     };
     assert!(writer.write(packet(0, 3)).is_err(), "part of a frame");
     assert!(writer.write(packet(5, 4)).is_err(), "a gap");
@@ -833,4 +835,62 @@ fn five_channel_flac_names_side_speakers_and_four_channel_flac_back_speakers() {
             Some(["FL", "FR", "BL", "BR"].map(String::from).to_vec()),
         ]
     );
+}
+
+fn flac_with_one_seek_point(sample: u64, offset: u64) -> Vec<u8> {
+    let data = std::fs::read(corpus().join("audio-flac-4.0.flac")).expect("read");
+    let padding = 4 + 4 + 34 + 4 + 57;
+    assert_eq!(&data[padding..padding + 4], &[0x81, 0x00, 0x20, 0x00]);
+    let mut file = data[..padding].to_vec();
+    file.extend([0x03, 0x00, 0x00, 18]);
+    file.extend(sample.to_be_bytes());
+    file.extend(offset.to_be_bytes());
+    file.extend(4608_u16.to_be_bytes());
+    let rest = 8192_u32 - 18 - 4;
+    file.push(0x81);
+    file.extend(&rest.to_be_bytes()[1..]);
+    file.extend(vec![0; usize::try_from(rest).expect("small")]);
+    file.extend(&data[padding + 4 + 8192..]);
+    assert_eq!(file.len(), data.len());
+    file
+}
+
+#[test]
+fn a_seek_point_with_a_wrong_offset_still_lands_on_its_frame() {
+    let first = 8299_u64;
+    let length = std::fs::metadata(corpus().join("audio-flac-4.0.flac"))
+        .expect("metadata")
+        .len();
+    let real = 54_039 - first;
+    let landing = |offset| {
+        let mut reader = open_bytes(flac_with_one_seek_point(9216, offset)).expect("open");
+        let found = reader.seek(TRACK, 9216).expect("seek");
+        let packet = reader.next_packet(TRACK).expect("packet");
+        (
+            found,
+            packet.map(|packet| (packet.pts, packet.duration, packet.data.len())),
+        )
+    };
+    assert_eq!(landing(real), (Some(9216), Some((9216, 4608, 20_927))));
+    for offset in [length - first, real + 7] {
+        assert_eq!(landing(offset), landing(real), "seek point offset {offset}");
+    }
+}
+
+#[test]
+fn a_wave_with_fewer_valid_bits_than_its_container_declares_the_samples_it_holds() {
+    for (bits, valid) in [(32, 24), (32, 16), (16, 8)] {
+        let data = vec![0; usize::from(bits) / 8 * 2 * 1000];
+        let mut reader = open_bytes(wave(bits, valid, 0x3, 2, &data)).expect("open");
+        let declared = reader.tracks()[0].duration;
+        let delivered = read_all(reader.as_mut())
+            .iter()
+            .map(|packet| packet.duration)
+            .sum::<i64>();
+        assert_eq!(
+            (declared, delivered),
+            (Some(1000), 1000),
+            "{valid} bits in {bits}"
+        );
+    }
 }

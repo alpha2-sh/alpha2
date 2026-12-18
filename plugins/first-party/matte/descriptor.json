@@ -23,7 +23,7 @@
         "type": "string",
         "enum": ["auto", "fast", "balanced"],
         "title": "Quality",
-        "description": "Resolution and speed preset. Auto selects the landscape model for widescreen frames and the square model otherwise.",
+        "description": "Model detail and speed preset; the matte has the frame's size whatever the model. Auto selects the landscape model for widescreen frames and the square model otherwise.",
         "default": "auto",
         "x-alpha2-order": 2
       },
@@ -43,7 +43,7 @@
         "minimum": 0.1,
         "maximum": 0.9,
         "title": "Threshold",
-        "description": "Foreground probability midpoint mapped to mid-gray.",
+        "description": "Foreground probability mapped to 50 percent coverage.",
         "default": 0.5,
         "x-alpha2-display": "percent",
         "x-alpha2-step": 0.05,
@@ -55,7 +55,7 @@
         "minimum": 0,
         "maximum": 1,
         "title": "Softness",
-        "description": "Width of the semi-transparent edge transition around the threshold; 0 produces a crisp cutoff and 1 preserves smooth probabilities.",
+        "description": "Width of the semi-transparent edge transition around the threshold; 0 produces a crisp cutoff and 1 keeps the probabilities as coverage.",
         "default": 0.5,
         "x-alpha2-display": "percent",
         "x-alpha2-step": 0.05,
@@ -80,7 +80,7 @@
       "kind": "video_matte",
       "format": "luma8",
       "label": "Foreground matte",
-      "description": "Soft full-range grayscale matte (white foreground, black background) for Matte clips and matte composition nodes."
+      "description": "Soft full-range grayscale matte at the input frame's size (white foreground, black background), its grays sRGB-encoded coverage, for luma Matte clips and matte composition nodes."
     }
   ]
 }

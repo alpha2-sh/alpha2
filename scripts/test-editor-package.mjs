@@ -371,73 +371,11 @@ try {
       "utf8",
     ),
   );
-  const reactPackageManifest = JSON.parse(
-    await readFile(resolve("packages/js/react/package.json"), "utf8"),
-  );
-  if (
-    installedEditorManifest.peerDependencies?.react !== ">=18" ||
-    installedEditorManifest.peerDependencies?.react !==
-      reactPackageManifest.peerDependencies?.react
-  ) {
+  if (installedEditorManifest.peerDependencies?.react !== "^19.3.0") {
     throw Error(
-      `@alpha2-sh/editor react peerDependency must be ">=18" (got ${JSON.stringify(installedEditorManifest.peerDependencies?.react)})`,
+      `@alpha2-sh/editor react peerDependency must be "^19.3.0" (got ${JSON.stringify(installedEditorManifest.peerDependencies?.react)})`,
     );
   }
-  const react18StubDir = join(dir, "react18-stub");
-  await mkdir(react18StubDir, { recursive: true });
-  await writeFile(
-    join(react18StubDir, "package.json"),
-    JSON.stringify({
-      name: "react",
-      version: "18.3.1",
-      type: "module",
-      exports: { ".": "./index.js" },
-    }),
-  );
-  await writeFile(
-    join(react18StubDir, "index.js"),
-    `let currentContext = null;
-export function createContext(defaultValue) {
-  return { _currentValue: defaultValue, Provider: Symbol("Provider") };
-}
-export function createElement(type, props, ...children) {
-  return { type, props, children };
-}
-export function useContext(ctx) {
-  return currentContext ?? ctx._currentValue;
-}
-export function useEffect() {}
-export function useRef(initial) {
-  return { current: initial };
-}
-export function useSyncExternalStore(_subscribe, getSnapshot) {
-  return getSnapshot();
-}
-export function __withProvider(value, fn) {
-  const prev = currentContext;
-  currentContext = value;
-  try {
-    return fn();
-  } finally {
-    currentContext = prev;
-  }
-}
-`,
-  );
-  npm([
-    "install",
-    "--ignore-scripts",
-    "--prefer-offline",
-    "--no-audit",
-    "--no-fund",
-    react18StubDir,
-  ]);
-  npm(["ls", "--all"]);
-  run(process.execPath, [
-    "--input-type=module",
-    "-e",
-    `import * as React from 'react';import {createEditor} from '@alpha2-sh/editor';import {EditorProvider,useEditorSelector} from '@alpha2-sh/editor/react';const editor=createEditor();const el=EditorProvider({editor,children:null});if(!el||el.props.value!==editor)throw Error('React 18 EditorProvider');const name=React.__withProvider(editor,()=>useEditorSelector(s=>s.document.project.name));if(!name.includes('Untitled')||editor.disposed)throw Error('React 18 selector contract');await editor.dispose();`,
-  ]);
   npm([
     "install",
     "--ignore-scripts",
@@ -480,13 +418,13 @@ export const app=<EditorProvider editor={editor}><Selected/><EditorPreview bridg
       noAudioDecoder.ok &&
       exactRate.ok &&
       exportButton.ok &&
+      mediabunnyCopies.length === 1 &&
       presentation === undefined,
     ...(presentation === undefined ? {} : { presentation }),
     runner: pageBrowser.name,
     base: "/editor/",
     installedFromTarballs: true,
     rootWithoutDOM: true,
-    react18PeerCompatible: true,
     reactPublicEntrypoint: true,
     typecheck: true,
     javascriptBytes: jsBytes,

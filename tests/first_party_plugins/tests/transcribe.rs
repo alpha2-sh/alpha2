@@ -1,4 +1,5 @@
-//! The packed transcribe plugin, in process and in a worker; needs `ALPHA2_TEST_WHISPER_MODEL`.
+//! The packed transcribe plugin, in process and in a worker; needs `ALPHA2_TEST_WHISPER_MODEL`, and
+//! fails instead of skipping without it when `ALPHA2_TEST_WHISPER_REQUIRED` is set.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -30,6 +31,10 @@ fn ticks(sample: i64) -> i64 {
 fn model() -> Option<PathBuf> {
     let path = std::env::var_os("ALPHA2_TEST_WHISPER_MODEL").map(PathBuf::from);
     if path.is_none() {
+        assert!(
+            std::env::var_os("ALPHA2_TEST_WHISPER_REQUIRED").is_none(),
+            "ALPHA2_TEST_WHISPER_REQUIRED is set but ALPHA2_TEST_WHISPER_MODEL is not"
+        );
         eprintln!("ALPHA2_TEST_WHISPER_MODEL is not set; skipped");
     }
     path

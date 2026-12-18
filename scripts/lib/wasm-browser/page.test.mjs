@@ -110,37 +110,110 @@ test("the engine's DECODE_UNAVAILABLE skips only when WebCodecs refuses the code
   );
 });
 
-test("video-import skip applies only to errors tagged during an upload call", async () => {
-  const { duringVideoImport, importLossSkip } = new Function(
+function importScope() {
+  return new Function(
     `${IMPORT_LOSS_SKIP}; return { duringVideoImport, importLossSkip };`,
   )();
+}
+
+function settledEngine() {
+  return { submittedWorkDone: () => Promise.resolve(), deviceLost: false };
+}
+
+async function thrownBy(work) {
+  try {
+    await work();
+  } catch (error) {
+    return error;
+  }
+  assert.fail("nothing was thrown");
+}
+
+test("video-import skip applies only to errors tagged during an upload call", async () => {
+  const { duringVideoImport, importLossSkip } = importScope();
   const laterHang = Object.assign(new Error("GPU device hung: draw"), {
     code: "GPU_DEVICE_HUNG",
   });
   assert.equal(importLossSkip(true, laterHang), null);
 
-  let tagged;
-  try {
-    await duringVideoImport(() => {
+  const tagged = await thrownBy(() =>
+    duringVideoImport(settledEngine(), () => {
       throw Object.assign(new Error("GPU device hung: upload"), {
         code: "GPU_DEVICE_HUNG",
       });
-    });
-  } catch (error) {
-    tagged = error;
-  }
+    }),
+  );
   assert.equal(importLossSkip(true, tagged)?.capability, "webgpu-video-import");
   assert.equal(importLossSkip(false, tagged), null);
 
-  let preLost;
-  try {
-    await duringVideoImport(() => {
+  const preLost = await thrownBy(() =>
+    duringVideoImport(settledEngine(), () => {
       throw Object.assign(new Error("device was lost"), {
         beforeImport: true,
       });
-    });
-  } catch (error) {
-    preLost = error;
-  }
+    }),
+  );
   assert.equal(importLossSkip(true, preLost), null);
+});
+
+test("a hang in the draw after an upload fails the case instead of skipping it", async () => {
+  const { duringVideoImport, importLossSkip } = importScope();
+  const steps = [];
+  const drawHang = await thrownBy(async () => {
+    await duringVideoImport(settledEngine(), async () => {
+      steps.push("upload");
+      await Promise.resolve();
+    });
+    steps.push("draw");
+    throw Object.assign(new Error("GPU device hung: draw"), {
+      code: "GPU_DEVICE_HUNG",
+    });
+  });
+  assert.deepEqual(steps, ["upload", "draw"]);
+  assert.equal(importLossSkip(true, drawHang), null);
+});
+
+test("an import the queue never finishes is skipped after the deadline", async () => {
+  const { duringVideoImport, importLossSkip } = importScope();
+  const hung = {
+    submittedWorkDone: () => new Promise(() => {}),
+    deviceLost: false,
+  };
+  const started = performance.now();
+  const error = await thrownBy(() => duringVideoImport(hung, () => {}, 20));
+  assert.ok(performance.now() - started < 5000);
+  assert.match(error.message, /GPU device hung/);
+  assert.equal(importLossSkip(true, error)?.capability, "webgpu-video-import");
+});
+
+test("a device lost by the import is skipped", async () => {
+  const { duringVideoImport, importLossSkip } = importScope();
+  const losing = {
+    submittedWorkDone: () => Promise.resolve(),
+    deviceLost: false,
+  };
+  const error = await thrownBy(() =>
+    duringVideoImport(losing, () => {
+      losing.deviceLost = true;
+    }),
+  );
+  assert.equal(importLossSkip(true, error)?.capability, "webgpu-video-import");
+});
+
+test("a refused copy in the upload is skipped", async () => {
+  const { duringVideoImport, importLossSkip } = importScope();
+  const error = await thrownBy(() =>
+    duringVideoImport(settledEngine(), () => {
+      throw new Error("Failed to copy content from video element");
+    }),
+  );
+  assert.equal(importLossSkip(true, error)?.capability, "webgpu-video-import");
+});
+
+test("an import returns what its upload returned", async () => {
+  const { duringVideoImport } = importScope();
+  assert.equal(
+    await duringVideoImport(settledEngine(), async () => "uploaded"),
+    "uploaded",
+  );
 });

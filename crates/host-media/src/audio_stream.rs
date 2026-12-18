@@ -262,6 +262,7 @@ pub struct AudioStream {
     pending_packet: Option<Packet>,
     /// Skip-samples of submitted packets, by presentation time.
     discards: HashMap<i64, (u32, u32)>,
+    submitted: HashMap<i64, VecDeque<bool>>,
     /// Skip-samples a packet left over for the decoded audio after it.
     carried_skip: usize,
     /// The frame grid of the first packet timestamps, which places the first chunk after an open
@@ -668,6 +669,7 @@ impl AudioStream {
             input: Input::Open,
             pending_packet: None,
             discards: HashMap::new(),
+            submitted: HashMap::new(),
             carried_skip: 0,
             grid,
             preroll: seek_preroll(&audio, track.timescale, project_rate),
@@ -764,6 +766,7 @@ impl AudioStream {
         self.input = Input::Open;
         self.pending_packet = None;
         self.discards.clear();
+        self.submitted.clear();
         self.carried_skip = 0;
         self.recovery.reset_progress();
         Ok(())
@@ -835,6 +838,10 @@ impl AudioStream {
                 if packet.discard != (0, 0) {
                     self.discards.insert(packet.pts, packet.discard);
                 }
+                self.submitted
+                    .entry(packet.pts)
+                    .or_default()
+                    .push_back(packet.hidden);
                 self.pending_packet = None;
                 self.input = Input::Open;
                 advanced = true;
@@ -862,6 +869,13 @@ impl AudioStream {
         }
         let (front, back) = self.discards.remove(&chunk.pts).unwrap_or((0, 0));
         let length = chunk.planes[0].len();
+        if self.hidden(chunk.pts) {
+            self.carried_skip = usize::try_from(front)
+                .unwrap_or(usize::MAX)
+                .saturating_add(std::mem::take(&mut self.carried_skip))
+                .saturating_sub(length);
+            return Ok(());
+        }
         let rate = chunk.sample_rate;
         let timescale = i64::from(self.track.timescale.max(1));
         let scaled = i128::from(chunk.pts) * i128::from(rate) / i128::from(timescale);
@@ -925,6 +939,17 @@ impl AudioStream {
             }
         }
         self.timeline.place(rate, at, chunk.planes)
+    }
+
+    fn hidden(&mut self, pts: i64) -> bool {
+        let Some(queue) = self.submitted.get_mut(&pts) else {
+            return false;
+        };
+        let hidden = queue.pop_front().unwrap_or(false);
+        if queue.is_empty() {
+            self.submitted.remove(&pts);
+        }
+        hidden
     }
 
     /// The frame grid, for chunks at the track's declared rate.

@@ -564,7 +564,10 @@ fn an_hevc_alpha_source_opens_a_hardware_session_and_reports_alpha_dropped() {
                 HardwareDecodeFallback::NoHardwareConfig,
                 "{refused}"
             );
-            eprintln!("skipping: no HEVC hardware decode here ({refused})");
+            alpha2_test_support::skip!(
+                alpha2_test_support::Capability::HardwareVideoDecode,
+                "no HEVC hardware decode here ({refused})"
+            );
             return;
         }
     };
@@ -583,7 +586,10 @@ fn an_hevc_alpha_source_opens_a_hardware_session_and_reports_alpha_dropped() {
                 Some(HardwareDecodeFallback::DecoderOpenFailed),
                 "{reason}"
             );
-            eprintln!("skipping: the hardware decoder refuses this 128x96 picture ({reason})");
+            alpha2_test_support::skip!(
+                alpha2_test_support::Capability::HardwareVideoDecode,
+                "the hardware decoder refuses this 128x96 picture ({reason})"
+            );
         }
         Err(error) => panic!("{error:?}"),
     }
@@ -652,7 +658,10 @@ fn a_vp9_alpha_source_decodes_its_colour_in_hardware_and_keeps_its_alpha() {
                 HardwareDecodeFallback::NoHardwareConfig,
                 "{refused}"
             );
-            eprintln!("skipping: no VP9 hardware decode here ({refused})");
+            alpha2_test_support::skip!(
+                alpha2_test_support::Capability::HardwareVideoDecode,
+                "no VP9 hardware decode here ({refused})"
+            );
             return;
         }
     };
@@ -663,7 +672,10 @@ fn a_vp9_alpha_source_decodes_its_colour_in_hardware_and_keeps_its_alpha() {
         let frame = match decoder.decode_video_next(&cancel) {
             Ok(frame) => frame.expect("a frame"),
             Err(DecodeError::Unsupported(reason)) if index == 0 => {
-                eprintln!("skipping: the hardware decoder refuses this stream ({reason})");
+                alpha2_test_support::skip!(
+                    alpha2_test_support::Capability::HardwareVideoDecode,
+                    "the hardware decoder refuses this stream ({reason})"
+                );
                 return;
             }
             Err(error) => panic!("frame {index}: {error:?}"),

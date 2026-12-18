@@ -35,7 +35,6 @@ pub struct MatroskaReader {
     segment: Segment,
     tracks: Vec<TrackInfo>,
     states: Vec<TrackState>,
-    /// Clusters seen so far: position and timestamp.
     clusters: BTreeMap<u64, u64>,
     /// `CuePoint`s: cluster position and cue time, both of any track.
     cues: Vec<(u64, u64)>,
@@ -376,6 +375,8 @@ fn seeks(body: &[u8]) -> Vec<(u32, u64)> {
 /// The most cue positions kept; later ones are ignored, since cues only shorten seeks.
 const MAX_CUE_POSITIONS: usize = 1 << 20;
 
+const MAX_CLUSTER_POSITIONS: usize = 1 << 20;
+
 fn cues(body: &[u8], start: u64) -> Vec<(u64, u64)> {
     let mut found = Vec::new();
     for (element, point) in Children::new(body) {
@@ -434,6 +435,11 @@ fn segment_duration(duration: f64, scale: u64) -> Option<MediaTime> {
 }
 
 impl MatroskaReader {
+    #[cfg(test)]
+    pub(super) fn clusters_seen(&self) -> usize {
+        self.clusters.len()
+    }
+
     /// Opens the Matroska or `WebM` file at `path`.
     ///
     /// # Errors
@@ -577,7 +583,7 @@ impl MatroskaReader {
                         .size
                         .map(|size| payload.saturating_add(size).min(segment_end));
                     let timestamp = self.cluster_timestamp(payload, end)?;
-                    self.clusters.insert(scan.pos, timestamp);
+                    self.remember_cluster(scan.pos, timestamp);
                     scan.cluster = Some(Cluster { end, timestamp });
                     scan.pos = payload;
                     continue;
@@ -747,6 +753,7 @@ impl MatroskaReader {
                     keyframe: times.keyframe,
                     data,
                     discard,
+                    hidden: false,
                 },
                 origin: (found.at, lace),
                 has_dts,
@@ -884,6 +891,19 @@ impl MatroskaReader {
         Ok(starts)
     }
 
+    fn remember_cluster(&mut self, pos: u64, timestamp: u64) {
+        self.clusters.insert(pos, timestamp);
+        if self.clusters.len() <= MAX_CLUSTER_POSITIONS {
+            return;
+        }
+        let last = self.clusters.pop_last();
+        self.clusters = std::mem::take(&mut self.clusters)
+            .into_iter()
+            .step_by(2)
+            .chain(last)
+            .collect();
+    }
+
     /// Finds clusters past the last one seen, by their headers alone, until one starts after
     /// `target` or one has no size.
     fn discover_clusters(&mut self, index: usize, target: i64) -> Result<(), DemuxError> {
@@ -909,7 +929,7 @@ impl MatroskaReader {
             if found.id == id::CLUSTER {
                 let end = payload.saturating_add(size).min(self.segment.end);
                 let timestamp = self.cluster_timestamp(payload, Some(end))?;
-                self.clusters.insert(pos, timestamp);
+                self.remember_cluster(pos, timestamp);
                 #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
                 let time = ((timestamp as f64 / track_scale) as i64)
                     .saturating_sub(delay)

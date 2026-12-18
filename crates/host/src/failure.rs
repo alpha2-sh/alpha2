@@ -152,8 +152,7 @@ fn host_code_class(host_code: &str, native: Option<&str>) -> Option<FailureClass
         "GPU_TIMEOUT" => Some(class("GPU_TIMEOUT", "gpu")),
         // Every session is held by other exports; it frees up when they end.
         "ENCODER_BUSY" => Some(class("RESOURCE_BUSY", "gpu")),
-        // Never started: the host was retiring, and another host runs it.
-        "HOST_RETIRING" => Some(class("HOST_EXITED", "unknown")),
+        "HOST_RETIRING" | "HOST_STALLED" => Some(class("HOST_EXITED", "unknown")),
         // The export's own submission stopped the GPU; another attempt on the GPU stops it again.
         "GPU_DEVICE_HUNG" => Some(class("DEVICE_HUNG", "gpu")),
         // With a hardware session open the stall waits on the GPU, otherwise most likely on I/O.
@@ -383,6 +382,21 @@ pub fn failure_json(
         failure["retryAfterMs"] = json!(crate::encoder_refusal::ENCODER_BUSY_RETRY_AFTER_MS);
     }
     failure
+}
+
+/// Makes `failure` the report of an export answered `host_code` instead, keeping its phase,
+/// stage and diagnostics.
+pub fn reclassify_failure_json(failure: &mut Value, host_code: &'static str) {
+    let class = classify_failure(
+        host_code,
+        "",
+        None,
+        ExportPhase::Prepare,
+        &GpuDiagnosticSnapshot::default(),
+    );
+    failure["code"] = json!(class.code);
+    failure["resource"] = json!(class.resource);
+    failure["hostCode"] = json!(host_code);
 }
 
 pub fn apply_error_details(failure: &mut Value, details: Option<&Value>) {

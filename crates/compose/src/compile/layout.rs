@@ -161,7 +161,7 @@ impl Context<'_> {
                 "a box with pictures in it scales as one in a group",
             ));
         }
-        let bounds = self.measure_box(&root, slot.len, &build, &path)?;
+        let bounds = self.measure_box(&root, slot, &build, &path)?;
         let painted = preorder(&root)
             .iter()
             .map(|node| {
@@ -301,7 +301,7 @@ impl Context<'_> {
     fn measure_box(
         &self,
         root: &LayoutNode,
-        len: i64,
+        slot: &Slot,
         build: &BoxBuild,
         path: &str,
     ) -> Result<Vec<alpha2_layout::NodeBounds>, ComposeError> {
@@ -335,28 +335,75 @@ impl Context<'_> {
                 }
             })
         };
+        let moving = |place: &Place| {
+            ComposeError::new(
+                &place.path,
+                "a picture's place in a box keeps still: its size, position, and its boxes' \
+                 opacity and transforms do not change",
+            )
+        };
         let first = at(0)?;
-        let last = at((len - 1).max(0))?;
         let nodes = preorder(root);
         for place in &build.places {
-            for &index in place.ancestors.iter().chain([&place.index]) {
+            for &index in &place.ancestors {
                 let node = nodes[index];
                 let drawn_as_laid = node.opacity.is_none()
                     && node.translate.is_none()
                     && node.scale.is_none()
                     && node.rotation_degrees.is_none();
-                if first[index].border != last[index].border
-                    || (index != place.index && !drawn_as_laid)
-                {
-                    return Err(ComposeError::new(
-                        &place.path,
-                        "a picture's place in a box keeps still: its size, position, and its \
-                         boxes' opacity and transforms do not change",
-                    ));
+                if !drawn_as_laid {
+                    return Err(moving(place));
                 }
             }
         }
+        let canvas = self.canvas_px();
+        let still = |bounds: &[alpha2_layout::NodeBounds]| {
+            moved_place(&build.places, &first, bounds, canvas)
+                .map_or(Ok(()), |place| Err(moving(place)))
+        };
+        let last = (slot.len - 1).max(0);
+        still(&at(last)?)?;
+        let (from, to) = match LayoutChange::of(root) {
+            LayoutChange::None => return Ok(first),
+            LayoutChange::BetweenHeldKeys { first, last } => {
+                (first.clamp(0, slot.len), last.clamp(0, slot.len))
+            }
+            LayoutChange::Anywhere => (0, slot.len),
+        };
+        let frames = self
+            .frames_between(slot.start, from, to.min(last))
+            .filter(|frames| frames.end - frames.start <= MAX_BOX_MEASURE_FRAMES)
+            .ok_or_else(|| {
+                ComposeError::new(
+                    path,
+                    format!(
+                        "its layout changes beside a picture over more than \
+                         {MAX_BOX_MEASURE_FRAMES} frames, which a box measures one by one; \
+                         shorten the change, or keep the picture out of the box"
+                    ),
+                )
+            })?;
+        for frame in frames {
+            let Some(frame_start) = self.rate.frame_start(frame) else {
+                continue;
+            };
+            let tick = frame_start.ticks() - slot.start;
+            if tick != 0 && tick != last {
+                still(&at(tick)?)?;
+            }
+        }
         Ok(first)
+    }
+
+    fn frames_between(&self, start: i64, from: i64, to: i64) -> Option<std::ops::Range<i64>> {
+        let low = MediaTime::from_ticks(start.checked_add(from)?);
+        let high = MediaTime::from_ticks(start.checked_add(to)?);
+        let mut first = self.rate.frame_at_or_before(low)?;
+        if self.rate.frame_start(first)? < low {
+            first = first.checked_add(1)?;
+        }
+        let end = self.rate.frame_at_or_before(high)?.checked_add(1)?;
+        Some(first..end.max(first))
     }
 
     /// A placed child, drawn in its measured border box and clipped to its rounded corners and
@@ -763,6 +810,125 @@ fn hide_outside(node: &mut LayoutNode, counter: &mut usize, keep: std::ops::Rang
     }
 }
 
+const MAX_BOX_MEASURE_FRAMES: i64 = 3_600;
+
+fn moved_place<'a>(
+    places: &'a [Place],
+    first: &[alpha2_layout::NodeBounds],
+    now: &[alpha2_layout::NodeBounds],
+    (width, height): (f32, f32),
+) -> Option<&'a Place> {
+    places.iter().find(|place| {
+        place.ancestors.iter().chain([&place.index]).any(|&index| {
+            let (was, now) = (&first[index].border, &now[index].border);
+            [
+                (was.left, now.left, width),
+                (was.right, now.right, width),
+                (was.top, now.top, height),
+                (was.bottom, now.bottom, height),
+            ]
+            .into_iter()
+            .any(|(was, now, scale)| ((now - was) * scale).abs() > STILL_PLACE_PX)
+        })
+    })
+}
+
+const STILL_PLACE_PX: f32 = 0.01;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LayoutChange {
+    None,
+    BetweenHeldKeys { first: i64, last: i64 },
+    Anywhere,
+}
+
+impl LayoutChange {
+    fn of(root: &LayoutNode) -> Self {
+        let mut change = Self::None;
+        change.walk(root);
+        change
+    }
+
+    fn walk(&mut self, node: &LayoutNode) {
+        for field in [&node.column_gap, &node.gap, &node.row_gap, &node.font_size] {
+            self.add(field.as_ref());
+        }
+        for field in [
+            &node.flex_basis,
+            &node.height,
+            &node.max_height,
+            &node.max_width,
+            &node.min_height,
+            &node.min_width,
+            &node.width,
+        ] {
+            self.add(field.as_ref());
+        }
+        for field in [&node.flex_grow, &node.flex_shrink] {
+            self.add(field.as_ref());
+        }
+        for field in [&node.margin, &node.padding] {
+            self.add(field.as_ref());
+        }
+        self.add(node.text.as_ref());
+        if let Some(border) = &node.border {
+            self.add(Some(&border.width));
+        }
+        if let Some(inset) = &node.inset {
+            for side in [&inset.left, &inset.top, &inset.right, &inset.bottom] {
+                self.add(side.as_ref());
+            }
+        }
+        for child in &node.children {
+            self.walk(child);
+        }
+    }
+
+    fn add<T: PartialEq>(&mut self, field: Option<&Animated<T>>) {
+        let change = match field {
+            None | Some(Animated::Constant { .. }) => return,
+            Some(Animated::Keyframes {
+                keyframes,
+                before,
+                after,
+            }) => {
+                let curved = keyframes.iter().any(|key| {
+                    matches!(
+                        key.interpolation,
+                        alpha2_model::Interpolation::ValueBezier(_)
+                    )
+                });
+                let (Some(head), Some(tail)) = (keyframes.first(), keyframes.last()) else {
+                    return;
+                };
+                if !curved && keyframes.iter().all(|key| key.value == head.value) {
+                    return;
+                }
+                if before.is_hold() && after.is_hold() {
+                    Self::BetweenHeldKeys {
+                        first: head.time.ticks(),
+                        last: tail.time.ticks(),
+                    }
+                } else {
+                    Self::Anywhere
+                }
+            }
+            Some(_) => Self::Anywhere,
+        };
+        *self = match (*self, change) {
+            (Self::None, change) | (change, Self::None) => change,
+            (
+                Self::BetweenHeldKeys { first, last },
+                Self::BetweenHeldKeys { first: a, last: b },
+            ) => Self::BetweenHeldKeys {
+                first: first.min(a),
+                last: last.max(b),
+            },
+            _ => Self::Anywhere,
+        };
+    }
+}
+
 /// The layout box fields that animate.
 const ANIMATED_LAYOUT_FIELDS: [&str; 22] = [
     "background",
@@ -877,4 +1043,47 @@ pub(super) fn box_prims(tree: &BoxTree) -> Vec<Prim> {
 
 fn to_json<T: serde::Serialize>(value: &T) -> serde_json::Value {
     serde_json::to_value(value).expect("a model value serializes")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn change(node: serde_json::Value) -> LayoutChange {
+        LayoutChange::of(&serde_json::from_value(node).expect("a layout node"))
+    }
+
+    #[test]
+    fn keyed_insets_and_data_bindings_change_a_layout() {
+        let held = json!({"mode": "keyframes", "keyframes": [
+            {"time": 10, "value": "0px", "interpolation": {"type": "linear"}},
+            {"time": 20, "value": "5px", "interpolation": {"type": "linear"}},
+        ]});
+        for side in ["left", "top", "right", "bottom"] {
+            let node = json!({"children": [
+                {"position": "absolute", "inset": {side: held}},
+            ]});
+            assert_eq!(
+                change(node),
+                LayoutChange::BetweenHeldKeys {
+                    first: 10,
+                    last: 20
+                },
+                "{side}"
+            );
+        }
+        let data = json!({"mode": "data", "data": "set", "channel": "x"});
+        assert_eq!(
+            change(json!({"flex_grow": data, "width": held})),
+            LayoutChange::Anywhere
+        );
+        let same = json!({"mode": "keyframes", "keyframes": [
+            {"time": 10, "value": "5px", "interpolation": {"type": "linear"}},
+            {"time": 20, "value": "5px", "interpolation": {"type": "linear"}},
+        ]});
+        assert_eq!(
+            change(json!({"width": same, "opacity": {"mode": "constant", "value": 0.5}})),
+            LayoutChange::None
+        );
+    }
 }

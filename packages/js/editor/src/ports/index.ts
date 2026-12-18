@@ -121,6 +121,9 @@ export type ExportArtifact = (
    * `decodeFallbacks`, which lists per source the frames read by element seeks instead of decoding
    * (`kind: "element-seek"`, with reason, count and whether permanent) and sources that
    * `videoDecode: "software"` could not decode in software (`kind: "software-unavailable"`).
+   * `loudness` is the export result's loudness report when the export asked for a target (`null`
+   * otherwise): `targetLufs`, `truePeakCeilingDbtp`, `limiterThreshold`, `measured` (before the
+   * gain), `applied` and `output` (as written).
    */
   readonly report?: Readonly<Record<string, unknown>>;
 };

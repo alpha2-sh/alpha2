@@ -683,7 +683,10 @@ fn the_phone_footage_probes_as_the_desktop_reads_it() {
     use crate::assets::{HardwareVideoDecode, fingerprint};
     use alpha2_assets::{FingerprintMatch, compare};
     let Some(path) = std::env::var_os("ALPHA2_PHONE_FOOTAGE") else {
-        eprintln!("skipped: ALPHA2_PHONE_FOOTAGE is not set");
+        alpha2_test_support::skip!(
+            alpha2_test_support::Capability::SampleMedia,
+            "ALPHA2_PHONE_FOOTAGE is not set"
+        );
         return;
     };
     let path = std::path::PathBuf::from(path);

@@ -182,8 +182,46 @@ impl Grid {
 #[derive(Default)]
 struct Window {
     samples: Vec<f32>,
-    filled: i64,
     done: bool,
+}
+
+#[derive(Debug, Default)]
+struct Received(Vec<(i64, i64)>);
+
+impl Received {
+    fn add(&mut self, start: i64, end: i64) {
+        if end <= start {
+            return;
+        }
+        let first = self.0.partition_point(|span| span.1 < start);
+        let past = first + self.0[first..].partition_point(|span| span.0 <= end);
+        let merged = self.0[first..past]
+            .iter()
+            .fold((start, end), |(low, high), span| {
+                (low.min(span.0), high.max(span.1))
+            });
+        self.0.splice(first..past, [merged]);
+    }
+
+    fn containing(&self, sample: i64) -> Option<(i64, i64)> {
+        let at = self.0.partition_point(|span| span.1 < sample);
+        self.0.get(at).copied().filter(|span| span.0 <= sample)
+    }
+
+    fn covers(&self, start: i64, end: i64) -> bool {
+        self.containing(start).is_some_and(|span| span.1 >= end)
+    }
+
+    fn overlaps(&self, start: i64, end: i64) -> bool {
+        let at = self.0.partition_point(|span| span.1 <= start);
+        self.0.get(at).is_some_and(|span| span.0 < end)
+    }
+
+    fn delivered_part(&self, word: &Word) -> Option<(i64, i64)> {
+        let (low, high) = self.containing(word.start + (word.end - word.start) / 2)?;
+        let start = word.start.clamp(low, high);
+        Some((start, word.end.clamp(start, high)))
+    }
 }
 
 /// The extractor.
@@ -195,6 +233,7 @@ pub struct Transcribe {
     detect_language: bool,
     grid: Grid,
     windows: Vec<Window>,
+    received: Received,
     unjoined: BTreeMap<usize, Vec<Word>>,
     next_to_join: usize,
     replaceable: Vec<Word>,
@@ -402,8 +441,11 @@ impl Transcribe {
                     "the range holds more than {MAX_DATA_WORDS} words, the most one data set holds"
                 )));
             }
-            let start = to_ticks(word.start).max(range_start).max(self.emitted_end);
-            let end = to_ticks(word.end)
+            let Some((word_start, word_end)) = self.received.delivered_part(&word) else {
+                continue;
+            };
+            let start = to_ticks(word_start).max(range_start).max(self.emitted_end);
+            let end = to_ticks(word_end)
                 .max(start + SHORTEST_WORD_TICKS)
                 .min(range_end);
             if end <= start {
@@ -445,6 +487,7 @@ impl Extractor for Transcribe {
             detect_language: detect,
             grid,
             windows: (0..grid.count()).map(|_| Window::default()).collect(),
+            received: Received::default(),
             unjoined: BTreeMap::new(),
             next_to_join: 0,
             replaceable: Vec::new(),
@@ -476,6 +519,7 @@ impl Extractor for Transcribe {
         let end = start + i64::try_from(frames).unwrap_or(0);
         let last = self.windows.len().saturating_sub(1);
         let at = |sample: i64| usize::try_from(sample).unwrap_or(0);
+        self.received.add(start, end);
         for index in self.grid.touched(start, end) {
             let (window_start, window_end) = self.grid.bounds(index);
             let window = &mut self.windows[index];
@@ -488,8 +532,7 @@ impl Extractor for Transcribe {
             }
             window.samples[at(from - window_start)..at(to - window_start)]
                 .copy_from_slice(&samples[at(from - start)..at(to - start)]);
-            window.filled += to - from;
-            if window.filled >= window_end - window_start && index != last {
+            if index != last && self.received.covers(window_start, window_end) {
                 self.transcribe(index)?;
             }
         }
@@ -502,8 +545,15 @@ impl Extractor for Transcribe {
 
     fn end(&mut self, out: &mut Emitter) -> Result<(), Error> {
         for index in 0..self.windows.len() {
-            if !self.windows[index].done {
+            if self.windows[index].done {
+                continue;
+            }
+            let (start, end) = self.grid.bounds(index);
+            if self.received.overlaps(start, end) {
                 self.transcribe(index)?;
+            } else {
+                self.windows[index].done = true;
+                self.unjoined.insert(index, Vec::new());
             }
         }
         self.join();
@@ -603,6 +653,80 @@ mod tests {
         assert_eq!(grid.touched(WINDOW, WINDOW + 1), 1..2);
         assert_eq!(grid.touched(99 * RATE, 100 * RATE), 3..4);
         assert_eq!(grid.touched(STEP - 10, WINDOW + 10), 0..2);
+    }
+
+    fn received(spans: &[(i64, i64)]) -> Received {
+        let mut received = Received::default();
+        for &(start, end) in spans {
+            received.add(start, end);
+        }
+        received
+    }
+
+    #[test]
+    fn delivered_spans_merge_when_they_touch_or_overlap() {
+        assert_eq!(
+            received(&[(10, 20), (30, 40), (20, 25), (35, 50), (0, 5)]).0,
+            [(0, 5), (10, 25), (30, 50)]
+        );
+        assert_eq!(received(&[(10, 20), (30, 40), (5, 45)]).0, [(5, 45)]);
+        assert_eq!(received(&[(10, 20), (12, 18), (20, 20)]).0, [(10, 20)]);
+    }
+
+    #[test]
+    fn a_pass_from_inside_the_range_leaves_the_windows_before_it_unheard() {
+        let grid = Grid {
+            first: 0,
+            last: 60 * RATE,
+        };
+        let heard = received(&[(40 * RATE, 60 * RATE)]);
+        let chosen: Vec<bool> = (0..grid.count())
+            .map(|index| {
+                let (start, end) = grid.bounds(index);
+                heard.overlaps(start, end)
+            })
+            .collect();
+        assert_eq!(chosen, [false, true, true]);
+        assert!(!heard.covers(grid.bounds(1).0, grid.bounds(1).1));
+        assert!(heard.covers(grid.bounds(2).0, grid.bounds(2).1));
+    }
+
+    #[test]
+    fn overlapping_passes_cover_a_window_only_once_the_gap_is_delivered() {
+        let (start, end) = (0, WINDOW);
+        let mut heard = received(&[(0, 20 * RATE), (5 * RATE, 25 * RATE)]);
+        assert!(!heard.covers(start, end));
+        heard.add(10 * RATE, 28 * RATE);
+        assert!(!heard.covers(start, end));
+        heard.add(28 * RATE, WINDOW);
+        assert!(heard.covers(start, end));
+    }
+
+    #[test]
+    fn a_word_is_kept_inside_the_delivered_span_holding_its_midpoint() {
+        let pass_start = 40 * RATE + 7;
+        let heard = received(&[(pass_start, 60 * RATE)]);
+        let word = |start: i64, end: i64| Word {
+            start,
+            end,
+            text: "word".to_owned(),
+        };
+        assert_eq!(
+            heard.delivered_part(&word(40 * RATE, 40 * RATE + RATE / 2)),
+            Some((pass_start, 40 * RATE + RATE / 2))
+        );
+        assert_eq!(
+            heard.delivered_part(&word(39 * RATE, pass_start + 10)),
+            None
+        );
+        assert_eq!(
+            heard.delivered_part(&word(59 * RATE, 61 * RATE)),
+            Some((59 * RATE, 60 * RATE))
+        );
+        assert_eq!(
+            heard.delivered_part(&word(45 * RATE, 46 * RATE)),
+            Some((45 * RATE, 46 * RATE))
+        );
     }
 
     #[test]

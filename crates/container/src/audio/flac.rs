@@ -513,6 +513,14 @@ impl FlacFramer {
         Ok(None)
     }
 
+    fn start_sample(&self, header: &FrameHeader) -> i64 {
+        if header.variable {
+            header.number
+        } else {
+            header.number * self.max_blocksize
+        }
+    }
+
     /// Bisects the file for the latest verified frame starting at or before `pts`.
     fn bisect(&self, input: &mut Input, pts: i64) -> Result<Option<(i64, u64)>, DemuxError> {
         let mut low = self.first;
@@ -524,11 +532,7 @@ impl FlacFramer {
                 high = middle;
                 continue;
             };
-            let start = if header.variable {
-                header.number
-            } else {
-                header.number * self.max_blocksize
-            };
+            let start = self.start_sample(&header);
             if start <= pts {
                 best = Some((start, pos));
                 low = pos + 1;
@@ -618,9 +622,15 @@ impl Framer for FlacFramer {
             .filter(|(sample, _)| *sample <= pts)
             .max_by_key(|(sample, _)| *sample)
             .map(|(sample, offset)| (*sample, self.first.saturating_add(*offset)));
+        let point = match point {
+            Some((sample, pos)) if pos < input.len() => frame_header(input.peek(pos, HEADER_PEEK)?)
+                .filter(|header| self.start_sample(header) == sample)
+                .map(|_| (sample, pos)),
+            _ => None,
+        };
         let found = self.bisect(input, pts)?;
         let best = match (point, found) {
-            (Some(point), Some(found)) => Some(if found.0 > point.0 { found } else { point }),
+            (Some(point), Some(found)) => Some(if found.0 >= point.0 { found } else { point }),
             (point, found) => point.or(found),
         };
         Ok(best.map(|(sample, pos)| {

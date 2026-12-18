@@ -25,6 +25,7 @@
     "CANCELLED": { "code": "CANCELLED", "resource": "unknown" },
     "RESOURCE_LIMIT": { "code": "RESOURCE_LIMIT", "resource": "unknown" },
     "HOST_RETIRING": { "code": "HOST_EXITED", "resource": "unknown" },
+    "HOST_STALLED": { "code": "HOST_EXITED", "resource": "unknown" },
     "INVALID_EMIT": { "code": "INVALID_INPUT", "resource": "unknown" },
     "EXTRACTOR_FAILED": { "code": "INVALID_INPUT", "resource": "unknown" },
     "EXTRACTOR_TIMEOUT": { "code": "UNKNOWN", "resource": "unknown" },
