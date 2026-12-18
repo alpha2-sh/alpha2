@@ -180,8 +180,11 @@ fn sample(frame: &MatteFrame, u: f32, v: f32) -> u8 {
     frame.luma[y * frame.width as usize + x]
 }
 
+/// The code of coverage 0.5, sRGB-encoded as a `luma` matte decodes it.
+const HALF_COVERAGE: u8 = 188;
+
 fn foreground_fraction(frame: &MatteFrame) -> f32 {
-    let count = frame.luma.iter().filter(|&&v| v >= 128).count();
+    let count = frame.luma.iter().filter(|&&v| v >= HALF_COVERAGE).count();
     count as f32 / frame.luma.len() as f32
 }
 
@@ -192,13 +195,13 @@ fn portrait_fixtures_segment_foreground_and_background_in_fast_and_balanced_mode
         ("four-faces.jpg", (0.42_f32, 0.50_f32)),
     ];
     let presets = [
-        ("fast", "person_landscape.tflite", (256_u32, 144_u32)),
-        ("balanced", "person_square.tflite", (256_u32, 256_u32)),
+        ("fast", "person_landscape.tflite"),
+        ("balanced", "person_square.tflite"),
     ];
 
     for (name, (fg_u, fg_v)) in cases {
         let picture = photo(name);
-        for (quality, only_resource, expected_size) in presets {
+        for (quality, only_resource) in presets {
             let frames = run(
                 std::slice::from_ref(&picture),
                 &json!({ "quality": quality }),
@@ -207,7 +210,10 @@ fn portrait_fixtures_segment_foreground_and_background_in_fast_and_balanced_mode
             assert_eq!(frames.len(), 1);
             let matte = &frames[0];
             assert_eq!(matte.time, 0);
-            assert_eq!((matte.width, matte.height), expected_size);
+            assert_eq!(
+                (matte.width as usize, matte.height as usize),
+                (picture.width, picture.height)
+            );
 
             let fg = sample(matte, fg_u, fg_v);
             assert!(
@@ -235,16 +241,37 @@ fn portrait_fixtures_segment_foreground_and_background_in_fast_and_balanced_mode
 #[test]
 fn auto_quality_picks_landscape_for_widescreen_and_square_for_portrait() {
     let resources = ["person_square.tflite", "person_landscape.tflite"];
+    let lumas = |picture: &Picture, quality: &str| {
+        let frames = run(
+            std::slice::from_ref(picture),
+            &json!({ "quality": quality }),
+            &resources,
+        );
+        ((frames[0].width, frames[0].height), frames[0].luma.clone())
+    };
     let portrait = photo("one-face.jpg");
-    let portrait_frames = run(&[portrait], &json!({ "quality": "auto" }), &resources);
-    assert_eq!(
-        (portrait_frames[0].width, portrait_frames[0].height),
-        (256, 256)
-    );
+    let (size, auto) = lumas(&portrait, "auto");
+    assert_eq!(size, (512, 640));
+    assert_eq!(auto, lumas(&portrait, "balanced").1);
+    assert_ne!(auto, lumas(&portrait, "fast").1);
 
     let wide = photo("four-faces.jpg").crop(0, 0, 512, 288);
-    let wide_frames = run(&[wide], &json!({ "quality": "auto" }), &resources);
-    assert_eq!((wide_frames[0].width, wide_frames[0].height), (256, 144));
+    let (size, auto) = lumas(&wide, "auto");
+    assert_eq!(size, (512, 288));
+    assert_eq!(auto, lumas(&wide, "fast").1);
+    assert_ne!(auto, lumas(&wide, "balanced").1);
+}
+
+#[test]
+fn an_odd_frame_side_gives_a_matte_rounded_down_to_even() {
+    let wide = photo("four-faces.jpg").crop(0, 0, 511, 287);
+    let frames = run(
+        &[wide],
+        &json!({ "quality": "fast" }),
+        &["person_landscape.tflite"],
+    );
+    assert_eq!((frames[0].width, frames[0].height), (510, 286));
+    assert_eq!(frames[0].luma.len(), 510 * 286);
 }
 
 #[test]
@@ -465,7 +492,7 @@ fn gpu_matches_cpu_within_tight_luma_tolerance_across_fast_and_balanced() {
         &["person_square.tflite", "person_landscape.tflite"],
         gpu_hints,
     );
-    assert_eq!((auto_frames[0].width, auto_frames[0].height), (256, 256));
+    assert_eq!((auto_frames[0].width, auto_frames[0].height), (512, 640));
     assert!(
         auto_logs.iter().all(|(level, _)| *level != log_level::WARN),
         "auto leg fell back to CPU: {auto_logs:?}"

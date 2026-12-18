@@ -1,6 +1,8 @@
 #![no_main]
 
-use alpha2_plugin_abi::records::{Limits, Record, decode, encode, records};
+use alpha2_plugin_abi::records::{
+    DEFAULT_MAX_AUDIO_CHANNELS, Limits, Record, decode, encode, records,
+};
 use libfuzzer_sys::fuzz_target;
 
 /// A record's bytes, which compare NaN values by their bits where `==` would not.
@@ -18,7 +20,7 @@ fuzz_target!(|data: &[u8]| {
         max_values: 256,
         max_text_bytes: 256,
         max_audio_frames: 256,
-        max_audio_channels: 8,
+        max_audio_channels: DEFAULT_MAX_AUDIO_CHANNELS,
         max_mask_pixels: 4_096,
     };
     let bounded = records(data, limits).collect::<Vec<_>>();

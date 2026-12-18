@@ -67,11 +67,18 @@ fn mux(tracks: &[TrackInfo], read: &[Vec<Packet>], flavor: Mp4Flavor) -> Vec<u8>
     buffer.contents()
 }
 
+const REMUX_EXCEPTIONS: &[(&str, &str)] = &[(
+    "h264-two-edits.mp4",
+    "the second edit's pre-roll is read again after the first edit's frames, at decode \
+     times that go back; ffmpeg -c copy drops the packets outside the edits",
+)];
+
 fn remuxable(expected: &Value) -> Vec<(String, Value)> {
     expected["files"]
         .as_object()
         .expect("files")
         .iter()
+        .filter(|(name, _)| !REMUX_EXCEPTIONS.iter().any(|(file, _)| file == name))
         .filter_map(|(name, file)| file.get("remux").map(|remux| (name.clone(), remux.clone())))
         .collect()
 }
@@ -188,14 +195,11 @@ fn ffprobe_packets(ffprobe: &Path, path: &Path) -> Option<Vec<(u64, usize, Strin
                         .unwrap_or_default()
                         .split_once(':')
                         .map_or("", |(_, hex)| hex);
-                    let key = u8::from(
-                        packet["flags"]
-                            .as_str()
-                            .unwrap_or_default()
-                            .starts_with('K'),
-                    );
+                    let flags = packet["flags"].as_str().unwrap_or_default();
+                    let key = u8::from(flags.starts_with('K'));
+                    let discarded = u8::from(flags.contains('D'));
                     let line = format!(
-                        "{},{},{},{key},{},{hash},{skip},{padding}\n",
+                        "{},{},{},{key},{},{hash},{skip},{padding},{discarded}\n",
                         packet["pts"],
                         packet["dts"],
                         packet["duration"],

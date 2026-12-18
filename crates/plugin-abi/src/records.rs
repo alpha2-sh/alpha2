@@ -34,8 +34,8 @@ pub const MASK_FRAME_HEADER_BYTES: usize = 20;
 
 /// Default frame cap for [`Limits::max_audio_frames`].
 pub const DEFAULT_MAX_AUDIO_FRAMES: usize = 65_536;
-/// Default channel cap for [`Limits::max_audio_channels`].
-pub const DEFAULT_MAX_AUDIO_CHANNELS: usize = 8;
+/// Default channel cap for [`Limits::max_audio_channels`]: the engine's channel limit.
+pub const DEFAULT_MAX_AUDIO_CHANNELS: usize = 24;
 /// Default pixel cap for [`Limits::max_mask_pixels`].
 pub const DEFAULT_MAX_MASK_PIXELS: usize = 2048 * 2048;
 

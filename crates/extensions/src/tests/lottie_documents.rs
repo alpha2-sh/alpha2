@@ -1175,3 +1175,129 @@ fn a_lottie_gradient_of_eight_stops_on_a_hundred_keyframes_opens() {
         .collect::<Vec<_>>()});
     assert!(lottie_timed(serde_json::to_vec(&file).expect("json"), (64, 64)).is_some());
 }
+
+#[cfg(feature = "lottie")]
+fn lottie_masked(masks: &serde_json::Value) -> Arc<[u8]> {
+    let rect = |left: f64, right: f64| {
+        serde_json::json!({
+            "mode": "a", "inv": false, "o": {"a": 0, "k": 100}, "x": {"a": 0, "k": 0},
+            "pt": {"a": 0, "k": {"c": true,
+                "v": [[left, 0], [right, 0], [right, 100], [left, 100]],
+                "i": [[0, 0], [0, 0], [0, 0], [0, 0]], "o": [[0, 0], [0, 0], [0, 0], [0, 0]]}}
+        })
+    };
+    let masks = masks
+        .as_array()
+        .expect("masks")
+        .iter()
+        .map(|mask| {
+            let mut full = rect(
+                mask["left"].as_f64().expect("left"),
+                mask["right"].as_f64().expect("right"),
+            );
+            for key in ["o", "x"] {
+                if let Some(value) = mask.get(key) {
+                    full[key] = serde_json::json!({"a": 0, "k": value});
+                }
+            }
+            full
+        })
+        .collect::<Vec<_>>();
+    let json = serde_json::json!({
+        "v": "5.7.4", "fr": 10, "ip": 0, "op": 10, "w": 100, "h": 100, "ddd": 0, "assets": [],
+        "layers": [{
+            "ddd": 0, "ind": 1, "ty": 4, "sr": 1, "ao": 0, "ip": 0, "op": 10, "st": 0, "bm": 0,
+            "ks": {"o": {"a": 0, "k": 100}, "r": {"a": 0, "k": 0}, "p": {"a": 0, "k": [0, 0, 0]},
+                   "a": {"a": 0, "k": [0, 0, 0]}, "s": {"a": 0, "k": [100, 100, 100]}},
+            "masksProperties": masks,
+            "shapes": [{"ty": "gr", "it": [
+                {"ty": "rc", "d": 1, "s": {"a": 0, "k": [100, 100]}, "p": {"a": 0, "k": [50, 50]}, "r": {"a": 0, "k": 0}},
+                {"ty": "fl", "c": {"a": 0, "k": [1, 0, 0, 1]}, "o": {"a": 0, "k": 100}, "r": 1},
+                {"ty": "tr", "p": {"a": 0, "k": [0, 0]}, "a": {"a": 0, "k": [0, 0]},
+                 "s": {"a": 0, "k": [100, 100]}, "r": {"a": 0, "k": 0}, "o": {"a": 0, "k": 100}}
+            ]}]
+        }]
+    });
+    serde_json::to_vec(&json).expect("json").into()
+}
+
+#[cfg(feature = "lottie")]
+#[test]
+fn lottie_masks_combine_by_mode_and_opacity_or_are_reported() {
+    let registry = Registry::with_defaults();
+    let cases = [
+        (
+            "two add masks",
+            serde_json::json!([{"left": 0, "right": 40}, {"left": 60, "right": 100}]),
+            vec![(20, 255u8), (80, 255), (50, 0)],
+        ),
+        (
+            "a mask at opacity 50",
+            serde_json::json!([{"left": 0, "right": 100, "o": 50}]),
+            vec![(50, 128u8)],
+        ),
+        (
+            "a mask expanded by 10",
+            serde_json::json!([{"left": 30, "right": 70, "x": 10}]),
+            vec![(25, 255u8), (75, 255), (50, 255)],
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (name, masks, expected) in cases {
+        let file = lottie_masked(&masks);
+        let (_, report) = registry.probe(&file).expect("claimed").expect("probe");
+        let reported = report
+            .diagnostics
+            .iter()
+            .any(|diagnostic| matches!(diagnostic, Diagnostic::UnsupportedFeature { .. }));
+        let mut source = registry
+            .open(
+                &ProviderSource::Lottie { animation: None },
+                Some(file),
+                Arc::new(NoResources),
+            )
+            .expect("open");
+        let frame = source.render(ms(0), (0, 0)).expect("frame");
+        let alphas = expected
+            .iter()
+            .map(|&(x, _)| (x, pixel(&frame, x, 50)[3]))
+            .collect::<Vec<_>>();
+        let drawn = expected
+            .iter()
+            .zip(&alphas)
+            .all(|(&(_, want), &(_, got)): (&(usize, u8), &(usize, u8))| want.abs_diff(got) <= 2);
+        if !drawn && !reported {
+            wrong.push(format!(
+                "{name}: alpha at x {alphas:?}, expected {expected:?}, diagnostics {:?}",
+                report.diagnostics
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[cfg(feature = "lottie")]
+#[test]
+fn one_full_add_mask_and_an_unmasked_precomposition_report_nothing() {
+    let registry = Registry::with_defaults();
+    let masked = lottie_masked(&serde_json::json!([{"left": 0, "right": 100, "o": 100, "x": 0}]));
+    let (_, report) = registry.probe(&masked).expect("claimed").expect("probe");
+    assert_eq!(report.diagnostics, Vec::new());
+
+    let mut json: serde_json::Value = serde_json::from_slice(&masked).expect("json");
+    let mut inner = json["layers"][0].clone();
+    inner
+        .as_object_mut()
+        .expect("layer")
+        .remove("masksProperties");
+    json["assets"] = serde_json::json!([{"id": "inner", "layers": [inner]}]);
+    json["layers"] = serde_json::json!([{
+        "ddd": 0, "ind": 1, "ty": 0, "refId": "inner", "w": 100, "h": 100, "sr": 1, "ao": 0,
+        "ip": 0, "op": 10, "st": 0, "bm": 0,
+        "ks": {"o": {"a": 0, "k": 100}, "r": {"a": 0, "k": 0}, "p": {"a": 0, "k": [0, 0, 0]},
+               "a": {"a": 0, "k": [0, 0, 0]}, "s": {"a": 0, "k": [100, 100, 100]}}
+    }]);
+    let file: Arc<[u8]> = serde_json::to_vec(&json).expect("json").into();
+    let (_, report) = registry.probe(&file).expect("claimed").expect("probe");
+    assert_eq!(report.diagnostics, Vec::new());
+}

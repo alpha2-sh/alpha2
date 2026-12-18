@@ -790,12 +790,7 @@ pub(crate) fn validate_request(request: &TextRasterRequest) -> Result<(), TextRa
             highlight.look.is_valid()
                 && !highlight.look.bleeds()
                 && highlight.look.follow == BoxFollow::Layout
-                && highlight.steps.len() <= MAX_HIGHLIGHT_STEPS
-                && highlight.steps.iter().all(|(bytes, progress)| {
-                    bytes.start <= bytes.end
-                        && bytes.end <= request.text.len()
-                        && (0.0..=1.0).contains(progress)
-                })
+                && valid_highlight_steps(&highlight.steps, &request.text)
         })
         && request
             .animator_pivot
@@ -806,6 +801,13 @@ pub(crate) fn validate_request(request: &TextRasterRequest) -> Result<(), TextRa
     } else {
         Err(TextRasterError::InvalidRequest)
     }
+}
+
+pub(crate) fn valid_highlight_steps(steps: &[(Range<usize>, f32)], text: &str) -> bool {
+    steps.len() <= MAX_HIGHLIGHT_STEPS
+        && steps.iter().all(|(bytes, progress)| {
+            bytes.start <= bytes.end && bytes.end <= text.len() && (0.0..=1.0).contains(progress)
+        })
 }
 
 pub(crate) fn valid_strokes(strokes: &[TextStroke]) -> bool {

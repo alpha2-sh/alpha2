@@ -413,7 +413,7 @@ impl TextRasterizer {
     }
 
     /// Shapes `request` as [`Self::rasterize`] would, so lines can be broken at any width later.
-    /// `max_width`, fill, strokes, background and content version are ignored.
+    /// `max_width`, fill, strokes, background, highlight and content version are ignored.
     ///
     /// # Errors
     /// Returns [`TextRasterError::NoFonts`] without fonts, and
@@ -427,9 +427,21 @@ impl TextRasterizer {
             strokes: Vec::new(),
             background: None,
             spans: Vec::new(),
+            highlight: request
+                .highlight
+                .as_ref()
+                .map(|highlight| TextHighlightRequest {
+                    look: highlight.look.clone(),
+                    steps: Vec::new(),
+                }),
             ..request.clone()
         })?;
-        if request.text.len() > MAX_TEXT_BYTES || !runs::valid_spans(request) {
+        if request.text.len() > MAX_TEXT_BYTES
+            || !runs::valid_spans(request)
+            || request.highlight.as_ref().is_some_and(|highlight| {
+                !types::valid_highlight_steps(&highlight.steps, &request.text)
+            })
+        {
             return Err(TextRasterError::InvalidRequest);
         }
         if self.fonts.is_empty() {

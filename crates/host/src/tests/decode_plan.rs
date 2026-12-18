@@ -1094,6 +1094,51 @@ fn the_reverse_cache_counts_every_shards_windows() {
     assert_eq!(sets[1], 2 * sets[0]);
 }
 
+#[test]
+fn video_cursors_stay_within_the_planned_sessions_when_provider_only_shards_exist() {
+    let worker = decode_worker_over(corpus("long-gop.mp4"), 2, |config| {
+        config.decoder_shards = 1;
+        config.max_sessions = 1;
+    });
+    let need = |clip: &str, ticks: i64| FrameNeed {
+        reader: None,
+        clip_id: ClipId::new(clip).expect("clip ID"),
+        source_id: SourceId::new("video-source").expect("source ID"),
+        media_time: MediaTime::from_ticks(ticks),
+        following: false,
+    };
+    for index in 0..3_u64 {
+        let ticks = i64::try_from(index).expect("index fits") * 4_000;
+        worker
+            .send(DecodeJob {
+                generation: 0,
+                index,
+                time: MediaTime::from_ticks(ticks),
+                needs: vec![need("c1", ticks), need("c2", ticks)],
+                reverse_runs: HashMap::new(),
+            })
+            .expect("the pool takes the job");
+    }
+    let started = Instant::now();
+    let mut reopens = 0;
+    let mut sets = 0;
+    while sets < 3 {
+        assert!(started.elapsed() < Duration::from_secs(30));
+        if let Some(set) = worker
+            .result_timeout(Duration::from_millis(10))
+            .expect("decodes")
+        {
+            worker.release(set.bytes);
+            reopens += set.decoder_session_reopens;
+            sets += 1;
+        }
+    }
+    assert!(
+        reopens > 0,
+        "two cursors over one planned session never had to share it"
+    );
+}
+
 fn placed(
     placement: &mut crate::decode::ShardPlacement,
     clips: &[&str],

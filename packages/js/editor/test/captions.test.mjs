@@ -112,6 +112,22 @@ test("a captions asset whose rows are not cues is refused when the document open
   );
 });
 
+test("a captions asset whose cues are text runs is kept like plain cues", () => {
+  const editor = createEditor({ document: createEmptyDocument() });
+  const runs = [
+    [
+      {
+        timeline_range: { start: 0, end: 240000 },
+        text: [{ text: "Hello " }, { text: "there", class: ["i"] }],
+      },
+    ],
+  ];
+  const asset = captionsAsset("subs", "talk.vtt", runs);
+  const result = editor.dispatch({ type: "asset.put", asset });
+  assert.equal(result.ok, true, result.error?.message);
+  assert.deepEqual(captionRows(editor.document.assets.subs), runs);
+});
+
 const noWasm = wasmSkip(import.meta.url);
 const { createBrowserBridge } = noWasm
   ? {}
@@ -354,4 +370,44 @@ test("trimming a cue start keeps the runs said before it, untimed", () => {
     end: 4 * second,
   });
   assert.equal(refused.ok, false);
+});
+
+test(
+  "a WebVTT file with voice and italic markup imports as a captions asset",
+  { skip: noWasm },
+  async () => {
+    const editor = createEditor();
+    const bridge = createBrowserBridge({
+      editor,
+      audio: false,
+      runtimeAssets: {
+        wasmUrl: readFileSync(join(wasmDirectory, "alpha2_wasm_bg.wasm")),
+      },
+    });
+    try {
+      const { assetId } = await bridge.importCaptions(
+        subtitles(
+          "talk.vtt",
+          "WEBVTT\n\n00:00.000 --> 00:02.000\n<v Ann>Hello <i>there</i>\n",
+        ),
+      );
+      const [[only]] = captionRows(editor.document.assets[assetId]);
+      assert.ok(Array.isArray(only.text), JSON.stringify(only));
+      assert.equal(only.text.map((run) => run.text).join(""), "Hello there");
+    } finally {
+      await bridge.dispose();
+      editor.dispose();
+    }
+  },
+);
+
+test("a captions asset whose cue text is no runs or a run without text is refused", () => {
+  for (const text of [[], [{ class: ["i"] }], [{ text: 3 }]]) {
+    const editor = createEditor({ document: createEmptyDocument() });
+    const asset = captionsAsset("subs", "talk.vtt", [
+      [{ timeline_range: { start: 0, end: 240000 }, text }],
+    ]);
+    const result = editor.dispatch({ type: "asset.put", asset });
+    assert.equal(result.ok, false, JSON.stringify(text));
+  }
 });

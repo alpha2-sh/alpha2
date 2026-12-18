@@ -298,20 +298,46 @@ pub fn shaped_key(request: &TextRasterRequest) -> u64 {
             hash = (hash ^ u64::from(*byte)).wrapping_mul(0x0000_0100_0000_01b3);
         }
     };
-    feed(request.text.as_bytes());
+    let TextRasterRequest {
+        text,
+        font_size,
+        max_width: _,
+        line_height,
+        align: _,
+        fill: _,
+        emoji_policy,
+        content_version: _,
+        strokes: _,
+        background: _,
+        split_background: _,
+        font_family,
+        letter_spacing,
+        font_weight,
+        synthesize_bold,
+        clamp: _,
+        spans,
+        advance_headroom: _,
+        animator_grouping: _,
+        animator_pivot: _,
+        highlight: _,
+    } = request;
+    feed(text.as_bytes());
     feed(&[0xff]);
-    feed(
-        request
-            .font_family
-            .as_deref()
-            .unwrap_or_default()
-            .as_bytes(),
-    );
-    feed(&[0xff, u8::from(request.font_family.is_some())]);
-    feed(&request.font_size.to_bits().to_le_bytes());
-    feed(&request.line_height.to_bits().to_le_bytes());
-    feed(&request.letter_spacing.to_bits().to_le_bytes());
-    feed(&request.font_weight.to_le_bytes());
+    feed(font_family.as_deref().unwrap_or_default().as_bytes());
+    feed(&[0xff, u8::from(font_family.is_some())]);
+    feed(&font_size.to_bits().to_le_bytes());
+    feed(&line_height.to_bits().to_le_bytes());
+    feed(&letter_spacing.to_bits().to_le_bytes());
+    feed(&font_weight.to_le_bytes());
+    match emoji_policy {
+        alpha2_media::EmojiPolicy::Color => {}
+        alpha2_media::EmojiPolicy::Monochrome => feed(&[0xf9, 1]),
+        alpha2_media::EmojiPolicy::Replace => feed(&[0xf9, 2]),
+    }
+    if *synthesize_bold {
+        feed(&[0xe5]);
+    }
+    feed_shaped_spans(&mut feed, spans);
     hash
 }
 
@@ -432,6 +458,40 @@ pub const fn cluster_grouping(
         alpha2_model::AnimatorGrouping::Word => alpha2_text::ClusterGrouping::Word,
         alpha2_model::AnimatorGrouping::Line => alpha2_text::ClusterGrouping::Line,
         alpha2_model::AnimatorGrouping::All => alpha2_text::ClusterGrouping::All,
+    }
+}
+
+fn feed_shaped_spans(feed: &mut impl FnMut(&[u8]), spans: &[alpha2_text::TextSpan]) {
+    if spans.is_empty() {
+        return;
+    }
+    feed(&[0xf8]);
+    feed(&spans.len().to_le_bytes());
+    for span in spans {
+        let alpha2_text::TextSpan {
+            bytes,
+            font_family,
+            font_weight,
+            synthesize_bold,
+            font_style,
+            font_size,
+            letter_spacing,
+            fill: _,
+            strokes: _,
+            background_color: _,
+            background: _,
+            caster: _,
+            underline: _,
+            line_through: _,
+        } = span;
+        feed(&bytes.start.to_le_bytes());
+        feed(&bytes.end.to_le_bytes());
+        feed(font_family.as_deref().unwrap_or_default().as_bytes());
+        feed(&[0xff, u8::from(font_family.is_some())]);
+        feed(&font_weight.to_le_bytes());
+        feed(&[u8::from(*synthesize_bold), *font_style as u8]);
+        feed(&font_size.to_bits().to_le_bytes());
+        feed(&letter_spacing.to_bits().to_le_bytes());
     }
 }
 

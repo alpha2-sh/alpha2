@@ -6,7 +6,7 @@
 //! the layout the output format states. 10-bit streams ask for P010 explicitly, since some
 //! decoders otherwise output 8 bits, and a decoder that still does fails the session.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::ptr::null_mut;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -678,8 +678,9 @@ pub struct MediaCodecVideo {
     progress: Progress,
     /// The latest codec time queued since the last flush.
     last_us: Option<i64>,
-    /// Presentation times of queued packets, by the microseconds the codec carries.
-    times: HashMap<i64, i64>,
+    /// Presentation times of queued packets, by the microseconds the codec carries, in queue
+    /// order.
+    times: HashMap<i64, VecDeque<i64>>,
     eos_pending: bool,
     drained: bool,
 }
@@ -942,6 +943,7 @@ impl MediaCodecVideo {
         let pts = self
             .times
             .get(&pts_us)
+            .and_then(VecDeque::front)
             .copied()
             .unwrap_or_else(|| from_codec_us(pts_us, self.timescale));
         Ok(BackendFrame {
@@ -986,6 +988,15 @@ fn surface_frame(surface: &SurfaceOutput, image: AndroidSurface, pts: i64) -> Ba
     }
 }
 
+fn take_time(times: &mut HashMap<i64, VecDeque<i64>>, pts_us: i64) -> Option<i64> {
+    let queue = times.get_mut(&pts_us)?;
+    let pts = queue.pop_front();
+    if queue.is_empty() {
+        times.remove(&pts_us);
+    }
+    pts
+}
+
 impl MediaCodecVideo {
     /// The awaited picture if it reached the reader, dropping pictures a flush left behind.
     fn take_image(&mut self) -> Result<Option<Poll>, BackendError> {
@@ -1001,9 +1012,7 @@ impl MediaCodecVideo {
                 continue;
             }
             surface.awaiting = None;
-            let pts = self
-                .times
-                .remove(&pts_us)
+            let pts = take_time(&mut self.times, pts_us)
                 .unwrap_or_else(|| from_codec_us(pts_us, self.timescale));
             self.drained = end;
             return Ok(Some(Poll::Frame(surface_frame(surface, image, pts))));
@@ -1092,7 +1101,7 @@ impl MediaCodecVideo {
                     self.codec.release_output(index)?;
                     if let Some(picture) = picture {
                         let picture = picture?;
-                        self.times.remove(&pts_us);
+                        take_time(&mut self.times, pts_us);
                         self.drained = end;
                         return Ok(Poll::Frame(picture));
                     }
@@ -1138,7 +1147,7 @@ impl VideoDecodeBackend for MediaCodecVideo {
             }
             None => &packet.data[..],
         };
-        self.times.insert(pts_us, packet.pts);
+        self.times.entry(pts_us).or_default().push_back(packet.pts);
         self.codec.queue_input(index, bytes, pts_us, 0)?;
         self.last_us = Some(self.last_us.map_or(pts_us, |last| last.max(pts_us)));
         Ok(Submit::Accepted)

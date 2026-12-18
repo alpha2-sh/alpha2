@@ -753,6 +753,7 @@ impl MatroskaReader {
                     keyframe: times.keyframe,
                     data,
                     discard,
+                    hidden: false,
                 },
                 origin: (found.at, lace),
                 has_dts,
