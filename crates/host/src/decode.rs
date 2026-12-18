@@ -962,6 +962,7 @@ pub struct ExportDecodeState {
     pub opened: HashSet<DecodeCursorKey>,
     /// Sessions opened again for a cursor that had one before: the cost of too few sessions.
     pub session_reopens: u64,
+    pub handovers: u64,
     pub job_time: MediaTime,
     pub job_order: HashMap<DecodeCursorKey, usize>,
     pub job_position: usize,
@@ -1123,6 +1124,7 @@ impl ExportDecodeState {
             reads: Arc::default(),
             opened: HashSet::new(),
             session_reopens: 0,
+            handovers: 0,
             job_time: MediaTime::ZERO,
             job_order: HashMap::new(),
             job_position: 0,
@@ -1200,6 +1202,7 @@ impl ExportDecodeState {
         let fallbacks_before = self.hardware_fallbacks.clone();
         let reopens_before = self.session_reopens;
         self.job_time = job.time;
+        self.close_finished_sessions(job.time);
         self.job_cursors = job.needs.iter().map(decode_cursor_key).collect();
         for (cursor, mut times) in std::mem::take(&mut job.reverse_runs) {
             times.sort_unstable();
@@ -1278,7 +1281,14 @@ impl ExportDecodeState {
         &mut self,
         cursor: &DecodeCursorKey,
         kind: MediaKind,
+        requested: MediaTime,
     ) -> Result<(), HostPipelineError> {
+        if kind == MediaKind::Video
+            && let Some(parked) = self.cheapest_parked(&cursor.0, requested)
+        {
+            self.adopt(&parked, cursor);
+            return Ok(());
+        }
         self.evict_decoder_session();
         let decoder = self.open_decoder(&cursor.0, kind)?;
         self.insert_session(cursor, kind, decoder);
@@ -1314,10 +1324,50 @@ impl ExportDecodeState {
             .cloned()
             .collect::<Vec<_>>();
         for cursor in finished {
-            self.close_session(&cursor);
+            let parks = self.kinds.get(&cursor.0) == Some(&MediaKind::Video)
+                && self.reads.source_next_read(&cursor.0, time).is_some();
+            if parks {
+                self.drop_reverse_window(&cursor);
+            } else {
+                self.close_session(&cursor);
+            }
             self.reverse_plans.remove(&cursor);
             self.reverse_frame_bytes.remove(&cursor);
         }
+    }
+
+    fn cheapest_parked(&self, source: &SourceId, requested: MediaTime) -> Option<DecodeCursorKey> {
+        let software_only = self.software_only.contains(source);
+        self.decoders
+            .iter()
+            .filter(|(cursor, decoder)| {
+                &cursor.0 == source
+                    && self.reads.finished(cursor, self.job_time)
+                    && !(software_only && decoder.is_hardware())
+            })
+            .map(|(cursor, _)| {
+                let stopped = self.decoded.get(cursor).map(|position| position.requested);
+                let route = match stopped {
+                    Some(stopped) if decodes_on(stopped, requested) => 2,
+                    Some(stopped) if stopped <= requested => 1,
+                    _ => 0,
+                };
+                ((route, stopped, std::cmp::Reverse(cursor)), cursor)
+            })
+            .max_by(|left, right| left.0.cmp(&right.0))
+            .map(|(_, cursor)| cursor.clone())
+    }
+
+    fn adopt(&mut self, parked: &DecodeCursorKey, cursor: &DecodeCursorKey) {
+        if let Some(decoder) = self.decoders.remove(parked) {
+            self.decoders.insert(cursor.clone(), decoder);
+        }
+        if let Some(position) = self.decoded.remove(parked) {
+            self.decoded.insert(cursor.clone(), position);
+        }
+        self.session_use.remove(parked);
+        self.opened.insert(cursor.clone());
+        self.handovers = self.handovers.saturating_add(1);
     }
 
     /// Every software fallback is recorded with a typed reason. Under `hardware-required` a
@@ -1577,7 +1627,7 @@ impl ExportDecodeState {
         }
         let cursor = decode_cursor_key(need);
         if !self.decoders.contains_key(&cursor) {
-            self.open_session(&cursor, kind)?;
+            self.open_session(&cursor, kind, need.media_time)?;
         }
         self.session_clock = self.session_clock.saturating_add(1);
         self.session_use.insert(cursor.clone(), self.session_clock);
@@ -1755,6 +1805,7 @@ impl ExportDecodeState {
             .max_by_key(|cursor| {
                 (
                     self.next_read_rank(cursor),
+                    self.parked_rank(cursor),
                     std::cmp::Reverse(self.session_use.get(*cursor).copied().unwrap_or(0)),
                     std::cmp::Reverse(*cursor),
                 )
@@ -1764,6 +1815,15 @@ impl ExportDecodeState {
             return;
         };
         self.close_session(&cursor);
+    }
+
+    fn parked_rank(&self, cursor: &DecodeCursorKey) -> NextRead {
+        if !self.reads.finished(cursor, self.job_time) {
+            return NextRead::ThisFrame(0);
+        }
+        self.reads
+            .source_next_read(&cursor.0, self.job_time)
+            .map_or(NextRead::Never, NextRead::Later)
     }
 
     /// Within this frame cursors are read in the job's order; one not read this frame is read when

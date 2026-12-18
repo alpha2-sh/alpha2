@@ -993,7 +993,7 @@ fn a_shard_short_of_one_session_reopens_at_most_two_a_frame_and_decodes_the_same
 }
 
 #[test]
-fn a_cursor_past_its_last_read_is_closed() {
+fn a_cursor_past_its_last_read_is_parked_while_its_source_is_read_and_then_closed() {
     let mut state = copy_source_state(8);
     let span =
         |end: i64| TimeRange::new(MediaTime::ZERO, MediaTime::from_ticks(end)).expect("span");
@@ -1008,27 +1008,32 @@ fn a_cursor_past_its_last_read_is_closed() {
     };
     state.reads = Arc::new(crate::decode::CursorReads::new(vec![
         read("short", 3 * 4_000),
-        read("long", 60 * 4_000),
+        read("long", 6 * 4_000),
     ]));
     let cancel = CancelToken::default();
-    for frame in 0..6 {
-        let clips: &[&str] = if frame < 3 {
-            &["long", "short"]
-        } else {
-            &["long"]
+    for frame in 0..8 {
+        let clips: &[&str] = match frame {
+            0..3 => &["long", "short"],
+            3..6 => &["long"],
+            _ => &[],
         };
         state
             .decode_job(frame_job(frame, clips), &cancel)
             .expect("decodes");
         assert_eq!(
             state.decoders.contains_key(&cursor_of("short")),
-            frame < 3,
+            frame < 6,
             "frame {frame}"
         );
-        assert!(state.decoders.contains_key(&cursor_of("long")));
+        assert_eq!(
+            state.decoders.contains_key(&cursor_of("long")),
+            frame < 6,
+            "frame {frame}"
+        );
         assert_eq!(state.decoded.len(), state.decoders.len());
     }
     assert_eq!(state.session_reopens, 0);
+    assert_eq!(state.handovers, 0);
 }
 
 #[test]
