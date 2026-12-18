@@ -1280,3 +1280,53 @@ fn a_strict_export_with_a_software_frame_fails_before_its_output_exists() {
     }
     std::fs::remove_dir_all(&directory).ok();
 }
+
+#[test]
+fn a_strict_still_with_a_software_frame_fails_as_an_export_does() {
+    let _gpu = gpu_test_lock();
+    let mut host = match create_gpu_test_host(VideoDecodePolicy::HardwareRequired) {
+        Ok(host) => host,
+        Err(error) => {
+            alpha2_test_support::skip!(
+                alpha2_test_support::Capability::HardwareDecodeImport,
+                "the hardware-required host was refused: {}",
+                error.message
+            );
+            return;
+        }
+    };
+    let directory = scratch_directory("strict-software-still");
+    let output = directory.join("strict.png");
+    let end = alpha2_time::TICKS_PER_SECOND / 2;
+    let request = json!({
+        "protocolVersion": 2, "operation": "still", "requestId": "strict",
+        "project": {
+            "schema_version": 1, "id": "strict", "name": "Strict",
+            "settings": {"width": 640, "height": 360, "frame_rate": {"num": 30, "den": 1}, "sample_rate": 48000},
+            "sources": [{"id": "video", "locator": "fixture://video", "kind": "video"}],
+            "timeline": {"tracks": [{"id": "v", "name": "V", "kind": "video", "clips": [{
+                "id": "clip", "source_id": "video",
+                "timeline_range": {"start": 0, "end": end},
+                "source_range": {"start": 0, "end": end}
+            }]}]}
+        },
+        "assets": {"video": corpus("h264-long-gop.mp4")},
+        "stills": [{"time": 4_000, "output": output}]
+    });
+    crate::host::INJECT_SOFTWARE_FRAMES.with(|frames| frames.set(1));
+    let result = host.handle(
+        parse_request(&request.to_string()).expect("request"),
+        &mut |_| Ok(()),
+    );
+    crate::host::INJECT_SOFTWARE_FRAMES.with(|frames| frames.set(0));
+    let error = result.expect_err("a software frame under hardware-required");
+    assert!(
+        error
+            .message
+            .contains("hardware decode is required but 1 of"),
+        "{}",
+        error.message
+    );
+    assert!(!output.exists(), "no still is written");
+    std::fs::remove_dir_all(&directory).ok();
+}

@@ -2,7 +2,6 @@
 //! full-range matte MP4 files.
 
 use std::collections::BTreeMap;
-use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -66,19 +65,6 @@ fn session_finish_error(error: SessionError) -> HostError {
         SessionError::EmptyOutput(_) => HostError::new("EXTRACTOR_FAILED", error.to_string()),
         other => HostError::new("INVALID_EMIT", other.to_string()),
     }
-}
-
-fn after_published(mut error: HostError, published: &[PathBuf]) -> HostError {
-    if published.is_empty() {
-        return error;
-    }
-    let listed = published
-        .iter()
-        .map(|path| path.display().to_string())
-        .collect::<Vec<_>>()
-        .join(", ");
-    let _ = write!(error.message, "; already in place: {listed}");
-    error
 }
 
 enum OutputSinkState {
@@ -216,7 +202,7 @@ impl SealedSinks<'_> {
                     for (_, mut leftover) in pending {
                         leftover.abort();
                     }
-                    return Err(after_published(error, &published));
+                    return Err(error.already_in_place(&published));
                 }
             }
         }

@@ -215,10 +215,7 @@ impl Stems {
                     let mut published = published_before.to_vec();
                     published.extend(self.published());
                     self.abort();
-                    return Err(after_published(
-                        HostPipelineError::from_error(error),
-                        &published,
-                    ));
+                    return Err(HostPipelineError::from_error(error).already_in_place(&published));
                 }
             }
         }
@@ -261,18 +258,6 @@ impl Stems {
                 .collect(),
         )
     }
-}
-
-fn after_published(error: HostPipelineError, published: &[PathBuf]) -> HostPipelineError {
-    if published.is_empty() {
-        return error;
-    }
-    let listed = published
-        .iter()
-        .map(|path| path.display().to_string())
-        .collect::<Vec<_>>()
-        .join(", ");
-    error.suffix(format!("; already in place: {listed}"))
 }
 
 pub(crate) struct AudioPass<'a> {
@@ -690,7 +675,7 @@ impl AudioExport {
         }
         request_step(RequestSide::Output, "audio publish");
         main.publish = Some(main.sink.publish(&cancel).map_err(|error| {
-            after_published(HostPipelineError::from_error(error), &stems.published())
+            HostPipelineError::from_error(error).already_in_place(&stems.published())
         })?);
         let finish = finish_started.elapsed();
         let elapsed = started.elapsed();

@@ -161,7 +161,7 @@ With the NVIDIA Container Toolkit:
 
 ### Hardware decoding and encoding
 
-Video decode mode (`--video-decode` on `export`/`conform`, `ALPHA2_VIDEO_DECODE`, or `videoDecode` in `@alpha2-sh/node`) is chosen at startup: `auto` (default, hardware where supported, else software), `software` (CPU only), or `hardware-required` (fails instead of software fallback).
+Video decode mode (`--video-decode` on `export`/`conform`, `ALPHA2_VIDEO_DECODE`, or `videoDecode` in `@alpha2-sh/node`) is chosen at startup: `auto` (default, hardware where supported, else software), `software` (CPU only), or `hardware-required` (fails instead of software fallback; this covers exports, stills and extracted timeline frames).
 
 - **Alpha decoding**: hardware decoding is used only when lossless relative to software. VP9 with alpha (`alpha_mode` 1) decodes color in hardware where supported and alpha on CPU with FFmpeg's `vp9` (refused under `hardware-required`). HEVC with auxiliary alpha decodes its base layer opaque (forced to software on VideoToolbox due to range conversion) and reports `decodeDiagnostics` alpha-dropped. Formats carrying alpha in primary planes (ProRes 4444, QuickTime Animation, PNG) decode in software. Hardware-refused alpha sources increment `performance.hardwareFallbackReasons.alphaChannel`.
 - **Encode handoff**: frames reach the encoder via GPU-resident handoff or CPU readback, reported per export as `videoPipeline` (`readback`, `gpu-resident`, or `packet-copy`) alongside `videoDecodeMode`. `capabilities` reports `decode` and `encode`.

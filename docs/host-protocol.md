@@ -310,7 +310,7 @@ Renders 1 to 256 project frames to 8-bit sRGB RGBA PNGs (straight alpha, SDR BT.
 | `alpha` | boolean | `false` | Omit project background and render over transparent pixels. |
 | `proxies`, `frames`, `media`, `resources`, `effectAssets`, `fonts`, `effects`, `remoteContentHash` | as for `export` | | Shared with `export`. |
 
-- File outputs use the same partial-file, atomic-publish, and `OUTPUT_PUBLISH_FAILED` rules as `export`. An output matching any input fails with `INVALID_REQUEST`. Empty lists, > 256 entries, negative times, or out-of-range sizes fail with `INVALID_INPUT` before rendering.
+- File outputs use the same partial-file, atomic-publish, and `OUTPUT_PUBLISH_FAILED` rules as `export`. Each still is published as it is rendered; a request that fails or is cancelled after publishing some leaves them in place and names them in its error message (`; already in place: <paths>`). An output matching any input fails with `INVALID_REQUEST`. Empty lists, > 256 entries, negative times, or out-of-range sizes fail with `INVALID_INPUT` before rendering.
 - Result: `{ "stills": [{ "output", "frameTime", "width", "height", "publish" }], "renderer", "renderMs", "timings": { "decodeMs", "renderMs", "writeMs" }, "media", "decodeDiagnostics", "unmatchedFontFamilies" }` in request order.
 - Stills without `output` have `"output": null`, no `publish`, and `"attachment": <index>` pointing to an `image/png` attachment. Total attachment PNG bytes are capped at 4 GiB (`RESOURCE_LIMIT`). Stills emit no progress frames.
 

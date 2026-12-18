@@ -495,6 +495,7 @@ impl TimelineFrames<'_> {
             &[entry],
             false,
             alpha2_native::ExistingOutput::Refuse,
+            &mut Vec::new(),
         )?;
         let png = std::mem::take(&mut self.host.reply_attachments)
             .pop()
