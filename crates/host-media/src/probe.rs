@@ -352,7 +352,8 @@ fn probe_container(
         duration_ticks: presentation_end(
             &spans,
             reader.file_duration().map(alpha2_time::MediaTime::ticks),
-        ),
+        )
+        .map(alpha2_time::MediaTime::from_ticks),
         color,
         ..MediaFingerprint::default()
     };

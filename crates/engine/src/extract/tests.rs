@@ -522,6 +522,15 @@ fn words_and_intervals_follow_their_rules() {
             speaker: None,
         },
     };
+    let spoken = |speaker: &str| Emit::Word {
+        output: "w".into(),
+        word: DataWord {
+            start: MediaTime(4_000),
+            end: MediaTime(4_001),
+            text: "a".into(),
+            speaker: Some(speaker.into()),
+        },
+    };
     let interval = |start, end| Emit::Interval {
         output: "i".into(),
         interval: DataInterval {
@@ -534,6 +543,10 @@ fn words_and_intervals_follow_their_rules() {
     for bad in [
         vec![word(4_000, 4_000, "a")],
         vec![word(4_000, 4_001, "")],
+        vec![spoken("")],
+        vec![spoken(
+            &"s".repeat(alpha2_model::MAX_CAPTION_NAME_BYTES + 1),
+        )],
         vec![interval(4_001, 4_000)],
         vec![interval(3_000, 4_000)],
     ] {

@@ -255,3 +255,161 @@ fn the_schema_offers_split_with_each_types_channel_count() {
         assert_eq!(channels(name), None, "{name}");
     }
 }
+
+#[test]
+fn a_key_a_motion_blurred_first_frame_samples_is_not_unreached() {
+    let json = r#"{ "schema_version": 1, "id": "p", "name": "P",
+      "settings": { "width": 64, "height": 36, "frame_rate": { "num": 30, "den": 1 }, "sample_rate": 48000 },
+      "sources": [ { "id": "v", "kind": "video", "locator": "v.mp4" } ],
+      "timeline": { "tracks": [ { "id": "t", "name": "T", "kind": "video", "clips": [
+        { "id": "c", "source_id": "v", "timeline_range": { "start": 120000, "end": 360000 },
+          "source_range": { "start": 0, "end": 240000 }, "motion_blur": true,
+          "visual": { "position": { "mode": "keyframes", "keyframes": [
+            { "time": 0, "value": { "x": 0, "y": 0.5 }, "interpolation": { "type": "linear" } },
+            { "time": 120000, "value": { "x": 1, "y": 0.5 }, "interpolation": { "type": "linear" } }
+          ] } } } ] } ] } }"#;
+    let project = crate::Project::from_json(json).expect("a valid project");
+    let unreached: Vec<_> = project
+        .lint()
+        .into_iter()
+        .filter(|issue| matches!(issue, crate::LintIssue::UnreachedKeyframe { .. }))
+        .collect();
+    assert_eq!(unreached, []);
+}
+
+const LEADING_SHUTTER: &str = r#""shutter": { "phase_degrees": 180, "angle_degrees": 180 }"#;
+const TRAILING_SHUTTER: &str = r#""shutter": { "phase_degrees": -360, "angle_degrees": 180 }"#;
+const CENTERED_SHUTTER: &str = r#""shutter": { "phase_degrees": -90, "angle_degrees": 180 }"#;
+
+fn position_keys(times: &[i64]) -> String {
+    let keys = times
+        .iter()
+        .enumerate()
+        .map(|(index, time)| {
+            format!(
+                r#"{{ "time": {time}, "value": {{ "x": {index}, "y": 0.5 }}, "interpolation": {{ "type": "linear" }} }}"#
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(r#"{{ "position": {{ "mode": "keyframes", "keyframes": [ {keys} ] }} }}"#)
+}
+
+fn unreached_keys_of(shutter: &str, clip: &str, compositions: &str) -> Vec<(String, i64)> {
+    let json = format!(
+        r#"{{ "schema_version": 1, "id": "p", "name": "P",
+          "settings": {{ "width": 64, "height": 36, "frame_rate": {{ "num": 30, "den": 1 }},
+            "sample_rate": 48000, {shutter} }},
+          "sources": [ {{ "id": "v", "kind": "video", "locator": "v.mp4" }} ],
+          "compositions": [ {compositions} ],
+          "timeline": {{ "tracks": [ {{ "id": "t", "name": "T", "kind": "video", "clips": [ {clip} ] }} ] }} }}"#
+    );
+    crate::Project::from_json(&json)
+        .expect("a valid project")
+        .lint()
+        .into_iter()
+        .filter_map(|issue| match issue {
+            crate::LintIssue::UnreachedKeyframe { property, time, .. } => {
+                Some((property, time.ticks()))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+fn blurred_clip(motion_blur: bool, keys: &[i64]) -> String {
+    format!(
+        r#"{{ "id": "c", "source_id": "v", "timeline_range": {{ "start": 120000, "end": 360000 }},
+            "source_range": {{ "start": 0, "end": 240000 }}, "motion_blur": {motion_blur},
+            "visual": {} }}"#,
+        position_keys(keys)
+    )
+}
+
+#[test]
+fn a_key_only_a_frame_sampled_without_motion_blur_skips_is_unreached() {
+    assert_eq!(
+        unreached_keys_of(CENTERED_SHUTTER, &blurred_clip(false, &[0, 120_000]), ""),
+        [("visual.position".to_owned(), 0)]
+    );
+    assert_eq!(
+        unreached_keys_of(CENTERED_SHUTTER, &blurred_clip(true, &[0, 120_000]), ""),
+        []
+    );
+}
+
+#[test]
+fn a_leading_or_trailing_shutter_never_hides_keys_inside_the_clip() {
+    for shutter in [LEADING_SHUTTER, TRAILING_SHUTTER] {
+        for keys in [[120_000, 121_000], [358_000, 359_000]] {
+            assert_eq!(
+                unreached_keys_of(shutter, &blurred_clip(true, &keys), ""),
+                [],
+                "{shutter} {keys:?}"
+            );
+        }
+    }
+}
+
+fn node_shown_clip() -> &'static str {
+    r#"{ "id": "c", "source_id": "v", "timeline_range": { "start": 0, "end": 240000 },
+        "source_range": { "start": 0, "end": 240000 }, "composition": { "id": "look" } }"#
+}
+
+fn moving_node(motion_blur: bool, keys: &[i64], offset: Option<i64>) -> String {
+    let transform = format!(
+        r#"{{ "id": "moved", "op": {{ "type": "transform", "input": "clip", "motion_blur": {motion_blur},
+            "transform": {} }} }}"#,
+        position_keys(keys)
+    );
+    match offset {
+        None => format!(
+            r#"{{ "id": "look", "nodes": [ {{ "id": "clip", "op": {{ "type": "clip" }} }}, {transform} ],
+                "output": "moved" }}"#
+        ),
+        Some(offset) => format!(
+            r#"{{ "id": "look", "nodes": [ {{ "id": "clip", "op": {{ "type": "clip" }} }}, {transform},
+                {{ "id": "shifted", "op": {{ "type": "time_offset", "input": "moved", "offset": {offset} }} }} ],
+                "output": "shifted" }}"#
+        ),
+    }
+}
+
+#[test]
+fn a_key_only_the_shutter_of_a_transform_node_samples_is_reached() {
+    let unreached = |motion_blur: bool, offset: Option<i64>| {
+        let keys = [-40_000 + offset.unwrap_or(0), offset.unwrap_or(0)];
+        unreached_keys_of(
+            CENTERED_SHUTTER,
+            node_shown_clip(),
+            &moving_node(motion_blur, &keys, offset),
+        )
+        .into_iter()
+        .map(|(_, time)| time)
+        .collect::<Vec<_>>()
+    };
+    assert_eq!(unreached(false, None), [-40_000]);
+    assert_eq!(unreached(true, None), Vec::<i64>::new());
+    assert_eq!(unreached(false, Some(-60_000)), [-100_000]);
+    assert_eq!(unreached(true, Some(-60_000)), Vec::<i64>::new());
+}
+
+#[test]
+fn a_leading_or_trailing_shutter_never_hides_keys_a_transform_node_shows() {
+    for shutter in [LEADING_SHUTTER, TRAILING_SHUTTER] {
+        for offset in [None, Some(-60_000)] {
+            let shift = offset.unwrap_or(0);
+            for keys in [[shift, shift + 1_000], [shift + 238_000, shift + 239_000]] {
+                assert_eq!(
+                    unreached_keys_of(
+                        shutter,
+                        node_shown_clip(),
+                        &moving_node(true, &keys, offset)
+                    ),
+                    [],
+                    "{shutter} {offset:?} {keys:?}"
+                );
+            }
+        }
+    }
+}

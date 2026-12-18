@@ -786,3 +786,172 @@ fn a_block_box_follows_units_only_as_one_group() {
     let [left, top, right, bottom] = painted(&still);
     assert_eq!(painted(&moved), [left + 10.0, top, right + 10.0, bottom]);
 }
+
+#[test]
+fn measured_ink_covers_every_box_drawn() {
+    let mut rasterizer = fixture();
+    let plain = || TextRasterRequest {
+        background: None,
+        ..boxed("II II", TextBackground::padded(BOX, 0.0))
+    };
+    let span = TextSpan {
+        bytes: 0..2,
+        font_family: None,
+        font_weight: 400,
+        synthesize_bold: false,
+        font_style: FontStyle::Normal,
+        font_size: 40.0,
+        letter_spacing: 0.0,
+        fill: TextFill::Solid([0, 0, 0, 0]),
+        strokes: Vec::new(),
+        background_color: None,
+        background: Some(TextBackground::padded(BOX, 10.0)),
+        caster: 0,
+        underline: false,
+        line_through: false,
+    };
+    let cases = [
+        (
+            "a box offset",
+            TextRasterRequest {
+                background: Some(TextBackground {
+                    offset: [0.0, 30.0],
+                    ..TextBackground::padded(BOX, 4.0)
+                }),
+                ..plain()
+            },
+        ),
+        (
+            "a minimum size",
+            TextRasterRequest {
+                background: Some(TextBackground {
+                    min_size: [300.0, 120.0],
+                    ..TextBackground::padded(BOX, 4.0)
+                }),
+                ..plain()
+            },
+        ),
+        (
+            "a span box",
+            TextRasterRequest {
+                spans: vec![span],
+                ..plain()
+            },
+        ),
+        (
+            "a highlight",
+            TextRasterRequest {
+                highlight: Some(TextHighlightRequest {
+                    look: TextBackground::padded(BOX, 10.0),
+                    steps: vec![(0..2, 1.0)],
+                }),
+                ..plain()
+            },
+        ),
+    ];
+    let mut short = Vec::new();
+    for (version, (name, request)) in (1..).zip(cases) {
+        let request = TextRasterRequest {
+            content_version: version,
+            ..request
+        };
+        let drawn = painted(&rasterizer.rasterize(&request).expect("draws"));
+        let ink = rasterizer
+            .measure(&request)
+            .expect("measures")
+            .ink
+            .unwrap_or_default();
+        let covers = ink[0] <= drawn[0] + 1.0
+            && ink[1] <= drawn[1] + 1.0
+            && ink[2] >= drawn[2] - 1.0
+            && ink[3] >= drawn[3] - 1.0;
+        if !covers {
+            short.push(format!("{name}: drawn {drawn:?}, ink {ink:?}"));
+        }
+    }
+    assert!(short.is_empty(), "{short:#?}");
+}
+
+#[test]
+fn a_bleeding_box_is_measured_as_ink_but_left_out_of_the_raster() {
+    let mut rasterizer = fixture();
+    let request = boxed(
+        "II II",
+        TextBackground {
+            bleed: [false, true, false, false],
+            offset: [0.0, 30.0],
+            ..TextBackground::padded(BOX, 4.0)
+        },
+    );
+    let drawn = rasterizer.rasterize(&request).expect("draws");
+    assert!(
+        drawn
+            .pixels
+            .rgba8
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .all(|pixel| pixel[3] == 0),
+        "the raster leaves the bleeding box out"
+    );
+    let [shape] = drawn.bleed.as_slice() else {
+        panic!("one bleeding box: {:?}", drawn.bleed);
+    };
+    let (x, y) = (drawn.descriptor.layout_x, drawn.descriptor.layout_y);
+    let ink = rasterizer
+        .measure(&request)
+        .expect("measures")
+        .ink
+        .expect("ink");
+    assert!(
+        ink[0] <= shape[0] - x
+            && ink[1] <= shape[1] - y
+            && ink[2] >= shape[2] - x
+            && ink[3] >= shape[3] - y,
+        "ink {ink:?}, box {shape:?} at {x}, {y}"
+    );
+}
+
+#[test]
+fn an_animated_box_moved_by_its_offset_draws_whole_in_the_static_raster_size() {
+    let mut rasterizer = fixture();
+    let request = boxed(
+        "II II",
+        TextBackground {
+            offset: [0.0, 30.0],
+            follow: BoxFollow::Units,
+            ..TextBackground::padded(BOX, 4.0)
+        },
+    );
+    let still = rasterizer.rasterize(&request).expect("draws");
+    let mut states = vec![
+        ClusterState::IDENTITY;
+        rasterizer
+            .layout(&request)
+            .expect("lays out")
+            .clusters
+            .len()
+    ];
+    states[0].opacity = 0.999;
+    let animated = rasterizer
+        .rasterize_animated(
+            &TextRasterRequest {
+                content_version: 2,
+                ..request
+            },
+            &states,
+        )
+        .expect("draws");
+    assert_eq!(painted(&animated), painted(&still));
+    assert_eq!(painted(&still)[3], 40.0 + 4.0 + 30.0);
+    assert_eq!(
+        [
+            animated.descriptor.texture.width,
+            animated.descriptor.texture.height
+        ],
+        [
+            still.descriptor.texture.width,
+            still.descriptor.texture.height
+        ]
+    );
+}

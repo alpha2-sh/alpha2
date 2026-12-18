@@ -851,6 +851,16 @@ fn order_product_candidates<A>(
     if !hardware_candidates.is_empty() {
         return Ok((hardware_candidates, seen));
     }
+    if pin.is_pin() && !seen.is_empty() {
+        return Err(GpuError::pin(format!(
+            "{} names {}, which does not render",
+            pin.setting(),
+            seen.iter()
+                .map(crate::AdapterRecord::summary)
+                .collect::<Vec<_>>()
+                .join("; ")
+        )));
+    }
     if pin.is_pin() {
         return Err(GpuError::pin(format!(
             "{} names no adapter; the adapters are {}",
@@ -1024,6 +1034,41 @@ mod tests {
             ),
             Ok(vec!["GPU"]),
             "a pin stays in the first group that has the pinned adapter"
+        );
+    }
+
+    #[test]
+    fn a_pinned_gl_adapter_refused_for_its_version_names_the_reason() {
+        let request = super::ProductRequest::default();
+        let pinned = |driver_info: &str, pin: crate::AdapterPolicy| {
+            let mut adapter = info("AMD Radeon", IntegratedGpu, wgpu::Backend::Gl);
+            adapter.driver_info = driver_info.to_owned();
+            super::order_product_candidates(vec![vec![((), adapter)]], &request, &pin)
+                .map(|(candidates, _)| candidates.len())
+                .map_err(|error| error.to_string())
+        };
+        let refused = pinned("3.1 Mesa 24.0", crate::AdapterPolicy::Index(0))
+            .expect_err("a GL version below the minimum");
+        let reason = crate::adapter_pin::gl_version_supported("3.1 Mesa 24.0")
+            .expect_err("below the minimum");
+        assert!(
+            refused.contains("names [0] AMD Radeon: does not render (")
+                && refused.contains(&reason)
+                && refused.ends_with(", which does not render"),
+            "{refused}"
+        );
+        assert_eq!(
+            pinned(
+                "4.6 (Core Profile) Mesa 24.0",
+                crate::AdapterPolicy::Index(0)
+            ),
+            Ok(1)
+        );
+        let unnamed = pinned("3.1 Mesa 24.0", crate::AdapterPolicy::Index(3))
+            .expect_err("a pin that names no adapter");
+        assert!(
+            unnamed.contains("names no adapter; the adapters are [0] AMD Radeon"),
+            "{unnamed}"
         );
     }
 

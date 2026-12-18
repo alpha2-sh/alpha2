@@ -476,10 +476,15 @@ fn a_result_encoded_before_a_clear_is_not_kept_after_it() {
     let texture = rgba_texture(&renderer, [200, 100, 50, 255]);
     let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
     let built = graph(&view, true, &tint, 0.5, 1.0);
-    let start = renderer
-        .prepare_graph(&built.graph, &[], crate::prepared_frame::FramePack::Nothing)
-        .expect("prepares");
     let mut encoder = renderer.command_encoder("alpha2 test encoder");
+    let start = renderer
+        .prepare_graph(
+            &encoder,
+            &built.graph,
+            &[],
+            crate::prepared_frame::FramePack::Nothing,
+        )
+        .expect("prepares");
     let work = renderer
         .encode_graph(start, &built.graph, &mut encoder, &[], None)
         .expect("encodes");

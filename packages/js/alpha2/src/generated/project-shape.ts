@@ -2555,7 +2555,9 @@ export const PROJECT_SHAPE: unknown = {
         },
         color: { anyOf: [{ $ref: "#/$defs/ColorMetadata" }, { type: "null" }] },
         content_sha256: { type: ["string", "null"] },
-        duration_ticks: { format: "int64", type: ["integer", "null"] },
+        duration_ticks: {
+          anyOf: [{ $ref: "#/$defs/MediaTime" }, { type: "null" }],
+        },
         modified_ms: { format: "int64", type: ["integer", "null"] },
         streams: {
           anyOf: [{ $ref: "#/$defs/StreamTopology" }, { type: "null" }],

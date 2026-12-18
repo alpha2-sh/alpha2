@@ -129,20 +129,41 @@ impl Shutter {
         index: u32,
         count: u32,
     ) -> MediaTime {
-        #[expect(
-            clippy::cast_precision_loss,
-            reason = "the tick rate is far below 2^53"
-        )]
-        let frame_ticks =
-            TICKS_PER_SECOND as f64 * f64::from(frame.denominator()) / f64::from(frame.numerator());
+        let frame_ticks = frame_ticks(frame);
         let open = f64::from(self.phase_degrees) / 360.0;
         let length = f64::from(self.angle_degrees) / 360.0;
         let part = (f64::from(index) + 0.5) / f64::from(count.max(1));
         let shift = (frame_ticks * (open + length * part) + 0.5).floor();
-        #[expect(
-            clippy::cast_possible_truncation,
-            reason = "a float to integer cast saturates"
-        )]
-        MediaTime(time.ticks().saturating_add(shift as i64))
+        MediaTime(time.ticks().saturating_add(saturating_ticks(shift)))
     }
+
+    /// How far a frame's samples reach around its time, in ticks: `(before, after)` with
+    /// `before <= 0 <= after`, so that `time + before ..= time + after` holds the frame time and
+    /// every [`Self::sample_time`] of every count. One frame is `frame`'s.
+    #[must_use]
+    pub fn reach(&self, frame: FrameRate) -> (i64, i64) {
+        let frame_ticks = frame_ticks(frame);
+        let open = f64::from(self.phase_degrees) / 360.0;
+        let close = open + f64::from(self.angle_degrees) / 360.0;
+        let earliest = saturating_ticks((frame_ticks * open).floor());
+        let latest = saturating_ticks((frame_ticks * close).ceil());
+        (earliest.min(0), latest.max(0))
+    }
+}
+
+fn frame_ticks(frame: FrameRate) -> f64 {
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "the tick rate is far below 2^53"
+    )]
+    let ticks_per_second = TICKS_PER_SECOND as f64;
+    ticks_per_second * f64::from(frame.denominator()) / f64::from(frame.numerator())
+}
+
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "a float to integer cast saturates"
+)]
+fn saturating_ticks(ticks: f64) -> i64 {
+    ticks as i64
 }

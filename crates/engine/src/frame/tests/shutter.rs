@@ -1267,3 +1267,26 @@ fn the_averaged_layer_is_found_again_when_motion_and_picture_repeat() {
     assert_ne!(elsewhere, first);
     assert!(renderer.result_cache_stats().inserts > after_second.inserts);
 }
+
+#[test]
+fn a_trailing_shutter_over_a_still_window_draws_the_windows_placement() {
+    let project = project_with_shutter(
+        r#"{ "angle_degrees": 180, "phase_degrees": -180 }"#,
+        &format!(
+            r#""position": {{ "mode": "keyframes", "keyframes": [
+                {{ "time": 0, "value": {}, "interpolation": {{ "type": "hold" }} }},
+                {{ "time": {AT}, "value": {}, "interpolation": {{ "type": "hold" }} }} ] }}"#,
+            point(0.3, 0.5),
+            point(0.7, 0.5)
+        ),
+    );
+    let frame = frame_at(&project, AT);
+    let xs: Vec<f32> = match placement(&frame, 0, size()) {
+        Placement::Plain(visual) => vec![visual.position.x],
+        Placement::Averaged(samples) => samples.iter().map(|sample| sample.position.x).collect(),
+    };
+    assert!(
+        xs.iter().all(|x| (x - 0.3).abs() < 1e-6),
+        "the shutter closes before the frame time, over the held 0.3: {xs:?}"
+    );
+}

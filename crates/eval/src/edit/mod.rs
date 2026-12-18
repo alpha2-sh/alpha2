@@ -336,7 +336,13 @@ fn remove_ranges(
             let own = union(own);
             let keep = kept_windows(clip.timeline_range, &own);
             refuse_unsafe_cut(clip, &original_tracks[position], &keep, &own)?;
-            let parts = split::parts(clip, &keep, &mut ids, &mut report.created);
+            let parts = split::parts(
+                clip,
+                &keep,
+                project.settings.shutter_reach(clip.motion_blur),
+                &mut ids,
+                &mut report.created,
+            );
             let mut placed = Vec::with_capacity(parts.len());
             for part in parts {
                 let delta = if shifts {
@@ -1104,7 +1110,13 @@ fn split_at(
                 cursor = *cut;
             }
             windows.push((cursor, end));
-            let parts = split::parts(clip, &windows, &mut ids, &mut report.created);
+            let parts = split::parts(
+                clip,
+                &windows,
+                project.settings.shutter_reach(clip.motion_blur),
+                &mut ids,
+                &mut report.created,
+            );
             renamed.insert(
                 clip.id.clone(),
                 parts

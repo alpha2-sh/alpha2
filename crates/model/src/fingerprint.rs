@@ -2,7 +2,7 @@
 //! the bytes it finds, never a locator.
 
 use alpha2_media::ColorMetadata;
-use alpha2_time::FrameRate;
+use alpha2_time::{FrameRate, MediaTime};
 use serde::{Deserialize, Serialize};
 
 /// Evidence of a source's media, each part recorded only when known.
@@ -28,7 +28,7 @@ pub struct MediaFingerprint {
     /// Where the media ends on its own timeline, in ticks: first presentation plus length (a
     /// stream starting at 1.4 s and lasting 2 s ends at 3.4 s). Non-negative.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub duration_ticks: Option<i64>,
+    pub duration_ticks: Option<MediaTime>,
     /// The color the decoded pictures carry.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color: Option<ColorMetadata>,
@@ -51,7 +51,7 @@ impl MediaFingerprint {
             .is_some_and(|hash| !is_sha256_hex(hash))
         {
             Some("content_sha256")
-        } else if self.duration_ticks.is_some_and(|ticks| ticks < 0) {
+        } else if self.duration_ticks.is_some_and(|ticks| ticks.ticks() < 0) {
             Some("duration_ticks")
         } else if self
             .streams

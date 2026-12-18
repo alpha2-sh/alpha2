@@ -426,6 +426,35 @@ test("validation reports structural problems without opening media", () => {
   );
 });
 
+test("a word speaker and a recorded duration are bounded as the engine bounds them", () => {
+  const withWord = (speaker) => {
+    const document = project();
+    document.data = [
+      {
+        id: "words",
+        anchor: { type: "timeline" },
+        kind: "words",
+        words: [{ start: 0, end: 1000, text: "hi", speaker }],
+      },
+    ];
+    return validateProject(document);
+  };
+  assert.deepEqual(withWord("a"), []);
+  assert.deepEqual(withWord("s".repeat(64)), []);
+  assert.notDeepEqual(withWord(""), []);
+  assert.notDeepEqual(withWord("s".repeat(65)), []);
+  assert.notDeepEqual(withWord("\u00e9".repeat(33)), []);
+
+  const withDuration = (duration_ticks) => {
+    const document = project();
+    document.sources[0].fingerprint = { duration_ticks };
+    return validateProject(document);
+  };
+  assert.deepEqual(withDuration(Number.MAX_SAFE_INTEGER), []);
+  assert.notDeepEqual(withDuration(Number.MAX_SAFE_INTEGER + 2), []);
+  assert.notDeepEqual(withDuration(-1), []);
+});
+
 test("audio gain and pan are range checked like the engine checks them", () => {
   const tooLoud = withAudioTrack(undefined);
   tooLoud.timeline.tracks[1].clips[0].audio = { gain: constant(100) };

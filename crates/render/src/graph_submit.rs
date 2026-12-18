@@ -91,10 +91,10 @@ impl Renderer {
         // Held past the tickets, which revert to pending if the frame fails.
         let frame = self.frame_lock.hold();
         let source_work = begin_source_work(&frame, sources);
-        let start = self
-            .prepare_graph(graph, &source_work, FramePack::Nothing)
-            .map_err(GraphError::into_render_error)?;
         let mut command_encoder = self.command_encoder("alpha2 frame encoder");
+        let start = self
+            .prepare_graph(&command_encoder, graph, &source_work, FramePack::Nothing)
+            .map_err(GraphError::into_render_error)?;
         let graph_work = self
             .encode_graph(start, graph, &mut command_encoder, &source_work, None)
             .map_err(GraphError::into_render_error)?;
@@ -199,10 +199,10 @@ impl Renderer {
         let frame = self.frame_lock.hold();
         self.check_submitted_work()?;
         let source_work = begin_source_work(&frame, sources);
-        let start = self
-            .prepare_graph(graph, &source_work, FramePack::Nv12)
-            .map_err(GraphError::into_render_error)?;
         let mut command_encoder = self.command_encoder("alpha2 render and NV12 pack encoder");
+        let start = self
+            .prepare_graph(&command_encoder, graph, &source_work, FramePack::Nv12)
+            .map_err(GraphError::into_render_error)?;
         let sample = self
             .frame_gpu_timer()
             .and_then(crate::frame_gpu_time::FrameGpuTimer::begin);
@@ -265,8 +265,13 @@ impl Renderer {
         let mut collected = FrameSubmitTimings::default();
         let frame = self.frame_lock.hold();
         let source_work = begin_source_work(&frame, sources);
+        let mut command_encoder = self.command_encoder(match readback {
+            ReadbackKind::PackedYuv420p => "alpha2 render and YUV420P readback encoder",
+            ReadbackKind::Layout(_) => "alpha2 render and layout readback encoder",
+        });
         let start = self
             .prepare_graph(
+                &command_encoder,
                 graph,
                 &source_work,
                 match readback {
@@ -275,10 +280,6 @@ impl Renderer {
                 },
             )
             .map_err(GraphError::into_render_error)?;
-        let mut command_encoder = self.command_encoder(match readback {
-            ReadbackKind::PackedYuv420p => "alpha2 render and YUV420P readback encoder",
-            ReadbackKind::Layout(_) => "alpha2 render and layout readback encoder",
-        });
         // Only an export's timed frames are sampled.
         let sample = measure
             .then(|| self.frame_gpu_timer())

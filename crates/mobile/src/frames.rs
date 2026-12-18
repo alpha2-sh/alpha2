@@ -458,7 +458,10 @@ fn shown(path: &std::path::Path, cancel: &CancelToken) -> Result<Shown, Alpha2Er
         .iter()
         .find(|track| track.video.is_some())
         .and_then(|track| track.duration_ticks)
-        .or(probe.fingerprint.duration_ticks);
+        .or(probe
+            .fingerprint
+            .duration_ticks
+            .map(alpha2_time::MediaTime::ticks));
     Ok(Shown {
         size: (video.width, video.height),
         duration_ticks,

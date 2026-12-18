@@ -364,10 +364,115 @@ fn frame_needs_follow_what_the_output_draws() {
 }
 
 #[test]
-fn frame_needs_past_the_scanned_ones_are_found_through_the_set() {
-    use crate::evaluate::{COMPARED, SCANNED_NEEDS};
-    // Repeats fall on both sides of the scanned prefix.
-    let reads = 4 * SCANNED_NEEDS;
+fn a_media_node_holds_its_first_frame_at_negative_composition_time() {
+    for start in [40_000, 0] {
+        let mut project = project(composition(
+            vec![node(
+                "read",
+                NodeOp::Media {
+                    source_id: SourceId::new("other").expect("id"),
+                    start: MediaTime(start),
+                    frame_interpolation: alpha2_model::FrameInterpolation::Hold,
+                    time_map: None,
+                },
+            )],
+            "read",
+        ));
+        project.timeline.tracks[0].clips[0]
+            .composition
+            .as_mut()
+            .expect("a reference")
+            .offset = MediaTime(-20_000);
+        project.validate().expect("valid project");
+        let index = ActiveIndex::build(&project).expect("indexes");
+        let needs = frame_needs(&project, &index, MediaTime(1_000)).expect("needs");
+        let times: Vec<_> = needs.iter().map(|need| need.media_time).collect();
+        assert_eq!(times, [MediaTime(start)], "start {start}");
+    }
+}
+
+fn reading_a_composition_source_early(time_map: Option<alpha2_model::NodeTimeMap>) -> Project {
+    let mut title = Composition::new(CompositionId::new("title").expect("non-empty"));
+    title.nodes = vec![
+        node(
+            "video",
+            NodeOp::Media {
+                source_id: SourceId::new("other").expect("non-empty"),
+                start: MediaTime(100),
+                frame_interpolation: alpha2_model::FrameInterpolation::Hold,
+                time_map: None,
+            },
+        ),
+        node("blur", effect("video")),
+    ];
+    title.output = Some(node_id("blur"));
+    let start = if time_map.is_some() { 0 } else { 40_000 };
+    let mut project = project(composition(vec![node("clip", NodeOp::Clip {})], "clip"));
+    project.compositions[0].nodes = vec![node(
+        "title",
+        NodeOp::Media {
+            source_id: SourceId::new("title").expect("non-empty"),
+            start: MediaTime(start),
+            frame_interpolation: alpha2_model::FrameInterpolation::Hold,
+            time_map,
+        },
+    )];
+    project.compositions[0].output = Some(node_id("title"));
+    project.compositions.push(title.clone());
+    project.sources.push(MediaSource::composition(
+        SourceId::new("title").expect("non-empty"),
+        title.id,
+    ));
+    project.timeline.tracks[0].clips[0]
+        .composition
+        .as_mut()
+        .expect("a reference")
+        .offset = MediaTime(-20_000);
+    project.validate().expect("valid project");
+    project
+}
+
+#[test]
+fn a_composition_source_holds_its_start_at_negative_composition_time() {
+    let project = reading_a_composition_source_early(None);
+    let index = ActiveIndex::build(&project).expect("indexes");
+    let frame = evaluate(&project, &index, MediaTime(1_000)).expect("evaluates");
+    let composition = frame.visual[0].composition.as_ref().expect("a composition");
+    assert_eq!(composition.time(), MediaTime(-20_000));
+    let plan = composition.plan();
+    assert_eq!(step_nodes(plan), ["title/video", "title/blur"]);
+    for step in 0..plan.steps.len() {
+        assert_eq!(plan.step_time(step, composition.time()), MediaTime(40_000));
+    }
+    let needs = frame_needs(&project, &index, MediaTime(1_000)).expect("needs");
+    let times: Vec<_> = needs.iter().map(|need| need.media_time).collect();
+    assert_eq!(times, [MediaTime(40_100)]);
+    let clock = plan
+        .media_clock(0, &node_id("title"))
+        .expect("the media node beside the step");
+    assert_eq!(clock.source_time(composition.time()), MediaTime(40_000));
+}
+
+#[test]
+fn a_time_mapped_composition_source_reads_its_map_at_negative_composition_time() {
+    let key = |time: i64, source_time: i64| alpha2_model::TimeKeyframe {
+        time: MediaTime(time),
+        source_time: MediaTime(source_time),
+        interpolation: alpha2_model::Interpolation::Linear,
+    };
+    let project = reading_a_composition_source_early(Some(alpha2_model::NodeTimeMap {
+        keyframes: vec![key(-40_000, 30_000), key(0, 70_000)],
+        before: alpha2_model::Extrapolation::Hold,
+        after: alpha2_model::Extrapolation::Hold,
+    }));
+    let index = ActiveIndex::build(&project).expect("indexes");
+    let needs = frame_needs(&project, &index, MediaTime(1_000)).expect("needs");
+    let times: Vec<_> = needs.iter().map(|need| need.media_time).collect();
+    assert_eq!(times, [MediaTime(50_100)]);
+}
+
+fn scattered_reads(reads: usize, interpolation: alpha2_model::FrameInterpolation) -> Project {
+    use crate::evaluate::SCANNED_NEEDS;
     let mut nodes = (0..reads)
         .map(|read| {
             let frame = read % (2 * SCANNED_NEEDS);
@@ -382,7 +487,7 @@ fn frame_needs_past_the_scanned_ones_are_found_through_the_set() {
                 NodeOp::Media {
                     source_id: SourceId::new(source).expect("id"),
                     start: MediaTime(start),
-                    frame_interpolation: alpha2_model::FrameInterpolation::Hold,
+                    frame_interpolation: interpolation,
                     time_map: None,
                 },
             )
@@ -410,15 +515,16 @@ fn frame_needs_past_the_scanned_ones_are_found_through_the_set() {
                 .collect(),
         ),
     ));
-    let project = project(composition(nodes, "out"));
-    let index = ActiveIndex::build(&project).expect("indexes");
-    let time = MediaTime(1_250);
+    project(composition(nodes, "out"))
+}
 
-    // Expected: the first reader of each source frame.
-    let frame = evaluate(&project, &index, time).expect("evaluates");
+fn needs_and_comparisons(project: &Project, time: MediaTime) -> (Vec<FrameNeed>, usize) {
+    use crate::evaluate::{COMPARED, SCANNED_NEEDS};
+    let index = ActiveIndex::build(project).expect("indexes");
+    let frame = evaluate(project, &index, time).expect("evaluates");
     let composition = frame.visual[0].composition.as_ref().expect("a composition");
     let mut expected: Vec<FrameNeed> = Vec::new();
-    for (step, source_id, media_time, _) in composition.media() {
+    for (step, source_id, media_time, interpolation) in composition.media() {
         if !expected
             .iter()
             .any(|need| need.source_id == *source_id && need.media_time == media_time)
@@ -428,16 +534,37 @@ fn frame_needs_past_the_scanned_ones_are_found_through_the_set() {
                 reader: Some(composition.plan().steps[step].node.clone()),
                 source_id: source_id.clone(),
                 media_time,
-                following: false,
+                following: !interpolation.is_hold(),
             });
         }
     }
     assert_eq!(expected.len(), 2 * SCANNED_NEEDS);
 
     COMPARED.with(|compared| compared.set(0));
-    let needs = frame_needs(&project, &index, time).expect("needs");
+    let needs = frame_needs(project, &index, time).expect("needs");
     assert_eq!(needs, expected);
-    let compared = COMPARED.with(std::cell::Cell::get);
+    (needs, COMPARED.with(std::cell::Cell::get))
+}
+
+#[test]
+fn frame_needs_past_the_scanned_ones_are_found_through_the_set() {
+    use crate::evaluate::SCANNED_NEEDS;
+    let reads = 4 * SCANNED_NEEDS;
+    let project = scattered_reads(reads, alpha2_model::FrameInterpolation::Hold);
+    let (_, compared) = needs_and_comparisons(&project, MediaTime(1_250));
+    assert!(
+        compared <= reads * SCANNED_NEEDS,
+        "{compared} comparisons for {reads} reads"
+    );
+}
+
+#[test]
+fn mixing_reads_past_the_scanned_needs_are_found_through_the_set() {
+    use crate::evaluate::SCANNED_NEEDS;
+    let reads = 4 * SCANNED_NEEDS;
+    let project = scattered_reads(reads, alpha2_model::FrameInterpolation::Mix);
+    let (needs, compared) = needs_and_comparisons(&project, MediaTime(1_250));
+    assert!(needs.iter().all(|need| need.following));
     assert!(
         compared <= reads * SCANNED_NEEDS,
         "{compared} comparisons for {reads} reads"
@@ -570,7 +697,7 @@ fn a_composition_source_draws_its_composition_at_the_source_time() {
     let source = clip.source_composition.expect("a composition source");
     assert_eq!(source.time(), MediaTime(5_500));
     assert_eq!(step_nodes(source.plan()), ["title/video", "blur"]);
-    assert_eq!(source.plan().steps[0].offset, MediaTime(1_000));
+    assert_eq!(source.plan().step_time(0, source.time()), MediaTime(6_500));
     // "other" is read at 100 + 1000 + 5500.
     assert_eq!(
         frame_needs(&project, &index, MediaTime(1_500)).expect("needs"),

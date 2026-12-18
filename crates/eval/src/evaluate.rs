@@ -315,15 +315,16 @@ pub(crate) const SCANNED_NEEDS: usize = 32;
 
 #[cfg(test)]
 thread_local! {
-    /// Comparisons made by [`Needs::ask`] on this thread.
+    /// Comparisons made by [`Needs::ask`] on this thread, a hash lookup counting one.
     pub(crate) static COMPARED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 #[derive(Default)]
 struct Needs<'a> {
     list: Vec<FrameNeed>,
-    /// Needs past the first [`SCANNED_NEEDS`], borrowing IDs so lookups clone nothing.
-    hashed: std::collections::HashSet<(&'a alpha2_media::SourceId, MediaTime)>,
+    /// Positions in `list` of the needs past the first [`SCANNED_NEEDS`], borrowing IDs so
+    /// lookups clone nothing.
+    hashed: std::collections::HashMap<(&'a alpha2_media::SourceId, MediaTime), usize>,
 }
 
 impl<'a> Needs<'a> {
@@ -337,21 +338,14 @@ impl<'a> Needs<'a> {
         following: bool,
         reader: impl FnOnce() -> Option<alpha2_model::NodeId>,
     ) {
-        let scanned = &self.list[..self.list.len().min(SCANNED_NEEDS)];
-        #[cfg(test)]
-        COMPARED.with(|compared| compared.set(compared.get() + scanned.len()));
-        let repeat = scanned
-            .iter()
-            .any(|need| need.media_time == media_time && need.source_id == *source_id)
-            || (self.list.len() > SCANNED_NEEDS && self.hashed.contains(&(source_id, media_time)));
-        if repeat {
+        if let Some(position) = self.position(source_id, media_time) {
             if following {
-                self.follow(source_id, media_time);
+                self.list[position].following = true;
             }
             return;
         }
         if self.list.len() >= SCANNED_NEEDS {
-            self.hashed.insert((source_id, media_time));
+            self.hashed.insert((source_id, media_time), self.list.len());
         }
         self.list.push(FrameNeed {
             clip_id: clip_id.clone(),
@@ -362,14 +356,21 @@ impl<'a> Needs<'a> {
         });
     }
 
-    fn follow(&mut self, source_id: &alpha2_media::SourceId, media_time: MediaTime) {
-        if let Some(need) = self
-            .list
-            .iter_mut()
-            .find(|need| need.media_time == media_time && need.source_id == *source_id)
-        {
-            need.following = true;
-        }
+    fn position(&self, source_id: &alpha2_media::SourceId, media_time: MediaTime) -> Option<usize> {
+        let scanned = &self.list[..self.list.len().min(SCANNED_NEEDS)];
+        #[cfg(test)]
+        COMPARED.with(|compared| {
+            let hashed = usize::from(self.list.len() > SCANNED_NEEDS);
+            compared.set(compared.get() + scanned.len() + hashed);
+        });
+        scanned
+            .iter()
+            .position(|need| need.media_time == media_time && need.source_id == *source_id)
+            .or_else(|| {
+                (self.list.len() > SCANNED_NEEDS)
+                    .then(|| self.hashed.get(&(source_id, media_time)).copied())
+                    .flatten()
+            })
     }
 }
 

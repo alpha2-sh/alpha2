@@ -175,7 +175,7 @@ One timed word.
 | Field | Type | Required | Limits | Text |
 |---|---|---|---|---|
 | `end` | [`MediaTime`](timeline.md#mediatime) | required |  | When it ends; after `start`. |
-| `speaker` | `string \| null` | optional |  | Who says it, at most `MAX_DATA_LABEL_BYTES` (256) bytes. |
+| `speaker` | `string \| null` | optional |  | Who says it, 1 to `MAX_CAPTION_NAME_BYTES` (64) bytes, as a cue's speaker. |
 | `start` | [`MediaTime`](timeline.md#mediatime) | required |  | When the word starts, in ticks on the anchor's clock. |
 | `text` | `string` | required |  | The word, non-empty, at most `MAX_DATA_LABEL_BYTES` (256) bytes. |
 

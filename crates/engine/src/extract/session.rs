@@ -795,9 +795,9 @@ impl InputStepper {
                     .as_ref()
                     .and_then(|fingerprint| fingerprint.duration_ticks);
                 if let Some(duration) = duration
-                    && range.end().ticks() > duration
+                    && range.end() > duration
                 {
-                    return Err(RequestError::RangePastSource(duration));
+                    return Err(RequestError::RangePastSource(duration.ticks()));
                 }
                 Some(id.clone())
             }
@@ -1754,7 +1754,8 @@ impl ExtractSession {
                 }
                 if !alpha2_model::valid_word(word) {
                     return Err(
-                        "the word is empty, too long, or does not end after it starts".to_owned(),
+                        "the word is empty, too long, names an invalid speaker, or does not end after it starts"
+                            .to_owned(),
                     );
                 }
                 if word.start < range.start() || word.end > range.end() {

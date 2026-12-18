@@ -56,7 +56,9 @@ impl MediaFacts {
             width: video.map(|video| video.width),
             height: video.map(|video| video.height),
             frame_rate: video.and_then(|video| video.frame_rate),
-            duration_ticks: fingerprint.duration_ticks,
+            duration_ticks: fingerprint
+                .duration_ticks
+                .map(alpha2_time::MediaTime::ticks),
             has_audio: Some(streams.is_some_and(|streams| streams.audio.is_some())),
         }
     }

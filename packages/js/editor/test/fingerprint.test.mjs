@@ -16,7 +16,7 @@ test("a measured rate is the rational a stream declares", () => {
 });
 
 test("a measure no project holds records no rate", () => {
-  for (const rate of [1_200_000, 120_000.4, 120_001, 0.0004, 0, -30, NaN]) {
+  for (const rate of [1_200_000, 120_000.6, 120_001, 0.0004, 0, -30, NaN]) {
     assert.equal(rationalRate(rate), null, String(rate));
   }
   for (const rate of [0.006, 1, 23.976, 59.94, 1000.5, 119_999.6]) {

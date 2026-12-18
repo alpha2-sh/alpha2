@@ -538,7 +538,8 @@ impl PlaneStorage {
 }
 
 /// A straight alpha plane in CPU memory beside [`GpuVideoPlanes`], at the luma's depth and
-/// alignment: `size` samples from the planes' top left, which may stop short of their coded size.
+/// alignment: `size` samples from the planes' top left. It covers at least the visible rect and
+/// may stop short of the coded size past it.
 #[derive(Copy, Clone, Debug)]
 #[cfg_attr(not(feature = "wgpu-interop"), doc(hidden))]
 pub struct CpuAlphaPlane<'a> {
@@ -962,8 +963,9 @@ impl Renderer {
     /// [`YuvFormat::alpha`].
     ///
     /// # Errors
-    /// An image-data error for an invalid plane contract, and [`RenderError::UnsupportedHdr`] when
-    /// [`ColorPolicy::RejectHdr`] meets an HDR source.
+    /// An image-data error for an invalid plane contract or an alpha plane short of the visible
+    /// rect, and [`RenderError::UnsupportedHdr`] when [`ColorPolicy::RejectHdr`] meets an HDR
+    /// source.
     #[cfg_attr(not(feature = "wgpu-interop"), doc(hidden))]
     pub fn prepare_gpu_yuv_presented(
         &self,
@@ -1007,7 +1009,16 @@ impl Renderer {
         let alpha_upload = alpha_plane
             .map(|alpha| {
                 let (width, height) = (alpha.size.width, alpha.size.height);
-                if width > planes.size.width || height > planes.size.height {
+                let visible = presentation.visible_rect;
+                let short_of_visible = visible
+                    .x
+                    .checked_add(visible.width)
+                    .is_none_or(|right| width < right)
+                    || visible
+                        .y
+                        .checked_add(visible.height)
+                        .is_none_or(|bottom| height < bottom);
+                if width > planes.size.width || height > planes.size.height || short_of_visible {
                     return Err(RenderError::InvalidImageData);
                 }
                 let row_bytes = width

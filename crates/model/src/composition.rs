@@ -164,8 +164,8 @@ pub enum NodeOp {
     /// time, or what its generated source draws. For an adjustment clip, the scene composited
     /// beneath it.
     Clip {},
-    /// Another visual source, read at `start` plus the composition time, or at the source time
-    /// its `time_map` names. Adds no sound to the mix.
+    /// Another visual source, read at `start` plus the composition time, holding `start` before
+    /// composition time zero, or at the source time its `time_map` names. It adds no sound.
     Media {
         /// The source; a video, image, or generated source.
         source_id: SourceId,

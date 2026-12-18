@@ -577,3 +577,32 @@ fn an_edited_box_or_animator_draws_like_a_new_store() {
         }
     }
 }
+
+#[test]
+fn a_character_moved_past_one_side_leaves_the_text_where_it_lands_unmoved() {
+    let _lock = gpu_test_lock();
+    let renderer = builtin_renderer();
+    let mut texts = fixture_texts();
+    let moved = |down: f32| {
+        let style = format!(
+            r#"{{ "font_size": 0.2, "position": {{ "x": 0.5, "y": 0.5 }}, "anchor": {{ "x": 0.5, "y": 0.5 }},
+            "animators": [ {{ "selector": {{ "type": "timing", "state": "active" }},
+                             "properties": {{ "offset": {{ "mode": "constant", "value": {{ "x": 0, "y": {down} }} }} }} }} ] }}"#
+        );
+        text_project("", "", &caption_track(&style, KARAOKE_RUNS))
+    };
+    let left_half = |pixels: Vec<u8>| {
+        pixels
+            .chunks(160 * 4)
+            .flat_map(|row| row[..70 * 4].to_vec())
+            .collect::<Vec<_>>()
+    };
+    let still = gpu_frame(&renderer, &mut texts, &moved(0.0), 90_000);
+    let lowered = gpu_frame(&renderer, &mut texts, &moved(1.5), 90_000);
+    assert_ne!(still, lowered, "the second word moves");
+    assert!(
+        left_half(still.clone()).iter().any(|&value| value > 0),
+        "the first word draws"
+    );
+    assert_eq!(left_half(still), left_half(lowered));
+}

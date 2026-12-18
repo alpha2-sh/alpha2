@@ -204,6 +204,42 @@ fn sample_times_are_midpoints_of_the_open_interval() {
 }
 
 #[test]
+fn the_reach_holds_the_frame_time_and_every_sample_time() {
+    let frame = MediaTime(1_200_000);
+    let shutter = |phase_degrees: f32, angle_degrees: f32| Shutter {
+        angle_degrees,
+        phase_degrees,
+        samples: 64,
+    };
+    assert_eq!(shutter(-90.0, 180.0).reach(rate(30, 1)), (-1000, 1000));
+    assert_eq!(shutter(180.0, 180.0).reach(rate(30, 1)), (0, 4000));
+    assert_eq!(shutter(-360.0, 180.0).reach(rate(30, 1)), (-4000, 0));
+    assert_eq!(shutter(-360.0, 720.0).reach(rate(30, 1)), (-4000, 4000));
+    for shutter in [
+        shutter(-90.0, 180.0),
+        shutter(180.0, 180.0),
+        shutter(-360.0, 180.0),
+        shutter(-360.0, 720.0),
+        shutter(37.0, 11.0),
+    ] {
+        for rate in [rate(24, 1), rate(30_000, 1_001), rate(60, 1), rate(120, 1)] {
+            let (before, after) = shutter.reach(rate);
+            assert!(before <= 0 && after >= 0, "{shutter:?} {rate}");
+            for count in [2, 16, 64] {
+                for index in 0..count {
+                    let shift =
+                        shutter.sample_time(frame, rate, index, count).ticks() - frame.ticks();
+                    assert!(
+                        (before..=after).contains(&shift),
+                        "{shutter:?} {rate} {shift}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn motion_blur_on_a_transform_that_never_changes_is_reported() {
     use crate::{LintIssue, LintOwner};
     let mut project = project();

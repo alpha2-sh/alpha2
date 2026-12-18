@@ -4259,3 +4259,150 @@ fn exactly_the_white_space_other_than_no_break_spaces_hangs() {
         .collect::<Vec<_>>();
     assert_eq!(found, hanging);
 }
+
+#[test]
+fn a_cluster_offset_the_model_accepts_still_draws() {
+    let mut rasterizer = fixture();
+    for (version, size, offset) in [(1, 48.0, [-9_600.0, 0.0]), (2, 200.0, [-4_600.0, -2_600.0])] {
+        let text = TextRasterRequest {
+            content_version: version,
+            ..request("Hello", size)
+        };
+        let mut states = identity_states(&rasterizer, &text);
+        states[0].offset = offset;
+        assert!(
+            offset.iter().all(|value| value.abs() / size <= 1_024.0),
+            "within the animator offset bound"
+        );
+        let drawn = rasterizer.rasterize_animated(&text, &states);
+        assert!(drawn.is_ok(), "size {size} offset {offset:?}: {drawn:?}");
+    }
+}
+
+#[test]
+fn a_hanging_space_of_a_right_to_left_line_sits_at_its_left_end() {
+    let rasterizer = fixture();
+    let word = "\u{5e9}\u{5dc}\u{5d5}\u{5dd}";
+    let one = rasterizer.layout(&request(word, 40.0)).expect("lays out");
+    let wrapped = TextRasterRequest {
+        max_width: one.lines[0].width * 1.5,
+        ..request(&format!("{word} {word}"), 40.0)
+    };
+    let layout = rasterizer.layout(&wrapped).expect("lays out");
+    assert_eq!(layout.lines.len(), 2, "{layout:?}");
+    let line = &layout.lines[0];
+    let space = layout.clusters[line.clusters.clone()]
+        .iter()
+        .find(|cluster| cluster.is_space)
+        .expect("the hanging space");
+    assert_eq!(space.advance, 0.0);
+    assert!(
+        (space.x - line.left).abs() < 1e-3,
+        "space at {}, line from {} to {}",
+        space.x,
+        line.left,
+        line.left + line.width
+    );
+}
+
+#[test]
+fn a_cluster_moved_past_the_largest_raster_on_one_side_is_too_large() {
+    let mut rasterizer = fixture();
+    let text = request("Hello", 48.0);
+    let mut states = identity_states(&rasterizer, &text);
+    states[0].offset = [-1_000.0 * 48.0, 0.0];
+    assert_eq!(
+        rasterizer.rasterize_animated(&text, &states),
+        Err(TextRasterError::TooLarge)
+    );
+    states[0].offset = [-300.0 * 48.0, 0.0];
+    let drawn = rasterizer
+        .rasterize_animated(&text, &states)
+        .expect("a raster under the side limit");
+    assert!(drawn.margins[0] > 300 * 48 - 100, "{:?}", drawn.margins);
+    assert!(drawn.margins[2] < 100, "{:?}", drawn.margins);
+}
+
+#[test]
+fn a_hanging_space_of_a_left_to_right_line_sits_at_its_right_end() {
+    let rasterizer = fixture();
+    let one = rasterizer
+        .layout(&request("Hello", 40.0))
+        .expect("lays out");
+    let wrapped = TextRasterRequest {
+        max_width: one.lines[0].width * 1.5,
+        ..request("Hello Hello", 40.0)
+    };
+    let layout = rasterizer.layout(&wrapped).expect("lays out");
+    assert_eq!(layout.lines.len(), 2, "{layout:?}");
+    let line = &layout.lines[0];
+    let space = layout.clusters[line.clusters.clone()]
+        .iter()
+        .find(|cluster| cluster.is_space)
+        .expect("the hanging space");
+    assert_eq!(space.advance, 0.0);
+    assert!(
+        (space.x - (line.left + line.width)).abs() < 1e-3,
+        "space at {}, line from {} to {}",
+        space.x,
+        line.left,
+        line.left + line.width
+    );
+}
+
+fn strokes(count: usize, width: f32) -> Vec<TextStroke> {
+    vec![
+        TextStroke {
+            color: [0, 0, 0, 255],
+            width,
+        };
+        count
+    ]
+}
+
+#[test]
+fn strokes_past_the_dilation_budget_are_refused_and_fewer_draw() {
+    let mut rasterizer = fixture();
+    let heavy = TextRasterRequest {
+        strokes: strokes(8, 8.0),
+        ..request("HelloHelloHello", 300.0)
+    };
+    assert_eq!(rasterizer.rasterize(&heavy), Err(TextRasterError::TooLarge));
+    let light = TextRasterRequest {
+        content_version: 2,
+        strokes: strokes(1, 2.0),
+        ..heavy.clone()
+    };
+    assert!(rasterizer.rasterize(&light).is_ok());
+}
+
+#[test]
+fn animated_tiles_past_the_dilation_budget_are_refused_and_smaller_ones_draw() {
+    let mut rasterizer = fixture();
+    let word = TextRasterRequest {
+        content_version: 3,
+        strokes: strokes(8, 8.0),
+        ..request("Hello", 300.0)
+    };
+    let mut states = identity_states(&rasterizer, &word);
+    for state in &mut states {
+        state.scale = [4.0, 4.0];
+    }
+    assert_eq!(
+        rasterizer.rasterize_animated(&word, &states),
+        Err(TextRasterError::TooLarge)
+    );
+    let small = TextRasterRequest {
+        content_version: 4,
+        ..request("Hello", 30.0)
+    };
+    let mut states = identity_states(&rasterizer, &small);
+    for state in &mut states {
+        state.scale = [2.0, 2.0];
+    }
+    let small = TextRasterRequest {
+        strokes: strokes(8, 8.0),
+        ..small
+    };
+    assert!(rasterizer.rasterize_animated(&small, &states).is_ok());
+}
