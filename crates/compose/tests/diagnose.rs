@@ -547,3 +547,69 @@ fn host_effects_template_nodes_and_valid_built_in_uses_have_no_shape_finding() {
         assert!(shape.is_empty(), "{body}: {shape:?}");
     }
 }
+
+#[test]
+fn a_repeated_field_is_refused_by_the_engine_and_reported_where_written() {
+    let golden = golden();
+    let options = json!({"facts": golden["facts"]});
+    let parsed = spec_options(&options);
+    for (text, code, at) in [
+        (
+            r#"{"body":{"duration":2,"text":"Card","text":"Card2","type":"title_card"}}"#,
+            "shape.repeated_field",
+            "spec.body.text",
+        ),
+        (
+            r#"{"body":{"duration":3,"items":[{"label":"A","path":"wide.mp4","label":"B"}],"type":"comparison_grid"}}"#,
+            "shape.repeated_field",
+            "spec.body.items[0].label",
+        ),
+        (
+            r#"{"body":{"duration":2,"text":"Card","type":"title_card"},"body":{"duration":2,"text":"Card","type":"title_card"}}"#,
+            "shape.repeated_field",
+            "spec.body",
+        ),
+        (
+            r#"{"body":{"type":"adjustment","duration":2,"effects":[{"effect":"acme.glow","strength":1,"strength":2}]}}"#,
+            "compose.refused",
+            "spec.body.effects[0].strength",
+        ),
+    ] {
+        assert!(!engine_accepts_spec(text, &options), "{text}");
+        let report = diagnose_spec(text, &parsed);
+        check_one_judge(&report, text, false, text);
+        let found = report
+            .diagnostics
+            .iter()
+            .map(|diagnostic| (diagnostic.code.as_str(), diagnostic.path.to_string()))
+            .collect::<Vec<_>>();
+        assert!(found.contains(&(code, at.to_owned())), "{found:?}");
+    }
+    let error = alpha2_compose::compile_json(
+        r#"{"body":{"duration":2,"text":"Card","text":"Card2","type":"title_card"}}"#,
+        "{}",
+        &[],
+    )
+    .expect_err("a repeated field");
+    assert_eq!(
+        error.to_string(),
+        "spec.body.text: the field \"text\" is given more than once"
+    );
+}
+
+#[test]
+fn a_template_with_a_repeated_field_is_refused_by_lint_and_diagnosis() {
+    let template = r##"{"compose_version": 1,
+        "template": {"id": "acme/card", "version": 1, "kind": "video", "title": "Card", "title": "Again"},
+        "duration": 1, "body": {"type": "color", "color": "#ff0000"}}"##;
+    assert!(alpha2_compose::lint_json(template, "", "{}").is_err());
+    let report = diagnose_template(template, &TemplateOptions::default());
+    assert!(!report.valid && report.has_errors(), "{report:#?}");
+    assert!(
+        report
+            .diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.path.to_string() == "template.template.title"),
+        "{report:#?}"
+    );
+}
