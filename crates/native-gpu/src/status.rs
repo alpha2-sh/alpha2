@@ -7,8 +7,17 @@
 //! backend's table compiles on every target, so the D3D12 and Metal codes are tested on Linux.
 
 #[cfg(feature = "hwdevice")]
-use alpha2_ffmpeg_bridge::{BridgeError, GpuFault, NativeGpuBackend, NativeGpuFailure};
+use alpha2_ffmpeg_bridge::{BridgeError, NativeGpuBackend, NativeGpuFailure};
+#[cfg(any(
+    feature = "hwdevice",
+    all(target_os = "android", feature = "ahb-import")
+))]
+use alpha2_media::GpuFault;
 
+#[cfg(any(
+    feature = "hwdevice",
+    all(target_vendor = "apple", feature = "iosurface-import")
+))]
 use crate::interop::{
     ALPHA2_GPU_STEP_ALLOCATE_COMMAND_BUFFERS, ALPHA2_GPU_STEP_ARGUMENTS,
     ALPHA2_GPU_STEP_BEGIN_COMMAND_BUFFER, ALPHA2_GPU_STEP_CLOSE_COMMAND_LIST,
@@ -24,6 +33,10 @@ use crate::interop::{
     ALPHA2_GPU_STEP_WAIT_FENCE, ALPHA2_GPU_STEP_WAIT_SEMAPHORE,
 };
 
+#[cfg(any(
+    feature = "hwdevice",
+    all(target_vendor = "apple", feature = "iosurface-import")
+))]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum HelperFailure {
     Arguments,
@@ -31,6 +44,10 @@ pub(crate) enum HelperFailure {
     Call(&'static str),
 }
 
+#[cfg(any(
+    feature = "hwdevice",
+    all(target_vendor = "apple", feature = "iosurface-import")
+))]
 impl HelperFailure {
     pub(crate) const fn refusal(self) -> Option<&'static str> {
         match self {
@@ -41,6 +58,10 @@ impl HelperFailure {
     }
 }
 
+#[cfg(any(
+    feature = "hwdevice",
+    all(target_vendor = "apple", feature = "iosurface-import")
+))]
 pub(crate) const fn classify(step: i32) -> HelperFailure {
     match step {
         ALPHA2_GPU_STEP_ARGUMENTS => HelperFailure::Arguments,
@@ -49,6 +70,10 @@ pub(crate) const fn classify(step: i32) -> HelperFailure {
     }
 }
 
+#[cfg(any(
+    feature = "hwdevice",
+    all(target_vendor = "apple", feature = "iosurface-import")
+))]
 const fn step_name(step: i32) -> &'static str {
     match step {
         ALPHA2_GPU_STEP_ARGUMENTS => "argument check",
@@ -82,8 +107,11 @@ const fn step_name(step: i32) -> &'static str {
     }
 }
 
-#[cfg(feature = "hwdevice")]
-const fn vulkan_fault(status: i32) -> Option<GpuFault> {
+#[cfg(any(
+    feature = "hwdevice",
+    all(target_os = "android", feature = "ahb-import")
+))]
+pub(crate) const fn vulkan_fault(status: i32) -> Option<GpuFault> {
     match status {
         // VK_TIMEOUT
         2 => Some(GpuFault::Timeout),

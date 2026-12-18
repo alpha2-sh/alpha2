@@ -929,8 +929,7 @@ struct Conformance;
 impl crate::conformance::Backend for Conformance {
     type Context = SharedVulkanContext;
     type Surface = VulkanFrameLease;
-    const BACKEND: alpha2_ffmpeg_bridge::NativeGpuBackend =
-        alpha2_ffmpeg_bridge::NativeGpuBackend::Vulkan;
+    const BACKEND: &'static str = alpha2_ffmpeg_bridge::NativeGpuBackend::Vulkan.as_str();
     // What `vkQueueSubmit`, the acquire's first GPU call, can return; VK_ERROR_UNKNOWN names no
     // fault.
     const STATUSES: &'static [(i32, Option<GpuFault>)] = &[
@@ -965,7 +964,7 @@ impl crate::conformance::Backend for Conformance {
     fn import(
         context: &SharedVulkanContext,
         surface: Arc<VulkanFrameLease>,
-    ) -> Result<(), BridgeError> {
+    ) -> Result<(), crate::conformance::ImportFailure> {
         let imported = context.import_surface(surface)?;
         imported.lease.prepare_submission();
         imported.lease.flush_submission()?;
