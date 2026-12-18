@@ -44,7 +44,7 @@ test(
     assert.equal(run.status, 1, run.stderr);
     assert.equal(
       run.stdout.split("\n")[0].replace(TIMING, ""),
-      `FAIL ${windowsHost} does not exist. Run \`cargo build --release -p alpha2-host\` first, or pass --host.`,
+      `FAIL ${windowsHost} does not exist. Run \`cargo build --release -p alpha2-host --features test-hooks\` first, or pass --host.`,
       run.stderr,
     );
   },

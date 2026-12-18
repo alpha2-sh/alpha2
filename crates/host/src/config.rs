@@ -86,6 +86,7 @@ pub fn configured_yuv_transcode() -> Result<(), String> {
 
 /// Test hook: lets a test stop an export at a chosen frame through the ordinary cancel path and
 /// check it leaves no output, partial, leased surface or Vulkan error.
+#[cfg(any(test, feature = "test-hooks"))]
 pub fn configured_cancel_at_frame() -> Option<u64> {
     env::var("ALPHA2_EXPORT_CANCEL_AT_FRAME")
         .ok()
@@ -93,22 +94,40 @@ pub fn configured_cancel_at_frame() -> Option<u64> {
         .filter(|frame| *frame > 0)
 }
 
+#[cfg(not(any(test, feature = "test-hooks")))]
+pub const fn configured_cancel_at_frame() -> Option<u64> {
+    None
+}
+
 /// Test hook: fails a frame's readback as if the GPU refused to map it, since a real mapping
 /// failure needs a lost or exhausted device.
 ///
 /// With `ALPHA2_EXPORT_FAIL_ONCE_MARKER=<path>` only the export that atomically creates that file
 /// fails, so a retry in a new process passes, as a transient fault would.
+#[cfg(any(test, feature = "test-hooks"))]
 pub fn configured_fail_readback_at_frame() -> Option<u64> {
     injected_frame("ALPHA2_EXPORT_FAIL_READBACK_AT_FRAME")
+}
+
+#[cfg(not(any(test, feature = "test-hooks")))]
+pub const fn configured_fail_readback_at_frame() -> Option<u64> {
+    None
 }
 
 /// Test hook: fails a frame's readback as if the device dropped its work (a missing canary), so a
 /// test can check that submission times decide whether the loss is reported hung. Honours
 /// `ALPHA2_EXPORT_FAIL_ONCE_MARKER`.
+#[cfg(any(test, feature = "test-hooks"))]
 pub fn configured_lose_device_at_frame() -> Option<u64> {
     injected_frame("ALPHA2_EXPORT_LOSE_DEVICE_AT_FRAME")
 }
 
+#[cfg(not(any(test, feature = "test-hooks")))]
+pub const fn configured_lose_device_at_frame() -> Option<u64> {
+    None
+}
+
+#[cfg(any(test, feature = "test-hooks"))]
 fn injected_frame(variable: &str) -> Option<u64> {
     let frame = env::var(variable)
         .ok()
@@ -134,11 +153,17 @@ pub fn configured_frame_capture() -> Option<std::path::PathBuf> {
 /// Test instrumentation: an output video bitrate override in bits per second, so a codec
 /// comparison can hold the bitrate fixed. It wins over the request, and the result says so as
 /// `videoRateControl.source: "env-override"`.
+#[cfg(any(test, feature = "test-hooks"))]
 pub fn configured_video_bit_rate() -> Option<u64> {
     env::var("ALPHA2_EXPORT_VIDEO_BITRATE")
         .ok()
         .and_then(|value| value.parse::<u64>().ok())
         .filter(|value| *value > 0)
+}
+
+#[cfg(not(any(test, feature = "test-hooks")))]
+pub const fn configured_video_bit_rate() -> Option<u64> {
+    None
 }
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]

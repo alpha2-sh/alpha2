@@ -194,7 +194,12 @@ An export keeps one open video decoder session per simultaneously read video str
 
 ### Encoders
 
-The bundled LGPL FFmpeg runtime includes CPU encoders `libvpx-vp9` (VP9), `libsvtav1` (AV1), `mpeg4` (MPEG-4 Part 2), `prores_ks` (ProRes), `aac`, and `libopus` (Opus). VP9 and AV1 use one fixed speed setting each so quality selects bitrate only; software AV1 is slow at 4K.
+The bundled LGPL FFmpeg runtime includes CPU encoders `libvpx-vp9` (VP9), `libsvtav1` (AV1), `mpeg4` (MPEG-4 Part 2), `prores_ks` (ProRes), `aac`, and `libopus` (Opus). VP9 and AV1 use one fixed speed setting each so quality selects bitrate only; software AV1 is slow at 4K. Software AV1 output depends on the encoder's thread parallelism, so two machines (or two worker budgets) can write different bytes unless `ALPHA2_DETERMINISTIC_ENCODE=1` is set.
+
+| Variable | Effect |
+| --- | --- |
+| `ALPHA2_DETERMINISTIC_ENCODE=1` | Byte-identical software encodes at the cost of speed: SVT-AV1 runs at parallelism level 1. Only `libsvtav1` depends on it. |
+| `ALPHA2_EXPORT_CANCEL_AT_FRAME`, `ALPHA2_EXPORT_FAIL_READBACK_AT_FRAME`, `ALPHA2_EXPORT_LOSE_DEVICE_AT_FRAME`, `ALPHA2_EXPORT_FAIL_ONCE_MARKER`, `ALPHA2_EXPORT_VIDEO_BITRATE` | Fault-injection and fixed-bitrate test hooks. Only a host built with `--features test-hooks` reads them; release builds ignore them. |
 
 Because the runtime is LGPL, it ships no built-in software H.264 encoder. H.264 and HEVC come from:
 

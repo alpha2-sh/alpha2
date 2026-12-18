@@ -106,6 +106,8 @@ pub enum Capability {
     Host,
     /// A host that renders on the GPU.
     GpuRenderer,
+    /// A host built with the `test-hooks` feature, whose fault-injection variables take effect.
+    HostTestHooks,
     /// H.264 output from the host.
     H264,
     /// `WebGPU` in the browser.
@@ -199,6 +201,7 @@ impl Capability {
         Self::NativeTestHooks,
         Self::Host,
         Self::GpuRenderer,
+        Self::HostTestHooks,
         Self::H264,
         Self::Webgpu,
         Self::HardwareWebgpu,
@@ -270,6 +273,7 @@ impl Capability {
             Self::NativeTestHooks => "native-test-hooks",
             Self::Host => "host",
             Self::GpuRenderer => "gpu-renderer",
+            Self::HostTestHooks => "host-test-hooks",
             Self::H264 => "h264",
             Self::Webgpu => "webgpu",
             Self::HardwareWebgpu => "hardware-webgpu",

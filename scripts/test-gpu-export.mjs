@@ -85,19 +85,19 @@ function parseArgs(argv) {
   if (given === undefined && !parsed.skipBuild) {
     const build = spawnSync(
       "cargo",
-      ["build", "--release", "-p", "alpha2-host"],
+      ["build", "--release", "-p", "alpha2-host", "--features", "test-hooks"],
       { stdio: ["ignore", "inherit", "inherit"] },
     );
     if (build.status !== 0) {
       throw new Error(
-        `cargo build --release -p alpha2-host exited ${build.status ?? build.error ?? build.signal}`,
+        `cargo build --release -p alpha2-host --features test-hooks exited ${build.status ?? build.error ?? build.signal}`,
       );
     }
   }
   const host = resolve(given ?? executable("alpha2-host", "release"));
   if (!existsSync(host)) {
     throw new Error(
-      `${host} does not exist. Run \`cargo build --release -p alpha2-host\` first, ` +
+      `${host} does not exist. Run \`cargo build --release -p alpha2-host --features test-hooks\` first, ` +
         "or pass --host.",
     );
   }

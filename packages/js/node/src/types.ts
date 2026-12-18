@@ -171,7 +171,7 @@ export interface ResolvedVideoRateControl {
   readonly quantizerRefused: string | null;
   /** The level the request named, or null for an explicit rate. */
   readonly level: QualityLevel | null;
-  /** `env-override` means the test-only `ALPHA2_EXPORT_VIDEO_BITRATE` overrode the request. */
+  /** `env-override` means a test-hooks host's `ALPHA2_EXPORT_VIDEO_BITRATE` overrode the request. */
   readonly source: "request" | "env-override";
 }
 
