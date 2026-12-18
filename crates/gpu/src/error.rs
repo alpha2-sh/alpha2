@@ -15,7 +15,7 @@ pub enum GpuAcquisitionStep {
     Device,
     /// A backend's instance did not start (on Windows, DX12 with its shader compiler).
     Instance,
-    /// `ALPHA2_GPU_ADAPTER` names no adapter.
+    /// `ALPHA2_GPU_ADAPTER` names no adapter that renders.
     Pin,
     /// No hardware adapter made a device, and software adapters were not wanted.
     NoHardwareAdapter,
