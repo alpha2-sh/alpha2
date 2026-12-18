@@ -96,18 +96,11 @@ impl WebProcessSession {
         request: &str,
     ) -> Result<WebProcessSession, JsValue> {
         let project = Project::from_json(project).map_err(refused)?;
-        let canvas = (project.settings.width, project.settings.height);
-        let project_rate = project.settings.sample_rate;
         let descriptor: Descriptor = serde_json::from_str(descriptor).map_err(refused)?;
         let request: ProcessRequest = serde_json::from_str(request).map_err(refused)?;
         let session = ProcessSession::new(&project, &descriptor, request).map_err(refused)?;
         Ok(Self {
-            driver: WebSessionDriver::new(
-                session,
-                canvas,
-                project_rate,
-                "the processor run has finished",
-            ),
+            driver: WebSessionDriver::new(session, &project, "the processor run has finished"),
         })
     }
 
@@ -142,6 +135,7 @@ impl WebProcessSession {
     }
 
     /// Answers a source-frame need with a decoded frame's planes, presented at the delivered size.
+    /// A video source's declared `color_metadata` overrides `color`.
     ///
     /// # Errors
     /// `INVALID_INPUT` for planes that do not fit their format, or an unasked supply.

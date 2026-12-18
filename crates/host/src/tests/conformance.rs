@@ -90,12 +90,13 @@ fn in_process(table: &Value, case: &Value) -> Value {
         );
         (None, Some(reader))
     } else {
-        let decoder = alpha2_native::NativeDecoder::open(PathBuf::from(path)).expect("decoder");
-        let reader = alpha2_host_pipeline::extract::VideoReader::new(
-            decoder,
-            SourceId::new(source_id).expect("id"),
-            alpha2_media::CancelToken::default(),
-        );
+        let reader = crate::extract_request::source_video_reader(
+            &project,
+            &SourceId::new(source_id).expect("id"),
+            PathBuf::from(path),
+            &alpha2_media::CancelToken::default(),
+        )
+        .expect("reader");
         (Some(reader), None)
     };
     let mut supplier = alpha2_host_pipeline::extract::ReaderSupplier::new(&renderer, video, audio);

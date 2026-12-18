@@ -1330,3 +1330,99 @@ fn a_strict_still_with_a_software_frame_fails_as_an_export_does() {
     assert!(!output.exists(), "no still is written");
     std::fs::remove_dir_all(&directory).ok();
 }
+
+#[cfg(all(target_os = "macos", feature = "hwdecode"))]
+#[test]
+fn a_declared_range_wins_over_the_videotoolbox_buffer_range() {
+    let _gpu = gpu_test_lock();
+    let Some(_device) = parity_device() else {
+        return;
+    };
+    let directory = scratch_directory("videotoolbox-declared-range");
+    let declared = alpha2_media::ColorMetadata {
+        primaries: alpha2_media::ColorPrimaries::Bt709,
+        transfer: alpha2_media::TransferFunction::Bt709,
+        matrix: alpha2_media::ColorMatrix::Bt709,
+        range: alpha2_media::ColorRange::Full,
+        dynamic_range: alpha2_media::DynamicRange::Sdr,
+    };
+    let end = alpha2_time::TICKS_PER_SECOND / 2;
+    let still = |policy: VideoDecodePolicy, name: &str| {
+        let mut host = create_gpu_test_host(policy).expect("host");
+        let output = directory.join(name);
+        let request = json!({
+            "protocolVersion": 2, "operation": "still", "requestId": name,
+            "project": {
+                "schema_version": 1, "id": "declared", "name": "Declared",
+                "settings": {"width": 640, "height": 360, "frame_rate": {"num": 30, "den": 1}, "sample_rate": 48000},
+                "sources": [{"id": "video", "locator": "fixture://video", "kind": "video",
+                             "color_metadata": declared}],
+                "timeline": {"tracks": [{"id": "v", "name": "V", "kind": "video", "clips": [{
+                    "id": "clip", "source_id": "video",
+                    "timeline_range": {"start": 0, "end": end},
+                    "source_range": {"start": 0, "end": end}
+                }]}]}
+            },
+            "assets": {"video": corpus("h264-bt709-copy.mp4")},
+            "stills": [{"time": 4_000, "output": output}]
+        });
+        host.handle(
+            parse_request(&request.to_string()).expect("request"),
+            &mut |_| Ok(()),
+        )
+        .expect("still");
+        let decoder = png::Decoder::new(std::io::BufReader::new(
+            std::fs::File::open(&output).expect("PNG"),
+        ));
+        let mut reader = decoder.read_info().expect("PNG header");
+        let mut pixels = vec![0; reader.output_buffer_size().expect("PNG size")];
+        let info = reader.next_frame(&mut pixels).expect("PNG pixels");
+        pixels.truncate(info.buffer_size());
+        pixels
+    };
+    let hardware = still(VideoDecodePolicy::HardwareRequired, "hardware.png");
+    let software = still(VideoDecodePolicy::Software, "software.png");
+    let largest = hardware
+        .iter()
+        .zip(&software)
+        .map(|(a, b)| a.abs_diff(*b))
+        .max();
+    std::fs::remove_dir_all(&directory).ok();
+    assert!(
+        largest.is_some_and(|largest| largest <= 2),
+        "hardware and software decode of a declared full-range source differ by {largest:?}"
+    );
+}
+
+#[cfg(all(target_os = "linux", feature = "hwdecode"))]
+#[test]
+fn a_hardware_frame_reports_whether_its_color_is_the_declaration() {
+    let _gpu = gpu_test_lock();
+    let Some(context) = parity_device() else {
+        return;
+    };
+    if decodes_in_hardware(&context, "h264", false) != Some(true) {
+        eprintln!("this device does not decode H.264 in hardware");
+        return;
+    }
+    let declared = alpha2_media::ColorMetadata {
+        range: alpha2_media::ColorRange::Full,
+        ..alpha2_media::ColorMetadata::EXPORT
+    };
+    let cancel = CancelToken::default();
+    let first = |color: Option<alpha2_media::ColorMetadata>| {
+        open_hardware("h264-bt709-copy.mp4", &context)
+            .with_declared_color(color)
+            .expect("an SDR declaration")
+            .decode_video_next(&cancel)
+            .expect("hardware decodes")
+            .expect("a hardware frame")
+    };
+    let tagged = first(None);
+    assert!(tagged.is_hardware());
+    assert!(!tagged.metadata().color_declared);
+    let frame = first(Some(declared));
+    assert!(frame.is_hardware());
+    assert!(frame.metadata().color_declared);
+    assert_eq!(frame.metadata().color, Some(declared));
+}

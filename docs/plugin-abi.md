@@ -115,7 +115,7 @@ Every call except `describe` returns a status: `0` (ok), `1` (failed after calli
 | `describe` | none | Returns descriptor JSON (UTF-8), matching the manifest. |
 | `begin` | `context` (UTF-8 JSON) | Called once first. Load models and validate resources/params here. |
 | `pass` | `pass`, `direction` (`0` forward, `1` backward) | Called at the start of each pass. |
-| `video` | `time`, `width`, `height`, `format` (`0` `rgba8`, `1` `luma8`), `pixels` | Tightly packed top-first frame: `rgba8` is straight-alpha sRGB; `luma8` is BT.709 luma. |
+| `video` | `time`, `width`, `height`, `format` (`0` `rgba8`, `1` `luma8`), `pixels` | Tightly packed top-first frame: `rgba8` is straight-alpha sRGB; `luma8` is BT.709 luma. A source's frames are read with its declared `color_metadata`, as renders are. |
 | `audio` | `start`, `start_sample`, `frames`, `rate`, `channels`, `samples` | `frames` x `channels` planar `f32` samples. `start` is the tick at or before the first sample; `start_sample` is its index from clock zero at `rate`. |
 | `end` | none | Called once last. Emit whole-range results here. |
 

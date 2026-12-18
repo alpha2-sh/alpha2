@@ -584,6 +584,22 @@ impl Supplier for HostSupplier<'_> {
     }
 }
 
+pub(crate) fn source_video_reader(
+    project: &Project,
+    id: &alpha2_media::SourceId,
+    location: impl Into<alpha2_host_media::remote::SourceLocation>,
+    cancel: &CancelToken,
+) -> Result<alpha2_host_pipeline::extract::VideoReader<alpha2_native::NativeDecoder>, HostError> {
+    let mut decoder = alpha2_native::NativeDecoder::open(location)
+        .map_err(|error| HostError::from(HostPipelineError::from_error(error)))?;
+    decoder.declare_color(project.declared_video_color(id));
+    Ok(alpha2_host_pipeline::extract::VideoReader::new(
+        decoder,
+        id.clone(),
+        cancel.clone(),
+    ))
+}
+
 /// Answers an `extract` request with a client-side extractor.
 ///
 /// # Errors
@@ -656,13 +672,7 @@ pub fn handle(
             let path = path(id).ok_or_else(|| {
                 HostError::new("MISSING_INPUT", format!("no media for source {id}"))
             })?;
-            let decoder = alpha2_native::NativeDecoder::open(&path)
-                .map_err(|error| HostError::from(HostPipelineError::from_error(error)))?;
-            Some(alpha2_host_pipeline::extract::VideoReader::new(
-                decoder,
-                id.clone(),
-                (*cancel).clone(),
-            ))
+            Some(source_video_reader(&parsed, id, &path, &cancel)?)
         }
         _ => None,
     };
