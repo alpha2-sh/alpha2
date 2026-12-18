@@ -643,6 +643,7 @@ fn the_surface_table_source_digests_hash_as_pinned() {
     // only that its frames arrive is checked; the reader conformance suite checks their times.
     for (name, exact) in [
         ("digest-source-h264-bt709-copy", true),
+        ("digest-source-declared-full-range", true),
         ("digest-source-hevc-hvc1", true),
         ("digest-source-rotation", false),
         ("digest-source-sar-16-15", false),
