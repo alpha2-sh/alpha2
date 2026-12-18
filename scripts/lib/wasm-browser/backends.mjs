@@ -536,8 +536,8 @@ const opened = async () => {
   engine.loadProject(project);
   const rgba = new Uint8Array(W * H * 4);
   for (let index = 0; index < rgba.length; index += 4) rgba.set([200, 40, 40, 255], index);
-  engine.uploadDegradedVideoFrame("s", 0n,
-    new VideoFrame(rgba, { format: "RGBA", codedWidth: W, codedHeight: H, timestamp: 0 }), W, H, 0, false);
+  await duringVideoImport(engine, () => engine.uploadDegradedVideoFrame("s", 0n,
+    new VideoFrame(rgba, { format: "RGBA", codedWidth: W, codedHeight: H, timestamp: 0 }), W, H, 0, false));
   return { engine, rgba };
 };
 const exportAt = async (engine, ticks) => {

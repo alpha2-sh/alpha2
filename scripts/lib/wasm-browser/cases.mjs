@@ -349,6 +349,7 @@ export const videoImportCases = new Set([
   "webgpu-video-frame-rejected",
   "webgpu-bitmap-uploads",
   "webgpu-bitmap-uploads-rejected",
+  "webgpu-degraded-frames-stay-refused",
   "video-color-contract",
   "browser-video-conversion",
   "sdr-chroma-siting",
