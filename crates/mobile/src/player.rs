@@ -921,6 +921,7 @@ struct Output {
         wgpu::SurfaceConfiguration,
         NativeWindow,
     )>,
+    device_lost: Arc<AtomicBool>,
 }
 
 /// Configures `surface`, or says why the device cannot present to it.
@@ -958,8 +959,15 @@ impl Output {
         ))
         .map_err(|error| error.to_string())?;
         let (gpu, frames) = crate::zero_copy::open(gpu, gpu_frames);
+        let device_lost = Arc::new(AtomicBool::new(false));
+        let lost = Arc::clone(&device_lost);
         // A window that goes away or a driver that refuses it reports here, not as a crash.
-        gpu.set_diagnostic_handler(move |diagnostic| record(&errors, diagnostic.to_string()));
+        gpu.set_diagnostic_handler(move |diagnostic| {
+            if matches!(diagnostic, alpha2_gpu::GpuDiagnostic::DeviceLost { .. }) {
+                lost.store(true, Ordering::Release);
+            }
+            record(&errors, diagnostic.to_string());
+        });
         let config = gpu
             .surface_config(&surface, width.max(1), height.max(1))
             .ok_or_else(|| PRESENT_REFUSED.to_owned())?;
@@ -976,21 +984,39 @@ impl Output {
             instance,
             presenter,
             surface: Some((surface, config, window)),
+            device_lost,
         })
     }
 
+    fn is_lost(&self) -> bool {
+        let _ = self.gpu.device().poll(wgpu::PollType::Poll);
+        self.device_lost.load(Ordering::Acquire) || self.renderer.gpu_lost().is_some()
+    }
+
     /// Presents to `window` from now on, on the same device.
-    fn attach(&mut self, window: NativeWindow, width: u32, height: u32) -> Result<(), String> {
+    fn attach(
+        &mut self,
+        window: NativeWindow,
+        width: u32,
+        height: u32,
+    ) -> Result<(), (String, NativeWindow)> {
         self.surface = None;
-        let surface = window.surface(&self.instance)?;
-        let config = self
+        let surface = match window.surface(&self.instance) {
+            Ok(surface) => surface,
+            Err(error) => return Err((error, window)),
+        };
+        let Some(config) = self
             .gpu
             .surface_config(&surface, width.max(1), height.max(1))
-            .ok_or_else(|| PRESENT_REFUSED.to_owned())?;
+        else {
+            return Err((PRESENT_REFUSED.to_owned(), window));
+        };
         if config.format != self.presenter_format() {
             self.presenter = SurfacePresenter::new(self.gpu.device(), config.format);
         }
-        configure(&self.gpu, &surface, &config)?;
+        if let Err(error) = configure(&self.gpu, &surface, &config) {
+            return Err((error, window));
+        }
         self.surface = Some((surface, config, window));
         Ok(())
     }
@@ -1489,31 +1515,19 @@ impl State {
         session: &Session,
         shared: &Arc<Shared>,
     ) {
+        if self.output.as_ref().is_some_and(Output::is_lost) {
+            self.drop_output(session, shared);
+        }
         let attached = match self.output.as_mut() {
-            Some(output) => output.attach(window, width, height),
-            None => Output::open(
-                window,
-                (width, height),
-                session.gpu_frames,
-                Arc::clone(shared),
-            )
-            .map(|output| {
-                register_resources(&mut self.resources, &output.renderer, &self.showing, shared);
-                self.effects
-                    .apply(Some(&output.renderer), self.showing.effects.clone());
-                self.cache = Some(SourceFrameCache::for_renderer(
-                    ExportRenderer::Gpu(&output.renderer),
-                    session.budget.bytes(),
-                ));
-                // No stream opens before the first window, so sources decode for this device.
-                self.sources = sources(
-                    session,
-                    &self.showing,
-                    Arc::clone(&self.providers),
-                    output.frames.as_ref(),
-                );
-                self.output = Some(output);
-            }),
+            Some(output) => match output.attach(window, width, height) {
+                Ok(()) => Ok(()),
+                Err((_, window)) if self.output.as_ref().is_some_and(Output::is_lost) => {
+                    self.drop_output(session, shared);
+                    self.open_output(window, (width, height), session, shared)
+                }
+                Err((error, _)) => Err(error),
+            },
+            None => self.open_output(window, (width, height), session, shared),
         };
         match attached {
             Ok(()) => {
@@ -1523,6 +1537,63 @@ impl State {
                 self.show(session, shared, &token);
             }
             Err(error) => record(shared, error),
+        }
+    }
+
+    fn open_output(
+        &mut self,
+        window: NativeWindow,
+        size: (u32, u32),
+        session: &Session,
+        shared: &Arc<Shared>,
+    ) -> Result<(), String> {
+        let output = Output::open(window, size, session.gpu_frames, Arc::clone(shared))?;
+        register_resources(&mut self.resources, &output.renderer, &self.showing, shared);
+        self.effects
+            .apply(Some(&output.renderer), self.showing.effects.clone());
+        self.cache = Some(SourceFrameCache::for_renderer(
+            ExportRenderer::Gpu(&output.renderer),
+            session.budget.bytes(),
+        ));
+        self.sources = sources(
+            session,
+            &self.showing,
+            Arc::clone(&self.providers),
+            output.frames.as_ref(),
+        );
+        self.output = Some(output);
+        Ok(())
+    }
+
+    fn drop_output(
+        &mut self,
+        session: &Session,
+        shared: &Shared,
+    ) -> Option<(NativeWindow, (u32, u32))> {
+        self.frames.reset();
+        self.texts = text_textures(&self.showing.fonts, shared);
+        self.resources.clear();
+        self.effects = RuntimeEffects::default();
+        self.cache = None;
+        self.sources = sources(session, &self.showing, Arc::clone(&self.providers), None);
+        let mut output = self.output.take()?;
+        let (surface, config, window) = output.surface.take()?;
+        drop(surface);
+        drop(output);
+        Some((window, (config.width, config.height)))
+    }
+
+    fn reopen_output(&mut self, session: &Session, shared: &Arc<Shared>) -> bool {
+        alpha2_os::diagnostic!("alpha2 preview: the GPU device was lost; opening a new one");
+        let Some((window, size)) = self.drop_output(session, shared) else {
+            return false;
+        };
+        match self.open_output(window, size, session, shared) {
+            Ok(()) => true,
+            Err(error) => {
+                record(shared, error);
+                false
+            }
         }
     }
 
@@ -1818,7 +1889,7 @@ impl State {
 
     /// Renders and presents the frame at the position unless `cancel` stops it first, which is
     /// neither counted nor an error. While the session is paused, the frame waits for the resume.
-    fn show(&mut self, session: &Session, shared: &Shared, cancel: &CancelToken) {
+    fn show(&mut self, session: &Session, shared: &Arc<Shared>, cancel: &CancelToken) {
         if self.defer(session).is_some() {
             return;
         }
@@ -1828,7 +1899,18 @@ impl State {
         {
             output.gpu.device().destroy();
         }
-        match self.render(session, shared, cancel) {
+        let lost = |state: &Self| state.output.as_ref().is_some_and(Output::is_lost);
+        let reopened = lost(self) && self.reopen_output(session, shared);
+        let mut rendered = self.render(session, shared, cancel);
+        if rendered.is_err()
+            && !cancel.is_cancelled()
+            && !reopened
+            && lost(self)
+            && self.reopen_output(session, shared)
+        {
+            rendered = self.render(session, shared, cancel);
+        }
+        match rendered {
             Ok(()) => {}
             Err(_) if cancel.is_cancelled() => {
                 if let Some(cache) = self.cache.as_mut() {
@@ -2069,7 +2151,13 @@ impl State {
         }
     }
 
-    fn end_emptied(&mut self, rate: u32, session: &Session, shared: &Shared, token: &CancelToken) {
+    fn end_emptied(
+        &mut self,
+        rate: u32,
+        session: &Session,
+        shared: &Arc<Shared>,
+        token: &CancelToken,
+    ) {
         self.rate = rate;
         self.audio = None;
         self.pause_at(MediaTime::ZERO, shared);

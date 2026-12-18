@@ -3768,7 +3768,6 @@ mod reader_window {
     }
 
     #[test]
-    #[ignore = "the preview never replaces a lost GPU device"]
     fn a_lost_device_is_replaced_on_the_next_frame() {
         on_window(
             Alpha2::new(EngineConfig::default()),
@@ -4284,7 +4283,6 @@ mod metal_layer {
     }
 
     #[test]
-    #[ignore = "the preview never replaces a lost GPU device"]
     fn a_lost_device_is_replaced_on_the_next_frame() {
         on_layer(
             Alpha2::new(EngineConfig::default()),
