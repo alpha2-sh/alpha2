@@ -529,7 +529,7 @@ export function createNativeClient(options: NativeClientOptions) {
           },
         },
         () => jobs.delete(job),
-        { id },
+        { id, retry: { softwareVideoEncoder: false } },
       );
       jobs.add(job);
       return job;

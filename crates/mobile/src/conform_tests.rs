@@ -132,3 +132,50 @@ fn an_unknown_purpose_is_refused() {
         assert_eq!(result["report"]["purpose"], purpose);
     }
 }
+
+fn sequence_state(name: &str, head: &[u8], length: u64) -> Option<OriginalState> {
+    let dir = std::env::temp_dir().join(format!("alpha2-sequence-{}-{name}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("dir");
+    let path = dir.join(name);
+    std::fs::write(&path, head).expect("write");
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&path)
+        .expect("open")
+        .set_len(length)
+        .expect("sparse length");
+    let state = sequence_original(
+        &Registry::with_defaults(),
+        &[Some("frame-0".into())],
+        alpha2_time::FrameRate::new(24, 1).expect("rate"),
+        &[path.display().to_string()],
+        &CancelToken::default(),
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+    state
+}
+
+#[test]
+fn a_sequence_frame_past_the_provider_read_limit_is_refused_before_it_is_read() {
+    let png = std::fs::read(corpus("parity-image.png")).expect("png");
+    let within = sequence_state("within.png", &png, png.len() as u64);
+    assert!(
+        matches!(
+            &within,
+            Some(OriginalState::Online { fingerprint })
+                if fingerprint.streams.as_ref().and_then(|streams| streams.video.as_ref())
+                    .map(|video| (video.width, video.height)) == Some((96, 64))
+        ),
+        "{within:?}"
+    );
+    for (name, head) in [
+        ("over.png", png.as_slice()),
+        ("over.exr", &[0x76, 0x2f, 0x31, 0x01, 2, 0, 0, 0][..]),
+    ] {
+        let state = sequence_state(name, head, MAX_RESOURCE_BYTES + 1);
+        assert!(
+            matches!(&state, Some(OriginalState::Unsupported { reason }) if reason.contains("more than")),
+            "{name}: {state:?}"
+        );
+    }
+}

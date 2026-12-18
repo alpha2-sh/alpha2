@@ -279,6 +279,19 @@ test("an encode failure retries with the software encoder", () => {
   assert.equal(again.profile, REDUCED);
 });
 
+test("an encode failure without a software encoder retries on a fresh host and says why", () => {
+  const decision = decideRetry(
+    [failed("UNKNOWN", DEFAULT, { phase: "encode" })],
+    { softwareVideoEncoder: false },
+  );
+  assert.equal(decision.retry, true);
+  assert.equal(decision.videoEncoder, "default");
+  assert.equal(
+    decision.reason,
+    "UNKNOWN: retrying on a fresh host (no software video encoder to switch to)",
+  );
+});
+
 test("attempts are bounded, and the backoff is the render server's", () => {
   const history = [
     failed("DEVICE_LOST"),

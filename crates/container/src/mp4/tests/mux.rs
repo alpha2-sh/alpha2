@@ -67,18 +67,11 @@ fn mux(tracks: &[TrackInfo], read: &[Vec<Packet>], flavor: Mp4Flavor) -> Vec<u8>
     buffer.contents()
 }
 
-const REMUX_EXCEPTIONS: &[(&str, &str)] = &[(
-    "audio-he-aac-v2.m4a",
-    "ffmpeg -c copy moves every packet back by the input's start time, which counts the \
-     iTunSMPB priming; the muxer writes each packet at its own time",
-)];
-
 fn remuxable(expected: &Value) -> Vec<(String, Value)> {
     expected["files"]
         .as_object()
         .expect("files")
         .iter()
-        .filter(|(name, _)| !REMUX_EXCEPTIONS.iter().any(|(file, _)| file == name))
         .filter_map(|(name, file)| file.get("remux").map(|remux| (name.clone(), remux.clone())))
         .collect()
 }

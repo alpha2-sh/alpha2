@@ -9,14 +9,14 @@ use alpha2_assets::{AudioStreamFacts, FrameRateEvidence};
 use alpha2_container::{
     AudioCodec, ContainerReader, DemuxError, TrackInfo, TrackKind, VideoCodec, VideoTrack,
 };
-use alpha2_media::{CancelToken, ColorMetadata, SampleAspectRatio};
+use alpha2_media::{CancelToken, ColorMetadata, DecodeError, SampleAspectRatio};
 use alpha2_model::{AudioStreamShape, MediaFingerprint, StreamTopology, VideoStreamShape};
 use alpha2_time::FrameRate;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
 use crate::parameter_sets::{ParameterSetCodec, SequenceFacts, sequence_facts};
-use crate::stills::{probe_still, still_format};
+use crate::stills::{probe_still_file, still_format};
 use crate::video_stream::to_media_time;
 
 /// What a probe found in one file.
@@ -253,10 +253,10 @@ fn unreadable(error: &std::io::Error) -> ProbeError {
 }
 
 fn probe_image(file: &mut File) -> Result<MediaProbe, ProbeError> {
-    let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes)
-        .map_err(|error| unreadable(&error))?;
-    let info = probe_still(&bytes).map_err(|error| ProbeError::Unreadable(error.to_string()))?;
+    let info = probe_still_file(file).map_err(|error| match error {
+        DecodeError::Unsupported(reason) => ProbeError::Unsupported(reason),
+        error => ProbeError::Unreadable(error.to_string()),
+    })?;
     let (width, height) = info.orientation.displayed_size(info.width, info.height);
     Ok(MediaProbe {
         fingerprint: MediaFingerprint {

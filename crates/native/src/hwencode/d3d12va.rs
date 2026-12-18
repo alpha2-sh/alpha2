@@ -441,6 +441,39 @@ static PROBED: Mutex<Vec<TestEncode>> = Mutex::new(Vec::new());
 static TIMED_OUT: std::sync::LazyLock<Mutex<HashMap<ProbedAdapter, String>>> =
     std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
 
+#[cfg(test)]
+struct ProbeStall {
+    started: std::sync::atomic::AtomicUsize,
+    entered: (Mutex<bool>, std::sync::Condvar),
+    stall: Mutex<Option<std::time::Duration>>,
+}
+
+#[cfg(test)]
+static PROBE_STALL: ProbeStall = ProbeStall {
+    started: std::sync::atomic::AtomicUsize::new(0),
+    entered: (Mutex::new(false), std::sync::Condvar::new()),
+    stall: Mutex::new(None),
+};
+
+#[cfg(test)]
+impl ProbeStall {
+    fn stall_instead(&self) -> Option<String> {
+        let stall = (*self
+            .stall
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner))?;
+        self.started.fetch_add(1, Ordering::SeqCst);
+        *self
+            .entered
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = true;
+        self.entered.1.notify_all();
+        std::thread::sleep(stall);
+        Some("the stalled test encode returned".to_owned())
+    }
+}
+
 /// `E_OUTOFMEMORY` in an answer means the device was busy, so the answer is not cached.
 const BUSY_HRESULT: &str = "0x8007000E";
 
@@ -557,6 +590,9 @@ fn test_encode(shared: &SharedD3D12Context, encoder: Encoder) -> Result<(), Stri
     let mut probed = PROBED
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(reason) = timed_out_on(adapter_key) {
+        return Err(reason);
+    }
     if let Some((_, answer)) = probed.iter().find(|(probed, _)| *probed == key) {
         return accepted(answer.clone(), &shared.gpu().capabilities().adapter_name);
     }
@@ -577,6 +613,11 @@ fn test_encode(shared: &SharedD3D12Context, encoder: Encoder) -> Result<(), Stri
     std::thread::Builder::new()
         .name(format!("alpha2 {} probe", encoder.name))
         .spawn(move || {
+            #[cfg(test)]
+            if let Some(reason) = PROBE_STALL.stall_instead() {
+                let _ = sender.send(Err(reason));
+                return;
+            }
             let _ = sender.send(
                 probe_d3d12va_encode(
                     &worker,

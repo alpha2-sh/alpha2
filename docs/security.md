@@ -123,6 +123,7 @@ Each boundary below fails with a typed error before or while performing work:
 - **Protocol frames**: 128 MiB request header, 64 MiB project, 256 MiB attachments ([Messages](host-protocol.md#messages)).
 - **Project documents**: list count limits (`maxItems` in [`schema/project.v1.schema.json`](../schema/project.v1.schema.json); constants in `schema/project-limits.v1.json`), bounded layout and text values, and a validator bounded by those counts.
 - **Extension sources** (SVG, PDF, Lottie, OpenEXR, LaTeX, animated images, image sequences): cost budgets in [`crates/extensions/README.md`](../crates/extensions/README.md#source-limits), shared by native hosts and the browser module.
+- **Mobile stills** (PNG, JPEG, WebP on iOS and Android): a file over 576 MiB (the frame pixel limit in 16-bit RGBA, plus one eighth) is refused before it is read; the probe reads only headers and at most 64 KiB of Exif, walking at most 65,536 chunks or segments, without reading image data. An image sequence's first frame is read up to the 256 MiB provider limit, as on the desktop host.
 - **Fonts**: validated on registration (at most 256 faces per collection, cycle/expansion checks on glyph outlines, color glyph paint graph budgets) with fixed budgets on outline, painting, and bitmap sinks.
 - **Caption files**: cue and word count limits, and file size capped at the project document limit.
 - **Runtime effects**: definition size, code rules, allowed calls, and a cost model.

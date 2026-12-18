@@ -212,11 +212,12 @@ pub fn hevc_decoder_config(annex_b: &[u8]) -> Option<Vec<u8>> {
 /// (ISO/IEC 14496-15 8.3.3.1) describes; `None` for Annex B extradata or a record too short.
 #[must_use]
 pub fn hevc_nal_length_size(extradata: &[u8]) -> Option<usize> {
-    // FFmpeg tells a record from Annex B by its first three bytes not being a start code.
-    if matches!(extradata, [0, 0, 0 | 1, ..]) || extradata.len() < 23 {
-        return None;
-    }
-    Some(usize::from(extradata[21] & 3) + 1)
+    is_hvcc_record(extradata).then(|| usize::from(extradata[21] & 3) + 1)
+}
+
+/// `FFmpeg` tells an `hvcC` record from Annex B by its first three bytes not being a start code.
+fn is_hvcc_record(data: &[u8]) -> bool {
+    data.len() >= 23 && !matches!(data, [0, 0, 0 | 1, ..])
 }
 
 /// The kind of picture an HEVC access unit holds, by the type of its first VCL NAL unit of the
@@ -310,9 +311,10 @@ pub enum HevcLayers {
 /// The layers the first HEVC VPS in `extradata` declares, or `None` when there is none.
 #[must_use]
 pub fn hevc_layers(extradata: &[u8]) -> Option<HevcLayers> {
-    let units = match extradata {
-        [1, ..] => hvcc_units(extradata),
-        _ => annex_b_units(extradata),
+    let units = if is_hvcc_record(extradata) {
+        hvcc_units(extradata)
+    } else {
+        annex_b_units(extradata)
     };
     let vps = units
         .into_iter()
@@ -404,7 +406,7 @@ fn sequence_parameter_sets(hevc: bool, extradata: &[u8]) -> Vec<&[u8]> {
     };
     let units = match (hevc, extradata) {
         (false, [1, ..]) => avcc_units(extradata),
-        (true, [1, ..]) => hvcc_units(extradata),
+        (true, _) if is_hvcc_record(extradata) => hvcc_units(extradata),
         _ => annex_b_units(extradata),
     };
     units.into_iter().filter(|nal| is_sps(nal)).collect()
@@ -1059,7 +1061,7 @@ mod tests {
     use super::{
         HevcLayers, HevcPictureClass, ParameterSetCodec, Vp9Format, avc_decoder_config,
         crop_window, hevc_decoder_config, hevc_layers, hevc_nal_length_size, hevc_picture_class,
-        leading_crop, length_prefixed_units, sequence_facts, vp9_format,
+        hvcc_units, leading_crop, length_prefixed_units, sequence_facts, vp9_format,
     };
     use alpha2_media::ColorMetadata;
 
@@ -1600,5 +1602,62 @@ mod tests {
             vp9(3, 12, (false, false), 7).vpcc_record(None)[4..10],
             [3, 10, 0xc7, 2, 2, 0]
         );
+    }
+
+    #[test]
+    fn an_hvcc_record_of_version_0_reads_like_version_1() {
+        let corpus = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/corpus");
+        let record_of = |name: &str| {
+            let file = std::fs::read(corpus.join(name)).expect(name);
+            let at = file
+                .windows(4)
+                .position(|window| window == b"hvcC")
+                .expect("decoder configuration");
+            let size = u32::from_be_bytes(file[at - 4..at].try_into().expect("size")) as usize;
+            file[at + 4..at - 4 + size].to_vec()
+        };
+        for name in ["hevc-padded.mp4", "hevc-alpha.mov"] {
+            let first = record_of(name);
+            let mut zero = first.clone();
+            zero[0] = 0;
+            let read = |record: &[u8]| {
+                (
+                    sequence_facts(ParameterSetCodec::Hevc, record).is_some(),
+                    format!("{:?}", crop_window(ParameterSetCodec::Hevc, record)),
+                    format!("{:?}", hevc_layers(record)),
+                )
+            };
+            assert_eq!(read(&zero), read(&first), "{name}");
+        }
+    }
+
+    #[test]
+    fn annex_b_and_short_hevc_extradata_are_not_read_as_records() {
+        let corpus = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/corpus");
+        let file = std::fs::read(corpus.join("hevc-padded.mp4")).expect("corpus");
+        let at = file
+            .windows(4)
+            .position(|window| window == b"hvcC")
+            .expect("decoder configuration");
+        let size = u32::from_be_bytes(file[at - 4..at].try_into().expect("size")) as usize;
+        let record = &file[at + 4..at - 4 + size];
+        let read = |extradata: &[u8]| {
+            (
+                sequence_facts(ParameterSetCodec::Hevc, extradata).is_some(),
+                format!("{:?}", crop_window(ParameterSetCodec::Hevc, extradata)),
+                format!("{:?}", hevc_layers(extradata)),
+            )
+        };
+        for start in [&[0, 0, 1][..], &[0, 0, 0, 1][..]] {
+            let mut annex_b = Vec::new();
+            for nal in hvcc_units(record) {
+                annex_b.extend_from_slice(start);
+                annex_b.extend_from_slice(nal);
+            }
+            assert_eq!(hevc_nal_length_size(&annex_b), None, "{start:?}");
+            assert_eq!(read(&annex_b), read(record), "{start:?}");
+        }
+        let short = [0x40, 0x01, 0x0c, 0x01, 0xff, 0xff];
+        assert_eq!(hevc_nal_length_size(&short), None);
     }
 }
