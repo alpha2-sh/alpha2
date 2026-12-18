@@ -94,7 +94,7 @@ Interfaces ignore unknown keywords, including future `x-alpha2-` additions. Chan
 - `loadPlugin` skips `lazy: true` pinned resources at load time. Before invoking synchronous `alpha2_begin`, the runner's `async begin(context)` evaluates `when` against effective `params`, fetches and SHA-256-verifies any uncached matching resources (reporting `onProgress`), and caches them on the loaded plugin. Call `await plugin.prefetch(params, options)` ahead of time to pre-populate lazy resources before handing a plugin to a worker via `transferablePlugin`.
 - `supplied` accepts a `File` for `file` slots, and a `FileSystemDirectoryHandle` or `<input webkitdirectory>` `File` list (keyed by `webkitRelativePath`) for `directory` slots.
 - Slots are validated before fetching artifacts with the same `details.reason` codes as native hosts.
-- In a worker, supplied files are read and hashed lazily (`FileReaderSync`); on the main thread, filled slot files are read into memory at run start and hashed on first plugin access. Accessed files are recorded in `made_by.plugin.supplied`.
+- In a worker, supplied files are read and hashed lazily (`FileReaderSync`); on the main thread, filled slot files are read into memory at run start and hashed on first plugin access, except a file past its slot's `max_bytes` or 2 GiB, which is not read and fails the call that asks for it. Accessed files are recorded in `made_by.plugin.supplied`.
 
 ## Mobile apps
 

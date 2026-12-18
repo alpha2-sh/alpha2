@@ -170,7 +170,7 @@ A box child with item fields.
 
 | Field | Type | Required | Limits | Text |
 |---|---|---|---|---|
-| `box` | `Record<string, unknown>` | required |  | Item fields of an engine layout box, as it writes them; lengths may be theme lengths. |
+| `box` | `Record<string, unknown>` | required |  | Item fields of an engine layout box, as it writes them; lengths may be theme lengths. `children`, `text`, `shape`, `image`, `type`, `position` and `inset` are refused. |
 | `node` | [`Node`](spec.md#node) | required |  | The node. |
 
 ## BoxBorder

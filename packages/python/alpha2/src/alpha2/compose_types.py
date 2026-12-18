@@ -2783,7 +2783,9 @@ class PlacedChild(TypedDict):
     """A box child with item fields."""
 
     box: dict[str, Never]
-    """Item fields of an engine layout box, as it writes them; lengths may be theme lengths."""
+    """Item fields of an engine layout box, as it writes them; lengths may be theme lengths.
+    `children`, `text`, `shape`, `image`, `type`, `position` and `inset` are refused.
+    """
     node: Node
     """The node."""
 

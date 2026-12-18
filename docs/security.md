@@ -122,12 +122,13 @@ Each boundary below fails with a typed error before or while performing work:
 
 - **Protocol frames**: 128 MiB request header, 64 MiB project, 256 MiB attachments ([Messages](host-protocol.md#messages)).
 - **Project documents**: list count limits (`maxItems` in [`schema/project.v1.schema.json`](../schema/project.v1.schema.json); constants in `schema/project-limits.v1.json`), bounded layout and text values, and a validator bounded by those counts.
-- **Extension sources** (SVG, PDF, Lottie, OpenEXR, LaTeX, animated images, image sequences): cost budgets in [`crates/extensions/README.md`](../crates/extensions/README.md#source-limits), shared by native hosts and the browser module.
+- **Extension sources** (SVG, PDF, Lottie, OpenEXR, LaTeX, animated images, image sequences): cost budgets in [`crates/extensions/README.md`](../crates/extensions/README.md#source-limits), shared by native hosts and the browser module. A file a native host reads for a source is at most 256 MiB and a regular file, checked before it is read or opened.
 - **Mobile stills** (PNG, JPEG, WebP on iOS and Android): a file over 576 MiB (the frame pixel limit in 16-bit RGBA, plus one eighth) is refused before it is read; the probe reads only headers and at most 64 KiB of Exif, walking at most 65,536 chunks or segments, without reading image data. An image sequence's first frame is read up to the 256 MiB provider limit, as on the desktop host.
-- **Fonts**: validated on registration (at most 256 faces per collection, cycle/expansion checks on glyph outlines, color glyph paint graph budgets) with fixed budgets on outline, painting, and bitmap sinks.
+- **Fonts**: validated on registration (at most 256 faces per collection, cycle/expansion checks on glyph outlines, color glyph paint graph budgets, color glyph lists sorted by glyph) with fixed budgets on outline, painting, and bitmap sinks.
+- **Diagnose**: recoveries, diagnostics and fixes are capped and their cost is linear in the document ([Diagnostics: Limits](diagnostics.md#limits)).
 - **Caption files**: cue and word count limits, and file size capped at the project document limit.
 - **Runtime effects**: definition size, code rules, allowed calls, and a cost model.
-- **wasm plugins**: one memory up to `--plugin-memory-limit` (1 GiB default, 2 GiB max), 1,048,576 table elements, `--plugin-call-timeout` per call, output data limits, and pinned size/hash checks on plugin files.
+- **wasm plugins**: one feature set for native and browser loaders ([Plugin ABI: Trust](plugin-abi.md#trust)), one memory up to `--plugin-memory-limit` (1 GiB default, 2 GiB max), 1,048,576 table elements, `--plugin-call-timeout` per call, output data limits, and pinned size/hash checks on plugin files.
 - **Native plugins in a worker**: `--plugin-call-timeout` per call (enforced by killing the worker and its child processes) and output data limits.
 - **Render cache**: disk quota (4 GiB by default).
 

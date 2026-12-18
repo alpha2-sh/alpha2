@@ -4207,6 +4207,7 @@ export type PaintChoice =
 export interface PlacedChild {
   /**
    * Item fields of an engine layout box, as it writes them; lengths may be theme lengths.
+   * `children`, `text`, `shape`, `image`, `type`, `position` and `inset` are refused.
    */
   readonly box: Readonly<Record<string, unknown>>;
   /**

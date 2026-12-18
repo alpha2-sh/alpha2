@@ -1120,6 +1120,7 @@ pub enum BoxChild {
 #[serde(deny_unknown_fields)]
 pub struct PlacedChild {
     /// Item fields of an engine layout box, as it writes them; lengths may be theme lengths.
+    /// `children`, `text`, `shape`, `image`, `type`, `position` and `inset` are refused.
     #[serde(rename = "box")]
     pub item: BTreeMap<String, serde_json::Value>,
     /// The node.
