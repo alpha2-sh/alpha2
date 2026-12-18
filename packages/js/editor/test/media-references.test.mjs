@@ -416,9 +416,7 @@ test(
 
 test(
   "cancelling an import of a URL whose range reads stall rejects at once",
-  {
-    skip: skip || "range reads after the first probe take no abort signal",
-  },
+  { skip },
   async () => {
     const engine = await import(
       pathToFileURL(join(wasmDirectory, "alpha2_wasm.js")).href
@@ -471,6 +469,95 @@ test(
       assert.equal(outcome, reason);
     } finally {
       globalThis.fetch = realFetch;
+      await bridge.dispose();
+      editor.dispose();
+    }
+  },
+);
+
+test("a range file bound to a signal stops its reads on abort, and its slices keep the signal", async () => {
+  const server = await serve({ "/a.mp4": video });
+  try {
+    const opened = await openMediaReference({
+      url: server.url("/a.mp4"),
+      name: "a.mp4",
+    });
+    const controller = new AbortController();
+    const bound = opened.withSignal(controller.signal);
+    assert.deepEqual(await bound.read(0, 10), video.subarray(0, 10));
+    const reason = new Error("stopped");
+    controller.abort(reason);
+    await assert.rejects(bound.read(0, 10), (error) => error === reason);
+    await assert.rejects(bound.slice(5).bytes(), (error) => error === reason);
+    assert.deepEqual(
+      await bound.withSignal(undefined).read(0, 10),
+      video.subarray(0, 10),
+    );
+    assert.deepEqual(
+      await reviveRangeFile(structuredClone(bound)).read(0, 10),
+      video.subarray(0, 10),
+    );
+  } finally {
+    await server.close();
+  }
+});
+
+test(
+  "a URL import keeps reading its file after the import's signal aborts",
+  { skip },
+  async () => {
+    const server = await serve({ "/a.mp4": video });
+    const { editor, bridge } = await session();
+    try {
+      const controller = new AbortController();
+      const {
+        assetIds: [id],
+      } = await bridge.importFiles(
+        [{ url: server.url("/a.mp4"), name: "a.mp4" }],
+        { signal: controller.signal },
+      );
+      controller.abort(new Error("too late"));
+      const held = bridge.getAsset(id).file;
+      assert.ok(held instanceof RangeFile);
+      assert.deepEqual(await held.read(0, 10), video.subarray(0, 10));
+    } finally {
+      await bridge.dispose();
+      editor.dispose();
+      await server.close();
+    }
+  },
+);
+
+test(
+  "cancelling a local file import during staging rejects with the reason",
+  { skip },
+  async () => {
+    const editor = createEditor();
+    let entered;
+    const staging = new Promise((resolve) => (entered = resolve));
+    const bridge = createBrowserBridge({
+      editor,
+      audio: false,
+      mediaAdapter: {
+        async stage() {
+          entered();
+          return new Promise(() => {});
+        },
+      },
+    });
+    try {
+      const controller = new AbortController();
+      const importing = bridge.importFiles(
+        [new File([video], "clip.mp4", { type: "video/mp4" })],
+        { signal: controller.signal },
+      );
+      importing.catch(() => {});
+      await staging;
+      const reason = new Error("import cancelled");
+      controller.abort(reason);
+      await assert.rejects(importing, (error) => error === reason);
+      assert.equal(Object.keys(editor.document.assets).length, 0);
+    } finally {
       await bridge.dispose();
       editor.dispose();
     }

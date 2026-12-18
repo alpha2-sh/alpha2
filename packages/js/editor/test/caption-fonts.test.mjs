@@ -111,9 +111,7 @@ test(
 
 test(
   "a font import cancelled while it is fingerprinted leaves no face registered",
-  {
-    skip: skip || "a cancelled font stage keeps its FontFace in document.fonts",
-  },
+  { skip },
   async () => {
     const wasm = await import(
       pathToFileURL(join(wasmDirectory, "alpha2_wasm.js")).href
@@ -171,5 +169,93 @@ test(
         if (value === undefined) delete globalThis[key];
         else globalThis[key] = value;
     }
+  },
+);
+
+async function withFontStubs(hashWorker, run) {
+  const wasm = await import(
+    pathToFileURL(join(wasmDirectory, "alpha2_wasm.js")).href
+  );
+  wasm.initSync({
+    module: readFileSync(join(wasmDirectory, "alpha2_wasm_bg.wasm")),
+  });
+  const registered = new Set();
+  const saved = {
+    FontFace: globalThis.FontFace,
+    document: globalThis.document,
+  };
+  globalThis.FontFace = class {
+    constructor(family) {
+      this.family = family;
+    }
+    async load() {
+      return this;
+    }
+  };
+  globalThis.document = {
+    fonts: {
+      add: (face) => registered.add(face),
+      delete: (face) => registered.delete(face),
+    },
+  };
+  try {
+    const adapter = createMediaAdapter({ hashWorkerFactory: hashWorker });
+    const fixture = new File(
+      [readFileSync(join(root, "tests", "fonts", "Alpha2Fixture.ttf"))],
+      "Alpha2Fixture.ttf",
+    );
+    await run(adapter, fixture, registered);
+  } finally {
+    for (const [key, value] of Object.entries(saved))
+      if (value === undefined) delete globalThis[key];
+      else globalThis[key] = value;
+  }
+}
+
+const answeringWorker = (data) => () => {
+  const worker = {
+    onmessage: null,
+    onerror: null,
+    postMessage() {
+      queueMicrotask(() => worker.onmessage?.({ data }));
+    },
+    terminate() {},
+  };
+  return worker;
+};
+
+test(
+  "a font import registers one face, and disposing it removes the face",
+  { skip },
+  async () => {
+    await withFontStubs(
+      answeringWorker({ type: "hashed", sha256: "ab".repeat(32) }),
+      async (adapter, fixture, registered) => {
+        const staged = await adapter.stage(
+          fixture,
+          new AbortController().signal,
+        );
+        assert.equal(registered.size, 1);
+        staged.dispose();
+        assert.equal(registered.size, 0);
+      },
+    );
+  },
+);
+
+test(
+  "a font import whose fingerprint fails leaves no face registered",
+  { skip },
+  async () => {
+    await withFontStubs(
+      answeringWorker({ type: "failed", message: "the file went away" }),
+      async (adapter, fixture, registered) => {
+        await assert.rejects(
+          adapter.stage(fixture, new AbortController().signal),
+          /the file went away/,
+        );
+        assert.equal(registered.size, 0);
+      },
+    );
   },
 );

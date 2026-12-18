@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { ExportFailureError } from "alpha2/export-failure";
 import { createEditor, EditorError } from "../dist/index.js";
-import { ExportJob } from "../dist/browser/jobs.js";
+import { ExportJob, releaseArtifact } from "../dist/browser/jobs.js";
 import { createNativeClient } from "../dist/native-client/index.js";
 
 const failure = (code, extra = {}) =>
@@ -502,31 +502,55 @@ test("a cancel that arrives after the attempt finished releases what it made and
   assert.equal(exporting.progress.phase, "cancelled");
 });
 
-test(
-  "a cancel that arrives after the attempt finished also releases its stem files",
-  { skip: "a cancelled finished export releases its main file only" },
-  async () => {
-    const released = [];
-    let finish;
-    const exporting = job({
-      run: () => new Promise((resolve) => (finish = resolve)),
-    });
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    const cancelling = exporting.cancel();
-    const file = (name) => ({
-      kind: "file",
-      name,
-      file: new File([], name),
-      release: async () => {
-        released.push(name);
-      },
-    });
-    finish({ ...file("out.mp4"), stems: [file("stem-0.wav")] });
-    await cancelling;
-    await assert.rejects(
-      exporting.result,
-      (error) => error.code === "cancelled",
-    );
-    assert.deepEqual(released.sort(), ["out.mp4", "stem-0.wav"]);
-  },
-);
+test("a cancel that arrives after the attempt finished also releases its stem files", async () => {
+  const released = [];
+  let finish;
+  const exporting = job({
+    run: () => new Promise((resolve) => (finish = resolve)),
+  });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  const cancelling = exporting.cancel();
+  const file = (name) => ({
+    kind: "file",
+    name,
+    file: new File([], name),
+    release: async () => {
+      released.push(name);
+    },
+  });
+  finish({ ...file("out.mp4"), stems: [file("stem-0.wav")] });
+  await cancelling;
+  await assert.rejects(exporting.result, (error) => error.code === "cancelled");
+  assert.deepEqual(released.sort(), ["out.mp4", "stem-0.wav"]);
+});
+
+test("releasing an export releases every stem and the main file even when one release fails", async () => {
+  const released = [];
+  const file = (name, failure) => ({
+    kind: "file",
+    name,
+    file: new File([], name),
+    release: async () => {
+      released.push(name);
+      if (failure) throw failure;
+    },
+  });
+  const first = new Error("stem-0.wav is locked");
+  await assert.rejects(
+    releaseArtifact({
+      ...file("out.mp4"),
+      stems: [
+        file("stem-0.wav", first),
+        file("stem-1.wav", new Error("second")),
+        file("stem-2.wav"),
+      ],
+    }),
+    (error) => error === first,
+  );
+  assert.deepEqual(released, [
+    "out.mp4",
+    "stem-0.wav",
+    "stem-1.wav",
+    "stem-2.wav",
+  ]);
+});

@@ -3,6 +3,9 @@ import { CustomSource, BlobSource } from "mediabunny";
 const RANGE_FILE = "alpha2.range-file";
 
 export class RangeFile {
+  /** @type {AbortSignal | undefined} */
+  #signal;
+
   /**
    * @param {{ url: string, name: string, size: number, type?: string, lastModified?: number, path?: string, offset?: number }} fields
    */
@@ -15,6 +18,13 @@ export class RangeFile {
     this.lastModified = lastModified ?? Date.now();
     if (path !== undefined) this.path = path;
     this.offset = offset;
+  }
+
+  /** @param {AbortSignal | undefined} signal */
+  withSignal(signal) {
+    const file = new RangeFile(this);
+    file.#signal = signal;
+    return file;
   }
 
   async read(start, end) {
@@ -40,7 +50,7 @@ export class RangeFile {
       size: to - from,
       type,
       offset: this.offset + from,
-    });
+    }).withSignal(this.#signal);
   }
 
   async arrayBuffer() {
@@ -80,6 +90,7 @@ export class RangeFile {
     const last = this.offset + to - 1;
     const response = await fetch(this.url, {
       headers: { range: `bytes=${first}-${last}` },
+      signal: this.#signal,
     });
     const range = /^bytes (\d+)-(\d+)\//.exec(
       response.headers.get("content-range") ?? "",
@@ -108,6 +119,10 @@ export function reviveRangeFile(value) {
   return isRangeFile(value) && !(value instanceof RangeFile)
     ? new RangeFile(value)
     : value;
+}
+
+export function withoutSignal(file) {
+  return file instanceof RangeFile ? file.withSignal(undefined) : file;
 }
 
 export function reviveAssetFiles(asset) {
