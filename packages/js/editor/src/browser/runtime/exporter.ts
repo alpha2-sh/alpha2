@@ -55,7 +55,13 @@ import {
   finishStems,
   openStems,
 } from "./audio-files.js";
-import { exportAudioWriter } from "./export-audio.js";
+import type { ExportLoudness, LoudnessBinding } from "alpha2/loudness";
+import {
+  exportAudioWriter,
+  exportLoudnessTarget,
+  finishExportLoudness,
+  startExportLoudness,
+} from "./export-audio.js";
 import { storageSupport } from "./output.js";
 import { estimatedStagingBytes, minimumExportWorkingSet } from "./staging.js";
 import { DEFAULT_IN_FLIGHT_BYTES } from "./budget.js";
@@ -239,6 +245,12 @@ export interface ExportTimelineParams {
     | "renderAudio"
     | "audioChannels"
     | "audioMissingSources"
+    | "setLoudnessMetering"
+    | "loudnessReport"
+    | "resetAudio"
+    | "setNormalizationGainDb"
+    | "setOutputLoudnessMetering"
+    | "outputLoudnessReport"
   > & {
     releaseIdleMemory?(): number;
     diagnostics?(): string;
@@ -263,6 +275,8 @@ export interface ExportTimelineParams {
   ) => OpenedStem["sink"];
   readonly videoEncoder?: "default" | "software";
   readonly onSoftwareEncoder?: (available: boolean) => void;
+  /** The `alpha2/wasm` items a loudness target plans with; the loaded module by default. */
+  readonly loudnessBinding?: LoudnessBinding;
 }
 
 interface ExportMemoryMetrics {
@@ -435,6 +449,7 @@ export async function exportTimeline({
   createStemSink,
   videoEncoder = "default",
   onSoftwareEncoder,
+  loudnessBinding = engineBinding,
 }: ExportTimelineParams) {
   const started = performance.now();
   const diagnosticsBefore = rendererDiagnostics(engine);
@@ -449,6 +464,7 @@ export async function exportTimeline({
   const end = Math.max(start + 1 / fps, range.end);
   let frameCount = Math.max(1, Math.round((end - start) * fps));
   const audio = project ? audibleSources(project, library) : [];
+  const loudnessTarget = exportLoudnessTarget(options, audio.length);
   const wantsAudio =
     options.includeAudio !== false && audio.length > 0 && engine != null;
   // Container defaults fill what the options omit; the audio codec depends on what this browser
@@ -530,6 +546,7 @@ export async function exportTimeline({
   // Audio is written a window ahead of video so the file comes out interleaved.
   let writeAudioThrough: (seconds: number) => Promise<void> = async () => {};
   let stems: OpenedStem[] = [];
+  let loudness: ExportLoudness | undefined;
 
   // Staged readbacks and queued encoder frames share one byte budget that must fit one of each.
   const budget = options.memory?.inFlightBytes ?? DEFAULT_IN_FLIGHT_BYTES;
@@ -605,6 +622,16 @@ export async function exportTimeline({
         metrics,
         enter,
         onBlock: undefined,
+      });
+    if (wantsAudio && loudnessTarget !== undefined)
+      loudness = await startExportLoudness({
+        binding: loudnessBinding,
+        engine,
+        audioSupplier,
+        target: loudnessTarget,
+        signal,
+        metrics,
+        enter,
       });
     const pendingReadbacks: {
       readback: Promise<ExportReadbackStep>;
@@ -823,6 +850,8 @@ export async function exportTimeline({
     }
 
     await writeAudioThrough(Infinity);
+    const loudnessResult =
+      loudness === undefined ? null : finishExportLoudness(engine, loudness);
 
     enter("mux", undefined);
     onProgress?.({ phase: "finalizing", ratio: FRAMES_SHARE });
@@ -862,6 +891,7 @@ export async function exportTimeline({
       renderMs,
       frames: produced,
       audio: wantsAudio,
+      loudness: loudnessResult,
       stems: stemArtifacts.map(({ node, tap, container, audioCodec }) => ({
         node,
         tap,

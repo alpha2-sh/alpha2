@@ -72,6 +72,23 @@ function step(index, layout) {
   };
 }
 
+const loudnessReport = (integratedLufs) => ({
+  integratedLufs,
+  loudnessRangeLu: 1,
+  truePeakDbtp: -9,
+  samplePeakDbfs: -9.5,
+  momentaryMaxLufs: integratedLufs,
+  shortTermMaxLufs: integratedLufs,
+  frames: 1,
+  limiterThreshold: null,
+});
+
+const voice = {
+  project: { sources: [{ id: "voice", kind: "audio" }] },
+  library: { get: () => ({ hasAudio: true }) },
+  audioSupplier: { supply: async () => {} },
+};
+
 function scripted({
   frames = 12,
   frameBytes = estimatedStagingBytes(WIDTH, HEIGHT),
@@ -81,6 +98,7 @@ function scripted({
   onWrite = () => {},
   holdWrites = false,
   diagnostics,
+  audioFrames = 0,
 } = {}) {
   const log = {
     order: [],
@@ -97,11 +115,32 @@ function scripted({
     exportProgress: () =>
       JSON.stringify({
         total: frames,
-        audioWindow: { startSample: "0", frames: 0 },
+        audioWindow: { startSample: "0", frames: audioFrames },
       }),
     endExport() {
       log.order.push("endExport");
     },
+    audioMaxBlock: 4_096,
+    renderAudio(_start, blockFrames) {
+      log.order.push("renderAudio");
+      return new Float32Array(blockFrames * 2);
+    },
+    audioChannels: () => 2,
+    audioMissingSources: () => "[]",
+    setLoudnessMetering(enabled) {
+      log.order.push(`setLoudnessMetering ${enabled}`);
+    },
+    loudnessReport: () => JSON.stringify(loudnessReport(-30)),
+    resetAudio() {
+      log.order.push("resetAudio");
+    },
+    setNormalizationGainDb(gainDb) {
+      log.order.push(`setNormalizationGainDb ${gainDb}`);
+    },
+    setOutputLoudnessMetering(enabled) {
+      log.order.push(`setOutputLoudnessMetering ${enabled}`);
+    },
+    outputLoudnessReport: () => JSON.stringify(loudnessReport(-16)),
     releaseIdleMemory() {
       log.released += 1;
       return 1_000;
@@ -111,6 +150,7 @@ function scripted({
       : {}),
   };
   const renderFrame = () => {
+    log.firstFrameAt ??= log.order.length;
     if (next >= frames) return { kind: "complete" };
     const index = next;
     const made = {
@@ -160,7 +200,13 @@ function scripted({
       log.order.push("output.abort");
     },
   });
-  const run = ({ inFlightBytes, signal, options = {}, exporter = {} } = {}) =>
+  const run = ({
+    inFlightBytes,
+    signal,
+    options = {},
+    exporter = {},
+    audio = {},
+  } = {}) =>
     exportTimeline({
       ...exporter,
       supplyFrame: async (seconds, missing) => {
@@ -172,6 +218,7 @@ function scripted({
       doc: { settings },
       library: null,
       audioSupplier: null,
+      ...audio,
       range: { start: 0, end: frames / 30 },
       options: {
         includeAudio: false,
@@ -703,6 +750,114 @@ test(
         log.sinkOptions.videoHardwareAcceleration,
         videoEncoder === "software" ? "prefer-software" : undefined,
       );
+    }
+  },
+);
+
+test(
+  "an export refuses a loudness target it cannot meet before it opens an output",
+  { skip },
+  async () => {
+    for (const [options, audio, message] of [
+      [
+        { loudness: { targetLufs: -14, truePeakCeilingDbtp: 0.5 } },
+        voice,
+        /^loudness\.truePeakCeilingDbtp must be within -20\.\.=0/,
+      ],
+      [
+        { loudness: "loud" },
+        voice,
+        /^loudness must be an object \{ targetLufs, truePeakCeilingDbtp\? \}/,
+      ],
+      [
+        { loudness: { targetLufs: -14 }, includeAudio: false },
+        voice,
+        /^loudness normalizes the export's audio and needs includeAudio: true$/,
+      ],
+      [
+        { loudness: { targetLufs: -14 }, includeAudio: true },
+        {},
+        /^loudness normalization needs the export's audio, and no source the project uses is audible$/,
+      ],
+    ]) {
+      const { log, run } = scripted();
+      await assert.rejects(
+        run({ options, audio }),
+        (error) =>
+          error.failure?.code === "INVALID_INPUT" &&
+          error.failure.phase === "prepare" &&
+          !isRetryableFailure(error.failure) &&
+          message.test(error.message),
+      );
+      assert.equal(log.outputRequest, undefined);
+      assert.deepEqual(log.order, []);
+    }
+  },
+);
+
+test(
+  "an export with a loudness target meters its audio before it renders the first frame",
+  { skip },
+  async () => {
+    const encoder = globalThis.AudioEncoder;
+    globalThis.AudioEncoder = class {
+      static async isConfigSupported(config) {
+        return { supported: true, config };
+      }
+    };
+    try {
+      for (const loudness of [undefined, { targetLufs: -16 }]) {
+        const { log, run } = scripted({ frames: 3, audioFrames: 6_000 });
+        const { result } = await quiet(() =>
+          run({
+            options: {
+              includeAudio: true,
+              ...(loudness === undefined ? {} : { loudness }),
+            },
+            audio: voice,
+            exporter: {
+              loudnessBinding: {
+                LoudnessMeter: class {},
+                planLoudnessNormalization: () =>
+                  JSON.stringify({
+                    gainDb: 14,
+                    expectedLufs: -16,
+                    limitedBy: "target",
+                  }),
+              },
+            },
+          }),
+        );
+        const loudnessCalls = log.order.filter((entry) =>
+          /Loudness|resetAudio|Gain/.test(entry),
+        );
+        if (loudness === undefined) {
+          assert.deepEqual(loudnessCalls, []);
+          assert.equal(result.loudness, null);
+          continue;
+        }
+        assert.deepEqual(log.order.slice(0, 8), [
+          "beginExport",
+          "setLoudnessMetering true",
+          "renderAudio",
+          "renderAudio",
+          "setLoudnessMetering false",
+          "resetAudio",
+          "setNormalizationGainDb 14",
+          "setOutputLoudnessMetering true",
+        ]);
+        assert.equal(log.firstFrameAt, 8);
+        assert.ok(
+          log.order.indexOf("setOutputLoudnessMetering false") <
+            log.order.indexOf("sink.finish"),
+        );
+        assert.equal(result.loudness.applied.gainDb, 14);
+        assert.equal(result.loudness.measured.integratedLufs, -30);
+        assert.equal(result.loudness.output.integratedLufs, -16);
+      }
+    } finally {
+      if (encoder === undefined) delete globalThis.AudioEncoder;
+      else globalThis.AudioEncoder = encoder;
     }
   },
 );

@@ -153,6 +153,7 @@ export const IMPORTS = {
   "alpha2/export-retry": "/packages/js/alpha2/dist/export-retry.js",
   "alpha2/gpu-recovery": "/packages/js/alpha2/dist/gpu-recovery.js",
   "alpha2/layout": "/packages/js/alpha2/dist/layout.js",
+  "alpha2/loudness": "/packages/js/alpha2/dist/loudness.js",
   "alpha2/rate-control": "/packages/js/alpha2/dist/rate-control.js",
   "alpha2/renderer-choice": "/packages/js/alpha2/dist/renderer-choice.js",
   "alpha2/video-frames": "/packages/js/alpha2/dist/video-frames.js",

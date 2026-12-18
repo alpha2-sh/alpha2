@@ -353,6 +353,22 @@ impl ProjectAudio {
         )
     }
 
+    pub(crate) fn set_output_loudness_metering(&mut self, enabled: bool) -> Result<(), JsValue> {
+        self.renderer_mut()?
+            .set_output_loudness_metering(enabled)
+            .map_err(|error| typed_error(&error))
+    }
+
+    pub(crate) fn output_loudness_report(&self) -> String {
+        self.audio
+            .as_ref()
+            .and_then(AudioRenderer::output_loudness_report)
+            .map_or_else(
+                || "null".to_owned(),
+                |report| alpha2_engine::loudness::report_json(&report),
+            )
+    }
+
     pub(crate) fn set_normalization_gain_db(&mut self, gain_db: f64) -> Result<(), JsValue> {
         self.renderer_mut()?
             .set_normalization_gain_db(gain_db)
