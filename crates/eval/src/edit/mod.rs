@@ -327,10 +327,15 @@ fn remove_ranges(
                 clips.push(clip.clone());
                 continue;
             }
-            let mut own = removal.clone();
+            let mut own = if shifts || cut_clips.contains(&clip.id) {
+                removal.clone()
+            } else {
+                Vec::new()
+            };
             own.extend(crossed.get(&clip.id).into_iter().flatten().copied());
-            let keep = kept_windows(clip.timeline_range, &union(own));
-            refuse_unsafe_cut(clip, &original_tracks[position], &keep, &removal)?;
+            let own = union(own);
+            let keep = kept_windows(clip.timeline_range, &own);
+            refuse_unsafe_cut(clip, &original_tracks[position], &keep, &own)?;
             let parts = split::parts(clip, &keep, &mut ids, &mut report.created);
             let mut placed = Vec::with_capacity(parts.len());
             for part in parts {
@@ -352,8 +357,14 @@ fn remove_ranges(
         }
         track.clips = clips;
     }
-    let transition_spans =
-        retarget_transitions(&mut edited, project, &removal, &shifted_tracks, &renamed);
+    let transition_spans = retarget_transitions(
+        &mut edited,
+        project,
+        &removal,
+        &shifted_tracks,
+        &cut_clips,
+        &renamed,
+    );
     // Bus keys of every shifted track, and the master's when every track shifts.
     let end = project.extent().map_or(0, |extent| extent.end().ticks());
     let mut too_many = None;
@@ -392,12 +403,13 @@ fn remove_ranges(
 }
 
 /// Refuses a removal that cuts `clip` (into the windows `keep`) inside one of its fades, or that
-/// leaves a loop piece boundary inside one of its transitions no removed range crosses.
+/// leaves a loop piece boundary inside one of its transitions none of the ranges `cut` from the
+/// clip crosses.
 fn refuse_unsafe_cut(
     clip: &Clip,
     track: &Track,
     keep: &[(i64, i64)],
-    removal: &[(i64, i64)],
+    cut: &[(i64, i64)],
 ) -> Result<(), EditError> {
     let (start, end) = (
         clip.timeline_range.start().ticks(),
@@ -418,8 +430,7 @@ fn refuse_unsafe_cut(
     }
     let kept = |transition: &alpha2_model::ClipTransition| {
         let range = transition.timeline_range;
-        !removal
-            .iter()
+        !cut.iter()
             .any(|(from, to)| *from < range.end().ticks() && range.start().ticks() < *to)
     };
     match plan::loop_boundary_in_transition(clip, track, keep, kept) {
@@ -713,6 +724,7 @@ fn retarget_transitions(
     original: &Project,
     removal: &[(i64, i64)],
     shifted: &HashSet<usize>,
+    cut: &HashSet<&ClipId>,
     renamed: &Parts,
 ) -> Vec<Vec<TimeRange>> {
     let mut spans = Vec::with_capacity(edited.timeline.tracks.len());
@@ -727,8 +739,8 @@ fn retarget_transitions(
                 .any(|(from, to)| *from < range.end().ticks() && range.start().ticks() < *to);
             if crosses
                 && (shifted.contains(&position)
-                    || renamed.contains_key(&transition.from_clip)
-                    || renamed.contains_key(&transition.to_clip))
+                    || cut.contains(&transition.from_clip)
+                    || cut.contains(&transition.to_clip))
             {
                 continue;
             }
@@ -1096,8 +1108,14 @@ fn split_at(
         }
         track.clips = clips;
     }
-    let transition_spans =
-        retarget_transitions(&mut edited, project, &[], &HashSet::new(), &renamed);
+    let transition_spans = retarget_transitions(
+        &mut edited,
+        project,
+        &[],
+        &HashSet::new(),
+        &HashSet::new(),
+        &renamed,
+    );
     retarget_clip_references(&mut edited, project, &renamed, &transition_spans)?;
     Ok((edited, report))
 }
