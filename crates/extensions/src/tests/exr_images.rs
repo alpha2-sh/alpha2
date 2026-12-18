@@ -1133,7 +1133,6 @@ fn exr_rows_in_any_window_and_layout_decode_to_what_each_pixel_alone_becomes() {
 
 #[cfg(feature = "exr")]
 #[test]
-#[ignore = "a part's unshown channels are decompressed with no bound on their total"]
 fn an_exr_part_of_many_unshown_channels_is_refused_or_read_about_as_fast_as_its_colors() {
     use super::hostile::{ExrChunks, ExrPart, exr_file};
     let timed = |extra| {
@@ -1150,13 +1149,13 @@ fn an_exr_part_of_many_unshown_channels_is_refused_or_read_about_as_fast_as_its_
     };
     let ((probed, opened), colors) = timed(0);
     assert_eq!((probed.as_str(), opened.as_str()), ("ok", "ok"));
-    let ((probed, opened), wide) = timed(100);
+    let ((probed, opened), wide) = timed(300);
     if probed.starts_with("too large") && opened.starts_with("too large") {
         return;
     }
     assert!(
         wide < colors * 4,
-        "100 float channels read in {wide:?} against {colors:?} for the colors alone \
+        "300 float channels read in {wide:?} against {colors:?} for the colors alone \
          ({probed}, {opened})"
     );
 }
