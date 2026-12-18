@@ -82,6 +82,27 @@ fn an_outline_past_the_segment_budget_stops_recording() {
     assert_eq!(sink.outline.segments.len(), MAX_GLYPH_SEGMENTS);
 }
 
+#[cfg(target_os = "linux")]
+pub(crate) fn run_alone(test: &str) {
+    let child = std::process::Command::new(std::env::current_exe().expect("test binary"))
+        .args([
+            "--exact",
+            test,
+            "--ignored",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .output()
+        .expect("child");
+    let stdout = String::from_utf8_lossy(&child.stdout);
+    assert!(
+        child.status.success() && stdout.contains("1 passed"),
+        "{}\n{stdout}\n{}",
+        child.status,
+        String::from_utf8_lossy(&child.stderr)
+    );
+}
+
 #[test]
 fn every_fixture_font_passes_the_registration_checks() {
     for name in [

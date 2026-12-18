@@ -1096,8 +1096,14 @@ fn a_span_synthesizes_bold_on_its_own() {
 
 #[cfg(target_os = "linux")]
 #[test]
-#[ignore = "a decoration across tracked clusters is drawn before the frame size is checked"]
 fn a_decoration_across_tracked_clusters_is_refused_before_its_tile_is_allocated() {
+    crate::tests::run_alone("runs_tests::decoration_across_tracked_clusters_peak_memory");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "run alone in a child process by a_decoration_across_tracked_clusters_is_refused_before_its_tile_is_allocated"]
+fn decoration_across_tracked_clusters_peak_memory() {
     let peak_kib = || {
         std::fs::read_to_string("/proc/self/status")
             .expect("status")
@@ -1151,4 +1157,63 @@ fn a_decoration_across_tracked_clusters_is_refused_before_its_tile_is_allocated(
             result.descriptor.texture.height
         ))
     );
+}
+
+#[test]
+fn an_underline_across_tracked_clusters_draws_inside_the_frame_and_into_the_margin() {
+    let mut rasterizer = styles();
+    let base = styled_base("HHHHH", 37.0);
+    let underlined = with(
+        &base,
+        vec![TextSpan {
+            underline: true,
+            ..span(&base, 0..5)
+        }],
+    );
+    let (faces, shaping) = rasterizer.prepare(&underlined).expect("prepares");
+    let layout = TextRasterizer::lay_out(&faces, &shaping, &underlined).expect("lays out");
+    let clusters = rasterizer
+        .layout(&underlined)
+        .expect("lays out")
+        .clusters
+        .len();
+    let mut drawn = |offset: f32| {
+        let states = vec![
+            ClusterState {
+                tracking: 6.0,
+                offset: [offset, 0.0],
+                ..ClusterState::IDENTITY
+            };
+            clusters
+        ];
+        let request = TextRasterRequest {
+            content_version: underlined.content_version + 1 + offset.abs() as u64,
+            ..underlined.clone()
+        };
+        rasterizer
+            .rasterize_animated(&request, &states)
+            .expect("draws")
+    };
+    let inside = drawn(0.0);
+    let into_margin = drawn(-60.0);
+    assert!(
+        into_margin.descriptor.layout_x > inside.descriptor.layout_x,
+        "{} against {}",
+        into_margin.descriptor.layout_x,
+        inside.descriptor.layout_x
+    );
+    for (result, shift) in [(&inside, 0.0), (&into_margin, -60.0)] {
+        let texture = &result.descriptor;
+        let row = (texture.layout_y + layout.baseline(0) + 37.0 * 0.145) as usize;
+        let width = texture.texture.width as usize;
+        let left = (texture.layout_x + shift) as usize;
+        let span = 37.0 * 0.6 * 5.0 + 6.0 * 4.0;
+        for x in left + 2..left + span as usize - 2 {
+            assert_eq!(
+                result.pixels.rgba8[(row * width + x) * 4 + 3],
+                255,
+                "offset {shift}, column {x}"
+            );
+        }
+    }
 }
