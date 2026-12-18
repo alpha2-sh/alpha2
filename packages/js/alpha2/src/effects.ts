@@ -590,8 +590,9 @@ export interface CanvasRendererOptions {
 export interface WasmEffectRegistryBinding {
   create(): Promise<WasmEffectRegistry>;
   /**
-   * GPU renderer on `canvas` (WebGPU, else WebGL2). On WebGPU a rejection happens before the canvas
-   * is bound, leaving it free for the CPU renderer.
+   * GPU renderer on `canvas`: WebGPU, else WebGL2, also when a WebGPU device fails to open (a
+   * refusal then names both failures). A refused software adapter rejects before the canvas is
+   * bound, leaving it free for the CPU renderer.
    */
   createForCanvas?(
     canvas: OffscreenCanvas,

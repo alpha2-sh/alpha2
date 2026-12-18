@@ -32,6 +32,7 @@ import { applyEdit as applyEngineEdit } from "alpha2/apply-edit";
 import type { ApplyEditBinding } from "alpha2/apply-edit";
 import { engineTimelineAudio, runExtractor } from "alpha2/extract";
 import type { TimelineAudio } from "alpha2/extract";
+import { raceAbort } from "alpha2/abort";
 import { loadPlugin } from "alpha2/plugins";
 import type { LoadedPlugin, PluginCapabilities } from "alpha2/plugins";
 import type {
@@ -53,7 +54,12 @@ import type { RetryPolicyOptions } from "alpha2/export-retry";
 import { drawnEffectResources, shownSources } from "../core/compositions.js";
 import { ResourceRegistry } from "./resources.js";
 import type { Lease } from "./resources.js";
-import { ExportJob, ExtractionJob, requireExportFrameRate } from "./jobs.js";
+import {
+  ExportJob,
+  ExtractionJob,
+  releaseArtifact,
+  requireExportFrameRate,
+} from "./jobs.js";
 import {
   GpuRecoveryLadder,
   lossReportFromJson,
@@ -78,7 +84,7 @@ import {
 } from "./runtime/sources.js";
 import type { SourceLayerInput } from "./runtime/sources.js";
 import { fingerprintFile } from "./runtime/fingerprint.js";
-import { isRangeFile } from "./runtime/range-file.js";
+import { isRangeFile, withoutSignal } from "./runtime/range-file.js";
 import { openMediaReference } from "./runtime/media-reference.js";
 import { hashInWorker } from "./hash-worker.js";
 import { extractInWorker } from "./extract-worker.js";
@@ -554,24 +560,35 @@ export function createMediaAdapter({
         face = new FontFace(`alpha2-font-${id}`, bytes);
         await face.load();
         signal.throwIfAborted();
-        globalThis.document?.fonts.add(face);
       }
-      const runtime: BridgeRuntime = {
-        id,
-        kind: "font",
-        name: file.name,
-        bytes,
-        faceIndex: 0,
-        family: `alpha2-font-${id}`,
-      };
-      return {
-        runtime,
-        description: { id, kind: "font", name: file.name },
-        fingerprint: await fingerprintOf("font"),
-        dispose() {
-          if (face) globalThis.document?.fonts.delete(face);
-        },
-      };
+      let added = false;
+      try {
+        if (face) {
+          added = true;
+          globalThis.document?.fonts.add(face);
+        }
+        const runtime: BridgeRuntime = {
+          id,
+          kind: "font",
+          name: file.name,
+          bytes,
+          faceIndex: 0,
+          family: `alpha2-font-${id}`,
+        };
+        const fingerprint = await fingerprintOf("font");
+        signal.throwIfAborted();
+        return {
+          runtime,
+          description: { id, kind: "font", name: file.name },
+          fingerprint,
+          dispose() {
+            if (face) globalThis.document?.fonts.delete(face);
+          },
+        };
+      } catch (error) {
+        if (added && face) globalThis.document?.fonts.delete(face);
+        throw error;
+      }
     }
     const library = new AssetLibrary({ hdrWithoutPlanes, wasmUrl });
     try {
@@ -2802,7 +2819,11 @@ export function createBrowserBridge(
         while (next < units.length && !failed.set) {
           const index = next++;
           try {
-            staged[index] = await units[index].stage(controller.signal);
+            staged[index] = await raceAbort(
+              units[index].stage(controller.signal),
+              controller.signal,
+              (late) => late.dispose(),
+            );
           } catch (error) {
             if (!failed.set) {
               failed.set = true;
@@ -2884,6 +2905,19 @@ export function createBrowserBridge(
         ) as ProviderSource | undefined;
         const runtime: BridgeRuntime = {
           ...itemRuntime,
+          ...(itemRuntime.file
+            ? { file: withoutSignal(itemRuntime.file) as MediaFile }
+            : {}),
+          ...(itemRuntime.frameFiles
+            ? {
+                frameFiles: new Map(
+                  [...itemRuntime.frameFiles].map(([locator, file]) => [
+                    locator,
+                    withoutSignal(file) as MediaFile,
+                  ]),
+                ),
+              }
+            : {}),
           id,
           ...(provider ? { provider } : {}),
         };
@@ -3526,13 +3560,17 @@ export function createBrowserBridge(
                     ...estimate,
                   }),
               });
-          progress({ phase: "publishing", fraction: 0.99 });
           let artifact: Record<string, unknown>;
           try {
+            progress({ phase: "publishing", fraction: 0.99 });
             signal.throwIfAborted();
             artifact = await output.finish(written);
           } catch (error) {
             await output.abort(error).catch(() => {});
+            for (const stem of stems)
+              await releaseArtifact(stem as unknown as ExportArtifact).catch(
+                () => {},
+              );
             throw error;
           }
           return {

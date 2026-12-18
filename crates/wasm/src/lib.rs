@@ -26,6 +26,8 @@ mod completion;
 mod cpu_backend;
 #[cfg(target_arch = "wasm32")]
 mod curves;
+#[cfg(any(target_arch = "wasm32", test))]
+mod degraded;
 #[cfg(target_arch = "wasm32")]
 mod diagnose;
 #[cfg(target_arch = "wasm32")]

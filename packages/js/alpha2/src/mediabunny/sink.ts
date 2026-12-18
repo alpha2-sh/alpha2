@@ -76,8 +76,16 @@ export interface MediabunnySinkOptions {
   readonly videoCodecString?: string;
   /** Keep alpha (VP9 in WebM or Matroska). Check {@link canEncodePixels} first. */
   readonly videoAlpha?: boolean;
-  /** 10 encodes `I420P10` frames with {@link tenBitCodecString}. Default 8. */
+  /**
+   * 10 encodes `I420P10` frames with the {@link tenBitCodecString} of `videoSize`, the bitrate and
+   * `frameRate`, unless `videoCodecString` is given. Default 8.
+   */
   readonly videoBitDepth?: 8 | 10;
+  /**
+   * The size of the frames written, in pixels. Required for 10-bit video without
+   * `videoCodecString`, where it picks the codec level the file declares.
+   */
+  readonly videoSize?: { readonly width: number; readonly height: number };
   /** Defaults to what {@link videoEncoderLatencyMode} measures. */
   readonly videoLatencyMode?: VideoEncoderLatencyMode;
   /** Default `"no-preference"`. Check {@link canEncodeInSoftware} before asking for software. */
@@ -201,6 +209,24 @@ class EncoderRateConverter {
 }
 
 // No fast start and no append-only mode, so the muxer seeks back only to patch headers.
+function tenBitSinkCodecString(
+  codec: "avc" | "hevc" | "vp9" | "av1",
+  size: MediabunnySinkOptions["videoSize"],
+  bitrate: number,
+  frameRate: MediabunnySinkOptions["frameRate"],
+): string | undefined {
+  if (size === undefined)
+    throw new RangeError(
+      "videoSize is required for 10-bit video without videoCodecString",
+    );
+  return tenBitCodecString(codec, {
+    width: size.width,
+    height: size.height,
+    bitrate,
+    ...(frameRate === undefined ? {} : { frameRate }),
+  });
+}
+
 function outputFormat(container: ExportContainer): OutputFormat {
   switch (container) {
     case "mp4":
@@ -242,6 +268,7 @@ export class MediabunnySink
   #written = 0;
   #overflow: ExportFailureError | undefined;
   readonly #hasVideo: boolean;
+  readonly #videoCodecString: string | undefined;
   #video?: VideoSampleSource;
   #latencyMode?: VideoEncoderLatencyMode;
   #latencyProbe?: VideoLatencyProbe;
@@ -344,6 +371,18 @@ export class MediabunnySink
     if (this.#hasVideo && options.videoRateControl === undefined)
       throw new RangeError("videoRateControl is required with videoCodec");
     const frameRate = options.frameRate;
+    this.#videoCodecString =
+      options.videoCodecString ??
+      (options.videoCodec !== undefined &&
+      options.videoRateControl !== undefined &&
+      options.videoBitDepth === 10
+        ? tenBitSinkCodecString(
+            options.videoCodec,
+            options.videoSize,
+            options.videoRateControl.bitrate,
+            frameRate,
+          )
+        : undefined);
     this.#frameDuration =
       this.#hasVideo &&
       frameRate !== undefined &&
@@ -400,9 +439,7 @@ export class MediabunnySink
       this.#latencyMode = latencyMode;
       const acceleration = options.videoHardwareAcceleration ?? "no-preference";
       this.#acceleration = acceleration;
-      const codecString =
-        options.videoCodecString ??
-        (options.videoBitDepth === 10 ? tenBitCodecString(codec) : undefined);
+      const codecString = this.#videoCodecString;
       this.#video = new VideoSampleSource({
         codec,
         quality: videoEncoderQuality(rate),

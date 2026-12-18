@@ -51,6 +51,11 @@ function binding({ gpu = "hardware", cpu = true } = {}) {
         fail("GPU_INIT_FAILED", "no adapter and no WebGL2 context");
       if (gpu === "device-fails")
         fail("GPU_INIT_FAILED", "the adapter opened no device");
+      if (gpu === "device-and-webgl2-fail")
+        fail(
+          "GPU_INIT_FAILED",
+          "could not open a WebGPU device (the GPU process restarted); the canvas takes no GPU surface: no webgl2",
+        );
       if (gpu === "software" && options.softwareAdapter === "refuse")
         fail(
           "GPU_INIT_FAILED",
@@ -107,7 +112,7 @@ test("auto after a failed gpu device still gets the cpu on the same canvas", asy
     assert.equal(host.rendererChoice.adapter, null);
     assert.match(
       host.rendererChoice.rendererReason,
-      /no WebGPU adapter and no WebGL2 context/,
+      /the browser offers no hardware GPU renderer \(/,
     );
     assert.deepEqual(fake.made, [
       ["gpu", "canvas", "refuse"],
@@ -116,6 +121,18 @@ test("auto after a failed gpu device still gets the cpu on the same canvas", asy
     assert.equal(canvas.kind, "2d");
     assert.equal(host.isDeviceLost(), false);
   }
+});
+
+test("auto names a failed WebGPU device when WebGL2 fails too and it draws on the cpu", async () => {
+  const fake = binding({ gpu: "device-and-webgl2-fail" });
+  const canvas = new FakeCanvas();
+  const host = await createWasmRenderWorkerHost(fake, PROJECT)(canvas);
+  assert.equal(host.rendererChoice.renderer, "cpu");
+  assert.equal(
+    host.rendererChoice.rendererReason,
+    "the browser offers no hardware GPU renderer (could not open a WebGPU device (the GPU process restarted); the canvas takes no GPU surface: no webgl2)",
+  );
+  assert.equal(canvas.kind, "2d");
 });
 
 test("auto refuses a fallback adapter and draws on the cpu", async () => {
@@ -227,7 +244,10 @@ test("the worker answers initialize with the renderer, which the backend reports
   assert.equal(backend.rendererChoice, undefined);
   await backend.initialize(new FakeCanvas());
   assert.equal(backend.rendererChoice.renderer, "cpu");
-  assert.match(backend.rendererChoice.rendererReason, /no WebGPU adapter/);
+  assert.match(
+    backend.rendererChoice.rendererReason,
+    /no hardware GPU renderer \(no adapter and no WebGL2 context\)/,
+  );
   backend.dispose();
 });
 

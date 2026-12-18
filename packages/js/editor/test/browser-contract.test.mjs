@@ -243,13 +243,14 @@ test("a file that fails stops the files not yet staged and disposes every staged
         lastModified: 1,
       })),
     );
+    importing.catch(() => {});
     await new Promise((resolve) => setTimeout(resolve, 0));
     gates.get("b").resolve();
     gates.get("a").resolve();
     gates.get("c").resolve();
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    gates.get("d").resolve();
     await assert.rejects(importing, /b cannot be decoded/);
+    gates.get("d").resolve();
+    await new Promise((resolve) => setTimeout(resolve, 0));
     assert.deepEqual(started, ["a", "b", "c", "d"]);
     assert.equal(disposed, 3);
     assert.equal(bridge.resourceCount, 0);

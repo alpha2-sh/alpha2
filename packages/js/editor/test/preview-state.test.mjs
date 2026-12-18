@@ -4,7 +4,11 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { createEditor, createEmptyDocument } from "../dist/index.js";
+import {
+  createDocument,
+  createEditor,
+  createEmptyDocument,
+} from "../dist/index.js";
 import { wasmDirectory, wasmSkip } from "./support/wasm.mjs";
 
 const skip = wasmSkip(import.meta.url);
@@ -644,6 +648,53 @@ test(
     assert.equal(bridge.playing, false, "the seek stopped the Play");
     assert.equal(bridge.tick, 8000);
     assert.deepEqual(reported, []);
+    await bridge.dispose();
+    editor.dispose();
+  },
+);
+
+test(
+  "a timeline whose only content is captions from words draws a frame",
+  {
+    skip: skip || "preview counts only clips and literal cues as content",
+  },
+  async () => {
+    const document = createDocument({
+      schema_version: 1,
+      id: "p",
+      name: "Words",
+      settings: {
+        width: 64,
+        height: 36,
+        frame_rate: { num: 30, den: 1 },
+        sample_rate: 48000,
+      },
+      sources: [],
+      data: [
+        {
+          id: "w",
+          kind: "words",
+          anchor: { type: "timeline" },
+          words: [{ start: 0, end: 120000, text: "Hello" }],
+        },
+      ],
+      timeline: {
+        tracks: [
+          {
+            id: "c",
+            name: "Words",
+            kind: "caption",
+            captions: { cues: [], from_words: { data: "w", max_chars: 32 } },
+          },
+        ],
+      },
+    });
+    const { editor, bridge } = await session({ document });
+    const canvas = Object.assign(new FakeCanvas(64, 36), { style: {} });
+    await bridge.bindPreview(canvas);
+    const drawn = await bridge.seek(0);
+    assert.equal(canvas.style.visibility, "visible");
+    assert.equal(drawn, true);
     await bridge.dispose();
     editor.dispose();
   },

@@ -339,10 +339,16 @@ export class ExportJob {
   }
 }
 
-/** Deletes what a finished attempt made, when its kind can be deleted. */
-async function releaseArtifact(artifact: ExportArtifact): Promise<void> {
-  if ("release" in artifact && typeof artifact.release === "function")
-    await artifact.release();
+/**
+ * Deletes what a finished attempt made, the main file and each stem, when its kind can be deleted.
+ * Every release is attempted; the first failure rejects after all of them ran.
+ */
+export async function releaseArtifact(artifact: ExportArtifact): Promise<void> {
+  const failures: unknown[] = [];
+  for (const made of [artifact, ...(artifact.stems ?? [])])
+    if ("release" in made && typeof made.release === "function")
+      await made.release().catch((error: unknown) => failures.push(error));
+  if (failures.length > 0) throw failures[0];
 }
 
 function abortableSleep(ms: number, signal: AbortSignal): Promise<void> {

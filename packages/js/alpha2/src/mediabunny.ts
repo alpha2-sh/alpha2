@@ -33,6 +33,7 @@ export {
   canEncodePixels,
   canEncodeVideoTrack,
   tenBitCodecString,
+  type TenBitPicture,
   type VideoEncoderFallback,
   type VideoEncoderLatencyMode,
   videoEncoderLatencyMode,

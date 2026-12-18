@@ -297,6 +297,44 @@ test(
 );
 
 test(
+  "a preview binding disposed while the GPU recovers stays unbound on the next seek",
+  {
+    skip:
+      skip ||
+      "a binding disposed mid-recovery leaves the recovery pending for the next seek",
+  },
+  async () => {
+    const { editor, bridge } = await session();
+    addColor(editor);
+    const binding = await bridge.bindPreview(new FakeCanvas(64, 36));
+    assert.equal(await bridge.seek(0), true);
+    let entered;
+    const starting = new Promise((resolve) => (entered = resolve));
+    let release;
+    const held = new Promise((resolve) => (release = resolve));
+    globalThis.stubEngine.start = async () => {
+      globalThis.stubEngine.start = null;
+      entered();
+      await held;
+    };
+    loseUnderNextFrame(latestEngine());
+    const recovering = bridge.seek(4000);
+    await starting;
+    const disposing = binding.dispose();
+    release();
+    await recovering;
+    await disposing;
+    assert.equal(bridge.previewBackend, "unbound");
+    const engines = globalThis.stubEngine.engines.length;
+    await bridge.seek(0);
+    assert.equal(globalThis.stubEngine.engines.length, engines);
+    assert.equal(bridge.previewBackend, "unbound");
+    await bridge.dispose();
+    editor.dispose();
+  },
+);
+
+test(
   "bridge capabilities report memory as null before and after binding",
   { skip },
   async () => {

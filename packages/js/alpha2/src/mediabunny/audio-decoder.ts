@@ -7,13 +7,10 @@ import {
 } from "mediabunny";
 import { throwIfAborted } from "../abort.js";
 import { readAudioSpeakers } from "../audio-layout.js";
+import { decodeFailureOf } from "../decoder-fallback.js";
 import { decoderOrderKey, decoderPlaneOrder } from "../decoder-order.js";
 import { nextSampleOrStall } from "../decoder-stall.js";
-import {
-  DecodeUnavailableError,
-  decodeRefusalMessage,
-  type TrackDecodeFacts,
-} from "../hdr-frames.js";
+import type { TrackDecodeFacts } from "../hdr-frames.js";
 import {
   type AudioDecoderRefillRequest,
   type AudioFrameGrid,
@@ -86,6 +83,7 @@ export class MediabunnyAudioDecoder implements BrowserAudioDecoder {
   readonly #facts: TrackDecodeFacts;
   readonly #stallTimeoutMs: number;
   #resampler?: { targetRate: number; resampler: AudioResampler };
+  #decodedAny = false;
   #closed = false;
 
   private constructor(
@@ -124,7 +122,7 @@ export class MediabunnyAudioDecoder implements BrowserAudioDecoder {
    * `options.stallTimeoutMs` (default 5000) is the active time a refill waits for the next decoded
    * samples. Rejects with code `AUDIO_STREAM_MISSING` when there is no such track, with
    * `RangeError` for more than {@link MAX_AUDIO_CHANNELS} channels, a rate outside 1 kHz to
-   * 768 kHz or an invalid stall limit, and with {@link DecodeUnavailableError} when this browser
+   * 768 kHz or an invalid stall limit, and with `DecodeUnavailableError` when this browser
    * cannot decode it.
    */
   static async open(
@@ -300,8 +298,9 @@ export class MediabunnyAudioDecoder implements BrowserAudioDecoder {
   /**
    * Decodes the interval at `projectSampleRate`, plus two samples each side; silence outside the
    * stream. Rejects when closed, for another source or empty interval, at once on abort, or when
-   * the track changes format mid-stream; with {@link DecodeUnavailableError} when the browser's
-   * decoder fails, and with `DECODE_STALLED` when it delivers nothing for the stall limit.
+   * the track changes format mid-stream; with `DecodeUnavailableError` when the browser's
+   * decoder fails before the track decoded any audio, else with the failure itself, and with
+   * `DECODE_STALLED` when it delivers nothing for the stall limit.
    */
   async refill(
     request: AudioDecoderRefillRequest,
@@ -365,6 +364,7 @@ export class MediabunnyAudioDecoder implements BrowserAudioDecoder {
             throw new RangeError(
               `audio track changed from ${rate} Hz to ${sample.sampleRate} Hz`,
             );
+          this.#decodedAny = true;
           const length = sample.numberOfFrames;
           const timestamp = sample.timestamp - delay;
           let at = Math.round(timestamp * rate);
@@ -403,19 +403,12 @@ export class MediabunnyAudioDecoder implements BrowserAudioDecoder {
       }
     } catch (error) {
       if (!ended) void iterator.return?.()?.catch(() => {});
-      if (
-        typeof DOMException !== "undefined" &&
-        error instanceof DOMException &&
-        error.name !== "AbortError"
-      ) {
-        const facts = { ...this.#facts, browserError: error.message };
-        throw new DecodeUnavailableError(
-          decodeRefusalMessage(this.#sourceId, facts),
-          facts,
-          { cause: error },
-        );
-      }
-      throw error;
+      throw decodeFailureOf(
+        error,
+        this.#sourceId,
+        this.#facts,
+        this.#decodedAny,
+      );
     }
     // A band-limited reading of the edge samples would ring past the stream.
     const first =
