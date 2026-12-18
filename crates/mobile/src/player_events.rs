@@ -1,4 +1,8 @@
 //! What a player tells its listener, on a thread of its own.
+//!
+//! Frame, level and failure events coalesce: a newer one replaces an older one of its kind that
+//! still waits behind only coalescing events, and a full queue drops its oldest coalescing event.
+//! Playing, pause and end events are never dropped.
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
@@ -101,22 +105,46 @@ impl From<&alpha2_host_pipeline::preview_audio::BlockLevels> for AudioLevels {
 #[uniffi::export(with_foreign)]
 pub trait PlayerListener: Send + Sync {
     /// Called with each event in order on the player's notifier thread, never on the thread
-    /// that draws. While it runs, newer frame and level events replace older ones that wait, so
-    /// a slow listener gets the latest frame and levels; every other event waits its turn.
+    /// that draws. While it runs, newer frame, level and failure events replace older ones that
+    /// wait, so a slow listener gets the latest of each; every other event waits its turn.
     ///
     /// # Errors
     /// A failure, or anything the listener throws, is a diagnostic line and drops nothing else.
     fn on_event(&self, event: PlayerEvent) -> Result<(), ListenerFailure>;
+
+    /// Called once, on the notifier thread after the listener's last event, when another
+    /// listener replaces it, [`crate::Player::clear_listener`] clears it or the player ends.
+    /// Called at once when the listener is set on a player that has ended.
+    ///
+    /// # Errors
+    /// As [`PlayerListener::on_event`].
+    fn on_end(&self) -> Result<(), ListenerFailure>;
 }
 
 const MOST_WAITING: usize = 64;
 
 #[derive(Default)]
 struct Queue {
-    listener: Option<Arc<dyn PlayerListener>>,
+    listener: Option<(u64, Arc<dyn PlayerListener>)>,
+    issued: u64,
     waiting: VecDeque<PlayerEvent>,
+    ending: VecDeque<Arc<dyn PlayerListener>>,
     delivering: bool,
     ended: bool,
+}
+
+impl Queue {
+    fn retire_listener(&mut self) {
+        if let Some((_, listener)) = self.listener.take() {
+            self.ending.push_back(listener);
+        }
+        self.waiting.clear();
+    }
+}
+
+enum Call {
+    Event(Arc<dyn PlayerListener>, PlayerEvent),
+    End(Arc<dyn PlayerListener>),
 }
 
 #[derive(Default)]
@@ -134,7 +162,7 @@ pub(crate) struct Notifier {
 fn coalesces(event: &PlayerEvent) -> bool {
     matches!(
         event,
-        PlayerEvent::Frame { .. } | PlayerEvent::AudioLevels { .. }
+        PlayerEvent::Frame { .. } | PlayerEvent::AudioLevels { .. } | PlayerEvent::Failed { .. }
     )
 }
 
@@ -164,26 +192,52 @@ impl Notifier {
             .flatten();
         if let Some(back) = replaced {
             waiting.remove(waiting.len() - 1 - back);
-        } else if waiting.len() >= MOST_WAITING {
-            let oldest = waiting.iter().position(coalesces).unwrap_or(0);
+        } else if waiting.len() >= MOST_WAITING
+            && let Some(oldest) = waiting.iter().position(coalesces)
+        {
             waiting.remove(oldest);
         }
         waiting.push_back(event);
         self.shared.changed.notify_all();
     }
 
-    pub(crate) fn set_listener(&self, listener: Option<Arc<dyn PlayerListener>>) {
-        let starts = listener.is_some();
-        {
+    pub(crate) fn set_listener(&self, listener: Option<Arc<dyn PlayerListener>>) -> u64 {
+        let token = {
             let mut queue = lock(&self.shared.queue);
             if queue.ended {
+                drop(queue);
+                if let Some(listener) = listener {
+                    call(Call::End(listener));
+                }
+                return 0;
+            }
+            queue.retire_listener();
+            let token = listener.map(|listener| {
+                queue.issued += 1;
+                queue.listener = Some((queue.issued, listener));
+                queue.issued
+            });
+            self.shared.changed.notify_all();
+            token
+        };
+        self.start();
+        self.settle();
+        token.unwrap_or(0)
+    }
+
+    pub(crate) fn clear(&self, token: u64) {
+        {
+            let mut queue = lock(&self.shared.queue);
+            if token == 0
+                || queue
+                    .listener
+                    .as_ref()
+                    .is_none_or(|(current, _)| *current != token)
+            {
                 return;
             }
-            queue.listener = listener;
-            queue.waiting.clear();
-        }
-        if starts {
-            self.start();
+            queue.retire_listener();
+            self.shared.changed.notify_all();
         }
         self.settle();
     }
@@ -192,8 +246,7 @@ impl Notifier {
         {
             let mut queue = lock(&self.shared.queue);
             queue.ended = true;
-            queue.listener = None;
-            queue.waiting.clear();
+            queue.retire_listener();
             self.shared.changed.notify_all();
         }
         let thread = lock(&self.thread).take();
@@ -209,6 +262,12 @@ impl Notifier {
         let mut thread = lock(&self.thread);
         if thread.is_some() {
             return;
+        }
+        {
+            let queue = lock(&self.shared.queue);
+            if queue.listener.is_none() && queue.ending.is_empty() {
+                return;
+            }
         }
         let shared = Arc::clone(&self.shared);
         match std::thread::Builder::new()
@@ -226,14 +285,26 @@ impl Notifier {
     }
 
     fn settle(&self) {
-        let on_notifier = lock(&self.thread)
-            .as_ref()
-            .is_some_and(|(_, id)| *id == std::thread::current().id());
+        let (running, on_notifier) = {
+            let thread = lock(&self.thread);
+            let on_notifier = thread
+                .as_ref()
+                .is_some_and(|(_, id)| *id == std::thread::current().id());
+            (thread.is_some(), on_notifier)
+        };
         if on_notifier {
             return;
         }
+        if !running {
+            loop {
+                let Some(listener) = lock(&self.shared.queue).ending.pop_front() else {
+                    return;
+                };
+                call(Call::End(listener));
+            }
+        }
         let mut queue = lock(&self.shared.queue);
-        while queue.delivering {
+        while queue.delivering || !queue.ending.is_empty() {
             queue = self
                 .shared
                 .changed
@@ -251,17 +322,21 @@ impl Drop for Notifier {
 
 fn deliver(shared: &Shared) {
     loop {
-        let (listener, event) = {
+        let next = {
             let mut queue = lock(&shared.queue);
             loop {
+                if let Some(listener) = queue.ending.pop_front() {
+                    queue.delivering = true;
+                    break Call::End(listener);
+                }
                 if queue.ended {
                     return;
                 }
-                if let Some(listener) = queue.listener.clone()
+                if let Some((_, listener)) = queue.listener.clone()
                     && let Some(event) = queue.waiting.pop_front()
                 {
                     queue.delivering = true;
-                    break (listener, event);
+                    break Call::Event(listener, event);
                 }
                 queue = shared
                     .changed
@@ -269,23 +344,28 @@ fn deliver(shared: &Shared) {
                     .unwrap_or_else(PoisonError::into_inner);
             }
         };
-        let called =
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| listener.on_event(event)));
-        match called {
-            Ok(Ok(())) => {}
-            Ok(Err(failure)) => {
-                alpha2_os::diagnostic!("alpha2 preview: the player listener failed: {failure}");
-            }
-            Err(payload) => {
-                alpha2_os::diagnostic!(
-                    "alpha2 preview: the player listener panicked: {}",
-                    alpha2_host_media::panic_text(&*payload)
-                );
-            }
-        }
-        drop(listener);
+        call(next);
         lock(&shared.queue).delivering = false;
         shared.changed.notify_all();
+    }
+}
+
+fn call(call: Call) {
+    let called = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || match call {
+        Call::Event(listener, event) => listener.on_event(event),
+        Call::End(listener) => listener.on_end(),
+    }));
+    match called {
+        Ok(Ok(())) => {}
+        Ok(Err(failure)) => {
+            alpha2_os::diagnostic!("alpha2 preview: the player listener failed: {failure}");
+        }
+        Err(payload) => {
+            alpha2_os::diagnostic!(
+                "alpha2 preview: the player listener panicked: {}",
+                alpha2_host_media::panic_text(&*payload)
+            );
+        }
     }
 }
 
@@ -302,6 +382,7 @@ mod tests {
         opened: Condvar,
         heard: Mutex<Vec<PlayerEvent>>,
         entered: AtomicBool,
+        ends: Mutex<Vec<usize>>,
     }
 
     impl Latched {
@@ -312,6 +393,10 @@ mod tests {
 
         fn heard(&self) -> Vec<PlayerEvent> {
             lock(&self.heard).clone()
+        }
+
+        fn ends(&self) -> Vec<usize> {
+            lock(&self.ends).clone()
         }
     }
 
@@ -327,6 +412,12 @@ mod tests {
             }
             drop(open);
             lock(&self.heard).push(event);
+            Ok(())
+        }
+
+        fn on_end(&self) -> Result<(), ListenerFailure> {
+            let heard = lock(&self.heard).len();
+            lock(&self.ends).push(heard);
             Ok(())
         }
     }
@@ -421,7 +512,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "a full queue of failures drops the oldest state event"]
     fn state_events_arrive_behind_a_long_run_of_failures() {
         let notifier = Notifier::default();
         let listener = Arc::new(Latched::default());
@@ -508,6 +598,10 @@ mod tests {
                 _ => Ok(()),
             }
         }
+
+        fn on_end(&self) -> Result<(), ListenerFailure> {
+            panic!("the app's listener broke at its end")
+        }
     }
 
     #[test]
@@ -532,6 +626,12 @@ mod tests {
             self.0.set_listener(None);
             Ok(())
         }
+
+        fn on_end(&self) -> Result<(), ListenerFailure> {
+            Err(ListenerFailure::Failed {
+                reason: "the app said no to its end".into(),
+            })
+        }
     }
 
     #[test]
@@ -545,5 +645,95 @@ mod tests {
         std::thread::sleep(Duration::from_millis(50));
         assert_eq!(*lock(&listener.1), 1);
         notifier.end();
+    }
+
+    fn listening() -> Arc<Latched> {
+        let listener = Arc::new(Latched::default());
+        listener.open();
+        listener
+    }
+
+    #[test]
+    fn a_stale_or_zero_token_keeps_the_current_listener() {
+        let notifier = Notifier::default();
+        let (first, second) = (listening(), listening());
+        let stale = notifier.set_listener(Some(Arc::clone(&first) as Arc<dyn PlayerListener>));
+        let current = notifier.set_listener(Some(Arc::clone(&second) as Arc<dyn PlayerListener>));
+        assert!(stale != 0 && current != 0 && stale != current);
+        assert_eq!(first.ends(), [0]);
+        notifier.clear(stale);
+        notifier.clear(0);
+        notifier.post(frame(1));
+        until("the current listener hears the frame", || {
+            second.heard() == [frame(1)]
+        });
+        assert_eq!(second.ends(), Vec::<usize>::new());
+        notifier.clear(current);
+        assert_eq!(second.ends(), [1]);
+        notifier.post(frame(2));
+        std::thread::sleep(Duration::from_millis(50));
+        assert_eq!(second.heard(), [frame(1)]);
+        assert_eq!(first.ends(), [0], "the first listener ends once");
+        notifier.end();
+        assert_eq!(second.ends(), [1], "a cleared listener does not end again");
+    }
+
+    #[test]
+    fn a_replaced_listener_ends_after_its_last_event_before_the_replacement_returns() {
+        let notifier = Notifier::default();
+        let replaced = Arc::new(Latched::default());
+        notifier.set_listener(Some(Arc::clone(&replaced) as Arc<dyn PlayerListener>));
+        notifier.post(PlayerEvent::Playing { sounding: false });
+        until("the first event is being delivered", || {
+            replaced.entered.load(Ordering::Acquire)
+        });
+        notifier.post(frame(1));
+        let opener = std::thread::spawn({
+            let replaced = Arc::clone(&replaced);
+            move || {
+                std::thread::sleep(Duration::from_millis(50));
+                replaced.open();
+            }
+        });
+        notifier.set_listener(Some(listening() as Arc<dyn PlayerListener>));
+        assert_eq!(replaced.heard(), [PlayerEvent::Playing { sounding: false }]);
+        assert_eq!(replaced.ends(), [1]);
+        opener.join().expect("opener");
+        notifier.end();
+        assert_eq!(replaced.ends(), [1]);
+    }
+
+    #[test]
+    fn the_listener_ends_with_the_notifier_and_one_set_afterwards_ends_at_once() {
+        let notifier = Notifier::default();
+        let current = listening();
+        notifier.set_listener(Some(Arc::clone(&current) as Arc<dyn PlayerListener>));
+        notifier.end();
+        assert_eq!(current.ends(), [0]);
+        let late = listening();
+        assert_eq!(
+            notifier.set_listener(Some(Arc::clone(&late) as Arc<dyn PlayerListener>)),
+            0
+        );
+        assert_eq!(late.ends(), [0]);
+    }
+
+    #[test]
+    fn a_failing_or_panicking_end_does_not_stop_the_events() {
+        let notifier = Arc::new(Notifier::default());
+        notifier.set_listener(Some(
+            Arc::new(Unruly(Mutex::default())) as Arc<dyn PlayerListener>
+        ));
+        notifier.set_listener(Some(
+            Arc::new(Clears(Arc::clone(&notifier), Mutex::default())) as Arc<dyn PlayerListener>,
+        ));
+        let last = listening();
+        notifier.set_listener(Some(Arc::clone(&last) as Arc<dyn PlayerListener>));
+        notifier.post(frame(1));
+        until("the listener after them hears the frame", || {
+            last.heard() == [frame(1)]
+        });
+        notifier.end();
+        assert_eq!(last.ends(), [1]);
     }
 }

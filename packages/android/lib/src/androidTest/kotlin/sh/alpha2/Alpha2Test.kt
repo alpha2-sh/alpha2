@@ -26,7 +26,6 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Assume.assumeFalse
-import org.junit.Assume.assumeTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -386,10 +385,6 @@ class Alpha2Test {
 
     @Test
     fun endingAnOlderEventsFlowKeepsTheNewerOneListening(): Unit = runBlocking {
-        assumeTrue(
-            "ending an older events flow clears the newer flow's listener",
-            InstrumentationRegistry.getArguments().getString("alpha2RunIgnored") == "1",
-        )
         engine().use { engine ->
             val request = PlayerRequest(
                 projectJson = text("host-audio-export-project.json"),

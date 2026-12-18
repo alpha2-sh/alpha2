@@ -1667,6 +1667,10 @@ impl crate::PlayerListener for Timed {
             .push((std::time::Instant::now(), event));
         Ok(())
     }
+
+    fn on_end(&self) -> Result<(), crate::ListenerFailure> {
+        Ok(())
+    }
 }
 
 #[cfg(any(target_os = "android", target_os = "ios"))]
@@ -2258,6 +2262,10 @@ struct Heard(std::sync::Mutex<Vec<crate::PlayerEvent>>);
 impl crate::PlayerListener for Heard {
     fn on_event(&self, event: crate::PlayerEvent) -> Result<(), crate::ListenerFailure> {
         self.0.lock().expect("events").push(event);
+        Ok(())
+    }
+
+    fn on_end(&self) -> Result<(), crate::ListenerFailure> {
         Ok(())
     }
 }

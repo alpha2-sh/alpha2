@@ -157,10 +157,6 @@ final class Alpha2Tests: XCTestCase {
     }
 
     func testEndingAnOlderEventsStreamKeepsTheNewerOneListening() async throws {
-        try XCTSkipUnless(
-            ProcessInfo.processInfo.environment["ALPHA2_RUN_IGNORED"] == "1",
-            "ending an older events stream clears the newer stream's listener"
-        )
         let player = try Player(engine: engine(), request: PlayerRequest(
             projectJson: try String(contentsOf: fixture("host-parity-project.json"), encoding: .utf8),
             assets: ["image-source": try fixture("cross_topology_parity.png").path],

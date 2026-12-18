@@ -562,10 +562,18 @@ impl Player {
     }
 
     /// Hands the player's events to `listener` from now on, or to none, as
-    /// [`PlayerListener::on_event`] describes. Returns once no call to the listener set before is
-    /// running, unless called from that listener; no event reaches it afterwards.
-    pub fn set_listener(&self, listener: Option<Arc<dyn PlayerListener>>) {
-        self.shared.events.set_listener(listener);
+    /// [`PlayerListener::on_event`] describes, and returns the token
+    /// [`Player::clear_listener`] takes (0 for none, or on a player that has ended). Returns
+    /// once the listener set before has had its [`PlayerListener::on_end`], unless called from
+    /// that listener; no event reaches it afterwards.
+    pub fn set_listener(&self, listener: Option<Arc<dyn PlayerListener>>) -> u64 {
+        self.shared.events.set_listener(listener)
+    }
+
+    /// Clears the listener whose [`Player::set_listener`] returned `token`, as `set_listener`
+    /// with none would; does nothing when another listener has replaced it or `token` is 0.
+    pub fn clear_listener(&self, token: u64) {
+        self.shared.events.clear(token);
     }
 
     /// The timeline tick of the frame shown last.
@@ -2613,6 +2621,10 @@ mod tests {
                 event: PlayerEvent,
             ) -> Result<(), crate::diagnostics::ListenerFailure> {
                 let _ = self.0.send(event);
+                Ok(())
+            }
+
+            fn on_end(&self) -> Result<(), crate::diagnostics::ListenerFailure> {
                 Ok(())
             }
         }
