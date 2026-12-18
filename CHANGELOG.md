@@ -2,6 +2,442 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.12.0] - Unreleased
+
+### Breaking
+
+- `alpha2/plugins`: `loadPlugin(binding, manifest, sha256, options)` and
+  `parsePluginManifest(binding, text)` take the engine wasm binding (`alpha2/wasm`) first, and the
+  binding provides `preparePluginModule`. The manifest and the artifact's descriptor are read by
+  the engine's reader, as native loaders read them.
+- Wasm plugins: native and browser loaders accept one feature set, WebAssembly 2.0 (SIMD128
+  included), tail calls and extended constant expressions. Modules using exceptions, typed
+  function references, GC, `externref` or wide arithmetic, which native loaders accepted, are
+  refused there too with `PLUGIN_UNSUPPORTED_FEATURE`.
+- `alpha2.matte`: the matte has the input frame's size (each side rounded down to even) instead of
+  the model's 256x256 or 256x144, and its grays are sRGB-encoded coverage (coverage 0.5 is code
+  188), so a `luma` matte reads the probabilities as coverage; `quality` picks the model's detail
+  and speed only. Projects that compensated with a non-uniform matte scale should drop it.
+- Projects: the `offset` of the built-in generators `alpha2.generator.checkerboard`,
+  `alpha2.generator.grid`, `alpha2.generator.fractal-noise` and `alpha2.generator.cellular-noise`
+  is limited to -10000 to 10000 in each component; `line_clamp.max_lines` must be at least 1; a
+  word's `speaker` is 1 to 64 bytes (`MAX_CAPTION_NAME_BYTES`), as a caption cue's speaker; a
+  recorded fingerprint duration past 2^53-1 ticks is refused as any time is. Projects outside
+  these bounds are refused.
+- Audio: `probeAudioDecode(name, track, declared, description, binding)` takes the track's decoder
+  description before the binding. A channel map naming a channel the stream lacks, or an audio
+  block whose speakers do not match its planes, fails the render with `INVALID_INPUT`
+  (`EngineError::AudioMisfit`) instead of reading as a missing source. `planLoudnessNormalization`
+  throws for a non-finite target or ceiling.
+- `alpha2/mediabunny`: `tenBitCodecString(codec, picture)` takes the picture (`TenBitPicture`:
+  width, height, bitrate and an optional frame rate) and declares the lowest VP9, AV1 or HEVC
+  level that holds it instead of one fixed level; `canEncodePixels(codec, pixels, picture)` needs
+  that picture for a 10-bit probe; `MediabunnySink` takes `videoSize`, required for 10-bit video
+  without `videoCodecString`.
+- Curves: `insertKey` (TypeScript, wasm, mobile, services) takes an optional accepted range
+  (`range?: { min?, max? }`; Rust `insert_key(animation, time, accepted: Domain)`), and
+  `insertTimeKey` a required clip source range (`sourceRange`; Rust
+  `insert_time_key(curve, time, source: TimeRange)`). Both refuse a cut whose added keyframes leave
+  that range (`CurveError::OutsideRange`) instead of adding a keyframe the project refuses.
+- `alpha2/captions`: `trimCue` keeps the runs said outside the kept range, without a time, instead
+  of dropping them; `splitCue` gives each half only the runs said in it plus the untimed runs, and
+  throws a `RangeError` when a half would have none.
+- `alpha2/edit`: a sync track id that names no track is refused (`unknown_track`). The wasm
+  geometry, curve and time curve services refuse non-finite, fractional or out-of-range sizes,
+  counts, frame rates and points.
+- `documentKind` (TypeScript) and `document_kind` (Python): either `schema_version` or `timeline`
+  makes a document a project.
+- `alpha2/text`: `OffscreenTextRasterizer` takes the engine's `textBreaks` binding, so rasterizing
+  text needs the `textBreaks` option; the editor's `assetDecisions` binding type includes it.
+- `@alpha2-sh/editor`: `sequenceEnd` is removed (use `projectEnd` from `alpha2/project`), and
+  `executeEditResult(document, applied, { request, then })` takes the edit request, so a
+  `remove_ranges` that ripples the timeline moves the markers after each removed range.
+- Mobile bindings (`alpha2-mobile`): `PlayerListener` gains a required `onEnd()` (`on_end`),
+  called once after a listener's last event when it is replaced, cleared or the player ends;
+  `Player.setListener` returns a token (`UInt64` in Swift, `ULong` in Kotlin), and
+  `Player.clearListener(token)` clears only that listener.
+- Rust: `alpha2_native::AudioStreamConfig.channels` and `AvEncodeConfig.audio_channels` are
+  `speakers` and `audio_speakers` (`SpeakerLayout`), and `alpha2_ffmpeg_bridge::audio_frame` takes
+  the channel layout.
+- Rust: `alpha2-host-protocol` drops its `effect-requests` feature; the effect request types live
+  in `alpha2_engine::effect_request` (re-exported by `alpha2_host_protocol::requests`). Unknown
+  fields in a runtime effect definition's resources and parameters are refused.
+- Rust: `Project::for_each_bus_value_mut` passes each value's accepted `Domain` to its visitor
+  (`BusVisit`); `LayoutNode.image`, `border`, `inset` and `clip_path` are `Option<Box<_>>`;
+  `alpha2_diagnose::read::Read.incomplete` is the innermost cut (`Option<Path>`), beside a new
+  `Read.dropped`, and `CheckOptions.incomplete` and `Judged.incomplete` are `Option<&Path>`.
+- Rust: `alpha2_native_gpu::AhbImportError` (Android) is an enum (`Refused`,
+  `Failed { step, result }`, `TimedOut`, `Other`) with `fault()`. In `alpha2-host-pipeline`,
+  `SurfaceImport::prepare` returns `SurfaceImportError` (`Refused` or `Failed { fault, message }`),
+  and `SurfaceImport::note_fallback`, `SourceFrames::switch_to_memory` and
+  `VideoBackends::open_memory` are new trait methods with defaults.
+
+### Security
+
+- Updated `wasmtime` from 50.0.4 to 50.0.5 (RUSTSEC-2026-0691, RUSTSEC-2026-0692 and
+  RUSTSEC-2026-0693) in the workspace, fuzz and mobile bundle lockfiles.
+- Browser `loadPlugin` refuses relaxed SIMD, a second memory, 64-bit memory and tables past
+  1,048,576 elements as native loaders do, and writes the memory cap into the module so a call
+  cannot grow memory past `memoryBytes`; a memory that starts past it fails with `PLUGIN_LIMIT`.
+- Browser plugins: a size query or read of a supplied directory file past its slot's `max_bytes`
+  or 2 GiB fails the call with `PLUGIN_RESOURCE_INVALID` (`too_large`), as natively; a latched
+  read failure answers no further sizes, and such files are not read into memory ahead of time.
+  Browser plugin manifests with `?` or `#` in a relative path, or an integer field written as a
+  float (`4.0`, `4e0`), are refused with `PLUGIN_LOAD_FAILED`, as every native loader refuses them.
+- Host: a provider resource or image sequence frame file past 256 MiB (`MAX_RESOURCE_BYTES`), or a
+  path that is not a regular file, is refused before it is read or opened. On iOS and Android a
+  still over 576 MiB is refused before it is read, and probing a still reads only its headers and
+  at most 64 KiB of Exif; an image sequence's first frame is read up to the 256 MiB provider
+  limit, as on the desktop. An animated WebP or an over-limit still probes as `unsupported`
+  rather than `unreadable`.
+- SVG: path points and gradient stops are charged for every `<use>` copy and every painting
+  element, and a document whose converted paths and stops would hold more than 256 MiB is refused
+  (`Budget`); a `<use>` that copies itself through another element is refused (`Malformed`). The
+  drawing budget clamps nested layers, pattern tiles, `feImage` content and nested SVG images where
+  `resvg` draws them, so filters in layers nested left of or above the canvas are counted.
+- SVG and Lottie: gradient fills and strokes are charged per stop in the drawing budget (a
+  1,000-stop full-canvas fill costs about 84 fills), and Lottie gradients whose color and alpha
+  stops take more than 2^24 steps to import are refused. Lottie charges each layer its parent
+  chain, refusing a frame past 2,000,000 transform evaluations; its unsupported-feature scan is
+  linear in the document, and the dotLottie directory guard checks every end record and ZIP64
+  record the ZIP reader could use.
+- PDF: image filters and decode parameters are read as the renderer reads them (inline
+  abbreviations, parameter arrays, `DP`), images behind another filter are sized from their own
+  coded data, and what those filters decode counts toward the page's decode limit; an image codec
+  followed by another filter is refused. OpenEXR: a part whose data window decodes to more than
+  1 GiB across all its channels is refused before it is read.
+- Text: animated underlines and strikeouts are sized and counted against the frame and tile
+  budgets before they are drawn; fonts whose COLR base glyph list is not sorted are refused, and
+  color glyph paintings are counted at the memory their layers and clips take. A text whose
+  strokes would take more than 2^29 taps (raster pixels, or each animated character's, times
+  `2 * ceil(r + 0.5) + 1` per stroke reaching `r` pixels) fails as too large; stroke outlines are
+  drawn faster, byte for byte the same.
+- Media readers: the Matroska reader keeps at most about a million cluster positions, thinning
+  them evenly (seeks land on the same keyframe); a Matroska seek whose track has no block after an
+  earlier cluster no longer rereads the rest of the file once per cluster; the browser's Matroska
+  header walk counts elements across all its levels and its MP4 `moov` search counts top-level
+  boxes; HEVC and AV1 parameter-set reading refuses a skip past the end of the data and an
+  out-of-range picture order count length.
+- Documents: deeply nested layout and shape trees no longer overflow a small thread stack while
+  parsing (nesting past the limit is refused by validation as before); compose interpolation is
+  refused before it builds a string past the binding's value budget; long canvas-space,
+  started-node and looping or curved line-break bakes are refused as too many keyframes as soon as
+  they pass the limit; lint merges shown spans, staying linear in clips and nodes.
+- Diagnostics: the JSON reader keeps at most 1000 recoveries (and only while their path keys fit
+  the text's size), counting the rest in `omitted`, and fix mode applies at most 1000 fixes in
+  all. A string with raw control characters or `\'` escapes gets one whole-string fix, and none
+  when it also holds an unknown escape or a lone surrogate. Listing a namespace's ids is linear.
+
+### Added
+
+- Host protocol: the code `HOST_STALLED`. A request stopped by a retiring host answers by what it
+  left: `HOST_RETIRING` only when it published nothing (the only code clients resend); `extract`,
+  a canceled export, and a `still` or `processPlugin` with outputs in place answer
+  `GPU_DEVICE_LOST` (`device-lost`) or `HOST_STALLED` (`threads-abandoned`), with
+  `details.hostRetiring` and `details.outputsInPlace`.
+- Host: `capabilities.decode.alpha` lists the tested alpha decoders (`ffv1`, `gif`, `png`,
+  `prores`, `qtrle`, `rawvideo`, `vp9`) the linked FFmpeg has.
+- `@alpha2-sh/node` and Python client options for the remote cache budget (`remoteCacheBytes`,
+  `remote_cache_bytes`), the extract step timeout (`extractStepTimeoutMs`,
+  `extract_step_timeout`), and the plugin call timeout, memory limit and private addresses
+  (`plugins.callTimeoutMs`, `memoryLimitBytes`, `privateAddresses`; Python `call_timeout`,
+  `memory_limit_bytes`, `private_addresses`).
+- Python: `python -m alpha2 export --overwrite`.
+- `alpha2/layout` and the Python layout helpers take the own-text fields `font_size_fit`,
+  `line_clamp`, `text_animators`, `text_animator_grouping` and `text_animator_pivot`.
+- Editor: browser exports take `loudness` and report `report.loudness`; `alpha2/loudness` gains
+  `validateLoudnessTarget`, `normalizeExportLoudness` and `finishExportLoudness`; the wasm engine
+  meters output loudness (`setOutputLoudnessMetering`, `outputLoudnessReport`).
+- Edit reports name the caption cues an operation removed: `report.cues` (`[{ track, removed }]`,
+  ascending indexes into the track's old cue list), omitted when none (`alpha2/apply-edit`
+  `EditReport.cues`, Rust `EditReport::cues` and `CuesRemoved`).
+- `alpha2/project`: `projectEnd(project)`, the end of the program as the engine's project extent,
+  and `MAX_BLOCK_ELLIPSIS_BYTES` (also in `schema/project-limits.v1.json`). `alpha2/edit`:
+  `shiftClip` and `shiftTransition`. `@alpha2-sh/editor`: `graph.port.remove` and
+  `graph.port.rename` commands. wasm: `textBreaks` (paragraphs, break opportunities and hanging
+  white space of the portable host).
+- `alpha2/text`: `TextRasterResult` reports its four `margins`; an animated text raster grows only
+  on the side a moved character or box reaches past the box.
+- Audio: `alpha2_container::aac_parametric_stereo` and `ParametricStereo`, wasm
+  `aacParametricStereo`, and `alpha2_ffmpeg_bridge::codec_supports_channel_layout`.
+- Mobile: extract and process requests take image sequence frames and provider resources
+  (`frames`, `resources`); capabilities `media.containers` always lists `wav`; `events()` streams
+  (Swift `AsyncStream`, Kotlin `Flow`) finish when a newer stream replaces them or the player
+  ends.
+- Rust: `alpha2_engine::AudioMisfit`, `alpha2_model::{BusVisit, LAYOUT_CONTENT_FIELDS,
+  easing_points_slope_before}`, `CubicBezier::output_range`,
+  `alpha2_extensions::MAX_RESOURCE_BYTES`, `alpha2_host_pipeline::providers::read_resource`,
+  `alpha2_host_protocol::still_entries`, `alpha2_eval::RunClock`, `alpha2_text::{paragraphs,
+  break_opportunities, hangs, dilation_taps, drawn_boxes, MAX_DILATION_TAPS, MAX_RASTER_BYTES}`,
+  `alpha2_host_media::video_stream::VideoStream::switch_to_memory` and
+  `alpha2_native_gpu::MetalImportError::fault()` (Apple).
+- Releases publish `alpha2-android-<version>[-plugins]-symbols.zip`, the unstripped Android native
+  libraries for symbolicating crashes, listed in `checksums.sha256` and covered by the build
+  attestation.
+
+### Changed
+
+- `alpha2.silence` refuses backward passes, and a run whose passes start inside the range reports
+  no silence before the first delivered audio. `alpha2.transcribe` transcribes only audio its
+  passes delivered: overlapping passes no longer trigger a window early, windows no pass reached
+  are skipped, and words stay inside delivered audio.
+- `alpha2.track` emits its samples at the end of the run and thins them (every k-th frame) instead
+  of failing when a range holds more frames than one data set. `alpha2.object` `classes` drops a
+  detection whose best class is not listed instead of relabeling it as the best listed class.
+  `alpha2.denoise` fast quality keeps the peaks of sources above full scale (no clamp to
+  [-1, 1]). `alpha2.faces` fetches `landmarks.tflite` only when `contours` is on.
+- `alpha2.faces`, `alpha2.matte` and `alpha2.object` treat a non-finite model output as nothing
+  found instead of failing the run (faces: the face is dropped or its outline collapsed to its
+  center; matte: background; object: the frame counts as lost).
+- Plugins: client extractor emits (host `extract.ack`, browser and mobile steps) refuse unknown
+  keys and mistyped optional fields, naming the field (`null` still reads as absent); a wasm
+  plugin whose `describe` traps fails with `PLUGIN_TRAPPED`, or `PLUGIN_LIMIT` past its memory,
+  table or time bound, on native and in the browser, instead of `PLUGIN_DESCRIPTOR_MISMATCH`; a
+  source-channel processor runs over sources of up to 24 channels (audio block records take up to
+  24 channels, the engine's limit); `alpha2-plugin-pack` refuses a subdirectory or other non-file
+  under `resources/`.
+- `alpha2-host export` and `conform` refuse each other's flags, naming the command and the flag;
+  `conform` takes `--frames`, `--resource` and `--video-decode`. `compile` applies the request's
+  `theme` without templates.
+- `processPlugin` claims its outputs before the plugin loads, so an existing output, an output in
+  use or a missing folder is refused before the processor runs.
+- The export fault-injection variables and `ALPHA2_EXPORT_VIDEO_BITRATE` are read only by hosts
+  built with the `test-hooks` feature; release hosts ignore them. `ALPHA2_DETERMINISTIC_ENCODE=1`
+  is documented: byte-identical software AV1 at the cost of speed. `docs/native.md` lists the
+  environment variables.
+- `@alpha2-sh/node` and Python clients check stills without sources and audio-only exports as the
+  host checks them, ask a quarantined binary again until it passes, and `alpha2-node diagnose`
+  exits 2 when the client cannot start; the Python MCP tools check argument names and types.
+- Mobile: stills follow the host's entry rules; every stem and the main output are sealed before
+  any moves into place, and a later move that fails names the stems already in place; `Failed`
+  events coalesce like frame and level events, and a full event queue never drops `Playing`,
+  `Paused` or `Ended`.
+- A `color_metadata` on a non-video source is no longer applied on mobile and in the browser
+  (`sourceColorMetadata` answers `undefined` and `hdrSource` `false` for it), as the schema says
+  stills are sRGB code values.
+- An export that cuts between parts of one recording on mobile hands the finished clip's decoder
+  to the next clip of that source instead of opening one and seeking from a keyframe; the output
+  is unchanged. The mobile export report has `decoderHandovers`.
+- `decideRetry` answers a repeated browser decoder or encoder stall (`GPU_TIMEOUT` in `decode` or
+  `encode`) at one frame with a smaller profile on the same renderer instead of treating it as a
+  GPU hang. The editor probes encoders at the even size an odd-sized export is written at.
+- Compose: a sequence transition named by kind (`"transition": "wipe-left"`) takes the theme
+  transition's duration and easing only, not its parameters or version; an enum effect parameter
+  is written by name only, and an index is refused with the choices; a box child's item fields
+  that name content or structure (`children`, `text`, `shape`, `image`, `position`, `inset`,
+  `type`) are refused at the item; mask outlines in the compose schema refuse unknown keys.
+- `insertPointKey` refuses (`OffThePath`) a cut where a part of the timing curve runs past the cut
+  value on either side, or past a segment end without a tangent on a curved segment; overshoot
+  past an end with a tangent stays accepted and exact. `sampleCurve` velocity and
+  `sampleTimeCurve` speed at a `points` table corner on a tick are the slope the curve arrives
+  with.
+- Frame rates measured from millisecond packet timestamps match NTSC and whole rates at 48 fps and
+  above: the measurement spans at least 4 s and rates match within a relative 2.6e-4.
+- `Exporter::for_project` exports the whole project from time 0, as the CLI and mobile do. A
+  media node read before composition time zero holds its first frame (its `start`), also for
+  composition sources.
+- Split keeps the visual keys a motion-blurred clip's shutter samples past a cut, and lint no
+  longer reports such keys, or keys of a motion-blurred `transform` node, as unreached.
+- Measured text ink covers every box drawn (offsets, minimum sizes, span boxes, the highlight,
+  bleeding boxes), and the hanging space of a right-to-left line sits at its left end.
+- Subnormal float effect parameters and a subnormal transition progress act as 0 on every
+  renderer.
+- Windows: private directories accept read grants to any group and write grants only to the user,
+  `SYSTEM` and `Administrators` (owner the user, or `Administrators` when the token is elevated);
+  missing parents are created private.
+- macOS: a native plugin that library validation refuses names the entitlement set to sign the
+  host with; `scripts/sign-macos-host.sh` says whether fetched native plugins can load.
+- Diagnostics: plugin manifest refusals are placed at the refused value; the text form writes
+  characters outside printable ASCII (control characters, bidi overrides, non-ASCII text) as
+  `\uXXXX` (the JSON report is unchanged).
+- `@alpha2-sh/editor` peer dependency on React is `^19.3.0`.
+- Releases skip running `ci` and `observe` only when a run of each, at a commit with the tag's
+  tree and not from a pull request, ran and passed every job. `checksums.sha256` lists every
+  asset except `commit.txt` and itself, including the
+  `Alpha2FFI-<version>[-plugins].xcframework.zip.checksum` files.
+- Testing: tests that need a hardware GPU, hardware video decode, sample media, half-float
+  blending or a GPU-resident output path report a missing capability through the test contract
+  (under `ALPHA2_REQUIRE` naming it they fail, and every skip is logged to `ALPHA2_SKIP_LOG`); the
+  browser test pages count only the VideoFrame upload and its queue flush as a browser import
+  loss; `npm run test:editor:package` fails when the consumer installs more than one
+  `mediabunny`; child-process test parents fail when their child test did not run.
+  `scripts/preflight.sh` checks `bundle-test` (in `full`) and `crates-package` (in `quick` and
+  `full`). New fuzz targets `container_layout` (codec description and speaker layout parsers) and
+  `parameter_sets` (H.264 and HEVC parameter sets and decoder configs, VP9 frame headers);
+  `scripts/fuzz.sh` refuses a name that is not a target of `fuzz/Cargo.toml` and runs a target
+  without a seed recipe from the shared seeds.
+
+### Fixed
+
+- Audio: HE-AAC (SBR) tracks in MP4 and Matroska report the output rate and their frame timing at
+  the core rate; AAC channel configurations 11-14 set the channel count; FLAC 5.0 and 5.1 without
+  a mask name side speakers, as FFmpeg does; an AC-3 core followed by its E-AC-3 dependent frame
+  adds the dependent speakers; mono HE-AAC v2 (parametric stereo) decodes as a stereo pair on
+  Apple, Android and in the browser instead of failing.
+- Audio: a program shorter than one 400 ms gating block has a loudness; held audio blocks leave
+  host taps silent; a zero-length delay line no longer panics on a short output; encoded audio
+  outputs keep their speaker layout (3.0 stays 3.0), and an encoder that does not take a layout is
+  refused with a message naming codec and speakers.
+- Audio: one continuation rule on the desktop and platform decoders: a chunk within its own length
+  (or 2 ms, or two time-base units) of the expected position continues without a gap or overlap.
+  Clean audio timestamp gaps no longer use up the concealment budget; only concealed damage past
+  the record bound fails decoding. `Decoder::flush` continues after the last block or frame
+  returned on every implementor (desktop audio and video, platform audio, stills).
+- A source whose default audio track uses a decoder sources may not use plays its best allowed
+  audio track instead of no audio.
+- Containers: MP4 and MOV sound tracks in IMA ADPCM, G.711, G.722, G.728 and other fixed-size
+  ADPCM codecs report their bits per coded sample (4 for `ima4`), as FFmpeg does; Matroska video
+  with StereoMode 6, 7, 8, 9, 12, 13 or 14 reports the display size FFmpeg does; FLAC seek table
+  points are used only when a frame with that first sample is at the offset; an extensible WAV
+  whose samples are stored wider than their valid bits (24 in 32) reports its full duration; an
+  HEVC `hvcC` record with configuration version 0 is read as a record on mobile and in the
+  browser, as FFmpeg reads it.
+- MP4: samples an edit list leaves out (each edit's pre-roll, frames between edits) are decoded
+  but no longer shown, also where they share a time with a shown frame, and a seek near the end of
+  one edit starts at that edit's keyframe. Copying an AAC track with iTunSMPB priming into MP4
+  keeps the priming (an edit list, as FFmpeg's stream copy writes), so the copy no longer plays
+  about 44 ms of priming at its start.
+- Source-frame extraction and processor runs (`extract`, `processPlugin` on the host; `extract`
+  and `process` on mobile; `runExtractor` and `runProcessor` in the browser) read a video source's
+  frames with its declared `color_metadata`, as renders do, instead of the frame tags. On macOS,
+  VideoToolbox-decoded frames of a source that declares its color keep the declared range instead
+  of the pixel buffer's, so exports and stills of such a source match software decode.
+- `alpha2-host serve` answers every frame exactly once: an unreadable or oversized frame on a host
+  without a GPU is refused with a startup report instead of starting a device, and an
+  `extract.ack` with attachments fails its extraction once. `cancel` and `status` requests check
+  `protocolVersion` before their other fields.
+- Host: a request waiting for a runtime effect or resource another request holds ends with
+  `CANCELLED` when it is canceled or the host retires; a canceled export or processor output
+  answers `CANCELLED` even when its partial file cannot be removed; making the GPU device is
+  bounded by the request stall limit, and a hang ends the host with a fatal frame.
+- Host: audio-only exports report the failure's details (stage, retry hint), and video exports
+  report samples progress while stems are written. A still request that fails or is canceled
+  part way names the stills already written; a still with `videoDecode: "hardware-required"`
+  refuses a software-decoded frame as an export does.
+- Media and plugin redirects and relative URLs resolve by RFC 3986 (a colon in a query no longer
+  makes a reference absolute). A remote media server that answers a shorter range than asked
+  (`206`) is read to the end, asking again for the rest, instead of failing as changed media.
+- Native export: an export whose audio encoder thread panics or stops before finishing fails
+  instead of publishing a file missing its last audio; provider-only decode shards no longer open
+  decoder sessions past the planned session count. On Windows, a caller waiting behind a D3D12
+  video test encode that timed out gets the timeout at once instead of starting a second test
+  encode on the hung device. Android and browser H.264 exports of very wide or tall frames pick a
+  level whose frame side limit holds them.
+- macOS: VideoToolbox user-data SEI is stripped at the shared encoder receive, so every
+  VideoToolbox export (with audio, mattes) is byte-repeatable.
+- Mobile preview: a play range whose start lay past a shortened timeline no longer panics the
+  preview thread; frames are numbered by exact frame starts (no drift at 90 or 144 fps); emptying
+  the timeline while playing ends at 0; playing without a window advances the position, audio and
+  `Ended`; an update that supplies a missing audio asset starts the sound, and one that removes
+  every sound plays on by the wall clock; a lost GPU device is replaced on the next frame.
+- Mobile: `frames()` refuses a source drawn by a provider (`FramesFrom.Source`) at the call. On
+  Android a decoder buffer the GPU refuses is copied through memory (the stream decodes into
+  memory from then on) and counted in `surfaceFallbacks` instead of failing the export or frame,
+  and GPU faults during an import fail with their error code.
+- Rendering: a NaN in a linear half-float frame no longer panics the CPU renderer's composite (a
+  trap in the browser CPU backend); linear half-float frames from providers, the browser frame
+  supply or decoders draw NaN halves as 0 and infinite halves as the largest finite half of their
+  sign, the same on the GPU and the CPU; a GPU-uploaded alpha plane shorter than the visible rect
+  is refused, as the CPU path refuses it.
+- Effects: the `heart`, `horizontal-open` and `vertical-open` transitions draw finite pixels at
+  very small progress, and `halftone` draws defined dots over linear sources outside 0 to 1;
+  `displacement-map` on the CPU renderer no longer reads past the last column or row of an
+  odd-sized picture; on the CPU renderer a nearly opaque layer blended in linear light matches the
+  GPU (the encoded-space shortcut starts at `1 - 2^-12`).
+- 3D LUTs (`.cube` files and registered tables) with an RGB sample past the half-float range
+  (65504) or a domain span that overflows or is subnormal are refused, naming the line for a
+  `.cube` file. Color fonts (COLR) no longer panic on a near-singular paint transform or a
+  gradient position past float range; a fill whose transform cannot be inverted within Skia's
+  tolerance is skipped.
+- `motionPath` refuses a position whose values or tangents are not finite instead of answering
+  `null` coordinates. The nearest point of a path skips subpaths without vertices instead of
+  answering the canvas origin. A still shutter window that does not contain the frame time places
+  the layer at the window's value.
+- A pinned GL adapter refused for its version names the adapter and the reason instead of
+  reporting that the pin names no adapter. `createForCanvas` and `createForHtmlCanvas` fall back
+  to WebGL2 when a WebGPU device fails to open; a refusal after both names both failures, and
+  `renderer: "auto"` reports that message.
+- Text: a layout text whose runs change weight, size or style no longer shares a cached shaping
+  with its plain twin; a highlighted text measures and fits once a run has started; browser text
+  breaks lines where the portable host does.
+- Lottie: several masks on one layer, mask opacity and mask expansion are reported as unsupported
+  features (`UnsupportedFeature`) in the probe report.
+- Edits: a ripple edit no longer clamps bus pans and audio effect parameters (negative decibels,
+  EQ frequencies) of a shifted owner into the gain range; each value keeps its own range.
+  `remove_ranges` with `ripple: none`: a clip that is not a target but shares a crossed transition
+  with one loses only its overlap and keeps its other transitions (which before were dropped and
+  failed validation), no longer makes the request fail on its fades, and no longer has parts in
+  `created`.
+- `alpha2/edit`: `split` retargets the readers of the right part and keeps transitions on the part
+  that covers them, and a reversed clip's split matches the forward rule in the engine;
+  `slideLimits` gives the room a slow neighbor allows, and extreme stretched composition scales
+  keep the nearest representable scale; ripples move send gains, bus gains and pans and effect
+  parameters as the engine does, and a start-edge ripple trim moves its own track from where time
+  closes.
+- Compose: a picture placed in a box is checked on every frame its layout changes (it was checked
+  at the box's first and last tick only), and a box whose layout changes beside a picture over
+  more than 3600 frames is refused; `inset` and `motion_blur` on a text, shape or color inside a
+  box are refused (they were dropped); a sequence child of any kind shorter than the transition
+  out of it is refused at its own path (before, only a single picture was checked).
+- Compose: a list parameter's default gets its items' defaults, as the same list given as data
+  does; a cue or word speaker name and a stroke dash pattern the model refuses are refused at the
+  field; animated enum and bool effect and generator parameters compile (their keyframes hold); a
+  repeated key in a spec, template, facts or data is refused at the key (the last one was taken),
+  so the engine and diagnostics agree; a group child, group adjustment or box leaf that ends
+  before its parent keeps its fade-out and exit, and one that starts late keeps a curve crossing
+  its start; the template lint reports a name inside an aliased `$each` node once.
+- Diagnostics: a built-in effect or generator use and a compose node holding only placement
+  fields get the walker's findings (misspelled or mistyped parameters, missing fields); the certain
+  fix for an integer written with a fraction (`123456789012345678.0`) keeps every digit; a
+  project or plugin manifest under the byte cap whose text is non-ASCII is no longer reported as
+  too large; `diagnose` gives each document kind only the options it reads.
+- Validation: `validateProject` reports the text fit, clamp and height bounds the engine refuses,
+  and the padding shorthand takes only the numbers its pattern allows; `schemaProblem` judges
+  lengths, own keys and object equality as JSON Schema does; lint checks caption tracks built from
+  words with the cues they build.
+- Browser: an audio decoder failure after the track decoded audio is reported as the failure
+  itself (for example `ALLOCATION_FAILED` for a reclaimed codec), not as undecodable input; frame
+  mixing times a frame and the one after it at the nearest tick, as the decoders and native hosts
+  do; decode concurrency limits hold when a request arrives just as a slot is released; the
+  capability report names the adapter the browser gives. A frame imported with
+  `uploadDegradedVideoFrame` stays refused for export until that frame is replaced, whatever else
+  of its source is uploaded, and a clean re-upload of it clears it.
+- `@alpha2-sh/node`: module-level calls honor the plugin and remote media options.
+- Editor: a timeline whose only content is captions from words draws in the preview, and a caption
+  track without a `cues` key no longer fails in the preview worker; the program end (playback
+  stop, default export range) counts the timeline words a caption track builds its cues from;
+  caption cues whose text is runs are kept; the editor keeps each surviving caption cue's instance
+  id after an engine edit removes a cue, instead of shifting ids by position.
+- Editor: disposing a preview binding while the preview recovers from a lost GPU leaves it
+  unbound, the next seek no longer rebuilds the renderer, and a failing recovery no longer reports
+  `preview_unavailable`.
+- Editor: canceling an export after it finished, or a failure while publishing it, also releases
+  its stem files; native export retries record the encoder they sent and no longer say they switch
+  to a software video encoder; proxy exports and previews of an online source find its kept
+  proxies.
+- Editor: a font import that is canceled or fails after its face was registered leaves no face
+  in `document.fonts`; canceling a URL import whose range reads stall rejects at once, and an
+  import rejects as soon as one of its files fails, disposing the files still staging when they
+  finish.
+- Editor: adding, resizing or removing a transition moves a time-curved clip's curve with the
+  clip; a timeline ripple through an engine edit moves markers with the time, and an edit that
+  changes nothing adds no undo step; hiding a track keeps the clips a binding reads through
+  (muted, undrawn); a graph preset on a clip sharing its composition detaches it first; relink
+  keeps the asset's name and the project source's own fields (a declared `color_metadata`,
+  `made_by`), taking the probed color only where the source records none.
+- Editor: a locked track can take sync lock changes; `asset.put` refuses mismatched ids; unknown
+  commands are refused; effect stacks with a cycle are refused.
+- `alpha2.silence`: thresholds of 0.15 and below find silences again (speech ends below
+  `max(threshold - 0.15, 0.01)`).
+- Releases: a re-run of the release workflow after a failed upload resumes the draft release and
+  publishes it; crates, npm and PyPI are published only after the GitHub release is public and
+  holds every asset; every crate is packaged and verified before the GitHub release is created;
+  `compliance/SOURCE.md` in native archives takes the FFmpeg version, source URL and source
+  SHA-256 from the FFmpeg lock file; CI known-failure entries no longer count as expired while
+  the workspace is at a prerelease of their release.
+- The object callouts recipe shows the forward and backward passes it describes and says empty
+  frames take the nearest detection in time.
+
 ## [0.11.1] - 2026-12-13
 
 ### Fixed
