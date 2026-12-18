@@ -218,7 +218,7 @@ Pushes to `main` and `release/v*` run two workflows on the same commit:
 
 CI policies and reporting:
 
-- **Known-failure ledger** (`.github/known-failures.json`, `observe` only): entries record `lane`, `test` (or `*` with `maxFailing`), `reason`, date added, and `until` (release that must ship without it; unknown causes expire at the next release). Entries apply while workspace version <= `until`, except during that release's own run.
+- **Known-failure ledger** (`.github/known-failures.json`, `observe` only): entries record `lane`, `test` (or `*` with `maxFailing`), `reason`, date added, and `until` (release that must ship without it; unknown causes expire at the next release). Entries apply while workspace version <= `until`, except during that release's own run. A prerelease such as `0.12.0-rc.1` counts as before `0.12.0`.
 - **No auto-retries**: reruns are manual and tracked in flake metrics.
 - **Test reports and flake metrics**: every job uploads `test-report-*` containing `test-report.jsonl` (lane, suite, test, outcome, seconds from `(<seconds>s)` harness lines), `provenance.json`, and the skip log, with top-10 slowest records in the job summary. Nightly runs generate the flake report (`node scripts/ci-flake-report.mjs --branch <branch>`) and run `observe` `OBSERVE_NIGHTLY_RUNS` times (default `1`).
 - **Lane promotion/demotion**: new lanes start in `observe` and may promote to `ci` after 50 consecutive unexplained-failure-free runs. A `ci` lane that flakes twice in 30 days on the same commit must be fixed within a week or demoted to `observe`. Never fix flakes by widening timeouts or margins.

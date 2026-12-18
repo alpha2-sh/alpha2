@@ -655,6 +655,7 @@ jobs:
         run: |
           cargo build --release -p alpha2-host
           set -- /usr/share/vulkan/icd.d/lvp_icd*.json
+          test -f "$1"
           python3 - "$RUNNER_TEMP/openh264-project.json" <<'EOF'
           import json, sys
           project = json.load(open("tests/cases/host-parity-complex-project.json"))
@@ -770,6 +771,7 @@ jobs:
         run: |
           cargo build --release -p alpha2-host
           set -- /usr/share/vulkan/icd.d/lvp_icd*.json
+          test -f "$1"
           for case in none lavapipe; do
             if [ "$case" = none ]; then icd=/nonexistent; else icd="$1"; fi
             VK_ICD_FILENAMES="$icd" WGPU_BACKEND=vulkan target/release/alpha2-host export \
@@ -778,11 +780,13 @@ jobs:
               --no-audio --video-codec mpeg4-part2 --out "$RUNNER_TEMP/$case.mp4" \
               > "$RUNNER_TEMP/$case.json" 2> "$RUNNER_TEMP/$case.log" \
               || { cat "$RUNNER_TEMP/$case.log"; exit 1; }
-            python3 - "$RUNNER_TEMP/$case.json" <<'EOF'
+            python3 - "$RUNNER_TEMP/$case.json" "$case" <<'EOF'
           import json, sys
           result = json.load(open(sys.argv[1]))["result"]
           assert result["renderer"] == "cpu", result["renderer"]
           assert result["rendererReason"], result
+          if sys.argv[2] == "lavapipe":
+              assert "only software adapters" in result["rendererReason"], result["rendererReason"]
           assert result["frames"] == 36, result["frames"]
           EOF
           done
