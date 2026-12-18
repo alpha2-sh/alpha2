@@ -559,7 +559,6 @@ impl Decoder for StillStream {
     }
 
     fn flush(&mut self) -> Result<(), DecodeError> {
-        self.given = false;
         Ok(())
     }
 

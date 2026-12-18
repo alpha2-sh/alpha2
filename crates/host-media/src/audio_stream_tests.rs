@@ -438,3 +438,41 @@ fn matroska_audio_timestamps_no_sample_index_holds_are_corruption() {
     assert_eq!((start, samples.len()), (0, 20 * 1_024));
     assert_eq!(tolerant.recovery().diagnostics.corrupt_packets.len(), 10);
 }
+
+#[test]
+fn a_flushed_stream_continues_after_the_last_block_returned() {
+    let cancel = CancelToken::default();
+    let mut stream = open(&packets(0, 8), 48_000);
+    let mut end = 0;
+    for _ in 0..2 {
+        let block = stream.next_block(&cancel).expect("block").expect("audio");
+        end = block.start_sample + i64::try_from(block.channels[0].len()).expect("small");
+    }
+    Decoder::flush(&mut stream).expect("flush");
+    let next = match Decoder::decode_next(&mut stream, &cancel).expect("decode") {
+        DecodeEvent::Audio(block) => Some(block.start_sample),
+        _ => None,
+    };
+    assert_eq!(next, Some(end), "first block after a flush");
+}
+
+#[test]
+fn flushing_twice_continues_at_the_same_sample() {
+    let cancel = CancelToken::default();
+    let mut stream = open(&packets(0, 8), 48_000);
+    let block = stream.next_block(&cancel).expect("block").expect("audio");
+    let end = block.start_sample + i64::try_from(block.channels[0].len()).expect("small");
+    Decoder::flush(&mut stream).expect("flush");
+    Decoder::flush(&mut stream).expect("second flush");
+    let block = stream.next_block(&cancel).expect("block").expect("audio");
+    assert_eq!(block.start_sample, end);
+    assert_eq!(block.channels[0][0], value(end));
+}
+
+#[test]
+fn a_flush_before_any_block_starts_from_the_first_sample() {
+    let mut stream = open(&packets(0, 4), 48_000);
+    Decoder::flush(&mut stream).expect("flush");
+    let (start, samples) = linear(&mut stream);
+    assert_eq!((start, samples.len()), (0, 4_096));
+}

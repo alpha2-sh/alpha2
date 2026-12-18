@@ -811,7 +811,8 @@ impl NativeExportDecoder {
         }
     }
 
-    /// Resets codec and demux state.
+    /// Drops queued packets and frames; the next frame is the one after the last returned, or the
+    /// first when none was.
     ///
     /// # Errors
     /// Returns a native decode error if the codec state cannot be reset.
