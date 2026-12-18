@@ -3,8 +3,8 @@
 
 use crate::{
     Animated, AnimatedPoint, AudioEffect, AudioProperties, BusId, Clip, ClipId, ClipTransition,
-    DataBinding, DataVia, Extrapolation, Project, ShapeGeometry, ShapeMask, TimeMap, TrackId,
-    VisualProperties,
+    DataBinding, DataVia, Domain, Extrapolation, Project, ShapeGeometry, ShapeMask, TimeMap,
+    TrackId, VisualProperties,
 };
 use alpha2_time::{MediaTime, TimeRange};
 
@@ -293,6 +293,9 @@ impl TimelineValue for TimeMap {
 /// for an enum variant), the names of the model's JSON schema.
 pub type TimelineVisit<'v> = dyn FnMut(&'static str, &mut dyn TimelineValue) + 'v;
 
+/// A visitor of bus values, given each value's owner, place and the values it accepts.
+pub type BusVisit<'v> = dyn FnMut(TimelineOwner<'_>, &'static str, Domain, &mut Animated<f32>) + 'v;
+
 fn clip_values(
     visual: &mut VisualProperties,
     masks: &mut [ShapeMask],
@@ -313,16 +316,16 @@ fn clip_values(
     }
     visit("AudioProperties.gain", &mut audio.gain);
     visit("AudioProperties.pan", &mut audio.pan);
-    effect_values(&mut audio.effects, &mut |at, value| visit(at, value));
+    effect_values(&mut audio.effects, &mut |at, _, value| visit(at, value));
     visit("Clip.time_map", time_map);
 }
 
 fn effect_values(
     effects: &mut [AudioEffect],
-    visit: &mut dyn FnMut(&'static str, &mut Animated<f32>),
+    visit: &mut dyn FnMut(&'static str, Domain, &mut Animated<f32>),
 ) {
     for effect in effects {
-        effect.for_each_param_mut(&mut |param| visit(param.place, param.value));
+        effect.for_each_param_mut(&mut |param| visit(param.place, param.domain, param.value));
     }
 }
 
@@ -429,49 +432,54 @@ impl Project {
                 transition.for_each_timeline_value_mut(&mut |at, value| visit(owner, at, value));
             }
         }
-        self.for_each_bus_value_mut(&mut |owner, at, value| visit(owner, at, value));
+        self.for_each_bus_value_mut(&mut |owner, at, _, value| visit(owner, at, value));
     }
 
-    /// Calls `visit` with each bus value keyed in timeline time: the gain, pan, send gains and
-    /// effect parameters of each track in order, then the master gain and effect parameters,
-    /// then the same of each bus in order.
-    pub fn for_each_bus_value_mut(
-        &mut self,
-        visit: &mut dyn FnMut(TimelineOwner<'_>, &'static str, &mut Animated<f32>),
-    ) {
+    /// Calls `visit` with each bus value keyed in timeline time and the values it accepts: the
+    /// gain, pan, send gains and effect parameters of each track in order, then the master gain
+    /// and effect parameters, then the same of each bus in order.
+    pub fn for_each_bus_value_mut(&mut self, visit: &mut BusVisit<'_>) {
         for (position, track) in self.timeline.tracks.iter_mut().enumerate() {
             let owner = TimelineOwner::Track {
                 track: position,
                 id: &track.id,
             };
-            visit(owner, "TrackAudio.gain", &mut track.audio.gain);
-            visit(owner, "TrackAudio.pan", &mut track.audio.pan);
+            visit(
+                owner,
+                "TrackAudio.gain",
+                Domain::GAIN,
+                &mut track.audio.gain,
+            );
+            visit(owner, "TrackAudio.pan", Domain::PAN, &mut track.audio.pan);
             for send in &mut track.audio.sends {
-                visit(owner, "AudioSend.gain", &mut send.gain);
+                visit(owner, "AudioSend.gain", Domain::GAIN, &mut send.gain);
             }
-            effect_values(&mut track.audio.effects, &mut |at, value| {
-                visit(owner, at, value);
+            effect_values(&mut track.audio.effects, &mut |at, domain, value| {
+                visit(owner, at, domain, value);
             });
         }
         visit(
             TimelineOwner::Master,
             "MasterAudio.gain",
+            Domain::GAIN,
             &mut self.audio.gain,
         );
-        effect_values(&mut self.audio.effects, &mut |at, value| {
-            visit(TimelineOwner::Master, at, value);
+        effect_values(&mut self.audio.effects, &mut |at, domain, value| {
+            visit(TimelineOwner::Master, at, domain, value);
         });
         for (position, bus) in self.audio.buses.iter_mut().enumerate() {
             let owner = TimelineOwner::Bus {
                 bus: position,
                 id: &bus.id,
             };
-            visit(owner, "AudioBus.gain", &mut bus.gain);
-            visit(owner, "AudioBus.pan", &mut bus.pan);
+            visit(owner, "AudioBus.gain", Domain::GAIN, &mut bus.gain);
+            visit(owner, "AudioBus.pan", Domain::PAN, &mut bus.pan);
             for send in &mut bus.sends {
-                visit(owner, "AudioSend.gain", &mut send.gain);
+                visit(owner, "AudioSend.gain", Domain::GAIN, &mut send.gain);
             }
-            effect_values(&mut bus.effects, &mut |at, value| visit(owner, at, value));
+            effect_values(&mut bus.effects, &mut |at, domain, value| {
+                visit(owner, at, domain, value);
+            });
         }
     }
 
@@ -519,7 +527,7 @@ impl Project {
                 });
             }
         }
-        self.for_each_bus_value_mut(&mut |owner, _, value| {
+        self.for_each_bus_value_mut(&mut |owner, _, _, value| {
             value.via_clips_mut(&mut |via| visit(owner, ClipReference::Via, via));
         });
     }

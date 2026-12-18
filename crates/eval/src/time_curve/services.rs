@@ -214,19 +214,19 @@ fn arriving_speed(curve: &TimeCurve<'_>, tick: i64) -> f64 {
     if period <= 0 {
         return 0.0;
     }
-    let within = |left: usize, at: i128| {
+    let within = |left: usize, at: i128, arriving: bool| {
         let (left, right) = (&keys[left], &keys[left + 1]);
         let elapsed = at - i128::from(left.time.ticks());
         let length = i128::from(right.time.ticks()) - i128::from(left.time.ticks());
-        segment_position(left, right, wide(elapsed) / wide(length)).1
+        segment_position(left, right, wide(elapsed) / wide(length), arriving).1
     };
     let before = |at: i128| {
         let right = keys.partition_point(|key| i128::from(key.time.ticks()) < at);
-        within(right - 1, at)
+        within(right - 1, at, true)
     };
     let after = |at: i128| {
         let right = keys.partition_point(|key| i128::from(key.time.ticks()) <= at);
-        within(right - 1, at)
+        within(right - 1, at, false)
     };
     let side = if at <= start {
         curve.before

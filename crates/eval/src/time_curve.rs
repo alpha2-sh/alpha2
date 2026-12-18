@@ -713,11 +713,16 @@ impl<'a> TimeCurve<'a> {
             return (wide_ticks(self.first().source_time), 0.0);
         };
         let length = wide_ticks(right.time) - wide_ticks(left.time);
-        segment_position(left, right, (time - wide_ticks(left.time)) / length)
+        segment_position(left, right, (time - wide_ticks(left.time)) / length, false)
     }
 }
 
-fn segment_position(left: &TimeKeyframe, right: &TimeKeyframe, progress: f64) -> (f64, f64) {
+fn segment_position(
+    left: &TimeKeyframe,
+    right: &TimeKeyframe,
+    progress: f64,
+    arriving: bool,
+) -> (f64, f64) {
     let (from, to) = (wide_ticks(left.source_time), wide_ticks(right.source_time));
     let length = wide_ticks(right.time) - wide_ticks(left.time);
     match &left.interpolation {
@@ -729,10 +734,17 @@ fn segment_position(left: &TimeKeyframe, right: &TimeKeyframe, progress: f64) ->
             from + (to - from) * curve.apply(progress),
             (to - from) * curve.slope(progress) / length,
         ),
-        Interpolation::Points { points } => (
-            from + (to - from) * alpha2_model::easing_points_at(points, progress),
-            (to - from) * alpha2_model::easing_points_slope(points, progress) / length,
-        ),
+        Interpolation::Points { points } => {
+            let slope = if arriving {
+                alpha2_model::easing_points_slope_before(points, progress)
+            } else {
+                alpha2_model::easing_points_slope(points, progress)
+            };
+            (
+                from + (to - from) * alpha2_model::easing_points_at(points, progress),
+                (to - from) * slope / length,
+            )
+        }
         Interpolation::ValueBezier(curve) => (
             curve.value_between(from, to, progress),
             curve.slope_between(from, to, progress) / length,

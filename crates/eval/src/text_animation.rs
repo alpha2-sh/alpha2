@@ -511,7 +511,7 @@ const ANIMATOR_SCALE: std::ops::RangeInclusive<f32> = alpha2_model::ANIMATOR_SCA
 fn easing_output_range(easing: &Easing) -> [f64; 2] {
     match easing {
         Easing::Linear | Easing::Steps(_) => [0.0, 1.0],
-        Easing::CubicBezier(curve) => bezier_output_range(f64::from(curve.y1), f64::from(curve.y2)),
+        Easing::CubicBezier(curve) => curve.output_range(),
         Easing::Points { points } => alpha2_model::easing_points_range(points),
     }
 }
@@ -567,9 +567,7 @@ fn smallest(animated: &Animated<f32>, bound: f32) -> f64 {
                         return curve.range(left.value, right.value)[0];
                     }
                     Interpolation::Linear | Interpolation::Steps(_) => [0.0, 1.0],
-                    Interpolation::CubicBezier(curve) => {
-                        bezier_output_range(f64::from(curve.y1), f64::from(curve.y2))
-                    }
+                    Interpolation::CubicBezier(curve) => curve.output_range(),
                     Interpolation::Points { ref points } => {
                         alpha2_model::easing_points_range(points)
                     }
@@ -598,41 +596,8 @@ fn segment_largest<T>(
             return curve.range(component(&left.value), component(&right.value))[1];
         }
         Interpolation::Linear | Interpolation::Steps(_) => [0.0, 1.0],
-        Interpolation::CubicBezier(curve) => {
-            bezier_output_range(f64::from(curve.y1), f64::from(curve.y2))
-        }
+        Interpolation::CubicBezier(curve) => curve.output_range(),
         Interpolation::Points { ref points } => alpha2_model::easing_points_range(points),
     };
     (from + (to - from) * low).max(from + (to - from) * high)
-}
-
-/// The least and largest output of a `cubic-bezier` with these `y1`, `y2` over its whole
-/// parameter range: its ends and where its derivative, a quadratic, is zero.
-fn bezier_output_range(y1: f64, y2: f64) -> [f64; 2] {
-    let output = |t: f64| {
-        let rest = 1.0 - t;
-        3.0 * rest * rest * t * y1 + 3.0 * rest * t * t * y2 + t * t * t
-    };
-    let (d0, d1, d2) = (y1, y2 - y1, 1.0 - y2);
-    let (a, b, c) = (d0 - 2.0 * d1 + d2, 2.0 * (d1 - d0), d0);
-    let mut roots = [None, None];
-    if a.abs() <= f64::EPSILON {
-        if b.abs() > f64::EPSILON {
-            roots[0] = Some(-c / b);
-        }
-    } else {
-        let discriminant = b * b - 4.0 * a * c;
-        if discriminant >= 0.0 {
-            let root = discriminant.sqrt();
-            roots = [Some((-b + root) / (2.0 * a)), Some((-b - root) / (2.0 * a))];
-        }
-    }
-    roots
-        .into_iter()
-        .flatten()
-        .filter(|t| *t > 0.0 && *t < 1.0)
-        .map(output)
-        .fold([0.0, 1.0], |[low, high], value| {
-            [low.min(value), high.max(value)]
-        })
 }

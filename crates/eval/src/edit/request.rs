@@ -176,6 +176,15 @@ pub struct Created {
     pub from: ClipId,
 }
 
+/// The caption cues an operation removed from one track.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct CuesRemoved {
+    /// The caption track.
+    pub track: TrackId,
+    /// The removed cues, as ascending indexes into the track's old cue list.
+    pub removed: Vec<usize>,
+}
+
 /// Why `split_at` left a cut out.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -213,6 +222,9 @@ pub struct EditReport {
     /// Cuts `split_at` left out, in clip and time order; omitted when there are none.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub skipped: Vec<Skipped>,
+    /// Caption cues the operation removed, per track; omitted when there are none.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub cues: Vec<CuesRemoved>,
 }
 
 /// Why an operation refused.
