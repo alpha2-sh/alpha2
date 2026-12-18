@@ -15,7 +15,7 @@ LINT=(
 QUICK=("${LINT[@]}" js-typecheck npm-package python-lint)
 FULL=(
   "${LINT[@]}" js-build js-typecheck npm-package python-lint
-  rust-tests-all-features rust-tests-no-default-features plugins-test determinism
+  rust-tests-all-features rust-tests-no-default-features plugins-test bundle-test determinism
   mobile-plugin-runs js-tests pytest browser-chrome browser-firefox
 )
 NATIVE_PLUGIN_CHECKS=" rust-tests-all-features rust-tests-no-default-features js-tests pytest "
@@ -221,6 +221,7 @@ check_rust_tests_no_default_features() {
   cargo test "${packages[@]}" --no-default-features --no-fail-fast
 }
 check_plugins_test() { (cd plugins && cargo test --locked); }
+check_bundle_test() { cargo test --manifest-path plugins/mobile-bundle/Cargo.toml --locked; }
 determinism_packages() {
   local featureless crate
   featureless=" $(workspace_crates without | tr '\n' ' ') "
