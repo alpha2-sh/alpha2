@@ -227,7 +227,7 @@ fn identity_body(response: &RangeResponse) -> bool {
 pub(super) fn probe_facts(
     shown: &str,
     response: &RangeResponse,
-) -> Result<ObjectFacts, RemoteError> {
+) -> Result<(ObjectFacts, u64), RemoteError> {
     if !identity_body(response) {
         return Err(unsupported(
             shown,
@@ -248,22 +248,25 @@ pub(super) fn probe_facts(
     let Some(total) = total else {
         return Err(unsupported(shown, "the server names no length"));
     };
-    if !range.is_some_and(|(first, last)| first == 0 && last < total) {
+    let Some((0, answered)) = range.filter(|(_, last)| *last < total) else {
         return Err(unsupported(
             shown,
             "the server answered another range than asked",
         ));
-    }
+    };
     let etag = response.headers.etag.clone().filter(|tag| is_strong(tag));
     let last_modified = response.headers.last_modified.clone();
     if etag.is_none() && last_modified.is_none() {
         return Err(unsupported(shown, "the server names no validator"));
     }
-    Ok(ObjectFacts {
-        total,
-        etag,
-        last_modified,
-    })
+    Ok((
+        ObjectFacts {
+            total,
+            etag,
+            last_modified,
+        },
+        answered,
+    ))
 }
 
 pub(super) fn check_range(
@@ -272,7 +275,7 @@ pub(super) fn check_range(
     response: &RangeResponse,
     first: u64,
     last: u64,
-) -> Result<(), RemoteError> {
+) -> Result<u64, RemoteError> {
     let changed = |why: &str| {
         RemoteError::new(
             RemoteFailure::Changed,
@@ -294,7 +297,7 @@ pub(super) fn check_range(
     if total != Some(facts.total) {
         return Err(changed("its length differs"));
     }
-    if start != first || end != last.min(facts.total.saturating_sub(1)) {
+    if start != first || end > last.min(facts.total.saturating_sub(1)) {
         return Err(changed("the server answered another range than asked"));
     }
     if let Some(tag) = &response.headers.etag {
@@ -312,7 +315,7 @@ pub(super) fn check_range(
     {
         return Err(changed("its Last-Modified differs"));
     }
-    Ok(())
+    Ok(end)
 }
 
 #[cfg(test)]

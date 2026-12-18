@@ -123,18 +123,20 @@ pub(super) fn fetch_range(
                         delay.map(|delay| (delay, response.status)),
                     ),
                     StatusClass::Partial => {
-                        match known {
+                        let answered = match known {
                             Known::Nothing => {
-                                *known = Known::Facts(protocol::probe_facts(shown, &response)?);
+                                let (facts, answered) = protocol::probe_facts(shown, &response)?;
+                                *known = Known::Facts(facts);
+                                answered
                             }
                             Known::Facts(facts) => {
-                                protocol::check_range(shown, facts, &response, next, last)?;
+                                protocol::check_range(shown, facts, &response, next, last)?
                             }
-                        }
+                        };
                         let Known::Facts(facts) = known else {
                             unreachable!("the probe's facts were just set");
                         };
-                        let until = end.min(facts.total);
+                        let until = end.min(facts.total).min(answered.saturating_add(1));
                         match read_body(
                             shared,
                             &mut *response.body,
@@ -145,6 +147,10 @@ pub(super) fn fetch_range(
                             stop,
                             sink,
                         ) {
+                            Ok(Ended::Whole) if next < end.min(facts.total) => {
+                                attempts = 0;
+                                continue;
+                            }
                             Ok(ended) => return Ok(ended),
                             Err(why) => (why, None),
                         }
