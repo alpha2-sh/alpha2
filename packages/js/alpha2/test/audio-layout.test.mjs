@@ -914,3 +914,28 @@ test(
     }
   },
 );
+
+test("an MP4 top-level walk for moov stops after a bounded number of boxes", async () => {
+  const boxes = 100_000;
+  const bytes = new Uint8Array(boxes * 8 + 8);
+  const view = new DataView(bytes.buffer);
+  for (let index = 0; index < boxes; index += 1) {
+    view.setUint32(index * 8, 8);
+    bytes.set([0x66, 0x72, 0x65, 0x65], index * 8 + 4);
+  }
+  view.setUint32(boxes * 8, 8);
+  bytes.set([0x6d, 0x6f, 0x6f, 0x76], boxes * 8 + 4);
+  let reads = 0;
+  const counted = async (offset, length) => {
+    reads += 1;
+    return bytes.subarray(offset, offset + length);
+  };
+  await readAudioSpeakers(
+    wasm,
+    counted,
+    bytes.length,
+    { id: 1, codec: "pcm-s16", numberOfChannels: 2 },
+    null,
+  );
+  assert.ok(reads < 10_000, `${reads} reads`);
+});
