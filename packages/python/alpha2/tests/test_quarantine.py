@@ -7,6 +7,7 @@ import subprocess
 import sys
 import time
 import uuid
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -133,3 +134,44 @@ def test_a_quarantined_ad_hoc_host_is_refused_before_it_starts(tmp_path: Path) -
         line for line in log.stdout.splitlines() if "Prompt shown" in line and str(binary) in line
     ]
     assert prompts == []
+
+
+def test_a_host_released_from_quarantine_starts_on_the_next_request(
+    tmp_path: Path, fake_host: Callable[[Path, str], str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from alpha2 import client as client_module
+
+    answers = iter(["the host is quarantined; remove the attribute", None])
+    monkeypatch.setattr(client_module, "quarantine_refusal", lambda _binary: next(answers, None))
+    monkeypatch.setattr(sys, "platform", "darwin")
+    host_path = fake_host(
+        tmp_path,
+        """
+        def answer(request):
+            send(request, ok=True, result={"status": "ready", "capabilities": {}, "effectCatalog": {}})
+        serve(answer)
+        """,
+    )
+    with pytest.raises(Alpha2HostError) as caught:
+        HostClient(host_path=host_path).capabilities()
+    assert caught.value.code == "HOST_QUARANTINED"
+    assert HostClient(host_path=host_path).capabilities()["status"] == "ready"
+
+
+def test_a_passing_quarantine_check_is_asked_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from alpha2 import client as client_module
+
+    asked: list[Path] = []
+
+    def passing(binary: Path) -> None:
+        asked.append(binary)
+
+    monkeypatch.setattr(client_module, "quarantine_refusal", passing)
+    binary = tmp_path / "alpha2-host"
+    assert client_module._quarantine_check(binary) is None
+    assert client_module._quarantine_check(binary) is None
+    assert asked == [binary]
+    assert client_module._quarantine_check(binary, again=True) is None
+    assert asked == [binary, binary]

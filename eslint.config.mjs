@@ -16,7 +16,7 @@ export default tseslint.config(
       "**/wasm/**",
       "**/node_modules/**",
       "**/target/**",
-      ".local/**",
+      ".*/**",
     ],
   },
   {

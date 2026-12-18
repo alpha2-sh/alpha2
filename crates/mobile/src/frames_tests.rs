@@ -579,3 +579,80 @@ fn a_provider_source_is_pictured_or_refused_before_it_starts() {
         );
     }
 }
+
+#[test]
+fn stills_are_checked_as_the_host_checks_them_before_any_render() {
+    let engine = session();
+    let directory = scratch("still-checks");
+    let path = |name: &str| directory.join(name).to_string_lossy().into_owned();
+    let entry = |time_ticks: i64, output: &str| StillEntry {
+        time_ticks,
+        output_path: path(output),
+    };
+    let cases = [
+        (
+            "two stills to one file",
+            vec![entry(0, "same.png"), entry(30_000, "same.png")],
+        ),
+        ("a negative time", vec![entry(-1, "negative.png")]),
+        (
+            "more than 256 stills",
+            (0..257)
+                .map(|index| entry(0, &format!("many-{index}.png")))
+                .collect(),
+        ),
+    ];
+    let mut unchecked = Vec::new();
+    for (case, stills) in cases {
+        let answer = engine.stills(StillsRequest {
+            project_json: project(),
+            assets: assets(),
+            stills,
+            size: Some(StillSize {
+                width: 64,
+                height: 36,
+            }),
+            ..StillsRequest::default()
+        });
+        let written = std::fs::read_dir(&directory).expect("directory").count();
+        if !matches!(answer, Err(Alpha2Error::InvalidInput { .. })) || written != 0 {
+            unchecked.push(format!("{case}: {answer:?}, {written} files written"));
+        }
+        for file in std::fs::read_dir(&directory).expect("directory") {
+            std::fs::remove_file(file.expect("entry").path()).expect("remove");
+        }
+    }
+    let _ = std::fs::remove_dir_all(&directory);
+    assert!(unchecked.is_empty(), "{unchecked:#?}");
+}
+
+#[test]
+fn two_stills_at_two_times_to_two_files_render() {
+    let engine = session();
+    let directory = scratch("still-pair");
+    let path = |name: &str| directory.join(name).to_string_lossy().into_owned();
+    engine
+        .stills(StillsRequest {
+            project_json: project(),
+            assets: assets(),
+            stills: vec![
+                StillEntry {
+                    time_ticks: 0,
+                    output_path: path("first.png"),
+                },
+                StillEntry {
+                    time_ticks: 30_000,
+                    output_path: path("second.png"),
+                },
+            ],
+            size: Some(StillSize {
+                width: 64,
+                height: 36,
+            }),
+            ..StillsRequest::default()
+        })
+        .expect("stills");
+    assert!(directory.join("first.png").is_file());
+    assert!(directory.join("second.png").is_file());
+    let _ = std::fs::remove_dir_all(&directory);
+}

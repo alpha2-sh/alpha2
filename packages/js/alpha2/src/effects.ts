@@ -382,6 +382,16 @@ export interface WasmCanvasRenderer extends WasmEffectRegistry {
   /** Static gain in dB before the master limiter; 0 removes it, as does starting metering. */
   setNormalizationGainDb(gainDb: number): void;
   /**
+   * Starts (from empty) or stops loudness metering of the mix as written, after the master
+   * limiter. The normalization gain stays.
+   */
+  setOutputLoudnessMetering(enabled: boolean): void;
+  /**
+   * JSON `LoudnessReport` (`alpha2/loudness`, without `limiterThreshold`) of the mix as written
+   * since output metering started, or `null`.
+   */
+  outputLoudnessReport(): string;
+  /**
    * Appends an OpenType font to the text fallback stack. The same fonts as the export host give
    * identical text.
    */

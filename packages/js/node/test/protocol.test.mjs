@@ -4445,3 +4445,193 @@ test("remoteContentHash is sent on conform, export, still and extract only when 
     ],
   );
 });
+
+const LOGGING_HOST = (
+  starts,
+  requests,
+) => `import { appendFileSync } from "node:fs";
+import { respond, serve } from ${IO};
+appendFileSync(${JSON.stringify(starts)}, JSON.stringify(process.argv.slice(2)) + "\\n");
+serve((request) => {
+  appendFileSync(${JSON.stringify(requests)}, JSON.stringify(request) + "\\n");
+  if (request.operation === "still")
+    respond(request, { ok: true, result: { renderer: "cpu", stills: request.stills.map(({ time, output }) => ({ output, frameTime: time, width: 16, height: 16, publish: { method: "rename" } })) } });
+  else if (request.operation === "export")
+    respond(request, { ok: true, result: { output: request.output } });
+  else
+    respond(request, { ok: true, result: { status: "ready", capabilities: {}, effectCatalog: {} } });
+});
+`;
+
+test("the remote cache budget reaches the host", async () => {
+  const root = await scratch("alpha2-node-remote-cache-");
+  const requests = join(root, "requests");
+  const hostPath = await fakeHost(
+    root,
+    LOGGING_HOST(join(root, "starts"), requests),
+  );
+  const client = new Alpha2NodeClient({ hostPath });
+  await client.exportProject(
+    exportRequest(join(root, "out.mp4"), {
+      memory: { remoteCacheBytes: 8 << 20 },
+    }),
+  );
+  assert.deepEqual(JSON.parse((await startsIn(requests)).at(-1)).memory, {
+    remoteCacheBytes: 8 << 20,
+  });
+  await assert.rejects(
+    client.exportProject(
+      exportRequest(join(root, "refused.mp4"), {
+        memory: { remoteCacheBytes: 0 },
+      }),
+    ),
+    (error) =>
+      error.code === "INVALID_INPUT" &&
+      error.message === "memory.remoteCacheBytes must be a positive byte count",
+  );
+});
+
+test("the extract and plugin limits become serve flags", async () => {
+  const root = await scratch("alpha2-node-limit-flags-");
+  const starts = join(root, "starts");
+  const hostPath = await fakeHost(
+    root,
+    LOGGING_HOST(starts, join(root, "requests")),
+  );
+  const client = new Alpha2NodeClient({
+    hostPath,
+    extractStepTimeoutMs: 120_000,
+    plugins: {
+      callTimeoutMs: 600_000,
+      memoryLimitBytes: 2 ** 31,
+      privateAddresses: "allow",
+    },
+  });
+  await client.getCapabilities();
+  assert.deepEqual(
+    (await startsIn(starts)).map((line) => JSON.parse(line)),
+    [
+      [
+        "--extract-step-timeout",
+        "120000",
+        "--plugin-call-timeout",
+        "600000",
+        "--plugin-memory-limit",
+        String(2 ** 31),
+        "--plugin-private-addresses",
+        "allow",
+      ],
+    ],
+  );
+});
+
+test("an extract step timeout of Infinity waits forever", async () => {
+  const root = await scratch("alpha2-node-limit-infinity-");
+  const starts = join(root, "starts");
+  const hostPath = await fakeHost(
+    root,
+    LOGGING_HOST(starts, join(root, "requests")),
+  );
+  await new Alpha2NodeClient({
+    hostPath,
+    extractStepTimeoutMs: Infinity,
+  }).getCapabilities();
+  assert.deepEqual(
+    (await startsIn(starts)).map((line) => JSON.parse(line)),
+    [["--extract-step-timeout", "0"]],
+  );
+});
+
+test("malformed extract and plugin limits are refused before a host starts", async () => {
+  const root = await scratch("alpha2-node-limit-refused-");
+  const hostPath = await fakeHost(
+    root,
+    LOGGING_HOST(join(root, "starts"), join(root, "requests")),
+  );
+  const refused = (options, field) =>
+    assert.throws(
+      () => new Alpha2NodeClient({ hostPath, ...options }),
+      (error) =>
+        error.code === "INVALID_INPUT" && error.message.startsWith(field),
+      JSON.stringify(options),
+    );
+  for (const value of [0, -1, 1.5, NaN, Number.MAX_SAFE_INTEGER + 1, "1"])
+    refused({ extractStepTimeoutMs: value }, "extractStepTimeoutMs");
+  for (const value of [0, 1.5, Infinity, NaN, Number.MAX_SAFE_INTEGER + 1])
+    refused({ plugins: { callTimeoutMs: value } }, "plugins.callTimeoutMs");
+  for (const value of [0, 2 ** 31 + 1, 1.5, NaN])
+    refused(
+      { plugins: { memoryLimitBytes: value } },
+      "plugins.memoryLimitBytes",
+    );
+  refused(
+    { plugins: { privateAddresses: "some" } },
+    "plugins.privateAddresses",
+  );
+});
+
+test("module-level calls start a host per extract step timeout", async () => {
+  const root = await scratch("alpha2-node-module-limit-");
+  const starts = join(root, "starts");
+  const hostPath = await fakeHost(
+    root,
+    LOGGING_HOST(starts, join(root, "requests")),
+  );
+  const cacheDirectory = join(root, "cache");
+  for (const extractStepTimeoutMs of [1_000, 2_000, 1_000])
+    await getCapabilities({ hostPath, cacheDirectory, extractStepTimeoutMs });
+  assert.deepEqual(
+    (await startsIn(starts)).map((line) => JSON.parse(line)),
+    [
+      ["--extract-step-timeout", "1000"],
+      ["--extract-step-timeout", "2000"],
+    ],
+  );
+});
+
+test("a still of a project without sources needs no assets", async () => {
+  const root = await scratch("alpha2-node-still-no-assets-");
+  const requests = join(root, "requests");
+  const hostPath = await fakeHost(
+    root,
+    LOGGING_HOST(join(root, "starts"), requests),
+  );
+  const client = new Alpha2NodeClient({ hostPath });
+  const { project } = exportRequest("");
+  const output = join(root, "still.png");
+  const result = await client.still({ project, time: 0, output });
+  assert.equal(result.stills[0].output, output);
+  assert.equal(
+    JSON.parse((await startsIn(requests)).at(-1)).operation,
+    "still",
+  );
+});
+
+test("an audio-only export needs no effect asset paths", async () => {
+  const root = await scratch("alpha2-node-audio-effect-assets-");
+  const requests = join(root, "requests");
+  const hostPath = await fakeHost(
+    root,
+    LOGGING_HOST(join(root, "starts"), requests),
+  );
+  const client = new Alpha2NodeClient({ hostPath });
+  const request = exportRequest(join(root, "mix.wav"), {
+    includeVideo: false,
+  });
+  request.project.effect_resources = [
+    { id: "look", kind: "lut3d", locator: "look.cube" },
+  ];
+  await client.exportProject(request);
+  assert.equal(
+    JSON.parse((await startsIn(requests)).at(-1)).operation,
+    "export",
+  );
+  const video = exportRequest(join(root, "out.mp4"));
+  video.project.effect_resources = request.project.effect_resources;
+  await assert.rejects(
+    client.exportProject(video),
+    (error) =>
+      error.code === "MISSING_INPUT" &&
+      error.message === "missing effect asset path for resource look",
+  );
+});

@@ -1027,7 +1027,7 @@ fn manifests_are_checked_as_the_shared_corpus_says() {
                 "{name}: {read:?}"
             ),
             _ => assert!(
-                matches!(read, Err(ManifestError::Invalid(_))),
+                matches!(read, Err(ManifestError::Invalid { .. })),
                 "{name}: {read:?}"
             ),
         }
@@ -1063,9 +1063,10 @@ fn a_manifest_finds_its_artifacts_by_target_and_kind() {
     );
     assert_eq!(
         PluginManifest::from_json(&"x".repeat(MAX_MANIFEST_BYTES + 1)),
-        Err(ManifestError::Invalid(format!(
-            "longer than {MAX_MANIFEST_BYTES} bytes"
-        )))
+        Err(ManifestError::Invalid {
+            message: format!("longer than {MAX_MANIFEST_BYTES} bytes"),
+            place: None,
+        })
     );
 }
 

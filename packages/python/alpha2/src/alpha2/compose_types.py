@@ -1527,7 +1527,105 @@ class LoudnessTarget(TypedDict):
     """
 
 
-MaskShape: TypeAlias = dict[str, Any]
+class MaskShapeRect(TypedDict):
+    """A rectangle, optionally with rounded corners."""
+
+    center: NotRequired[Anim2 | None]
+    """Center. Default `[0.5, 0.5]`."""
+    corner_radius: NotRequired[Anim | None]
+    """Corner radius. Default 0."""
+    feather: NotRequired[Anim | None]
+    """Edge softness, as a fraction of the area's shorter side. Default 0."""
+    invert: NotRequired[bool]
+    """Keeps the outside of the outline instead."""
+    mode: NotRequired[MaskMode | None]
+    """`add` (default; the first adds to nothing), `subtract` or `intersect`."""
+    rotation: NotRequired[Anim | None]
+    """Clockwise turn in degrees. Default 0."""
+    shape: Literal["rect"]
+    size: NotRequired[Anim2 | None]
+    """Width and height. Default `[1, 1]`."""
+
+
+class MaskShapeEllipse(TypedDict):
+    """An ellipse."""
+
+    center: NotRequired[Anim2 | None]
+    """Center. Default `[0.5, 0.5]`."""
+    feather: NotRequired[Anim | None]
+    """Edge softness, as a fraction of the area's shorter side. Default 0."""
+    invert: NotRequired[bool]
+    """Keeps the outside of the outline instead."""
+    mode: NotRequired[MaskMode | None]
+    """`add` (default; the first adds to nothing), `subtract` or `intersect`."""
+    rotation: NotRequired[Anim | None]
+    """Clockwise turn in degrees. Default 0."""
+    shape: Literal["ellipse"]
+    size: NotRequired[Anim2 | None]
+    """Width and height. Default `[1, 1]`."""
+
+
+class MaskShapePolygon(TypedDict):
+    """A regular polygon."""
+
+    center: NotRequired[Anim2 | None]
+    """Center. Default `[0.5, 0.5]`."""
+    feather: NotRequired[Anim | None]
+    """Edge softness, as a fraction of the area's shorter side. Default 0."""
+    invert: NotRequired[bool]
+    """Keeps the outside of the outline instead."""
+    mode: NotRequired[MaskMode | None]
+    """`add` (default; the first adds to nothing), `subtract` or `intersect`."""
+    points: int
+    """Corners, 3 or more."""
+    radius: NotRequired[Anim | None]
+    """Distance of the corners from the center. Default 0.5."""
+    rotation: NotRequired[Anim | None]
+    """Clockwise turn in degrees. Default 0."""
+    roundness: NotRequired[Anim | None]
+    """How round the corners are, 0..=1. Default 0."""
+    shape: Literal["polygon"]
+
+
+class MaskShapeStar(TypedDict):
+    """A star."""
+
+    center: NotRequired[Anim2 | None]
+    """Center. Default `[0.5, 0.5]`."""
+    feather: NotRequired[Anim | None]
+    """Edge softness, as a fraction of the area's shorter side. Default 0."""
+    inner_radius: NotRequired[Anim | None]
+    """Distance of the inner corners from the center. Default 0.25."""
+    invert: NotRequired[bool]
+    """Keeps the outside of the outline instead."""
+    mode: NotRequired[MaskMode | None]
+    """`add` (default; the first adds to nothing), `subtract` or `intersect`."""
+    outer_radius: NotRequired[Anim | None]
+    """Distance of the tips from the center. Default 0.5."""
+    points: int
+    """Tips, 3 or more."""
+    rotation: NotRequired[Anim | None]
+    """Clockwise turn in degrees. Default 0."""
+    shape: Literal["star"]
+
+
+class MaskShapePath(TypedDict):
+    """An outline as SVG path data (`d`), in the area's unit square."""
+
+    d: str
+    """The path data: `M`, `L`, `H`, `V`, `C`, `S`, `Q`, `T`, `A` and `Z`, absolute or
+    relative.
+    """
+    feather: NotRequired[Anim | None]
+    """Edge softness, as a fraction of the area's shorter side. Default 0."""
+    invert: NotRequired[bool]
+    """Keeps the outside of the outline instead."""
+    mode: NotRequired[MaskMode | None]
+    """`add` (default; the first adds to nothing), `subtract` or `intersect`."""
+    shape: Literal["path"]
+
+
+MaskShape: TypeAlias = "MaskShapeRect | MaskShapeEllipse | MaskShapePolygon | MaskShapeStar | MaskShapePath"
 """One mask outline and how it combines with those before it."""
 
 

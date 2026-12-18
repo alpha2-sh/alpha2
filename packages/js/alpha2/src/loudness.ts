@@ -2,12 +2,17 @@
  * Loudness measurement and normalization (ITU-R BS.1770-4, EBU R128), computed by the engine.
  *
  * To export at a target loudness:
- * 1. call `setLoudnessMetering(true)` on the engine and render the audio once with `renderAudio`;
- * 2. pass `JSON.parse(engine.loudnessReport())` to {@link planLoudnessNormalization};
- * 3. render the export with `setNormalizationGainDb(plan.gainDb)`.
+ * 1. check the request's target with {@link validateLoudnessTarget};
+ * 2. after `beginExport`, call {@link normalizeExportLoudness}: it meters the export's audio once,
+ *    plans the gain, applies it and starts metering the mix as written;
+ * 3. render and encode the export's audio, then call {@link finishExportLoudness} for the
+ *    export result's `loudness`.
  *
- * The plan keeps the mix under the master limiter's threshold, so the limiter does not change the
- * planned loudness. Enabling metering resets the gain to zero.
+ * By hand: call `setLoudnessMetering(true)` on the engine and render the audio once with
+ * `renderAudio`, pass `JSON.parse(engine.loudnessReport())` to {@link planLoudnessNormalization},
+ * and render the export with `setNormalizationGainDb(plan.gainDb)`. The plan keeps the mix under
+ * the master limiter's threshold, so the limiter does not change the planned loudness. Enabling
+ * metering resets the gain to zero.
  */
 
 /** Loudness measurement. A field is `null` when nothing was measurable. */
@@ -136,4 +141,178 @@ export function planLoudnessNormalization(
       ceilingDbtp,
     ),
   ) as LoudnessNormalization | null;
+}
+
+/** An export request's `loudness`, as every host takes it. */
+export interface ExportLoudnessTarget {
+  /** Integrated loudness, -60 to 0 LUFS. */
+  readonly targetLufs: number;
+  /** True-peak ceiling, -20 to 0 dBTP; default -1. */
+  readonly truePeakCeilingDbtp?: number;
+}
+
+/** The four measurements an export result's `loudness` reports. */
+export interface LoudnessSummary {
+  readonly integratedLufs: number | null;
+  readonly loudnessRangeLu: number | null;
+  readonly truePeakDbtp: number | null;
+  readonly samplePeakDbfs: number | null;
+}
+
+/** An export result's `loudness`, as every host reports it. */
+export interface ExportLoudness {
+  readonly targetLufs: number;
+  readonly truePeakCeilingDbtp: number;
+  /** The master limiter's linear threshold, `null` without a limiter. */
+  readonly limiterThreshold: number | null;
+  /** The mix as it reached the limiter, before any gain. */
+  readonly measured: LoudnessSummary;
+  /** The gain applied, `null` for a mix silent below the absolute gate. */
+  readonly applied: LoudnessNormalization | null;
+  /** The mix as written, after the limiter; `null` until {@link finishExportLoudness}. */
+  readonly output: LoudnessSummary | null;
+}
+
+/** The engine calls a normalized export makes. */
+export interface LoudnessExportEngine {
+  readonly audioMaxBlock: number;
+  setLoudnessMetering(enabled: boolean): void;
+  loudnessReport(): string;
+  resetAudio(): void;
+  setNormalizationGainDb(gainDb: number): void;
+  setOutputLoudnessMetering(enabled: boolean): void;
+  outputLoudnessReport(): string;
+}
+
+const DEFAULT_TRUE_PEAK_CEILING_DBTP = -1;
+const LOUDNESS_BLOCK_FRAMES = 4_096;
+
+/**
+ * The target `target` names, with the ceiling filled in, checked as every host checks it.
+ *
+ * @throws Error Naming the field, for a value that is not an object, an unknown key, a missing or
+ *   non-numeric field, or a value out of range.
+ */
+export function validateLoudnessTarget(
+  target: unknown,
+): Required<ExportLoudnessTarget> {
+  if (typeof target !== "object" || target === null || Array.isArray(target))
+    throw new Error(
+      `loudness must be an object { targetLufs, truePeakCeilingDbtp? }, received ${JSON.stringify(target)}`,
+    );
+  const fields = target as Record<string, unknown>;
+  const unknown = Object.keys(fields).find(
+    (key) => key !== "targetLufs" && key !== "truePeakCeilingDbtp",
+  );
+  if (unknown !== undefined)
+    throw new Error(
+      `loudness has an unknown key "${unknown}"; it takes targetLufs and truePeakCeilingDbtp`,
+    );
+  const number = (key: string, fallback?: number): number => {
+    const value = fields[key];
+    if (value === undefined) {
+      if (fallback === undefined)
+        throw new Error(`loudness.${key} is required`);
+      return fallback;
+    }
+    if (typeof value !== "number")
+      throw new Error(`loudness.${key} must be a number`);
+    return value;
+  };
+  const targetLufs = number("targetLufs");
+  const truePeakCeilingDbtp = number(
+    "truePeakCeilingDbtp",
+    DEFAULT_TRUE_PEAK_CEILING_DBTP,
+  );
+  if (!(Number.isFinite(targetLufs) && targetLufs >= -60 && targetLufs <= 0))
+    throw new Error(
+      `loudness.targetLufs must be within -60..=0, received ${targetLufs}`,
+    );
+  if (!(
+    Number.isFinite(truePeakCeilingDbtp) &&
+    truePeakCeilingDbtp >= -20 &&
+    truePeakCeilingDbtp <= 0
+  ))
+    throw new Error(
+      `loudness.truePeakCeilingDbtp must be within -20..=0, received ${truePeakCeilingDbtp}`,
+    );
+  return { targetLufs, truePeakCeilingDbtp };
+}
+
+/**
+ * Meters the running export's audio `window` (project-rate samples, as `exportProgress()` names
+ * it) once, plans the gain that brings it to `target`, then resets the audio, applies the gain and
+ * starts metering the mix as written. `supply(startSample, frames)` mixes one block with
+ * `renderAudio` as the export will, its sources supplied, and rejects when a source is missing.
+ * Call it after `beginExport` and before the export renders audio; resolves to the export result's
+ * `loudness` with `output: null`.
+ *
+ * @throws Error When `signal` aborts (its reason), `supply` fails, or the engine has no audio.
+ */
+export async function normalizeExportLoudness(
+  binding: LoudnessBinding,
+  engine: LoudnessExportEngine,
+  window: { readonly startSample: number; readonly frames: number },
+  target: Required<ExportLoudnessTarget>,
+  supply: (startSample: number, frames: number) => Promise<void>,
+  signal?: AbortSignal,
+): Promise<ExportLoudness> {
+  const blockFrames = Math.min(LOUDNESS_BLOCK_FRAMES, engine.audioMaxBlock);
+  engine.setLoudnessMetering(true);
+  try {
+    for (let offset = 0; offset < window.frames; offset += blockFrames) {
+      signal?.throwIfAborted();
+      await supply(
+        window.startSample + offset,
+        Math.min(blockFrames, window.frames - offset),
+      );
+    }
+  } catch (error) {
+    engine.setLoudnessMetering(false);
+    throw error;
+  }
+  const report = JSON.parse(engine.loudnessReport()) as LoudnessReport | null;
+  engine.setLoudnessMetering(false);
+  if (report === null) throw new Error("the loudness meter was not running");
+  engine.resetAudio();
+  const applied = planLoudnessNormalization(
+    binding,
+    report,
+    target.targetLufs,
+    target.truePeakCeilingDbtp,
+  );
+  if (applied !== null) engine.setNormalizationGainDb(applied.gainDb);
+  engine.setOutputLoudnessMetering(true);
+  return {
+    targetLufs: target.targetLufs,
+    truePeakCeilingDbtp: target.truePeakCeilingDbtp,
+    limiterThreshold: report.limiterThreshold ?? null,
+    measured: summary(report),
+    applied,
+    output: null,
+  };
+}
+
+/**
+ * `loudness` with `output`, the mix as written since {@link normalizeExportLoudness}. Call it
+ * after the export's last audio block.
+ */
+export function finishExportLoudness(
+  engine: LoudnessExportEngine,
+  loudness: ExportLoudness,
+): ExportLoudness {
+  const output = JSON.parse(
+    engine.outputLoudnessReport(),
+  ) as LoudnessReport | null;
+  engine.setOutputLoudnessMetering(false);
+  return { ...loudness, output: output === null ? null : summary(output) };
+}
+
+function summary(report: LoudnessReport): LoudnessSummary {
+  return {
+    integratedLufs: report.integratedLufs,
+    loudnessRangeLu: report.loudnessRangeLu,
+    truePeakDbtp: report.truePeakDbtp,
+    samplePeakDbfs: report.samplePeakDbfs,
+  };
 }

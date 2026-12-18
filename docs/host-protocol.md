@@ -44,8 +44,8 @@ The host answers each request with one response carrying its `requestId` and `ho
 
 - **Progress frames**: during `export`, the host emits `{"protocolVersion":2,"type":"progress","requestId":"...","phase":"frames","completed":12,"total":30}`. `phase` is `frames` while encoding video, `finalizing` during drain/mux/publish, or `samples` (samples per channel) when `includeVideo: false`. A video export with `stems` reports `samples` while the stems are mixed, then `frames` from 0. A frame with `"restarted": true` and `completed: 0` indicates fallback from GPU-resident encode to readback (`gpuOutputPathFallback` in the result). An export finishes only when its response arrives.
 - **Fatal startup errors**: if the host cannot initialize its GPU device (or hardware decode device under `hardware-required`) on the first request needing it, or receives an invalid setting (`ALPHA2_VIDEO_DECODE` after `ready`, `ALPHA2_RENDERER`, or an unmatched `ALPHA2_GPU_ADAPTER` at first GPU request), it emits `{"protocolVersion":2,"type":"fatal","error":{...}}` and exits without answering pending requests. Making the device is bounded by the single-step stall limit: a device not made within it is `fatal` `GPU_INIT_FAILED`. `conform`, `compose`, `edit`, `diagnose`, and audio-only `export` (`includeVideo: false`) do not need a GPU, and neither does refusing a request the host cannot read (`INVALID_REQUEST`).
-- **Device loss and stuck threads**: on `device-lost` or `threads-abandoned`, the host enters `draining`, answers queued unstarted requests with `HOST_RETIRING`, stops running requests with `CANCELLED` (`details.hostRetiring`), waits up to the stall limit + 5 seconds for answers, and exits.
-- **Single-step stalls**: if a request thread stays in one step for 3x the stall limit (120 seconds default), the host answers with the step's code (`DECODE_STALLED` for media/conform/audio/loudness reads, `GPU_TIMEOUT` for render/readback, `ENCODE_STALLED` for encoder probe/open/encode/publish/answer, `PLUGIN_LIMIT` for in-process native plugins, `INTERNAL` otherwise), includes a `failure` report for exports, and retires as `threads-abandoned`. Client waits (`extract`) and bounded plugin calls (wasm or worker-isolated native) do not count.
+- **Device loss and stuck threads**: on `device-lost` or `threads-abandoned`, the host enters `draining`, answers queued unstarted requests with `HOST_RETIRING`, stops running requests (`details.hostRetiring`, see [Stopped requests](#stopped-requests)), waits up to the stall limit + 5 seconds for answers, and exits.
+- **Single-step stalls**: if a request thread stays in one step for 3x the stall limit, `3 * (10 s + ALPHA2_GPU_TIMEOUT_MS)` (120 seconds by default), the host answers with the step's code (`DECODE_STALLED` for media/conform/audio/loudness reads, `GPU_TIMEOUT` for render/readback, `ENCODE_STALLED` for encoder probe/open/encode/publish/answer, `PLUGIN_LIMIT` for in-process native plugins, `INTERNAL` otherwise), includes a `failure` report for exports, and retires as `threads-abandoned`. Client waits (`extract`) and bounded plugin calls (wasm or worker-isolated native) do not count.
 - **Standard input close/error**: stdin EOF finishes all read requests and exits cleanly. A stdin read error emits `fatal` (`IO_ERROR`) once running requests finish; requests written after the error receive no response. Clients that may cancel keep stdin open until the response arrives.
 
 | Exit code | Meaning |
@@ -80,7 +80,7 @@ Unconditional drain reasons: `device-lost`, `threads-abandoned`, `terminating`, 
 - Soft limits are checked between requests; during an export, the memory watchdog still enforces memory exhaustion.
 - Plugin worker memory is outside host limits and export budgets and returns to the OS when the worker exits. Shared video-frame memory (one frame per video plugin run, e.g. 8 MiB at 1920x1080 RGBA) counts toward host RSS (and Linux `RssShmem`) until the run ends.
 - The response that triggers draining carries `"hostState": "draining"` after the `state` frame (concurrent responses may carry `"hostState": "draining"` before the `state` frame arrives). Requests read while `draining`, or queued when draining starts, are answered `HOST_RETIRING` without running.
-- A draining host waits indefinitely for running requests, then exits once idle and either stdin closes or 5 seconds elapse. For `device-lost` and `threads-abandoned`, it answers queued requests, cancels running ones (`details.hostRetiring`), and exits after answers finish or stall limit + 5 seconds.
+- A draining host waits indefinitely for running requests, then exits once idle and either stdin closes or 5 seconds elapse. For `device-lost` and `threads-abandoned`, it answers queued requests, stops running ones (`details.hostRetiring`), and exits after answers finish or stall limit + 5 seconds.
 
 `details` is observational and may add fields; only `hostVersion` is for client compatibility checks ([Releases](#releases)):
 
@@ -98,6 +98,20 @@ Unconditional drain reasons: `device-lost`, `threads-abandoned`, `terminating`, 
 | `hardwareDecodeFallback` | Reason `auto` decode fell back to software, if applicable |
 | `degradations` | Capabilities lost by this process that a new process would have |
 | `limits` | `{ "maxMemoryShare", "maxMemoryGrowthBytes", "maxRequests", "maxHandles", "idleTimeoutMs" }` (`null` if disabled) |
+
+### Stopped requests
+
+On `device-lost` or `threads-abandoned`, the host stops every running request. Each answer carries `details.hostRetiring` (the drain reason) beside its other `details`, and its code depends on what the caller already holds:
+
+| Request | Code |
+| --- | --- |
+| Not started, or stopped before it published any output | `HOST_RETIRING`; the message says it left no output |
+| `extract` | `GPU_DEVICE_LOST` (`device-lost`) or `HOST_STALLED` (`threads-abandoned`) |
+| `export` cancelled by the retirement | `GPU_DEVICE_LOST` or `HOST_STALLED`; `failure.hostCode` is that code, `failure.code` and `failure.resource` are `DEVICE_LOST`/`gpu` or `HOST_EXITED`/`unknown` |
+| `export` that failed for its own reason | Its own code |
+| `still` or `processPlugin` that published outputs before it stopped | `GPU_DEVICE_LOST` or `HOST_STALLED`; the message and `details.outputsInPlace` list the outputs already in place |
+
+Clients resend only `HOST_RETIRING`.
 
 ## `status`
 
@@ -120,7 +134,7 @@ Because starting a host incurs process, GPU device, and probe overhead, clients 
 - Dispatch in FIFO order, considering only the oldest waiting request: assign it to an idle `ready` host with matching environment/modes, or start a new host (counted once `ready` arrives). At capacity, close an idle host with different modes or wait. Younger requests never jump ahead.
 - Partition pooled hosts by their full startup environment (including `ALPHA2_RENDERER` and `ALPHA2_VIDEO_DECODE`).
 - Stop dispatching to a host once it reports `draining` (via `state` or `hostState`) or exits; close its stdin once idle.
-- Resend requests answered `HOST_RETIRING` to another host (up to 3 resends).
+- Resend requests answered `HOST_RETIRING` to another host (up to 3 resends). The host answers it only for requests it did not start or stopped before they published any output; an extraction, a cancelled export, and a `still` or `processPlugin` stopped after publishing outputs answer the retirement's cause instead (see [Stopped requests](#stopped-requests)).
 - Send all file paths as absolute paths resolved against the client's working directory (the host resolves relative paths against its own startup directory). Pass `https:` and `file:` plugin manifest URLs and `https://`/`http://` `assets`/`resources` values verbatim (the host handles `https://` and refuses `http://`).
 - Never retry a request written in full whose host exits before answering (`HOST_EXITED`, `HOST_OOM_KILLED`, etc.), because side effects such as file writes may have occurred.
 - If writing a request fails before completion (or the OS already reports the host process exited; do not write to an exited Windows pipe), resend it to another host within the 3-resend limit. Read exit status from the process handle rather than stdout EOF (child processes can hold stdout open).
@@ -137,7 +151,7 @@ Takes no extra fields. Returns `HostCapabilities` (typed in `@alpha2-sh/node`) d
 | `capabilities.release` | Host release version ([Releases](#releases)) |
 | `capabilities.projectSchemaVersion` | Supported project `schema_version` |
 | `capabilities.gpu` | GPU adapter info, tier, and `gpu.memory.budgetBytes` (DXGI local segment budget, Vulkan `VK_EXT_memory_budget` device-local heaps, or Metal recommended working set; `null` if unavailable). The host caps idle texture pools and default `inFlightBytes` at a quarter of this budget. |
-| `capabilities.decode` | Active decode mode, hardware decoders, codecs preserving alpha (`alpha`), allowed source decoders (`sourceDecoders`), and `everyDecoder` (`true` under `--allow-every-decoder`; see [`native.md`](native.md#which-decoders-a-source-may-use)). |
+| `capabilities.decode` | Active decode mode, hardware decoders, codecs whose alpha the host keeps (`alpha`: those of `ffv1`, `gif`, `png`, `prores`, `qtrle`, `rawvideo` and `vp9` its FFmpeg decodes), allowed source decoders (`sourceDecoders`), and `everyDecoder` (`true` under `--allow-every-decoder`; see [`native.md`](native.md#which-decoders-a-source-may-use)). |
 | `capabilities.encode` | Supported containers (`containers`), video/audio encoders (`video`, `audio`), alpha/10-bit output support (`output`), H.264/OpenH264 status, and GPU-resident encode path info. |
 | `capabilities.features` | Feature flags (including `renderer.gpu`, `renderer.cpu`, `effects.runtime`, `output.tenBit`). |
 | `capabilities.adapters` | Selected GPU adapter, `ALPHA2_GPU_ADAPTER` policy (default `auto`), selection reason, and all evaluated candidates (`null` on CPU renderer; see [`native.md`](native.md#which-gpu-adapter)). |
@@ -285,7 +299,7 @@ The `performance` object splits `renderMs` and reports pipeline timings and reso
 - Exports write to `<stem>.a2partial.<ext>` beside `output` (names too long for the folder hash to `<stem prefix>~<8 hex digits>.<tag>.<ext>`). An active partial file fails with `OUTPUT_IN_USE` after a 250 ms wait; stale partial files from killed processes are deleted and recreated.
 - Outputs sync every 256 MiB during write, then sync before atomic publish and directory sync. Without `overwrite`, publish uses `renameat2(RENAME_NOREPLACE)` (Linux), `renamex_np(RENAME_EXCL)` (macOS), or `MoveFileExW` without replace (Windows). On filesystems refusing those (exFAT on macOS, some FUSE mounts), the host creates an exclusive empty placeholder and renames over it (`placeholder-rename`). Windows retries moves blocked by open handles for up to 10 seconds.
 - Finished renders are never deleted on publish failure: the host moves the file to `<stem>.a2kept.<ext>` (up to `a2kept99`) and fails with `OUTPUT_PUBLISH_FAILED` (`details.keptPath`). If that move also fails, the partial file remains. Once the encoder starts finishing, a failed progress write no longer aborts the export.
-- **Stems**: audio-only exports finish all files, then publish stems in order and main output last. Video exports complete stems in their own pass before video rendering, then publish stems in order after main output succeeds. If a later publish fails, the error appends `already in place:` with published paths and deletes remaining partial files.
+- **Stems**: audio-only exports finish all files, then publish stems in order and main output last. Video exports complete stems in their own pass before video rendering, then publish stems in order after main output succeeds. If a later publish fails, the error appends `already in place:` with published paths (also `details.outputsInPlace`, absolute paths) and deletes remaining partial files.
 
 ### Memory budgets and admission
 
@@ -310,7 +324,7 @@ Renders 1 to 256 project frames to 8-bit sRGB RGBA PNGs (straight alpha, SDR BT.
 | `alpha` | boolean | `false` | Omit project background and render over transparent pixels. |
 | `proxies`, `frames`, `media`, `resources`, `effectAssets`, `fonts`, `effects`, `remoteContentHash` | as for `export` | | Shared with `export`. |
 
-- File outputs use the same partial-file, atomic-publish, and `OUTPUT_PUBLISH_FAILED` rules as `export`. Each still is published as it is rendered; a request that fails or is cancelled after publishing some leaves them in place and names them in its error message (`; already in place: <paths>`). An output matching any input fails with `INVALID_REQUEST`. Empty lists, > 256 entries, negative times, or out-of-range sizes fail with `INVALID_INPUT` before rendering.
+- File outputs use the same partial-file, atomic-publish, and `OUTPUT_PUBLISH_FAILED` rules as `export`. Each still is published as it is rendered; a request that fails or is cancelled after publishing some leaves them in place and names them in its error message (`; already in place: <paths>`) and in `details.outputsInPlace` (absolute paths). An output matching any input fails with `INVALID_REQUEST`. Empty lists, > 256 entries, negative times, or out-of-range sizes fail with `INVALID_INPUT` before rendering.
 - Result: `{ "stills": [{ "output", "frameTime", "width", "height", "publish" }], "renderer", "renderMs", "timings": { "decodeMs", "renderMs", "writeMs" }, "media", "decodeDiagnostics", "unmatchedFontFamilies" }` in request order.
 - Stills without `output` have `"output": null`, no `publish`, and `"attachment": <index>` pointing to an `image/png` attachment. Total attachment PNG bytes are capped at 4 GiB (`RESOURCE_LIMIT`). Stills emit no progress frames.
 
@@ -449,7 +463,7 @@ Result: `{ "dataSets": [...], "timings": { "totalMs", "clientMs" } }` (in `outpu
 
 When `plugin` is set instead of `descriptor`, the host loads and runs the extractor directly (no `extract.step` frames cross the pipe). Progress starts with `begin` after plugin load and media open.
 
-- **Policy and isolation**: operator startup flags (`--plugins`, `--plugin-origins`, `--plugin-root`, `--plugin-private-addresses`, `--plugin-isolation`, `--plugin-resource-root`, `--plugin-gpu`, `--plugin-warm-workers`) are fail-closed (`PluginPolicy::DEFAULT`) and govern all loads, redirects (max 5 hops), SSRF filtering, private cache permissions, GPU hints, and worker isolation. See [Security: Network and plugin policy flags](security.md#network-and-plugin-policy-flags), [Cache directory permissions](security.md#cache-directory-permissions), [Plugin isolation](security.md#plugin-isolation), [Native commands: serve flags](native.md#serve-flags), and [Plugin ABI](plugin-abi.md). Node and Python clients pass these via their `plugins` option (`mode`, `origins`, `root`, `isolation`, `resourceRoot`/`resource_root`, `gpu`, `warmWorkers`/`warm_workers`).
+- **Policy and isolation**: operator startup flags (`--plugins`, `--plugin-origins`, `--plugin-root`, `--plugin-private-addresses`, `--plugin-isolation`, `--plugin-resource-root`, `--plugin-gpu`, `--plugin-warm-workers`) are fail-closed (`PluginPolicy::DEFAULT`) and govern all loads, redirects (max 5 hops), SSRF filtering, private cache permissions, GPU hints, and worker isolation. See [Security: Network and plugin policy flags](security.md#network-and-plugin-policy-flags), [Cache directory permissions](security.md#cache-directory-permissions), [Plugin isolation](security.md#plugin-isolation), [Native commands: serve flags](native.md#serve-flags), and [Plugin ABI](plugin-abi.md). Node and Python clients pass these via their `plugins` option (`mode`, `origins`, `root`, `isolation`, `resourceRoot`/`resource_root`, `gpu`, `warmWorkers`/`warm_workers`, `privateAddresses`/`private_addresses`, and `callTimeoutMs`/`call_timeout` and `memoryLimitBytes`/`memory_limit_bytes` for `--plugin-call-timeout` and `--plugin-memory-limit`), and `--extract-step-timeout` via `extractStepTimeoutMs`/`extract_step_timeout`.
 - **Manifest and pinning**: `manifest` is an `https:` URL, `file:` URL, or local regular-file path pinned by `sha256` (`PLUGIN_HASH_MISMATCH` never discloses actual digest or byte length). Artifact/resource URLs must be relative paths under the manifest directory (no `?` or `#`) or `https:` URLs (else `PLUGIN_LOAD_FAILED`). Artifact descriptor must match manifest descriptor; `params` are forwarded unchecked.
 - **Manifest limits** (`PLUGIN_LOAD_FAILED` if exceeded): `MAX_MANIFEST_BYTES` (1 MiB), `MAX_PLUGIN_ARTIFACTS` (64), `MAX_PLUGIN_RESOURCES` (64, max `MAX_PLUGIN_SLOTS` 16), `MAX_PLUGIN_ARTIFACT_BYTES` (256 MiB), `MAX_PLUGIN_RESOURCE_BYTES` (2 GiB), `MAX_PLUGIN_RESOURCES_TOTAL_BYTES` (4 GiB).
 - **Cache**: downloaded files are stored by SHA-256 in `ALPHA2_PLUGIN_CACHE` (else `<host cache>/plugins`; missing home and env fails with `PLUGIN_FETCH_FAILED`), verified on write and before every use, with LRU eviction above `ALPHA2_PLUGIN_CACHE_QUOTA` (4 GiB default, preserving files used within the last hour). Native copies load from `native/` inside the plugin cache.
@@ -478,7 +492,7 @@ Runs a `kind: "processor"` [plugin](plugin-abi.md) over a source or the timeline
 ### Progress, encoding, and result
 
 - **Progress**: emits `{"protocolVersion":2,"type":"progress","requestId":"...","phase":"process","stage":"begin"|"pass"|"end","pass":0,"completed":...,"total":...,"covered":...,"span":...}` with the same pass and tick fields as `extract`.
-- **Derived media sinks**: `audio` outputs write 32-bit IEEE float WAV starting at the request range start in samples (padding any leading or forward sample gaps with silence); `video_matte` outputs encode full-range (`AVCOL_RANGE_JPEG`, BT.709) grayscale YUV420 MP4 with a short GOP so `luma8` values `0` and `255` decode to `0.0` and `1.0` alpha without limited-range crushing. The `video_matte` codec is not fixed across platforms and is reported in `codec` (`"vp9"`, `"h264"`, or `"av1"`): the desktop host tries `libvpx-vp9`, then H.264, then AV1. A VP9 matte MP4 written by the desktop host may not decode everywhere (for example as a source on iOS). Every output's partial file is claimed (existing-output rule, `OUTPUT_IN_USE`, missing folder) before the plugin is loaded, as `export` claims its output. All sinks are sealed and hashed into partial files before any destination is published; partial files are aborted and removed on failure or cancellation, and a cancel answers `CANCELLED` even when a partial file cannot be removed (the next claim removes it as stale). If a publish rename fails after earlier outputs were moved into place, the error lists the paths already in place.
+- **Derived media sinks**: `audio` outputs write 32-bit IEEE float WAV starting at the request range start in samples (padding any leading or forward sample gaps with silence); `video_matte` outputs encode full-range (`AVCOL_RANGE_JPEG`, BT.709) grayscale YUV420 MP4 with a short GOP so `luma8` values `0` and `255` decode to `0.0` and `1.0` alpha without limited-range crushing. The `video_matte` codec is not fixed across platforms and is reported in `codec` (`"vp9"`, `"h264"`, or `"av1"`): the desktop host tries `libvpx-vp9`, then H.264, then AV1. A VP9 matte MP4 written by the desktop host may not decode everywhere (for example as a source on iOS). Every output's partial file is claimed (existing-output rule, `OUTPUT_IN_USE`, missing folder) before the plugin is loaded, as `export` claims its output. All sinks are sealed and hashed into partial files before any destination is published; partial files are aborted and removed on failure or cancellation, and a cancel answers `CANCELLED` even when a partial file cannot be removed (the next claim removes it as stale). If a publish rename fails after earlier outputs were moved into place, the error lists the paths already in place (message and `details.outputsInPlace`).
 - **Result**: `{ "outputs": { "<name>": <entry> }, "madeBy": { "processor", "version", "params", "input", "plugin": { "version", "manifest_sha256", "artifact_sha256", "supplied"? } }, "timings": { "totalMs" } }`:
   - `audio` output entry: `{ "kind": "audio", "path", "sha256", "bytes", "sampleRate", "channels", "frames" }`.
   - `video_matte` output entry: `{ "kind": "video_matte", "path", "sha256", "bytes", "codec", "width", "height", "frames" }`.
@@ -530,7 +544,7 @@ Additional control and signal rules:
 | `IO_ERROR` | File read/write error, or an output exists without `overwrite: true`. |
 | `OUTPUT_IN_USE` | Another running export is writing the same `output`. |
 | `OUTPUT_PUBLISH_FAILED` | Render completed but move into place failed; `details.keptPath` is the kept file's absolute path. |
-| `CANCELLED` | Request canceled via `cancel`, termination signal, or host retirement. |
+| `CANCELLED` | Request canceled via `cancel` or a termination signal. |
 | `RESOURCE_LIMIT` | Budget or limit refused the work (`failure.stage`: `machine-memory` or `memory-limit-reached` for machine/cgroup memory). |
 | `INVALID_EMIT` | Extractor or processor emitted a value or media record refused by the session (`details`: `{ "index", "reason" }`). |
 | `EXTRACTOR_FAILED` | Extractor or processor returned `error`/status `1`, emitted no blocks for a requested `audio` output or no frames for a `video_matte` output, or failed client-side emit checks. |
@@ -554,7 +568,8 @@ Additional control and signal rules:
 | `MEDIA_RANGE_UNSUPPORTED` | Media server did not honor single-part `206` byte ranges with numeric total and strong `ETag`/`Last-Modified`. |
 | `MEDIA_REJECTED` | Media server returned `401`, `403` (e.g., expired signed URL), or another `4xx`. |
 | `MEDIA_CHANGED` | Remote source changed mid-request (`412`/`404`/`410`/`416`/`200` or changed length/validator). |
-| `HOST_RETIRING` | Host is `draining` and did not start the request; resend to another host. |
+| `HOST_RETIRING` | Host is `draining` and did not start the request, or stopped it before it published any output; resend to another host. |
+| `HOST_STALLED` | Host retired because a request thread stalled past three stall limits (`threads-abandoned`), and stopped this request. |
 | `INTERNAL` | Host or engine defect; a request panic drains the host with `defect`. |
 | `ALPHA2_ERROR` | Uncategorized failure. |
 
