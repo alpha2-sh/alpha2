@@ -1897,6 +1897,7 @@ impl RequestWork {
         };
         let mut host = device.clone().map(Host::for_request);
         let missing = || HostError::new("INTERNAL", "the request has no GPU device to run on");
+        let stopped_request = StoppedRequest::of(&envelope);
         let is_extract = matches!(
             envelope,
             Ok(crate::protocol::Request::Extract(_) | crate::protocol::Request::ProcessPlugin(_))
@@ -1967,7 +1968,7 @@ impl RequestWork {
             lifecycle.record_defect();
         }
         let response = match (response, guard.retired()) {
-            (Err(error), Some(reason)) => Err(stopped_by_retiring(error, reason, is_export)),
+            (Err(error), Some(reason)) => Err(stopped_by_retiring(error, reason, stopped_request)),
             (response, _) => response,
         };
         if is_extract && let Some(host) = host.as_mut() {
@@ -2069,15 +2070,48 @@ fn request_stalled(watch: &heartbeat::RequestWatch, stalled_for: Duration) {
     let _ = write_answer(out, &watch.id, Err(error), &[], lifecycle);
 }
 
-/// A request the host stopped because it retires is answered `CANCELLED` with
-/// `details.hostRetiring`; an export that failed for a reason of its own keeps that reason.
-fn stopped_by_retiring(error: HostError, reason: &str, is_export: bool) -> HostError {
-    let mut error = if error.code == "CANCELLED" {
-        error
-    } else if is_export {
-        return error;
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum StoppedRequest {
+    Export,
+    Extract,
+    Other,
+}
+
+impl StoppedRequest {
+    fn of(envelope: &Result<crate::protocol::Request, HostError>) -> Self {
+        match envelope {
+            Ok(crate::protocol::Request::Export(_)) => Self::Export,
+            Ok(crate::protocol::Request::Extract(_)) => Self::Extract,
+            _ => Self::Other,
+        }
+    }
+}
+
+fn retirement_code(reason: &str) -> &'static str {
+    if reason == DrainReason::DeviceLost.as_str() {
+        "GPU_DEVICE_LOST"
     } else {
-        HostError::new("CANCELLED", termination::retiring_message(reason))
+        "HOST_STALLED"
+    }
+}
+
+fn stopped_by_retiring(mut error: HostError, reason: &str, request: StoppedRequest) -> HostError {
+    if request == StoppedRequest::Export && error.code != "CANCELLED" {
+        return error;
+    }
+    let mut error = if request != StoppedRequest::Other {
+        error.code = retirement_code(reason);
+        if let Some(failure) = error.failure.as_mut() {
+            crate::failure::reclassify_failure_json(failure, error.code);
+        }
+        error
+    } else if error.outputs_in_place().is_empty() {
+        HostError::new("HOST_RETIRING", termination::retiring_message(reason))
+    } else {
+        error.restated(
+            retirement_code(reason),
+            &termination::retiring_stopped_message(reason),
+        )
     };
     let mut details = match error.details.take() {
         Some(Value::Object(details)) => details,

@@ -31,7 +31,7 @@ pub const HARDWARE_DECODE_STALL_MARKER: &str = "holding hardware decode sessions
 /// evidence, not from these words.
 pub const HARDWARE_ENCODE_STALL_MARKER: &str = "holding a hardware encode session";
 
-pub const PROTOCOL_CODES: [&str; 48] = [
+pub const PROTOCOL_CODES: [&str; 49] = [
     "UNSUPPORTED_PROTOCOL",
     "INVALID_REQUEST",
     "INVALID_INPUT",
@@ -56,6 +56,7 @@ pub const PROTOCOL_CODES: [&str; 48] = [
     "CANCELLED",
     "RESOURCE_LIMIT",
     "HOST_RETIRING",
+    "HOST_STALLED",
     "INVALID_EMIT",
     "EXTRACTOR_FAILED",
     "EXTRACTOR_TIMEOUT",

@@ -867,11 +867,11 @@ fn a_retiring_host_answers_what_it_read_then_stops_and_answers_what_runs() {
         );
     }
     let stopped = &answers["running"];
-    assert_eq!(stopped["error"]["code"], "CANCELLED", "{stopped}");
-    assert_eq!(
-        stopped["error"]["failure"]["code"], "CANCELLED",
-        "{stopped}"
-    );
+    assert_eq!(stopped["error"]["code"], "HOST_STALLED", "{stopped}");
+    let failure = &stopped["error"]["failure"];
+    assert_eq!(failure["hostCode"], "HOST_STALLED", "{stopped}");
+    assert_eq!(failure["code"], "HOST_EXITED", "{stopped}");
+    assert_eq!(failure["resource"], "unknown", "{stopped}");
     assert_eq!(
         stopped["error"]["details"]["hostRetiring"], "threads-abandoned",
         "{stopped}"
@@ -3423,4 +3423,122 @@ fn conform_takes_its_media_flags_and_a_purpose() {
     assert_eq!(purpose, Some(alpha2_assets::MediaPurpose::Thumbnail));
     assert_eq!(options.video_decode, Some(VideoDecodePolicy::Software));
     assert_eq!(options.frames["s"].len(), 3);
+}
+
+#[test]
+fn a_still_stopped_by_a_retiring_host_is_answered_host_retiring() {
+    let stopped = stopped_by_retiring(
+        HostError::new("RENDER_FAILED", "the device was lost"),
+        "device-lost",
+        StoppedRequest::Other,
+    );
+    assert_eq!(stopped.code, "HOST_RETIRING", "{}", stopped.message);
+    assert_eq!(
+        stopped.details,
+        Some(json!({"hostRetiring": "device-lost"})),
+        "{}",
+        stopped.message
+    );
+    assert!(
+        stopped.message.ends_with("left no output"),
+        "{}",
+        stopped.message
+    );
+}
+
+#[test]
+fn an_extraction_stopped_by_a_retiring_host_answers_the_cause() {
+    for (reason, code) in [
+        ("device-lost", "GPU_DEVICE_LOST"),
+        ("threads-abandoned", "HOST_STALLED"),
+    ] {
+        let stopped = stopped_by_retiring(
+            HostError::new("CANCELLED", termination::retiring_message(reason)),
+            reason,
+            StoppedRequest::Extract,
+        );
+        assert_eq!(stopped.code, code, "{}", stopped.message);
+        assert_eq!(stopped.details, Some(json!({"hostRetiring": reason})));
+    }
+}
+
+#[test]
+fn a_cancelled_export_stopped_by_a_retiring_host_reports_the_cause() {
+    let message = termination::retiring_message("device-lost");
+    let failure = crate::failure::minimal_failure_json(
+        "CANCELLED",
+        &message,
+        None,
+        crate::failure::ExportPhase::Render,
+    );
+    let stopped = stopped_by_retiring(
+        HostError::new("CANCELLED", message).with_failure(failure),
+        "device-lost",
+        StoppedRequest::Export,
+    );
+    assert_eq!(stopped.code, "GPU_DEVICE_LOST", "{}", stopped.message);
+    let failure = stopped.failure.expect("failure report");
+    assert_eq!(failure["hostCode"], "GPU_DEVICE_LOST", "{failure}");
+    assert_eq!(failure["code"], "DEVICE_LOST", "{failure}");
+    assert_eq!(failure["resource"], "gpu", "{failure}");
+    assert_eq!(failure["phase"], "render", "{failure}");
+    assert_eq!(
+        stopped.details,
+        Some(json!({"hostRetiring": "device-lost"}))
+    );
+}
+
+#[test]
+fn an_export_that_failed_for_its_own_reason_keeps_it_when_the_host_retires() {
+    let stopped = stopped_by_retiring(
+        HostError::new("ENCODE_ERROR", "the encoder refused frame 3"),
+        "device-lost",
+        StoppedRequest::Export,
+    );
+    assert_eq!(stopped.code, "ENCODE_ERROR", "{}", stopped.message);
+    assert_eq!(stopped.message, "the encoder refused frame 3");
+    assert_eq!(stopped.details, None);
+}
+
+#[test]
+fn a_conform_stopped_by_a_retiring_host_is_answered_host_retiring() {
+    let stopped = stopped_by_retiring(
+        HostError::new("CANCELLED", "the conform was cancelled"),
+        "threads-abandoned",
+        StoppedRequest::Other,
+    );
+    assert_eq!(stopped.code, "HOST_RETIRING", "{}", stopped.message);
+    assert_eq!(
+        stopped.details,
+        Some(json!({"hostRetiring": "threads-abandoned"}))
+    );
+}
+
+#[test]
+fn a_request_with_outputs_in_place_stopped_by_a_retiring_host_answers_the_cause() {
+    let directory = scratch_directory("retiring-in-place");
+    let written = directory.join("00.png");
+    std::fs::write(&written, b"png").expect("still");
+    let path = crate::host::written_path(&written);
+    for (reason, code) in [
+        ("device-lost", "GPU_DEVICE_LOST"),
+        ("threads-abandoned", "HOST_STALLED"),
+    ] {
+        let error = HostError::new("CANCELLED", termination::retiring_message(reason))
+            .with_details(json!({"stage": "render"}))
+            .already_in_place(std::slice::from_ref(&written));
+        let stopped = stopped_by_retiring(error, reason, StoppedRequest::Other);
+        assert_eq!(stopped.code, code, "{}", stopped.message);
+        assert_eq!(
+            stopped.details,
+            Some(json!({"stage": "render", "outputsInPlace": [path], "hostRetiring": reason}))
+        );
+        assert_eq!(
+            stopped.message,
+            format!(
+                "{}; already in place: {path}",
+                termination::retiring_stopped_message(reason)
+            )
+        );
+    }
 }
