@@ -3285,3 +3285,79 @@ fn a_url_in_frames_fonts_or_proxies_is_an_invalid_request() {
         );
     }
 }
+
+fn device_made_after_three_seconds(_: VideoDecodePolicy) -> Result<Host, HostError> {
+    std::thread::sleep(Duration::from_secs(3));
+    Err(HostError::new("GPU_INIT_FAILED", "no GPU in this test"))
+}
+
+fn device_that_panics(_: VideoDecodePolicy) -> Result<Host, HostError> {
+    panic!("injected device panic")
+}
+
+fn device_made_after_one_second(policy: VideoDecodePolicy) -> Result<Host, HostError> {
+    std::thread::sleep(Duration::from_secs(1));
+    create_host(policy)
+}
+
+fn serve_capabilities(
+    create: fn(VideoDecodePolicy) -> Result<Host, HostError>,
+    limit: Duration,
+) -> (Result<Served, HostError>, Vec<Value>, Duration) {
+    let input = r#"{"protocolVersion":2,"requestId":"caps","operation":"capabilities"}"#;
+    let mut serving = Serving::new(VideoDecodePolicy::Software);
+    serving.create = create;
+    serving.device_init_limit = Some(limit);
+    let started = Instant::now();
+    let (served, output) = serve_input(&mut serving, format!("{input}\n").as_bytes(), &|_| None);
+    (served, answers_of(&output), started.elapsed())
+}
+
+#[test]
+fn a_device_that_is_not_made_within_the_limit_ends_the_host_with_a_fatal_frame() {
+    let limit = Duration::from_secs(1);
+    let (served, answers, took) = serve_capabilities(device_made_after_three_seconds, limit);
+    let error = served.expect_err("the device was not made");
+    assert_eq!(error.code, "GPU_INIT_FAILED", "{}", error.message);
+    assert!(took < limit + Duration::from_secs(2), "took {took:?}");
+    assert_eq!(answers.len(), 1, "{answers:?}");
+    assert_eq!(answers[0]["type"], "fatal", "{}", answers[0]);
+    assert_eq!(
+        answers[0]["error"]["code"], "GPU_INIT_FAILED",
+        "{}",
+        answers[0]
+    );
+    assert!(
+        answers[0]["error"]["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("did not finish within 1 s")),
+        "{}",
+        answers[0]
+    );
+}
+
+#[test]
+fn a_device_that_panics_while_it_is_made_ends_the_host_with_a_fatal_frame() {
+    let (served, answers, _) = serve_capabilities(device_that_panics, Duration::from_secs(60));
+    assert_eq!(served.expect_err("the device panicked").code, "INTERNAL");
+    assert_eq!(answers.len(), 1, "{answers:?}");
+    assert_eq!(answers[0]["type"], "fatal", "{}", answers[0]);
+    assert!(
+        answers[0]["error"]["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("injected device panic")),
+        "{}",
+        answers[0]
+    );
+}
+
+#[test]
+fn a_device_made_within_the_limit_serves_the_request() {
+    let _gpu = gpu_test_lock();
+    let (served, answers, _) =
+        serve_capabilities(device_made_after_one_second, Duration::from_secs(30));
+    served.expect("served");
+    assert_eq!(answers.len(), 1, "{answers:?}");
+    assert_eq!(answers[0]["requestId"], "caps");
+    assert_eq!(answers[0]["ok"], true, "{}", answers[0]);
+}
