@@ -209,6 +209,9 @@ fn an_integer_spelt_with_a_fraction_is_a_certain_fix() {
     assert_eq!(diagnostic.fixes[0].applicability, Applicability::Certain);
     let diagnostic = only(&clip(r#", "start": 1.5"#));
     assert_eq!(diagnostic.fixes, []);
+    let diagnostic = only(&clip(r#", "start": 123456789012345678.0"#));
+    assert_eq!(diagnostic.fixes[0].applicability, Applicability::Certain);
+    assert_eq!(diagnostic.fixes[0].title, "write 123456789012345678");
 }
 
 #[test]

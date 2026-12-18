@@ -94,9 +94,10 @@ the engine layout's container fields as CSS writes them (`flex_direction`, `gap`
 `"8px 16px"` paddings, `"repeat(3, 1fr)"` tracks); `background` and `border` take theme
 colors.
 
-Text, shapes, colors and boxes among its children are drawn by the layout itself. Any other
-child (a video, a group, a sequence) gets a place in the layout and is drawn there, clipped to
-its rounded corners; such a place keeps still.
+Text, shapes, colors and boxes among its children are drawn by the layout itself; text, shapes
+and colors take their place from their item fields and have no `inset` or `motion_blur`. Any
+other child (a video, a group, a sequence) gets a place in the layout and is drawn there,
+clipped to its rounded corners; such a place keeps still.
 
 | Field | Type | Required | Limits | Text |
 |---|---|---|---|---|
@@ -116,7 +117,7 @@ A sequence's transitions: none, the theme's, or one given.
 
 | Form | Limits | Text |
 |---|---|---|
-| `string` |  | `none` for cuts, `theme` for the theme's transition, or a transition name at the theme's duration. |
+| `string` |  | `none` for cuts, `theme` for the theme's transition, or a transition name at the theme's duration and easing, with its own parameters. |
 | [`Transition`](#transition) |  | A transition. |
 
 ## Transition

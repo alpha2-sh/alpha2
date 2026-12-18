@@ -368,6 +368,20 @@ fn quoted_value_below(tree: &Node, at: &Path, message: &str) -> Option<Path> {
 }
 
 fn written_value(judged: &Judged<'_>) -> Result<Value, Box<Diagnostic>> {
+    let located = match crate::de::json(judged.written) {
+        Ok(value) => return Ok(value),
+        Err(located) => located,
+    };
+    if located.path != "." {
+        let at = crate::de::join(judged.root.root_name(), &located.path);
+        return Err(Box::new(placed(
+            &COMPOSE_REFUSED,
+            judged.tree,
+            judged.root,
+            &at,
+            &located.message,
+        )));
+    }
     serde_json::from_str(judged.written).map_err(|error| {
         let path = judged
             .placement
@@ -594,7 +608,9 @@ impl Pack for TemplatePack<'_> {
         let value = match written_value(judged) {
             Ok(value) => value,
             Err(diagnostic) => {
-                out.push(Finding::bare(*diagnostic));
+                if !judged.covered(&diagnostic.path) {
+                    out.push(Finding::bare(*diagnostic));
+                }
                 return false;
             }
         };

@@ -179,16 +179,75 @@ impl Number {
     /// The value when it is a whole number, whatever the spelling (`1920.0` gives 1920).
     #[must_use]
     pub fn whole(&self) -> Option<i128> {
-        if let Some(value) = self.as_i128() {
-            return Some(value);
+        match self.kind {
+            NumberKind::Integer => self.as_i128(),
+            NumberKind::Decimal => whole_decimal(&self.text),
+            NumberKind::NotFinite => None,
         }
-        let value = self.as_f64();
-        #[expect(
-            clippy::cast_possible_truncation,
-            reason = "checked against the range below"
-        )]
-        (value.is_finite() && value.fract() == 0.0 && value.abs() < 1e36).then_some(value as i128)
     }
+}
+
+fn whole_decimal(text: &str) -> Option<i128> {
+    let (negative, unsigned) = text
+        .strip_prefix('-')
+        .map_or((false, text), |rest| (true, rest));
+    let (mantissa, exponent) = unsigned
+        .split_once(['e', 'E'])
+        .map_or((unsigned, None), |(mantissa, exponent)| {
+            (mantissa, Some(exponent))
+        });
+    let (integer, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+    let (integer, fraction) = (integer.as_bytes(), fraction.as_bytes());
+    if !integer.iter().chain(fraction).all(u8::is_ascii_digit) {
+        return None;
+    }
+    let digit = |index: usize| {
+        integer
+            .get(index)
+            .or_else(|| fraction.get(index.checked_sub(integer.len())?))
+            .map_or(0, |byte| byte - b'0')
+    };
+    let count = integer.len() + fraction.len();
+    let Some(first) = (0..count).find(|index| digit(*index) != 0) else {
+        return Some(0);
+    };
+    let last = (0..count).rev().find(|index| digit(*index) != 0)?;
+    let point = i128::try_from(integer.len())
+        .ok()?
+        .saturating_add(exponent.map_or(Some(0), exponent_value)?);
+    let (first, last) = (i128::try_from(first).ok()?, i128::try_from(last).ok()?);
+    if last >= point || point - first > i128::from(MAX_I128_DIGITS) {
+        return None;
+    }
+    let mut value: i128 = 0;
+    for index in first..point {
+        let digit = i128::from(digit(usize::try_from(index).ok()?));
+        value = value.checked_mul(10)?;
+        value = if negative {
+            value.checked_sub(digit)?
+        } else {
+            value.checked_add(digit)?
+        };
+    }
+    Some(value)
+}
+
+const MAX_I128_DIGITS: u8 = 39;
+
+fn exponent_value(text: &str) -> Option<i128> {
+    let (negative, digits) = match text.as_bytes() {
+        [b'-', digits @ ..] => (true, digits),
+        [b'+', digits @ ..] | digits => (false, digits),
+    };
+    if digits.is_empty() || !digits.iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    let magnitude = digits.iter().fold(0_i128, |value, digit| {
+        value
+            .saturating_mul(10)
+            .saturating_add(i128::from(digit - b'0'))
+    });
+    Some(if negative { -magnitude } else { magnitude })
 }
 
 impl fmt::Display for Number {
@@ -723,6 +782,58 @@ mod tests {
         assert_eq!(Number::float(0.5).text(), "0.5");
         assert_eq!(Number::float(1.0).kind(), NumberKind::Decimal);
         assert_eq!(Number::float(f64::NAN).kind(), NumberKind::NotFinite);
+    }
+
+    #[test]
+    fn a_whole_decimal_spelling_keeps_every_digit() {
+        assert_eq!(
+            Number::parse("123456789012345678.0").unwrap().whole(),
+            Some(123_456_789_012_345_678)
+        );
+        assert_eq!(
+            Number::parse("18446744073709551615.0").unwrap().whole(),
+            Some(18_446_744_073_709_551_615)
+        );
+        assert_eq!(Number::parse("1920.00000000000001").unwrap().whole(), None);
+    }
+
+    #[test]
+    fn whole_reads_exponents_zeros_and_the_ends_of_the_range() {
+        let whole = |text: &str| Number::parse(text).unwrap().whole();
+        assert_eq!(whole("1.92e3"), Some(1920));
+        assert_eq!(whole("1.92E+3"), Some(1920));
+        assert_eq!(whole("1.9205e3"), None);
+        assert_eq!(whole("-12e-1"), None);
+        assert_eq!(whole("-120e-1"), Some(-12));
+        for zero in [
+            "-0",
+            "-0.0",
+            "0e100",
+            "0.0e-100",
+            "0e99999999999999999999999999999999999999999",
+        ] {
+            assert_eq!(whole(zero), Some(0), "{zero}");
+        }
+        assert_eq!(whole(&format!("0.{}1e41", "0".repeat(40))), Some(1));
+        assert_eq!(whole(&format!("1{}e-41", "0".repeat(41))), Some(1));
+        assert_eq!(
+            whole("-170141183460469231731687303715884105728.0"),
+            Some(i128::MIN)
+        );
+        assert_eq!(
+            whole("170141183460469231731687303715884105727.0"),
+            Some(i128::MAX)
+        );
+        assert_eq!(whole("170141183460469231731687303715884105728.0"), None);
+        for far in [
+            "1e400",
+            "1e-400",
+            "1e99999999999999999999999999999999999999999",
+            "1e-99999999999999999999999999999999999999999",
+        ] {
+            assert_eq!(whole(far), None, "{far}");
+        }
+        assert_eq!(Number::not_finite("Infinity").whole(), None);
     }
 
     #[test]

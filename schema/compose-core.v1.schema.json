@@ -408,7 +408,7 @@
     },
     "BoxNode": {
       "additionalProperties": true,
-      "description": "A box laid out by CSS flexbox (the default) or grid, filling the node's area. Its fields are\nthe engine layout's container fields as CSS writes them (`flex_direction`, `gap`,\n`\"8px 16px\"` paddings, `\"repeat(3, 1fr)\"` tracks); `background` and `border` take theme\ncolors.\n\nText, shapes, colors and boxes among its children are drawn by the layout itself. Any other\nchild (a video, a group, a sequence) gets a place in the layout and is drawn there, clipped to\nits rounded corners; such a place keeps still.",
+      "description": "A box laid out by CSS flexbox (the default) or grid, filling the node's area. Its fields are\nthe engine layout's container fields as CSS writes them (`flex_direction`, `gap`,\n`\"8px 16px\"` paddings, `\"repeat(3, 1fr)\"` tracks); `background` and `border` take theme\ncolors.\n\nText, shapes, colors and boxes among its children are drawn by the layout itself; text, shapes\nand colors take their place from their item fields and have no `inset` or `motion_blur`. Any\nother child (a video, a group, a sequence) gets a place in the layout and is drawn there,\nclipped to its rounded corners; such a place keeps still.",
       "properties": {
         "at": {
           "description": "Seconds from the parent's start (an overlay's: the video's). Ignored in a sequence.",
@@ -14090,7 +14090,7 @@
     "TransitionChoice": {
       "anyOf": [
         {
-          "description": "`none` for cuts, `theme` for the theme's transition, or a transition name at the theme's\nduration.",
+          "description": "`none` for cuts, `theme` for the theme's transition, or a transition name at the theme's\nduration and easing, with its own parameters.",
           "type": "string"
         },
         {

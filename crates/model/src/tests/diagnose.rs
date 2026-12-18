@@ -401,3 +401,29 @@ fn node_ids_repeated_across_compositions_are_listed_once() {
         ["a", "b"]
     );
 }
+
+#[test]
+fn a_text_report_is_ascii_without_control_characters() {
+    let mut project = serde_json::to_value(super::project()).expect("serializes");
+    project["sources"]
+        .as_array_mut()
+        .expect("sources")
+        .push(serde_json::json!({ "id": "s\u{1b}[31mX\u{202e}", "kind": "video", "locator": "unused.mp4" }));
+    let text = project.to_string();
+    crate::Project::from_json(&text).expect("valid");
+    let report = diagnose_project(
+        &text,
+        &DiagnoseOptions {
+            text: true,
+            ..all()
+        },
+    );
+    let rendered = report.text.expect("text");
+    assert!(rendered.contains("unused_source"), "{rendered}");
+    assert!(
+        rendered
+            .chars()
+            .all(|character| character == '\n' || (' '..='~').contains(&character)),
+        "{rendered:?}"
+    );
+}

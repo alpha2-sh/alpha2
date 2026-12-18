@@ -246,6 +246,19 @@ pub(super) fn animated<T: Copy>(anim: &AnimPrim<T>, clip: TimeRange) -> Animated
     }
 }
 
+pub(super) fn effect_param(
+    anim: &AnimPrim<alpha2_model::EffectValue>,
+    clip: TimeRange,
+) -> Animated<alpha2_model::EffectValue> {
+    let mut param = animated(anim, clip);
+    if let Animated::Keyframes { keyframes, .. } = &mut param {
+        for keyframe in keyframes.iter_mut().filter(|key| !key.value.interpolates()) {
+            keyframe.interpolation = Interpolation::Hold;
+        }
+    }
+    param
+}
+
 pub(super) fn map_animated<T, U>(animation: Animated<T>, map: impl Fn(T) -> U) -> Animated<U> {
     match animation {
         Animated::Constant { value } => Animated::Constant { value: map(value) },
