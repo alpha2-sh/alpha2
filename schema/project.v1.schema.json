@@ -9016,7 +9016,7 @@
             "mode": "constant",
             "value": 0.0
           },
-          "description": "The edge's softness in font sizes, in `[0, MAX_REVEAL_FEATHER]`; 0 is a one-pixel\nantialiased step. Default 0."
+          "description": "The edge's softness in font sizes, in `[0, 1]`; 0 is a one-pixel\nantialiased step. Default 0."
         },
         "progress": {
           "$ref": "#/$defs/Animated_float",

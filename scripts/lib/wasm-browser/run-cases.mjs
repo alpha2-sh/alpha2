@@ -1,6 +1,3 @@
-// Schedules browser cases across pooled, serial and isolated phases and stops early when the
-// browser itself fails: one start error or two initial timeouts, not one per case.
-
 import { availableParallelism } from "node:os";
 
 import { BrowserStartError } from "../browser-errors.mjs";
