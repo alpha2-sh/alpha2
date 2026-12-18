@@ -334,6 +334,7 @@ seed() {
         }' "$plain" "$dir"
       rm -r "$plain"
       ;;
+    parameter_sets) cp tests/corpus/h264-*.ts "$dir"/ ;;
     *) ;;
   esac
   if [ -d "tests/corpus/hostile/$target" ]; then
