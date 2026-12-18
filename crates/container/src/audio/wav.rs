@@ -186,7 +186,7 @@ pub(super) fn open(mut input: Input) -> Result<Box<dyn ContainerReader>, DemuxEr
     }
     let len = input.len();
     let duration = if data.size > 0 && data.end <= len {
-        Some(i64::try_from(data.size).unwrap_or(i64::MAX) * 8 / (i64::from(channels) * codec_bits))
+        Some(i64::try_from(data.size).unwrap_or(i64::MAX) / align)
     } else if format.byte_rate > 0 {
         let size = i64::try_from(len.saturating_sub(data.start)).unwrap_or(i64::MAX);
         Some(super::rescale(
