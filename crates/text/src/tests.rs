@@ -419,6 +419,52 @@ fn lines_break_at_opportunities_and_inside_only_what_is_wider() {
 }
 
 #[test]
+fn lines_break_at_unicode_opportunities_not_only_at_spaces() {
+    let lines = |text: &str, max_width: f32| {
+        let glyphs = text
+            .char_indices()
+            .map(|(at, _)| shaping::ShapedGlyph {
+                font: 0,
+                glyph_index: 1,
+                cluster: at,
+                advance: 10.0,
+                x_offset: 0.0,
+                y_offset: 0.0,
+                size: 10.0,
+                shear: false,
+                bold: false,
+            })
+            .collect::<Vec<_>>();
+        let shaping = runs::Shaping::new(
+            vec![runs::Look::of_request(&request(text, 10.0))],
+            vec![vec![0]],
+            Vec::new(),
+        );
+        let clusters = shaping::clusters(&glyphs, text, &shaping, |_| 0);
+        break_lines(&clusters, max_width)
+            .into_iter()
+            .map(|range| {
+                let start = clusters[range.start].start;
+                let end = clusters
+                    .get(range.end)
+                    .map_or(text.len(), |next| next.start);
+                text[start..end].trim_end_matches(' ').to_owned()
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(lines("a 10\u{a0}km", 60.0), ["a", "10\u{a0}km"]);
+    assert_eq!(
+        lines("Hello \u{4e16}\u{754c}\u{4e16}\u{754c}", 80.0),
+        ["Hello \u{4e16}\u{754c}", "\u{4e16}\u{754c}"]
+    );
+    assert_eq!(lines("aaaa well-known", 100.0), ["aaaa well-", "known"]);
+    let measured = fixture()
+        .measure(&request("ab\u{2028}cd", 40.0))
+        .expect("measures");
+    assert_eq!(measured.line_count, 2);
+}
+
+#[test]
 fn metrics_pixels_cache_and_invalidation_are_stable() {
     let mut rasterizer = fixture();
     let request = TextRasterRequest {
@@ -4177,4 +4223,39 @@ fn a_reveal_leaves_the_background_boxes_whole() {
         })
         .expect("draws");
     assert_eq!(hidden.pixels.rgba8, boxed_only.pixels.rgba8);
+}
+
+#[test]
+fn paragraphs_end_at_hard_breaks_and_crlf_counts_once() {
+    assert_eq!(
+        paragraphs("a\r\nb\rc\u{2028}d\u{2029}e\u{85}f\tg"),
+        ["a", "b", "c", "d", "e", "f g"]
+    );
+    assert_eq!(paragraphs(""), [""]);
+    assert_eq!(paragraphs("a\n"), ["a", ""]);
+}
+
+#[test]
+fn break_opportunities_follow_uax14_with_korean_between_words() {
+    let at = |text: &str| break_opportunities(text).collect::<Vec<_>>();
+    assert_eq!(at("ab cd"), [3]);
+    assert_eq!(at("10\u{a0}km"), Vec::<usize>::new());
+    assert_eq!(at("\u{4e16}\u{754c}"), [3]);
+    assert_eq!(at("well-known"), [5]);
+    assert_eq!(at("\u{d55c}\u{ad6d} \u{c5b4}"), [7]);
+    assert_eq!(at(""), Vec::<usize>::new());
+}
+
+#[test]
+fn exactly_the_white_space_other_than_no_break_spaces_hangs() {
+    let hanging = [
+        0x9_u32, 0xa, 0xb, 0xc, 0xd, 0x20, 0x85, 0x2000, 0x2001, 0x2002, 0x2003, 0x2004, 0x2005,
+        0x2006, 0x2008, 0x2009, 0x200a, 0x2028, 0x2029, 0x205f, 0x3000,
+    ];
+    let found = (0..=0x10_ffff_u32)
+        .filter_map(char::from_u32)
+        .filter(|&character| hangs(character))
+        .map(u32::from)
+        .collect::<Vec<_>>();
+    assert_eq!(found, hanging);
 }

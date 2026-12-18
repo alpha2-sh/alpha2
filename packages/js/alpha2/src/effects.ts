@@ -117,7 +117,11 @@ export type EffectParameter =
   | EnumParameter
   | BoolParameter;
 
-/** Data-only runtime shader contract accepted by the wasm binding. */
+/**
+ * Data-only runtime shader contract accepted by the wasm binding and the native host alike; a
+ * field the contract does not have, at the top level or in an input, parameter or resource, is
+ * refused.
+ */
 export interface EffectDefinition {
   /** Registered and referenced from projects as `id@version`. */
   readonly id: string;

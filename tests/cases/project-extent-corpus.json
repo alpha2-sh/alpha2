@@ -1,0 +1,462 @@
+{
+  "description": "The end of a project's program in ticks: the latest end of any clip, caption cue, or word of a timeline-anchored words set a caption track builds its cues from; 0 when nothing is shown. alpha2-model (the end of Project::extent) and alpha2 (projectEnd in alpha2/project) both read this file.",
+  "cases": [
+    {
+      "name": "clips only end at the last clip",
+      "project": {
+        "schema_version": 1,
+        "id": "p",
+        "name": "Extent",
+        "settings": {
+          "width": 64,
+          "height": 48,
+          "frame_rate": {
+            "num": 30,
+            "den": 1
+          },
+          "sample_rate": 48000
+        },
+        "sources": [
+          {
+            "id": "s",
+            "kind": "video",
+            "locator": "test://s"
+          }
+        ],
+        "timeline": {
+          "tracks": [
+            {
+              "id": "v",
+              "name": "Video",
+              "kind": "video",
+              "clips": [
+                {
+                  "id": "c",
+                  "source_id": "s",
+                  "timeline_range": {
+                    "start": 120000,
+                    "end": 1200000
+                  },
+                  "source_range": {
+                    "start": 0,
+                    "end": 1080000
+                  },
+                  "time_map": {
+                    "type": "forward"
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "end": 1200000
+    },
+    {
+      "name": "a cue past the last clip ends the program",
+      "project": {
+        "schema_version": 1,
+        "id": "p",
+        "name": "Extent",
+        "settings": {
+          "width": 64,
+          "height": 48,
+          "frame_rate": {
+            "num": 30,
+            "den": 1
+          },
+          "sample_rate": 48000
+        },
+        "sources": [
+          {
+            "id": "s",
+            "kind": "video",
+            "locator": "test://s"
+          }
+        ],
+        "timeline": {
+          "tracks": [
+            {
+              "id": "v",
+              "name": "Video",
+              "kind": "video",
+              "clips": [
+                {
+                  "id": "c",
+                  "source_id": "s",
+                  "timeline_range": {
+                    "start": 120000,
+                    "end": 1200000
+                  },
+                  "source_range": {
+                    "start": 0,
+                    "end": 1080000
+                  },
+                  "time_map": {
+                    "type": "forward"
+                  }
+                }
+              ]
+            },
+            {
+              "id": "subs",
+              "name": "Subs",
+              "kind": "caption",
+              "captions": {
+                "cues": [
+                  {
+                    "timeline_range": {
+                      "start": 0,
+                      "end": 1800000
+                    },
+                    "text": "Late"
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      },
+      "end": 1800000
+    },
+    {
+      "name": "timeline words past the last clip end the program",
+      "project": {
+        "schema_version": 1,
+        "id": "p",
+        "name": "Extent",
+        "settings": {
+          "width": 64,
+          "height": 48,
+          "frame_rate": {
+            "num": 30,
+            "den": 1
+          },
+          "sample_rate": 48000
+        },
+        "sources": [
+          {
+            "id": "s",
+            "kind": "video",
+            "locator": "test://s"
+          }
+        ],
+        "timeline": {
+          "tracks": [
+            {
+              "id": "v",
+              "name": "Video",
+              "kind": "video",
+              "clips": [
+                {
+                  "id": "c",
+                  "source_id": "s",
+                  "timeline_range": {
+                    "start": 120000,
+                    "end": 1200000
+                  },
+                  "source_range": {
+                    "start": 0,
+                    "end": 1080000
+                  },
+                  "time_map": {
+                    "type": "forward"
+                  }
+                }
+              ]
+            },
+            {
+              "id": "subs",
+              "name": "Subs",
+              "kind": "caption",
+              "captions": {
+                "cues": [],
+                "from_words": {
+                  "data": "w",
+                  "max_chars": 32
+                }
+              }
+            }
+          ]
+        },
+        "data": [
+          {
+            "id": "w",
+            "kind": "words",
+            "anchor": {
+              "type": "timeline"
+            },
+            "words": [
+              {
+                "start": 0,
+                "end": 600000,
+                "text": "Hello"
+              },
+              {
+                "start": 1320000,
+                "end": 1440000,
+                "text": "there"
+              }
+            ]
+          }
+        ]
+      },
+      "end": 1440000
+    },
+    {
+      "name": "timeline words alone end the program",
+      "project": {
+        "schema_version": 1,
+        "id": "p",
+        "name": "Extent",
+        "settings": {
+          "width": 64,
+          "height": 48,
+          "frame_rate": {
+            "num": 30,
+            "den": 1
+          },
+          "sample_rate": 48000
+        },
+        "sources": [
+          {
+            "id": "s",
+            "kind": "video",
+            "locator": "test://s"
+          }
+        ],
+        "timeline": {
+          "tracks": [
+            {
+              "id": "subs",
+              "name": "Subs",
+              "kind": "caption",
+              "captions": {
+                "cues": [],
+                "from_words": {
+                  "data": "w",
+                  "max_chars": 32
+                }
+              }
+            }
+          ]
+        },
+        "data": [
+          {
+            "id": "w",
+            "kind": "words",
+            "anchor": {
+              "type": "timeline"
+            },
+            "words": [
+              {
+                "start": 0,
+                "end": 600000,
+                "text": "Hello"
+              },
+              {
+                "start": 1320000,
+                "end": 1440000,
+                "text": "there"
+              }
+            ]
+          }
+        ]
+      },
+      "end": 1440000
+    },
+    {
+      "name": "source-anchored words do not count",
+      "project": {
+        "schema_version": 1,
+        "id": "p",
+        "name": "Extent",
+        "settings": {
+          "width": 64,
+          "height": 48,
+          "frame_rate": {
+            "num": 30,
+            "den": 1
+          },
+          "sample_rate": 48000
+        },
+        "sources": [
+          {
+            "id": "s",
+            "kind": "video",
+            "locator": "test://s"
+          }
+        ],
+        "timeline": {
+          "tracks": [
+            {
+              "id": "v",
+              "name": "Video",
+              "kind": "video",
+              "clips": [
+                {
+                  "id": "c",
+                  "source_id": "s",
+                  "timeline_range": {
+                    "start": 120000,
+                    "end": 1200000
+                  },
+                  "source_range": {
+                    "start": 0,
+                    "end": 1080000
+                  },
+                  "time_map": {
+                    "type": "forward"
+                  }
+                }
+              ]
+            },
+            {
+              "id": "subs",
+              "name": "Subs",
+              "kind": "caption",
+              "captions": {
+                "cues": [],
+                "from_words": {
+                  "data": "w",
+                  "max_chars": 32,
+                  "track": "v"
+                }
+              }
+            }
+          ]
+        },
+        "data": [
+          {
+            "id": "w",
+            "kind": "words",
+            "anchor": {
+              "type": "source",
+              "source_id": "s"
+            },
+            "words": [
+              {
+                "start": 0,
+                "end": 600000,
+                "text": "Hello"
+              },
+              {
+                "start": 1320000,
+                "end": 2400000,
+                "text": "there"
+              }
+            ]
+          }
+        ]
+      },
+      "end": 1200000
+    },
+    {
+      "name": "timeline words no caption track shows do not count",
+      "project": {
+        "schema_version": 1,
+        "id": "p",
+        "name": "Extent",
+        "settings": {
+          "width": 64,
+          "height": 48,
+          "frame_rate": {
+            "num": 30,
+            "den": 1
+          },
+          "sample_rate": 48000
+        },
+        "sources": [
+          {
+            "id": "s",
+            "kind": "video",
+            "locator": "test://s"
+          }
+        ],
+        "timeline": {
+          "tracks": [
+            {
+              "id": "v",
+              "name": "Video",
+              "kind": "video",
+              "clips": [
+                {
+                  "id": "c",
+                  "source_id": "s",
+                  "timeline_range": {
+                    "start": 120000,
+                    "end": 1200000
+                  },
+                  "source_range": {
+                    "start": 0,
+                    "end": 1080000
+                  },
+                  "time_map": {
+                    "type": "forward"
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        "data": [
+          {
+            "id": "w",
+            "kind": "words",
+            "anchor": {
+              "type": "timeline"
+            },
+            "words": [
+              {
+                "start": 0,
+                "end": 600000,
+                "text": "Hello"
+              },
+              {
+                "start": 1320000,
+                "end": 2400000,
+                "text": "there"
+              }
+            ]
+          }
+        ]
+      },
+      "end": 1200000
+    },
+    {
+      "name": "a project that shows nothing ends at 0",
+      "project": {
+        "schema_version": 1,
+        "id": "p",
+        "name": "Extent",
+        "settings": {
+          "width": 64,
+          "height": 48,
+          "frame_rate": {
+            "num": 30,
+            "den": 1
+          },
+          "sample_rate": 48000
+        },
+        "sources": [
+          {
+            "id": "s",
+            "kind": "video",
+            "locator": "test://s"
+          }
+        ],
+        "timeline": {
+          "tracks": [
+            {
+              "id": "v",
+              "name": "Video",
+              "kind": "video",
+              "clips": []
+            }
+          ]
+        }
+      },
+      "end": 0
+    }
+  ]
+}

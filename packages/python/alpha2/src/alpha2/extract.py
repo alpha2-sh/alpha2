@@ -217,7 +217,8 @@ def take_step(
 
 
 def schema_problem(schema: object, value: object, at: str = "params") -> str | None:
-    """Where ``value`` breaks ``schema``, or ``None``. Mirrors ``schemaProblem`` of ``alpha2``."""
+    """Where ``value`` breaks ``schema``, as JSON Schema reads its keywords, or ``None``. Mirrors
+    ``schemaProblem`` of ``alpha2``."""
     if not isinstance(schema, dict):
         return None
 

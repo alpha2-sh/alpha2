@@ -24,7 +24,7 @@ A piece of a text with its own style, that animators' Class and Timing selectors
 | `class` | `string[]` | optional | items <= 8 | Names Class selectors match, each 1 to 64 bytes of `A-Z`, `a-z`, `0-9`, `_` and `-`; at most `MAX_RUN_CLASSES` (8). |
 | `style` | [`TextRunStyle`](#textrunstyle)` \| null` | optional |  | Changes to the holder's style for this run's characters. |
 | `text` | `string` | required |  | Non-empty; `\n` starts a line. A grapheme cluster spanning two runs belongs to the run holding its first byte. |
-| `time` | [`RunTime`](#runtime)` \| null` | optional |  | When the run is said, from the holder's start (a caption cue's start, or a text generator's picture time zero). |
+| `time` | [`RunTime`](#runtime)` \| null` | optional |  | When the run is said, from the holder's start (a caption cue's start, or a text generator's picture time zero). A cut that removes the time a run is said keeps its text without a time; a split gives each part the runs said in it and every untimed run. |
 
 ## TextRunStyle
 
@@ -176,7 +176,7 @@ for the ellipsis, which moves with the character before it.
 | Field | Type | Required | Limits | Text |
 |---|---|---|---|---|
 | `block_ellipsis` | [`BlockEllipsis`](#blockellipsis) | default `"ellipsis"` |  | What ends the last kept line of cut text. Default `ellipsis`, as CSS `line-clamp` sets it. |
-| `max_lines` | `integer \| null` | optional | format uint32 | Most lines, at least 1, as CSS `max-lines`. `None` cuts at the box's height alone. |
+| `max_lines` | `integer \| null` | optional | format uint32, >= 1 | Most lines, at least 1, as CSS `max-lines`. `None` cuts at the box's height alone. |
 
 ## BlockEllipsis
 
@@ -186,7 +186,7 @@ What ends a line that a clamp cuts, as CSS `block-ellipsis`.
 |---|---|---|
 | `"no_ellipsis"` |  | No mark. The cut line keeps its own end. |
 | `"ellipsis"` |  | U+2026 HORIZONTAL ELLIPSIS. |
-| `{ string }` |  | This text, 1 to `MAX_BLOCK_ELLIPSIS_BYTES` bytes with no control characters or line and paragraph separators. |
+| `{ string }` |  | This text, 1 to `MAX_BLOCK_ELLIPSIS_BYTES` (64) bytes with no control characters or line and paragraph separators. |
 
 ### Form { string }
 

@@ -188,7 +188,7 @@ Startup failures that retries cannot fix:
 
 A host decides when a new process would serve better, for example once its memory has grown, and reports that it is draining. The client sends no more requests to a draining host or one that has exited, and starts a new host when it needs one. A request the host turned away while draining (`HOST_RETIRING`) goes to another host. A request whose host exits while running it fails and is not sent again, since only the caller knows whether running an export again is safe.
 
-Idle hosts do not keep Node.js running. `await client.close()` ends a client's hosts; later requests start new ones. The module-level `exportProject(request, options)`, `still`, `stills` and `getCapabilities(options)` share one client, and its hosts, per host binary, `concurrency`, `hostStartTimeoutMs`, `cacheDirectory` and `extractStepTimeoutMs`.
+Idle hosts do not keep Node.js running. `await client.close()` ends a client's hosts; later requests start new ones. The module-level `exportProject(request, options)`, `still`, `stills` and `getCapabilities(options)` share one client, and its hosts, per host binary, `concurrency`, `hostStartTimeoutMs`, `cacheDirectory`, `extractStepTimeoutMs` and the `plugins` and `remoteMedia` policies.
 
 ## Releases
 

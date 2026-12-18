@@ -66,3 +66,18 @@ def test_params_are_checked_alike_with_and_without_interface_annotations() -> No
     for case in corpus["cases"]:
         for schema in (corpus["schema"], corpus["annotated"]):
             assert schema_problem(schema, case["params"]) == case["problem"], case["name"]
+
+
+def test_string_lengths_inherited_names_and_object_order_follow_json_schema() -> None:
+    label = {"type": "object", "properties": {"label": {"type": "string", "maxLength": 10}}}
+    assert schema_problem(label, {"label": "\U0001f389 party \U0001f389"}) is None
+    assert (
+        schema_problem({"type": "object", "additionalProperties": False}, {"constructor": 1})
+        == "params.constructor is not allowed"
+    )
+    assert (
+        schema_problem({"type": "object", "required": ["toString"]}, {})
+        == "params.toString is required"
+    )
+    assert schema_problem({"const": {"a": 1, "b": 2}}, {"b": 2, "a": 1}) is None
+    assert schema_problem({"enum": [{"a": 1, "b": 2}]}, {"b": 2, "a": 1}) is None

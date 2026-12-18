@@ -32,6 +32,9 @@ export const MAX_AUDIO_EFFECTS = 8192;
 /** Mirrors `alpha2_model::MAX_AUDIO_SENDS`. */
 export const MAX_AUDIO_SENDS = 8;
 
+/** Mirrors `alpha2_model::MAX_BLOCK_ELLIPSIS_BYTES`. */
+export const MAX_BLOCK_ELLIPSIS_BYTES = 64;
+
 /** Mirrors `alpha2_model::MAX_CANVAS_DIMENSION`. */
 export const MAX_CANVAS_DIMENSION = 16384;
 
@@ -5385,7 +5388,8 @@ export interface TextRun {
   readonly text: string;
   /**
    * When the run is said, from the holder's start (a caption cue's start, or a text
-   * generator's picture time zero).
+   * generator's picture time zero). A cut that removes the time a run is said keeps its text
+   * without a time; a split gives each part the runs said in it and every untimed run.
    */
   readonly time?: RunTime | null;
 }

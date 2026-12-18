@@ -1,6 +1,7 @@
 //! `WebEffectRegistry`, the browser GPU renderer (device, effects, uploaded frames and audio,
 //! preview, export), plus free functions that publish engine decisions to the page.
 
+use alpha2_engine::effect_request::EffectRequest;
 use alpha2_engine::frame_store::{FramePair, FrameStore, KeptFrame, WorkingSetOverBudget};
 use alpha2_engine::{
     EngineProject, ExportStep, Exporter, FramesWithText, GpuFrameRenderer, Player, QualityProfile,
@@ -20,7 +21,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use wasm_bindgen::prelude::*;
 
 use crate::cpu_backend::CpuState;
-use crate::effect::EffectRequest;
 use crate::error::{BindingError, Code, EngineTyped};
 use crate::interop::{
     DeviceHealth, ReadbackFrame, diagnostics_to_js, export_readback_promise, export_status,
@@ -3182,6 +3182,7 @@ impl GpuState {
         let mut report =
             alpha2_engine::CapabilityReport::new(alpha2_engine::Runtime::Browser, &self.renderer);
         report.gpu.software_adapter |= self.adapter_info.software();
+        report.gpu.adapter = self.adapter_info.name(&report.gpu.adapter);
         let report = report
             .with_feature("renderer.gpu", alpha2_engine::Feature::available())
             .with_feature("frames.following", alpha2_engine::Feature::available())

@@ -166,7 +166,7 @@ test("a document's kind is taken from its keys, also when it is not JSON", () =>
     ['{"artifacts": []}', "plugin_manifest"],
     ['{"template": "not-an-object"}', "spec"],
     ['{"duration": 1, "body": {"type": "color"}}', "spec"],
-    ['{"schema_version": 1}', "spec"],
+    ['{"schema_version": 1}', "project"],
     ["not json", "spec"],
   ];
   for (const [text, kind] of cases)

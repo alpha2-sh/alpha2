@@ -587,3 +587,425 @@ test(
     assert.ok(checked >= 5, `${checked}`);
   },
 );
+
+test(
+  "a split of a clip another clip reads through is refused, as the engine skips it",
+  { skip: noWasm },
+  async () => {
+    const wasm = await import(
+      pathToFileURL(join(wasmDirectory, "alpha2_wasm.js")).href
+    );
+    wasm.initSync({
+      module: readFileSync(join(wasmDirectory, "alpha2_wasm_bg.wasm")),
+    });
+    const { project } = corpus.find(
+      (entry) =>
+        entry.name ===
+        "split-a-matte-source-is-refused-and-skipped-by-the-engine",
+    );
+    const applied = applyEdit(wasm, JSON.parse(JSON.stringify(project)), {
+      op: "split_at",
+      times: { list: [520_000], anchor: { type: "timeline" } },
+      target: { clips: ["C"] },
+    });
+    assert.deepEqual(
+      (applied.report.skipped ?? []).map((skip) => skip.reason),
+      ["read_through"],
+    );
+    const result = split(project, "C", 520_000, "C2");
+    assert.equal(
+      result.ok,
+      false,
+      JSON.stringify(result.project?.timeline.tracks[4]),
+    );
+    assert.equal(result.error.code, "read_through");
+  },
+);
+
+test(
+  "a reader through one part of a split clip reads through that part, as the engine retargets it",
+  { skip: noWasm },
+  async () => {
+    const wasm = await import(
+      pathToFileURL(join(wasmDirectory, "alpha2_wasm.js")).href
+    );
+    wasm.initSync({
+      module: readFileSync(join(wasmDirectory, "alpha2_wasm_bg.wasm")),
+    });
+    const { project } = corpus.find(
+      (entry) =>
+        entry.name ===
+        "split-a-matte-source-is-refused-and-skipped-by-the-engine",
+    );
+    const readerVia = (result) =>
+      result.timeline.tracks
+        .flatMap((track) => track.clips)
+        .find((clip) => clip.id === "F").visual.position.via.clip;
+    for (const { range, at, part } of [
+      { range: [440_000, 680_000], at: 420_000, part: "right" },
+      { range: [360_000, 560_000], at: 600_000, part: "left" },
+    ]) {
+      const moved = structuredClone(project);
+      const reader = moved.timeline.tracks
+        .flatMap((track) => track.clips)
+        .find((clip) => clip.id === "F");
+      reader.timeline_range = { start: range[0], end: range[1] };
+      reader.source_range = { start: range[0], end: range[1] };
+      assert.deepEqual(validateProject(moved), [], part);
+      const mine = split(moved, "C", at, "C2");
+      assert.equal(mine.ok, true, JSON.stringify(mine.error));
+      const engine = applyEdit(wasm, JSON.parse(JSON.stringify(moved)), {
+        op: "split_at",
+        times: { list: [at], anchor: { type: "timeline" } },
+        target: { clips: ["C"] },
+      });
+      assert.deepEqual(engine.report.skipped ?? [], [], part);
+      const created = engine.report.created.find(
+        (entry) => entry.from === "C",
+      ).id;
+      const engineVia = readerVia(engine.project);
+      assert.equal(readerVia(mine.project), part === "right" ? "C2" : "C");
+      assert.equal(engineVia, part === "right" ? created : "C");
+    }
+  },
+);
+
+test(
+  "split cuts a reversed clip's source at the engine's tick at a fractional speed",
+  { skip: noWasm },
+  async () => {
+    const wasm = await import(
+      pathToFileURL(join(wasmDirectory, "alpha2_wasm.js")).href
+    );
+    wasm.initSync({
+      module: readFileSync(join(wasmDirectory, "alpha2_wasm_bg.wasm")),
+    });
+    const project = {
+      schema_version: 1,
+      id: "edit",
+      name: "Edit",
+      settings: {
+        width: 64,
+        height: 36,
+        frame_rate: { num: 30, den: 1 },
+        sample_rate: 48000,
+      },
+      sources: [{ id: "v1", kind: "video", locator: "a.mp4" }],
+      timeline: {
+        tracks: [
+          {
+            id: "t1",
+            name: "Video",
+            kind: "video",
+            clips: [
+              {
+                id: "A",
+                source_id: "v1",
+                timeline_range: { start: 0, end: 120_000 },
+                source_range: { start: 0, end: 100_000 },
+                time_map: { type: "reverse" },
+              },
+            ],
+          },
+        ],
+      },
+    };
+    const sources = (result) =>
+      result.timeline.tracks[0].clips.map((clip) => clip.source_range);
+    const mine = split(project, "A", 40_000, "A2");
+    assert.equal(mine.ok, true, JSON.stringify(mine.error));
+    const engine = applyEdit(wasm, JSON.parse(JSON.stringify(project)), {
+      op: "split_at",
+      times: { list: [40_000], anchor: { type: "timeline" } },
+      target: { clips: ["A"] },
+    });
+    assert.deepEqual(sources(mine.project), sources(engine.project));
+  },
+);
+
+const tracksProject = (tracks) => ({
+  schema_version: 1,
+  id: "edit",
+  name: "Edit",
+  settings: {
+    width: 64,
+    height: 36,
+    frame_rate: { num: 30, den: 1 },
+    sample_rate: 48000,
+  },
+  sources: [
+    { id: "v", kind: "video", locator: "a.mp4" },
+    { id: "au", kind: "audio", locator: "b.m4a" },
+  ],
+  timeline: { tracks },
+});
+const span = (id, source, start, end, sourceStart = start) => ({
+  id,
+  source_id: source,
+  timeline_range: { start, end },
+  source_range: { start: sourceStart, end: sourceStart + end - start },
+  time_map: { type: "forward" },
+});
+const rangeOf = (project, id) =>
+  project.timeline.tracks
+    .flatMap((track) => track.clips ?? [])
+    .find((clip) => clip.id === id).timeline_range;
+
+test("a ripple trim of a start edge moves the rest of its own track from where time closes", () => {
+  const sound = tracksProject([
+    {
+      id: "a1",
+      name: "Sound",
+      kind: "audio",
+      clips: [span("A", "au", 0, 240_000), span("B", "au", 120_000, 360_000)],
+    },
+    {
+      id: "v1",
+      name: "Picture",
+      kind: "video",
+      clips: [span("V", "v", 120_000, 360_000)],
+    },
+  ]);
+  assert.deepEqual(validateProject(sound), []);
+  const audio = rippleTrim(sound, "A", "start", 60_000, {
+    syncTracks: ["v1"],
+  });
+  assert.equal(audio.ok, true, JSON.stringify(audio.error));
+  assert.deepEqual(rangeOf(audio.project, "A"), { start: 0, end: 180_000 });
+  assert.deepEqual(rangeOf(audio.project, "V"), {
+    start: 60_000,
+    end: 300_000,
+  });
+  assert.deepEqual(rangeOf(audio.project, "B"), {
+    start: 60_000,
+    end: 300_000,
+  });
+
+  const picture = tracksProject([
+    {
+      id: "v1",
+      name: "Picture",
+      kind: "video",
+      clips: [
+        span("A", "v", 100_000, 300_000),
+        span("B", "v", 270_000, 600_000, 300_000),
+      ],
+      transitions: [
+        {
+          from_clip: "A",
+          to_clip: "B",
+          timeline_range: { start: 270_000, end: 300_000 },
+          easing: { type: "linear" },
+          effect: { id: "cross_dissolve", version: 1, params: {} },
+        },
+      ],
+    },
+  ]);
+  assert.deepEqual(validateProject(picture), []);
+  const video = rippleTrim(picture, "A", "start", 160_000);
+  assert.equal(video.ok, true, JSON.stringify(video.error));
+  assert.deepEqual(rangeOf(video.project, "B"), {
+    start: 210_000,
+    end: 540_000,
+  });
+  assert.deepEqual(
+    video.project.timeline.tracks[0].transitions[0].timeline_range,
+    {
+      start: 210_000,
+      end: 240_000,
+    },
+  );
+});
+
+test("a start trim refuses own-track content in the time it closes or across the start it opens", () => {
+  const project = (clips) =>
+    tracksProject([{ id: "v1", name: "Picture", kind: "video", clips }]);
+  const inside = project([
+    span("A", "v", 0, 240_000),
+    span("B", "v", 60_000, 300_000),
+  ]);
+  const shrink = rippleTrim(inside, "A", "start", 120_000);
+  assert.equal(shrink.ok, false);
+  assert.equal(shrink.error.code, "sync_conflict");
+
+  const widen = project([
+    span("E", "v", 0, 60_000),
+    span("A", "v", 120_000, 240_000, 240_000),
+    span("L", "v", 240_000, 300_000),
+  ]);
+  for (const to of [60_000, -60_000]) {
+    const result = rippleTrim(widen, "A", "start", to);
+    assert.equal(result.ok, true, JSON.stringify(result.error));
+    const delta = 120_000 - to;
+    assert.deepEqual(rangeOf(result.project, "E"), { start: 0, end: 60_000 });
+    assert.deepEqual(rangeOf(result.project, "A"), {
+      start: 120_000,
+      end: 240_000 + delta,
+    });
+    assert.deepEqual(rangeOf(result.project, "L"), {
+      start: 240_000 + delta,
+      end: 300_000 + delta,
+    });
+  }
+
+  const across = project([
+    span("E", "v", 0, 180_000),
+    span("A", "v", 120_000, 240_000, 240_000),
+  ]);
+  const opened = rippleTrim(across, "A", "start", 60_000);
+  assert.equal(opened.ok, false);
+  assert.equal(opened.error.code, "sync_conflict");
+});
+
+test("slide limits reach as far as a slow neighbour's recorded source lets slide go", () => {
+  const project = tracksProject([
+    {
+      id: "v1",
+      name: "Picture",
+      kind: "video",
+      clips: [
+        {
+          ...span("L", "v", 0, 1_000),
+          source_range: { start: 0, end: 500 },
+        },
+        span("C", "w", 1_000, 2_000),
+      ],
+    },
+  ]);
+  project.sources[0].fingerprint = { duration_ticks: 501 };
+  project.sources.push({ id: "w", kind: "video", locator: "c.mp4" });
+  assert.deepEqual(validateProject(project), []);
+  const limits = slideLimits(project, "C");
+  assert.equal(limits.ok, true, JSON.stringify(limits.error));
+  assert.equal(slide(project, "C", 3).ok, true);
+  assert.equal(slide(project, "C", 4).ok, false);
+  assert.equal(limits.max, 3);
+});
+
+test("slide limits at unit speed and of a slow reversed neighbour", () => {
+  const unit = tracksProject([
+    {
+      id: "v1",
+      name: "Picture",
+      kind: "video",
+      clips: [span("L", "v", 0, 1_000), span("C", "w", 1_000, 2_000)],
+    },
+  ]);
+  unit.sources[0].fingerprint = { duration_ticks: 1_001 };
+  unit.sources.push({ id: "w", kind: "video", locator: "c.mp4" });
+  assert.deepEqual(validateProject(unit), []);
+  assert.equal(slideLimits(unit, "C").max, 1);
+  assert.equal(slide(unit, "C", 1).ok, true);
+  assert.equal(slide(unit, "C", 2).ok, false);
+
+  const reversed = tracksProject([
+    {
+      id: "v1",
+      name: "Picture",
+      kind: "video",
+      clips: [
+        span("L", "w", 0, 1_000),
+        span("C", "w", 1_000, 2_000),
+        {
+          ...span("R", "v", 2_000, 3_000),
+          source_range: { start: 0, end: 500 },
+          time_map: { type: "reverse" },
+        },
+      ],
+    },
+  ]);
+  reversed.sources[0].fingerprint = { duration_ticks: 501 };
+  reversed.sources.push({ id: "w", kind: "video", locator: "c.mp4" });
+  assert.deepEqual(validateProject(reversed), []);
+  const limits = slideLimits(reversed, "C");
+  assert.equal(limits.ok, true, JSON.stringify(limits.error));
+  assert.equal(slide(reversed, "C", -3).ok, true);
+  assert.equal(slide(reversed, "C", -4).ok, false);
+  assert.equal(limits.min, -3);
+});
+
+test("a split keeps a transition on the part that covers it", async () => {
+  const project = tracksProject([
+    {
+      id: "v1",
+      name: "Picture",
+      kind: "video",
+      clips: [span("A", "v", 0, 600_000), span("B", "v", 200_000, 300_000)],
+      transitions: [
+        {
+          from_clip: "A",
+          to_clip: "B",
+          timeline_range: { start: 200_000, end: 300_000 },
+          easing: { type: "linear" },
+          effect: { id: "cross_dissolve", version: 1, params: {} },
+        },
+      ],
+    },
+  ]);
+  assert.deepEqual(validateProject(project), []);
+  const result = split(project, "A", 400_000, "A2");
+  assert.equal(result.ok, true, JSON.stringify(result.error));
+  assert.equal(result.project.timeline.tracks[0].transitions[0].from_clip, "A");
+});
+
+test("a stretched composition scale past the term limit keeps the nearest representable scale", () => {
+  const fixture = corpus.find(
+    (entry) =>
+      entry.name ===
+      "retime-stretch-scales-keyframes-fades-and-composition-time",
+  );
+  const limit = 4_294_967_295;
+  for (const [scale, duration, expected] of [
+    [{ num: limit, den: 1 }, 60_000, { num: limit, den: 1 }],
+    [{ num: 1, den: limit }, 240_000, { num: 1, den: limit }],
+  ]) {
+    const project = structuredClone(fixture.project);
+    const clip = project.timeline.tracks[0].clips.find(
+      (candidate) => candidate.id === "B",
+    );
+    clip.composition.scale = scale;
+    assert.deepEqual(validateProject(project), []);
+    const result = retime(project, "B", duration, {
+      keyframes: "stretch",
+      ripple: true,
+    });
+    assert.equal(result.ok, true, JSON.stringify(result.error));
+    const retimed = result.project.timeline.tracks[0].clips.find(
+      (candidate) => candidate.id === "B",
+    );
+    assert.deepEqual(retimed.composition.scale, expected);
+  }
+});
+
+test("a sync track id that names no track is refused", () => {
+  const project = tracksProject([
+    {
+      id: "v1",
+      name: "Picture",
+      kind: "video",
+      clips: [span("X", "v", 0, 120_000), span("Y", "v", 120_000, 240_000)],
+    },
+    {
+      id: "a1",
+      name: "Sound",
+      kind: "audio",
+      clips: [span("S", "au", 120_000, 240_000)],
+    },
+  ]);
+  assert.deepEqual(validateProject(project), []);
+  for (const result of [
+    rippleDelete(project, "X", { syncTracks: ["A1"] }),
+    rippleTrim(project, "X", "end", 60_000, { syncTracks: ["nope"] }),
+  ]) {
+    assert.equal(result.ok, false, JSON.stringify(result.timeline));
+    assert.equal(result.error.code, "unknown_track");
+  }
+  const named = rippleTrim(project, "X", "end", 60_000, {
+    syncTracks: ["a1"],
+  });
+  assert.equal(named.ok, true, JSON.stringify(named.error));
+  assert.deepEqual(rangeOf(named.project, "S"), {
+    start: 60_000,
+    end: 180_000,
+  });
+});

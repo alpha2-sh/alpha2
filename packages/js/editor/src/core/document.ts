@@ -8,6 +8,7 @@ import type { ExportFailureCode } from "alpha2/export-failure";
 import {
   canonicalProject,
   dataReferences,
+  projectEnd,
   providerReadsFile,
   validateProject,
   MAX_JSON_DEPTH,
@@ -54,8 +55,10 @@ export interface AssetDescriptor {
   readonly fingerprint?: MediaFingerprint;
 }
 /**
- * A track's editor metadata. A `locked` track refuses every edit that changes what it renders; a
- * track with `enabled: false` draws and plays nothing (see {@link compileEditorDocument}).
+ * A track's editor metadata. A `locked` track refuses every edit that changes what it renders,
+ * `enabled` and its clips' metadata included, and takes changes of `locked`, `color` and
+ * `syncLock`; a track with `enabled: false` draws and plays nothing (see
+ * {@link compileEditorDocument}).
  */
 export interface TrackMetadata {
   readonly locked?: boolean;
@@ -990,24 +993,13 @@ export function compileEditorDocument(
   if (Object.isFrozen(document)) compiled.set(document, result);
   return result;
 }
-/** End of `project`'s timeline in ticks: its last clip or caption cue, or 0 when empty. */
-export function sequenceEnd(project: Project): number {
-  let end = 0;
-  for (const track of project.timeline.tracks) {
-    for (const clip of track.clips ?? [])
-      end = Math.max(end, clip.timeline_range.end);
-    for (const cue of track.captions?.cues ?? [])
-      end = Math.max(end, cue.timeline_range.end);
-  }
-  return end;
-}
 /**
- * End of `document`'s program in ticks: the {@link sequenceEnd} of its projection, so disabled
+ * End of `document`'s program in ticks: the {@link projectEnd} of its projection, so disabled
  * tracks add no length. Playback and export without an export range stop there, and so does a
  * range with only its start set.
  */
 export function programEnd(document: EditorDocument): number {
-  return sequenceEnd(compileEditorDocument(document).project);
+  return projectEnd(compileEditorDocument(document).project);
 }
 /**
  * The tracks the engine renders of `document`. A disabled track draws and plays nothing, but keeps

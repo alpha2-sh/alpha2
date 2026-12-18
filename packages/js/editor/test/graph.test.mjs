@@ -406,6 +406,112 @@ test("a group input added to a definition appears on every group node, and a rem
   assert.deepEqual(group().op.controls, {});
 });
 
+test("a group input can be removed and renamed, renumbering the inputs after it on every group node", () => {
+  const e = createEditor({ document: document() });
+  const ok = (command) => {
+    const result = e.dispatch(command);
+    assert.equal(result.ok, true, result.error?.message);
+  };
+  ok({ type: "graph.create", clipId: "c" });
+  ok({
+    type: "graph.node.add",
+    compositionId: "c-fx",
+    node: { id: "fx", op: { type: "effect", input: "clip", effect: blur } },
+  });
+  ok({ type: "graph.output", compositionId: "c-fx", nodeId: "fx" });
+  ok({ type: "graph.group", compositionId: "c-fx", ids: ["fx"] });
+  const group = () =>
+    e.document.project.compositions
+      .find((c) => c.id === "c-fx")
+      .nodes.find((n) => n.op.type === "group");
+  const definitionId = group().op.composition;
+  const definition = () =>
+    e.document.project.compositions.find((c) => c.id === definitionId);
+  const ports = definition().inputs ?? [];
+  ok({ type: "graph.port.add", compositionId: definitionId, name: "Matte" });
+  ok({ type: "graph.port.add", compositionId: definitionId, name: "Key" });
+  ok({
+    type: "graph.node.add",
+    compositionId: definitionId,
+    node: {
+      id: "key-in",
+      op: { type: "group_input", index: ports.length + 1 },
+    },
+  });
+  ok({
+    type: "graph.port.remove",
+    compositionId: definitionId,
+    name: "Matte",
+  });
+  assert.deepEqual(definition().inputs, [...ports, "Key"]);
+  assert.equal(group().op.inputs.length, ports.length + 1);
+  assert.equal(
+    definition().nodes.find((n) => n.id === "key-in").op.index,
+    ports.length,
+  );
+  ok({
+    type: "graph.port.rename",
+    compositionId: definitionId,
+    name: "Key",
+    newName: "Holdout",
+  });
+  assert.deepEqual(definition().inputs, [...ports, "Holdout"]);
+});
+
+test("a group input a node reads is not removed, and renames keep names apart", () => {
+  const e = createEditor({ document: document() });
+  const run = (command) => e.dispatch(command);
+  const ok = (command) => {
+    const result = run(command);
+    assert.equal(result.ok, true, result.error?.message);
+  };
+  ok({ type: "graph.create", clipId: "c" });
+  ok({
+    type: "graph.node.add",
+    compositionId: "c-fx",
+    node: { id: "fx", op: { type: "effect", input: "clip", effect: blur } },
+  });
+  ok({ type: "graph.output", compositionId: "c-fx", nodeId: "fx" });
+  ok({ type: "graph.group", compositionId: "c-fx", ids: ["fx"] });
+  const definitionId = e.document.project.compositions
+    .find((c) => c.id === "c-fx")
+    .nodes.find((n) => n.op.type === "group").op.composition;
+  const definition = () =>
+    e.document.project.compositions.find((c) => c.id === definitionId);
+  const ports = definition().inputs ?? [];
+  ok({ type: "graph.port.add", compositionId: definitionId, name: "Matte" });
+  ok({ type: "graph.port.add", compositionId: definitionId, name: "Key" });
+  ok({
+    type: "graph.node.add",
+    compositionId: definitionId,
+    node: { id: "matte-in", op: { type: "group_input", index: ports.length } },
+  });
+  const removed = run({
+    type: "graph.port.remove",
+    compositionId: definitionId,
+    name: "Matte",
+  });
+  assert.equal(removed.ok, false);
+  assert.equal(removed.error.code, "invalid_command");
+  const clash = run({
+    type: "graph.port.rename",
+    compositionId: definitionId,
+    name: "Key",
+    newName: " Matte ",
+  });
+  assert.equal(clash.ok, false);
+  assert.equal(clash.error.code, "invalid_command");
+  const before = e.document;
+  ok({
+    type: "graph.port.rename",
+    compositionId: definitionId,
+    name: "Key",
+    newName: "Key ",
+  });
+  assert.equal(e.document, before);
+  assert.deepEqual(definition().inputs, [...ports, "Matte", "Key"]);
+});
+
 test("a group input or control edit leaves compositions without that group as they were, so a locked track elsewhere allows it", () => {
   // Only edited compositions are rebuilt, or a locked clip would look changed and refuse the edit.
   const e = createEditor({ document: document() });

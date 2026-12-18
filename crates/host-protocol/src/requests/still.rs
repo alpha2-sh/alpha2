@@ -7,7 +7,7 @@ use serde::Deserialize;
 
 use super::RequestError;
 use super::media::{ExportMedia, ProjectJson, ProxyRequest};
-use crate::effect_request::EffectRequest;
+use alpha2_engine::effect_request::EffectRequest;
 
 /// A `still` request.
 #[derive(Deserialize)]

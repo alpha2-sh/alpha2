@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  clipSourceTime,
   createEditor,
   createDocument,
   serializeDocument,
@@ -121,6 +122,46 @@ test("transition creation, resizing, removal move animation atomically and prese
     editor.dispatch({ type: "transition.remove", trackId: "t", instanceId: id })
       .ok,
     false,
+  );
+  await editor.dispose();
+});
+
+test("a transition moves a time-curved clip's curve with the clip, so it shows the same frames", async () => {
+  const rate = project.settings.frame_rate;
+  const curved = structuredClone(project);
+  const b = curved.timeline.tracks[0].clips[1];
+  delete b.audio;
+  b.time_map = {
+    type: "curve",
+    keyframes: [
+      { time: 360000, source_time: 0, interpolation: { type: "linear" } },
+      {
+        time: 720000,
+        source_time: 360000,
+        interpolation: { type: "linear" },
+      },
+    ],
+  };
+  const editor = createEditor({ document: createDocument(curved) });
+  const before = editor.document.project.timeline.tracks[0].clips[1];
+  const result = editor.dispatch({
+    type: "transition.add",
+    trackId: "t",
+    fromId: "a",
+    toId: "b",
+    duration: 60000,
+    effect: { id: "alpha2.transition.fade", version: 1 },
+  });
+  assert.equal(result.ok, true, result.error?.message);
+  const after = editor.document.project.timeline.tracks[0].clips[1];
+  assert.equal(after.timeline_range.start, 300000);
+  assert.deepEqual(
+    after.time_map.keyframes.map((key) => key.time),
+    [300000, 660000],
+  );
+  assert.equal(
+    clipSourceTime(after, 420000, rate),
+    clipSourceTime(before, 480000, rate),
   );
   await editor.dispose();
 });

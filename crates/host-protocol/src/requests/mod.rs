@@ -20,7 +20,7 @@ use serde::Deserialize;
 use serde_json::Value;
 use serde_json::value::RawValue;
 
-pub use crate::effect_request::{
+pub use alpha2_engine::effect_request::{
     EffectKindRequest, EffectRequest, InputRequest, ParameterRequest, ParameterTypeRequest,
     ParameterUnitRequest, ResourceKindRequest, ResourceRequest, TierRequest,
 };

@@ -7,6 +7,7 @@
 
 import type {
   CaptionCue,
+  RunTime,
   TextStyle,
   TextStylePatch,
   Track,
@@ -84,10 +85,11 @@ export function captionTrack(
 }
 
 /**
- * Splits `cue` at timeline tick `at`. Each half keeps the runs timed within it (untimed runs go to
- * both), with run times clipped and rebased as in {@link trimCue}.
+ * Splits `cue` at timeline tick `at`. Each half takes the runs said within it, their times clipped
+ * and rebased as in {@link trimCue}, and every untimed run, as `TextRun.time` in the project schema
+ * describes.
  *
- * @throws RangeError when `at` does not lie strictly inside the cue.
+ * @throws RangeError when `at` does not lie strictly inside the cue, or a half would hold no run.
  */
 export function splitCue(
   cue: CaptionCue,
@@ -99,14 +101,33 @@ export function splitCue(
       `a cue from ${start} to ${end} cannot be split at ${at}`,
     );
   }
-  return [trimCue(cue, start, at), trimCue(cue, at, end)];
+  const half = (from: number, to: number): CaptionCue => {
+    const trimmed: CaptionCue = {
+      ...cue,
+      timeline_range: { start: from, end: to },
+    };
+    if (typeof cue.text === "string") return trimmed;
+    const runs = cue.text.flatMap((run) => {
+      if (run.time == null) return [run];
+      const time = runTime(run.time, from - start, to - from);
+      return time ? [{ ...run, time }] : [];
+    });
+    if (runs.length === 0) {
+      throw new RangeError(
+        `no run of the cue is said between ${from} and ${to}`,
+      );
+    }
+    return { ...trimmed, text: runs };
+  };
+  return [half(start, at), half(at, end)];
 }
 
 /**
  * Narrows `cue` to `start..end`. Run times are rebased to the new start and clipped to the range;
- * runs wholly outside it are dropped.
+ * a run said wholly outside it keeps its text and loses its time, as `TextRun.time` in the project
+ * schema describes.
  *
- * @throws RangeError when the new range is empty or outside the cue's, or no run is left.
+ * @throws RangeError when the new range is empty or outside the cue's.
  */
 export function trimCue(
   cue: CaptionCue,
@@ -121,16 +142,22 @@ export function trimCue(
   }
   const trimmed: CaptionCue = { ...cue, timeline_range: { start, end } };
   if (typeof cue.text === "string") return trimmed;
-  const shift = start - range.start;
-  const duration = end - start;
-  const runs = cue.text.flatMap((run) => {
-    if (run.time == null) return [run];
-    const from = Math.max(run.time.start - shift, 0);
-    const to = Math.min(run.time.end - shift, duration);
-    return from < to ? [{ ...run, time: { start: from, end: to } }] : [];
+  const runs = cue.text.map((run) => {
+    if (run.time == null) return run;
+    const time = runTime(run.time, start - range.start, end - start);
+    if (time) return { ...run, time };
+    const { time: _said, ...untimed } = run;
+    return untimed;
   });
-  if (runs.length === 0) {
-    throw new RangeError("no run of the cue is said in the trimmed range");
-  }
   return { ...trimmed, text: runs };
+}
+
+function runTime(
+  time: RunTime,
+  shift: number,
+  duration: number,
+): RunTime | undefined {
+  const from = Math.max(time.start - shift, 0);
+  const to = Math.min(time.end - shift, duration);
+  return from < to ? { start: from, end: to } : undefined;
 }

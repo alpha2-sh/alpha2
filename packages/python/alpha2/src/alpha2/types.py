@@ -40,6 +40,9 @@ MAX_AUDIO_EFFECTS = 8192
 MAX_AUDIO_SENDS = 8
 """Mirrors `alpha2_model::MAX_AUDIO_SENDS`."""
 
+MAX_BLOCK_ELLIPSIS_BYTES = 64
+"""Mirrors `alpha2_model::MAX_BLOCK_ELLIPSIS_BYTES`."""
+
 MAX_CANVAS_DIMENSION = 16384
 """Mirrors `alpha2_model::MAX_CANVAS_DIMENSION`."""
 

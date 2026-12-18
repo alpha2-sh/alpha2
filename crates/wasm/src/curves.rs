@@ -1,7 +1,7 @@
 //! Keyframe curve services for the web (`alpha2_eval::services::curves`).
 
 use crate::web::invalid_input;
-use alpha2_eval::services::curves as service;
+use alpha2_eval::services::{canvas_size, count, curves as service};
 use wasm_bindgen::prelude::*;
 
 /// The segments of an animated number as JSON `[{ kind, start, end, controls }]`.
@@ -57,9 +57,10 @@ pub fn insert_key(
 pub fn insert_point_key(
     point_json: &str,
     time: f64,
-    width: u32,
-    height: u32,
+    width: f64,
+    height: f64,
 ) -> Result<String, JsValue> {
+    let (width, height) = canvas_size(width, height).map_err(invalid_input)?;
     service::insert_point_key(point_json, time, width, height).map_err(invalid_input)
 }
 
@@ -166,9 +167,10 @@ pub fn path_to_keys(
     point_json: &str,
     start: f64,
     end: f64,
-    width: u32,
-    height: u32,
+    width: f64,
+    height: f64,
 ) -> Result<String, JsValue> {
+    let (width, height) = canvas_size(width, height).map_err(invalid_input)?;
     service::path_to_keys(point_json, start, end, width, height).map_err(invalid_input)
 }
 
@@ -177,7 +179,8 @@ pub fn path_to_keys(
 /// # Errors
 /// Rejects a value that is not a valid position, or a bad size or time.
 #[wasm_bindgen(js_name = pathAngle)]
-pub fn path_angle(point_json: &str, time: f64, width: u32, height: u32) -> Result<f64, JsValue> {
+pub fn path_angle(point_json: &str, time: f64, width: f64, height: f64) -> Result<f64, JsValue> {
+    let (width, height) = canvas_size(width, height).map_err(invalid_input)?;
     service::path_angle(point_json, time, width, height).map_err(invalid_input)
 }
 
@@ -201,8 +204,9 @@ pub fn spring_easing(
     damping: f64,
     velocity: f64,
     tolerance: f64,
-    max_points: u32,
+    max_points: f64,
 ) -> Result<String, JsValue> {
+    let max_points = count(max_points).map_err(invalid_input)?;
     service::spring_easing((mass, stiffness, damping, velocity), tolerance, max_points)
         .map_err(invalid_input)
 }

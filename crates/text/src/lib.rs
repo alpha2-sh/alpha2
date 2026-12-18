@@ -46,6 +46,7 @@ pub use animated::{
 pub use fonts::{check_font, face_count, fold_family, font_family, font_family_names};
 pub use gradient::{TextGradient, TextGradientKind, TextGradientStop, TextSpread};
 pub use outline::SYNTHETIC_BOLD_OFFSET;
+pub use shaping::{break_opportunities, hangs, paragraphs};
 pub use types::{
     BoxExtent, BoxFollow, ClampedLines, FontStyle, LineMetrics, MAX_ELLIPSIS_BYTES,
     MAX_HIGHLIGHT_STEPS, MAX_TEXT_BOX, MAX_TEXT_CASTER, MAX_TEXT_SPANS, ShapedText, TextBackground,

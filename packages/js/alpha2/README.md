@@ -207,9 +207,9 @@ const visual = {
 | Import | What it has |
 | --- | --- |
 | `alpha2/wasm` | The engine: `init`, `WebEffectRegistry` (rendering, export, audio mixing), and the engine's functions for rate control, captions, loudness and waveforms. |
-| `alpha2/project` | The project document's types and limits, tick conversions, `validateProject`, `diagnoseProject`; `audioRouting` (the graph of outputs, sends and effect keys the engine mixes, and what mute and solo leave heard and mixed); `dataReferences` (where a project reads data) and `bindableProperties` (where it could, with the data kinds each place reads). |
+| `alpha2/project` | The project document's types and limits, tick conversions, `validateProject`, `diagnoseProject`; `audioRouting` (the graph of outputs, sends and effect keys the engine mixes, and what mute and solo leave heard and mixed); `dataReferences` (where a project reads data) and `bindableProperties` (where it could, with the data kinds each place reads); `projectEnd` (where the program ends, as the engine's project extent). |
 | `alpha2/builder` | `ProjectBuilder`: documents from seconds, with generated ids. |
-| `alpha2/edit` | Editing operations on a project: split, trim, ripple, roll, slip, slide, retime, insert, overwrite, append, move. A clip on a time curve keeps its curve through each of them. |
+| `alpha2/edit` | Editing operations on a project: split, trim, ripple, roll, slip, slide, retime, insert, overwrite, append, move. A clip on a time curve keeps its curve through each of them; `shiftClip` and `shiftTransition` move one clip or transition with its keyframes. |
 | `alpha2/apply-edit` | `applyEdit`: the engine's edit operations that apply data to a project (`remove_ranges`, `split_at`, `bake`), the same canonical result on every surface. |
 | `alpha2/extract`, `alpha2/plugins`, `alpha2/process` | `runExtractor`: extractors over a source or the timeline; `loadPlugin(binding, ...)`: sandboxed wasm [plugins](https://github.com/alpha2-sh/alpha2/blob/main/docs/plugin-abi.md), `parsePluginManifest(binding, text)`, and `MAX_PLUGIN_*` limits; `runProcessor`: processor plugins producing derived float WAV and full-range matte MP4 outputs (`codec` reported). |
 | `alpha2/extractor` | The extractor contract every surface shares (`Extractor`, `ExtractorDescriptor`, `ExtractRun`, `ExtractResult`), types only, without a media library. |
@@ -223,7 +223,7 @@ const visual = {
 | `alpha2/effects` | Effect, transition and generator definitions and the built-in catalog's types; `RuntimeEffectRegistry`, a typed wrapper for registering WGSL effects and effect resources at run time. |
 | `alpha2/extensions`, `alpha2/extensions-wasm`, `alpha2/extensions-pdf-wasm` | SVG, animated image, Lottie, OpenEXR, image sequence, LaTeX and PDF sources, from their own WebAssembly modules (`loadExtensions`). After an abort a module restarts asynchronously; `ready()` resolves once it takes calls again. |
 | `alpha2/wasm-module` | `WasmModule`, which loads a wasm-bindgen module once per realm and restarts it asynchronously. |
-| `alpha2/text` | Text rasterizers: `WasmTextRasterizer` (the engine's, the same pixels as a native export, including styled runs, shaped boxes, highlights and pushed or revealed animation) and `OffscreenTextRasterizer` (the browser's). |
+| `alpha2/text` | Text rasterizers: `WasmTextRasterizer` (the engine's, the same pixels as a native export, including styled runs, shaped boxes, highlights and pushed or revealed animation) and `OffscreenTextRasterizer` (the browser's glyphs, lines broken where the engine breaks them; `new OffscreenTextRasterizer(binding)` takes the `alpha2/wasm` module). |
 | `alpha2/assets` | Media identity, proxies and conform reports. |
 | `alpha2/frame-supply` | `FrameSupply`: decodes and uploads the frames a time needs. |
 | `alpha2/media` | Decoder contracts, `WebCodecsVideoDecoder`, `DecoderRefillCoordinator`. |

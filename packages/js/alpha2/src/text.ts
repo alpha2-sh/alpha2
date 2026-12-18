@@ -505,13 +505,29 @@ interface WasmTextDescriptor {
   readonly lineCount: number;
 }
 
+/** The engine call {@link OffscreenTextRasterizer} breaks lines with, from `alpha2/wasm`. */
+export interface TextBreaksBinding {
+  /**
+   * The paragraphs of `text` and where each may break, as the portable host breaks lines: JSON
+   * `[{ text, breaks }]`, `breaks` holding UTF-16 offsets into the paragraph's `text`.
+   */
+  textBreaks(text: string): string;
+}
+
 /**
  * OffscreenCanvas/FontFace text host. It uses the browser's shaper and system fonts, so its glyphs
- * differ from a native host's; use {@link WasmTextRasterizer} where preview and export must match.
+ * and advances differ from a native host's; use {@link WasmTextRasterizer} where preview and export
+ * must match. Lines break where the portable host breaks them: the engine gives the paragraphs and
+ * break opportunities, and a line takes what fits of them by the browser's measurements.
  */
 export class OffscreenTextRasterizer {
   readonly #cache = new Map<bigint, BrowserTextTexture>();
   readonly #fonts = new Set<FontFace>();
+  readonly #binding: TextBreaksBinding;
+
+  constructor(binding: TextBreaksBinding) {
+    this.#binding = binding;
+  }
 
   /**
    * Loads a font into the global `FontFaceSet` until {@link close}. Rejects when the font data
@@ -560,7 +576,11 @@ export class OffscreenTextRasterizer {
       request.text,
       request.emojiPolicy ?? "color",
     );
-    const lines = wrapLines(probe, normalizedText, request.maxWidth ?? 0);
+    const lines = wrapLines(
+      probe,
+      JSON.parse(this.#binding.textBreaks(normalizedText)) as Paragraph[],
+      request.maxWidth ?? 0,
+    );
     probe.textAlign = request.align ?? "start";
     const measured = lines.map((line) => probe.measureText(line));
     const textWidth = measured.reduce(
@@ -716,66 +736,80 @@ function validateRequest(request: BrowserTextRequest): void {
   }
 }
 
+interface Paragraph {
+  readonly text: string;
+  readonly breaks: readonly number[];
+}
+
+const NON_HANGING = new Set(["\u00a0", "\u1680", "\u2007", "\u202f", "\ufeff"]);
+
+function hangs(character: string): boolean {
+  return /^\s$/u.test(character) && !NON_HANGING.has(character);
+}
+
+function withoutHanging(text: string): string {
+  let end = text.length;
+  while (end > 0 && hangs(text[end - 1] ?? "")) end -= 1;
+  return text.slice(0, end);
+}
+
 /**
- * Breaks before an overflowing word, and inside a word wider than the line between graphemes, as
- * the portable host does; trailing spaces hang. Line widths sum per-word measurements, as the
- * portable host sums cluster advances, which keeps the cost linear.
+ * Fills lines as the portable host does: at the last break opportunity that fits, else between
+ * graphemes of a piece wider than the line; trailing spaces hang. Line widths sum per-piece
+ * measurements, as the portable host sums cluster advances, which keeps the cost linear.
  */
 function wrapLines(
   context: OffscreenCanvasRenderingContext2D,
-  text: string,
+  paragraphs: readonly Paragraph[],
   maxWidth: number,
 ): string[] {
   const output: string[] = [];
   const width = (piece: string) =>
     piece === "" ? 0 : context.measureText(piece).width;
-  for (const paragraph of text.split("\n")) {
+  for (const { text, breaks } of paragraphs) {
     if (!(maxWidth > 0)) {
-      output.push(paragraph);
+      output.push(text);
       continue;
     }
-    // `inkWidth` excludes trailing spaces.
     let line = "";
     let lineWidth = 0;
-    let inkWidth = 0;
-    for (const token of paragraph.match(/\S+\s*|\s+/gu) ?? [""]) {
-      const word = token.trimEnd();
-      const wordWidth = width(word);
-      const tokenWidth = word === token ? wordWidth : width(token);
-      // Only a paragraph's first token can be all spaces, and then the line is still empty.
-      if (line !== "" && lineWidth + wordWidth > maxWidth) {
-        output.push(line.trimEnd());
-        line = token;
-        lineWidth = tokenWidth;
-        inkWidth = wordWidth;
-      } else {
-        if (word !== "") inkWidth = lineWidth + wordWidth;
-        line += token;
-        lineWidth += tokenWidth;
+    const bounds = [0, ...breaks, text.length];
+    for (let index = 0; index + 1 < bounds.length; index += 1) {
+      const piece = text.slice(bounds[index], bounds[index + 1]);
+      const ink = withoutHanging(piece);
+      if (ink === "") {
+        line += piece;
+        lineWidth += width(piece);
+        continue;
       }
-      if (inkWidth > maxWidth) {
-        let piece = "";
-        let pieceWidth = 0;
-        let pieceInk = 0;
-        for (const grapheme of graphemes(line)) {
-          const graphemeWidth = width(grapheme);
-          const ink = /\S/u.test(grapheme);
-          if (piece !== "" && ink && pieceWidth + graphemeWidth > maxWidth) {
-            output.push(piece.trimEnd());
-            piece = "";
-            pieceWidth = 0;
-            pieceInk = 0;
-          }
-          piece += grapheme;
-          pieceWidth += graphemeWidth;
-          if (ink) pieceInk = pieceWidth;
+      const inkWidth = width(ink);
+      const pieceWidth = ink === piece ? inkWidth : width(piece);
+      if (line !== "" && lineWidth + inkWidth > maxWidth) {
+        output.push(withoutHanging(line));
+        line = "";
+        lineWidth = 0;
+      }
+      if (inkWidth <= maxWidth) {
+        line += piece;
+        lineWidth += pieceWidth;
+        continue;
+      }
+      for (const grapheme of graphemes(piece)) {
+        const graphemeWidth = width(grapheme);
+        if (
+          line !== "" &&
+          withoutHanging(grapheme) !== "" &&
+          lineWidth + graphemeWidth > maxWidth
+        ) {
+          output.push(withoutHanging(line));
+          line = "";
+          lineWidth = 0;
         }
-        line = piece;
-        lineWidth = pieceWidth;
-        inkWidth = pieceInk;
+        line += grapheme;
+        lineWidth += graphemeWidth;
       }
     }
-    output.push(line.trimEnd());
+    output.push(withoutHanging(line));
   }
   return output.length === 0 ? [""] : output;
 }

@@ -188,7 +188,7 @@ impl CpuState {
     }
 
     pub(crate) fn compile_effect(json: &str) -> Result<web_sys::js_sys::Promise, JsValue> {
-        let definition = crate::effect::EffectRequest::parse(json)
+        let definition = alpha2_engine::effect_request::EffectRequest::parse(json)
             .map_err(|error| coded_error(Code::EFFECT_ERROR, error))?;
         let compiled = WebCompiledEffect(CompiledKind::Cpu(EffectId::new(
             definition.id,

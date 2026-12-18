@@ -1312,3 +1312,57 @@ fn parts_of_a_time_curve_clip_show_what_the_clip_showed() {
         "a part keeps only the keys that decide it"
     );
 }
+
+#[test]
+fn a_reversed_split_is_the_mirror_of_the_forward_split() {
+    let clip = |map: &str, start: i64, end: i64, source: (i64, i64)| {
+        load(&json!({
+            "schema_version": 1, "id": "edit", "name": "Edit",
+            "settings": { "width": 64, "height": 36, "frame_rate": { "num": 30, "den": 1 },
+                          "sample_rate": 48000 },
+            "sources": [{ "id": "v1", "kind": "video", "locator": "a.mp4" }],
+            "timeline": { "tracks": [{ "id": "t1", "name": "Video", "kind": "video", "clips": [
+                { "id": "A", "source_id": "v1", "timeline_range": { "start": start, "end": end },
+                  "source_range": { "start": source.0, "end": source.1 },
+                  "time_map": { "type": map } }] }] }
+        }))
+        .timeline
+        .tracks[0]
+            .clips[0]
+            .clone()
+    };
+    let source_of = |clip: &alpha2_model::Clip, window: (i64, i64)| {
+        let parts = split::pieces(clip, window);
+        assert_eq!(parts.len(), 1, "{window:?}");
+        (
+            parts[0].source_range.start().ticks(),
+            parts[0].source_range.end().ticks(),
+        )
+    };
+    let mut checked = 0;
+    for start in [0, 4_000, 7_001] {
+        for length in [12_000, 40_000, 120_001] {
+            for source in [(0, 10_000), (3_000, 7_001), (500, 120_000), (0, 360_007)] {
+                let end = start + length;
+                let reversed = clip("reverse", start, end, source);
+                let forward = clip("forward", start, end, source);
+                for at in [start + 1, start + 4_000, start + length / 3, end - 1_333] {
+                    let mirror = start + end - at;
+                    assert_eq!(
+                        [
+                            source_of(&reversed, (start, at)),
+                            source_of(&reversed, (at, end))
+                        ],
+                        [
+                            source_of(&forward, (mirror, end)),
+                            source_of(&forward, (start, mirror))
+                        ],
+                        "{start}..{end} from {source:?} cut at {at}"
+                    );
+                    checked += 1;
+                }
+            }
+        }
+    }
+    assert_eq!(checked, 144);
+}

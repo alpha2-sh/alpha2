@@ -1,6 +1,7 @@
 import {
   MAX_ANIMATOR_OFFSET,
   MAX_ANIMATOR_SCALE,
+  MAX_BLOCK_ELLIPSIS_BYTES,
   MAX_CAPTION_FONT_SIZE,
   MAX_CAPTION_NAME_BYTES,
   MAX_CAPTION_STYLES,
@@ -208,6 +209,10 @@ export function validTextStyle(style: unknown, maxFontSize: number): boolean {
     within(style.letter_spacing ?? 0, MIN_LETTER_SPACING, MAX_LETTER_SPACING) &&
     validFontWeight(style.font_weight ?? 400) &&
     within(style.max_width ?? 0.9, 0, 1, true) &&
+    (style.max_height == null || within(style.max_height, 0, 1, true)) &&
+    (style.font_size_fit == null ||
+      validFontSizeFit(style.font_size_fit, maxFontSize)) &&
+    (style.line_clamp == null || validLineClamp(style.line_clamp)) &&
     (style.position === undefined || textPosition(style.position)) &&
     (style.anchor === undefined || textPosition(style.anchor)) &&
     (style.strokes === undefined || validTextStrokes(style.strokes)) &&
@@ -225,6 +230,31 @@ export function validTextStyle(style: unknown, maxFontSize: number): boolean {
           style.animator_grouping !== "all"
         ))) &&
     (style.highlight == null || validTextHighlight(style.highlight))
+  );
+}
+
+/** Mirrors `FontSizeFit::is_valid`. */
+function validFontSizeFit(fit: unknown, maxFontSize: number): boolean {
+  if (!isRecord(fit)) return false;
+  const size = (value: unknown): value is number =>
+    finiteNumber(value) && value > 0 && value <= maxFontSize;
+  return (
+    size(fit.min) && (fit.max == null || (size(fit.max) && fit.min <= fit.max))
+  );
+}
+
+/** Mirrors `LineClamp::is_valid` and `BlockEllipsis::is_valid`. */
+export function validLineClamp(clamp: unknown): boolean {
+  if (!isRecord(clamp)) return false;
+  const ellipsis = clamp.block_ellipsis;
+  if (clamp.max_lines === 0) return false;
+  if (!isRecord(ellipsis)) return true;
+  const mark = ellipsis.string;
+  return (
+    typeof mark === "string" &&
+    mark.length > 0 &&
+    new TextEncoder().encode(mark).length <= MAX_BLOCK_ELLIPSIS_BYTES &&
+    !/[\p{Cc}\u2028\u2029]/u.test(mark)
   );
 }
 

@@ -9,7 +9,7 @@ use serde::Deserialize;
 use super::RequestError;
 use super::extract::PluginRequest;
 use super::media::{ExportMedia, ProjectJson, ProxyRequest, output_key};
-use crate::effect_request::EffectRequest;
+use alpha2_engine::effect_request::EffectRequest;
 
 /// A `processPlugin` request.
 #[derive(Deserialize)]

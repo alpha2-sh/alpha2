@@ -344,7 +344,7 @@ impl Project {
             }
             lint_cues(&grid, track, &mut issues);
             if let Some(captions) = &track.captions {
-                lint_caption_animators(&track.id, captions, &mut issues);
+                lint_caption_animators(self, &track.id, captions, &mut issues);
             }
         }
         self.lint_marked_nodes_without_motion(&mut issues);
@@ -1293,9 +1293,39 @@ fn lint_cues(grid: &FrameGrid, track: &crate::Track, issues: &mut Vec<LintIssue>
     }
 }
 
+enum ShownCues<'a> {
+    Known(std::borrow::Cow<'a, [crate::CaptionCue]>),
+    Speakers(Vec<&'a str>),
+}
+
+fn shown_cues<'a>(project: &'a crate::Project, captions: &'a crate::Captions) -> ShownCues<'a> {
+    let own = ShownCues::Known(std::borrow::Cow::Borrowed(&captions.cues));
+    let Some(from) = &captions.from_words else {
+        return own;
+    };
+    let Some(set) = project.data.iter().find(|set| set.id == from.data) else {
+        return own;
+    };
+    let crate::DataValues::Words(words) = &set.values else {
+        return own;
+    };
+    match set.anchor {
+        crate::DataAnchor::Timeline => ShownCues::Known(std::borrow::Cow::Owned(
+            crate::group_words(words, from.max_chars),
+        )),
+        crate::DataAnchor::Source { .. } => ShownCues::Speakers(
+            words
+                .iter()
+                .filter_map(|word| word.speaker.as_deref())
+                .collect(),
+        ),
+    }
+}
+
 /// A caption track's animators: keyframes in cue time against every cue's span, empty
 /// animators, then styles no cue takes.
 fn lint_caption_animators(
+    project: &crate::Project,
     track: &TrackId,
     captions: &crate::Captions,
     issues: &mut Vec<LintIssue>,
@@ -1303,33 +1333,37 @@ fn lint_caption_animators(
     let owner = LintOwner::CaptionTrack {
         track: track.clone(),
     };
-    let spans = captions
-        .cues
-        .iter()
-        .filter_map(|cue| cue.timeline_range.duration())
-        .map(|duration| (0, duration.ticks().saturating_sub(1)))
-        .collect::<Vec<_>>();
-    let mut keyframes = Keyframes {
-        owner: &owner,
-        shown: &spans,
-        issues,
-    };
-    let mut check = |property: &str, keyed: Keyed<'_>| {
-        if let Keyed::Times(times, before, after) = keyed {
-            keyframes.check_times(property, times, before, after);
-        }
-    };
-    crate::text_animation::for_each_keyed_animator(
-        &captions.style.animators,
-        "style.animators",
-        &mut check,
-    );
-    crate::text::for_each_keyed_style(&captions.style, "style", &mut check);
+    let shown = shown_cues(project, captions);
+    if let ShownCues::Known(cues) = &shown {
+        let spans = cues
+            .iter()
+            .filter_map(|cue| cue.timeline_range.duration())
+            .map(|duration| (0, duration.ticks().saturating_sub(1)))
+            .collect::<Vec<_>>();
+        let mut keyframes = Keyframes {
+            owner: &owner,
+            shown: &spans,
+            issues,
+        };
+        let mut check = |property: &str, keyed: Keyed<'_>| {
+            if let Keyed::Times(times, before, after) = keyed {
+                keyframes.check_times(property, times, before, after);
+            }
+        };
+        crate::text_animation::for_each_keyed_animator(
+            &captions.style.animators,
+            "style.animators",
+            &mut check,
+        );
+        crate::text::for_each_keyed_style(&captions.style, "style", &mut check);
+    }
     empty_animators(&owner, &captions.style.animators, "style.animators", issues);
-    let timed = captions
-        .cues
-        .iter()
-        .any(|cue| cue.text.runs().iter().any(|run| run.time.is_some()));
+    let timed = match &shown {
+        ShownCues::Known(cues) => cues
+            .iter()
+            .any(|cue| cue.text.runs().iter().any(|run| run.time.is_some())),
+        ShownCues::Speakers(_) => true,
+    };
     if !timed {
         let highlights = captions
             .style
@@ -1352,10 +1386,13 @@ fn lint_caption_animators(
         }
     }
     for name in captions.styles.keys() {
-        let used = captions.cues.iter().any(|cue| {
-            cue.style.as_deref() == Some(name.as_str())
-                || (cue.style.is_none() && cue.speaker.as_deref() == Some(name.as_str()))
-        });
+        let used = match &shown {
+            ShownCues::Known(cues) => cues.iter().any(|cue| {
+                cue.style.as_deref() == Some(name.as_str())
+                    || (cue.style.is_none() && cue.speaker.as_deref() == Some(name.as_str()))
+            }),
+            ShownCues::Speakers(speakers) => speakers.contains(&name.as_str()),
+        };
         if !used {
             issues.push(LintIssue::UnusedCaptionStyle {
                 track: track.clone(),

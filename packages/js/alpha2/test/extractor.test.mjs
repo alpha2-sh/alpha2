@@ -65,3 +65,33 @@ test("params are checked alike with and without interface annotations", async ()
     for (const schema of [corpus.schema, corpus.annotated])
       assert.equal(schemaProblem(schema, params), problem ?? undefined, name);
 });
+
+test("params are judged by JSON Schema rules, as the Python client judges them", () => {
+  const label = {
+    type: "object",
+    properties: { label: { type: "string", maxLength: 10 } },
+  };
+  assert.equal(
+    schemaProblem(label, { label: "\u{1F389} party \u{1F389}" }),
+    undefined,
+  );
+  assert.equal(
+    schemaProblem(
+      { type: "object", additionalProperties: false },
+      { constructor: 1 },
+    ),
+    "params.constructor is not allowed",
+  );
+  assert.equal(
+    schemaProblem({ type: "object", required: ["toString"] }, {}),
+    "params.toString is required",
+  );
+  assert.equal(
+    schemaProblem({ const: { a: 1, b: 2 } }, { b: 2, a: 1 }),
+    undefined,
+  );
+  assert.equal(
+    schemaProblem({ enum: [{ a: 1, b: 2 }] }, { b: 2, a: 1 }),
+    undefined,
+  );
+});

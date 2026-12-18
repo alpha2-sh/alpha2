@@ -59,6 +59,7 @@ export {
 } from "./project/canonical.js";
 export type { BuiltinEffectRules } from "./project/effects.js";
 export { audioRouting, type AudioRouting } from "./project/audio.js";
+export { projectEnd } from "./project/extent.js";
 export { providerKind, providerReadsFile } from "./project/generators.js";
 export { validateProject, validateProjectJson } from "./project/validate.js";
 export {

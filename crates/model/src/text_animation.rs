@@ -442,7 +442,8 @@ pub struct TextRun {
     #[cfg_attr(feature = "schema", schemars(length(max = crate::MAX_RUN_CLASSES)))]
     pub class: Vec<String>,
     /// When the run is said, from the holder's start (a caption cue's start, or a text
-    /// generator's picture time zero).
+    /// generator's picture time zero). A cut that removes the time a run is said keeps its text
+    /// without a time; a split gives each part the runs said in it and every untimed run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub time: Option<RunTime>,
     /// Changes to the holder's style for this run's characters.

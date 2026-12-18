@@ -730,3 +730,55 @@ fn a_speaker_label_takes_shadows_and_a_box_as_any_run() {
         "the label's shadows count with the cue's runs"
     );
 }
+
+#[test]
+fn lint_reads_the_cues_a_track_builds_from_words() {
+    let mut project = serde_json::to_value(project()).expect("serializes");
+    project["data"] = serde_json::json!([{
+        "id": "words", "anchor": { "type": "timeline" }, "kind": "words",
+        "words": [
+            { "start": 0, "end": 60_000, "text": "hello", "speaker": "Ana" },
+            { "start": 60_000, "end": 120_000, "text": "there.", "speaker": "Ana" },
+            { "start": 120_000, "end": 180_000, "text": "hi", "speaker": "Ben" },
+            { "start": 180_000, "end": 240_000, "text": "back.", "speaker": "Ben" }
+        ]
+    }]);
+    let keyed = serde_json::json!({ "mode": "keyframes", "keyframes": [
+        { "time": 0, "value": 0, "interpolation": { "type": "linear" } },
+        { "time": 40_000, "value": 1, "interpolation": { "type": "hold" } }
+    ] });
+    project["timeline"]["tracks"]
+        .as_array_mut()
+        .expect("tracks")
+        .push(serde_json::json!({
+            "id": "said", "name": "Said", "kind": "caption",
+            "captions": {
+                "from_words": { "data": "words", "max_chars": 42 },
+                "style": {
+                    "highlight": { "color": "#ffff00" },
+                    "animators": [{
+                        "selector": { "type": "range" },
+                        "properties": { "reveal": { "progress": keyed } }
+                    }]
+                },
+                "styles": {
+                    "Ana": { "fill": "#ff0000" },
+                    "Ben": { "fill": "#0000ff", "highlight": { "color": "#00ff00" } }
+                }
+            }
+        }));
+    let project = Project::from_json(&project.to_string()).expect("valid");
+    let issues = project
+        .lint()
+        .into_iter()
+        .filter(|issue| {
+            matches!(
+                issue,
+                crate::LintIssue::UnusedCaptionStyle { .. }
+                    | crate::LintIssue::HighlightWithoutTimedRuns { .. }
+                    | crate::LintIssue::UnreachedKeyframe { .. }
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(issues, [], "every style, highlight and keyframe draws");
+}

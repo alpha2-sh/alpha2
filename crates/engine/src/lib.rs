@@ -13,6 +13,7 @@ mod bleed;
 mod builtin_effects_tests;
 mod capabilities;
 mod downmix;
+pub mod effect_request;
 mod error;
 mod error_code;
 mod exporter;

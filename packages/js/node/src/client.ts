@@ -815,6 +815,11 @@ function sharedClient(options: Alpha2NodeOptions): Alpha2NodeClient {
     ...(options.extractStepTimeoutMs === undefined
       ? {}
       : { extractStepTimeoutMs: options.extractStepTimeoutMs }),
+    ...(options.plugins === undefined ? {} : { plugins: options.plugins }),
+    ...(options.remoteMedia === undefined
+      ? {}
+      : { remoteMedia: options.remoteMedia }),
+    ...(options.cwd === undefined ? {} : { cwd: options.cwd }),
   };
   const flags = JSON.stringify(serveFlagsOf(shared));
   const key = `${concurrency}\0${hostStartTimeoutMs}\0${binary}\0${cacheDirectory ?? ""}\0${flags}`;
