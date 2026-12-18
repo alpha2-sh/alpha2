@@ -133,4 +133,12 @@ The engine does not send anything anywhere; a host that wants a review sends the
 
 ## Limits
 
-Diagnosing is linear in the document's size. The loader's limits come first (64 MiB of text, nesting depth 127); at most 1000 diagnostics are collected and `limit` are answered. The reader keeps at most 1000 syntax recoveries, and only while the keys of their paths together hold no more bytes than the text; the rest count in `omitted`. Fix mode applies at most 1000 fixes over all its rounds. A string with raw control characters or `\'` escapes gets one fix that rewrites the whole string, and none when it also holds an escape or a half surrogate pair whose meaning is unknown. A diagnosis costs about five times the time and seven times the memory of loading the same document, most of it the tree that keeps every value's place in the text.
+Diagnosing is linear in the document's size. A diagnosis costs about five times the time and seven times the memory of loading the same document, most of it the tree that keeps every value's place in the text.
+
+| Applies to | Limit |
+| --- | --- |
+| The document | The loader's limits come first: 64 MiB of text, nesting depth 127. |
+| Diagnostics | At most 1000 are collected and `limit` are answered; the rest count in `omitted`. |
+| Syntax recoveries | The reader keeps at most 1000, and only while the keys of their paths together hold no more bytes than the text; the rest count in `omitted`. |
+| Fixes | Fix mode applies at most 1000 over all its rounds. |
+| A string's fix | Raw control characters or `\'` escapes get one fix that rewrites the whole string, and none when the string also holds an escape or a half surrogate pair whose meaning is unknown. |

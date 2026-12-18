@@ -377,7 +377,7 @@ Returns `{projectJson, report}` where `projectJson` is canonical project JSON an
 | `matte_source`, `read_through` | Cut that no single part of a matte source or `via` clip can follow |
 | `in_transition`, `in_fade` | Removed range edge (or loop part boundary) inside a clip transition or fade |
 | `too_many_clips`, `too_many_cues` | Caption bake exceeds limits (> 4,096 cues on a track, or > 65,536 cues / 200,000 mapped words) |
-| `result_too_large` | Output exceeds 64 MiB project limit or ripple automation exceeds `MAX_KEYFRAMES` |
+| `result_too_large` | Output exceeds 64 MiB project limit, or ripple automation or a baked property exceeds `MAX_KEYFRAMES` |
 
 ## `diagnose`
 
