@@ -143,6 +143,7 @@ def test_a_host_released_from_quarantine_starts_on_the_next_request(
 
     answers = iter(["the host is quarantined; remove the attribute", None])
     monkeypatch.setattr(client_module, "quarantine_refusal", lambda _binary: next(answers, None))
+    monkeypatch.setattr(client_module, "_quarantine_passes", set())
     monkeypatch.setattr(sys, "platform", "darwin")
     host_path = fake_host(
         tmp_path,
