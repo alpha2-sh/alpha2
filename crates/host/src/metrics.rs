@@ -98,6 +98,7 @@ pub struct ExportMetrics {
     pub decoder_sessions: Option<crate::config::DecoderSessionCount>,
     /// Sessions opened again for a cursor that had one before.
     pub decoder_session_reopens: u64,
+    pub decoder_handovers: u64,
     pub decoder_threads: i64,
     pub hardware_decoder_threads: i64,
     pub codec_thread_budget: usize,
@@ -799,6 +800,7 @@ pub fn export_metrics_json(
         json!(metrics.decoder_sessions.map(|count| count.limit.as_str()));
     value["decoderSessionPeak"] = json!(metrics.decoder_sessions.map(|count| count.peak));
     value["decoderSessionReopens"] = json!(metrics.decoder_session_reopens);
+    value["decoderHandovers"] = json!(metrics.decoder_handovers);
     value["decoderThreads"] = json!(metrics.decoder_threads);
     value["hardwareDecoderThreads"] = json!(metrics.hardware_decoder_threads);
     value["codecThreadBudget"] = json!(metrics.codec_thread_budget);

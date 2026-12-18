@@ -69,6 +69,7 @@ fn a_decoded_frame_set_from_another_generation_is_refused() {
         hardware_decoded_frames: 0,
         hardware_fallbacks: HardwareFallbackCounts::default(),
         decoder_session_reopens: 0,
+        decoder_handovers: 0,
     };
     let mut scheduler = DecodeScheduler::new(2, &project);
     scheduler.generation = 3;

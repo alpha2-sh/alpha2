@@ -298,3 +298,82 @@ fn parked_sessions_give_way_first_when_sessions_run_short() {
         "short of a session for t, a1, whose source is read later, gives way; b2 decodes on from b1"
     );
 }
+
+fn cut_export(output: &Path, shared: bool, fixture: &str) -> Request {
+    let second = if shared { "cuts" } else { "cuts-apart" };
+    let span = |start: i64, end: i64| json!({"start": start * FRAME, "end": end * FRAME});
+    let clip = |id: &str, source: &str, at: i64, from: i64| {
+        json!({"id": id, "source_id": source,
+            "timeline_range": span(at, at + 9), "source_range": span(from, from + 9)})
+    };
+    let request = json!({
+        "protocolVersion": 2, "operation": "export", "requestId": "cuts",
+        "project": {
+            "schema_version": 1, "id": "cuts", "name": "Cuts",
+            "settings": {"width": 128, "height": 96, "frame_rate": {"num": 30, "den": 1}, "sample_rate": 48000},
+            "sources": [
+                {"id": "cuts", "locator": "fixture://cuts", "kind": "video"},
+                {"id": "cuts-apart", "locator": "fixture://cuts-apart", "kind": "video"}
+            ],
+            "timeline": {"tracks": [{"id": "v", "name": "V", "kind": "video", "clips": [
+                clip("a", "cuts", 0, 0), clip("b", second, 9, 12)
+            ]}]}
+        },
+        "assets": {"cuts": corpus(fixture), "cuts-apart": corpus(fixture)},
+        "startTicks": 0, "endTicks": 18 * FRAME,
+        "frameRate": {"num": 30, "den": 1},
+        "includeAudio": false,
+        "videoCodec": "mpeg4-part2",
+        "videoQuality": "very-high",
+        "output": output
+    });
+    parse_request(&request.to_string()).expect("request")
+}
+
+fn exports_hand_the_cut_over(host: &mut Host, fixture: &str) {
+    let directory = scratch_directory("decoder-handover");
+    let shared = directory.join("shared.mp4");
+    let result = host
+        .handle(cut_export(&shared, true, fixture), &mut |_| Ok(()))
+        .expect("export");
+    let performance = &result["performance"];
+    assert_eq!(performance["decoderHandovers"], 1, "{performance}");
+    assert_eq!(performance["decodeSeeks"], 1, "{performance}");
+    assert_eq!(performance["decoderSessionReopens"], 0, "{performance}");
+    let apart = directory.join("apart.mp4");
+    let result = host
+        .handle(cut_export(&apart, false, fixture), &mut |_| Ok(()))
+        .expect("export");
+    let performance = &result["performance"];
+    assert_eq!(performance["decoderHandovers"], 0, "{performance}");
+    assert_eq!(performance["decodeSeeks"], 2, "{performance}");
+    assert_eq!(
+        std::fs::read(&shared).expect("shared"),
+        std::fs::read(&apart).expect("apart"),
+        "a handed over session decodes the same frames"
+    );
+}
+
+#[test]
+fn an_export_hands_a_cut_the_session_of_the_cut_before() {
+    let _gpu = gpu_test_lock();
+    let mut host = create_host(VideoDecodePolicy::Software).expect("host");
+    exports_hand_the_cut_over(&mut host, "h264-bt709-copy.mp4");
+}
+
+#[test]
+fn a_hardware_decoded_export_hands_a_cut_the_session_of_the_cut_before() {
+    let _gpu = gpu_test_lock();
+    let mut host = match create_gpu_test_host(VideoDecodePolicy::HardwareRequired) {
+        Ok(host) => host,
+        Err(error) => {
+            alpha2_test_support::skip!(
+                alpha2_test_support::Capability::HardwareDecodeImport,
+                "the hardware-required host was refused: {}",
+                error.message
+            );
+            return;
+        }
+    };
+    exports_hand_the_cut_over(&mut host, "h264-bt709-copy.mp4");
+}

@@ -1048,6 +1048,9 @@ impl Host {
                         metrics.decoder_session_reopens = metrics
                             .decoder_session_reopens
                             .saturating_add(decoded.decoder_session_reopens);
+                        metrics.decoder_handovers = metrics
+                            .decoder_handovers
+                            .saturating_add(decoded.decoder_handovers);
                         metrics.software_decoded_frames = metrics
                             .software_decoded_frames
                             .saturating_add(decoded.software_decoded_frames);

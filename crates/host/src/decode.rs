@@ -91,6 +91,7 @@ pub struct DecodedFrameSet {
     pub hardware_fallbacks: HardwareFallbackCounts,
     /// ([`ExportDecodeState::session_reopens`]).
     pub decoder_session_reopens: u64,
+    pub decoder_handovers: u64,
 }
 
 /// A fixed slot per reason keeps per-shard totals cheap to add and subtract, unlike a map.
@@ -1201,6 +1202,7 @@ impl ExportDecodeState {
         let hardware_before = self.hardware_decoded_frames;
         let fallbacks_before = self.hardware_fallbacks.clone();
         let reopens_before = self.session_reopens;
+        let handovers_before = self.handovers;
         self.job_time = job.time;
         self.close_finished_sessions(job.time);
         self.job_cursors = job.needs.iter().map(decode_cursor_key).collect();
@@ -1274,6 +1276,7 @@ impl ExportDecodeState {
             hardware_decoded_frames: self.hardware_decoded_frames.saturating_sub(hardware_before),
             hardware_fallbacks: self.hardware_fallbacks.clone().since(&fallbacks_before),
             decoder_session_reopens: self.session_reopens.saturating_sub(reopens_before),
+            decoder_handovers: self.handovers.saturating_sub(handovers_before),
         })
     }
 
@@ -2348,6 +2351,7 @@ pub fn decode_pool_loop(
                 let mut hardware_decoded_frames = 0_u64;
                 let mut hardware_fallbacks = HardwareFallbackCounts::default();
                 let mut decoder_session_reopens = 0_u64;
+                let mut decoder_handovers = 0_u64;
                 let mut stage_timings = DecodeStageTimings::default();
                 for _ in 0..active.len() {
                     let Ok(shard_result) = result_receiver.recv() else {
@@ -2386,6 +2390,8 @@ pub fn decode_pool_loop(
                             hardware_fallbacks.merge(&decoded.hardware_fallbacks);
                             decoder_session_reopens = decoder_session_reopens
                                 .saturating_add(decoded.decoder_session_reopens);
+                            decoder_handovers =
+                                decoder_handovers.saturating_add(decoded.decoder_handovers);
                             stage_timings = stage_timings.merged(decoded.stage_timings);
                             decoded_frames.append(&mut decoded.frames);
                         }
@@ -2428,6 +2434,7 @@ pub fn decode_pool_loop(
                     hardware_decoded_frames,
                     hardware_fallbacks,
                     decoder_session_reopens,
+                    decoder_handovers,
                 };
                 let budget_started = Instant::now();
                 let reserved = budget.reserve(decoded.bytes, cancel);

@@ -611,6 +611,11 @@ export interface ExportPerformance {
   readonly decodeReadPeak?: number | null;
   /** Decoder reopens caused by running short of sessions. */
   readonly decoderSessionReopens?: number;
+  /**
+   * Decoder sessions a clip took over from an earlier clip of the same video instead of opening
+   * the file again; a seek on such a session still counts in `decodeSeeks`.
+   */
+  readonly decoderHandovers?: number;
   readonly [counter: string]: PerformanceValue | undefined;
 }
 
