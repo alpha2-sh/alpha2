@@ -777,21 +777,29 @@ impl WindowMax {
         self.from_start.resize(length, 0);
         self.to_end.clear();
         self.to_end.resize(length, 0);
-        for block in (0..length).step_by(window) {
-            let end = (block + window).min(length);
+        for ((block, from_start), to_end) in self
+            .padded
+            .chunks(window)
+            .zip(self.from_start.chunks_mut(window))
+            .zip(self.to_end.chunks_mut(window))
+        {
             let mut highest = 0;
-            for index in block..end {
-                highest = highest.max(self.padded[index]);
-                self.from_start[index] = highest;
+            for (value, held) in block.iter().zip(from_start) {
+                highest = highest.max(*value);
+                *held = highest;
             }
             highest = 0;
-            for index in (block..end).rev() {
-                highest = highest.max(self.padded[index]);
-                self.to_end[index] = highest;
+            for (value, held) in block.iter().zip(to_end).rev() {
+                highest = highest.max(*value);
+                *held = highest;
             }
         }
-        for (index, value) in out[..count].iter_mut().enumerate() {
-            *value = self.to_end[index].max(self.from_start[index + window - 1]);
+        for ((value, end), start) in out[..count]
+            .iter_mut()
+            .zip(&self.to_end)
+            .zip(&self.from_start[window - 1..])
+        {
+            *value = (*end).max(*start);
         }
     }
 }
