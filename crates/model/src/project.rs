@@ -159,6 +159,12 @@ impl Project {
     /// # Errors
     /// [`ProjectLoadError`] for a malformed, unsupported, or structurally invalid document.
     pub fn from_json(json: &str) -> Result<Self, ProjectLoadError> {
+        if json.len() > MAX_PROJECT_JSON_BYTES {
+            return Err(ProjectLoadError::TooLarge {
+                bytes: json.len(),
+                maximum: MAX_PROJECT_JSON_BYTES,
+            });
+        }
         Self::from_json_with(json, |wire| {
             Self::try_from(wire).map_err(ProjectLoadError::InvalidProject)
         })
@@ -179,12 +185,6 @@ impl Project {
             schema_version: u32,
         }
 
-        if json.len() > MAX_PROJECT_JSON_BYTES {
-            return Err(ProjectLoadError::TooLarge {
-                bytes: json.len(),
-                maximum: MAX_PROJECT_JSON_BYTES,
-            });
-        }
         if let Ok(VersionProbe { schema_version }) = serde_json::from_str(json)
             && schema_version != CURRENT_SCHEMA_VERSION
         {

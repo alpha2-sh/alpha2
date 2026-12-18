@@ -213,3 +213,20 @@ fn the_manifest_cases_of_the_diagnose_corpus() {
     }
     assert!(ran >= 2);
 }
+
+#[test]
+fn a_manifest_under_the_byte_cap_is_judged_whatever_its_escaped_rewrite_takes() {
+    let (_, text) = manifests()
+        .into_iter()
+        .find(|(name, _)| name == "complete")
+        .expect("the complete manifest");
+    let mut manifest: Value = serde_json::from_str(&text).expect("manifest");
+    manifest["descriptor"]["params_schema"]["description"] =
+        Value::String("\u{6587}".repeat(220_000));
+    let text = manifest.to_string();
+    assert!(text.len() > 600 * 1024 && text.len() < MAX_MANIFEST_BYTES);
+    PluginManifest::from_json(&text).expect("the engine reads it");
+    let report = diagnose_manifest(&text, &Options::default());
+    assert!(report.valid, "{report:#?}");
+    assert!(report.diagnostics.is_empty(), "{report:#?}");
+}
