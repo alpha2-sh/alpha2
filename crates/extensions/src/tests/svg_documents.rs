@@ -1166,7 +1166,6 @@ fn svg_opened(document: &str) -> Result<(u32, u32), ExtensionError> {
 
 #[cfg(feature = "svg")]
 #[test]
-#[ignore = "a filter in a layer nested in a layer left of the canvas is not counted"]
 fn a_filter_nested_in_a_layer_left_of_the_canvas_is_counted_where_resvg_draws_it() {
     let filtered = |x: i32, body: &str| {
         svg_document(
@@ -1193,6 +1192,49 @@ fn a_filter_nested_in_a_layer_left_of_the_canvas_is_counted_where_resvg_draws_it
         )),
         "feMorphology",
     );
+}
+
+#[cfg(feature = "svg")]
+const MORPHOLOGY_FILTER: &str = r#"<filter id="f" filterUnits="userSpaceOnUse" x="0" y="0" width="1920" height="1080"><feMorphology operator="dilate" radius="400"/></filter>"#;
+
+#[cfg(feature = "svg")]
+#[test]
+fn a_pattern_in_a_layer_nested_left_of_the_canvas_is_counted_in_its_own_tile() {
+    let document = svg_document(
+        1920,
+        1080,
+        &format!(
+            r#"{MORPHOLOGY_FILTER}<pattern id="p" patternUnits="userSpaceOnUse" width="1920" height="1080"><rect width="1920" height="1080" fill="blue" filter="url(#f)"/></pattern><g opacity="0.5"><rect width="1920" height="1080" fill="red"/><g opacity="0.5"><rect x="-7680" width="3800" height="1080" fill="url(#p)"/></g></g>"#
+        ),
+    );
+    refused_as(svg_opened(&document), "feMorphology");
+}
+
+#[cfg(feature = "svg")]
+#[test]
+fn an_svg_image_in_a_layer_left_of_the_canvas_is_counted_around_its_own_canvas() {
+    use base64::Engine as _;
+    let inner = r#"<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080"><filter id="f" filterUnits="userSpaceOnUse" x="-3840" y="0" width="3800" height="1080"><feMorphology operator="dilate" radius="400"/></filter><rect x="-3840" width="3800" height="1080" fill="blue" filter="url(#f)"/></svg>"#;
+    let document = svg_document(
+        1920,
+        1080,
+        &format!(
+            r#"<g opacity="0.5"><rect width="1920" height="1080" fill="red"/><image x="-3840" width="1920" height="1080" href="data:image/svg+xml;base64,{}"/></g>"#,
+            base64::engine::general_purpose::STANDARD.encode(inner)
+        ),
+    );
+    refused_as(svg_opened(&document), "feMorphology");
+}
+
+#[cfg(feature = "svg")]
+#[test]
+fn a_filter_nested_in_a_layer_inside_the_canvas_still_opens() {
+    let document = svg_document(
+        1920,
+        1080,
+        r#"<filter id="f"><feGaussianBlur stdDeviation="4"/></filter><g opacity="0.5"><rect width="1920" height="1080" fill="red"/><g opacity="0.5"><rect x="100" width="800" height="600" fill="blue" filter="url(#f)"/></g></g>"#,
+    );
+    assert_eq!(svg_opened(&document).expect("opens"), (1920, 1080));
 }
 
 #[cfg(feature = "svg")]
