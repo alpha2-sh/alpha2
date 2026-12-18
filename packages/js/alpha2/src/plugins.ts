@@ -29,6 +29,7 @@ import {
   type PluginKind,
   type PluginManifest,
   parsePluginManifest,
+  preparePluginModule,
   readPluginDescriptor,
   resolveLazyResources,
 } from "./plugin-manifest.js";
@@ -337,13 +338,6 @@ async function verified(
   return bytes;
 }
 
-const HOST_FUNCTIONS = new Set([
-  "emit",
-  "resource_size",
-  "resource_read",
-  "fail",
-  "log",
-]);
 const EXPORTS = [
   "memory",
   "alpha2_abi",
@@ -357,22 +351,7 @@ const EXPORTS = [
   "alpha2_end",
 ];
 
-/** Refuses a module importing anything but the host functions, or sharing its memory. */
-function checkModule(
-  module: WebAssembly.Module,
-  bytes: Uint8Array<ArrayBuffer>,
-): void {
-  for (const entry of WebAssembly.Module.imports(module)) {
-    if (
-      entry.module !== "alpha2" ||
-      !HOST_FUNCTIONS.has(entry.name) ||
-      entry.kind !== "function"
-    )
-      throw new PluginError(
-        "PLUGIN_UNSUPPORTED_FEATURE",
-        `the module imports ${entry.module}.${entry.name}; plugins import only the alpha2 host functions`,
-      );
-  }
+function checkExports(module: WebAssembly.Module): void {
   const exported = new Set(
     WebAssembly.Module.exports(module).map((entry) => entry.name),
   );
@@ -382,42 +361,6 @@ function checkModule(
       "PLUGIN_LOAD_FAILED",
       `the module does not export ${missing.join(", ")}`,
     );
-  if (sharesMemory(bytes))
-    throw new PluginError(
-      "PLUGIN_UNSUPPORTED_FEATURE",
-      "the module's memory is shared, which plugins may not use",
-    );
-}
-
-/** Whether the module defines a shared memory: a memory section entry with the shared flag. */
-function sharesMemory(bytes: Uint8Array): boolean {
-  let at = 8;
-  const leb = (): number => {
-    let value = 0;
-    let shift = 0;
-    for (;;) {
-      const byte = bytes[at++] ?? 0;
-      value += (byte & 0x7f) * 2 ** shift;
-      if ((byte & 0x80) === 0) return value;
-      shift += 7;
-    }
-  };
-  while (at < bytes.length) {
-    const id = bytes[at++];
-    const size = leb();
-    const end = at + size;
-    if (id === 5) {
-      const count = leb();
-      for (let index = 0; index < count; index += 1) {
-        const flags = leb();
-        if ((flags & 0x02) !== 0) return true;
-        leb();
-        if ((flags & 0x01) !== 0) leb();
-      }
-    }
-    at = end;
-  }
-  return false;
 }
 
 /** `format` of a `mask_frame` record: one byte per pixel, full range `0..=255`. */
@@ -736,9 +679,15 @@ class Run {
           }
         },
         resource_size: (name: number, nameLength: number): bigint => {
+          if (this.#readFailure !== undefined) return -1n;
           const named = utf8(name, nameLength);
-          const size =
-            resources.get(named)?.byteLength ?? supplied?.size(named);
+          let size = resources.get(named)?.byteLength;
+          try {
+            size ??= supplied?.size(named);
+          } catch (error) {
+            this.#latch(error);
+            return -1n;
+          }
           return size === undefined ? -1n : BigInt(size);
         },
         resource_read: (
@@ -755,15 +704,12 @@ class Run {
             bytes(dst, dstLength).set(found);
             return 0;
           }
-          if (supplied?.size(named) !== dstLength) return 1;
           try {
+            if (supplied?.size(named) !== dstLength) return 1;
             supplied.read(named, bytes(dst, dstLength));
             return 0;
           } catch (error) {
-            this.#readFailure =
-              error instanceof PluginError
-                ? error
-                : new PluginError("PLUGIN_FETCH_FAILED", String(error));
+            this.#latch(error);
             return 1;
           }
         },
@@ -787,6 +733,13 @@ class Run {
         },
       },
     };
+  }
+
+  #latch(error: unknown): void {
+    this.#readFailure =
+      error instanceof PluginError
+        ? error
+        : new PluginError("PLUGIN_FETCH_FAILED", String(error));
   }
 
   /** The descriptor JSON the module itself returns. */
@@ -1011,10 +964,15 @@ function abiContext(
  * fetched; a file is refused as soon as more bytes arrive than the manifest pins. `onProgress`
  * reports each pinned file as it arrives.
  *
+ * The module is checked by the engine's check, as natively, and compiled with its memory
+ * maximum at most `memoryBytes` and its table maxima within the element bound, so growth past a
+ * cap fails inside the module.
+ *
  * Rejects with a {@link PluginError} whose code is `PLUGIN_FETCH_FAILED`, `PLUGIN_HASH_MISMATCH`,
  * `PLUGIN_ABI_UNSUPPORTED`, `PLUGIN_NO_ARTIFACT` (no wasm artifact), `PLUGIN_UNSUPPORTED_FEATURE`,
- * `PLUGIN_LOAD_FAILED`, `PLUGIN_DESCRIPTOR_MISMATCH` or `PLUGIN_RESOURCE_INVALID` (a slot
- * `supplied` does not fill as the manifest asks, `details` `{ slot, reason }`).
+ * `PLUGIN_LOAD_FAILED`, `PLUGIN_LIMIT` (a memory that starts past `memoryBytes`, tables that
+ * start past the element bound), `PLUGIN_DESCRIPTOR_MISMATCH` or `PLUGIN_RESOURCE_INVALID` (a
+ * slot `supplied` does not fill as the manifest asks, `details` `{ slot, reason }`).
  */
 export async function loadPlugin(
   binding: PluginBinding,
@@ -1077,9 +1035,14 @@ export async function loadPlugin(
       await verified(fetcher, base, resource, options),
     );
   }
+  const memoryBytes = Math.min(
+    options.memoryBytes ?? DEFAULT_PLUGIN_MEMORY_BYTES,
+    MAX_PLUGIN_MEMORY_BYTES,
+  );
+  const prepared = preparePluginModule(binding, bytes, memoryBytes);
   let module: WebAssembly.Module;
   try {
-    module = await WebAssembly.compile(bytes);
+    module = await WebAssembly.compile(prepared);
   } catch (cause) {
     throw new PluginError(
       "PLUGIN_LOAD_FAILED",
@@ -1087,11 +1050,7 @@ export async function loadPlugin(
       { cause },
     );
   }
-  checkModule(module, bytes);
-  const memoryBytes = Math.min(
-    options.memoryBytes ?? DEFAULT_PLUGIN_MEMORY_BYTES,
-    MAX_PLUGIN_MEMORY_BYTES,
-  );
+  checkExports(module);
   const parts: PluginParts = {
     id: parsed.id,
     version: parsed.version,

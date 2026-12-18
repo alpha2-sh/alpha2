@@ -1,6 +1,5 @@
-//! Checks a wasm artifact. It must validate without relaxed SIMD, threads, shared memory, more than
-//! one memory or 64-bit memory, import only the `alpha2` host functions, and export every
-//! `alpha2-plugin/1` function.
+//! Checks a wasm artifact. It must validate with the features the loaders accept, import only the
+//! `alpha2` host functions, and export every `alpha2-plugin/1` function.
 
 use wasmparser::{Parser, Payload, TypeRef, Validator, WasmFeatures};
 
@@ -18,19 +17,10 @@ const EXPORTS: [&str; 10] = [
     "alpha2_end",
 ];
 
-/// The default features minus those whose results differ between runtimes, that need threads, or
-/// that give a module memory the ABI cannot address. Mirrors the host loader's list.
+/// Mirrors `alpha2_engine::extract::allowed_wasm_features`.
 fn features() -> WasmFeatures {
-    let mut features = WasmFeatures::default();
-    features.remove(
-        WasmFeatures::RELAXED_SIMD
-            | WasmFeatures::THREADS
-            | WasmFeatures::SHARED_EVERYTHING_THREADS
-            | WasmFeatures::COMPONENT_MODEL
-            | WasmFeatures::MULTI_MEMORY
-            | WasmFeatures::MEMORY64,
-    );
-    features
+    (WasmFeatures::WASM2 | WasmFeatures::TAIL_CALL | WasmFeatures::EXTENDED_CONST)
+        - WasmFeatures::GC_TYPES
 }
 
 /// # Errors

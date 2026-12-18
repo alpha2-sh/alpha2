@@ -136,6 +136,7 @@ dependencies = [
  "libm",
  "serde",
  "serde_json",
+ "wasmparser",
  "web-time",
 ]
 

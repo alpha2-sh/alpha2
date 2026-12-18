@@ -801,12 +801,28 @@ fn a_second_memory_and_a_64_bit_memory_are_unsupported() {
     for refused in [two, wide] {
         let error = wasm::check_module(&refused).expect_err("refused");
         assert_eq!(error.code, codes::UNSUPPORTED_FEATURE, "{error}");
-        assert!(
-            error
-                .message
-                .contains("more than one memory or 64-bit memory"),
-            "{error}"
-        );
+        assert!(error.message.contains("plugins may not use"), "{error}");
+    }
+}
+
+#[test]
+fn the_check_and_wasmtime_accept_the_same_features() {
+    for case in alpha2_engine::extract::fixtures::wasm_feature_modules() {
+        if case.allowed {
+            assert!(wasm::check_module(&case.bytes).is_ok(), "{}", case.feature);
+            let error = instantiated(&case.bytes, 64 << 20)
+                .err()
+                .expect("no exports");
+            assert_eq!(
+                (error.code, error.message.as_str()),
+                (codes::LOAD_FAILED, "the module exports no memory"),
+                "{}",
+                case.feature
+            );
+        } else {
+            let error = wasm::check_module(&case.bytes).expect_err(case.feature);
+            assert_eq!(error.code, codes::UNSUPPORTED_FEATURE, "{}", case.feature);
+        }
     }
 }
 

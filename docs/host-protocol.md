@@ -541,7 +541,7 @@ Additional control and signal rules:
 | `PLUGIN_NATIVE_REFUSED` | Only a native artifact applies, and native plugins are not allowed by host or request. |
 | `PLUGIN_REFUSED` | Host plugin policy refused the plugin or file (`details.policy: "resource_root"` for `--plugin-resource-root`). |
 | `PLUGIN_DESCRIPTOR_MISMATCH` | Artifact `describe` output differs from manifest `descriptor`. |
-| `PLUGIN_UNSUPPORTED_FEATURE` | wasm module uses relaxed SIMD, threads, shared/multi/64-bit memory, or unknown imports. |
+| `PLUGIN_UNSUPPORTED_FEATURE` | wasm module uses a feature outside the accepted set ([plugin ABI](plugin-abi.md#trust)) or unknown imports. |
 | `PLUGIN_LOAD_FAILED` | Invalid manifest (including disallowed `url`) or unloadable artifact (including truncated/null native table). |
 | `PLUGIN_TRAPPED` | wasm trap, caught native panic, worker exit without reply (`details.exit`/`details.signal`), or worker protocol violation (`details.wire`). |
 | `PLUGIN_LIMIT` | wasm memory/table cap exceeded, plugin call deadline exceeded, or in-process native call hit 3x stall limit. |

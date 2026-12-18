@@ -199,3 +199,106 @@ impl Extractor for Scripted {
         Ok(())
     }
 }
+
+/// One wasm module per WebAssembly feature, each a single function using the feature next to an
+/// unexported one-page memory.
+#[derive(Clone, Debug)]
+pub struct WasmFeatureModule {
+    /// The feature, as its proposal names it.
+    pub feature: &'static str,
+    /// Whether plugin modules may use it.
+    pub allowed: bool,
+    /// The module's binary.
+    pub bytes: Vec<u8>,
+}
+
+fn wasm_section(id: u8, body: &[u8]) -> Vec<u8> {
+    let mut out = vec![id, u8::try_from(body.len()).unwrap_or(u8::MAX)];
+    out.extend_from_slice(body);
+    out
+}
+
+fn wasm_function_module(results: &[u8], body: &[u8], globals: Option<&[u8]>) -> Vec<u8> {
+    let mut module = vec![0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00];
+    let mut types = vec![0x01, 0x60, 0x00, u8::try_from(results.len()).unwrap_or(0)];
+    types.extend_from_slice(results);
+    module.extend(wasm_section(1, &types));
+    module.extend(wasm_section(3, &[0x01, 0x00]));
+    module.extend(wasm_section(5, &[0x01, 0x00, 0x01]));
+    if let Some(globals) = globals {
+        module.extend(wasm_section(6, globals));
+    }
+    let mut code = vec![0x00];
+    code.extend_from_slice(body);
+    code.push(0x0b);
+    let mut section = vec![0x01, u8::try_from(code.len()).unwrap_or(u8::MAX)];
+    section.extend(code);
+    module.extend(wasm_section(10, &section));
+    module
+}
+
+/// The features plugin modules may use and the ones they may not, one module each.
+#[must_use]
+pub fn wasm_feature_modules() -> Vec<WasmFeatureModule> {
+    const I32: u8 = 0x7f;
+    const I64: u8 = 0x7e;
+    const V128: u8 = 0x7b;
+    const FUNCREF: u8 = 0x70;
+    let v128_zero = [&[0xfd, 0x0c][..], &[0; 16]].concat();
+    let relaxed = [&v128_zero[..], &[0xfd, 0x81, 0x02]].concat();
+    let cases: [(&'static str, bool, &[u8], &[u8]); 15] = [
+        ("SIMD128", true, &[V128], &v128_zero),
+        (
+            "bulk memory",
+            true,
+            &[],
+            &[0x41, 0x00, 0x41, 0x00, 0x41, 0x00, 0xfc, 0x0b, 0x00],
+        ),
+        ("reference types", true, &[FUNCREF], &[0xd0, 0x70]),
+        ("multi-value", true, &[I32, I32], &[0x41, 0x00, 0x41, 0x00]),
+        ("sign extension", true, &[I32], &[0x41, 0x00, 0xc0]),
+        (
+            "saturating float-to-int",
+            true,
+            &[I32],
+            &[0x43, 0x00, 0x00, 0x00, 0x00, 0xfc, 0x00],
+        ),
+        ("tail calls", true, &[], &[0x12, 0x00]),
+        ("extended constant expressions", true, &[], &[]),
+        ("relaxed SIMD", false, &[V128], &relaxed),
+        (
+            "threads",
+            false,
+            &[I32],
+            &[0x41, 0x00, 0xfe, 0x10, 0x02, 0x00],
+        ),
+        ("exceptions", false, &[], &[0x1f, 0x40, 0x00, 0x0b]),
+        ("GC", false, &[], &[0xd0, 0x6e, 0x1a]),
+        ("externref", false, &[], &[0xd0, 0x6f, 0x1a]),
+        (
+            "typed function references",
+            false,
+            &[],
+            &[0xd0, 0x70, 0xd4, 0x1a],
+        ),
+        (
+            "wide arithmetic",
+            false,
+            &[I64, I64],
+            &[0x42, 0x00, 0x42, 0x00, 0x42, 0x00, 0x42, 0x00, 0xfc, 0x13],
+        ),
+    ];
+    let extended_const: &[u8] = &[0x01, I32, 0x00, 0x41, 0x01, 0x41, 0x02, 0x6a, 0x0b];
+    cases
+        .into_iter()
+        .map(|(feature, allowed, results, body)| WasmFeatureModule {
+            feature,
+            allowed,
+            bytes: wasm_function_module(
+                results,
+                body,
+                (feature == "extended constant expressions").then_some(extended_const),
+            ),
+        })
+        .collect()
+}

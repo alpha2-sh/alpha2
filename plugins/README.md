@@ -3,7 +3,7 @@
 Runtime extractor and processor plugins loaded by alpha2 hosts, plus the SDK and packaging tools. This directory is a standalone Cargo workspace with its own lock file; nothing here is published from the main repository or bundled in release archives.
 
 - `sdk`: `alpha2-plugin-sdk`. Implement `Extractor` (`export_extractor!`) or `Processor` (`export_processor!`) once to build a core wasm module (`wasm32-unknown-unknown`), C-ABI `cdylib` on native targets, and `plugin_table()` for iOS staticlib umbrella builds. `include/alpha2_plugin.h` exposes the same ABI for C, C++, Zig, and Go; see [`docs/plugin-abi.md`](../docs/plugin-abi.md).
-- `pack`: `alpha2-plugin-pack`, which builds plugin artifacts, validates wasm constraints (SIMD allowed; relaxed SIMD, threads, shared memory, and non-`alpha2` imports refused; `getrandom` uses `unsupported`), applies Android 16 KB ELF page alignment, records optional `--staticlib-entry` metadata, and writes an upload-ready directory with `manifest.json`, SHA-256 hashes, and sizes.
+- `pack`: `alpha2-plugin-pack`, which builds plugin artifacts, validates wasm constraints (the loaders' feature set, SIMD128 included; other features and non-`alpha2` imports refused; `getrandom` uses `unsupported`), applies Android 16 KB ELF page alignment, records optional `--staticlib-entry` metadata, and writes an upload-ready directory with `manifest.json`, SHA-256 hashes, and sizes.
 - `fixtures/`: test-only plugins (never published) and `photos/` test images:
   - `audio-gain`: `alpha2.test.audio-gain` processor scaling 48 kHz `f32` audio by `params.gain`.
   - `digest`, `scripted`: `alpha2.test.digest` and `alpha2.test.scripted` extractors for loader, surface, and native worker-fault tests (crash, hang, stdout noise, child process).
