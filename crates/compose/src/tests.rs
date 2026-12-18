@@ -3479,3 +3479,150 @@ fn a_transition_named_as_the_themes_kind_takes_no_parameters_and_theme_keeps_the
         "{transition}"
     );
 }
+
+#[test]
+fn a_picture_in_a_box_that_moves_and_returns_is_refused() {
+    let pulse = json!({"mode": "keyframes", "keyframes": [
+        {"time": 0, "value": "0px", "interpolation": {"type": "linear"}},
+        {"time": SECOND, "value": "40px", "interpolation": {"type": "linear"}},
+        {"time": 2 * SECOND, "value": "0px", "interpolation": {"type": "linear"}},
+    ]});
+    let error = compile_json(
+        &json!({"duration": 2, "body": {"type": "box", "padding": pulse,
+            "children": [{"type": "media", "path": "logo.png"}]}})
+        .to_string(),
+        &facts().to_string(),
+        &[],
+    )
+    .expect_err("a moving place");
+    assert!(error.to_string().contains("keeps still"), "{error}");
+}
+
+#[test]
+fn a_box_leaf_refuses_or_warns_about_inset_and_motion_blur() {
+    for field in [json!({"inset": 40}), json!({"motion_blur": true})] {
+        let mut leaf = json!({"type": "text", "text": "Hi",
+            "enter": {"type": "slide", "duration": 0.5}});
+        leaf.as_object_mut()
+            .expect("leaf")
+            .extend(field.as_object().expect("field").clone());
+        let name = field
+            .as_object()
+            .expect("field")
+            .keys()
+            .next()
+            .expect("name")
+            .clone();
+        match compile_with_font(
+            &json!({"duration": 2, "body": {"type": "box", "children": [leaf]}}),
+        ) {
+            Err(error) => assert!(error.contains(&name), "{error}"),
+            Ok(compiled) => assert!(
+                compiled["warnings"].to_string().contains(&name),
+                "{name} is dropped without a warning: {}",
+                compiled["warnings"]
+            ),
+        }
+    }
+}
+
+fn keyed(keys: &[(i64, &str)], after: &str) -> Value {
+    let mut keyed = json!({"mode": "keyframes", "keyframes": keys.iter().map(|(time, value)| json!(
+        {"time": time, "value": value, "interpolation": {"type": "linear"}}
+    )).collect::<Vec<_>>()});
+    if after != "hold" {
+        keyed["after"] = json!(after);
+    }
+    keyed
+}
+
+#[test]
+fn a_picture_in_a_box_later_in_a_sequence_that_moves_and_returns_is_refused() {
+    let pulse = keyed(&[(0, "0px"), (SECOND, "40px"), (2 * SECOND, "0px")], "hold");
+    let error = compile_error(&json!({"body": {"type": "sequence", "children": [
+        {"type": "color", "color": "#ff0000", "duration": 3},
+        {"type": "box", "duration": 2, "padding": pulse,
+            "children": [{"type": "media", "path": "logo.png"}]},
+    ]}}));
+    assert!(error.contains("keeps still"), "{error}");
+}
+
+#[test]
+fn a_box_whose_layout_changes_over_too_many_frames_beside_a_picture_is_refused() {
+    let picture = json!({"type": "media", "path": "logo.png"});
+    let long = 600 * SECOND;
+    for width in [
+        keyed(
+            &[(0, "100px"), (long / 2, "200px"), (long, "100px")],
+            "hold",
+        ),
+        keyed(&[(0, "100px"), (SECOND, "200px")], "ping_pong"),
+    ] {
+        let started = std::time::Instant::now();
+        let error = compile_error(
+            &json!({"duration": 600, "canvas": {"preset": "youtube-1080p", "frame_rate": 60},
+            "body": {"type": "box", "children": [
+                {"type": "box", "width": width, "height": "10px"},
+                picture,
+            ]}}),
+        );
+        assert!(error.contains("more than 3600 frames"), "{error}");
+        assert!(started.elapsed().as_secs() < 5, "{:?}", started.elapsed());
+    }
+}
+
+#[test]
+fn a_box_change_repeating_between_frames_is_measured_over_the_whole_box() {
+    let pulse = keyed(&[(199, "0px"), (200, "40px"), (399, "0px")], "repeat");
+    let error = compile_error(
+        &json!({"duration": 2, "body": {"type": "box", "padding": pulse,
+        "children": [{"type": "media", "path": "logo.png"}]}}),
+    );
+    assert!(error.contains("keeps still"), "{error}");
+}
+
+#[test]
+fn a_long_box_with_a_short_held_change_in_a_fixed_size_container_compiles() {
+    let grow = keyed(&[(0, "100px"), (SECOND, "200px")], "hold");
+    compile(
+        &json!({"duration": 600, "canvas": {"preset": "youtube-1080p", "frame_rate": 60}, "body": {"type": "box", "children": [
+            {"type": "box", "width": "300px", "height": "300px",
+                "children": [{"type": "box", "width": grow, "height": "10px"}]},
+            {"type": "media", "path": "logo.png"},
+        ]}}),
+    );
+}
+
+#[test]
+fn a_box_with_a_picture_and_a_keyed_paint_field_compiles() {
+    let radius = keyed(&[(0, "0px"), (SECOND, "40px"), (2 * SECOND, "0px")], "hold");
+    compile(&json!({"duration": 2, "body": {"type": "box", "children": [
+        {"type": "box", "border_radius": radius, "width": "100px", "height": "100px",
+            "background": "#ff0000"},
+        {"type": "media", "path": "logo.png"},
+    ]}}));
+}
+
+#[test]
+fn a_picture_beside_a_pulsing_font_size_in_a_fixed_size_box_compiles() {
+    let pulse = keyed(
+        &[(0, "20px"), (SECOND, "40px"), (2 * SECOND, "20px")],
+        "hold",
+    );
+    compile_with_font(&json!({"duration": 2, "body": {"type": "box", "children": [
+        {"type": "box", "width": "400px", "height": "200px", "children": [
+            {"type": "box", "font_size": pulse, "children": [{"type": "text", "text": "Hi"}]},
+        ]},
+        {"type": "box", "width": "200px", "height": "200px",
+            "children": [{"type": "media", "path": "logo.png"}]},
+    ]}}))
+    .expect("a still place");
+}
+
+#[test]
+fn a_box_leaf_with_no_inset_and_no_motion_blur_compiles() {
+    compile_with_font(&json!({"duration": 2, "body": {"type": "box", "children": [
+        {"type": "text", "text": "Hi", "inset": 0, "motion_blur": false},
+    ]}}))
+    .expect("compiles");
+}

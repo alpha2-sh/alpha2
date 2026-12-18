@@ -395,7 +395,23 @@ impl Context<'_> {
                 }
                 Node::Text(_) | Node::Shape(_) | Node::Color(_) => {
                     match self.lower(child.node(), &at)? {
-                        Prim::Visual(visual) => BoxContent::Native(visual),
+                        Prim::Visual(visual) => {
+                            if visual.inset.iter().any(|side| *side != 0.0) {
+                                return Err(Self::error(
+                                    &format!("{at}.inset"),
+                                    "a node drawn by the box's layout takes its place from its \
+                                     item fields (`box`), so it has no `inset`; use `box.margin`",
+                                ));
+                            }
+                            if visual.motion_blur {
+                                return Err(Self::error(
+                                    &format!("{at}.motion_blur"),
+                                    "a node drawn by the box's layout is rendered by the layout, \
+                                     so it has no `motion_blur`",
+                                ));
+                            }
+                            BoxContent::Native(visual)
+                        }
                         other => BoxContent::Foreign(other),
                     }
                 }

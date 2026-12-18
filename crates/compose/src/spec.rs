@@ -1045,9 +1045,10 @@ pub struct MaskShape {
 /// `"8px 16px"` paddings, `"repeat(3, 1fr)"` tracks); `background` and `border` take theme
 /// colors.
 ///
-/// Text, shapes, colors and boxes among its children are drawn by the layout itself. Any other
-/// child (a video, a group, a sequence) gets a place in the layout and is drawn there, clipped to
-/// its rounded corners; such a place keeps still.
+/// Text, shapes, colors and boxes among its children are drawn by the layout itself; text, shapes
+/// and colors take their place from their item fields and have no `inset` or `motion_blur`. Any
+/// other child (a video, a group, a sequence) gets a place in the layout and is drawn there,
+/// clipped to its rounded corners; such a place keeps still.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct BoxNode {
