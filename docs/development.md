@@ -203,7 +203,7 @@ npm run typecheck
 
 | Command | Scope |
 | --- | --- |
-| `scripts/preflight.sh quick` | Runs CI lint checks plus cross-platform checks: `cargo fmt --all --check`, `generate-clippy-configs.mjs --check`, clippy on workspace/`fuzz`/`plugins`/wasm crates, Windows & macOS targets (`DOCS_RS=1`), Android (when `ANDROID_NDK_HOME` is set), `cargo check --no-default-features`, schema and feature checks, `cargo-deny` (root, `plugins/`, `plugins/mobile-bundle/`, `fuzz/`), TypeScript, ESLint, Prettier, npm package check, `ruff`, and `mypy`. |
+| `scripts/preflight.sh quick` | Runs CI lint checks plus cross-platform checks: `cargo fmt --all --check`, `generate-clippy-configs.mjs --check`, clippy on workspace/`fuzz`/`plugins`/wasm crates, Windows & macOS targets (`DOCS_RS=1`), Android (when `ANDROID_NDK_HOME` is set), `cargo check --no-default-features`, schema and feature checks, crate packaging (`cargo publish --dry-run --no-verify`), `cargo-deny` (root, `plugins/`, `plugins/mobile-bundle/`, `fuzz/`), TypeScript, ESLint, Prettier, npm package check, `ruff`, and `mypy`. |
 | `scripts/preflight.sh full` | Everything in `quick`, plus Rust tests (both feature sets), plugin and determinism tests, release minute-long plugin runs, `npm run build`, `npm run test:js`, `pytest`, and Chrome (SwiftShader) + Firefox browser cases under lavapipe (`ALPHA2_RENDERER=gpu`, `ALPHA2_GPU_ADAPTER=llvmpipe`). Run before pushing a multi-commit merge. |
 | `scripts/preflight.sh list` / `<check>...` | Lists all named checks or runs a specific subset. |
 

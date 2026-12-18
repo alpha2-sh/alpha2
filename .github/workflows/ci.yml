@@ -204,6 +204,9 @@ jobs:
       - id: metadata
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         run: scripts/preflight.sh metadata
+      - id: crates-package
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        run: scripts/preflight.sh crates-package
       - id: clippy-configs
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         run: scripts/preflight.sh clippy-configs
