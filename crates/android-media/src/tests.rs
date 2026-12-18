@@ -474,3 +474,43 @@ mod encode {
         }
     }
 }
+
+#[test]
+fn he_aac_v2_files_decode_to_their_stereo_pair() {
+    use alpha2_host_media::audio_stream::AudioStream;
+    use alpha2_media::{CancelToken, DecodeEvent, Decoder as _};
+    let decode = |name: &str| {
+        AudioStream::open_file(
+            &alpha2_backend_conformance::corpus(name),
+            &WithPcm(AndroidAudio),
+            48_000,
+            None,
+            alpha2_host_media::DecodePolicy::default(),
+        )
+        .map_err(|error| error.to_string())
+        .and_then(|mut stream| {
+            let channels = stream.speakers().speakers().len();
+            let mut frames = 0;
+            loop {
+                match stream.decode_next(&CancelToken::default()) {
+                    Ok(DecodeEvent::Audio(block)) => frames += block.frames(),
+                    Ok(_) => break Ok((channels, frames)),
+                    Err(error) => break Err(error.to_string()),
+                }
+            }
+        })
+    };
+    let outcomes = [
+        "audio-he-aac-v2.m4a",
+        "audio-he-aac-v2.aac",
+        "audio-adts.aac",
+    ]
+    .map(|name| (name, decode(name)));
+    println!("(file, decoded channels and frames): {outcomes:?}");
+    assert!(
+        matches!(outcomes[0].1, Ok((2, frames)) if frames > 48_000)
+            && matches!(outcomes[1].1, Ok((2, frames)) if frames > 48_000)
+            && matches!(outcomes[2].1, Ok((1, frames)) if frames > 15_000),
+        "(file, decoded channels and frames): {outcomes:#?}"
+    );
+}

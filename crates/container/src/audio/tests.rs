@@ -10,6 +10,12 @@ use crate::{AudioCodec, AudioTrack, CodecLayout, PcmFormat, codec_layout};
 
 const AUDIO_EXTENSIONS: [&str; 5] = ["wav", "aac", "flac", "ogg", "mp3"];
 
+const HEADER_ONLY_FACTS: &[(&str, &str)] = &[(
+    "audio-he-aac-v2.aac",
+    "FFmpeg reports the rate and channels its decoder finds (implicit SBR and PS: 48 kHz stereo); \
+     the ADTS reader reports the headers' 24 kHz mono core",
+)];
+
 fn corpus() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/corpus")
 }
@@ -146,11 +152,13 @@ fn audio_files_demux_like_ffmpeg() {
         let audio = track.audio.clone().expect("audio facts");
         let codec = codec_name(audio.codec);
         assert_eq!(codec, want["codec"], "{name}: codec");
-        assert_eq!(
-            audio.sample_rate, want["sample_rate"],
-            "{name}: sample rate"
-        );
-        assert_eq!(audio.channels, want["channels"], "{name}: channels");
+        if !HEADER_ONLY_FACTS.iter().any(|(file, _)| *file == name) {
+            assert_eq!(
+                audio.sample_rate, want["sample_rate"],
+                "{name}: sample rate"
+            );
+            assert_eq!(audio.channels, want["channels"], "{name}: channels");
+        }
         assert_eq!(track.timescale, want["timescale"], "{name}: timescale");
         assert_eq!(track.default, want["default"], "{name}: default");
         assert_eq!(
