@@ -143,6 +143,9 @@ export const MAX_EFFECT_INPUTS = 8;
 /** Mirrors `alpha2_model::MAX_EFFECT_RESOURCES`. */
 export const MAX_EFFECT_RESOURCES = 10000;
 
+/** Mirrors `alpha2_model::MAX_EMBOLDEN`. */
+export const MAX_EMBOLDEN = 0.1;
+
 /** Mirrors `alpha2_model::MAX_ENVELOPE_MS`. */
 export const MAX_ENVELOPE_MS = 10000;
 
@@ -3181,6 +3184,12 @@ export interface LayoutNode {
    */
   readonly display?: Display | null;
   /**
+   * How far each glyph's outline moves outward on each side, as a fraction of the font size,
+   * in `EMBOLDEN_RANGE`, as a text style's `embolden`. Not animated. Inherited; the root's
+   * is 0.
+   */
+  readonly embolden?: number | null;
+  /**
    * What paints the text's glyphs, as a text style's `fill`, bare or keyframed. Inherited; the
    * root's is white.
    */
@@ -5788,6 +5797,14 @@ export interface TextStyle {
    */
   readonly background?: TextBackground | null;
   /**
+   * How far each glyph's outline is moved outward on each side, as a fraction of its font
+   * size, in `EMBOLDEN_RANGE`, as `FT_Outline_Embolden` moves it: the ink a platform's
+   * font smoothing adds, or a weight between two faces. Added to a synthetic bold. Advances,
+   * line breaks and the layout do not change; strokes and shadows follow the moved outline;
+   * color and bitmap glyphs draw as they are. Default 0.
+   */
+  readonly embolden?: number;
+  /**
    * What paints the glyphs; a color reads as a solid paint. Gradient positions are in the
    * text's layout box, `(0, 0)` top-left to `(1, 1)` bottom-right, and a radial radius is a
    * fraction of the box's shorter side. Default solid white. Keyframes interpolate as an
@@ -5927,6 +5944,10 @@ export interface TextStylePatch {
    * The box behind each line; `null` removes the base's.
    */
   readonly background?: TextBackground | null;
+  /**
+   * See `TextStyle::embolden`.
+   */
+  readonly embolden?: number | null;
   /**
    * See `TextStyle::fill`.
    */

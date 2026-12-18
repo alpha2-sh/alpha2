@@ -19,11 +19,6 @@ import {
 } from "./hdr-frames.js";
 import { decoderConsumerId } from "./media.js";
 import {
-  type PresentedFrameEngine,
-  sendsBitmaps,
-  uploadPresentedFrame,
-} from "./presented-frames.js";
-import {
   PhysicalFrameAliases,
   type PhysicalFrameIdentity,
 } from "./physical-frames.js";
@@ -59,6 +54,15 @@ export interface FrameNeed {
    * weighted sum of the two.
    */
   readonly following?: true;
+}
+
+/** A read that begins after a time ({@link FrameSupply.upcomingNeeds}). */
+export interface UpcomingNeed {
+  /** The need at {@link atTicks}, the first tick the consumer reads the source. */
+  readonly need: FrameNeed;
+  /** The decoder cursor owner; see {@link decoderCursorKey}. */
+  readonly consumerId: string;
+  readonly atTicks: bigint;
 }
 
 /** A timeline source as the host knows it. */
@@ -388,8 +392,6 @@ export interface FrameSupplyEngine {
     rotation: number | undefined,
     mirror: boolean,
   ): FrameUploadReceipt;
-  readonly videoFrameCopy?: string;
-  uploadPresentedImageBitmap?: PresentedFrameEngine["uploadPresentedImageBitmap"];
   /** Presents a frame through the browser's conversion and marks its source degraded. */
   uploadDegradedVideoFrame?(
     sourceId: string,
@@ -591,6 +593,53 @@ export class FrameSupply {
       (generation) => this.#engine.releaseFrameGeneration(generation),
       options,
     );
+  }
+
+  /**
+   * The reads that begin after `timeTicks` and by `untilTicks`: each consumer and source that is
+   * read at `untilTicks` and not at `timeTicks`, with the first tick it is read at, found to the
+   * tick. A host playing forward opens their decoder cursors before the cut reaches them. `known`
+   * skips cursors (by {@link decoderCursorKey}) the host has already opened, unsearched.
+   */
+  upcomingNeeds(
+    timeTicks: bigint,
+    untilTicks: bigint,
+    known?: (cursor: string) => boolean,
+  ): UpcomingNeed[] {
+    if (untilTicks <= timeTicks) return [];
+    const needsAt = (ticks: bigint): FrameNeed[] =>
+      JSON.parse(this.#engine.frameNeeds(ticks)) as FrameNeed[];
+    const cursorOf = (need: FrameNeed): string =>
+      decoderCursorKey(need.sourceId, consumerOf(need));
+    const now = new Set(needsAt(timeTicks).map(cursorOf));
+    const upcoming: UpcomingNeed[] = [];
+    const seen = new Set<string>();
+    for (const need of needsAt(untilTicks)) {
+      const cursor = cursorOf(need);
+      if (now.has(cursor) || seen.has(cursor) || known?.(cursor)) continue;
+      seen.add(cursor);
+      // A clip reads over one stretch of the timeline, so it is read from some tick in
+      // (timeTicks, untilTicks] on.
+      let before = timeTicks;
+      let first = untilTicks;
+      let read = need;
+      while (first - before > 1n) {
+        const middle = before + (first - before) / 2n;
+        const found = needsAt(middle).find(
+          (other) => cursorOf(other) === cursor,
+        );
+        if (found) {
+          first = middle;
+          read = found;
+        } else before = middle;
+      }
+      upcoming.push({
+        need: read,
+        consumerId: consumerOf(read),
+        atTicks: first,
+      });
+    }
+    return upcoming;
   }
 
   /** See {@link FrameRetentionOptions}. */
@@ -821,8 +870,7 @@ export class FrameSupply {
             );
           }
           if (upload === undefined) {
-            const engine = this.#presentedEngine();
-            const presented = [
+            upload = this.#presentedEngine().uploadPresentedVideoFrame(
               need.sourceId,
               sourceTicks,
               videoFrame.frame,
@@ -830,10 +878,7 @@ export class FrameSupply {
               height,
               videoFrame.rotation ?? 0,
               videoFrame.mirror ?? false,
-            ] as const;
-            upload = sendsBitmaps(engine)
-              ? await uploadPresentedFrame(engine, ...presented)
-              : engine.uploadPresentedVideoFrame(...presented);
+            );
           }
           validateUploadReceipt(upload);
           uploaded.push(upload);
@@ -1737,6 +1782,11 @@ function planarIdentity(source: FrameSupplyVideoFrame): PlanarFrameIdentity {
       : { chromaSiting: source.chromaSiting }),
   };
 }
+
+/** An engine that takes a decoded `VideoFrame` as the browser presents it. */
+type PresentedFrameEngine = Required<
+  Pick<FrameSupplyEngine, "uploadPresentedVideoFrame">
+>;
 
 /** Whether `engine` has `uploadPresentedVideoFrame`. */
 function takesPresentedFrames(

@@ -70,6 +70,7 @@ fn shaped(rasterizer: &TextRasterizer, content: &str, pixels: f32) -> ShapedText
             letter_spacing: 0.0,
             font_weight: 400,
             synthesize_bold: false,
+            embolden: 0.0,
             clamp: None,
             spans: Vec::new(),
             advance_headroom: 1.0,
@@ -172,6 +173,26 @@ fn a_spaced_text_measures_as_wide_as_its_raster_lines() {
     assert!(((content.right - content.left) * 1000.0 - line).abs() <= 1.0);
     let unspaced = shaped(&rasterizer, "Spaced", 40.0).max_content_width();
     assert!((line - unspaced - 50.0).abs() < 1e-3, "five gaps of 10 px");
+}
+
+#[test]
+fn an_inherited_embolden_reaches_the_text_request() {
+    let rasterizer = fixture();
+    let root = node(json!({
+        "embolden": 0.02,
+        "children": [text("Bold", 0.04), { "embolden": 0.0, "text": constant(json!("Thin")) }],
+    }));
+    let picture = size(1000, 1000);
+    let evaluated = LayoutPlan::new(&root, (1000, 1000)).evaluate(MediaTime::ZERO);
+    let resolved = resolved(&rasterizer, &root, picture);
+    let (_, requests) = layout_texts(&evaluated, &resolved, picture);
+    assert_eq!(
+        requests
+            .iter()
+            .map(|(_, text)| text.request.embolden)
+            .collect::<Vec<_>>(),
+        [0.02, 0.0]
+    );
 }
 
 #[test]

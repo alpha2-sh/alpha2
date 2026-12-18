@@ -5,6 +5,11 @@
 // never evicted, even past the budget. Decoder cursors are scoped per clip consumer so overlapping
 // uses of one source cannot seek each other. An `HTMLVideoElement` seek is the fallback for codecs
 // WebCodecs cannot open or frames that keep failing.
+//
+// A cut to another clip of the same file is the common case of an edited timeline, so the cursors
+// of one source share its opened container (`MediabunnyVideoInput`), a cursor whose clip left the
+// frame waits for the source's next clip instead of closing, and playback opens the cursor of a
+// clip about to start before it starts (`prepare`).
 
 import { decoderCursorKey } from "alpha2/frame-supply";
 import type { FrameSupplyRasterFrame } from "alpha2/frame-supply";
@@ -15,7 +20,10 @@ import type {
   ExtensionWasmUrls,
   ResourceReader,
 } from "alpha2/extensions";
-import { MediabunnyVideoDecoder } from "alpha2/mediabunny";
+import {
+  MediabunnyVideoDecoder,
+  MediabunnyVideoInput,
+} from "alpha2/mediabunny";
 import type { MediabunnyInput } from "alpha2/mediabunny";
 import type { ProviderSource } from "alpha2/project";
 import type { BrowserTextTexture } from "alpha2/text";
@@ -25,6 +33,7 @@ import {
   seekVideoFrame,
   unloadVideo,
 } from "./preview-utils.js";
+import { RangeFile as NetworkFile } from "./range-file.js";
 import { decodeStill, stillRaster } from "./still.js";
 import type { MediaFile } from "./assets.js";
 
@@ -38,6 +47,16 @@ export const DEFAULT_RASTER_BUDGET_BYTES = 256 * 1024 * 1024;
  * last shown frame), matching the native host's `providerSourceBytes`.
  */
 export const DEFAULT_PROVIDER_SOURCE_BYTES = 512 * 1024 * 1024;
+/**
+ * Cursors per source kept open after their clip left the frame, for the source's next clip: a cut
+ * between two clips of one file then decodes on, or seeks, without opening a decoder. Each holds
+ * the few frames a decoder keeps.
+ */
+export const IDLE_CURSORS_PER_SOURCE = 2;
+/** Cursors opened ahead of their clip (`prepare`) at most, the oldest closed first. */
+export const PREPARED_CURSORS = 4;
+/** Frames a prepared cursor waits for its clip before it joins the idle cursors of its source. */
+const PREPARED_FRAMES = 240;
 
 export type VideoDecodeMode = "auto" | "software";
 
@@ -124,6 +143,12 @@ export interface DecodeFallbackEntry {
 
 export interface SourcePixelsDiagnostics {
   liveDecoders: number;
+  /** Cursors kept open for their source's next clip (`IDLE_CURSORS_PER_SOURCE`). */
+  idleDecoders: number;
+  /** Cursors opened ahead of their clip (`prepare`). */
+  preparedDecoders: number;
+  /** Containers opened as their files were imported, waiting for a source to read them (`warmFile`). */
+  warmedFiles: number;
   retainedFrameBytes: number;
   windowedFrames: number;
   reverseWindows: number;
@@ -147,6 +172,25 @@ interface DecoderCursor {
   failures?: number;
   reportedSoftware?: boolean;
   softwareUnavailable?: boolean;
+  /** The decode `prepare` started, which a read of the cursor waits for. */
+  preparing?: Promise<void> | null;
+}
+
+/** Containers `warmFile` keeps for sources to take. */
+export const WARM_FILES = 4;
+
+/** The bytes a network file reads: its URL and its stretch of it. */
+const networkFileKey = (file: NetworkFile): string =>
+  `${file.offset}\u0000${file.size}\u0000${file.url}`;
+
+/** `RangeFile.playbackReader()`. */
+type PlaybackReader = ReturnType<NetworkFile["playbackReader"]>;
+
+/** A cursor `prepare` opened before its consumer's first frame. */
+interface PreparedCursor {
+  readonly decoder: DecoderCursor;
+  /** The frame counter when it was prepared. */
+  readonly frame: number;
 }
 
 interface SeekFallbackEntry {
@@ -218,6 +262,28 @@ export class SourcePixels {
   #width = 1920;
   #height = 1080;
   #decoders = new Map<string, DecoderCursor>();
+  /** Each video source's container, which its cursors share, by source ID with the asset it reads. */
+  #inputs = new Map<
+    string,
+    {
+      readonly asset: SourceAssetLike;
+      readonly input: MediabunnyVideoInput;
+      /** The network reader under it, which reads ahead once a decoder has read the container. */
+      readonly reader: PlaybackReader | null;
+    }
+  >();
+  /**
+   * Containers opened ahead of the documents that read them (`warmFile`), by `networkFileKey`, the
+   * oldest first: the first source that reads one takes it.
+   */
+  #warmed = new Map<
+    string,
+    { readonly input: MediabunnyVideoInput; readonly reader: PlaybackReader }
+  >();
+  /** Per source ID, open cursors whose consumer left the frame, the most recently left last. */
+  #idle = new Map<string, DecoderCursor[]>();
+  /** Cursors opened ahead of their consumer (`prepare`), by cursor key, oldest first. */
+  #prepared = new Map<string, PreparedCursor>();
   #seekVideos = new Map<string, SeekFallbackEntry>();
   /**
    * Rasters by asset ID in LRU order: `{ key, raster, bytes, frame }`, where `key` is what the
@@ -286,11 +352,17 @@ export class SourcePixels {
   }
 
   get diagnostics(): SourcePixelsDiagnostics {
-    const decoders = [...this.#decoders.values()]
+    const decoders = [...this.#cursors()]
       .map((decoder) => decoder.video)
       .filter((video): video is MediabunnyVideoDecoder => video !== null);
     return {
       liveDecoders: this.#decoders.size,
+      idleDecoders: [...this.#idle.values()].reduce(
+        (count, idle) => count + idle.length,
+        0,
+      ),
+      preparedDecoders: this.#prepared.size,
+      warmedFiles: this.#warmed.size,
       retainedFrameBytes: decoders.reduce(
         (bytes, video) => bytes + video.cachedFrameBytes,
         0,
@@ -891,22 +963,17 @@ export class SourcePixels {
         throw Object.assign(new Error("Video decoder budget reached"), {
           code: "resource_budget",
         });
-      decoder = {
-        sourceId,
-        asset,
-        consumerId,
-        opening: null,
-        video: null,
-        failed: false,
-        failures: 0,
-      };
+      decoder = this.#takeCursor(cursor, sourceId, asset, consumerId);
       this.#decoders.set(cursor, decoder);
+      this.#trimSpare();
     }
     if (decoder.failed) {
       const known = this.#fallbacks.get(sourceId);
       if (known) known.frames += 1;
       return null;
     }
+    // A cursor reads one frame at a time: the one `prepare` asked for first.
+    if (decoder.preparing) await decoder.preparing;
     // A decoder that cannot open (unsupported codec) falls back for good.
     try {
       decoder.video ??= await (decoder.opening ??= this.#openVideo(decoder));
@@ -966,13 +1033,223 @@ export class SourcePixels {
     return consumers.size;
   }
 
+  /** Every open cursor: live, idle and prepared. */
+  *#cursors(): Iterable<DecoderCursor> {
+    yield* this.#decoders.values();
+    for (const idle of this.#idle.values()) yield* idle;
+    for (const { decoder } of this.#prepared.values()) yield decoder;
+  }
+
+  /**
+   * The cursor `consumerId` starts with: the one `prepare` opened for it, else the source's most
+   * recently idle cursor on the same asset, which keeps its decoder and position, else a new one.
+   */
+  #takeCursor(
+    cursor: string,
+    sourceId: string,
+    asset: SourceAssetLike,
+    consumerId: string,
+  ): DecoderCursor {
+    const prepared = this.#prepared.get(cursor);
+    if (prepared) {
+      this.#prepared.delete(cursor);
+      if (prepared.decoder.asset === asset) return prepared.decoder;
+      void closeDecoder(prepared.decoder);
+    }
+    const idle = this.#idle.get(sourceId) ?? [];
+    // Cursors on the media the source read before (proxy or original) start over.
+    for (const stale of idle.filter((kept) => kept.asset !== asset))
+      void closeDecoder(stale);
+    const same = idle.filter((other) => other.asset === asset);
+    const kept = same.pop();
+    if (same.length) this.#idle.set(sourceId, same);
+    else this.#idle.delete(sourceId);
+    if (kept)
+      return {
+        sourceId,
+        asset,
+        consumerId,
+        opening: kept.opening,
+        video: kept.video,
+        failed: false,
+        failures: 0,
+        reportedSoftware: kept.reportedSoftware,
+        softwareUnavailable: kept.softwareUnavailable,
+        preparing: kept.preparing,
+      };
+    return {
+      sourceId,
+      asset,
+      consumerId,
+      opening: null,
+      video: null,
+      failed: false,
+      failures: 0,
+    };
+  }
+
+  /** Keeps `decoder`, whose consumer left the frame, for the source's next consumer. */
+  #park(decoder: DecoderCursor): void {
+    if (
+      decoder.software ||
+      decoder.failed ||
+      (!decoder.video && !decoder.opening)
+    ) {
+      void closeDecoder(decoder);
+      return;
+    }
+    const idle = this.#idle.get(decoder.sourceId) ?? [];
+    idle.push(decoder);
+    this.#idle.set(decoder.sourceId, idle);
+    while (idle.length > IDLE_CURSORS_PER_SOURCE) {
+      const oldest = idle.shift();
+      if (oldest) void closeDecoder(oldest);
+    }
+  }
+
+  /**
+   * Closes idle, then prepared cursors, oldest first, while the open cursors exceed
+   * `decoderLimit`; the budget refuses only cursors of consumers in the frame.
+   */
+  #trimSpare(): void {
+    let spare =
+      [...this.#idle.values()].reduce((count, idle) => count + idle.length, 0) +
+      this.#prepared.size;
+    while (spare > 0 && this.#decoders.size + spare > this.decoderLimit) {
+      const [sourceId, idle] = this.#idle.entries().next().value ?? [];
+      if (sourceId !== undefined && idle) {
+        const oldest = idle.shift();
+        if (idle.length === 0) this.#idle.delete(sourceId);
+        if (oldest) void closeDecoder(oldest);
+      } else {
+        const [cursor, prepared] = this.#prepared.entries().next().value ?? [];
+        if (cursor === undefined || !prepared) break;
+        this.#prepared.delete(cursor);
+        void closeDecoder(prepared.decoder);
+      }
+      spare -= 1;
+    }
+  }
+
+  /**
+   * Opens `consumerId`'s cursor on a video source before its first frame, and decodes the frame
+   * at `seconds` there, so the cut that reaches it decodes on instead of opening and seeking.
+   * Playback calls it for a clip about to start, at the source time it starts at. A cursor the
+   * consumer already has, or a source that falls back to element seeks for good, is left as is;
+   * one that fails here opens again on the consumer's first frame.
+   */
+  prepare = (
+    layer: SourceLayerInput,
+    seconds: number,
+    { consumerId, sourceId }: { consumerId: string; sourceId?: string },
+  ): void => {
+    const asset: SourceAssetLike = "asset" in layer ? layer.asset : layer;
+    if (
+      !asset.file ||
+      asset.provider ||
+      asset.kind === "text" ||
+      asset.kind === "image"
+    )
+      return;
+    const source = sourceId ?? asset.id;
+    const cursor = decoderCursorKey(source, consumerId);
+    if (this.#decoders.has(cursor) || this.#prepared.has(cursor)) return;
+    if (this.#fallbacks.get(source)?.permanent) return;
+    const decoder = this.#takeCursor(cursor, source, asset, consumerId);
+    this.#prepared.set(cursor, { decoder, frame: this.#frame });
+    const before = decoder.preparing;
+    const decode = async (): Promise<void> => {
+      await before;
+      try {
+        decoder.video ??= await (decoder.opening ??= this.#openVideo(decoder));
+        const decoded = await decoder.video.refill({
+          sourceId: asset.id,
+          mediaTimeTicks: BigInt(Math.round(seconds * TICKS_PER_SECOND)),
+          reason: "prefetch",
+          generation: 0,
+        });
+        decoded.frame.close();
+        decoded.following?.frame.close();
+      } catch {
+        // The consumer's own first read opens it again, and falls back as any read does.
+        closeOpened(decoder);
+      }
+    };
+    const preparing: Promise<void> = decode().finally(() => {
+      if (decoder.preparing === preparing) decoder.preparing = null;
+    });
+    decoder.preparing = preparing;
+    while (this.#prepared.size > PREPARED_CURSORS) {
+      const [oldest, entry] = this.#prepared.entries().next().value ?? [];
+      if (oldest === undefined || !entry) break;
+      this.#prepared.delete(oldest);
+      void closeDecoder(entry.decoder);
+    }
+    this.#trimSpare();
+  };
+
+  /**
+   * Opens the container of a network video file before any document reads it, as its import
+   * ends: the source that then reads the file decodes its first frame without reading the
+   * container. Only a few wait to be taken; the oldest beyond them closes.
+   */
+  warmFile = (name: string, file: NetworkFile): void => {
+    const key = networkFileKey(file);
+    if (this.#warmed.has(key)) return;
+    const reader = file.playbackReader();
+    const input = new MediabunnyVideoInput(reader);
+    // A container that fails to open here opens again, and fails as it does, for the source that reads it.
+    input.track(name).catch(() => {});
+    this.#warmed.set(key, { input, reader });
+    while (this.#warmed.size > WARM_FILES) {
+      const [oldest, entry] = this.#warmed.entries().next().value ?? [];
+      if (oldest === undefined || !entry) break;
+      this.#warmed.delete(oldest);
+      entry.input.dispose();
+    }
+  };
+
+  /** The container `decoder`'s source reads, opened once for all its cursors. */
+  #inputOf(decoder: DecoderCursor): MediabunnyVideoInput {
+    const { sourceId, asset } = decoder;
+    const known = this.#inputs.get(sourceId);
+    if (known?.asset === asset && !known.input.disposed) return known.input;
+    // The source reads other media now; cursors still open on the old input keep it until they close.
+    known?.input.dispose();
+    if (asset.file instanceof NetworkFile) {
+      const key = networkFileKey(asset.file);
+      const warm = this.#warmed.get(key);
+      if (warm && !warm.input.disposed) {
+        this.#warmed.delete(key);
+        this.#inputs.set(sourceId, { asset, ...warm });
+        return warm.input;
+      }
+    }
+    // A network file is read ahead of the decoders, so they play and seek within bytes already here.
+    const reader =
+      asset.file instanceof NetworkFile ? asset.file.playbackReader() : null;
+    const input = new MediabunnyVideoInput(
+      reader ?? (asset.file as MediabunnyInput),
+    );
+    this.#inputs.set(sourceId, { asset, input, reader });
+    return input;
+  }
+
+  /** Opens `decoder`'s source; the network reader under it reads ahead from then on. */
+  async #openVideo(decoder: DecoderCursor): Promise<MediabunnyVideoDecoder> {
+    const opened = await this.#openDecoder(decoder);
+    // The container is read: what the reader reads from now on is the decoders'.
+    this.#inputs.get(decoder.sourceId)?.reader?.play();
+    return opened;
+  }
+
   /**
    * Opens `decoder`'s source per `videoDecode`. A source with no software decoder opens as
    * `"auto"` for good and is reported once in `decodeFallbacks`.
    */
-  async #openVideo(decoder: DecoderCursor): Promise<MediabunnyVideoDecoder> {
+  async #openDecoder(decoder: DecoderCursor): Promise<MediabunnyVideoDecoder> {
     const { asset } = decoder;
-    const file = asset.file as MediabunnyInput;
+    const file = this.#inputOf(decoder);
     if (this.videoDecode !== "software" || decoder.softwareUnavailable)
       return MediabunnyVideoDecoder.open(asset.id, file);
     try {
@@ -1042,7 +1319,7 @@ export class SourcePixels {
     try {
       decoder.video ??= await (decoder.opening ??= MediabunnyVideoDecoder.open(
         asset.id,
-        asset.file,
+        this.#inputOf(decoder),
         { hardwareAcceleration: "prefer-software" },
       ));
       const decoded = await decoder.video.refill({
@@ -1157,14 +1434,15 @@ export class SourcePixels {
     return video;
   }
 
-  /** Keeps decoder sessions to the consumers the current frame needs. */
-  retainConsumers = async (
-    liveConsumerIds: ReadonlySet<string>,
-  ): Promise<void> => {
+  /**
+   * Keeps decoder sessions to the consumers the current frame needs. A cursor whose consumer left
+   * stays open, idle, for the next consumer of its source (`IDLE_CURSORS_PER_SOURCE`).
+   */
+  retainConsumers = (liveConsumerIds: ReadonlySet<string>): void => {
     for (const [cursor, decoder] of this.#decoders) {
       if (liveConsumerIds.has(decoder.consumerId)) continue;
-      await closeDecoder(decoder);
       this.#decoders.delete(cursor);
+      this.#park(decoder);
     }
     for (const [cursor, fallback] of this.#seekVideos) {
       if (liveConsumerIds.has(fallback.consumerId)) continue;
@@ -1192,6 +1470,27 @@ export class SourcePixels {
       await closeDecoder(decoder);
       this.#decoders.delete(cursor);
     }
+    // A prepared cursor its consumer never read (playback stopped or jumped) waits as an idle one.
+    for (const [cursor, prepared] of this.#prepared) {
+      if (
+        liveIds.has(prepared.decoder.sourceId) &&
+        prepared.frame >= this.#frame - PREPARED_FRAMES
+      )
+        continue;
+      this.#prepared.delete(cursor);
+      if (liveIds.has(prepared.decoder.sourceId)) this.#park(prepared.decoder);
+      else await closeDecoder(prepared.decoder);
+    }
+    for (const [sourceId, idle] of this.#idle) {
+      if (liveIds.has(sourceId)) continue;
+      this.#idle.delete(sourceId);
+      for (const decoder of idle) await closeDecoder(decoder);
+    }
+    for (const [sourceId, { input }] of this.#inputs) {
+      if (liveIds.has(sourceId)) continue;
+      this.#inputs.delete(sourceId);
+      input.dispose();
+    }
     for (const [cursor, fallback] of this.#seekVideos) {
       if (liveIds.has(fallback.sourceId)) continue;
       unloadVideo(fallback.video);
@@ -1204,6 +1503,8 @@ export class SourcePixels {
 
   async dispose(): Promise<void> {
     await this.release(new Set());
+    for (const { input } of this.#warmed.values()) input.dispose();
+    this.#warmed.clear();
   }
 }
 

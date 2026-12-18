@@ -25,11 +25,14 @@ export function exportAudioWindow(engine) {
  * Writes the running export's audio into `sink` as the video advances: `writeThrough(seconds)`
  * mixes and encodes every block up to `seconds` past the output's zero (`Infinity` for the rest).
  * Each block's tap `i` of the engine (`setAudioTaps`) goes to `stems[i]`, and `onBlock` hears the
- * samples written after each block. Create it after `beginExport`.
+ * samples written after each block. With `hostAudio` (a reader opened at the window's start) each
+ * block is read from the host's mix instead, and the engine mixes nothing. Create it after
+ * `beginExport`.
  *
  * @param {{
  *   engine: any,
  *   audioSupplier: any,
+ *   hostAudio?: import("../types.js").ExportHostAudioReader | null,
  *   sink: any,
  *   stems?: readonly any[],
  *   sampleRate: number,
@@ -43,6 +46,7 @@ export function exportAudioWindow(engine) {
 export function exportAudioWriter({
   engine,
   audioSupplier,
+  hostAudio = null,
   sink,
   stems = [],
   sampleRate,
@@ -64,6 +68,33 @@ export function exportAudioWriter({
       const offset = written;
       const frames = Math.min(blockFrames, window.frames - offset);
       const startSample = window.startSample + offset;
+      if (hostAudio) {
+        const readStarted = performance.now();
+        enter("decode", undefined);
+        const channels = await hostAudio.read(frames, signal);
+        metrics.audioDecodeMs += performance.now() - readStarted;
+        if (
+          channels.length !== 2 ||
+          channels.some((plane) => plane.length !== frames)
+        )
+          throw new Error(
+            `host audio returned ${channels.map((plane) => plane.length).join("+")} samples for a block of 2 x ${frames}`,
+          );
+        const encodeStarted = performance.now();
+        enter("encode", undefined);
+        await sink.writeAudio({
+          sourceId: "alpha2-web-mix",
+          startSample: BigInt(offset),
+          generation: 0,
+          sampleRate,
+          channels: [channels[0], channels[1]],
+        });
+        metrics.audioEncodeMs += performance.now() - encodeStarted;
+        metrics.audioBlocksInterleaved += 1;
+        written += frames;
+        onBlock?.(written);
+        continue;
+      }
       const decodeStarted = performance.now();
       enter("decode", undefined);
       await audioSupplier.supply(startSample, frames, { signal });

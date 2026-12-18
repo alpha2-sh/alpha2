@@ -554,6 +554,104 @@ test("clip.metadata renames a clip and respects track locks", () => {
   assert.equal(locked.error.code, "locked");
 });
 
+test("clip.replace replaces one clip where it is, its composition too, and keeps the others as they were", () => {
+  const blur = (radius) => ({
+    nodes: [
+      { id: "in", op: { type: "clip" } },
+      {
+        id: "fx",
+        op: {
+          type: "effect",
+          input: "in",
+          effect: {
+            id: "alpha2.effect.gaussian-blur",
+            version: 1,
+            params: {
+              radius: {
+                mode: "constant",
+                value: { type: "float", value: radius },
+              },
+            },
+          },
+        },
+      },
+    ],
+    output: "fx",
+  });
+  const clip = (id, start) => ({
+    id,
+    source_id: "s",
+    timeline_range: { start, end: start + 120000 },
+    source_range: { start: 0, end: 120000 },
+  });
+  const editor = createEditor({ document: simple() });
+  assert.equal(
+    editor.dispatch({
+      type: "transaction",
+      commands: [
+        { type: "composition.add", composition: { id: "soft", ...blur(0.2) } },
+        { type: "track.remove", id: "t" },
+        {
+          type: "track.add",
+          track: {
+            id: "t",
+            name: "Video",
+            kind: "video",
+            clips: [
+              { ...clip("a", 0), composition: { id: "soft" } },
+              clip("b", 120000),
+              clip("c", 240000),
+            ],
+          },
+        },
+      ],
+    }).ok,
+    true,
+  );
+  const before = editor.document.project;
+  const track = () =>
+    editor.document.project.timeline.tracks.find((t) => t.id === "t");
+  // Clip a shows a new composition, and b another clip's: b gets its own copy of it.
+  const replaced = editor.dispatch({
+    type: "transaction",
+    commands: [
+      { type: "composition.add", composition: { id: "softer", ...blur(0.6) } },
+      {
+        type: "clip.replace",
+        clip: { ...clip("a", 0), composition: { id: "softer" } },
+      },
+      {
+        type: "clip.replace",
+        clip: { ...clip("b", 120000), composition: { id: "softer" } },
+      },
+    ],
+  });
+  assert.equal(replaced.ok, true, replaced.error?.message);
+  assert.deepEqual(
+    track().clips.map((c) => c.id),
+    ["a", "b", "c"],
+  );
+  assert.equal(track().clips[0].composition.id, "softer");
+  const copy = track().clips[1].composition.id;
+  assert.notEqual(copy, "softer");
+  // The clip replaced nothing of stays the clip the editor held; the composition no clip shows went.
+  assert.equal(
+    track().clips[2],
+    before.timeline.tracks.find((t) => t.id === "t").clips[2],
+  );
+  assert.deepEqual(
+    editor.document.project.compositions.map((c) => c.id).sort(),
+    ["softer", copy].sort(),
+  );
+  assert.deepEqual(validateProject(editor.document.project), []);
+  const missing = editor.dispatch({
+    type: "clip.replace",
+    clip: clip("gone", 0),
+  });
+  assert.equal(missing.ok, false);
+  assert.match(missing.error.message, /Unknown clip/);
+});
+
 test("a clip's cache intent is set by clip.update and auto stays implicit", () => {
   const editor = createEditor({ document: simple() });
   const clip = () => editor.document.project.timeline.tracks[0].clips[0];

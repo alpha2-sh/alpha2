@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { WasmModule } from "alpha2/wasm-module";
+import { compileWasm, WasmModule } from "alpha2/wasm-module";
 
 function fakeGlue({ fails = 0, restarts = true } = {}) {
   const glue = {
@@ -44,4 +44,47 @@ test("a restart replaces the instance asynchronously, only once loaded and built
   const fixed = new WasmModule(async () => fakeGlue({ restarts: false }));
   await fixed.load();
   await assert.rejects(fixed.restart(), /not built to restart/);
+});
+
+test("a wasm file is fetched and compiled once per URL, and a failed fetch is tried again", async () => {
+  // The smallest valid module: the magic number and version.
+  const bytes = new Uint8Array([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0]);
+  const fetched = [];
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    fetched.push(url);
+    if (fetched.length === 1) return new Response("", { status: 503 });
+    return new Response(bytes, { headers: { "content-type": "application/wasm" } });
+  };
+  try {
+    const url = "https://cdn.example.test/once.wasm";
+    await assert.rejects(compileWasm(url), /answered 503/);
+    const [first, second] = await Promise.all([compileWasm(url), compileWasm(new URL(url))]);
+    assert.ok(first instanceof WebAssembly.Module);
+    assert.equal(second, first);
+    assert.equal(await compileWasm(url), first);
+    assert.deepEqual(fetched, [url, url]);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+test("a wasm fetch the caller started is the one compiled, and later calls share its module", async () => {
+  const bytes = new Uint8Array([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0]);
+  const realFetch = globalThis.fetch;
+  let fetches = 0;
+  globalThis.fetch = async () => {
+    fetches += 1;
+    throw new Error("fetched again");
+  };
+  try {
+    const url = "https://cdn.example.test/started.wasm";
+    const started = Promise.resolve(new Response(bytes, { headers: { "content-type": "application/wasm" } }));
+    const module = await compileWasm(url, started);
+    assert.ok(module instanceof WebAssembly.Module);
+    assert.equal(await compileWasm(url), module);
+    assert.equal(fetches, 0);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
 });

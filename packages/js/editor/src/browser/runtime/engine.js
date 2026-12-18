@@ -1,6 +1,6 @@
 import { PlaybackClock, WebEffectRegistry } from "alpha2/wasm";
 import { loadEngineWasm } from "./wasm.js";
-import { FrameSupply } from "alpha2/frame-supply";
+import { decoderCursorKey, FrameSupply } from "alpha2/frame-supply";
 import { lossReportFromJson } from "alpha2/gpu-recovery";
 import { createRenderer } from "alpha2/renderer-choice";
 import { secondsToTicks } from "alpha2/project";
@@ -13,6 +13,14 @@ const RESULT_CACHE_FRAMES = 6;
 
 /** The diagnostics panel refreshes at this rate, not at the render rate. */
 const DIAGNOSTICS_INTERVAL_MS = 250;
+
+/**
+ * Playback opens the decoder of a clip this many seconds before the clip starts (see
+ * `SourcePixels.prepare`), about the longest a keyframe interval of a 4K original takes to decode.
+ */
+const PREPARE_AHEAD_SECONDS = 1;
+/** A render at most this long after the last one plays on; a longer step, or one back, is a seek. */
+const PLAYBACK_STEP_SECONDS = 0.25;
 
 const effectKey = (definition) => `${definition.id}@${definition.version}`;
 
@@ -38,6 +46,10 @@ export class Engine {
   #unchanged = 0;
   /** What `supply` uploaded for the export frame not rendered yet. */
   #exportUploads = [];
+  /** Seconds of the last frame rendered, to tell playback from seeks. */
+  #lastRendered = null;
+  /** Cursors playback has asked the sources to prepare, with the seconds asked at. */
+  #prepareAsked = new Map();
 
   /**
    * @param {HTMLCanvasElement | OffscreenCanvas} canvas
@@ -83,7 +95,10 @@ export class Engine {
         "WebCodecs and OffscreenCanvas are required by this demo",
       );
     }
-    await loadEngineWasm(this.runtimeAssets.wasmUrl);
+    // A worker's engine instantiates the module its page compiled (`compileEngineWasm`).
+    await loadEngineWasm(
+      this.runtimeAssets.wasmModule ?? this.runtimeAssets.wasmUrl,
+    );
     const { wasm, choice } = await createRenderer(
       WebEffectRegistry,
       this.canvas,
@@ -298,6 +313,7 @@ export class Engine {
     this.#project = project;
     this.#revision += 1;
     this.#registry.resetPlayer();
+    this.#prepareAsked.clear();
   }
 
   /**
@@ -531,11 +547,46 @@ export class Engine {
     else this.#renders += 1;
     this.lastRenderMs = performance.now() - started;
     this.#sampleDiagnostics();
+    this.#prepareAhead(seconds, context);
     return {
       rendered: true,
       unchanged,
       degradedSources: playback.degradedSources ?? [],
     };
+  }
+
+  /**
+   * While frames play forward, asks the sources to open the decoders of the clips that start
+   * within `PREPARE_AHEAD_SECONDS` (`SourcePixels.prepare`), so a cut shows its first frame on
+   * time instead of waiting for a decoder to open and seek. Seeks prepare nothing.
+   */
+  #prepareAhead(seconds, context) {
+    const last = this.#lastRendered;
+    this.#lastRendered = seconds;
+    if (typeof this.sources.prepare !== "function" || last === null) return;
+    const step = seconds - last;
+    if (!(step > 0 && step <= PLAYBACK_STEP_SECONDS)) return;
+    for (const [cursor, asked] of this.#prepareAsked)
+      if (asked < seconds - PREPARE_AHEAD_SECONDS)
+        this.#prepareAsked.delete(cursor);
+    const now = BigInt(secondsToTicks(seconds));
+    const upcoming = this.#supply.upcomingNeeds(
+      now,
+      now + BigInt(secondsToTicks(PREPARE_AHEAD_SECONDS)),
+      (cursor) => this.#prepareAsked.has(cursor),
+    );
+    for (const { need, consumerId } of upcoming) {
+      this.#prepareAsked.set(
+        decoderCursorKey(need.sourceId, consumerId),
+        seconds,
+      );
+      const layer = context.getLayer(need.sourceId);
+      if (layer?.kind !== "video") continue;
+      this.sources.prepare(layer, Number(need.mediaTimeTicks) / 120000, {
+        consumerId,
+        sourceId: need.sourceId,
+      });
+    }
   }
 
   #sampleDiagnostics() {

@@ -3,7 +3,6 @@ import {
   EncodedPacketSink,
   Input,
   type InputVideoTrack,
-  type Source,
   type VideoSample,
   VideoSampleSink,
 } from "mediabunny";
@@ -53,6 +52,120 @@ export interface MediabunnyVideoDecoderOptions extends BrowserVideoDecoderOption
   readonly hardwareAcceleration?: HardwareAcceleration;
 }
 
+/** What every decoder of one file reads the same way: its primary video track and that track's facts. */
+interface OpenedVideoTrack {
+  readonly track: InputVideoTrack;
+  readonly packets: EncodedPacketSink;
+  readonly chromaSiting: ChromaSiting;
+  readonly orientation: VideoOrientation;
+  readonly slack: bigint;
+}
+
+/**
+ * A file's container opened once for the decoders that read its primary video track: the index
+ * (an MP4's `moov`, megabytes for a long recording), the bytes read so far and the track's facts
+ * are read once, however many cursors read the file, and a cursor opened later starts at once.
+ *
+ * Decoders opened on it ({@link MediabunnyVideoDecoder.open}) do not dispose it. {@link dispose}
+ * releases the container once the decoders still open on it have closed; decoders opened after it
+ * reject.
+ */
+export class MediabunnyVideoInput {
+  readonly #resource: MediabunnyInput;
+  #input: Input | null = null;
+  #opened: Promise<OpenedVideoTrack> | null = null;
+  #decoders = 0;
+  #disposed = false;
+
+  constructor(resource: MediabunnyInput) {
+    this.#resource = resource;
+  }
+
+  get resource(): MediabunnyInput {
+    return this.#resource;
+  }
+
+  get disposed(): boolean {
+    return this.#disposed;
+  }
+
+  /**
+   * The primary video track and its facts, read once. A failed read is not kept: the next call
+   * opens the container again.
+   */
+  track(sourceId: string): Promise<OpenedVideoTrack> {
+    if (this.#disposed)
+      return Promise.reject(new Error("mediabunny input is disposed"));
+    if (this.#opened) return this.#opened;
+    const input = new Input({
+      source: mediaSource(this.#resource),
+      formats: ALL_FORMATS,
+    });
+    this.#input = input;
+    const opened = openVideoTrack(sourceId, this.#resource, input);
+    this.#opened = opened;
+    opened.catch(() => {
+      if (this.#opened !== opened) return;
+      this.#opened = null;
+      this.#input = null;
+      input.dispose();
+    });
+    return opened;
+  }
+
+  /** Counts a decoder reading the track until {@link release}. */
+  retain(): void {
+    this.#decoders += 1;
+  }
+
+  release(): void {
+    this.#decoders -= 1;
+    if (this.#disposed && this.#decoders === 0) this.#close();
+  }
+
+  /** Releases the container now, or once the decoders open on it have closed. */
+  dispose(): void {
+    if (this.#disposed) return;
+    this.#disposed = true;
+    if (this.#decoders === 0) this.#close();
+  }
+
+  #close(): void {
+    this.#opened = null;
+    this.#input?.dispose();
+    this.#input = null;
+  }
+}
+
+async function openVideoTrack(
+  sourceId: string,
+  resource: MediabunnyInput,
+  input: Input,
+): Promise<OpenedVideoTrack> {
+  const track = await input.getPrimaryVideoTrack();
+  if (track === null) throw new Error("mediabunny input has no video track");
+  if (!(await track.canDecode())) {
+    const facts = await videoTrackFacts(track);
+    throw new DecodeUnavailableError(
+      decodeRefusalMessage(sourceId, facts),
+      facts,
+    );
+  }
+  // mediabunny reports no mirroring and reads mirrored matrices differently from `FFmpeg`.
+  const orientation = (await readVideoOrientation(resource, track.id)) ?? {
+    rotationDegrees: track.rotation,
+    mirror: false,
+  };
+  const packets = new EncodedPacketSink(track);
+  return {
+    track,
+    packets,
+    chromaSiting: await streamChromaSiting(track, packets),
+    orientation,
+    slack: await trackPresentationSlack(track, packets),
+  };
+}
+
 /**
  * Optional mediabunny demux/decode adapter for alpha2's decoder contract. Forward requests share
  * one sequential decode; a backward run (reversed clip, ping-pong loop) decodes windows of frames
@@ -60,7 +173,9 @@ export interface MediabunnyVideoDecoderOptions extends BrowserVideoDecoderOption
  */
 export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
   readonly #sourceId: string;
-  readonly #input: Input;
+  readonly #input: MediabunnyVideoInput;
+  /** Whether the input is this decoder's own, disposed when it closes. */
+  readonly #ownsInput: boolean;
   readonly #track: InputVideoTrack;
   #sink: VideoSampleSink;
   readonly #openedAcceleration: HardwareAcceleration;
@@ -87,13 +202,10 @@ export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
 
   private constructor(
     sourceId: string,
-    input: Input,
-    track: InputVideoTrack,
+    input: MediabunnyVideoInput,
+    ownsInput: boolean,
+    opened: OpenedVideoTrack,
     hardwareAcceleration: HardwareAcceleration,
-    packets: EncodedPacketSink,
-    chromaSiting: ChromaSiting,
-    orientation: VideoOrientation,
-    slack: bigint,
     limits: Required<
       Pick<
         MediabunnyVideoDecoderOptions,
@@ -104,8 +216,11 @@ export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
       >
     >,
   ) {
+    const { track, packets, chromaSiting, orientation, slack } = opened;
     this.#sourceId = sourceId;
     this.#input = input;
+    this.#ownsInput = ownsInput;
+    input.retain();
     this.#track = track;
     this.#openedAcceleration = hardwareAcceleration;
     this.#hardwareAcceleration = hardwareAcceleration;
@@ -126,11 +241,13 @@ export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
   /**
    * Opens `resource`'s primary video track. Rejects when it has none or this browser cannot decode
    * it; with `"prefer-software"` and no software decoder, with `code:
-   * "software_decode_unavailable"`.
+   * "software_decode_unavailable"`. On a {@link MediabunnyVideoInput} the decoder shares that
+   * input's container and track facts with the other decoders opened on it, and leaves the input
+   * open when it closes.
    */
   static async open(
     sourceId: string,
-    resource: MediabunnyInput,
+    resource: MediabunnyInput | MediabunnyVideoInput,
     options: MediabunnyVideoDecoderOptions = {},
   ): Promise<MediabunnyVideoDecoder> {
     const limits = {
@@ -150,19 +267,11 @@ export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
         `maxCachedFrames must be at least ${MIN_CACHED_FRAMES}`,
       );
     validateStallTimeout(limits.stallTimeoutMs);
-    const source: Source = mediaSource(resource);
-    const input = new Input({ source, formats: ALL_FORMATS });
+    const shared = resource instanceof MediabunnyVideoInput;
+    const input = shared ? resource : new MediabunnyVideoInput(resource);
     try {
-      const track = await input.getPrimaryVideoTrack();
-      if (track === null)
-        throw new Error("mediabunny input has no video track");
-      if (!(await track.canDecode())) {
-        const facts = await videoTrackFacts(track);
-        throw new DecodeUnavailableError(
-          decodeRefusalMessage(sourceId, facts),
-          facts,
-        );
-      }
+      const opened = await input.track(sourceId);
+      const { track } = opened;
       // `canDecode` does not ask for a software decoder, so a hardware-only codec would open and
       // then fail on its first read.
       if (
@@ -185,25 +294,17 @@ export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
             { code: "software_decode_unavailable" },
           );
       }
-      // mediabunny reports no mirroring and reads mirrored matrices differently from `FFmpeg`.
-      const orientation = (await readVideoOrientation(resource, track.id)) ?? {
-        rotationDegrees: track.rotation,
-        mirror: false,
-      };
-      const packets = new EncodedPacketSink(track);
+      if (input.disposed) throw new Error("mediabunny input is disposed");
       return new MediabunnyVideoDecoder(
         sourceId,
         input,
-        track,
+        !shared,
+        opened,
         options.hardwareAcceleration ?? "no-preference",
-        packets,
-        await streamChromaSiting(track, packets),
-        orientation,
-        await trackPresentationSlack(track, packets),
         limits,
       );
     } catch (error) {
-      input.dispose();
+      if (!shared) input.dispose();
       throw error;
     }
   }
@@ -499,7 +600,8 @@ export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
     this.#iterator = undefined;
     this.#cache.clear();
     this.#reverse.clear();
-    this.#input.dispose();
+    this.#input.release();
+    if (this.#ownsInput) this.#input.dispose();
   }
 
   /** Drops the previous window and the forward cursor, then decodes and copies a new window. */

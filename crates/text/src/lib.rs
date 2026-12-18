@@ -47,7 +47,7 @@ pub use fonts::{check_font, face_count, fold_family, font_family, font_family_na
 pub use gradient::{TextGradient, TextGradientKind, TextGradientStop, TextSpread};
 pub use outline::SYNTHETIC_BOLD_OFFSET;
 pub use types::{
-    BoxExtent, BoxFollow, ClampedLines, FontStyle, LineMetrics, MAX_ELLIPSIS_BYTES,
+    BoxExtent, BoxFollow, ClampedLines, FontStyle, LineMetrics, MAX_ELLIPSIS_BYTES, MAX_EMBOLDEN,
     MAX_HIGHLIGHT_STEPS, MAX_TEXT_BOX, MAX_TEXT_CASTER, MAX_TEXT_SPANS, ShapedText, TextBackground,
     TextBoxBorder, TextBoxDash, TextClamp, TextFill, TextFont, TextHighlightRequest, TextMeasure,
     TextRasterError, TextRasterRequest, TextRasterResult, TextSpan, TextStroke, half_leading,

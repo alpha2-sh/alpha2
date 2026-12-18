@@ -333,6 +333,7 @@ fn feed_request(feed: &mut impl FnMut(&[u8]), request: &TextRasterRequest) {
         letter_spacing,
         font_weight,
         synthesize_bold,
+        embolden,
         clamp,
         spans,
         advance_headroom,
@@ -379,6 +380,7 @@ fn feed_request(feed: &mut impl FnMut(&[u8]), request: &TextRasterRequest) {
     if *synthesize_bold {
         feed(&[0xe5]);
     }
+    feed_embolden(feed, *embolden);
     if let Some(clamp) = clamp {
         feed(&[0xfc]);
         feed(&clamp.max_lines.unwrap_or(0).to_le_bytes());
@@ -432,6 +434,14 @@ pub const fn cluster_grouping(
         alpha2_model::AnimatorGrouping::Word => alpha2_text::ClusterGrouping::Word,
         alpha2_model::AnimatorGrouping::Line => alpha2_text::ClusterGrouping::Line,
         alpha2_model::AnimatorGrouping::All => alpha2_text::ClusterGrouping::All,
+    }
+}
+
+/// Feeds an outline offset only when there is one, so keys of texts without one stay as they were.
+fn feed_embolden(feed: &mut impl FnMut(&[u8]), embolden: f32) {
+    if embolden != 0.0 {
+        feed(&[0xe6]);
+        feed(&embolden.to_bits().to_le_bytes());
     }
 }
 
@@ -669,6 +679,7 @@ pub fn text_key(text: &TextAt<'_>, style: &TextStyle, size: PictureSize) -> u64 
         letter_spacing,
         font_weight,
         font_synthesis_weight,
+        embolden,
         font_style,
         underline,
         line_through,
@@ -736,6 +747,7 @@ pub fn text_key(text: &TextAt<'_>, style: &TextStyle, size: PictureSize) -> u64 
     if !font_synthesis_weight.is_none() {
         feed(&[0xe5]);
     }
+    feed_embolden(&mut feed, *embolden);
     if *underline || *line_through {
         feed(&[0xf4, u8::from(*underline), u8::from(*line_through)]);
     }
@@ -978,6 +990,7 @@ pub fn text_request_at(
         letter_spacing: style.letter_spacing * font_size,
         font_weight: style.font_weight,
         synthesize_bold: !style.font_synthesis_weight.is_none(),
+        embolden: style.embolden,
         clamp: style
             .line_clamp
             .as_ref()

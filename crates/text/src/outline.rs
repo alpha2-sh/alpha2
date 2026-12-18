@@ -15,6 +15,8 @@ pub(crate) struct DrawingKey {
     pub(crate) glyph: u16,
     pub(crate) shear: bool,
     pub(crate) bold: bool,
+    /// The look's [`crate::TextRasterRequest::embolden`], as bits.
+    pub(crate) embolden: u32,
     pub(crate) size: u32,
     pub(crate) foreground: [u8; 4],
 }
@@ -25,6 +27,7 @@ pub(crate) fn drawing_key(shaping: &runs::Shaping, glyph: &PositionedGlyph) -> D
         glyph: glyph.glyph_index,
         shear: glyph.shear,
         bold: glyph.bold,
+        embolden: shaping.looks[usize::from(glyph.look)].embolden.to_bits(),
         size: glyph.size.to_bits(),
         foreground: shaping.looks[usize::from(glyph.look)].fill.foreground(),
     }
@@ -63,8 +66,10 @@ impl Drawing {
             }
         }
         let mut outline = Outline::of(face, key.glyph);
-        if key.bold {
-            outline = outline.emboldened(f32::from(face.units_per_em()) * SYNTHETIC_BOLD_OFFSET);
+        let offset =
+            if key.bold { SYNTHETIC_BOLD_OFFSET } else { 0.0 } + f32::from_bits(key.embolden);
+        if offset > 0.0 {
+            outline = outline.emboldened(f32::from(face.units_per_em()) * offset);
         }
         Self::Outline(if key.shear {
             outline.sheared(OBLIQUE_SHEAR)

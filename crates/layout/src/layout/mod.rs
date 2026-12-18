@@ -119,6 +119,7 @@ fn run_base(text: &EvaluatedText) -> alpha2_model::TextStyle {
         letter_spacing: text.letter_spacing,
         font_weight: text.font_weight,
         font_synthesis_weight: text.font_synthesis_weight,
+        embolden: text.embolden,
         strokes: text.strokes.clone(),
         shadows: text.shadows.clone(),
         ..alpha2_model::TextStyle::default()
@@ -161,6 +162,7 @@ pub(crate) fn text_request(
         letter_spacing: text.letter_spacing * font_size,
         font_weight: text.font_weight,
         synthesize_bold: !text.font_synthesis_weight.is_none(),
+        embolden: text.embolden,
         clamp,
         spans,
         advance_headroom: text.advance_headroom,

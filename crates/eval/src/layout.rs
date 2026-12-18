@@ -342,6 +342,8 @@ pub struct EvaluatedText {
     pub font_weight: u16,
     /// Whether a bold its faces lack is drawn.
     pub font_synthesis_weight: alpha2_model::FontSynthesis,
+    /// How far each glyph's outline moves outward on each side, a fraction of the font size.
+    pub embolden: f32,
     /// How lines align in the content width.
     pub text_align: TextAlign,
     /// Bands around the glyphs, innermost first.
@@ -480,6 +482,7 @@ fn text_style(node: &LayoutNode, time: MediaTime, inherited: &LayoutTextStyle) -
         font_synthesis_weight: node
             .font_synthesis_weight
             .unwrap_or(inherited.font_synthesis_weight),
+        embolden: node.embolden.unwrap_or(inherited.embolden),
         text_align: node.text_align.unwrap_or(inherited.text_align),
         strokes: node.strokes.as_ref().map_or_else(
             || inherited.strokes.clone(),
@@ -574,6 +577,7 @@ fn evaluate_node<'a>(
             letter_spacing: style.letter_spacing,
             font_weight: style.font_weight,
             font_synthesis_weight: style.font_synthesis_weight,
+            embolden: style.embolden,
             text_align: style.text_align,
             strokes: style.strokes.clone(),
             shadows: style.shadows.clone(),
@@ -1014,6 +1018,11 @@ fn hash_node_in(
             hash.u32(u32::from(text.font_weight));
             if !text.font_synthesis_weight.is_none() {
                 hash.u32(0x5b01);
+            }
+            // Nothing without an outline offset, so a layout without one keeps its key.
+            if text.embolden != 0.0 {
+                hash.u32(0x5b02);
+                hash.f32(text.embolden);
             }
             hash.u32(text.text_align as u32);
             hash.u64(text.strokes.len() as u64);

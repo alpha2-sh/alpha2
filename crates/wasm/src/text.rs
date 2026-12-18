@@ -49,6 +49,8 @@ pub(crate) struct TextRequestWire {
     font_weight: u16,
     #[serde(default)]
     synthesize_bold: bool,
+    #[serde(default)]
+    embolden: f32,
     #[serde(default = "full")]
     advance_headroom: f32,
     #[serde(default)]
@@ -602,6 +604,7 @@ impl TextRequestWire {
             letter_spacing: self.letter_spacing,
             font_weight: self.font_weight,
             synthesize_bold: self.synthesize_bold,
+            embolden: self.embolden,
             clamp: self.clamp.map(|clamp| alpha2_text::TextClamp {
                 max_lines: clamp.max_lines,
                 max_height: clamp.max_height,

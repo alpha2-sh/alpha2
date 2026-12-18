@@ -403,6 +403,120 @@ report({ ok: supply <= 1 && browser >= 8, supply, browser });
 `;
 }
 
+// A decoder's frame (the platform's hardware decoder where it has one) presented through the
+// browser's conversion must match the engine's conversion of the same planes. Chrome on macOS
+// copies a hardware-decoded BT.709 frame through a transfer conversion that lifts grey 128 to 139.
+export function presentedDecoderFrameColor() {
+  return `
+if (typeof VideoEncoder === "undefined" || typeof VideoDecoder === "undefined")
+  skip("webcodecs-video", "this browser has no WebCodecs video codecs");
+const { default: init, WebEffectRegistry } = await import("/packages/js/alpha2/wasm/alpha2_wasm.js");
+await init();
+// Three flat grey bands (64, 128 and 192 in limited range) with neutral chroma, so chroma siting
+// and filtering cannot move the band centres.
+const width = 192, height = 64, band = 64;
+const luma = [71, 126, 181];
+const source = new Uint8Array(width * height * 3 / 2).fill(128);
+for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) source[y * width + x] = luma[Math.floor(x / band)];
+/** @type {VideoColorSpaceInit} */
+const colorSpace = { primaries: "bt709", transfer: "bt709", matrix: "bt709", fullRange: false };
+const codec = "avc1.42001f";
+/** @type {VideoEncoderConfig} */
+const encodeConfig = { codec, width, height, bitrate: 8_000_000, avc: { format: "annexb" } };
+if (!(await VideoEncoder.isConfigSupported(encodeConfig)).supported)
+  skip("webcodecs-video", "this browser encodes no H.264");
+/** @type {EncodedVideoChunk | undefined} */
+let chunk;
+const encoder = new VideoEncoder({ output: (encoded) => { chunk ??= encoded; }, error: () => {} });
+encoder.configure(encodeConfig);
+const input = new VideoFrame(source, { format: "I420", codedWidth: width, codedHeight: height, timestamp: 0, colorSpace });
+encoder.encode(input, { keyFrame: true });
+input.close();
+await encoder.flush();
+encoder.close();
+if (chunk === undefined) throw new Error("the encoder gave no chunk");
+const encoded = chunk;
+/** @param {HardwareAcceleration} hardwareAcceleration */
+const decode = async (hardwareAcceleration) => {
+  const config = { codec, hardwareAcceleration };
+  if (!(await VideoDecoder.isConfigSupported(config)).supported) return null;
+  /** @type {VideoFrame | null} */
+  let frame = null;
+  const decoder = new VideoDecoder({ output: (output) => { frame?.close(); frame = output; }, error: () => {} });
+  decoder.configure(config);
+  decoder.decode(encoded);
+  await decoder.flush().catch(() => {});
+  if (decoder.state !== "closed") decoder.close();
+  return frame;
+};
+const project = JSON.stringify({
+  schema_version: 1, id: "decoded", name: "Decoded",
+  settings: { width, height, frame_rate: { num: 30, den: 1 }, sample_rate: 48000 },
+  sources: [{ id: "s", locator: "fixture://s", kind: "video" }],
+  timeline: { tracks: [{ id: "v", name: "V", kind: "video", clips: [{
+    id: "c", source_id: "s", timeline_range: { start: 0, end: 120000 }, source_range: { start: 0, end: 120000 },
+  }] }] },
+});
+/** Exported luma at the centre of each band. */
+const exported = async (upload) => {
+  const engine = await gpuEngine(WebEffectRegistry);
+  webgpuAdapter(engine);
+  engine.loadProject(project);
+  const rendered = await duringVideoImport(async () => {
+    upload(engine);
+    const ticket = engine.beginExportAt(0n, "h264");
+    return ticket.kind === "rendered" ? await ticket.readback : ticket;
+  });
+  if (rendered.kind !== "rendered") throw new Error("the frame did not render: " + rendered.kind);
+  const { offset, stride } = rendered.layout[0];
+  const out = luma.map((_, index) => rendered.pixels[offset + (height / 2) * stride + index * band + band / 2]);
+  engine.free();
+  return out;
+};
+/** @param {HardwareAcceleration} hardwareAcceleration */
+const compare = async (hardwareAcceleration) => {
+  const frame = await decode(hardwareAcceleration);
+  if (frame === null) return null;
+  const format = frame.format;
+  if (format !== "I420" && format !== "NV12") {
+    frame.close();
+    return { format };
+  }
+  const planes = new Uint8Array(frame.allocationSize());
+  const layout = await frame.copyTo(planes);
+  // The upload closes the frame.
+  const { codedWidth, codedHeight } = frame;
+  const cw = codedWidth / 2;
+  const uv = format === "NV12" ? [layout[1].offset, layout[1].stride, layout[1].offset + 1, layout[1].stride] : [layout[1].offset, layout[1].stride, layout[2].offset, layout[2].stride];
+  const declared = JSON.stringify({
+    primaries: "bt709", transfer: "bt709", matrix: "bt709",
+    range: frame.colorSpace.fullRange ? "full" : "limited", dynamic_range: "sdr",
+  });
+  const presented = await exported((engine) =>
+    engine.uploadPresentedVideoFrame("s", 0n, frame, width, height, 0, false));
+  // NV12 goes to the engine as I420: split the interleaved chroma.
+  const size = codedWidth * codedHeight, chromaHeight = codedHeight / 2, step = format === "NV12" ? 2 : 1;
+  const i420 = new Uint8Array(size * 3 / 2);
+  for (let y = 0; y < codedHeight; y++)
+    i420.set(planes.subarray(layout[0].offset + y * layout[0].stride, layout[0].offset + y * layout[0].stride + codedWidth), y * codedWidth);
+  for (let y = 0; y < chromaHeight; y++) for (let x = 0; x < cw; x++) {
+    i420[size + y * cw + x] = planes[uv[0] + y * uv[1] + x * step];
+    i420[size + cw * chromaHeight + y * cw + x] = planes[uv[2] + y * uv[3] + x * step];
+  }
+  const reference = await exported((engine) => engine.uploadYuvFrame("s", 0n, "I420", codedWidth, codedHeight, i420,
+    Uint32Array.from([0, codedWidth, size, cw, size + cw * chromaHeight, cw]), Uint32Array.from([0, 0, width, height]),
+    width, height, declared, "left", width, height, 0, false));
+  return { format, presented, reference, worst: Math.max(...presented.map((value, index) => Math.abs(value - reference[index]))) };
+};
+const hardware = await compare("prefer-hardware");
+const software = await compare("prefer-software");
+const checked = [hardware, software].filter((result) => result?.worst !== undefined);
+if (checked.length === 0)
+  skip("yuv-video-frames", "no decoder here gives this fixture as 8-bit 4:2:0 planes", { hardware, software });
+report({ ok: checked.every((result) => result.worst <= 2), hardware, software });
+`;
+}
+
 // copyExternalImageToTexture into an srgb-tagged rgba8unorm texture must not change the transfer.
 export function browserVideoConversion() {
   return `

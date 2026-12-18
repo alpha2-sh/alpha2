@@ -31,6 +31,7 @@ blend mode, clip path, or hidden overflow).
 | `clip_path` | [`LayoutClipPath`](#layoutclippath)` \| null` | optional |  | The outline outside which the box and everything in it are not drawn, as CSS `clip-path: <shape> padding-box`; it moves with the box's translate, scale and rotation. |
 | `column_gap` | [`Keyframed`](animation.md#keyframed)`<`[`LayoutSize`](#layoutsize)`> \| null` | optional |  | Space between columns, in place of `gap`. At least 0. |
 | `display` | [`Display`](#display)` \| null` | optional |  | How the box lays its children out. Default `flex`. Like every container field, not on a box with text or shape content. |
+| `embolden` | `number \| null` | optional |  | How far each glyph's outline moves outward on each side, as a fraction of the font size, in `EMBOLDEN_RANGE`, as a text style's `embolden`. Not animated. Inherited; the root's is 0. |
 | `fill` | [`Styled`](animation.md#styled)`<`[`Paint`](generators.md#paint)`> \| null` | optional |  | What paints the text's glyphs, as a text style's `fill`, bare or keyframed. Inherited; the root's is white. |
 | `flex_basis` | [`Keyframed`](animation.md#keyframed)`<`[`LayoutLength`](#layoutlength)`> \| null` | optional |  | The main size before growing and shrinking. `None` is auto. |
 | `flex_direction` | [`FlexDirection`](#flexdirection)` \| null` | optional |  | The main axis of a flex container's children. Default `row`. |

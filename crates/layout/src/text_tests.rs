@@ -590,6 +590,25 @@ fn font_synthesis_reaches_the_request_and_its_spans_and_keys_the_text() {
     );
 }
 
+#[test]
+fn embolden_reaches_the_request_and_keys_the_text() {
+    let size = PictureSize::new(1920, 1080).expect("size");
+    let plain = TextStyle::default();
+    let emboldened = TextStyle {
+        embolden: 0.01,
+        ..plain.clone()
+    };
+    let hello = TextAt::from("Hello");
+    assert_eq!(
+        [&plain, &emboldened].map(|style| text_request(&hello, style, size, 1).embolden),
+        [0.0, 0.01]
+    );
+    assert_ne!(
+        text_key(&hello, &plain, size),
+        text_key(&hello, &emboldened, size)
+    );
+}
+
 fn growing() -> alpha2_model::TextContent {
     runs(serde_json::json!([
         { "text": "small " },

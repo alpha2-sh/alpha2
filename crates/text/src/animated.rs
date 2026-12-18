@@ -2078,7 +2078,8 @@ fn sized_strokes(strokes: &[TextStroke], mix: StrokeWidthMix) -> Vec<TextStroke>
         .collect()
 }
 
-/// FNV-1a over the request fields that affect cluster drawing besides glyphs and maps.
+/// FNV-1a over the request fields that affect cluster drawing besides glyphs and maps. Per-glyph
+/// drawing inputs, such as embolden, go in [`cluster_key`] from each glyph's [`DrawingKey`].
 fn look_key(request: &TextRasterRequest, strokes: &[TextStroke]) -> u64 {
     let mut hash = Fnv::default();
     hash.feed(&request.font_weight.to_le_bytes());
@@ -2101,6 +2102,7 @@ fn cluster_key(look: u64, faces: &Faces<'_>, glyphs: &[Placed], affine: Affine) 
         if glyph.key.bold {
             hash.feed(&[0xb0]);
         }
+        hash.feed(&glyph.key.embolden.to_le_bytes());
         hash.feed(&glyph.key.size.to_le_bytes());
         hash.feed(&glyph.key.foreground);
         hash.feed(&glyph.key.glyph.to_le_bytes());

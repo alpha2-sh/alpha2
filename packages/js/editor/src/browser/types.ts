@@ -18,6 +18,7 @@ import type { CapabilityReport, PlaybackPolicy } from "alpha2";
 import type { Capability } from "../ports/index.js";
 import type { Json } from "../core/document.js";
 import type { ExtensionWasmUrls } from "alpha2/extensions";
+import type { VideoQualityRequest } from "alpha2/rate-control";
 import type { ExportJob } from "./jobs.js";
 /** Bundled locations of the runtime's code and data. Each URL defaults to the packaged one. */
 export interface RuntimeAssets {
@@ -49,6 +50,11 @@ export interface RuntimeAssets {
   readonly extractWorkerFactory?: () => Worker;
   /** The engine's wasm binary (`alpha2/wasm`). */
   readonly wasmUrl?: string | URL;
+  /**
+   * The engine's wasm compiled already (`wasmUrl`'s module): the preview hands the page's to its
+   * worker, so the module is compiled once.
+   */
+  readonly wasmModule?: WebAssembly.Module;
   /**
    * `alpha2_extensions_bg.wasm`, the core provider module, loaded when an SVG, animated image,
    * Lottie, OpenEXR, image sequence or LaTeX source opens.
@@ -190,6 +196,13 @@ export interface BrowserMediaAdapter {
     options?: {
       /** Pass `false` to skip computing the fingerprint. Default `true`. */
       readonly fingerprint?: boolean;
+      /**
+       * Pass `false` to record the fingerprint without `content_sha256`: staging then ends once the
+       * file is probed, without reading it whole. Default `true`.
+       */
+      readonly contentHash?: boolean;
+      /** Pass `false` to stage a video without its thumbnail: no picture is decoded. Default `true`. */
+      readonly thumbnail?: boolean;
     },
   ): Promise<StagedAsset>;
   /** Stages numbered PNGs or OpenEXR images as one image sequence. */
@@ -225,6 +238,12 @@ export interface BrowserBridgeOptions {
   readonly resourceLimit?: number;
   /** `false` renders picture only: no AudioContext opens and playback runs on the wall clock. */
   readonly audio?: boolean;
+  /**
+   * `false` derives no waveform peaks (`BridgeRuntime.peaks`) after an import. The derivation reads
+   * each audio file, and each video file with audio, whole; a host that draws its own waveforms
+   * turns it off. Default `true`.
+   */
+  readonly waveforms?: boolean;
   /**
    * Overrides the preview worker's request deadlines (`WorkerPreviewOptions.requestTimeoutMs`).
    * A request past it gives the worker up: the main-thread renderer takes over the surface and
@@ -300,6 +319,32 @@ export interface BrowserExportStem {
    */
   readonly output?: ExportOutputTarget;
 }
+/**
+ * The program sound of an export, mixed by the host instead of from the document's audio
+ * ({@link BrowserExportOptions.hostAudio}). Each attempt opens its own reader.
+ */
+export interface ExportHostAudio {
+  /** Samples per second, equal to the project's `sample_rate`. */
+  readonly sampleRate: number;
+  /**
+   * A reader whose first sample is the mix at `startSample` (project rate, from the timeline's
+   * zero): the export audio window's start.
+   */
+  open(startSample: number): ExportHostAudioReader;
+}
+/** Reads an {@link ExportHostAudio} in order. */
+export interface ExportHostAudioReader {
+  /**
+   * The next `frames` samples as two planes (left, right), each `frames` long; silence past the
+   * mix's end. A rejection fails the export.
+   */
+  read(
+    frames: number,
+    signal?: AbortSignal,
+  ): Promise<readonly [Float32Array, Float32Array]>;
+  /** Called once the export ends, whether it finished or failed. */
+  close(): void;
+}
 /** Options of `BrowserBridge.startExport`. */
 export interface BrowserExportOptions {
   /**
@@ -339,9 +384,11 @@ export interface BrowserExportOptions {
   readonly audioCodec?: "aac" | "opus" | "pcm-f32" | "pcm-s24" | "pcm-s16";
   /**
    * Engine quality level (`very-low`, `low`, `medium`, `high`, `very-high`), default `high`. The
-   * engine resolves it to a bitrate for the codec, size and frame rate, as for a native export.
+   * engine resolves it to a bitrate for the codec, size and frame rate, as for a native export. An
+   * explicit `{ bitrate }` (bits per second, variable unless `mode` says `constant`) encodes at that
+   * rate instead, as a native export's `videoBitrate` does.
    */
-  readonly videoQuality?: string;
+  readonly videoQuality?: VideoQualityRequest;
   /** An engine quality level for the audio, default `high`. */
   readonly audioQuality?: string;
   /**
@@ -349,6 +396,14 @@ export interface BrowserExportOptions {
    * refused before it renders if this browser encodes none of the container's audio codecs.
    */
   readonly includeAudio?: boolean;
+  /**
+   * The program sound mixed by the host, written instead of the document's mix: the encoder takes
+   * it block by block as the video advances, so the host need not finish mixing before the first
+   * frame renders. The document's audio sources are then not read. Needs `video` and no `stems`;
+   * a `sampleRate` other than the project's is refused before the export renders, as
+   * `INVALID_INPUT`. Ignored when `includeAudio` is `false`.
+   */
+  readonly hostAudio?: ExportHostAudio;
   /**
    * Exact export frame rate as `num / den` (`{ num: 30000, den: 1001 }` for 29.97), instead of the
    * project's. `num` and `den` must be positive 32-bit integers giving a frame at least one tick
@@ -632,12 +687,23 @@ export interface BrowserBridge {
    * Stage `files` and add them to the document in one undoable transaction (all-or-none).
    * - `relinkId`: replaces that single asset's media while keeping its ID and clips.
    * - {@link MediaReference} URLs must support range requests (`unreadable_media` otherwise).
+   * - `contentHash: false`: the fingerprints record no `content_sha256`, so an import ends once
+   *   each file is probed instead of after reading it whole (a long original read over the
+   *   network). A relink to such an asset compares the probed evidence only, and it gets no proxy
+   *   (`generateProxy` refuses it with `missing_asset`, as an original without a hash).
+   * - `thumbnail: false`: a video gets no thumbnail (`thumbnail: null`) and no picture of it is
+   *   decoded, for a caller that shows thumbnails of its own or none.
    * - Rejects on staging failure, `signal` abort, `stale_import`, `missing_asset`, or
    *   `relink_conflict`.
    */
   importFiles(
     files: readonly (File | MediaReference)[],
-    options?: { signal?: AbortSignal; relinkId?: string },
+    options?: {
+      signal?: AbortSignal;
+      relinkId?: string;
+      contentHash?: boolean;
+      thumbnail?: boolean;
+    },
   ): Promise<{ assetIds: string[] }>;
   /** `importFiles([file], { relinkId: id })`. */
   relink(
@@ -961,6 +1027,18 @@ export interface WorkerPreview {
     /** `[width, height]` frames render at, which the worker's canvas now is; `null` when empty. */
     renderSize: readonly [number, number] | null;
   }>;
+  /**
+   * Opens the containers of network files a document may read next, from the blocks of them this
+   * realm already holds (`rangeBlocksOf`): the source that then reads one decodes its first frame
+   * without fetching the container again. `name` names the file in errors.
+   */
+  warmFiles(
+    files: readonly {
+      readonly name: string;
+      readonly file: RangeFile;
+      readonly blocks: ReadonlyArray<readonly [number, Uint8Array]>;
+    }[],
+  ): Promise<void>;
   /**
    * Renders the frame at `tick`. `rendered` is `false` for an empty project or a render cancelled
    * meanwhile. `unchanged` means the frame equals the one already shown, so nothing was drawn and

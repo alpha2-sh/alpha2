@@ -125,6 +125,28 @@ test(
   },
 );
 
+test(
+  "a bridge without waveforms derives no peaks of what it imports",
+  { skip },
+  async () => {
+    const editor = createEditor();
+    const bridge = createBrowserBridge({
+      editor,
+      audio: false,
+      waveforms: false,
+      assetDecisions: await engineWasm(),
+      mediaAdapter: audioAdapter,
+    });
+    const { assetIds } = await bridge.importFiles([toneWav(2)]);
+    // As long as the bridge that derives them is given.
+    for (let i = 0; i < 100 && !bridge.getAsset(assetIds[0])?.peaks; i++)
+      await settle(10);
+    assert.equal(bridge.getAsset(assetIds[0])?.peaks ?? null, null);
+    await bridge.dispose();
+    editor.dispose();
+  },
+);
+
 function hugeFile(name, head, size) {
   const file = {
     name,
@@ -287,6 +309,55 @@ test(
     assert.equal(bare.runtime.kind, "audio");
     bare.dispose();
     assert.equal(workers.posts, 1);
+  },
+);
+
+test(
+  "an import without a content hash reads no file whole and records the probed evidence",
+  { skip },
+  async () => {
+    const workers = countedHashWorkers();
+    const adapter = createMediaAdapter({ hashWorkerFactory: workers.factory });
+    const file = toneWav(0.5);
+    const staged = await adapter.stage(file, new AbortController().signal, {
+      contentHash: false,
+    });
+    assert.equal(workers.posts, 0);
+    assert.deepEqual(
+      {
+        hash: "content_sha256" in staged.fingerprint,
+        bytes: staged.fingerprint.byte_length,
+        channels: staged.fingerprint.streams?.audio?.channels,
+      },
+      { hash: false, bytes: file.size, channels: 2 },
+    );
+    staged.dispose();
+
+    const editor = createEditor();
+    const asked = [];
+    const bridge = createBrowserBridge({
+      editor,
+      audio: false,
+      mediaAdapter: {
+        async stage(item, signal, options) {
+          asked.push(options ?? {});
+          return adapter.stage(item, signal, options);
+        },
+      },
+    });
+    const [id] = (await bridge.importFiles([file], { contentHash: false }))
+      .assetIds;
+    const [again] = (await bridge.importFiles([toneWav(0.5, 48000, "b.wav")]))
+      .assetIds;
+    await bridge.importFiles([toneWav(0.5, 48000, "c.wav")], { thumbnail: false });
+    assert.deepEqual(asked, [{ contentHash: false }, {}, { thumbnail: false }]);
+    assert.equal(editor.document.assets[id].fingerprint.content_sha256, undefined);
+    assert.match(
+      editor.document.assets[again].fingerprint.content_sha256,
+      /^[0-9a-f]{64}$/,
+    );
+    await bridge.dispose();
+    editor.dispose();
   },
 );
 

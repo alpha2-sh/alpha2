@@ -463,16 +463,18 @@ export class AssetLibrary {
    * browser cannot read it (with the decoder's or demuxer's reason as message and `cause`), or with
    * `signal`'s reason once it aborts a decode.
    */
+  /** `thumbnail: false` imports a video without its thumbnail (`thumbnail: null`): no picture is decoded for it. */
   async importFile(
     file: MediaFile,
-    { signal }: { signal?: AbortSignal } = {},
+    { signal, thumbnail = true }: { signal?: AbortSignal; thumbnail?: boolean } = {},
   ): Promise<ImageAsset | VideoAsset | AudioAsset> {
-    return (await this.#import(file, signal)).asset;
+    return (await this.#import(file, signal, thumbnail)).asset;
   }
 
   async #import(
     file: MediaFile,
     signal?: AbortSignal,
+    thumbnail = true,
   ): Promise<{
     asset: ImageAsset | VideoAsset | AudioAsset;
     relinked: boolean;
@@ -495,7 +497,7 @@ export class AssetLibrary {
         as === "image"
           ? await this.#importImage(file, reference)
           : as === "video"
-            ? await this.#importVideo(file, reference, probe, signal)
+            ? await this.#importVideo(file, reference, probe, signal, thumbnail)
             : await this.#importAudio(file, reference);
       return { asset, relinked: !!reference };
     } catch (error) {
@@ -596,15 +598,22 @@ export class AssetLibrary {
   }
 
   /**
-   * `probe` is null when the container was unreadable; a file with no picture is refused. A file
-   * the media element cannot open still imports, with `video: null`, when the decoder can decode
-   * its picture.
+   * `probe` is null when the container was unreadable; a file with no picture is refused. A video
+   * the decoder decodes imports without loading a media element: its length is the container's,
+   * its thumbnail a decoded picture, and `video` an element left unloaded (`preload: "none"`) that
+   * an element-seek fallback clones and loads only once the decoder fails. An element loaded here
+   * would hold its open-ended request to the file's URL, and keep buffering it, for the asset's
+   * life: the next load of the same URL (another import, an export's import) then waits on it,
+   * until the element's load timeout. A video the decoder takes but fails to decode, and any video
+   * it does not take, is read by the element, which must load. Without `thumbnail` no picture is
+   * decoded at all (`thumbnail: null`).
    */
   async #importVideo(
     file: MediaFile,
     reference: MissingAsset | undefined = undefined,
     probe: VideoProbe | null = null,
     signal?: AbortSignal,
+    thumbnail = true,
   ): Promise<VideoAsset> {
     if (probe && !probe.video)
       throw new Error("the file has neither a picture nor sound");
@@ -615,30 +624,26 @@ export class AssetLibrary {
     const rangeFile = asRangeFile(file);
     const url = rangeFile ? rangeFile.url : URL.createObjectURL(file as Blob);
     if (!rangeFile) this.#urls.push(url);
+    const decodable = probe?.video?.decodable === true;
     const video = document.createElement("video");
     if (rangeFile) video.crossOrigin = "anonymous";
     Object.assign(video, {
-      src: url,
       muted: true,
       playsInline: true,
-      preload: "auto",
+      preload: decodable ? "none" : "auto",
       loop: false,
     });
-    let failed: unknown = null;
-    try {
-      await loadedOrFailed(video, { signal });
-    } catch (error) {
-      unloadVideo(video);
-      if (signal?.aborted) throw signal.reason;
-      failed = error;
+    video.src = url;
+    if (!decodable) {
+      try {
+        await loadedOrFailed(video, { signal });
+      } catch (error) {
+        unloadVideo(video);
+        if (signal?.aborted) throw signal.reason;
+        // eslint-disable-next-line @typescript-eslint/only-throw-error -- DOM MediaError is not an Error
+        throw error;
+      }
     }
-    // The element is a fallback reader, not the gate: Chrome's media pipeline refuses some files
-    // WebCodecs decodes (a stream copy cut inside an open GOP), and some never finish loading.
-    if (failed && !probe?.video?.decodable) {
-      // eslint-disable-next-line @typescript-eslint/only-throw-error -- DOM MediaError is not an Error
-      throw failed;
-    }
-    const element = failed ? null : video;
     if (!probe && !video.videoWidth)
       throw new Error("the browser found no picture in it");
     const read = probe?.video ?? {
@@ -649,8 +654,8 @@ export class AssetLibrary {
     };
     // A chunked WebM (MediaRecorder timeslice) has no Duration and the element reports +Infinity.
     const duration =
-      element && Number.isFinite(element.duration)
-        ? element.duration
+      !decodable && Number.isFinite(video.duration)
+        ? video.duration
         : ((await containerDuration(file)) ?? 0);
     const asset: VideoAsset = {
       id: reference?.id ?? uid("src"),
@@ -659,7 +664,7 @@ export class AssetLibrary {
       locator: reference?.locator ?? localLocator(file, file.name),
       file,
       url,
-      video: element,
+      video,
       width: read.width,
       height: read.height,
       frameRate: read.frameRate,
@@ -679,16 +684,30 @@ export class AssetLibrary {
       thumbnail: null,
       peaks: null,
     };
-    if (element)
-      asset.thumbnail = await videoThumbnail(element, read.width, read.height);
+    if (!thumbnail) {
+      // No picture is decoded: the element (a reader) has loaded, or the decoder reads it.
+    } else if (!decodable)
+      asset.thumbnail = await videoThumbnail(video, read.width, read.height);
     else {
       try {
         asset.thumbnail = await decodedThumbnail(asset, signal);
       } catch (error) {
-        throw new Error(
-          "the media element could not open it, and decoding it with WebCodecs failed too",
-          { cause: error },
+        if (signal?.aborted) throw signal.reason;
+        // A picture the decoder takes but cannot decode: the element is the reader after all.
+        video.preload = "auto";
+        const loaded = await loadedOrFailed(video, { signal }).then(
+          () => true,
+          () => false,
         );
+        signal?.throwIfAborted();
+        if (!loaded) {
+          unloadVideo(video);
+          throw new Error(
+            "the media element could not open it, and decoding it with WebCodecs failed too",
+            { cause: error },
+          );
+        }
+        asset.thumbnail = await videoThumbnail(video, read.width, read.height);
       }
     }
     this.#assets.set(asset.id, asset);
@@ -901,29 +920,36 @@ export async function probeVideo(
   try {
     const track = await input.getPrimaryVideoTrack();
     const audio = await input.getPrimaryAudioTrack();
-    let video: VideoTrackProbe | null = null;
-    if (track) {
-      const stats = await track.computePacketStats(120).catch(() => null);
-      const space = await track.getColorSpace().catch(() => null);
-      const transfer = space?.transfer as string | null | undefined;
-      const shown = await displaySize(track);
-      video = {
-        // Only an HDR declaration is recorded, so the project knows the source needs tone mapping.
-        colorMetadata:
-          transfer === "pq" || transfer === "hlg"
-            ? colorMetadataFromVideoColorSpace(space)
-            : null,
-        width: shown.width,
-        height: shown.height,
-        frameRate: stats?.averagePacketRate ?? 30,
-        decodable: await track.canDecode().catch(() => false),
-        facts: await videoTrackFacts(track),
-      };
-    }
-    const audioDecode = audio ? await audioDecoding(file, wasmUrl) : null;
-    const audioStreams = audio
-      ? await probeAudioStreams(file).catch(() => null)
-      : [];
+    // The picture's facts and the sound's trial decode read different parts of the file: they run side by side.
+    const probing = track
+      ? (async (): Promise<VideoTrackProbe> => {
+          const [stats, space, shown, decodable, facts] = await Promise.all([
+            track.computePacketStats(120).catch(() => null),
+            track.getColorSpace().catch(() => null),
+            displaySize(track),
+            track.canDecode().catch(() => false),
+            videoTrackFacts(track),
+          ]);
+          const transfer = space?.transfer as string | null | undefined;
+          return {
+            // Only an HDR declaration is recorded, so the project knows the source needs tone mapping.
+            colorMetadata:
+              transfer === "pq" || transfer === "hlg"
+                ? colorMetadataFromVideoColorSpace(space)
+                : null,
+            width: shown.width,
+            height: shown.height,
+            frameRate: stats?.averagePacketRate ?? 30,
+            decodable,
+            facts,
+          };
+        })()
+      : Promise.resolve(null);
+    const [video, audioDecode, audioStreams] = await Promise.all([
+      probing,
+      audio ? audioDecoding(file, wasmUrl) : null,
+      audio ? probeAudioStreams(file).catch(() => null) : [],
+    ]);
     return {
       video,
       hasAudio: audio !== null,

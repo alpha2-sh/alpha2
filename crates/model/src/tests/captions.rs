@@ -171,13 +171,15 @@ fn a_caption_look_is_held_to_its_limits() {
         )
     };
     let style = TextStyle::default();
-    let looks: [fn(&mut TextStyle); 6] = [
+    let looks: [fn(&mut TextStyle); 8] = [
         |style| style.strokes = vec![stroke(0.0)],
         |style| style.strokes = vec![stroke(0.05); crate::MAX_TEXT_STROKES + 1],
         |style| style.strokes = vec![stroke(0.3), stroke(0.25)],
         |style| style.shadows = vec![shadow(crate::Vec2::default(), 0.1); 5],
         |style| style.shadows = vec![shadow(crate::Vec2::new(0.0, 1.5), 0.1)],
         |style| style.shadows = vec![shadow(crate::Vec2::default(), -0.1)],
+        |style| style.embolden = -0.01,
+        |style| style.embolden = crate::EMBOLDEN_RANGE.end() + 0.01,
     ];
     for look in looks {
         let mut invalid_style = style.clone();
@@ -192,6 +194,7 @@ fn a_caption_look_is_held_to_its_limits() {
     let mut look = style.clone();
     look.strokes = vec![stroke(0.0625); crate::MAX_TEXT_STROKES];
     look.shadows = vec![shadow(crate::Vec2::new(-1.0, 1.0), 1.0); crate::MAX_TEXT_SHADOWS];
+    look.embolden = *crate::EMBOLDEN_RANGE.end();
     project.timeline.tracks[caption_track]
         .captions
         .as_mut()

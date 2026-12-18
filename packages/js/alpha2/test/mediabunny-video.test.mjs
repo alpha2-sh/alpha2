@@ -13,7 +13,10 @@ import {
   registerDecoder,
 } from "mediabunny";
 
-import { MediabunnyVideoDecoder } from "../dist/mediabunny.js";
+import {
+  MediabunnyVideoDecoder,
+  MediabunnyVideoInput,
+} from "../dist/mediabunny.js";
 import { PRESENTATION_SLACK_TICKS } from "../dist/media.js";
 
 // 25 fps keeps every frame time on a whole millisecond, as Matroska stores it.
@@ -804,6 +807,52 @@ test("frames too large for two in the byte limit still answer between frames wit
   } finally {
     video.close();
   }
+});
+
+test("decoders opened on one input read its container once, and it closes once disposed and they have closed", async () => {
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  let reads = 0;
+  const file = {
+    size: bytes.byteLength,
+    async read(start, end) {
+      reads += 1;
+      return bytes.slice(start, end);
+    },
+  };
+  const input = new MediabunnyVideoInput(file);
+  const first = await open({}, input);
+  const read = reads;
+  assert.ok(read > 0);
+  const second = await open({}, input);
+  assert.equal(reads, read, "the second decoder read nothing more to open");
+  // Each decoder keeps its own place in the file.
+  assert.equal(await presented(first, 40), 40);
+  assert.equal(await presented(second, 5), 5);
+  assert.equal(await presented(first, 41), 41);
+  first.close();
+  input.dispose();
+  assert.equal(await presented(second, 6), 6, "an open decoder still reads");
+  second.close();
+  await assert.rejects(open({}, input), /mediabunny input is disposed/);
+});
+
+test("an input whose container failed to open opens it again for the next decoder", async () => {
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  let failing = true;
+  const file = {
+    size: bytes.byteLength,
+    async read(start, end) {
+      if (failing) throw new Error("the network went away");
+      return bytes.slice(start, end);
+    },
+  };
+  const input = new MediabunnyVideoInput(file);
+  await assert.rejects(open({}, input), /the network went away/);
+  failing = false;
+  const video = await open({}, input);
+  assert.equal(await presented(video, 3), 3);
+  video.close();
+  input.dispose();
 });
 
 test("a stall timeout longer than a timer can hold is refused before the input is read", async () => {

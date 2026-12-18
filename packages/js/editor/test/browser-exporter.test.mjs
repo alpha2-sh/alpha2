@@ -81,6 +81,7 @@ function scripted({
   onWrite = () => {},
   holdWrites = false,
   diagnostics,
+  audioFrames = 0,
 } = {}) {
   const log = {
     order: [],
@@ -88,6 +89,7 @@ function scripted({
     supplied: [],
     released: 0,
     submitted: 0,
+    audio: [],
   };
   let next = 0;
   const engine = {
@@ -97,8 +99,9 @@ function scripted({
     exportProgress: () =>
       JSON.stringify({
         total: frames,
-        audioWindow: { startSample: "0", frames: 0 },
+        audioWindow: { startSample: "0", frames: audioFrames },
       }),
+    audioMaxBlock: 4_096,
     endExport() {
       log.order.push("endExport");
     },
@@ -136,7 +139,9 @@ function scripted({
       output.frame.close();
       onWrite(log);
     },
-    async writeAudio() {},
+    async writeAudio(block) {
+      log.audio.push(block);
+    },
     async finish() {
       this.bytesWritten = 1_000;
       this.output = { kind: "stream", bytes: 1_000 };
@@ -221,6 +226,100 @@ test(
     assert.equal(log.released, 1);
     assert.equal(memory.idleBytesReleased, 1_000);
     assert.deepEqual(log.order, ["beginExport", "endExport", "sink.finish"]);
+  },
+);
+
+/** Host audio whose left plane counts samples from the window's start and whose right is silent. */
+function countingHostAudio({ sampleRate = 48_000, failAt = Infinity } = {}) {
+  const seen = { opened: [], reads: [], closed: 0 };
+  return {
+    seen,
+    hostAudio: {
+      sampleRate,
+      open(startSample) {
+        seen.opened.push(startSample);
+        let at = 0;
+        return {
+          async read(frames) {
+            seen.reads.push(frames);
+            if (at + frames > failAt) throw new Error("host mix broke");
+            const left = Float32Array.from({ length: frames }, (_, i) => at + i);
+            at += frames;
+            return [left, new Float32Array(frames)];
+          },
+          close() {
+            seen.closed += 1;
+          },
+        };
+      },
+    },
+  };
+}
+
+const withAudioEncoder = async (body) => {
+  globalThis.AudioEncoder = class {
+    static async isConfigSupported(config) {
+      return { supported: config.codec.startsWith("mp4a"), config };
+    }
+  };
+  try {
+    return await body();
+  } finally {
+    delete globalThis.AudioEncoder;
+  }
+};
+
+test(
+  "host audio is encoded in order over the audio window, with no audible source in the document",
+  { skip },
+  async () => {
+    const frames = 10_000;
+    const { log, run } = scripted({ frames: 4, audioFrames: frames });
+    const { seen, hostAudio } = countingHostAudio();
+    const { result } = await withAudioEncoder(() =>
+      quiet(() => run({ options: { includeAudio: true, hostAudio } })),
+    );
+    assert.equal(result.audio, true);
+    assert.deepEqual(seen.opened, [0]);
+    assert.deepEqual(
+      log.audio.map((block) => Number(block.startSample)),
+      [0, 4_096, 8_192],
+    );
+    const left = log.audio.flatMap((block) => [...block.channels[0]]);
+    assert.deepEqual(left, Array.from({ length: frames }, (_, i) => i));
+    assert.equal(seen.closed, 1);
+  },
+);
+
+test(
+  "host audio that fails fails the export, and its reader is closed",
+  { skip },
+  async () => {
+    const { run } = scripted({ frames: 4, audioFrames: 10_000 });
+    const { seen, hostAudio } = countingHostAudio({ failAt: 5_000 });
+    await assert.rejects(
+      withAudioEncoder(() =>
+        quiet(() => run({ options: { includeAudio: true, hostAudio } })),
+      ),
+      /host mix broke/,
+    );
+    assert.equal(seen.closed, 1);
+  },
+);
+
+test(
+  "host audio at another rate than the project's is refused before anything renders",
+  { skip },
+  async () => {
+    const { log, run } = scripted({ frames: 4, audioFrames: 10_000 });
+    const { seen, hostAudio } = countingHostAudio({ sampleRate: 44_100 });
+    await assert.rejects(
+      withAudioEncoder(() =>
+        quiet(() => run({ options: { includeAudio: true, hostAudio } })),
+      ),
+      /44100 Hz does not match the project's 48000 Hz/,
+    );
+    assert.deepEqual([log.submitted, seen.opened], [0, []]);
   },
 );
 

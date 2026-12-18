@@ -252,7 +252,6 @@ struct GpuState {
     presenter: Option<alpha2_render::SurfacePresenter>,
     browser_webgpu: bool,
     adapter_info: BrowserAdapterInfo,
-    video_frame_copy: crate::interop::VideoFrameCopy,
     degraded_sources: std::collections::BTreeSet<String>,
     context_loss: Option<ContextLossListener>,
 }
@@ -712,7 +711,6 @@ impl WebEffectRegistry {
             presenter: None,
             browser_webgpu,
             adapter_info,
-            video_frame_copy: crate::interop::VideoFrameCopy::default(),
         }))))
     }
 
@@ -906,7 +904,6 @@ impl WebEffectRegistry {
             presenter: Some(presenter),
             browser_webgpu,
             adapter_info,
-            video_frame_copy: crate::interop::VideoFrameCopy::default(),
         }))))
     }
 
@@ -1143,9 +1140,8 @@ impl WebEffectRegistry {
     /// rotation, filtering, and alpha premultiplication in a GPU pass. The frame is mirrored
     /// left to right when `mirror` is set, then turned clockwise by `rotation_degrees`.
     ///
-    /// Browser WebGPU copies the frame directly, or through a reused 2D canvas bitmap where the
-    /// browser does not take a `VideoFrame` (Firefox). WebGL2 always uploads the bitmap.
-    /// `videoFrameCopy` says which.
+    /// The frame is drawn on a reused 2D canvas first, so it shows as the page shows video: browser
+    /// WebGPU copies the canvas, WebGL2 a bitmap of it.
     ///
     /// Both paths use the page's own color conversion, so an HDR frame (PQ or HLG, by the
     /// project's declared color for the source, else the frame's `colorSpace`) is refused with
@@ -1202,8 +1198,8 @@ impl WebEffectRegistry {
     }
 
     /// [`Self::upload_presented_video_frame`] for a bitmap from
-    /// `createImageBitmap(frame, { premultiplyAlpha: "none" })`, skipping the canvas draw where
-    /// `videoFrameCopy` is `"bitmap"`. Always closes `bitmap`; HDR sources are refused.
+    /// `createImageBitmap(frame, { premultiplyAlpha: "none" })`, which skips the canvas draw.
+    /// Always closes `bitmap`; HDR sources are refused.
     #[wasm_bindgen(js_name = uploadPresentedImageBitmap)]
     #[allow(clippy::needless_pass_by_value, clippy::too_many_arguments)]
     pub fn upload_presented_image_bitmap(
@@ -1302,21 +1298,16 @@ impl WebEffectRegistry {
         )
     }
 
-    /// How [`Self::upload_presented_video_frame`] copies a frame: `"direct"`, `"bitmap"` (once
-    /// WebGPU refused a frame), `"untried"`, or `"canvas"` on WebGL2 and CPU.
+    /// How [`Self::upload_presented_video_frame`] copies a frame: `"canvas"` on every backend (drawn
+    /// on a 2D canvas, then copied).
     #[wasm_bindgen(getter, js_name = videoFrameCopy)]
     #[must_use]
+    #[expect(
+        clippy::unused_self,
+        reason = "A getter of the JavaScript class, which hosts read to choose what to send."
+    )]
     pub fn video_frame_copy_mode(&self) -> String {
-        match &self.backend {
-            Backend::Gpu(gpu) => match (gpu.browser_webgpu, gpu.video_frame_copy) {
-                (false, _) => "canvas",
-                (true, crate::interop::VideoFrameCopy::Bitmap) => "bitmap",
-                (true, crate::interop::VideoFrameCopy::Direct) => "direct",
-                (true, crate::interop::VideoFrameCopy::Untried) => "untried",
-            },
-            Backend::Cpu(_) => "canvas",
-        }
-        .to_owned()
+        "canvas".to_owned()
     }
 
     /// Uploads planar YCbCr samples from `VideoFrame.copyTo` and converts them under the project's
@@ -2828,7 +2819,6 @@ impl GpuState {
                     texture.texture(),
                     width,
                     height,
-                    &mut self.video_frame_copy,
                 )
             }
             PresentedImage::Frame(frame) => crate::interop::upload_frame_through_canvas(

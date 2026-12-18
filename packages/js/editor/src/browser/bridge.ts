@@ -78,7 +78,7 @@ import {
 } from "./runtime/sources.js";
 import type { SourceLayerInput } from "./runtime/sources.js";
 import { fingerprintFile } from "./runtime/fingerprint.js";
-import { isRangeFile } from "./runtime/range-file.js";
+import { isRangeFile, rangeBlocksOf } from "./runtime/range-file.js";
 import { openMediaReference } from "./runtime/media-reference.js";
 import { hashInWorker } from "./hash-worker.js";
 import { extractInWorker } from "./extract-worker.js";
@@ -147,6 +147,15 @@ export interface MediaAdapterOptions {
   readonly hashWorkerFactory?: () => Worker;
   readonly extensionsWorkerFactory?: () => Worker;
   readonly hdrWithoutPlanes?: HdrWithoutPlanesPolicy;
+}
+
+/** A preview worker being started while the main renderer starts (`buildPreview`). */
+interface StartingWorker {
+  readonly preview: WorkerPreview | null;
+  /** Settles once it is ready and set to the preview's scale and shutter. */
+  readonly ready: Promise<void>;
+  /** The renderer it was asked for. */
+  readonly renderer: "auto" | "gpu" | "cpu";
 }
 
 interface BridgeRuntime {
@@ -466,28 +475,33 @@ export function createMediaAdapter({
       signal.throwIfAborted();
       return item;
     },
-    async stage(file, signal, { fingerprint: wanted = true } = {}) {
+    async stage(
+      file,
+      signal,
+      { fingerprint: wanted = true, contentHash = true, thumbnail = true } = {},
+    ) {
       signal.throwIfAborted();
       // Start hashing now so it overlaps probing.
       const hashing = new AbortController();
       const stop = () => hashing.abort(signal.reason);
       signal.addEventListener("abort", stop, { once: true });
-      const started = wanted ? hash(file, { signal: hashing.signal }) : null;
+      const started =
+        wanted && contentHash ? hash(file, { signal: hashing.signal }) : null;
       started?.catch(() => {}); // awaited below when used; a failed stage aborts it
       /** Skipped when the caller does not need it (a proxy being adopted). */
       const fingerprintOf = (
         kind: string,
         options?: { size?: { width: number; height: number } },
       ): Promise<MediaFingerprint> | undefined =>
-        wanted && started
+        wanted
           ? fingerprintFile(file as File, kind, {
               signal,
-              hash: () => started,
+              hash: started ? () => started : null,
               ...options,
             })
           : undefined;
       try {
-        return await stageFile(file, signal, fingerprintOf);
+        return await stageFile(file, signal, fingerprintOf, thumbnail);
       } catch (error) {
         hashing.abort(error);
         throw error;
@@ -504,6 +518,7 @@ export function createMediaAdapter({
       kind: string,
       options?: { size?: { width: number; height: number } },
     ) => Promise<MediaFingerprint> | undefined,
+    thumbnail = true,
   ): Promise<StagedAsset> {
     // Sniff the bytes first; the provider module loads only for bytes that could match.
     const head = new Uint8Array(await file.slice(0, 4096).arrayBuffer());
@@ -577,7 +592,7 @@ export function createMediaAdapter({
     try {
       const runtime = file.name.toLowerCase().endsWith(".cube")
         ? await library.importEffectResource(file, "lut3d")
-        : await library.importFile(file, { signal });
+        : await library.importFile(file, { signal, thumbnail });
       signal.throwIfAborted();
       if (runtime.kind === "lut3d") {
         // Validate the LUT once here rather than at every load.
@@ -635,6 +650,7 @@ export function createBrowserBridge(
     mediaAdapter = createMediaAdapter({ ...runtimeAssets, hdrWithoutPlanes }),
     resourceLimit = 128,
     audio = true,
+    waveforms = true,
     workerRequestTimeoutMs,
     onError = () => {},
     assetDecisions,
@@ -1017,6 +1033,7 @@ export function createBrowserBridge(
    */
   const analyze = (runtime: BridgeRuntime): void => {
     if (
+      !waveforms ||
       !runtime.file ||
       runtime.peaks ||
       !(
@@ -2303,6 +2320,64 @@ export function createBrowserBridge(
     if (levelListeners.size > 0) mixer.setLevelsListener(notifyLevels);
     stalledAudio = null;
     supplier = new AudioWindowSupplier(library, { onError });
+    // The worker starts beside the main renderer, each asking for its own device, which one after the
+    // other took the sum of both. It asks for the renderer the main one was asked for, and instantiates
+    // the module the page compiled: the worker's script loads while the page compiles it.
+    const compiling = runtimeAssets.wasmUrl
+      ? (await import("./runtime/wasm.js")).compileEngineWasm(
+          runtimeAssets.wasmUrl,
+        )
+      : null;
+    const wanted = useWorker && !workerGivenUp && runtimeAssets.workerFactory;
+    let early: Worker | undefined;
+    try {
+      early = wanted ? runtimeAssets.workerFactory!() : undefined;
+    } catch {
+      // `startWorker` asks the factory again and reports its failure.
+    }
+    // A failed compile is the main renderer's start to report: each realm then loads its own.
+    const wasmModule = (await compiling?.catch(() => undefined)) ?? undefined;
+    const startWorker = (
+      renderer: StartingWorker["renderer"],
+      worker?: Worker,
+    ): StartingWorker => {
+      try {
+        const preview = createWorkerPreview(
+          worker ?? runtimeAssets.workerFactory!(),
+          {
+            runtimeAssets: {
+              ...(runtimeAssets.wasmUrl
+                ? { wasmUrl: String(runtimeAssets.wasmUrl) }
+                : {}),
+              ...(wasmModule ? { wasmModule } : {}),
+              extensionModuleUrls: extensionWasmUrls(runtimeAssets),
+            },
+            bitmapOutput: true,
+            width: canvas.width,
+            height: canvas.height,
+            videoConversion,
+            opaqueEngineFrames,
+            renderer,
+            ...(workerRequestTimeoutMs === undefined
+              ? {}
+              : { requestTimeoutMs: workerRequestTimeoutMs }),
+          },
+        );
+        const ready = (async () => {
+          await preview.ready;
+          await preview.setPreviewScale(previewScale);
+          await preview.setPreviewShutterSamples(previewShutterSamples);
+        })();
+        // Read once the main renderer has started (or disposed with it when that failed).
+        ready.catch(() => {});
+        return { preview, ready, renderer };
+      } catch (error) {
+        return { preview: null, ready: Promise.reject(error), renderer };
+      }
+    };
+    const asked = previewLadder.renderer === "cpu" ? "cpu" : rendererMode;
+    let starting = wanted ? startWorker(asked, early) : null;
+    starting?.ready.catch(() => {});
     try {
       await createdEngine.start();
       createdEngine.setPreviewScale(previewScale);
@@ -2311,36 +2386,22 @@ export function createBrowserBridge(
       await registerKeptEffects(createdEngine);
       // The worker posts frames to the same bitmap renderer, so copying stays on either way.
       copySurface = copyable;
-      if (useWorker && !workerGivenUp && runtimeAssets.workerFactory) {
-        const workerRuntime = {
-          ...(runtimeAssets.wasmUrl
-            ? { wasmUrl: String(runtimeAssets.wasmUrl) }
-            : {}),
-          extensionModuleUrls: extensionWasmUrls(runtimeAssets),
-        };
+      // The main renderer's mode is the CPU once `auto` moved there: the worker follows it.
+      if (starting && onCpu() && starting.renderer !== "cpu") {
+        await starting.preview?.dispose().catch(() => {});
+        starting = startWorker("cpu");
+      }
+      if (starting) {
         // A worker that cannot be made or started leaves the surface to the main renderer.
         try {
-          workerPreview = createWorkerPreview(runtimeAssets.workerFactory(), {
-            runtimeAssets: workerRuntime,
-            bitmapOutput: true,
-            width: canvas.width,
-            height: canvas.height,
-            videoConversion,
-            opaqueEngineFrames,
-            // The main renderer's mode, which is the CPU once recovery or `auto` moved there.
-            renderer: onCpu() ? "cpu" : rendererMode,
-            ...(workerRequestTimeoutMs === undefined
-              ? {}
-              : { requestTimeoutMs: workerRequestTimeoutMs }),
-          });
-          await workerPreview.ready;
-          await workerPreview.setPreviewScale(previewScale);
-          await workerPreview.setPreviewShutterSamples(previewShutterSamples);
+          workerPreview = starting.preview;
+          await starting.ready;
           if (effectDefinitions.size)
-            await workerPreview.registerEffects(keptEffects());
+            await workerPreview!.registerEffects(keptEffects());
         } catch (error) {
           await abandonWorker(error, true);
         }
+        starting = null;
       }
       if (passTiming || traceUploads) applyTracing();
       if (disposed || token !== binding) {
@@ -2355,6 +2416,7 @@ export function createBrowserBridge(
       loadedFonts = null;
     } catch (error) {
       await workerPreview?.dispose().catch(() => {});
+      await starting?.preview?.dispose().catch(() => {});
       workerPreview = null;
       await createdEngine.dispose();
       engine = null;
@@ -2644,16 +2706,50 @@ export function createBrowserBridge(
   }
   function importFiles(
     files: readonly (File | MediaReference)[],
-    options: { signal?: AbortSignal; relinkId?: string } = {},
+    {
+      contentHash = true,
+      thumbnail = true,
+      ...options
+    }: {
+      signal?: AbortSignal;
+      relinkId?: string;
+      contentHash?: boolean;
+      thumbnail?: boolean;
+    } = {},
   ): Promise<{ assetIds: string[] }> {
     return importUnits(
       files.map((file) => ({
         name: file.name,
-        stage: async (signal) =>
-          mediaAdapter.stage(await openMedia(file, signal), signal),
+        stage: async (signal) => {
+          const media = await openMedia(file, signal);
+          const staged = await mediaAdapter.stage(
+            media,
+            signal,
+            contentHash && thumbnail
+              ? undefined
+              : {
+                  ...(contentHash ? {} : { contentHash }),
+                  ...(thumbnail ? {} : { thumbnail }),
+                },
+          );
+          warmWorkerFile(file.name, media);
+          return staged;
+        },
       })),
       options,
     );
+  }
+  /**
+   * Opens a network file's container in the preview worker as soon as its import has read it
+   * here, from the bytes read: the worker neither waits for the document nor fetches them again.
+   */
+  function warmWorkerFile(name: string, media: MediaFile): void {
+    if (!workerPreview || !isRangeFile(media)) return;
+    const range = media as RangeFile;
+    void workerPreview
+      .warmFiles([{ name, file: range, blocks: rangeBlocksOf(range.url) }])
+      // Opening the file early is an optimisation: the worker opens it when a document reads it.
+      .catch(() => {});
   }
   function importSequence(
     files: readonly (File | MediaReference)[],
@@ -3299,6 +3395,12 @@ export function createBrowserBridge(
         "export",
       );
     const withVideo = options.video !== false;
+    if (!withVideo && options.hostAudio !== undefined)
+      throw new EditorError(
+        "invalid_export_video",
+        "Export hostAudio is written beside the video; an export without video takes the document's mix",
+        "export",
+      );
     materializeText(editor.document);
     const snapshot = editor.document,
       revision = editor.revision,
@@ -4550,9 +4652,16 @@ function checkedVideoConversion(
   return value;
 }
 
-/** Whether the engine draws a source itself with no backing file (generated or a composition). */
+/**
+ * Whether a source has no media a host supplies: the engine draws generated and composition sources
+ * itself, and an adjustment source has no media (the engine's `MediaSource::is_host_supplied`).
+ */
 function drawnByEngine(source: { readonly kind: string }): boolean {
-  return source.kind === "generated" || source.kind === "composition";
+  return (
+    source.kind === "generated" ||
+    source.kind === "composition" ||
+    source.kind === "adjustment"
+  );
 }
 
 function settledOrAborted(

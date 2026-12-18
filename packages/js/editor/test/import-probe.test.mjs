@@ -35,7 +35,8 @@ let element = { duration: Infinity, videoWidth: 0, videoHeight: 0 };
 /**
  * Fires what Chrome fires once loading starts: `loadeddata` for playable media, sound alone
  * included, `error` for media its pipeline refuses, and nothing for an element that never loads
- * (`silent`). `clone` is what `cloneNode` gives, `"error"` by default.
+ * (`silent`). An element with `preload: "none"` starts loading at `load()` only, as Chrome's does
+ * (`fetches` counts the loads started). `clone` is what `cloneNode` gives, `"error"` by default.
  */
 class FakeVideo extends EventTarget {
   constructor(props = element) {
@@ -44,9 +45,11 @@ class FakeVideo extends EventTarget {
     Object.assign(this, rest);
     this.cloneBehaviour = clone;
     this.loads = 0;
+    this.fetches = 0;
     made.push(this);
   }
   #fire() {
+    this.fetches += 1;
     setTimeout(() => {
       if (this.silent) return;
       const type = this.error ? "error" : "loadeddata";
@@ -56,7 +59,7 @@ class FakeVideo extends EventTarget {
   }
   set src(value) {
     this._src = value;
-    this.#fire();
+    if (this.preload !== "none") this.#fire();
   }
   get src() {
     return this._src;
@@ -214,8 +217,100 @@ const pipelineError = {
   message: "PipelineStatus::PIPELINE_ERROR_DECODE: VDA Error 4",
 };
 
+/** `h264-bt709-copy.mp4`'s bytes, and its picture size and length as the container gives them. */
+async function decodedFacts() {
+  const bytes = await readFile(new URL("h264-bt709-copy.mp4", corpus));
+  const input = new Input({
+    source: new BufferSource(bytes),
+    formats: ALL_FORMATS,
+  });
+  const track = await input.getPrimaryVideoTrack();
+  const expected = {
+    width: track.displayWidth,
+    height: track.displayHeight,
+    duration: await input.computeDuration(),
+  };
+  input.dispose();
+  return { bytes, expected };
+}
+
 audioTest(
-  "a video the media element refuses imports when WebCodecs decodes it",
+  "a video WebCodecs decodes imports without loading a media element, which a fallback can still clone",
+  async () => {
+    // The element would load and play it: it is not asked to.
+    element = { duration: 99, videoWidth: 64, videoHeight: 36 };
+    const { bytes, expected } = await decodedFacts();
+    const library = new AssetLibrary();
+    drawn.length = 0;
+    made.length = 0;
+    const asset = await withVideoDecoder("decodes", async () =>
+      library.importFile(
+        new File([bytes], "remote.mp4", { type: "video/mp4" }),
+      ),
+    );
+    assert.equal(asset.kind, "video");
+    assert.deepEqual(
+      made.map((video) => [video.preload, video.fetches]),
+      [["none", 0]],
+      "one element, never loaded",
+    );
+    assert.equal(asset.video, made[0], "the element an element-seek fallback clones");
+    assert.equal(drawn.length, 1, "a thumbnail of the decoded picture");
+    assert.ok(drawn[0] instanceof TestVideoFrame && drawn[0].closed);
+    assert.deepEqual(
+      { width: asset.width, height: asset.height, duration: asset.duration },
+      expected,
+    );
+    library.dispose();
+  },
+);
+
+audioTest(
+  "a video imported without its thumbnail decodes no picture and loads no media element",
+  async () => {
+    element = { duration: 99, videoWidth: 64, videoHeight: 36 };
+    const { bytes, expected } = await decodedFacts();
+    const library = new AssetLibrary();
+    drawn.length = 0;
+    made.length = 0;
+    const asset = await withVideoDecoder("decodes", async () =>
+      library.importFile(new File([bytes], "remote.mp4", { type: "video/mp4" }), { thumbnail: false }),
+    );
+    assert.deepEqual(
+      { thumbnail: asset.thumbnail, drawn: drawn.length, fetches: made.map((video) => video.fetches) },
+      { thumbnail: null, drawn: 0, fetches: [0] },
+    );
+    assert.equal(asset.duration, expected.duration);
+    library.dispose();
+  },
+);
+
+audioTest(
+  "a video WebCodecs takes but fails to decode imports through its media element",
+  async () => {
+    element = { duration: 99, videoWidth: 64, videoHeight: 36 };
+    const { bytes, expected } = await decodedFacts();
+    const library = new AssetLibrary();
+    drawn.length = 0;
+    made.length = 0;
+    const asset = await withVideoDecoder("fails", async () =>
+      library.importFile(
+        new File([bytes], "remote.mp4", { type: "video/mp4" }),
+      ),
+    );
+    assert.equal(asset.video, made[0]);
+    assert.deepEqual(
+      [made[0].preload, made[0].fetches],
+      ["auto", 1],
+      "the element loads once the decoder failed",
+    );
+    assert.equal(asset.duration, expected.duration);
+    library.dispose();
+  },
+);
+
+audioTest(
+  "a video WebCodecs takes, fails to decode, and the media element refuses is not imported",
   async () => {
     element = {
       duration: NaN,
@@ -223,32 +318,17 @@ audioTest(
       videoHeight: 0,
       error: pipelineError,
     };
-    const bytes = await readFile(new URL("h264-bt709-copy.mp4", corpus));
-    const input = new Input({
-      source: new BufferSource(bytes),
-      formats: ALL_FORMATS,
-    });
-    const track = await input.getPrimaryVideoTrack();
-    const expected = {
-      width: track.displayWidth,
-      height: track.displayHeight,
-      duration: await input.computeDuration(),
-    };
-    input.dispose();
+    const { bytes } = await decodedFacts();
     const library = new AssetLibrary();
-    drawn.length = 0;
-    const asset = await withVideoDecoder("decodes", async () =>
-      library.importFile(
-        new File([bytes], "trimmed.mp4", { type: "video/mp4" }),
+    await withVideoDecoder("fails", () =>
+      assert.rejects(
+        library.importFile(new File([bytes], "broken.mp4", { type: "video/mp4" })),
+        (error) => {
+          assert.equal(error.code, "unreadable_media");
+          assert.match(error.message, /the media element could not open it, and decoding it with WebCodecs failed too/);
+          return true;
+        },
       ),
-    );
-    assert.equal(asset.kind, "video");
-    assert.equal(asset.video, null, "no media element to fall back on");
-    assert.equal(drawn.length, 1, "a thumbnail of the decoded picture");
-    assert.ok(drawn[0] instanceof TestVideoFrame && drawn[0].closed);
-    assert.deepEqual(
-      { width: asset.width, height: asset.height, duration: asset.duration },
-      expected,
     );
     library.dispose();
   },
@@ -411,7 +491,8 @@ audioTest(
     );
     const controller = new AbortController();
     const reason = new Error("import cancelled");
-    const importing = withVideoDecoder("decodes", () =>
+    // A video the decoder does not take is read by its element, which the import waits for.
+    const importing = withVideoDecoder("unsupported", () =>
       library.importFile(imported, { signal: controller.signal }),
     );
     await new Promise((resolve) => setTimeout(resolve, 50));
@@ -424,7 +505,7 @@ audioTest(
 );
 
 audioTest(
-  "an import whose media element never loads goes on through the decoder after the load deadline",
+  "an import of a video the decoder decodes is not held by a media element that would never load",
   async () => {
     element = { duration: 1, videoWidth: 64, videoHeight: 36, silent: true };
     made.length = 0;
@@ -436,12 +517,12 @@ audioTest(
     );
     const outcome = await within(
       withVideoDecoder("decodes", () => library.importFile(imported)),
-      15_000,
+      1000,
     );
     assert.equal(outcome.state, "resolved");
     assert.equal(outcome.value.kind, "video");
-    assert.equal(outcome.value.video, null);
-    assert.equal(made[0].src, undefined, "the element was unloaded");
+    assert.equal(outcome.value.video, made[0]);
+    assert.equal(made[0].fetches, 0);
     library.dispose();
   },
 );
@@ -457,8 +538,9 @@ audioTest(
     };
     const library = new AssetLibrary();
     const imported = await file("h264-bt709-copy.mp4", "clip.mp4", "video/mp4");
+    // A video the decoder does not take: its thumbnail is the element's.
     const outcome = await within(
-      withVideoDecoder("decodes", () => library.importFile(imported)),
+      withVideoDecoder("unsupported", () => library.importFile(imported)),
       15_000,
     );
     assert.equal(outcome.state, "resolved");
