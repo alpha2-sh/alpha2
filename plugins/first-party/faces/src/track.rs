@@ -207,7 +207,7 @@ fn alpha(cutoff_hz: f32, seconds: f32) -> f32 {
 /// The one-euro filter of Casiez, Roussel and Vogel (CHI 2012).
 fn one_euro(
     points: &mut [(i64, [f32; BASE_VALUES])],
-    mut outlines: Option<&mut [Outline]>,
+    mut outlines: Option<&mut [Option<Outline>]>,
     min_cutoff_hz: f32,
     aspect: f32,
 ) {
@@ -236,11 +236,11 @@ fn one_euro(
         }
         if let Some(track_outlines) = outlines.as_deref_mut() {
             let (prev_outlines, next_outlines) = track_outlines.split_at_mut(index);
-            let prev = &prev_outlines[index - 1];
-            let curr = &mut next_outlines[0];
-            for (point, old) in curr.iter_mut().zip(prev.iter()) {
-                point[0] = old[0] + weight * (point[0] - old[0]);
-                point[1] = old[1] + weight * (point[1] - old[1]);
+            if let (Some(prev), Some(curr)) = (&prev_outlines[index - 1], &mut next_outlines[0]) {
+                for (point, old) in curr.iter_mut().zip(prev.iter()) {
+                    point[0] = old[0] + weight * (point[0] - old[0]);
+                    point[1] = old[1] + weight * (point[1] - old[1]);
+                }
             }
         }
     }
@@ -250,11 +250,11 @@ fn one_euro(
 pub fn smooth(
     track: &Track,
     samples: &[Sample],
-    outlines: Option<&[Vec<Outline>]>,
+    outlines: Option<&[Vec<Option<Outline>>]>,
     smoothing: f32,
     aspect: f32,
-) -> (Track, Option<Vec<Outline>>) {
-    let mut track_outlines: Option<Vec<Outline>> = outlines.map(|by_sample| {
+) -> (Track, Option<Vec<Option<Outline>>>) {
+    let mut track_outlines: Option<Vec<Option<Outline>>> = outlines.map(|by_sample| {
         track
             .points
             .iter()
@@ -530,7 +530,7 @@ mod tests {
                 [traced.center[0] + x, traced.center[1] + y]
             });
             samples.push(at(step as i64, vec![traced]));
-            outlines_by_sample.push(vec![outline]);
+            outlines_by_sample.push(vec![Some(outline)]);
         }
         let track = &link(&samples, 1.0)[0];
         let (smoothed, smoothed_outlines) =
@@ -540,6 +540,7 @@ mod tests {
         let smoothed_outlines = smoothed_outlines.expect("smoothed outlines");
         assert_eq!(smoothed.points, smoothed_untraced.points);
         for (point, outline) in smoothed.points.iter().zip(&smoothed_outlines) {
+            let outline = outline.as_ref().expect("an outline");
             for (index, coord) in outline.iter().enumerate() {
                 let [x, y] = offset(index);
                 assert!(
@@ -556,5 +557,33 @@ mod tests {
             smoothed.points[1].detection.center,
             track.points[1].detection.center
         );
+    }
+
+    #[test]
+    fn a_missing_outline_is_skipped_and_the_others_still_smooth() {
+        let jitter = [0.0, 0.006, -0.005, 0.004, -0.006, 0.005];
+        let mut samples = Vec::with_capacity(jitter.len());
+        let mut outlines_by_sample = Vec::with_capacity(jitter.len());
+        for (step, &shift) in jitter.iter().enumerate() {
+            let traced = face(0.5 + shift, 0.4 - shift, 0.9);
+            samples.push(at(step as i64, vec![traced]));
+            let outline = (step != 2).then_some([traced.center; crate::mesh::OUTLINE_POINTS]);
+            outlines_by_sample.push(vec![outline]);
+        }
+        let track = &link(&samples, 1.0)[0];
+        let (smoothed, outlines) = smooth(track, &samples, Some(&outlines_by_sample), 0.7, 1.0);
+        let outlines = outlines.expect("smoothed outlines");
+        assert_eq!(outlines.len(), smoothed.points.len());
+        assert!(outlines[2].is_none());
+        for (step, outline) in outlines.iter().enumerate().filter(|(step, _)| *step != 2) {
+            let outline = outline.expect("an outline");
+            assert!(
+                outline.iter().flatten().all(|value| value.is_finite()),
+                "{step}"
+            );
+        }
+        let moved = |step: usize| outlines[step].expect("an outline")[0];
+        assert_ne!(moved(1), [0.5 + jitter[1], 0.4 - jitter[1]]);
+        assert_ne!(moved(4), [0.5 + jitter[4], 0.4 - jitter[4]]);
     }
 }

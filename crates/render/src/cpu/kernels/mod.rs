@@ -6,6 +6,7 @@
 //! runtime values.
 
 use crate::cpu::image::{CpuImage, PixelBox, Texels};
+use crate::runtime_effect::flush_subnormal;
 use crate::{EffectDef, EffectParams, EffectRuntime, ParamValue, RenderSize};
 
 mod effects;
@@ -47,16 +48,22 @@ pub(crate) struct KernelContext<'a> {
 }
 
 impl KernelContext<'_> {
-    /// Parameter `name` as supplied, else its default.
+    /// Parameter `name` as supplied, else its default, with subnormal floats as zero.
     pub(crate) fn param(&self, name: &str) -> ParamValue {
-        if let Some(value) = self.params.get(name) {
-            return value.clone();
+        let value = self.params.get(name).cloned().unwrap_or_else(|| {
+            self.definition
+                .params
+                .iter()
+                .find(|spec| spec.name == name)
+                .map_or(ParamValue::Float(0.0), |spec| spec.default.clone())
+        });
+        match value {
+            ParamValue::Float(value) => ParamValue::Float(flush_subnormal(value)),
+            ParamValue::Vec2(values) => ParamValue::Vec2(values.map(flush_subnormal)),
+            ParamValue::Vec4(values) => ParamValue::Vec4(values.map(flush_subnormal)),
+            ParamValue::Color(values) => ParamValue::Color(values.map(flush_subnormal)),
+            other => other,
         }
-        self.definition
-            .params
-            .iter()
-            .find(|spec| spec.name == name)
-            .map_or(ParamValue::Float(0.0), |spec| spec.default.clone())
     }
 
     pub(crate) fn float(&self, name: &str) -> f32 {
@@ -112,7 +119,7 @@ impl KernelContext<'_> {
     }
 
     pub(crate) const fn progress(&self) -> f32 {
-        self.runtime.progress
+        flush_subnormal(self.runtime.progress)
     }
 
     pub(crate) const fn ratio(&self) -> f32 {

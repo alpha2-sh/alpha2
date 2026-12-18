@@ -140,7 +140,8 @@ export type FrameSupplyRasterFrame = {
       readonly precision: "linear_f16";
       /**
        * Premultiplied linear-light RGBA half-float bits in BT.709 primaries, rows packed. Values
-       * outside 0 to 1 are kept.
+       * outside 0 to 1 are kept; NaN halves draw as 0 and infinite ones as the largest finite half
+       * of their sign.
        */
       readonly pixels: Uint16Array;
     }

@@ -149,7 +149,7 @@ pub(crate) fn exact_linear_to_srgb(value: f32) -> f32 {
     1.055 * libm::powf(value, 1.0 / 2.4) - 0.055
 }
 
-/// `srgb_to_linear_component` of composite.wesl; both ends map exactly.
+/// `srgb_to_linear_component` of composite.wesl; both ends map exactly and NaN maps to 0.
 #[inline]
 pub(crate) fn srgb_to_linear(value: f32) -> f32 {
     if value <= 0.040_45 {
@@ -158,10 +158,13 @@ pub(crate) fn srgb_to_linear(value: f32) -> f32 {
     if value >= 1.0 {
         return 1.0;
     }
+    if value.is_nan() {
+        return 0.0;
+    }
     curves().to_linear.at(value)
 }
 
-/// `linear_to_srgb_component` of composite.wesl.
+/// `linear_to_srgb_component` of composite.wesl; NaN maps to 0.
 #[inline]
 pub(crate) fn linear_to_srgb(value: f32) -> f32 {
     if value <= 0.003_130_8 {
@@ -169,6 +172,9 @@ pub(crate) fn linear_to_srgb(value: f32) -> f32 {
     }
     if value >= 1.0 {
         return 1.0;
+    }
+    if value.is_nan() {
+        return 0.0;
     }
     curves().to_srgb.at(value)
 }
@@ -277,6 +283,19 @@ mod tests {
         assert!(linear_to_srgb(below_one) <= 1.0);
         assert!(srgb_to_linear(below_one) <= 1.0);
         assert_eq!(extended_linear_to_srgb(-0.5), -extended_linear_to_srgb(0.5));
+    }
+
+    #[test]
+    fn the_srgb_curves_return_a_value_for_nan() {
+        let to_linear = std::panic::catch_unwind(|| srgb_to_linear(f32::NAN));
+        let to_srgb = std::panic::catch_unwind(|| linear_to_srgb(f32::NAN));
+        let extended = std::panic::catch_unwind(|| extended_linear_to_srgb(f32::NAN));
+        assert!(
+            to_linear.is_ok() && to_srgb.is_ok() && extended.is_ok(),
+            "srgb_to_linear {to_linear:?}, linear_to_srgb {to_srgb:?}, extended {extended:?}"
+        );
+        assert_eq!(srgb_to_linear(f32::NAN).to_bits(), 0.0_f32.to_bits());
+        assert_eq!(linear_to_srgb(f32::NAN).to_bits(), 0.0_f32.to_bits());
     }
 
     // Far under a half float's step (about 5e-4 relative); the bound is the f32 rounding of

@@ -149,24 +149,17 @@ impl VitTracker {
             return Ok(None);
         }
 
-        // Box decode matches OpenCV `TrackerVitImpl::update`.
-        let gx = (best_index % GRID_SIZE) as f32;
-        let gy = (best_index / GRID_SIZE) as f32;
-        let grid = GRID_SIZE as f32;
-        let rel_x = (gx + offsets[best_index]) / grid;
-        let rel_y = (gy + offsets[cells + best_index]) / grid;
-        let rel_w = sizes[best_index];
-        let rel_h = sizes[cells + best_index];
-        let next_box = clip_box(
-            PixelBox {
-                x: origin_x + (rel_x - 0.5 * rel_w) * crop_size,
-                y: origin_y + (rel_y - 0.5 * rel_h) * crop_size,
-                width: rel_w * crop_size,
-                height: rel_h * crop_size,
-            },
-            width as f32,
-            height as f32,
-        );
+        let Some(decoded) = decode_box(
+            best_index,
+            [offsets[best_index], offsets[cells + best_index]],
+            [sizes[best_index], sizes[cells + best_index]],
+            [origin_x, origin_y],
+            crop_size,
+        ) else {
+            state.lost_frames = state.lost_frames.saturating_add(1);
+            return Ok(None);
+        };
+        let next_box = clip_box(decoded, width as f32, height as f32);
         state.state_box = next_box;
         state.lost_frames = 0;
 
@@ -202,6 +195,43 @@ fn build_hanning_2d() -> [f32; GRID_SIZE * GRID_SIZE] {
         }
     }
     h2
+}
+
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "grid index 0..256 fits inside f32"
+)]
+fn decode_box(
+    cell: usize,
+    offset: [f32; 2],
+    size: [f32; 2],
+    crop_origin: [f32; 2],
+    crop_size: f32,
+) -> Option<PixelBox> {
+    if !offset.iter().chain(&size).all(|value| value.is_finite()) {
+        return None;
+    }
+    // Box decode matches OpenCV `TrackerVitImpl::update`.
+    let grid = GRID_SIZE as f32;
+    let rel_x = ((cell % GRID_SIZE) as f32 + offset[0]) / grid;
+    let rel_y = ((cell / GRID_SIZE) as f32 + offset[1]) / grid;
+    let decoded = PixelBox {
+        x: crop_origin[0] + (rel_x - 0.5 * size[0]) * crop_size,
+        y: crop_origin[1] + (rel_y - 0.5 * size[1]) * crop_size,
+        width: size[0] * crop_size,
+        height: size[1] * crop_size,
+    };
+    [
+        decoded.x,
+        decoded.y,
+        decoded.width,
+        decoded.height,
+        decoded.x + decoded.width,
+        decoded.y + decoded.height,
+    ]
+    .iter()
+    .all(|value| value.is_finite())
+    .then_some(decoded)
 }
 
 fn clip_box(box_px: PixelBox, frame_w: f32, frame_h: f32) -> PixelBox {
@@ -294,6 +324,37 @@ fn crop_and_normalize(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_box_with_a_non_finite_model_value_is_lost() {
+        let decode =
+            |offset, size| decode_box(7 * GRID_SIZE + 9, offset, size, [10.0, 20.0], 256.0);
+        assert_eq!(decode([f32::NAN, 0.5], [0.2, 0.2]), None);
+        assert_eq!(decode([0.5, 0.5], [0.2, f32::INFINITY]), None);
+        assert_eq!(decode([0.5, 0.5], [1.0e38, 0.2]), None);
+        assert_eq!(decode([3.0e38, 0.5], [0.2, 0.2]), None);
+    }
+
+    #[test]
+    fn a_finite_box_decodes_in_frame_pixels() {
+        let decoded = decode_box(
+            7 * GRID_SIZE + 9,
+            [0.5, 0.5],
+            [0.25, 0.125],
+            [10.0, 20.0],
+            256.0,
+        )
+        .expect("a box");
+        assert_eq!(
+            decoded,
+            PixelBox {
+                x: 10.0 + (9.5 / 16.0 - 0.125) * 256.0,
+                y: 20.0 + (7.5 / 16.0 - 0.0625) * 256.0,
+                width: 64.0,
+                height: 32.0,
+            }
+        );
+    }
 
     #[test]
     fn hanning_window_is_symmetric_and_peaks_at_center() {

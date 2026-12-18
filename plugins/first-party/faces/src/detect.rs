@@ -98,37 +98,66 @@ impl Detector {
             let obj = view(heads + head, 1)?;
             let bbox = view(2 * heads + head, 4)?;
             let kps = view(3 * heads + head, 2 * LANDMARKS)?;
-            let stride = stride as f32;
+            let cell_to_frame = [stride as f32 * to_frame[0], stride as f32 * to_frame[1]];
             for cell in 0..cells * cells {
-                let score = libm::sqrtf(cls[cell].clamp(0.0, 1.0) * obj[cell].clamp(0.0, 1.0));
-                if score < min_score {
-                    continue;
-                }
-                let origin = [(cell % cells) as f32, (cell / cells) as f32];
-                let point = |offset: [f32; 2]| {
-                    [
-                        (origin[0] + offset[0]) * stride * to_frame[0],
-                        (origin[1] + offset[1]) * stride * to_frame[1],
-                    ]
+                let raw = RawCell {
+                    cls: cls[cell],
+                    obj: obj[cell],
+                    bbox: &bbox[cell * 4..cell * 4 + 4],
+                    kps: &kps[cell * 2 * LANDMARKS..(cell + 1) * 2 * LANDMARKS],
+                    origin: [(cell % cells) as f32, (cell / cells) as f32],
                 };
-                let b = &bbox[cell * 4..cell * 4 + 4];
-                let k = &kps[cell * 2 * LANDMARKS..(cell + 1) * 2 * LANDMARKS];
-                let mut landmarks = [[0.0; 2]; LANDMARKS];
-                for (index, landmark) in landmarks.iter_mut().enumerate() {
-                    *landmark = point([k[2 * index], k[2 * index + 1]]);
-                }
-                found.push(Detection {
-                    center: point([b[0], b[1]]),
-                    size: [
-                        libm::expf(b[2]) * stride * to_frame[0],
-                        libm::expf(b[3]) * stride * to_frame[1],
-                    ],
-                    landmarks,
-                    score,
-                });
+                found.extend(raw.detection(cell_to_frame, min_score));
             }
         }
         Ok(suppress_overlaps(found))
+    }
+}
+
+struct RawCell<'a> {
+    cls: f32,
+    obj: f32,
+    bbox: &'a [f32],
+    kps: &'a [f32],
+    origin: [f32; 2],
+}
+
+impl RawCell<'_> {
+    fn detection(&self, cell_to_frame: [f32; 2], min_score: f32) -> Option<Detection> {
+        if !(self.cls.is_finite() && self.obj.is_finite()) {
+            return None;
+        }
+        let score = libm::sqrtf(self.cls.clamp(0.0, 1.0) * self.obj.clamp(0.0, 1.0));
+        if score < min_score {
+            return None;
+        }
+        let point = |offset: [f32; 2]| {
+            [
+                (self.origin[0] + offset[0]) * cell_to_frame[0],
+                (self.origin[1] + offset[1]) * cell_to_frame[1],
+            ]
+        };
+        let (b, k) = (self.bbox, self.kps);
+        let mut landmarks = [[0.0; 2]; LANDMARKS];
+        for (index, landmark) in landmarks.iter_mut().enumerate() {
+            *landmark = point([k[2 * index], k[2 * index + 1]]);
+        }
+        let detection = Detection {
+            center: point([b[0], b[1]]),
+            size: [
+                libm::expf(b[2]) * cell_to_frame[0],
+                libm::expf(b[3]) * cell_to_frame[1],
+            ],
+            landmarks,
+            score,
+        };
+        let finite = detection
+            .center
+            .iter()
+            .chain(&detection.size)
+            .chain(detection.landmarks.iter().flatten())
+            .all(|value| value.is_finite());
+        finite.then_some(detection)
     }
 }
 
@@ -240,5 +269,59 @@ mod tests {
         assert_eq!(at(0, 639, 319), 30.0);
         assert_eq!(at(0, 639, 320), 0.0);
         assert_eq!(at(2, 0, 639), 0.0);
+    }
+
+    fn cell(cls: f32, obj: f32, bbox: [f32; 4], kps: [f32; 2 * LANDMARKS]) -> Option<Detection> {
+        RawCell {
+            cls,
+            obj,
+            bbox: &bbox,
+            kps: &kps,
+            origin: [3.0, 4.0],
+        }
+        .detection([0.01, 0.02], 0.5)
+    }
+
+    #[test]
+    fn a_cell_with_a_nan_score_is_not_a_detection() {
+        let (bbox, kps) = ([0.5; 4], [0.25; 2 * LANDMARKS]);
+        for (cls, obj) in [
+            (f32::NAN, 0.9),
+            (0.9, f32::NAN),
+            (f32::INFINITY, 0.9),
+            (0.9, f32::INFINITY),
+            (f32::NEG_INFINITY, 0.9),
+        ] {
+            assert_eq!(cell(cls, obj, bbox, kps), None, "{cls} {obj}");
+        }
+    }
+
+    #[test]
+    fn a_cell_with_a_non_finite_box_or_landmark_is_not_a_detection() {
+        let (bbox, kps) = ([0.5; 4], [0.25; 2 * LANDMARKS]);
+        for at in 0..4 {
+            for value in [f32::NAN, f32::INFINITY] {
+                let mut bad = bbox;
+                bad[at] = value;
+                assert_eq!(cell(0.9, 0.9, bad, kps), None, "box {at} {value}");
+            }
+        }
+        let mut overflowing = bbox;
+        overflowing[2] = 100.0;
+        assert_eq!(cell(0.9, 0.9, overflowing, kps), None);
+        for at in 0..2 * LANDMARKS {
+            let mut bad = kps;
+            bad[at] = f32::NAN;
+            assert_eq!(cell(0.9, 0.9, bbox, bad), None, "landmark {at}");
+        }
+    }
+
+    #[test]
+    fn a_finite_cell_above_the_threshold_is_a_detection() {
+        let found = cell(0.9, 0.9, [0.5, 0.5, 0.0, 0.0], [0.25; 2 * LANDMARKS]).expect("a face");
+        assert!((found.score - 0.9).abs() < 1e-6);
+        assert!((found.center[0] - 0.035).abs() < 1e-6 && (found.center[1] - 0.09).abs() < 1e-6);
+        assert_eq!(found.size, [0.01, 0.02]);
+        assert_eq!(cell(0.2, 0.9, [0.5; 4], [0.25; 2 * LANDMARKS]), None);
     }
 }

@@ -418,16 +418,18 @@ impl CpuKernel for Halftone {
             let width = fwidth_fine(size, x, y, |uv| grid.distance(uv)).max(0.000_000_1);
             let rgb = straight(context.sample_src(center_uv), 0.0001);
             if !classic {
-                let radius = (1.0 - gray(rgb)).sqrt() * 0.7071;
+                let radius = (1.0 - gray(rgb)).max(0.0).sqrt() * 0.7071;
                 let ink = 1.0 - saturate(0.5 + (from_center - radius) / width);
                 let printed = mix4(paper_premul, ink_premul, ink);
                 let alpha = saturate(src[3]);
                 return printed.map(|value| saturate(value) * alpha);
             }
             let dots = if color {
-                rgb.map(|value| saturate(0.5 - (from_center - value.sqrt() * 0.7071) / width))
+                rgb.map(|value| {
+                    saturate(0.5 - (from_center - value.max(0.0).sqrt() * 0.7071) / width)
+                })
             } else {
-                let radius = (1.0 - gray(rgb)).sqrt() * 0.7071;
+                let radius = (1.0 - gray(rgb)).max(0.0).sqrt() * 0.7071;
                 let ink = 1.0 - saturate(0.5 + (from_center - radius) / width);
                 [1.0 - ink; 3]
             };

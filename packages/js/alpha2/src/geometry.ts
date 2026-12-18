@@ -239,6 +239,9 @@ export function toPath(
 /**
  * Polyline a position follows between keyframes, along their spatial tangents. A `split` position
  * is sampled between each pair of consecutive key times of either channel.
+ *
+ * @throws When `position` is not valid: a value or tangent is not finite, or the keyframes are
+ * invalid.
  */
 export function motionPath(
   binding: GeometryBinding,

@@ -541,6 +541,9 @@ impl ColorLine {
         let span = last.0 - first.0;
         let offset = if span > 0.0 {
             let along = (offset - first.0) / span;
+            if !along.is_finite() {
+                return self.at_non_finite(along, first.1, last.1);
+            }
             let along = match self.extend {
                 GradientExtend::Pad => along.clamp(0.0, 1.0),
                 GradientExtend::Repeat => along - along.floor(),
@@ -550,8 +553,10 @@ impl ColorLine {
                 }
             };
             first.0 + along * span
-        } else {
+        } else if offset.is_finite() {
             offset
+        } else {
+            return self.at_non_finite(offset, first.1, last.1);
         };
         if offset <= first.0 {
             return first.1;
@@ -560,11 +565,23 @@ impl ColorLine {
         let Some(&(to, to_color)) = self.stops.get(after) else {
             return last.1;
         };
-        let (from, from_color) = self.stops[after - 1];
+        let Some(&(from, from_color)) =
+            after.checked_sub(1).and_then(|index| self.stops.get(index))
+        else {
+            return first.1;
+        };
         let weight = (offset - from) / (to - from);
         std::array::from_fn(|channel| {
             from_color[channel] + (to_color[channel] - from_color[channel]) * weight
         })
+    }
+
+    fn at_non_finite(&self, position: f32, first: Color, last: Color) -> Color {
+        match self.extend {
+            GradientExtend::Pad if position > 0.0 => last,
+            GradientExtend::Pad if position < 0.0 => first,
+            _ => [0.0; 4],
+        }
     }
 }
 
@@ -792,20 +809,29 @@ fn apply(transform: Transform, [x, y]: [f32; 2]) -> [f32; 2] {
     ]
 }
 
+/// Skia's `SkMatrix::invert` takes a determinant within `SK_ScalarNearlyZero` cubed as singular.
+const NEARLY_SINGULAR: f32 = (1.0 / 4096.0) * (1.0 / 4096.0) * (1.0 / 4096.0);
+
 fn invert(transform: Transform) -> Option<Transform> {
     let Transform { a, b, c, d, e, f } = transform;
     let determinant = a * d - b * c;
-    if determinant == 0.0 || !determinant.is_finite() {
+    if !determinant.is_finite() || determinant.abs() <= NEARLY_SINGULAR {
         return None;
     }
-    Some(Transform {
+    let inverse = Transform {
         a: d / determinant,
         b: -b / determinant,
         c: -c / determinant,
         d: a / determinant,
         e: (c * f - d * e) / determinant,
         f: (b * e - a * f) / determinant,
-    })
+    };
+    [
+        inverse.a, inverse.b, inverse.c, inverse.d, inverse.e, inverse.f,
+    ]
+    .iter()
+    .all(|value| value.is_finite())
+    .then_some(inverse)
 }
 
 /// Porter-Duff and W3C Compositing and Blending modes, premultiplied.

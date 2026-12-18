@@ -9,17 +9,21 @@ const BLEND_WHITE: f32 = 1.0 - 1.0 / 512.0;
 
 type Rgb = [f32; 3];
 
-/// The straight color of `encoded`, in linear light when `linear_light`.
+/// The straight color of `encoded` in `0..=1` (NaN as 0), in linear light when `linear_light`.
 #[inline]
 pub(crate) fn straight(encoded: [f32; 4], linear_light: bool) -> Rgb {
     if encoded[3] <= 0.000_001 {
         return [0.0; 3];
     }
     let alpha = encoded[3];
+    #[expect(
+        clippy::manual_clamp,
+        reason = "max/min maps NaN to 0 instead of keeping it"
+    )]
     let color = [
-        (encoded[0] / alpha).clamp(0.0, 1.0),
-        (encoded[1] / alpha).clamp(0.0, 1.0),
-        (encoded[2] / alpha).clamp(0.0, 1.0),
+        (encoded[0] / alpha).max(0.0).min(1.0),
+        (encoded[1] / alpha).max(0.0).min(1.0),
+        (encoded[2] / alpha).max(0.0).min(1.0),
     ];
     if linear_light {
         color.map(srgb_to_linear)
@@ -246,6 +250,25 @@ mod tests {
         for (got, want) in out.iter().zip([0.5, 0.25, 0.75, 1.0]) {
             assert!((got - want).abs() < 1.0e-5, "{out:?}");
         }
+    }
+
+    #[test]
+    fn a_nan_channel_straightens_to_zero_in_both_blend_spaces() {
+        for linear_light in [false, true] {
+            let color = straight([f32::NAN, 0.25, 0.5, 0.5], linear_light);
+            assert_eq!(color[0].to_bits(), 0.0_f32.to_bits(), "{linear_light}");
+            assert!(color.iter().all(|value| value.is_finite()), "{color:?}");
+        }
+    }
+
+    #[test]
+    fn a_finite_pixel_straightens_unchanged() {
+        assert_eq!(straight([0.25, 0.5, 0.75, 1.0], false), [0.25, 0.5, 0.75]);
+        assert_eq!(straight([0.5, 0.0, 1.0, 0.5], false), [1.0, 0.0, 1.0]);
+        assert_eq!(
+            straight([0.25, 0.5, 0.75, 1.0], true),
+            [0.25, 0.5, 0.75].map(srgb_to_linear)
+        );
     }
 
     #[test]

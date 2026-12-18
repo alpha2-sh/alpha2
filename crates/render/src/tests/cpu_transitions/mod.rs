@@ -61,6 +61,16 @@ fn check_at(
     tolerance: Tolerance,
     param_sets: &[&[(&'static str, ParamValue)]],
 ) {
+    check_progress(size, name, tolerance, param_sets, &PROGRESS);
+}
+
+fn check_progress(
+    size: RenderSize,
+    name: &str,
+    tolerance: Tolerance,
+    param_sets: &[&[(&'static str, ParamValue)]],
+    progresses: &[f32],
+) {
     let parity = Parity::new();
     let cards = parity.picture(size, &test_card(size, false));
     let bands = parity.picture(size, &band_card(size));
@@ -72,7 +82,7 @@ fn check_at(
         .chain(param_sets.iter().copied())
         .enumerate()
     {
-        for progress in PROGRESS {
+        for &progress in progresses {
             for (order, (from, to)) in [(&cards, &bands), (&bands, &cards)].into_iter().enumerate()
             {
                 parity.check(
@@ -272,6 +282,11 @@ fn heart_matches() {
 }
 
 #[test]
+fn heart_matches_at_a_tiny_progress() {
+    check_progress(size(), "heart", Tolerance::Edges, &[], &[2.0e-7, 1.0e-6]);
+}
+
+#[test]
 fn color_phase_matches() {
     check(
         "color-phase",
@@ -460,4 +475,124 @@ fn a_sample_far_outside_the_picture_reads_the_edge_texel() {
         assert_eq!(image.sample(u, 0.5), edge, "u = {u:e}");
         assert_eq!(image.sample(0.25, u), image.sample(0.25, 0.5), "v = {u:e}");
     }
+}
+
+pub(super) fn stored_on_cpu(
+    size: RenderSize,
+    build: impl Fn(
+        &mut crate::RenderGraph<'_>,
+        crate::RenderNodeId,
+        crate::RenderNodeId,
+    ) -> Result<crate::RenderNodeId, crate::GraphError>,
+) -> Vec<[u16; 4]> {
+    let picture = |rgba: [u8; 4]| {
+        crate::CpuSource::image(std::sync::Arc::new(
+            crate::CpuImage::from_premultiplied_rgba8(
+                size,
+                &rgba.repeat((size.width * size.height) as usize),
+            )
+            .expect("picture"),
+        ))
+    };
+    let (red, blue) = (picture([200, 30, 30, 255]), picture([30, 30, 200, 255]));
+    let mut graph = crate::RenderGraph::new(size);
+    let from = graph.add_source(crate::SourceView::cpu(&red));
+    let to = graph.add_source(crate::SourceView::cpu(&blue));
+    let output = build(&mut graph, from, to).expect("graph builds");
+    graph.set_output(output).expect("output");
+    crate::CpuRenderer::new(1)
+        .execute_graph(&graph)
+        .expect("draws")
+        .stored_bits()
+}
+
+pub(super) fn drawn_on_cpu(
+    size: RenderSize,
+    build: impl Fn(
+        &mut crate::RenderGraph<'_>,
+        crate::RenderNodeId,
+        crate::RenderNodeId,
+    ) -> Result<crate::RenderNodeId, crate::GraphError>,
+) -> (usize, Result<(), String>) {
+    let picture = |rgba: [u8; 4]| {
+        crate::CpuSource::image(std::sync::Arc::new(
+            crate::CpuImage::from_premultiplied_rgba8(
+                size,
+                &rgba.repeat((size.width * size.height) as usize),
+            )
+            .expect("picture"),
+        ))
+    };
+    let (red, blue) = (picture([200, 30, 30, 255]), picture([30, 30, 200, 255]));
+    let renderer = crate::CpuRenderer::new(1);
+    let graph = |composited: bool| {
+        let mut graph = crate::RenderGraph::new(size);
+        let from = graph.add_source(crate::SourceView::cpu(&red));
+        let to = graph.add_source(crate::SourceView::cpu(&blue));
+        let mut output = build(&mut graph, from, to).expect("graph builds");
+        if composited {
+            output = graph
+                .add_composite_over(
+                    vec![crate::GraphLayer {
+                        source: output,
+                        visual: crate::LayerTransform {
+                            position: [0.5, 0.5],
+                            anchor: [0.5, 0.5],
+                            scale: [1.0, 1.0],
+                            rotation_degrees: 0.0,
+                            opacity: 0.5,
+                        },
+                        blend_mode: crate::BlendMode::Normal,
+                    }],
+                    crate::Color::rgba(1.0, 1.0, 1.0, 1.0),
+                )
+                .expect("composite");
+        }
+        graph.set_output(output).expect("output");
+        graph
+    };
+    let non_finite = renderer
+        .execute_graph(&graph(false))
+        .expect("draws")
+        .stored_bits()
+        .iter()
+        .flatten()
+        .filter(|bits| *bits & 0x7c00 == 0x7c00)
+        .count();
+    let composited = graph(true);
+    let drawn = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        renderer.execute_graph(&composited).map(drop)
+    }));
+    let drawn = match drawn {
+        Ok(result) => result.map_err(|error| format!("{error:?}")),
+        Err(panic) => Err(format!(
+            "panicked: {}",
+            panic.downcast_ref::<String>().cloned().unwrap_or_default()
+        )),
+    };
+    (non_finite, drawn)
+}
+
+pub(super) fn transition_node(
+    graph: &mut crate::RenderGraph<'_>,
+    name: &str,
+    nodes: (crate::RenderNodeId, crate::RenderNodeId),
+    values: &[(&'static str, ParamValue)],
+    progress: f32,
+) -> Result<crate::RenderNodeId, crate::GraphError> {
+    let mut params = EffectParams::new();
+    for (param, value) in values {
+        params.insert(*param, value.clone());
+    }
+    graph.add_transition(
+        EffectId::new(format!("alpha2.transition.{name}"), 1),
+        nodes.0,
+        nodes.1,
+        params,
+        EffectRuntime {
+            progress,
+            ratio: 1.0,
+            ..Default::default()
+        },
+    )
 }
