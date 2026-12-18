@@ -84,6 +84,7 @@ struct Track {
     nominal_duration: Option<i64>,
     pending: VecDeque<Chunk>,
     last_dts: Option<i64>,
+    priming_shift: Option<i64>,
     samples: Vec<Sample>,
     /// Chunk offsets from the start of the media data, and their sample counts.
     chunks: Vec<(u64, u32)>,
@@ -640,6 +641,17 @@ fn audio_entry(audio: &AudioTrack, flavor: Mp4Flavor) -> Result<Bytes, MuxError>
     Ok(boxed(*format, &payload))
 }
 
+/// `FFmpeg`'s stream copy moves an audio track back by the priming its first packet drops at or
+/// after zero (`iTunSMPB`), so the edit list skips it.
+fn unplaced_priming(info: &TrackInfo, first_pts: i64, skip: u32) -> i64 {
+    let audio = info.audio.as_ref().filter(|audio| audio.sample_rate > 0);
+    if info.kind == TrackKind::Audio && audio.is_some() && first_pts >= 0 {
+        i64::from(skip)
+    } else {
+        0
+    }
+}
+
 fn language_code(language: Option<&str>) -> u16 {
     let code = language.unwrap_or("und");
     let letters = code.as_bytes();
@@ -1034,6 +1046,7 @@ impl ContainerWriter for Mp4Writer {
             nominal_duration: nominal,
             pending: VecDeque::new(),
             last_dts: None,
+            priming_shift: None,
             samples: Vec::new(),
             chunks: Vec::new(),
         });
@@ -1053,8 +1066,11 @@ impl ContainerWriter for Mp4Writer {
         }
         let track = &mut self.tracks[position];
         let (input, output) = (i64::from(track.in_timescale), i64::from(track.timescale));
-        let dts = rescale(packet.dts, output, input);
-        let pts = rescale(packet.pts, output, input);
+        let shift = *track
+            .priming_shift
+            .get_or_insert_with(|| unplaced_priming(&track.info, packet.pts, packet.discard.0));
+        let dts = rescale(packet.dts, output, input) - shift;
+        let pts = rescale(packet.pts, output, input) - shift;
         if track.last_dts.is_some_and(|last| dts <= last) {
             return Err(MuxError::Invalid(format!(
                 "track {} decode times do not increase at {}",

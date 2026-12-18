@@ -50,7 +50,7 @@ const AVC_PROFILES: readonly {
 
 /**
  * H.264 levels by macroblocks per frame (MaxFS), macroblocks per second (MaxMBPS) and bitrate
- * (MaxBR), ITU-T H.264 Table A-1. Mirrors `avc_level` in alpha2-host-core.
+ * (MaxBR), ITU-T H.264 Table A-1. Mirrors `avc_level` in alpha2-host-media.
  */
 const AVC_LEVELS: readonly {
   readonly macroblocks: number;
@@ -189,13 +189,16 @@ export function videoEncoderProfiles(
   },
 ): readonly VideoEncoderProfile[] {
   if (codec !== "avc") return [];
-  const macroblocks =
-    Math.ceil(options.width / 16) * Math.ceil(options.height / 16);
+  const widthMacroblocks = Math.ceil(options.width / 16);
+  const heightMacroblocks = Math.ceil(options.height / 16);
+  const macroblocks = widthMacroblocks * heightMacroblocks;
+  const side = Math.max(widthMacroblocks, heightMacroblocks);
   const { num, den } = options.frameRate;
   const level = (
     AVC_LEVELS.find(
       (entry) =>
         macroblocks <= entry.macroblocks &&
+        side * side <= 8 * entry.macroblocks &&
         macroblocks * num <= entry.macroblocksPerSecond * den &&
         options.rate.bitrate <= entry.bitrate,
     ) ?? AVC_LEVELS[AVC_LEVELS.length - 1]

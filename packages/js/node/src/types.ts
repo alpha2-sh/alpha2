@@ -55,6 +55,13 @@ export interface Alpha2NodeOptions extends ResolveHostBinaryOptions {
    */
   readonly hostStartTimeoutMs?: number;
   /**
+   * Milliseconds an `extract` waits for the client to answer a step before it fails with
+   * `EXTRACTOR_TIMEOUT`, passed to each host as `serve` flag `--extract-step-timeout`. Unset uses
+   * the host's default; `Infinity` waits forever. Values that are not a positive safe integer or
+   * `Infinity` are `INVALID_INPUT`.
+   */
+  readonly extractStepTimeoutMs?: number;
+  /**
    * What this client's hosts allow plugins, passed to each as `serve` flags. Unset passes no flag:
    * wasm plugins only, from a local manifest or one on any `https:` origin.
    */
@@ -121,6 +128,21 @@ export interface PluginHostPolicy {
    * multi-request hosts; `false` disposes each worker after its run.
    */
   readonly warmWorkers?: boolean;
+  /**
+   * Milliseconds one call into a wasm plugin or an isolated native plugin may run before it fails
+   * with `PLUGIN_LIMIT`, a positive safe integer. Unset uses the host's default.
+   */
+  readonly callTimeoutMs?: number;
+  /**
+   * Most bytes a wasm plugin's memory may grow to before it fails with `PLUGIN_LIMIT`, from 1 to
+   * 2 GiB. Unset uses the host's default.
+   */
+  readonly memoryLimitBytes?: number;
+  /**
+   * `refuse` (the host's default) fetches plugin files from no address that is not global unicast
+   * (loopback, private, link-local and the like); `allow` from any.
+   */
+  readonly privateAddresses?: "refuse" | "allow";
 }
 
 /** Video decode path requested from the native host. */
@@ -929,6 +951,11 @@ export interface ExportMemoryBudget {
    * open; beyond that, decoders are reopened in turns (slower, same output). Default 4 GiB.
    */
   readonly decoderSessionBytes?: number;
+  /**
+   * Blocks of remote media kept for the request, never shared with another request. Default
+   * 64 MiB; the host refuses less than 4 MiB.
+   */
+  readonly remoteCacheBytes?: number;
   /** Fraction in (0, 1] applied to every resolved budget, for retrying with less in flight. */
   readonly scale?: number;
 }
@@ -1131,8 +1158,8 @@ export interface HostDecodeCapabilities {
   readonly deviceCodecs: readonly string[] | null;
   readonly codecs: readonly DecodeCodecCapability[];
   /**
-   * Codecs whose alpha the host decodes, `prores` (4444) and `vp9`; HEVC auxiliary alpha decodes
-   * without it.
+   * Codecs whose alpha the host keeps, those of `ffv1`, `gif`, `png`, `prores` (4444), `qtrle`,
+   * `rawvideo` and `vp9` this runtime decodes; HEVC auxiliary alpha decodes without it.
    */
   readonly alpha: readonly string[];
   /**

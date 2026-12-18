@@ -190,12 +190,12 @@ function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
 export function documentKind(
   input: Readonly<Record<string, unknown>> | string,
 ): DocumentKind {
-  let parsed: unknown = null;
+  let parsed: unknown;
   if (typeof input === "string") {
     try {
       parsed = JSON.parse(input);
     } catch {
-      // Unparseable text falls back to key inspection below.
+      parsed = null;
     }
   } else {
     parsed = input;

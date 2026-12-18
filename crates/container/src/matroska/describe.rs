@@ -658,7 +658,7 @@ fn orientation(projection: Option<&Projection>) -> Orientation {
 
 /// The pixel aspect ratio the display size declares, as `FFmpeg` derives it; `None` when the
 /// display unit is unknown.
-fn aspect(fields: &VideoFields) -> Option<SampleAspectRatio> {
+pub(super) fn aspect(fields: &VideoFields) -> Option<SampleAspectRatio> {
     if fields.display_unit >= 4 {
         return None;
     }
@@ -673,8 +673,8 @@ fn aspect(fields: &VideoFields) -> Option<SampleAspectRatio> {
     let (display_width, display_height) = (display_width?, display_height?);
     let (mut width_mul, mut height_mul) = (1_u64, 1_u64);
     match fields.stereo_mode {
-        Some(1 | 11 | 13 | 14) => width_mul = 2,
-        Some(2 | 3 | 12) => height_mul = 2,
+        Some(1 | 8 | 9 | 11) => width_mul = 2,
+        Some(2 | 3 | 6 | 7) => height_mul = 2,
         _ => {}
     }
     if display_width == 0 || display_height == 0 {

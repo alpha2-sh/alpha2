@@ -208,8 +208,14 @@ impl AudioEncodeThread {
     /// Stops the thread, leaving whatever it produced in the queue.
     pub(crate) fn shutdown(&mut self) {
         drop(self.commands.take());
-        if let Some(join) = self.join.take() {
-            let _ = join.join();
+        if let Some(join) = self.join.take()
+            && let Err(payload) = join.join()
+        {
+            let text = alpha2_host_media::panic_text(payload.as_ref());
+            let mut state = self.lock();
+            if state.failure.is_none() {
+                state.failure = Some(format!("the audio encoder thread panicked: {text}"));
+            }
         }
     }
 }
@@ -683,7 +689,17 @@ pub(crate) fn spawn_audio_encoder(
     let (commands, receiver) = mpsc::sync_channel(2);
     let state = Arc::new(Mutex::new(AudioQueueState::default()));
     let worker_state = Arc::clone(&state);
-    let run = move || run_audio_encoder(config, &receiver, &worker_state);
+    #[cfg(test)]
+    let panic_at_finish = PANIC_NEXT_AUDIO_ENCODER_AT_FINISH.with(std::cell::Cell::take);
+    let run = move || {
+        run_audio_encoder(
+            config,
+            &receiver,
+            &worker_state,
+            #[cfg(test)]
+            panic_at_finish,
+        );
+    };
     let builder = thread::Builder::new().name("alpha2-audio-encode".to_owned());
     #[cfg(test)]
     let spawned = if REFUSE_AUDIO_ENCODE_THREAD.with(std::cell::Cell::take) {
@@ -709,6 +725,8 @@ thread_local! {
     /// Makes the next audio encode thread on this thread fail to start, as a thread limit does.
     pub(crate) static REFUSE_AUDIO_ENCODE_THREAD: std::cell::Cell<bool> =
         const { std::cell::Cell::new(false) };
+    pub(crate) static PANIC_NEXT_AUDIO_ENCODER_AT_FINISH: std::cell::Cell<bool> =
+        const { std::cell::Cell::new(false) };
 }
 
 /// Encodes blocks into packets until the channel closes or a `Finish` lands.
@@ -716,6 +734,7 @@ fn run_audio_encoder(
     mut config: AudioEncoderConfig,
     commands: &Receiver<AudioCommand>,
     state: &Arc<Mutex<AudioQueueState>>,
+    #[cfg(test)] panic_at_finish: bool,
 ) {
     let mut encoded_samples = 0_u64;
     loop {
@@ -725,7 +744,11 @@ fn run_audio_encoder(
         };
         let (channels, covered, last) = match command {
             AudioCommand::Block(channels, covered) => (Some(channels), covered, false),
-            AudioCommand::Finish(covered) => (None, covered, true),
+            AudioCommand::Finish(covered) => {
+                #[cfg(test)]
+                assert!(!panic_at_finish, "the audio encoder panicked at finish");
+                (None, covered, true)
+            }
         };
         let mut stages = EncodeStageTimings::default();
         let outcome = encode_audio_block(
@@ -877,8 +900,16 @@ impl NativeAvEncodeSink {
         }
         self.audio.send(AudioCommand::Finish(covered))?;
         self.audio.shutdown();
-        if let Some(error) = self.audio.lock().failure.clone() {
-            return Err(EncodeError::Adapter(error));
+        {
+            let state = self.audio.lock();
+            if let Some(error) = state.failure.clone() {
+                return Err(EncodeError::Adapter(error));
+            }
+            if !state.finished {
+                return Err(EncodeError::Adapter(
+                    "audio encoder stopped before it finished".into(),
+                ));
+            }
         }
         timed(&mut self.stages.video_send_frame, || {
             self.video_encoder.send_frame(None)

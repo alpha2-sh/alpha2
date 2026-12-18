@@ -1,6 +1,12 @@
 // Export audio covers the export's effective range (widened to the frame grid) as the engine
 // decides it on every host; its first sample aligns with the first frame at the output's zero.
 
+import { ExportFailureError } from "alpha2/export-failure";
+import {
+  finishExportLoudness,
+  normalizeExportLoudness,
+  validateLoudnessTarget,
+} from "alpha2/loudness";
 import { missingAudioSources, mixBlock } from "./audio.js";
 
 /**
@@ -18,6 +24,49 @@ export function exportAudioWindow(engine) {
   return {
     startSample: Number(audioWindow.startSample),
     frames: audioWindow.frames,
+  };
+}
+
+/**
+ * Mixes one block of the running export's audio, as `exportAudioWriter` and a loudness pass do:
+ * `supply(startSample, frames)` supplies its sources (once more for any the mix found missing),
+ * mixes it and resolves to its two channels, timing both into `metrics`.
+ *
+ * @param {{ engine: any, audioSupplier: any, signal?: AbortSignal, metrics: any, enter: any }} params
+ * @returns {(startSample: number, frames: number) => Promise<[Float32Array, Float32Array]>}
+ */
+export function exportAudioSupply({
+  engine,
+  audioSupplier,
+  signal,
+  metrics,
+  enter,
+}) {
+  return async function supply(startSample, frames) {
+    const decodeStarted = performance.now();
+    enter("decode", undefined);
+    await audioSupplier.supply(startSample, frames, { signal });
+    metrics.audioDecodeMs += performance.now() - decodeStarted;
+    const mixStarted = performance.now();
+    let [left, right] = mixBlock(engine, startSample, frames, false);
+    metrics.audioMixMs += performance.now() - mixStarted;
+    let missing = missingAudioSources(engine);
+    if (missing.length > 0) {
+      const retryDecodeStarted = performance.now();
+      await audioSupplier.supply(startSample, frames, {
+        signal,
+        forceSources: missing,
+      });
+      metrics.audioDecodeMs += performance.now() - retryDecodeStarted;
+      const retryMixStarted = performance.now();
+      [left, right] = mixBlock(engine, startSample, frames, false);
+      metrics.audioMixMs += performance.now() - retryMixStarted;
+      missing = missingAudioSources(engine);
+    }
+    if (missing.length > 0) {
+      throw new Error(`export is missing audio for ${missing.join(", ")}`);
+    }
+    return [left, right];
   };
 }
 
@@ -53,6 +102,13 @@ export function exportAudioWriter({
 }) {
   const window = exportAudioWindow(engine);
   const blockFrames = Math.min(AUDIO_BLOCK_FRAMES, engine.audioMaxBlock);
+  const supply = exportAudioSupply({
+    engine,
+    audioSupplier,
+    signal,
+    metrics,
+    enter,
+  });
   let written = 0;
   return async function writeThrough(seconds) {
     const until = Math.min(window.frames, Math.ceil(seconds * sampleRate));
@@ -64,29 +120,7 @@ export function exportAudioWriter({
       const offset = written;
       const frames = Math.min(blockFrames, window.frames - offset);
       const startSample = window.startSample + offset;
-      const decodeStarted = performance.now();
-      enter("decode", undefined);
-      await audioSupplier.supply(startSample, frames, { signal });
-      metrics.audioDecodeMs += performance.now() - decodeStarted;
-      const mixStarted = performance.now();
-      let [left, right] = mixBlock(engine, startSample, frames, false);
-      metrics.audioMixMs += performance.now() - mixStarted;
-      let missing = missingAudioSources(engine);
-      if (missing.length > 0) {
-        const retryDecodeStarted = performance.now();
-        await audioSupplier.supply(startSample, frames, {
-          signal,
-          forceSources: missing,
-        });
-        metrics.audioDecodeMs += performance.now() - retryDecodeStarted;
-        const retryMixStarted = performance.now();
-        [left, right] = mixBlock(engine, startSample, frames, false);
-        metrics.audioMixMs += performance.now() - retryMixStarted;
-        missing = missingAudioSources(engine);
-      }
-      if (missing.length > 0) {
-        throw new Error(`export is missing audio for ${missing.join(", ")}`);
-      }
+      const [left, right] = await supply(startSample, frames);
       const audioEncodeStarted = performance.now();
       enter("encode", undefined);
       await sink.writeAudio({
@@ -114,3 +148,80 @@ export function exportAudioWriter({
     }
   };
 }
+
+function loudnessRefusal(message) {
+  return new ExportFailureError({
+    code: "INVALID_INPUT",
+    message,
+    origin: "browser",
+    operation: "export",
+    backend: "unknown",
+    phase: "prepare",
+    resource: "unknown",
+  });
+}
+
+/**
+ * The export's loudness target, checked as every host checks it before any output opens:
+ * `undefined` without `options.loudness`. `audible` counts the sources of the project that sound.
+ *
+ * @param {{ readonly loudness?: unknown, readonly includeAudio?: boolean }} options
+ * @param {number} audible
+ * @returns {{ targetLufs: number, truePeakCeilingDbtp: number } | undefined}
+ * @throws {ExportFailureError} `INVALID_INPUT` in the prepare phase.
+ */
+export function exportLoudnessTarget(options, audible) {
+  if (options.loudness === undefined) return undefined;
+  let target;
+  try {
+    target = validateLoudnessTarget(options.loudness);
+  } catch (error) {
+    throw loudnessRefusal(
+      error instanceof Error ? error.message : String(error),
+    );
+  }
+  if (options.includeAudio === false)
+    throw loudnessRefusal(
+      "loudness normalizes the export's audio and needs includeAudio: true",
+    );
+  if (audible === 0)
+    throw loudnessRefusal(
+      "loudness normalization needs the export's audio, and no source the project uses is audible",
+    );
+  return target;
+}
+
+/**
+ * Meters the running export's audio for `target` and applies the gain (`normalizeExportLoudness`
+ * of `alpha2/loudness`), mixing blocks as the export does. Call it after `beginExport`; pass the
+ * result to `finishExportLoudness` after the last audio block.
+ */
+export function startExportLoudness({
+  binding,
+  engine,
+  audioSupplier,
+  target,
+  signal,
+  metrics,
+  enter,
+}) {
+  const supply = exportAudioSupply({
+    engine,
+    audioSupplier,
+    signal,
+    metrics,
+    enter,
+  });
+  return normalizeExportLoudness(
+    binding,
+    engine,
+    exportAudioWindow(engine),
+    target,
+    async (startSample, frames) => {
+      await supply(startSample, frames);
+    },
+    signal,
+  );
+}
+
+export { finishExportLoudness };

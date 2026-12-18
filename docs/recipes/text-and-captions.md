@@ -2,7 +2,7 @@
 
 Per-letter and per-line text animators, caption shades, and speaker labels. See [Recipes](README.md) for fixture paths and minimum engine versions.
 
-For any text animator below, keyframe the selector's `offset` sweep to adjust pace, or keyframe `amount` (`1` to `0`) to settle the effect.
+For a `range` selector below, keyframe its `offset` sweep to adjust pace, or keyframe its `amount` (`1` to `0`) to settle the effect. An `nth` selector takes a keyframed `amount` too, but its `offset` is a whole unit index; a `wave` selector's pace is its `phase` and its strength its `min` and `max`.
 
 ### Linear stagger
 

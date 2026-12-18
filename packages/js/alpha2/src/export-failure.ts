@@ -240,6 +240,7 @@ type ProtocolErrorCode =
   | "CANCELLED"
   | "RESOURCE_LIMIT"
   | "HOST_RETIRING"
+  | "HOST_STALLED"
   | "INVALID_EMIT"
   | "EXTRACTOR_FAILED"
   | "EXTRACTOR_TIMEOUT"
@@ -336,8 +337,8 @@ const CODE_CLASSES: Readonly<Record<ClassifiedCode, FailureClass>> =
     OUTPUT_PUBLISH_FAILED: { code: "OUTPUT_IO_FAILED", resource: "unknown" },
     CANCELLED: { code: "CANCELLED", resource: "unknown" },
     RESOURCE_LIMIT: { code: "RESOURCE_LIMIT", resource: "unknown" },
-    // Never started: the host was retiring, and another host runs it.
     HOST_RETIRING: { code: "HOST_EXITED", resource: "unknown" },
+    HOST_STALLED: { code: "HOST_EXITED", resource: "unknown" },
     // An extractor's own output or failure repeats on a retry; a slow client may not.
     INVALID_EMIT: permanent,
     EXTRACTOR_FAILED: permanent,

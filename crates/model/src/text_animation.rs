@@ -838,7 +838,7 @@ pub struct TextReveal {
     /// 90 top to bottom. Default 0.
     #[serde(default = "zero")]
     pub angle_degrees: Animated<f32>,
-    /// The edge's softness in font sizes, in `[0, MAX_REVEAL_FEATHER]`; 0 is a one-pixel
+    /// The edge's softness in font sizes, in `[0, 1]`; 0 is a one-pixel
     /// antialiased step. Default 0.
     #[serde(default = "zero")]
     pub feather: Animated<f32>,

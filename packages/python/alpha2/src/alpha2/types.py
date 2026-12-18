@@ -4100,7 +4100,7 @@ class TextReveal(TypedDict):
     Default: `{"mode":"constant","value":0}`.
     """
     feather: NotRequired[Animated[float]]
-    """The edge's softness in font sizes, in `[0, MAX_REVEAL_FEATHER]`; 0 is a one-pixel
+    """The edge's softness in font sizes, in `[0, 1]`; 0 is a one-pixel
     antialiased step. Default 0.
 
     Default: `{"mode":"constant","value":0}`.

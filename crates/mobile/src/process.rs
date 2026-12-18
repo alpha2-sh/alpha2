@@ -86,6 +86,14 @@ pub struct ProcessRequest {
     /// Effect resource files in the app's sandbox, by resource ID; timeline frames draw them.
     #[uniffi(default)]
     pub effect_assets: HashMap<String, String>,
+    /// Each image sequence's frame files, by source ID; an empty path where it has a gap.
+    /// Timeline frames draw them.
+    #[uniffi(default)]
+    pub frames: HashMap<String, Vec<String>>,
+    /// Files an SVG or Lottie source names outside itself, by source ID and locator. Timeline
+    /// frames draw them.
+    #[uniffi(default)]
+    pub resources: HashMap<String, HashMap<String, String>>,
     /// Replace existing regular files at output paths instead of refusing.
     #[uniffi(default = false)]
     pub overwrite: bool,
@@ -1442,15 +1450,31 @@ fn sorted_entries(map: &HashMap<String, String>) -> Vec<(&String, &String)> {
 
 fn refuse_input_outputs(
     outputs: &BTreeMap<String, PathBuf>,
-    assets: &HashMap<String, String>,
-    effect_assets: &HashMap<String, String>,
+    request: &ProcessRequest,
     supplied: &BTreeMap<String, PathBuf>,
 ) -> Result<(), Alpha2Error> {
     let mut inputs: Vec<(String, &Path)> = Vec::new();
-    for (id, path) in sorted_entries(assets) {
+    for (id, path) in sorted_entries(&request.assets) {
         inputs.push((format!("the asset {id:?}"), Path::new(path)));
     }
-    for (id, path) in sorted_entries(effect_assets) {
+    let mut frames = request.frames.iter().collect::<Vec<_>>();
+    frames.sort_by(|a, b| a.0.cmp(b.0));
+    for (id, files) in frames {
+        for file in files.iter().filter(|file| !file.is_empty()) {
+            inputs.push((format!("a frame of {id:?}"), Path::new(file)));
+        }
+    }
+    let mut resources = request.resources.iter().collect::<Vec<_>>();
+    resources.sort_by(|a, b| a.0.cmp(b.0));
+    for (id, files) in resources {
+        for (locator, path) in sorted_entries(files) {
+            inputs.push((
+                format!("the resource {locator:?} of {id:?}"),
+                Path::new(path),
+            ));
+        }
+    }
+    for (id, path) in sorted_entries(&request.effect_assets) {
         inputs.push((format!("the effect asset {id:?}"), Path::new(path)));
     }
     for (slot, path) in supplied {
@@ -1721,6 +1745,8 @@ fn execute_process_plugin(exec: ProcessExecution<'_>) -> Result<String, Alpha2Er
             input: &run.input,
             descriptor_input: &descriptor.input,
             assets: &request.assets,
+            frames: &request.frames,
+            resources: &request.resources,
             effect_assets: &request.effect_assets,
             effects_json: request.effects_json.as_deref(),
             pcm_audio_fallback: true,
@@ -1820,12 +1846,7 @@ impl Alpha2 {
             return Err(Alpha2Error::InvalidInput { problems });
         }
         let outputs = validate_outputs(&request.outputs)?;
-        refuse_input_outputs(
-            &outputs,
-            &request.assets,
-            &request.effect_assets,
-            plugin.supplied(),
-        )?;
+        refuse_input_outputs(&outputs, &request, plugin.supplied())?;
         let run = ProcessRunJson::parse(&request.request_json)?;
         let made_from: Option<MediaFingerprint> = request
             .made_from_json
@@ -2728,38 +2749,60 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn refuse_input_outputs_blocks_assets_effect_assets_and_supplied_paths() {
+    fn refuse_input_outputs_blocks_every_input_and_supplied_path() {
         let dir = scratch_dir("input-collision");
         let asset_file = dir.join("source.wav");
         let effect_file = dir.join("lut.cube");
+        let frame_file = dir.join("frame-1.png");
+        let resource_file = dir.join("logo.png");
         let supplied_file = dir.join("weights.bin");
         let supplied_dir = dir.join("model-dir");
         let inside_supplied = supplied_dir.join("nested.wav");
         std::fs::create_dir_all(&supplied_dir).expect("supplied dir");
-        std::fs::write(&asset_file, b"asset").expect("asset");
-        std::fs::write(&effect_file, b"lut").expect("lut");
-        std::fs::write(&supplied_file, b"weights").expect("weights");
-        std::fs::write(&inside_supplied, b"nested").expect("nested");
-
-        let assets = HashMap::from([("a".to_owned(), asset_file.to_string_lossy().into_owned())]);
-        let effect_assets =
-            HashMap::from([("lut".to_owned(), effect_file.to_string_lossy().into_owned())]);
+        for file in [
+            &asset_file,
+            &effect_file,
+            &frame_file,
+            &resource_file,
+            &supplied_file,
+            &inside_supplied,
+        ] {
+            std::fs::write(file, b"input").expect("input");
+        }
+        let text = |path: &Path| path.to_string_lossy().into_owned();
+        let request = ProcessRequest {
+            assets: HashMap::from([("a".to_owned(), text(&asset_file))]),
+            effect_assets: HashMap::from([("lut".to_owned(), text(&effect_file))]),
+            frames: HashMap::from([("seq".to_owned(), vec![String::new(), text(&frame_file)])]),
+            resources: HashMap::from([(
+                "svg".to_owned(),
+                HashMap::from([("logo.png".to_owned(), text(&resource_file))]),
+            )]),
+            ..ProcessRequest::default()
+        };
         let supplied = BTreeMap::from([
             ("weights".to_owned(), supplied_file.clone()),
             ("dir".to_owned(), supplied_dir),
         ]);
 
-        for colliding in [&asset_file, &effect_file, &supplied_file, &inside_supplied] {
+        for (colliding, named) in [
+            (&asset_file, "the asset \"a\""),
+            (&effect_file, "the effect asset \"lut\""),
+            (&frame_file, "a frame of \"seq\""),
+            (&resource_file, "the resource \"logo.png\" of \"svg\""),
+            (&supplied_file, "the supplied resource \"weights\""),
+            (&inside_supplied, "the supplied resource \"dir\""),
+        ] {
             let outputs = BTreeMap::from([("audio".to_owned(), colliding.clone())]);
-            let err = refuse_input_outputs(&outputs, &assets, &effect_assets, &supplied)
+            let err = refuse_input_outputs(&outputs, &request, &supplied)
                 .expect_err("colliding output must be refused");
             assert_eq!(err.code(), "INVALID_INPUT", "{err:?}");
+            assert!(err.to_string().contains(named), "{err}");
         }
 
         let clean_out = dir.join("derived.wav");
         let outputs = BTreeMap::from([("audio".to_owned(), clean_out)]);
-        refuse_input_outputs(&outputs, &assets, &effect_assets, &supplied)
-            .expect("distinct output accepted");
+        refuse_input_outputs(&outputs, &request, &supplied).expect("distinct output accepted");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

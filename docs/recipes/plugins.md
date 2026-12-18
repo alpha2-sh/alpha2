@@ -131,7 +131,7 @@ Follows a tracked or detected object from `alpha2.object` with a pixelated mask 
 
 Both `alpha2.object` modes write the same 8-slot `points` output (`obj0.center`, `obj0.size` through `obj7.*`), downloading only the selected mode's lazy ONNX model:
 
-- **Single-object tracking (`mode: "track"`)**: pick a normalized `region` box at a reference frame and pass forward and backward passes from that tick (fetches only `tracker.onnx`):
+- **Single-object tracking (`mode: "track"`)**: pick a normalized `region` box at a reference frame inside the range and run a forward and a backward pass from that tick (fetches only `tracker.onnx`):
 
 ```json
 {
@@ -148,7 +148,8 @@ Both `alpha2.object` modes write the same 8-slot `points` output (`obj0.center`,
     "source_id": "street",
     "range": {"start": 0, "end": 240000},
     "passes": [
-      {"start": 0, "direction": "forward"}
+      {"start": 120000, "direction": "forward"},
+      {"start": 120000, "direction": "backward"}
     ]
   },
   "outputs": {"objects": "objects", "presence": "presence", "appearances": "appearances"}
@@ -257,7 +258,7 @@ Bind `shape_mask` around `pixelate` to `obj0.center` and `obj0.size`, add a zero
 
 - `via: {"node": "clip"}` reads the source-anchored data set at the clip's current source time across trims, speed changes, and time maps.
 - `measure: "extent"` reads `obj0.size` as a width and height scaled by `picture` space without adding the space's origin offset.
-- Empty or occluded frames hold the last valid `center` with `size` set to `(0, 0)`, so both the mosaic mask and callout halo collapse cleanly in place without jumping across the frame. For a spotlight callout without pixelation, drop `mosaic` and point `masked` at `clip` over a darkened background; for multiple objects in `mode: "detect"`, add masks bound to `obj1` through `obj7`.
+- Empty or occluded frames take `center` from the nearest detection in time, before or after, with `size` set to `(0, 0)`, so both the mosaic mask and callout halo collapse cleanly in place without jumping across the frame. For a spotlight callout without pixelation, drop `mosaic` and point `masked` at `clip` over a darkened background; for multiple objects in `mode: "detect"`, add masks bound to `obj1` through `obj7`.
 
 ### Denoised dialogue workflow
 

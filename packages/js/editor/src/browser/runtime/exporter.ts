@@ -55,7 +55,13 @@ import {
   finishStems,
   openStems,
 } from "./audio-files.js";
-import { exportAudioWriter } from "./export-audio.js";
+import type { ExportLoudness, LoudnessBinding } from "alpha2/loudness";
+import {
+  exportAudioWriter,
+  exportLoudnessTarget,
+  finishExportLoudness,
+  startExportLoudness,
+} from "./export-audio.js";
 import { storageSupport } from "./output.js";
 import { estimatedStagingBytes, minimumExportWorkingSet } from "./staging.js";
 import { DEFAULT_IN_FLIGHT_BYTES } from "./budget.js";
@@ -239,6 +245,12 @@ export interface ExportTimelineParams {
     | "renderAudio"
     | "audioChannels"
     | "audioMissingSources"
+    | "setLoudnessMetering"
+    | "loudnessReport"
+    | "resetAudio"
+    | "setNormalizationGainDb"
+    | "setOutputLoudnessMetering"
+    | "outputLoudnessReport"
   > & {
     releaseIdleMemory?(): number;
     diagnostics?(): string;
@@ -263,6 +275,8 @@ export interface ExportTimelineParams {
   ) => OpenedStem["sink"];
   readonly videoEncoder?: "default" | "software";
   readonly onSoftwareEncoder?: (available: boolean) => void;
+  /** The `alpha2/wasm` items a loudness target plans with; the loaded module by default. */
+  readonly loudnessBinding?: LoudnessBinding;
 }
 
 interface ExportMemoryMetrics {
@@ -372,11 +386,12 @@ export { chooseAudioCodec };
  * Which video codecs this browser encodes for an export at `width`x`height`, `frameRate` and
  * `videoQuality` (default `high`), probed with the configurations the export would open (for H.264:
  * High, Main or Constrained Baseline). A codec answered `false` is refused when such an export
- * starts.
+ * starts. An odd size is probed at the nearest even one, since the engine refuses odd 4:2:0
+ * exports itself: the answer is the codec's, whatever the size's parity.
  */
 export async function probeEncoders(
-  width: number,
-  height: number,
+  projectWidth: number,
+  projectHeight: number,
   {
     frameRate = { num: 30, den: 1 },
     videoQuality = "high",
@@ -385,6 +400,7 @@ export async function probeEncoders(
     readonly videoQuality?: VideoQualityRequest;
   } = {},
 ): Promise<Record<BrowserVideoCodec, boolean>> {
+  const { width, height } = evenExportSize(projectWidth, projectHeight);
   const results = {} as Record<BrowserVideoCodec, boolean>;
   for (const codec of VIDEO_CODECS)
     results[codec.value] =
@@ -433,6 +449,7 @@ export async function exportTimeline({
   createStemSink,
   videoEncoder = "default",
   onSoftwareEncoder,
+  loudnessBinding = engineBinding,
 }: ExportTimelineParams) {
   const started = performance.now();
   const diagnosticsBefore = rendererDiagnostics(engine);
@@ -447,6 +464,7 @@ export async function exportTimeline({
   const end = Math.max(start + 1 / fps, range.end);
   let frameCount = Math.max(1, Math.round((end - start) * fps));
   const audio = project ? audibleSources(project, library) : [];
+  const loudnessTarget = exportLoudnessTarget(options, audio.length);
   const wantsAudio =
     options.includeAudio !== false && audio.length > 0 && engine != null;
   // Container defaults fill what the options omit; the audio codec depends on what this browser
@@ -528,6 +546,7 @@ export async function exportTimeline({
   // Audio is written a window ahead of video so the file comes out interleaved.
   let writeAudioThrough: (seconds: number) => Promise<void> = async () => {};
   let stems: OpenedStem[] = [];
+  let loudness: ExportLoudness | undefined;
 
   // Staged readbacks and queued encoder frames share one byte budget that must fit one of each.
   const budget = options.memory?.inFlightBytes ?? DEFAULT_IN_FLIGHT_BYTES;
@@ -603,6 +622,16 @@ export async function exportTimeline({
         metrics,
         enter,
         onBlock: undefined,
+      });
+    if (wantsAudio && loudnessTarget !== undefined)
+      loudness = await startExportLoudness({
+        binding: loudnessBinding,
+        engine,
+        audioSupplier,
+        target: loudnessTarget,
+        signal,
+        metrics,
+        enter,
       });
     const pendingReadbacks: {
       readback: Promise<ExportReadbackStep>;
@@ -821,6 +850,8 @@ export async function exportTimeline({
     }
 
     await writeAudioThrough(Infinity);
+    const loudnessResult =
+      loudness === undefined ? null : finishExportLoudness(engine, loudness);
 
     enter("mux", undefined);
     onProgress?.({ phase: "finalizing", ratio: FRAMES_SHARE });
@@ -860,6 +891,7 @@ export async function exportTimeline({
       renderMs,
       frames: produced,
       audio: wantsAudio,
+      loudness: loudnessResult,
       stems: stemArtifacts.map(({ node, tap, container, audioCodec }) => ({
         node,
         tap,
@@ -1328,21 +1360,12 @@ export async function requireVideoEncoder(
   },
   rate: VideoRateControl,
 ): Promise<VideoTrackEncoding> {
-  const encoding = await canEncodeVideoTrack(codec, {
-    width,
-    height,
-    frameRate,
-    rate,
-  });
+  const probed = { ...evenExportSize(width, height), frameRate, rate };
+  const encoding = await canEncodeVideoTrack(codec, probed);
   if (encoding !== null) return encoding;
   const label =
     VIDEO_CODECS.find((c) => c.value === codec)?.label ?? String(codec);
-  const profiles = videoEncoderProfiles(codec, {
-    width,
-    height,
-    frameRate,
-    rate,
-  });
+  const profiles = videoEncoderProfiles(codec, probed);
   const tried =
     profiles.length === 0
       ? ""
@@ -1356,6 +1379,15 @@ export async function requireVideoEncoder(
     phase: "prepare",
     resource: "unknown",
   });
+}
+
+function evenExportSize(
+  width: number,
+  height: number,
+): { readonly width: number; readonly height: number } {
+  const even = (side: number) =>
+    side === 1 ? 2 : side % 2 === 0 ? side : side - 1;
+  return { width: even(width), height: even(height) };
 }
 
 function exportFrameRate(

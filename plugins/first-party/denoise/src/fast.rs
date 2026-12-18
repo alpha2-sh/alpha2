@@ -79,7 +79,7 @@ impl ChannelState {
         let dry_mix = 1.0 - strength;
         for &w in &wet_valid[..count] {
             let dry = self.dry_queue.pop_front().unwrap_or(0.0);
-            let wet_sample = (w * INV_RNNOISE_SCALE).clamp(-1.0, 1.0);
+            let wet_sample = w * INV_RNNOISE_SCALE;
             let blended = if wet_sample.is_finite() {
                 dry * dry_mix + wet_sample * strength
             } else {

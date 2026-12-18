@@ -2212,6 +2212,24 @@ impl WebEffectRegistry {
         self.audio.loudness_report()
     }
 
+    /// Starts (from empty) or stops measuring loudness of the mix as written, after the master
+    /// limiter, over subsequent `renderAudio` blocks. The normalization gain stays.
+    ///
+    /// # Errors
+    /// Returns an error without an audio renderer.
+    #[wasm_bindgen(js_name = setOutputLoudnessMetering)]
+    pub fn set_output_loudness_metering(&mut self, enabled: bool) -> Result<(), JsValue> {
+        self.audio.set_output_loudness_metering(enabled)
+    }
+
+    /// The loudness of the mix as written since output metering started, as JSON
+    /// (`LoudnessReport` in `alpha2/loudness`, without `limiterThreshold`), or `null` while off.
+    #[wasm_bindgen(js_name = outputLoudnessReport)]
+    #[must_use]
+    pub fn output_loudness_report(&self) -> String {
+        self.audio.output_loudness_report()
+    }
+
     /// Applies a static gain in dB after the master gain and before the limiter; zero or
     /// `setLoudnessMetering(true)` removes it. A normalized export sets the gain
     /// `planLoudnessNormalization` returns; it persists until set again.

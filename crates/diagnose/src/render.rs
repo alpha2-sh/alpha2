@@ -1,6 +1,7 @@
 //! The plain-text form of a report, written to be read by a person or a model as compiler
-//! output is: ASCII-safe framing, no color, no table.
+//! output is: ASCII text, no color, no table.
 
+use std::borrow::Cow;
 use std::fmt::Write as _;
 
 use crate::diagnostic::{Applicability, Diagnostic};
@@ -34,7 +35,7 @@ fn header(report: &Report) -> String {
     }
     let mut line = format!(
         "{}: {}, {}",
-        report.document,
+        printable(&report.document),
         if report.valid { "valid" } else { "invalid" },
         if parts.is_empty() {
             "no problems".to_owned()
@@ -63,14 +64,14 @@ pub fn diagnostic_text(diagnostic: &Diagnostic) -> String {
     let mut out = format!(
         "{}[{}] {}",
         diagnostic.severity.name(),
-        diagnostic.code,
-        diagnostic.path
+        printable(&diagnostic.code),
+        printable(&diagnostic.path.to_string())
     );
     if let Some(span) = diagnostic.span {
         let _ = write!(out, " (line {}, column {})", span.line, span.column);
     }
     if let Some(origin) = &diagnostic.origin {
-        let _ = write!(out, " from {origin}");
+        let _ = write!(out, " from {}", printable(origin));
     }
     out.push('\n');
     let _ = writeln!(out, "  {}", one_line(&diagnostic.message));
@@ -85,11 +86,20 @@ pub fn diagnostic_text(diagnostic: &Diagnostic) -> String {
         let _ = writeln!(out, "  fix ({kind}): {}", one_line(&fix.title));
     }
     if let Some(reference) = &diagnostic.reference {
-        let _ = writeln!(out, "  see: {} {}", reference.topic, reference.definition);
+        let _ = writeln!(
+            out,
+            "  see: {} {}",
+            printable(&reference.topic),
+            printable(&reference.definition)
+        );
     }
     if diagnostic.count > 1 {
         let others = diagnostic.count - 1;
-        let listed: Vec<String> = diagnostic.also.iter().map(ToString::to_string).collect();
+        let listed: Vec<String> = diagnostic
+            .also
+            .iter()
+            .map(|path| printable(&path.to_string()).into_owned())
+            .collect();
         let _ = write!(
             out,
             "  also at {others} other place{}",
@@ -118,13 +128,36 @@ pub fn diagnostics_text(diagnostics: &[Diagnostic]) -> String {
 
 fn one_line(text: &str) -> String {
     if text.contains(['\n', '\r']) {
-        text.split(['\n', '\r'])
-            .filter(|line| !line.is_empty())
-            .collect::<Vec<_>>()
-            .join(" ")
+        printable(
+            &text
+                .split(['\n', '\r'])
+                .filter(|line| !line.is_empty())
+                .collect::<Vec<_>>()
+                .join(" "),
+        )
+        .into_owned()
     } else {
-        text.to_owned()
+        printable(text).into_owned()
     }
+}
+
+fn printable(text: &str) -> Cow<'_, str> {
+    let shown = |char: char| (' '..='~').contains(&char);
+    if text.chars().all(shown) {
+        return Cow::Borrowed(text);
+    }
+    let mut out = String::with_capacity(text.len());
+    for char in text.chars() {
+        if shown(char) {
+            out.push(char);
+        } else {
+            let mut units = [0; 2];
+            for unit in char.encode_utf16(&mut units) {
+                let _ = write!(out, "\\u{unit:04x}");
+            }
+        }
+    }
+    Cow::Owned(out)
 }
 
 #[cfg(test)]
@@ -238,6 +271,28 @@ mod tests {
         assert!(
             text(&report)
                 .starts_with("project: invalid, 1 error; 1 more not shown; 1 fix applied\n")
+        );
+    }
+
+    #[test]
+    fn text_outside_printable_ascii_is_escaped() {
+        let diagnostic = Diagnostic::external(
+            "review.\u{1b}[31mred",
+            Severity::Hint,
+            3,
+            root().key("timeline"),
+            "a\tb \u{202e}c\u{1F600}",
+        )
+        .origin("rev\u{7f}iewer");
+        assert_eq!(
+            diagnostics_text(&[diagnostic]),
+            "hint[review.\\u001b[31mred] project.timeline from rev\\u007fiewer\n\
+             \x20 a\\u0009b \\u202ec\\ud83d\\ude00\n"
+        );
+        let plain = Diagnostic::external("review.x", Severity::Hint, 3, root(), "plain ~ text");
+        assert_eq!(
+            diagnostics_text(&[plain]),
+            "hint[review.x] project\n\x20 plain ~ text\n"
         );
     }
 }

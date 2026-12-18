@@ -93,6 +93,18 @@ test("the level holds the frame rate's macroblocks per second", () => {
   assert.equal(level(1280, 720, 30_000, 1_001, 8_000_000), "1f");
 });
 
+test("a wide or tall frame asks for a level whose side limit holds it", () => {
+  const codec = (width, height) =>
+    videoEncoderProfiles("avc", {
+      width,
+      height,
+      frameRate: { num: 24, den: 1 },
+      rate: rate(4_000_000),
+    })[0].codecString;
+  assert.equal(codec(1920, 128), "avc1.64001f");
+  assert.equal(codec(128, 1920), "avc1.64001f");
+});
+
 test("a browser that encodes High opens High and reports no fallback", async () => {
   assert.deepEqual(await probe("avc", 1280, 704, 5_000_000, () => true), {
     codecString: "avc1.64001f",

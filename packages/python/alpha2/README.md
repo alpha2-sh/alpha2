@@ -44,7 +44,8 @@ print(result["output"], result["videoPipeline"], result["frames"])
   `alpha2.results.AudioExportResult`. `stems=[{"node": {"bus": "music"}, "output": "music.wav"}]`,
   on `export` or `export_audio`, also writes that track's or bus's signal as a file of its own,
   read before the master (`"tap": "pre_fader"` reads it before its fader and pan); at most 32.
-  `python -m alpha2 export --no-video` is the command-line form.
+  `python -m alpha2 export --no-video` is the command-line form; `--overwrite` replaces a file
+  already at the output.
 - The package installs no command. Its command line is `python -m alpha2` with `install`,
   `export`, `still`, `mcp` and `capabilities`. The `alpha2` program in a
   [native archive](https://github.com/alpha2-sh/alpha2/blob/main/docs/native.md) is another
@@ -281,7 +282,8 @@ with alpha2.HostClient() as client:
   steps (`alpha2.extract` has the types). `request["params"]` is checked against the
   descriptor's `params_schema` first.
 - Output the project would refuse fails with `INVALID_EMIT`, a step that raises with
-  `EXTRACTOR_FAILED`, and a step slower than the host's `--extract-step-timeout` with
+  `EXTRACTOR_FAILED`, and a step slower than the host's `--extract-step-timeout`
+  (`HostClient(extract_step_timeout=...)` in seconds, `math.inf` for no limit) with
   `EXTRACTOR_TIMEOUT`. `cancel=` and `on_progress=` work as for `export`. An extraction's
   progress (`alpha2.extract.ExtractProgress`) has `stage` (`begin`, `pass` or `end`),
   `pass_index`, `completed`, `total` (`None` for source frames) and `covered` of `span` ticks.
@@ -296,9 +298,11 @@ with alpha2.HostClient() as client:
   `"isolation"` (`"process"` by default: a native artifact runs in a worker process per run, so a
   crash or a hang fails the request and not the host; or `"in-process"`), `"resource_root"`
   (where supplied files may lie: `"none"` by default, `"any"` or a directory), `"gpu"` (`"auto"`
-  by default, `"off"` to deny native plugin GPU access, or `"force"`), and `"warm_workers"`
+  by default, `"off"` to deny native plugin GPU access, or `"force"`), `"warm_workers"`
   (`True` by default on multi-request hosts; `False` disposes each isolated native worker after
-  its run). Only under `"mode": "native"` does a request's `"allow_native": True` let a native
+  its run), `"call_timeout"` (seconds one plugin call may run), `"memory_limit_bytes"` (a wasm
+  plugin's memory cap, at most 2 GiB) and `"private_addresses"` (`"refuse"` by default or
+  `"allow"`, for plugin downloads). Only under `"mode": "native"` does a request's `"allow_native": True` let a native
   artifact run, with the host's rights.
 - `HostClient.process_plugin(project, plugin, input, outputs, *, params=..., assets=..., overwrite=False, on_progress=..., cancel=...)`
   runs a processor plugin inside the host and writes each requested derived-media output (`audio`
@@ -358,8 +362,9 @@ decoded, on `HostClient(...)` for every request or per call to `export`, `still`
 ## Compose: videos by intent
 
 `alpha2.compose` describes a video by what it is made of and compiles it into a project. Times are
-seconds, lengths are pixels of the canvas, and files are paths: the compiled project carries its
-assets, fonts and loudness to `alpha2.export`.
+seconds, lengths are pixels of the canvas, and files are paths; effect parameters keep the effect
+catalog's units (`gaussian-blur` `radius` is a fraction of the picture's shorter side). The
+compiled project carries its assets, fonts and loudness to `alpha2.export`.
 
 ```python
 from pathlib import Path
@@ -386,7 +391,7 @@ alpha2.export(compiled, "summer.mp4")
   `ComparisonGrid`, `Reframe`, `Logo`, `MusicBed`. Themes `clean-dark` and `clean-light`, or your
   own (`theme={"base": "clean-light", "accent": "#e63946"}`).
 - Wrappers combine any nodes: `Group` (one layer, with `effects=[Effect("gaussian-blur",
-  radius=8)]`, a transform and a blend mode), `Matte` (one node shown through another's alpha or
+  radius=0.01)]`, a transform and a blend mode), `Matte` (one node shown through another's alpha or
   luma), `Mask` (shapes cut out of a node), `Shape` (rectangles, ellipses, polygons and SVG paths)
   and `Box` (CSS flexbox or grid around text, shapes and any other node). `Adjustment` has no
   picture: its effects apply to everything under it (in a `Group`, the children before it), and a

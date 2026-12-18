@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from typing import Any
 
 import pytest
@@ -356,3 +357,35 @@ def test_every_shape_constructor_validates_dashed_strokes_among_them() -> None:
     assert alpha2.validate_project(project_of(boxed).build()) == []
     with pytest.raises(ValueError, match="dash"):
         stroke(0.01, "#000000", dash_offset=0.1)
+
+
+def test_text_accepts_the_own_text_fields_under_strict_type_checking() -> None:
+    from mypy import api
+
+    source = "\n".join(
+        [
+            "from alpha2.layout import text",
+            'clamped = text("A long headline", font_size=0.1, line_clamp={"max_lines": 2})',
+            'fitted = text("A long headline", font_size_fit={"min": 0.04})',
+            'animated = text("Wave", text_animators=[])',
+            'grouped = text("Wave", text_animator_grouping="word")',
+            'pivoted = text("Wave", text_animator_pivot={"x": 0.5, "y": 0.8})',
+        ]
+    )
+    stdout, _, status = api.run(
+        ["--config-file", os.devnull, "--strict", "--no-incremental", "-c", source]
+    )
+    assert status == 0, stdout
+
+
+def test_text_writes_the_own_text_fields_and_the_project_validates() -> None:
+    props: dict[str, Any] = {
+        "font_size": 0.1,
+        "line_clamp": {"max_lines": 2},
+        "font_size_fit": {"min": 0.04},
+        "text_animator_grouping": "word",
+        "text_animator_pivot": {"x": 0.5, "y": 0.8},
+    }
+    node = text("A long headline", **props)
+    assert node["line_clamp"] == {"max_lines": 2}
+    assert alpha2.validate_project(project_of(layout(node)).build()) == []

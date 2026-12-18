@@ -478,3 +478,64 @@ fn lint_reports_a_typo_in_an_aliased_loop_node_once() {
         .count();
     assert_eq!(typo, 1, "{issues:?}");
 }
+
+#[test]
+fn a_list_default_takes_its_item_defaults_as_given_data_does() {
+    let template = json!({
+        "compose_version": 1,
+        "template": {"id": "acme/rows", "version": 1, "kind": "video", "title": "Rows"},
+        "params": [{"name": "rows", "type": "list", "default": [{"label": "A"}], "item": [
+            {"name": "label", "type": "text"},
+            {"name": "tint", "type": "color", "default": "#ff0000"},
+        ]}],
+        "duration": 1,
+        "body": {"type": "stack", "children": [{"$each": "rows", "as": "row",
+            "node": {"type": "text", "text": "{{row.label}}", "color": {"$param": "row.tint"}}}]},
+    });
+    let defaulted = bind(&template, &json!({}), &BindOptions::default()).expect("binds");
+    let given = bind(
+        &template,
+        &json!({"rows": [{"label": "A"}]}),
+        &BindOptions::default(),
+    )
+    .expect("binds");
+    assert_eq!(defaulted["body"], given["body"]);
+}
+
+#[test]
+fn a_list_default_binds_the_item_defaults_of_a_nested_list() {
+    let template = json!({
+        "compose_version": 1,
+        "template": {"id": "acme/rows", "version": 1, "kind": "video", "title": "Rows"},
+        "params": [{"name": "rows", "type": "list", "default": [{"cells": [{}]}], "item": [
+            {"name": "cells", "type": "list", "item": [
+                {"name": "tint", "type": "color", "default": "#00ff00"},
+            ]},
+        ]}],
+        "duration": 1,
+        "body": {"type": "stack", "children": [{"$each": "rows", "as": "row", "node":
+            {"type": "stack", "children": [{"$each": "row.cells", "as": "cell",
+                "node": {"type": "color", "color": {"$param": "cell.tint"}}}]}}]},
+    });
+    let defaulted = bind(&template, &json!({}), &BindOptions::default()).expect("binds");
+    assert_eq!(
+        defaulted["body"]["children"][0]["children"][0]["color"],
+        "#00ff00"
+    );
+}
+
+#[test]
+fn a_list_default_without_item_defaults_binds_as_written() {
+    let template = json!({
+        "compose_version": 1,
+        "template": {"id": "acme/rows", "version": 1, "kind": "video", "title": "Rows"},
+        "params": [{"name": "rows", "type": "list", "default": [{"label": "A"}, {"label": "B"}],
+            "item": [{"name": "label", "type": "text"}]}],
+        "duration": 1,
+        "body": {"type": "stack", "children": [{"$each": "rows", "as": "row",
+            "node": {"type": "text", "text": "{{row.label}}"}}]},
+    });
+    let defaulted = bind(&template, &json!({}), &BindOptions::default()).expect("binds");
+    assert_eq!(defaulted["body"]["children"][0]["text"], "A");
+    assert_eq!(defaulted["body"]["children"][1]["text"], "B");
+}

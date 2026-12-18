@@ -234,7 +234,7 @@ pub struct Transition {
 #[serde(untagged)]
 pub enum TransitionChoice {
     /// `none` for cuts, `theme` for the theme's transition, or a transition name at the theme's
-    /// duration.
+    /// duration and easing, with its own parameters.
     Named(String),
     /// A transition.
     Given(Transition),
@@ -1045,9 +1045,10 @@ pub struct MaskShape {
 /// `"8px 16px"` paddings, `"repeat(3, 1fr)"` tracks); `background` and `border` take theme
 /// colors.
 ///
-/// Text, shapes, colors and boxes among its children are drawn by the layout itself. Any other
-/// child (a video, a group, a sequence) gets a place in the layout and is drawn there, clipped to
-/// its rounded corners; such a place keeps still.
+/// Text, shapes, colors and boxes among its children are drawn by the layout itself; text, shapes
+/// and colors take their place from their item fields and have no `inset` or `motion_blur`. Any
+/// other child (a video, a group, a sequence) gets a place in the layout and is drawn there,
+/// clipped to its rounded corners; such a place keeps still.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct BoxNode {
@@ -1119,6 +1120,7 @@ pub enum BoxChild {
 #[serde(deny_unknown_fields)]
 pub struct PlacedChild {
     /// Item fields of an engine layout box, as it writes them; lengths may be theme lengths.
+    /// `children`, `text`, `shape`, `image`, `type`, `position` and `inset` are refused.
     #[serde(rename = "box")]
     pub item: BTreeMap<String, serde_json::Value>,
     /// The node.

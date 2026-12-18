@@ -343,3 +343,36 @@ fn aac_channel_configurations_11_to_14_set_the_channel_count() {
     let audio = track_of(&reader, TrackKind::Audio).audio.expect("audio");
     assert_eq!(audio.channels, 8);
 }
+
+#[test]
+fn compressed_sound_entries_report_the_code_size_of_their_codec() {
+    let source = std::fs::read(corpus_dir().join("audio-disallowed-first.mov")).expect("read");
+    let at = source
+        .windows(4)
+        .position(|window| window == b"ima4")
+        .expect("ima4 entry");
+    let bits = |kind: [u8; 4]| {
+        let mut input = source.clone();
+        input[at..at + 4].copy_from_slice(&kind);
+        let reader = Mp4Reader::new(Cursor::new(input)).expect("open");
+        let audio = reader.tracks()[0].audio.clone().expect("audio");
+        assert_eq!(audio.codec, AudioCodec::Other(FourCc(kind)));
+        audio.bits_per_sample
+    };
+    assert_eq!(
+        [*b"ima4", *b"alaw", *b"ulaw", *b"MAC3", *b"Qclp"].map(bits),
+        [Some(4), Some(8), Some(8), None, None]
+    );
+    assert_eq!(
+        [
+            *b"ms\0\x02",
+            *b"ms\0\x11",
+            *b"TS\0\x06",
+            *b"ms\0\x41",
+            *b"ms\x02\x8f",
+            *b"ms\0\x31"
+        ]
+        .map(bits),
+        [Some(4), Some(4), Some(8), Some(2), Some(4), None]
+    );
+}

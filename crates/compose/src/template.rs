@@ -494,9 +494,16 @@ fn resolve(params: &[Param], data: &Value, path: &str) -> Result<Map<String, Val
     let mut resolved = Map::new();
     for param in params {
         let at = format!("{path}.{}", param.name);
-        match given.get(&param.name).filter(|value| !value.is_null()) {
-            Some(value) => {
-                check_value(param, value, &at)?;
+        let value = given
+            .get(&param.name)
+            .filter(|value| !value.is_null())
+            .map(|value| (value, true))
+            .or_else(|| param.default.as_ref().map(|value| (value, false)));
+        match value {
+            Some((value, given)) => {
+                if given {
+                    check_value(param, value, &at)?;
+                }
                 let value = match &param.kind {
                     ParamKind::List { item, .. } => Value::Array(
                         value
@@ -513,15 +520,10 @@ fn resolve(params: &[Param], data: &Value, path: &str) -> Result<Map<String, Val
                 };
                 resolved.insert(param.name.clone(), value);
             }
-            None => match &param.default {
-                Some(default) => {
-                    resolved.insert(param.name.clone(), default.clone());
-                }
-                None if param.required => {
-                    return Err(error(&at, format!("{} is required", param.name)));
-                }
-                None => {}
-            },
+            None if param.required => {
+                return Err(error(&at, format!("{} is required", param.name)));
+            }
+            None => {}
         }
     }
     Ok(resolved)

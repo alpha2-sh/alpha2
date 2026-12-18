@@ -149,7 +149,7 @@ fn track(frames: &[Vec<u8>], passes: &[(usize, u32)], params: &Value) -> BTreeMa
         "{:?}",
         plugin.take().failure
     );
-    let mut found = BTreeMap::new();
+    let mut delivered = Vec::new();
     for (pass, (start, direction)) in passes.iter().enumerate() {
         assert_eq!(plugin.pass(pass as u32, *direction), status::OK);
         let order: Vec<usize> = if *direction == 0 {
@@ -161,39 +161,54 @@ fn track(frames: &[Vec<u8>], passes: &[(usize, u32)], params: &Value) -> BTreeMa
             let time = index as i64 * FRAME_TICKS;
             let status = plugin.video(time, WIDTH as u32, HEIGHT as u32, 1, &frames[index]);
             assert_eq!(status, status::OK, "{:?}", plugin.take().failure);
-            let mut center = None;
-            let mut motion = None;
-            for record in plugin.take().records {
-                let Record::Sample {
-                    output,
-                    time: at,
-                    values: sample,
-                } = record
-                else {
-                    panic!("samples only");
-                };
-                assert_eq!(at, time, "the sample is the delivered frame's");
-                match output {
-                    0 => center = Some(values(&sample).map(|v| [v[0], v[1]])),
-                    1 => motion = Some(values(&sample).map(|v| [v[0], v[1], v[2], v[3]])),
-                    other => panic!("output {other}"),
-                }
-            }
-            match (center, motion) {
-                (Some(center), Some(motion)) => {
-                    assert_eq!(center.is_some(), motion.is_some(), "frame {index}");
-                    assert!(
-                        found.insert(index, (center, motion)).is_none(),
-                        "frame {index} emitted twice"
-                    );
-                }
-                (None, None) => assert!(found.contains_key(&index), "frame {index} is emitted"),
-                _ => panic!("frame {index} has one output"),
-            }
+            assert!(
+                plugin.take().records.is_empty(),
+                "frame {index} emits before the end"
+            );
+            delivered.push(index);
         }
     }
-    assert_eq!(plugin.end(), status::OK);
-    found
+    assert_eq!(plugin.end(), status::OK, "{:?}", plugin.take().failure);
+    let mut centers = BTreeMap::new();
+    let mut motions = BTreeMap::new();
+    for record in plugin.take().records {
+        let Record::Sample {
+            output,
+            time,
+            values: sample,
+        } = record
+        else {
+            panic!("samples only");
+        };
+        assert_eq!(time % FRAME_TICKS, 0, "the sample is a delivered frame's");
+        let index = (time / FRAME_TICKS) as usize;
+        let fresh = match output {
+            0 => centers
+                .insert(index, values(&sample).map(|v| [v[0], v[1]]))
+                .is_none(),
+            1 => motions
+                .insert(index, values(&sample).map(|v| [v[0], v[1], v[2], v[3]]))
+                .is_none(),
+            other => panic!("output {other}"),
+        };
+        assert!(fresh, "frame {index} emitted twice");
+    }
+    for index in delivered {
+        assert!(centers.contains_key(&index), "frame {index} is emitted");
+    }
+    assert_eq!(
+        centers.keys().collect::<Vec<_>>(),
+        motions.keys().collect::<Vec<_>>(),
+        "every frame has both outputs"
+    );
+    centers
+        .into_iter()
+        .zip(motions.into_values())
+        .map(|((index, center), motion)| {
+            assert_eq!(center.is_some(), motion.is_some(), "frame {index}");
+            (index, (center, motion))
+        })
+        .collect()
 }
 
 fn assert_tracks(index: usize, sample: &Sample, picked: Pose, pose: Pose) {
@@ -482,7 +497,40 @@ fn frames_of_a_few_pixels_are_tracked_or_lost_without_failing() {
                 "{width}x{height}: {:?}",
                 plugin.take().failure
             );
+            assert!(plugin.take().records.is_empty(), "{width}x{height}");
         }
+        assert_eq!(plugin.end(), status::OK, "{width}x{height}");
         assert_eq!(plugin.take().records.len(), 6, "{width}x{height}");
     }
+}
+
+#[test]
+fn a_thousand_frames_are_all_emitted_at_the_end() {
+    let frames = 1_000;
+    let params = json!({ "region": { "x": 0.25, "y": 0.25, "width": 0.5, "height": 0.5 } });
+    let mut plugin = instance();
+    assert_eq!(
+        plugin.begin(&context(frames, &[(0, 0)], &params)),
+        status::OK
+    );
+    assert_eq!(plugin.pass(0, 0), status::OK);
+    let pixels = (0..64_u8).map(|at| at.wrapping_mul(37)).collect::<Vec<_>>();
+    for index in 0..frames {
+        let status = plugin.video(index as i64 * FRAME_TICKS, 8, 8, 1, &pixels);
+        assert_eq!(status, status::OK, "{:?}", plugin.take().failure);
+        assert!(plugin.take().records.is_empty(), "frame {index}");
+    }
+    assert_eq!(plugin.end(), status::OK, "{:?}", plugin.take().failure);
+    let motion_values: usize = plugin
+        .take()
+        .records
+        .into_iter()
+        .map(|record| match record {
+            Record::Sample {
+                output: 1, values, ..
+            } => values.len(),
+            _ => 0,
+        })
+        .sum();
+    assert_eq!(motion_values, frames * 4);
 }

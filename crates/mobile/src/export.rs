@@ -15,7 +15,7 @@ use alpha2_host_media::encode::{
     AudioEncodeConfig, AudioEncoders, EncodeSink, VideoEncodeConfig, VideoEncoders,
 };
 use alpha2_host_media::partial::{OutputTarget, PartialOutput, SeekNeed};
-use alpha2_host_media::stills::{decode_still, still_format};
+use alpha2_host_media::stills::{decode_still, read_still};
 use alpha2_host_media::video_stream::{
     DecodePreference, StreamOptions, VideoBackends, VideoStream,
 };
@@ -774,14 +774,10 @@ fn export_range(
 /// # Errors
 /// The file does not read, or a still does not decode.
 pub(crate) fn open_still(path: &Path) -> Result<Option<SourceStream>, String> {
-    let mut head = [0; 12];
-    let read = std::fs::File::open(path)
-        .and_then(|mut file| std::io::Read::read(&mut file, &mut head))
-        .map_err(|error| format!("{}: {error}", path.display()))?;
-    if still_format(&head[..read]).is_none() {
+    let Some(bytes) = read_still(path).map_err(|error| format!("{}: {error}", path.display()))?
+    else {
         return Ok(None);
-    }
-    let bytes = std::fs::read(path).map_err(|error| format!("{}: {error}", path.display()))?;
+    };
     let still = decode_still(&bytes).map_err(|error| error.to_string())?;
     Ok(Some(SourceStream::Still(Arc::new(
         still.into_video_frame(),
@@ -1030,6 +1026,26 @@ mod tests {
                 "{reason}"
             );
         }
+    }
+
+    #[test]
+    fn a_still_past_the_still_cap_is_refused_before_it_is_read() {
+        let dir = std::env::temp_dir().join(format!("alpha2-open-still-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let path = dir.join("over.png");
+        std::fs::copy(alpha2_test_support::corpus("parity-image.png"), &path).expect("copy");
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .expect("open")
+            .set_len(alpha2_host_media::stills::MAX_STILL_FILE_BYTES + 1)
+            .expect("sparse length");
+        let opened = open_still(&path).map(|still| still.is_some());
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(
+            matches!(&opened, Err(reason) if reason.contains("larger than")),
+            "{opened:?}"
+        );
     }
 
     #[test]

@@ -37,8 +37,36 @@ fn generated() -> Value {
     }
     if let Some(defs) = value["$defs"].as_object_mut() {
         defs.extend(animation_defs());
+        close_flattened_union(defs, "MaskShape");
     }
     value
+}
+
+fn close_flattened_union(defs: &mut Map<String, Value>, name: &str) {
+    let Some(def) = defs.get_mut(name).and_then(Value::as_object_mut) else {
+        return;
+    };
+    let shared = def
+        .remove("properties")
+        .and_then(|properties| properties.as_object().cloned())
+        .unwrap_or_default();
+    let Some(variants) = def.get_mut("oneOf").and_then(Value::as_array_mut) else {
+        return;
+    };
+    for variant in variants.iter_mut().filter_map(Value::as_object_mut) {
+        if let Some(properties) = variant
+            .entry("properties")
+            .or_insert_with(|| Value::Object(Map::new()))
+            .as_object_mut()
+        {
+            for (key, schema) in &shared {
+                properties
+                    .entry(key.clone())
+                    .or_insert_with(|| schema.clone());
+            }
+        }
+        variant.insert("additionalProperties".to_owned(), Value::Bool(false));
+    }
 }
 
 /// An effect use as one variant per built-in effect, its parameters typed and ranged as the

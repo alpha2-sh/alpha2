@@ -340,7 +340,7 @@ advances by its em boxes, outset by its strokes) in the direction `angle_degrees
 | Field | Type | Required | Limits | Text |
 |---|---|---|---|---|
 | `angle_degrees` | [`Animated`](animation.md#animated)`<number>` | default `{"mode":"constant","value":0}` |  | The direction the edge travels, clockwise degrees with y down: 0 reveals left to right, 90 top to bottom. Default 0. |
-| `feather` | [`Animated`](animation.md#animated)`<number>` | default `{"mode":"constant","value":0}` |  | The edge's softness in font sizes, in `[0, MAX_REVEAL_FEATHER]`; 0 is a one-pixel antialiased step. Default 0. |
+| `feather` | [`Animated`](animation.md#animated)`<number>` | default `{"mode":"constant","value":0}` |  | The edge's softness in font sizes, in `[0, 1]`; 0 is a one-pixel antialiased step. Default 0. |
 | `progress` | [`Animated`](animation.md#animated)`<number>` | default `{"mode":"constant","value":0}` |  | How much of a fully selected unit shows, in `[0, 1]`: 0 hides it, 1 shows it whole. A unit selected by `w` shows `1 + w (progress - 1)`. Default 0. |
 
 ## TextUnit
