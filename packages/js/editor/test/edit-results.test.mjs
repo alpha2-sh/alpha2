@@ -74,6 +74,10 @@ test(
       );
       for (const { id } of fixture.expected.report.created)
         assert.ok(editor.query().clips.has(id), `${fixture.name} ${id}`);
+      if (serializeDocument(editor.document) === before) {
+        assert.equal(editor.getSnapshot().canUndo, false, fixture.name);
+        continue;
+      }
       assert.equal(editor.getSnapshot().undoLabel, fixture.request.op);
       assert.ok(editor.undo());
       assert.equal(serializeDocument(editor.document), before, fixture.name);
@@ -236,6 +240,121 @@ test(
     });
     assert.ok(removed.ok, removed.error?.message);
     assert.equal("c.1" in editor.document.metadata.clips, false);
+  },
+);
+
+test(
+  "markers follow an engine edit's timeline ripple and refuse one that removes their time",
+  { skip },
+  async () => {
+    const wasm = await engine();
+    const removal = {
+      op: "remove_ranges",
+      ranges: {
+        list: [{ start: SECOND, end: 2 * SECOND }],
+        anchor: { type: "timeline" },
+      },
+      target: { clips: ["c"] },
+    };
+    const run = (time) => {
+      const editor = createEditor({ document: createDocument(project()) });
+      assert.ok(
+        editor.dispatch({
+          type: "marker.add",
+          marker: { id: "m", time, name: "Beat" },
+        }).ok,
+      );
+      const { project: base, read } = editor.editProject();
+      const applied = applyEdit(wasm, base, removal);
+      return {
+        editor,
+        result: editor.applyEdit(applied, { read, request: removal }),
+      };
+    };
+    const after = run(3 * SECOND);
+    assert.ok(after.result.ok, after.result.error?.message);
+    assert.equal(
+      after.editor.document.project.timeline.tracks[0].clips.at(-1)
+        .timeline_range.end,
+      3 * SECOND,
+    );
+    assert.equal(after.editor.document.metadata.markers[0].time, 2 * SECOND);
+    const inside = run(SECOND + SECOND / 2);
+    assert.equal(inside.result.ok, false);
+    assert.equal(inside.result.error.code, "sync_conflict");
+  },
+);
+
+test(
+  "an engine edit that changes nothing commits no step and keeps the redo stack",
+  { skip },
+  async () => {
+    const wasm = await engine();
+    const editor = createEditor({ document: createDocument(project()) });
+    for (const name of ["one", "two"])
+      assert.ok(
+        editor.dispatch({ type: "project.update", patch: { name } }).ok,
+      );
+    assert.ok(editor.undo());
+    assert.ok(editor.undo());
+    const before = editor.document;
+    const revision = editor.revision;
+    const outside = {
+      op: "split_at",
+      times: { list: [10 * SECOND], anchor: { type: "timeline" } },
+      target: { clips: ["c"] },
+    };
+    const { project: base, read } = editor.editProject();
+    const applied = applyEdit(wasm, base, outside);
+    assert.deepEqual(applied.report.created, []);
+    const result = editor.applyEdit(applied, { read, request: outside });
+    assert.ok(result.ok, result.error?.message);
+    assert.equal(editor.document, before);
+    assert.equal(editor.revision, revision);
+    assert.equal(editor.getSnapshot().canRedo, true);
+  },
+);
+
+test(
+  "a track ripple and a split leave markers where they were",
+  { skip },
+  async () => {
+    const wasm = await engine();
+    for (const request of [
+      {
+        op: "remove_ranges",
+        ranges: {
+          list: [{ start: SECOND, end: 2 * SECOND }],
+          anchor: { type: "timeline" },
+        },
+        target: { clips: ["c"] },
+        ripple: "track",
+      },
+      {
+        op: "split_at",
+        times: { list: [SECOND], anchor: { type: "timeline" } },
+        target: { clips: ["c"] },
+      },
+    ]) {
+      const editor = createEditor({ document: createDocument(project()) });
+      assert.ok(
+        editor.dispatch({
+          type: "marker.add",
+          marker: { id: "m", time: 3 * SECOND, name: "Beat" },
+        }).ok,
+      );
+      const { project: base, read } = editor.editProject();
+      const result = editor.applyEdit(applyEdit(wasm, base, request), {
+        read,
+        request,
+      });
+      assert.ok(result.ok, result.error?.message);
+      assert.equal(
+        editor.document.metadata.markers[0].time,
+        3 * SECOND,
+        request.op,
+      );
+    }
   },
 );
 

@@ -38,7 +38,7 @@ import type {
   DataReference,
 } from "alpha2/project";
 import { dataReferences, shareUnchangedParts } from "alpha2/project";
-import type { AppliedEdit } from "alpha2/apply-edit";
+import type { AppliedEdit, EditRequest } from "alpha2/apply-edit";
 import {
   assertClipsUnread,
   assertDataUnread,
@@ -1985,16 +1985,22 @@ function withoutRemovedMetadata(
  * editor metadata of the clip each was cut from (`report.created[].from`); removed clips lose
  * theirs, and so do the caption cues it removed (`report.cues`). Every part the edit left equal
  * to `document`'s keeps `document`'s object, so a locked track the edit did not touch passes the
- * lock check; the rest is the engine's project as written.
+ * lock check; the rest is the engine's project as written. A `remove_ranges` that ripples the
+ * timeline (`request.ripple` `"timeline"`, the default) moves the markers after each removed range
+ * back with the time, as it moves timeline-anchored data.
  *
  * Never throws. A refusal is `{ ok: false }` with an `EditorError`, `locked` for a change to a
- * locked track, `invalid_result` for a result that does not validate (an engine defect), or the
- * refusal of a `then` command. `document` is not modified, and the result is deep-frozen.
+ * locked track, `sync_conflict` for a marker in a removed range, `invalid_result` for a result that
+ * does not validate (an engine defect), or the refusal of a `then` command. `document` is not
+ * modified, and the result is deep-frozen.
  */
 export function executeEditResult(
   document: EditorDocument,
   applied: Pick<AppliedEdit, "projectJson" | "report">,
-  then: readonly Command[] = [],
+  {
+    request,
+    then = [],
+  }: { readonly request: EditRequest; readonly then?: readonly Command[] },
 ): Result<EditorDocument> {
   let edited: EditorDocument;
   try {
@@ -2026,6 +2032,14 @@ export function executeEditResult(
           { ...next, project: undrawn.project },
           undrawn.removed,
         );
+      if (
+        request.op === "remove_ranges" &&
+        (request.ripple ?? "timeline") === "timeline"
+      )
+        for (const range of [...applied.report.removed].sort(
+          (a, b) => b.start - a.start,
+        ))
+          next = shiftMarkers(next, range.end, range.start - range.end);
       assertLocksKept(document, next, { type: "edit" });
       const result = freeze(withInstanceIds(canonicalDocument(next)));
       try {
