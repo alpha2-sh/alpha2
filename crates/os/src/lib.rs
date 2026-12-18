@@ -458,6 +458,21 @@ pub fn quarantined(path: &Path) -> bool {
     }
 }
 
+/// Whether macOS enforces library validation on this process, under which the loader refuses a
+/// library signed by neither Apple nor this process's team (an ad-hoc signed one included).
+/// `false` on other systems.
+#[must_use]
+pub fn library_validation_enforced() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        platform::library_validation_enforced()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        false
+    }
+}
+
 /// The arguments as UTF-8 strings. Unlike `std::env::args`, a non-UTF-8 argument is an error,
 /// not a panic.
 ///

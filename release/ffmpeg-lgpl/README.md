@@ -44,7 +44,7 @@ Each bundled archive ships the seven locked LGPL shared libraries in a private r
 
 The macOS archive is signed ad hoc, so replacing a library requires only an ad hoc re-sign (`codesign --force --sign - <library>`). An application bundling the host ([Signing the macOS host into an application](../../docs/native.md#signing-the-macos-host-into-an-application)) selects one of two entitlement sets:
 
-- Library validation enabled (`release/macos/library-validation.entitlements`, no entitlement): the host loads only same-team code. Replacing an FFmpeg library requires re-signing both the library and the host with a user identity (which voids notarization), and Cisco's OpenH264 cannot load.
-- Library validation disabled (`release/macos/disable-library-validation.entitlements`): replaced FFmpeg libraries and Cisco's OpenH264 load with any valid signature.
+- Library validation enabled (`release/macos/library-validation.entitlements`, no entitlement): the host loads only same-team code. Replacing an FFmpeg library requires re-signing both the library and the host with a user identity (which voids notarization), and neither Cisco's OpenH264 nor fetched native plugins (signed ad hoc by the plugin cache) can load.
+- Library validation disabled (`release/macos/disable-library-validation.entitlements`): replaced FFmpeg libraries, Cisco's OpenH264 and fetched native plugins load with any valid signature.
 
 Integrators choose which entitlement set to ship and document library replacement accordingly.

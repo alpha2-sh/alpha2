@@ -39,14 +39,14 @@ The macOS archive is ad-hoc signed and not notarized. Applications shipping the 
 
 1. Signs every `lib/*.dylib`, then `bin/alpha2`, then `bin/alpha2-host` with `codesign --force --sign <identity> --options runtime --timestamp` (omitting `--timestamp` for ad-hoc `-`). Only `bin/alpha2-host` receives the entitlements file.
 2. Runs `codesign --verify --deep --strict` on every signed file.
-3. Runs `bin/alpha2-host serve` and sends a `capabilities` request to confirm the signed host loads its signed libraries.
+3. Runs `bin/alpha2-host serve` and sends a `capabilities` request to confirm the signed host loads its signed libraries, then names the entitlement set used and, without `disable-library-validation.entitlements`, says that fetched native plugins will not load.
 
 Sign the enclosing app bundle afterward, keeping `bin/` and `lib/` together (for example under `Contents/Resources` or `Contents/Helpers`; binaries resolve libraries via `@executable_path/../lib`).
 
 Two entitlement sets are provided in `release/macos/` (neither needs JIT or unsigned-executable-memory entitlements):
 
-- `library-validation.entitlements` (empty, same as passing none): keeps library validation enabled. Replaced FFmpeg libraries must be signed with the app's team identity, and Cisco's OpenH264 (signed by Cisco) cannot load; use Apple's hardware H.264 encoder instead.
-- `disable-library-validation.entitlements` (`com.apple.security.cs.disable-library-validation` on `bin/alpha2-host` only): allows replaced FFmpeg libraries and Cisco's OpenH264 to load. `bin/alpha2` keeps library validation.
+- `library-validation.entitlements` (empty, same as passing none): keeps library validation enabled. Replaced FFmpeg libraries must be signed with the app's team identity, and Cisco's OpenH264 (signed by Cisco) cannot load; use Apple's hardware H.264 encoder instead. Fetched native plugins cannot load either, since the plugin cache signs them ad hoc; a load answers `PLUGIN_LOAD_FAILED` with the loader's error and names the other entitlement set. Native plugins signed with the app's team identity still load.
+- `disable-library-validation.entitlements` (`com.apple.security.cs.disable-library-validation` on `bin/alpha2-host` only): allows replaced FFmpeg libraries, Cisco's OpenH264 and fetched native plugins to load. `bin/alpha2` keeps library validation.
 
 After notarization, verify with `spctl --assess --type execute --verbose <application>` and a `capabilities` run inside the installed bundle. See [FFmpeg and the LGPL](#ffmpeg-and-the-lgpl) for library replacement implications.
 
