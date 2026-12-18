@@ -976,26 +976,15 @@ impl TextRasterizer {
             }
         }
         let mut boxes = [0_i64; 4];
-        for [left, top, right, bottom] in line_boxes
-            .iter()
-            .map(|&(left, width, top, height)| [left, top, left + width, top + height])
-            .chain(
-                run_boxes
-                    .iter()
-                    .map(|run| [run.left, run.top, run.right, run.bottom]),
-            )
-            .chain(
-                highlight
-                    .iter()
-                    .map(|&[left, right, top, bottom]| [left, top, right, bottom]),
-            )
-            .chain(
-                super::run_layers(&shaping.looks, &fragments, [0, 0])
-                    .iter()
-                    .flat_map(|(_, shapes, _)| shapes)
-                    .map(|shape| [shape.left, shape.top, shape.right, shape.bottom]),
-            )
-            .chain(pieces.iter().map(|piece| piece.reach))
+        for [left, top, right, bottom] in
+            super::drawn_boxes(request, &shaping.looks, &fragments, &line_boxes, &highlight)
+                .into_iter()
+                .chain(
+                    run_boxes
+                        .iter()
+                        .map(|run| [run.left, run.top, run.right, run.bottom]),
+                )
+                .chain(pieces.iter().map(|piece| piece.reach))
         {
             for (side, reach) in
                 boxes
@@ -1006,10 +995,7 @@ impl TextRasterizer {
             }
         }
         let margin = |overflow: i64, boxes: i64, padding: u32| -> Result<u32, TextRasterError> {
-            let boxes = u32::try_from(boxes.max(0))
-                .ok()
-                .and_then(|boxes| boxes.checked_add(padding))
-                .ok_or(TextRasterError::TooLarge)?;
+            let boxes = u32::try_from(boxes.max(0)).map_err(|_| TextRasterError::TooLarge)?;
             u32::try_from(overflow)
                 .map_err(|_| TextRasterError::TooLarge)?
                 .checked_add(outline)
@@ -2417,11 +2403,12 @@ pub(crate) fn text_layout(
             let extent = extents.entry(glyph.cluster).or_insert((start, start));
             *extent = (extent.0.min(start), extent.1.max(start + glyph.advance));
         }
+        let line_end = if line.rtl { left } else { left + line.width };
         for (cluster, info) in clusters[first_cluster..last_cluster].iter_mut().enumerate() {
             let (start, end) = extents
                 .get(&(first_cluster + cluster))
                 .copied()
-                .unwrap_or((left + line.width, left + line.width));
+                .unwrap_or((line_end, line_end));
             info.x = start;
             info.advance = end - start;
             info.baseline = baseline;

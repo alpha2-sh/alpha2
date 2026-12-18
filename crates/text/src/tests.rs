@@ -4199,7 +4199,6 @@ fn a_cluster_offset_the_model_accepts_still_draws() {
 }
 
 #[test]
-#[ignore = "the hanging space after a right-to-left line is placed at the line's right end"]
 fn a_hanging_space_of_a_right_to_left_line_sits_at_its_left_end() {
     let rasterizer = fixture();
     let word = "\u{5e9}\u{5dc}\u{5d5}\u{5dd}";
@@ -4241,4 +4240,31 @@ fn a_cluster_moved_past_the_largest_raster_on_one_side_is_too_large() {
         .expect("a raster under the side limit");
     assert!(drawn.margins[0] > 300 * 48 - 100, "{:?}", drawn.margins);
     assert!(drawn.margins[2] < 100, "{:?}", drawn.margins);
+}
+
+#[test]
+fn a_hanging_space_of_a_left_to_right_line_sits_at_its_right_end() {
+    let rasterizer = fixture();
+    let one = rasterizer
+        .layout(&request("Hello", 40.0))
+        .expect("lays out");
+    let wrapped = TextRasterRequest {
+        max_width: one.lines[0].width * 1.5,
+        ..request("Hello Hello", 40.0)
+    };
+    let layout = rasterizer.layout(&wrapped).expect("lays out");
+    assert_eq!(layout.lines.len(), 2, "{layout:?}");
+    let line = &layout.lines[0];
+    let space = layout.clusters[line.clusters.clone()]
+        .iter()
+        .find(|cluster| cluster.is_space)
+        .expect("the hanging space");
+    assert_eq!(space.advance, 0.0);
+    assert!(
+        (space.x - (line.left + line.width)).abs() < 1e-3,
+        "space at {}, line from {} to {}",
+        space.x,
+        line.left,
+        line.left + line.width
+    );
 }

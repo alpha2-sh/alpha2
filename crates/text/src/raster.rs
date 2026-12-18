@@ -254,6 +254,24 @@ pub(crate) fn bleed_boxes(
     boxes::merged(padded, background.bleed)
 }
 
+pub(crate) fn drawn_boxes(
+    request: &TextRasterRequest,
+    looks: &[runs::Look],
+    fragments: &[paint::RunFragment],
+    line_boxes: &[(f32, f32, f32, f32)],
+    highlight: &[[f32; 4]],
+) -> Vec<[f32; 4]> {
+    let (background, highlight) = box_layers(request, [0, 0], line_boxes, highlight);
+    background
+        .iter()
+        .chain(&highlight)
+        .chain(&run_layers(looks, fragments, [0, 0]))
+        .flat_map(|(_, boxes, _)| boxes)
+        .map(|shape| [shape.left, shape.top, shape.right, shape.bottom])
+        .chain(bleed_boxes(request, [0, 0], line_boxes))
+        .collect()
+}
+
 /// The background boxes and the highlight boxes of `request`, padded and moved by `margin` into
 /// raster pixels, each with its look.
 #[expect(clippy::cast_precision_loss, reason = "margins are far below 2^24")]

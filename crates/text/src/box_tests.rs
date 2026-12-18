@@ -788,7 +788,6 @@ fn a_block_box_follows_units_only_as_one_group() {
 }
 
 #[test]
-#[ignore = "measured ink leaves out box offsets, minimum sizes, span boxes and the highlight"]
 fn measured_ink_covers_every_box_drawn() {
     let mut rasterizer = fixture();
     let plain = || TextRasterRequest {
@@ -871,4 +870,88 @@ fn measured_ink_covers_every_box_drawn() {
         }
     }
     assert!(short.is_empty(), "{short:#?}");
+}
+
+#[test]
+fn a_bleeding_box_is_measured_as_ink_but_left_out_of_the_raster() {
+    let mut rasterizer = fixture();
+    let request = boxed(
+        "II II",
+        TextBackground {
+            bleed: [false, true, false, false],
+            offset: [0.0, 30.0],
+            ..TextBackground::padded(BOX, 4.0)
+        },
+    );
+    let drawn = rasterizer.rasterize(&request).expect("draws");
+    assert!(
+        drawn
+            .pixels
+            .rgba8
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .all(|pixel| pixel[3] == 0),
+        "the raster leaves the bleeding box out"
+    );
+    let [shape] = drawn.bleed.as_slice() else {
+        panic!("one bleeding box: {:?}", drawn.bleed);
+    };
+    let (x, y) = (drawn.descriptor.layout_x, drawn.descriptor.layout_y);
+    let ink = rasterizer
+        .measure(&request)
+        .expect("measures")
+        .ink
+        .expect("ink");
+    assert!(
+        ink[0] <= shape[0] - x
+            && ink[1] <= shape[1] - y
+            && ink[2] >= shape[2] - x
+            && ink[3] >= shape[3] - y,
+        "ink {ink:?}, box {shape:?} at {x}, {y}"
+    );
+}
+
+#[test]
+fn an_animated_box_moved_by_its_offset_draws_whole_in_the_static_raster_size() {
+    let mut rasterizer = fixture();
+    let request = boxed(
+        "II II",
+        TextBackground {
+            offset: [0.0, 30.0],
+            follow: BoxFollow::Units,
+            ..TextBackground::padded(BOX, 4.0)
+        },
+    );
+    let still = rasterizer.rasterize(&request).expect("draws");
+    let mut states = vec![
+        ClusterState::IDENTITY;
+        rasterizer
+            .layout(&request)
+            .expect("lays out")
+            .clusters
+            .len()
+    ];
+    states[0].opacity = 0.999;
+    let animated = rasterizer
+        .rasterize_animated(
+            &TextRasterRequest {
+                content_version: 2,
+                ..request
+            },
+            &states,
+        )
+        .expect("draws");
+    assert_eq!(painted(&animated), painted(&still));
+    assert_eq!(painted(&still)[3], 40.0 + 4.0 + 30.0);
+    assert_eq!(
+        [
+            animated.descriptor.texture.width,
+            animated.descriptor.texture.height
+        ],
+        [
+            still.descriptor.texture.width,
+            still.descriptor.texture.height
+        ]
+    );
 }
