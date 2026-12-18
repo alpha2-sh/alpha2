@@ -11,7 +11,7 @@ use crate::recovery::{
     DecodeDiagnostics, DecodePolicy, FfmpegRecovery, Recovery, WorkBudget,
     audio_timestamp_in_range, submit_packet,
 };
-use alpha2_host_media::audio_timeline::SourceTimeline;
+use alpha2_host_media::audio_timeline::{SourceTimeline, continues};
 use alpha2_host_media::{probe_still, still_format};
 
 use crate::convert::{
@@ -758,10 +758,9 @@ impl NativeAudioDecoder {
 
     /// Places one decoded frame where its timestamp says.
     ///
-    /// A timestamp within a frame duration, 2 ms, or two time-base units of the previous end
-    /// continues it, since containers round timestamps (Matroska to the millisecond) and the
-    /// browser demuxer ignores sub-frame jumps. Further ahead is a silent gap; further back repeats
-    /// samples, which are dropped. After damage the timestamp is trusted exactly.
+    /// A timestamp that [`continues`] the previous end is placed there. Further ahead is a silent
+    /// gap; further back repeats samples, which are dropped. After damage the timestamp is trusted
+    /// exactly.
     fn place_audio(
         &mut self,
         rate: u32,
@@ -819,13 +818,9 @@ impl NativeAudioDecoder {
             }
             return self.timeline.place(rate, at, planes);
         }
-        // One time-base unit in source samples, rounded up; 2 ms likewise.
         let den = i64::from(self.time_base.den.max(1));
         let unit = (i64::from(rate) * i64::from(self.time_base.num) + den - 1) / den;
-        let tolerance = frames
-            .max((i64::from(rate) + 499) / 500)
-            .max(unit.saturating_mul(2));
-        if ahead.abs() < tolerance {
+        if continues(at, expected, frames, rate, unit) {
             return self.timeline.place(rate, expected, planes);
         }
         if ahead > 0 {

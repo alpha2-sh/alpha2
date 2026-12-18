@@ -175,16 +175,41 @@ fn a_timestamp_gap_is_silence_and_an_overlap_is_dropped() {
     let mut gapped = packets(0, 2);
     gapped.extend(packets(4_096, 2));
     gapped.push((6_000, 1_024, (0, 0)));
+    gapped.push((5_120, 1_024, (0, 0)));
     let mut stream = open(&gapped, 48_000);
     let (start, samples) = linear(&mut stream);
     assert_eq!(start, 0);
     assert!(samples[2_048..4_096].iter().all(|sample| *sample == 0.0));
     assert_eq!(samples[4_096], value(4_096));
-    assert_eq!(samples.len(), 6_000 + 1_024);
-    assert_eq!(samples[6_500], value(6_500));
+    assert_eq!(samples[6_144], value(6_000));
+    assert_eq!(samples[6_644], value(6_500));
+    assert_eq!(samples.len(), 7_168);
     let diagnostics = &stream.recovery().diagnostics;
     assert_eq!(diagnostics.audio_gaps.len(), 1);
     assert_eq!(diagnostics.audio_overlaps.len(), 1);
+}
+
+#[test]
+fn a_chunk_a_sample_off_its_expected_start_continues_without_a_gap() {
+    let jittered = [
+        (0, 1_024, (0, 0)),
+        (1_025, 1_024, (0, 0)),
+        (2_048, 1_024, (0, 0)),
+    ];
+    let mut stream = open(&jittered, 48_000);
+    let (start, samples) = linear(&mut stream);
+    let diagnostics = &stream.recovery().diagnostics;
+    assert_eq!(
+        (
+            start,
+            samples.len(),
+            samples[1_024].to_bits() == value(1_025).to_bits(),
+            diagnostics.audio_gaps.len(),
+            diagnostics.audio_overlaps.len()
+        ),
+        (0, 3_072, true, 0, 0),
+        "start, samples, second chunk continuing at 1024, gaps, overlaps"
+    );
 }
 
 #[test]
