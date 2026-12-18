@@ -1,0 +1,1 @@
+{"protocolVersion":2,"operation":"export","requestId":"export-audio-only","project":{},"assets":{"voice":"/staging/voice.wav"},"effects":[],"startTicks":0,"endTicks":120000,"frameRate":{"num":30,"den":1},"includeAudio":true,"includeVideo":false,"audioCodec":"pcm-s24","output":"/staging/mix.wav"}
