@@ -219,9 +219,11 @@ All notable changes to this project are documented in this file.
 - A `color_metadata` on a non-video source is no longer applied on mobile and in the browser
   (`sourceColorMetadata` answers `undefined` and `hdrSource` `false` for it), as the schema says
   stills are sRGB code values.
-- An export that cuts between parts of one recording on mobile hands the finished clip's decoder
-  to the next clip of that source instead of opening one and seeking from a keyframe; the output
-  is unchanged. The mobile export report has `decoderHandovers`.
+- An export that cuts between parts of one recording hands the finished clip's decoder to the
+  next clip of that source instead of opening the file again and seeking from a keyframe, on the
+  desktop host and on mobile; with several decode shards the next clip is placed on the shard
+  holding that decoder. The output is unchanged. Results report `performance.decoderHandovers`
+  (desktop) and `decoderHandovers` (mobile export report).
 - `decideRetry` answers a repeated browser decoder or encoder stall (`GPU_TIMEOUT` in `decode` or
   `encode`) at one frame with a smaller profile on the same renderer instead of treating it as a
   GPU hang. The editor probes encoders at the even size an odd-sized export is written at.
@@ -273,6 +275,9 @@ All notable changes to this project are documented in this file.
 
 ### Fixed
 
+- An export's `hardwareFallbackReasons` names `alphaChannel` only for a source a hardware
+  decoder would otherwise decode; a lossless alpha source with no hardware decoder (QuickTime
+  RLE, PNG, raw RGBA, FFV1, GIF, WebP) is counted as `noHardwareConfig`.
 - Audio: HE-AAC (SBR) tracks in MP4 and Matroska report the output rate and their frame timing at
   the core rate; AAC channel configurations 11-14 set the channel count; FLAC 5.0 and 5.1 without
   a mask name side speakers, as FFmpeg does; an AC-3 core followed by its E-AC-3 dependent frame
