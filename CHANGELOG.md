@@ -177,6 +177,10 @@ All notable changes to this project are documented in this file.
 
 ### Changed
 
+- First-party plugins: new versions of the seven plugins that changed (`alpha2.matte` `1.1.0`,
+  `alpha2.silence` `1.2.2`, `alpha2.transcribe` `1.2.2`, `alpha2.track` `1.0.2`, `alpha2.object`
+  `1.0.1`, `alpha2.faces` `1.0.1`, `alpha2.denoise` `1.0.1`; their packs require engine `0.12.0`
+  or later). `alpha2.beats` `1.0.1` and `alpha2.scenes` `1.0.2` are unchanged.
 - `alpha2.silence` refuses backward passes, and a run whose passes start inside the range reports
   no silence before the first delivered audio. `alpha2.transcribe` transcribes only audio its
   passes delivered: overlapping passes no longer trigger a window early, windows no pass reached
