@@ -49,6 +49,7 @@ import { assertScalesBelow } from "../../../../scripts/lib/timing.mjs";
 import { decideRetry, RETRY_PROFILES } from "alpha2/export-retry";
 
 const scratchDirectories = [];
+const loggingHostPids = [];
 
 /** The module fake hosts import for their protocol I/O. */
 const IO = JSON.stringify(new URL("./fake-host-io.mjs", import.meta.url).href);
@@ -76,6 +77,12 @@ async function scratch(prefix) {
 }
 
 after(async () => {
+  for (const file of loggingHostPids) {
+    for (const pid of (await startsIn(file)).map(Number)) {
+      if (alive(pid)) process.kill(pid);
+      await waitUntil(() => !alive(pid), `logging host ${pid} to exit`);
+    }
+  }
   // Windows cannot remove a working directory.
   process.chdir(tmpdir());
   await Promise.all(
@@ -4446,11 +4453,12 @@ test("remoteContentHash is sent on conform, export, still and extract only when 
   );
 });
 
-const LOGGING_HOST = (
-  starts,
-  requests,
-) => `import { appendFileSync } from "node:fs";
+const LOGGING_HOST = (starts, requests) => {
+  const pids = `${starts}.pids`;
+  loggingHostPids.push(pids);
+  return `import { appendFileSync } from "node:fs";
 import { respond, serve } from ${IO};
+appendFileSync(${JSON.stringify(pids)}, process.pid + "\\n");
 appendFileSync(${JSON.stringify(starts)}, JSON.stringify(process.argv.slice(2)) + "\\n");
 serve((request) => {
   appendFileSync(${JSON.stringify(requests)}, JSON.stringify(request) + "\\n");
@@ -4462,6 +4470,7 @@ serve((request) => {
     respond(request, { ok: true, result: { status: "ready", capabilities: {}, effectCatalog: {} } });
 });
 `;
+};
 
 test("module-level calls start their hosts with the remoteMedia option and check it", async () => {
   const root = await scratch("alpha2-node-module-media-");
