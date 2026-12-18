@@ -298,11 +298,7 @@ test(
 
 test(
   "a preview binding disposed while the GPU recovers stays unbound on the next seek",
-  {
-    skip:
-      skip ||
-      "a binding disposed mid-recovery leaves the recovery pending for the next seek",
-  },
+  { skip },
   async () => {
     const { editor, bridge } = await session();
     addColor(editor);
@@ -329,6 +325,88 @@ test(
     await bridge.seek(0);
     assert.equal(globalThis.stubEngine.engines.length, engines);
     assert.equal(bridge.previewBackend, "unbound");
+    await bridge.dispose();
+    editor.dispose();
+  },
+);
+
+test(
+  "a preview bound again after a binding disposed during recovery draws",
+  { skip },
+  async () => {
+    const { editor, bridge } = await session();
+    addColor(editor);
+    const binding = await bridge.bindPreview(new FakeCanvas(64, 36));
+    assert.equal(await bridge.seek(0), true);
+    let entered;
+    const starting = new Promise((resolve) => (entered = resolve));
+    let release;
+    const held = new Promise((resolve) => (release = resolve));
+    globalThis.stubEngine.start = async () => {
+      globalThis.stubEngine.start = null;
+      entered();
+      await held;
+    };
+    loseUnderNextFrame(latestEngine());
+    const recovering = bridge.seek(4000);
+    await starting;
+    const disposing = binding.dispose();
+    release();
+    await recovering;
+    await disposing;
+    const canvas = new FakeCanvas(64, 36);
+    const again = await bridge.bindPreview(canvas);
+    assert.equal(again.canvas, canvas);
+    assert.notEqual(bridge.previewBackend, "unbound");
+    assert.equal(await bridge.seek(0), true);
+    await bridge.dispose();
+    editor.dispose();
+  },
+);
+
+test(
+  "a recovery whose renderer fails to start after the binding is disposed neither retries nor reports the preview unavailable",
+  { skip },
+  async () => {
+    const { editor, bridge, reported } = await session();
+    addColor(editor);
+    const binding = await bridge.bindPreview(new FakeCanvas(64, 36));
+    assert.equal(await bridge.seek(0), true);
+    let entered;
+    const starting = new Promise((resolve) => (entered = resolve));
+    let release;
+    const held = new Promise((resolve) => (release = resolve));
+    let starts = 0;
+    globalThis.stubEngine.start = async () => {
+      starts += 1;
+      entered();
+      await held;
+      throw Object.assign(new Error("the device was lost"), {
+        code: "GPU_DEVICE_LOST",
+      });
+    };
+    try {
+      loseUnderNextFrame(latestEngine());
+      const recovering = bridge.seek(4000);
+      await starting;
+      const engines = globalThis.stubEngine.engines.length;
+      const disposing = binding.dispose();
+      release();
+      await recovering.catch(() => {});
+      await disposing;
+      assert.equal(starts, 1);
+      assert.equal(globalThis.stubEngine.engines.length, engines);
+      assert.deepEqual(
+        reported.filter((error) => error.code === "preview_unavailable"),
+        [],
+      );
+      assert.equal(bridge.previewBackend, "unbound");
+      await bridge.seek(0);
+      assert.equal(starts, 1);
+      assert.equal(bridge.previewBackend, "unbound");
+    } finally {
+      globalThis.stubEngine.start = null;
+    }
     await bridge.dispose();
     editor.dispose();
   },
