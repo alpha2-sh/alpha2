@@ -1,6 +1,7 @@
 //! JSON text to a tree. Valid JSON is read as written and gives no diagnostic; what a model
 //! commonly writes instead is recovered and reported, most with a certain fix.
 
+use std::collections::HashMap;
 use std::fmt::Write as _;
 
 use crate::codes::{
@@ -10,7 +11,7 @@ use crate::codes::{
     SYNTAX_SURROUNDING_TEXT, SYNTAX_TOO_DEEP, SYNTAX_TRAILING_COMMA, SYNTAX_UNQUOTED_KEY,
     SYNTAX_UNREADABLE,
 };
-use crate::diagnostic::{Diagnostic, Edit, Fix};
+use crate::diagnostic::{Collector, Diagnostic, Edit, Fix};
 use crate::path::{Path, Segment};
 use crate::tree::{Entry, Node, Number, Span, Value};
 use crate::write::quote;
@@ -44,13 +45,16 @@ pub fn json(text: &str, root: &Path) -> Read {
         start: 0,
         end: text.len(),
         diagnostics: Vec::new(),
-        incomplete: Vec::new(),
+        key_bytes: 0,
+        dropped: 0,
+        incomplete: None,
     };
     let tree = reader.document(root);
     let mut diagnostics = reader.diagnostics;
     if let Some(tree) = &tree {
+        let mut keys = KeyIndex::default();
         for diagnostic in &mut diagnostics {
-            while tree.at(&diagnostic.path).is_none() {
+            while keys.at(tree, &diagnostic.path).is_none() {
                 let Some(parent) = diagnostic.path.parent() else {
                     break;
                 };
@@ -61,8 +65,57 @@ pub fn json(text: &str, root: &Path) -> Read {
     Read {
         tree,
         diagnostics,
+        dropped: reader.dropped,
         incomplete: reader.incomplete,
     }
+}
+
+const INDEXED_ENTRIES: usize = 16;
+
+#[derive(Default)]
+struct KeyIndex<'t> {
+    objects: HashMap<*const Node, HashMap<&'t str, &'t Node>>,
+}
+
+impl<'t> KeyIndex<'t> {
+    fn at(&mut self, tree: &'t Node, path: &Path) -> Option<&'t Node> {
+        let mut node = tree;
+        for segment in path.segments() {
+            node = match (segment, node.as_map()) {
+                (Segment::Key(key), Some(entries)) if entries.len() > INDEXED_ENTRIES => {
+                    let index = self
+                        .objects
+                        .entry(std::ptr::from_ref(node))
+                        .or_insert_with(|| {
+                            entries
+                                .iter()
+                                .map(|entry| (entry.key.as_str(), &entry.value))
+                                .collect()
+                        });
+                    index.get(key.as_str()).copied()?
+                }
+                _ => node.child(segment)?,
+            };
+        }
+        Some(node)
+    }
+}
+
+fn key_bytes(path: &Path) -> usize {
+    path.segments()
+        .iter()
+        .map(|segment| match segment {
+            Segment::Key(key) => key.len(),
+            Segment::Index(_) => 0,
+        })
+        .sum()
+}
+
+#[derive(Default)]
+struct Escapes {
+    quotes: bool,
+    other: bool,
+    lone_surrogates: bool,
 }
 
 enum Hex {
@@ -92,7 +145,9 @@ struct Reader<'a> {
     start: usize,
     end: usize,
     diagnostics: Vec<Diagnostic>,
-    incomplete: Vec<Path>,
+    key_bytes: usize,
+    dropped: usize,
+    incomplete: Option<Path>,
 }
 
 fn is_identifier_start(byte: u8) -> bool {
@@ -172,7 +227,13 @@ impl Reader<'_> {
     }
 
     fn report(&mut self, diagnostic: Diagnostic) {
-        self.diagnostics.push(diagnostic);
+        let key_bytes = self.key_bytes + key_bytes(&diagnostic.path);
+        if self.diagnostics.len() < Collector::DEFAULT_CAPACITY && key_bytes <= self.text.len() {
+            self.key_bytes = key_bytes;
+            self.diagnostics.push(diagnostic);
+        } else {
+            self.dropped += 1;
+        }
     }
 
     fn document(&mut self, root: &Path) -> Option<Node> {
@@ -556,7 +617,7 @@ impl Reader<'_> {
             span: Some(self.span_from(mark)),
         };
         if stopped {
-            self.incomplete.push(path.clone());
+            self.incomplete.get_or_insert_with(|| path.clone());
             Parsed::Stopped(Some(node))
         } else {
             Parsed::Done(node)
@@ -616,7 +677,7 @@ impl Reader<'_> {
             span: Some(self.span_from(mark)),
         };
         if stopped {
-            self.incomplete.push(path.clone());
+            self.incomplete.get_or_insert_with(|| path.clone());
             Parsed::Stopped(Some(node))
         } else {
             Parsed::Done(node)
@@ -751,9 +812,8 @@ impl Reader<'_> {
         let open = self.mark();
         self.bump();
         let mut text = String::new();
-        let mut controls = Vec::new();
-        let mut escapes = Vec::new();
-        let mut surrogates = Vec::new();
+        let mut controls = false;
+        let mut escapes = Escapes::default();
         loop {
             let byte = self.peek()?;
             if byte == close {
@@ -762,20 +822,12 @@ impl Reader<'_> {
             }
             match byte {
                 b'\\' => {
-                    let mark = self.mark();
                     self.bump();
-                    self.escape(&mut text, mark, close, &mut escapes, &mut surrogates)?;
+                    self.escape(&mut text, close, &mut escapes)?;
                 }
                 0x00..=0x1F => {
-                    let mark = self.mark();
                     self.bump();
-                    let span = self.span_from(mark);
-                    controls.push(replace_text(
-                        span,
-                        quote(&char::from(byte).to_string())
-                            .trim_matches('"')
-                            .to_owned(),
-                    ));
+                    controls = true;
                     text.push(char::from(byte));
                 }
                 _ => {
@@ -791,33 +843,34 @@ impl Reader<'_> {
             }
         }
         let span = self.span_from(open);
-        if !controls.is_empty() {
-            self.report(
-                Diagnostic::new(
-                    &SYNTAX_CONTROL_CHARACTER,
-                    path.clone(),
-                    "A string holds a raw control character, such as a line break; JSON writes it escaped.",
-                )
-                .at(Some(span))
-                .fix(Fix::certain("escape the control characters", controls)),
-            );
+        let rewritten = (close == b'"' && !escapes.other && !escapes.lone_surrogates)
+            .then(|| vec![replace_text(span, quote(&text))]);
+        let mut rewrite = rewritten.into_iter();
+        if controls {
+            let diagnostic = Diagnostic::new(
+                &SYNTAX_CONTROL_CHARACTER,
+                path.clone(),
+                "A string holds a raw control character, such as a line break; JSON writes it escaped.",
+            )
+            .at(Some(span));
+            self.report(match rewrite.next() {
+                Some(edits) => diagnostic.fix(Fix::certain("escape the control characters", edits)),
+                None => diagnostic,
+            });
         }
-        if !escapes.is_empty() {
+        if escapes.quotes || escapes.other {
             let diagnostic = Diagnostic::new(
                 &SYNTAX_INVALID_ESCAPE,
                 path.clone(),
                 "A string holds an escape JSON does not define; the character after the backslash is kept.",
             )
             .at(Some(span));
-            let all_quotes = escapes.iter().all(|(_, quote)| *quote);
-            let edits = escapes.into_iter().map(|(edit, _)| edit).collect();
-            self.report(if all_quotes {
-                diagnostic.fix(Fix::certain("remove the backslashes", edits))
-            } else {
-                diagnostic
+            self.report(match rewrite.next() {
+                Some(edits) => diagnostic.fix(Fix::certain("remove the backslashes", edits)),
+                None => diagnostic,
             });
         }
-        if !surrogates.is_empty() {
+        if escapes.lone_surrogates {
             self.report(
                 Diagnostic::new(
                     &SYNTAX_LONE_SURROGATE,
@@ -830,14 +883,7 @@ impl Reader<'_> {
         Some(text)
     }
 
-    fn escape(
-        &mut self,
-        text: &mut String,
-        mark: Mark,
-        close: u8,
-        escapes: &mut Vec<(Edit, bool)>,
-        surrogates: &mut Vec<Span>,
-    ) -> Option<()> {
+    fn escape(&mut self, text: &mut String, close: u8, escapes: &mut Escapes) -> Option<()> {
         let byte = self.peek()?;
         let simple = match byte {
             b'"' => Some('"'),
@@ -861,14 +907,7 @@ impl Reader<'_> {
                 Hex::End => return None,
                 Hex::Value(value) => value,
                 Hex::Invalid => {
-                    escapes.push((
-                        Edit::Text {
-                            offset: mark.at,
-                            length: 1,
-                            replacement: String::new(),
-                        },
-                        false,
-                    ));
+                    escapes.other = true;
                     text.push('u');
                     return Some(());
                 }
@@ -886,10 +925,10 @@ impl Reader<'_> {
                     }
                     self.reset(resume);
                 }
-                surrogates.push(self.span_from(mark));
+                escapes.lone_surrogates = true;
                 text.push('\u{fffd}');
             } else if (0xDC00..0xE000).contains(&first) {
-                surrogates.push(self.span_from(mark));
+                escapes.lone_surrogates = true;
                 text.push('\u{fffd}');
             } else {
                 text.push(char::from_u32(first).unwrap_or('\u{fffd}'));
@@ -898,14 +937,11 @@ impl Reader<'_> {
         }
         let char = self.text[self.at..].chars().next()?;
         self.bump_n(char.len_utf8());
-        escapes.push((
-            Edit::Text {
-                offset: mark.at,
-                length: 1,
-                replacement: String::new(),
-            },
-            close == b'"' && char == '\'',
-        ));
+        if close == b'"' && char == '\'' {
+            escapes.quotes = true;
+        } else {
+            escapes.other = true;
+        }
         text.push(char);
         Some(())
     }

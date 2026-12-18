@@ -3300,3 +3300,48 @@ fn image_boxes_refuse_inputs_they_do_not_match() {
         "{error}"
     );
 }
+
+#[test]
+fn box_item_fields_refuse_children_and_content() {
+    let refusal = |item: Value| {
+        let spec = json!({"duration": 2, "body": {"type": "box", "children": [{
+            "box": item,
+            "node": {"type": "box", "children": [
+                {"type": "stack", "children": [{"type": "color", "color": "#ff0000"}]},
+            ]},
+        }]}});
+        std::panic::catch_unwind(|| compile_json(&spec.to_string(), &facts().to_string(), &[]))
+            .expect("compile returns instead of panicking")
+            .expect_err("not an item field")
+    };
+    let children = refusal(json!({"children": []}));
+    assert!(
+        children.path.starts_with("spec.body.children[0].box"),
+        "{children}"
+    );
+    let text = refusal(json!({"text": "x"}));
+    assert!(text.path.starts_with("spec.body.children[0].box"), "{text}");
+}
+
+#[test]
+fn box_item_fields_that_place_the_child_compile_and_an_image_keeps_its_message() {
+    let boxed = |item: Value| {
+        json!({"duration": 2, "body": {"type": "box", "children": [{
+            "box": item,
+            "node": {"type": "color", "color": "#ff0000"},
+        }]}})
+    };
+    compile(&boxed(json!({"width": 10, "margin": 4})));
+    let error = compile_error(&boxed(json!({"image": {"input": "logo"}})));
+    assert!(
+        error.starts_with("spec.body.children[0].box.image: a box shows a picture as a child node"),
+        "{error}"
+    );
+    for field in ["shape", "position", "inset", "type"] {
+        let error = compile_error(&boxed(json!({ field: "x" })));
+        assert!(
+            error.starts_with(&format!("spec.body.children[0].box.{field}: ")),
+            "{error}"
+        );
+    }
+}

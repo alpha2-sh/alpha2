@@ -6,6 +6,7 @@
  * `VORBIS_COMMENT`) or codec headers. `null` means no declared layout; the engine then uses
  * `FFmpeg`'s default for the channel count.
  */
+import { MAX_BOXES_PER_LEVEL } from "./header-limits.js";
 import type { AudioSpeaker } from "./media.js";
 
 /**
@@ -115,7 +116,11 @@ async function movMoovBytes(
   size: number,
 ): Promise<Uint8Array | null> {
   let at = 0;
-  while (at + 8 <= size) {
+  for (
+    let visited = 0;
+    at + 8 <= size && visited < MAX_BOXES_PER_LEVEL;
+    visited++
+  ) {
     const header = await read(at, 16);
     if (header.length < 8) return null;
     const view = new DataView(header.buffer, header.byteOffset);

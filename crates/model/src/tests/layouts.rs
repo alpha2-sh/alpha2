@@ -886,3 +886,160 @@ fn layout_fill_refuses_mismatched_paint_keyframes_and_isolated_message_names_ble
     assert!(message.contains("blend mode"), "{message}");
     assert!(message.contains("clip path"), "{message}");
 }
+
+fn nested_generator_project(levels: usize, shapes: bool) -> String {
+    let (open, leaf, close) = if shapes {
+        (
+            r#"{"type":"group","items":["#,
+            r#"{"type":"rectangle","center":{"mode":"constant","value":{"x":0.5,"y":0.5}},"size":{"mode":"constant","value":{"x":0.2,"y":0.2}}}"#,
+            "]}",
+        )
+    } else {
+        (r#"{"children":["#, "{}", "]}")
+    };
+    let tree = format!("{}{leaf}{}", open.repeat(levels), close.repeat(levels));
+    let generator = if shapes {
+        format!(r#"{{"type":"shapes","items":[{tree}]}}"#)
+    } else {
+        format!(r#"{{"type":"layout","root":{tree}}}"#)
+    };
+    format!(
+        r#"{{"schema_version":1,"id":"p","name":"P",
+        "settings":{{"width":64,"height":36,"frame_rate":{{"num":30,"den":1}},"sample_rate":48000}},
+        "sources":[{{"id":"g","kind":"generated","generator":{generator}}}],
+        "timeline":{{"tracks":[]}}}}"#
+    )
+}
+
+fn parse_on_stack(text: String, stack: usize) -> Result<(), String> {
+    std::thread::Builder::new()
+        .stack_size(stack)
+        .spawn(move || {
+            crate::Project::from_json(&text)
+                .map(drop)
+                .map_err(|error| error.to_string())
+        })
+        .expect("parse thread")
+        .join()
+        .expect("parsing did not overflow its stack")
+}
+
+fn deepest_parsed(shapes: bool) -> usize {
+    (1..200)
+        .find(|&levels| {
+            parse_on_stack(nested_generator_project(levels, shapes), 64 << 20)
+                .is_err_and(|error| error.contains("recursion limit"))
+        })
+        .expect("a recursion limit")
+        - 1
+}
+
+#[test]
+fn the_deepest_parsed_generator_trees_fit_a_small_thread_stack() {
+    for shapes in [false, true] {
+        let levels = deepest_parsed(shapes);
+        let result = parse_on_stack(nested_generator_project(levels, shapes), 512 * 1024);
+        assert!(result.is_err(), "{levels} levels: {result:?}");
+    }
+}
+
+const SHAPE_GROUP: &str = r#"{"type":"group","items":["#;
+const SHAPE_LEAF: &str = r#"{"type":"rectangle","center":{"mode":"constant","value":{"x":0.5,"y":0.5}},"size":{"mode":"constant","value":{"x":0.2,"y":0.2}}}"#;
+
+fn layout_project(root: &str) -> String {
+    format!(
+        r#"{{"schema_version":1,"id":"p","name":"P",
+        "settings":{{"width":64,"height":36,"frame_rate":{{"num":30,"den":1}},"sample_rate":48000}},
+        "sources":[{{"id":"g","kind":"generated","generator":{{"type":"layout","root":{root}}}}}],
+        "timeline":{{"tracks":[]}}}}"#
+    )
+}
+
+fn nested_layout(levels: usize, leaf: &str) -> String {
+    format!(
+        "{}{leaf}{}",
+        r#"{"children":["#.repeat(levels),
+        "]}".repeat(levels)
+    )
+}
+
+fn parse(text: &str) -> Result<crate::Project, String> {
+    crate::Project::from_json(text).map_err(|error| error.to_string())
+}
+
+#[test]
+fn trees_at_their_depth_limit_parse_and_one_level_more_is_refused_at_its_path() {
+    for (levels, shapes) in [(15, false), (31, true)] {
+        assert!(
+            parse(&nested_generator_project(levels, shapes)).is_ok(),
+            "{levels} levels"
+        );
+    }
+    let layout = parse(&nested_generator_project(16, false)).expect_err("too deep");
+    assert!(
+        layout.ends_with(&format!(
+            ": root{} nests nodes too deeply",
+            ".children[0]".repeat(16)
+        )),
+        "{layout}"
+    );
+    let shapes = parse(&nested_generator_project(32, true)).expect_err("too deep");
+    assert!(
+        shapes.ends_with(&format!(
+            ": items{}.items nests groups too deeply",
+            "[0].items".repeat(31) + "[0]"
+        )),
+        "{shapes}"
+    );
+}
+
+#[test]
+fn a_deep_shape_inside_a_deep_layout_keeps_every_level() {
+    let shape = format!("{}{SHAPE_LEAF}{}", SHAPE_GROUP.repeat(20), "]}".repeat(20));
+    let leaf = format!(r#"{{"shape":{{"items":[{shape}]}}}}"#);
+    let project = parse(&layout_project(&nested_layout(15, &leaf))).expect("parses");
+    let Some(Generator::Layout { root }) = &project.sources[0].generator else {
+        panic!("a layout");
+    };
+    let mut node: &LayoutNode = root;
+    for _ in 0..15 {
+        node = &node.children[0];
+    }
+    let mut items = &node.shape.as_ref().expect("shape").items;
+    for _ in 0..20 {
+        let crate::ShapeItem::Group { items: inner, .. } = &items[0] else {
+            panic!("a group");
+        };
+        items = inner;
+    }
+    assert!(matches!(items[..], [crate::ShapeItem::Rectangle(_)]));
+}
+
+#[test]
+fn a_child_list_past_the_depth_limit_still_has_its_length_limit() {
+    let children = vec!["{}"; MAX_LAYOUT_NODES + 1].join(",");
+    let leaf = format!(r#"{{"children":[{children}]}}"#);
+    let error = parse(&layout_project(&nested_layout(15, &leaf))).expect_err("too long");
+    assert!(
+        error.contains(&format!("at most {MAX_LAYOUT_NODES} elements")),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_refused_deep_tree_leaves_the_next_parse_on_its_thread_unchanged() {
+    let cut = format!("{}{{\"unknown\":1}}", r#"{"children":["#.repeat(20));
+    for refused in [
+        nested_generator_project(40, false),
+        nested_generator_project(40, true),
+        layout_project(&cut),
+    ] {
+        assert!(parse(&refused).is_err());
+        for (levels, shapes) in [(15, false), (31, true)] {
+            assert!(
+                parse(&nested_generator_project(levels, shapes)).is_ok(),
+                "{levels} levels after a refused tree"
+            );
+        }
+    }
+}

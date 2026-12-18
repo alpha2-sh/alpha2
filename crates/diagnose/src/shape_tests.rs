@@ -69,7 +69,7 @@ fn problems(text: &str) -> Vec<(String, String)> {
     let read = read::json(text, &root);
     let tree = read.tree.unwrap();
     let options = CheckOptions {
-        incomplete: &read.incomplete,
+        incomplete: read.incomplete.as_ref(),
         ..CheckOptions::default()
     };
     check(&schema(), &tree, &root, &options)

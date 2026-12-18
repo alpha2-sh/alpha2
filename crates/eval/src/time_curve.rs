@@ -389,6 +389,33 @@ impl<'a> TimeCurve<'a> {
         }
     }
 
+    pub(crate) fn bend_spans(&self, from: i64, to: i64, most: usize) -> Option<Vec<(i64, i64)>> {
+        let cuts = self.cuts(from, to, most)?;
+        let ends = cuts.iter().skip(1).copied().chain([to]);
+        let mut spans: Vec<(i64, i64)> = Vec::new();
+        for (start, end) in cuts
+            .iter()
+            .copied()
+            .zip(ends)
+            .filter(|(start, end)| start < end)
+        {
+            if self.motion_at(end - 1) != Motion::Bend {
+                continue;
+            }
+            let start = if self.motion_at(start) == Motion::Bend {
+                start
+            } else {
+                start + 1
+            };
+            match spans.last_mut() {
+                Some(last) if last.1 == start => last.1 = end,
+                _ if start < end => spans.push((start, end)),
+                _ => {}
+            }
+        }
+        Some(spans)
+    }
+
     pub(crate) fn cuts(&self, from: i64, to: i64, most: usize) -> Option<Vec<i64>> {
         let mut cuts = vec![from];
         let Some(period) = self.period() else {
