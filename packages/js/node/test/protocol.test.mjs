@@ -4588,3 +4588,50 @@ test("module-level calls start a host per extract step timeout", async () => {
     ],
   );
 });
+
+test("a still of a project without sources needs no assets", async () => {
+  const root = await scratch("alpha2-node-still-no-assets-");
+  const requests = join(root, "requests");
+  const hostPath = await fakeHost(
+    root,
+    LOGGING_HOST(join(root, "starts"), requests),
+  );
+  const client = new Alpha2NodeClient({ hostPath });
+  const { project } = exportRequest("");
+  const output = join(root, "still.png");
+  const result = await client.still({ project, time: 0, output });
+  assert.equal(result.stills[0].output, output);
+  assert.equal(
+    JSON.parse((await startsIn(requests)).at(-1)).operation,
+    "still",
+  );
+});
+
+test("an audio-only export needs no effect asset paths", async () => {
+  const root = await scratch("alpha2-node-audio-effect-assets-");
+  const requests = join(root, "requests");
+  const hostPath = await fakeHost(
+    root,
+    LOGGING_HOST(join(root, "starts"), requests),
+  );
+  const client = new Alpha2NodeClient({ hostPath });
+  const request = exportRequest(join(root, "mix.wav"), {
+    includeVideo: false,
+  });
+  request.project.effect_resources = [
+    { id: "look", kind: "lut3d", locator: "look.cube" },
+  ];
+  await client.exportProject(request);
+  assert.equal(
+    JSON.parse((await startsIn(requests)).at(-1)).operation,
+    "export",
+  );
+  const video = exportRequest(join(root, "out.mp4"));
+  video.project.effect_resources = request.project.effect_resources;
+  await assert.rejects(
+    client.exportProject(video),
+    (error) =>
+      error.code === "MISSING_INPUT" &&
+      error.message === "missing effect asset path for resource look",
+  );
+});

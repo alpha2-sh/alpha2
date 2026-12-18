@@ -2742,21 +2742,24 @@ def _exit_error(
     )
 
 
-_quarantine_checks: dict[str, str | None] = {}
+_quarantine_passes: set[tuple[str, str | None]] = set()
 _quarantine_lock = threading.Lock()
 
 
 def _quarantine_check(binary: Path, *, again: bool = False) -> str | None:
-    key = str(binary)
+    key = (str(binary), os.environ.get("ALPHA2_OPENH264_LIBRARY"))
     with _quarantine_lock:
-        if not again and key in _quarantine_checks:
-            return _quarantine_checks[key]
+        if not again and key in _quarantine_passes:
+            return None
     try:
         refusal = quarantine_refusal(binary)
     except OSError:
         refusal = None
     with _quarantine_lock:
-        _quarantine_checks[key] = refusal
+        if refusal is None:
+            _quarantine_passes.add(key)
+        else:
+            _quarantine_passes.discard(key)
     return refusal
 
 

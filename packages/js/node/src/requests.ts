@@ -353,7 +353,7 @@ export function framesPayload(
 }
 
 export function validateStillsRequest(request: StillsRequest): void {
-  validateRenderInputs(request);
+  validateRenderInputs(request, { assetsRequired: false });
   if (
     !Array.isArray(request.stills) ||
     request.stills.length === 0 ||
@@ -475,7 +475,9 @@ export function validateExportRequest(
         `memory.${field} must be a positive byte count`,
       );
   }
-  validateRenderInputs(request);
+  validateRenderInputs(request, {
+    effectResources: request.includeVideo !== false,
+  });
   if (typeof request.output !== "string" || request.output.length === 0) {
     throw new Alpha2HostError("INVALID_INPUT", "output must not be empty");
   }
