@@ -10,6 +10,14 @@ on:
         description: Job ids to run, comma-separated (empty runs every job)
         type: string
         default: ""
+      golden-variant:
+        description: Golden variant render-goldens redraws with golden-test instead of comparing
+        type: string
+        default: ""
+      golden-test:
+        description: Exact alpha2-render test path that draws golden-variant
+        type: string
+        default: ""
   workflow_call:
     inputs:
       wasm-artifact:
@@ -1930,7 +1938,7 @@ jobs:
         run: cargo run -q -p alpha2-gpu --example adapters
       - name: Run render goldens and engine frame tests on ${{ matrix.backend }}
         id: f16
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !(inputs.golden-variant && inputs.golden-test) }}
         env:
           ALPHA2_GOLDEN_ACTUAL_DIR: ${{ github.workspace }}/target/golden-actual/f16
         run: >-
@@ -1938,13 +1946,38 @@ jobs:
           | tee target/test-logs/f16.log
       - name: Run render goldens and engine frame tests on the 8-bit intermediate on ${{ matrix.backend }}
         id: rgba8
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && !(inputs.golden-variant && inputs.golden-test) }}
         env:
           ALPHA2_TEST_INTERMEDIATE: rgba8unorm
           ALPHA2_GOLDEN_ACTUAL_DIR: ${{ github.workspace }}/target/golden-actual/rgba8
         run: >-
           cargo test -p alpha2-render --lib -p alpha2-engine --no-fail-fast -- --test-threads=1 2>&1
           | tee target/test-logs/rgba8.log
+      - name: Redraw golden variant ${{ inputs.golden-variant }} on ${{ matrix.backend }}
+        id: golden-update
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && inputs.golden-variant && inputs.golden-test }}
+        shell: bash
+        env:
+          GOLDEN_VARIANT: ${{ inputs.golden-variant }}
+          GOLDEN_TEST: ${{ inputs.golden-test }}
+        run: |
+          if [[ ! "$GOLDEN_VARIANT" =~ ^[a-z0-9_]+$ ]]; then
+            echo "golden-variant must match ^[a-z0-9_]+\$, got: $GOLDEN_VARIANT" >&2
+            exit 1
+          fi
+          ALPHA2_UPDATE_GOLDENS=1 ALPHA2_GOLDEN_VARIANT="$GOLDEN_VARIANT" \
+            cargo test -p alpha2-render --lib -- --exact "$GOLDEN_TEST" --test-threads=1 2>&1 |
+            tee target/test-logs/golden-update.log
+          if ! grep -q '^test result: ok. 1 passed;' target/test-logs/golden-update.log; then
+            echo "golden-test must name exactly one alpha2-render test: $GOLDEN_TEST" >&2
+            exit 1
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.golden-update.outcome == 'success'
+        with:
+          name: golden-update-${{ matrix.backend }}
+          path: tests/golden/${{ inputs.golden-variant }}.*
+          if-no-files-found: error
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
         with:
