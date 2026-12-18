@@ -17,7 +17,8 @@ import {
   uploadPlanarYuvFrame,
   type VideoConversion,
 } from "./hdr-frames.js";
-import { decoderConsumerId } from "./media.js";
+import { DecodeSlots } from "./decode-slots.js";
+import { decoderConsumerId, microsecondsToTicks } from "./media.js";
 import {
   type PresentedFrameEngine,
   sendsBitmaps,
@@ -533,8 +534,7 @@ export class FrameSupply {
   readonly #images = new Map<string, CachedImage>();
   readonly #physicalFrames = new PhysicalFrameAliases();
   readonly #decodeTails = new Map<string, Promise<void>>();
-  #activeDecodes = 0;
-  #decodeWaiters: Array<() => void> = [];
+  readonly #decodeSlots: DecodeSlots;
   #cachedImageBytes = 0;
   readonly #videoConversion: VideoConversion;
   readonly #unreadableFrames: "redecode" | "present";
@@ -568,6 +568,7 @@ export class FrameSupply {
     this.#engine = engine;
     this.#maxCachedImageBytes = maxCachedImageBytes;
     this.#maxDecodeConcurrency = maxDecodeConcurrency;
+    this.#decodeSlots = new DecodeSlots(maxDecodeConcurrency);
     const videoConversion = options.videoConversion ?? "engine";
     if (videoConversion !== "engine" && videoConversion !== "browser")
       throw new RangeError('videoConversion must be "engine" or "browser"');
@@ -1016,10 +1017,10 @@ export class FrameSupply {
             }
             const shown = decoded as FrameSupplyFrame;
             const at =
-              following === null ? null : ticksAtOrAfter(timeOf(following));
+              following === null ? null : frameTicks(timeOf(following));
             results[index] = {
               ...route(need, shown),
-              follow: { presentedAt: ticksAtOrAfter(timeOf(shown)), at },
+              follow: { presentedAt: frameTicks(timeOf(shown)), at },
             };
             if (following === null || at === null) continue;
             if (at <= sourceTicks) {
@@ -1382,11 +1383,11 @@ export class FrameSupply {
     const result = previous
       .catch(() => {})
       .then(async () => {
-        await this.#acquireDecodeSlot();
+        await this.#decodeSlots.acquire();
         try {
           return await decode();
         } finally {
-          this.#releaseDecodeSlot();
+          this.#decodeSlots.release();
         }
       });
     const tail = result.then(
@@ -1399,20 +1400,6 @@ export class FrameSupply {
     } finally {
       if (this.#decodeTails.get(key) === tail) this.#decodeTails.delete(key);
     }
-  }
-
-  async #acquireDecodeSlot(): Promise<void> {
-    if (this.#activeDecodes < this.#maxDecodeConcurrency) {
-      this.#activeDecodes += 1;
-      return;
-    }
-    await new Promise<void>((resolve) => this.#decodeWaiters.push(resolve));
-    this.#activeDecodes += 1;
-  }
-
-  #releaseDecodeSlot(): void {
-    this.#activeDecodes -= 1;
-    this.#decodeWaiters.shift()?.();
   }
 
   /**
@@ -1689,12 +1676,10 @@ function timeOf(frame: FrameSupplyFrame): number {
     : frame.physicalTimeMicroseconds;
 }
 
-function ticksAtOrAfter(microseconds: number): bigint {
-  const scaled =
-    BigInt(validateFrameTime(microseconds, "frame timestamp")) *
-    BigInt(TICKS_PER_SECOND);
-  const ticks = scaled / 1_000_000n;
-  return scaled > 0n && scaled % 1_000_000n !== 0n ? ticks + 1n : ticks;
+function frameTicks(microseconds: number): bigint {
+  return microsecondsToTicks(
+    validateFrameTime(microseconds, "frame timestamp"),
+  );
 }
 
 function validateFrameTime(value: number, name: string): number {

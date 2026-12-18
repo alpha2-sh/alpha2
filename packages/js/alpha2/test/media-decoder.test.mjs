@@ -425,73 +425,69 @@ test("refill coordinator bounds independent sources and serializes each source",
   }
 });
 
-test(
-  "refill coordinator hands a released slot to a waiter, so a request arriving then waits too",
-  { skip: "a released slot reaches its waiter a microtask late" },
-  async () => {
-    const peaks = [];
-    for (let delay = 0; delay < 12; delay += 1) {
-      let active = 0;
-      let peak = 0;
-      const gates = new Map();
-      const decoder = (sourceId) => ({
-        async refill(request) {
-          active += 1;
-          peak = Math.max(peak, active);
-          await new Promise((resolve) => gates.set(sourceId, resolve));
-          active -= 1;
-          return {
-            sourceId,
-            requestedTimeTicks: request.mediaTimeTicks,
-            decodedTimeTicks: request.mediaTimeTicks,
-            generation: request.generation,
-            frame: new FakeVideoFrame(Number(request.mediaTimeTicks)),
-          };
-        },
-        async flush() {},
-        close() {},
-      });
-      const coordinator = new DecoderRefillCoordinator(
-        (sourceId) => decoder(sourceId),
-        async (frame) => frame.frame.close(),
-        { maxConcurrency: 2 },
-      );
-      const request = (sourceId) => ({
-        sourceId,
-        mediaTimeTicks: 0n,
-        reason: "prefetch",
-        generation: 0,
-      });
-      const settle = async () => {
-        for (let turn = 0; turn < 50; turn += 1) await Promise.resolve();
-      };
-      try {
-        const refills = ["s1", "s2", "s3", "s4"].map((id) =>
-          coordinator.refill(request(id)),
-        );
-        await settle();
-        gates.get("s1")();
-        for (let turn = 0; turn < delay; turn += 1) await Promise.resolve();
-        refills.push(coordinator.refill(request("s5")));
-        for (let round = 0; round < 6; round += 1) {
-          await settle();
-          for (const [id, open] of gates) {
-            gates.delete(id);
-            open();
-          }
-        }
-        await Promise.all(refills);
-      } finally {
-        coordinator.close();
-      }
-      peaks.push(peak);
-    }
-    assert.deepEqual(
-      peaks,
-      peaks.map(() => 2),
+test("refill coordinator hands a released slot to a waiter, so a request arriving then waits too", async () => {
+  const peaks = [];
+  for (let delay = 0; delay < 12; delay += 1) {
+    let active = 0;
+    let peak = 0;
+    const gates = new Map();
+    const decoder = (sourceId) => ({
+      async refill(request) {
+        active += 1;
+        peak = Math.max(peak, active);
+        await new Promise((resolve) => gates.set(sourceId, resolve));
+        active -= 1;
+        return {
+          sourceId,
+          requestedTimeTicks: request.mediaTimeTicks,
+          decodedTimeTicks: request.mediaTimeTicks,
+          generation: request.generation,
+          frame: new FakeVideoFrame(Number(request.mediaTimeTicks)),
+        };
+      },
+      async flush() {},
+      close() {},
+    });
+    const coordinator = new DecoderRefillCoordinator(
+      (sourceId) => decoder(sourceId),
+      async (frame) => frame.frame.close(),
+      { maxConcurrency: 2 },
     );
-  },
-);
+    const request = (sourceId) => ({
+      sourceId,
+      mediaTimeTicks: 0n,
+      reason: "prefetch",
+      generation: 0,
+    });
+    const settle = async () => {
+      for (let turn = 0; turn < 50; turn += 1) await Promise.resolve();
+    };
+    try {
+      const refills = ["s1", "s2", "s3", "s4"].map((id) =>
+        coordinator.refill(request(id)),
+      );
+      await settle();
+      gates.get("s1")();
+      for (let turn = 0; turn < delay; turn += 1) await Promise.resolve();
+      refills.push(coordinator.refill(request("s5")));
+      for (let round = 0; round < 6; round += 1) {
+        await settle();
+        for (const [id, open] of gates) {
+          gates.delete(id);
+          open();
+        }
+      }
+      await Promise.all(refills);
+    } finally {
+      coordinator.close();
+    }
+    peaks.push(peak);
+  }
+  assert.deepEqual(
+    peaks,
+    peaks.map(() => 2),
+  );
+});
 
 test(
   "Mediabunny decodes a bounded project-rate audio interval",

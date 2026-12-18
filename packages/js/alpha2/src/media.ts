@@ -1448,11 +1448,9 @@ export class DecoderRefillCoordinator {
   readonly #deliver: (frame: BrowserDecodedFrame) => Promise<void>;
   #generation = 0;
   #controller = new AbortController();
-  readonly #maxConcurrency: number;
   readonly #maxCursors: number;
   readonly #idleMs: number;
-  #active = 0;
-  #capacityWaiters: Array<() => void> = [];
+  readonly #slots: DecodeSlots;
   #sourceTails = new Map<string, Promise<void>>();
   readonly #cursors = new Map<string, DecoderCursor>();
   // Refills queued or running per cursor key; a busy cursor is never closed or flushed.
@@ -1487,7 +1485,7 @@ export class DecoderRefillCoordinator {
         throw new RangeError(`${name} must be a positive safe integer`);
     this.#open = open;
     this.#deliver = deliver;
-    this.#maxConcurrency = limits.maxConcurrency;
+    this.#slots = new DecodeSlots(limits.maxConcurrency);
     this.#maxCursors = limits.maxCursors;
     this.#idleMs = limits.idleMs;
   }
@@ -1568,7 +1566,7 @@ export class DecoderRefillCoordinator {
   }
 
   async #refillNow(request: DecoderRefillRequest): Promise<void> {
-    await this.#acquire();
+    await this.#slots.acquire();
     try {
       if (this.#closed) throw new Error("decoder refill coordinator is closed");
       if (request.generation !== this.#generation) return;
@@ -1601,7 +1599,7 @@ export class DecoderRefillCoordinator {
       }
       await this.#deliver(software ? { ...frame, decode: "software" } : frame);
     } finally {
-      this.#release();
+      this.#slots.release();
     }
   }
 
@@ -1706,26 +1704,12 @@ export class DecoderRefillCoordinator {
     }
   }
 
-  async #acquire(): Promise<void> {
-    if (this.#active < this.#maxConcurrency) {
-      this.#active += 1;
-      return;
-    }
-    await new Promise<void>((resolve) => this.#capacityWaiters.push(resolve));
-    this.#active += 1;
-  }
-
-  #release(): void {
-    this.#active -= 1;
-    this.#capacityWaiters.shift()?.();
-  }
-
   close(): void {
     this.#closed = true;
     this.#controller.abort();
     this.#ticker?.dispose();
     this.#ticker = undefined;
-    for (const wake of this.#capacityWaiters.splice(0)) wake();
+    this.#slots.close();
     for (const cursor of this.#cursors.values())
       cursor.decoder.then(
         (opened) => opened.close(),
@@ -1929,6 +1913,7 @@ function validatePositiveByteLimit(value: number, name: string): void {
 import { abortError, throwIfAborted } from "./abort.js";
 import { MAX_BOXES_PER_LEVEL } from "./header-limits.js";
 import { ActiveStopwatch, activeTimeout } from "./active-clock.js";
+import { DecodeSlots } from "./decode-slots.js";
 import { decoderStalled } from "./decoder-stall.js";
 import { type ChromaSiting, chromaSitingForStream } from "./chroma-siting.js";
 import {
