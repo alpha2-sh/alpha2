@@ -12,7 +12,7 @@ Many looks need no runtime effect: [Recipes](recipes/README.md) builds color gra
 | `kind` | `effect`, `transition` or `generator`: which function the body defines (below). |
 | `params` | The parameters, in order, each `{ name, type, default, min?, max?, step?, unit, enumValues? }`. |
 | `inputs` | For an `effect`, up to 8 extra images by name; an effect node connects them under `inputs`. |
-| `resources` | Tables the body samples, by name; `kind` `lut3d` is a 3D lookup table loaded from a `.cube` file. |
+| `resources` | Tables the body samples, by name; `kind` `lut3d` is a 3D lookup table loaded from a `.cube` file. A table is refused when an RGB sample lies outside the half-float range (magnitude 65504) or a channel's domain span is not finite or is below `1.17549435e-38`. |
 | `wgslBody` | The WGSL the engine wraps into a shader, at most 32 KiB. |
 | `tierMin` | `a` for an effect that needs a full WebGPU adapter; `b` (the default) runs on a downlevel one too. |
 | `license` | The terms the author ships the body under. |

@@ -975,3 +975,73 @@ fn halftone_over_an_out_of_range_linear_frame_draws_finite_pixels() {
         );
     }
 }
+
+fn corner_lut(far: f32) -> Lut3dData {
+    let mut values = Vec::new();
+    for b in [0.0_f32, 1.0] {
+        for g in [0.0_f32, 1.0] {
+            for r in [0.0_f32, 1.0] {
+                values.push([r, g, b]);
+            }
+        }
+    }
+    values[1] = [far, 0.0, 0.0];
+    Lut3dData {
+        edge_length: 2,
+        domain_min: [0.0; 3],
+        domain_max: [1.0; 3],
+        values,
+    }
+}
+
+#[test]
+fn a_lut_value_past_the_half_float_range_is_refused() {
+    let parity = Parity::new();
+    for far in [65_520.0, 1.0e6, -1.0e6] {
+        let lut = corner_lut(far);
+        assert!(
+            matches!(
+                parity.gpu.register_lut3d("far", &lut),
+                Err(crate::RenderError::InvalidEffectResource)
+            ),
+            "GPU {far}"
+        );
+        assert!(
+            matches!(
+                parity.cpu.register_lut3d("far", &lut),
+                Err(crate::RenderError::InvalidEffectResource)
+            ),
+            "CPU {far}"
+        );
+    }
+}
+
+#[test]
+fn a_lut_value_at_the_half_float_limit_draws_finite_pixels() {
+    let parity = Parity::new();
+    let lut = corner_lut(65_504.0);
+    parity.gpu.register_lut3d("limit", &lut).expect("GPU LUT");
+    parity.cpu.register_lut3d("limit", &lut).expect("CPU LUT");
+    let card = parity.picture(size(), &test_card(size(), false));
+    let mut graph = RenderGraph::new(size());
+    let source = graph.add_source(card.view(super::cpu_parity::Side::Cpu));
+    let output = graph
+        .add_effect_with_resources(
+            EffectId::from_static(LUT_3D_ID, 1),
+            source,
+            EffectParams::new().with("strength", float(1.0)),
+            EffectResources::new().with("lut", "limit"),
+            EffectRuntime::default(),
+        )
+        .expect("graph builds");
+    graph.set_output(output).expect("output");
+    let stored = parity
+        .cpu
+        .execute_graph(&graph)
+        .expect("CPU draws")
+        .stored_bits();
+    assert!(
+        stored.iter().flatten().all(|bits| bits & 0x7c00 != 0x7c00),
+        "a stored half is not finite"
+    );
+}
