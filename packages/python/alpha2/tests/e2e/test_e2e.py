@@ -492,12 +492,17 @@ def test_a_compose_spec_compiles_from_the_hosts_facts_and_exports(
         c.Video(c.Media(tmp_path / "missing.mp4")).compile(client=client)
 
 
+HOOKLESS_HOST = (
+    "the injected readback failure did not fail the export: the host was built without test-hooks"
+)
+
+
 @pytest.mark.usefixtures("gpu_renderer")
 def test_a_failed_readback_reaches_the_client_classified_with_the_hosts_evidence(
     client: HostClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("ALPHA2_EXPORT_FAIL_READBACK_AT_FRAME", "1")
-    with pytest.raises(Alpha2HostError) as caught:
+    try:
         client.export(
             **image_export(
                 tmp_path / "failed.mp4",
@@ -506,7 +511,10 @@ def test_a_failed_readback_reaches_the_client_classified_with_the_hosts_evidence
                 input_policy="cpu-readback",
             )
         )
-    error = caught.value
+    except Alpha2HostError as caught:
+        error = caught
+    else:
+        require_or_skip("host-test-hooks", HOOKLESS_HOST)
     assert error.code == "ALPHA2_ERROR"
     assert "GPU texture readback failed: map-failed" in error.message
     failure = error.failure
@@ -591,10 +599,13 @@ def test_a_retry_after_a_failure_takes_the_frames_already_rendered(
         }
         monkeypatch.setenv("ALPHA2_EXPORT_FAIL_READBACK_AT_FRAME", str(fail_at))
         monkeypatch.setenv("ALPHA2_EXPORT_FAIL_ONCE_MARKER", str(tmp_path / f"failed-{fail_at}"))
-        with pytest.raises(Alpha2HostError) as caught:
+        try:
             export_to(f"interrupted-{fail_at}.mp4", cache)
-        assert caught.value.failure["code"] == "READBACK_FAILED"
-        assert caught.value.failure["frameIndex"] == fail_at
+        except Alpha2HostError as error:
+            assert error.failure["code"] == "READBACK_FAILED"
+            assert error.failure["frameIndex"] == fail_at
+        else:
+            require_or_skip("host-test-hooks", HOOKLESS_HOST)
         resumed, resumed_bytes = export_to(f"resumed-{fail_at}.mp4", cache)
         assert resumed["renderCache"]["hits"] == fail_at
         assert resumed["renderCache"]["writes"] == frames - fail_at

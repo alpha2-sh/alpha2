@@ -7,6 +7,7 @@
 
 use std::collections::HashMap;
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use crate::error::HostPipelineError;
 
@@ -38,6 +39,8 @@ struct Live {
     refused: Option<HostPipelineError>,
 }
 
+const STOP_POLL: Duration = Duration::from_millis(50);
+
 #[derive(Default)]
 pub(crate) struct Registrations {
     live: Mutex<HashMap<Key, Live>>,
@@ -52,11 +55,13 @@ impl Registrations {
     /// Holds every `wanted` key of `kind` under its identity, and returns, per key, why its
     /// registration was refused, if it was.
     ///
-    /// Waits while another request holds a wanted key under another identity. `register` runs for
-    /// a key not registered under its identity, or registered by nobody's hold with a refusal;
-    /// `unregister` for each registration of `kind` nobody holds that `wanted` does not name as it
-    /// is. Each key goes into `held` as soon as its count is taken, so a caller that releases
-    /// `held` on unwind releases every count a panicking `register` left.
+    /// Waits while another request holds a wanted key under another identity, and ends the wait
+    /// with a cancelled error once the calling request is cancelled or the host terminates or
+    /// retires. `register` runs for a key not registered under its identity, or registered by
+    /// nobody's hold with a refusal; `unregister` for each registration of `kind` nobody holds
+    /// that `wanted` does not name as it is. Each key goes into `held` as soon as its count is
+    /// taken, so a caller that releases `held` on unwind releases every count a panicking
+    /// `register` left.
     pub(crate) fn hold(
         &self,
         kind: Kind,
@@ -64,18 +69,44 @@ impl Registrations {
         held: &mut Vec<Key>,
         register: &mut dyn FnMut(&Key) -> Option<HostPipelineError>,
         unregister: &mut dyn FnMut(&Key),
-    ) -> Vec<Option<HostPipelineError>> {
+    ) -> Result<Vec<Option<HostPipelineError>>, HostPipelineError> {
+        self.hold_until(
+            kind,
+            wanted,
+            held,
+            register,
+            unregister,
+            &crate::termination::request_stopped,
+        )
+        .map_err(crate::termination::cancelled_by_request_or_termination)
+    }
+
+    fn hold_until(
+        &self,
+        kind: Kind,
+        wanted: &[(Key, String)],
+        held: &mut Vec<Key>,
+        register: &mut dyn FnMut(&Key) -> Option<HostPipelineError>,
+        unregister: &mut dyn FnMut(&Key),
+        stopped: &dyn Fn() -> bool,
+    ) -> Result<Vec<Option<HostPipelineError>>, HostPipelineError> {
         debug_assert!(wanted.iter().all(|(key, _)| key.kind() == kind));
         let mut live = self.lock();
         while wanted.iter().any(|(key, identity)| {
             live.get(key)
                 .is_some_and(|held| held.users > 0 && held.identity != *identity)
         }) {
+            if stopped() {
+                return Err(HostPipelineError::cancelled(
+                    "cancelled while waiting for a runtime effect or resource another request holds",
+                ));
+            }
             let _idle = crate::heartbeat::request_idle();
             live = self
                 .released
-                .wait(live)
-                .unwrap_or_else(PoisonError::into_inner);
+                .wait_timeout(live, STOP_POLL)
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
         }
         let stale = live
             .iter()
@@ -95,7 +126,7 @@ impl Registrations {
                 unregister(&key);
             }
         }
-        wanted
+        Ok(wanted
             .iter()
             .map(|(key, identity)| {
                 let refused = if let Some(shared) = live.get_mut(key) {
@@ -116,7 +147,7 @@ impl Registrations {
                 held.push(key.clone());
                 refused
             })
-            .collect()
+            .collect())
     }
 
     pub(crate) fn release(&self, keys: &[Key]) {
@@ -148,40 +179,46 @@ mod tests {
     fn one_identity_is_shared_and_another_waits_for_its_release() {
         let registrations = Arc::new(Registrations::default());
         let mut registered = Vec::new();
-        let first = registrations.hold(
-            Kind::Effect,
-            &[(effect("tint"), "red".to_owned())],
-            &mut Vec::new(),
-            &mut |key| {
-                registered.push(key.clone());
-                None
-            },
-            &mut |_| panic!("nothing to unregister"),
-        );
+        let first = registrations
+            .hold(
+                Kind::Effect,
+                &[(effect("tint"), "red".to_owned())],
+                &mut Vec::new(),
+                &mut |key| {
+                    registered.push(key.clone());
+                    None
+                },
+                &mut |_| panic!("nothing to unregister"),
+            )
+            .expect("not stopped");
         assert_eq!(first, [None]);
-        let shared = registrations.hold(
-            Kind::Effect,
-            &[(effect("tint"), "red".to_owned())],
-            &mut Vec::new(),
-            &mut |_| panic!("registered once"),
-            &mut |_| panic!("held"),
-        );
+        let shared = registrations
+            .hold(
+                Kind::Effect,
+                &[(effect("tint"), "red".to_owned())],
+                &mut Vec::new(),
+                &mut |_| panic!("registered once"),
+                &mut |_| panic!("held"),
+            )
+            .expect("not stopped");
         assert_eq!(shared, [None]);
         assert_eq!(registered, [effect("tint")]);
         let (sender, receiver) = std::sync::mpsc::channel();
         let waiting = {
             let registrations = Arc::clone(&registrations);
             std::thread::spawn(move || {
-                registrations.hold(
-                    Kind::Effect,
-                    &[(effect("tint"), "blue".to_owned())],
-                    &mut Vec::new(),
-                    &mut |_| {
-                        sender.send("registered").expect("send");
-                        Some(HostPipelineError::new("refused"))
-                    },
-                    &mut |_| sender.send("unregistered").expect("send"),
-                )
+                registrations
+                    .hold(
+                        Kind::Effect,
+                        &[(effect("tint"), "blue".to_owned())],
+                        &mut Vec::new(),
+                        &mut |_| {
+                            sender.send("registered").expect("send");
+                            Some(HostPipelineError::new("refused"))
+                        },
+                        &mut |_| sender.send("unregistered").expect("send"),
+                    )
+                    .expect("not stopped")
             })
         };
         assert!(receiver.recv_timeout(Duration::from_millis(200)).is_err());
@@ -201,31 +238,37 @@ mod tests {
     #[test]
     fn idle_registrations_of_the_same_kind_go_when_a_request_wants_others() {
         let registrations = Registrations::default();
-        registrations.hold(
-            Kind::Effect,
-            &[(effect("old"), "a".to_owned())],
-            &mut Vec::new(),
-            &mut |_| None,
-            &mut |_| {},
-        );
-        registrations.hold(
-            Kind::Resource,
-            &[(Key::Resource("lut".to_owned()), "bytes".to_owned())],
-            &mut Vec::new(),
-            &mut |_| None,
-            &mut |_| {},
-        );
+        registrations
+            .hold(
+                Kind::Effect,
+                &[(effect("old"), "a".to_owned())],
+                &mut Vec::new(),
+                &mut |_| None,
+                &mut |_| {},
+            )
+            .expect("not stopped");
+        registrations
+            .hold(
+                Kind::Resource,
+                &[(Key::Resource("lut".to_owned()), "bytes".to_owned())],
+                &mut Vec::new(),
+                &mut |_| None,
+                &mut |_| {},
+            )
+            .expect("not stopped");
         registrations.release(&[effect("old"), Key::Resource("lut".to_owned())]);
         let mut unregistered = Vec::new();
-        registrations.hold(
-            Kind::Effect,
-            &[],
-            &mut Vec::new(),
-            &mut |_| None,
-            &mut |key| {
-                unregistered.push(key.clone());
-            },
-        );
+        registrations
+            .hold(
+                Kind::Effect,
+                &[],
+                &mut Vec::new(),
+                &mut |_| None,
+                &mut |key| {
+                    unregistered.push(key.clone());
+                },
+            )
+            .expect("not stopped");
         assert_eq!(unregistered, [effect("old")]);
     }
 
@@ -234,32 +277,36 @@ mod tests {
         let registrations = Arc::new(Registrations::default());
         let mut held = Vec::new();
         let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            registrations.hold(
-                Kind::Effect,
-                &[
-                    (effect("first"), "a".to_owned()),
-                    (effect("second"), "a".to_owned()),
-                ],
-                &mut held,
-                &mut |key| {
-                    assert_ne!(*key, effect("second"), "injected registration panic");
-                    None
-                },
-                &mut |_| {},
-            )
+            registrations
+                .hold(
+                    Kind::Effect,
+                    &[
+                        (effect("first"), "a".to_owned()),
+                        (effect("second"), "a".to_owned()),
+                    ],
+                    &mut held,
+                    &mut |key| {
+                        assert_ne!(*key, effect("second"), "injected registration panic");
+                        None
+                    },
+                    &mut |_| {},
+                )
+                .expect("not stopped")
         }));
         assert!(unwound.is_err());
         registrations.release(&held);
         let (sender, receiver) = std::sync::mpsc::channel();
         let other = Arc::clone(&registrations);
         std::thread::spawn(move || {
-            let held = other.hold(
-                Kind::Effect,
-                &[(effect("first"), "b".to_owned())],
-                &mut Vec::new(),
-                &mut |_| None,
-                &mut |_| {},
-            );
+            let held = other
+                .hold(
+                    Kind::Effect,
+                    &[(effect("first"), "b".to_owned())],
+                    &mut Vec::new(),
+                    &mut |_| None,
+                    &mut |_| {},
+                )
+                .expect("not stopped");
             let _ = sender.send(held);
         });
         assert_eq!(
@@ -274,26 +321,123 @@ mod tests {
     fn a_refusal_nobody_holds_is_registered_again() {
         let registrations = Registrations::default();
         let mut held = Vec::new();
-        let refused = registrations.hold(
-            Kind::Resource,
-            &[(Key::Resource("lut".to_owned()), "bytes".to_owned())],
-            &mut held,
-            &mut |_| Some(HostPipelineError::new("device busy")),
-            &mut |_| panic!("a refusal is not registered"),
-        );
+        let refused = registrations
+            .hold(
+                Kind::Resource,
+                &[(Key::Resource("lut".to_owned()), "bytes".to_owned())],
+                &mut held,
+                &mut |_| Some(HostPipelineError::new("device busy")),
+                &mut |_| panic!("a refusal is not registered"),
+            )
+            .expect("not stopped");
         assert_eq!(refused, [Some(HostPipelineError::new("device busy"))]);
         registrations.release(&held);
         let mut registered = 0;
-        let again = registrations.hold(
-            Kind::Resource,
-            &[(Key::Resource("lut".to_owned()), "bytes".to_owned())],
-            &mut Vec::new(),
-            &mut |_| {
-                registered += 1;
-                None
-            },
-            &mut |_| panic!("a refusal is not registered"),
-        );
+        let again = registrations
+            .hold(
+                Kind::Resource,
+                &[(Key::Resource("lut".to_owned()), "bytes".to_owned())],
+                &mut Vec::new(),
+                &mut |_| {
+                    registered += 1;
+                    None
+                },
+                &mut |_| panic!("a refusal is not registered"),
+            )
+            .expect("not stopped");
         assert_eq!((again, registered), (vec![None], 1));
+    }
+
+    #[test]
+    fn a_cancelled_request_stops_waiting_for_a_held_effect() {
+        let registrations = Arc::new(Registrations::default());
+        registrations
+            .hold(
+                Kind::Effect,
+                &[(effect("fade"), "first".to_owned())],
+                &mut Vec::new(),
+                &mut |_| None,
+                &mut |_| panic!("nothing to unregister"),
+            )
+            .expect("not stopped");
+        let id = "registration-wait-cancelled";
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let waiting = {
+            let registrations = Arc::clone(&registrations);
+            std::thread::spawn(move || {
+                let _request = crate::termination::terminations().begin_request(id);
+                sender.send("waiting").expect("send");
+                let held = registrations.hold(
+                    Kind::Effect,
+                    &[(effect("fade"), "second".to_owned())],
+                    &mut Vec::new(),
+                    &mut |_| None,
+                    &mut |_| {},
+                );
+                let cancelled = held.is_err_and(|error| error.is_cancelled());
+                sender
+                    .send(if cancelled { "returned" } else { "held" })
+                    .expect("send");
+            })
+        };
+        assert_eq!(receiver.recv().expect("started"), "waiting");
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(
+            crate::termination::terminations().cancel_request(id),
+            "running"
+        );
+        let returned = receiver.recv_timeout(Duration::from_secs(1));
+        registrations.release(&[effect("fade")]);
+        waiting.join().expect("join");
+        assert_eq!(
+            returned,
+            Ok("returned"),
+            "the cancelled request still waits for the other holder"
+        );
+    }
+
+    #[test]
+    fn a_retiring_host_ends_the_wait_and_a_stopped_request_does_not_wait() {
+        fn ignore(_: alpha2_os::Termination) {}
+        let terminations: &'static crate::termination::Terminations = Box::leak(Box::new(
+            crate::termination::Terminations::new(ignore, ignore),
+        ));
+        let registrations = Arc::new(Registrations::default());
+        registrations
+            .hold(
+                Kind::Effect,
+                &[(effect("fade"), "first".to_owned())],
+                &mut Vec::new(),
+                &mut |_| None,
+                &mut |_| {},
+            )
+            .expect("not stopped");
+        let wait = |registrations: Arc<Registrations>| {
+            std::thread::spawn(move || {
+                let _request = terminations.begin_request("waits");
+                let started = std::time::Instant::now();
+                let held = registrations.hold_until(
+                    Kind::Effect,
+                    &[(effect("fade"), "second".to_owned())],
+                    &mut Vec::new(),
+                    &mut |_| None,
+                    &mut |_| {},
+                    &|| terminations.request_stopped(),
+                );
+                (
+                    held.is_err_and(|error| error.is_cancelled()),
+                    started.elapsed(),
+                )
+            })
+        };
+        let waiting = wait(Arc::clone(&registrations));
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(!waiting.is_finished(), "waits while the other holder runs");
+        terminations.retire("device-lost");
+        let (cancelled, _) = waiting.join().expect("join");
+        assert!(cancelled, "the wait ends when the host retires");
+        let (cancelled, waited) = wait(Arc::clone(&registrations)).join().expect("join");
+        assert!(cancelled);
+        assert!(waited < STOP_POLL, "waited {waited:?}");
     }
 }

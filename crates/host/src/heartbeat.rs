@@ -377,6 +377,10 @@ pub fn worker_threads_abandoned() -> bool {
     THREADS_ABANDONED.load(Ordering::Acquire)
 }
 
+pub fn mark_threads_abandoned() {
+    THREADS_ABANDONED.store(true, Ordering::Release);
+}
+
 pub enum Joined<T> {
     Finished(T),
     Panicked,
@@ -786,6 +790,10 @@ pub fn request_stall_limit() -> Duration {
     {
         return limit;
     }
+    configured_request_stall_limit()
+}
+
+pub fn configured_request_stall_limit() -> Duration {
     crate::config::configured_stall_timeout().saturating_mul(3)
 }
 

@@ -167,6 +167,10 @@
     "description": "A host that renders on the GPU.",
     "probe": "the host's capabilities report renderer gpu"
   },
+  "host-test-hooks": {
+    "description": "A host built with the test-hooks feature, whose fault-injection variables take effect.",
+    "probe": "an export with ALPHA2_EXPORT_FAIL_READBACK_AT_FRAME set fails at that frame"
+  },
   "h264": {
     "description": "H.264 output from the host.",
     "probe": "the host produces H.264 (a runtime encoder or the GPU path)"

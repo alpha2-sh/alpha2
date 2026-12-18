@@ -16,7 +16,7 @@ use alpha2_media::{Container, ExportAudioCodec, VideoCodec};
 use serde_json::{Value, json};
 
 pub fn usage() -> String {
-    "usage: alpha2-host serve [--max-running <count>] [--max-memory-share <fraction>] [--max-memory-growth <bytes>] [--max-requests <count>] [--max-handles <count>] [--idle-timeout <ms>] [--extract-step-timeout <ms>] [--plugin-call-timeout <ms>] [--plugin-memory-limit <bytes>] [--plugins off|wasm|native] [--plugin-origins none|manifest|<https-origin>,...] [--plugin-root none|any|<dir>] [--plugin-isolation process|in-process] [--plugin-resource-root none|any|<dir>] [--plugin-private-addresses refuse|allow] [--plugin-gpu auto|off|force] [--plugin-warm-workers on|off] [--media-origins none|<https-origin>,...] [--media-private-addresses refuse|allow] [--allow-every-decoder]\n       alpha2-host conform --project <project.json> [--asset <source-id>=<path|https-url>]... [--proxy <source-id>=<path>]... [--purpose preview|preview_proxy|thumbnail|remote_edit|export_original|export_proxy] [--remote-content-hash skip|verify] [--media-origins none|<https-origin>,...] [--media-private-addresses refuse|allow] [--allow-every-decoder]\n       alpha2-host export --project <project.json> [--asset <source-id>=<path|https-url>]... [--proxy <source-id>=<path>]... [--frames <source-id>=<path>,...]... [--resource <source-id> <locator> <path|https-url>]... [--media original|proxies] [--effect-asset <resource-id>=<path>]... [--font <font-file>]... --out <output.mp4|.mov|.mkv|.webm|.wav|.m4a> [--overwrite] [--container mp4|mov|mkv|webm|wav] [--effects <effects.json>] [--start-ticks <ticks>] [--end-ticks <ticks>] [--frame-rate <num>/<den>] [--no-audio] [--no-video] [--stem track|bus:<id>[:pre]=<path>]... [--video-codec <id>] [--alpha] [--bit-depth 8|10] [--video-encoder <ffmpeg-name>] [--input-policy auto|gpu-required|cpu-readback] [--strategy render|prefer-copy|require-copy] [--video-quality very-low|low|medium|high|very-high|<bits-per-second>] [--video-quantizer <n>] [--audio-codec aac|opus|pcm-f32|pcm-s24|pcm-s16] [--audio-quality very-low|low|medium|high|very-high|<bits-per-second>] [--loudness-target <LUFS> [--true-peak-ceiling <dBTP>]] [--video-decode software|auto|hardware-required] [--renderer auto|gpu|cpu] [--render-cache <dir> [--render-cache-quota <bytes>] [--render-cache-backlog skip|wait]] [--remote-content-hash skip|verify] [--media-origins none|<https-origin>,...] [--media-private-addresses refuse|allow] [--allow-every-decoder]\n       alpha2-host probe-gpu-encode [<width> [<height>]]".to_owned()
+    "usage: alpha2-host serve [--max-running <count>] [--max-memory-share <fraction>] [--max-memory-growth <bytes>] [--max-requests <count>] [--max-handles <count>] [--idle-timeout <ms>] [--extract-step-timeout <ms>] [--plugin-call-timeout <ms>] [--plugin-memory-limit <bytes>] [--plugins off|wasm|native] [--plugin-origins none|manifest|<https-origin>,...] [--plugin-root none|any|<dir>] [--plugin-isolation process|in-process] [--plugin-resource-root none|any|<dir>] [--plugin-private-addresses refuse|allow] [--plugin-gpu auto|off|force] [--plugin-warm-workers on|off] [--media-origins none|<https-origin>,...] [--media-private-addresses refuse|allow] [--allow-every-decoder]\n       alpha2-host conform --project <project.json> [--asset <source-id>=<path|https-url>]... [--proxy <source-id>=<path>]... [--frames <source-id>=<path>,...]... [--resource <source-id> <locator> <path|https-url>]... [--video-decode software|auto|hardware-required] [--purpose preview|preview_proxy|thumbnail|remote_edit|export_original|export_proxy] [--remote-content-hash skip|verify] [--media-origins none|<https-origin>,...] [--media-private-addresses refuse|allow] [--allow-every-decoder]\n       alpha2-host export --project <project.json> [--asset <source-id>=<path|https-url>]... [--proxy <source-id>=<path>]... [--frames <source-id>=<path>,...]... [--resource <source-id> <locator> <path|https-url>]... [--media original|proxies] [--effect-asset <resource-id>=<path>]... [--font <font-file>]... --out <output.mp4|.mov|.mkv|.webm|.wav|.m4a> [--overwrite] [--container mp4|mov|mkv|webm|wav] [--effects <effects.json>] [--start-ticks <ticks>] [--end-ticks <ticks>] [--frame-rate <num>/<den>] [--no-audio] [--no-video] [--stem track|bus:<id>[:pre]=<path>]... [--video-codec <id>] [--alpha] [--bit-depth 8|10] [--video-encoder <ffmpeg-name>] [--input-policy auto|gpu-required|cpu-readback] [--strategy render|prefer-copy|require-copy] [--video-quality very-low|low|medium|high|very-high|<bits-per-second>] [--video-quantizer <n>] [--audio-codec aac|opus|pcm-f32|pcm-s24|pcm-s16] [--audio-quality very-low|low|medium|high|very-high|<bits-per-second>] [--loudness-target <LUFS> [--true-peak-ceiling <dBTP>]] [--video-decode software|auto|hardware-required] [--renderer auto|gpu|cpu] [--render-cache <dir> [--render-cache-quota <bytes>] [--render-cache-backlog skip|wait]] [--remote-content-hash skip|verify] [--media-origins none|<https-origin>,...] [--media-private-addresses refuse|allow] [--allow-every-decoder]\n       alpha2-host probe-gpu-encode [<width> [<height>]]".to_owned()
 }
 
 #[derive(Default)]
@@ -28,8 +28,6 @@ pub struct ExportCliOptions {
     pub frames: HashMap<String, Vec<Option<PathBuf>>>,
     pub resources: HashMap<String, HashMap<String, alpha2_host_protocol::requests::MediaLocation>>,
     pub media: ExportMedia,
-    /// `None` for `export_original`.
-    pub purpose: Option<MediaPurpose>,
     pub effect_assets: HashMap<String, PathBuf>,
     pub font_files: Vec<PathBuf>,
     pub effects: Option<PathBuf>,
@@ -64,7 +62,7 @@ pub struct ExportCliOptions {
 
 /// Exits unsuccessfully when something blocks, so a script can check media before it exports.
 pub fn conform_cli(args: Vec<String>) -> Result<(), HostError> {
-    let options = parse_export_args(args)?;
+    let (options, purpose) = parse_args(args, Command::Conform)?;
     let project_path = options
         .project
         .as_ref()
@@ -93,7 +91,7 @@ pub fn conform_cli(args: Vec<String>) -> Result<(), HostError> {
         &project,
         &media,
         &media,
-        options.purpose.unwrap_or(MediaPurpose::ExportOriginal),
+        purpose.unwrap_or(MediaPurpose::ExportOriginal),
         &hardware,
     )?;
     let ready = resolved.report.ready;
@@ -291,17 +289,72 @@ fn render_cache_request(
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Command {
+    Export,
+    Conform,
+}
+
+impl Command {
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Export => "export",
+            Self::Conform => "conform",
+        }
+    }
+
+    fn takes(self, flag: &str) -> bool {
+        const SHARED: [&str; 9] = [
+            "--project",
+            "--asset",
+            "--proxy",
+            "--frames",
+            "--resource",
+            "--video-decode",
+            "--remote-content-hash",
+            "--help",
+            "-h",
+        ];
+        const CONFORM_ONLY: [&str; 1] = ["--purpose"];
+        match self {
+            Self::Export => !CONFORM_ONLY.contains(&flag),
+            Self::Conform => SHARED.contains(&flag) || CONFORM_ONLY.contains(&flag),
+        }
+    }
+}
+
 /// # Errors
 /// Returns `INVALID_INPUT` for an unknown flag, a missing value, or a value that does not parse.
-#[allow(clippy::too_many_lines)]
 pub fn parse_export_args(args: Vec<String>) -> Result<ExportCliOptions, HostError> {
+    parse_args(args, Command::Export).map(|(options, _)| options)
+}
+
+/// The options of `command` and, for `conform`, the media purpose (`None` for
+/// `export_original`).
+///
+/// # Errors
+/// Returns `INVALID_INPUT` for a flag `command` does not take, a missing value, or a value that
+/// does not parse.
+#[allow(clippy::too_many_lines)]
+pub fn parse_args(
+    args: Vec<String>,
+    command: Command,
+) -> Result<(ExportCliOptions, Option<MediaPurpose>), HostError> {
     let mut options = ExportCliOptions {
         include_audio: true,
         include_video: true,
         ..ExportCliOptions::default()
     };
+    let mut purpose = None;
     let mut args = args.into_iter();
     while let Some(flag) = args.next() {
+        if !command.takes(&flag) {
+            return Err(HostError::invalid_input(format!(
+                "`{}` does not take `{flag}`\n{}",
+                command.name(),
+                usage()
+            )));
+        }
         let value = |args: &mut std::vec::IntoIter<String>| {
             args.next()
                 .ok_or_else(|| HostError::invalid_input(format!("{flag} requires a value")))
@@ -385,7 +438,7 @@ pub fn parse_export_args(args: Vec<String>) -> Result<ExportCliOptions, HostErro
                     .map_err(|_| HostError::invalid_input("--media must be original or proxies"))?;
             }
             "--purpose" => {
-                options.purpose =
+                purpose =
                     Some(serde_json::from_value(json!(value(&mut args)?)).map_err(|_| {
                         HostError::invalid_input(
                             "--purpose must be preview, preview_proxy, thumbnail, remote_edit, export_original, or export_proxy",
@@ -526,7 +579,7 @@ pub fn parse_export_args(args: Vec<String>) -> Result<ExportCliOptions, HostErro
             }
         }
     }
-    Ok(options)
+    Ok((options, purpose))
 }
 
 fn parse_stem(value: &str) -> Result<StemRequest, HostError> {

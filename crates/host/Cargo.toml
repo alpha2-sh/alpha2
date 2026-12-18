@@ -29,6 +29,7 @@ hwdevice = [
 ]
 hwdecode = ["hwdevice", "alpha2-native/hwdecode"]
 hwencode = ["hwdevice", "alpha2-native/hwencode"]
+test-hooks = ["alpha2-host-media/test-hooks", "alpha2-host-pipeline/test-hooks"]
 
 [[bin]]
 name = "alpha2-host"

@@ -248,8 +248,7 @@ impl NativeAudioEncodeSink {
 impl AudioBlockSink for NativeAudioEncodeSink {
     fn write_audio(&mut self, block: &AudioBlock, cancel: &CancelToken) -> Result<(), EncodeError> {
         if cancel.is_cancelled() {
-            self.cleanup()?;
-            return Err(EncodeError::Cancelled);
+            return Err(crate::partial::cancelled_after_discard(self.cleanup()));
         }
         self.write_block(block)
             .map_err(|error| self.partial.explain(error))
@@ -257,8 +256,7 @@ impl AudioBlockSink for NativeAudioEncodeSink {
 
     fn finish_audio(&mut self, cancel: &CancelToken) -> Result<(), EncodeError> {
         if cancel.is_cancelled() {
-            self.cleanup()?;
-            return Err(EncodeError::Cancelled);
+            return Err(crate::partial::cancelled_after_discard(self.cleanup()));
         }
         self.seal()?;
         self.publish(cancel).map(|_| ())

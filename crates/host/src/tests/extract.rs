@@ -708,3 +708,45 @@ fn spamming_extract_acks_on_serve_does_not_block_or_break_cancellation() {
     );
     assert_eq!(serving.finish(), Some(0));
 }
+
+#[test]
+fn an_extract_ack_with_attachments_fails_its_extraction_once() {
+    use std::io::Write as _;
+    let _gpu = gpu_test_lock();
+    let mut serving = ServeChild::start(SERVE_CHILD, &[]);
+    serving.write(&extract("x", 40_000));
+    let begin = loop {
+        let message = serving.message(Duration::from_secs(60));
+        if message["type"] == "extract.step" && message["step"] == "begin" {
+            break message;
+        }
+    };
+    let ack = json!({
+        "protocolVersion": 2, "operation": "extract.ack", "requestId": "x", "seq": begin["seq"],
+        "emits": [], "attachments": [{ "type": "a/b", "bytes": 1 }]
+    })
+    .to_string();
+    let frame =
+        alpha2_host_protocol::host_frames::frame_bytes(ack.as_bytes(), &[b"x"]).expect("frame");
+    let stdin = serving.stdin.as_mut().expect("stdin open");
+    stdin.write_all(&frame).expect("write");
+    stdin.flush().expect("flush");
+    let answer = loop {
+        let message = serving.message(Duration::from_secs(60));
+        if message["requestId"] == "x" && message.get("ok").is_some() {
+            break message;
+        }
+    };
+    assert_eq!(answer["error"]["code"], "INVALID_REQUEST", "{answer}");
+    serving.write(
+        r#"{"protocolVersion":2,"requestId":"after","operation":"compose","action":"templates"}"#,
+    );
+    let next = loop {
+        let message = serving.message(Duration::from_secs(60));
+        if message.get("ok").is_some() {
+            break message;
+        }
+    };
+    assert_eq!(next["requestId"], "after", "a second answer: {next}");
+    assert_eq!(serving.finish(), Some(0));
+}

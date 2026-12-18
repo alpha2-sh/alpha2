@@ -262,6 +262,7 @@ impl Host {
                 audio_quality,
                 output.existing,
                 &stems_cancel,
+                progress,
             )
             .and_then(|stems| Ok((stems, self.set_fonts(&font_files)?)))
             .and_then(|(mut stems, fonts)| {
@@ -409,6 +410,7 @@ impl Host {
             &outputs,
         )?;
         self.provider_files = provider_files;
+        let mut written = Vec::new();
         let rendered = self
             .set_fonts(&font_files)
             .and_then(|fonts| {
@@ -421,6 +423,7 @@ impl Host {
                     &stills,
                     alpha,
                     existing_output(overwrite),
+                    &mut written,
                 )
             })
             .map(|mut result| {
@@ -431,9 +434,10 @@ impl Host {
             });
         self.end_export();
         rendered.map_err(|error| {
-            HostError::from(crate::termination::cancelled_by_request_or_termination(
-                error,
-            ))
+            HostError::from(
+                crate::termination::cancelled_by_request_or_termination(error)
+                    .already_in_place(&written),
+            )
         })
     }
 

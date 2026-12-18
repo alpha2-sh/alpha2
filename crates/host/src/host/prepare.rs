@@ -207,7 +207,7 @@ impl Host {
                     renderer.unregister_effect(&EffectId::new(id.clone(), *version));
                 }
             },
-        );
+        )?;
         for ((key, _), rejected) in wanted.into_iter().zip(refusals) {
             if let crate::registrations::Key::Effect(id, version) = key {
                 self.runtime_effects.insert(
@@ -260,7 +260,7 @@ impl Host {
                     device.renderer.unregister_effect_resource(id);
                 }
             },
-        );
+        )?;
         refusals.into_iter().flatten().next().map_or(Ok(()), Err)
     }
 

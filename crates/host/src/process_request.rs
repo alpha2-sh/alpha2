@@ -2,7 +2,6 @@
 //! full-range matte MP4 files.
 
 use std::collections::BTreeMap;
-use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -15,11 +14,13 @@ use alpha2_engine::process::{
     ProcessSession, Processor, range_start_sample,
 };
 use alpha2_host_protocol::requests::ProcessPluginHostRequest;
-use alpha2_media::{AudioBlock, AudioBlockSink, CancelToken, EncodeError, SpeakerLayout};
+use alpha2_media::{
+    AudioBlock, AudioBlockSink, CancelToken, EncodeError, PcmSampleFormat, SpeakerLayout,
+};
 use alpha2_model::Project;
 use alpha2_native::{
     ExistingOutput, MatteEncodeConfig, NativeMatteEncodeSink, NativeWavEncodeSink, OutputTarget,
-    SealedFileReport,
+    PartialOutput, SealedFileReport, SeekNeed,
 };
 use alpha2_time::{FrameRate, MediaTime};
 use serde_json::{Value, json};
@@ -61,6 +62,24 @@ fn encode_error(error: EncodeError) -> HostError {
     }
 }
 
+fn claim_outputs(
+    outputs: &BTreeMap<String, PathBuf>,
+    existing: ExistingOutput,
+) -> Result<BTreeMap<String, PartialOutput>, HostError> {
+    outputs
+        .iter()
+        .map(|(name, path)| {
+            let target = OutputTarget {
+                path: path.clone(),
+                existing,
+            };
+            PartialOutput::claim(&target, SeekNeed::Required)
+                .map(|partial| (name.clone(), partial))
+                .map_err(encode_error)
+        })
+        .collect()
+}
+
 fn session_finish_error(error: SessionError) -> HostError {
     match error {
         SessionError::EmptyOutput(_) => HostError::new("EXTRACTOR_FAILED", error.to_string()),
@@ -68,23 +87,11 @@ fn session_finish_error(error: SessionError) -> HostError {
     }
 }
 
-fn after_published(mut error: HostError, published: &[PathBuf]) -> HostError {
-    if published.is_empty() {
-        return error;
-    }
-    let listed = published
-        .iter()
-        .map(|path| path.display().to_string())
-        .collect::<Vec<_>>()
-        .join(", ");
-    let _ = write!(error.message, "; already in place: {listed}");
-    error
-}
-
 enum OutputSinkState {
     Audio {
         path: PathBuf,
         range_start: MediaTime,
+        partial: Option<PartialOutput>,
         sink: Option<Box<NativeWavEncodeSink>>,
         sample_rate: Option<u32>,
         channels: Option<u32>,
@@ -94,6 +101,7 @@ enum OutputSinkState {
         frame_rate: FrameRate,
         range_start: i64,
         origin_ticks: Option<i64>,
+        partial: Option<PartialOutput>,
         sink: Option<Box<NativeMatteEncodeSink>>,
         width: Option<u32>,
         height: Option<u32>,
@@ -216,7 +224,7 @@ impl SealedSinks<'_> {
                     for (_, mut leftover) in pending {
                         leftover.abort();
                     }
-                    return Err(after_published(error, &published));
+                    return Err(error.already_in_place(&published));
                 }
             }
         }
@@ -232,7 +240,6 @@ impl SealedSinks<'_> {
 
 struct HostMediaSinks<'a> {
     outputs: BTreeMap<String, OutputSinkState>,
-    existing: ExistingOutput,
     cancel: &'a CancelToken,
     last_error: Option<HostError>,
 }
@@ -241,13 +248,14 @@ impl<'a> HostMediaSinks<'a> {
     fn new(
         descriptor: &Descriptor,
         requested: &BTreeMap<String, PathBuf>,
+        mut claimed: BTreeMap<String, PartialOutput>,
         frame_rate: FrameRate,
         range_start: MediaTime,
-        existing: ExistingOutput,
         cancel: &'a CancelToken,
     ) -> Result<Self, HostError> {
         let mut outputs = BTreeMap::new();
         for (name, path) in requested {
+            let partial = claimed.remove(name);
             let spec = descriptor
                 .outputs
                 .iter()
@@ -259,6 +267,7 @@ impl<'a> HostMediaSinks<'a> {
                 OutputSpec::Audio { .. } => OutputSinkState::Audio {
                     path: path.clone(),
                     range_start,
+                    partial,
                     sink: None,
                     sample_rate: None,
                     channels: None,
@@ -268,6 +277,7 @@ impl<'a> HostMediaSinks<'a> {
                     frame_rate,
                     range_start: range_start.ticks(),
                     origin_ticks: None,
+                    partial,
                     sink: None,
                     width: None,
                     height: None,
@@ -283,7 +293,6 @@ impl<'a> HostMediaSinks<'a> {
         }
         Ok(Self {
             outputs,
-            existing,
             cancel,
             last_error: None,
         })
@@ -366,6 +375,13 @@ impl<'a> HostMediaSinks<'a> {
     }
 }
 
+fn unclaimed_output(path: &Path) -> HostError {
+    HostError::new(
+        "INTERNAL",
+        format!("the output {} was not claimed", path.display()),
+    )
+}
+
 fn abort_state(state: &mut OutputSinkState) {
     match state {
         OutputSinkState::Audio { sink, .. } => {
@@ -393,7 +409,6 @@ impl MediaSink for HostMediaSinks<'_> {
     ) -> Result<(), String> {
         let Self {
             outputs,
-            existing,
             cancel,
             last_error,
         } = self;
@@ -405,6 +420,7 @@ impl MediaSink for HostMediaSinks<'_> {
         let Some(OutputSinkState::Audio {
             path,
             range_start,
+            partial,
             sink,
             sample_rate,
             channels: stored_channels,
@@ -418,15 +434,12 @@ impl MediaSink for HostMediaSinks<'_> {
         let wav_sink = if let Some(existing_sink) = sink {
             existing_sink
         } else {
-            let created = NativeWavEncodeSink::create_with_speakers(
-                OutputTarget {
-                    path: path.clone(),
-                    existing: *existing,
-                },
-                rate,
-                speakers,
-            )
-            .map_err(|error| stash(encode_error(error)))?;
+            let partial = partial
+                .take()
+                .ok_or_else(|| stash(unclaimed_output(path)))?;
+            let created =
+                NativeWavEncodeSink::create_claimed(partial, rate, speakers, PcmSampleFormat::F32)
+                    .map_err(|error| stash(encode_error(error)))?;
             *sample_rate = Some(rate);
             *stored_channels = Some(channels);
             sink.insert(Box::new(created))
@@ -476,7 +489,6 @@ impl MediaSink for HostMediaSinks<'_> {
     ) -> Result<(), String> {
         let Self {
             outputs,
-            existing,
             cancel,
             last_error,
         } = self;
@@ -490,6 +502,7 @@ impl MediaSink for HostMediaSinks<'_> {
             frame_rate,
             range_start,
             origin_ticks,
+            partial,
             sink,
             width: stored_width,
             height: stored_height,
@@ -500,11 +513,11 @@ impl MediaSink for HostMediaSinks<'_> {
         let matte_sink = if let Some(existing) = sink {
             existing
         } else {
-            let created = NativeMatteEncodeSink::create(
-                OutputTarget {
-                    path: path.clone(),
-                    existing: *existing,
-                },
+            let partial = partial
+                .take()
+                .ok_or_else(|| stash(unclaimed_output(path)))?;
+            let created = NativeMatteEncodeSink::create_claimed(
+                partial,
                 MatteEncodeConfig {
                     width,
                     height,
@@ -577,6 +590,7 @@ pub fn handle(
     for path in outputs.values() {
         inputs.refuse_output_with(path, &supplied_inputs)?;
     }
+    let claimed = claim_outputs(&outputs, existing_output(overwrite))?;
 
     let cancel = crate::termination::export_cancel();
     let mut loaded = load_plugin_with(
@@ -696,9 +710,9 @@ pub fn handle(
     let mut sinks = HostMediaSinks::new(
         &descriptor,
         &outputs,
+        claimed,
         frame_rate,
         input.range.start(),
-        existing_output(overwrite),
         &cancel,
     )?;
     let mut session = match run_processor(
@@ -943,28 +957,24 @@ mod tests {
         let mut sinks = HostMediaSinks::new(
             &two_audio_descriptor(),
             &outputs,
+            claim_outputs(&outputs, ExistingOutput::Replace).expect("claimed"),
             FrameRate::new(30, 1).expect("fps"),
             MediaTime(0),
-            ExistingOutput::Replace,
             &cancel,
         )
         .expect("sinks");
 
+        assert_eq!(partial_files(&dir).len(), 2, "both outputs are claimed");
         sinks
             .audio_block("a", 0, 16, 48_000, 1, &[0.25; 16])
             .expect("write a");
-        let a_partials = partial_files(&dir);
-        assert_eq!(a_partials.len(), 1);
         sinks
             .audio_block("b", 0, 16, 48_000, 1, &[0.5; 16])
             .expect("write b");
 
-        let b_partials: Vec<PathBuf> = partial_files(&dir)
-            .into_iter()
-            .filter(|path| !a_partials.contains(path))
-            .collect();
-        assert_eq!(b_partials.len(), 1);
-        std::fs::remove_file(&b_partials[0]).expect("remove b partial to force hash error");
+        let b_partial =
+            alpha2_host_media::partial::partial_output_path(&second).expect("partial path");
+        std::fs::remove_file(&b_partial).expect("remove b partial to force hash error");
 
         let err = sinks
             .seal_all()
@@ -991,9 +1001,9 @@ mod tests {
         let mut sinks = HostMediaSinks::new(
             &two_audio_descriptor(),
             &outputs,
+            claim_outputs(&outputs, ExistingOutput::Replace).expect("claimed"),
             FrameRate::new(30, 1).expect("fps"),
             MediaTime(0),
-            ExistingOutput::Replace,
             &cancel,
         )
         .expect("sinks");
@@ -1053,9 +1063,9 @@ mod tests {
         let mut sinks = HostMediaSinks::new(
             &two_audio_descriptor(),
             &outputs,
+            claim_outputs(&outputs, ExistingOutput::Replace).expect("claimed"),
             FrameRate::new(30, 1).expect("fps"),
             MediaTime(0),
-            ExistingOutput::Replace,
             &cancel,
         )
         .expect("sinks");
@@ -1124,9 +1134,9 @@ mod tests {
         let mut sinks = HostMediaSinks::new(
             &two_audio_descriptor(),
             &outputs,
+            claim_outputs(&outputs, ExistingOutput::Refuse).expect("claimed"),
             FrameRate::new(30, 1).expect("fps"),
             range_start,
-            ExistingOutput::Refuse,
             &cancel,
         )
         .expect("sinks");
@@ -1160,5 +1170,36 @@ mod tests {
         assert!(samples[..480].iter().all(|&s| s == 0.0));
         assert!(samples[480..].iter().all(|&s| (s - 0.5).abs() < 1e-6));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_cancel_answers_cancelled_when_the_partial_output_cannot_be_removed() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = scratch_dir("cancel-discard");
+        let cancel = CancelToken::default();
+        let outputs = BTreeMap::from([("a".to_owned(), dir.join("a.wav"))]);
+        let mut sinks = HostMediaSinks::new(
+            &two_audio_descriptor(),
+            &outputs,
+            claim_outputs(&outputs, ExistingOutput::Replace).expect("claimed"),
+            FrameRate::new(30, 1).expect("fps"),
+            MediaTime(0),
+            &cancel,
+        )
+        .expect("sinks");
+        sinks
+            .audio_block("a", 0, 16, 48_000, 1, &[0.25; 16])
+            .expect("write a");
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).expect("read only");
+        cancel.cancel();
+        let written = sinks.audio_block("a", 16, 16, 48_000, 1, &[0.25; 16]);
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).expect("restore");
+        let error = written
+            .map_err(|message| sinks.take_error(message))
+            .expect_err("cancelled write");
+        drop(sinks);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(error.code, "CANCELLED", "{error:?}");
     }
 }
