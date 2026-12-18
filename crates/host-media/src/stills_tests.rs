@@ -507,3 +507,194 @@ fn an_animated_webp_is_refused_and_an_animated_png_reads_its_default_image() {
     let png = decode_still(&corpus("extensions/animation.png")).expect("APNG");
     assert_eq!((png.info.width, png.info.height), (48, 32));
 }
+
+fn padded_png(length: usize) -> Vec<u8> {
+    let mut bytes = handmade_png(3, 2, &gradient(3, 2), false, &[]);
+    bytes.resize(length, 0);
+    bytes
+}
+
+#[test]
+fn a_still_is_read_up_to_its_cap_and_refused_past_it() {
+    let dir = std::env::temp_dir().join(format!("alpha2-read-still-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("dir");
+    let cap = 64 * 1024;
+    let at = dir.join("at.png");
+    std::fs::write(&at, padded_png(cap)).expect("write");
+    let over = dir.join("over.png");
+    std::fs::write(&over, padded_png(cap + 1)).expect("write");
+    let other = dir.join("other.bin");
+    std::fs::write(&other, vec![0; cap + 1]).expect("write");
+    let read_at = read_still_within(&at, cap as u64);
+    let read_over = read_still_within(&over, cap as u64);
+    let read_other = read_still_within(&other, cap as u64);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(read_at.expect("at the cap"), Some(padded_png(cap)));
+    assert!(
+        matches!(read_over, Err(DecodeError::Unsupported(_))),
+        "{read_over:?}"
+    );
+    assert_eq!(read_other.expect("not a still"), None);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_still_whose_length_is_not_known_ahead_is_read_only_one_byte_past_its_cap() {
+    let dir = std::env::temp_dir().join(format!("alpha2-read-fifo-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("dir");
+    let cap = 64 * 1024;
+    let read = |length: usize| {
+        let fifo = dir.join(format!("{length}.png"));
+        let made = std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .expect("mkfifo");
+        assert!(made.success());
+        let writer = {
+            let fifo = fifo.clone();
+            std::thread::spawn(move || {
+                use std::io::Write as _;
+                let mut pipe = std::fs::OpenOptions::new()
+                    .write(true)
+                    .open(&fifo)
+                    .expect("writer");
+                let _ = pipe.write_all(&padded_png(length));
+            })
+        };
+        let read = read_still_within(&fifo, cap as u64);
+        writer.join().expect("writer");
+        read
+    };
+    let at = read(cap);
+    let over = read(cap + 1);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(at.expect("at the cap").map(|bytes| bytes.len()), Some(cap));
+    assert!(matches!(over, Err(DecodeError::Unsupported(_))), "{over:?}");
+}
+
+fn same_probe(name: &str, bytes: &[u8]) {
+    let whole = probe_still(bytes);
+    let bounded = probe_still_file(&mut Cursor::new(bytes));
+    match (&whole, &bounded) {
+        (Ok(whole), Ok(bounded)) => assert_eq!(whole, bounded, "{name}"),
+        (Err(whole), Err(bounded)) => assert_eq!(
+            std::mem::discriminant(whole),
+            std::mem::discriminant(bounded),
+            "{name}: {whole:?} and {bounded:?}"
+        ),
+        _ => panic!("{name}: {whole:?} and {bounded:?}"),
+    }
+}
+
+#[test]
+fn the_probe_reads_the_orientation_every_corpus_still_carries() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/corpus");
+    let mut seen = 0;
+    for dir in [root.clone(), root.join("extensions")] {
+        for entry in std::fs::read_dir(&dir).expect("corpus") {
+            let path = entry.expect("entry").path();
+            if !path.is_file() {
+                continue;
+            }
+            let bytes = std::fs::read(&path).expect("read");
+            if still_format(&bytes).is_none() {
+                continue;
+            }
+            same_probe(&path.display().to_string(), &bytes);
+            let from_file = probe_still_file(&mut std::fs::File::open(&path).expect("open"));
+            assert_eq!(
+                from_file.ok(),
+                probe_still(&bytes).ok(),
+                "{}",
+                path.display()
+            );
+            seen += 1;
+        }
+    }
+    assert!(seen >= 17, "{seen} corpus stills");
+    let exif = tiff(false, 0x0112, 3, 6);
+    same_probe(
+        "PNG eXIf",
+        &handmade_png(3, 2, &gradient(3, 2), false, &[(b"eXIf", &exif)]),
+    );
+}
+
+#[test]
+fn an_extended_webp_with_exif_past_a_megabyte_of_image_data_is_oriented() {
+    let chunk = |out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]| {
+        out.extend_from_slice(kind);
+        out.extend_from_slice(&u32::try_from(data.len()).expect("small").to_le_bytes());
+        out.extend_from_slice(data);
+        if data.len() % 2 == 1 {
+            out.push(0);
+        }
+    };
+    let (width, height) = (250_u32, 100_u32);
+    let mut extended = vec![0x08, 0, 0, 0];
+    extended.extend_from_slice(&(width - 1).to_le_bytes()[..3]);
+    extended.extend_from_slice(&(height - 1).to_le_bytes()[..3]);
+    let mut lossless = vec![0x2f];
+    lossless.extend_from_slice(&((width - 1) | ((height - 1) << 14)).to_le_bytes());
+    lossless.resize((1 << 20) + 1, 0);
+    let mut exif = tiff(true, 0x0112, 3, 6);
+    let mut body = b"WEBP".to_vec();
+    chunk(&mut body, b"VP8X", &extended);
+    chunk(&mut body, b"VP8L", &lossless);
+    chunk(&mut body, b"EXIF", &exif);
+    let mut webp = b"RIFF".to_vec();
+    webp.extend_from_slice(&u32::try_from(body.len()).expect("small").to_le_bytes());
+    webp.extend_from_slice(&body);
+    let info = probe_still_file(&mut Cursor::new(&webp)).expect("webp");
+    assert_eq!(
+        (info.width, info.height, info.orientation),
+        (width, height, Orientation::from_exif(6).expect("6"))
+    );
+    same_probe("extended WebP", &webp);
+
+    exif.resize(100 * 1024, 0);
+    let mut body = b"WEBP".to_vec();
+    chunk(&mut body, b"VP8X", &extended);
+    chunk(&mut body, b"VP8L", &lossless[..64]);
+    chunk(&mut body, b"EXIF", &exif);
+    let mut long_exif = b"RIFF".to_vec();
+    long_exif.extend_from_slice(&u32::try_from(body.len()).expect("small").to_le_bytes());
+    long_exif.extend_from_slice(&body);
+    same_probe("100 KiB of Exif", &long_exif);
+}
+
+#[test]
+fn a_jpeg_with_a_megabyte_of_metadata_before_its_frame_is_oriented() {
+    let original = corpus("exif-orientation-6.jpg");
+    let mut padded = original[..2].to_vec();
+    for _ in 0..17 {
+        padded.extend_from_slice(&[0xff, 0xe2, 0xff, 0xff]);
+        padded.resize(padded.len() + 65_533, 0);
+    }
+    padded.extend_from_slice(&original[2..]);
+    assert!(padded.len() > 1 << 20);
+    let info = probe_still_file(&mut Cursor::new(&padded)).expect("jpeg");
+    assert_eq!(info.orientation, Orientation::from_exif(6).expect("6"));
+    same_probe("padded JPEG", &padded);
+}
+
+#[test]
+fn truncated_stills_probe_from_a_file_without_panicking() {
+    let pixels = gradient(5, 4);
+    let mut webp = Vec::new();
+    image_webp::WebPEncoder::new(&mut webp)
+        .encode(&pixels, 5, 4, image_webp::ColorType::Rgba8)
+        .expect("lossless WebP");
+    let exif = tiff(false, 0x0112, 3, 6);
+    for whole in [
+        corpus("exif-orientation-1.jpg"),
+        handmade_png(5, 4, &pixels, true, &[(b"eXIf", &exif)]),
+        webp,
+    ] {
+        for length in 0..whole.len() {
+            let bounded = probe_still_file(&mut Cursor::new(&whole[..length]));
+            if let (Ok(bounded), Ok(whole)) = (bounded, probe_still(&whole[..length])) {
+                assert_eq!(bounded, whole, "{length} bytes");
+            }
+        }
+    }
+}
