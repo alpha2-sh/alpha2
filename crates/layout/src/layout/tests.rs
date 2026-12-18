@@ -808,7 +808,6 @@ fn layout_fit_and_clamp_values_out_of_range_are_refused() {
         ("font_size_fit", json!({ "min": 0.1, "max": 0.05 })),
         ("font_size_fit", json!({ "min": "10px", "max": 0.005 })),
         ("font_size_fit", json!({ "min": "2000px" })),
-        ("line_clamp", json!({ "max_lines": 0 })),
         ("line_clamp", json!({ "block_ellipsis": { "string": "" } })),
     ] {
         let mut text = text("a", 0.05);
@@ -820,6 +819,11 @@ fn layout_fit_and_clamp_values_out_of_range_are_refused() {
             "{field}: {issue:?}"
         );
     }
+    let mut text = text("a", 0.05);
+    text["line_clamp"] = json!({ "max_lines": 0 });
+    let unread = serde_json::from_value::<LayoutNode>(json!({ "children": [text] }))
+        .expect_err("a clamp of no lines is refused when read");
+    assert!(unread.to_string().contains("at least 1 line"), "{unread}");
 }
 
 #[test]
