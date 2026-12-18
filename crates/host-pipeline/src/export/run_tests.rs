@@ -879,7 +879,7 @@ fn export_counted_with(
         .map_err(|error| error.to_string())
     });
     if managed {
-        let range = snapshot.timeline_range().expect("range");
+        let range = exporter.effective_range();
         let crate::cursor::VisualDecodeReads {
             decoder_peak: peak,
             reads,

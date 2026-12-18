@@ -346,7 +346,8 @@ impl Exporter {
         export_audio_window(self.effective_range, sample_rate)
     }
 
-    /// Creates an exporter over [`EngineProject::timeline_range`], packed for `codec`.
+    /// Creates an exporter over the whole project from time 0
+    /// ([`alpha2_model::Project::default_export_range`]), packed for `codec`.
     ///
     /// # Errors
     /// Returns an error for an empty project or invalid schedule.
@@ -356,7 +357,8 @@ impl Exporter {
         codec: VideoCodec,
     ) -> Result<Self, EngineError> {
         let range = project
-            .timeline_range()
+            .project()
+            .default_export_range()
             .ok_or(EngineError::EmptyExportRange)?;
         Self::new(
             project,
@@ -1244,16 +1246,36 @@ mod tests {
             EngineProject::new(Project::from_json(&json).expect("valid")).expect("valid project")
         };
         let clip = r#"{"id": "a", "source_id": "v", "timeline_range": {"start": 0, "end": 1200000}, "source_range": {"start": 0, "end": 1200000}}"#;
-        for (snapshot, start) in [(project(clip), 0), (project(""), 1_080_000)] {
-            let range = snapshot.timeline_range().expect("something is shown");
-            assert_eq!(
-                (range.start().ticks(), range.end().ticks()),
-                (start, 1_440_000)
-            );
+        for snapshot in [project(clip), project("")] {
+            let range = snapshot
+                .project()
+                .default_export_range()
+                .expect("something is shown");
+            assert_eq!((range.start().ticks(), range.end().ticks()), (0, 1_440_000));
             let exporter =
                 Exporter::for_project(&snapshot, QualityProfile::export(), VideoCodec::H264)
                     .expect("an export of the whole project");
             assert_eq!(exporter.effective_range(), range);
         }
+    }
+
+    #[test]
+    fn a_whole_project_export_starts_at_time_zero_as_the_hosts_do() {
+        let json = r#"{"schema_version": 1, "id": "p", "name": "p",
+          "settings": {"width": 16, "height": 16, "frame_rate": {"num": 30, "den": 1}, "sample_rate": 48000},
+          "sources": [],
+          "timeline": {"tracks": [
+            {"id": "c", "name": "C", "kind": "caption", "captions": {"cues": [
+              {"timeline_range": {"start": 1080000, "end": 1440000}, "text": "last line"}]}}]}}"#;
+        let snapshot =
+            EngineProject::new(Project::from_json(json).expect("valid")).expect("valid project");
+        let whole = snapshot
+            .project()
+            .default_export_range()
+            .expect("something is shown");
+        assert_eq!(whole.start(), MediaTime::ZERO);
+        let exporter = Exporter::for_project(&snapshot, QualityProfile::export(), VideoCodec::H264)
+            .expect("an export of the whole project");
+        assert_eq!(exporter.effective_range(), whole);
     }
 }
