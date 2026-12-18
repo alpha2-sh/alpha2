@@ -54,8 +54,10 @@ export interface AssetDescriptor {
   readonly fingerprint?: MediaFingerprint;
 }
 /**
- * A track's editor metadata. A `locked` track refuses every edit that changes what it renders; a
- * track with `enabled: false` draws and plays nothing (see {@link compileEditorDocument}).
+ * A track's editor metadata. A `locked` track refuses every edit that changes what it renders,
+ * `enabled` and its clips' metadata included, and takes changes of `locked`, `color` and
+ * `syncLock`; a track with `enabled: false` draws and plays nothing (see
+ * {@link compileEditorDocument}).
  */
 export interface TrackMetadata {
   readonly locked?: boolean;

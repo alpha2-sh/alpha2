@@ -376,6 +376,25 @@ export type Command =
       readonly compositionId: string;
       readonly name: string;
     }
+  /**
+   * Removes a group input and its slot on every group node that uses the composition; the inputs
+   * after it move down one. Refused while a `group_input` node of the composition reads it.
+   */
+  | {
+      readonly type: "graph.port.remove";
+      readonly compositionId: string;
+      readonly name: string;
+    }
+  /**
+   * Renames a group input. Refused for an empty name or one another input has; the same name
+   * changes nothing.
+   */
+  | {
+      readonly type: "graph.port.rename";
+      readonly compositionId: string;
+      readonly name: string;
+      readonly newName: string;
+    }
   /** Exposes a node's effect parameter to the group nodes that use its composition. */
   | {
       readonly type: "graph.control.add";
@@ -451,7 +470,8 @@ export type Command =
     }
   /**
    * Adds or replaces a bin asset, with the project source or effect resource of the same id when
-   * given. `contentRevision` may not go below the replaced asset's.
+   * given. `contentRevision` may not go below the replaced asset's, and a `source` or `resource`
+   * with another id than the asset's is refused.
    */
   | {
       readonly type: "asset.put";
@@ -1477,6 +1497,50 @@ function reduce(
         inputs: [...(op.inputs ?? []), null],
       }));
     }
+    case "graph.port.remove": {
+      let index = -1;
+      const next = changeComposition(document, command.compositionId, (c) => {
+        const inputs = c.inputs ?? [];
+        index = inputs.indexOf(command.name);
+        if (index < 0) fail("Unknown group input", command.name);
+        const nodes = c.nodes ?? [];
+        if (
+          nodes.some(
+            (node) => node.op.type === "group_input" && node.op.index === index,
+          )
+        )
+          fail("A node reads this group input", command.name);
+        return {
+          ...c,
+          inputs: inputs.filter((_, at) => at !== index),
+          nodes: nodes.map((node) =>
+            node.op.type === "group_input" && node.op.index > index
+              ? { ...node, op: { ...node.op, index: node.op.index - 1 } }
+              : node,
+          ),
+        };
+      });
+      return mapGroupNodes(next, command.compositionId, (op) => ({
+        ...op,
+        inputs: (op.inputs ?? []).filter((_, at) => at !== index),
+      }));
+    }
+    case "graph.port.rename": {
+      const name = command.newName.trim();
+      if (!name) fail("A group input needs a name", command.compositionId);
+      const composition = findComposition(project, command.compositionId);
+      if (!composition) fail("Unknown composition", command.compositionId);
+      const inputs = composition.inputs ?? [];
+      if (!inputs.includes(command.name))
+        fail("Unknown group input", command.name);
+      if (name === command.name) return document;
+      if (inputs.includes(name))
+        fail("A group input already has this name", command.compositionId);
+      return changeComposition(document, command.compositionId, (c) => ({
+        ...c,
+        inputs: inputs.map((input) => (input === command.name ? name : input)),
+      }));
+    }
     case "graph.control.add":
       return changeComposition(document, command.compositionId, (c) => {
         const target = nodeIn(c, command.control.node);
@@ -1640,6 +1704,9 @@ function reduce(
       };
     }
     case "asset.put": {
+      for (const part of [command.source, command.resource])
+        if (part && part.id !== command.asset.id)
+          fail("A source or resource must have its asset's id", part.id);
       const previous = document.assets[command.asset.id];
       if (previous && command.asset.contentRevision < previous.contentRevision)
         fail("Asset revision cannot go backwards");
@@ -1682,6 +1749,12 @@ function reduce(
           ),
         },
       };
+    }
+    default: {
+      const exhaustive: never = command;
+      return fail(
+        `Unknown command type ${String((exhaustive as { type?: unknown }).type)}`,
+      );
     }
   }
 }
@@ -1730,10 +1803,11 @@ function apply(document: DraftDocument, command: Command): DraftDocument {
 }
 /**
  * Refuses `command` when it changed what a locked track renders, directly or through a ripple,
- * matte, graph or asset edit. That covers the track, its clips and their metadata, the compositions
- * its clips reach, the sources it draws, and the effect resources its nodes and transitions read,
- * with their bin assets. Fonts are a project-wide fallback stack no clip names, so they are
- * excluded. Parts the edit left as the same object are skipped.
+ * matte, graph or asset edit. That covers the track, its `enabled` flag, its clips and their
+ * metadata, the compositions its clips reach, the sources it draws, and the effect resources its
+ * nodes and transitions read, with their bin assets. The track's `locked`, `color` and `syncLock`
+ * may change. Fonts are a project-wide fallback stack no clip names, so they are excluded. Parts
+ * the edit left as the same object are skipped.
  */
 function assertLocksKept(
   document: DraftDocument,
@@ -1765,13 +1839,9 @@ function assertLocksKept(
     [Map<string, EffectResource>, Map<string, EffectResource>] | null = null;
   const assetChanged = (id: string) => next.assets[id] !== document.assets[id];
   for (const track of locked) {
-    const unlock =
-      command.type === "track.metadata" &&
-      command.id === track.id &&
-      Object.keys(command.patch).length === 1 &&
-      command.patch.locked === false;
     const metadataChanged =
-      next.metadata.tracks[track.id] !== document.metadata.tracks[track.id] ||
+      (next.metadata.tracks[track.id]?.enabled ?? true) !==
+        (document.metadata.tracks[track.id]?.enabled ?? true) ||
       (next.metadata.clips !== document.metadata.clips &&
         (track.clips ?? []).some(
           (c) => next.metadata.clips[c.id] !== document.metadata.clips[c.id],
@@ -1835,7 +1905,7 @@ function assertLocksKept(
       }
       return false;
     };
-    if ((metadataChanged && !unlock) || changed())
+    if (metadataChanged || changed())
       throw new EditorError(
         "locked",
         "Track is locked",

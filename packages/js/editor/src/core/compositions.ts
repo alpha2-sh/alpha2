@@ -59,8 +59,8 @@ export function findComposition<P extends Project>(
 /**
  * A clip's effects as a stack, bottom first, when its composition is just a chain of effect nodes
  * over the clip's picture. A clip without a composition has an empty stack. `undefined` when the
- * composition is a graph a stack cannot show (it branches, merges, reads other sources, or has
- * loose nodes).
+ * composition is a graph a stack cannot show (it branches, merges, reads other sources, has
+ * loose nodes, or a cycle).
  */
 export function effectStack(
   project: Project,
@@ -71,10 +71,12 @@ export function effectStack(
   if (!composition) return undefined;
   const nodes = new Map((composition.nodes ?? []).map((n) => [n.id, n]));
   const stack: StackEntry[] = [];
+  const seen = new Set<string>();
   let at = composition.output ?? undefined;
   while (at !== undefined) {
     const node = nodes.get(at);
-    if (!node) return undefined;
+    if (!node || seen.has(at)) return undefined;
+    seen.add(at);
     if (node.op.type === "clip") {
       return stack.length + 1 === nodes.size ? stack.reverse() : undefined;
     }

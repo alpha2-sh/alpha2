@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
+import { Worker } from "node:worker_threads";
 import {
   createDocument,
   createEmptyDocument,
@@ -259,6 +260,41 @@ test("the program ends where the last clip or cue of an enabled track ends", () 
   e.dispatch({ type: "track.metadata", id: "subs", patch: { enabled: false } });
   assert.equal(projectEnd(e.document.project), 1800000);
   assert.equal(programEnd(e.document), 1200000);
+});
+test("a locked track takes a repeated lock and a new color, so locking every track succeeds", () => {
+  const e = createEditor({ document: simple() });
+  const lock = (id) => ({
+    type: "track.metadata",
+    id,
+    patch: { locked: true },
+  });
+  assert.ok(e.dispatch(lock("t")).ok);
+  const again = e.dispatch(lock("t"));
+  assert.equal(again.ok, true, again.error?.message);
+  const colored = e.dispatch({
+    type: "track.metadata",
+    id: "t",
+    patch: { color: "#112233" },
+  });
+  assert.equal(colored.ok, true, colored.error?.message);
+  const all = e.dispatch({
+    type: "transaction",
+    commands: [lock("t"), lock("other")],
+  });
+  assert.equal(all.ok, true, all.error?.message);
+  assert.equal(e.document.metadata.tracks.other.locked, true);
+});
+test("a locked track refuses being disabled and takes a sync lock", () => {
+  const e = createEditor({ document: simple() });
+  const patch = (value) =>
+    e.dispatch({ type: "track.metadata", id: "t", patch: value });
+  assert.ok(patch({ locked: true }).ok);
+  const disabled = patch({ enabled: false });
+  assert.equal(disabled.ok, false);
+  assert.equal(disabled.error.code, "locked");
+  const synced = patch({ syncLock: true });
+  assert.equal(synced.ok, true, synced.error?.message);
+  assert.equal(e.document.metadata.tracks.t.syncLock, true);
 });
 test("locked tracks reject direct and indirect edits and can be unlocked", () => {
   const e = createEditor({ document: simple() });
@@ -556,6 +592,84 @@ test("a composition that is a graph is not edited as a stack", () => {
     effectStack(project, project.timeline.tracks[0].clips[0]),
     undefined,
   );
+});
+test("an effect command after a transaction wires a cycle is refused", async () => {
+  const e = createEditor({ document: simple() });
+  const effect = { id: "alpha2.effect.invert", version: 1, params: {} };
+  for (const instanceId of ["one", "two"])
+    assert.ok(
+      e.dispatch({ type: "effect.add", id: "c", instanceId, effect }).ok,
+    );
+  const compositionId = e.document.project.compositions[0].id;
+  const worker = new Worker(
+    `import { parentPort, workerData } from "node:worker_threads";
+      const { executeCommand } = await import(workerData.module);
+      const result = executeCommand(workerData.document, workerData.command);
+      parentPort.postMessage({ ok: result.ok, code: result.error?.code });`,
+    {
+      eval: true,
+      resourceLimits: { maxOldGenerationSizeMb: 256 },
+      workerData: {
+        module: new URL("../dist/index.js", import.meta.url).href,
+        document: e.document,
+        command: {
+          type: "transaction",
+          commands: [
+            {
+              type: "graph.connect",
+              compositionId,
+              from: "two",
+              to: "one",
+              input: "input",
+            },
+            { type: "effect.add", id: "c", instanceId: "x", effect },
+          ],
+        },
+      },
+    },
+  );
+  let timer;
+  const outcome = await Promise.race([
+    new Promise((resolve) => {
+      worker.once("message", resolve);
+      worker.once("error", (error) => resolve(`worker failed: ${error.code}`));
+    }),
+    new Promise((resolve) => {
+      timer = setTimeout(() => resolve("still running after 2 s"), 2000);
+    }),
+  ]);
+  clearTimeout(timer);
+  await worker.terminate();
+  assert.equal(outcome.ok, false, String(outcome));
+});
+test("asset.put refuses a source whose id is not the asset's", () => {
+  const result = executeCommand(createEmptyDocument(), {
+    type: "asset.put",
+    asset: { id: "a1", kind: "video", name: "x.mp4", contentRevision: 1 },
+    source: { id: "a2", kind: "video", locator: "test://x" },
+  });
+  assert.equal(result.ok, false);
+  assert.equal(result.error.code, "invalid_command");
+});
+test("asset.put keeps a source with its asset's id", () => {
+  const result = executeCommand(createEmptyDocument(), {
+    type: "asset.put",
+    asset: { id: "a1", kind: "video", name: "x.mp4", contentRevision: 1 },
+    source: { id: "a1", kind: "video", locator: "test://x" },
+  });
+  assert.equal(result.ok, true, result.error?.message);
+  assert.deepEqual(
+    result.value.project.sources.map((s) => s.id),
+    ["a1"],
+  );
+});
+test("an unknown command type is refused by name", () => {
+  const result = executeCommand(createEmptyDocument(), {
+    type: "no.such.command",
+  });
+  assert.equal(result.ok, false);
+  assert.equal(result.error.code, "invalid_command");
+  assert.match(result.error.message, /no\.such\.command/);
 });
 test("clip.metadata renames a clip and respects track locks", () => {
   const e = createEditor({ document: simple() });
