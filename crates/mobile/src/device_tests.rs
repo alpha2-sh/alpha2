@@ -640,7 +640,7 @@ fn cuts_of_one_source_hand_its_decoder_to_the_next_clip() {
             "sample_rate": 48000},
         "sources": [{"id": "video-source", "locator": "fixture://cuts", "kind": "video"}],
         "timeline": {"tracks": [{"id": "video", "name": "Video", "kind": "video", "clips": [
-            clip("first", 0, 0), clip("forward", 36_000, 48_000), clip("backward", 72_000, 0)
+            clip("first", 0, 36_000), clip("forward", 36_000, 84_000), clip("backward", 72_000, 0)
         ]}]}
     });
     let output = std::env::temp_dir().join("cuts-of-one-source.mp4");
