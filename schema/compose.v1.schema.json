@@ -7743,6 +7743,7 @@
       "description": "One mask outline and how it combines with those before it.",
       "oneOf": [
         {
+          "additionalProperties": false,
           "description": "A rectangle, optionally with rounded corners.",
           "properties": {
             "center": {
@@ -7766,6 +7767,32 @@
                 }
               ],
               "description": "Corner radius. Default 0."
+            },
+            "feather": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Anim"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Edge softness, as a fraction of the area's shorter side. Default 0."
+            },
+            "invert": {
+              "description": "Keeps the outside of the outline instead.",
+              "type": "boolean"
+            },
+            "mode": {
+              "anyOf": [
+                {
+                  "$ref": "https://alpha2.sh/schema/project.v1.json#/$defs/MaskMode"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "`add` (default; the first adds to nothing), `subtract` or `intersect`."
             },
             "rotation": {
               "anyOf": [
@@ -7800,6 +7827,7 @@
           "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "An ellipse.",
           "properties": {
             "center": {
@@ -7812,6 +7840,32 @@
                 }
               ],
               "description": "Center. Default `[0.5, 0.5]`."
+            },
+            "feather": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Anim"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Edge softness, as a fraction of the area's shorter side. Default 0."
+            },
+            "invert": {
+              "description": "Keeps the outside of the outline instead.",
+              "type": "boolean"
+            },
+            "mode": {
+              "anyOf": [
+                {
+                  "$ref": "https://alpha2.sh/schema/project.v1.json#/$defs/MaskMode"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "`add` (default; the first adds to nothing), `subtract` or `intersect`."
             },
             "rotation": {
               "anyOf": [
@@ -7846,6 +7900,7 @@
           "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "A regular polygon.",
           "properties": {
             "center": {
@@ -7858,6 +7913,32 @@
                 }
               ],
               "description": "Center. Default `[0.5, 0.5]`."
+            },
+            "feather": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Anim"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Edge softness, as a fraction of the area's shorter side. Default 0."
+            },
+            "invert": {
+              "description": "Keeps the outside of the outline instead.",
+              "type": "boolean"
+            },
+            "mode": {
+              "anyOf": [
+                {
+                  "$ref": "https://alpha2.sh/schema/project.v1.json#/$defs/MaskMode"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "`add` (default; the first adds to nothing), `subtract` or `intersect`."
             },
             "points": {
               "description": "Corners, 3 or more.",
@@ -7911,6 +7992,7 @@
           "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "A star.",
           "properties": {
             "center": {
@@ -7924,6 +8006,17 @@
               ],
               "description": "Center. Default `[0.5, 0.5]`."
             },
+            "feather": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Anim"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Edge softness, as a fraction of the area's shorter side. Default 0."
+            },
             "inner_radius": {
               "anyOf": [
                 {
@@ -7934,6 +8027,21 @@
                 }
               ],
               "description": "Distance of the inner corners from the center. Default 0.25."
+            },
+            "invert": {
+              "description": "Keeps the outside of the outline instead.",
+              "type": "boolean"
+            },
+            "mode": {
+              "anyOf": [
+                {
+                  "$ref": "https://alpha2.sh/schema/project.v1.json#/$defs/MaskMode"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "`add` (default; the first adds to nothing), `subtract` or `intersect`."
             },
             "outer_radius": {
               "anyOf": [
@@ -7976,11 +8084,38 @@
           "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "An outline as SVG path data (`d`), in the area's unit square.",
           "properties": {
             "d": {
               "description": "The path data: `M`, `L`, `H`, `V`, `C`, `S`, `Q`, `T`, `A` and `Z`, absolute or\nrelative.",
               "type": "string"
+            },
+            "feather": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Anim"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Edge softness, as a fraction of the area's shorter side. Default 0."
+            },
+            "invert": {
+              "description": "Keeps the outside of the outline instead.",
+              "type": "boolean"
+            },
+            "mode": {
+              "anyOf": [
+                {
+                  "$ref": "https://alpha2.sh/schema/project.v1.json#/$defs/MaskMode"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "`add` (default; the first adds to nothing), `subtract` or `intersect`."
             },
             "shape": {
               "const": "path",
@@ -7994,34 +8129,6 @@
           "type": "object"
         }
       ],
-      "properties": {
-        "feather": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/Anim"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "description": "Edge softness, as a fraction of the area's shorter side. Default 0."
-        },
-        "invert": {
-          "description": "Keeps the outside of the outline instead.",
-          "type": "boolean"
-        },
-        "mode": {
-          "anyOf": [
-            {
-              "$ref": "https://alpha2.sh/schema/project.v1.json#/$defs/MaskMode"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "description": "`add` (default; the first adds to nothing), `subtract` or `intersect`."
-        }
-      },
       "type": "object"
     },
     "MatteUse": {

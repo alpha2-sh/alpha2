@@ -2092,20 +2092,7 @@ export interface LoudnessTarget {
 /**
  * One mask outline and how it combines with those before it.
  */
-export type MaskShape = {
-  /**
-   * Edge softness, as a fraction of the area's shorter side. Default 0.
-   */
-  readonly feather?: Anim | null;
-  /**
-   * Keeps the outside of the outline instead.
-   */
-  readonly invert?: boolean;
-  /**
-   * `add` (default; the first adds to nothing), `subtract` or `intersect`.
-   */
-  readonly mode?: MaskMode | null;
-} & (
+export type MaskShape =
   | {
       /**
        * Center. Default `[0.5, 0.5]`.
@@ -2115,6 +2102,18 @@ export type MaskShape = {
        * Corner radius. Default 0.
        */
       readonly corner_radius?: Anim | null;
+      /**
+       * Edge softness, as a fraction of the area's shorter side. Default 0.
+       */
+      readonly feather?: Anim | null;
+      /**
+       * Keeps the outside of the outline instead.
+       */
+      readonly invert?: boolean;
+      /**
+       * `add` (default; the first adds to nothing), `subtract` or `intersect`.
+       */
+      readonly mode?: MaskMode | null;
       /**
        * Clockwise turn in degrees. Default 0.
        */
@@ -2134,6 +2133,18 @@ export type MaskShape = {
        */
       readonly center?: Anim2 | null;
       /**
+       * Edge softness, as a fraction of the area's shorter side. Default 0.
+       */
+      readonly feather?: Anim | null;
+      /**
+       * Keeps the outside of the outline instead.
+       */
+      readonly invert?: boolean;
+      /**
+       * `add` (default; the first adds to nothing), `subtract` or `intersect`.
+       */
+      readonly mode?: MaskMode | null;
+      /**
        * Clockwise turn in degrees. Default 0.
        */
       readonly rotation?: Anim | null;
@@ -2151,6 +2162,18 @@ export type MaskShape = {
        * Center. Default `[0.5, 0.5]`.
        */
       readonly center?: Anim2 | null;
+      /**
+       * Edge softness, as a fraction of the area's shorter side. Default 0.
+       */
+      readonly feather?: Anim | null;
+      /**
+       * Keeps the outside of the outline instead.
+       */
+      readonly invert?: boolean;
+      /**
+       * `add` (default; the first adds to nothing), `subtract` or `intersect`.
+       */
+      readonly mode?: MaskMode | null;
       /**
        * Corners, 3 or more.
        */
@@ -2178,9 +2201,21 @@ export type MaskShape = {
        */
       readonly center?: Anim2 | null;
       /**
+       * Edge softness, as a fraction of the area's shorter side. Default 0.
+       */
+      readonly feather?: Anim | null;
+      /**
        * Distance of the inner corners from the center. Default 0.25.
        */
       readonly inner_radius?: Anim | null;
+      /**
+       * Keeps the outside of the outline instead.
+       */
+      readonly invert?: boolean;
+      /**
+       * `add` (default; the first adds to nothing), `subtract` or `intersect`.
+       */
+      readonly mode?: MaskMode | null;
       /**
        * Distance of the tips from the center. Default 0.5.
        */
@@ -2205,11 +2240,22 @@ export type MaskShape = {
        */
       readonly d: string;
       /**
+       * Edge softness, as a fraction of the area's shorter side. Default 0.
+       */
+      readonly feather?: Anim | null;
+      /**
+       * Keeps the outside of the outline instead.
+       */
+      readonly invert?: boolean;
+      /**
+       * `add` (default; the first adds to nothing), `subtract` or `intersect`.
+       */
+      readonly mode?: MaskMode | null;
+      /**
        * An outline as SVG path data (`d`), in the area's unit square.
        */
       readonly shape: "path";
-    }
-);
+    };
 
 /**
  * What of a matte's picture is coverage.
