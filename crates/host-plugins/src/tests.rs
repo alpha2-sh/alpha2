@@ -1950,7 +1950,8 @@ fn sleep_for_reap_test() {
         )
         .expect("hello");
         std::thread::sleep(Duration::from_secs(30));
-    } else if std::env::var_os("ALPHA2_TEST_REAP_HELPER").is_some() {
+    } else if let Some(pid_file) = std::env::var_os("ALPHA2_TEST_REAP_HELPER") {
+        std::fs::write(pid_file, std::process::id().to_string()).expect("pid");
         std::thread::sleep(Duration::from_secs(30));
     }
 }
@@ -1980,8 +1981,12 @@ fn wait_until_reaped(pid: u32, wait: Duration) -> bool {
     is_reaped(pid)
 }
 
+const HELPER_START_DEADLINE: Duration = Duration::from_secs(10);
+
 #[test]
 fn process_transport_teardown_and_reaper_error_leave_zero_zombies() {
+    let dir = scratch("reap-helper");
+    let started = dir.join("pid");
     let mut cmd = Command::new(std::env::current_exe().expect("test binary"));
     cmd.args([
         "--exact",
@@ -1990,13 +1995,23 @@ fn process_transport_teardown_and_reaper_error_leave_zero_zombies() {
         "--nocapture",
         "--test-threads=1",
     ])
-    .env("ALPHA2_TEST_REAP_HELPER", "1")
+    .env("ALPHA2_TEST_REAP_HELPER", &started)
     .stdin(std::process::Stdio::null())
     .stdout(std::process::Stdio::null())
     .stderr(std::process::Stdio::null());
     alpha2_os::own_process_tree(&mut cmd);
-    let child = cmd.spawn().expect("helper child");
+    let mut child = cmd.spawn().expect("helper child");
     let pid = child.id();
+    let deadline = std::time::Instant::now() + HELPER_START_DEADLINE;
+    while !started.exists() {
+        let exited = child.try_wait().expect("helper status");
+        if exited.is_some() || std::time::Instant::now() > deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("the helper child never started ({exited:?})");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
     process::spawn_reaper(child, None, false, |_| {
         Err(std::io::Error::other("simulated thread exhaustion"))
     });
@@ -2031,6 +2046,8 @@ fn process_transport_teardown_and_reaper_error_leave_zero_zombies() {
         wait_until_reaped(worker_pid, Duration::from_secs(5)),
         "worker {worker_pid} remained alive or zombie after drop"
     );
+
+    std::fs::remove_dir_all(&dir).expect("cleanup");
 
     let dir = scratch("reap-bad-hello");
     let pid_file = dir.join("pid");

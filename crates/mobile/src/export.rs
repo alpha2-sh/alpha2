@@ -820,7 +820,12 @@ pub(crate) fn source_opener(
     let declared = project
         .sources
         .iter()
-        .map(|source| (source.id.clone(), (source.kind, source.color_metadata)))
+        .map(|source| {
+            (
+                source.id.clone(),
+                (source.kind, source.declared_video_color()),
+            )
+        })
         .collect::<HashMap<_, _>>();
     move |id: &SourceId| {
         let (kind, color) = declared

@@ -313,8 +313,6 @@ export function isRangeReader(value: unknown): value is RangeReader {
 export type ContainerBytes = Blob | ArrayBuffer | ArrayBufferView | RangeReader;
 
 const MAX_HEADER_SCAN_BYTES = 64 * 1024 * 1024;
-/** Boxes one level of an MP4 walk visits; each costs one 16-byte read, wherever it starts. */
-const MAX_BOXES_PER_LEVEL = 4096;
 
 /**
  * Reads track `trackId`'s orientation, mirror included, from MP4/QuickTime `tkhd`/`mvhd` matrices
@@ -504,13 +502,19 @@ interface Element {
   readonly end: number;
 }
 
+interface Walk {
+  left: number;
+}
+
 async function* ebmlElements(
   reader: ByteReader,
   start: number,
   end: number,
+  walk: Walk,
 ): AsyncGenerator<Element> {
   let at = start;
-  while (at < end && at < MAX_HEADER_SCAN_BYTES) {
+  while (at < end && at < MAX_HEADER_SCAN_BYTES && walk.left > 0) {
+    walk.left -= 1;
     const header = await reader.read(at, 12);
     const id = vint(header, 0, true);
     if (id === undefined) return;
@@ -582,23 +586,32 @@ const EBML = {
 };
 
 /** Track entries of the first `Tracks` element before the first cluster. */
-async function* matroskaTrackEntries(reader: ByteReader): AsyncGenerator<{
+async function* matroskaTrackEntries(
+  reader: ByteReader,
+  walk: Walk,
+): AsyncGenerator<{
   readonly number: number | undefined;
   readonly entry: Element;
 }> {
-  for await (const top of ebmlElements(reader, 0, reader.size)) {
+  for await (const top of ebmlElements(reader, 0, reader.size, walk)) {
     if (top.id !== EBML.segment) continue;
-    for await (const level1 of ebmlElements(reader, top.start, top.end)) {
+    for await (const level1 of ebmlElements(reader, top.start, top.end, walk)) {
       if (level1.id === EBML.cluster) return;
       if (level1.id !== EBML.tracks) continue;
       for await (const entry of ebmlElements(
         reader,
         level1.start,
         level1.end,
+        walk,
       )) {
         if (entry.id !== EBML.trackEntry) continue;
         let number: number | undefined;
-        for await (const field of ebmlElements(reader, entry.start, entry.end))
+        for await (const field of ebmlElements(
+          reader,
+          entry.start,
+          entry.end,
+          walk,
+        ))
           if (field.id === EBML.trackNumber)
             number = await ebmlUnsigned(reader, field);
         yield { number, entry };
@@ -613,19 +626,31 @@ async function matroskaOrientation(
   reader: ByteReader,
   trackId: number,
 ): Promise<VideoOrientation | undefined> {
-  for await (const { number, entry } of matroskaTrackEntries(reader)) {
+  const walk = { left: MAX_BOXES_PER_LEVEL };
+  for await (const { number, entry } of matroskaTrackEntries(reader, walk)) {
     if (number !== trackId) continue;
     let pose:
       { type: number; yaw: number; pitch: number; roll: number } | undefined;
-    for await (const field of ebmlElements(reader, entry.start, entry.end)) {
+    for await (const field of ebmlElements(
+      reader,
+      entry.start,
+      entry.end,
+      walk,
+    )) {
       if (field.id !== EBML.video) continue;
-      for await (const video of ebmlElements(reader, field.start, field.end)) {
+      for await (const video of ebmlElements(
+        reader,
+        field.start,
+        field.end,
+        walk,
+      )) {
         if (video.id !== EBML.projection) continue;
         pose = { type: 0, yaw: 0, pitch: 0, roll: 0 };
         for await (const value of ebmlElements(
           reader,
           video.start,
           video.end,
+          walk,
         )) {
           if (value.id === EBML.projectionType)
             pose.type = await ebmlUnsigned(reader, value);
@@ -662,9 +687,15 @@ export async function readMatroskaCodecDelay(
   const reader = new ByteReader(container);
   const head = await reader.read(0, 4);
   if (head.length < 4 || readU32(head, 0) !== 0x1a45dfa3) return 0;
-  for await (const { number, entry } of matroskaTrackEntries(reader)) {
+  const walk = { left: MAX_BOXES_PER_LEVEL };
+  for await (const { number, entry } of matroskaTrackEntries(reader, walk)) {
     if (number !== trackId) continue;
-    for await (const field of ebmlElements(reader, entry.start, entry.end))
+    for await (const field of ebmlElements(
+      reader,
+      entry.start,
+      entry.end,
+      walk,
+    ))
       if (field.id === EBML.codecDelay)
         return (await ebmlUnsigned(reader, field)) || 0;
     return 0;
@@ -1896,6 +1927,7 @@ function validatePositiveByteLimit(value: number, name: string): void {
   }
 }
 import { abortError, throwIfAborted } from "./abort.js";
+import { MAX_BOXES_PER_LEVEL } from "./header-limits.js";
 import { ActiveStopwatch, activeTimeout } from "./active-clock.js";
 import { decoderStalled } from "./decoder-stall.js";
 import { type ChromaSiting, chromaSitingForStream } from "./chroma-siting.js";

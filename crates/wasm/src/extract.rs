@@ -3,6 +3,7 @@
 //! extractor and gives its emits back. Source frames arrive as `VideoFrame.copyTo` planes and are
 //! presented on the CPU renderer as the native hosts present them, so deliveries match exactly.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use alpha2_engine::extract::{
@@ -12,7 +13,7 @@ use alpha2_engine::extract::{
 };
 use alpha2_media::{
     ColorMetadata, DecodedVideoFrame, Orientation, PixelFormat, Plane, Rect, SampleAspectRatio,
-    Speaker, SpeakerLayout,
+    SourceId, Speaker, SpeakerLayout,
 };
 use alpha2_model::{MediaFingerprint, Project};
 use alpha2_render::CpuRenderer;
@@ -68,6 +69,7 @@ pub(crate) struct WebSessionDriver<S> {
     need: Option<Need>,
     canvas: (u32, u32),
     project_rate: u32,
+    declared: HashMap<SourceId, ColorMetadata>,
     timeline_audio: Option<TimelineAudioRead>,
     finished_message: &'static str,
 }
@@ -141,19 +143,19 @@ fn need_json(need: &Need, canvas: (u32, u32)) -> Value {
 }
 
 impl<S: StepSession> WebSessionDriver<S> {
-    pub(crate) fn new(
-        session: S,
-        canvas: (u32, u32),
-        project_rate: u32,
-        finished_message: &'static str,
-    ) -> Self {
+    pub(crate) fn new(session: S, project: &Project, finished_message: &'static str) -> Self {
         Self {
             session: Some(session),
             renderer: CpuRenderer::new(1),
             delivered: None,
             need: None,
-            canvas,
-            project_rate,
+            canvas: (project.settings.width, project.settings.height),
+            project_rate: project.settings.sample_rate,
+            declared: project
+                .sources
+                .iter()
+                .filter_map(|source| Some((source.id.clone(), source.declared_video_color()?)))
+                .collect(),
             timeline_audio: None,
             finished_message,
         }
@@ -253,12 +255,14 @@ impl<S: StepSession> WebSessionDriver<S> {
         rotation_degrees: u32,
         mirror: bool,
     ) -> Result<(), JsValue> {
-        let Some(Need::SourceFrame { size, .. }) = self.need else {
+        let Some(Need::SourceFrame { source, size, .. }) = &self.need else {
             return Err(invalid_input("the session does not want a source frame"));
         };
+        let size = *size;
         let yuv = webcodecs_yuv_format(format)?;
-        let color: ColorMetadata = serde_json::from_str(color)
+        let tagged: ColorMetadata = serde_json::from_str(color)
             .map_err(|error| invalid_input(format!("invalid frame color metadata: {error}")))?;
+        let color = self.declared.get(source).copied().unwrap_or(tagged);
         if layout.len() != yuv.plane_count() * 2 || visible.len() != 4 {
             return Err(invalid_input("YUV frame layout does not match its format"));
         }
@@ -430,18 +434,11 @@ impl WebExtractSession {
         request: &str,
     ) -> Result<WebExtractSession, JsValue> {
         let project = Project::from_json(project).map_err(refused)?;
-        let canvas = (project.settings.width, project.settings.height);
-        let project_rate = project.settings.sample_rate;
         let descriptor: Descriptor = serde_json::from_str(descriptor).map_err(refused)?;
         let request: ExtractRequest = serde_json::from_str(request).map_err(refused)?;
         let session = ExtractSession::new(&project, &descriptor, request).map_err(refused)?;
         Ok(Self {
-            driver: WebSessionDriver::new(
-                session,
-                canvas,
-                project_rate,
-                "the extraction has finished",
-            ),
+            driver: WebSessionDriver::new(session, &project, "the extraction has finished"),
         })
     }
 
@@ -481,7 +478,8 @@ impl WebExtractSession {
     }
 
     /// Answers a source-frame need with a decoded frame's planes, as `VideoFrame.copyTo` writes
-    /// them (the arguments of `uploadYuvFrame`), presented at the delivered size.
+    /// them (the arguments of `uploadYuvFrame`), presented at the delivered size. A video
+    /// source's declared `color_metadata` overrides `color`.
     ///
     /// # Errors
     /// `INVALID_INPUT` for planes that do not fit their format, or an unasked supply.

@@ -6,9 +6,34 @@
 //! as `maxItems`. `validate()` keeps its count checks for projects built in memory.
 
 use serde::de::{Deserialize, Deserializer, Error as _, IgnoredAny, MapAccess, SeqAccess, Visitor};
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::marker::PhantomData;
+use std::thread::LocalKey;
+
+use crate::{
+    LayoutNode, MAX_LAYOUT_DEPTH, MAX_LAYOUT_NODES, MAX_SHAPE_DEPTH, MAX_SHAPE_ITEMS, ShapeItem,
+};
+
+thread_local! {
+    #[cfg_attr(
+        target_os = "android",
+        allow(
+            clippy::missing_const_for_thread_local,
+            reason = "clippy misreads the emulated-TLS expansion on Android"
+        )
+    )]
+    static LAYOUT_NESTING: Cell<usize> = const { Cell::new(0) };
+    #[cfg_attr(
+        target_os = "android",
+        allow(
+            clippy::missing_const_for_thread_local,
+            reason = "clippy misreads the emulated-TLS expansion on Android"
+        )
+    )]
+    static SHAPE_NESTING: Cell<usize> = const { Cell::new(0) };
+}
 
 /// Elements reserved before any is read, whatever length the input claims.
 const FIRST_CAPACITY: usize = 1_024;
@@ -55,6 +80,74 @@ where
     T: Deserialize<'de>,
 {
     Bounded::<T, MAX>::deserialize(deserializer).map(|bounded| bounded.0)
+}
+
+struct Nested {
+    nesting: &'static LocalKey<Cell<usize>>,
+    before: usize,
+}
+
+impl Nested {
+    fn enter(nesting: &'static LocalKey<Cell<usize>>) -> (Self, usize) {
+        let before = nesting.get();
+        nesting.set(before + 1);
+        (Self { nesting, before }, before + 1)
+    }
+}
+
+impl Drop for Nested {
+    fn drop(&mut self) {
+        self.nesting.set(self.before);
+    }
+}
+
+fn seq_within_depth<'de, D, T, const MAX: usize>(
+    deserializer: D,
+    nesting: &'static LocalKey<Cell<usize>>,
+    deepest: usize,
+    stand_in: Option<fn() -> T>,
+) -> Result<Vec<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    let (_level, level) = Nested::enter(nesting);
+    if level <= deepest {
+        let boxed = Bounded::<Box<T>, MAX>::deserialize(deserializer)?.0;
+        return Ok(boxed.into_iter().map(|element| *element).collect());
+    }
+    let skipped = Bounded::<IgnoredAny, MAX>::deserialize(deserializer)?
+        .0
+        .len();
+    Ok(stand_in
+        .filter(|_| skipped > 0)
+        .map(|stand_in| stand_in())
+        .into_iter()
+        .collect())
+}
+
+pub(crate) fn layout_children<'de, D>(deserializer: D) -> Result<Vec<LayoutNode>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    seq_within_depth::<D, LayoutNode, MAX_LAYOUT_NODES>(
+        deserializer,
+        &LAYOUT_NESTING,
+        MAX_LAYOUT_DEPTH - 1,
+        Some(LayoutNode::default),
+    )
+}
+
+pub(crate) fn shape_group_items<'de, D>(deserializer: D) -> Result<Vec<ShapeItem>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    seq_within_depth::<D, ShapeItem, MAX_SHAPE_ITEMS>(
+        deserializer,
+        &SHAPE_NESTING,
+        MAX_SHAPE_DEPTH - 1,
+        None,
+    )
 }
 
 /// Reads an optional sequence of at most `MAX` elements.

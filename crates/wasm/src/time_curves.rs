@@ -58,14 +58,21 @@ pub fn clip_stretches(
         .map_err(invalid_input)
 }
 
-/// The time curve with a keyframe added at a time inside its keyframes.
+/// The time curve with a keyframe added at a time inside its keyframes, for a clip whose source
+/// range is `sourceStart..sourceEnd` in ticks.
 ///
 /// # Errors
-/// Rejects a time map that is not a valid curve, a time outside its keyframes, and a curve
-/// already at the keyframe limit.
+/// Rejects a time map that is not a valid curve, a time outside its keyframes, a curve already
+/// at the keyframe limit, a bad source range, and a cut whose added keyframes name a source
+/// time outside the source range.
 #[wasm_bindgen(js_name = insertTimeKey)]
-pub fn insert_time_key(time_map_json: &str, time: f64) -> Result<String, JsValue> {
-    service::insert_time_key(time_map_json, time).map_err(invalid_input)
+pub fn insert_time_key(
+    time_map_json: &str,
+    time: f64,
+    source_start: f64,
+    source_end: f64,
+) -> Result<String, JsValue> {
+    service::insert_time_key(time_map_json, time, source_start, source_end).map_err(invalid_input)
 }
 
 /// The time curve with handles computed from its keyframes.

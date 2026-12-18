@@ -5,7 +5,8 @@
 //!
 //! usvg and resvg do not bound their own work, so costs are counted first and an over-budget
 //! document is refused: nesting depth ([`markup`], [`MAX_NESTING`]), conversion steps
-//! ([`document`], [`MAX_READING`]), total SVG text including nested images
+//! ([`document`], [`MAX_READING`]), path points and gradient stops held
+//! ([`MAX_CONVERTED_BYTES`]), total SVG text including nested images
 //! ([`MAX_SVG_DOCUMENT_BYTES`]), and drawing cost at each render size ([`render_cost`]).
 
 mod document;
@@ -193,6 +194,10 @@ pub(crate) const MAX_NESTING: usize = 256;
 /// ancestry walks at about 18 ns each). About a second natively.
 pub(crate) const MAX_READING: u64 = 1 << 27;
 
+/// Most bytes of path points and gradient stops usvg's trees for one SVG and its nested images
+/// may hold, each `<use>` copy and each path's copy of a gradient counted.
+pub(crate) const MAX_CONVERTED_BYTES: u64 = 256 << 20;
+
 /// Most XML nodes one SVG parses to, entities expanded. Text runs, comments, and processing
 /// instructions are nodes too, so this is four per element of [`document::MAX_ELEMENTS`].
 #[allow(clippy::cast_possible_truncation)]
@@ -205,6 +210,7 @@ struct Reading {
     /// Unpacked SVG text bytes left.
     text: AtomicUsize,
     steps: AtomicU64,
+    held_bytes: AtomicU64,
     /// Levels used by the enclosing documents being converted.
     nesting: AtomicUsize,
     /// Raster image bytes allowed in all.
@@ -223,6 +229,7 @@ impl Reading {
             limit: text,
             text: AtomicUsize::new(text),
             steps: AtomicU64::new(MAX_READING),
+            held_bytes: AtomicU64::new(MAX_CONVERTED_BYTES),
             nesting: AtomicUsize::new(0),
             image_limit: images,
             image_bytes: AtomicU64::new(images),
@@ -324,10 +331,21 @@ fn read_document(
         error => malformed(usvg::Error::ParsingFailed(error)),
     })?;
     let steps = reading.steps.load(Ordering::Relaxed);
-    let conversion = document::conversion(&xml, steps, limit)?;
+    let held_bytes = reading.held_bytes.load(Ordering::Relaxed);
+    let conversion = document::conversion(
+        &xml,
+        document::Allowance {
+            steps,
+            depth: limit,
+            held_bytes,
+        },
+    )?;
     reading
         .steps
         .store(steps - conversion.steps, Ordering::Relaxed);
+    reading
+        .held_bytes
+        .store(held_bytes - conversion.held_bytes, Ordering::Relaxed);
     reading
         .nesting
         .store(base + conversion.depth, Ordering::Relaxed);

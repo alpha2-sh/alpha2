@@ -31,6 +31,10 @@ const MAGIC: [u8; 4] = [0x76, 0x2f, 0x31, 0x01];
 /// shown or not, and peaks at two to three times its size.
 pub(crate) const MAX_EXR_BLOCK_BYTES: u64 = 256 << 20;
 
+/// Most bytes all blocks of one part may decompress to. The exr crate decompresses every block of
+/// the part it reads, shown channels or not.
+pub(crate) const MAX_EXR_PART_BYTES: u64 = 1 << 30;
+
 pub(crate) fn is_exr(bytes: &[u8]) -> bool {
     bytes.starts_with(&MAGIC)
 }
@@ -371,8 +375,8 @@ fn check_part(
 }
 
 /// Refuses a file with a flat part whose largest block decompresses past
-/// [`MAX_EXR_BLOCK_BYTES`], shown or not. Saturating, since a hostile tile size overflows the exr
-/// crate's own block size.
+/// [`MAX_EXR_BLOCK_BYTES`], or whose data window decompresses past [`MAX_EXR_PART_BYTES`], shown
+/// or not. Saturating, since a hostile tile size overflows the exr crate's own block size.
 fn check_block_bytes(headers: &[exr::meta::header::Header]) -> Result<(), ExtensionError> {
     let wide = |value: usize| u64::try_from(value).unwrap_or(u64::MAX);
     for header in headers.iter().filter(|header| !header.deep) {
@@ -389,6 +393,15 @@ fn check_block_bytes(headers: &[exr::meta::header::Header]) -> Result<(), Extens
         if bytes > MAX_EXR_BLOCK_BYTES {
             return Err(ExtensionError::Budget(format!(
                 "a part decodes blocks of {bytes} bytes for its {} channels, more than {MAX_EXR_BLOCK_BYTES}",
+                header.channels.list.len()
+            )));
+        }
+        let part = wide(header.channels.bytes_per_pixel)
+            .saturating_mul(wide(header.layer_size.x()))
+            .saturating_mul(wide(header.layer_size.y()));
+        if part > MAX_EXR_PART_BYTES {
+            return Err(ExtensionError::Budget(format!(
+                "a part decodes to {part} bytes for its {} channels, more than {MAX_EXR_PART_BYTES}",
                 header.channels.list.len()
             )));
         }
@@ -851,4 +864,35 @@ fn invert(m: &Matrix) -> Matrix {
 #[cfg(test)]
 pub(crate) fn matrix_to_bt709(primaries: LinearPrimaries) -> Option<[[f32; 3]; 3]> {
     to_bt709(named_chromaticities(primaries))
+}
+
+#[cfg(test)]
+mod tests {
+    use exr::meta::attribute::{ChannelDescription, SampleType, Text};
+    use exr::meta::header::Header;
+    use exr::prelude::SmallVec;
+
+    use super::{MAX_EXR_PART_BYTES, check_block_bytes};
+    use crate::api::ExtensionError;
+
+    fn float_part(width: usize, height: usize, channels: usize) -> Header {
+        let channels = (0..channels)
+            .map(|at| ChannelDescription::named(format!("c{at}").as_str(), SampleType::F32))
+            .collect::<SmallVec<_>>();
+        Header::new(Text::new_or_panic("part"), (width, height), channels)
+    }
+
+    #[test]
+    fn an_8k_part_of_four_float_channels_passes_the_header_checks() {
+        assert!(check_block_bytes(&[float_part(7680, 4320, 4)]).is_ok());
+        match check_block_bytes(&[float_part(7680, 4320, 9)]) {
+            Err(ExtensionError::Budget(reason)) => {
+                assert!(
+                    reason.ends_with(&format!("more than {MAX_EXR_PART_BYTES}")),
+                    "{reason}"
+                );
+            }
+            other => panic!("{:?}", other.err()),
+        }
+    }
 }

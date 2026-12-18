@@ -101,13 +101,22 @@ globalThis.trialDecodes = async (facts) => {
 // are the browser's; a loss before or after an import is the engine's.
 export const IMPORT_LOSS_SKIP = `const importUnavailable = (error) =>
   /external Instance reference no longer exists|device was lost|Device was destroyed|GPU device hung|Failed to copy content from video element/i.test(String(error?.message ?? error));
-const duringVideoImport = async (work) => {
+const duringVideoImport = async (engine, upload, deadlineMs = 15000) => {
+  let timer;
   try {
-    return await work();
+    const uploaded = await upload();
+    const deadline = new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error("GPU device hung: the VideoFrame import did not complete")), deadlineMs);
+    });
+    await Promise.race([engine.submittedWorkDone(), deadline]);
+    if (engine.deviceLost) throw new Error("the device was lost importing a VideoFrame");
+    return uploaded;
   } catch (error) {
     if (error && typeof error === "object" && !("beforeImport" in error))
       Object.assign(error, { duringImport: true });
     throw error;
+  } finally {
+    clearTimeout(timer);
   }
 };
 const importLossSkip = (videoImport, error) =>

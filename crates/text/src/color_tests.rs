@@ -321,3 +321,83 @@ fn a_transform_just_past_the_singular_tolerance_inverts() {
     };
     assert!(invert(singular).is_none());
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_layered_and_clipped_painting_stays_within_the_counted_bytes() {
+    crate::tests::run_alone("color::tests::layered_and_clipped_painting_peak_memory");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "run alone in a child process by a_layered_and_clipped_painting_stays_within_the_counted_bytes"]
+fn layered_and_clipped_painting_peak_memory() {
+    let peak_kib = || {
+        std::fs::read_to_string("/proc/self/status")
+            .expect("status")
+            .lines()
+            .find_map(|line| line.strip_prefix("VmHWM:"))
+            .and_then(|value| {
+                value
+                    .trim()
+                    .trim_end_matches("kB")
+                    .trim()
+                    .parse::<u64>()
+                    .ok()
+            })
+            .expect("peak")
+    };
+    let side = 512_u16;
+    let corners = [
+        [0.0, 0.0],
+        [f32::from(side), 0.0],
+        [f32::from(side), f32::from(side)],
+        [0.0, f32::from(side)],
+    ];
+    let square = Outline {
+        segments: (0..4)
+            .map(|index| Segment::Line(corners[index], corners[(index + 1) % 4]))
+            .collect(),
+        bounds: Some([0.0, 0.0, f32::from(side), f32::from(side)]),
+        contours: vec![0],
+    };
+    let shape = Shape {
+        outline: 0,
+        transform: Transform::default(),
+    };
+    let fill = || Command::Fill {
+        shape: None,
+        transform: Transform::default(),
+        fill: Fill::Solid([0.5, 0.0, 0.0, 0.5]),
+    };
+    let mut commands = Vec::new();
+    for _ in 0..MAX_PAINT_LAYERS {
+        commands.push(fill());
+        commands.push(Command::PushLayer(CompositeMode::SourceOver));
+    }
+    commands.extend((0..40).map(|_| Command::PushClip(shape)));
+    commands.push(fill());
+    commands.extend((0..40).map(|_| Command::PopClip));
+    commands.extend((0..MAX_PAINT_LAYERS).map(|_| Command::PopLayer));
+    let painting = Painting {
+        outlines: vec![square],
+        commands,
+        bounds: Some([0.0, 0.0, f32::from(side), f32::from(side)]),
+    };
+    let pixels = PixelBox {
+        left: 0,
+        top: 0,
+        right: i64::from(side),
+        bottom: i64::from(side),
+    };
+    let counted = u64::from(side) * u64::from(side) * painting.bytes_per_pixel();
+    std::fs::write("/proc/self/clear_refs", "5").expect("peak reset");
+    let before = peak_kib();
+    let drawn = painting.draw([0.0, f32::from(side)], 1.0, pixels);
+    let grown = (peak_kib().saturating_sub(before)) * 1024;
+    assert!(drawn.iter().any(|byte| *byte != 0));
+    assert!(
+        grown <= 2 * counted,
+        "the peak grew by {grown} bytes against {counted} counted"
+    );
+}

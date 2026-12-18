@@ -259,8 +259,9 @@ pub fn render_offline(
     let mut sequence = 0;
     while offset < frames {
         if cancel.is_cancelled() {
-            sink.abort_audio().map_err(OfflineAudioError::Sink)?;
-            return Err(OfflineAudioError::Sink(EncodeError::Cancelled));
+            return Err(OfflineAudioError::Sink(
+                crate::partial::cancelled_after_discard(sink.abort_audio()),
+            ));
         }
         let count = block_sizes[sequence % block_sizes.len()].min(frames - offset);
         let refs: Vec<&[f32]> = inputs

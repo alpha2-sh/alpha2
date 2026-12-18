@@ -2863,6 +2863,9 @@ export function createBrowserBridge(
           unit.name ?? item.name ?? itemRuntime.name ?? itemRuntime.id;
         scope.assert(operation);
         const old = relinkId ? editor.document.assets[relinkId] : null;
+        const previous = relinkId
+          ? editor.document.project.sources.find((s) => s.id === relinkId)
+          : undefined;
         if (relinkId && !old)
           throw new EditorError(
             "missing_asset",
@@ -2902,11 +2905,7 @@ export function createBrowserBridge(
         const provider = (
           relinkId
             ? keepProviderChoices(
-                providerOfSource(
-                  editor.document.project.sources.find(
-                    (s) => s.id === relinkId,
-                  ),
-                ),
+                providerOfSource(previous),
                 itemRuntime.provider,
                 itemRuntime.report,
               )
@@ -2925,7 +2924,7 @@ export function createBrowserBridge(
         const asset: AssetDescriptor = {
           id,
           kind: runtime.kind,
-          name: fileName,
+          name: old?.name ?? fileName,
           contentRevision,
           missing: false,
           locator: `browser://${id}`,
@@ -2954,14 +2953,21 @@ export function createBrowserBridge(
           runtime.kind === "lut3d"
             ? { id, kind: "lut3d", locator: asset.locator ?? `browser://${id}` }
             : undefined;
+        const {
+          fingerprint: _fingerprint,
+          provider: _provider,
+          ...kept
+        } = previous ?? ({} as Partial<MediaSource>);
         const source: MediaSource | undefined =
           runtime.kind !== "font" && runtime.kind !== "lut3d"
             ? ({
+                ...kept,
                 id,
                 kind: runtime.kind === "text" ? "image" : runtime.kind,
                 locator: asset.locator ?? `browser://${id}`,
                 has_audio: !!runtime.hasAudio,
-                color_metadata: runtime.colorMetadata ?? null,
+                color_metadata:
+                  kept.color_metadata ?? runtime.colorMetadata ?? null,
                 ...(item.fingerprint ? { fingerprint: item.fingerprint } : {}),
                 ...(runtime.provider ? { provider: runtime.provider } : {}),
               } as MediaSource)

@@ -39,8 +39,8 @@ const drawn = async (interpolation, timeTicks) => {
   engine.loadProject(project(interpolation));
   const needs = JSON.parse(engine.frameNeeds(timeTicks)).map((need) => [need.mediaTimeTicks, need.following ?? false]);
   const asked = [];
-  const rendered = await duringVideoImport(async () => {
-    await new FrameSupply(engine).supply(timeTicks, {
+  await duringVideoImport(engine, () =>
+    new FrameSupply(engine).supply(timeTicks, {
       width, height,
       liveSourceIds: new Set(["s"]),
       getLayer: () => ({ id: "s", kind: "video" }),
@@ -51,10 +51,9 @@ const drawn = async (interpolation, timeTicks) => {
         return { ...frameOf(index), following: index + 1 < LUMA.length ? frameOf(index + 1) : null };
       },
       isCurrent: () => true,
-    });
-    const ticket = engine.beginExportAt(timeTicks, "h264");
-    return ticket.kind === "rendered" && ticket.readback ? await ticket.readback : ticket;
-  });
+    }));
+  const ticket = engine.beginExportAt(timeTicks, "h264");
+  const rendered = ticket.kind === "rendered" && ticket.readback ? await ticket.readback : ticket;
   if (rendered.kind !== "rendered") throw new Error("the frame did not render: " + JSON.stringify(rendered));
   const luma = rendered.pixels[rendered.layout[0].offset + 8 * rendered.layout[0].stride + 32];
   engine.free();

@@ -42,6 +42,8 @@ if (host === undefined)
     ...(profile === "release" ? ["--release"] : []),
     "-p",
     "alpha2-host",
+    "--features",
+    "test-hooks",
   ]);
 // npm is a `.cmd` on Windows, which spawn cannot start without a shell, so run `npm_execpath`
 // with Node.

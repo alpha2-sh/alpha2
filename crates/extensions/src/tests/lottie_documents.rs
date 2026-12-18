@@ -971,3 +971,207 @@ fn a_lottie_frame_is_held_to_its_offscreen_layers_at_the_size_drawn() {
         large.err()
     );
 }
+
+#[cfg(feature = "lottie")]
+fn lottie_timed(
+    file: Vec<u8>,
+    fit: (u32, u32),
+) -> Option<(std::time::Duration, std::time::Duration)> {
+    let start = std::time::Instant::now();
+    let mut source = match lottie_opened(file) {
+        Err(ExtensionError::Budget(_)) => return None,
+        opened => opened.expect("opens"),
+    };
+    let opened = start.elapsed();
+    let start = std::time::Instant::now();
+    source.render(ms(0), fit).expect("draws");
+    Some((opened, start.elapsed()))
+}
+
+#[cfg(feature = "lottie")]
+#[test]
+fn a_long_parent_chain_is_refused_or_drawn_about_as_fast_as_unparented_layers() {
+    let (_, flat) = lottie_timed(lottie_null_layers(20_000, false), (100, 100))
+        .expect("unparented layers open");
+    if let Some((_, chained)) = lottie_timed(lottie_null_layers(20_000, true), (100, 100)) {
+        assert!(
+            chained < flat * 4,
+            "20,000 chained layers drew in {chained:?} against {flat:?} unparented"
+        );
+    }
+}
+
+#[cfg(feature = "lottie")]
+#[test]
+fn a_lottie_gradient_of_many_stops_is_refused_or_drawn_about_as_fast_as_two_stops() {
+    let (_, two) = lottie_timed(lottie_gradient_fill(2, 0), (0, 0)).expect("two stops open");
+    if let Some((_, many)) = lottie_timed(lottie_gradient_fill(20_000, 0), (0, 0)) {
+        assert!(
+            many < two * 10,
+            "20,000 stops drew in {many:?} against {two:?} for 2"
+        );
+    }
+}
+
+#[cfg(feature = "lottie")]
+#[test]
+fn a_lottie_gradient_opens_in_time_linear_in_its_stops_or_is_refused() {
+    let opened = |stops: u32| {
+        lottie_timed(lottie_gradient_fill(stops, 2 * stops), (16, 16)).map(|(opened, _)| opened)
+    };
+    let Some(half) = opened(12_500) else { return };
+    if let Some(full) = opened(25_000) {
+        assert!(
+            full < half * 3,
+            "25,000 stops opened in {full:?} against {half:?} for 12,500"
+        );
+    }
+}
+
+#[cfg(feature = "lottie")]
+fn lottie_null_layers(count: usize, chained: bool) -> Vec<u8> {
+    let layers: Vec<serde_json::Value> = (1..=count)
+        .map(|index| {
+            let mut layer = serde_json::json!({"ddd": 0, "ind": index, "ty": 3, "nm": "n", "sr": 1,
+                                               "ks": super::hostile::lottie_transform(), "ip": 0, "op": 30, "st": 0});
+            if chained && index > 1 {
+                layer["parent"] = serde_json::json!(index - 1);
+            }
+            layer
+        })
+        .collect();
+    super::hostile::lottie_root(&layers, &[])
+}
+
+#[cfg(feature = "lottie")]
+fn lottie_gradient_fill(stops: u32, alphas: u32) -> Vec<u8> {
+    let mut values = Vec::new();
+    for at in 0..stops {
+        let red = f64::from(at % 2);
+        values.extend([f64::from(at) / f64::from(stops - 1), red, 0.0, 1.0 - red]);
+    }
+    for at in 0..alphas {
+        values.extend([f64::from(at) / f64::from(alphas.max(2) - 1), 1.0]);
+    }
+    let shape = serde_json::json!({
+        "ddd": 0, "ind": 1, "ty": 4, "nm": "s", "sr": 1, "ks": super::hostile::lottie_transform(), "ao": 0,
+        "shapes": [{"ty": "gr", "nm": "g", "it": [
+            {"ty": "rc", "d": 1, "p": {"a": 0, "k": [960, 540]}, "s": {"a": 0, "k": [1920, 1080]}, "r": {"a": 0, "k": 0}},
+            {"ty": "gf", "o": {"a": 0, "k": 100}, "r": 1, "t": 1,
+             "s": {"a": 0, "k": [0, 0]}, "e": {"a": 0, "k": [1920, 0]},
+             "g": {"p": stops, "k": {"a": 0, "k": values}}},
+            {"ty": "tr", "p": {"a": 0, "k": [0, 0]}, "a": {"a": 0, "k": [0, 0]}, "s": {"a": 0, "k": [100, 100]}, "r": {"a": 0, "k": 0}, "o": {"a": 0, "k": 100}},
+        ]}],
+        "ip": 0, "op": 30, "st": 0, "bm": 0,
+    });
+    super::hostile::lottie_root(&[shape], &[])
+}
+
+#[cfg(feature = "lottie")]
+fn lottie_long_key(key_bytes: usize, items: usize) -> Vec<u8> {
+    let mut json =
+        serde_json::json!({"v": "5.7.4", "fr": 30, "ip": 0, "op": 1, "w": 1, "h": 1, "layers": []});
+    json["k".repeat(key_bytes)] = serde_json::Value::Array(vec![serde_json::Value::from(0); items]);
+    serde_json::to_vec(&json).expect("json")
+}
+
+#[cfg(feature = "lottie")]
+#[test]
+fn a_long_key_over_a_large_array_is_refused_or_probed_about_as_fast_as_a_short_one() {
+    let probed = |file: Vec<u8>| {
+        let start = std::time::Instant::now();
+        let outcome = crate::VisualProvider::probe(&crate::LottieProvider, &file)
+            .map(|probe| probe.map(drop));
+        (outcome, start.elapsed())
+    };
+    let (short_outcome, short) = probed(lottie_long_key(1, 100_000));
+    assert!(matches!(short_outcome, Some(Ok(()))), "{short_outcome:?}");
+    let (long_outcome, long) = probed(lottie_long_key(256 * 1024, 100_000));
+    if matches!(long_outcome, Some(Ok(()))) {
+        assert!(
+            long < short * 10,
+            "a 256 KiB key over 100,000 items probed in {long:?} against {short:?} for a 1-byte key"
+        );
+    }
+}
+
+#[cfg(feature = "lottie")]
+#[test]
+fn layers_parented_into_a_loop_are_refused_or_drawn_about_as_fast_as_unparented_layers() {
+    let (_, flat) =
+        lottie_timed(lottie_null_layers(2_000, false), (100, 100)).expect("unparented layers open");
+    let mut file: serde_json::Value =
+        serde_json::from_slice(&lottie_null_layers(2_000, false)).expect("json");
+    for (position, layer) in file["layers"]
+        .as_array_mut()
+        .expect("layers")
+        .iter_mut()
+        .enumerate()
+    {
+        layer["parent"] = serde_json::json!(if position == 0 { 2 } else { 1 });
+    }
+    if let Some((_, looped)) = lottie_timed(serde_json::to_vec(&file).expect("json"), (100, 100)) {
+        assert!(
+            looped < flat * 2,
+            "2,000 layers parented into a loop drew in {looped:?} against {flat:?} unparented"
+        );
+    }
+}
+
+#[cfg(feature = "lottie")]
+#[test]
+fn a_chain_of_fifty_parented_layers_opens() {
+    assert!(lottie_timed(lottie_null_layers(50, true), (100, 100)).is_some());
+}
+
+#[cfg(feature = "lottie")]
+fn lottie_long_key_of_merges(key_bytes: usize, items: usize) -> Vec<u8> {
+    let mut json =
+        serde_json::json!({"v": "5.7.4", "fr": 30, "ip": 0, "op": 1, "w": 1, "h": 1, "layers": []});
+    json["k".repeat(key_bytes)] =
+        serde_json::Value::Array(vec![serde_json::json!({"ty": "mm"}); items]);
+    serde_json::to_vec(&json).expect("json")
+}
+
+#[cfg(feature = "lottie")]
+#[test]
+fn unsupported_items_under_a_long_key_are_probed_about_as_fast_and_report_the_first_path() {
+    let probed = |key_bytes: usize| {
+        let file = lottie_long_key_of_merges(key_bytes, 100_000);
+        let start = std::time::Instant::now();
+        let report = crate::VisualProvider::probe(&crate::LottieProvider, &file)
+            .expect("claimed")
+            .expect("probes");
+        (report, start.elapsed())
+    };
+    let (_, short) = probed(1);
+    let (report, long) = probed(64 * 1024);
+    assert!(
+        long < short * 10,
+        "a 64 KiB key over 100,000 items probed in {long:?} against {short:?} for a 1-byte key"
+    );
+    let expected = format!("/{}/0", "k".repeat(64 * 1024));
+    assert!(
+        report.diagnostics.iter().any(|diagnostic| matches!(
+            diagnostic,
+            Diagnostic::UnsupportedFeature { feature, path, count }
+                if feature == "merge paths" && *path == expected && *count == 100_000
+        )),
+        "{:?}",
+        report.diagnostics.len()
+    );
+}
+
+#[cfg(feature = "lottie")]
+#[test]
+fn a_lottie_gradient_of_eight_stops_on_a_hundred_keyframes_opens() {
+    let mut file: serde_json::Value =
+        serde_json::from_slice(&lottie_gradient_fill(8, 8)).expect("json");
+    let colors = &mut file["layers"][0]["shapes"][0]["it"][1]["g"];
+    let values = colors["k"]["k"].clone();
+    colors["k"] = serde_json::json!({"a": 1, "k": (0..100)
+        .map(|frame| serde_json::json!({"t": frame, "s": values,
+            "i": {"x": [0.5], "y": [0.5]}, "o": {"x": [0.5], "y": [0.5]}}))
+        .collect::<Vec<_>>()});
+    assert!(lottie_timed(serde_json::to_vec(&file).expect("json"), (64, 64)).is_some());
+}

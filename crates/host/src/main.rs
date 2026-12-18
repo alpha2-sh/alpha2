@@ -68,6 +68,7 @@ mod termination;
 mod tests;
 mod text_file;
 mod trace;
+mod url_ref;
 #[cfg(feature = "hwencode")]
 mod yuv_transcode;
 
@@ -1515,6 +1516,8 @@ struct Serving {
     extract: crate::extract_request::ExtractOptions,
     #[cfg(test)]
     pause_between_reads: bool,
+    #[cfg(test)]
+    device_init_limit: Option<Duration>,
 }
 
 impl Serving {
@@ -1532,6 +1535,8 @@ impl Serving {
             extract: crate::extract_request::ExtractOptions::DEFAULT,
             #[cfg(test)]
             pause_between_reads: false,
+            #[cfg(test)]
+            device_init_limit: None,
         }
     }
 
@@ -1556,14 +1561,64 @@ impl Serving {
         if let Some(device) = &self.device {
             return Ok(Arc::clone(device));
         }
-        let host = (self.create)(self.policy)?;
-        self.lifecycle.set_renderer(renderer_facts(&host));
-        let device = Arc::clone(host.device());
-        if self.extract.plugins.allows_gpu() && host.adapter_choice.is_some() {
-            let _ = device.plugin_gpu();
+        let (create, policy) = (self.create, self.policy);
+        let probe_plugin_gpu = self.extract.plugins.allows_gpu();
+        let made = std::thread::Builder::new()
+            .name("alpha2-device".to_owned())
+            .stack_size(COMMAND_STACK_BYTES)
+            .spawn(move || {
+                std::panic::catch_unwind(move || {
+                    let host = create(policy)?;
+                    let facts = renderer_facts(&host);
+                    let device = Arc::clone(host.device());
+                    if probe_plugin_gpu && host.adapter_choice.is_some() {
+                        let _ = device.plugin_gpu();
+                    }
+                    Ok((device, facts))
+                })
+                .unwrap_or_else(|payload| {
+                    Err(HostError::new(
+                        "INTERNAL",
+                        format!(
+                            "making the GPU device panicked: {}",
+                            crate::failure::panic_message(&*payload)
+                        ),
+                    ))
+                })
+            })
+            .map_err(|error| {
+                HostError::new(
+                    "INTERNAL",
+                    format!("starting the thread that makes the GPU device failed: {error}"),
+                )
+            })?;
+        #[cfg(test)]
+        let limit = self
+            .device_init_limit
+            .unwrap_or_else(heartbeat::configured_request_stall_limit);
+        #[cfg(not(test))]
+        let limit = heartbeat::configured_request_stall_limit();
+        match heartbeat::join_or_leave(made, &[], limit, Some(limit)) {
+            heartbeat::Joined::Finished(Ok((device, facts))) => {
+                self.lifecycle.set_renderer(facts);
+                self.device = Some(Arc::clone(&device));
+                Ok(device)
+            }
+            heartbeat::Joined::Finished(Err(error)) => Err(error),
+            heartbeat::Joined::Panicked => {
+                Err(HostError::new("INTERNAL", "making the GPU device panicked"))
+            }
+            heartbeat::Joined::Left => {
+                heartbeat::mark_threads_abandoned();
+                Err(HostError::new(
+                    "GPU_INIT_FAILED",
+                    format!(
+                        "making the GPU device did not finish within {} s",
+                        limit.as_secs()
+                    ),
+                ))
+            }
         }
-        self.device = Some(Arc::clone(&device));
-        Ok(device)
     }
 }
 
@@ -1712,7 +1767,7 @@ fn dispatch<'scope>(
                     | crate::protocol::Request::Edit(_)
                     | crate::protocol::Request::Diagnose(_)
             ),
-            Err(_) => refused_export,
+            Err(_) => false,
         };
         // Taken first, so a request that runs alone answers before the next one makes the device.
         // A request thread the supervisor left never frees its slot.
@@ -1894,7 +1949,7 @@ impl RequestWork {
             },
             Err(error) if refused_export => match &host {
                 Some(host) => Err(host.refuse_export(error)),
-                None => Err(missing()),
+                None => Err(with_startup_failure(error)),
             },
             Err(error) => Err(error),
         }));
@@ -2384,11 +2439,15 @@ fn write_answer(
 fn cancelled_before_start(is_export: bool) -> HostError {
     let error = HostError::new("CANCELLED", "the request was cancelled before it started");
     if is_export {
-        let failure = crate::failure::startup_failure_json(error.code, &error.message, None);
-        error.with_failure(failure)
+        with_startup_failure(error)
     } else {
         error
     }
+}
+
+fn with_startup_failure(error: HostError) -> HostError {
+    let failure = crate::failure::startup_failure_json(error.code, &error.message, None);
+    error.with_failure(failure)
 }
 
 /// One JSON line on standard output, for the commands other than `serve`.

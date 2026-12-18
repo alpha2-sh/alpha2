@@ -377,3 +377,88 @@ fn a_ripple_keeps_steps_and_tables() {
         }
     }
 }
+
+#[test]
+fn a_ripple_keeps_bus_pan_and_effect_parameter_values() {
+    let linear = json!({ "type": "linear" });
+    let level = |value: f64| keys(&[(0, value, &linear), (500, value, &linear)]);
+    let constant = |value: f64| json!({ "mode": "constant", "value": value });
+    let project = load(&json!({
+        "schema_version": 1, "id": "p", "name": "P",
+        "settings": { "width": 640, "height": 360, "frame_rate": { "num": 30, "den": 1 }, "sample_rate": 48_000 },
+        "sources": [{ "id": "a", "kind": "audio", "locator": "a.m4a" }],
+        "timeline": { "tracks": [{ "id": "t-audio", "name": "A", "kind": "audio",
+            "clips": [clip("au", "a", (0, 600), (0, 600), &json!({ "type": "forward" }))],
+            "audio": { "sends": [{ "to": "b" }], "effects": [
+                { "type": "eq", "bands": [{ "kind": "peaking", "frequency_hz": level(1_000.0),
+                    "q": constant(1.0), "gain_db": level(-6.0) }] },
+                { "type": "compressor", "threshold_db": level(-30.0), "ratio": constant(3.0),
+                  "attack_ms": 5.0, "release_ms": 80.0 }
+            ] } }] },
+        "audio": { "buses": [{ "id": "b", "pan": level(-0.5) }] }
+    }));
+    let (mut edited, _) = remove(
+        &project,
+        timeline_list(&[(10, 20)]),
+        track(),
+        Ripple::Timeline,
+    );
+    let mut values = Vec::new();
+    edited.for_each_bus_value_mut(&mut |_, property, _, value| {
+        if let Animated::Keyframes { keyframes, .. } = value {
+            values.push((
+                property,
+                keyframes.iter().map(|key| key.value).collect::<Vec<_>>(),
+            ));
+        }
+    });
+    let expected = [
+        ("EqBand.frequency_hz", 1_000.0),
+        ("EqBand.gain_db", -6.0),
+        ("AudioEffect[compressor].threshold_db", -30.0),
+        ("AudioBus.pan", -0.5),
+    ];
+    let changed = expected
+        .iter()
+        .filter(|(property, value)| {
+            values
+                .iter()
+                .find(|(name, _)| name == property)
+                .is_none_or(|(_, keys)| keys.iter().any(|key| (key - value).abs() > 1e-3))
+        })
+        .collect::<Vec<_>>();
+    assert!(changed.is_empty(), "changed {changed:?}: {values:?}");
+}
+
+#[test]
+fn a_ripple_clamps_a_bus_value_by_its_own_domain() {
+    let swing = json!({ "type": "cubic_bezier", "x1": 0.3, "y1": -0.6, "x2": 0.7, "y2": 1.6 });
+    let linear = json!({ "type": "linear" });
+    let project = load(&json!({
+        "schema_version": 1, "id": "p", "name": "P",
+        "settings": { "width": 640, "height": 360, "frame_rate": { "num": 30, "den": 1 }, "sample_rate": 48_000 },
+        "sources": [{ "id": "a", "kind": "audio", "locator": "a.m4a" }],
+        "timeline": { "tracks": [{ "id": "t-audio", "name": "A", "kind": "audio",
+            "clips": [clip("au", "a", (0, 600), (0, 600), &json!({ "type": "forward" }))],
+            "audio": { "sends": [{ "to": "b" }] } }] },
+        "audio": { "buses": [{ "id": "b",
+            "pan": keys(&[(0, -1.0, &swing), (300, 1.0, &linear)]) }] }
+    }));
+    let (edited, _) = remove(
+        &project,
+        timeline_list(&[(20, 40), (260, 280)]),
+        track(),
+        Ripple::Timeline,
+    );
+    let Animated::Keyframes { keyframes, .. } = &edited.audio.buses[0].pan else {
+        panic!("a keyed bus pan: {:?}", edited.audio.buses[0].pan);
+    };
+    assert!(keyframes.len() > 2, "{keyframes:?}");
+    assert!(
+        keyframes
+            .iter()
+            .all(|key| (-1.0..=1.0).contains(&key.value)),
+        "{keyframes:?}"
+    );
+    assert_eq!(keyframes[0].value, -1.0, "{keyframes:?}");
+}

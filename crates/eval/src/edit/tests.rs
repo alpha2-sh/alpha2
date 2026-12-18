@@ -438,6 +438,167 @@ fn no_ripple_leaves_a_gap_in_the_target_clips_only() {
     assert_eq!(edited.timeline.tracks[4], project.timeline.tracks[4]);
 }
 
+fn clip_frames(track: &alpha2_model::Track, source: &str) -> Vec<(i64, i64)> {
+    track
+        .clips
+        .iter()
+        .filter(|clip| clip.source_id.as_str() == source)
+        .map(|clip| {
+            (
+                clip.timeline_range.start().ticks() / FRAME,
+                clip.timeline_range.end().ticks() / FRAME,
+            )
+        })
+        .collect()
+}
+
+fn ta() -> Target {
+    Target::Clips(vec![alpha2_model::ClipId::new("ta").expect("id")])
+}
+
+#[test]
+fn no_ripple_cuts_a_transition_partner_only_at_the_overlap() {
+    let project = load(&corpus());
+    let (edited, report) = remove(
+        &project,
+        timeline_list(&[(33, 36), (60, 65)]),
+        ta(),
+        Ripple::None,
+    );
+    let partner = clip_frames(&edited.timeline.tracks[6], "w");
+    assert_eq!(partner, [(36, 80)], "{:?}", report.created);
+    assert!(report.created.is_empty(), "{:?}", report.created);
+    kept_moments_hold(&project, &edited, &report, false);
+}
+
+#[test]
+fn no_ripple_leaves_a_transition_partner_fade_alone() {
+    let mut document = corpus();
+    document["timeline"]["tracks"][6]["clips"][1]["audio"] = json!({ "fade_out": 20 * FRAME });
+    let project = load(&document);
+    let (edited, report) = remove(
+        &project,
+        timeline_list(&[(33, 36), (65, 70)]),
+        ta(),
+        Ripple::None,
+    );
+    assert_eq!(clip_frames(&edited.timeline.tracks[6], "w"), [(36, 80)]);
+    assert!(report.created.is_empty(), "{:?}", report.created);
+}
+
+fn transition_chain(partner_time_map: &Value, partner_source: (i64, i64)) -> Project {
+    let fade = json!({ "id": "alpha2.transition.fade", "version": 1 });
+    let between = |from: &str, to: &str, start: i64, end: i64| {
+        json!({ "from_clip": from, "to_clip": to,
+                "timeline_range": { "start": start * FRAME, "end": end * FRAME },
+                "easing": { "type": "linear" }, "effect": fade })
+    };
+    load(&json!({
+        "schema_version": 1, "id": "p", "name": "P",
+        "settings": { "width": 640, "height": 360, "frame_rate": { "num": 30, "den": 1 }, "sample_rate": 48_000 },
+        "sources": [
+            { "id": "v", "kind": "video", "locator": "v.mp4" },
+            { "id": "w", "kind": "video", "locator": "w.mp4" },
+            { "id": "x", "kind": "video", "locator": "x.mp4" }
+        ],
+        "timeline": { "tracks": [{ "id": "t-chain", "name": "C", "kind": "video",
+            "clips": [
+                clip("ta", "v", (0, 40), (0, 40), &json!({ "type": "forward" })),
+                clip("tb", "w", (30, 80), partner_source, partner_time_map),
+                clip("tc", "x", (70, 120), (0, 50), &json!({ "type": "forward" }))
+            ],
+            "transitions": [between("ta", "tb", 30, 40), between("tb", "tc", 70, 80)] }] }
+    }))
+}
+
+#[test]
+fn no_ripple_keeps_a_transition_partners_second_transition() {
+    let project = transition_chain(&json!({ "type": "forward" }), (0, 50));
+    let (edited, report) = remove(
+        &project,
+        timeline_list(&[(33, 36), (72, 76)]),
+        ta(),
+        Ripple::None,
+    );
+    let chain = &edited.timeline.tracks[0];
+    assert_eq!(clip_frames(chain, "w"), [(36, 80)]);
+    assert_eq!(clip_frames(chain, "x"), [(70, 120)]);
+    assert!(report.created.is_empty(), "{:?}", report.created);
+    let [kept] = chain.transitions.as_slice() else {
+        panic!("one transition: {:?}", chain.transitions);
+    };
+    assert_eq!(kept, &project.timeline.tracks[0].transitions[1]);
+    kept_moments_hold(&project, &edited, &report, false);
+
+    let looping = transition_chain(&json!({ "type": "loop", "mode": "repeat" }), (0, 42));
+    let refused = apply(
+        &looping,
+        &EditRequest::RemoveRanges {
+            ranges: timeline_list(&[(33, 36), (72, 76)]),
+            target: ta(),
+            ripple: Ripple::None,
+            invert: false,
+            padding: MediaTime::ZERO,
+            min_duration: MediaTime::ZERO,
+        },
+    );
+    assert_eq!(
+        refused.expect_err("refused"),
+        EditError::InTransition {
+            clip: alpha2_model::ClipId::new("tb").expect("id"),
+            time: MediaTime(72 * FRAME),
+        }
+    );
+}
+
+fn captioned() -> Project {
+    let cue = |start: i64, end: i64, text: &str| json!({ "timeline_range": { "start": start * FRAME, "end": end * FRAME }, "text": text });
+    load(&json!({
+        "schema_version": 1, "id": "p", "name": "P",
+        "settings": { "width": 640, "height": 360, "frame_rate": { "num": 30, "den": 1 }, "sample_rate": 48_000 },
+        "sources": [{ "id": "v", "kind": "video", "locator": "v.mp4" }],
+        "timeline": { "tracks": [
+            { "id": "t-v", "name": "V", "kind": "video",
+              "clips": [clip("v1", "v", (0, 60), (0, 60), &json!({ "type": "forward" }))] },
+            { "id": "t-subs", "name": "C", "kind": "caption", "captions": { "cues": [
+                cue(0, 10, "one"), cue(20, 30, "two"), cue(40, 50, "three")] } }
+        ] }
+    }))
+}
+
+#[test]
+fn a_removed_cue_is_named_in_the_report() {
+    let project = captioned();
+    let video = || Target::Track(alpha2_model::TrackId::new("t-v").expect("id"));
+    let removed = |ranges: &[(i64, i64)]| {
+        let (_, report) = remove(&project, timeline_list(ranges), video(), Ripple::Timeline);
+        report
+    };
+    let report = removed(&[(18, 32)]);
+    assert_eq!(
+        report.cues,
+        [CuesRemoved {
+            track: alpha2_model::TrackId::new("t-subs").expect("id"),
+            removed: vec![1],
+        }]
+    );
+    assert_eq!(
+        serde_json::to_value(&report).expect("json")["cues"],
+        json!([{ "track": "t-subs", "removed": [1] }])
+    );
+    let report = removed(&[(0, 12), (38, 52)]);
+    assert_eq!(report.cues.len(), 1);
+    assert_eq!(report.cues[0].removed, [0, 2]);
+    let report = removed(&[(25, 28)]);
+    assert!(report.cues.is_empty(), "{:?}", report.cues);
+    assert!(
+        serde_json::to_value(&report)
+            .expect("json")
+            .get("cues")
+            .is_none()
+    );
+}
+
 #[test]
 fn invert_keeps_exactly_the_ranges() {
     let project = load(&corpus());

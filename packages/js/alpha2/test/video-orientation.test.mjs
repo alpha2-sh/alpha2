@@ -124,3 +124,120 @@ test("an MP4 whose moov follows a large mdat still states its mirror", async () 
   }
   assert.deepEqual(orientation, { rotationDegrees: 0, mirror: true });
 });
+
+test("a Matroska header walk stops after a bounded number of elements", async () => {
+  const voids = 200_000;
+  const prefix = [
+    0x1a, 0x45, 0xdf, 0xa3, 0x80, 0x18, 0x53, 0x80, 0x67, 0x01, 0xff, 0xff,
+    0xff, 0xff, 0xff, 0xff, 0xff,
+  ];
+  const tracks = [0x16, 0x54, 0xae, 0x6b, 0x85, 0xae, 0x83, 0xd7, 0x81, 0x01];
+  const bytes = new Uint8Array(prefix.length + voids * 2 + tracks.length);
+  bytes.set(prefix);
+  for (let index = 0; index < voids; index += 1)
+    bytes.set([0xec, 0x80], prefix.length + index * 2);
+  bytes.set(tracks, prefix.length + voids * 2);
+  let reads = 0;
+  const reader = {
+    size: bytes.length,
+    read: async (start, end) => {
+      reads += 1;
+      return bytes.slice(start, end);
+    },
+  };
+  await readVideoOrientation(reader, 1);
+  assert.ok(reads < 10_000, `${reads} reads`);
+});
+
+function element(id, payload) {
+  assert.ok(payload.length < 0x7f);
+  return [...id, 0x80 | payload.length, ...payload];
+}
+
+function rolledWebm(before, roll) {
+  const float = new Uint8Array(4);
+  new DataView(float.buffer).setFloat32(0, roll);
+  const projection = element(
+    [0x76, 0x70],
+    [...element([0x76, 0x71], [0]), ...element([0x76, 0x75], [...float])],
+  );
+  const entry = element(
+    [0xae],
+    [...element([0xd7], [1]), ...element([0xe0], projection)],
+  );
+  const tracks = element([0x16, 0x54, 0xae, 0x6b], entry);
+  return new Uint8Array([
+    0x1a,
+    0x45,
+    0xdf,
+    0xa3,
+    0x80,
+    0x18,
+    0x53,
+    0x80,
+    0x67,
+    0x01,
+    0xff,
+    0xff,
+    0xff,
+    0xff,
+    0xff,
+    0xff,
+    0xff,
+    ...before,
+    ...tracks,
+  ]);
+}
+
+test("a WebM with many Void elements before its tracks still reads its roll", async () => {
+  const voids = Array.from({ length: 100 }, () => [0xec, 0x80]).flat();
+  const orientation = await readVideoOrientation(rolledWebm(voids, -90), 1);
+  assert.deepEqual(orientation, { rotationDegrees: 90, mirror: false });
+});
+
+test("nested Matroska elements share one bound across the levels of a walk", async () => {
+  const entries = 200;
+  const fields = 100;
+  const entry = [0xae, 0x40 | ((fields * 2) >> 8), (fields * 2) & 0xff];
+  for (let index = 0; index < fields; index += 1) entry.push(0xec, 0x80);
+  const body = Array.from({ length: entries }, () => entry).flat();
+  const bytes = new Uint8Array([
+    0x1a,
+    0x45,
+    0xdf,
+    0xa3,
+    0x80,
+    0x18,
+    0x53,
+    0x80,
+    0x67,
+    0x01,
+    0xff,
+    0xff,
+    0xff,
+    0xff,
+    0xff,
+    0xff,
+    0xff,
+    0x16,
+    0x54,
+    0xae,
+    0x6b,
+    0x01,
+    ...[0, 0, 0, 0, 0, 0, 0].map(
+      (_, index) => Math.floor(body.length / 256 ** (6 - index)) % 256,
+    ),
+    ...body,
+  ]);
+  let reads = 0;
+  const reader = {
+    size: bytes.length,
+    read: async (start, end) => {
+      reads += 1;
+      return bytes.slice(start, end);
+    },
+  };
+  assert.equal(await readVideoOrientation(reader, 1), undefined);
+  assert.ok(reads < 4096 + 16, `${reads} reads`);
+  assert.ok(entries * (fields + 1) > 4096 + 16);
+});

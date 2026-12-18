@@ -377,6 +377,11 @@ impl Collector {
         }
     }
 
+    /// Counts `count` diagnostics not kept before they reached the collector.
+    pub const fn add_dropped(&mut self, count: usize) {
+        self.dropped += count;
+    }
+
     /// Whether no more diagnostics are kept.
     #[must_use]
     pub const fn is_full(&self) -> bool {

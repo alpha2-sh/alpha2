@@ -633,7 +633,9 @@ export interface BrowserBridge {
   }>;
   /**
    * Stage `files` and add them to the document in one undoable transaction (all-or-none).
-   * - `relinkId`: replaces that single asset's media while keeping its ID and clips.
+   * - `relinkId`: replaces that single asset's media while keeping its ID, name and clips and the
+   *   project source's own fields (a declared `color_metadata`, `made_by`); the locator, audio
+   *   and fingerprint come from the new file, whose provider keeps the project's choices.
    * - {@link MediaReference} URLs must support range requests (`unreadable_media` otherwise).
    * - Rejects on staging failure, `signal` abort, `stale_import`, `missing_asset`, or
    *   `relink_conflict`.
@@ -661,9 +663,9 @@ export interface BrowserBridge {
     },
   ): Promise<{ assetIds: string[] }>;
   /**
-   * Relinks an image sequence to its frames at the recorded frame rate and gap rule, keeping its ID
-   * and clips; the engine decides whether the frames match the recorded sequence. Refused for an
-   * asset that is not an image sequence.
+   * Relinks an image sequence to its frames at the recorded frame rate and gap rule, keeping what a
+   * `relinkId` import keeps; the engine decides whether the frames match the recorded sequence.
+   * Refused for an asset that is not an image sequence.
    */
   relinkSequence(
     id: string,

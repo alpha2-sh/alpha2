@@ -171,7 +171,7 @@ export interface ResolvedVideoRateControl {
   readonly quantizerRefused: string | null;
   /** The level the request named, or null for an explicit rate. */
   readonly level: QualityLevel | null;
-  /** `env-override` means the test-only `ALPHA2_EXPORT_VIDEO_BITRATE` overrode the request. */
+  /** `env-override` means a test-hooks host's `ALPHA2_EXPORT_VIDEO_BITRATE` overrode the request. */
   readonly source: "request" | "env-override";
 }
 
@@ -185,16 +185,17 @@ export type InputPolicy = "auto" | "gpu-required" | "cpu-readback";
 export interface ExportProgress {
   /**
    * `frames` while encoding, `finalizing` while the output is flushed and closed. An export
-   * without video reports `samples` instead of `frames`. The export is complete only when
+   * without video reports `samples` instead of `frames`; an export with video and `stems` reports
+   * `samples` while the stems are mixed, then `frames` from 0. The export is complete only when
    * `exportProject` resolves.
    */
   readonly phase: ProgressPhase;
   /**
-   * Frames encoded so far (samples per channel written, without video), at most `total`; back to
-   * 0 only in a report with `restarted`.
+   * Frames encoded so far (samples per channel written in a `samples` report), at most `total`;
+   * back to 0 only in a report with `restarted` or at the first `frames` report after `samples`.
    */
   readonly completed: number;
-  /** Frames in the export, or samples per channel without video. */
+  /** Frames in the export, or samples per channel in a `samples` report. */
   readonly total: number;
   /**
    * The export started over: the host moved it to the readback path after the GPU-resident

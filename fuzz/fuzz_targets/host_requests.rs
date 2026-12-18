@@ -30,9 +30,15 @@ fuzz_target!(|bytes: &[u8]| {
                     export
                         .check()
                         .expect("an accepted export passes its check again");
-                    export
-                        .format()
-                        .expect("an accepted export resolves its format");
+                    if export.include_video {
+                        export
+                            .format()
+                            .expect("an accepted export resolves its format");
+                    } else {
+                        export
+                            .audio_format()
+                            .expect("an accepted export without video resolves its format");
+                    }
                     "export"
                 }
                 Request::Conform(_) => "conform",

@@ -70,12 +70,9 @@ pub(super) fn child_output(command: &mut Command, what: &str) -> std::process::O
         stdout: stdout.join().unwrap_or_default(),
         stderr: stderr.join().unwrap_or_default(),
     };
-    // A child run by an `--exact` path that matches nothing runs nothing and still succeeds.
-    assert!(
-        !output.status.success() || String::from_utf8_lossy(&output.stdout).contains("1 passed"),
-        "{what} did not run:\n{}",
-        String::from_utf8_lossy(&output.stdout)
-    );
+    if output.status.success() {
+        alpha2_test_support::assert_child_ran(&output, what);
+    }
     output
 }
 
@@ -98,6 +95,12 @@ fn run_child(test: &str) {
     );
     eprint!("{}", String::from_utf8_lossy(&output.stderr));
     assert!(output.status.success(), "{test} failed: {}", output.status);
+}
+
+#[test]
+#[should_panic(expected = "no_such_child did not run")]
+fn a_parent_fails_when_its_child_test_does_not_exist() {
+    run_child("no_such_child");
 }
 
 /// NV12 frames of the shared device's own pool, 64x64.

@@ -796,3 +796,60 @@ fn pieces_tile_the_timeline_and_say_how_the_source_time_moves() {
         }
     }
 }
+
+#[test]
+fn bend_spans_hold_exactly_the_frames_a_bend_moves_through() {
+    let keys = vec![
+        key(0, 0, Interpolation::Linear),
+        key(
+            9_000,
+            9_000,
+            Interpolation::CubicBezier(CubicBezier::new(0.4, 2.0, 0.6, -1.0)),
+        ),
+        key(20_000, 12_000, Interpolation::Hold),
+        key(
+            26_000,
+            12_000,
+            Interpolation::ValueBezier(ValueBezier::unweighted(100.0, -50.0)),
+        ),
+        key(40_000, 30_000, Interpolation::Linear),
+    ];
+    let frame_rate = rate(30, 1);
+    for (before, after) in [
+        (Extrapolation::Hold, Extrapolation::Hold),
+        (Extrapolation::Repeat, Extrapolation::PingPong),
+        (Extrapolation::RepeatOffset, Extrapolation::Linear),
+    ] {
+        let map = ending(keys.clone(), before, after);
+        let curve = TimeCurve::of(&map).expect("a curve");
+        let (from, to) = (-50_000, 150_000);
+        let frames = |keep: &dyn Fn(i64) -> bool| {
+            let mut frame = frame_rate
+                .frame_at_or_before(MediaTime(from))
+                .expect("a frame");
+            let mut kept = Vec::new();
+            while let Some(time) = frame_rate.frame_start(frame) {
+                if time.ticks() >= to {
+                    break;
+                }
+                if time.ticks() >= from && keep(time.ticks()) {
+                    kept.push(time.ticks());
+                }
+                frame += 1;
+            }
+            kept
+        };
+        let walked = frames(&|tick| curve.motion_at(tick) == crate::time_curve::Motion::Bend);
+        let spans = curve.bend_spans(from, to, 1_000).expect("spans");
+        let spanned = frames(&|tick| {
+            spans
+                .iter()
+                .any(|(start, end)| (*start..*end).contains(&tick))
+        });
+        assert!(!walked.is_empty(), "{before:?} {after:?}");
+        assert_eq!(spanned, walked, "{before:?} {after:?}");
+    }
+    let map = ending(keys, Extrapolation::Repeat, Extrapolation::Repeat);
+    let curve = TimeCurve::of(&map).expect("a curve");
+    assert_eq!(curve.bend_spans(0, 40_000 * 1_000, 1_000), None);
+}

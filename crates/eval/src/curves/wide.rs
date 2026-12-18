@@ -218,12 +218,16 @@ pub(crate) fn split_at<K: WideKey>(
     keys: &mut Vec<K>,
     index: usize,
     time: MediaTime,
+    accepted: impl Fn(&K) -> bool,
 ) -> Result<(), CurveError> {
     let (left, right) = (&keys[index], &keys[index + 1]);
     let mut parts = part_keys(left, right, left.time().ticks(), time.ticks());
     parts.extend(part_keys(left, right, time.ticks(), right.time().ticks()));
     if keys.len() - 1 + parts.len() > MAX_KEYFRAMES {
         return Err(CurveError::TooManyKeys);
+    }
+    if !parts.iter().skip(1).all(accepted) {
+        return Err(CurveError::OutsideRange);
     }
     keys.splice(index..=index, parts);
     Ok(())

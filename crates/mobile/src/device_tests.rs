@@ -643,6 +643,7 @@ fn the_surface_table_source_digests_hash_as_pinned() {
     // only that its frames arrive is checked; the reader conformance suite checks their times.
     for (name, exact) in [
         ("digest-source-h264-bt709-copy", true),
+        ("digest-source-declared-full-range", true),
         ("digest-source-hevc-hvc1", true),
         ("digest-source-rotation", false),
         ("digest-source-sar-16-15", false),
@@ -3241,7 +3242,10 @@ fn times_past_the_end_answer_the_last_frame() {
 #[test]
 fn sixteen_pictures_of_the_phone_footage() {
     let Some(path) = std::env::var_os("ALPHA2_PHONE_FOOTAGE") else {
-        eprintln!("skipped: ALPHA2_PHONE_FOOTAGE is not set");
+        alpha2_test_support::skip!(
+            alpha2_test_support::Capability::SampleMedia,
+            "ALPHA2_PHONE_FOOTAGE is not set"
+        );
         return;
     };
     let half = alpha2_time::TICKS_PER_SECOND / 2;
@@ -5276,7 +5280,10 @@ fn a_clip_a_decoder_here_reads_is_online_with_its_probed_fingerprint() {
 #[test]
 fn the_phone_footage_is_online_with_a_size_a_rate_and_a_duration() {
     let Some(path) = std::env::var_os("ALPHA2_PHONE_FOOTAGE") else {
-        eprintln!("skipped: ALPHA2_PHONE_FOOTAGE is not set");
+        alpha2_test_support::skip!(
+            alpha2_test_support::Capability::SampleMedia,
+            "ALPHA2_PHONE_FOOTAGE is not set"
+        );
         return;
     };
     let result = conform_one("video", std::path::Path::new(&path));

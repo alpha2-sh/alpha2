@@ -25,7 +25,7 @@ mod matte_encode;
 mod mux;
 mod partial;
 pub use alpha2_host_media::partial::{
-    ExistingOutput, OutputTarget, PARTIAL_OUTPUT_IN_USE, PublishReport,
+    ExistingOutput, OutputTarget, PARTIAL_OUTPUT_IN_USE, PartialOutput, PublishReport, SeekNeed,
     remove_stale_partial_output, write_png, write_whole,
 };
 pub use alpha2_os::PublishMethod;

@@ -82,6 +82,27 @@ fn an_outline_past_the_segment_budget_stops_recording() {
     assert_eq!(sink.outline.segments.len(), MAX_GLYPH_SEGMENTS);
 }
 
+#[cfg(target_os = "linux")]
+pub(crate) fn run_alone(test: &str) {
+    let child = std::process::Command::new(std::env::current_exe().expect("test binary"))
+        .args([
+            "--exact",
+            test,
+            "--ignored",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .output()
+        .expect("child");
+    let stdout = String::from_utf8_lossy(&child.stdout);
+    assert!(
+        child.status.success() && stdout.contains("1 passed"),
+        "{}\n{stdout}\n{}",
+        child.status,
+        String::from_utf8_lossy(&child.stderr)
+    );
+}
+
 #[test]
 fn every_fixture_font_passes_the_registration_checks() {
     for name in [
@@ -2160,6 +2181,42 @@ fn an_outline_surrounds_a_color_glyph() {
     assert_eq!(pixel_at(&plain, 7, 40), [0, 0, 0, 0]);
     assert_eq!(pixel_at(&outlined, 7, 40), [0, 0, 0, 255]);
     assert_eq!(pixel_at(&outlined, 12, 2), [255, 0, 0, 255]);
+}
+
+#[test]
+fn a_small_color_glyph_in_an_8k_box_draws_still_and_animated() {
+    let mut rasterizer = color_stack();
+    let text = format!("\u{e004}{}.", "\n".repeat(88));
+    let big = TextRasterRequest {
+        max_width: 7680.0,
+        align: TextAlign::Center,
+        ..request(&text, 40.0)
+    };
+    let still = rasterizer.rasterize(&big).expect("draws");
+    let texture = &still.descriptor.texture;
+    assert!(
+        texture.width >= 7680 && texture.height >= 4224,
+        "{}x{}",
+        texture.width,
+        texture.height
+    );
+    let clusters = rasterizer.layout(&big).expect("lays out").clusters.len();
+    let states = vec![
+        ClusterState {
+            offset: [3.0, 0.0],
+            ..ClusterState::IDENTITY
+        };
+        clusters
+    ];
+    rasterizer
+        .rasterize_animated(
+            &TextRasterRequest {
+                content_version: 2,
+                ..big
+            },
+            &states,
+        )
+        .expect("draws animated");
 }
 
 #[test]

@@ -410,6 +410,93 @@ fn a_request_with_attachments_is_refused_by_its_id() {
 }
 
 #[test]
+fn an_extract_ack_with_attachments_is_not_answered_under_the_extraction_id() {
+    use alpha2_host_protocol::host_frames::frame_bytes;
+    let input = frame_bytes(
+        br#"{"protocolVersion":2,"requestId":"7","operation":"extract.ack","seq":3,"emits":[],"attachments":[{"type":"a/b","bytes":1}]}"#,
+        &[b"x"],
+    )
+    .expect("frame");
+    let captured = crate::serve_io::Captured::default();
+    let out = captured.responder();
+    let mut serving = Serving::new(VideoDecodePolicy::Software);
+    serving.create = no_gpu;
+    let requests = crate::serve_io::requests_of(&input, &out, &serving.lifecycle);
+    serve_requests(&mut serving, &requests, &out, &|_| None).expect("serve");
+    let answers = answers_of(&captured.bytes());
+    assert!(
+        answers.iter().all(|answer| answer["requestId"] != "7"),
+        "a second answer for the running extraction: {answers:?}"
+    );
+}
+
+#[test]
+fn an_unreadable_frame_is_refused_without_a_device() {
+    use alpha2_host_protocol::host_frames::frame_bytes;
+    let mut input = frame_bytes(b"\xFF\xFE", &[]).expect("frame");
+    input.extend(
+        frame_bytes(
+            br#"{"protocolVersion":2,"requestId":"next","operation":"compose","action":"templates"}"#,
+            &[],
+        )
+        .expect("frame"),
+    );
+    let captured = crate::serve_io::Captured::default();
+    let out = captured.responder();
+    let mut serving = Serving::new(VideoDecodePolicy::Software);
+    serving.create = no_gpu;
+    let requests = crate::serve_io::requests_of(&input, &out, &serving.lifecycle);
+    let served = serve_requests(&mut serving, &requests, &out, &|_| None);
+    let answers = answers_of(&captured.bytes())
+        .into_iter()
+        .map(|answer| {
+            (
+                answer["requestId"].clone(),
+                answer["type"].clone(),
+                answer["error"]["code"].clone(),
+            )
+        })
+        .collect::<Vec<_>>();
+    assert!(served.is_ok(), "{:?} {answers:?}", served.err());
+    assert_eq!(
+        answers,
+        [
+            (json!("unknown"), Value::Null, json!("INVALID_REQUEST")),
+            (json!("next"), Value::Null, Value::Null),
+        ]
+    );
+}
+
+#[test]
+fn an_oversized_frame_on_a_host_without_a_gpu_is_refused_with_a_startup_report() {
+    use alpha2_host_protocol::host_frames::frame_bytes;
+    let header_limit = crate::protocol::MAX_REQUEST_HEADER_BYTES as usize;
+    let mut input = frame_bytes(&vec![b'x'; header_limit + 1], &[]).expect("frame");
+    input.extend(
+        frame_bytes(
+            br#"{"protocolVersion":2,"requestId":"next","operation":"compose","action":"templates"}"#,
+            &[],
+        )
+        .expect("frame"),
+    );
+    let captured = crate::serve_io::Captured::default();
+    let out = captured.responder();
+    let mut serving = Serving::new(VideoDecodePolicy::Software);
+    serving.create = no_gpu;
+    let requests = crate::serve_io::requests_of(&input, &out, &serving.lifecycle);
+    serve_requests(&mut serving, &requests, &out, &|_| None).expect("serve");
+    let answers = answers_of(&captured.bytes());
+    assert_eq!(answers.len(), 2, "{answers:?}");
+    assert_eq!(answers[0]["requestId"], "unknown");
+    assert_eq!(answers[0]["error"]["code"], "INVALID_REQUEST");
+    let diagnostics = &answers[0]["error"]["failure"]["diagnostics"];
+    assert!(diagnostics.get("environment").is_some(), "{}", answers[0]);
+    assert!(diagnostics.get("gpu").is_none(), "{}", answers[0]);
+    assert_eq!(answers[1]["requestId"], "next");
+    assert_eq!(answers[1]["ok"], true, "{}", answers[1]);
+}
+
+#[test]
 fn serve_answers_oversized_requests_and_then_the_next() {
     let _gpu = gpu_test_lock();
     let host = create_host(VideoDecodePolicy::Software).expect("host");
@@ -454,6 +541,12 @@ fn serve_answers_oversized_requests_and_then_the_next() {
         answers[0]["error"]["message"]
             .as_str()
             .is_some_and(|message| message.contains("the request frame is")),
+        "{}",
+        answers[0]
+    );
+    let diagnostics = &answers[0]["error"]["failure"]["diagnostics"];
+    assert!(
+        diagnostics.get("gpu").is_some() && diagnostics.get("memory").is_some(),
         "{}",
         answers[0]
     );
@@ -3191,4 +3284,143 @@ fn a_url_in_frames_fonts_or_proxies_is_an_invalid_request() {
             error.message
         );
     }
+}
+
+fn device_made_after_three_seconds(_: VideoDecodePolicy) -> Result<Host, HostError> {
+    std::thread::sleep(Duration::from_secs(3));
+    Err(HostError::new("GPU_INIT_FAILED", "no GPU in this test"))
+}
+
+fn device_that_panics(_: VideoDecodePolicy) -> Result<Host, HostError> {
+    panic!("injected device panic")
+}
+
+fn device_made_after_one_second(policy: VideoDecodePolicy) -> Result<Host, HostError> {
+    std::thread::sleep(Duration::from_secs(1));
+    create_host(policy)
+}
+
+fn serve_capabilities(
+    create: fn(VideoDecodePolicy) -> Result<Host, HostError>,
+    limit: Duration,
+) -> (Result<Served, HostError>, Vec<Value>, Duration) {
+    let input = r#"{"protocolVersion":2,"requestId":"caps","operation":"capabilities"}"#;
+    let mut serving = Serving::new(VideoDecodePolicy::Software);
+    serving.create = create;
+    serving.device_init_limit = Some(limit);
+    let started = Instant::now();
+    let (served, output) = serve_input(&mut serving, format!("{input}\n").as_bytes(), &|_| None);
+    (served, answers_of(&output), started.elapsed())
+}
+
+#[test]
+fn a_device_that_is_not_made_within_the_limit_ends_the_host_with_a_fatal_frame() {
+    let limit = Duration::from_secs(1);
+    let (served, answers, took) = serve_capabilities(device_made_after_three_seconds, limit);
+    let error = served.expect_err("the device was not made");
+    assert_eq!(error.code, "GPU_INIT_FAILED", "{}", error.message);
+    assert!(took < limit + Duration::from_secs(2), "took {took:?}");
+    assert_eq!(answers.len(), 1, "{answers:?}");
+    assert_eq!(answers[0]["type"], "fatal", "{}", answers[0]);
+    assert_eq!(
+        answers[0]["error"]["code"], "GPU_INIT_FAILED",
+        "{}",
+        answers[0]
+    );
+    assert!(
+        answers[0]["error"]["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("did not finish within 1 s")),
+        "{}",
+        answers[0]
+    );
+}
+
+#[test]
+fn a_device_that_panics_while_it_is_made_ends_the_host_with_a_fatal_frame() {
+    let (served, answers, _) = serve_capabilities(device_that_panics, Duration::from_secs(60));
+    assert_eq!(served.expect_err("the device panicked").code, "INTERNAL");
+    assert_eq!(answers.len(), 1, "{answers:?}");
+    assert_eq!(answers[0]["type"], "fatal", "{}", answers[0]);
+    assert!(
+        answers[0]["error"]["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("injected device panic")),
+        "{}",
+        answers[0]
+    );
+}
+
+#[test]
+fn a_device_made_within_the_limit_serves_the_request() {
+    let _gpu = gpu_test_lock();
+    let (served, answers, _) =
+        serve_capabilities(device_made_after_one_second, Duration::from_secs(30));
+    served.expect("served");
+    assert_eq!(answers.len(), 1, "{answers:?}");
+    assert_eq!(answers[0]["requestId"], "caps");
+    assert_eq!(answers[0]["ok"], true, "{}", answers[0]);
+}
+
+#[test]
+fn export_and_conform_refuse_the_flags_of_the_other_command() {
+    let project = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/cases/host-video-export-project.json")
+        .display()
+        .to_string();
+    let args = |extra: &[&str]| {
+        let mut args = vec!["--project".to_owned(), project.clone()];
+        args.extend(extra.iter().map(|arg| (*arg).to_owned()));
+        args
+    };
+    let refused = |result: Result<(), HostError>, flag: &str| {
+        let error = result
+            .err()
+            .unwrap_or_else(|| panic!("{flag} must be refused"));
+        assert_eq!(error.code, "INVALID_INPUT", "{flag}: {}", error.message);
+        assert!(error.message.contains(flag), "{flag}: {}", error.message);
+    };
+    refused(
+        crate::cli::parse_export_args(args(&["--out", "unused.mp4", "--purpose", "thumbnail"]))
+            .and_then(crate::cli::export_request)
+            .map(drop),
+        "--purpose",
+    );
+    for flag in [
+        &["--out", "unused.mp4"][..],
+        &["--media", "proxies"],
+        &["--video-codec", "av1"],
+    ] {
+        refused(crate::cli::conform_cli(args(flag)), flag[0]);
+    }
+}
+
+#[test]
+fn conform_takes_its_media_flags_and_a_purpose() {
+    let args = [
+        "--project",
+        "p.json",
+        "--asset",
+        "v=v.mp4",
+        "--frames",
+        "s=a.png,,b.png",
+        "--resource",
+        "v",
+        "lut",
+        "l.cube",
+        "--purpose",
+        "thumbnail",
+        "--video-decode",
+        "software",
+        "--remote-content-hash",
+        "verify",
+    ];
+    let (options, purpose) = crate::cli::parse_args(
+        args.iter().map(|arg| (*arg).to_owned()).collect(),
+        crate::cli::Command::Conform,
+    )
+    .expect("conform flags");
+    assert_eq!(purpose, Some(alpha2_assets::MediaPurpose::Thumbnail));
+    assert_eq!(options.video_decode, Some(VideoDecodePolicy::Software));
+    assert_eq!(options.frames["s"].len(), 3);
 }

@@ -3,6 +3,8 @@ packages/js/*/dist/
 packages/js/*/wasm/
 target/
 fuzz/target/
+fuzz/corpus/
+fuzz/artifacts/
 node_modules/
 
 package-lock.json

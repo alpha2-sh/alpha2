@@ -1,0 +1,32 @@
+#![no_main]
+
+//! H.264 and HEVC parameter sets (`avcC`, `hvcC` or Annex B), HEVC packets and VP9 frame headers.
+
+use alpha2_host_media::parameter_sets::{
+    ParameterSetCodec, avc_decoder_config, crop_window, hevc_decoder_config, hevc_layers,
+    hevc_nal_length_size, hevc_picture_class, leading_crop, length_prefixed_units, sequence_facts,
+    vp9_format,
+};
+use libfuzzer_sys::fuzz_target;
+
+fuzz_target!(|bytes: &[u8]| {
+    for codec in [ParameterSetCodec::H264, ParameterSetCodec::Hevc] {
+        let _ = sequence_facts(codec, bytes);
+        let _ = crop_window(codec, bytes);
+        let _ = leading_crop(codec, bytes);
+    }
+    let _ = hevc_layers(bytes);
+    let _ = hevc_nal_length_size(bytes);
+    for length_size in 1..=4 {
+        let _ = hevc_picture_class(bytes, length_size);
+    }
+    let _ = vp9_format(bytes);
+    let _ = length_prefixed_units(bytes);
+    if let Some(config) = avc_decoder_config(bytes) {
+        let _ = sequence_facts(ParameterSetCodec::H264, &config);
+    }
+    if let Some(config) = hevc_decoder_config(bytes) {
+        let _ = sequence_facts(ParameterSetCodec::Hevc, &config);
+        let _ = hevc_layers(&config);
+    }
+});

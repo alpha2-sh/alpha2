@@ -609,8 +609,7 @@ impl PartialOutput {
                 Ok(true) => {}
                 Ok(false) => {
                     self.state = PartialState::Writing;
-                    self.discard()?;
-                    return Err(EncodeError::Cancelled);
+                    return Err(cancelled_after_discard(self.discard()));
                 }
                 Err(error) => return Err(self.keep_staging(staging, &error)),
             }
@@ -644,8 +643,7 @@ impl PartialOutput {
             }
             Err(_) if cancel.is_cancelled() => {
                 self.state = PartialState::Writing;
-                self.discard()?;
-                Err(EncodeError::Cancelled)
+                Err(cancelled_after_discard(self.discard()))
             }
             Err(message) => Err(self.keep(message)),
         }
@@ -858,6 +856,16 @@ impl Drop for PartialOutput {
     fn drop(&mut self) {
         let _ = self.discard();
     }
+}
+
+/// [`EncodeError::Cancelled`] whatever removing a cancelled output's files did. A failed removal
+/// is logged; the next claim of the output removes the partial as stale.
+#[must_use]
+pub fn cancelled_after_discard(cleanup: Result<(), EncodeError>) -> EncodeError {
+    if let Err(error) = cleanup {
+        alpha2_os::diagnostic!("alpha2: a cancelled output left its partial file: {error}");
+    }
+    EncodeError::Cancelled
 }
 
 /// Closes the lock handle of a partial file now named `name`.
@@ -1239,6 +1247,35 @@ mod tests {
         assert!(!path.exists(), "the cancelled copy was published");
         assert!(!partial.path.exists(), "the partial was left");
         assert!(!staging.exists(), "the staging file was left");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_cancelled_publish_whose_partial_cannot_be_removed_is_cancelled() {
+        use std::os::unix::fs::PermissionsExt;
+        let directory =
+            std::env::temp_dir().join(format!("alpha2-cancel-discard-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&directory);
+        fs::create_dir(&directory).expect("folder");
+        let path = directory.join("out.mp4");
+        let mut partial =
+            PartialOutput::claim(&OutputTarget::from(&path), SeekNeed::Required).expect("claim");
+        partial
+            .open_file()
+            .expect("open")
+            .write_all(b"rendered")
+            .expect("write");
+        fs::set_permissions(&directory, fs::Permissions::from_mode(0o555)).expect("read only");
+        let cancel = CancelToken::default();
+        cancel.cancel();
+        let finished = partial.finish(&cancel);
+        fs::set_permissions(&directory, fs::Permissions::from_mode(0o755)).expect("restore");
+        drop(partial);
+        let _ = fs::remove_dir_all(&directory);
+        assert!(
+            matches!(finished, Err(EncodeError::Cancelled)),
+            "{finished:?}"
+        );
     }
 
     /// A unique final path in the temporary directory, with neither it nor its partial present.

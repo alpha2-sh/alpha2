@@ -304,20 +304,27 @@ impl<'a> ClipTimes<'a> {
         }
     }
 
-    pub(crate) fn line_breaks(&self) -> Vec<i64> {
+    pub(crate) fn line_breaks(&self, (start, end): (i64, i64), most: usize) -> Option<Vec<i64>> {
         let mut breaks = Vec::new();
         for stretch in &self.stretches {
             let (from, to) = (stretch.from, stretch.to);
-            breaks.extend([from, to - 1]);
+            if to <= start || from >= end {
+                continue;
+            }
+            let mut found = vec![from, to - 1];
             if stretch.direction == Direction::Falling {
                 let (top, bottom) = (stretch.high, stretch.low);
-                breaks.push(first_reached(from, to, |tick| self.shown(tick) < top) - 1);
-                breaks.push(first_reached(from, to, |tick| self.shown(tick) <= bottom));
+                found.push(first_reached(from, to, |tick| self.shown(tick) < top) - 1);
+                found.push(first_reached(from, to, |tick| self.shown(tick) <= bottom));
+            }
+            breaks.extend(found.into_iter().filter(|tick| (start..end).contains(tick)));
+            if breaks.len() > most {
+                return None;
             }
         }
         breaks.sort_unstable();
         breaks.dedup();
-        breaks
+        Some(breaks)
     }
 
     /// The timeline ranges at which the clip's picture shows a source time in
@@ -417,8 +424,10 @@ pub(crate) fn picture_line_breaks(
     source: TimeRange,
     time_map: &TimeMap,
     frame_rate: FrameRate,
+    window: (i64, i64),
+    most: usize,
 ) -> Option<Vec<i64>> {
-    Some(ClipTimes::new(timeline, source, time_map, frame_rate)?.line_breaks())
+    ClipTimes::new(timeline, source, time_map, frame_rate)?.line_breaks(window, most)
 }
 
 /// The first tick in `from..to` at which `reached` holds, for a `reached` that never stops

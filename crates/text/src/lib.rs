@@ -74,8 +74,8 @@ pub(crate) use shaping::{normalize, normalize_mapped};
 #[cfg(test)]
 pub(crate) use types::box_height;
 pub(crate) use types::{
-    LETTER_SPACING_RANGE, MAX_FONT_SIZE, MAX_STROKE_EXTENT, MAX_TEXT_BYTES, checked_dimension,
-    raster_bytes_per_pixel, raster_pixels, valid_strokes, validate_request,
+    LETTER_SPACING_RANGE, MAX_FONT_SIZE, MAX_RASTER_BYTES, MAX_STROKE_EXTENT, MAX_TEXT_BYTES,
+    checked_dimension, raster_bytes_per_pixel, raster_pixels, valid_strokes, validate_request,
 };
 
 /// Default result cache budget in bytes: a few full-frame 4K titles.
@@ -697,11 +697,25 @@ impl TextRasterizer {
         let colors = placed
             .iter()
             .any(|(key, ..)| !matches!(drawings[key], Drawing::Outline(_)));
-        let pixel_count = raster_pixels(
-            width,
-            height,
-            raster_bytes_per_pixel(request, request.strokes.len(), colors),
-        )?;
+        let canvas_bytes = raster_bytes_per_pixel(request, request.strokes.len(), colors);
+        let pixel_count = raster_pixels(width, height, canvas_bytes)?;
+        let glyph_bytes = placed
+            .iter()
+            .map(|(key, _, _, pixels)| {
+                let side = |from: i64, to: i64| u64::try_from(to - from).unwrap_or(0);
+                side(pixels.left, pixels.right)
+                    .saturating_mul(side(pixels.top, pixels.bottom))
+                    .saturating_mul(drawings[key].color_bytes_per_pixel())
+            })
+            .max()
+            .unwrap_or(0);
+        if (pixel_count as u64)
+            .saturating_mul(canvas_bytes)
+            .saturating_add(glyph_bytes)
+            > MAX_RASTER_BYTES
+        {
+            return Err(TextRasterError::TooLarge);
+        }
         let mut coverage = vec![0_u8; pixel_count];
         // Allocated only once a color glyph is placed.
         let mut colors: Option<Vec<u8>> = None;

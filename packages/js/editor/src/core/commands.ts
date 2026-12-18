@@ -1983,8 +1983,9 @@ function withoutRemovedMetadata(
  * Puts an engine edit result (`alpha2/apply-edit` `AppliedEdit`, computed from `document`'s
  * project) in `document`, then runs `then` on it as one transaction. Clips the edit created get the
  * editor metadata of the clip each was cut from (`report.created[].from`); removed clips lose
- * theirs. Every part the edit left equal to `document`'s keeps `document`'s object, so a locked
- * track the edit did not touch passes the lock check; the rest is the engine's project as written.
+ * theirs, and so do the caption cues it removed (`report.cues`). Every part the edit left equal
+ * to `document`'s keeps `document`'s object, so a locked track the edit did not touch passes the
+ * lock check; the rest is the engine's project as written.
  *
  * Never throws. A refusal is `{ ok: false }` with an `EditorError`, `locked` for a change to a
  * locked track, `invalid_result` for a result that does not validate (an engine defect), or the
@@ -2007,6 +2008,17 @@ export function executeEditResult(
       });
       for (const created of applied.report.created)
         next = afterSplit(next, created.id, created.from);
+      for (const { track, removed } of applied.report.cues ?? []) {
+        const key = `${track}/cues`;
+        const previous = next.metadata.instanceIds[key];
+        if (!previous) continue;
+        const gone = new Set(removed);
+        next = ids(
+          next,
+          key,
+          previous.filter((_, index) => !gone.has(index)),
+        );
+      }
       // What the edit stopped drawing goes, with its graph layout and names.
       const undrawn = withoutUndrawn(document.project, next.project);
       if (undrawn.removed.size)

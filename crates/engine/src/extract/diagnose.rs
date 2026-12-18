@@ -97,7 +97,7 @@ impl Pack for ManifestPack {
     }
 
     fn judge(&self, judged: &Judged<'_>, out: &mut Vec<Finding>) -> bool {
-        let diagnostic = match PluginManifest::from_json(judged.written) {
+        let diagnostic = match PluginManifest::parse(judged.written) {
             Ok(_) => return true,
             Err(ManifestError::UnsupportedAbi(abi)) => {
                 let path = judged.root.key("abi");

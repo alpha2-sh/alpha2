@@ -92,6 +92,14 @@ impl Drawing {
     }
 
     /// Premultiplied RGBA8; empty for an outline.
+    pub(crate) fn color_bytes_per_pixel(&self) -> u64 {
+        match self {
+            Self::Outline(_) => 0,
+            Self::Painting(painting) => painting.bytes_per_pixel(),
+            Self::Bitmap(_) => 4,
+        }
+    }
+
     pub(crate) fn draw_color(&self, origin: [f32; 2], scale: f32, pixels: PixelBox) -> Vec<u8> {
         match self {
             Self::Outline(_) => Vec::new(),

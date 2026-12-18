@@ -766,3 +766,33 @@ fn a_published_video_is_synced_before_its_rename() {
     assert!(!report.staged_locally && report.retries == 0, "{report:?}");
     fs::remove_file(&path).expect("cleanup");
 }
+
+#[cfg(unix)]
+#[test]
+fn a_cancelled_wav_write_whose_partial_cannot_be_removed_is_cancelled() {
+    use std::os::unix::fs::PermissionsExt;
+    let directory = output_path("wav-cancel-discard");
+    let _ = fs::remove_dir_all(&directory);
+    fs::create_dir(&directory).expect("folder");
+    let mut sink =
+        NativeWavEncodeSink::create(directory.join("out.wav"), 48_000, 1).expect("the WAV opens");
+    let block = AudioBlock {
+        start_sample: 0,
+        sample_rate: 48_000,
+        speakers: alpha2_media::SpeakerLayout::default_for(1).expect("mono"),
+        channels: vec![vec![0.25; 16]],
+    };
+    sink.write_audio(&block, &CancelToken::default())
+        .expect("a block");
+    fs::set_permissions(&directory, fs::Permissions::from_mode(0o555)).expect("read only");
+    let cancel = CancelToken::default();
+    cancel.cancel();
+    let written = sink.write_audio(&block, &cancel);
+    fs::set_permissions(&directory, fs::Permissions::from_mode(0o755)).expect("restore");
+    drop(sink);
+    let _ = fs::remove_dir_all(&directory);
+    assert!(
+        matches!(written, Err(EncodeError::Cancelled)),
+        "{written:?}"
+    );
+}
