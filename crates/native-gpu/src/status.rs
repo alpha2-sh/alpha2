@@ -10,6 +10,7 @@
 use alpha2_ffmpeg_bridge::{BridgeError, NativeGpuBackend, NativeGpuFailure};
 #[cfg(any(
     feature = "hwdevice",
+    all(target_vendor = "apple", feature = "iosurface-import"),
     all(target_os = "android", feature = "ahb-import")
 ))]
 use alpha2_media::GpuFault;
@@ -148,9 +149,12 @@ const fn d3d12_fault(status: i32) -> Option<GpuFault> {
     }
 }
 
-#[cfg(feature = "hwdevice")]
+#[cfg(any(
+    feature = "hwdevice",
+    all(target_vendor = "apple", feature = "iosurface-import")
+))]
 /// Fault named by a `CVReturn` from `CoreVideo`'s Metal texture cache.
-const fn metal_fault(status: i32) -> Option<GpuFault> {
+pub(crate) const fn metal_fault(status: i32) -> Option<GpuFault> {
     match status {
         // kCVReturnAllocationFailed. This path only accepts unified memory, so it is GPU memory.
         -6662 => Some(GpuFault::DeviceMemory),

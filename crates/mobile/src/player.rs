@@ -23,7 +23,7 @@ use alpha2_host_media::video_stream::{DecodePreference, VideoBackends};
 use alpha2_host_pipeline::audio_windows::WindowedAudioSources;
 use alpha2_host_pipeline::cursor::DecodeCursorKey;
 use alpha2_host_pipeline::export::{
-    ExportRenderer, FrameBudget, SourceFrameCache, SourceStream, StreamSources,
+    ExportError, ExportRenderer, FrameBudget, SourceFrameCache, SourceStream, StreamSources,
 };
 use alpha2_host_pipeline::preview_audio::{PreviewAudio, looped_sample};
 use alpha2_host_pipeline::providers::ProviderMedia;
@@ -1233,6 +1233,7 @@ struct State {
     /// ones it skipped.
     played_frame: Option<i64>,
     sought_back: bool,
+    sources_lost_device: bool,
     index: u64,
     /// The project's audio on the output, opened on the first play and kept while it plays: its
     /// heard position is the clock while playing.
@@ -1387,6 +1388,7 @@ impl State {
             run: None,
             played_frame: None,
             sought_back: false,
+            sources_lost_device: false,
             index: 0,
             audio: None,
             deferred: None,
@@ -1910,10 +1912,11 @@ impl State {
         let lost = |state: &Self| state.output.as_ref().is_some_and(Output::is_lost);
         let reopened = lost(self) && self.reopen_output(session, shared);
         let mut rendered = self.render(session, shared, cancel);
+        let sources_lost_device = std::mem::take(&mut self.sources_lost_device);
         if rendered.is_err()
             && !cancel.is_cancelled()
             && !reopened
-            && lost(self)
+            && (sources_lost_device || lost(self))
             && self.reopen_output(session, shared)
         {
             rendered = self.render(session, shared, cancel);
@@ -1984,16 +1987,23 @@ impl State {
             self.sought_back,
             session.budget.bytes(),
         ));
-        cache
-            .fill(
-                ExportRenderer::Gpu(&output.renderer),
-                size,
-                color,
-                (self.index, &needs),
-                &mut self.sources,
-                cancel,
-            )
-            .map_err(|error| error.to_string())?;
+        if let Err(error) = cache.fill(
+            ExportRenderer::Gpu(&output.renderer),
+            size,
+            color,
+            (self.index, &needs),
+            &mut self.sources,
+            cancel,
+        ) {
+            self.sources_lost_device = matches!(
+                error,
+                ExportError::Render {
+                    code: alpha2_engine::ErrorCode::GpuDeviceLost,
+                    ..
+                }
+            );
+            return Err(error.to_string());
+        }
         self.texts
             .prepare_at(&output.renderer, snapshot, time, size)
             .map_err(|error| error.to_string())?;

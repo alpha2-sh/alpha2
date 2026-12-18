@@ -15,7 +15,7 @@ An `Alpha2` instance represents a session holding renderer/decode settings, regi
 | | `CPU` / `.cpu` | Renders on the CPU without opening a GPU device. Applies to exports and stills; `Player` always uses a GPU device presenting to its surface/layer. |
 | `VideoDecodeMode` | `AUTO` / `.auto` | Uses hardware decoding and falls back to software once per source on failure. |
 | | `HARDWARE` / `.hardware`, `SOFTWARE` / `.software` | Restricts decoding to hardware or software only. |
-| `VideoFrameMode` | `AUTO` / `.auto` | Keeps hardware-decoded frames on the GPU when importable (and on iOS renders exported frames directly into H.264/HEVC encoder pixel buffers). Unimportable frames (e.g., left/top crop or GPU refusal) copy through memory and are counted in the report. |
+| `VideoFrameMode` | `AUTO` / `.auto` | Keeps hardware-decoded frames on the GPU when importable (and on iOS renders exported frames directly into H.264/HEVC encoder pixel buffers). Unimportable frames (e.g., left/top crop or GPU refusal) copy through memory and are counted in the report (`surfaceFallbacks`): on iOS frame by frame, on Android by decoding the rest of that stream into memory after the first refusal. A GPU fault during an import (lost device, timeout) fails the frame instead. |
 | | `CPU` / `.cpu` | Copies decoded frames through CPU memory and reads rendered frames back for encoding. |
 
 - `setFonts(fonts)` registers `[FontFile(bytes, faceIndex)]` in fallback order and returns each font's family names. Projects displaying text require fonts before rendering.

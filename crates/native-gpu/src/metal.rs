@@ -242,6 +242,17 @@ pub enum MetalImportError {
     NotMetal,
 }
 
+impl MetalImportError {
+    /// What the failure says about the device: exhausted GPU memory.
+    #[must_use]
+    pub const fn fault(&self) -> Option<alpha2_media::GpuFault> {
+        match self {
+            Self::Helper { status, .. } => crate::status::metal_fault(*status),
+            _ => None,
+        }
+    }
+}
+
 impl fmt::Display for MetalImportError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {

@@ -1212,6 +1212,18 @@ impl VideoBackends for AndroidVideo {
     ) -> Result<Box<dyn VideoDecodeBackend>, BackendError> {
         Ok(Box::new(MediaCodecVideo::open(track, kind, self.output)?))
     }
+
+    fn open_memory(
+        &self,
+        track: &TrackInfo,
+        kind: BackendKind,
+    ) -> Result<Box<dyn VideoDecodeBackend>, BackendError> {
+        Ok(Box::new(MediaCodecVideo::open(
+            track,
+            kind,
+            VideoOutput::ByteBuffers,
+        )?))
+    }
 }
 
 #[cfg(test)]
