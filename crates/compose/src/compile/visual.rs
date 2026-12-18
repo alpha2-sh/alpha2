@@ -17,8 +17,8 @@ use crate::lower::{
 };
 
 use super::motion::{
-    Fitted, Opacity, Placement, Ramp, animated, interpolation, keys_fit, last_key, linear,
-    map_animated, resolve_keys,
+    Fitted, Opacity, Placement, Ramp, animated, effect_param, interpolation, keys_fit, last_key,
+    linear, map_animated, resolve_keys,
 };
 use super::timeline::{VideoPlan, played_range, video_plan};
 use super::{Context, Lane, Lanes, MAX_COUNTER_FRAMES, Rect, Slot, constant, range};
@@ -181,7 +181,7 @@ impl Context<'_> {
                     params: generator
                         .params
                         .iter()
-                        .map(|(name, anim)| (name.clone(), animated(anim, whole)))
+                        .map(|(name, anim)| (name.clone(), effect_param(anim, whole)))
                         .collect(),
                     resources: BTreeMap::new(),
                 };

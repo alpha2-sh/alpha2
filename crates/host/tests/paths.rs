@@ -127,18 +127,17 @@ fn a_project_file_in_a_legacy_code_page_is_invalid_input_naming_it() {
     bytes.splice(at..=at, *b"\xc7\xd1");
     std::fs::write(directory.join("legacy.json"), bytes).expect("project");
     for command in ["conform", "export"] {
-        let output = host(
-            &directory,
-            &[
-                command,
-                "--project",
-                "legacy.json",
-                "--asset",
-                "video=clip.mov",
-                "--out",
-                "out.mp4",
-            ],
-        );
+        let mut args = vec![
+            command,
+            "--project",
+            "legacy.json",
+            "--asset",
+            "video=clip.mov",
+        ];
+        if command == "export" {
+            args.extend(["--out", "out.mp4"]);
+        }
+        let output = host(&directory, &args);
         assert!(!output.status.success(), "{command}");
         let text = stderr(&output);
         assert!(
@@ -155,18 +154,17 @@ fn a_project_file_in_a_legacy_code_page_is_invalid_input_naming_it() {
 fn a_missing_project_file_is_named() {
     let directory = scratch("project-missing");
     for command in ["conform", "export"] {
-        let output = host(
-            &directory,
-            &[
-                command,
-                "--project",
-                "nowhere.json",
-                "--asset",
-                "video=clip.mov",
-                "--out",
-                "out.mp4",
-            ],
-        );
+        let mut args = vec![
+            command,
+            "--project",
+            "nowhere.json",
+            "--asset",
+            "video=clip.mov",
+        ];
+        if command == "export" {
+            args.extend(["--out", "out.mp4"]);
+        }
+        let output = host(&directory, &args);
         assert!(!output.status.success(), "{command}");
         let text = stderr(&output);
         assert!(

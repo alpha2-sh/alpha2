@@ -6,6 +6,7 @@ import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
 import {
+  DEFAULT_MAX_AUDIO_CHANNELS,
   DEFAULT_PLUGIN_MEMORY_BYTES,
   decodeRecords,
   loadPlugin,
@@ -111,6 +112,31 @@ test("emit records read as docs/plugin-abi.md lays them out", () => {
   );
   assert.throws(() => decodeRecords(batch.subarray(0, 5)), {
     message: "record 0: the header ends early",
+  });
+});
+
+test("audio blocks take as many channels as the engine does", () => {
+  const block = (channels) =>
+    new Uint8Array(
+      record(
+        4,
+        0,
+        fields((w) => {
+          w.i64(0);
+          w.u32(2);
+          w.u32(48_000);
+          w.u32(channels);
+          for (let sample = 0; sample < 2 * channels; sample += 1) w.f32(0.5);
+        }),
+      ),
+    );
+  assert.equal(DEFAULT_MAX_AUDIO_CHANNELS, 24);
+  const [twelve] = decodeRecords(block(12));
+  assert.equal(twelve.kind, "audio_block");
+  assert.equal(twelve.channels, 12);
+  assert.throws(() => decodeRecords(block(25)), {
+    code: "INVALID_EMIT",
+    message: /more channels/,
   });
 });
 
@@ -305,12 +331,44 @@ test(
 );
 
 test(
+  "a describe outside its memory is a descriptor mismatch",
+  { skip },
+  async () => {
+    const end = BigInt(128 * 65536);
+    await assert.rejects(
+      hostedPlugin({
+        describe: `i64.const ${((16n << 32n) | end).toString()}`,
+      }),
+      (error) => error.code === "PLUGIN_DESCRIPTOR_MISMATCH",
+    );
+    await hostedPlugin();
+  },
+);
+
+test("a describe cannot grow memory past memoryBytes", { skip }, async () => {
+  const memoryBytes = 16 * 1024 * 1024;
+  const json = JSON.stringify(DESCRIPTOR);
+  const packed = (BigInt(json.length) << 32n).toString();
+  const grow = "(drop (memory.grow (i32.const 1000)))";
+  await assert.rejects(
+    hostedPlugin({ describe: `${grow} unreachable`, options: { memoryBytes } }),
+    (error) => error.code === "PLUGIN_TRAPPED",
+  );
+  await hostedPlugin({
+    describe: `${grow} i64.const ${packed}`,
+    options: { memoryBytes },
+  });
+});
+
+test(
   "a trap in describe or in the allocation is a PluginError",
   { skip },
   async () => {
     await assert.rejects(
       hostedPlugin({ describe: "unreachable" }),
-      (error) => error.code === "PLUGIN_DESCRIPTOR_MISMATCH",
+      (error) =>
+        error.code === "PLUGIN_TRAPPED" &&
+        /describe trapped/.test(error.message),
     );
     const trapping = await hostedPlugin({ alloc: "unreachable" });
     const extractor = trapping.extractor();

@@ -833,6 +833,8 @@ fn output_caps(descriptor: &Descriptor) -> Vec<OutputCap> {
         .collect()
 }
 
+const _: () = assert!(DEFAULT_MAX_AUDIO_CHANNELS == alpha2_media::MAX_AUDIO_CHANNELS);
+
 /// Bounds on one emitted record: the widest sample, text, audio block and mask frame any output
 /// takes.
 const RECORD_LIMITS: Limits = Limits {

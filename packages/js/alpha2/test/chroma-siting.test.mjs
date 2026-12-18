@@ -172,6 +172,42 @@ test("a stream's parameter sets say the shape of its samples, as FFmpeg's decode
   );
 });
 
+test("an hvcC record of configuration version 0 reads like version 1", async () => {
+  for (const name of ["hevc-topleft.mp4", "hevc-padded.mp4"]) {
+    const { codec, description } = await streamOf(name);
+    const first = Uint8Array.from(new Uint8Array(description));
+    assert.equal(first[0], 1, name);
+    const zero = Uint8Array.from(first);
+    zero[0] = 0;
+    assert.equal(
+      chromaSitingForStream(codec, zero),
+      chromaSitingForStream(codec, first),
+      name,
+    );
+    assert.deepEqual(
+      sampleAspectForStream(codec, zero),
+      sampleAspectForStream(codec, first),
+      name,
+    );
+  }
+});
+
+test("an HEVC description in Annex B is not read as an hvcC record", () => {
+  const sps = hevcSps(1, 1);
+  for (const start of [
+    [0, 0, 1],
+    [0, 0, 0, 1],
+  ]) {
+    const annexB = Uint8Array.from([...start, ...sps]);
+    assert.ok(annexB.length >= 23);
+    assert.equal(sampleAspectForStream("hvc1.1.6.L90.B0", annexB), undefined);
+    assert.deepEqual(sampleAspectForStream("hvc1.1.6.L90.B0", annexB, annexB), {
+      num: 4,
+      den: 3,
+    });
+  }
+});
+
 test("an AV1 sequence header names a position only for 4:2:0", () => {
   // seq_profile 0, reduced still picture header, 8-bit, no colour description, studio range.
   const header = (position) => {

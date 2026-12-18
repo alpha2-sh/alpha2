@@ -52,6 +52,7 @@ impl ContainerReader for Frames {
             keyframe: true,
             data: Bytes::new(),
             discard: (0, 0),
+            hidden: false,
         }))
     }
 }
@@ -1948,6 +1949,7 @@ impl ContainerReader for Gops {
             keyframe: pts % self.gop == 0,
             data: Bytes::new(),
             discard: (0, 0),
+            hidden: false,
         }))
     }
 }

@@ -198,7 +198,7 @@ test("the client reports the host's encode capabilities", async () => {
   );
 });
 
-test("the client can tell in advance whether an export will be GPU-resident", async () => {
+test("the client can tell in advance whether an export will be GPU-resident", async (context) => {
   const capabilities = await client.getCapabilities();
   const gpu = capabilities.capabilities.encode.gpuOutputPath;
   assert.ok(gpu, "the host must describe the GPU-resident output path");
@@ -211,6 +211,13 @@ test("the client can tell in advance whether an export will be GPU-resident", as
       "an unavailable GPU path must say why",
     );
     assert.ok(gpu.reason.length > 0);
+    recordSkip({
+      suite: suiteOf(import.meta.url),
+      test: context.name,
+      capability: "gpu-resident",
+      reason: gpu.reason,
+    });
+    context.skip(gpu.reason);
     return;
   }
   assert.equal(gpu.reason, null);
@@ -1528,9 +1535,14 @@ test("a clip shown as it is reaches the GPU encoder as its decoded planes", asyn
     width < gpu.minimumWidth ||
     height < gpu.minimumHeight
   ) {
-    context.skip(
-      `this host has no GPU-resident path for ${width}x${height}: ${gpu?.reason ?? "below its extent"}`,
-    );
+    const reason = `this host has no GPU-resident path for ${width}x${height}: ${gpu?.reason ?? "below its extent"}`;
+    recordSkip({
+      suite: suiteOf(import.meta.url),
+      test: context.name,
+      capability: "gpu-resident",
+      reason,
+    });
+    context.skip(reason);
     return;
   }
   const scratch = await mkdtemp(join(tmpdir(), "alpha2-node-e2e-"));

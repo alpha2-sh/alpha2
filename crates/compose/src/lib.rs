@@ -164,9 +164,7 @@ pub fn parse_facts(json: &str) -> Result<Facts, ComposeError> {
 }
 
 fn parse<T: serde::de::DeserializeOwned>(json: &str, root: &str) -> Result<T, ComposeError> {
-    let value =
-        serde_json::from_str(json).map_err(|error| ComposeError::new(root, error.to_string()))?;
-    de::from_value(value)
+    de::from_value(json_value(json, root)?)
         .map_err(|located| ComposeError::new(&de::join(root, &located.path), located.message))
 }
 
@@ -229,10 +227,8 @@ pub fn requirements_json(spec: &str) -> Result<String, ComposeError> {
 
 /// `spec` with its 1st-party template nodes expanded (`alpha2/` ids and their bare names).
 fn expand_builtins(spec: &str) -> Result<String, ComposeError> {
-    let value: serde_json::Value =
-        serde_json::from_str(spec).map_err(|error| ComposeError::new("spec", error.to_string()))?;
     Ok(template::bind(
-        &value,
+        &json_value(spec, "spec")?,
         &serde_json::Value::Null,
         &template::BindOptions::default(),
     )?
@@ -240,7 +236,8 @@ fn expand_builtins(spec: &str) -> Result<String, ComposeError> {
 }
 
 fn json_value(json: &str, root: &str) -> Result<serde_json::Value, ComposeError> {
-    serde_json::from_str(json).map_err(|error| ComposeError::new(root, error.to_string()))
+    de::json(json)
+        .map_err(|located| ComposeError::new(&de::join(root, &located.path), located.message))
 }
 
 fn bind_options(options: &str) -> Result<template::BindOptions, ComposeError> {

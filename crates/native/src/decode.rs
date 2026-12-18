@@ -119,7 +119,8 @@ pub fn probe(source: impl Into<SourceLocation>) -> Result<ProbeResult, DecodeErr
 }
 
 /// Visits each packet time (seconds) of `AVStream` index `stream` in file order until `visit`
-/// returns false. Falls back to decode time; packets with neither are skipped. Nothing is decoded.
+/// returns false. Falls back to decode time; packets with neither, and packets outside every edit,
+/// are skipped. Nothing is decoded.
 ///
 /// # Errors
 /// Returns why the file cannot be opened or read.
@@ -139,7 +140,9 @@ pub fn visit_packet_times(
         .read_packet()
         .map_err(|error| demux_error(&input, error))?
     {
-        if usize::try_from(packet.stream_index).ok() != Some(stream) {
+        if usize::try_from(packet.stream_index).ok() != Some(stream)
+            || packet.flags & i32::try_from(ffi::AV_PKT_FLAG_DISCARD).unwrap_or(0) != 0
+        {
             continue;
         }
         let time = [packet.pts, packet.dts]
@@ -2432,6 +2435,29 @@ pub const SOURCE_DECODERS: &[&str] = &[
     "pcm_alaw",
     "pcm_mulaw",
 ];
+
+/// Codecs whose alpha a source keeps, by codec id, each with the [`SOURCE_DECODERS`] entry that
+/// decodes it.
+pub const ALPHA_DECODERS: &[(&str, &str)] = &[
+    ("ffv1", "ffv1"),
+    ("gif", "gif"),
+    ("png", "png"),
+    ("prores", "prores"),
+    ("qtrle", "qtrle"),
+    ("rawvideo", "rawvideo"),
+    ("vp9", "vp9"),
+];
+
+/// The [`ALPHA_DECODERS`] codecs whose decoder the linked `FFmpeg` has.
+#[must_use]
+pub fn alpha_decode_codecs() -> Vec<&'static str> {
+    let present = source_decoders();
+    ALPHA_DECODERS
+        .iter()
+        .filter(|(_, decoder)| present.contains(decoder))
+        .map(|(codec, _)| *codec)
+        .collect()
+}
 
 static EVERY_DECODER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 

@@ -7,6 +7,7 @@ import {
 import type { ExportFailureCode } from "alpha2/export-failure";
 import {
   canonicalProject,
+  dataReferences,
   providerReadsFile,
   validateProject,
   MAX_JSON_DEPTH,
@@ -98,7 +99,9 @@ export interface EditorMetadata {
   readonly clips: Readonly<Record<string, ClipMetadata>>;
   /**
    * Stable ids for list items the project stores without one, by list (`<trackId>/cues`,
-   * `<trackId>/transitions`, `<clipId>/masks`). Maintained by {@link withInstanceIds}.
+   * `<trackId>/transitions`, `<clipId>/masks`). Maintained by {@link withInstanceIds}. Cues keep
+   * their ids under the cue commands and engine edits; a transition's id names its clips; masks
+   * keep ids by position when a `clip.update` replaces the list.
    */
   readonly instanceIds: Readonly<Record<string, readonly string[]>>;
   readonly markers: readonly Marker[];
@@ -1008,9 +1011,11 @@ export function programEnd(document: EditorDocument): number {
 }
 /**
  * The tracks the engine renders of `document`. A disabled track draws and plays nothing, but keeps
- * the clips enabled tracks name as mattes, muted. Mattes only set coverage and are never
- * composited, so nothing of the track draws. A clip only disabled clips name as their matte stays
- * a matte: not drawn, still playing.
+ * muted the clips what stays reads: clips enabled tracks name as mattes, clips a `via.clip` binding
+ * of the master, a bus, an enabled track or transition, or a kept clip reads through, and in turn
+ * what those kept clips name as their matte or read through. Mattes only set coverage and are never
+ * composited, and a clip kept only for a binding is drawn at opacity 0, so nothing of the track
+ * draws. A clip only disabled clips name as their matte stays a matte: not drawn, still playing.
  */
 function projectedTracks(
   document: EditorDocument,
@@ -1025,11 +1030,64 @@ function projectedTracks(
         .flatMap((t) => (t.clips ?? []).flatMap((c) => c.matte?.source ?? [])),
     );
   const mattes = named(true);
+  const clipTrack = new Map<string, string>();
+  const clipMatte = new Map<string, string>();
+  for (const track of tracks)
+    for (const clip of track.clips ?? []) {
+      clipTrack.set(clip.id, track.id);
+      if (clip.matte?.source) clipMatte.set(clip.id, clip.matte.source);
+    }
+  const readThrough = new Map<string, string[]>();
+  const read = new Set<string>();
+  for (const reference of dataReferences(document.project)) {
+    const via = reference.via;
+    if (via === undefined || !("clip" in via)) continue;
+    const through = via.clip;
+    const owner = reference.owner;
+    if (owner.kind === "clip") {
+      readThrough.set(owner.clip, [
+        ...(readThrough.get(owner.clip) ?? []),
+        through,
+      ]);
+      if (!disabled.has(clipTrack.get(owner.clip) ?? "")) read.add(through);
+    } else if (
+      (owner.kind !== "track" && owner.kind !== "transition") ||
+      !disabled.has(owner.track)
+    )
+      read.add(through);
+  }
+  const kept = new Set<string>();
+  const keep = (id: string) => {
+    if (kept.has(id) || !disabled.has(clipTrack.get(id) ?? "")) return;
+    kept.add(id);
+    const matte = clipMatte.get(id);
+    if (matte !== undefined) {
+      mattes.add(matte);
+      keep(matte);
+    }
+    for (const through of readThrough.get(id) ?? []) {
+      read.add(through);
+      keep(through);
+    }
+  };
+  for (const id of [...mattes, ...read]) keep(id);
   // Named only by hidden clips, which the projection drops, so the engine would draw it plainly.
   const orphaned = new Set([...named(false)].filter((id) => !mattes.has(id)));
   return tracks.flatMap((track): Track[] => {
     if (disabled.has(track.id)) {
-      const clips = (track.clips ?? []).filter((c) => mattes.has(c.id));
+      const clips = (track.clips ?? [])
+        .filter((c) => kept.has(c.id))
+        .map((c) =>
+          mattes.has(c.id) || track.kind !== "video"
+            ? c
+            : {
+                ...c,
+                visual: {
+                  ...(c.visual ?? DEFAULT_VISUAL),
+                  opacity: { mode: "constant" as const, value: 0 },
+                },
+              },
+        );
       return clips.length
         ? [
             {

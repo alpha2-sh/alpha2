@@ -94,6 +94,31 @@ fn transformed_layers_match() {
 }
 
 #[test]
+fn a_nearly_opaque_dark_layer_over_white_matches() {
+    let parity = Parity::new();
+    let black = parity.picture(size(), &[0_u8, 0, 0, 255].repeat(96 * 64));
+    for opacity in [0.997_f32, 0.999] {
+        parity.check(
+            &format!("nearly-opaque-{opacity}"),
+            size(),
+            Tolerance::Close,
+            |graph, side| {
+                graph.set_blend_space(BlendSpace::LinearLight);
+                let source = graph.add_source(black.view(side));
+                graph.add_composite_over(
+                    vec![GraphLayer {
+                        source,
+                        visual: visual([0.5, 0.5], [1.0, 1.0], 0.0, opacity),
+                        blend_mode: BlendMode::Normal,
+                    }],
+                    Color::rgba(1.0, 1.0, 1.0, 1.0),
+                )
+            },
+        );
+    }
+}
+
+#[test]
 fn every_blend_mode_matches_in_both_spaces() {
     let parity = Parity::new();
     let bottom = parity.picture(size(), &test_card(size(), true));

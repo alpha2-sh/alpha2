@@ -6,10 +6,10 @@ use std::sync::Arc;
 use std::time::UNIX_EPOCH;
 
 use alpha2_assets::{AssetCatalog, AssetEntry, MediaPurpose, OriginalState};
-use alpha2_extensions::{NoResources, Registry, Timing};
+use alpha2_extensions::{MAX_RESOURCE_BYTES, NoResources, Registry, Timing};
 use alpha2_host_media::probe::{ProbeError, probe_file, sha256};
 use alpha2_host_media::remote::SourceLocation;
-use alpha2_host_pipeline::providers::{frame_files, read_source};
+use alpha2_host_pipeline::providers::{frame_files, read_resource, read_source};
 use alpha2_media::CancelToken;
 use alpha2_model::{MediaFingerprint, Project, ProviderSource, StreamTopology, VideoStreamShape};
 use alpha2_time::MediaTime;
@@ -279,7 +279,8 @@ fn sequence_original(
         rate: frame_rate,
         frames: locators.len(),
     };
-    let streams = match std::fs::read(first) {
+    let read = read_resource(&SourceLocation::File(first.clone()), MAX_RESOURCE_BYTES);
+    let streams = match read {
         Ok(bytes) => match registry.probe(&bytes) {
             Some(Ok((_, report))) => Ok(Some(StreamTopology {
                 video: Some(VideoStreamShape::new(report.width, report.height, None)),

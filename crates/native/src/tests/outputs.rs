@@ -796,3 +796,29 @@ fn a_cancelled_wav_write_whose_partial_cannot_be_removed_is_cancelled() {
         "{written:?}"
     );
 }
+
+#[test]
+fn an_audio_encode_thread_that_panics_at_finish_fails_the_export() {
+    let path = output_path("audio-thread-panics");
+    let _ = fs::remove_file(&path);
+    crate::encode::PANIC_NEXT_AUDIO_ENCODER_AT_FINISH.set(true);
+    let mut sink = NativeAvEncodeSink::create(&path, av_config(48_000)).expect("av sink");
+    let cancel = CancelToken::default();
+    sink.write(
+        EncodeEvent::Video(rgba_frame(MediaTime::ZERO, [0, 0, 0, 255])),
+        &cancel,
+    )
+    .expect("video");
+    sink.write(EncodeEvent::Audio(tone_block(0, 4_096, 48_000)), &cancel)
+        .expect("audio");
+    let finished = sink.finish(&cancel);
+    let published = path.exists();
+    let _ = fs::remove_file(&path);
+    assert!(
+        !published
+            && finished.as_ref().is_err_and(|error| error
+                .to_string()
+                .contains("the audio encoder panicked at finish")),
+        "finish {finished:?}, published {published}"
+    );
+}

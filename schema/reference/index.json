@@ -2099,7 +2099,8 @@
               "name": "MaskShape",
               "summary": "One mask outline and how it combines with those before it.",
               "refers_to": [
-                "Anim"
+                "Anim",
+                "MaskMode"
               ]
             },
             {

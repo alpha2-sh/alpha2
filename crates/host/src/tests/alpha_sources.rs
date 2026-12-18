@@ -107,6 +107,47 @@ fn a_vp9_alpha_export_keeps_transparency_over_magenta() {
 }
 
 #[test]
+fn every_lossless_alpha_codec_keeps_transparency_over_magenta() {
+    let _gpu = gpu_test_lock();
+    let directory = scratch_directory("lossless-alpha-over-magenta");
+    for (name, codec, half_band) in [
+        ("qtrle-alpha.mov", "qtrle", true),
+        ("png-alpha.mov", "png", true),
+        ("rawvideo-alpha.mov", "rawvideo", true),
+        ("ffv1-alpha.mkv", "ffv1", true),
+        ("gif-alpha.gif", "gif", false),
+    ] {
+        assert!(
+            alpha2_native::alpha_decode_codecs().contains(&codec),
+            "{name}: {codec} is not listed"
+        );
+        let (_, diagnostics, mut frames) =
+            export_frames_over_magenta(name, VideoDecodePolicy::Auto, &directory)
+                .unwrap_or_else(|error| panic!("{name}: {error}"));
+        assert_eq!(diagnostics, json!([]), "{name}");
+        let planes = frames.swap_remove(0);
+        let (luma, blue) = (&planes[0], &planes[1]);
+        let blue_at = |from: usize, to: usize| blue[24 * 64 + usize::midpoint(from, to) / 2];
+        let clear = luma_at(luma, 0, 32);
+        let opaque = luma_at(luma, 64, 128);
+        assert!(clear.abs_diff(78) <= 6, "{name}: transparent band {clear}");
+        assert!(opaque.abs_diff(78) > 40, "{name}: opaque band {opaque}");
+        assert!(blue_at(0, 32).abs_diff(128) > 40, "{name}: magenta chroma");
+        assert!(blue_at(64, 128).abs_diff(128) > 40, "{name}: green chroma");
+        let half = luma_at(luma, 32, 64);
+        if half_band {
+            assert!(
+                half.abs_diff(clear) > 20 && blue_at(32, 64).abs_diff(128) <= 12,
+                "{name}: half-transparent band {half}, chroma {}",
+                blue_at(32, 64)
+            );
+        } else {
+            assert!(half.abs_diff(78) <= 6, "{name}: transparent band {half}");
+        }
+    }
+}
+
+#[test]
 fn an_hevc_alpha_source_reports_alpha_dropped() {
     let _gpu = gpu_test_lock();
     let directory = scratch_directory("hevc-alpha-over-magenta");
@@ -177,7 +218,7 @@ fn a_conform_warns_of_alpha_it_will_not_decode() {
 #[test]
 fn capabilities_list_the_codecs_whose_alpha_decodes() {
     let decode = crate::protocol::decode_capabilities_json("software", false, false, None);
-    assert_eq!(decode["alpha"], json!(["prores", "vp9"]));
+    assert_eq!(decode["alpha"], json!(alpha2_native::alpha_decode_codecs()));
 }
 
 /// Whether the hardware decoder of `host` decodes VP9, or `None` where only an export can say.

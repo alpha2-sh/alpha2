@@ -280,7 +280,10 @@ fn transparent_layers_leave_the_stored_backdrop_unchanged() {
     for space in [BlendSpace::LinearLight, BlendSpace::SrgbEncoded] {
         let mut renderer = Renderer::new(adapter_gpu());
         if renderer.intermediate_format() != wgpu::TextureFormat::Rgba16Float {
-            eprintln!("skipped: the adapter's intermediate is not half float");
+            alpha2_test_support::skip!(
+                alpha2_test_support::Capability::HalfFloatBlend,
+                "the adapter's intermediate is not half float"
+            );
             return;
         }
         renderer.blend_space = space;
@@ -413,7 +416,10 @@ fn an_opaque_canvas_size_layer_stores_its_picture_unchanged_at_any_canvas_size()
     let _lock = gpu_test_lock();
     let renderer = Renderer::new(adapter_gpu());
     if renderer.intermediate_format() != wgpu::TextureFormat::Rgba16Float {
-        eprintln!("skipped: the adapter's intermediate is not half float");
+        alpha2_test_support::skip!(
+            alpha2_test_support::Capability::HalfFloatBlend,
+            "the adapter's intermediate is not half float"
+        );
         return;
     }
     for size in canvas_sizes() {
@@ -457,7 +463,10 @@ fn an_offset_that_moves_nothing_stores_its_source_unchanged_at_any_canvas_size()
     let _lock = gpu_test_lock();
     let mut renderer = Renderer::new(adapter_gpu());
     if renderer.intermediate_format() != wgpu::TextureFormat::Rgba16Float {
-        eprintln!("skipped: the adapter's intermediate is not half float");
+        alpha2_test_support::skip!(
+            alpha2_test_support::Capability::HalfFloatBlend,
+            "the adapter's intermediate is not half float"
+        );
         return;
     }
     renderer.register_builtins().expect("built-ins register");
@@ -494,7 +503,10 @@ fn a_gaussian_blur_moves_a_flat_picture_at_most_one_step_and_not_again() {
     let _lock = gpu_test_lock();
     let mut renderer = Renderer::new(adapter_gpu());
     if renderer.intermediate_format() != wgpu::TextureFormat::Rgba16Float {
-        eprintln!("skipped: the adapter's intermediate is not half float");
+        alpha2_test_support::skip!(
+            alpha2_test_support::Capability::HalfFloatBlend,
+            "the adapter's intermediate is not half float"
+        );
         return;
     }
     renderer.register_builtins().expect("built-ins register");
@@ -562,7 +574,10 @@ fn effects_at_a_unit_exponent_store_every_level_unchanged() {
     let _lock = gpu_test_lock();
     let mut renderer = Renderer::new(adapter_gpu());
     if renderer.intermediate_format() != wgpu::TextureFormat::Rgba16Float {
-        eprintln!("skipped: the adapter's intermediate is not half float");
+        alpha2_test_support::skip!(
+            alpha2_test_support::Capability::HalfFloatBlend,
+            "the adapter's intermediate is not half float"
+        );
         return;
     }
     renderer.register_builtins().expect("built-ins register");

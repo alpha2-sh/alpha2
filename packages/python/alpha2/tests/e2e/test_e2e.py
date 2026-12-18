@@ -1017,7 +1017,7 @@ def test_the_client_can_tell_in_advance_whether_an_export_will_be_gpu_resident(
     assert gpu["requiresEvenDimensions"] is True
     if not gpu["available"]:
         assert isinstance(gpu["reason"], str) and gpu["reason"], "an unavailable path says why"
-        return
+        require_or_skip("gpu-resident", gpu["reason"])
     assert gpu["reason"] is None
     assert gpu["videoCodec"] == "h264"
     for key in (

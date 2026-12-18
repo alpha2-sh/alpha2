@@ -24,7 +24,7 @@ An `Alpha2` instance represents a session holding renderer/decode settings, regi
 
 `export(request, progress)` validates the project and request and immediately returns an `ExportHandle` while encoding runs on a library thread.
 
-- **Paths and publish**: all paths must lie inside the app sandbox (`assets` for source files, `effectAssets` for effect resources such as `.cube` LUTs, `frames` for image sequences, `resources` for external SVG/Lottie assets). `StillsRequest`, `FramesRequest`, `PlayerRequest`, and `ExtractRequest` also accept `effectAssets`. Outputs write beside `outputPath` and move into place atomically on completion; existing files fail unless `overwrite` is `true`. Every stem and the main output are finished before any moves into place; then the stems move, then the main output. If a later move fails, the error lists the stems already in place.
+- **Paths and publish**: all paths must lie inside the app sandbox (`assets` for source files, `effectAssets` for effect resources such as `.cube` LUTs, `frames` for image sequences, `resources` for external SVG/Lottie assets). `StillsRequest`, `FramesRequest`, `PlayerRequest`, `ExtractRequest`, and `ProcessRequest` also accept `effectAssets`; `ExtractRequest` and `ProcessRequest` also accept `frames` and `resources`, which timeline frames draw. Outputs write beside `outputPath` and move into place atomically on completion; existing files fail unless `overwrite` is `true`. Every stem and the main output are finished before any moves into place; then the stems move, then the main output. If a later move fails, the error lists the stems already in place.
 - **Handle lifecycle**: `outcome()` suspends/awaits once (a second call throws `InvalidInput`). `cancel()` stops the export, deletes partial files, and makes `outcome()` throw `Aborted`. `isFinished()` and `isHeld()` (paused via `engine.pause()`) report state.
 - **Progress and retry**: `onProgress(event)` runs on a library thread (keep it short); throwing aborts the export with no file written and throws `Failed` (`PROGRESS_CALLBACK_FAILED`). If the hardware video encoder fails, the export retries once on the software encoder (`report.softwareRetry`).
 
@@ -41,7 +41,7 @@ An `Alpha2` instance represents a session holding renderer/decode settings, regi
 | `stems` | Up to 32 `StemRequest(node, tap, outputPath, audioCodec, audioQuality)` entries (`AudioNode.Track(id)` or `AudioNode.Bus(id)`; `PRE_FADER` or `POST_FADER` default), tapped pre-master (no master effects, loudness, or limiter). Extension selects container; duplicate outputs or unknown nodes fail before opening files. |
 | `effectsJson` | JSON array of runtime WGSL effects, transitions, and generators (also accepted by `StillsRequest`, `ExtractRequest`, `PlayerRequest`). Conflicting ID+version definitions throw `InvalidInput`; shader compile failures throw `Failed` (`EFFECT_ERROR`) when drawn; unsupported on CPU renderer. |
 
-Desktop-only export fields omitted on mobile: `alpha`, `videoEncoder`, `inputPolicy`, and `proxies` (pass proxy file paths directly in `assets`).
+Desktop-only export fields omitted on mobile: `alpha`, `videoEncoder`, `inputPolicy`, `proxies` (pass proxy file paths directly in `assets`), `strategy`, `renderCache`, `memory`, `remoteContentHash`, and `media`. Fonts come from `setFonts`.
 
 ### Platform differences
 
@@ -56,7 +56,7 @@ Desktop-only export fields omitted on mobile: `alpha`, `videoEncoder`, `inputPol
 
 ## Stills, frames, conform, and capabilities
 
-- **`stills(StillsRequest)`**: renders `StillEntry(timeTicks, outputPath)` frames (snapped to the project grid) as 8-bit sRGB RGBA PNGs, with optional `alpha` and `size` (`StillSize(width, height)`). Reuses the session renderer; runs synchronously on the calling thread and blocks while paused (call off the main thread).
+- **`stills(StillsRequest)`**: renders `StillEntry(timeTicks, outputPath)` frames (snapped to the project grid) as 8-bit sRGB RGBA PNGs, with optional `alpha` and `size` (`StillSize(width, height)`). Entries follow the desktop host's rules, checked before any render: 1 to 256 stills, times from 0, and each still to its own file. Reuses the session renderer; runs synchronously on the calling thread and blocks while paused (call off the main thread).
 - **`frames(FramesRequest, listener)`**: renders timeline frames (or one video/image source with `FramesFrom.Source(sourceId)`, applying rotation and pixel aspect ratio; still images answer any time; past-end answers the last frame; other source kinds and sources drawn by a provider, such as SVG or animated images, are refused at the call) in time order on a library thread as top-first straight-alpha sRGB RGBA8 scaled so the longer edge is at most `size`. Delivers pixels to `FramesListener.onFrame` (or writes PNG to `entry.path`); per-entry errors invoke `onFailed` and continue. `FramesHandle.cancel()` stops after the current frame; `outcome()` returns `FramesSummary`.
 - **`conform(ConformRequest(projectJson, assets, purpose, frames))`**: validates project media asynchronously via `ConformHandle` (`purpose` defaults to `export_original`).
 - **`probe(ProbeRequest(paths, hash))`**: inspects container metadata and parameter sets asynchronously via `ProbeHandle` without opening a decoder.
@@ -116,7 +116,7 @@ Plugin loading and processor runs are gated on the `plugins` Cargo feature (`--p
 
 - `engine.extractPlugin(request, plugin)` runs an extractor plugin via `ExtractionHandle`.
 - `engine.processPlugin(request, plugin, progress)` runs a processor plugin on a library thread and returns a `ProcessHandle` (`cancel()`, `isFinished()`, `outcome()`). `progress` is an optional `ProcessProgress` callback (`onProgress(event: ProcessProgressEvent)` with `stage`, `pass`, `completed`, `total`, `covered`, `span`); pass `null`/`nil` to omit progress reporting.
-- `ProcessRequest` takes `projectJson`, `requestJson`, `assets`, `outputs` (non-empty map of output names to unique absolute paths inside the app sandbox), optional `madeFromJson`, optional `effectsJson`, `effectAssets`, and `overwrite` (default `false`).
+- `ProcessRequest` takes `projectJson`, `requestJson`, `assets`, `outputs` (non-empty map of output names to unique absolute paths inside the app sandbox), optional `madeFromJson`, optional `effectsJson`, `effectAssets`, `frames`, `resources`, and `overwrite` (default `false`). An output that is the same file as any input, or lies inside a supplied directory, is refused before the run.
 - Output paths matching any request input (`assets`, `effectAssets`) or `supplied` path fail with `InvalidInput`; existing destinations fail with `Failed` (`IO_ERROR`) unless `overwrite` is `true`.
 - Audio outputs write 32-bit float WAV padded from the request range start; `video_matte` outputs write full-range MP4 and report `codec` (`"h264"` on mobile; other hosts may choose another codec). Requested outputs with no emitted records fail with `EXTRACTOR_FAILED`, and all outputs publish together only after every output finishes (`madeBy.plugin` reports `version`, `manifest_sha256`, `artifact_sha256`, and `supplied`).
 

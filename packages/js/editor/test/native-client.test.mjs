@@ -37,6 +37,49 @@ test("native cancellation waits for acknowledged cleanup, including allocation r
   await editor.dispose();
 });
 
+test("a native retry after an encode failure records the encoder it sent", async () => {
+  const bodies = [];
+  const client = createNativeClient({
+    baseUrl: "http://host/api/native",
+    fetch: async (_url, init) => {
+      if (init?.method === "POST") bodies.push(JSON.parse(init.body));
+      if ((init?.method ?? "GET") !== "GET") return Response.json({});
+      if (bodies.length < 2)
+        return Response.json({
+          phase: "failed",
+          fraction: 0.5,
+          error: "encoder refused",
+          failure: {
+            code: "UNKNOWN",
+            message: "encoder refused",
+            origin: "native-host",
+            operation: "export",
+            backend: "native",
+            phase: "encode",
+            resource: "unknown",
+            frameIndex: 12,
+          },
+        });
+      return Response.json({
+        phase: "completed",
+        fraction: 1,
+        artifact: { name: "Sequence.mp4", bytes: 3, sha256: "abc" },
+      });
+    },
+  });
+  const editor = createEditor();
+  const job = client.startExport(editor.getSnapshot(), []);
+  await job.result;
+  assert.equal(bodies.length, 2);
+  assert.equal(job.attempts[0].failure.phase, "encode");
+  assert.equal(
+    bodies[1].videoEncoder ?? "default",
+    job.attempts[1].videoEncoder,
+  );
+  await client.dispose();
+  await editor.dispose();
+});
+
 test("a finished native export is a kept file, released only on request", async () => {
   let sent;
   const methods = [];

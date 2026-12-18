@@ -618,11 +618,12 @@ fn first_inference_gpu_failure_falls_back_to_cpu_under_auto_and_fails_under_gpu(
 #[cfg(feature = "gpu")]
 #[test]
 fn gpu_matches_cpu_for_detector_and_face_mesh_contours() {
-    if !alpha2_plugin_gpu_test_support::require_hardware_gpu(
-        "alpha2_plugin_faces::gpu_matches_cpu_for_detector_and_face_mesh_contours",
-    ) {
+    let Some(_) = alpha2_plugin_gpu_test_support::hardware_gpu(
+        env!("CARGO_PKG_NAME"),
+        "gpu_matches_cpu_for_detector_and_face_mesh_contours",
+    ) else {
         return;
-    }
+    };
     let gpu_hints = Some(GpuHints {
         allowed: true,
         preference: GpuPreference::Auto,

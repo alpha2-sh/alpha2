@@ -78,6 +78,12 @@ declare module "alpha2/wasm" {
     channels: number,
     packet: Uint8Array | undefined,
   ): string | undefined;
+  export const LoudnessMeter: import("alpha2/loudness").LoudnessBinding["LoudnessMeter"];
+  export function planLoudnessNormalization(
+    reportJson: string,
+    targetLufs: number,
+    ceilingDbtp: number,
+  ): string;
   export const AudioResampler: import("alpha2/mediabunny").AudioResamplerBinding["AudioResampler"];
   export const ExtractSession: import("alpha2/extract").ExtractBinding["ExtractSession"];
   export const ProcessSession: import("alpha2/process").ProcessBinding["ProcessSession"];

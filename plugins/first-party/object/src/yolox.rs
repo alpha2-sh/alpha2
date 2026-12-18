@@ -129,23 +129,8 @@ impl YoloxDetector {
                 for gx in 0..cells {
                     let row = &raw[anchor_idx * ROW_WIDTH..(anchor_idx + 1) * ROW_WIDTH];
                     anchor_idx += 1;
-                    let obj = row[4];
-                    if !obj.is_finite() || obj < confidence {
-                        continue;
-                    }
-                    let mut best_class = None;
-                    let mut best_score = confidence;
-                    for (class_id, &cls_prob) in row[5..].iter().enumerate() {
-                        if allowed_classes.is_some_and(|mask| !mask[class_id]) {
-                            continue;
-                        }
-                        let score = obj * cls_prob;
-                        if score >= best_score {
-                            best_score = score;
-                            best_class = Some(class_id);
-                        }
-                    }
-                    let Some(class_id) = best_class else {
+                    let Some((class_id, best_score)) = best_class(row, confidence, allowed_classes)
+                    else {
                         continue;
                     };
                     let cx = (row[0] + gx as f32) * stride_f * to_x;
@@ -236,6 +221,29 @@ fn bilinear_taps(at: usize, side: usize, scale: f32) -> (usize, usize, f32) {
     (first, (first + 1).min(side - 1), pos - first as f32)
 }
 
+fn best_class(
+    row: &[f32],
+    confidence: f32,
+    allowed_classes: Option<&[bool; NUM_CLASSES]>,
+) -> Option<(usize, f32)> {
+    let obj = row[4];
+    if !obj.is_finite() || obj < confidence {
+        return None;
+    }
+    let mut best_class = None;
+    let mut best_score = confidence;
+    for (class_id, &cls_prob) in row[5..].iter().enumerate() {
+        let score = obj * cls_prob;
+        if score >= best_score {
+            best_score = score;
+            best_class = Some(class_id);
+        }
+    }
+    best_class
+        .filter(|&class_id| allowed_classes.is_none_or(|mask| mask[class_id]))
+        .map(|class_id| (class_id, best_score))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -280,5 +288,37 @@ mod tests {
         assert_eq!(at(0, 415, 207), 30.0);
         assert_eq!(at(0, 415, 208), PAD_VALUE);
         assert_eq!(at(2, 0, 415), PAD_VALUE);
+    }
+
+    fn class(name: &str) -> usize {
+        crate::coco::CLASSES
+            .iter()
+            .position(|class| *class == name)
+            .expect("a COCO class")
+    }
+
+    #[test]
+    fn an_anchor_whose_best_class_is_not_allowed_is_dropped() {
+        let mut row = [0.0_f32; ROW_WIDTH];
+        row[4] = 0.9;
+        row[5 + class("truck")] = 0.8;
+        row[5 + class("car")] = 0.35;
+        let mut allowed = [false; NUM_CLASSES];
+        allowed[class("car")] = true;
+        assert_eq!(best_class(&row, 0.3, Some(&allowed)), None);
+    }
+
+    #[test]
+    fn an_anchor_whose_best_class_is_allowed_keeps_it_and_its_score() {
+        let mut row = [0.0_f32; ROW_WIDTH];
+        row[4] = 0.9;
+        row[5 + class("truck")] = 0.8;
+        row[5 + class("car")] = 0.35;
+        let mut allowed = [false; NUM_CLASSES];
+        allowed[class("truck")] = true;
+        let expected = Some((class("truck"), 0.9 * 0.8));
+        assert_eq!(best_class(&row, 0.3, Some(&allowed)), expected);
+        assert_eq!(best_class(&row, 0.3, None), expected);
+        assert_eq!(best_class(&row, 0.75, None), None);
     }
 }

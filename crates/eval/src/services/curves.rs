@@ -2,7 +2,7 @@
 
 use super::{time, to_text};
 use crate::curves::{self, AutoTangent, CurveError, SegmentKind};
-use alpha2_model::{Animated, AnimatedPoint, Interpolation, ValueBezier};
+use alpha2_model::{Animated, AnimatedPoint, Domain, Interpolation, ValueBezier};
 use alpha2_time::{MediaTime, TimeRange};
 use serde_json::{Value, json};
 
@@ -22,6 +22,29 @@ fn refused(error: CurveError) -> String {
 fn range(start: f64, end: f64) -> Result<TimeRange, String> {
     TimeRange::new(time(start)?, time(end)?)
         .map_err(|_| "invalid curve: the range ends before it starts".to_owned())
+}
+
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "a bound that does not fit in `f32` is refused"
+)]
+fn accepted(min: Option<f64>, max: Option<f64>) -> Result<Domain, String> {
+    let bound = |value: Option<f64>, unbounded: f32| match value {
+        None => Ok(unbounded),
+        Some(value) if value.is_finite() && (value as f32).is_finite() => Ok(value as f32),
+        Some(value) => Err(format!(
+            "invalid curve: a range bound is a finite 32-bit number, not {value}"
+        )),
+    };
+    if let (Some(min), Some(max)) = (min, max)
+        && min > max
+    {
+        return Err("invalid curve: the range's minimum is above its maximum".into());
+    }
+    Ok(Domain::new(
+        bound(min, f32::NEG_INFINITY)?,
+        bound(max, f32::INFINITY)?,
+    ))
 }
 
 fn finite(values: &[f64]) -> Result<(), String> {
@@ -112,21 +135,30 @@ pub fn curve_range(animation_json: &str, start: f64, end: f64) -> Result<String,
     to_text(&curves::range(&number(animation_json)?, range(start, end)?))
 }
 
-/// The animated number with a keyframe added that changes no value.
+/// The animated number with a keyframe added that changes no value. `min` and `max` bound the
+/// values the property accepts; an absent one is unbounded.
 ///
 /// # Errors
 /// Refuses a value that is not a valid animated number, a time outside its keyframes or on
-/// one, and a value already at the keyframe limit.
-pub fn insert_key(animation_json: &str, ticks: f64) -> Result<String, String> {
+/// one, a value already at the keyframe limit, a bound that is not a finite 32-bit number or a
+/// `min` above `max`, and a cut whose added keyframes hold a value outside `min..=max`.
+pub fn insert_key(
+    animation_json: &str,
+    ticks: f64,
+    min: Option<f64>,
+    max: Option<f64>,
+) -> Result<String, String> {
+    let accepted = accepted(min, max)?;
     let mut animation = number(animation_json)?;
-    curves::insert_key(&mut animation, time(ticks)?).map_err(refused)?;
+    curves::insert_key(&mut animation, time(ticks)?, accepted).map_err(refused)?;
     to_text(&animation)
 }
 
 /// The position with a keyframe added that changes neither its path nor its speed.
 ///
 /// # Errors
-/// As [`insert_key`], and where the timing curve overshoots at the time or a part of it has no
+/// As [`insert_key`], and where the timing curve overshoots at the time, runs past the cut
+/// value on either side of it or off the path between the keyframes, or a part of it has no
 /// timing curve.
 pub fn insert_point_key(
     point_json: &str,
@@ -379,8 +411,14 @@ pub fn parity_cases() -> Vec<(&'static str, String)> {
             "curveRange",
             curve_range(number, -1000.0, 12_000.0).expect("range"),
         ),
-        ("insertKey", insert_key(number, 700.0).expect("a key")),
-        ("insertValueKey", insert_key(number, 2000.0).expect("a key")),
+        (
+            "insertKey",
+            insert_key(number, 700.0, None, None).expect("a key"),
+        ),
+        (
+            "insertValueKey",
+            insert_key(number, 2000.0, None, None).expect("a key"),
+        ),
         (
             "insertPointKey",
             insert_point_key(position, 400.0, 320, 180).expect("a position key"),
@@ -465,11 +503,11 @@ fn stepped_and_made_cases() -> Vec<(&'static str, String)> {
         ),
         (
             "insertSteppedKey",
-            insert_key(stepped, 130.0).expect("held keys"),
+            insert_key(stepped, 130.0, None, None).expect("held keys"),
         ),
         (
             "insertTableKey",
-            insert_key(stepped, 200.0).expect("two tables"),
+            insert_key(stepped, 200.0, None, None).expect("two tables"),
         ),
         (
             "materializeStepped",

@@ -1571,3 +1571,160 @@ test("graph commands connect, disconnect, remove, group, and ungroup through gen
     spare: null,
   });
 });
+
+test("a preset applied to one clip of a shared composition leaves the other clip as it was", async () => {
+  const { applyGraphPreset } = await import("../dist/index.js");
+  const base = drawing([
+    {
+      id: "main",
+      nodes: [
+        { id: "clip", op: { type: "clip" } },
+        { id: "soft", op: { type: "effect", input: "clip", effect: blur } },
+      ],
+      output: "soft",
+    },
+  ]);
+  const project = structuredClone(base.project);
+  const [a] = project.timeline.tracks[0].clips;
+  a.id = "a";
+  project.timeline.tracks[0].clips.push({
+    ...structuredClone(a),
+    id: "b",
+    timeline_range: { start: 120000, end: 240000 },
+  });
+  const e = createEditor({ document: createDocument(project) });
+  const shared = structuredClone(
+    e.document.project.compositions.find((c) => c.id === "main"),
+  );
+  const preset = {
+    format: "alpha2-graph-preset",
+    version: 1,
+    name: "Look",
+    compositions: [
+      {
+        id: "root",
+        inputs: ["In"],
+        nodes: [
+          { id: "in", op: { type: "group_input", index: 0 } },
+          { id: "blur", op: { type: "effect", input: "in", effect: blur } },
+        ],
+        output: "blur",
+      },
+    ],
+    requires: { sources: [], resources: [], effects: [blur] },
+  };
+  const result = e.dispatch(
+    applyGraphPreset(e.document, preset, "b", { groupId: "look" }),
+  );
+  assert.equal(result.ok, true, result.error?.message);
+  const clips = e.query().clips;
+  const compositionOf = (id) =>
+    e.document.project.compositions.find(
+      (c) => c.id === clips.get(id).clip.composition.id,
+    );
+  assert.equal(clips.get("a").clip.composition.id, "main");
+  assert.deepEqual(compositionOf("a"), shared);
+  assert.notEqual(clips.get("b").clip.composition.id, "main");
+  assert.equal(compositionOf("b").output, "look");
+});
+
+const lookPreset = {
+  format: "alpha2-graph-preset",
+  version: 1,
+  name: "Look",
+  compositions: [
+    {
+      id: "root",
+      inputs: ["In"],
+      nodes: [
+        { id: "in", op: { type: "group_input", index: 0 } },
+        { id: "blur", op: { type: "effect", input: "in", effect: blur } },
+      ],
+      output: "blur",
+    },
+  ],
+  requires: { sources: [], resources: [], effects: [blur] },
+};
+
+const mainComposition = {
+  id: "main",
+  nodes: [
+    { id: "clip", op: { type: "clip" } },
+    { id: "soft", op: { type: "effect", input: "clip", effect: blur } },
+  ],
+  output: "soft",
+};
+
+function sharedAcrossTracks(locked) {
+  const project = structuredClone(drawing([mainComposition]).project);
+  const [a] = project.timeline.tracks[0].clips;
+  a.id = "a";
+  project.timeline.tracks.push({
+    id: "t2",
+    name: "Video 2",
+    kind: "video",
+    clips: [{ ...structuredClone(a), id: "b" }],
+  });
+  const e = createEditor({ document: createDocument(project) });
+  if (locked)
+    assert.ok(
+      e.dispatch({ type: "track.metadata", id: "t", patch: { locked: true } })
+        .ok,
+    );
+  return e;
+}
+
+test("a preset on a clip that owns its composition detaches nothing and edits it", async () => {
+  const { applyGraphPreset } = await import("../dist/index.js");
+  const e = createEditor({ document: drawing([mainComposition]) });
+  const command = applyGraphPreset(e.document, lookPreset, "c", {
+    groupId: "look",
+  });
+  assert.deepEqual(command.commands[0], {
+    type: "clip.detachComposition",
+    id: "c",
+  });
+  const result = e.dispatch(command);
+  assert.equal(result.ok, true, result.error?.message);
+  const clip = e.query().clips.get("c").clip;
+  assert.equal(clip.composition.id, "main");
+  assert.equal(
+    e.document.project.compositions.find((c) => c.id === "main").output,
+    "look",
+  );
+});
+
+test("a preset on a clip sharing a composition with a locked track changes that clip only", async () => {
+  const { applyGraphPreset } = await import("../dist/index.js");
+  const e = sharedAcrossTracks(true);
+  const shared = structuredClone(
+    e.document.project.compositions.find((c) => c.id === "main"),
+  );
+  const result = e.dispatch(
+    applyGraphPreset(e.document, lookPreset, "b", { groupId: "look" }),
+  );
+  assert.equal(result.ok, true, result.error?.message);
+  const clips = e.query().clips;
+  assert.equal(clips.get("a").clip.composition.id, "main");
+  assert.deepEqual(
+    e.document.project.compositions.find((c) => c.id === "main"),
+    shared,
+  );
+  assert.notEqual(clips.get("b").clip.composition.id, "main");
+});
+
+test("a preset on a locked track's shared clip fails as locked", async () => {
+  const { applyGraphPreset } = await import("../dist/index.js");
+  const e = sharedAcrossTracks(true);
+  const command = applyGraphPreset(e.document, lookPreset, "a", {
+    groupId: "look",
+  });
+  assert.equal(command.type, "transaction");
+  assert.deepEqual(command.commands[0], {
+    type: "clip.detachComposition",
+    id: "a",
+  });
+  const result = e.dispatch(command);
+  assert.equal(result.ok, false);
+  assert.equal(result.error.code, "locked");
+});

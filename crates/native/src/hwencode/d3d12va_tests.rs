@@ -1025,3 +1025,60 @@ fn the_test_encode_cache_is_keyed_by_adapter_luid() {
         "an adapter nothing ran on has no answer"
     );
 }
+
+#[test]
+fn a_caller_waiting_on_a_hung_test_encode_runs_no_second_one() {
+    let output = std::process::Command::new(std::env::current_exe().expect("test executable"))
+        .args([
+            "--exact",
+            "hwencode::d3d12va::tests::hung_test_encode_child",
+            "--ignored",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .output()
+        .expect("child");
+    assert!(
+        output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+        "the child test failed or did not run ({}):\n{}\n{}",
+        output.status,
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+#[ignore = "run by a_caller_waiting_on_a_hung_test_encode_runs_no_second_one"]
+fn hung_test_encode_child() {
+    let Some(shared) = any_device() else {
+        return;
+    };
+    alpha2_native_gpu::set_gpu_wait_timeout(std::time::Duration::from_millis(500));
+    *PROBE_STALL.stall.lock().expect("stall") = Some(std::time::Duration::from_secs(2));
+    let encoder = Encoder::for_codec(NativeVideoCodec::H264).expect("encoder");
+    let caller = || {
+        let shared = shared.clone();
+        std::thread::spawn(move || test_encode(&shared, encoder))
+    };
+    let first = caller();
+    {
+        let (entered, signal) = &PROBE_STALL.entered;
+        let entered = entered.lock().expect("entered");
+        drop(
+            signal
+                .wait_while(entered, |entered| !*entered)
+                .expect("entered"),
+        );
+    }
+    let second = caller();
+    let first = first.join().expect("first caller");
+    let second = second.join().expect("second caller");
+    assert_eq!(PROBE_STALL.started.load(Ordering::SeqCst), 1);
+    assert!(
+        first
+            .as_ref()
+            .is_err_and(|reason| reason.contains("did not finish within")),
+        "{first:?}"
+    );
+    assert_eq!(second, first);
+}

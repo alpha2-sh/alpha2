@@ -206,17 +206,26 @@ impl Context<'_> {
         for (index, child) in sequence.children.iter().enumerate() {
             let length = self.length(child)?.resolve();
             let joined = index > 0 && overlap > 0;
-            if joined {
-                let previous_length = outgoing.as_ref().map_or(i64::MAX, |out| out.length);
-                if length < overlap || previous_length < overlap {
-                    return Err(ComposeError::new(
-                        &child.head().path,
-                        format!(
-                            "it is shorter than the {} s transition into it",
-                            seconds(overlap)
-                        ),
-                    ));
-                }
+            if joined
+                && let Some((_, prior_length, prior_path, _)) = prior
+                && prior_length < overlap
+            {
+                return Err(ComposeError::new(
+                    prior_path,
+                    format!(
+                        "it is shorter than the {} s transition out of it",
+                        seconds(overlap)
+                    ),
+                ));
+            }
+            if joined && length < overlap {
+                return Err(ComposeError::new(
+                    &child.head().path,
+                    format!(
+                        "it is shorter than the {} s transition into it",
+                        seconds(overlap)
+                    ),
+                ));
             }
             let start = if joined { cursor - overlap } else { cursor };
             if start >= end {
@@ -340,7 +349,6 @@ impl Context<'_> {
                 (true, Some(&lane)) => lanes.visual[lane].clips.last().map(|clip| Outgoing {
                     lane,
                     clip: clip.id.clone(),
-                    length,
                     len,
                     last: clip.timeline_range.end().ticks() - clip.timeline_range.start().ticks(),
                     held: matches!(clip.time_map, TimeMap::Freeze { .. }),
@@ -500,8 +508,6 @@ fn check_lanes(lanes: &Lanes, path: &str, index: usize) -> Result<(), ComposeErr
 struct Outgoing {
     lane: usize,
     clip: ClipId,
-    /// The child's own length and its slot's.
-    length: i64,
     len: i64,
     /// The clip's timeline length, and whether it holds a frame.
     last: i64,

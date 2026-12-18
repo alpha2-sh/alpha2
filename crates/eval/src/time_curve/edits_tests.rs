@@ -94,7 +94,7 @@ fn an_inserted_key_leaves_every_instant_within_a_tick() {
             ]);
             for time in [1, 17, 3_000, 4_500, 4_501, 6_001, 9_000, 9_002, 11_999] {
                 let mut after = before.clone();
-                assert_eq!(insert_time_key(&mut after, MediaTime(time)), Ok(()));
+                assert_eq!(insert_time_key(&mut after, MediaTime(time), all), Ok(()));
                 assert_eq!(after.problem(range(first, last), all), None);
                 assert!(keys(&after).len() > keys(&before).len());
                 let added = keys(&after)
@@ -116,7 +116,7 @@ fn an_inserted_key_leaves_every_instant_within_a_tick() {
             }
             for time in [first, middle, last] {
                 let mut after = before.clone();
-                assert_eq!(insert_time_key(&mut after, MediaTime(time)), Ok(()));
+                assert_eq!(insert_time_key(&mut after, MediaTime(time), all), Ok(()));
                 assert_eq!(after, before);
             }
         }
@@ -138,7 +138,7 @@ fn a_time_outside_the_keys_takes_no_key() {
             for time in [-40_000, 999, 2_001, 40_000] {
                 let mut edited = map.clone();
                 assert_eq!(
-                    insert_time_key(&mut edited, MediaTime(time)),
+                    insert_time_key(&mut edited, MediaTime(time), range(0, 5_000)),
                     Err(CurveError::OutsideKeys)
                 );
                 assert_eq!(edited, map);
@@ -153,7 +153,7 @@ fn a_time_outside_the_keys_takes_no_key() {
         },
     ] {
         assert_eq!(
-            insert_time_key(&mut map, MediaTime(1_500)),
+            insert_time_key(&mut map, MediaTime(1_500), range(0, 5_000)),
             Err(CurveError::NotKeyed)
         );
     }
@@ -293,4 +293,30 @@ fn speeds_given_as_slopes_are_read_back() {
         assert!((samples[0].speed - middle).abs() <= 1e-6, "{samples:?}");
         assert!((samples[1].speed - arrive).abs() <= 1e-6, "{samples:?}");
     }
+}
+
+#[test]
+fn a_key_cut_where_the_map_overshoots_stays_inside_the_source() {
+    let overshoot = Interpolation::CubicBezier(CubicBezier {
+        x1: 0.25,
+        y1: 0.0,
+        x2: 0.75,
+        y2: 1.5,
+    });
+    let map = curve(vec![
+        key(0, 0, overshoot),
+        key(120_000, 239_999, Interpolation::Linear),
+    ]);
+    let (timeline, source) = (range(0, 120_000), range(0, 240_000));
+    assert_eq!(map.problem(timeline, source), None);
+    let mut refused = map.clone();
+    assert_eq!(
+        insert_time_key(&mut refused, MediaTime(99_000), source),
+        Err(CurveError::OutsideRange)
+    );
+    assert_eq!(refused, map);
+    let mut cut = map.clone();
+    assert_eq!(insert_time_key(&mut cut, MediaTime(60_000), source), Ok(()));
+    assert_eq!(keys(&cut).len(), 3);
+    assert_eq!(cut.problem(timeline, source), None);
 }

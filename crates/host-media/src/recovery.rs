@@ -145,7 +145,8 @@ pub struct VideoRecoveryGap {
     pub time_base: (i32, i32),
 }
 
-/// Cumulative diagnostics. Records are bounded; overflow fails decoding.
+/// Cumulative diagnostics. Records are bounded; only concealed damage past the bound fails
+/// decoding.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct DecodeDiagnostics {
     /// Corruption observations, not necessarily distinct encoded packets.
@@ -210,6 +211,7 @@ pub struct Recovery {
     video_damage: bool,
     time_base: (i32, i32),
     healthy_frames: usize,
+    concealed_audio_gaps: usize,
     /// The decoder is a hardware session (see [`Self::error`]).
     hardware: bool,
 }
@@ -381,11 +383,12 @@ impl Recovery {
         sample_rate: u32,
         reason: &'static str,
     ) -> Result<(), DecodeError> {
-        if self.diagnostics.audio_gaps.len() >= MAX_AUDIO_RECORDS {
+        if self.concealed_audio_gaps >= MAX_AUDIO_RECORDS {
             return Err(DecodeError::Adapter(
                 "audio gap diagnostic budget exceeded".into(),
             ));
         }
+        self.concealed_audio_gaps += 1;
         self.timestamp_audio_gap(start_sample, end_sample, sample_rate, reason);
         Ok(())
     }
@@ -889,5 +892,36 @@ mod tests {
             .step(&cancel)
             .expect("the accepted packet was a step forward");
         VIRTUAL_CLOCK.with(|clock| clock.set(None));
+    }
+
+    #[test]
+    fn clean_timestamp_gaps_leave_concealment_allowed() {
+        let mut recovery = Recovery::new((1, 48_000));
+        recovery.policy = DecodePolicy::Tolerant;
+        for gap in 0..i64::try_from(MAX_AUDIO_RECORDS).expect("small") {
+            recovery.timestamp_gap(gap * 10, gap * 10 + 5, 48_000);
+        }
+        assert!(
+            recovery
+                .audio_gap(20_000, 20_100, 48_000, "corrupt input")
+                .is_ok(),
+            "concealment after {MAX_AUDIO_RECORDS} clean timestamp gaps"
+        );
+    }
+
+    #[test]
+    fn concealed_damage_past_the_record_budget_fails() {
+        let mut recovery = Recovery::new((1, 48_000));
+        recovery.policy = DecodePolicy::Tolerant;
+        for gap in 0..i64::try_from(MAX_AUDIO_RECORDS).expect("small") {
+            recovery
+                .audio_gap(gap * 10, gap * 10 + 5, 48_000, "corrupt input")
+                .expect("within the budget");
+        }
+        assert!(
+            recovery
+                .audio_gap(20_000, 20_100, 48_000, "corrupt input")
+                .is_err()
+        );
     }
 }

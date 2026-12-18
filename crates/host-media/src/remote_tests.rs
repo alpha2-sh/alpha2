@@ -793,3 +793,46 @@ fn a_shown_url_has_no_user_info_query_or_fragment() {
     );
     assert_eq!(shown_url("/srv/take:1.mov"), "/srv/take:1.mov");
 }
+
+#[test]
+fn a_server_that_answers_shorter_ranges_is_read_or_refused_at_the_probe() {
+    const CAP: u64 = 64 * 1024;
+    let clock = Arc::new(ManualClock::default());
+    let script = Script::with_hook(MIB, |script, request, _| {
+        let capped = RangeRequest {
+            last: request.last.min(request.first + CAP - 1),
+            ..request.clone()
+        };
+        let bytes = script.range_bytes(&capped);
+        Some(Ok(
+            script.served(&capped, Box::new(std::io::Cursor::new(bytes)))
+        ))
+    });
+    let outcome = match manual_session(&script, &clock).open(URL) {
+        Err(error) => Err(error.failure),
+        Ok(object) => match read_all(&mut object.reader()) {
+            Ok(bytes) => Ok(bytes == content(MIB)),
+            Err(error) => Err(failure(&error)),
+        },
+    };
+    assert!(matches!(outcome, Ok(true)), "{outcome:?}");
+    assert!(clock.sleeps().is_empty(), "{:?}", clock.sleeps());
+}
+
+#[test]
+fn a_range_that_starts_elsewhere_fails_as_media_changed() {
+    let script = Script::with_hook(2 * MIB, |script, request, index| {
+        (index > 0).then(|| {
+            let shifted = RangeRequest {
+                first: request.first + 1,
+                ..request.clone()
+            };
+            let bytes = script.range_bytes(&shifted);
+            Ok(script.served(&shifted, Box::new(std::io::Cursor::new(bytes))))
+        })
+    });
+    let object = session(&script).open(URL).unwrap();
+    let error = read_all(&mut object.reader()).expect_err("another start is a change");
+    assert_eq!(failure(&error), RemoteFailure::Changed);
+    assert_eq!(script.requests().len(), 2, "never retried");
+}

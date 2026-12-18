@@ -128,3 +128,31 @@ export async function quarantineRefusal(
     "downloads without it."
   );
 }
+
+const quarantineChecks = new Map<string, Promise<string | undefined>>();
+
+/**
+ * {@link quarantineRefusal}, kept per binary and OpenH264 library once it passes; a refusal is
+ * asked again by the next call, so a host released from quarantine starts. `again` asks even after
+ * a pass. A probe that throws counts as a pass.
+ */
+export function quarantineCheck(
+  binary: string,
+  again = false,
+  probe: QuarantineProbe = DEFAULT_QUARANTINE_PROBE,
+  openh264Library: string | null = process.env.ALPHA2_OPENH264_LIBRARY ?? null,
+): Promise<string | undefined> {
+  const key = JSON.stringify([binary, openh264Library]);
+  if (again) quarantineChecks.delete(key);
+  const kept = quarantineChecks.get(key);
+  if (kept !== undefined) return kept;
+  const check = quarantineRefusal(binary, probe, openh264Library).catch(
+    () => undefined,
+  );
+  quarantineChecks.set(key, check);
+  void check.then((refusal) => {
+    if (refusal !== undefined && quarantineChecks.get(key) === check)
+      quarantineChecks.delete(key);
+  });
+  return check;
+}

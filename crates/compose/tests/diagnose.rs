@@ -478,3 +478,207 @@ fn every_reference_names_a_definition_of_the_reference_set() {
     }
     assert!(checked > 0);
 }
+
+#[test]
+fn a_misspelled_mask_outline_key_is_refused_by_the_schemas_the_walker_and_the_compiler() {
+    let text = json!({"duration": 2, "body": {
+        "type": "mask",
+        "shapes": [{"shape": "rect", "feathr": 0.1}],
+        "content": {"type": "color", "color": "#ff0000"},
+    }})
+    .to_string();
+    let refused = alpha2_compose::compile_json(&text, "{}", &[]).expect_err("the compiler");
+    assert!(refused.to_string().contains("feathr"), "{refused}");
+    let closed = |schema: &Value| {
+        schema["additionalProperties"] == json!(false)
+            || schema["unevaluatedProperties"] == json!(false)
+    };
+    let open = [
+        "schema/compose.v1.schema.json",
+        "schema/compose-core.v1.schema.json",
+    ]
+    .into_iter()
+    .filter(|file| {
+        let schema: Value = serde_json::from_str(&repository_file(file)).expect("schema JSON");
+        let mask = &schema["$defs"]["MaskShape"];
+        let branches = mask["oneOf"].as_array().cloned().unwrap_or_default();
+        let branches_closed = !branches.is_empty() && branches.iter().all(closed);
+        !closed(mask) && !branches_closed
+    })
+    .collect::<Vec<_>>();
+    let report = diagnose_spec(&text, &SpecOptions::default());
+    let found = report
+        .diagnostics
+        .iter()
+        .map(|diagnostic| (diagnostic.code.clone(), diagnostic.path.to_string()))
+        .collect::<Vec<_>>();
+    let flagged = found.contains(&(
+        "shape.unknown_field".to_owned(),
+        "spec.body.shapes[0].feathr".to_owned(),
+    ));
+    assert!(
+        open.is_empty() && flagged,
+        "open in {open:?}; walker findings {found:?}"
+    );
+}
+
+#[test]
+fn a_built_in_effect_use_reports_its_parameter_mistakes() {
+    for (effects, code, at) in [
+        (
+            json!([{"effect": "gaussian-blur", "radiuss": 0.1}]),
+            "shape.unknown_field",
+            "spec.body.effects[0].radiuss",
+        ),
+        (
+            json!([{"effect": "gaussian-blur", "radius": "x"}]),
+            "shape.wrong_type",
+            "spec.body.effects[0].radius",
+        ),
+    ] {
+        let text =
+            json!({"body": {"type": "adjustment", "duration": 2, "effects": effects}}).to_string();
+        let report = diagnose_spec(&text, &SpecOptions::default());
+        let found = report
+            .diagnostics
+            .iter()
+            .map(|diagnostic| (diagnostic.code.as_str(), diagnostic.path.to_string()))
+            .collect::<Vec<_>>();
+        assert!(found.contains(&(code, at.to_owned())), "{found:?}");
+    }
+}
+
+#[test]
+fn a_node_missing_a_required_field_is_reported_by_the_walker() {
+    for (node, at) in [
+        (json!({"type": "media", "duration": 2}), "spec.body"),
+        (json!({"type": "sequence", "duration": 5}), "spec.body"),
+    ] {
+        let text = json!({"body": node}).to_string();
+        let report = diagnose_spec(&text, &SpecOptions::default());
+        let found = report
+            .diagnostics
+            .iter()
+            .map(|diagnostic| (diagnostic.code.as_str(), diagnostic.path.to_string()))
+            .collect::<Vec<_>>();
+        assert!(
+            found.contains(&("shape.missing_field", at.to_owned())),
+            "{found:?}"
+        );
+    }
+}
+
+#[test]
+fn host_effects_template_nodes_and_valid_built_in_uses_have_no_shape_finding() {
+    for body in [
+        json!({"type": "adjustment", "duration": 2,
+            "effects": [{"effect": "acme.glow", "strength": 2}]}),
+        json!({"type": "adjustment", "duration": 2,
+            "effects": [{"effect": "gaussian-blur", "radius": 0.1}]}),
+        json!({"type": "generator", "duration": 2,
+            "generator": {"effect": "checkerboard", "offset": [0, 0]}}),
+        json!({"type": "acme/card", "with": {}}),
+    ] {
+        let text = json!({"body": body}).to_string();
+        let report = diagnose_spec(&text, &SpecOptions::default());
+        let shape = report
+            .diagnostics
+            .iter()
+            .filter(|diagnostic| diagnostic.code.starts_with("shape."))
+            .map(|diagnostic| (diagnostic.code.as_str(), diagnostic.path.to_string()))
+            .collect::<Vec<_>>();
+        assert!(shape.is_empty(), "{body}: {shape:?}");
+    }
+}
+
+#[test]
+fn a_repeated_field_is_refused_by_the_engine_and_reported_where_written() {
+    let golden = golden();
+    let options = json!({"facts": golden["facts"]});
+    let parsed = spec_options(&options);
+    for (text, code, at) in [
+        (
+            r#"{"body":{"duration":2,"text":"Card","text":"Card2","type":"title_card"}}"#,
+            "shape.repeated_field",
+            "spec.body.text",
+        ),
+        (
+            r#"{"body":{"duration":3,"items":[{"label":"A","path":"wide.mp4","label":"B"}],"type":"comparison_grid"}}"#,
+            "shape.repeated_field",
+            "spec.body.items[0].label",
+        ),
+        (
+            r#"{"body":{"duration":2,"text":"Card","type":"title_card"},"body":{"duration":2,"text":"Card","type":"title_card"}}"#,
+            "shape.repeated_field",
+            "spec.body",
+        ),
+        (
+            r#"{"body":{"type":"adjustment","duration":2,"effects":[{"effect":"acme.glow","strength":1,"strength":2}]}}"#,
+            "compose.refused",
+            "spec.body.effects[0].strength",
+        ),
+    ] {
+        assert!(!engine_accepts_spec(text, &options), "{text}");
+        let report = diagnose_spec(text, &parsed);
+        check_one_judge(&report, text, false, text);
+        let found = report
+            .diagnostics
+            .iter()
+            .map(|diagnostic| (diagnostic.code.as_str(), diagnostic.path.to_string()))
+            .collect::<Vec<_>>();
+        assert!(found.contains(&(code, at.to_owned())), "{found:?}");
+    }
+    let error = alpha2_compose::compile_json(
+        r#"{"body":{"duration":2,"text":"Card","text":"Card2","type":"title_card"}}"#,
+        "{}",
+        &[],
+    )
+    .expect_err("a repeated field");
+    assert_eq!(
+        error.to_string(),
+        "spec.body.text: the field \"text\" is given more than once"
+    );
+}
+
+#[test]
+fn every_mask_outline_takes_its_mode_feather_and_invert() {
+    for outline in [
+        json!({"shape": "rect", "corner_radius": 0.1}),
+        json!({"shape": "ellipse"}),
+        json!({"shape": "polygon", "points": 5}),
+        json!({"shape": "star", "points": 5}),
+        json!({"shape": "path", "d": "M 0 0 L 1 0 L 1 1 Z"}),
+    ] {
+        let mut shape = outline.clone();
+        shape["mode"] = json!("subtract");
+        shape["feather"] = json!(0.05);
+        shape["invert"] = json!(true);
+        let text = json!({"duration": 2, "body": {
+            "type": "mask",
+            "shapes": [{"shape": "rect"}, shape],
+            "content": {"type": "color", "color": "#ff0000"},
+        }})
+        .to_string();
+        alpha2_compose::compile_json(&text, "{}", &[])
+            .unwrap_or_else(|error| panic!("{outline}: {error}"));
+        let report = diagnose_spec(&text, &SpecOptions::default());
+        assert!(report.diagnostics.is_empty(), "{outline}: {report:#?}");
+    }
+}
+
+#[test]
+fn a_template_with_a_repeated_field_is_refused_by_lint_and_diagnosis() {
+    let template = r##"{"compose_version": 1,
+        "template": {"id": "acme/card", "version": 1, "kind": "video", "title": "Card", "title": "Again"},
+        "duration": 1, "body": {"type": "color", "color": "#ff0000"}}"##;
+    assert!(alpha2_compose::lint_json(template, "", "{}").is_err());
+    let report = diagnose_template(template, &TemplateOptions::default());
+    assert!(!report.valid && report.has_errors(), "{report:#?}");
+    assert!(
+        report
+            .diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.path.to_string() == "template.template.title"),
+        "{report:#?}"
+    );
+}

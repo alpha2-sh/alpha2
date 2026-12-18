@@ -8,7 +8,7 @@ import test, { after } from "node:test";
 
 import { missingCapability } from "../../../../scripts/lib/capabilities.mjs";
 import { Alpha2NodeClient } from "../dist/index.js";
-import { quarantineRefusal } from "../dist/quarantine.js";
+import { quarantineCheck, quarantineRefusal } from "../dist/quarantine.js";
 import { failureOf } from "alpha2/export-failure";
 
 const SUITE = "packages/js/node/test/quarantine.test.mjs";
@@ -207,3 +207,61 @@ test(
     assert.deepEqual(prompts, []);
   },
 );
+
+function countingProbe(refusing) {
+  const calls = { quarantined: 0 };
+  return {
+    calls,
+    async quarantined() {
+      calls.quarantined += 1;
+      return true;
+    },
+    async accepted() {
+      return !refusing.includes(calls.quarantined - 1);
+    },
+  };
+}
+
+test("a quarantine refusal is asked again by the next check", async () => {
+  const binary = join(await archiveTree([]), "bin", "alpha2-host");
+  const counting = countingProbe([0]);
+  assert.match(
+    await quarantineCheck(binary, false, counting, null),
+    /macOS quarantined 1 file/,
+  );
+  assert.equal(await quarantineCheck(binary, false, counting, null), undefined);
+  assert.equal(counting.calls.quarantined, 2);
+});
+
+test("a passing quarantine check is asked once", async () => {
+  const binary = join(await archiveTree([]), "bin", "alpha2-host");
+  const counting = countingProbe([]);
+  assert.equal(await quarantineCheck(binary, false, counting, null), undefined);
+  assert.equal(await quarantineCheck(binary, false, counting, null), undefined);
+  assert.equal(counting.calls.quarantined, 1);
+  assert.equal(await quarantineCheck(binary, true, counting, null), undefined);
+  assert.equal(counting.calls.quarantined, 2);
+});
+
+test("a refusal that settles later does not drop a newer check", async () => {
+  const binary = join(await archiveTree([]), "bin", "alpha2-host");
+  let release;
+  const held = new Promise((resolve) => (release = resolve));
+  const slow = {
+    async quarantined() {
+      return true;
+    },
+    async accepted() {
+      await held;
+      return false;
+    },
+  };
+  const refused = quarantineCheck(binary, false, slow, null);
+  const counting = countingProbe([]);
+  const passed = quarantineCheck(binary, true, counting, null);
+  release();
+  assert.match(await refused, /macOS quarantined/);
+  assert.equal(await passed, undefined);
+  assert.equal(await quarantineCheck(binary, false, counting, null), undefined);
+  assert.equal(counting.calls.quarantined, 1);
+});

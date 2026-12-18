@@ -68,7 +68,7 @@ export interface RetryPolicyOptions {
   readonly pageGpuLosses?: number;
   /**
    * Whether a software video encoder is available (`canEncodeInSoftware` in `alpha2/mediabunny`).
-   * Default true.
+   * Default true. A backend with no encoder choice to make passes false.
    */
   readonly softwareVideoEncoder?: boolean;
 }
@@ -239,8 +239,7 @@ export function decideRetry(
         `${failure.code} while encoding: retrying with the software video encoder`,
         { videoEncoder: "software" },
       );
-    note =
-      " (this browser has no software video encoder for the export to switch to)";
+    note = " (no software video encoder to switch to)";
   }
   if (failure.code === "RESOURCE_BUSY")
     return retry(`${failure.code}: retrying when the device may be free`, {

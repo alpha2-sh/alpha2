@@ -162,7 +162,7 @@ Data on a source's clock read through a clip (`via`), captions made from a sourc
 | `sampleTimeCurve` (`sample_time_curve`) | the source time and the speed of a clip at each time, for any time map: a forward clip's speed is the ratio of its two lengths, a freeze's 0, a curve's its slope |
 | `timeCurveSegments` (`time_curve_segments`) | each segment's ends and control points in (timeline tick, source tick), for drawing the curve and its handles |
 | `clipStretches` (`clip_stretches`) | the spans of a clip over which its picture's source time rises, falls or stands still, each with the least and greatest source tick it shows |
-| `insertTimeKey` (`insert_time_key`) | a keyframe added at a time, after which the curve names source times within one tick of those it named |
+| `insertTimeKey` (`insert_time_key`) | a keyframe added at a time, after which the curve names source times within one tick of those it named; refused where an added keyframe names a source time outside the clip's source range |
 | `timeAutoTangents` (`time_auto_tangents`) | `value_bezier` handles from the neighboring keyframes, by the modes of `autoTangents`; `monotone` keeps a rising run rising, so a ramp never plays backward |
 | `clipSourceTimes` (`picture_source_time`) | the source tick a clip's picture shows at each timeline time |
 | `clipTimelineRanges` (`ClipTimes::timeline_ranges`) | for a range of source time, every timeline range at which the clip shows a time inside it |
@@ -203,7 +203,7 @@ A compose spec's easing is any of the names above, a CSS function (`cubic-bezier
 | `curveSegments` | each segment's ends and, for a Bezier kind, its two control points in (time, value), the same for a timing curve and for the value curve that draws the same line |
 | `sampleCurve` | value and velocity (per second) at each time, with extrapolation |
 | `curveRange` | the least and greatest value over a range, including what a curve shows between keyframes |
-| `insertKey`, `insertPointKey` | a keyframe added without changing the curve, or a position's path and its speed along it |
+| `insertKey`, `insertPointKey` | a keyframe added without changing the curve, or a position's path and its speed along it; `insertKey` is refused where an added keyframe holds a value outside the range given (the property's) |
 | `toValueCurves`, `toTimingCurves` | timing curves and straight lines as value curves, and back (not between equal keyframes) |
 | `autoTangents` | handles computed from the neighboring keyframes: `smooth` (Catmull-Rom), `monotone` (never leaves the range of two neighbors), `flat`, `linear` |
 | `curveFromSlopes`, `curveFromHandlePoints`, `curveFromSpeedInfluence`, `containCurve` | a value curve from another tool's numbers (see the table below) |

@@ -169,10 +169,11 @@ A rectangle, optionally with rounded corners.
 |---|---|---|---|---|
 | `center` | [`Anim`](motion.md#anim)`<[number, number]> \| null` | optional |  | Center. Default `[0.5, 0.5]`. |
 | `corner_radius` | [`Anim`](motion.md#anim)`<number> \| null` | optional |  | Corner radius. Default 0. |
+| `feather` | [`Anim`](motion.md#anim)`<number> \| null` | optional |  | Edge softness, as a fraction of the area's shorter side. Default 0. |
+| `invert` | `boolean` | optional |  | Keeps the outside of the outline instead. |
+| `mode` | [`MaskMode`](../project/timeline.md#maskmode)` \| null` | optional |  | `add` (default; the first adds to nothing), `subtract` or `intersect`. |
 | `rotation` | [`Anim`](motion.md#anim)`<number> \| null` | optional |  | Clockwise turn in degrees. Default 0. |
 | `size` | [`Anim`](motion.md#anim)`<[number, number]> \| null` | optional |  | Width and height. Default `[1, 1]`. |
-
-Other fields are allowed.
 
 ### shape: "ellipse"
 
@@ -181,10 +182,11 @@ An ellipse.
 | Field | Type | Required | Limits | Text |
 |---|---|---|---|---|
 | `center` | [`Anim`](motion.md#anim)`<[number, number]> \| null` | optional |  | Center. Default `[0.5, 0.5]`. |
+| `feather` | [`Anim`](motion.md#anim)`<number> \| null` | optional |  | Edge softness, as a fraction of the area's shorter side. Default 0. |
+| `invert` | `boolean` | optional |  | Keeps the outside of the outline instead. |
+| `mode` | [`MaskMode`](../project/timeline.md#maskmode)` \| null` | optional |  | `add` (default; the first adds to nothing), `subtract` or `intersect`. |
 | `rotation` | [`Anim`](motion.md#anim)`<number> \| null` | optional |  | Clockwise turn in degrees. Default 0. |
 | `size` | [`Anim`](motion.md#anim)`<[number, number]> \| null` | optional |  | Width and height. Default `[1, 1]`. |
-
-Other fields are allowed.
 
 ### shape: "polygon"
 
@@ -193,12 +195,13 @@ A regular polygon.
 | Field | Type | Required | Limits | Text |
 |---|---|---|---|---|
 | `center` | [`Anim`](motion.md#anim)`<[number, number]> \| null` | optional |  | Center. Default `[0.5, 0.5]`. |
+| `feather` | [`Anim`](motion.md#anim)`<number> \| null` | optional |  | Edge softness, as a fraction of the area's shorter side. Default 0. |
+| `invert` | `boolean` | optional |  | Keeps the outside of the outline instead. |
+| `mode` | [`MaskMode`](../project/timeline.md#maskmode)` \| null` | optional |  | `add` (default; the first adds to nothing), `subtract` or `intersect`. |
 | `points` | `integer` | required | format uint32 | Corners, 3 or more. |
 | `radius` | [`Anim`](motion.md#anim)`<number> \| null` | optional |  | Distance of the corners from the center. Default 0.5. |
 | `rotation` | [`Anim`](motion.md#anim)`<number> \| null` | optional |  | Clockwise turn in degrees. Default 0. |
 | `roundness` | [`Anim`](motion.md#anim)`<number> \| null` | optional |  | How round the corners are, 0..=1. Default 0. |
-
-Other fields are allowed.
 
 ### shape: "star"
 
@@ -207,12 +210,13 @@ A star.
 | Field | Type | Required | Limits | Text |
 |---|---|---|---|---|
 | `center` | [`Anim`](motion.md#anim)`<[number, number]> \| null` | optional |  | Center. Default `[0.5, 0.5]`. |
+| `feather` | [`Anim`](motion.md#anim)`<number> \| null` | optional |  | Edge softness, as a fraction of the area's shorter side. Default 0. |
 | `inner_radius` | [`Anim`](motion.md#anim)`<number> \| null` | optional |  | Distance of the inner corners from the center. Default 0.25. |
+| `invert` | `boolean` | optional |  | Keeps the outside of the outline instead. |
+| `mode` | [`MaskMode`](../project/timeline.md#maskmode)` \| null` | optional |  | `add` (default; the first adds to nothing), `subtract` or `intersect`. |
 | `outer_radius` | [`Anim`](motion.md#anim)`<number> \| null` | optional |  | Distance of the tips from the center. Default 0.5. |
 | `points` | `integer` | required | format uint32 | Tips, 3 or more. |
 | `rotation` | [`Anim`](motion.md#anim)`<number> \| null` | optional |  | Clockwise turn in degrees. Default 0. |
-
-Other fields are allowed.
 
 ### shape: "path"
 
@@ -221,8 +225,9 @@ An outline as SVG path data (`d`), in the area's unit square.
 | Field | Type | Required | Limits | Text |
 |---|---|---|---|---|
 | `d` | `string` | required |  | The path data: `M`, `L`, `H`, `V`, `C`, `S`, `Q`, `T`, `A` and `Z`, absolute or relative. |
-
-Other fields are allowed.
+| `feather` | [`Anim`](motion.md#anim)`<number> \| null` | optional |  | Edge softness, as a fraction of the area's shorter side. Default 0. |
+| `invert` | `boolean` | optional |  | Keeps the outside of the outline instead. |
+| `mode` | [`MaskMode`](../project/timeline.md#maskmode)` \| null` | optional |  | `add` (default; the first adds to nothing), `subtract` or `intersect`. |
 
 ## MatteUse
 

@@ -41,8 +41,12 @@ pub fn is_hardware_adapter(info: &wgpu::AdapterInfo) -> bool {
     ) && !is_software_name(&info.name)
 }
 
+fn renderer_is_cpu() -> bool {
+    std::env::var("ALPHA2_RENDERER").is_ok_and(|value| value.eq_ignore_ascii_case("cpu"))
+}
+
 fn probe_once() -> Option<HardwareAdapter> {
-    if std::env::var("ALPHA2_RENDERER").is_ok_and(|value| value.eq_ignore_ascii_case("cpu")) {
+    if renderer_is_cpu() {
         return None;
     }
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
@@ -71,15 +75,28 @@ pub fn probe_hardware_gpu() -> Option<&'static HardwareAdapter> {
     PROBED.get_or_init(probe_once).as_ref()
 }
 
-/// Returns `true` when a hardware `wgpu` adapter is available; prints one skip line otherwise.
+/// The hardware `wgpu` adapter, or `None` after reporting the missing `hardware-gpu` capability
+/// through the test contract for `suite` (the crate name) and `test` (the test's name).
+///
+/// # Panics
+/// When `ALPHA2_REQUIRE` names `hardware-gpu` and there is no hardware adapter.
 #[must_use]
-pub fn require_hardware_gpu(test_name: &str) -> bool {
-    if probe_hardware_gpu().is_some() {
-        true
-    } else {
-        eprintln!("skipping {test_name}: no hardware wgpu adapter available");
-        false
+pub fn hardware_gpu(suite: &str, test: &str) -> Option<&'static HardwareAdapter> {
+    let adapter = probe_hardware_gpu();
+    if adapter.is_none() {
+        let reason = if renderer_is_cpu() {
+            "ALPHA2_RENDERER=cpu"
+        } else {
+            "no hardware wgpu adapter"
+        };
+        alpha2_test_support::skip_at(
+            suite,
+            test,
+            alpha2_test_support::Capability::HardwareGpu,
+            format_args!("{reason}"),
+        );
     }
+    adapter
 }
 
 #[cfg(test)]

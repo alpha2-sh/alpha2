@@ -40,7 +40,32 @@ function plane(frames, value) {
   return samples;
 }
 
-function scripted({ knownNodes = ["dialogue", "bed"] } = {}) {
+const loudnessReport = (integratedLufs) => ({
+  integratedLufs,
+  loudnessRangeLu: 1,
+  truePeakDbtp: -3,
+  samplePeakDbfs: -3.5,
+  momentaryMaxLufs: integratedLufs,
+  shortTermMaxLufs: integratedLufs,
+  frames: FRAMES,
+  limiterThreshold: null,
+});
+
+const tenDecibels = {
+  LoudnessMeter: class {},
+  planLoudnessNormalization: () =>
+    JSON.stringify({ gainDb: 10, expectedLufs: -14, limitedBy: "target" }),
+};
+
+const voice = {
+  project: { name: "Song", sources: [{ id: "voice", kind: "audio" }] },
+  library: { get: () => ({ hasAudio: true }) },
+};
+
+function scripted({
+  knownNodes = ["dialogue", "bed"],
+  traceSupply = false,
+} = {}) {
   const log = { order: [], opened: [], aborted: [], progress: [] };
   let last = { start: 0, frames: 0 };
   const engine = {
@@ -78,6 +103,20 @@ function scripted({ knownNodes = ["dialogue", "bed"] } = {}) {
     audioMissingSources: () => "[]",
     audioTapChannel: (index, channel) =>
       plane(last.frames, (frame) => tapped(index, last.start + frame, channel)),
+    setLoudnessMetering(enabled) {
+      log.order.push(`setLoudnessMetering ${enabled}`);
+    },
+    loudnessReport: () => JSON.stringify(loudnessReport(-24)),
+    resetAudio() {
+      log.order.push("resetAudio");
+    },
+    setNormalizationGainDb(gainDb) {
+      log.order.push(`setNormalizationGainDb ${gainDb}`);
+    },
+    setOutputLoudnessMetering(enabled) {
+      log.order.push(`setOutputLoudnessMetering ${enabled}`);
+    },
+    outputLoudnessReport: () => JSON.stringify(loudnessReport(-14)),
   };
   const output = (name) => {
     const opened = {
@@ -104,7 +143,11 @@ function scripted({ knownNodes = ["dialogue", "bed"] } = {}) {
       engine,
       project: { name: "Song", sources: [] },
       doc: { settings },
-      audioSupplier: { supply: async () => {} },
+      audioSupplier: {
+        supply: async (startSample) => {
+          if (traceSupply) log.order.push(`supply ${startSample}`);
+        },
+      },
       range: { start: 0.1, end: 2.2 },
       options,
       openOutput: async (request) => {
@@ -350,5 +393,102 @@ test(
     assert.equal(audioFileName("Song", "mp4"), "Song.m4a");
     assert.equal(audioFileName("Song", "wav"), "Song.wav");
     assert.equal(audioFileName("Song", "webm"), "Song.webm");
+  },
+);
+
+test(
+  "an audio-only export with a loudness target meters its audio once before writing it",
+  { skip },
+  async () => {
+    const { log, run } = scripted({ traceSupply: true });
+    const { result } = await quiet(() =>
+      run(
+        { container: "wav", loudness: { targetLufs: -14 } },
+        { ...voice, loudnessBinding: tenDecibels },
+      ),
+    );
+    const metered = [START, START + 4_096, START + 8_192].map(
+      (sample) => `supply ${sample}`,
+    );
+    assert.deepEqual(log.order, [
+      "beginExport",
+      "setLoudnessMetering true",
+      ...metered,
+      "setLoudnessMetering false",
+      "resetAudio",
+      "setNormalizationGainDb 10",
+      "setOutputLoudnessMetering true",
+      ...metered,
+      "setOutputLoudnessMetering false",
+      "endExport",
+    ]);
+    const summary = (integratedLufs) => ({
+      integratedLufs,
+      loudnessRangeLu: 1,
+      truePeakDbtp: -3,
+      samplePeakDbfs: -3.5,
+    });
+    assert.deepEqual(result.loudness, {
+      targetLufs: -14,
+      truePeakCeilingDbtp: -1,
+      limiterThreshold: null,
+      measured: summary(-24),
+      applied: { gainDb: 10, expectedLufs: -14, limitedBy: "target" },
+      output: summary(-14),
+    });
+  },
+);
+
+test(
+  "an audio-only export without a loudness target meters nothing",
+  { skip },
+  async () => {
+    const { log, run } = scripted();
+    const { result } = await quiet(() => run({ container: "wav" }, voice));
+    assert.equal(result.loudness, null);
+    assert.equal(
+      log.order.some((entry) => /Loudness|resetAudio|Gain/.test(entry)),
+      false,
+    );
+  },
+);
+
+test(
+  "an audio-only export refuses a loudness target it cannot meet before it opens an output",
+  { skip },
+  async () => {
+    for (const [options, extra, message] of [
+      [
+        { loudness: { targetLufs: -61 } },
+        voice,
+        /^loudness\.targetLufs must be within -60\.\.=0/,
+      ],
+      [
+        { loudness: { targetLufs: -14, gain: 2 } },
+        voice,
+        /^loudness has an unknown key "gain"/,
+      ],
+      [
+        { loudness: { targetLufs: -14 }, includeAudio: false },
+        voice,
+        /^loudness normalizes the export's audio and needs includeAudio: true$/,
+      ],
+      [
+        { loudness: { targetLufs: -14 } },
+        {},
+        /^loudness normalization needs the export's audio, and no source the project uses is audible$/,
+      ],
+    ]) {
+      const { log, run } = scripted();
+      await assert.rejects(
+        run(options, extra),
+        (error) =>
+          error.failure?.code === "INVALID_INPUT" &&
+          error.failure.phase === "prepare" &&
+          message.test(error.message),
+      );
+      assert.equal(log.request, undefined);
+      assert.deepEqual(log.order, []);
+    }
   },
 );

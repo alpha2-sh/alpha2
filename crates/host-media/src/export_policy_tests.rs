@@ -138,3 +138,15 @@ fn a_host_error_code_is_not_a_failure_class() {
         assert_eq!(FailureClass::parse(class.as_str()), Some(class));
     }
 }
+
+#[test]
+fn a_wide_or_tall_frame_gets_a_level_whose_side_limit_holds_it() {
+    let fps = |num| FrameRate::new(num, 1).expect("rate");
+    assert_eq!(
+        (
+            avc_level(1920, 128, fps(24), 4_000_000),
+            avc_level(128, 1920, fps(24), 4_000_000)
+        ),
+        (31, 31)
+    );
+}

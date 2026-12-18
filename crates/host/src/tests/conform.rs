@@ -601,6 +601,12 @@ const DURATION_EXCEPTIONS: &[(&str, &str)] = &[(
     "raw ADTS stores no duration: FFmpeg estimates it from the bitrate, the probe times the packets",
 )];
 
+const AUDIO_SHAPE_EXCEPTIONS: &[(&str, &str)] = &[(
+    "audio-he-aac-v2.aac",
+    "raw ADTS signals SBR and parametric stereo only inside the frames: FFmpeg decodes them and \
+     reports 48 kHz stereo, the probe reads no frames and reports the headers' 24 kHz mono core",
+)];
+
 #[test]
 fn the_mobile_probe_agrees_with_the_hosts() {
     use crate::assets::{HardwareVideoDecode, fingerprint};
@@ -616,6 +622,7 @@ fn the_mobile_probe_agrees_with_the_hosts() {
     let mut compared = 0;
     let mut disagreements = Vec::new();
     let mut excepted = Vec::new();
+    let mut shape_excepted = Vec::new();
     for path in names {
         let name = path
             .file_name()
@@ -636,6 +643,12 @@ fn the_mobile_probe_agrees_with_the_hosts() {
             excepted.push(name.clone());
             probed.duration_ticks = desktop.duration_ticks;
         }
+        if AUDIO_SHAPE_EXCEPTIONS.iter().any(|(file, _)| *file == name) {
+            shape_excepted.push(name.clone());
+            if let (Some(probed), Some(desktop)) = (&mut probed.streams, &desktop.streams) {
+                probed.audio.clone_from(&desktop.audio);
+            }
+        }
         let verdict = compare(&desktop, &probed);
         if verdict != FingerprintMatch::Consistent {
             disagreements.push(format!(
@@ -655,6 +668,14 @@ fn the_mobile_probe_agrees_with_the_hosts() {
             .collect::<Vec<_>>(),
         "every exception names a file both hosts read"
     );
+    assert_eq!(
+        shape_excepted,
+        AUDIO_SHAPE_EXCEPTIONS
+            .iter()
+            .map(|(file, _)| (*file).to_owned())
+            .collect::<Vec<_>>(),
+        "every audio exception names a file both hosts read"
+    );
 }
 
 #[test]
@@ -662,7 +683,10 @@ fn the_phone_footage_probes_as_the_desktop_reads_it() {
     use crate::assets::{HardwareVideoDecode, fingerprint};
     use alpha2_assets::{FingerprintMatch, compare};
     let Some(path) = std::env::var_os("ALPHA2_PHONE_FOOTAGE") else {
-        eprintln!("skipped: ALPHA2_PHONE_FOOTAGE is not set");
+        alpha2_test_support::skip!(
+            alpha2_test_support::Capability::SampleMedia,
+            "ALPHA2_PHONE_FOOTAGE is not set"
+        );
         return;
     };
     let path = std::path::PathBuf::from(path);

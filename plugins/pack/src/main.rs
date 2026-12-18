@@ -279,22 +279,28 @@ fn build(
     run(&mut command).map(drop)
 }
 
-/// The files under `<plugin>/resources/`, copied to `out`, and those `resources.json` lists.
+/// The regular files directly under `<plugin>/resources/`, copied to `out`, and those
+/// `resources.json` lists.
 fn resources(plugin: &Path, out: &Path) -> Result<Vec<Value>, String> {
     let mut resources = Vec::new();
     let local = plugin.join("resources");
     if local.is_dir() {
         let mut files = std::fs::read_dir(&local)
             .map_err(|error| error.to_string())?
-            .map(|entry| entry.map(|entry| entry.path()))
+            .map(|entry| entry.and_then(|entry| Ok((entry.path(), entry.file_type()?))))
             .collect::<Result<Vec<_>, _>>()
             .map_err(|error| error.to_string())?;
-        files.sort();
-        for path in files.iter().filter(|path| path.is_file()) {
+        files.sort_by(|(a, _), (b, _)| a.cmp(b));
+        for (path, kind) in &files {
             let name = path
                 .file_name()
                 .and_then(|name| name.to_str())
                 .ok_or("bad resource name")?;
+            if !kind.is_file() {
+                return Err(format!(
+                    "resources/{name} is not a file; resources/ holds files only"
+                ));
+            }
             let mut entry = place(out, &format!("resources/{name}"), &read(path)?)?;
             entry["name"] = json!(name);
             resources.push(entry);
@@ -825,6 +831,27 @@ mod tests {
         assert!(
             error.contains("duplicates a file under resources/"),
             "{error}"
+        );
+
+        std::fs::remove_dir_all(&scratch).expect("cleanup");
+    }
+
+    #[test]
+    fn resources_refuses_a_directory_under_resources() {
+        let scratch = std::env::temp_dir().join(format!(
+            "alpha2-pack-resources-nested-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&scratch);
+        let plugin = scratch.join("plugin");
+        std::fs::create_dir_all(plugin.join("resources/models")).expect("resources dir");
+        std::fs::write(plugin.join("resources/a.onnx"), b"model-a").expect("a");
+        std::fs::write(plugin.join("resources/models/x.onnx"), b"model-x").expect("x");
+
+        let error = resources(&plugin, &scratch.join("out")).expect_err("nested");
+        assert_eq!(
+            error,
+            "resources/models is not a file; resources/ holds files only"
         );
 
         std::fs::remove_dir_all(&scratch).expect("cleanup");

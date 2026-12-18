@@ -261,6 +261,116 @@ test(
   },
 );
 
+test(
+  "cue ids stay with their cues when an engine edit removes a cue before them",
+  { skip },
+  async () => {
+    const wasm = await engine();
+    const captioned = project();
+    captioned.timeline.tracks.push({
+      id: "subs",
+      name: "Subs",
+      kind: "caption",
+      captions: {
+        cues: [
+          { timeline_range: { start: 0, end: SECOND / 2 }, text: "one" },
+          {
+            timeline_range: {
+              start: SECOND + SECOND / 4,
+              end: SECOND + SECOND / 2,
+            },
+            text: "two",
+          },
+          {
+            timeline_range: { start: 3 * SECOND, end: 3 * SECOND + SECOND / 2 },
+            text: "three",
+          },
+        ],
+      },
+    });
+    const editor = createEditor({ document: createDocument(captioned) });
+    const ids = editor.document.metadata.instanceIds["subs/cues"];
+    assert.equal(ids.length, 3);
+    const removal = {
+      op: "remove_ranges",
+      ranges: {
+        list: [{ start: SECOND, end: 2 * SECOND }],
+        anchor: { type: "timeline" },
+      },
+      target: { clips: ["c"] },
+    };
+    const { project: base, read } = editor.editProject();
+    const result = editor.applyEdit(applyEdit(wasm, base, removal), {
+      read,
+      request: removal,
+    });
+    assert.ok(result.ok, result.error?.message);
+    const cues = editor.document.project.timeline.tracks[1].captions.cues;
+    assert.deepEqual(
+      cues.map((cue) => cue.text),
+      ["one", "three"],
+    );
+    assert.deepEqual(editor.document.metadata.instanceIds["subs/cues"], [
+      ids[0],
+      ids[2],
+    ]);
+  },
+);
+
+test(
+  "an engine edit keeps the ids of the cues it keeps when it removes several or trims one",
+  { skip },
+  async () => {
+    const wasm = await engine();
+    const at = (start, end) => ({
+      start: Math.round(start * SECOND),
+      end: Math.round(end * SECOND),
+    });
+    const captioned = project();
+    captioned.timeline.tracks.push({
+      id: "subs",
+      name: "Subs",
+      kind: "caption",
+      captions: {
+        cues: [
+          { timeline_range: at(0, 0.5), text: "one" },
+          { timeline_range: at(1.25, 1.5), text: "two" },
+          { timeline_range: at(1.6, 1.9), text: "three" },
+          { timeline_range: at(3, 3.5), text: "four" },
+        ],
+      },
+    });
+    const removed = (start, end) => {
+      const editor = createEditor({ document: createDocument(captioned) });
+      const ids = editor.document.metadata.instanceIds["subs/cues"];
+      const removal = {
+        op: "remove_ranges",
+        ranges: { list: [at(start, end)], anchor: { type: "timeline" } },
+        target: { clips: ["c"] },
+      };
+      const { project: base, read } = editor.editProject();
+      const result = editor.applyEdit(applyEdit(wasm, base, removal), {
+        read,
+        request: removal,
+      });
+      assert.ok(result.ok, result.error?.message);
+      return {
+        ids,
+        texts: editor.document.project.timeline.tracks[1].captions.cues.map(
+          (cue) => cue.text,
+        ),
+        kept: editor.document.metadata.instanceIds["subs/cues"],
+      };
+    };
+    const several = removed(1, 2);
+    assert.deepEqual(several.texts, ["one", "four"]);
+    assert.deepEqual(several.kept, [several.ids[0], several.ids[3]]);
+    const trimmed = removed(1.3, 1.4);
+    assert.deepEqual(trimmed.texts, ["one", "two", "three", "four"]);
+    assert.deepEqual(trimmed.kept, trimmed.ids);
+  },
+);
+
 {
   const SECOND = 120000;
   const clip = (id, start, end) => ({

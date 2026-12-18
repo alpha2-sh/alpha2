@@ -535,6 +535,55 @@ await bridge.dispose();
 `;
 }
 
+export function editorExportLoudnessTarget() {
+  return `${prelude}
+const RATE = 48000;
+const wasm = await import("/packages/js/alpha2/wasm/alpha2_wasm.js");
+await wasm.default();
+const { measureLoudness } = await import("/packages/js/alpha2/dist/loudness.js");
+const tone = () => {
+  const frames = RATE * 2;
+  const bytes = new DataView(new ArrayBuffer(44 + frames * 4));
+  const text = (at, value) => [...value].forEach((character, index) => bytes.setUint8(at + index, character.charCodeAt(0)));
+  text(0, "RIFF"); bytes.setUint32(4, 36 + frames * 4, true); text(8, "WAVEfmt ");
+  bytes.setUint32(16, 16, true); bytes.setUint16(20, 1, true); bytes.setUint16(22, 2, true);
+  bytes.setUint32(24, RATE, true); bytes.setUint32(28, RATE * 4, true);
+  bytes.setUint16(32, 4, true); bytes.setUint16(34, 16, true);
+  text(36, "data"); bytes.setUint32(40, frames * 4, true);
+  for (let frame = 0; frame < frames; frame += 1) {
+    const sample = Math.round(3000 * Math.sin((2 * Math.PI * 997 * frame) / RATE));
+    bytes.setInt16(44 + frame * 4, sample, true);
+    bytes.setInt16(46 + frame * 4, sample, true);
+  }
+  return new File([bytes.buffer], "tone.wav", { type: "audio/wav" });
+};
+const editor = createEditor();
+const bridge = createBrowserBridge({ editor, runtimeAssets, audio: false });
+const { assetIds: [voice] } = await bridge.importFiles([tone()]);
+if (bridge.getAsset(voice).audioDecodable !== true)
+  skip("webcodecs-audio", "this browser decodes no PCM audio");
+const span = { start: 0, end: 240000 };
+const result = editor.dispatch({ type: "transaction", commands: [
+  { type: "track.add", track: { id: "a", kind: "audio", name: "A", clips: [
+    { id: "voice-clip", source_id: voice, timeline_range: span, source_range: span }] } },
+] });
+if (result.ok === false) throw result.error;
+await bridge.conform("export_original");
+const loudnessOf = async (options) => {
+  const artifact = await bridge.startExport({ video: false, container: "wav", output: { kind: "memory" }, ...options }).result;
+  const bytes = new Uint8Array(await (artifact.kind === "blob" ? artifact.blob : /** @type {{ readonly file: File }} */ (artifact).file).arrayBuffer());
+  await /** @type {{ release?: () => Promise<void> }} */ (artifact).release?.();
+  const samples = new Float32Array(bytes.slice(44).buffer);
+  const planes = [0, 1].map((channel) => samples.filter((_, index) => index % 2 === channel));
+  return measureLoudness(wasm, planes, RATE).integratedLufs;
+};
+const source = await loudnessOf({});
+const normalized = await loudnessOf({ loudness: { targetLufs: -14 } });
+report({ ok: source < -18 && Math.abs(normalized - -14) < 0.5, source, normalized });
+await bridge.dispose();
+`;
+}
+
 export function editorImportReference() {
   return `${prelude}
 const url = "/tests/corpus/h264-bt709-copy.mp4";

@@ -37,7 +37,7 @@ import {
   PROTOCOL_VERSION,
   createRequest,
 } from "./protocol.js";
-import { quarantineRefusal } from "./quarantine.js";
+import { quarantineCheck } from "./quarantine.js";
 import type {
   ExportProgressCallback,
   ProcessProgress,
@@ -1074,21 +1074,6 @@ const HOST_CANCEL_TIMEOUT_MS = 5_000;
 
 /** Longest `setTimeout` delay; a longer start timeout means none. */
 const MAX_TIMER_MS = 2 ** 31 - 1;
-
-const quarantineChecks = new Map<string, Promise<string | undefined>>();
-
-function quarantineCheck(
-  binary: string,
-  again = false,
-): Promise<string | undefined> {
-  if (again) quarantineChecks.delete(binary);
-  let check = quarantineChecks.get(binary);
-  if (check === undefined) {
-    check = quarantineRefusal(binary).catch(() => undefined);
-    quarantineChecks.set(binary, check);
-  }
-  return check;
-}
 
 /** The `requestId` the host uses when it could not read the request's own. */
 const UNREAD_REQUEST_ID = "unknown";

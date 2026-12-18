@@ -722,11 +722,12 @@ fn detect_mode_first_inference_gpu_failure_falls_back_to_cpu_under_auto_and_fail
 #[cfg(feature = "gpu")]
 #[test]
 fn detect_mode_gpu_matches_cpu_within_tight_tolerance() {
-    if !alpha2_plugin_gpu_test_support::require_hardware_gpu(
-        "alpha2_plugin_object::detect_mode_gpu_matches_cpu_within_tight_tolerance",
-    ) {
+    let Some(_) = alpha2_plugin_gpu_test_support::hardware_gpu(
+        env!("CARGO_PKG_NAME"),
+        "detect_mode_gpu_matches_cpu_within_tight_tolerance",
+    ) else {
         return;
-    }
+    };
     let gpu_hints = Some(GpuHints {
         allowed: true,
         preference: GpuPreference::Auto,

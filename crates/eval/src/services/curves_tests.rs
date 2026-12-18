@@ -42,7 +42,7 @@ fn a_value_no_project_can_hold_is_refused() {
     }
     assert!(sample_curve(&descending, &[0]).is_err());
     assert!(curve_range(&descending, 0.0, 10.0).is_err());
-    assert!(insert_key(&descending, 50.0).is_err());
+    assert!(insert_key(&descending, 50.0, None, None).is_err());
     assert!(materialize_curve(&descending, 0.0, 10.0).is_err());
     assert!(auto_tangents(&descending, "flat", None).is_err());
 }
@@ -50,14 +50,14 @@ fn a_value_no_project_can_hold_is_refused() {
 #[test]
 fn a_refused_edit_says_why() {
     assert_eq!(
-        insert_key(RAMP, 100.0).expect_err("on a key"),
+        insert_key(RAMP, 100.0, None, None).expect_err("on a key"),
         "invalid curve: a keyframe already lies at the time"
     );
     assert_eq!(
-        insert_key(RAMP, 101.0).expect_err("past the keys"),
+        insert_key(RAMP, 101.0, None, None).expect_err("past the keys"),
         "invalid curve: the time lies outside the keyframes"
     );
-    assert!(insert_key(RAMP, 0.5).is_err());
+    assert!(insert_key(RAMP, 0.5, None, None).is_err());
     assert_eq!(
         curve_range(RAMP, 10.0, 0.0).expect_err("a backwards range"),
         "invalid curve: the range ends before it starts"
@@ -164,4 +164,31 @@ fn only_a_position_on_a_path_becomes_keys() {
     );
     assert!(path_to_keys(PATH_POSITION, 100.0, 0.0, 320, 180).is_err());
     assert!(path_to_keys(PATH_POSITION, 0.0, 100.0, 0, 180).is_err());
+}
+
+#[test]
+fn a_key_cut_is_refused_outside_the_range_given() {
+    let overshoot = r#"{ "mode": "keyframes", "keyframes": [
+        { "time": 0, "value": 0,
+          "interpolation": { "type": "cubic_bezier", "x1": 0.25, "y1": 0, "x2": 0.75, "y2": 1.5 } },
+        { "time": 120000, "value": 1, "interpolation": { "type": "linear" } } ] }"#;
+    assert_eq!(
+        insert_key(overshoot, 99_000.0, Some(0.0), Some(1.0)).expect_err("past one"),
+        "invalid curve: a key added by the cut lies outside the accepted range"
+    );
+    assert!(insert_key(overshoot, 99_000.0, Some(0.0), None).is_ok());
+    assert!(insert_key(overshoot, 60_000.0, Some(0.0), Some(1.0)).is_ok());
+    for (min, max) in [
+        (Some(1.0), Some(0.0)),
+        (Some(f64::NAN), None),
+        (None, Some(f64::INFINITY)),
+        (Some(-1e40), None),
+        (None, Some(1e40)),
+    ] {
+        let error = insert_key(RAMP, 50.0, min, max).expect_err("a bad range");
+        assert!(
+            error.starts_with("invalid curve: "),
+            "{min:?} {max:?}: {error}"
+        );
+    }
 }

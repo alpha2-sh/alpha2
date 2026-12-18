@@ -105,6 +105,41 @@ impl Scan {
             .or_insert_with(|| (json_pointer(path), 1));
     }
 
+    fn masks(&mut self, masks: &[Value]) {
+        self.path.push(Step::Key("masksProperties".to_owned()));
+        // velato clips by each mask in turn, drawing their intersection.
+        if masks.len() > 1 {
+            self.found_here("several masks on one layer");
+        }
+        for (index, mask) in masks.iter().enumerate() {
+            self.path.push(Step::Index(index));
+            // velato draws a mask at full opacity and unexpanded.
+            let differs = |key: &str, value: f64| {
+                mask.get(key)
+                    .and_then(|property| span(property, 0))
+                    .is_some_and(|(low, high)| low < value || high > value)
+            };
+            if differs("o", 100.0) {
+                self.found_here("mask opacity");
+            }
+            if differs("x", 0.0) {
+                self.found_here("mask expansion");
+            }
+            if mask
+                .get("mode")
+                .and_then(Value::as_str)
+                .is_some_and(|mode| mode != "a")
+            {
+                self.found_here("mask modes other than add");
+            }
+            if mask.get("inv").and_then(Value::as_bool) == Some(true) {
+                self.found_here("inverted masks");
+            }
+            self.path.pop();
+        }
+        self.path.pop();
+    }
+
     fn refuse(&mut self, feature: &str, path: &str) {
         if self.refused.is_none() {
             self.fail(ExtensionError::Unsupported(format!(
@@ -181,22 +216,7 @@ impl Scan {
                 self.found_here("luma mattes");
             }
             if let Some(masks) = object.get("masksProperties").and_then(Value::as_array) {
-                self.path.push(Step::Key("masksProperties".to_owned()));
-                for (index, mask) in masks.iter().enumerate() {
-                    self.path.push(Step::Index(index));
-                    if mask
-                        .get("mode")
-                        .and_then(Value::as_str)
-                        .is_some_and(|mode| mode != "a")
-                    {
-                        self.found_here("mask modes other than add");
-                    }
-                    if mask.get("inv").and_then(Value::as_bool) == Some(true) {
-                        self.found_here("inverted masks");
-                    }
-                    self.path.pop();
-                }
-                self.path.pop();
+                self.masks(masks);
             }
         }
         match kind.as_deref() {

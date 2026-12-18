@@ -33,6 +33,7 @@ import {
   readPluginDescriptor,
   resolveLazyResources,
 } from "./plugin-manifest.js";
+import { MAX_AUDIO_CHANNELS } from "./generated/project-schema.js";
 
 export {
   MAX_ABOUT_AUTHOR_CHARS,
@@ -368,8 +369,8 @@ export const MASK_FORMAT_LUMA8 = 0;
 
 /** Mirrors `alpha2_plugin_abi::records::DEFAULT_MAX_AUDIO_FRAMES`. */
 export const DEFAULT_MAX_AUDIO_FRAMES = 65_536;
-/** Mirrors `alpha2_plugin_abi::records::DEFAULT_MAX_AUDIO_CHANNELS`. */
-export const DEFAULT_MAX_AUDIO_CHANNELS = 8;
+/** Mirrors `alpha2_plugin_abi::records::DEFAULT_MAX_AUDIO_CHANNELS`, the engine's channel limit. */
+export const DEFAULT_MAX_AUDIO_CHANNELS = MAX_AUDIO_CHANNELS;
 /** Mirrors `alpha2_plugin_abi::records::DEFAULT_MAX_MASK_PIXELS`. */
 export const DEFAULT_MAX_MASK_PIXELS = 2048 * 2048;
 
@@ -744,8 +745,19 @@ class Run {
 
   /** The descriptor JSON the module itself returns. */
   describe(): string {
+    let packed: bigint;
     try {
-      const packed = BigInt.asUintN(64, this.#exports.alpha2_describe());
+      packed = BigInt.asUintN(64, this.#exports.alpha2_describe());
+    } catch (cause) {
+      this.#withinMemory();
+      throw new PluginError(
+        "PLUGIN_TRAPPED",
+        `describe trapped: ${String(cause)}`,
+        { cause },
+      );
+    }
+    this.#withinMemory();
+    try {
       const ptr = Number(packed & 0xffffffffn);
       const len = Number(packed >> 32n);
       return new TextDecoder().decode(
@@ -758,6 +770,14 @@ class Run {
         { cause },
       );
     }
+  }
+
+  #withinMemory(): void {
+    if (this.#exports.memory.buffer.byteLength > this.#memoryBytes)
+      throw new PluginError(
+        "PLUGIN_LIMIT",
+        `the plugin needed more than ${this.#memoryBytes} bytes of memory`,
+      );
   }
 
   /** Runs a guest call outside a step, reporting a trap or an out-of-range pointer as one. */
@@ -785,11 +805,7 @@ class Run {
         { cause },
       );
     }
-    if (this.#exports.memory.buffer.byteLength > this.#memoryBytes)
-      throw new PluginError(
-        "PLUGIN_LIMIT",
-        `the plugin needed more than ${this.#memoryBytes} bytes of memory`,
-      );
+    this.#withinMemory();
     const records = this.#records;
     this.#records = [];
     const readFailure = this.#readFailure;
