@@ -51,6 +51,7 @@ pub struct NativeAudioEncodeSink {
     published: Option<PublishReport>,
     encoder: AudioEncoderConfig,
     encoder_name: String,
+    speakers: SpeakerLayout,
     input: EncoderAudioInput,
     encoded_samples: u64,
     frames_written: u64,
@@ -78,16 +79,7 @@ impl NativeAudioEncodeSink {
                 stream.codec.as_str()
             )));
         }
-        if stream.sample_rate == 0
-            || stream.channels == 0
-            || stream.channels > 8
-            || stream.bit_rate == 0
-        {
-            return Err(EncodeError::Adapter(format!(
-                "the audio output ({} channels at {} Hz, {} bit/s) is refused: 1 to 8 channels, a positive rate and bitrate",
-                stream.channels, stream.sample_rate, stream.bit_rate
-            )));
-        }
+        check_audio_stream(stream.speakers, stream.sample_rate, stream.bit_rate)?;
         let target = path.into();
         let audio_only_name = target
             .path
@@ -136,6 +128,7 @@ impl NativeAudioEncodeSink {
                 sample_format: audio.sample_format,
             },
             encoder_name: audio.encoder_name,
+            speakers: stream.speakers,
             input: audio.input,
             encoded_samples: 0,
             frames_written: 0,
@@ -191,6 +184,9 @@ impl NativeAudioEncodeSink {
     }
 
     fn write_block(&mut self, block: &AudioBlock) -> Result<(), EncodeError> {
+        if block.speakers != self.speakers {
+            return Err(EncodeError::Adapter("audio block speakers changed".into()));
+        }
         let frames = self.input.push(block)?;
         for frame in frames {
             self.encode(Some(&frame))?;
@@ -317,16 +313,13 @@ impl NativeAudioFileSink {
                 format!("wav does not offer audio codec {}", codec.as_str()),
             )),
             (AudioFileCodec::Encoded { codec, bit_rate }, container) => {
-                let channels = u16::try_from(config.speakers.channels()).map_err(|_| {
-                    EncodeError::Adapter("the audio output has too many channels".into())
-                })?;
                 NativeAudioEncodeSink::create(
                     path,
                     container,
                     AudioStreamConfig {
                         codec,
                         sample_rate: config.sample_rate,
-                        channels,
+                        speakers: config.speakers,
                         bit_rate,
                     },
                 )
@@ -398,4 +391,18 @@ impl AudioBlockSink for NativeAudioFileSink {
             Self::Encoded(sink) => sink.abort_audio(),
         }
     }
+}
+
+pub(crate) fn check_audio_stream(
+    speakers: SpeakerLayout,
+    sample_rate: u32,
+    bit_rate: u32,
+) -> Result<(), EncodeError> {
+    if speakers.channels() > 8 || sample_rate == 0 || bit_rate == 0 {
+        return Err(EncodeError::Adapter(format!(
+            "the audio output ({} at {sample_rate} Hz, {bit_rate} bit/s) is refused: 1 to 8 channels, a positive rate and bitrate",
+            speakers.describe()
+        )));
+    }
+    Ok(())
 }

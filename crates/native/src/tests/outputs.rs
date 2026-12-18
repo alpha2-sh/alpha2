@@ -28,7 +28,7 @@ fn an_audio_encode_thread_that_cannot_start_fails_the_open_and_leaves_no_partial
     let audio = crate::AudioStreamConfig {
         codec: crate::NativeAudioCodec::Aac,
         sample_rate: 48_000,
-        channels: 2,
+        speakers: alpha2_media::SpeakerLayout::STEREO,
         bit_rate: 128_000,
     };
     crate::encode::REFUSE_AUDIO_ENCODE_THREAD.set(true);
@@ -99,7 +99,7 @@ fn an_output_that_fails_to_open_removes_the_partial_it_created() {
         Some(crate::AudioStreamConfig {
             codec: crate::NativeAudioCodec::Opus,
             sample_rate: 48_000,
-            channels: 2,
+            speakers: alpha2_media::SpeakerLayout::STEREO,
             bit_rate: 96_000,
         }),
     )

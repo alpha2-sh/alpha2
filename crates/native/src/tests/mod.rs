@@ -336,7 +336,7 @@ fn av_config(audio_sample_rate: u32) -> AvEncodeConfig {
             pixels: alpha2_media::PixelLayout::YUV420P,
         },
         audio_sample_rate,
-        audio_channels: 2,
+        audio_speakers: alpha2_media::SpeakerLayout::STEREO,
         audio_codec: NativeAudioCodec::Aac,
         audio_bit_rate: 128_000,
     }
@@ -393,7 +393,7 @@ fn export_muxed_audio(label: &str, rate: u32, samples: usize) -> PathBuf {
         Some(crate::AudioStreamConfig {
             codec: crate::NativeAudioCodec::Aac,
             sample_rate: rate,
-            channels: 2,
+            speakers: alpha2_media::SpeakerLayout::STEREO,
             bit_rate: 128_000,
         }),
     )

@@ -290,16 +290,11 @@ impl NativeAvEncodeSink {
                 config.audio_codec.as_str()
             )));
         }
-        if config.audio_sample_rate == 0
-            || config.audio_channels == 0
-            || config.audio_channels > 8
-            || config.audio_bit_rate == 0
-        {
-            return Err(EncodeError::Adapter(format!(
-                "the audio output ({} channels at {} Hz, {} bit/s) is refused: 1 to 8 channels, a positive rate and bitrate",
-                config.audio_channels, config.audio_sample_rate, config.audio_bit_rate
-            )));
-        }
+        crate::audio_encode::check_audio_stream(
+            config.audio_speakers,
+            config.audio_sample_rate,
+            config.audio_bit_rate,
+        )?;
         let target = path.into();
         let partial = PartialOutput::claim(&target, SeekNeed::Required)?;
         let mut output = crate::partial::open_muxer(&partial, config.video.container)?;
@@ -325,7 +320,7 @@ impl NativeAvEncodeSink {
             AudioStreamConfig {
                 codec: config.audio_codec,
                 sample_rate: config.audio_sample_rate,
-                channels: config.audio_channels,
+                speakers: config.audio_speakers,
                 bit_rate: config.audio_bit_rate,
             },
             global_header,
@@ -781,6 +776,7 @@ pub(crate) fn encode_audio_block(
         let pts = i64::try_from(*encoded_samples).map_err(|_| EncodeError::InvalidTimestamp)?;
         let frame = alpha2_ffmpeg_bridge::audio_frame(
             channels,
+            &config.encoder.ch_layout(),
             config.sample_format,
             i32::try_from(config.sample_rate).unwrap_or(i32::MAX),
             pts,
