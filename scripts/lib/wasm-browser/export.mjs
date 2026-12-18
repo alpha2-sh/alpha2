@@ -396,15 +396,17 @@ const alphaOk = alpha.format === "I420A" && alpha.layout.length === 4
   && at(alpha, 3, 2, 16, 1) === 0 && at(alpha, 3, 32, 16, 1) === 255 && at(alpha, 0, 2, 16, 1) === 16;
 const background = Math.round(64 + 876 * (0.2126 * 0.2 + 0.7152 * 0.4 + 0.0722 * 0.8));
 const tenOk = ten.format === "I420P10" && Math.abs(at(ten, 0, 2, 16, 2) - background) <= 1;
+const picture = { width: 64, height: 32, frameRate: { num: 30, den: 1 }, bitrate: 1000000 };
 const probes = {
   vp9Alpha: await canEncodePixels("vp9", { bitDepth: 8, alpha: true }),
-  vp9Ten: await canEncodePixels("vp9", { bitDepth: 10, alpha: false }),
-  av1Ten: await canEncodePixels("av1", { bitDepth: 10, alpha: false }),
+  vp9Ten: await canEncodePixels("vp9", { bitDepth: 10, alpha: false }, picture),
+  av1Ten: await canEncodePixels("av1", { bitDepth: 10, alpha: false }, picture),
 };
 let encoded = null;
 if (probes.vp9Ten) {
   const sink = new MediabunnySink({
     container: "webm", videoCodec: "vp9", videoBitDepth: 10, frameRate: { num: 30, den: 1 },
+    videoSize: { width: 64, height: 32 },
     videoRateControl: { bitrate: 1000000, bitrateMode: "variable" },
     destination: { kind: "memory", maxBytes: 1 << 22 },
   });
@@ -424,9 +426,66 @@ if (probes.vp9Ten) {
     input.dispose();
   }
 }
-const encodedOk = encoded === null || (encoded.codec === "vp9" && encoded.codecString.startsWith("vp09.02.10"));
+const encodedOk = encoded === null || (encoded.codec === "vp9"
+  && encoded.codecString.split(".")[1] === "02" && encoded.codecString.split(".")[3] === "10");
 report({ ok: alphaOk && tenOk && encodedOk, alphaOk, tenOk, probes, encoded,
   alphaFormat: alpha.format, tenFormat: ten.format });
+`;
+}
+
+export function exportTenBitLevels() {
+  return `
+const { canEncodePixels, MediabunnySink, tenBitCodecString } = await import("/packages/js/alpha2/dist/mediabunny.js");
+const mb = await import("mediabunny");
+const levelOf = {
+  vp9: (codec) => Number(codec.split(".")[2]) / 10,
+  av1: (codec) => {
+    const index = Number.parseInt(codec.split(".")[2], 10);
+    return 2 + (index >> 2) + (index & 3) / 10;
+  },
+  hevc: (codec) => Number(codec.split(".")[3].slice(1)) / 30,
+};
+const results = [];
+/** @type {ReadonlyArray<{ codec: "vp9" | "av1" | "hevc", width: number, height: number, minimum: number }>} */
+const cases = [
+  { codec: "vp9", width: 3840, height: 2160, minimum: 5 },
+  { codec: "av1", width: 1920, height: 1080, minimum: 4 },
+  { codec: "av1", width: 3840, height: 2160, minimum: 5 },
+  { codec: "hevc", width: 3840, height: 2160, minimum: 5 },
+];
+for (const { codec, width, height, minimum } of cases) {
+  const picture = { width, height, frameRate: { num: 30, den: 1 }, bitrate: 40000000 };
+  const asked = tenBitCodecString(codec, picture);
+  if (!(await canEncodePixels(codec, { bitDepth: 10, alpha: false }, picture))) {
+    results.push({ codec, width, height, asked, skipped: "no 10-bit encoder at this size" });
+    continue;
+  }
+  const sink = new MediabunnySink({
+    container: "mp4", videoCodec: codec, videoBitDepth: 10, frameRate: { num: 30, den: 1 },
+    videoSize: { width, height },
+    videoRateControl: { bitrate: picture.bitrate, bitrateMode: "variable" },
+    destination: { kind: "memory", maxBytes: 1 << 27 },
+  });
+  const pixels = new Uint16Array(width * height * 3 / 2).fill(512);
+  for (let index = 0; index < 3; index += 1) {
+    const frame = new VideoFrame(pixels, { format: /** @type {VideoPixelFormat} */ ("I420P10"), codedWidth: width, codedHeight: height,
+      timestamp: Math.round((index * 1e6) / 30), duration: Math.round(1e6 / 30) });
+    await sink.videoTrack.writeVideo({ index: BigInt(index), timeTicks: BigInt(index * 4000), frame });
+  }
+  await sink.videoTrack.finish();
+  const input = new mb.Input({ source: new mb.BufferSource(/** @type {{ readonly buffer: ArrayBuffer }} */ (sink.output).buffer), formats: mb.ALL_FORMATS });
+  try {
+    const video = await input.getPrimaryVideoTrack();
+    const written = await video.getCodecParameterString();
+    const level = levelOf[codec](written);
+    results.push({ codec, width, height, asked, written, level, holds: level >= minimum });
+  } finally {
+    input.dispose();
+  }
+}
+if (results.every((result) => result.skipped !== undefined))
+  skip("webcodecs-video", "this browser encodes none of VP9, AV1 and HEVC at 10 bits", { results });
+report({ ok: results.every((result) => result.skipped !== undefined || result.holds), results });
 `;
 }
 

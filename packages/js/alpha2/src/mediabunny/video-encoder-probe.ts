@@ -266,20 +266,169 @@ export async function canEncodeInSoftware(
   }).catch(() => false);
 }
 
+/** The picture a 10-bit codec string is chosen for. */
+export interface TenBitPicture {
+  readonly width: number;
+  readonly height: number;
+  /** Bits per second. */
+  readonly bitrate: number;
+  /** Without it, the luma sample rate is not checked. */
+  readonly frameRate?: { readonly num: number; readonly den: number };
+}
+
+interface CodecLevel {
+  readonly lumaSamples: number;
+  readonly maxWidth: number;
+  readonly maxHeight: number;
+  readonly lumaSamplesPerSecond: number;
+  readonly mainTierBitrate: number;
+  readonly label: string;
+}
+
 /**
- * The 10-bit codec string for `codec`; `undefined` for H.264, which browsers do not encode at 10
- * bits.
+ * VP9 levels by MaxLumaPictureSize, MaxLumaPictureBreadth, MaxLumaSampleRate and MaxBitrate, VP9
+ * bitstream specification Annex A (as libvpx's `vp9_level_defs`).
+ */
+const VP9_LEVELS: readonly CodecLevel[] = [
+  [36_864, 512, 829_440, 200, 10],
+  [73_728, 768, 2_764_800, 800, 11],
+  [122_880, 960, 4_608_000, 1_800, 20],
+  [245_760, 1_344, 9_216_000, 3_600, 21],
+  [552_960, 2_048, 20_736_000, 7_200, 30],
+  [983_040, 2_752, 36_864_000, 12_000, 31],
+  [2_228_224, 4_160, 83_558_400, 18_000, 40],
+  [2_228_224, 4_160, 160_432_128, 30_000, 41],
+  [8_912_896, 8_384, 311_951_360, 60_000, 50],
+  [8_912_896, 8_384, 588_251_136, 120_000, 51],
+  [8_912_896, 8_384, 1_176_502_272, 180_000, 52],
+  [35_651_584, 16_832, 1_176_502_272, 180_000, 60],
+  [35_651_584, 16_832, 2_353_004_544, 240_000, 61],
+  [35_651_584, 16_832, 4_706_009_088, 480_000, 62],
+].map(([pictureSize, breadth, sampleRate, kbps, level]) => ({
+  lumaSamples: pictureSize,
+  maxWidth: breadth,
+  maxHeight: breadth,
+  lumaSamplesPerSecond: sampleRate,
+  mainTierBitrate: kbps * 1_000,
+  label: level.toString(),
+}));
+
+/**
+ * AV1 levels by MaxPicSize, MaxHSize, MaxVSize, MaxDisplayRate and MainMbps, AV1 specification
+ * Annex A.3, labelled by `seq_level_idx`.
+ */
+const AV1_LEVELS: readonly CodecLevel[] = [
+  [147_456, 2_048, 1_152, 4_423_680, 1.5, 0],
+  [278_784, 2_816, 1_584, 8_363_520, 3, 1],
+  [665_856, 4_352, 2_448, 19_975_680, 6, 4],
+  [1_065_024, 5_504, 3_096, 31_950_720, 10, 5],
+  [2_359_296, 6_144, 3_456, 70_778_880, 12, 8],
+  [2_359_296, 6_144, 3_456, 141_557_760, 20, 9],
+  [8_912_896, 8_192, 4_352, 267_386_880, 30, 12],
+  [8_912_896, 8_192, 4_352, 534_773_760, 40, 13],
+  [8_912_896, 8_192, 4_352, 1_069_547_520, 60, 14],
+  [8_912_896, 8_192, 4_352, 1_069_547_520, 60, 15],
+  [35_651_584, 16_384, 8_704, 1_069_547_520, 60, 16],
+  [35_651_584, 16_384, 8_704, 2_139_095_040, 100, 17],
+  [35_651_584, 16_384, 8_704, 4_278_190_080, 160, 18],
+  [35_651_584, 16_384, 8_704, 4_278_190_080, 160, 19],
+].map(([pictureSize, maxWidth, maxHeight, sampleRate, mbps, index]) => ({
+  lumaSamples: pictureSize,
+  maxWidth,
+  maxHeight,
+  lumaSamplesPerSecond: sampleRate,
+  mainTierBitrate: mbps * 1_000_000,
+  label: index.toString().padStart(2, "0"),
+}));
+
+/**
+ * HEVC levels by MaxLumaPs (each side at most `sqrt(8 * MaxLumaPs)`, A.4.1), MaxLumaSr and the
+ * Main tier MaxBR, H.265 Tables A.8 and A.9, labelled by `general_level_idc`.
+ */
+const HEVC_LEVELS: readonly CodecLevel[] = [
+  [36_864, 552_960, 128, 30],
+  [122_880, 3_686_400, 1_500, 60],
+  [245_760, 7_372_800, 3_000, 63],
+  [552_960, 16_588_800, 6_000, 90],
+  [983_040, 33_177_600, 10_000, 93],
+  [2_228_224, 66_846_720, 12_000, 120],
+  [2_228_224, 133_693_440, 20_000, 123],
+  [8_912_896, 267_386_880, 25_000, 150],
+  [8_912_896, 534_773_760, 40_000, 153],
+  [8_912_896, 1_069_547_520, 60_000, 156],
+  [35_651_584, 1_069_547_520, 60_000, 180],
+  [35_651_584, 2_139_095_040, 120_000, 183],
+  [35_651_584, 4_278_190_080, 240_000, 186],
+].map(([pictureSize, sampleRate, kbps, idc]) => ({
+  lumaSamples: pictureSize,
+  maxWidth: Math.floor(Math.sqrt(8 * pictureSize)),
+  maxHeight: Math.floor(Math.sqrt(8 * pictureSize)),
+  lumaSamplesPerSecond: sampleRate,
+  mainTierBitrate: kbps * 1_000,
+  label: idc.toString(),
+}));
+
+function lowestLevel(
+  levels: readonly CodecLevel[],
+  picture: TenBitPicture,
+): string {
+  const { width, height, bitrate, frameRate } = picture;
+  const samples = width * height;
+  return (
+    levels.find(
+      (level) =>
+        samples <= level.lumaSamples &&
+        width <= level.maxWidth &&
+        height <= level.maxHeight &&
+        bitrate <= level.mainTierBitrate &&
+        (frameRate === undefined ||
+          samples * frameRate.num <=
+            level.lumaSamplesPerSecond * frameRate.den),
+    ) ?? levels[levels.length - 1]
+  ).label;
+}
+
+function validateTenBitPicture(picture: TenBitPicture): void {
+  const { width, height, bitrate, frameRate } = picture;
+  if (
+    !Number.isSafeInteger(width) ||
+    !Number.isSafeInteger(height) ||
+    width <= 0 ||
+    height <= 0
+  )
+    throw new RangeError("width and height must be positive safe integers");
+  if (!Number.isFinite(bitrate) || bitrate <= 0)
+    throw new RangeError("bitrate must be a positive finite number");
+  if (
+    frameRate !== undefined &&
+    !(
+      Number.isFinite(frameRate.num) &&
+      Number.isFinite(frameRate.den) &&
+      frameRate.num > 0 &&
+      frameRate.den > 0
+    )
+  )
+    throw new RangeError("frameRate must have a positive finite num and den");
+}
+
+/**
+ * The 10-bit codec string for `codec` at the lowest level that holds `picture` (Main 10 or
+ * profile 2, Main tier); past the highest level, the highest. `undefined` for H.264, which
+ * browsers do not encode at 10 bits. Throws `RangeError` for a picture that is not positive and
+ * finite.
  */
 export function tenBitCodecString(
   codec: "avc" | "hevc" | "vp9" | "av1",
+  picture: TenBitPicture,
 ): string | undefined {
+  validateTenBitPicture(picture);
   switch (codec) {
     case "vp9":
-      return "vp09.02.10.10";
+      return `vp09.02.${lowestLevel(VP9_LEVELS, picture)}.10`;
     case "av1":
-      return "av01.0.04M.10";
+      return `av01.0.${lowestLevel(AV1_LEVELS, picture)}M.10`;
     case "hevc":
-      return "hvc1.2.4.L123.B0";
+      return `hvc1.2.4.L${lowestLevel(HEVC_LEVELS, picture)}.B0`;
     default:
       return undefined;
   }
@@ -287,34 +436,55 @@ export function tenBitCodecString(
 
 const PIXEL_PROBE_WIDTH = 64;
 const PIXEL_PROBE_HEIGHT = 64;
+const PIXEL_PROBE_BITRATE = 500_000;
 const PIXEL_PROBE_TIMEOUT_MS = 3_000;
 
 /**
- * Whether this browser encodes `codec` in `pixels` (alpha, 10 bits, or both). Encodes one real
- * frame, since `isConfigSupported` can claim alpha that is then dropped.
+ * Whether this browser encodes `codec` in `pixels` (alpha, 10 bits, or both). With 10 bits it
+ * asks for the {@link tenBitCodecString} of `picture` at `picture`'s size, bitrate and frame
+ * rate; `picture` is then required (`RangeError` without it). Encodes one real small frame, since
+ * `isConfigSupported` can claim alpha that is then dropped.
  */
 export async function canEncodePixels(
   codec: "avc" | "hevc" | "vp9" | "av1",
   pixels: { readonly bitDepth: 8 | 10; readonly alpha: boolean },
+  picture?: TenBitPicture,
 ): Promise<boolean> {
   if (pixels.bitDepth === 8 && !pixels.alpha) return true;
+  if (pixels.bitDepth === 10 && picture === undefined)
+    throw new RangeError("a 10-bit probe needs the picture it encodes");
+  const tenBit = pixels.bitDepth === 10 ? picture : undefined;
+  const codecString =
+    tenBit !== undefined
+      ? tenBitCodecString(codec, tenBit)
+      : LATENCY_PROBE_CODECS[codec];
   if (typeof VideoEncoder === "undefined" || typeof VideoFrame === "undefined")
     return false;
-  const codecString =
-    pixels.bitDepth === 10
-      ? tenBitCodecString(codec)
-      : LATENCY_PROBE_CODECS[codec];
   if (codecString === undefined) return false;
+  const alpha = pixels.alpha ? { alpha: "keep" as const } : {};
   const config: VideoEncoderConfig = {
     codec: codecString,
     width: PIXEL_PROBE_WIDTH,
     height: PIXEL_PROBE_HEIGHT,
-    bitrate: 500_000,
+    bitrate: Math.min(PIXEL_PROBE_BITRATE, tenBit?.bitrate ?? Infinity),
     framerate: 30,
-    ...(pixels.alpha ? { alpha: "keep" as const } : {}),
+    ...alpha,
   };
+  const asked: VideoEncoderConfig =
+    tenBit === undefined
+      ? config
+      : {
+          codec: codecString,
+          width: tenBit.width,
+          height: tenBit.height,
+          bitrate: tenBit.bitrate,
+          ...(tenBit.frameRate === undefined
+            ? {}
+            : { framerate: tenBit.frameRate.num / tenBit.frameRate.den }),
+          ...alpha,
+        };
   try {
-    if (!(await VideoEncoder.isConfigSupported(config)).supported) return false;
+    if (!(await VideoEncoder.isConfigSupported(asked)).supported) return false;
   } catch {
     return false;
   }
