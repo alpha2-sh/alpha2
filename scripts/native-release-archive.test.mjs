@@ -759,6 +759,76 @@ test(
   },
 );
 
+function rewriteManifest(ws, values) {
+  const path = join(ws, "release/ffmpeg-lgpl/manifest.toml");
+  let text = read(path);
+  for (const [key, value] of Object.entries(values)) {
+    const line = new RegExp(`^${key} = .*$`, "m");
+    assert.match(text, line, key);
+    text = text.replace(line, `${key} = "${value}"`);
+  }
+  writeFileSync(path, text);
+}
+
+test(
+  "SOURCE.md names the FFmpeg version, source and hash of the lock file",
+  { skip: process.platform === "win32" && "the packaging runs under POSIX sh" },
+  () => {
+    withScratch((scratch) => {
+      const { ws, env } = fakeMacRelease(scratch);
+      rewriteManifest(ws, {
+        ffmpeg_version: "9.0.1",
+        source_url: "https://example.invalid/ffmpeg-9.0.1.tar.xz",
+        source_sha256: "a".repeat(64),
+      });
+      const result = run(
+        join(ws, "scripts/build-native-release.sh"),
+        ["bundled", "macos-arm64"],
+        { env },
+      );
+      assert.equal(result.status, 0, result.stderr);
+      const source = read(
+        join(
+          ws,
+          "target/alpha2-native-release",
+          `alpha2-${version}-macos-arm64-bundled/compliance/SOURCE.md`,
+        ),
+      );
+      assert.match(source, /against FFmpeg 9\.0\.1 from the pinned/);
+      assert.match(
+        source,
+        /^- Upstream source: https:\/\/example\.invalid\/ffmpeg-9\.0\.1\.tar\.xz$/m,
+      );
+      assert.match(
+        source,
+        new RegExp(`^- Source SHA-256: ${"a".repeat(64)}$`, "m"),
+      );
+      assert.doesNotMatch(source, /ffmpeg\.org|7138d28c/);
+    });
+  },
+);
+
+test(
+  "the build refuses a lock file without the FFmpeg source hash",
+  { skip: process.platform === "win32" && "the packaging runs under POSIX sh" },
+  () => {
+    withScratch((scratch) => {
+      const { ws, env } = fakeMacRelease(scratch);
+      rewriteManifest(ws, { source_sha256: "" });
+      const result = run(
+        join(ws, "scripts/build-native-release.sh"),
+        ["bundled", "macos-arm64"],
+        { env },
+      );
+      assert.notEqual(result.status, 0);
+      assert.match(
+        result.stderr,
+        /release\/ffmpeg-lgpl\/manifest\.toml has no source_sha256/,
+      );
+    });
+  },
+);
+
 test(
   "release tarballs record root ownership",
   { skip: process.platform === "win32" && "the packaging runs under POSIX sh" },

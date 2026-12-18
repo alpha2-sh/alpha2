@@ -203,7 +203,7 @@ npm run typecheck
 
 | Command | Scope |
 | --- | --- |
-| `scripts/preflight.sh quick` | Runs CI lint checks plus cross-platform checks: `cargo fmt --all --check`, `generate-clippy-configs.mjs --check`, clippy on workspace/`fuzz`/`plugins`/wasm crates, Windows & macOS targets (`DOCS_RS=1`), Android (when `ANDROID_NDK_HOME` is set), `cargo check --no-default-features`, schema and feature checks, `cargo-deny` (root, `plugins/`, `fuzz/`), TypeScript, ESLint, Prettier, npm package check, `ruff`, and `mypy`. |
+| `scripts/preflight.sh quick` | Runs CI lint checks plus cross-platform checks: `cargo fmt --all --check`, `generate-clippy-configs.mjs --check`, clippy on workspace/`fuzz`/`plugins`/wasm crates, Windows & macOS targets (`DOCS_RS=1`), Android (when `ANDROID_NDK_HOME` is set), `cargo check --no-default-features`, schema and feature checks, crate packaging (`cargo publish --dry-run --no-verify`), `cargo-deny` (root, `plugins/`, `plugins/mobile-bundle/`, `fuzz/`), TypeScript, ESLint, Prettier, npm package check, `ruff`, and `mypy`. |
 | `scripts/preflight.sh full` | Everything in `quick`, plus Rust tests (both feature sets), plugin and determinism tests, release minute-long plugin runs, `npm run build`, `npm run test:js`, `pytest`, and Chrome (SwiftShader) + Firefox browser cases under lavapipe (`ALPHA2_RENDERER=gpu`, `ALPHA2_GPU_ADAPTER=llvmpipe`). Run before pushing a multi-commit merge. |
 | `scripts/preflight.sh list` / `<check>...` | Lists all named checks or runs a specific subset. |
 
@@ -214,11 +214,11 @@ Checks whose prerequisites (target, NDK, Python env, build) are absent on the cu
 Pushes to `main` and `release/v*` run two workflows on the same commit:
 
 - **`ci` (gate)**: deterministic code-only jobs. PRs and pushes run affected areas; nightly, manual dispatch, and releases run all jobs. Zero ledger tolerance.
-- **`observe`**: environment-dependent lanes (macOS VM and Windows browsers, Android emulators, iOS simulator, GPU validation, RustSec advisories). Steps continue on failure and are evaluated against `.github/known-failures.json`. Lanes fail on unlisted failures, failed steps without failed tests, or expired entries. Releases require both `ci` and `observe`.
+- **`observe`**: environment-dependent lanes (macOS VM and Windows browsers, Android emulators, iOS simulator, GPU validation, RustSec advisories). Steps continue on failure and are evaluated against `.github/known-failures.json`. Lanes fail on unlisted failures, failed steps without failed tests, or expired entries. Releases require both `ci` and `observe`. A release skips running them only when a run of each, at a commit with the tag's tree and not from a pull request, ran and passed every job; a docs-only or partial run does not count, so dispatch both in full on `main` or `release/v*` before tagging.
 
 CI policies and reporting:
 
-- **Known-failure ledger** (`.github/known-failures.json`, `observe` only): entries record `lane`, `test` (or `*` with `maxFailing`), `reason`, date added, and `until` (release that must ship without it; unknown causes expire at the next release). Entries apply while workspace version <= `until`, except during that release's own run.
+- **Known-failure ledger** (`.github/known-failures.json`, `observe` only): entries record `lane`, `test` (or `*` with `maxFailing`), `reason`, date added, and `until` (release that must ship without it; unknown causes expire at the next release). Entries apply while workspace version <= `until`, except during that release's own run. A prerelease such as `0.12.0-rc.1` counts as before `0.12.0`.
 - **No auto-retries**: reruns are manual and tracked in flake metrics.
 - **Test reports and flake metrics**: every job uploads `test-report-*` containing `test-report.jsonl` (lane, suite, test, outcome, seconds from `(<seconds>s)` harness lines), `provenance.json`, and the skip log, with top-10 slowest records in the job summary. Nightly runs generate the flake report (`node scripts/ci-flake-report.mjs --branch <branch>`) and run `observe` `OBSERVE_NIGHTLY_RUNS` times (default `1`).
 - **Lane promotion/demotion**: new lanes start in `observe` and may promote to `ci` after 50 consecutive unexplained-failure-free runs. A `ci` lane that flakes twice in 30 days on the same commit must be fixed within a week or demoted to `observe`. Never fix flakes by widening timeouts or margins.

@@ -339,6 +339,35 @@ test("an entry lives through its release's development and expires at that relea
   assert.equal(expired(e, { version: "0.5.3", release: true }), false);
 });
 
+test("a prerelease workspace version comes before its release", () => {
+  assert.equal(compareVersions("0.12.0-rc.1", "0.12.0"), -1);
+  assert.equal(compareVersions("0.12.0-rc.1", "0.12.1"), -1);
+  assert.equal(compareVersions("0.12.0-rc.1", "0.11.9"), 1);
+  const e = entry({ until: "0.12.1" });
+  assert.equal(expired(e, { version: "0.12.0-rc.1", release: false }), false);
+  assert.equal(expired(e, { version: "0.12.0-rc.1", release: true }), false);
+  assert.equal(
+    expired(entry({ until: "0.12.0" }), {
+      version: "0.12.0-rc.1",
+      release: true,
+    }),
+    false,
+  );
+});
+
+test("prerelease versions compare by SemVer precedence", () => {
+  assert.equal(compareVersions("0.12.0", "0.12.0"), 0);
+  assert.equal(compareVersions("0.12.0-rc.1", "0.12.0-rc.1"), 0);
+  assert.equal(compareVersions("0.12.0-rc.2", "0.12.0-rc.10"), -1);
+  assert.equal(compareVersions("0.12.0-alpha", "0.12.0-1"), 1);
+  assert.equal(compareVersions("0.12.0-alpha", "0.12.0-alpha.1"), -1);
+  assert.equal(compareVersions("0.12.0-beta", "0.12.0-alpha.9"), 1);
+  assert.equal(compareVersions("0.12.0", "0.12.0-rc.1"), 1);
+  assert.throws(() => compareVersions("0.12", "0.12.0"), /0\.12/);
+  assert.throws(() => compareVersions("0.12.x", "0.12.0"), /0\.12\.x/);
+  assert.throws(() => compareVersions("0.12.0-rc..1", "0.12.0"), /rc\.\.1/);
+});
+
 /** @param {string} test @param {import("./test-report.mjs").Outcome} [outcome] @param {string} [step] */
 const record = (test, outcome = "failed", step = "device") => ({
   lane: "mobile-test-android-29",

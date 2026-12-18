@@ -9,13 +9,13 @@ LINT=(
   fmt fuzz-fmt plugins-fmt bundle-fmt metadata clippy-configs
   clippy clippy-native fuzz-clippy plugins-clippy plugins-clippy-wasm bundle-clippy wasm-clippy
   clippy-windows clippy-macos clippy-android check-no-default-features
-  schema extension-features native-features deny
+  schema extension-features native-features deny crates-package
   js-format js-lint
 )
 QUICK=("${LINT[@]}" js-typecheck npm-package python-lint)
 FULL=(
   "${LINT[@]}" js-build js-typecheck npm-package python-lint
-  rust-tests-all-features rust-tests-no-default-features plugins-test determinism
+  rust-tests-all-features rust-tests-no-default-features plugins-test bundle-test determinism
   mobile-plugin-runs js-tests pytest browser-chrome browser-firefox
 )
 NATIVE_PLUGIN_CHECKS=" rust-tests-all-features rust-tests-no-default-features js-tests pytest "
@@ -111,6 +111,11 @@ check_fuzz_fmt() { cargo fmt --manifest-path fuzz/Cargo.toml --check; }
 check_plugins_fmt() { cargo fmt --manifest-path plugins/Cargo.toml --all --check; }
 check_bundle_fmt() { cargo fmt --manifest-path plugins/mobile-bundle/Cargo.toml --check; }
 check_metadata() { cargo metadata --locked --format-version 1 > /dev/null; }
+check_crates_package() {
+  local dirty=()
+  [ -n "${GITHUB_ACTIONS:-}" ] || dirty=(--allow-dirty)
+  cargo publish --workspace --dry-run --no-verify --locked ${dirty[@]+"${dirty[@]}"}
+}
 check_clippy_configs() { node scripts/generate-clippy-configs.mjs --check; }
 check_clippy() { ffmpeg_env && npm run lint:rust; }
 check_clippy_native() { ffmpeg_env && cargo clippy -p alpha2-native --all-targets -- -D warnings; }
@@ -221,6 +226,7 @@ check_rust_tests_no_default_features() {
   cargo test "${packages[@]}" --no-default-features --no-fail-fast
 }
 check_plugins_test() { (cd plugins && cargo test --locked); }
+check_bundle_test() { cargo test --manifest-path plugins/mobile-bundle/Cargo.toml --locked; }
 determinism_packages() {
   local featureless crate
   featureless=" $(workspace_crates without | tr '\n' ' ') "

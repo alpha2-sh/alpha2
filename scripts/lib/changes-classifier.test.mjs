@@ -223,6 +223,7 @@ describe("classifyChangedPaths", () => {
       "scripts/preflight.sh",
       "scripts/lib/test-report.mjs",
       "scripts/lib/changes-classifier.mjs",
+      "scripts/lib/validated-run.mjs",
       "tests/capabilities.json",
       "unknown-top-level.txt",
     ]) {
@@ -233,6 +234,24 @@ describe("classifyChangedPaths", () => {
   it("maps packaging-only scripts without enabling unrelated domains", () => {
     assert.deepEqual(
       classifyChangedPaths(["scripts/packaging/install-journeys.sh"]),
+      expected({ packaging: true }),
+    );
+  });
+
+  it("runs the JS tests for Node scripts of the release workflow", () => {
+    for (const file of [
+      "scripts/release/release-identity.mjs",
+      "scripts/release/release-identity.test.mjs",
+      "scripts/native-release-archive.test.mjs",
+    ]) {
+      assert.deepEqual(
+        classifyChangedPaths([file]),
+        expected({ packaging: true, js: true, browser: true }),
+        file,
+      );
+    }
+    assert.deepEqual(
+      classifyChangedPaths(["scripts/release/distribute.sh"]),
       expected({ packaging: true }),
     );
   });

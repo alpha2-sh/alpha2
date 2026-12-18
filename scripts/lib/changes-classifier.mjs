@@ -45,6 +45,8 @@ const META_EXACT = new Set([
   "scripts/preflight.sh",
   "scripts/lib/changes-classifier.mjs",
   "scripts/lib/changes-classifier.test.mjs",
+  "scripts/lib/validated-run.mjs",
+  "scripts/lib/validated-run.test.mjs",
   "tests/capabilities.json",
 ]);
 
@@ -340,6 +342,12 @@ export function classifyChangedPaths(paths) {
       path.startsWith("packages/python/host/")
     ) {
       areas.packaging = true;
+      if (
+        (path.startsWith("scripts/release/") && path.endsWith(".mjs")) ||
+        path === "scripts/native-release-archive.test.mjs"
+      ) {
+        areas.js = true;
+      }
       known = true;
     }
 

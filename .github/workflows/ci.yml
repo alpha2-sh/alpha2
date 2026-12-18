@@ -204,6 +204,9 @@ jobs:
       - id: metadata
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         run: scripts/preflight.sh metadata
+      - id: crates-package
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        run: scripts/preflight.sh crates-package
       - id: clippy-configs
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         run: scripts/preflight.sh clippy-configs
@@ -652,6 +655,7 @@ jobs:
         run: |
           cargo build --release -p alpha2-host
           set -- /usr/share/vulkan/icd.d/lvp_icd*.json
+          test -f "$1"
           python3 - "$RUNNER_TEMP/openh264-project.json" <<'EOF'
           import json, sys
           project = json.load(open("tests/cases/host-parity-complex-project.json"))
@@ -767,6 +771,7 @@ jobs:
         run: |
           cargo build --release -p alpha2-host
           set -- /usr/share/vulkan/icd.d/lvp_icd*.json
+          test -f "$1"
           for case in none lavapipe; do
             if [ "$case" = none ]; then icd=/nonexistent; else icd="$1"; fi
             VK_ICD_FILENAMES="$icd" WGPU_BACKEND=vulkan target/release/alpha2-host export \
@@ -775,11 +780,13 @@ jobs:
               --no-audio --video-codec mpeg4-part2 --out "$RUNNER_TEMP/$case.mp4" \
               > "$RUNNER_TEMP/$case.json" 2> "$RUNNER_TEMP/$case.log" \
               || { cat "$RUNNER_TEMP/$case.log"; exit 1; }
-            python3 - "$RUNNER_TEMP/$case.json" <<'EOF'
+            python3 - "$RUNNER_TEMP/$case.json" "$case" <<'EOF'
           import json, sys
           result = json.load(open(sys.argv[1]))["result"]
           assert result["renderer"] == "cpu", result["renderer"]
           assert result["rendererReason"], result
+          if sys.argv[2] == "lavapipe":
+              assert "only software adapters" in result["rendererReason"], result["rendererReason"]
           assert result["frames"] == 36, result["frames"]
           EOF
           done
@@ -1011,17 +1018,25 @@ jobs:
   plugins-check:
     if: >-
       ${{ (!inputs.jobs || contains(format(',{0},', inputs.jobs), ',plugins-check,')) &&
-      (needs.changes.outputs.core_rust == 'true' || needs.changes.outputs.plugins == 'true') }}
+      (needs.changes.outputs.core_rust == 'true' || needs.changes.outputs.plugins == 'true' ||
+      needs.changes.outputs.mobile == 'true') }}
     needs: [changes, build-watchdog]
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install native media build dependencies
+        timeout-minutes: 15
+        run: |
+          sudo apt-get -o Acquire::Retries=3 update
+          sudo apt-get -o Acquire::Retries=3 install --yes libasound2-dev pkg-config clang
       - id: ready
         uses: ./.github/actions/setup-rust
         with:
           shared-key: plugins-${{ runner.os }}
-          cache-workspaces: plugins -> target
+          cache-workspaces: |
+            plugins -> target
+            plugins/mobile-bundle -> target
           save-cache: "auto"
       - id: fmt
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
@@ -1032,6 +1047,12 @@ jobs:
       - id: clippy-wasm
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         run: scripts/preflight.sh plugins-clippy-wasm
+      - id: bundle-fmt
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        run: scripts/preflight.sh bundle-fmt
+      - id: bundle-clippy
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        run: scripts/preflight.sh bundle-clippy
       - name: Pack wasm32 and host plugins
         id: pack
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
@@ -1046,6 +1067,9 @@ jobs:
       - id: test
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         run: scripts/preflight.sh plugins-test 2>&1 | tee target/test-logs/test.log
+      - id: bundle-test
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        run: scripts/preflight.sh bundle-test 2>&1 | tee target/test-logs/bundle-test.log
       - if: always()
         uses: ./.github/actions/test-report
         with:
@@ -1167,22 +1191,23 @@ jobs:
   mobile-lint:
     if: >-
       ${{ (!inputs.jobs || contains(format(',{0},', inputs.jobs), ',mobile-lint,')) &&
-      (needs.changes.outputs.core_rust == 'true' || needs.changes.outputs.mobile == 'true') }}
+      (needs.changes.outputs.core_rust == 'true' || needs.changes.outputs.mobile == 'true' ||
+      needs.changes.outputs.plugins == 'true') }}
     name: Mobile lint (${{ matrix.platform }})
     needs: changes
-    runs-on: ${{ matrix.runner }}
+    runs-on: ${{ matrix.platform == 'android' && 'ubuntu-24.04' || 'macos-26' }}
     timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - platform: android
-            runner: ubuntu-24.04
-            targets: aarch64-linux-android x86_64-linux-android
-          - platform: ios
-            runner: macos-26
-            targets: aarch64-apple-ios aarch64-apple-ios-sim
+        platform: >-
+          ${{ fromJSON((needs.changes.outputs.core_rust == 'true' ||
+          needs.changes.outputs.mobile == 'true') &&
+          '["android","ios"]' || '["ios"]') }}
     env:
+      MOBILE_TARGETS: >-
+        ${{ matrix.platform == 'android' && 'aarch64-linux-android x86_64-linux-android' ||
+        'aarch64-apple-ios aarch64-apple-ios-sim' }}
       MOBILE_PACKAGES: -p alpha2-os -p alpha2-native-gpu -p alpha2-extensions -p alpha2-text
         -p alpha2-host-media -p alpha2-host-plugins -p alpha2-host-protocol -p alpha2-host-pipeline
         -p alpha2-container -p alpha2-backend-conformance -p alpha2-android-media
@@ -1191,22 +1216,33 @@ jobs:
         -p alpha2-host-plugins -p alpha2-host-protocol -p alpha2-host-pipeline -p alpha2-mobile
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - id: ready
+      - if: matrix.platform == 'android'
         uses: ./.github/actions/setup-rust
         with:
-          targets: ${{ matrix.targets }}
-          shared-key: ${{ matrix.platform == 'android' && 'linux-x64-android' || 'macos-arm64-ios' }}
+          targets: ${{ env.MOBILE_TARGETS }}
+          shared-key: linux-x64-android
           save-cache: "false"
+      - id: ready-ios
+        if: matrix.platform == 'ios'
+        uses: ./.github/actions/setup-rust
+        with:
+          targets: ${{ env.MOBILE_TARGETS }}
+          shared-key: macos-arm64-ios-lint
+          cache-workspaces: |
+            . -> target
+            plugins/mobile-bundle -> target
+          save-cache: "auto"
       - if: matrix.platform == 'android'
         uses: ./.github/actions/android-ndk
         with:
-          targets: ${{ matrix.targets }}
+          targets: ${{ env.MOBILE_TARGETS }}
       - if: matrix.platform == 'ios'
         uses: ./.github/actions/xcode
       - name: Clippy of the mobile crate set
         id: clippy
+        if: needs.changes.outputs.core_rust == 'true' || needs.changes.outputs.mobile == 'true'
         env:
-          TARGETS: ${{ matrix.targets }}
+          TARGETS: ${{ env.MOBILE_TARGETS }}
         run: |
           status=0
           for target in $TARGETS; do
@@ -1218,6 +1254,12 @@ jobs:
             echo "::endgroup::"
           done
           exit "$status"
+      - name: Clippy of the mobile bundle for iOS
+        id: clippy-bundle
+        if: ${{ !cancelled() && matrix.platform == 'ios' && steps.ready-ios.outcome == 'success' }}
+        run: >-
+          cargo clippy --manifest-path plugins/mobile-bundle/Cargo.toml --locked --lib
+          --target aarch64-apple-ios -- -D warnings
       - if: always()
         uses: ./.github/actions/test-report
         with:
@@ -1665,6 +1707,13 @@ jobs:
           manifest-path: fuzz/Cargo.toml
           command: check
           command-arguments: bans licenses sources
+      - uses: EmbarkStudios/cargo-deny-action@3c6349835b2b7b196a839186cb8b78e02f7b5f25 # v2.1.1
+        id: deny-bundle
+        if: ${{ !cancelled() }}
+        with:
+          manifest-path: plugins/mobile-bundle/Cargo.toml
+          command: check
+          command-arguments: bans licenses sources
       - if: always()
         uses: ./.github/actions/test-report
         with:
@@ -1697,6 +1746,15 @@ jobs:
           manifest-path: fuzz/Cargo.toml
           command: check
           command-arguments: advisories
+      - name: Rust advisories (mobile bundle)
+        id: advisories-bundle
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        uses: EmbarkStudios/cargo-deny-action@3c6349835b2b7b196a839186cb8b78e02f7b5f25 # v2.1.1
+        with:
+          manifest-path: plugins/mobile-bundle/Cargo.toml
+          command: check
+          command-arguments: advisories
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         if: ${{ !cancelled() }}
         with:
@@ -1722,12 +1780,14 @@ jobs:
           ${{ !cancelled() && (steps.advisories-root.outcome == 'failure' ||
           steps.advisories-plugins.outcome == 'failure' ||
           steps.advisories-fuzz.outcome == 'failure' ||
+          steps.advisories-bundle.outcome == 'failure' ||
           steps.advisories-npm.outcome == 'failure' ||
           steps.advisories-pip.outcome == 'failure') }}
         env:
           ROOT_OUTCOME: ${{ steps.advisories-root.outcome }}
           PLUGINS_OUTCOME: ${{ steps.advisories-plugins.outcome }}
           FUZZ_OUTCOME: ${{ steps.advisories-fuzz.outcome }}
+          BUNDLE_OUTCOME: ${{ steps.advisories-bundle.outcome }}
           NPM_OUTCOME: ${{ steps.advisories-npm.outcome }}
           PIP_OUTCOME: ${{ steps.advisories-pip.outcome }}
         run: |
@@ -1738,6 +1798,7 @@ jobs:
             [ "$ROOT_OUTCOME" = failure ] && echo "- \`cargo deny check advisories\` (root)"
             [ "$PLUGINS_OUTCOME" = failure ] && echo "- \`cargo deny check advisories\` (plugins)"
             [ "$FUZZ_OUTCOME" = failure ] && echo "- \`cargo deny check advisories\` (fuzz)"
+            [ "$BUNDLE_OUTCOME" = failure ] && echo "- \`cargo deny check advisories\` (mobile bundle)"
             [ "$NPM_OUTCOME" = failure ] && echo "- \`npm audit --omit=dev --audit-level=moderate\`"
             [ "$PIP_OUTCOME" = failure ] && echo "- \`pip-audit\` (packages/python/alpha2)"
           } >> "$GITHUB_STEP_SUMMARY"
