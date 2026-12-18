@@ -2138,6 +2138,42 @@ fn an_outline_surrounds_a_color_glyph() {
 }
 
 #[test]
+fn a_small_color_glyph_in_an_8k_box_draws_still_and_animated() {
+    let mut rasterizer = color_stack();
+    let text = format!("\u{e004}{}.", "\n".repeat(88));
+    let big = TextRasterRequest {
+        max_width: 7680.0,
+        align: TextAlign::Center,
+        ..request(&text, 40.0)
+    };
+    let still = rasterizer.rasterize(&big).expect("draws");
+    let texture = &still.descriptor.texture;
+    assert!(
+        texture.width >= 7680 && texture.height >= 4224,
+        "{}x{}",
+        texture.width,
+        texture.height
+    );
+    let clusters = rasterizer.layout(&big).expect("lays out").clusters.len();
+    let states = vec![
+        ClusterState {
+            offset: [3.0, 0.0],
+            ..ClusterState::IDENTITY
+        };
+        clusters
+    ];
+    rasterizer
+        .rasterize_animated(
+            &TextRasterRequest {
+                content_version: 2,
+                ..big
+            },
+            &states,
+        )
+        .expect("draws animated");
+}
+
+#[test]
 fn a_bitmap_glyph_fills_its_em_at_any_size() {
     let mut rasterizer = color_stack();
     for (version, size) in [(1, 20.0), (2, 109.0), (3, 300.0)] {

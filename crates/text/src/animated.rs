@@ -883,7 +883,7 @@ impl TextRasterizer {
                 whole: [whole[0] as i64, whole[1] as i64],
                 local,
                 bounds,
-                color,
+                color_bytes: color,
             }));
         }
         // Same symmetric margin as the static raster, with room for strokes.
@@ -1027,7 +1027,10 @@ impl TextRasterizer {
             .and_then(|margins| box_height.checked_add(margins))
             .ok_or(TextRasterError::TooLarge)?;
         // Two owner planes of `u32`, and an owner plane per stroke band.
-        let colors = planned.iter().flatten().any(|cluster| cluster.color);
+        let colors = planned
+            .iter()
+            .flatten()
+            .any(|cluster| cluster.color_bytes > 0);
         let owners = 8 + 4 * band_count as u64;
         let pixel_count = raster_pixels(
             width,
@@ -1890,21 +1893,21 @@ struct PlannedCluster {
     local: Affine,
     /// The box [`draw_cluster`] gives the tile, in the frame offset by `whole`.
     bounds: Option<PixelBox>,
-    /// Whether a glyph is a color glyph.
-    color: bool,
+    /// Bytes per pixel the most demanding color glyph holds while drawn; 0 without one.
+    color_bytes: u64,
 }
 
 impl PlannedCluster {
     /// Bytes drawing the tile takes: coverage and the outline accumulator (4 bytes) per pixel,
-    /// color glyphs and their resampled copy (8 more), and over the box padded by `reach` the
-    /// ink plane and one band per stroke.
+    /// a color glyph's drawing, its resampled copy and the tile's color plane (8 more), and over
+    /// the box padded by `reach` the ink plane and one band per stroke.
     fn drawing_bytes(&self, strokes: usize, reach: u32) -> u64 {
-        drawing_bytes(
-            self.bounds,
-            5 + if self.color { 8 } else { 0 },
-            strokes,
-            reach,
-        )
+        let color = if self.color_bytes == 0 {
+            0
+        } else {
+            self.color_bytes + 8
+        };
+        drawing_bytes(self.bounds, 5 + color, strokes, reach)
     }
 }
 
@@ -1929,14 +1932,15 @@ fn drawing_bytes(bounds: Option<PixelBox>, per_pixel: u64, strokes: usize, reach
         .saturating_add(padded.saturating_mul(planes))
 }
 
-/// The tile box [`draw_cluster`] draws `glyphs` into through `affine`, and whether any has color.
+/// The tile box [`draw_cluster`] draws `glyphs` into through `affine`, and the most bytes per
+/// pixel a color glyph of them holds while drawn.
 fn cluster_box(
     drawings: &HashMap<DrawingKey, Drawing>,
     glyphs: &[Placed],
     affine: Affine,
-) -> (Option<PixelBox>, bool) {
+) -> (Option<PixelBox>, u64) {
     let mut union: Option<PixelBox> = None;
-    let mut color = false;
+    let mut color = 0;
     for glyph in glyphs {
         let drawing = &drawings[&glyph.key];
         let Some(bounds) = drawing.bounds() else {
@@ -1946,7 +1950,7 @@ fn cluster_box(
         if target.right <= target.left || target.bottom <= target.top {
             continue;
         }
-        color |= !matches!(drawing, Drawing::Outline(_));
+        color = color.max(drawing.color_bytes_per_pixel());
         union = Some(union.map_or(target, |held| PixelBox {
             left: held.left.min(target.left),
             top: held.top.min(target.top),

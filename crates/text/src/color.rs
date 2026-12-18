@@ -116,6 +116,26 @@ impl Painting {
         self.bounds
     }
 
+    /// Bytes [`Painting::draw`] holds per pixel at its peak: an RGBA `f32` plane for the base
+    /// and each open layer, a coverage plane per open clip, a shape's coverage and the pixel it
+    /// composites, and the RGBA8 result.
+    pub(super) fn bytes_per_pixel(&self) -> u64 {
+        let (mut layers, mut clips) = (0_u64, 0_u64);
+        let (mut peak_layers, mut peak_clips) = (0_u64, 0_u64);
+        for command in &self.commands {
+            match command {
+                Command::PushLayer(_) => layers += 1,
+                Command::PopLayer => layers = layers.saturating_sub(1),
+                Command::PushClip(_) => clips += 1,
+                Command::PopClip => clips = clips.saturating_sub(1),
+                Command::Fill { .. } => {}
+            }
+            peak_layers = peak_layers.max(layers);
+            peak_clips = peak_clips.max(clips);
+        }
+        16 * (1 + peak_layers) + 4 * peak_clips + 8 + 4
+    }
+
     /// Draws over `pixels` as premultiplied RGBA8 rows.
     #[allow(
         clippy::cast_possible_truncation,
