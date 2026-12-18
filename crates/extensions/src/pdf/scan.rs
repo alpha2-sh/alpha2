@@ -1,6 +1,7 @@
 //! Bounds what drawing one page decodes and draws before hayro, which decodes every stream it
 //! reads in full and interprets a form or glyph procedure every time it is invoked.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::io::Read as _;
 use std::rc::Rc;
@@ -197,6 +198,7 @@ struct Walk<'a> {
     contents: HashMap<Key, Content>,
     /// One draw of each image `XObject`.
     images: HashMap<ObjectIdentifier, Cost>,
+    sized: HashMap<ObjectIdentifier, Sized>,
     /// Names of indirect resource dictionaries, read once.
     resources: HashMap<ObjectIdentifier, Rc<Names>>,
     /// Every name a resource dictionary defines, which a stream without its own may reach.
@@ -224,6 +226,7 @@ pub(super) fn check_page(page: &Page<'_>) -> Result<Vec<String>, ExtensionError>
         substituted: Vec::new(),
         contents: HashMap::new(),
         images: HashMap::new(),
+        sized: HashMap::new(),
         resources: HashMap::new(),
         all: Names::default(),
         direct: 0,
@@ -495,14 +498,14 @@ impl Walk<'_> {
         id: Option<ObjectIdentifier>,
     ) -> Result<(), ExtensionError> {
         let dict = stream.dict();
-        let image = is_named(dict, b"Subtype", b"Image");
-        if image {
-            let draw = self.image(dict, stream)?;
+        if is_named(dict, b"Subtype", b"Image") {
+            let draw = self.image(stream)?;
             if let Some(id) = id {
                 self.images.insert(id, draw);
             }
+            return Ok(());
         }
-        let keep = role == Role::Content && !image;
+        let keep = role == Role::Content;
         let decoded_left = MAX_DECODED_BYTES - self.decoded;
         let content_left = MAX_CONTENT_BYTES - self.content;
         let left = if keep {
@@ -530,18 +533,25 @@ impl Walk<'_> {
                 self.contents.insert(key, content);
             }
             Decoded::Length(length) => self.decoded += length,
-            Decoded::Image => {}
+            Decoded::Image {
+                coded, pre_codec, ..
+            } => {
+                if pre_codec {
+                    self.add_decoded(coded.len() as u64)?;
+                }
+            }
         }
         Ok(())
     }
 
     /// Counts an image's pixels and decode memory as [`image_size`] sizes it, and answers what one
     /// draw of it costs.
-    fn image(&mut self, dict: &Dict<'_>, stream: &Stream<'_>) -> Result<Cost, ExtensionError> {
+    fn image(&mut self, stream: &Stream<'_>) -> Result<Cost, ExtensionError> {
+        let dict = stream.dict();
         let Sized {
             pixels,
             codec_bytes,
-        } = image_size(dict, stream)?;
+        } = self.sized(stream)?;
         self.pixels = self.pixels.saturating_add(pixels);
         if self.pixels > MAX_SOURCE_IMAGE_PIXELS {
             return Err(ExtensionError::Budget(format!(
@@ -559,9 +569,44 @@ impl Walk<'_> {
                 .is_some_and(|value| value != 0);
         let mut draw = Cost::image(pixels, if masked { 4 } else { 3 });
         if let Some(mask) = dict.get::<Stream<'_>>(b"SMask") {
-            draw = draw.add(Cost::image(image_size(mask.dict(), &mask)?.pixels, 1));
+            draw = draw.add(Cost::image(self.sized(&mask)?.pixels, 1));
         }
         Ok(draw)
+    }
+
+    /// Decodes an image's filters up to its codec, counting what they decode, and sizes it from
+    /// the bytes its codec reads; once per object.
+    fn sized(&mut self, stream: &Stream<'_>) -> Result<Sized, ExtensionError> {
+        let dict = stream.dict();
+        let id = dict.obj_id();
+        if let Some(sized) = id.and_then(|id| self.sized.get(&id)) {
+            return Ok(*sized);
+        }
+        let sized = match decode(stream, MAX_DECODED_BYTES - self.decoded, false)? {
+            Decoded::Image {
+                codec,
+                coded,
+                params,
+                pre_codec,
+            } => {
+                if pre_codec {
+                    self.add_decoded(coded.len() as u64)?;
+                }
+                image_size(dict, Some((codec, &coded, &params)))?
+            }
+            Decoded::Length(length) => {
+                self.add_decoded(length)?;
+                image_size(dict, None)?
+            }
+            Decoded::Bytes(bytes) => {
+                self.add_decoded(bytes.len() as u64)?;
+                image_size(dict, None)?
+            }
+        };
+        if let Some(id) = id {
+            self.sized.insert(id, sized);
+        }
+        Ok(sized)
     }
 
     /// What a content stream draws, counting the inline images it holds.
@@ -592,13 +637,8 @@ impl Walk<'_> {
                     0
                 }
                 TypedInstruction::InlineImage(inline) => {
-                    let stream = inline.0.clone();
-                    let draw = self.image(stream.dict(), &stream)?;
+                    let draw = self.image(inline.0)?;
                     content.own = content.own.add(draw);
-                    let left = MAX_DECODED_BYTES - self.decoded;
-                    if let Decoded::Length(length) = decode(&stream, left, false)? {
-                        self.add_decoded(length)?;
-                    }
                     0
                 }
                 TypedInstruction::XObject(invoked) => {
@@ -814,20 +854,25 @@ fn lookup<'n>(
 
 /// What decoding an image allocates: its pixels by the larger of its dictionary and its own coded
 /// size, and the bytes its codec allocates for them.
+#[derive(Clone, Copy)]
 struct Sized {
     pixels: u64,
     /// Codec buffers besides the 8 bytes a pixel of decoded samples.
     codec_bytes: u64,
 }
 
-/// Sizes an image the way hayro's decoders do: JPEG and JPEG 2000 from the codestream, JBIG2 from
-/// the embedded page, CCITT from `/Columns` and the height or `/Rows`, others from the
-/// dictionary. A coded size the codec's own parser cannot read fails decoding the same way, so
-/// the dictionary size stands.
+/// Sizes an image the way hayro's decoders do, from the `input` of its codec (the codec, the bytes
+/// it reads and its decode parameters): JPEG and JPEG 2000 from the codestream, JBIG2 from the
+/// embedded page, CCITT from `/Columns` and the height or `/Rows`, others from the dictionary. A
+/// coded size the codec's own parser cannot read fails decoding the same way, so the dictionary
+/// size stands.
 ///
 /// # Errors
 /// [`ExtensionError::Budget`] for a CCITT image without a row count, which hayro grows per row.
-fn image_size(dict: &Dict<'_>, stream: &Stream<'_>) -> Result<Sized, ExtensionError> {
+fn image_size(
+    dict: &Dict<'_>,
+    input: Option<(Filter, &[u8], &Dict<'_>)>,
+) -> Result<Sized, ExtensionError> {
     let side = |short: &[u8], long: &[u8]| {
         dict.get::<u32>(short)
             .or_else(|| dict.get::<u32>(long))
@@ -835,20 +880,16 @@ fn image_size(dict: &Dict<'_>, stream: &Stream<'_>) -> Result<Sized, ExtensionEr
     };
     let (width, height) = (side(b"W", b"Width"), side(b"H", b"Height"));
     let declared = u64::from(width) * u64::from(height);
-    let filters = stream.filters();
-    let Some((position, &last)) = filters.iter().enumerate().next_back() else {
+    let Some((filter, data, params)) = input else {
         return Ok(Sized {
             pixels: declared,
             codec_bytes: 0,
         });
     };
-    let data = || stream.raw_data();
     let area = |width: u32, height: u32| u64::from(width) * u64::from(height);
-    let (coded, per_pixel) = match last {
-        // A codec after another filter reads decoded bytes, which the scan does not hold here.
-        _ if position > 0 => (0, 0),
+    let (coded, per_pixel) = match filter {
         Filter::DctDecode => (
-            imagesize::blob_size(&data()).map_or(0, |coded| {
+            imagesize::blob_size(data).map_or(0, |coded| {
                 u64::try_from(coded.width.saturating_mul(coded.height)).unwrap_or(u64::MAX)
             }),
             0,
@@ -859,8 +900,7 @@ fn image_size(dict: &Dict<'_>, stream: &Stream<'_>) -> Result<Sized, ExtensionEr
                 strict: false,
                 target_resolution: None,
             };
-            let data = data();
-            match hayro_jpeg2000::Image::new(&data, &settings) {
+            match hayro_jpeg2000::Image::new(data, &settings) {
                 Ok(image) => {
                     let components = u64::from(image.color_space().num_channels())
                         + u64::from(image.has_alpha());
@@ -871,9 +911,8 @@ fn image_size(dict: &Dict<'_>, stream: &Stream<'_>) -> Result<Sized, ExtensionEr
             }
         }
         Filter::Jbig2Decode => {
-            let data = data();
             match hayro_jbig2::Page::new_embedded(
-                &data,
+                data,
                 None,
                 &hayro_jbig2::DecodeSettings::default(),
             ) {
@@ -882,18 +921,15 @@ fn image_size(dict: &Dict<'_>, stream: &Stream<'_>) -> Result<Sized, ExtensionEr
             }
         }
         Filter::CcittFaxDecode => {
-            let params = decode_params(dict, position);
-            let columns = params
-                .as_ref()
-                .and_then(|params| params.get::<u32>(b"Columns"))
-                .unwrap_or(1728);
+            #[expect(
+                clippy::cast_possible_truncation,
+                reason = "hayro-syntax 0.9.0 narrows the column count to u32 so"
+            )]
+            let columns = params.get::<usize>(b"Columns").unwrap_or(1728) as u32;
             let rows = if height > 0 {
                 height
             } else {
-                params
-                    .as_ref()
-                    .and_then(|params| params.get::<u32>(b"Rows"))
-                    .unwrap_or(0)
+                params.get::<u32>(b"Rows").unwrap_or(0)
             };
             if rows == 0 {
                 return Err(ExtensionError::Budget(
@@ -911,17 +947,62 @@ fn image_size(dict: &Dict<'_>, stream: &Stream<'_>) -> Result<Sized, ExtensionEr
     })
 }
 
-/// The decode parameters of the filter at `position`, from a dictionary or an array of them.
-fn decode_params<'o>(dict: &Dict<'o>, position: usize) -> Option<Dict<'o>> {
-    for key in [b"DecodeParms".as_slice(), b"DP"] {
-        if let Some(params) = dict.get::<Dict<'o>>(key) {
-            return Some(params);
-        }
-        if let Some(params) = dict.get::<Array<'o>>(key) {
-            return params.iter::<Dict<'o>>().nth(position);
+/// The filters of a stream with the decode parameters of each, as hayro-syntax 0.9.0 reads them
+/// (`Stream::filters_and_params`): a single filter name takes a parameter dictionary, a filter
+/// array takes the entry at its own place in a parameter array, and a name hayro does not know is
+/// dropped after taking its entry. A filter without a dictionary decodes with an empty one.
+fn filters_and_params<'o>(dict: &Dict<'o>) -> Vec<(Filter, Dict<'o>)> {
+    let either = |short: &[u8], long: &[u8]| {
+        dict.get::<Name<'_>>(short)
+            .or_else(|| dict.get::<Name<'_>>(long))
+    };
+    if let Some(filter) = either(b"F", b"Filter").and_then(|name| filter_named(&name)) {
+        let params = dict
+            .get::<Dict<'o>>(b"DP")
+            .or_else(|| dict.get::<Dict<'o>>(b"DecodeParms"))
+            .unwrap_or_default();
+        return vec![(filter, params)];
+    }
+    let Some(filters) = dict
+        .get::<Array<'o>>(b"F")
+        .or_else(|| dict.get::<Array<'o>>(b"Filter"))
+    else {
+        return Vec::new();
+    };
+    let mut params = dict
+        .get::<Array<'o>>(b"DP")
+        .or_else(|| dict.get::<Array<'o>>(b"DecodeParms"))
+        .map(|params| params.iter::<Object<'o>>());
+    let mut paired = Vec::new();
+    for name in filters.iter::<Name<'_>>() {
+        let params = params
+            .as_mut()
+            .and_then(Iterator::next)
+            .and_then(Object::into_dict)
+            .unwrap_or_default();
+        if let Some(filter) = filter_named(&name) {
+            paired.push((filter, params));
         }
     }
-    None
+    paired
+}
+
+/// A filter by its name or the abbreviation an inline image may use, as hayro-syntax 0.9.0
+/// `Filter::from_name` reads it.
+fn filter_named(name: &[u8]) -> Option<Filter> {
+    Some(match name {
+        b"ASCIIHexDecode" | b"AHx" => Filter::AsciiHexDecode,
+        b"ASCII85Decode" | b"A85" => Filter::Ascii85Decode,
+        b"LZWDecode" | b"LZW" => Filter::LzwDecode,
+        b"FlateDecode" | b"Fl" => Filter::FlateDecode,
+        b"RunLengthDecode" | b"RL" => Filter::RunLengthDecode,
+        b"CCITTFaxDecode" | b"CCF" => Filter::CcittFaxDecode,
+        b"JBIG2Decode" => Filter::Jbig2Decode,
+        b"DCTDecode" | b"DCT" => Filter::DctDecode,
+        b"JPXDecode" => Filter::JpxDecode,
+        b"Crypt" => Filter::Crypt,
+        _ => return None,
+    })
 }
 
 fn too_much_content() -> ExtensionError {
@@ -936,53 +1017,76 @@ fn too_much_decoded() -> ExtensionError {
     ))
 }
 
-enum Decoded {
+enum Decoded<'o> {
     /// The decoded bytes, kept for content streams.
     Bytes(Vec<u8>),
     /// How many bytes it decodes to.
     Length(u64),
     /// Ends in an image codec, counted by its pixels.
-    Image,
+    Image {
+        codec: Filter,
+        coded: Cow<'o, [u8]>,
+        params: Dict<'o>,
+        /// Whether another filter decoded `coded`, rather than it being the stream's own bytes.
+        pre_codec: bool,
+    },
 }
 
 /// Decodes `stream` through its filters, never past `left` bytes at any step. Predictors only
 /// shrink data, so they are not applied. A filter hayro does not read decodes to nothing.
-fn decode(stream: &Stream<'_>, left: u64, keep: bool) -> Result<Decoded, ExtensionError> {
-    let filters = stream.filters();
-    let mut data = stream.raw_data().into_owned();
-    let mut filters = filters.as_slice();
-    if filters.first() == Some(&Filter::Crypt) {
-        filters = &filters[1..];
+///
+/// # Errors
+/// [`ExtensionError::Budget`] past `left`, and [`ExtensionError::Unsupported`] for an image codec
+/// another filter follows.
+fn decode<'o>(stream: &Stream<'o>, left: u64, keep: bool) -> Result<Decoded<'o>, ExtensionError> {
+    let mut filters = filters_and_params(stream.dict());
+    if filters
+        .first()
+        .is_some_and(|(filter, _)| *filter == Filter::Crypt)
+    {
+        filters.remove(0);
     }
+    let mut data = stream.raw_data();
     let limit = usize::try_from(left).unwrap_or(usize::MAX);
-    for (index, filter) in filters.iter().enumerate() {
-        let last = index + 1 == filters.len();
-        data = match filter {
+    let count = filters.len();
+    for (index, (filter, params)) in filters.into_iter().enumerate() {
+        let last = index + 1 == count;
+        data = Cow::Owned(match filter {
             Filter::FlateDecode if last && !keep => return inflated_length(&data, left),
             Filter::FlateDecode => inflate(&data, limit)?,
             Filter::AsciiHexDecode => ascii_hex(&data),
             Filter::Ascii85Decode => ascii_85(&data, limit)?,
             Filter::RunLengthDecode => run_length(&data, limit)?,
             Filter::LzwDecode => {
-                let early = stream
-                    .dict()
-                    .get::<Dict<'_>>(b"DecodeParms")
-                    .and_then(|params| params.get::<i32>(b"EarlyChange"))
-                    .unwrap_or(1);
-                lzw(&data, early != 0, limit)?
+                let early = params
+                    .get::<u8>(b"EarlyChange")
+                    .is_none_or(|early| early != 0);
+                lzw(&data, early, limit)?
             }
             Filter::DctDecode
             | Filter::JpxDecode
             | Filter::Jbig2Decode
-            | Filter::CcittFaxDecode => return Ok(Decoded::Image),
+            | Filter::CcittFaxDecode => {
+                if !last {
+                    return Err(ExtensionError::Unsupported(
+                        "an image codec of the PDF is followed by another filter".into(),
+                    ));
+                }
+                return Ok(Decoded::Image {
+                    codec: filter,
+                    coded: data,
+                    params,
+                    pre_codec: index > 0,
+                });
+            }
             Filter::Crypt => Vec::new(),
-        };
+        });
     }
     if data.len() > limit {
         return Err(too_much_decoded());
     }
     Ok(if keep {
-        Decoded::Bytes(data)
+        Decoded::Bytes(data.into_owned())
     } else {
         Decoded::Length(data.len() as u64)
     })
@@ -1026,7 +1130,7 @@ fn inflated(data: &[u8], left: u64, keep: bool) -> Result<(u64, Vec<u8>), Extens
     ))
 }
 
-fn inflated_length(data: &[u8], left: u64) -> Result<Decoded, ExtensionError> {
+fn inflated_length(data: &[u8], left: u64) -> Result<Decoded<'static>, ExtensionError> {
     inflated(data, left, false).map(|(length, _)| Decoded::Length(length))
 }
 
@@ -1166,7 +1270,77 @@ fn lzw(data: &[u8], early_change: bool, limit: usize) -> Result<Vec<u8>, Extensi
 
 #[cfg(test)]
 mod tests {
-    use super::{ascii_85, ascii_hex, lzw, run_length};
+    use hayro_svg::hayro_syntax::Filter;
+    use hayro_svg::hayro_syntax::content::TypedIter;
+    use hayro_svg::hayro_syntax::content::ops::TypedInstruction;
+
+    use super::{ascii_85, ascii_hex, filters_and_params, lzw, run_length};
+
+    fn inline_filters(entries: &str) -> (Vec<Filter>, Vec<(Filter, Option<u32>)>) {
+        let content = format!("BI /W 1 /H 1 /CS /G /BPC 8 {entries} ID \x00 EI");
+        let mut operations = TypedIter::new(content.as_bytes());
+        let Some(TypedInstruction::InlineImage(inline)) = operations.next() else {
+            panic!("no inline image in {content}");
+        };
+        let paired = filters_and_params(inline.0.dict())
+            .into_iter()
+            .map(|(filter, params)| (filter, params.get::<u32>(b"Columns")))
+            .collect();
+        (inline.0.filters().to_vec(), paired)
+    }
+
+    #[test]
+    fn filters_and_their_parameters_are_paired_as_hayro_reads_them() {
+        let forms = [
+            (
+                "/F /CCF /DP << /Columns 7 >>",
+                vec![(Filter::CcittFaxDecode, Some(7))],
+            ),
+            (
+                "/Filter /CCITTFaxDecode /DecodeParms << /Columns 1 >> /DP << /Columns 7 >>",
+                vec![(Filter::CcittFaxDecode, Some(7))],
+            ),
+            (
+                "/F [/CCF] /DP << /Columns 7 >>",
+                vec![(Filter::CcittFaxDecode, None)],
+            ),
+            (
+                "/Filter [/AHx /CCF] /DecodeParms [null << /Columns 7 >>]",
+                vec![
+                    (Filter::AsciiHexDecode, None),
+                    (Filter::CcittFaxDecode, Some(7)),
+                ],
+            ),
+            (
+                "/F [/Foo /CCF] /DP [<< /Columns 1 >> << /Columns 7 >>]",
+                vec![(Filter::CcittFaxDecode, Some(7))],
+            ),
+            ("/F /Foo /Filter [/Fl]", vec![(Filter::FlateDecode, None)]),
+            (
+                "/F [/AHx /A85 /LZW /Fl /RL /CCF /DCT]",
+                [
+                    Filter::AsciiHexDecode,
+                    Filter::Ascii85Decode,
+                    Filter::LzwDecode,
+                    Filter::FlateDecode,
+                    Filter::RunLengthDecode,
+                    Filter::CcittFaxDecode,
+                    Filter::DctDecode,
+                ]
+                .map(|filter| (filter, None))
+                .to_vec(),
+            ),
+        ];
+        for (entries, expected) in forms {
+            let (filters, paired) = inline_filters(entries);
+            assert_eq!(paired, expected, "{entries}");
+            assert_eq!(
+                paired.iter().map(|(filter, _)| *filter).collect::<Vec<_>>(),
+                filters,
+                "{entries}"
+            );
+        }
+    }
 
     #[test]
     fn the_text_and_run_length_filters_decode_as_the_spec_shows() {

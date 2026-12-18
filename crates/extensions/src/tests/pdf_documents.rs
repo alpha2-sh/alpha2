@@ -1,5 +1,6 @@
 use alpha2_model::Rgba;
 
+use std::fmt::Write as _;
 use std::io::Write as _;
 
 use super::hostile::{
@@ -448,7 +449,6 @@ fn hex(data: &[u8]) -> Vec<u8> {
 }
 
 #[test]
-#[ignore = "a codec after another filter is sized by the image dictionary"]
 fn an_image_codec_after_another_filter_is_sized_from_its_own_coded_data() {
     refused_saying(
         pdf_coded_image(
@@ -485,7 +485,6 @@ fn an_image_codec_after_another_filter_is_sized_from_its_own_coded_data() {
 }
 
 #[test]
-#[ignore = "CCITT columns are read from other decode parameters than hayro decodes with"]
 fn a_ccitt_image_is_sized_from_the_parameters_hayro_decodes_it_with() {
     let ccitt = |entries: &str| {
         pdf_coded_image(
@@ -553,7 +552,6 @@ fn lzw_runs(cycles: usize, codes: usize, early_change: bool) -> (Vec<u8>, usize)
 }
 
 #[test]
-#[ignore = "LZW EarlyChange is read only from a DecodeParms dictionary"]
 fn an_lzw_stream_is_decoded_with_the_early_change_hayro_reads() {
     let image = |entries: &str, early_change: bool| {
         let (coded, decoded) = lzw_runs(42, 3800, early_change);
@@ -583,4 +581,96 @@ fn an_lzw_stream_is_decoded_with_the_early_change_hayro_reads() {
         image("/Filter /LZWDecode /DP << /EarlyChange 0 >>", false),
         "decode to more than",
     );
+}
+
+fn jpeg_header(width: u16, height: u16) -> Vec<u8> {
+    let mut jpeg = vec![0xff, 0xd8, 0xff, 0xc0, 0x00, 0x11, 0x08];
+    jpeg.extend(height.to_be_bytes());
+    jpeg.extend(width.to_be_bytes());
+    jpeg.extend([3, 1, 0x22, 0, 2, 0x11, 1, 3, 0x11, 1, 0xff, 0xd9]);
+    jpeg
+}
+
+fn flate(data: &[u8]) -> Vec<u8> {
+    let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
+    encoder.write_all(data).expect("compress");
+    encoder.finish().expect("compressed")
+}
+
+#[test]
+fn an_inline_image_and_a_soft_mask_are_sized_from_their_decoded_codec_bytes() {
+    let mut content = b"q 60 0 0 30 0 0 cm BI /W 1 /H 1 /CS /G /BPC 8 /F [/Fl /DCT] ID ".to_vec();
+    content.extend(flate(&jpeg_header(60_000, 60_000)));
+    content.extend(b" EI Q");
+    refused_saying(pdf_one_page("<< >>", &content, &[]), "decode to more than");
+
+    let image = stream(
+        "/Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 /SMask 6 0 R",
+        b"\x00",
+    );
+    let mask = stream(
+        "/Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter [/FlateDecode /DCTDecode]",
+        &flate(&jpeg_header(60_000, 60_000)),
+    );
+    refused_saying(
+        pdf_one_page(
+            "<< /XObject << /Im 5 0 R >> >>",
+            b"q 60 0 0 30 0 0 cm /Im Do Q",
+            &[image, mask],
+        ),
+        "decode to more than",
+    );
+}
+
+#[test]
+fn what_filters_decode_before_an_image_codec_counts_for_every_image() {
+    let zeros = flate(&vec![0; 10 << 20]);
+    let images: Vec<Vec<u8>> = (0..30)
+        .map(|_| {
+            stream(
+                "/Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter [/FlateDecode /DCTDecode]",
+                &zeros,
+            )
+        })
+        .collect();
+    let names = (0..30).fold(String::new(), |mut names, at| {
+        let _ = write!(names, "/Im{at} {} 0 R ", at + 5);
+        names
+    });
+    refused_saying(
+        pdf_one_page(&format!("<< /XObject << {names}>> >>"), b"", &images),
+        "streams decode to more than",
+    );
+    let few = pdf_one_page(
+        "<< /XObject << /Im0 5 0 R /Im1 6 0 R >> >>",
+        b"",
+        &images[..2],
+    );
+    open(few.into(), &pdf_source(1, WHITE)).expect("two open");
+}
+
+#[test]
+fn an_image_codec_followed_by_another_filter_is_refused() {
+    let file = pdf_coded_image(
+        "/Height 1 /BitsPerComponent 8 /Filter [/DCTDecode /ASCIIHexDecode]",
+        &jpeg_header(1, 1),
+        1,
+    );
+    assert!(matches!(
+        open(file.into(), &pdf_source(1, WHITE)),
+        Err(ExtensionError::Unsupported(reason)) if reason.contains("followed by another filter")
+    ));
+}
+
+#[test]
+fn a_flated_jpeg_is_sized_from_its_coded_size() {
+    let jpeg = |draws| {
+        pdf_coded_image(
+            "/Height 1 /BitsPerComponent 8 /Filter [/FlateDecode /DCTDecode]",
+            &flate(&jpeg_header(4000, 4000)),
+            draws,
+        )
+    };
+    open(jpeg(1).into(), &pdf_source(1, WHITE)).expect("one draw opens");
+    refused_saying(jpeg(10), "image draws decode more than");
 }
