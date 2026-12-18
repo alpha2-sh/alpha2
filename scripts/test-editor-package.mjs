@@ -480,6 +480,7 @@ export const app=<EditorProvider editor={editor}><Selected/><EditorPreview bridg
       noAudioDecoder.ok &&
       exactRate.ok &&
       exportButton.ok &&
+      mediabunnyCopies.length === 1 &&
       presentation === undefined,
     ...(presentation === undefined ? {} : { presentation }),
     runner: pageBrowser.name,
