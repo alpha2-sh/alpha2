@@ -18,6 +18,7 @@ if TYPE_CHECKING:
     from .types import (
         AlignContent,
         AlignItems,
+        AnimatorGrouping,
         ClipBlendMode,
         Display,
         FlexDirection,
@@ -28,13 +29,16 @@ if TYPE_CHECKING:
         JustifyContent,
         Keyframed,
         LayoutClipPath,
+        LayoutFontSizeFit,
         LayoutNode,
+        LineClamp,
         ObjectFit,
         Overflow,
         Paint,
         Position,
         ShapeItem,
         TextAlign,
+        TextAnimator,
         TextShadow,
         TextStroke,
         Vec2,
@@ -81,6 +85,11 @@ class ItemProps(TypedDict, total=False):
     text_align: TextAlign
     strokes: list[TextStroke]
     shadows: list[TextShadow]
+    font_size_fit: LayoutFontSizeFit
+    line_clamp: LineClamp
+    text_animators: list[TextAnimator]
+    text_animator_grouping: AnimatorGrouping
+    text_animator_pivot: Vec2
     padding: Sides | Keyframed[Any]
     background: Paint | Keyframed[Paint]
     border: Border

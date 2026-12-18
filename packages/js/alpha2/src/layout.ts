@@ -193,6 +193,11 @@ export interface TextStyleProps {
   readonly strokes?: readonly TextStroke[];
   /** First on top; lengths are fractions of the font size. */
   readonly shadows?: readonly TextShadow[];
+  readonly font_size_fit?: LayoutNode["font_size_fit"];
+  readonly line_clamp?: LayoutNode["line_clamp"];
+  readonly text_animators?: LayoutNode["text_animators"];
+  readonly text_animator_grouping?: LayoutNode["text_animator_grouping"];
+  readonly text_animator_pivot?: LayoutNode["text_animator_pivot"];
 }
 
 /** A box's CSS fields, with shorthand forms accepted. */
