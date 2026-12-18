@@ -319,9 +319,9 @@ impl OpenStems {
             .collect()
     }
 
-    pub(crate) fn finish(self, cancel: &CancelToken) -> Result<Value, EncodeError> {
+    pub(crate) fn seal(self) -> Result<SealedStems, EncodeError> {
         let mut report = Vec::with_capacity(self.stems.len());
-        let mut finished = Vec::with_capacity(self.files.len());
+        let mut partials = Vec::with_capacity(self.files.len());
         for (stem, (partial, sink)) in self.stems.iter().zip(self.files) {
             let mut entry = stem.output.report(&sink);
             entry["node"] = json!(stem.node);
@@ -329,12 +329,69 @@ impl OpenStems {
             entry["output"] = json!(stem.output.path.to_string_lossy());
             sink.finish()?;
             report.push(entry);
-            finished.push(partial);
+            partials.push((partial, stem.output.path.clone()));
         }
-        for mut partial in finished {
-            partial.finish(cancel)?;
+        Ok(SealedStems { report, partials })
+    }
+}
+
+pub(crate) struct SealedStems {
+    report: Vec<Value>,
+    partials: Vec<(PartialOutput, PathBuf)>,
+}
+
+impl SealedStems {
+    pub(crate) fn publish(
+        self,
+        cancel: &CancelToken,
+    ) -> Result<(Value, Vec<PathBuf>), EncodeError> {
+        let mut published = Vec::with_capacity(self.partials.len());
+        for (mut partial, path) in self.partials {
+            partial
+                .finish(cancel)
+                .map_err(|error| already_in_place(error, &published))?;
+            published.push(path);
         }
-        Ok(Value::Array(report))
+        Ok((Value::Array(self.report), published))
+    }
+}
+
+pub(crate) fn already_in_place(error: EncodeError, published: &[PathBuf]) -> EncodeError {
+    if published.is_empty() {
+        return error;
+    }
+    let listed = published
+        .iter()
+        .map(|path| path.display().to_string())
+        .collect::<Vec<_>>()
+        .join(", ");
+    let suffix = |message: String| format!("{message}; already in place: {listed}");
+    match error {
+        EncodeError::Adapter(message) => EncodeError::Adapter(suffix(message)),
+        EncodeError::Output(message) => EncodeError::Output(suffix(message)),
+        EncodeError::OutputInUse(message) => EncodeError::OutputInUse(suffix(message)),
+        EncodeError::Publish { message, kept } => EncodeError::Publish {
+            message: suffix(message),
+            kept,
+        },
+        EncodeError::EncoderRejected {
+            encoder,
+            frame,
+            message,
+        } => EncodeError::EncoderRejected {
+            encoder,
+            frame,
+            message: suffix(message),
+        },
+        EncodeError::Gpu { fault, message } => EncodeError::Gpu {
+            fault,
+            message: suffix(message),
+        },
+        EncodeError::EncodersRefused { message, refusals } => EncodeError::EncodersRefused {
+            message: suffix(message),
+            refusals,
+        },
+        error => error,
     }
 }
 
@@ -478,9 +535,12 @@ pub(crate) fn export_without_video(
     };
     let audio_frames = sink.frames_written();
     let mut report = output.report(&sink);
-    let stems = stems.finish(&job.cancel)?;
+    let stems = stems.seal()?;
     sink.finish()?;
-    partial.finish(&job.cancel)?;
+    let (stems, published) = stems.publish(&job.cancel)?;
+    partial
+        .finish(&job.cancel)
+        .map_err(|error| already_in_place(error, &published))?;
     report["videoCodec"] = Value::Null;
     report["videoEncoder"] = Value::Null;
     report["videoRateControl"] = Value::Null;

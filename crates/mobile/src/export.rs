@@ -577,9 +577,12 @@ fn attempt(
     let surface_fallbacks = drawing.gpu_frames().map_or(0, GpuFrames::fallbacks);
     let in_place = drawing.gpu_frames().map_or(0, GpuFrames::rendered_in_place);
     let applied_rate_control = sink.video_encoder().2;
+    let stems = stems.seal().map_err(encode)?;
     sink.finish().map_err(encode)?;
-    let stems = stems.finish(&job.cancel).map_err(encode)?;
-    partial.finish(&job.cancel).map_err(encode)?;
+    let (stems, published) = stems.publish(&job.cancel).map_err(encode)?;
+    partial
+        .finish(&job.cancel)
+        .map_err(|error| encode(crate::export_audio::already_in_place(error, &published)))?;
     let report = json!({
         "container": container.as_str(),
         "videoCodec": video_codec.as_str(),
@@ -2180,7 +2183,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "stems are published before the main output is sealed"]
     fn a_main_output_that_fails_to_seal_leaves_no_stem_behind() {
         let encoders = Arc::new(Encoders {
             audio_finish_fails: true,
@@ -2209,6 +2211,68 @@ mod tests {
                 !main_left && !stem_left,
                 "{name}: after {failed:?} the main output is left {main_left}, the stem {stem_left}"
             );
+        }
+    }
+
+    #[test]
+    fn a_move_that_fails_after_a_stem_names_the_stems_already_in_place() {
+        let encoders = Arc::new(Encoders::default());
+        for (name, include_video) in [("placed.mkv", true), ("placed.m4a", false)] {
+            let main = temp_output(name);
+            let stems = [
+                temp_output(&format!("{name}.first.wav")),
+                temp_output(&format!("{name}.second.wav")),
+            ];
+            for (failing, placed) in [(&main, &stems[..]), (&stems[1], &stems[..1])] {
+                alpha2_host_media::partial::hooks::FAIL_PUBLISH_TO
+                    .with_borrow_mut(|fail| *fail = Some((failing.clone(), 28)));
+                let failed = export_tone(
+                    &encoders,
+                    &main,
+                    crate::ExportRequest {
+                        include_video: Some(include_video),
+                        video_codec: include_video.then(|| "vp9".into()),
+                        include_audio: true,
+                        audio_codec: Some("aac".into()),
+                        stems: stems.iter().map(|path| stem(path)).collect(),
+                        ..crate::ExportRequest::default()
+                    },
+                );
+                alpha2_host_media::partial::hooks::FAIL_PUBLISH_TO
+                    .with_borrow_mut(|fail| *fail = None);
+                let left: Vec<bool> = stems.iter().map(|path| path.exists()).collect();
+                let main_left = main.exists();
+                for path in stems.iter().chain([&main]) {
+                    let _ = std::fs::remove_file(path);
+                }
+                let (reason, kept) = match failed {
+                    Err(Alpha2Error::OutputPublishFailed { reason, kept_path }) => {
+                        (reason, kept_path)
+                    }
+                    other => panic!("{name}: {other:?}"),
+                };
+                if let Some(kept) = kept {
+                    let _ = std::fs::remove_file(kept);
+                }
+                let listed = placed
+                    .iter()
+                    .map(|path| path.display().to_string())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                assert!(
+                    reason.ends_with(&format!("; already in place: {listed}")),
+                    "{name}: {reason}"
+                );
+                assert!(!main_left, "{name}: the main output is in place");
+                assert_eq!(
+                    left,
+                    stems
+                        .iter()
+                        .map(|path| placed.contains(path))
+                        .collect::<Vec<_>>(),
+                    "{name}: stems in place after {reason}"
+                );
+            }
         }
     }
 

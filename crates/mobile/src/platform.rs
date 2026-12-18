@@ -126,7 +126,7 @@ impl Platform for MediaPlatform {
         // What the device's encoders take; `WebM` needs VP9 or AV1 video and Opus audio.
         let video = (self.video_codecs)();
         let audio = (self.audio_codecs)();
-        let mut containers = vec!["mp4", "mov", "mkv"];
+        let mut containers = vec!["mp4", "mov", "mkv", "wav"];
         if video
             .iter()
             .any(|codec| matches!(codec, VideoCodec::Vp9 | VideoCodec::Av1))
