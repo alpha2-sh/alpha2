@@ -80,8 +80,18 @@ export function pluginFlags(
   if (typeof policy !== "object" || policy === null)
     throw invalid("must be an object");
   const flags: string[] = [];
-  const { mode, origins, root, isolation, resourceRoot, gpu, warmWorkers } =
-    policy;
+  const {
+    mode,
+    origins,
+    root,
+    isolation,
+    resourceRoot,
+    gpu,
+    warmWorkers,
+    callTimeoutMs,
+    memoryLimitBytes,
+    privateAddresses,
+  } = policy;
   if (mode !== undefined) {
     if (!PLUGIN_MODES.includes(mode))
       throw invalid("mode must be off, wasm or native");
@@ -128,7 +138,47 @@ export function pluginFlags(
       throw invalid("warmWorkers must be true or false");
     flags.push("--plugin-warm-workers", warmWorkers ? "on" : "off");
   }
+  if (callTimeoutMs !== undefined) {
+    if (!isPositiveSafeInteger(callTimeoutMs))
+      throw invalid(
+        "callTimeoutMs must be a positive whole number of milliseconds",
+      );
+    flags.push("--plugin-call-timeout", String(callTimeoutMs));
+  }
+  if (memoryLimitBytes !== undefined) {
+    if (
+      !isPositiveSafeInteger(memoryLimitBytes) ||
+      memoryLimitBytes > MAX_PLUGIN_MEMORY_BYTES
+    )
+      throw invalid(
+        `memoryLimitBytes must be a whole number of bytes from 1 to ${MAX_PLUGIN_MEMORY_BYTES}`,
+      );
+    flags.push("--plugin-memory-limit", String(memoryLimitBytes));
+  }
+  if (privateAddresses !== undefined) {
+    if (privateAddresses !== "refuse" && privateAddresses !== "allow")
+      throw invalid("privateAddresses must be refuse or allow");
+    flags.push("--plugin-private-addresses", privateAddresses);
+  }
   return flags;
+}
+
+const MAX_PLUGIN_MEMORY_BYTES = 2 ** 31;
+
+function isPositiveSafeInteger(value: unknown): value is number {
+  return Number.isSafeInteger(value) && (value as number) > 0;
+}
+
+/** The `serve` flag of `extractStepTimeoutMs`; throws `INVALID_INPUT` for a malformed one. */
+export function extractStepTimeoutFlags(value: number | undefined): string[] {
+  if (value === undefined) return [];
+  if (value === Infinity) return ["--extract-step-timeout", "0"];
+  if (!isPositiveSafeInteger(value))
+    throw new Alpha2HostError(
+      "INVALID_INPUT",
+      "extractStepTimeoutMs must be a positive whole number of milliseconds, or Infinity",
+    );
+  return ["--extract-step-timeout", String(value)];
 }
 
 const VIDEO_DECODE_MODES: readonly VideoDecodeMode[] = [
@@ -412,6 +462,7 @@ export function validateExportRequest(
         "audioWindowBytes",
         "providerSourceBytes",
         "decoderSessionBytes",
+        "remoteCacheBytes",
       ].includes(field)
     )
       throw new Alpha2HostError(

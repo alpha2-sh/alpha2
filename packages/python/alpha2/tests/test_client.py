@@ -3505,3 +3505,104 @@ def test_remote_content_hash_is_sent_only_when_set_and_invalid_values_are_refuse
         ("extract", False, None),
         ("extract", True, "verify"),
     ]
+
+
+def test_the_remote_cache_budget_reaches_the_host(tmp_path: Path, fake_host: FakeHost) -> None:
+    recorded = tmp_path / "request.json"
+    host_path = fake_host(
+        tmp_path,
+        f"""
+        def answer(request):
+            open({str(recorded)!r}, "w").write(json.dumps(request))
+            send(request, ok=True, result={{"output": request["output"]}})
+        serve(answer)
+        """,
+    )
+    alpha2.export(
+        **export_args(tmp_path / "out.mp4", memory={"remote_cache_bytes": 8 << 20}),
+        host_path=host_path,
+    )
+    assert json.loads(recorded.read_text())["memory"] == {"remoteCacheBytes": 8 << 20}
+    with pytest.raises(Alpha2HostError) as caught:
+        alpha2.export(
+            **export_args(tmp_path / "refused.mp4", memory={"remote_cache_bytes": 0}),
+            host_path=host_path,
+        )
+    assert caught.value.code == "INVALID_INPUT"
+
+
+def _limit_host(tmp_path: Path, fake_host: FakeHost, starts: Path) -> str:
+    return fake_host(
+        tmp_path,
+        f"""
+    record({str(starts)!r}, json.dumps(sys.argv[1:]))
+    request, _ = read_request()
+    send(request, ok=True, result={{"status": "ready", "capabilities": {{}}, "effectCatalog": {{}}}})
+    """,
+    )
+
+
+def test_the_extract_and_plugin_limits_become_serve_flags(
+    tmp_path: Path, fake_host: FakeHost
+) -> None:
+    starts = tmp_path / "starts"
+    host_path = _limit_host(tmp_path, fake_host, starts)
+    with HostClient(
+        host_path=host_path,
+        extract_step_timeout=120.0,
+        plugins={
+            "call_timeout": 600.0,
+            "memory_limit_bytes": 2**31,
+            "private_addresses": "allow",
+        },
+    ) as client:
+        client.capabilities()
+    assert [json.loads(line) for line in lines_in(starts)] == [
+        [
+            "--extract-step-timeout",
+            "120000",
+            "--plugin-call-timeout",
+            "600000",
+            "--plugin-memory-limit",
+            str(2**31),
+            "--plugin-private-addresses",
+            "allow",
+        ]
+    ]
+
+
+def test_an_extract_step_timeout_of_infinity_waits_forever(
+    tmp_path: Path, fake_host: FakeHost
+) -> None:
+    starts = tmp_path / "starts"
+    host_path = _limit_host(tmp_path, fake_host, starts)
+    with HostClient(host_path=host_path, extract_step_timeout=math.inf) as client:
+        client.capabilities()
+    assert [json.loads(line) for line in lines_in(starts)] == [["--extract-step-timeout", "0"]]
+
+
+@pytest.mark.parametrize("value", [True, 0, -1, float("nan"), 1e300, "1"])
+def test_a_malformed_extract_step_timeout_is_refused(value: object, tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="extract_step_timeout"):
+        HostClient(host_path=tmp_path / "unused", extract_step_timeout=value)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("call_timeout", True),
+        ("call_timeout", 0),
+        ("call_timeout", math.inf),
+        ("call_timeout", float("nan")),
+        ("call_timeout", 1e300),
+        ("memory_limit_bytes", True),
+        ("memory_limit_bytes", 0),
+        ("memory_limit_bytes", 2**31 + 1),
+        ("private_addresses", "some"),
+    ],
+)
+def test_malformed_plugin_limits_are_refused(field: str, value: object, tmp_path: Path) -> None:
+    with pytest.raises(Alpha2HostError) as caught:
+        HostClient(host_path=tmp_path / "unused", plugins={field: value})  # type: ignore[misc]
+    assert caught.value.code == "INVALID_INPUT"
+    assert caught.value.message.startswith(f"plugins.{field}")

@@ -12,6 +12,7 @@ import contextlib
 import hashlib
 import itertools
 import json
+import math
 import os
 import queue
 import re
@@ -180,6 +181,16 @@ class PluginHostPolicy(TypedDict, total=False):
     warm_workers: bool
     """Whether isolated native plugin workers are reused across runs. Defaults to ``True`` on
     multi-request hosts; ``False`` disposes each worker after its run."""
+    call_timeout: float
+    """Seconds one call into a wasm plugin or an isolated native plugin may run before it fails
+    with ``PLUGIN_LIMIT``; above zero, rounded up to whole milliseconds. Unset uses the host's
+    default."""
+    memory_limit_bytes: int
+    """Most bytes a wasm plugin's memory may grow to before it fails with ``PLUGIN_LIMIT``, from 1
+    to 2 GiB. Unset uses the host's default."""
+    private_addresses: Literal["refuse", "allow"]
+    """``refuse`` (the host's default) fetches plugin files from no address that is not global
+    unicast (loopback, private, link-local and the like); ``allow`` from any."""
 
 
 class RemoteMediaPolicy(TypedDict, total=False):
@@ -223,6 +234,9 @@ class MemoryBudget(TypedDict, total=False):
     provider_source_bytes: int
     decoder_session_bytes: int
     """Bounds how many video decoder sessions an export keeps open, by the host's estimate."""
+    remote_cache_bytes: int
+    """Blocks of remote media kept for the request. Default 64 MiB; the host refuses less than
+    4 MiB."""
     scale: float
     """A fraction in (0, 1] every budget is scaled by once resolved."""
 
@@ -234,6 +248,7 @@ _MEMORY_FIELDS = {
     "audio_window_bytes": "audioWindowBytes",
     "provider_source_bytes": "providerSourceBytes",
     "decoder_session_bytes": "decoderSessionBytes",
+    "remote_cache_bytes": "remoteCacheBytes",
 }
 
 
@@ -343,6 +358,9 @@ def _plugin_flags(policy: object) -> list[str]:
         "resource_root",
         "gpu",
         "warm_workers",
+        "call_timeout",
+        "memory_limit_bytes",
+        "private_addresses",
     }
     if unknown:
         raise _invalid(f"plugins has unknown keys: {', '.join(sorted(map(str, unknown)))}")
@@ -388,7 +406,53 @@ def _plugin_flags(policy: object) -> list[str]:
         if not isinstance(warm_workers, bool):
             raise _invalid("plugins.warm_workers must be true or false")
         flags += ["--plugin-warm-workers", "on" if warm_workers else "off"]
+    call_timeout = policy.get("call_timeout")
+    if call_timeout is not None:
+        millis = _milliseconds(call_timeout)
+        if millis is None:
+            raise _invalid("plugins.call_timeout must be a finite number of seconds above zero")
+        flags += ["--plugin-call-timeout", str(millis)]
+    memory_limit = policy.get("memory_limit_bytes")
+    if memory_limit is not None:
+        if not _safe_integer(memory_limit) or not 1 <= memory_limit <= _MAX_PLUGIN_MEMORY_BYTES:
+            raise _invalid(
+                f"plugins.memory_limit_bytes must be a whole number of bytes from 1 to "
+                f"{_MAX_PLUGIN_MEMORY_BYTES}"
+            )
+        flags += ["--plugin-memory-limit", str(memory_limit)]
+    private = policy.get("private_addresses")
+    if private is not None:
+        if private not in ("refuse", "allow"):
+            raise _invalid("plugins.private_addresses must be refuse or allow")
+        flags += ["--plugin-private-addresses", private]
     return flags
+
+
+_MAX_PLUGIN_MEMORY_BYTES = 2**31
+_MAX_HOST_MILLISECONDS = 2**64 - 1
+
+
+def _milliseconds(seconds: object) -> int | None:
+    if (
+        isinstance(seconds, bool)
+        or not isinstance(seconds, (int, float))
+        or not math.isfinite(seconds)
+        or not seconds > 0
+    ):
+        return None
+    millis = math.ceil(seconds * 1000)
+    return millis if millis <= _MAX_HOST_MILLISECONDS else None
+
+
+def _extract_step_timeout_flags(seconds: object) -> list[str]:
+    if seconds is None:
+        return []
+    if isinstance(seconds, float) and seconds == math.inf:
+        return ["--extract-step-timeout", "0"]
+    millis = _milliseconds(seconds)
+    if millis is None:
+        raise ValueError("extract_step_timeout must be a number of seconds above zero, or math.inf")
+    return ["--extract-step-timeout", str(millis)]
 
 
 def _is_file(path: Path) -> bool:
@@ -877,7 +941,10 @@ class HostClient:
     - ``remote_media`` (:class:`RemoteMediaPolicy`): defaults to no remote ``https:`` media.
     - ``host_start_timeout``: startup deadline in seconds (``None`` waits forever; timeout raises
       ``HOST_START_TIMEOUT``).
-    - Raises ``ValueError`` for invalid ``concurrency``/``host_start_timeout`` and
+    - ``extract_step_timeout``: seconds an ``extract`` waits for a client step before it fails with
+      ``EXTRACTOR_TIMEOUT`` (``math.inf`` waits forever; ``None`` uses the host's default).
+    - Raises ``ValueError`` for invalid ``concurrency``/``host_start_timeout``/
+      ``extract_step_timeout`` and
       :class:`~alpha2.Alpha2HostError` for invalid modes/policies or a missing host binary.
     """
 
@@ -892,6 +959,7 @@ class HostClient:
         host_start_timeout: float | None = _host_start.DEFAULT_HOST_START_TIMEOUT,
         plugins: PluginHostPolicy | None = None,
         remote_media: RemoteMediaPolicy | None = None,
+        extract_step_timeout: float | None = None,
     ) -> None:
         if not _safe_integer(concurrency) or concurrency < 1:
             raise ValueError("concurrency must be a positive integer")
@@ -903,7 +971,11 @@ class HostClient:
             raise ValueError("host_start_timeout must be a number of seconds above zero, or None")
         _check_video_decode("video_decode", video_decode)
         _check_renderer("renderer", renderer)
-        serve_flags = _plugin_flags(plugins) + _remote_media_flags(remote_media)
+        serve_flags = (
+            _extract_step_timeout_flags(extract_step_timeout)
+            + _plugin_flags(plugins)
+            + _remote_media_flags(remote_media)
+        )
         self.host_path: Path = resolve_host_binary(host_path, cache_directory=cache_directory)
         # Hosts get it as ALPHA2_HOST_CACHE_DIR, so they find an OpenH264 installed there.
         self.cache_directory: str | None = (

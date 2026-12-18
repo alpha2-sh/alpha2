@@ -281,7 +281,8 @@ with alpha2.HostClient() as client:
   steps (`alpha2.extract` has the types). `request["params"]` is checked against the
   descriptor's `params_schema` first.
 - Output the project would refuse fails with `INVALID_EMIT`, a step that raises with
-  `EXTRACTOR_FAILED`, and a step slower than the host's `--extract-step-timeout` with
+  `EXTRACTOR_FAILED`, and a step slower than the host's `--extract-step-timeout`
+  (`HostClient(extract_step_timeout=...)` in seconds, `math.inf` for no limit) with
   `EXTRACTOR_TIMEOUT`. `cancel=` and `on_progress=` work as for `export`. An extraction's
   progress (`alpha2.extract.ExtractProgress`) has `stage` (`begin`, `pass` or `end`),
   `pass_index`, `completed`, `total` (`None` for source frames) and `covered` of `span` ticks.
@@ -296,9 +297,11 @@ with alpha2.HostClient() as client:
   `"isolation"` (`"process"` by default: a native artifact runs in a worker process per run, so a
   crash or a hang fails the request and not the host; or `"in-process"`), `"resource_root"`
   (where supplied files may lie: `"none"` by default, `"any"` or a directory), `"gpu"` (`"auto"`
-  by default, `"off"` to deny native plugin GPU access, or `"force"`), and `"warm_workers"`
+  by default, `"off"` to deny native plugin GPU access, or `"force"`), `"warm_workers"`
   (`True` by default on multi-request hosts; `False` disposes each isolated native worker after
-  its run). Only under `"mode": "native"` does a request's `"allow_native": True` let a native
+  its run), `"call_timeout"` (seconds one plugin call may run), `"memory_limit_bytes"` (a wasm
+  plugin's memory cap, at most 2 GiB) and `"private_addresses"` (`"refuse"` by default or
+  `"allow"`, for plugin downloads). Only under `"mode": "native"` does a request's `"allow_native": True` let a native
   artifact run, with the host's rights.
 - `HostClient.process_plugin(project, plugin, input, outputs, *, params=..., assets=..., overwrite=False, on_progress=..., cancel=...)`
   runs a processor plugin inside the host and writes each requested derived-media output (`audio`
