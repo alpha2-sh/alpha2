@@ -90,9 +90,14 @@ fn unvalidated(compositions: &str) -> Result<CompositionPlan, PlanError> {
 }
 
 fn steps(plan: &CompositionPlan) -> Vec<(&str, i64)> {
+    let late = MediaTime(1_000_000);
     plan.steps
         .iter()
-        .map(|step| (step.node.as_str(), step.offset.ticks()))
+        .enumerate()
+        .map(|(index, step)| {
+            let shift = plan.step_time(index, late).ticks() - late.ticks();
+            (step.node.as_str(), shift)
+        })
         .collect()
 }
 

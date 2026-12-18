@@ -6341,7 +6341,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "Another visual source, read at `start` plus the composition time, or at the source time\nits `time_map` names. Adds no sound to the mix.",
+          "description": "Another visual source, read at `start` plus the composition time, holding `start` before\ncomposition time zero, or at the source time its `time_map` names. It adds no sound.",
           "properties": {
             "frame_interpolation": {
               "$ref": "#/$defs/FrameInterpolation",
