@@ -187,4 +187,4 @@ pub use time_offset::TimeOffsetProblem;
 pub use timeline::{
     CacheIntent, Clip, ClipTransition, FrameInterpolation, Timeline, Track, TrackKind,
 };
-pub use timeline_values::{ClipReference, TimelineOwner, TimelineValue, TimelineVisit};
+pub use timeline_values::{BusVisit, ClipReference, TimelineOwner, TimelineValue, TimelineVisit};

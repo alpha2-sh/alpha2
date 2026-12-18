@@ -357,15 +357,10 @@ fn remove_ranges(
     // Bus keys of every shifted track, and the master's when every track shifts.
     let end = project.extent().map_or(0, |extent| extent.end().ticks());
     let mut too_many = None;
-    edited.for_each_bus_value_mut(&mut |owner, property, value| {
+    edited.for_each_bus_value_mut(&mut |owner, property, domain, value| {
         let shifts = match owner {
             TimelineOwner::Track { track, .. } => shifted_tracks.contains(&track),
             _ => ripple == Ripple::Timeline,
-        };
-        let domain = if property == "TrackAudio.pan" {
-            alpha2_model::Domain::PAN
-        } else {
-            alpha2_model::Domain::GAIN
         };
         if shifts && too_many.is_none() && shift_keys(value, &removal, end, domain).is_err() {
             too_many = Some((Owner::of(owner), property));
