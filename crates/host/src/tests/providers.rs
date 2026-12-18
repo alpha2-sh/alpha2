@@ -594,6 +594,102 @@ fn sparse_tebibyte(path: &Path, head: &[u8]) {
         .expect("sparse");
 }
 
+#[cfg(all(feature = "extensions", target_os = "linux"))]
+fn bytes_this_thread_read() -> u64 {
+    std::fs::read_to_string("/proc/thread-self/io")
+        .expect("thread io")
+        .lines()
+        .find_map(|line| line.strip_prefix("rchar: "))
+        .and_then(|value| value.parse().ok())
+        .expect("rchar")
+}
+
+#[test]
+#[cfg(all(feature = "extensions", target_os = "linux"))]
+fn a_sequence_frame_file_past_the_image_limit_is_refused_before_it_is_read() {
+    const IMAGE_BYTES_LIMIT: u64 = 256 << 20;
+    let directory = scratch_directory("sequence-frame-limit");
+    let huge = directory.join("huge.png");
+    std::fs::write(&huge, b"\x89PNG\r\n\x1a\n").expect("head");
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&huge)
+        .expect("file")
+        .set_len(IMAGE_BYTES_LIMIT + (128 << 20))
+        .expect("sparse");
+    let project = Project::from_json(&extension_project().to_string()).expect("project");
+    let mut frames = vec![Some(huge)];
+    frames.extend(
+        (8..=10).map(|number| Some(extension_corpus(&format!("sequence_{number:04}.png")))),
+    );
+    let media = alpha2_host_pipeline::providers::ProviderMedia::new(
+        &project,
+        alpha2_host_pipeline::providers::ProviderFiles {
+            frames: HashMap::from([("seq".to_owned(), frames)]),
+            ..Default::default()
+        },
+        (96, 64),
+        u64::MAX,
+    );
+    let seq = provider_reader("seq", "a");
+    let before = bytes_this_thread_read();
+    let error = media
+        .frame(&seq, MediaTime::ZERO, 0)
+        .expect_err("not a picture");
+    let read = bytes_this_thread_read() - before;
+    std::fs::remove_dir_all(&directory).ok();
+    assert!(
+        read <= IMAGE_BYTES_LIMIT + 1,
+        "read {read} bytes of a frame file past the limit before: {error}"
+    );
+}
+
+#[test]
+#[cfg(unix)]
+fn a_resource_that_is_not_a_regular_file_is_refused_without_opening_it() {
+    let directory = scratch_directory("resource-fifo");
+    let fifo = directory.join("frame.png");
+    let made = std::process::Command::new("mkfifo")
+        .arg(&fifo)
+        .status()
+        .expect("mkfifo");
+    assert!(made.success());
+    let location = alpha2_host_media::remote::SourceLocation::File(fifo);
+    let (done, outcome) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let read = alpha2_host_pipeline::providers::read_resource(&location, 1 << 20);
+        done.send(read.map(|bytes| bytes.len())).ok();
+    });
+    let read = outcome
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .expect("the read returns without a writer");
+    std::fs::remove_dir_all(&directory).ok();
+    let error = read.expect_err("a pipe is not a resource file");
+    assert!(error.to_string().contains("not a regular file"), "{error}");
+}
+
+#[test]
+fn a_resource_file_reads_whole_up_to_the_limit_and_is_refused_past_it() {
+    let directory = scratch_directory("resource-limit");
+    let path = directory.join("frame.bin");
+    std::fs::write(&path, vec![7_u8; 1 << 20]).expect("write");
+    let location = alpha2_host_media::remote::SourceLocation::File(path);
+    let whole = alpha2_host_pipeline::providers::read_resource(&location, 1 << 20);
+    let past = alpha2_host_pipeline::providers::read_resource(&location, (1 << 20) - 1);
+    std::fs::remove_dir_all(&directory).ok();
+    assert_eq!(whole.expect("read").len(), 1 << 20);
+    let error = past.expect_err("one byte past the limit");
+    assert!(
+        matches!(
+            error,
+            alpha2_host_pipeline::providers::SourceReadError::Extension(
+                alpha2_extensions::ExtensionError::Budget(_)
+            )
+        ),
+        "{error}"
+    );
+}
+
 #[test]
 #[cfg(feature = "extensions")]
 fn a_sequence_reads_each_frame_file_when_the_export_shows_it() {
@@ -1488,56 +1584,45 @@ fn a_latex_source_needs_no_file_and_a_formula_that_does_not_typeset_fails_confor
     std::fs::remove_dir_all(&directory).ok();
 }
 
-#[cfg(all(unix, feature = "extensions"))]
-fn feed_once_all_open(
-    fifos: &[PathBuf],
-    bytes: &[u8],
+#[cfg(feature = "extensions")]
+fn hold_reads_until_all_start(
+    directory: &Path,
+    all: usize,
     within: Duration,
-) -> Vec<std::thread::JoinHandle<bool>> {
-    use std::io::Write as _;
-    let all = fifos.len();
-    let opened = Arc::new((Mutex::new(0_usize), Condvar::new()));
-    fifos
-        .iter()
-        .map(|fifo| {
-            let (fifo, bytes, opened) = (fifo.clone(), bytes.to_vec(), Arc::clone(&opened));
-            std::thread::spawn(move || {
-                let mut file = std::fs::OpenOptions::new()
-                    .write(true)
-                    .open(&fifo)
-                    .expect("open the FIFO");
-                let (count, changed) = &*opened;
-                let mut count = count.lock().expect("count");
-                *count += 1;
-                changed.notify_all();
-                let (count, waited) = changed
-                    .wait_timeout_while(count, within, |count| *count < all)
-                    .expect("count");
-                drop(count);
-                file.write_all(&bytes).expect("write the frame");
-                !waited.timed_out()
-            })
-        })
-        .collect()
+) -> Arc<Mutex<Vec<bool>>> {
+    let started = Arc::new((Mutex::new(0_usize), Condvar::new()));
+    let together = Arc::new(Mutex::new(Vec::new()));
+    let (directory, seen) = (directory.to_path_buf(), Arc::clone(&together));
+    *alpha2_host_pipeline::providers::hooks::BEFORE_READ
+        .lock()
+        .expect("hook") = Some(Arc::new(move |path: &Path| {
+        if !path.starts_with(&directory) {
+            return;
+        }
+        let (count, changed) = &*started;
+        let mut count = count.lock().expect("count");
+        *count += 1;
+        changed.notify_all();
+        let (count, waited) = changed
+            .wait_timeout_while(count, within, |count| *count < all)
+            .expect("count");
+        drop(count);
+        seen.lock().expect("seen").push(!waited.timed_out());
+    }));
+    together
 }
 
-/// POSIX: opening a FIFO for reading blocks until a writer opens it.
-#[cfg(all(unix, feature = "extensions"))]
+#[cfg(feature = "extensions")]
 #[test]
 fn a_provider_only_shard_decodes_beside_the_decoder_shard() {
     const BOTH_OPEN_WITHIN: Duration = Duration::from_secs(30);
     let directory = scratch_directory("provider-shards");
-    let png = std::fs::read(extension_corpus("sequence_0007.png")).expect("frame");
     let sources = ["one", "two"];
-    let fifos = sources
+    let frames = sources
         .iter()
         .map(|source| {
             let path = directory.join(format!("{source}.png"));
-            let made = std::process::Command::new("mkfifo")
-                .arg(&path)
-                .status()
-                .expect("mkfifo");
-            assert!(made.success());
+            std::fs::copy(extension_corpus("sequence_0007.png"), &path).expect("frame");
             path
         })
         .collect::<Vec<_>>();
@@ -1565,15 +1650,15 @@ fn a_provider_only_shard_decodes_beside_the_decoder_shard() {
         alpha2_host_pipeline::providers::ProviderFiles {
             frames: sources
                 .iter()
-                .zip(&fifos)
-                .map(|(source, fifo)| ((*source).to_owned(), vec![Some(fifo.clone())]))
+                .zip(&frames)
+                .map(|(source, frame)| ((*source).to_owned(), vec![Some(frame.clone())]))
                 .collect(),
             ..Default::default()
         },
         (96, 64),
         u64::MAX,
     ));
-    let writers = feed_once_all_open(&fifos, &png, BOTH_OPEN_WITHIN);
+    let together = hold_reads_until_all_start(&directory, 2, BOTH_OPEN_WITHIN);
     let config = crate::decode::DecodeWorkerConfig {
         decoder_shards: 1,
         ..decode_worker_config(providers, 2)
@@ -1607,12 +1692,11 @@ fn a_provider_only_shard_decodes_beside_the_decoder_shard() {
         .expect("decoded")
         .expect("a frame set");
     assert_eq!(decoded.frames.len(), 2);
-    let together = writers
-        .into_iter()
-        .map(|writer| writer.join().expect("writer"))
-        .collect::<Vec<_>>();
+    *alpha2_host_pipeline::providers::hooks::BEFORE_READ
+        .lock()
+        .expect("hook") = None;
     assert_eq!(
-        together,
+        *together.lock().expect("together"),
         [true, true],
         "one shard read both sequences in turn"
     );

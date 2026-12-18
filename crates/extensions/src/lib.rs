@@ -40,8 +40,8 @@ pub use api::{
 };
 pub use budget::{
     DEFAULT_FRAME_BUDGET, MAX_ANIMATION_FRAMES, MAX_ANIMATION_PIXELS, MAX_CANVAS_PIXELS,
-    MAX_CANVAS_SIDE, MAX_SOURCE_IMAGE_PIXELS, check_canvas, check_document_size,
-    check_image_pixels, document_limit,
+    MAX_CANVAS_SIDE, MAX_RESOURCE_BYTES, MAX_SOURCE_IMAGE_PIXELS, check_canvas,
+    check_document_size, check_image_pixels, document_limit,
 };
 #[cfg(feature = "exr")]
 pub use exr::ExrProvider;
