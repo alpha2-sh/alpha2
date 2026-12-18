@@ -1,6 +1,7 @@
 //! The plugin over the speech fixture of `alpha2.silence`, with silences inserted at known places,
 //! and over files that are not whisper models. Tests that transcribe read the model from
-//! `ALPHA2_TEST_WHISPER_MODEL` (`ggml-tiny.en.bin`) and print a note and pass when it is unset.
+//! `ALPHA2_TEST_WHISPER_MODEL` (`ggml-tiny.en.bin`) and print a note and pass when it is unset,
+//! unless `ALPHA2_TEST_WHISPER_REQUIRED` is set.
 
 #![expect(
     clippy::cast_possible_wrap,
@@ -34,6 +35,10 @@ const NEAR_SECONDS: f64 = 0.15;
 fn model_from(variable: &str) -> Option<PathBuf> {
     let path = std::env::var_os(variable).map(PathBuf::from);
     if path.is_none() {
+        assert!(
+            std::env::var_os("ALPHA2_TEST_WHISPER_REQUIRED").is_none(),
+            "ALPHA2_TEST_WHISPER_REQUIRED is set but {variable} is not"
+        );
         eprintln!("{variable} is not set; skipped");
     }
     path

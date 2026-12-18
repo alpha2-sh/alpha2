@@ -33,7 +33,7 @@ Each of the nine crates under `first-party/` is a publishable `alpha2-plugin/1` 
 - `track` (`alpha2.track` `1.0.1`, `extractor`, `recommended_backend: "cpu"`): lightweight planar tracker following a selected box via Lucas-Kanade corners and RANSAC similarity, emitting center, motion, and lost marks. Tested on synthetic textured patches.
 - `transcribe` (`alpha2.transcribe` `1.2.1`, `extractor`, native only, `recommended_backend: "gpu"`): word-level speech transcription from a user-supplied `whisper.cpp` ggml model in the `model` slot (`ggml-*.bin`); passes run in any direction, and only delivered audio is transcribed.
   - Runs on Metal on `aarch64-apple-darwin` unless `device: "cpu"` is set or the host denies GPU access (`--plugin-gpu off`); runs on CPU elsewhere. Requires SSE4.2, AVX, AVX2, BMI2, FMA, and F16C on x86-64 (missing features fail in `begin`).
-  - Model tests run when `ALPHA2_TEST_WHISPER_MODEL` (`ggml-tiny.en.bin`) and `ALPHA2_TEST_WHISPER_MODEL_MULTILINGUAL` (`ggml-tiny.bin`) are set.
+  - Model tests run when `ALPHA2_TEST_WHISPER_MODEL` (`ggml-tiny.en.bin`) and `ALPHA2_TEST_WHISPER_MODEL_MULTILINGUAL` (`ggml-tiny.bin`) are set; with `ALPHA2_TEST_WHISPER_REQUIRED` set, a missing model variable fails them instead of skipping (CI sets all three on Linux).
   - `cmake/whisper.cmake` (wired via `CMAKE_PROJECT_INCLUDE` in `native-env` and `plugins/.cargo/config.toml`) patches MSVC release flags, DTW median filter assertions in whisper.cpp 1.8.3, and failed-load buffer cleanup.
   - Run `cargo` commands from `plugins/` so Cargo loads `plugins/.cargo/config.toml` (`alpha2-plugin-pack` sets these variables itself from any directory). After changing `whisper.cmake` or environment variables, run `cargo clean -p whisper-rs-sys`.
 
