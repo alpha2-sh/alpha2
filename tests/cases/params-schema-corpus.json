@@ -389,6 +389,24 @@
         ]
       },
       "problem": "params.focus must be object"
+    },
+    {
+      "name": "text-length-in-code-points",
+      "params": {
+        "mode": "fast",
+        "label": {
+          "text": "\ud83c\udf89 abc \ud83c\udf89"
+        }
+      },
+      "problem": null
+    },
+    {
+      "name": "inherited-name-is-not-a-declared-key",
+      "params": {
+        "mode": "fast",
+        "constructor": 1
+      },
+      "problem": "params.constructor is not allowed"
     }
   ]
 }

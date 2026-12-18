@@ -381,7 +381,9 @@ export function collectEmits(): {
  * keywords descriptors use, which are `type`, `enum`, `const`, `properties`, `required`,
  * `additionalProperties`, `items`, `minItems`, `maxItems`, `minimum`, `maximum`, `minLength` and
  * `maxLength`; every other keyword, the interface annotations of `docs/plugin-abi.md` among them,
- * is ignored.
+ * is ignored. The keywords mean what JSON Schema says, as in the Python client: lengths count code
+ * points, only a value's own names count, and `enum` and `const` compare objects whatever their
+ * key order.
  */
 export function schemaProblem(
   schema: unknown,
@@ -406,12 +408,13 @@ export function schemaProblem(
     );
     if (!fits) return `${at} must be ${types.join(" or ")}`;
   }
+  const same = (a: unknown, b: unknown) => sortedJson(a) === sortedJson(b);
   if (
     Array.isArray(rules.enum) &&
-    !rules.enum.some((item) => JSON.stringify(item) === JSON.stringify(value))
+    !rules.enum.some((item) => same(item, value))
   )
     return `${at} must be one of ${JSON.stringify(rules.enum)}`;
-  if ("const" in rules && JSON.stringify(rules.const) !== JSON.stringify(value))
+  if (Object.hasOwn(rules, "const") && !same(rules.const, value))
     return `${at} must be ${JSON.stringify(rules.const)}`;
   if (typeof value === "number") {
     if (typeof rules.minimum === "number" && value < rules.minimum)
@@ -420,9 +423,10 @@ export function schemaProblem(
       return `${at} must be at most ${rules.maximum}`;
   }
   if (typeof value === "string") {
-    if (typeof rules.minLength === "number" && value.length < rules.minLength)
+    const length = [...value].length;
+    if (typeof rules.minLength === "number" && length < rules.minLength)
       return `${at} is too short`;
-    if (typeof rules.maxLength === "number" && value.length > rules.maxLength)
+    if (typeof rules.maxLength === "number" && length > rules.maxLength)
       return `${at} is too long`;
   }
   if (Array.isArray(value)) {
@@ -439,10 +443,11 @@ export function schemaProblem(
     const record = value as Record<string, unknown>;
     const properties = (rules.properties ?? {}) as Record<string, unknown>;
     for (const name of Array.isArray(rules.required) ? rules.required : []) {
-      if (!(String(name) in record)) return `${at}.${String(name)} is required`;
+      if (!Object.hasOwn(record, String(name)))
+        return `${at}.${String(name)} is required`;
     }
     for (const [name, item] of Object.entries(record)) {
-      if (name in properties) {
+      if (Object.hasOwn(properties, name)) {
         const problem = schemaProblem(properties[name], item, `${at}.${name}`);
         if (problem !== undefined) return problem;
       } else if (rules.additionalProperties === false) {
@@ -458,4 +463,17 @@ export function schemaProblem(
     }
   }
   return undefined;
+}
+
+function sortedJson(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(sortedJson).join(",")}]`;
+  if (typeof value === "object" && value !== null)
+    return `{${Object.keys(value)
+      .sort()
+      .map(
+        (key) =>
+          `${JSON.stringify(key)}:${sortedJson((value as Record<string, unknown>)[key])}`,
+      )
+      .join(",")}}`;
+  return JSON.stringify(value);
 }
