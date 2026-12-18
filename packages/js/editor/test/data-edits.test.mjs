@@ -4,7 +4,12 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { applyEdit } from "alpha2/apply-edit";
-import { createDocument, createEditor, dataValue } from "../dist/index.js";
+import {
+  compileEditorDocument,
+  createDocument,
+  createEditor,
+  dataValue,
+} from "../dist/index.js";
 import { wasmDirectory, wasmSkip } from "./support/wasm.mjs";
 
 const skip = wasmSkip(import.meta.url);
@@ -487,6 +492,33 @@ test("paste points a clip's bindings through itself at its new id", () => {
   assert.deepEqual(clips.get("copy2").clip.visual.position.via, { clip: "c" });
 });
 
+test("hiding the track of a clip a binding reads through keeps the binding valid", () => {
+  const session = createEditor({ document: createDocument(project()) });
+  assert.ok(
+    session.dispatch({
+      type: "clip.update",
+      id: "z",
+      patch: {
+        visual: {
+          position: dataValue({
+            data: "face",
+            channel: "face",
+            via: { clip: "c" },
+            space: "canvas",
+          }),
+        },
+      },
+    }).ok,
+  );
+  const hidden = session.dispatch({
+    type: "track.metadata",
+    id: "v1",
+    patch: { enabled: false },
+  });
+  assert.equal(hidden.ok, true, hidden.error?.message);
+  assert.deepEqual(compileEditorDocument(session.document).diagnostics, []);
+});
+
 test("deleting a clip a binding reads through is refused in alpha2/edit too", async () => {
   const edit = await import("alpha2/edit");
   const document = createDocument(project()).project;
@@ -503,4 +535,129 @@ test("deleting a clip a binding reads through is refused in alpha2/edit too", as
   assert.equal(result.ok, false);
   assert.equal(result.error.code, "read_through");
   assert.match(result.error.message, /clip z visual\.position/);
+});
+
+function viaProject(tracks) {
+  const base = project();
+  base.sources.push({ id: "snd", kind: "audio", locator: "test://snd" });
+  base.data.push({
+    id: "loud",
+    kind: "scalars",
+    anchor: { type: "source", source_id: "snd" },
+    channels: ["level"],
+    interpolation: "linear",
+    times: [0, at(150)],
+    values: [0.2, 0.8],
+  });
+  base.timeline.tracks.splice(2, 0, ...tracks);
+  return base;
+}
+
+const through = (clipId, extra = {}) =>
+  dataValue({
+    data: "face",
+    channel: "face",
+    via: { clip: clipId },
+    space: "picture",
+    ...extra,
+  });
+
+const hide = (session, ...ids) => {
+  for (const id of ids) {
+    const hidden = session.dispatch({
+      type: "track.metadata",
+      id,
+      patch: { enabled: false },
+    });
+    assert.equal(hidden.ok, true, hidden.error?.message);
+  }
+};
+
+const projectedClip = (session, id) =>
+  compileEditorDocument(session.document)
+    .project.timeline.tracks.flatMap((t) => t.clips ?? [])
+    .find((c) => c.id === id);
+
+test("hiding the track of a clip that is a matte and a binding's reader keeps it a matte", () => {
+  const session = createEditor({ document: createDocument(project()) });
+  assert.ok(
+    session.dispatch({
+      type: "clip.update",
+      id: "z",
+      patch: {
+        matte: { source: "c", mode: "alpha" },
+        visual: { position: through("c") },
+      },
+    }).ok,
+  );
+  hide(session, "v1");
+  assert.deepEqual(compileEditorDocument(session.document).diagnostics, []);
+  const kept = projectedClip(session, "c");
+  assert.deepEqual(
+    kept.visual.opacity,
+    session.document.project.timeline.tracks[0].clips[2].visual.opacity,
+  );
+});
+
+test("a binding read through clips on two hidden tracks keeps both readers, undrawn", () => {
+  const session = createEditor({
+    document: createDocument(
+      viaProject([
+        {
+          id: "v3",
+          name: "V3",
+          kind: "video",
+          clips: [clip("x", 0, 40, { visual: { position: through("y") } })],
+        },
+      ]),
+    ),
+  });
+  assert.ok(
+    session.dispatch({
+      type: "clip.update",
+      id: "y",
+      patch: { visual: { position: through("c") } },
+    }).ok,
+  );
+  hide(session, "v1", "v2");
+  assert.deepEqual(compileEditorDocument(session.document).diagnostics, []);
+  for (const id of ["y", "c"])
+    assert.deepEqual(projectedClip(session, id).visual.opacity, {
+      mode: "constant",
+      value: 0,
+    });
+  assert.equal(projectedClip(session, "a"), undefined);
+});
+
+test("track and master bindings read through clips on hidden audio and video tracks", () => {
+  const base = viaProject([
+    {
+      id: "a1",
+      name: "A1",
+      kind: "audio",
+      clips: [{ ...clip("m", 0, 60), source_id: "snd" }],
+    },
+    {
+      id: "a2",
+      name: "A2",
+      kind: "audio",
+      clips: [],
+      audio: {
+        gain: dataValue({ data: "loud", channel: "level", via: { clip: "m" } }),
+      },
+    },
+  ]);
+  base.audio = {
+    gain: dataValue({ data: "loud", channel: "level", via: { clip: "m" } }),
+  };
+  const session = createEditor({ document: createDocument(base) });
+  hide(session, "a1", "v1");
+  assert.deepEqual(compileEditorDocument(session.document).diagnostics, []);
+  const kept = projectedClip(session, "m");
+  assert.ok(kept, "the audio reader is kept");
+  assert.equal(kept.visual, undefined);
+  const track = compileEditorDocument(
+    session.document,
+  ).project.timeline.tracks.find((t) => t.id === "a1");
+  assert.deepEqual(track.audio, { muted: true });
 });
