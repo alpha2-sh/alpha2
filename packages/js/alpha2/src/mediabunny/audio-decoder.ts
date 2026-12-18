@@ -185,7 +185,13 @@ export class MediabunnyAudioDecoder implements BrowserAudioDecoder {
         description,
         readFirstPacket,
       );
-      decodable = await probeAudioDecode(sourceId, track, declared, binding);
+      decodable = await probeAudioDecode(
+        sourceId,
+        track,
+        declared,
+        description,
+        binding,
+      );
       speakers = decodable.speakers;
       // The measured order does not cover an added LFE, which the decoder puts in native order.
       planeOrder = decodable.addedLfe
