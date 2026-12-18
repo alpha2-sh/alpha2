@@ -3361,3 +3361,66 @@ fn a_device_made_within_the_limit_serves_the_request() {
     assert_eq!(answers[0]["requestId"], "caps");
     assert_eq!(answers[0]["ok"], true, "{}", answers[0]);
 }
+
+#[test]
+fn export_and_conform_refuse_the_flags_of_the_other_command() {
+    let project = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/cases/host-video-export-project.json")
+        .display()
+        .to_string();
+    let args = |extra: &[&str]| {
+        let mut args = vec!["--project".to_owned(), project.clone()];
+        args.extend(extra.iter().map(|arg| (*arg).to_owned()));
+        args
+    };
+    let refused = |result: Result<(), HostError>, flag: &str| {
+        let error = result
+            .err()
+            .unwrap_or_else(|| panic!("{flag} must be refused"));
+        assert_eq!(error.code, "INVALID_INPUT", "{flag}: {}", error.message);
+        assert!(error.message.contains(flag), "{flag}: {}", error.message);
+    };
+    refused(
+        crate::cli::parse_export_args(args(&["--out", "unused.mp4", "--purpose", "thumbnail"]))
+            .and_then(crate::cli::export_request)
+            .map(drop),
+        "--purpose",
+    );
+    for flag in [
+        &["--out", "unused.mp4"][..],
+        &["--media", "proxies"],
+        &["--video-codec", "av1"],
+    ] {
+        refused(crate::cli::conform_cli(args(flag)), flag[0]);
+    }
+}
+
+#[test]
+fn conform_takes_its_media_flags_and_a_purpose() {
+    let args = [
+        "--project",
+        "p.json",
+        "--asset",
+        "v=v.mp4",
+        "--frames",
+        "s=a.png,,b.png",
+        "--resource",
+        "v",
+        "lut",
+        "l.cube",
+        "--purpose",
+        "thumbnail",
+        "--video-decode",
+        "software",
+        "--remote-content-hash",
+        "verify",
+    ];
+    let (options, purpose) = crate::cli::parse_args(
+        args.iter().map(|arg| (*arg).to_owned()).collect(),
+        crate::cli::Command::Conform,
+    )
+    .expect("conform flags");
+    assert_eq!(purpose, Some(alpha2_assets::MediaPurpose::Thumbnail));
+    assert_eq!(options.video_decode, Some(VideoDecodePolicy::Software));
+    assert_eq!(options.frames["s"].len(), 3);
+}

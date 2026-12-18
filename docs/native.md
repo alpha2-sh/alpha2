@@ -72,7 +72,7 @@ After notarization, verify with `spctl --assess --type execute --verbose <applic
   alpha2-host export --project project.json --asset image-1=image.png --out tutorial.mp4
   ```
 
-- `alpha2-host conform`: checks project media without rendering, prints per-source readiness, and exits with status `1` if anything blocks export. Accepts `--proxy`, `--purpose`, and `--remote-content-hash` (matching [`conform`](host-protocol.md#conform)).
+- `alpha2-host conform`: checks project media without rendering, prints per-source readiness, and exits with status `1` if anything blocks export. Takes `--project`, `--asset`, `--proxy`, `--frames`, `--resource`, `--video-decode`, `--purpose` and `--remote-content-hash` (matching [`conform`](host-protocol.md#conform)) plus the media policy flags. Each command refuses the other's flags with `INVALID_INPUT` (`export` does not take `--purpose`; `conform` takes none of the output, encode or render flags).
 - `alpha2-host probe-gpu-encode [<width> [<height>]]`: diagnostic checking whether the GPU-resident encode path opens and encodes a test frame (default `1920x1080`; tests every adapter on Windows).
 - `alpha2-host serve`: runs the length-prefixed stdio [host protocol](host-protocol.md). On Linux with glibc, caps the allocator at 2 arenas unless `MALLOC_ARENA_MAX` is set. The CPU renderer reuses frame buffers within a request and frees them when the request ends.
 
