@@ -324,7 +324,11 @@ function hevcSiting(
 function hevcConfigurationSps(
   record: Uint8Array | undefined,
 ): Uint8Array | undefined {
-  if (record === undefined || record.length < 23 || record[0] !== 1) {
+  if (
+    record === undefined ||
+    record.length < 23 ||
+    (record[0] === 0 && record[1] === 0 && record[2] <= 1)
+  ) {
     return undefined;
   }
   const arrays = record[22];
