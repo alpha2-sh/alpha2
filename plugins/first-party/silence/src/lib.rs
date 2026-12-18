@@ -18,6 +18,8 @@ const CONTEXT: usize = 64;
 const SAMPLES_PER_MS: f64 = 16.0;
 /// The hysteresis below `threshold` at which speech ends.
 const RELEASE: f32 = 0.15;
+/// The probability below which speech always ends, as Silero's `get_speech_timestamps` floors it.
+const RELEASE_FLOOR: f32 = 0.01;
 /// The probability from which a block before speech counts as its start: the model rises over a
 /// block or two after a word begins.
 const RISE: f32 = 0.1;
@@ -161,7 +163,7 @@ impl Extractor for Silence {
     fn end(&mut self, out: &mut Emitter) -> Result<(), Error> {
         self.blocks.sort_by_key(|(start, _)| *start);
         self.blocks.dedup_by_key(|(start, _)| *start);
-        let speech = self.speech();
+        let speech = speech(&self.blocks, self.threshold);
         let (first, last) = self.range;
         let block = i64::try_from(BLOCK).unwrap_or(i64::MAX);
         let mut index = 0;
@@ -226,22 +228,22 @@ impl Extractor for Silence {
     }
 }
 
-impl Silence {
-    /// Whether each block is speech: it starts at `threshold` and ends below `threshold - 0.15`.
-    fn speech(&self) -> Vec<bool> {
-        let mut speaking = false;
-        self.blocks
-            .iter()
-            .map(|&(_, probability)| {
-                if probability >= self.threshold {
-                    speaking = true;
-                } else if probability < self.threshold - RELEASE {
-                    speaking = false;
-                }
-                speaking
-            })
-            .collect()
-    }
+/// Whether each block is speech: it starts at `threshold` and ends below `threshold - 0.15`, or
+/// below 0.01 for thresholds under 0.16.
+fn speech(blocks: &[(i64, f32)], threshold: f32) -> Vec<bool> {
+    let release = (threshold - RELEASE).max(RELEASE_FLOOR);
+    let mut speaking = false;
+    blocks
+        .iter()
+        .map(|&(_, probability)| {
+            if probability >= threshold {
+                speaking = true;
+            } else if probability < release {
+                speaking = false;
+            }
+            speaking
+        })
+        .collect()
 }
 
 alpha2_plugin_sdk::export_extractor!(Silence);
@@ -260,5 +262,27 @@ mod tests {
             assert_eq!(schema["minimum"].as_f64(), Some(param.min), "{param:?}");
             assert_eq!(schema["maximum"].as_f64(), Some(param.max), "{param:?}");
         }
+    }
+
+    fn blocks(probabilities: &[f32]) -> Vec<(i64, f32)> {
+        (0_i64..).zip(probabilities.iter().copied()).collect()
+    }
+
+    #[test]
+    fn speech_at_the_default_threshold_ends_fifteen_hundredths_below_it() {
+        let probabilities = [0.1, 0.6, 0.4, 0.36, 0.34, 0.5, 0.2, 0.0];
+        assert_eq!(
+            speech(&blocks(&probabilities), 0.5),
+            [false, true, true, true, false, true, false, false]
+        );
+    }
+
+    #[test]
+    fn speech_at_a_low_threshold_ends_near_zero() {
+        let probabilities = [0.0, 0.06, 0.02, 0.009, 0.05, 0.005];
+        assert_eq!(
+            speech(&blocks(&probabilities), 0.05),
+            [false, true, true, false, true, false]
+        );
     }
 }
