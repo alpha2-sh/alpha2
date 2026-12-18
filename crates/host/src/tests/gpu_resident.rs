@@ -1116,6 +1116,7 @@ fn a_transcoded_picture_is_the_last_of_its_frame_set_and_a_changed_one_renders()
                 hardware_decoded_frames: 0,
                 hardware_fallbacks: HardwareFallbackCounts::default(),
                 decoder_session_reopens: 0,
+                decoder_handovers: 0,
             },
             held,
         )

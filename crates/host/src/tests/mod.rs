@@ -50,6 +50,7 @@ mod copy;
 mod cpu_renderer;
 #[cfg(all(target_os = "windows", feature = "hwencode"))]
 mod d3d12va_encode;
+mod decode_handover;
 mod decode_plan;
 mod decoder_sessions;
 mod device_hung;

@@ -18,6 +18,7 @@ import {
   editorConformStaleData,
   editorExportAudioOnly,
   editorExportLoudnessTarget,
+  editorExportPerf,
   editorExportUndecodableAudio,
   editorImportReference,
   editorImportUndecodable,
@@ -333,10 +334,12 @@ export const caseLaunch = {
   // A 1080p export on the CPU renderer takes about a minute on a two-core machine.
   "cpu-worker-host-1080p": { timeoutMs: 180_000 },
   "cpu-grid-1080p": { timeoutMs: 180_000 },
+  "editor-export-perf": { timeoutMs: 600_000 },
 };
 
 // Need inputs the default run does not make.
 export const perfCases = {
+  "editor-export-perf": editorExportPerf,
   "export-perf": exportPerf,
   "plugin-silence-long-tasks": pluginSilenceLongTasks,
 };

@@ -861,6 +861,15 @@ fn export_counted_with(
     managed: bool,
     import: Option<Arc<dyn SurfaceImport>>,
 ) -> Vec<(u64, u8)> {
+    export_counted_limited(snapshot, sessions, (managed, None), import).0
+}
+
+fn export_counted_limited(
+    snapshot: &EngineProject,
+    sessions: &Counted,
+    (managed, limit): (bool, Option<usize>),
+    import: Option<Arc<dyn SurfaceImport>>,
+) -> (Vec<(u64, u8)>, u64) {
     let mut exporter = Exporter::for_project(
         snapshot,
         QualityProfile::export(),
@@ -886,7 +895,9 @@ fn export_counted_with(
             reads,
             ..
         } = crate::cursor::visual_decode_reads(snapshot.project(), range);
-        sources = sources.with_reads(reads).with_session_limit(peak + 2);
+        sources = sources
+            .with_reads(reads)
+            .with_session_limit(limit.unwrap_or(peak + 2));
     }
     if let Some(import) = import {
         sources = sources.with_surface_import(import);
@@ -904,8 +915,9 @@ fn export_counted_with(
         &mut |_, _| {},
     )
     .expect("export");
+    let handovers = sources.handovers();
     drop(sources);
-    sink.0
+    (sink.0, handovers)
 }
 
 fn peak(sessions: &Counted) -> usize {
@@ -919,6 +931,7 @@ fn back_to_back_clips_of_one_source_keep_one_session_open() {
     let frames = export_counted(&snapshot, &managed, true);
     assert_eq!(frames.len(), 40);
     assert_eq!(peak(&managed), 1, "sessions open at once");
+    assert_eq!(opened(&managed), 1, "sessions opened");
     assert_eq!(
         frames,
         export_counted(&snapshot, &Counted::default(), false)
@@ -927,7 +940,19 @@ fn back_to_back_clips_of_one_source_keep_one_session_open() {
 
 #[test]
 fn closing_a_finished_cursor_lets_the_surface_import_collect() {
-    let snapshot = clips_project(&(0..40).map(|clip| (clip, 1, clip)).collect::<Vec<_>>());
+    let mut document = clips_project(&(0..40).map(|clip| (clip, 1, clip)).collect::<Vec<_>>())
+        .project()
+        .clone();
+    document.sources.clear();
+    for clip in &mut document.timeline.tracks[0].clips {
+        clip.source_id = SourceId::new(format!("s{}", clip.id)).expect("id");
+        document.sources.push(MediaSource::new(
+            clip.source_id.clone(),
+            "asset://v",
+            MediaKind::Video,
+        ));
+    }
+    let snapshot = EngineProject::new(document).expect("project");
     let import = Arc::new(Collecting::default());
     let frames = export_counted_with(
         &snapshot,
@@ -954,6 +979,84 @@ fn overlapping_clips_of_one_source_keep_a_session_each() {
         frames,
         export_counted(&snapshot, &Counted::default(), false)
     );
+}
+
+fn opened(sessions: &Counted) -> usize {
+    sessions.opened.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+fn second_source_for(snapshot: &EngineProject, clip: usize) -> EngineProject {
+    let mut document = snapshot.project().clone();
+    let w = SourceId::new("w").expect("id");
+    document
+        .sources
+        .push(MediaSource::new(w.clone(), "asset://w", MediaKind::Video));
+    let id = ClipId::new(format!("c{clip}")).expect("id");
+    for track in &mut document.timeline.tracks {
+        for clip in &mut track.clips {
+            if clip.id == id {
+                clip.source_id = w.clone();
+            }
+        }
+    }
+    EngineProject::new(document).expect("project")
+}
+
+#[test]
+fn a_forward_cut_of_one_source_takes_over_the_finished_clips_stream() {
+    let snapshot = clips_project(&[(0, 20, 0), (20, 20, 35)]);
+    let managed = Counted::default();
+    let (frames, handovers) = export_counted_limited(&snapshot, &managed, (true, None), None);
+    assert_eq!(frames.len(), 40);
+    assert_eq!((opened(&managed), handovers), (1, 1));
+    let separate = Counted::default();
+    assert_eq!(frames, export_counted(&snapshot, &separate, false));
+    assert_eq!(opened(&separate), 2);
+}
+
+#[test]
+fn a_backward_cut_of_one_source_takes_over_the_stream_and_seeks() {
+    let snapshot = clips_project(&[(0, 20, 35), (20, 20, 0)]);
+    let managed = Counted::default();
+    let (frames, handovers) = export_counted_limited(&snapshot, &managed, (true, None), None);
+    assert_eq!((opened(&managed), handovers), (1, 1));
+    assert_eq!(
+        frames,
+        export_counted(&snapshot, &Counted::default(), false)
+    );
+}
+
+#[test]
+fn a_source_cut_away_from_and_back_to_keeps_its_stream_across_the_other() {
+    let snapshot = second_source_for(&clips_project(&[(0, 15, 0), (15, 15, 0), (30, 15, 20)]), 1);
+    let managed = Counted::default();
+    let (frames, handovers) = export_counted_limited(&snapshot, &managed, (true, None), None);
+    assert_eq!(frames.len(), 45);
+    assert_eq!((opened(&managed), handovers), (2, 1));
+    assert_eq!(
+        frames,
+        export_counted(&snapshot, &Counted::default(), false)
+    );
+}
+
+#[test]
+fn a_parked_stream_is_closed_first_when_the_limit_needs_its_slot() {
+    let snapshot = second_source_for(&clips_project(&[(0, 15, 0), (15, 15, 0), (30, 15, 20)]), 1);
+    let managed = Counted::default();
+    let (frames, handovers) = export_counted_limited(&snapshot, &managed, (true, Some(1)), None);
+    assert_eq!((opened(&managed), handovers, peak(&managed)), (3, 0, 1));
+    assert_eq!(
+        frames,
+        export_counted(&snapshot, &Counted::default(), false)
+    );
+}
+
+#[test]
+fn a_stream_its_source_reads_no_more_closes_at_its_clips_end() {
+    let snapshot = second_source_for(&clips_project(&[(0, 15, 0), (15, 15, 0)]), 0);
+    let managed = Counted::default();
+    let (_, handovers) = export_counted_limited(&snapshot, &managed, (true, None), None);
+    assert_eq!((opened(&managed), handovers, peak(&managed)), (2, 0, 1));
 }
 
 #[test]

@@ -91,6 +91,7 @@ pub struct DecodedFrameSet {
     pub hardware_fallbacks: HardwareFallbackCounts,
     /// ([`ExportDecodeState::session_reopens`]).
     pub decoder_session_reopens: u64,
+    pub decoder_handovers: u64,
 }
 
 /// A fixed slot per reason keeps per-shard totals cheap to add and subtract, unlike a map.
@@ -962,6 +963,7 @@ pub struct ExportDecodeState {
     pub opened: HashSet<DecodeCursorKey>,
     /// Sessions opened again for a cursor that had one before: the cost of too few sessions.
     pub session_reopens: u64,
+    pub handovers: u64,
     pub job_time: MediaTime,
     pub job_order: HashMap<DecodeCursorKey, usize>,
     pub job_position: usize,
@@ -1123,6 +1125,7 @@ impl ExportDecodeState {
             reads: Arc::default(),
             opened: HashSet::new(),
             session_reopens: 0,
+            handovers: 0,
             job_time: MediaTime::ZERO,
             job_order: HashMap::new(),
             job_position: 0,
@@ -1199,7 +1202,9 @@ impl ExportDecodeState {
         let hardware_before = self.hardware_decoded_frames;
         let fallbacks_before = self.hardware_fallbacks.clone();
         let reopens_before = self.session_reopens;
+        let handovers_before = self.handovers;
         self.job_time = job.time;
+        self.close_finished_sessions(job.time);
         self.job_cursors = job.needs.iter().map(decode_cursor_key).collect();
         for (cursor, mut times) in std::mem::take(&mut job.reverse_runs) {
             times.sort_unstable();
@@ -1271,6 +1276,7 @@ impl ExportDecodeState {
             hardware_decoded_frames: self.hardware_decoded_frames.saturating_sub(hardware_before),
             hardware_fallbacks: self.hardware_fallbacks.clone().since(&fallbacks_before),
             decoder_session_reopens: self.session_reopens.saturating_sub(reopens_before),
+            decoder_handovers: self.handovers.saturating_sub(handovers_before),
         })
     }
 
@@ -1278,7 +1284,14 @@ impl ExportDecodeState {
         &mut self,
         cursor: &DecodeCursorKey,
         kind: MediaKind,
+        requested: MediaTime,
     ) -> Result<(), HostPipelineError> {
+        if kind == MediaKind::Video
+            && let Some(parked) = self.cheapest_parked(&cursor.0, requested)
+        {
+            self.adopt(&parked, cursor);
+            return Ok(());
+        }
         self.evict_decoder_session();
         let decoder = self.open_decoder(&cursor.0, kind)?;
         self.insert_session(cursor, kind, decoder);
@@ -1314,10 +1327,50 @@ impl ExportDecodeState {
             .cloned()
             .collect::<Vec<_>>();
         for cursor in finished {
-            self.close_session(&cursor);
+            let parks = self.kinds.get(&cursor.0) == Some(&MediaKind::Video)
+                && self.reads.source_next_read(&cursor.0, time).is_some();
+            if parks {
+                self.drop_reverse_window(&cursor);
+            } else {
+                self.close_session(&cursor);
+            }
             self.reverse_plans.remove(&cursor);
             self.reverse_frame_bytes.remove(&cursor);
         }
+    }
+
+    fn cheapest_parked(&self, source: &SourceId, requested: MediaTime) -> Option<DecodeCursorKey> {
+        let software_only = self.software_only.contains(source);
+        self.decoders
+            .iter()
+            .filter(|(cursor, decoder)| {
+                &cursor.0 == source
+                    && self.reads.finished(cursor, self.job_time)
+                    && !(software_only && decoder.is_hardware())
+            })
+            .map(|(cursor, _)| {
+                let stopped = self.decoded.get(cursor).map(|position| position.requested);
+                let route = match stopped {
+                    Some(stopped) if decodes_on(stopped, requested) => 2,
+                    Some(stopped) if stopped <= requested => 1,
+                    _ => 0,
+                };
+                ((route, stopped, std::cmp::Reverse(cursor)), cursor)
+            })
+            .max_by(|left, right| left.0.cmp(&right.0))
+            .map(|(_, cursor)| cursor.clone())
+    }
+
+    fn adopt(&mut self, parked: &DecodeCursorKey, cursor: &DecodeCursorKey) {
+        if let Some(decoder) = self.decoders.remove(parked) {
+            self.decoders.insert(cursor.clone(), decoder);
+        }
+        if let Some(position) = self.decoded.remove(parked) {
+            self.decoded.insert(cursor.clone(), position);
+        }
+        self.session_use.remove(parked);
+        self.opened.insert(cursor.clone());
+        self.handovers = self.handovers.saturating_add(1);
     }
 
     /// Every software fallback is recorded with a typed reason. Under `hardware-required` a
@@ -1577,7 +1630,7 @@ impl ExportDecodeState {
         }
         let cursor = decode_cursor_key(need);
         if !self.decoders.contains_key(&cursor) {
-            self.open_session(&cursor, kind)?;
+            self.open_session(&cursor, kind, need.media_time)?;
         }
         self.session_clock = self.session_clock.saturating_add(1);
         self.session_use.insert(cursor.clone(), self.session_clock);
@@ -1755,6 +1808,7 @@ impl ExportDecodeState {
             .max_by_key(|cursor| {
                 (
                     self.next_read_rank(cursor),
+                    self.parked_rank(cursor),
                     std::cmp::Reverse(self.session_use.get(*cursor).copied().unwrap_or(0)),
                     std::cmp::Reverse(*cursor),
                 )
@@ -1764,6 +1818,15 @@ impl ExportDecodeState {
             return;
         };
         self.close_session(&cursor);
+    }
+
+    fn parked_rank(&self, cursor: &DecodeCursorKey) -> NextRead {
+        if !self.reads.finished(cursor, self.job_time) {
+            return NextRead::ThisFrame(0);
+        }
+        self.reads
+            .source_next_read(&cursor.0, self.job_time)
+            .map_or(NextRead::Never, NextRead::Later)
     }
 
     /// Within this frame cursors are read in the job's order; one not read this frame is read when
@@ -2152,6 +2215,10 @@ pub fn decode_pool_loop(
     let providers = decode_states
         .first()
         .map(|state| Arc::clone(&state.providers));
+    let reads = decode_states
+        .first()
+        .map(|state| Arc::clone(&state.reads))
+        .unwrap_or_default();
     let provider_source = |cursor: &DecodeCursorKey| {
         providers
             .as_ref()
@@ -2233,8 +2300,13 @@ pub fn decode_pool_loop(
                 previous_stills = Some((job.generation, stills.clone()));
                 let runs = job.reverse_runs.into_iter().collect::<Vec<_>>();
                 let run_cursors = runs.iter().map(|(cursor, _)| cursor).collect::<Vec<_>>();
-                let (need_shards, run_shards) =
-                    placement.place(&job_needs, &run_cursors, &kinds, provider_source);
+                let (need_shards, run_shards) = placement.place(
+                    &job_needs,
+                    &run_cursors,
+                    &kinds,
+                    provider_source,
+                    |cursor| reads.finished(cursor, job.time),
+                );
                 for (need, shard) in job_needs.into_iter().zip(need_shards) {
                     needs[shard].push(need);
                 }
@@ -2279,6 +2351,7 @@ pub fn decode_pool_loop(
                 let mut hardware_decoded_frames = 0_u64;
                 let mut hardware_fallbacks = HardwareFallbackCounts::default();
                 let mut decoder_session_reopens = 0_u64;
+                let mut decoder_handovers = 0_u64;
                 let mut stage_timings = DecodeStageTimings::default();
                 for _ in 0..active.len() {
                     let Ok(shard_result) = result_receiver.recv() else {
@@ -2317,6 +2390,8 @@ pub fn decode_pool_loop(
                             hardware_fallbacks.merge(&decoded.hardware_fallbacks);
                             decoder_session_reopens = decoder_session_reopens
                                 .saturating_add(decoded.decoder_session_reopens);
+                            decoder_handovers =
+                                decoder_handovers.saturating_add(decoded.decoder_handovers);
                             stage_timings = stage_timings.merged(decoded.stage_timings);
                             decoded_frames.append(&mut decoded.frames);
                         }
@@ -2359,6 +2434,7 @@ pub fn decode_pool_loop(
                     hardware_decoded_frames,
                     hardware_fallbacks,
                     decoder_session_reopens,
+                    decoder_handovers,
                 };
                 let budget_started = Instant::now();
                 let reserved = budget.reserve(decoded.bytes, cancel);
@@ -2467,6 +2543,7 @@ pub(crate) struct ShardPlacement {
     placed: HashMap<DecodeCursorKey, usize>,
     /// Cursors ever placed on each shard, to spread ties.
     placed_on: Vec<usize>,
+    untaken: HashMap<SourceId, Vec<(DecodeCursorKey, usize)>>,
 }
 
 impl ShardPlacement {
@@ -2476,6 +2553,7 @@ impl ShardPlacement {
             shares,
             placed: HashMap::new(),
             placed_on: vec![0; count],
+            untaken: HashMap::new(),
         }
     }
 
@@ -2486,6 +2564,7 @@ impl ShardPlacement {
         runs: &[&DecodeCursorKey],
         kinds: &HashMap<SourceId, MediaKind>,
         provider_source: impl Fn(&DecodeCursorKey) -> Option<K>,
+        finished: impl Fn(&DecodeCursorKey) -> bool,
     ) -> (Vec<usize>, Vec<Option<usize>>) {
         let providers = needs
             .iter()
@@ -2511,14 +2590,20 @@ impl ShardPlacement {
                 load[shard] += 1;
             }
         }
-        for cursor in cursors {
-            if self.placed.contains_key(&cursor) {
+        for cursor in &cursors {
+            if self.placed.contains_key(cursor) {
                 continue;
             }
-            let shard = self.least_loaded(&load);
+            let shard = self
+                .take_over(cursor, &finished, &load)
+                .unwrap_or_else(|| self.least_loaded(&load));
             load[shard] += 1;
             self.placed_on[shard] += 1;
-            self.placed.insert(cursor, shard);
+            self.placed.insert(cursor.clone(), shard);
+            self.untaken
+                .entry(cursor.0.clone())
+                .or_default()
+                .push((cursor.clone(), shard));
         }
         let mut stills = HashMap::<&SourceId, usize>::new();
         let mut need_shards = needs
@@ -2574,6 +2659,24 @@ impl ShardPlacement {
                 .collect(),
             run_shards,
         )
+    }
+
+    fn take_over(
+        &mut self,
+        cursor: &DecodeCursorKey,
+        finished: impl Fn(&DecodeCursorKey) -> bool,
+        load: &[usize],
+    ) -> Option<usize> {
+        let share = |shard: usize| self.shares.get(shard).copied().unwrap_or(1);
+        let lightest = (0..load.len())
+            .filter(|&shard| share(shard) > 0)
+            .map(|shard| load[shard])
+            .min()?;
+        let untaken = self.untaken.get_mut(&cursor.0)?;
+        let position = untaken.iter().rposition(|(placed, shard)| {
+            finished(placed) && load[*shard] < share(*shard) && load[*shard] <= lightest + 1
+        })?;
+        Some(untaken.remove(position).1)
     }
 
     /// Among shards with sessions: one with a session to spare, then the fewest read, then the

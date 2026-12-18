@@ -228,8 +228,9 @@ Sources open only supported containers and decode only through a fixed FFmpeg de
 An export keeps one open video decoder session per simultaneously read video stream (each clip video, each composition media node, and one additional session per video read through a time offset node), with a minimum floor of 8 and a hard cap of 32 (`ALPHA2_DECODER_SESSIONS` overrides to `1`-`32`).
 
 - Sessions are bounded by `memory.decoderSessionBytes` (else `ALPHA2_DECODER_SESSION_BYTES`, else 4 GiB scaled to machine/container memory and `memory.scale`) divided by the largest video's estimated session size (one decoded picture in native format, 10-bit weighted 2x over 8-bit, times `2 * threads + 4`). Oversized sessions reduce decoder threads down to 1.
+- When a clip stops reading a video that a later or concurrent clip still reads, its session stays open, idle, and the next clip of that video takes it over instead of opening the file again: it decodes on from where the earlier clip stopped when the cut moves at most 2 s forward, and seeks the same session otherwise (identical output). An idle session counts toward the session limit and is the first to close when a slot is needed.
 - Sessions close once the timeline no longer reads that video. When concurrent reads exceed the session limit, the session needed furthest in the future is closed and reopened from its preceding keyframe when needed again (identical output, slower decode).
-- Results report `performance.decoderSessions`, `decoderSessionLimit` (`workload`, `memory`, `override`, or `cap`), `decoderSessionPeak`, `decoderSessionReopens`, and (when rotation occurred) `decoderSessionsShort` in `decodeDiagnostics`.
+- Results report `performance.decoderSessions`, `decoderSessionLimit` (`workload`, `memory`, `override`, or `cap`), `decoderSessionPeak`, `decoderSessionReopens`, `decoderHandovers` (sessions a clip took over from an earlier clip of the same video; a seek on a taken-over session still counts in `decodeSeeks`), and (when rotation occurred) `decoderSessionsShort` in `decodeDiagnostics`.
 
 ### Encoders
 
