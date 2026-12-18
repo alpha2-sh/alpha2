@@ -510,8 +510,8 @@ pub fn check_font(bytes: Vec<u8>, face_index: u32) -> Result<(), Alpha2Error> {
 /// peakLimited, limiterLimited }`, or `null` for a silent mix.
 ///
 /// # Errors
-/// `InvalidInput` for a report that is not a JSON object with `frames`, or whose
-/// `limiterThreshold` is neither a positive number nor `null`.
+/// `InvalidInput` for a non-finite `target_lufs` or `ceiling_dbtp`, a report that is not a JSON
+/// object with `frames`, or one whose `limiterThreshold` is neither a positive number nor `null`.
 #[uniffi::export]
 pub fn plan_loudness_normalization(
     report_json: String,

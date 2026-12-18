@@ -190,3 +190,24 @@ test(
     }
   },
 );
+
+test(
+  "a plan refuses a target or ceiling that is not a finite number",
+  { skip: needsWasm },
+  () => {
+    const tone = Float32Array.from(
+      { length: 48_000 },
+      (_, index) => 0.1 * Math.sin((2 * Math.PI * 1_000 * index) / 48_000),
+    );
+    const report = measureLoudness(binding, [tone, tone], 48_000);
+    for (const [target, ceiling] of [
+      [Number.NaN, -1],
+      [-14, Number.POSITIVE_INFINITY],
+    ]) {
+      assert.throws(
+        () => planLoudnessNormalization(binding, report, target, ceiling),
+        /finite/,
+      );
+    }
+  },
+);
