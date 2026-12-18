@@ -122,7 +122,7 @@ pub struct AudioFacts {
     pub sample_rate: u32,
     /// Channel count.
     pub channels: u32,
-    /// Bits per decoded sample, when stated.
+    /// Bits per coded sample, when the container states it or the codec fixes it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bits_per_sample: Option<u16>,
 }

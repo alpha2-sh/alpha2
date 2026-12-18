@@ -177,7 +177,7 @@ pub struct AudioTrack {
     /// Speaker positions the container declares (`chan`, `WAVEFORMATEXTENSIBLE` mask), when it
     /// does.
     pub speakers: Option<SpeakerLayout>,
-    /// Bits per decoded sample, when stated.
+    /// Bits per coded sample, when the container states it or the codec fixes it.
     pub bits_per_sample: Option<u16>,
     /// Decoder output samples to drop at the start: AAC priming from the edit list or
     /// `iTunSMPB`, Matroska `CodecDelay`, Opus pre-skip.

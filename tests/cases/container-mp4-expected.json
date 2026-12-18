@@ -1058,6 +1058,222 @@
     }
    ]
   },
+  "audio-disallowed-first.mov": {
+   "tracks": [
+    {
+     "attached_pic": false,
+     "bits_per_sample": 4,
+     "channel_layout": "mono",
+     "channels": 1,
+     "codec": "adpcm_ima_qt",
+     "codec_tag": "ima4",
+     "default": true,
+     "discarded": 0,
+     "duration": 96000,
+     "first_packets": [
+      [
+       0,
+       0,
+       64,
+       1,
+       34,
+       "f16680fc218e459a0a01dc3adafd27884c2e451c1032f601123b8deff17051b7",
+       0,
+       0
+      ],
+      [
+       64,
+       64,
+       64,
+       1,
+       34,
+       "f54b605a3b2dc009537b8caf47abb105978b7568f4e3a8bbb1ccfa573e0ec257",
+       0,
+       0
+      ],
+      [
+       128,
+       128,
+       64,
+       1,
+       34,
+       "9dc62212637420161d22d1031883056e4401cbb18e9b57382bce0ae5c104db93",
+       0,
+       0
+      ],
+      [
+       192,
+       192,
+       64,
+       1,
+       34,
+       "2c987bf2c2f0c87c60c548f3b0c18e6a46812954df20feb19b1ae5453f6f7868",
+       0,
+       0
+      ],
+      [
+       256,
+       256,
+       64,
+       1,
+       34,
+       "b2b78877ce0801f989c8773ae12c4192d83b7e728d94bfcf553028854658912a",
+       0,
+       0
+      ],
+      [
+       320,
+       320,
+       64,
+       1,
+       34,
+       "c3b46a2875b64c385d7b4aed076dcdf1d770150643987ea6398147643921d118",
+       0,
+       0
+      ],
+      [
+       384,
+       384,
+       64,
+       1,
+       34,
+       "866902558f8e1841c63f1ee27f965ec8a1af4e884679774d7c16e8370004d5ff",
+       0,
+       0
+      ],
+      [
+       448,
+       448,
+       64,
+       1,
+       34,
+       "1639f8eef2539e6389aae76d89239add3c8c6cc34ccac16b8b40101bc3e9e995",
+       0,
+       0
+      ]
+     ],
+     "handler": "SoundHandler",
+     "id": 1,
+     "index": 0,
+     "kind": "audio",
+     "language": null,
+     "packet_count": 1500,
+     "packets_sha256": "4bbd52faf6e3bc84b6e3f77b764dd551586924d6f00c2205d4a9ccd9abdbac0f",
+     "sample_rate": 48000,
+     "speakers": [
+      "FC"
+     ],
+     "timescale": 48000,
+     "title": null
+    },
+    {
+     "attached_pic": false,
+     "bits_per_sample": 0,
+     "channel_layout": "mono",
+     "channels": 1,
+     "codec": "aac",
+     "codec_tag": "mp4a",
+     "default": false,
+     "discarded": 1,
+     "duration": 96000,
+     "first_packets": [
+      [
+       -1024,
+       -1024,
+       1024,
+       1,
+       244,
+       "283e48055287bfb7d11a1ad5b9dd136b48f41599a36d65f4426877363f6cf6e8",
+       1024,
+       0
+      ],
+      [
+       0,
+       0,
+       1024,
+       1,
+       228,
+       "2b3759afd03a933e555ea00bef23d21782a05fb723af8b762813b1471669f258",
+       0,
+       0
+      ],
+      [
+       1024,
+       1024,
+       1024,
+       1,
+       133,
+       "4a048d51a501a9e4e60708d7daec522675dc590b9f4a7d43f1bc749a11090a5e",
+       0,
+       0
+      ],
+      [
+       2048,
+       2048,
+       1024,
+       1,
+       162,
+       "1682439806081cd3f058607f0e099f21d650a8972e0b5a859a472da2506d77e3",
+       0,
+       0
+      ],
+      [
+       3072,
+       3072,
+       1024,
+       1,
+       194,
+       "2facc37f6be4ba070e420bc99029524938c0c6f3156a2e19accfff799452dc2a",
+       0,
+       0
+      ],
+      [
+       4096,
+       4096,
+       1024,
+       1,
+       190,
+       "61c6d6822295acadacc2e4702e1a833ff36499c513383fd49b4a7d6d16a7a922",
+       0,
+       0
+      ],
+      [
+       5120,
+       5120,
+       1024,
+       1,
+       188,
+       "a1320c4ac6a3d7ed821fa1f290d470e42b7228e2afb158a44f196f5c724fc7d8",
+       0,
+       0
+      ],
+      [
+       6144,
+       6144,
+       1024,
+       1,
+       169,
+       "1e8046c8589184d557b3c3d089952a8beee0792061107bc4c611c20181c4e743",
+       0,
+       0
+      ]
+     ],
+     "handler": "SoundHandler",
+     "id": 2,
+     "index": 1,
+     "kind": "audio",
+     "language": null,
+     "packet_count": 95,
+     "packets_sha256": "2ec4507c9f8713e83d78daa60d1465f52ce3a78479247789ca611fa513525441",
+     "sample_rate": 48000,
+     "speakers": [
+      "FC"
+     ],
+     "timescale": 48000,
+     "title": null
+    }
+   ]
+  },
   "audio-eac3-5.0.mp4": {
    "tracks": [
     {
