@@ -6,6 +6,7 @@ import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
 import {
+  DEFAULT_MAX_AUDIO_CHANNELS,
   DEFAULT_PLUGIN_MEMORY_BYTES,
   decodeRecords,
   loadPlugin,
@@ -111,6 +112,31 @@ test("emit records read as docs/plugin-abi.md lays them out", () => {
   );
   assert.throws(() => decodeRecords(batch.subarray(0, 5)), {
     message: "record 0: the header ends early",
+  });
+});
+
+test("audio blocks take as many channels as the engine does", () => {
+  const block = (channels) =>
+    new Uint8Array(
+      record(
+        4,
+        0,
+        fields((w) => {
+          w.i64(0);
+          w.u32(2);
+          w.u32(48_000);
+          w.u32(channels);
+          for (let sample = 0; sample < 2 * channels; sample += 1) w.f32(0.5);
+        }),
+      ),
+    );
+  assert.equal(DEFAULT_MAX_AUDIO_CHANNELS, 24);
+  const [twelve] = decodeRecords(block(12));
+  assert.equal(twelve.kind, "audio_block");
+  assert.equal(twelve.channels, 12);
+  assert.throws(() => decodeRecords(block(25)), {
+    code: "INVALID_EMIT",
+    message: /more channels/,
   });
 });
 

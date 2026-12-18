@@ -902,6 +902,40 @@ fn a_settled_highlight_shares_its_key() {
     assert_eq!(highlight.steps, [(0..4, 1.0), (4..7, 0.5)]);
 }
 
+#[test]
+fn highlighted_text_measures_and_fits_once_a_run_has_started() {
+    let rasterizer = fixture();
+    let size = PictureSize::new(640, 360).expect("size");
+    let content = runs(serde_json::json!([
+        { "text": "one ", "time": { "start": 0, "end": 60_000 } },
+        { "text": "two", "time": { "start": 60_000, "end": 120_000 } }
+    ]));
+    let style: TextStyle = serde_json::from_value(serde_json::json!({
+        "highlight": { "color": "#ffd040", "transition": 12_000 }
+    }))
+    .expect("a style");
+    let text = TextAt::new(&content, MediaTime::from_ticks(66_000));
+    let request = text_request(&text, &style, size, 1);
+    let fitted = TextStyle {
+        font_size_fit: Some(alpha2_model::FontSizeFit {
+            min: 0.01,
+            max: None,
+        }),
+        ..style.clone()
+    };
+    let results = [
+        rasterizer.measure(&request).err(),
+        rasterizer.shape(&request).err(),
+        measure_text(&rasterizer, &text, &style, size).err(),
+        fit_text(&text, &fitted, size, shape(&rasterizer)).err(),
+    ];
+    assert_eq!(
+        results,
+        [None, None, None, None],
+        "measure, shape, measure_text, fit_text"
+    );
+}
+
 fn shadowed_runs() -> alpha2_model::TextContent {
     serde_json::from_value(serde_json::json!([
         { "text": "own " },
@@ -1013,5 +1047,79 @@ fn the_report_marks_a_generated_label() {
     assert_ne!(
         text_key(&TextAt::new(&content, MediaTime::ZERO), &style, size),
         text_key(&TextAt::new(&plain, MediaTime::ZERO), &style, size),
+    );
+}
+
+#[test]
+fn shaped_keys_differ_for_requests_whose_spans_shape_differently() {
+    let size = PictureSize::new(1920, 1080).expect("size");
+    let style = TextStyle::default();
+    let plain = text_request(&TextAt::from("Big sale"), &style, size, 1);
+    let styled_runs = [
+        serde_json::json!({ "font_weight": 900 }),
+        serde_json::json!({ "font_scale": { "mode": "constant", "value": 2 } }),
+        serde_json::json!({ "font_style": "italic" }),
+    ];
+    for run_style in styled_runs {
+        let content = runs(serde_json::json!([
+            { "text": "Big " },
+            { "text": "sale", "style": run_style },
+        ]));
+        let styled = text_request(&TextAt::new(&content, MediaTime::ZERO), &style, size, 1);
+        assert_eq!(styled.text, plain.text);
+        assert_ne!(styled.spans, plain.spans, "{run_style}");
+        assert_ne!(shaped_key(&styled), shaped_key(&plain), "{run_style}");
+    }
+}
+
+#[test]
+fn shaped_keys_ignore_what_shaping_does_not_read() {
+    let size = PictureSize::new(1920, 1080).expect("size");
+    let style = TextStyle::default();
+    let content = runs(serde_json::json!([
+        { "text": "Big " },
+        { "text": "sale", "style": { "font_weight": 900 } },
+    ]));
+    let request = text_request(&TextAt::new(&content, MediaTime::ZERO), &style, size, 1);
+    assert_ne!(request.spans, []);
+    let mut painted = request.clone();
+    painted.max_width = 120.0;
+    painted.fill = alpha2_text::TextFill::Solid([10, 20, 30, 255]);
+    painted.spans[0].fill = alpha2_text::TextFill::Solid([200, 0, 0, 255]);
+    painted.content_version += 1;
+    assert_eq!(shaped_key(&painted), shaped_key(&request));
+    let mut bolder = request.clone();
+    bolder.spans.last_mut().expect("a span").font_weight = 500;
+    assert_ne!(shaped_key(&bolder), shaped_key(&request));
+}
+
+#[test]
+fn shaping_refuses_a_highlight_step_past_the_text_as_rasterizing_does() {
+    let mut rasterizer = fixture();
+    let size = PictureSize::new(640, 360).expect("size");
+    let content = runs(serde_json::json!([
+        { "text": "one ", "time": { "start": 0, "end": 60_000 } },
+        { "text": "two", "time": { "start": 60_000, "end": 120_000 } }
+    ]));
+    let style: TextStyle = serde_json::from_value(serde_json::json!({
+        "highlight": { "color": "#ffd040", "transition": 12_000 }
+    }))
+    .expect("a style");
+    let mut request = text_request(
+        &TextAt::new(&content, MediaTime::from_ticks(66_000)),
+        &style,
+        size,
+        1,
+    );
+    let highlight = request.highlight.as_mut().expect("a highlight");
+    let past = request.text.len() + 1;
+    highlight.steps.push((0..past, 1.0));
+    assert_eq!(
+        rasterizer.shape(&request).err(),
+        Some(alpha2_text::TextRasterError::InvalidRequest)
+    );
+    assert_eq!(
+        rasterizer.rasterize(&request).err(),
+        Some(alpha2_text::TextRasterError::InvalidRequest)
     );
 }

@@ -7,6 +7,7 @@
 //! back in presentation order; a failing hardware session is replaced by a software one once, and
 //! a session the system takes away is reopened where the stream was.
 
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
 use alpha2_container::{ContainerReader, Packet, TrackInfo, TrackKind, VideoCodec};
@@ -454,6 +455,7 @@ pub struct VideoStream {
     lookahead: Option<StreamFrame>,
     passed: Option<StreamFrame>,
     pending: Option<Packet>,
+    submitted: HashMap<i64, VecDeque<bool>>,
     input: Input,
     /// The last frame handed out, which a replacement session decodes past.
     last_returned: Option<i64>,
@@ -614,6 +616,7 @@ impl VideoStream {
             lookahead: None,
             passed: None,
             pending: None,
+            submitted: HashMap::new(),
             input: Input::Open,
             last_returned: None,
             resume_after: None,
@@ -864,7 +867,9 @@ impl VideoStream {
                 if self.input == Input::Full {
                     self.input = Input::Open;
                 }
-                self.reorder.arrive(picture);
+                if !self.hidden(picture.pts) {
+                    self.reorder.arrive(picture);
+                }
                 return Ok(false);
             }
             Ok(Poll::Drained) => {
@@ -906,6 +911,10 @@ impl VideoStream {
         };
         match self.backend.submit(packet) {
             Ok(Submit::Accepted) => {
+                self.submitted
+                    .entry(packet.pts)
+                    .or_default()
+                    .push_back(packet.hidden);
                 self.pending = None;
                 self.input = Input::Open;
                 advanced = true;
@@ -924,9 +933,21 @@ impl VideoStream {
         Ok(advanced)
     }
 
+    fn hidden(&mut self, pts: i64) -> bool {
+        let Some(queue) = self.submitted.get_mut(&pts) else {
+            return false;
+        };
+        let hidden = queue.pop_front().unwrap_or(false);
+        if queue.is_empty() {
+            self.submitted.remove(&pts);
+        }
+        hidden
+    }
+
     /// Empties the session and the queues, keeping `lookahead`.
     fn reset(&mut self, lookahead: Option<StreamFrame>) -> Result<(), Interrupt> {
         self.reorder.clear();
+        self.submitted.clear();
         self.lookahead = lookahead;
         self.passed = None;
         self.pending = None;
@@ -1136,7 +1157,9 @@ pub(crate) fn first_timestamps(
             break;
         };
         bytes = bytes.saturating_add(packet.data.len() as u64);
-        timestamps.push(packet.pts);
+        if !packet.hidden {
+            timestamps.push(packet.pts);
+        }
     }
     Ok(timestamps)
 }

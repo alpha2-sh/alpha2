@@ -6,7 +6,7 @@ Usage: container-mp4.py <corpus directory> <ffprobe> <expected.json>
 `ffmpeg` is the one beside `ffprobe` (scripts/fetch-ffmpeg-tools.sh fetches the pinned pair).
 
 Per track: stream facts, the packet count and a SHA-256 over each packet's
-`pts,dts,duration,keyframe,size,sha256,skip,padding` line. Remuxable files also get FFmpeg's own
+`pts,dts,duration,keyframe,size,sha256,skip,padding,discarded` line. Remuxable files also get FFmpeg's own
 `-c copy -movflags +faststart` copy read back. A fragmented copy of `h264-bt709-copy.mp4` is
 written beside `expected.json` and recorded under `fixtures`.
 """
@@ -129,7 +129,18 @@ def packet_line(packet):
             skip, padding = side["skip_samples"], side["discard_padding"]
     digest = packet["data_hash"].split(":", 1)[1]
     key = 1 if packet["flags"][0] == "K" else 0
-    return [packet.get("pts"), packet.get("dts"), packet.get("duration"), key, int(packet["size"]), digest, skip, padding]
+    discarded = 1 if "D" in packet["flags"] else 0
+    return [
+        packet.get("pts"),
+        packet.get("dts"),
+        packet.get("duration"),
+        key,
+        int(packet["size"]),
+        digest,
+        skip,
+        padding,
+        discarded,
+    ]
 
 
 def packets_of(packets, index):

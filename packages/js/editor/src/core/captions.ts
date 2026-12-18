@@ -24,7 +24,25 @@ export function captionsAsset(
   };
 }
 
-/** Whether `value` is a stored cue: text and a non-empty range of safe-integer ticks. */
+function isCueText(text: unknown): boolean {
+  return (
+    typeof text === "string" ||
+    (Array.isArray(text) &&
+      text.length > 0 &&
+      text.every(
+        (run) =>
+          typeof run === "object" &&
+          run !== null &&
+          !Array.isArray(run) &&
+          typeof (run as Record<string, unknown>).text === "string",
+      ))
+  );
+}
+
+/**
+ * Whether `value` is a stored cue: text or text runs, and a non-empty range of safe-integer ticks.
+ * The runs' own fields are checked when the cues are placed on a caption track.
+ */
 function isCaptionCue(value: unknown): value is CaptionCue {
   if (typeof value !== "object" || value === null || Array.isArray(value))
     return false;
@@ -32,7 +50,7 @@ function isCaptionCue(value: unknown): value is CaptionCue {
   if (typeof range !== "object" || range === null) return false;
   const { start, end } = range as Record<string, unknown>;
   return (
-    typeof text === "string" &&
+    isCueText(text) &&
     Number.isSafeInteger(start) &&
     Number.isSafeInteger(end) &&
     (start as number) >= 0 &&

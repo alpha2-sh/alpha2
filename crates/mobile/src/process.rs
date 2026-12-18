@@ -843,6 +843,7 @@ impl MobileMatteSink {
                     keyframe: previous.keyframe,
                     data: previous.data,
                     discard: (0, 0),
+                    hidden: false,
                 })?;
                 self.partial.wrote(written)?;
             }
@@ -862,6 +863,7 @@ impl MobileMatteSink {
                 keyframe: last.keyframe,
                 data: last.data,
                 discard: (0, 0),
+                hidden: false,
             })?;
             self.partial.wrote(written)?;
         }

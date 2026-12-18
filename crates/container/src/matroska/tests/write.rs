@@ -74,6 +74,7 @@ fn frame(track: TrackId, pts: i64, dts: i64, keyframe: bool) -> Packet {
         keyframe,
         data: Bytes::from_static(b"\0\0\0\x01frame"),
         discard: (0, 0),
+        hidden: false,
     }
 }
 
@@ -374,6 +375,7 @@ fn seeks_land_on_their_track_when_the_other_track_runs_on_after_it() {
                     keyframe: true,
                     data: samples.clone(),
                     discard: (0, 0),
+                    hidden: false,
                 })
                 .expect("audio frame");
         }

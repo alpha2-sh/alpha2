@@ -249,3 +249,25 @@ fn params_outside_the_schema_fail_begin_naming_the_key() {
     let mut plugin = instance();
     assert_eq!(plugin.begin(&context(120_000, &json!({}))), status::OK);
 }
+
+#[test]
+fn low_thresholds_still_find_the_silences_between_phrases() {
+    let (samples, inserted) = fixture();
+    let mut missed = Vec::new();
+    for threshold in [0.05, 0.1, 0.15] {
+        let found = silences(&samples, &json!({ "threshold": threshold }));
+        for (start, end) in &inserted[1..] {
+            let middle = (start + end) / 2;
+            if !found
+                .iter()
+                .any(|(found_start, found_end, _)| (*found_start..*found_end).contains(&middle))
+            {
+                missed.push((threshold, *start, *end, found.len()));
+            }
+        }
+    }
+    assert!(
+        missed.is_empty(),
+        "missed (threshold, start, end, found): {missed:?}"
+    );
+}

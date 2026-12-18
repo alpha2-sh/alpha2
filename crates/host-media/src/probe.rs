@@ -409,6 +409,9 @@ fn video_presentation(
         if cancel.is_cancelled() {
             return Err(ProbeError::Cancelled);
         }
+        if packet.hidden {
+            continue;
+        }
         first = Some(first.map_or(packet.pts, |first| first.min(packet.pts)));
         #[expect(
             clippy::cast_precision_loss,

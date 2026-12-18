@@ -14,13 +14,17 @@ use super::image::{CpuImage, PixelBox, Texels};
 use super::workers::Workers;
 use crate::{BlendMode, BlendSpace, Color, LayerTransform, RenderError, RenderSize};
 
-/// Alpha from which a normal-mode source pixel counts as nearly opaque.
+/// Alpha from which a normal-mode source pixel counts as nearly opaque when blending in encoded
+/// space, where the shortcut's mix is the blend's own.
 ///
 /// Edge coverage and the filter's average round in `f32` as the shader does, so a minified
-/// opaque layer can arrive a few 1e-4 short of opaque. From 2^-8 short the backdrop is mixed in
-/// encoded space instead of linear light, which changes results by under 1e-3 (a tenth of an
-/// 8-bit code).
-const NEARLY_OPAQUE: f32 = 1.0 - 1.0 / 256.0;
+/// opaque layer can arrive a few 1e-4 short of opaque.
+const NEARLY_OPAQUE_ENCODED: f32 = 1.0 - 1.0 / 256.0;
+
+/// Alpha from which a normal-mode source pixel counts as nearly opaque when blending in linear
+/// light. The shortcut mixes the backdrop in encoded space; at most 2^-12 of it differs from the
+/// linear-light mix by under 0.74 of an 8-bit code, the steepest sRGB slope being 12.92.
+const NEARLY_OPAQUE_LINEAR: f32 = 1.0 - 1.0 / 4096.0;
 
 pub(crate) struct LayerInput<'a> {
     pub(crate) image: &'a CpuImage,
@@ -596,7 +600,12 @@ impl<'a> PreparedLayer<'a> {
         }
         // Nearly opaque normal-mode source: the round trip is identity up to `pow`, so mix the
         // visible backdrop directly.
-        if self.blend_mode == BlendMode::Normal && source[3] >= NEARLY_OPAQUE {
+        let nearly_opaque = if linear_light {
+            NEARLY_OPAQUE_LINEAR
+        } else {
+            NEARLY_OPAQUE_ENCODED
+        };
+        if self.blend_mode == BlendMode::Normal && source[3] >= nearly_opaque {
             let below = backdrop.map(|bits| self.halves[usize::from(bits)]);
             let rest = 1.0 - source[3].min(1.0);
             return [
@@ -974,6 +983,134 @@ mod tests {
                 assert_eq!(coverage(position, footprint), 1.0, "{pixel} of {side}");
                 assert_eq!(builtin_interval_coverage(position, footprint), 1.0);
             }
+        }
+    }
+
+    #[test]
+    fn a_nearly_opaque_dark_layer_blends_in_linear_light() {
+        let size = RenderSize::new(4, 4).expect("size");
+        let black = [0_u8, 0, 0, 255].repeat(16);
+        let image = CpuImage::from_premultiplied_rgba8(size, &black).expect("picture");
+        let workers = super::Workers::new(1);
+        let frames = std::sync::Arc::new(super::FramePool::default());
+        for opacity in [0.997_f32, 0.999] {
+            let layer = LayerInput {
+                image: &image,
+                visual: LayerTransform {
+                    position: [0.5, 0.5],
+                    anchor: [0.5, 0.5],
+                    scale: [1.0, 1.0],
+                    rotation_degrees: 0.0,
+                    opacity,
+                },
+                blend_mode: BlendMode::Normal,
+            };
+            let settings = CompositeSettings {
+                size,
+                background: Some(crate::Color::rgba(1.0, 1.0, 1.0, 1.0)),
+                blend_space: BlendSpace::LinearLight,
+                max_filter_samples: 16,
+            };
+            let result = super::composite(&workers, &frames, &[layer], settings).expect("draws");
+            let expected = super::half::load4(super::half::store4_nearest(super::blend(
+                [1.0, 1.0, 1.0, 1.0],
+                [0.0, 0.0, 0.0, opacity],
+                BlendMode::Normal,
+                true,
+            )));
+            let stored = super::half::load4(result.stored_bits()[5]);
+            for channel in 0..3 {
+                assert!(
+                    (stored[channel] - expected[channel]).abs() * 255.0 <= 1.0,
+                    "opacity {opacity}: stored {stored:?}, linear-light blend {expected:?}"
+                );
+            }
+        }
+    }
+
+    fn composite_row(
+        sources: &[u8],
+        backdrop: f32,
+        opacity: f32,
+        blend_space: BlendSpace,
+    ) -> Vec<[f32; 4]> {
+        let width = u32::try_from(sources.len()).expect("width");
+        let size = RenderSize::new(width, 1).expect("size");
+        let pixels = sources
+            .iter()
+            .flat_map(|&code| [code, code, code, 255])
+            .collect::<Vec<_>>();
+        let image = CpuImage::from_premultiplied_rgba8(size, &pixels).expect("picture");
+        let layer = LayerInput {
+            image: &image,
+            visual: LayerTransform {
+                position: [0.5, 0.5],
+                anchor: [0.5, 0.5],
+                scale: [1.0, 1.0],
+                rotation_degrees: 0.0,
+                opacity,
+            },
+            blend_mode: BlendMode::Normal,
+        };
+        let settings = CompositeSettings {
+            size,
+            background: Some(crate::Color::rgba(
+                f64::from(backdrop),
+                f64::from(backdrop),
+                f64::from(backdrop),
+                1.0,
+            )),
+            blend_space,
+            max_filter_samples: 16,
+        };
+        let workers = super::Workers::new(1);
+        let frames = std::sync::Arc::new(super::FramePool::default());
+        let result = super::composite(&workers, &frames, &[layer], settings).expect("draws");
+        result
+            .stored_bits()
+            .iter()
+            .map(|&bits| super::half::load4(bits))
+            .collect()
+    }
+
+    #[test]
+    fn the_linear_light_shortcut_stays_within_a_code_of_the_blend() {
+        let opacity = super::NEARLY_OPAQUE_LINEAR;
+        let codes = (0..=16_u16)
+            .map(|step| u8::try_from((step * 16).min(255)).expect("code"))
+            .collect::<Vec<_>>();
+        for &backdrop_code in &codes {
+            let backdrop = f32::from(backdrop_code) / 255.0;
+            let stored = composite_row(&codes, backdrop, opacity, BlendSpace::LinearLight);
+            for (&code, stored) in codes.iter().zip(&stored) {
+                let source = f32::from(code) / 255.0 * opacity;
+                let expected = super::blend(
+                    [backdrop, backdrop, backdrop, 1.0],
+                    [source, source, source, opacity],
+                    BlendMode::Normal,
+                    true,
+                );
+                for channel in 0..3 {
+                    assert!(
+                        (stored[channel] - expected[channel]).abs() * 255.0 <= 1.0,
+                        "source {code} over {backdrop_code}: {stored:?} vs {expected:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_nearly_opaque_layer_in_encoded_space_mixes_the_backdrop_directly() {
+        let opacity = 0.997_f32;
+        let stored = composite_row(&[0], 1.0, opacity, BlendSpace::SrgbEncoded);
+        let expected = 1.0 - opacity;
+        for channel in 0..3 {
+            assert!(
+                (stored[0][channel] - expected).abs() < 1e-3,
+                "{:?} vs {expected}",
+                stored[0]
+            );
         }
     }
 }

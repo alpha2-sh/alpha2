@@ -184,6 +184,7 @@ fn written(track: &TrackInfo, frames: i64) -> Vec<u8> {
                 keyframe: frame == 0,
                 data: Bytes::from(vec![u8::try_from(frame % 256).unwrap_or(0); 10]),
                 discard: (0, 0),
+                hidden: false,
             })
             .expect("write");
     }
@@ -326,6 +327,7 @@ fn aac_written(config: &'static [u8], channels: u32) -> Vec<u8> {
                 keyframe: true,
                 data: Bytes::from_static(&[0x21, 0x10, 0x04, 0x60]),
                 discard: (0, 0),
+                hidden: false,
             })
             .expect("write");
     }
@@ -375,4 +377,118 @@ fn compressed_sound_entries_report_the_code_size_of_their_codec() {
         .map(bits),
         [Some(4), Some(4), Some(8), Some(2), Some(4), None]
     );
+}
+
+fn three_reordered_gops_shown_one_frame_late() -> Vec<u8> {
+    static CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let mut track = video_track(64, 64);
+    track.timescale = 10_000;
+    let path = std::env::temp_dir().join(format!(
+        "alpha2-container-demux-{}-{}-edits.mp4",
+        std::process::id(),
+        CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .open(&path)
+        .expect("file");
+    let mut writer = Box::new(Mp4Writer::create(file, Mp4Flavor::Mp4));
+    let id = writer.add_track(&track).expect("track");
+    let decode_order = [0_i64, 3, 1, 2, 5, 4];
+    for gop in 0..3_i64 {
+        for (step, shown) in decode_order.iter().enumerate() {
+            let at = gop * 6 + i64::try_from(step).unwrap_or(0);
+            let picture = gop * 6 + shown;
+            writer
+                .write(Packet {
+                    track: id,
+                    pts: (picture + 1) * 1000,
+                    dts: at * 1000,
+                    duration: 1000,
+                    keyframe: *shown == 0,
+                    data: Bytes::from(vec![u8::try_from(picture).unwrap_or(0); 10]),
+                    discard: (0, 0),
+                    hidden: false,
+                })
+                .expect("write");
+        }
+    }
+    writer.finish().expect("finish");
+    let bytes = std::fs::read(&path).expect("read");
+    let _ = std::fs::remove_file(&path);
+    bytes
+}
+
+fn two_edits() -> Vec<u8> {
+    let mut bytes = three_reordered_gops_shown_one_frame_late();
+    let elst = bytes
+        .windows(4)
+        .position(|window| window == b"elst")
+        .expect("elst");
+    let entries = elst + 8;
+    assert_eq!(&bytes[entries..entries + 4], &2_u32.to_be_bytes());
+    for (slot, media_time) in [2000_i32, 14_000].into_iter().enumerate() {
+        let at = entries + 4 + slot * 12;
+        bytes[at..at + 4].copy_from_slice(&500_u32.to_be_bytes());
+        bytes[at + 4..at + 8].copy_from_slice(&media_time.to_be_bytes());
+    }
+    bytes
+}
+
+#[test]
+fn samples_outside_the_edits_do_not_share_the_times_of_shown_pictures() {
+    let mut reader = Mp4Reader::new(Cursor::new(two_edits())).expect("open");
+    let all = packets(&mut reader, TrackId(1));
+    assert!(all.iter().any(|packet| packet.hidden));
+    let mut shown = all
+        .iter()
+        .filter(|packet| !packet.hidden && (0..10_000).contains(&packet.pts))
+        .map(|packet| (packet.pts, packet.data[0]))
+        .collect::<Vec<_>>();
+    shown.sort_unstable();
+    let mut times = shown.iter().map(|(pts, _)| *pts).collect::<Vec<_>>();
+    times.dedup();
+    assert_eq!(
+        times.len(),
+        shown.len(),
+        "pictures sharing a shown time (pts, picture): {shown:?}"
+    );
+}
+
+#[test]
+fn seeking_into_the_last_frames_of_an_edit_starts_at_that_edits_keyframe() {
+    let mut reader = Mp4Reader::new(Cursor::new(two_edits())).expect("open");
+    for target in [3000, 4000, 4500] {
+        assert_eq!(reader.seek(TrackId(1), target).expect("seek"), Some(-1000));
+        let first = reader
+            .next_packet(TrackId(1))
+            .expect("read")
+            .expect("packet");
+        assert_eq!((first.data[0], first.keyframe), (0, true), "{target}");
+    }
+}
+
+#[test]
+fn seeking_into_a_later_edit_starts_at_its_pre_roll_keyframe() {
+    let mut reader = Mp4Reader::new(Cursor::new(two_edits())).expect("open");
+    for target in [5000, 7000, 9000] {
+        assert_eq!(reader.seek(TrackId(1), target).expect("seek"), Some(4000));
+        let first = reader
+            .next_packet(TrackId(1))
+            .expect("read")
+            .expect("packet");
+        assert_eq!(
+            (first.data[0], first.keyframe, first.hidden),
+            (12, true, true),
+            "{target}"
+        );
+        let shown = std::iter::from_fn(|| reader.next_packet(TrackId(1)).expect("read"))
+            .filter(|packet| !packet.hidden)
+            .map(|packet| packet.data[0])
+            .collect::<Vec<_>>();
+        assert_eq!(shown, [15, 13, 14, 17, 16], "{target}");
+    }
 }

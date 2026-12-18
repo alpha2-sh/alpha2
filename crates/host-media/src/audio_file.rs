@@ -260,6 +260,7 @@ impl AudioFileSink {
                 keyframe: true,
                 data: packet.data,
                 discard: (0, 0),
+                hidden: false,
             })?;
         }
         Ok(())
@@ -297,6 +298,7 @@ impl AudioFileSink {
             keyframe: true,
             data: bytes::Bytes::copy_from_slice(&pcm.interleaved),
             discard: (0, 0),
+            hidden: false,
         })?;
         Ok(())
     }

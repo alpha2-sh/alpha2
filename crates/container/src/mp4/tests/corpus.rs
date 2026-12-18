@@ -60,6 +60,10 @@ pub(crate) fn packet_line(packet: &Packet) -> String {
     )
 }
 
+fn mp4_line(packet: &Packet) -> String {
+    format!("{},{}", packet_line(packet), u8::from(packet.hidden))
+}
+
 pub(crate) fn expected_line(value: &Value) -> String {
     value
         .as_array()
@@ -308,7 +312,7 @@ pub(super) fn compare_packets(
             }
         }
     }
-    let lines = ours.iter().map(packet_line).collect::<Vec<_>>();
+    let lines = ours.iter().map(mp4_line).collect::<Vec<_>>();
     let mut digest = Sha256::new();
     for line in &lines {
         digest.update(line.as_bytes());
