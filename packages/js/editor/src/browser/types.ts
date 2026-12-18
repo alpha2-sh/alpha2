@@ -820,7 +820,8 @@ export interface BrowserBridge {
   /**
    * Which video codecs this browser encodes for an export of the current document (its size and
    * frame rate) at `videoQuality` (default `high`). An export with a codec answered `false` is
-   * refused before it renders (`INVALID_INPUT`).
+   * refused before it renders (`INVALID_INPUT`). Each answer is the codec's whatever the parity of
+   * the size: an odd size is probed at the even size the engine's own refusal names.
    */
   videoEncoders(options?: {
     readonly videoQuality?: string;

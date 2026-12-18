@@ -543,6 +543,58 @@ test(
 );
 
 test(
+  "an odd-sized export reaches the engine's even-size refusal, not a browser encoder refusal",
+  { skip },
+  async () => {
+    const width = WIDTH * 5 + 1;
+    const height = HEIGHT * 5;
+    const refusal = `4:2:0 video export must have even dimensions, but the output is ${width}x${height}; the nearest even size is ${width - 1}x${height}`;
+    encodes = null;
+    assert.deepEqual(
+      await probeEncoders(width, height, { frameRate: { num: 30, den: 1 } }),
+      { avc: true, hevc: true, vp9: true, av1: true },
+    );
+    for (const videoCodec of ["avc", "hevc", "vp9"]) {
+      let begun = false;
+      await assert.rejects(
+        quiet(() =>
+          exportTimeline({
+            supplyFrame: async () => {},
+            renderFrame: () => ({ kind: "complete" }),
+            engine: {
+              beginExport() {
+                begun = true;
+                throw new Error(refusal);
+              },
+            },
+            project: null,
+            doc: { settings: { ...settings, width, height } },
+            library: null,
+            audioSupplier: null,
+            range: { start: 0, end: 1 },
+            options: { includeAudio: false, videoCodec },
+            openOutput: async () => ({
+              mode: "memory",
+              estimatedBytes: 1_000,
+              storageEstimate: null,
+              destination: { kind: "memory", maxBytes: 1e9 },
+              stats: () => null,
+              abort: async () => {},
+            }),
+            createSink: () => ({ abort: async () => {} }),
+          }),
+        ),
+        (error) => {
+          assert.equal(error.failure?.message, refusal, videoCodec);
+          return true;
+        },
+      );
+      assert.equal(begun, true, videoCodec);
+    }
+  },
+);
+
+test(
   "the renderer's pool and bind group counters are reported as the export's deltas",
   { skip },
   async () => {

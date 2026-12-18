@@ -372,11 +372,12 @@ export { chooseAudioCodec };
  * Which video codecs this browser encodes for an export at `width`x`height`, `frameRate` and
  * `videoQuality` (default `high`), probed with the configurations the export would open (for H.264:
  * High, Main or Constrained Baseline). A codec answered `false` is refused when such an export
- * starts.
+ * starts. An odd size is probed at the nearest even one, since the engine refuses odd 4:2:0
+ * exports itself: the answer is the codec's, whatever the size's parity.
  */
 export async function probeEncoders(
-  width: number,
-  height: number,
+  projectWidth: number,
+  projectHeight: number,
   {
     frameRate = { num: 30, den: 1 },
     videoQuality = "high",
@@ -385,6 +386,7 @@ export async function probeEncoders(
     readonly videoQuality?: VideoQualityRequest;
   } = {},
 ): Promise<Record<BrowserVideoCodec, boolean>> {
+  const { width, height } = evenExportSize(projectWidth, projectHeight);
   const results = {} as Record<BrowserVideoCodec, boolean>;
   for (const codec of VIDEO_CODECS)
     results[codec.value] =
@@ -1328,21 +1330,12 @@ export async function requireVideoEncoder(
   },
   rate: VideoRateControl,
 ): Promise<VideoTrackEncoding> {
-  const encoding = await canEncodeVideoTrack(codec, {
-    width,
-    height,
-    frameRate,
-    rate,
-  });
+  const probed = { ...evenExportSize(width, height), frameRate, rate };
+  const encoding = await canEncodeVideoTrack(codec, probed);
   if (encoding !== null) return encoding;
   const label =
     VIDEO_CODECS.find((c) => c.value === codec)?.label ?? String(codec);
-  const profiles = videoEncoderProfiles(codec, {
-    width,
-    height,
-    frameRate,
-    rate,
-  });
+  const profiles = videoEncoderProfiles(codec, probed);
   const tried =
     profiles.length === 0
       ? ""
@@ -1356,6 +1349,15 @@ export async function requireVideoEncoder(
     phase: "prepare",
     resource: "unknown",
   });
+}
+
+function evenExportSize(
+  width: number,
+  height: number,
+): { readonly width: number; readonly height: number } {
+  const even = (side: number) =>
+    side === 1 ? 2 : side % 2 === 0 ? side : side - 1;
+  return { width: even(width), height: even(height) };
 }
 
 function exportFrameRate(
