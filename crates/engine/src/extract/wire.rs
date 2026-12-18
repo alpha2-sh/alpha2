@@ -6,21 +6,50 @@ use serde_json::{Value, json};
 
 use super::{Emit, ExtractSession, RunContext};
 
+const SAMPLE_FIELDS: [&str; 3] = ["output", "time", "values"];
+const WORD_FIELDS: [&str; 5] = ["output", "start", "end", "text", "speaker"];
+const INTERVAL_FIELDS: [&str; 5] = ["output", "start", "end", "label", "score"];
+
 /// An emit as clients write it, `{ output, time, values }` for samples (`null` a lost channel),
 /// `{ output, start, end, text, speaker? }` for words, and for intervals
 /// `{ output, start, end, label?, score? }`.
 ///
+/// `values` selects the sample shape and `text` the word shape. A field outside the shape, or a
+/// present field of the wrong type, is refused; `null` reads as an absent optional field.
+///
 /// # Errors
-/// What is missing or mistyped.
+/// What is missing, mistyped or not a field of the shape.
 pub fn emit_from_json(value: &Value) -> Result<Emit, String> {
-    let output = value
-        .get("output")
-        .and_then(Value::as_str)
-        .ok_or("an emit needs `output`")?
-        .to_owned();
-    let tick = |name: &str| value.get(name).and_then(Value::as_i64).map(MediaTime);
-    if let Some(values) = value.get("values") {
-        let time = tick("time").ok_or("a sample needs an integer `time`")?;
+    let fields = value.as_object().ok_or("an emit is an object")?;
+    let (shape, known) = if fields.contains_key("values") {
+        ("a sample", &SAMPLE_FIELDS[..])
+    } else if fields.contains_key("text") {
+        ("a word", &WORD_FIELDS[..])
+    } else {
+        ("an interval", &INTERVAL_FIELDS[..])
+    };
+    if let Some(key) = fields.keys().find(|key| !known.contains(&key.as_str())) {
+        return Err(format!("`{key}` is not a field of {shape} emit"));
+    }
+    let output = match fields.get("output") {
+        Some(Value::String(output)) => output.clone(),
+        Some(_) => return Err("`output` is a string".to_owned()),
+        None => return Err("an emit needs `output`".to_owned()),
+    };
+    let tick = |name: &str| {
+        fields
+            .get(name)
+            .and_then(Value::as_i64)
+            .map(MediaTime)
+            .ok_or_else(|| format!("{shape} needs an integer `{name}`"))
+    };
+    let optional_text = |name: &str| match fields.get(name) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(text)) => Ok(Some(text.clone())),
+        Some(_) => Err(format!("`{name}` is a string or null")),
+    };
+    if let Some(values) = fields.get("values") {
+        let time = tick("time")?;
         let values = values
             .as_array()
             .ok_or("`values` is an array")?
@@ -41,31 +70,32 @@ pub fn emit_from_json(value: &Value) -> Result<Emit, String> {
             values,
         });
     }
-    let start = tick("start").ok_or("an item needs an integer `start`")?;
-    let end = tick("end").ok_or("an item needs an integer `end`")?;
-    let text = |name: &str| value.get(name).and_then(Value::as_str).map(str::to_owned);
-    if let Some(word) = text("text") {
+    let start = tick("start")?;
+    let end = tick("end")?;
+    if let Some(text) = fields.get("text") {
+        let text = text.as_str().ok_or("`text` is a string")?.to_owned();
         return Ok(Emit::Word {
             output,
             word: DataWord {
                 start,
                 end,
-                text: word,
-                speaker: text("speaker"),
+                text,
+                speaker: optional_text("speaker")?,
             },
         });
     }
     #[allow(clippy::cast_possible_truncation)]
-    let score = value
-        .get("score")
-        .and_then(Value::as_f64)
-        .map(|score| score as f32);
+    let score = match fields.get("score") {
+        None | Some(Value::Null) => None,
+        Some(Value::Number(score)) => score.as_f64().map(|score| score as f32),
+        Some(_) => return Err("`score` is a number or null".to_owned()),
+    };
     Ok(Emit::Interval {
         output,
         interval: DataInterval {
             start,
             end,
-            label: text("label"),
+            label: optional_text("label")?,
             score,
         },
     })
