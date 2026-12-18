@@ -1498,6 +1498,8 @@ mod tests {
                 "outputs":{"red":"red"}}"#
                 .into(),
             assets: HashMap::from([("v".to_owned(), file.to_string_lossy().into_owned())]),
+            frames: HashMap::new(),
+            resources: HashMap::new(),
             made_from_json: None,
             effects_json: None,
             effect_assets: HashMap::new(),
