@@ -342,6 +342,9 @@ export function classifyChangedPaths(paths) {
       path.startsWith("packages/python/host/")
     ) {
       areas.packaging = true;
+      if (path.startsWith("scripts/release/") && path.endsWith(".mjs")) {
+        areas.js = true;
+      }
       known = true;
     }
 

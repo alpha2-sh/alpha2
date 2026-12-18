@@ -238,6 +238,23 @@ describe("classifyChangedPaths", () => {
     );
   });
 
+  it("runs the JS tests for Node scripts of the release workflow", () => {
+    for (const file of [
+      "scripts/release/release-identity.mjs",
+      "scripts/release/release-identity.test.mjs",
+    ]) {
+      assert.deepEqual(
+        classifyChangedPaths([file]),
+        expected({ packaging: true, js: true, browser: true }),
+        file,
+      );
+    }
+    assert.deepEqual(
+      classifyChangedPaths(["scripts/release/distribute.sh"]),
+      expected({ packaging: true }),
+    );
+  });
+
   it("combines multiple domains cleanly across mixed diffs", () => {
     assert.deepEqual(
       classifyChangedPaths([

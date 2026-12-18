@@ -8,7 +8,7 @@ Each release publishes:
 
 - One bundled archive per target: `alpha2-<version>-<target>-bundled.tar.gz` (`.zip` on Windows) for `linux-x64` and `linux-arm64` (glibc 2.35 or later; not musl), `macos-arm64` (macOS 11 or later; x64 processes under Rosetta also use it; no macOS x64 archive exists), and `win-x64`.
 - `alpha2-<version>-schema.tar.gz`: the engine's JSON Schemas and schema reference (matching `share/alpha2/schema/` inside bundled archives).
-- `checksums.sha256`: SHA-256 digests of every release archive.
+- `checksums.sha256`: SHA-256 digests of every release asset except `commit.txt` and itself.
 
 Bundled archives include the LGPL FFmpeg shared libraries (`libavcodec`, `libavdevice`, `libavfilter`, `libavformat`, `libavutil`, `libswresample`, `libswscale`) and load them relative to the binaries (`lib/` on Linux and macOS, `bin/` on Windows). Keep `bin/` and `lib/` together when moving or packaging an archive. To use a system FFmpeg 8 instead, build from source (`cargo install alpha2-host` with FFmpeg 8 development files).
 

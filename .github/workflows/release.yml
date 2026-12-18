@@ -659,7 +659,12 @@ jobs:
           sparse-checkout: |
             release/ffmpeg-lgpl/manifest.toml
             schema/
+            scripts/release/
           sparse-checkout-cone-mode: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
 
       - name: Read FFmpeg source URL from manifest
         id: ffmpeg
@@ -710,49 +715,15 @@ jobs:
       - name: Generate checksums
         working-directory: artifacts
         run: |
-          sha256sum -- *.zip *.tar.gz *.aar > checksums.sha256
+          sha256sum -- *.zip *.tar.gz *.aar *.xcframework.zip.checksum > checksums.sha256
           echo "$GITHUB_SHA" > commit.txt
 
       - name: Compare with a release of this tag that exists
         id: identity
-        working-directory: artifacts
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
-        run: |
-          remedy="re-run the failed jobs of the first run, or bump the version"
-          if ! assets="$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' 2> "$RUNNER_TEMP/view")"; then
-            grep -q 'release not found' "$RUNNER_TEMP/view" || { cat "$RUNNER_TEMP/view"; exit 1; }
-            echo "publish=true" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          mkdir "$RUNNER_TEMP/existing"
-          for name in commit.txt checksums.sha256; do
-            if grep -qxF "$name" <<< "$assets"; then
-              gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern "$name" --dir "$RUNNER_TEMP/existing"
-            fi
-          done
-          if [[ -n "$assets" && ! -f "$RUNNER_TEMP/existing/commit.txt" ]]; then
-            echo "::error::release $TAG has assets but no commit.txt, so this workflow did not make it: $remedy"
-            exit 1
-          fi
-          for name in commit.txt checksums.sha256; do
-            if [[ -f "$RUNNER_TEMP/existing/$name" ]] && ! cmp -s "$RUNNER_TEMP/existing/$name" "$name"; then
-              echo "::error::release $TAG has another $name than this run: $remedy"
-              diff "$RUNNER_TEMP/existing/$name" "$name" || true
-              exit 1
-            fi
-          done
-          missing=0
-          for name in commit.txt checksums.sha256 $(awk '{ print $2 }' checksums.sha256); do
-            grep -qxF "$name" <<< "$assets" || missing=1
-          done
-          if [[ -f "$RUNNER_TEMP/existing/checksums.sha256" && "$missing" == 0 ]]; then
-            echo "release $TAG is published from this build; skipped"
-            echo "publish=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "publish=true" >> "$GITHUB_OUTPUT"
-          fi
+        run: node scripts/release/release-identity.mjs decide --tag "$TAG" --dir artifacts
 
       - name: Publish release assets
         if: steps.identity.outputs.publish == 'true'
@@ -763,15 +734,22 @@ jobs:
           prerelease: ${{ contains(needs.version.outputs.version, '-') }}
           generate_release_notes: true
           fail_on_unmatched_files: true
+          preserve_order: true
           body: |
             Corresponding FFmpeg source: ${{ steps.ffmpeg.outputs.source_url }}
 
             Platform requirements, installation and verification:
             https://github.com/${{ github.repository }}/blob/${{ github.ref_name }}/docs/native.md
           files: |
+            artifacts/commit.txt
             artifacts/*.zip
             artifacts/*.tar.gz
             artifacts/*.aar
             artifacts/*.xcframework.zip.checksum
-            artifacts/commit.txt
             artifacts/checksums.sha256
+
+      - name: Check the published release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: node scripts/release/release-identity.mjs verify --tag "$TAG" --dir artifacts
