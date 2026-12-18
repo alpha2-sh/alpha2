@@ -491,6 +491,7 @@ PATCH
   "${FFMPEG[@]}" -i h264-bt709-copy.mp4 -map 0:v -c copy -bsf:v h264_metadata=level=4.1 h264-bt709-level.mp4
   "${FFMPEG[@]}" -i h264-bt709-copy.mp4 -map 0:v -c copy .first.mp4
   python3 "$here/two-stsd.py" .first.mp4 h264-bt709-level.mp4 h264-bt709-two-stsd.mp4
+  python3 "$here/two-edits.py" .first.mp4 h264-two-edits.mp4 2048:500 17920:500
   rm -f .first.mp4
   "${FFMPEG[@]}" -i h264-bt709-copy.mp4 -map 0:v -c copy .no-vui.mp4
   python3 "$here/no-vui.py" .no-vui.mp4 h264-bt709-no-vui.mp4

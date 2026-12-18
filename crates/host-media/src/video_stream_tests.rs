@@ -9,14 +9,15 @@ use bytes::Bytes;
 
 use super::*;
 
-/// One packet: presentation and decode time in frames, keyframe, and whether it needs the packet
-/// before it (a leading frame of an open GOP).
+/// One packet: presentation and decode time in frames, keyframe, whether it needs the packet
+/// before it (a leading frame of an open GOP), and whether it is hidden (outside every edit).
 #[derive(Clone, Copy, Debug)]
 struct Script {
     pts: i64,
     dts: i64,
     key: bool,
     leading: bool,
+    hidden: bool,
 }
 
 const fn packet(pts: i64, dts: i64, key: bool) -> Script {
@@ -25,6 +26,7 @@ const fn packet(pts: i64, dts: i64, key: bool) -> Script {
         dts,
         key,
         leading: false,
+        hidden: false,
     }
 }
 
@@ -34,6 +36,14 @@ const fn leading(pts: i64, dts: i64) -> Script {
         dts,
         key: false,
         leading: true,
+        hidden: false,
+    }
+}
+
+const fn hidden(pts: i64, dts: i64, key: bool) -> Script {
+    Script {
+        hidden: true,
+        ..packet(pts, dts, key)
     }
 }
 
@@ -168,6 +178,7 @@ impl ContainerReader for FakeReader {
                 vec![u8::from(script.leading); self.bytes.max(1)]
             }),
             discard: (0, 0),
+            hidden: script.hidden,
         }))
     }
 }
@@ -426,6 +437,89 @@ fn decode_order_output_is_put_back_in_presentation_order() {
         );
         assert_eq!(frames(&mut stream), [0, 1, 2, 3, 4, 5, 6]);
     }
+}
+
+#[test]
+fn a_hidden_picture_sharing_the_time_of_a_shown_one_is_not_handed_out() {
+    let shown_then_hidden = [
+        packet(0, 0, true),
+        packet(1, 1, false),
+        packet(2, 2, false),
+        packet(3, 3, false),
+        packet(4, 4, false),
+        hidden(4, 5, true),
+        packet(5, 6, false),
+        packet(6, 7, false),
+    ];
+    let hidden_then_shown = [
+        hidden(-1, -1, true),
+        hidden(4, 0, true),
+        packet(4, 1, false),
+        packet(5, 2, false),
+        packet(6, 3, false),
+    ];
+    for presentation_order in [false, true] {
+        for (packets, expected) in [
+            (&shown_then_hidden[..], &[0, 1, 2, 3, 4, 5, 6][..]),
+            (&hidden_then_shown[..], &[4, 5, 6][..]),
+        ] {
+            let (mut stream, backends) = open(
+                packets,
+                false,
+                Behavior {
+                    presentation_order,
+                    ..Behavior::default()
+                },
+            );
+            assert_eq!(frames(&mut stream), expected, "{presentation_order}");
+            assert_eq!(
+                backends.behavior.submitted_pts.lock().expect("lock").len(),
+                packets.len(),
+                "hidden packets are decoded"
+            );
+        }
+    }
+}
+
+#[test]
+fn an_mp4_edit_list_hands_out_only_the_frames_inside_its_edits() {
+    let shown = (0..15)
+        .chain(16..31)
+        .map(|frame| frame * 512)
+        .collect::<Vec<_>>();
+    for presentation_order in [false, true] {
+        let open = || {
+            let reader = alpha2_container::Mp4Reader::open(&alpha2_test_support::corpus(
+                "h264-two-edits.mp4",
+            ))
+            .expect("open");
+            open_reader(
+                Box::new(reader),
+                Behavior {
+                    presentation_order,
+                    ..Behavior::default()
+                },
+            )
+            .0
+        };
+        assert_eq!(frames(&mut open()), shown, "{presentation_order}");
+        let cancel = CancelToken::default();
+        for at in [13, 14, 15, 20] {
+            let mut stream = open();
+            let frame = stream
+                .seek(MediaTime::from_ticks(shown[at] * 120_000 / 15_360), &cancel)
+                .expect("seek");
+            assert_eq!(stream.track_units(frame.facts.pts), shown[at], "{at}");
+            assert_eq!(frames(&mut stream), shown[at + 1..], "{at}");
+        }
+    }
+}
+
+#[test]
+fn the_presentation_slack_reads_the_times_of_shown_packets_only() {
+    let mut reader = FakeReader::boxed(&[hidden(-1, -1, true), packet(0, 0, false)], false);
+    let timestamps = first_timestamps(reader.as_mut(), &track()).expect("timestamps");
+    assert_eq!(timestamps, [0]);
 }
 
 #[test]

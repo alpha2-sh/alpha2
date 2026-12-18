@@ -626,6 +626,7 @@ impl EncodeSink {
                 keyframe: packet.keyframe,
                 data: packet.data,
                 discard: (0, 0),
+                hidden: false,
             };
             self.video_written = Some(packet.dts);
             self.writer()?.write(packet)?;
@@ -661,6 +662,7 @@ impl EncodeSink {
                     keyframe: true,
                     data: packet.data,
                     discard: (0, 0),
+                    hidden: false,
                 };
                 self.writer()?.write(packet)?;
             }

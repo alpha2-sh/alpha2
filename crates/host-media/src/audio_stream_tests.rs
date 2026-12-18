@@ -4,10 +4,11 @@ use bytes::Bytes;
 use super::*;
 
 /// Stereo s16 PCM packets at 48 kHz: `(pts, samples, discard)`; sample `n` of the file is
-/// `n % 1000` in both channels.
+/// `n % 1000` in both channels, and `(n + 500) % 1000` in the packets at the `hidden` indices.
 struct Pcm {
     tracks: Vec<TrackInfo>,
     packets: Vec<(i64, usize, (u32, u32))>,
+    hidden: Vec<usize>,
     next: usize,
 }
 
@@ -17,6 +18,14 @@ fn pcm(packets: &[(i64, usize, (u32, u32))]) -> Box<dyn ContainerReader> {
 
 /// [`pcm`] of a track that declares `priming` samples of priming.
 fn pcm_primed(packets: &[(i64, usize, (u32, u32))], priming: u32) -> Box<dyn ContainerReader> {
+    pcm_with(packets, priming, &[])
+}
+
+fn pcm_with(
+    packets: &[(i64, usize, (u32, u32))],
+    priming: u32,
+    hidden: &[usize],
+) -> Box<dyn ContainerReader> {
     Box::new(Pcm {
         tracks: vec![TrackInfo {
             id: TrackId(1),
@@ -45,6 +54,7 @@ fn pcm_primed(packets: &[(i64, usize, (u32, u32))], priming: u32) -> Box<dyn Con
             }),
         }],
         packets: packets.to_vec(),
+        hidden: hidden.to_vec(),
         next: 0,
     })
 }
@@ -74,11 +84,13 @@ impl ContainerReader for Pcm {
         let Some(&(pts, samples, discard)) = self.packets.get(self.next) else {
             return Ok(None);
         };
+        let hidden = self.hidden.contains(&self.next);
         self.next += 1;
         let mut data = Vec::with_capacity(samples * 4);
         for index in 0..samples {
             let value = i16::try_from(
                 pts.wrapping_add(i64::try_from(index).expect("small"))
+                    .wrapping_add(if hidden { 500 } else { 0 })
                     .rem_euclid(1000),
             )
             .expect("small");
@@ -93,6 +105,7 @@ impl ContainerReader for Pcm {
             keyframe: true,
             data: Bytes::from(data),
             discard,
+            hidden,
         }))
     }
 }
@@ -157,6 +170,59 @@ fn samples_sit_at_their_packets_time_and_skip_samples_are_dropped() {
     assert_eq!(start, 0);
     assert_eq!(samples.len(), 4_096);
     assert_eq!(samples[0], value(0));
+}
+
+fn open_hidden(packets: &[(i64, usize, (u32, u32))], hidden: &[usize]) -> AudioStream {
+    AudioStream::open(
+        pcm_with(packets, 0, hidden),
+        0,
+        &WithPcm(PcmOnly),
+        48_000,
+        DecodePolicy::Strict,
+    )
+    .expect("open")
+}
+
+#[test]
+fn a_hidden_chunk_sharing_the_time_of_a_shown_one_is_dropped() {
+    let shared = [
+        (0, 1_024, (0, 0)),
+        (1_024, 1_024, (0, 0)),
+        (1_024, 1_024, (0, 0)),
+        (2_048, 1_024, (0, 0)),
+    ];
+    for hidden in [2, 1] {
+        let mut stream = open_hidden(&shared, &[hidden]);
+        let (start, samples) = linear(&mut stream);
+        let diagnostics = &stream.recovery().diagnostics;
+        assert_eq!(
+            (
+                start,
+                samples.len(),
+                diagnostics.audio_gaps.len(),
+                diagnostics.audio_overlaps.len()
+            ),
+            (0, 3_072, 0, 0),
+            "hidden packet {hidden}: start, samples, gaps, overlaps"
+        );
+        assert!(
+            (0..3_072_i64)
+                .zip(&samples)
+                .all(|(at, sample)| sample.to_bits() == value(at).to_bits()),
+            "hidden packet {hidden}"
+        );
+    }
+}
+
+#[test]
+fn hidden_priming_chunks_carry_their_skip_samples_into_the_first_shown_one() {
+    let mut primed = packets(2_688, 6);
+    primed[0].2 = (2_112, 0);
+    let mut stream = open_hidden(&primed, &[0, 1]);
+    let (start, samples) = linear(&mut stream);
+    assert_eq!(start, 4_800);
+    assert_eq!(samples.len(), 6 * 1_024 - 2_112);
+    assert_eq!(samples[0], value(4_800));
 }
 
 #[test]
@@ -561,6 +627,7 @@ impl ContainerReader for MonoCoreAac {
             keyframe: true,
             data: Bytes::from_static(&[0x21, 0x10]),
             discard: (0, 0),
+            hidden: false,
         }))
     }
 }

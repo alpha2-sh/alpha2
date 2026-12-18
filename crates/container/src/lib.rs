@@ -231,6 +231,8 @@ pub struct Packet {
     /// Decoded samples to drop from the start and end of this packet's output (Matroska
     /// `DiscardPadding`, the last AAC frame's padding), as `FFmpeg`'s skip-samples side data.
     pub discard: (u32, u32),
+    /// Decoded for the frames that refer to it, not shown (outside every edit).
+    pub hidden: bool,
 }
 
 /// A demuxer: the tracks of one file and their packets.
