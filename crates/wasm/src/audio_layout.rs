@@ -1,6 +1,6 @@
 //! Audio speaker layout bindings backed by `alpha2-container`.
 
-use alpha2_container::{AacLayout, CodecLayout};
+use alpha2_container::{AacLayout, CodecLayout, ParametricStereo};
 use alpha2_media::{Speaker, SpeakerLayout};
 use wasm_bindgen::prelude::*;
 
@@ -115,6 +115,23 @@ pub fn aac_audio_speakers(config: &[u8]) -> Option<String> {
         AacLayout::Unspecified => Some("null".to_owned()),
         AacLayout::Invalid => None,
     }
+}
+
+/// Whether a mono AAC track may decode to a stereo pair: `"signalled"`, `"possible"` or
+/// `"absent"`. Without a config (ADTS) only the frames tell, so `"possible"`.
+#[wasm_bindgen(js_name = aacParametricStereo)]
+#[must_use]
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "wasm-bindgen passes optional byte arrays by value."
+)]
+pub fn aac_parametric_stereo(config: Option<Vec<u8>>) -> String {
+    match alpha2_container::aac_parametric_stereo(config.as_deref()) {
+        ParametricStereo::Signalled => "signalled",
+        ParametricStereo::Possible => "possible",
+        ParametricStereo::Absent => "absent",
+    }
+    .to_owned()
 }
 
 /// Speakers `FFmpeg`'s AC-3 or E-AC-3 decoder produces for a packet.

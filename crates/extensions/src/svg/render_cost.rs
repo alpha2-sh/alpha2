@@ -13,6 +13,7 @@ use resvg::usvg::{self, Group, Node, Paint, filter};
 use crate::api::ExtensionError;
 use crate::budget::{
     FLOOR_CANVAS, MAX_DASHES, MAX_DRAWING, MAX_HELD_PIXELS, dash_geometry, fill_geometry,
+    gradient_weight,
 };
 
 /// Most node draws per render, counting repeats through patterns, masks, clips, and filters.
@@ -83,6 +84,7 @@ pub(super) fn check(
         canvas: (w * h).max(FLOOR_CANVAS),
         // resvg keeps a layer within five canvases a side, two outside each edge.
         bounds: Bounds::new(-2.0 * w, -2.0 * h, 3.0 * w, 3.0 * h),
+        origin: (0.0, 0.0),
         work: 0.0,
         held: w * h,
         most_held: w * h,
@@ -248,6 +250,15 @@ impl Bounds {
         rect.transform(ts).map(Self::of)
     }
 
+    fn shifted(self, (dx, dy): (f64, f64)) -> Self {
+        Self::new(
+            self.left + dx,
+            self.top + dy,
+            self.right + dx,
+            self.bottom + dy,
+        )
+    }
+
     fn within(self, other: Self) -> Self {
         Self::new(
             self.left.max(other.left),
@@ -282,8 +293,11 @@ impl Bounds {
 
 struct Walk {
     canvas: f64,
-    /// Where resvg clamps a layer.
+    /// Where resvg clamps a layer, around the corner of the canvas the layer is drawn on.
     bounds: Bounds,
+    /// That canvas's corner in the walk's device space. resvg shifts each layer's content so its
+    /// own corner is at zero, so a nested layer is clamped around its parent layer.
+    origin: (f64, f64),
     /// Weighted pixels touched.
     work: f64,
     held: f64,
@@ -395,7 +409,7 @@ impl Walk {
         });
         // A filter's layer is its region; another's is its bounds and 2 pixels.
         let grow = if group.filters().is_empty() { 2.0 } else { 0.0 };
-        let layer = bounds.whole(grow).within(self.bounds);
+        let layer = bounds.whole(grow).within(self.bounds.shifted(self.origin));
         if layer.area() == 0.0 {
             return;
         }
@@ -403,6 +417,7 @@ impl Walk {
         let name = || named("group", group.id());
         self.hold(pixels, name);
         self.spend(pixels, weights::LAYER, name);
+        let parent = std::mem::replace(&mut self.origin, (layer.left, layer.top));
         self.nodes(group, ts, layer);
         for filter in group.filters() {
             self.filter(filter, ts, layer);
@@ -413,6 +428,7 @@ impl Walk {
         if let Some(mask) = group.mask() {
             self.mask(mask, ts, layer);
         }
+        self.origin = parent;
         self.release(pixels);
     }
 
@@ -425,7 +441,11 @@ impl Walk {
             self.paint(fill.paint(), ts);
             let bounds = Bounds::through(path.bounding_box(), ts);
             self.segments(path, bounds, ts, target, 0.0);
-            self.spend(area(bounds), weights::DRAW, || named("path", path.id()));
+            self.spend(
+                area(bounds),
+                weights::DRAW * paint_weight(fill.paint()),
+                || named("path", path.id()),
+            );
             let geometry = Geometry::of(path, ts, target, 0.0, true);
             self.spend(
                 fill_geometry(geometry.row_pairs, geometry.segments),
@@ -441,7 +461,11 @@ impl Walk {
             let reach = f64::from(stroke.width().get() / 2.0 * stroke.miterlimit().get().max(1.5))
                 * f64::from(sx.abs().max(sy.abs()));
             self.segments(path, bounds, ts, target, reach);
-            self.spend(area(bounds), weights::DRAW, || named("path", path.id()));
+            self.spend(
+                area(bounds),
+                weights::DRAW * paint_weight(stroke.paint()),
+                || named("path", path.id()),
+            );
             // The outline has an edge on each side of every segment; dashes follow the path.
             let geometry = Geometry::of(path, ts, target, reach, false);
             let mut cost = fill_geometry(4.0 * geometry.row_pairs, 2.0 * geometry.segments);
@@ -575,7 +599,9 @@ impl Walk {
         let name = || named("pattern", pattern.id());
         self.hold(pixels, name);
         self.spend(pixels, weights::CANVAS, name);
+        let parent = std::mem::replace(&mut self.origin, (0.0, 0.0));
         self.nodes(pattern.root(), Transform::from_scale(sx, sy), tile);
+        self.origin = parent;
         self.release(pixels);
     }
 
@@ -585,11 +611,20 @@ impl Walk {
         }
         let name = || named("image", image.id());
         if let usvg::ImageKind::SVG(tree) = image.kind() {
-            // Drawn onto a canvas the size of its target.
+            // Drawn as a document of its own onto a canvas the size of its target.
             let pixels = target.area();
             self.hold(pixels, name);
             self.spend(pixels, weights::CANVAS, name);
+            let (w, h) = (target.width(), target.height());
+            let parent = (
+                std::mem::replace(
+                    &mut self.bounds,
+                    Bounds::new(-2.0 * w, -2.0 * h, 3.0 * w, 3.0 * h),
+                ),
+                std::mem::replace(&mut self.origin, (target.left, target.top)),
+            );
             self.nodes(tree.root(), ts, target);
+            (self.bounds, self.origin) = parent;
             self.release(pixels);
         } else {
             let bounds = Bounds::through(image.bounding_box(), ts);
@@ -724,7 +759,11 @@ impl Walk {
                 _ => None,
             };
             let size = input.map_or(region_size, |input| size_of(&results, input));
-            let weight = weights::PRIMITIVE + self.primitive(kind, scale, size, ts, region);
+            if let Kind::Image(fe) = kind {
+                let subregion = Bounds::through(primitive.rect().to_rect(), ts);
+                self.filter_image(fe, scale, region, subregion);
+            }
+            let weight = weights::PRIMITIVE + self.primitive(kind, scale, size, region);
             let pixels = size.0 * size.1;
             let what = || format!("{} in {}", kind_name(kind), named("filter", filter.id()));
             self.hold(pixels, what);
@@ -741,7 +780,6 @@ impl Walk {
         kind: &filter::Kind,
         (sx, sy): (f64, f64),
         (width, height): (f64, f64),
-        ts: Transform,
         region: Bounds,
     ) -> f64 {
         use filter::Kind;
@@ -760,7 +798,7 @@ impl Walk {
                 self.offset((fe.dx(), fe.dy()), (sx, sy), region, "feOffset");
                 0.0
             }
-            Kind::Flood(_) | Kind::Tile(_) | Kind::ColorMatrix(_) => 0.0,
+            Kind::Flood(_) | Kind::Tile(_) | Kind::ColorMatrix(_) | Kind::Image(_) => 0.0,
             Kind::Blend(_)
             | Kind::Composite(_)
             | Kind::ComponentTransfer(_)
@@ -795,12 +833,49 @@ impl Walk {
                     * f64::from(fe.matrix().columns())
                     * f64::from(fe.matrix().rows())
             }
-            Kind::Image(fe) => {
-                // Its content, drawn onto a canvas of the region.
-                self.nodes(fe.root(), ts, region);
-                0.0
-            }
         }
+    }
+
+    /// An feImage's content, drawn as resvg 0.47 draws it: onto a canvas the size of the filter
+    /// region, which is also its layers' window, at the scale of `ts` and offset by the
+    /// primitive's subregion in the layer.
+    fn filter_image(
+        &mut self,
+        fe: &filter::Image,
+        (sx, sy): (f64, f64),
+        region: Bounds,
+        subregion: Option<Bounds>,
+    ) {
+        let Some(subregion) = subregion.map(|subregion| subregion.whole(0.0)) else {
+            return;
+        };
+        let canvas = Bounds::new(0.0, 0.0, region.width(), region.height());
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "resvg builds this transform in f32"
+        )]
+        let ts = Transform::from_row(
+            sx as f32,
+            0.0,
+            0.0,
+            sy as f32,
+            (subregion.left - self.origin.0) as f32,
+            (subregion.top - self.origin.1) as f32,
+        );
+        let parent = (
+            std::mem::replace(&mut self.bounds, canvas),
+            std::mem::replace(&mut self.origin, (0.0, 0.0)),
+        );
+        self.nodes(fe.root(), ts, canvas);
+        (self.bounds, self.origin) = parent;
+    }
+}
+
+fn paint_weight(paint: &Paint) -> f64 {
+    match paint {
+        Paint::LinearGradient(gradient) => gradient_weight(gradient.stops().len()),
+        Paint::RadialGradient(gradient) => gradient_weight(gradient.stops().len()),
+        Paint::Color(_) | Paint::Pattern(_) => 1.0,
     }
 }
 

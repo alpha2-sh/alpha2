@@ -17,7 +17,7 @@ pub const OUTLINE_OUTPUTS: [&str; SLOTS] = [
 pub struct EmittedTrack {
     pub slot: usize,
     pub track: Track,
-    pub outlines: Option<Vec<Outline>>,
+    pub outlines: Option<Vec<Option<Outline>>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -138,10 +138,7 @@ pub fn emit(
             ]);
             if outlines {
                 outline.clear();
-                let collapsed = [center; OUTLINE_POINTS];
-                let held = present
-                    .and_then(|e| emitted[e.track].outlines.as_ref().map(|v| v[e.point]))
-                    .unwrap_or(collapsed);
+                let held = outline_or_collapsed(emitted, present, center);
                 outline.extend(held.iter().flatten().map(|&v| Some(coordinate(v))));
                 out.sample(OUTLINE_OUTPUTS[slot], samples[index].time, &outline);
             }
@@ -150,6 +147,16 @@ pub fn emit(
         out.sample("faces", time, &points);
         out.sample("presence", time, &scalars);
     }
+}
+
+fn outline_or_collapsed(
+    emitted: &[EmittedTrack],
+    present: Option<SlotEntry>,
+    center: [f32; 2],
+) -> Outline {
+    present
+        .and_then(|e| emitted[e.track].outlines.as_ref().and_then(|v| v[e.point]))
+        .unwrap_or([center; OUTLINE_POINTS])
 }
 
 #[cfg(test)]
@@ -235,5 +242,46 @@ mod tests {
         assert_eq!(entries[0].len(), 2);
         assert!(entries[1..].iter().all(Vec::is_empty));
         assert!(held_bytes < size_of::<Outline>());
+    }
+
+    #[test]
+    fn a_face_without_an_outline_collapses_it_to_the_centre() {
+        let face = Detection {
+            center: [0.4, 0.6],
+            size: [0.1, 0.1],
+            landmarks: [[0.4, 0.6]; LANDMARKS],
+            score: 0.9,
+        };
+        let point = |sample| crate::track::TrackPoint {
+            sample,
+            face: 0,
+            detection: face,
+        };
+        let traced = [[0.25, 0.75]; OUTLINE_POINTS];
+        let emitted = vec![EmittedTrack {
+            slot: 0,
+            track: Track {
+                points: vec![point(0), point(1)],
+            },
+            outlines: Some(vec![Some(traced), None]),
+        }];
+        let entry = |point| SlotEntry {
+            sample: point,
+            track: 0,
+            point,
+        };
+        let center = [0.4, 0.6];
+        assert_eq!(
+            outline_or_collapsed(&emitted, Some(entry(0)), center),
+            traced
+        );
+        assert_eq!(
+            outline_or_collapsed(&emitted, Some(entry(1)), center),
+            [center; OUTLINE_POINTS]
+        );
+        assert_eq!(
+            outline_or_collapsed(&emitted, None, center),
+            [center; OUTLINE_POINTS]
+        );
     }
 }

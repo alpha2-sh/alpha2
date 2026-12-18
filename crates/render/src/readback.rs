@@ -207,7 +207,8 @@ impl Renderer {
     }
 
     /// Uploads tightly packed premultiplied linear RGBA half floats (BT.709, `1.0` = SDR white) for
-    /// [`Renderer::prepare_linear_presented`].
+    /// [`Renderer::prepare_linear_presented`]. NaN halves upload as 0 and infinite ones as the
+    /// largest finite half of their sign.
     ///
     /// # Errors
     /// [`RenderError::InvalidImageData`] when `pixels` is not four halves per pixel.
@@ -234,7 +235,8 @@ impl Renderer {
         )
     }
 
-    /// Writes strided little-endian RGBA half-float rows into a pooled upload texture.
+    /// Writes strided little-endian RGBA half-float rows into a pooled upload texture. NaN halves
+    /// are written as 0 and infinite ones as the largest finite half of their sign.
     ///
     /// # Errors
     /// [`RenderError::InvalidImageData`] for a plane shorter than `size`.
@@ -244,6 +246,20 @@ impl Renderer {
         plane: crate::SourcePlane<'_>,
     ) -> Result<crate::UploadTexture, RenderError> {
         self.validate_size(size)?;
+        let row_bytes = size
+            .width
+            .checked_mul(RGBA16F_BYTES_PER_PIXEL)
+            .ok_or(RenderError::InvalidImageData)?;
+        crate::yuv::validate_plane(plane.bytes, plane.stride, row_bytes, size.height)?;
+        let finite =
+            crate::cpu::half::finite_plane(plane.bytes, plane.stride as usize, row_bytes as usize);
+        let plane = match &finite {
+            Some(bytes) => crate::SourcePlane {
+                bytes,
+                stride: row_bytes,
+            },
+            None => plane,
+        };
         let texture = self.upload_textures.acquire(
             self.gpu.device(),
             size,

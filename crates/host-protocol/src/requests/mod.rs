@@ -173,8 +173,8 @@ struct CapabilitiesRequest {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CancelRequest {
-    #[serde(rename = "protocolVersion")]
-    protocol_version: u64,
+    #[serde(default, rename = "protocolVersion")]
+    _protocol_version: serde::de::IgnoredAny,
     /// The cancel's own id.
     #[serde(rename = "requestId", default)]
     pub request_id: String,
@@ -192,8 +192,8 @@ pub struct CancelRequest {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct StatusRequest {
-    #[serde(rename = "protocolVersion")]
-    protocol_version: u64,
+    #[serde(default, rename = "protocolVersion")]
+    _protocol_version: serde::de::IgnoredAny,
     #[serde(rename = "requestId", default)]
     request_id: String,
     /// Read by the dispatcher.
@@ -232,15 +232,26 @@ fn fields(line: &str) -> Result<HashMap<String, &RawValue>, RequestError> {
     })
 }
 
+fn protocol_version(fields: &HashMap<String, &RawValue>) -> Result<u64, RequestError> {
+    fields
+        .get("protocolVersion")
+        .and_then(|raw| serde_json::from_str::<u64>(raw.get()).ok())
+        .ok_or_else(|| {
+            RequestError::new(
+                "UNSUPPORTED_PROTOCOL",
+                format!("protocolVersion must be the integer {PROTOCOL_VERSION}"),
+            )
+        })
+}
+
 /// The `requestId` of a `status` request.
 ///
 /// # Errors
 /// `UNSUPPORTED_PROTOCOL` for another protocol version, `INVALID_REQUEST` for a malformed header or
 /// an empty `requestId`.
 pub fn parse_status(line: &str) -> Result<String, RequestError> {
+    check_version(protocol_version(&fields(line)?)?)?;
     let status: StatusRequest = serde_json::from_str(line).map_err(invalid)?;
-    fields(line)?;
-    check_version(status.protocol_version)?;
     if status.request_id.is_empty() {
         return Err(RequestError::invalid_request("requestId must not be empty"));
     }
@@ -251,9 +262,8 @@ pub fn parse_status(line: &str) -> Result<String, RequestError> {
 /// `UNSUPPORTED_PROTOCOL` for another protocol version, `INVALID_REQUEST` for a malformed header or
 /// an empty `requestId` or `target`.
 pub fn parse_cancel(line: &str) -> Result<CancelRequest, RequestError> {
+    check_version(protocol_version(&fields(line)?)?)?;
     let cancel: CancelRequest = serde_json::from_str(line).map_err(invalid)?;
-    fields(line)?;
-    check_version(cancel.protocol_version)?;
     if cancel.request_id.is_empty() {
         return Err(RequestError::invalid_request("requestId must not be empty"));
     }
@@ -291,16 +301,7 @@ pub fn parse_request(line: &str) -> Result<Request, RequestError> {
             .map(Some)
             .map_err(|error| RequestError::invalid_request(format!("invalid JSON: {error}")))
     };
-    let version = fields
-        .get("protocolVersion")
-        .and_then(|raw| serde_json::from_str::<u64>(raw.get()).ok())
-        .ok_or_else(|| {
-            RequestError::new(
-                "UNSUPPORTED_PROTOCOL",
-                "protocolVersion must be the integer 2",
-            )
-        })?;
-    check_version(version)?;
+    check_version(protocol_version(&fields)?)?;
     let operation = fields
         .get("operation")
         .and_then(|raw| serde_json::from_str::<String>(raw.get()).ok());

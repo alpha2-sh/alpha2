@@ -12,7 +12,7 @@ use alpha2_ffmpeg_bridge::{EncoderContext, LogLine};
 pub use alpha2_host_media::codecs::{NativeAudioCodec, NativeVideoCodec};
 pub(crate) use alpha2_host_media::encode_policy::keyframe_interval;
 pub(crate) use alpha2_host_media::probe_cache::{ProbeCache, cached_probe, mode_label};
-use alpha2_media::{ColorMetadata, EncodeError, EncoderRefusal, OpenFailureKind};
+use alpha2_media::{ColorMetadata, EncodeError, EncoderRefusal, OpenFailureKind, SpeakerLayout};
 use rsmpeg::avcodec::{AVCodec, AVCodecContext, AVCodecRef};
 use rsmpeg::avutil::AVRational;
 use rsmpeg::error::RsmpegError;
@@ -25,8 +25,8 @@ pub struct AvEncodeConfig {
     pub video: VideoEncodeConfig,
     /// Project audio sample rate.
     pub audio_sample_rate: u32,
-    /// Audio channel count.
-    pub audio_channels: u16,
+    /// Audio speakers, the encoder's channel layout.
+    pub audio_speakers: SpeakerLayout,
     /// Audio codec selected by the downstream host.
     pub audio_codec: NativeAudioCodec,
     /// Audio bitrate in bits per second.

@@ -120,7 +120,7 @@ fn a_mono_project_hears_both_channels_of_a_stereo_source() {
 }
 
 #[test]
-fn a_block_whose_speakers_are_not_its_planes_is_missing_media() {
+fn a_block_whose_speakers_are_not_its_planes_fails_the_render() {
     let project = project(
         vec![track(
             "track",
@@ -132,8 +132,17 @@ fn a_block_whose_speakers_are_not_its_planes_is_missing_media() {
     let mut renderer = AudioRenderer::new(&snapshot, 2, 512).expect("renderer");
     let mut mismatched = Fixture::planes("source", &[0.1; 3]);
     mismatched.blocks[0].1.speakers = SpeakerLayout::STEREO;
-    let status = renderer
+    let error = renderer
         .render(&snapshot, 0, 512, &mismatched, TransportState::Playing)
-        .expect("render");
-    assert_eq!(status.missing_sources.len(), 1);
+        .expect_err("a misfit block");
+    assert_eq!(
+        error,
+        EngineError::AudioMisfit {
+            clip: "clip".to_owned(),
+            misfit: crate::AudioMisfit::Speakers {
+                speakers: 2,
+                channels: 3
+            },
+        }
+    );
 }

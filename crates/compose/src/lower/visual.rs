@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use alpha2_model::{EffectValue, Rgba};
+use alpha2_model::{EffectValue, LAYOUT_CONTENT_FIELDS, Rgba};
 
 use crate::ComposeError;
 use crate::compile::Context;
@@ -349,13 +349,10 @@ impl Context<'_> {
 
     /// Lowers a box and sorts its children into nested boxes, layout leaves and other nodes.
     pub(super) fn box_tree(&mut self, node: &BoxNode, path: &str) -> Result<BoxTree, ComposeError> {
-        const OWN: [&str; 6] = ["children", "text", "shape", "position", "inset", "type"];
-        if let Some(field) = node.css.keys().find(|field| OWN.contains(&field.as_str())) {
-            return Err(Self::error(
-                &format!("{path}.{field}"),
-                format!("a box sets `{field}` itself"),
-            ));
-        }
+        let own = |field: &&String| {
+            LAYOUT_CONTENT_FIELDS.contains(&field.as_str())
+                || ["position", "inset", "type"].contains(&field.as_str())
+        };
         let image = |at: &str| {
             Self::error(
                 &format!("{at}.image"),
@@ -366,11 +363,24 @@ impl Context<'_> {
         if node.css.contains_key("image") {
             return Err(image(path));
         }
+        if let Some(field) = node.css.keys().find(own) {
+            return Err(Self::error(
+                &format!("{path}.{field}"),
+                format!("a box sets `{field}` itself"),
+            ));
+        }
         let mut children = Vec::with_capacity(node.children.len());
         for (index, child) in node.children.iter().enumerate() {
             let at = format!("{path}.children[{index}]");
-            if child.item().contains_key("image") {
+            let item = child.item();
+            if item.contains_key("image") {
                 return Err(image(&format!("{at}.box")));
+            }
+            if let Some(field) = item.keys().find(own) {
+                return Err(Self::error(
+                    &format!("{at}.box.{field}"),
+                    format!("a box child's item fields place it; `{field}` is not one"),
+                ));
             }
             let content = match child.node() {
                 Node::Box(inner) => {

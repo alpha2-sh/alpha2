@@ -203,6 +203,13 @@ impl Terminations {
         }
     }
 
+    pub(crate) fn request_stopped(&self) -> bool {
+        let state = self.lock();
+        state.requested.is_some()
+            || state.retiring.is_some()
+            || stop_of(&state, current_request()).is_some()
+    }
+
     /// The drain reason, when the host stopped request `sequence` because it retires.
     fn retired(&self, sequence: u64) -> Option<&'static str> {
         match stop_of(&self.lock(), Some(sequence)) {
@@ -391,6 +398,10 @@ pub(crate) fn requested() -> Option<Termination> {
 
 pub(crate) fn export_cancel() -> ExportCancel {
     TERMINATIONS.export_cancel()
+}
+
+pub(crate) fn request_stopped() -> bool {
+    TERMINATIONS.request_stopped()
 }
 
 /// Once the request was cancelled or a termination asked for, the failure is reported as the

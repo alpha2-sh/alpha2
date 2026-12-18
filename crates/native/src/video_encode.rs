@@ -447,8 +447,7 @@ impl NativeVideoEncodeSink {
 impl EncodeSink for NativeVideoEncodeSink {
     fn write(&mut self, event: EncodeEvent, cancel: &CancelToken) -> Result<(), EncodeError> {
         if cancel.is_cancelled() {
-            self.abort()?;
-            return Err(EncodeError::Cancelled);
+            return Err(crate::partial::cancelled_after_discard(self.abort()));
         }
         match event {
             EncodeEvent::Video(frame) => self
@@ -462,8 +461,7 @@ impl EncodeSink for NativeVideoEncodeSink {
 
     fn finish(&mut self, cancel: &CancelToken) -> Result<(), EncodeError> {
         if cancel.is_cancelled() {
-            self.abort()?;
-            return Err(EncodeError::Cancelled);
+            return Err(crate::partial::cancelled_after_discard(self.abort()));
         }
         self.close_output()
             .map_err(|error| self.partial.explain(error))?;

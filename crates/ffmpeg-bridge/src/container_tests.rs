@@ -227,3 +227,81 @@ fn a_failed_custom_read_is_kept_and_stops_the_call() {
         "{failed}"
     );
 }
+
+fn candidate(index: usize, impaired: bool, default: bool, bit_rate: i64) -> StreamCandidate {
+    StreamCandidate {
+        index,
+        impaired,
+        default,
+        bit_rate,
+    }
+}
+
+#[test]
+fn streams_rank_by_disposition_then_bit_rate_then_order() {
+    assert_eq!(rank_streams(&[]), None);
+    assert_eq!(
+        rank_streams(&[
+            candidate(1, false, false, 64_000),
+            candidate(2, false, false, 128_000),
+            candidate(3, false, false, 128_000),
+        ]),
+        Some(2)
+    );
+    assert_eq!(
+        rank_streams(&[
+            candidate(1, false, false, 320_000),
+            candidate(2, false, true, 64_000),
+        ]),
+        Some(2)
+    );
+    assert_eq!(
+        rank_streams(&[
+            candidate(1, true, true, 320_000),
+            candidate(2, false, false, 64_000),
+            candidate(3, true, false, 320_000),
+        ]),
+        Some(1),
+        "an impaired default ties a plain track and wins on bit rate"
+    );
+    assert_eq!(
+        rank_streams(&[
+            candidate(1, true, false, 320_000),
+            candidate(2, false, false, 64_000),
+        ]),
+        Some(2)
+    );
+}
+
+#[test]
+fn the_best_stream_skips_a_refused_stream_and_one_without_a_decoder() {
+    let policy = open_input(
+        InputLocation::File(&corpus("audio-disallowed-first.mov")),
+        c"mov",
+        None,
+    )
+    .expect("the MOV opens");
+    assert_eq!(
+        policy.best_stream(ffi::AVMEDIA_TYPE_AUDIO, |_| true),
+        Ok(Some(0))
+    );
+    assert_eq!(
+        policy.best_stream(ffi::AVMEDIA_TYPE_AUDIO, |index| index != 0),
+        Ok(Some(1))
+    );
+    assert_eq!(
+        policy.best_stream(ffi::AVMEDIA_TYPE_AUDIO, |_| false),
+        Ok(None)
+    );
+
+    let undecodable = open_input(
+        InputLocation::File(&corpus("audio-undecodable.mp4")),
+        c"mov",
+        None,
+    )
+    .expect("the MP4 opens");
+    assert_eq!(
+        undecodable.best_stream(ffi::AVMEDIA_TYPE_AUDIO, |_| true),
+        Ok(None)
+    );
+}

@@ -20,7 +20,7 @@ Draws opaque grey fractal noise as sRGB-encoded values, summing up to `complexit
 | `scale` | Scale | `float` | 0.5 to 256 | 1 | `8` | normalized | yes |  | How many cells of the coarsest layer fit across the picture's shorter side; larger values draw smaller, finer noise. |
 | `stretch` | Stretch | `vec2` | 0.05 to 20 | 0.01 | `[1,1]` | normalized | yes |  | Widens the pattern along its own axes, which turn with `rotation`: x horizontally, y vertically; (2, 1) draws cells twice as wide as tall. |
 | `rotation` | Rotation | `float` | -3600 to 3600 | 1 | `0` | degrees | yes |  | Turns the pattern clockwise about its origin (the picture's centre moved by `offset`), in degrees; negative turns it counter-clockwise. |
-| `offset` | Offset | `vec2` |  |  | `[0,0]` | normalized | yes |  | Moves the pattern and its origin away from the picture's centre, in fractions of the picture's shorter side: positive x to the right, positive y down. |
+| `offset` | Offset | `vec2` | -10000 to 10000 | 0.001 | `[0,0]` | normalized | yes |  | Moves the pattern and its origin away from the picture's centre, in fractions of the picture's shorter side: positive x to the right, positive y down. Each component lies within -10000 to 10000. |
 | `complexity` | Complexity | `float` | 1 to 8 | 0.1 | `4` | normalized | yes |  | How many layers of noise are summed, 1 to 8; a fractional value fades the last layer in, so it can be animated smoothly. |
 | `sub_influence` | Sub Influence | `float` | 0 to 1 | 0.01 | `0.5` | normalized | yes |  | Weight of each layer relative to the one before: 0 keeps only the first layer, 1 weights every layer alike. |
 | `sub_scaling` | Sub Scaling | `float` | 0.25 to 1 | 0.01 | `0.5` | normalized | yes |  | Cell size of each layer relative to the one before: 0.5 halves it, smaller values add finer detail, 1 repeats the same size. |
@@ -41,7 +41,7 @@ Draws opaque grey cellular (Worley) noise as sRGB-encoded values: one random poi
 | `scale` | Scale | `float` | 0.5 to 256 | 1 | `8` | normalized | yes |  | How many noise cells fit across the picture's shorter side; larger values draw smaller, finer noise. |
 | `jitter` | Jitter | `float` | 0 to 1 | 0.01 | `1` | normalized | yes |  | How far each point may sit from its cell's centre, as a fraction of the way to the cell's sides: 0 is a regular square grid, 1 the most irregular. |
 | `rotation` | Rotation | `float` | -3600 to 3600 | 1 | `0` | degrees | yes |  | Turns the pattern clockwise about its origin (the picture's centre moved by `offset`), in degrees; negative turns it counter-clockwise. |
-| `offset` | Offset | `vec2` |  |  | `[0,0]` | normalized | yes |  | Moves the pattern and its origin away from the picture's centre, in fractions of the picture's shorter side: positive x to the right, positive y down. |
+| `offset` | Offset | `vec2` | -10000 to 10000 | 0.001 | `[0,0]` | normalized | yes |  | Moves the pattern and its origin away from the picture's centre, in fractions of the picture's shorter side: positive x to the right, positive y down. Each component lies within -10000 to 10000. |
 | `evolution` | Evolution | `float` | -360000 to 360000 | 1 | `0` | degrees | yes |  | Moves every point along its own closed path within its cell, in degrees: 360 brings the pattern back to its start, so animating it loops. Has no effect when `jitter` is 0. |
 | `seed` | Seed | `float` | 0 to 65535 | 1 | `0` | normalized | yes |  | Picks a different random pattern for each whole number. |
 | `invert` | Invert | `bool` |  |  | `false` | bool | no |  | When true, swaps dark and light: each grey becomes one minus itself. |
@@ -57,7 +57,7 @@ Draws an antialiased checkerboard of `color_a` and `color_b` squares, a square c
 | `size` | Size | `float` | 0.001 to 1 | 0.001 | `0.125` | normalized | yes |  | Side of each square of the pattern, in fractions of the picture's shorter side. |
 | `color_a` | Color A | `color` |  |  | `[1,1,1,1]` | color | yes |  | Color of the squares that include the one below and right of the origin, straight sRGB; its alpha is used, so a transparent color leaves them clear. |
 | `color_b` | Color B | `color` |  |  | `[0,0,0,1]` | color | yes |  | Color of the other squares, straight sRGB; its alpha is used, so a transparent color leaves them clear. |
-| `offset` | Offset | `vec2` |  |  | `[0,0]` | normalized | yes |  | Moves the pattern and its origin away from the picture's centre, in fractions of the picture's shorter side: positive x to the right, positive y down. |
+| `offset` | Offset | `vec2` | -10000 to 10000 | 0.001 | `[0,0]` | normalized | yes |  | Moves the pattern and its origin away from the picture's centre, in fractions of the picture's shorter side: positive x to the right, positive y down. Each component lies within -10000 to 10000. |
 | `rotation` | Rotation | `float` | -3600 to 3600 | 1 | `0` | degrees | yes |  | Turns the pattern clockwise about its origin (the picture's centre moved by `offset`), in degrees; negative turns it counter-clockwise. |
 
 ## alpha2.generator.grid
@@ -72,7 +72,7 @@ Draws an antialiased grid of `color` lines over `background`, one line crossing 
 | `line_width` | Line Width | `float` | 0 to 1 | 0.001 | `0.004` | normalized | yes |  | Width of each line, centred on the squares' borders, in fractions of the picture's shorter side; 0 draws no lines, `size` or more fills everything. |
 | `color` | Color | `color` |  |  | `[1,1,1,1]` | color | yes |  | Line color, straight sRGB; its alpha is used, so lines can be translucent over `background`. |
 | `background` | Background | `color` |  |  | `[0,0,0,0]` | color | yes |  | Color between the lines, straight sRGB with alpha; transparent by default. |
-| `offset` | Offset | `vec2` |  |  | `[0,0]` | normalized | yes |  | Moves the pattern and its origin away from the picture's centre, in fractions of the picture's shorter side: positive x to the right, positive y down. |
+| `offset` | Offset | `vec2` | -10000 to 10000 | 0.001 | `[0,0]` | normalized | yes |  | Moves the pattern and its origin away from the picture's centre, in fractions of the picture's shorter side: positive x to the right, positive y down. Each component lies within -10000 to 10000. |
 | `rotation` | Rotation | `float` | -3600 to 3600 | 1 | `0` | degrees | yes |  | Turns the pattern clockwise about its origin (the picture's centre moved by `offset`), in degrees; negative turns it counter-clockwise. |
 
 ## alpha2.generator.radial-lines

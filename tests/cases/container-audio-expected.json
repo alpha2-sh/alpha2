@@ -525,6 +525,107 @@
     ]
    ]
   },
+  "audio-he-aac-v2.aac": {
+   "codec": "aac",
+   "sample_rate": 48000,
+   "channels": 2,
+   "layout": [
+    "FL",
+    "FR"
+   ],
+   "timescale": 28224000,
+   "duration": 60219418,
+   "bits_per_sample": null,
+   "initial_padding": 0,
+   "extradata_sha256": null,
+   "default": false,
+   "title": null,
+   "language": null,
+   "packet_count": 50,
+   "packets_sha256": "f1c452ba29e20a4585c83dacf4953bc0cc47b20f10411936c718da0d26d27167",
+   "packets": [
+    [
+     0,
+     0,
+     1204224,
+     true,
+     19,
+     "f3d752c5f2c53316d9fa2bd76f5a7ccf7965c90c78afb86382f2747d88faf2eb",
+     0,
+     0
+    ],
+    [
+     1204224,
+     1204224,
+     1204224,
+     true,
+     239,
+     "4168ceec9753b61ffa0d600adec93cea1a26163ba238bcc9405551170e849fb2",
+     0,
+     0
+    ],
+    [
+     2408448,
+     2408448,
+     1204224,
+     true,
+     134,
+     "0f78155974d07d058f4c96124c7bcdb707d05d14d6c53c547b4cc0ed2b895c21",
+     0,
+     0
+    ],
+    [
+     3612672,
+     3612672,
+     1204224,
+     true,
+     100,
+     "e0298ee2e7d7d5f860546bb152cbd6158965b8498a4e10bc65865ae957f5b6d5",
+     0,
+     0
+    ],
+    [
+     4816896,
+     4816896,
+     1204224,
+     true,
+     91,
+     "c4011dda2c847891b3a55f30dcd3750c908f6c6b39f1b65c8d25c87bd1026ee0",
+     0,
+     0
+    ],
+    [
+     6021120,
+     6021120,
+     1204224,
+     true,
+     100,
+     "8860d5c0116cc8ba8bc3a77bea3486b2a1810bb4c7d5e7f7605bf91d6bbbf06b",
+     0,
+     0
+    ],
+    [
+     7225344,
+     7225344,
+     1204224,
+     true,
+     92,
+     "dd1b655c2cf84ea2d3a0c6cde051d1ff7e6386fe05b7823fe5a3f00b033779a3",
+     0,
+     0
+    ],
+    [
+     8429568,
+     8429568,
+     1204224,
+     true,
+     87,
+     "37dada7f8863c901d22c72b3ff50da8214fd68773c9619cc9bc5ac1ca6ba97f3",
+     0,
+     0
+    ]
+   ]
+  },
   "audio-mp3-lame.mp3": {
    "codec": "mp3",
    "sample_rate": 44100,

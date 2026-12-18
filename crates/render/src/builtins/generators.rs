@@ -7,7 +7,7 @@ use alpha2_shaders::{
 };
 
 use super::{
-    ALPHA2_EFFECT_LICENSE, boolean, choice, color, degrees, float, float_step, vec2, vec2_range,
+    ALPHA2_EFFECT_LICENSE, boolean, choice, color, degrees, float, float_step, vec2_range,
 };
 use crate::{EffectDef, EffectKind, ParamSpec};
 
@@ -27,9 +27,10 @@ fn generator(name: &str, body: &str, params: Vec<ParamSpec>) -> EffectDef {
 }
 
 fn offset() -> ParamSpec {
-    vec2("offset", [0.0, 0.0]).describe(
+    vec2_range("offset", [0.0, 0.0], -10_000.0, 10_000.0, 0.001).describe(
         "Moves the pattern and its origin away from the picture's centre, in fractions of the \
-         picture's shorter side: positive x to the right, positive y down.",
+         picture's shorter side: positive x to the right, positive y down. Each component lies \
+         within -10000 to 10000.",
     )
 }
 

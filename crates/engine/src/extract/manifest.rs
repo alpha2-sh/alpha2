@@ -763,6 +763,10 @@ impl PluginManifest {
                 "longer than {MAX_MANIFEST_BYTES} bytes"
             )));
         }
+        Self::parse(text)
+    }
+
+    pub(crate) fn parse(text: &str) -> Result<Self, ManifestError> {
         let value: serde_json::Value = serde_json::from_str(text)
             .map_err(|error| ManifestError::Invalid(error.to_string()))?;
         match value.get("abi").and_then(serde_json::Value::as_str) {

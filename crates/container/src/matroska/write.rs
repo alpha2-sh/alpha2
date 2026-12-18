@@ -708,31 +708,13 @@ fn video_parts(video: &VideoTrack, webm: bool) -> Result<Parts, MuxError> {
 
 /// The core and extension sample rates of an `AudioSpecificConfig`; the second is 0 without SBR.
 fn aac_rates(config: &[u8]) -> Option<(u32, u32)> {
-    const RATES: [u32; 13] = [
-        96_000, 88_200, 64_000, 48_000, 44_100, 32_000, 24_000, 22_050, 16_000, 12_000, 11_025,
-        8_000, 7_350,
-    ];
-    let mut bits = crate::mp4::nal::Bits::new(config);
-    let mut object_type = bits.read(5)?;
-    if object_type == 31 {
-        object_type = 32 + bits.read(6)?;
-    }
-    let rate_of = |bits: &mut crate::mp4::nal::Bits<'_>| -> Option<u32> {
-        let index = bits.read(4)?;
-        if index == 15 {
-            bits.read(24)
-        } else {
-            RATES.get(index as usize).copied()
-        }
-    };
-    let core = rate_of(&mut bits)?;
-    bits.read(4)?;
-    let extension = if object_type == 5 || object_type == 29 {
-        rate_of(&mut bits)?
-    } else {
+    let config = crate::audio::layout::aac_config(config)?;
+    let extension = if config.output_rate == config.core_rate {
         0
+    } else {
+        config.output_rate
     };
-    Some((core, extension))
+    Some((config.core_rate, extension))
 }
 
 fn audio_parts(audio: &AudioTrack, webm: bool) -> Result<Parts, MuxError> {

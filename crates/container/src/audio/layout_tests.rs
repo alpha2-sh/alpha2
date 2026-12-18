@@ -1,10 +1,11 @@
 use alpha2_media::{Speaker, SpeakerLayout};
 
 use super::BitWriter;
+use super::layout::aac_config;
 use crate::{
-    AacLayout, CodecLayout, aac_channel_configuration, aac_speakers, ac3_speakers, codec_layout,
-    codec_speakers, dts_speakers, flac_comment_speakers, flac_description_speakers,
-    speakers_of_mask, wav_fmt_speakers,
+    AacLayout, CodecLayout, ParametricStereo, aac_channel_configuration, aac_parametric_stereo,
+    aac_speakers, ac3_speakers, codec_layout, codec_speakers, dts_speakers, flac_comment_speakers,
+    flac_description_speakers, speakers_of_mask, wav_fmt_speakers,
 };
 
 fn speaker_names(speakers: &[Speaker]) -> Vec<&'static str> {
@@ -577,5 +578,180 @@ fn flac_channel_mask_comment_matches_ffmpeg_strtol_rules() {
             4
         )),
         four_zero
+    );
+}
+
+fn sync_extension_config(ps_present: Option<u32>) -> Vec<u8> {
+    let mut writer = BitWriter::default();
+    writer.write(5, 2);
+    writer.write(4, 7);
+    writer.write(4, 1);
+    writer.write(3, 0);
+    writer.write(11, 0x2b7);
+    writer.write(5, 5);
+    writer.write(1, 1);
+    writer.write(4, 4);
+    if let Some(flag) = ps_present {
+        writer.write(11, 0x548);
+        writer.write(1, flag);
+    }
+    writer.finish()
+}
+
+fn rate_and_count(config: &[u8]) -> Option<(u32, u32)> {
+    crate::mp4::describe::audio_specific_config(config)
+}
+
+#[test]
+fn mono_sbr_without_parametric_stereo_signalling_stays_one_channel() {
+    for config in [
+        &[0x2b, 0x09, 0x88, 0x00][..],
+        &[0x13, 0x88, 0x56, 0xe5, 0xa0][..],
+    ] {
+        assert_eq!(
+            (
+                rate_and_count(config).map(|(_, count)| count),
+                aac_parametric_stereo(Some(config))
+            ),
+            (Some(1), ParametricStereo::Possible),
+            "{config:02x?}"
+        );
+    }
+    assert_eq!(rate_and_count(&[0x2b, 0x09, 0x88, 0x00]), Some((48_000, 1)));
+    assert_eq!(
+        rate_and_count(&[0x13, 0x88, 0x56, 0xe5, 0xa0]),
+        Some((44_100, 1))
+    );
+}
+
+#[test]
+fn signalled_parametric_stereo_on_a_mono_core_is_two_channels() {
+    let v2 = sync_extension_config(Some(1));
+    assert_eq!(
+        (rate_and_count(&v2), aac_parametric_stereo(Some(&v2))),
+        (Some((44_100, 2)), ParametricStereo::Signalled)
+    );
+    let ruled_out = sync_extension_config(Some(0));
+    assert_eq!(
+        (
+            rate_and_count(&ruled_out),
+            aac_parametric_stereo(Some(&ruled_out))
+        ),
+        (Some((44_100, 1)), ParametricStereo::Absent)
+    );
+    let explicit = [0xeb, 0x09, 0x88, 0x00];
+    assert_eq!(
+        (
+            rate_and_count(&explicit),
+            aac_parametric_stereo(Some(&explicit))
+        ),
+        (Some((48_000, 2)), ParametricStereo::Signalled)
+    );
+}
+
+#[test]
+fn plain_aac_lc_leaves_parametric_stereo_to_the_decoder_only_when_mono() {
+    assert_eq!(
+        (
+            rate_and_count(&[0x11, 0x88]),
+            aac_parametric_stereo(Some(&[0x11, 0x88]))
+        ),
+        (Some((48_000, 1)), ParametricStereo::Possible)
+    );
+    assert_eq!(
+        aac_parametric_stereo(Some(&[0x11, 0x90])),
+        ParametricStereo::Absent
+    );
+    assert_eq!(
+        aac_parametric_stereo(Some(&[0x11, 0x88, 0x56, 0xe5, 0x00])),
+        ParametricStereo::Absent
+    );
+    assert_eq!(aac_parametric_stereo(None), ParametricStereo::Possible);
+    assert_eq!(
+        aac_parametric_stereo(Some(&[0x11])),
+        ParametricStereo::Absent
+    );
+}
+
+#[test]
+fn explicit_sample_rates_parse_and_reserved_ones_do_not() {
+    assert_eq!(
+        rate_and_count(&audio_specific_config(2, 15, 2)),
+        Some((48_000, 2))
+    );
+    assert_eq!(
+        aac_channel_configuration(&audio_specific_config(42, 15, 5)),
+        Some(5)
+    );
+    for index in [13, 14] {
+        assert_eq!(rate_and_count(&audio_specific_config(2, index, 2)), None);
+    }
+    let mut zero = BitWriter::default();
+    zero.write(5, 2);
+    zero.write(4, 15);
+    zero.write(24, 0);
+    zero.write(4, 2);
+    zero.write(3, 0);
+    assert_eq!(rate_and_count(&zero.finish()), None);
+}
+
+#[test]
+fn a_short_explicit_sbr_config_reads_its_core_and_output_rates() {
+    let config = aac_config(&[0x2b, 0x11, 0x88]).expect("parses");
+    assert_eq!(
+        (
+            config.core_rate,
+            config.core_frame,
+            config.output_rate,
+            config.channels
+        ),
+        (24_000, 1_024, 48_000, 2)
+    );
+    let explicit = aac_config(&[0x2b, 0x09, 0x88, 0x00]).expect("parses");
+    assert_eq!(
+        (
+            explicit.core_rate,
+            explicit.core_frame,
+            explicit.output_rate
+        ),
+        (24_000, 1_024, 48_000)
+    );
+}
+
+#[test]
+fn an_in_band_program_config_keeps_its_rate_without_speakers() {
+    assert_eq!(rate_and_count(&[0x11, 0x80]), Some((48_000, 0)));
+    assert_eq!(aac_speakers(&[0x11, 0x80]), AacLayout::Invalid);
+}
+
+#[test]
+fn a_dependent_frame_after_an_ac3_core_adds_its_speakers() {
+    let mut packet = ac3_frame(7, true);
+    packet.resize(320, 0);
+    packet.extend_from_slice(&eac3_frame(true, 2, false, Some(1 << 9), 3, 64));
+    assert_eq!(
+        opt_names(ac3_speakers(&packet)),
+        Some(vec!["FL", "FR", "FC", "LFE", "BL", "BR", "SL", "SR"])
+    );
+}
+
+#[test]
+fn an_ac3_core_keeps_its_speakers_without_a_matching_dependent_frame() {
+    let core = Some(vec!["FL", "FR", "FC", "LFE", "SL", "SR"]);
+    let mut other_blocks = ac3_frame(7, true);
+    other_blocks.resize(320, 0);
+    other_blocks.extend_from_slice(&eac3_frame(true, 2, false, Some(1 << 9), 0, 64));
+    assert_eq!(opt_names(ac3_speakers(&other_blocks)), core);
+    let mut short = ac3_frame(7, true);
+    short.extend_from_slice(&eac3_frame(true, 2, false, Some(1 << 9), 3, 64));
+    assert_eq!(opt_names(ac3_speakers(&short)), core);
+}
+
+#[test]
+fn ac3_frame_sizes_follow_the_bit_rate_and_sample_rate() {
+    assert_eq!(
+        [(0, 0), (0, 1), (1, 1), (37, 1), (37, 2), (30, 1)]
+            .map(|(code, rate)| super::layout::ac3_frame_words(code, rate)),
+        [64, 69, 70, 1394, 1920, 975]
     );
 }

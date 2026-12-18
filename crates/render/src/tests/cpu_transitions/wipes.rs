@@ -1,6 +1,7 @@
 //! The "Wipes" group's transitions on the CPU against the GPU.
 
-use super::{ParamValue, Tolerance, check};
+use super::{ParamValue, Tolerance, check, check_progress};
+use crate::RenderSize;
 
 #[test]
 fn horizontal_open_matches() {
@@ -130,4 +131,37 @@ fn gradient_wipe_matches() {
             ],
         ],
     );
+}
+
+#[test]
+fn heart_at_a_tiny_progress_draws_finite_pixels() {
+    let size = RenderSize::new(64, 64).expect("size");
+    for progress in [1.0e-7_f32, 1.0e-8] {
+        let (non_finite, composited) = super::drawn_on_cpu(size, |graph, from, to| {
+            super::transition_node(graph, "heart", (from, to), &[], progress)
+        });
+        assert!(
+            non_finite == 0 && composited.is_ok(),
+            "progress {progress}: {non_finite} of {} stored halves not finite; composited {composited:?}",
+            64 * 64 * 4
+        );
+    }
+}
+
+#[test]
+fn barn_doors_opening_at_a_tiny_progress_draw_finite_pixels_on_an_odd_canvas() {
+    let size = RenderSize::new(15, 15).expect("size");
+    let progresses = [1.0e-8, f32::MIN_POSITIVE];
+    for name in ["horizontal-open", "vertical-open"] {
+        for progress in progresses {
+            let (non_finite, composited) = super::drawn_on_cpu(size, |graph, from, to| {
+                super::transition_node(graph, name, (from, to), &[], progress)
+            });
+            assert!(
+                non_finite == 0 && composited.is_ok(),
+                "{name} at {progress}: {non_finite} stored halves not finite; composited {composited:?}"
+            );
+        }
+        check_progress(size, name, Tolerance::Edges, &[], &progresses);
+    }
 }

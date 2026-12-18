@@ -22,7 +22,7 @@ pub(in crate::audio) use alpha2_model::{AudioEffect, LoopMode, MAX_GAIN, TimeMap
 pub(in crate::audio) use alpha2_time::TICKS_PER_SECOND;
 use alpha2_time::{MediaTime, TimeRange};
 
-use crate::{EngineError, EngineProject};
+use crate::{AudioMisfit, EngineError, EngineProject};
 
 mod chain;
 mod control;
@@ -33,8 +33,6 @@ mod graph;
 mod mix;
 mod resample;
 mod stretch_read;
-
-pub(crate) use resample::clip_downmix;
 
 pub(in crate::audio) use chain::{
     ChainLayout, Settling, Stages, assign_leads, buffers, clip_slots, master_chain_of,
@@ -320,6 +318,7 @@ pub struct AudioRenderer {
     /// Pitch-preserving stretch state for clips a block reads.
     stretch: Stretch,
     stretch_slots: HashMap<(ClipId, usize), StretchSlot>,
+    misfit: Option<AudioMisfit>,
     /// The most clip effects, and their delay in ticks, built at once.
     #[cfg(test)]
     most_held: (usize, u64),
@@ -449,6 +448,7 @@ impl AudioRenderer {
             phase_weights: Vec::new(),
             stretch: Stretch::new(sample_rate),
             stretch_slots: HashMap::new(),
+            misfit: None,
             host_taps,
             measures_levels: false,
             levels: Vec::new(),

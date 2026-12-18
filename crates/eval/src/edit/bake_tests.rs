@@ -620,3 +620,211 @@ fn baking_a_time_map_with_a_distant_key_refuses_or_finishes_within_limits() {
         alpha2_model::Animated::Keyframes { .. }
     ));
 }
+
+fn long_binding(fps: i64, length: i64, data: &Value, fwd_map: &Value, binding: &Value) -> Value {
+    json!({
+        "schema_version": 1, "id": "p", "name": "P",
+        "settings": { "width": 640, "height": 360, "frame_rate": { "num": fps, "den": 1 }, "sample_rate": 48_000 },
+        "sources": [
+            { "id": "v", "kind": "video", "locator": "v.mp4" },
+            { "id": "w", "kind": "video", "locator": "w.mp4" }
+        ],
+        "timeline": { "tracks": [
+            { "id": "t-fwd", "name": "F", "kind": "video", "clips": [{ "id": "fwd", "source_id": "v",
+                "timeline_range": { "start": 0, "end": length },
+                "source_range": { "start": 0, "end": 120_000 }, "time_map": fwd_map }] },
+            { "id": "t-label", "name": "L", "kind": "video", "clips": [{ "id": "label", "source_id": "w",
+                "timeline_range": { "start": 0, "end": length },
+                "source_range": { "start": 0, "end": length }, "visual": binding }] }
+        ] },
+        "data": [data]
+    })
+}
+
+#[test]
+fn baking_a_long_canvas_space_point_is_refused_as_too_many_keyframes() {
+    let hour = 120_000 * 3600;
+    let face = json!({ "id": "face", "anchor": { "type": "source", "source_id": "v" }, "kind": "points",
+        "interpolation": "hold", "channels": ["nose"], "times": [0], "values": [0.25, 0.75] });
+    let position = json!({ "position": { "mode": "data", "data": "face", "channel": "nose",
+        "via": { "clip": "fwd" }, "space": "canvas" } });
+    let document = long_binding(
+        60,
+        hour,
+        &face,
+        &json!({ "type": "loop", "mode": "repeat" }),
+        &position,
+    );
+    let request =
+        json!({ "op": "bake", "targets": [{ "clip": "label", "property": "visual.position" }] });
+    let failure =
+        json::apply_json(&document.to_string(), &request.to_string()).expect_err("refused");
+    assert_eq!(
+        (failure.code, failure.refusal),
+        ("INVALID_INPUT", "result_too_large"),
+        "{}",
+        failure.message
+    );
+}
+
+#[test]
+fn baking_data_read_through_a_looping_clip_is_refused_as_too_many_keyframes() {
+    let times = (0..2000).map(|step| step * 60).collect::<Vec<i64>>();
+    let values = (0..2000)
+        .map(|step| f64::from(step % 7) / 7.0)
+        .collect::<Vec<f64>>();
+    let level = json!({ "id": "level", "anchor": { "type": "source", "source_id": "v" }, "kind": "scalars",
+        "interpolation": "hold", "channels": ["x"], "times": times, "values": values });
+    let opacity = json!({ "opacity": { "mode": "data", "data": "level", "channel": "x",
+        "via": { "clip": "fwd" } } });
+    let document = long_binding(
+        30,
+        120_000 * 100,
+        &level,
+        &json!({ "type": "loop", "mode": "repeat" }),
+        &opacity,
+    );
+    let request =
+        json!({ "op": "bake", "targets": [{ "clip": "label", "property": "visual.opacity" }] });
+    let started = std::time::Instant::now();
+    let failure =
+        json::apply_json(&document.to_string(), &request.to_string()).expect_err("refused");
+    eprintln!("refused after {:?}: {}", started.elapsed(), failure.message);
+    assert_eq!(
+        (failure.code, failure.refusal),
+        ("INVALID_INPUT", "result_too_large"),
+        "{}",
+        failure.message
+    );
+}
+
+#[test]
+fn a_huge_canvas_space_clip_and_a_self_read_looping_clip_validate() {
+    let face = json!({ "id": "face", "anchor": { "type": "source", "source_id": "v" }, "kind": "points",
+        "interpolation": "hold", "channels": ["nose"], "times": [0], "values": [0.25, 0.75] });
+    let position = json!({ "position": { "mode": "data", "data": "face", "channel": "nose",
+        "via": { "clip": "fwd" }, "space": "canvas" } });
+    let huge = long_binding(60, 1 << 50, &face, &json!({ "type": "forward" }), &position);
+    let mut huge = huge;
+    huge["timeline"]["tracks"][0]["clips"][0]["source_range"]["end"] = json!(1_i64 << 50);
+    load(&huge);
+    let level = json!({ "id": "level", "anchor": { "type": "source", "source_id": "v" }, "kind": "scalars",
+        "interpolation": "hold", "channels": ["x"], "times": [0, 60], "values": [0.0, 1.0] });
+    let mut own = long_binding(
+        30,
+        120_000 * 65_536,
+        &level,
+        &json!({ "type": "loop", "mode": "repeat" }),
+        &json!({}),
+    );
+    own["timeline"]["tracks"][0]["clips"][0]["visual"] = json!({ "opacity": { "mode": "data",
+        "data": "level", "channel": "x", "via": { "clip": "fwd" } } });
+    load(&own);
+}
+
+fn refusal_of(document: &Value, property: &str) -> (&'static str, &'static str) {
+    let request = json!({ "op": "bake", "targets": [{ "clip": "label", "property": property }] });
+    let failure =
+        json::apply_json(&document.to_string(), &request.to_string()).expect_err("refused");
+    eprintln!("{}", failure.message);
+    (failure.code, failure.refusal)
+}
+
+fn nose_in_canvas_space(fps: i64, length: i64) -> Value {
+    let face = json!({ "id": "face", "anchor": { "type": "source", "source_id": "v" }, "kind": "points",
+        "interpolation": "hold", "channels": ["nose"], "times": [0], "values": [0.25, 0.75] });
+    let position = json!({ "position": { "mode": "data", "data": "face", "channel": "nose",
+        "via": { "clip": "fwd" }, "space": "canvas" } });
+    let mut document = long_binding(fps, length, &face, &json!({ "type": "forward" }), &position);
+    document["timeline"]["tracks"][0]["clips"][0]["source_range"]["end"] = json!(length);
+    document
+}
+
+#[test]
+fn baking_a_canvas_space_point_over_a_huge_clip_is_refused_without_walking_its_frames() {
+    let document = nose_in_canvas_space(60, 1 << 50);
+    let started = std::time::Instant::now();
+    assert_eq!(
+        refusal_of(&document, "visual.position"),
+        ("INVALID_INPUT", "result_too_large")
+    );
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(1),
+        "{:?}",
+        started.elapsed()
+    );
+}
+
+#[test]
+fn baking_a_ten_minute_canvas_space_point_keys_every_frame() {
+    let document = nose_in_canvas_space(30, 120_000 * 600);
+    let request =
+        json!({ "op": "bake", "targets": [{ "clip": "label", "property": "visual.position" }] });
+    let baked = json::apply_json(&document.to_string(), &request.to_string()).expect("baked");
+    let project: Value = serde_json::from_str(&baked.project).expect("project");
+    let keyframes = project["timeline"]["tracks"][1]["clips"][0]["visual"]["position"]["keyframes"]
+        .as_array()
+        .map(Vec::len);
+    assert_eq!(keyframes, Some(30 * 600));
+}
+
+#[test]
+fn baking_a_value_a_started_node_reads_past_the_keyframe_limit_is_refused() {
+    let samples = alpha2_model::MAX_KEYFRAMES + 1;
+    let times = (0..samples).map(|step| step * 10).collect::<Vec<_>>();
+    let values = vec![0.5; samples];
+    let document = json!({
+        "schema_version": 1, "id": "p", "name": "P",
+        "settings": { "width": 64, "height": 36, "frame_rate": { "num": 30, "den": 1 }, "sample_rate": 48_000 },
+        "sources": [{ "id": "v", "kind": "video", "locator": "v.mp4" }],
+        "data": [{ "id": "drive", "anchor": { "type": "source", "source_id": "v" }, "kind": "scalars",
+                   "interpolation": "hold", "channels": ["x"], "times": times, "values": values }],
+        "compositions": [{ "id": "look", "output": "move", "nodes": [
+            { "id": "pic", "op": { "type": "media", "source_id": "v", "start": 0 } },
+            { "id": "move", "op": { "type": "transform", "input": "pic", "transform": {
+                "rotation_degrees": { "mode": "data", "data": "drive", "channel": "x",
+                                      "via": { "node": "pic" } } } } }
+        ] }],
+        "timeline": { "tracks": [{ "id": "t", "name": "T", "kind": "video", "clips": [
+            { "id": "c", "source_id": "v", "timeline_range": { "start": 0, "end": 120_000 },
+              "source_range": { "start": 0, "end": 120_000 }, "composition": { "id": "look" } }
+        ] }] }
+    });
+    let request = bake_request(
+        &json!([{ "composition": "look", "node": "move", "property": "transform.rotation_degrees" }]),
+    );
+    let refused = apply(&load(&document), &request).expect_err("refused");
+    assert!(
+        matches!(refused, EditError::TooManyKeyframes { .. }),
+        "{refused:?}"
+    );
+}
+
+#[test]
+fn baking_linear_data_through_a_loop_with_more_line_breaks_than_keyframes_is_refused() {
+    let level = json!({ "id": "level", "anchor": { "type": "source", "source_id": "v" }, "kind": "scalars",
+        "interpolation": "linear", "channels": ["x"], "times": [0], "values": [0.5] });
+    let opacity = json!({ "opacity": { "mode": "data", "data": "level", "channel": "x",
+        "via": { "clip": "fwd" } } });
+    let looped = long_binding(
+        30,
+        120_000 * 60_000,
+        &level,
+        &json!({ "type": "loop", "mode": "repeat" }),
+        &opacity,
+    );
+    assert_eq!(
+        refusal_of(&looped, "visual.opacity"),
+        ("INVALID_INPUT", "result_too_large")
+    );
+    let curve = json!({ "type": "curve", "after": "repeat", "keyframes": [
+        { "time": 0, "source_time": 0, "interpolation": { "type": "linear" } },
+        { "time": 6_000, "source_time": 6_000, "interpolation": { "type": "linear" } },
+        { "time": 12_000, "source_time": 0, "interpolation": { "type": "linear" } }
+    ] });
+    let curved = long_binding(30, 120_000 * 3_600, &level, &curve, &opacity);
+    assert_eq!(
+        refusal_of(&curved, "visual.opacity"),
+        ("INVALID_INPUT", "result_too_large")
+    );
+}

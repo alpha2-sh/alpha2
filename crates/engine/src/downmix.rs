@@ -49,11 +49,12 @@ impl ChannelMix {
         self.count = kept;
     }
 
-    fn merge(&mut self, row: &[ChannelTerm], scale: f32, planes: usize) -> Option<()> {
+    fn merge(&mut self, row: &[ChannelTerm], scale: f32, planes: usize) -> Result<(), u32> {
         for term in row {
             let plane = usize::try_from(term.channel)
                 .ok()
-                .filter(|&plane| plane < planes)?;
+                .filter(|&plane| plane < planes)
+                .ok_or(term.channel)?;
             let weight = term.gain * scale;
             match self.terms[..self.count]
                 .iter_mut()
@@ -61,10 +62,10 @@ impl ChannelMix {
             {
                 Some((_, held)) => *held += weight,
                 None if self.count < MAX_AUDIO_CHANNELS => self.add(plane, weight),
-                None => return None,
+                None => return Err(term.channel),
             }
         }
-        Some(())
+        Ok(())
     }
 }
 
@@ -110,7 +111,11 @@ impl Downmix {
         Some(Self { channels })
     }
 
-    pub(crate) fn mapped(map: &ChannelMap, planes: usize, layout: ChannelLayout) -> Option<Self> {
+    pub(crate) fn mapped(
+        map: &ChannelMap,
+        planes: usize,
+        layout: ChannelLayout,
+    ) -> Result<Self, u32> {
         let mut channels = [ChannelMix::EMPTY; 2];
         match layout {
             ChannelLayout::Stereo => {
@@ -125,7 +130,7 @@ impl Downmix {
         for mix in &mut channels {
             mix.drop_silent();
         }
-        Some(Self { channels })
+        Ok(Self { channels })
     }
 
     pub(crate) const fn channel(&self, channel: usize) -> &ChannelMix {
@@ -196,7 +201,7 @@ mod tests {
         assert_eq!(single.channel(0).unity(), Some(1));
         assert_eq!(
             Downmix::mapped(&ChannelMap::mono(2), 2, ChannelLayout::Stereo),
-            None
+            Err(2)
         );
     }
 
@@ -237,9 +242,12 @@ mod tests {
         };
         assert_eq!(
             Downmix::mapped(&silent_term, 2, ChannelLayout::Stereo),
-            None
+            Err(2)
         );
-        assert_eq!(Downmix::mapped(&silent_term, 2, ChannelLayout::Mono), None);
+        assert_eq!(
+            Downmix::mapped(&silent_term, 2, ChannelLayout::Mono),
+            Err(2)
+        );
     }
 
     #[test]

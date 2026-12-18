@@ -159,6 +159,12 @@ impl Project {
     /// # Errors
     /// [`ProjectLoadError`] for a malformed, unsupported, or structurally invalid document.
     pub fn from_json(json: &str) -> Result<Self, ProjectLoadError> {
+        if json.len() > MAX_PROJECT_JSON_BYTES {
+            return Err(ProjectLoadError::TooLarge {
+                bytes: json.len(),
+                maximum: MAX_PROJECT_JSON_BYTES,
+            });
+        }
         Self::from_json_with(json, |wire| {
             Self::try_from(wire).map_err(ProjectLoadError::InvalidProject)
         })
@@ -179,12 +185,6 @@ impl Project {
             schema_version: u32,
         }
 
-        if json.len() > MAX_PROJECT_JSON_BYTES {
-            return Err(ProjectLoadError::TooLarge {
-                bytes: json.len(),
-                maximum: MAX_PROJECT_JSON_BYTES,
-            });
-        }
         if let Ok(VersionProbe { schema_version }) = serde_json::from_str(json)
             && schema_version != CURRENT_SCHEMA_VERSION
         {
@@ -319,6 +319,19 @@ impl Project {
             .iter()
             .filter(|source| used.contains(&source.id))
             .collect()
+    }
+
+    /// Returns the declared color of the video source `id`, per
+    /// [`MediaSource::declared_video_color`]; `None` for an unknown id.
+    #[must_use]
+    pub fn declared_video_color(
+        &self,
+        id: &alpha2_media::SourceId,
+    ) -> Option<alpha2_media::ColorMetadata> {
+        self.sources
+            .iter()
+            .find(|source| &source.id == id)
+            .and_then(MediaSource::declared_video_color)
     }
 
     /// Returns the HDR sources (PQ, HLG or declared HDR, per

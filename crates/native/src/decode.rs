@@ -2761,13 +2761,13 @@ pub(crate) fn probe_context(
     source: &SourceLocation,
 ) -> Result<ProbeResult, DecodeError> {
     let selected_video = input
-        .best_stream(ffi::AVMEDIA_TYPE_VIDEO)
+        .best_stream(ffi::AVMEDIA_TYPE_VIDEO, |_| true)
         .map_err(adapter_error)?;
-    // An audio track whose decoder is not allowed is left out like one without a decoder.
     let selected_audio = input
-        .best_stream(ffi::AVMEDIA_TYPE_AUDIO)
-        .map_err(adapter_error)?
-        .filter(|&index| decoder_allowed(input, index));
+        .best_stream(ffi::AVMEDIA_TYPE_AUDIO, |index| {
+            decoder_allowed(input, index)
+        })
+        .map_err(adapter_error)?;
     let streams = input
         .streams()
         .iter()

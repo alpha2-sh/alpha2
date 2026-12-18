@@ -29,13 +29,13 @@ impl PostProcessor {
         match self.previous.as_mut() {
             Some(prev) if prev.len() == probs.len() => {
                 for (prev_p, &cur_p) in prev.iter_mut().zip(probs) {
-                    let cur = cur_p.clamp(0.0, 1.0);
+                    let cur = finite_probability(cur_p);
                     let weight = self.temporal_smoothing
                         * libm::expf(-(cur - *prev_p).abs() * MOTION_DECAY_SCALE);
                     *prev_p = cur * (1.0 - weight) + *prev_p * weight;
                 }
             }
-            _ => self.previous = Some(probs.iter().map(|&p| p.clamp(0.0, 1.0)).collect()),
+            _ => self.previous = Some(probs.iter().map(|&p| finite_probability(p)).collect()),
         }
         self.previous.as_deref().unwrap_or(&[])
     }
@@ -83,6 +83,14 @@ pub fn resample(
             let lower = bottom[x0] + (bottom[x1] - bottom[x0]) * fx;
             *out = upper + (lower - upper) * fy;
         }
+    }
+}
+
+fn finite_probability(prob: f32) -> f32 {
+    if prob.is_finite() {
+        prob.clamp(0.0, 1.0)
+    } else {
+        0.0
     }
 }
 
@@ -215,5 +223,26 @@ mod tests {
         let mut tall = [0.0; 6];
         resample(&[0.5], 1, 1, &mut tall, 2, 3);
         assert_eq!(tall, [0.5; 6]);
+    }
+
+    #[test]
+    fn a_nan_probability_does_not_stay_in_the_temporal_state() {
+        let mut post = PostProcessor::new(0.8, 0.5, 0.5);
+        let mut out = [0_u8; 1];
+        process(&mut post, &[f32::NAN], &mut out);
+        process(&mut post, &[1.0], &mut out);
+        assert_eq!(out, [255]);
+    }
+
+    #[test]
+    fn a_non_finite_probability_counts_as_background() {
+        for value in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let mut post = PostProcessor::new(0.8, 0.5, 0.5);
+            let mut out = [7_u8; 2];
+            process(&mut post, &[value, 0.0], &mut out);
+            assert_eq!(out, [0, 0], "{value}");
+            process(&mut post, &[1.0, 1.0], &mut out);
+            assert_eq!(out, [255, 255], "{value}");
+        }
     }
 }

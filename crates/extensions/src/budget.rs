@@ -28,10 +28,12 @@ pub const DEFAULT_FRAME_BUDGET: usize = 256 * 1024 * 1024;
 /// image draw per render (an image reused through `<use>` counts twice); Lottie counts its assets
 /// once at open.
 pub const MAX_SOURCE_IMAGE_PIXELS: u64 = 4 * MAX_CANVAS_PIXELS;
+/// Most bytes a provider reads of one resource or image sequence frame file.
+pub const MAX_RESOURCE_BYTES: u64 = 256 * 1024 * 1024;
 /// Most encoded raster bytes the images of one SVG source may hold, counting each copy usvg
 /// makes; shared bytes count once.
 #[cfg(feature = "svg")]
-pub(crate) const MAX_SOURCE_IMAGE_BYTES: u64 = 256 * 1024 * 1024;
+pub(crate) const MAX_SOURCE_IMAGE_BYTES: u64 = MAX_RESOURCE_BYTES;
 
 /// Most canvases of blended fill one SVG render or Lottie frame may draw. A 1080p canvas of
 /// blended fill costs about 4 to 10 ms natively, so this is about 2 s. Opaque fills are not
@@ -53,6 +55,22 @@ const FILL_SEGMENT: f64 = 400.0;
 /// 0.22 us a dash natively).
 #[cfg(any(feature = "svg", feature = "lottie"))]
 const DASH: f64 = 107.0;
+
+/// Gradient stops that cost one blended fill per pixel; tiny-skia's gradient stage walks every
+/// stop for each pixel.
+#[cfg(any(feature = "svg", feature = "lottie"))]
+const STOPS_PER_DRAW: f64 = 12.0;
+
+#[cfg(any(feature = "svg", feature = "lottie"))]
+pub(crate) fn gradient_weight(stops: usize) -> f64 {
+    if stops <= 2 {
+        1.0
+    } else {
+        #[expect(clippy::cast_precision_loss, reason = "a cost estimate")]
+        let stops = stops as f64;
+        1.0 + stops / STOPS_PER_DRAW
+    }
+}
 
 /// Most dashes tiny-skia makes of one path.
 #[cfg(any(feature = "svg", feature = "lottie"))]

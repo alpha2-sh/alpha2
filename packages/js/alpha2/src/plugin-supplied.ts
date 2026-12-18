@@ -185,20 +185,8 @@ export async function resolveSupplied(
           "shape",
           `slot ${name} takes a file; it was given a directory`,
         );
-      const file = source;
-      if (maxBytes !== undefined && file.size > maxBytes)
-        throw invalid(
-          name,
-          "too_large",
-          `${name} is ${file.size} bytes; slot ${name} takes at most ${maxBytes}`,
-        );
-      if (file.size > MAX_PLUGIN_RESOURCE_BYTES)
-        throw invalid(
-          name,
-          "too_large",
-          `${name} is ${file.size} bytes; a wasm plugin reads at most ${MAX_PLUGIN_RESOURCE_BYTES}`,
-        );
-      offered = [[name, file]];
+      checkSize(name, { slot: name, file: source, maxBytes });
+      offered = [[name, source]];
     } else {
       let found: [string[], File][];
       if (isDirectoryHandle(source)) {
@@ -245,6 +233,31 @@ export async function resolveSupplied(
 
 const READ_STEP_BYTES = 8 * 1024 * 1024;
 
+/** Mirrors `ResourceSet::check_size`. */
+function sizeRefusal(
+  name: string,
+  { file, maxBytes, slot }: Offered,
+): PluginError | undefined {
+  if (maxBytes !== undefined && file.size > maxBytes)
+    return invalid(
+      slot,
+      "too_large",
+      `${name} is ${file.size} bytes; slot ${slot} takes at most ${maxBytes}`,
+    );
+  if (file.size > MAX_PLUGIN_RESOURCE_BYTES)
+    return invalid(
+      slot,
+      "too_large",
+      `${name} is ${file.size} bytes; a wasm plugin reads at most ${MAX_PLUGIN_RESOURCE_BYTES}`,
+    );
+  return undefined;
+}
+
+function checkSize(name: string, offered: Offered): void {
+  const refusal = sizeRefusal(name, offered);
+  if (refusal !== undefined) throw refusal;
+}
+
 type SyncReader = { readAsArrayBuffer(blob: Blob): ArrayBuffer };
 
 /**
@@ -262,7 +275,10 @@ export class SuppliedReader {
     this.#set = set;
   }
 
-  /** Reads every offered file into memory where no synchronous file read exists. */
+  /**
+   * Reads every offered file into memory where no synchronous file read exists, except a file
+   * past its slot's `max_bytes` or the wasm read cap, which a query of it refuses.
+   */
   async prepare(): Promise<void> {
     const FileReaderSync = (
       globalThis as { FileReaderSync?: new () => SyncReader }
@@ -273,7 +289,9 @@ export class SuppliedReader {
     }
     if (this.#set.files.size === 0) return;
     const held = new Map<string, Uint8Array>();
-    for (const [name, { file }] of this.#set.files) {
+    for (const [name, offered] of this.#set.files) {
+      if (sizeRefusal(name, offered) !== undefined) continue;
+      const { file } = offered;
       try {
         held.set(name, new Uint8Array(await file.arrayBuffer()));
       } catch (cause) {
@@ -283,26 +301,28 @@ export class SuppliedReader {
     this.#held = held;
   }
 
-  /** The length of the supplied resource `name`, or `undefined` for another name. */
+  /**
+   * The length of the supplied resource `name`, or `undefined` for another name. Throws
+   * `PLUGIN_RESOURCE_INVALID` (`too_large`) past the slot's `max_bytes` or the wasm read cap.
+   */
   size(name: string): number | undefined {
-    return this.#set.files.get(name)?.file.size;
+    const offered = this.#set.files.get(name);
+    if (offered === undefined) return undefined;
+    checkSize(name, offered);
+    return offered.file.size;
   }
 
   /**
    * Copies the supplied resource `name` into `target`, its length exactly. Throws the failure the
    * call it happened in ends with: `PLUGIN_RESOURCE_INVALID` (`too_large`) past the slot's
-   * `max_bytes`, `PLUGIN_FETCH_FAILED` for a file that could not be read or changed.
+   * `max_bytes` or the wasm read cap, `PLUGIN_FETCH_FAILED` for a file that could not be read or
+   * changed.
    */
   read(name: string, target: Uint8Array): void {
     const offered = this.#set.files.get(name);
     if (offered === undefined) throw new Error(`no supplied resource ${name}`);
-    const { file, maxBytes, slot } = offered;
-    if (maxBytes !== undefined && file.size > maxBytes)
-      throw invalid(
-        slot,
-        "too_large",
-        `${name} is ${file.size} bytes; slot ${slot} takes at most ${maxBytes}`,
-      );
+    checkSize(name, offered);
+    const { file } = offered;
     const known = this.#read.get(name);
     const hash = known === undefined ? new Sha256() : undefined;
     const held = this.#held?.get(name);

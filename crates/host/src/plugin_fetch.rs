@@ -114,7 +114,7 @@ fn fetch_failed(message: impl Into<String>) -> PluginError {
 /// `url` as a message shows it: scheme, host, port and path. User info, query and fragment are
 /// left out, since they may carry credentials (a signed URL's token). A path is shown whole.
 pub(crate) fn shown_url(url: &str) -> String {
-    if has_scheme(url).is_none() {
+    if crate::url_ref::has_scheme(url).is_none() {
         return url.to_owned();
     }
     let url = url.split(['?', '#']).next().unwrap_or_default();
@@ -175,57 +175,9 @@ fn file_url_path(url: &str) -> Result<PathBuf, PluginError> {
     }))
 }
 
-fn has_scheme(url: &str) -> Option<&str> {
-    let (scheme, _) = url.split_once(':')?;
-    let valid = scheme.len() > 1
-        && scheme.starts_with(|c: char| c.is_ascii_alphabetic())
-        && scheme
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'));
-    valid.then_some(scheme)
-}
-
-/// Resolves `reference` against an `https:` base as RFC 3986 does for paths: an absolute path
-/// replaces the base's, a relative one replaces its last segment, and dot segments are removed.
-fn join_url(base: &str, reference: &str) -> String {
-    let after_scheme = base.find("://").map_or(0, |at| at + 3);
-    let path_start = base[after_scheme..]
-        .find('/')
-        .map_or(base.len(), |at| after_scheme + at);
-    let authority = &base[..path_start];
-    let base_path = base[path_start..].split(['?', '#']).next().unwrap_or("");
-    let (reference_path, suffix) = match reference.find(['?', '#']) {
-        Some(at) => (&reference[..at], &reference[at..]),
-        None => (reference, ""),
-    };
-    let merged = if reference_path.starts_with('/') {
-        reference_path.to_owned()
-    } else {
-        let directory = base_path.rfind('/').map_or("/", |at| &base_path[..=at]);
-        format!("{directory}{reference_path}")
-    };
-    let mut segments: Vec<&str> = Vec::new();
-    let ends_in_directory =
-        merged.ends_with("/.") || merged.ends_with("/..") || merged.ends_with('/');
-    for segment in merged.split('/').skip(1) {
-        match segment {
-            "." => {}
-            ".." => {
-                segments.pop();
-            }
-            other => segments.push(other),
-        }
-    }
-    let mut path = format!("/{}", segments.join("/"));
-    if ends_in_directory && !path.ends_with('/') {
-        path.push('/');
-    }
-    format!("{authority}{path}{suffix}")
-}
-
 /// Where the request's manifest is: an `https:` URL, a `file:` URL or a path.
 fn manifest_location(location: &str) -> Result<Location, PluginError> {
-    match has_scheme(location) {
+    match crate::url_ref::has_scheme(location) {
         Some("https") => Ok(Location::Url(location.to_owned())),
         Some("file") => file_url_path(location).map(Location::Path),
         // A drive letter, `C:\...`, is a path.
@@ -244,7 +196,7 @@ impl Base {
         match reference(url).map_err(refused)? {
             Reference::Https(url) => Ok(Location::Url(url.to_owned())),
             Reference::Relative(path) => match self {
-                Base::Url(base) => Ok(Location::Url(join_url(base, path))),
+                Base::Url(base) => Ok(Location::Url(crate::url_ref::resolve(base, path))),
                 Base::Directory(directory) => {
                     if path.contains(['?', '#']) {
                         return Err(PluginError::new(
@@ -277,17 +229,6 @@ fn agent(private: PrivateAddresses) -> ureq::Agent {
     )
 }
 
-/// Where a `Location` points, resolved against the URL that answered with it.
-fn redirect_target(from: &str, location: &str) -> String {
-    if location.starts_with("//") {
-        format!("https:{location}")
-    } else if has_scheme(location).is_some() {
-        location.to_owned()
-    } else {
-        join_url(from, location)
-    }
-}
-
 /// The body at `url`, following at most [`MAX_REDIRECTS`] redirects, each target only when
 /// `policy` allows its origin for a manifest from `manifest`; nothing is contacted before its
 /// check.
@@ -318,7 +259,7 @@ fn open(
             )),
         })? {
             Answer::Body(body) => return Ok(body),
-            Answer::Redirect(location) => current = redirect_target(&current, &location),
+            Answer::Redirect(location) => current = crate::url_ref::resolve(&current, &location),
         }
     }
     Err(fetch_failed(format!(
@@ -1501,35 +1442,6 @@ mod tests {
         .expect_err("loopback refused");
         assert_eq!(refused.code, codes::REFUSED);
         assert!(!secret(&refused), "{}", refused.message);
-    }
-
-    #[test]
-    fn relative_urls_resolve_against_the_manifest() {
-        let base = "https://example.com/plugins/silence/manifest.json?v=1";
-        assert_eq!(
-            join_url(base, "silence.wasm"),
-            "https://example.com/plugins/silence/silence.wasm"
-        );
-        assert_eq!(
-            join_url(base, "x86_64/lib.so"),
-            "https://example.com/plugins/silence/x86_64/lib.so"
-        );
-        assert_eq!(
-            join_url(base, "../models/vad.onnx"),
-            "https://example.com/plugins/models/vad.onnx"
-        );
-        assert_eq!(
-            join_url(base, "/root.wasm?x#y"),
-            "https://example.com/root.wasm?x#y"
-        );
-        assert_eq!(
-            join_url("https://example.com", "a.wasm"),
-            "https://example.com/a.wasm"
-        );
-        assert_eq!(
-            join_url(base, "./a/../b/./c.wasm"),
-            "https://example.com/plugins/silence/b/c.wasm"
-        );
     }
 
     #[test]

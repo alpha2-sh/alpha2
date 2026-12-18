@@ -7235,6 +7235,8 @@
               "anyOf": [
                 {
                   "items": {
+                    "maximum": 10000.0,
+                    "minimum": -10000.0,
                     "type": "number"
                   },
                   "maxItems": 2,
@@ -7436,6 +7438,8 @@
               "anyOf": [
                 {
                   "items": {
+                    "maximum": 10000.0,
+                    "minimum": -10000.0,
                     "type": "number"
                   },
                   "maxItems": 2,
@@ -7548,6 +7552,8 @@
               "anyOf": [
                 {
                   "items": {
+                    "maximum": 10000.0,
+                    "minimum": -10000.0,
                     "type": "number"
                   },
                   "maxItems": 2,
@@ -7660,6 +7666,8 @@
               "anyOf": [
                 {
                   "items": {
+                    "maximum": 10000.0,
+                    "minimum": -10000.0,
                     "type": "number"
                   },
                   "maxItems": 2,

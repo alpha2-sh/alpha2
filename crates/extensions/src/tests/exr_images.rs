@@ -1130,3 +1130,32 @@ fn exr_rows_in_any_window_and_layout_decode_to_what_each_pixel_alone_becomes() {
         }
     }
 }
+
+#[cfg(feature = "exr")]
+#[test]
+fn an_exr_part_of_many_unshown_channels_is_refused_or_read_about_as_fast_as_its_colors() {
+    use super::hostile::{ExrChunks, ExrPart, exr_file};
+    let timed = |extra| {
+        let file = exr_file(&[ExrPart {
+            width: 1024,
+            height: 1024,
+            extra,
+            tiled: false,
+            chunks: ExrChunks::Zeros,
+        }]);
+        let start = std::time::Instant::now();
+        let outcomes = exr_outcomes(&file);
+        (outcomes, start.elapsed())
+    };
+    let ((probed, opened), colors) = timed(0);
+    assert_eq!((probed.as_str(), opened.as_str()), ("ok", "ok"));
+    let ((probed, opened), wide) = timed(300);
+    if probed.starts_with("too large") && opened.starts_with("too large") {
+        return;
+    }
+    assert!(
+        wide < colors * 4,
+        "300 float channels read in {wide:?} against {colors:?} for the colors alone \
+         ({probed}, {opened})"
+    );
+}

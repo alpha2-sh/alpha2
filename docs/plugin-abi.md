@@ -81,7 +81,8 @@ Interfaces ignore unknown keywords, including future `x-alpha2-` additions. Chan
 
 ## Trust
 
-- **wasm artifacts**: sandboxed with no filesystem, network, or clock access, one memory capped by the host (<= 2 GiB), and <= 1,048,576 table elements. Loaders reject relaxed SIMD, threads, shared memory, multi-memory, and 64-bit memory for cross-runtime determinism; plugins must not depend on NaN bit patterns (emits reject NaN).
+- **wasm artifacts**: sandboxed with no filesystem, network, or clock access, one 32-bit memory capped by the host (<= 2 GiB), and <= 1,048,576 table elements across all tables. Plugins must not depend on NaN bit patterns (emits reject NaN).
+- **wasm features**: native and browser loaders run one check and accept the same set: WebAssembly 2.0 (SIMD128, bulk memory, `funcref` reference types, multi-value, sign extension, saturating float-to-int), tail calls, and extended constant expressions. Everything else is rejected with `PLUGIN_UNSUPPORTED_FEATURE`, including relaxed SIMD, threads and shared memory, multi-memory, 64-bit memory, exceptions, typed function references, GC, and `externref`. Browsers write the memory cap and the table bound into the module's limits before compiling it, so growth past either fails inside the call as it does natively.
 - **Native artifacts**: run with full user rights and require explicit opt-in (`--plugins native` plus `allow_native` in `alpha2-host`). They must not ship libraries colliding with host FFmpeg symbol names, and floating-point results may vary across targets.
 - **Host isolation and policy**: `alpha2-host` runs native plugins in a dedicated `alpha2-host plugin-worker` process per run by default (`--plugin-isolation process`), enforces fail-closed origin/root policies, and confines supplied slot files to `--plugin-resource-root`. Rust hosts can use `alpha2_host_plugins::Isolation::Child` with a subcommand calling `alpha2_host_plugins::worker::main()`. See [Security: Plugin isolation](security.md#plugin-isolation) and [Network and plugin policy flags](security.md#network-and-plugin-policy-flags).
 - **Supplied slot provenance**: loaders record accessed slot files by name, SHA-256, and byte length in `made_by.plugin.supplied` (and manifest digest in `made_by.plugin.manifest_sha256`), but cannot track files a native runtime opens directly or detect post-hash modifications to native paths.
@@ -114,7 +115,7 @@ Every call except `describe` returns a status: `0` (ok), `1` (failed after calli
 | `describe` | none | Returns descriptor JSON (UTF-8), matching the manifest. |
 | `begin` | `context` (UTF-8 JSON) | Called once first. Load models and validate resources/params here. |
 | `pass` | `pass`, `direction` (`0` forward, `1` backward) | Called at the start of each pass. |
-| `video` | `time`, `width`, `height`, `format` (`0` `rgba8`, `1` `luma8`), `pixels` | Tightly packed top-first frame: `rgba8` is straight-alpha sRGB; `luma8` is BT.709 luma. |
+| `video` | `time`, `width`, `height`, `format` (`0` `rgba8`, `1` `luma8`), `pixels` | Tightly packed top-first frame: `rgba8` is straight-alpha sRGB; `luma8` is BT.709 luma. A source's frames are read with its declared `color_metadata`, as renders are. |
 | `audio` | `start`, `start_sample`, `frames`, `rate`, `channels`, `samples` | `frames` x `channels` planar `f32` samples. `start` is the tick at or before the first sample; `start_sample` is its index from clock zero at `rate`. |
 | `end` | none | Called once last. Emit whole-range results here. |
 
@@ -227,7 +228,7 @@ Host imports from module `alpha2`:
 | Import | Signature | Notes |
 | --- | --- | --- |
 | `emit` | `(ptr: i32, len: i32) -> i32` | |
-| `resource_size` | `(name: i32, name_len: i32) -> i64` | Byte length, or `-1` if undeclared, empty optional slot, or supplied file > 2 GiB. |
+| `resource_size` | `(name: i32, name_len: i32) -> i64` | Byte length, or `-1` if undeclared or an empty optional slot. A supplied file past its slot's `max_bytes` or 2 GiB answers `-1` and fails the call with `PLUGIN_RESOURCE_INVALID` (`too_large`). |
 | `resource_read` | `(name: i32, name_len: i32, dst: i32, dst_len: i32) -> i32` | Streams and verifies resource into `dst`; returns `0` on full copy. |
 | `fail` | `(ptr: i32, len: i32)` | |
 | `log` | `(level: i32, ptr: i32, len: i32)` | |

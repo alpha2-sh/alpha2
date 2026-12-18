@@ -301,21 +301,7 @@ impl Host {
             &gpu,
             diagnostics,
         );
-        if let Some(stage) = error
-            .details
-            .as_ref()
-            .and_then(|details| details.get("stage"))
-        {
-            failure["stage"] = stage.clone();
-        }
-        if let Some(delay) = error
-            .details
-            .as_ref()
-            .and_then(|details| details.get("retryAfterMs"))
-            .filter(|_| failure["code"] == "RESOURCE_BUSY")
-        {
-            failure["retryAfterMs"] = delay.clone();
-        }
+        crate::failure::apply_error_details(&mut failure, error.details.as_ref());
         error.with_failure(failure)
     }
 

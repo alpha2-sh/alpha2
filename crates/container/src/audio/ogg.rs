@@ -8,9 +8,9 @@ use bytes::Bytes;
 
 use super::crc::crc32;
 use super::flac::{
-    CHANNEL_MASKS, codec_private as flac_private, comment_channel_mask, frame_header, stream_info,
-    vorbis_comments,
+    codec_private as flac_private, comment_channel_mask, frame_header, stream_info, vorbis_comments,
 };
+use super::layout::FLAC_FFMPEG_MASKS;
 use super::{Bits, Facts, Frame, Framer, Input, ScanReader, speakers_from_mask, vorbis_order};
 use crate::{AudioCodec, AudioTrack, ContainerReader, DemuxError};
 
@@ -1047,7 +1047,9 @@ fn parse_flac(packets: &[Vec<u8>]) -> Result<Headers, DemuxError> {
     }
     let speakers = mask
         .and_then(|mask| speakers_from_mask(mask, info.channels))
-        .or_else(|| speakers_from_mask(CHANNEL_MASKS[info.channels as usize - 1], info.channels));
+        .or_else(|| {
+            speakers_from_mask(FLAC_FFMPEG_MASKS[info.channels as usize - 1], info.channels)
+        });
     Ok(Headers {
         codec: Codec::Flac,
         audio: AudioTrack {

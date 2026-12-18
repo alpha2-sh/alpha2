@@ -106,6 +106,8 @@ mod session;
 #[cfg(test)]
 mod tests;
 mod timeline_audio;
+#[cfg(feature = "wasm-check")]
+mod wasm_module;
 mod wire;
 
 pub use descriptor::{
@@ -145,4 +147,9 @@ pub use session::{
 };
 pub(crate) use session::{InputStepper, samples_ceil, validate_descriptor};
 pub use timeline_audio::{TIMELINE_MIX_BLOCK, TimelineAudioRead};
+#[cfg(feature = "wasm-check")]
+pub use wasm_module::{
+    MAX_TABLE_ELEMENTS, ModuleError, allowed_wasm_features, capped_plugin_module,
+    check_plugin_module,
+};
 pub use wire::{client_context_json, emit_from_json, progress_json};

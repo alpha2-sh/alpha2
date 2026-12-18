@@ -1,7 +1,7 @@
 //! Typed internal errors carried across host pipeline stages and worker threads.
 
 use std::fmt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use alpha2_media::GpuFault;
 use serde_json::{Map, Value, json};
@@ -335,8 +335,8 @@ impl HostPipelineError {
     }
 
     #[must_use]
-    pub fn suffix(mut self, extra: impl fmt::Display) -> Self {
-        self.message = format!("{}{extra}", self.message);
+    pub fn already_in_place(mut self, published: &[PathBuf]) -> Self {
+        self.message.push_str(&in_place(published));
         self
     }
 
@@ -399,6 +399,26 @@ impl From<RequestError> for HostPipelineError {
     fn from(error: RequestError) -> Self {
         Self::coded(error.code, error.message)
     }
+}
+
+impl HostError {
+    #[must_use]
+    pub fn already_in_place(mut self, published: &[PathBuf]) -> Self {
+        self.message.push_str(&in_place(published));
+        self
+    }
+}
+
+fn in_place(published: &[PathBuf]) -> String {
+    if published.is_empty() {
+        return String::new();
+    }
+    let listed = published
+        .iter()
+        .map(|path| path.display().to_string())
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!("; already in place: {listed}")
 }
 
 impl From<HostPipelineError> for HostError {

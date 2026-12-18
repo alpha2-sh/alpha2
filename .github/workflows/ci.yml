@@ -122,7 +122,7 @@ jobs:
         with:
           target: linux-x64
       - name: Build debug alpha2-host and alpha2 binaries
-        run: cargo build --locked -p alpha2-host -p alpha2-native
+        run: cargo build --locked -p alpha2-host -p alpha2-native --features alpha2-host/test-hooks
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: alpha2-host-linux-x64
@@ -1519,7 +1519,7 @@ jobs:
           if [ "$RUNNER_OS" = Linux ]; then
             chmod +x target/debug/alpha2-host
           else
-            cargo build -p alpha2-host
+            cargo build -p alpha2-host --features test-hooks
           fi
           cd packages/python/alpha2
           pipx install uv==0.13.3

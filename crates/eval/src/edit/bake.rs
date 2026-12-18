@@ -376,14 +376,20 @@ fn key_times(
                 ) if &node.id == via => Some(start.ticks()),
                 _ => None,
             });
-        return Ok(start.map_or_else(Vec::new, |start| {
-            samples
-                .times
-                .iter()
-                .map(|time| time.ticks() - start)
-                .filter(|time| *time >= 0)
-                .collect()
-        }));
+        let Some(start) = start else {
+            return Ok(Vec::new());
+        };
+        let mut times = Vec::new();
+        for time in &samples.times {
+            let time = time.ticks() - start;
+            if time >= 0 {
+                times.push(time);
+                if times.len() > alpha2_model::MAX_KEYFRAMES {
+                    return Err(too_many_keyframes(at));
+                }
+            }
+        }
+        return Ok(times);
     }
     let (start, end) = (window.start().ticks(), window.end().ticks());
     let mut times = vec![start];
@@ -396,29 +402,51 @@ fn key_times(
             break;
         }
         times.push(next.ticks());
+        if times.len() > alpha2_model::MAX_KEYFRAMES {
+            return Err(too_many_keyframes(at));
+        }
         cursor = next.ticks();
     }
     if linear {
-        let breaks = line_breaks(project, set, binding, window, &times);
+        let breaks = line_breaks(project, set, binding, window, &times, at)?;
         times.extend(breaks);
     }
     if binding.space == Some(DataSpace::Canvas) {
-        let rate = project.settings.frame_rate;
-        let first = rate.frame_at_or_before(window.start()).unwrap_or(0);
-        let mut frame = first;
-        while let Some(time) = rate.frame_start(frame) {
-            if time.ticks() >= end {
-                break;
-            }
-            if time.ticks() > start {
-                times.push(time.ticks());
-            }
-            frame += 1;
-        }
+        times.extend(frames_after_start(project.settings.frame_rate, window, at)?);
     }
     times.sort_unstable();
     times.dedup();
+    if times.len() > alpha2_model::MAX_KEYFRAMES {
+        return Err(too_many_keyframes(at));
+    }
     Ok(times)
+}
+
+fn frames_after_start(
+    rate: alpha2_time::FrameRate,
+    window: TimeRange,
+    at: &str,
+) -> Result<Vec<i64>, EditError> {
+    let (start, end) = (window.start().ticks(), window.end().ticks());
+    let first = rate.frame_at_or_before(window.start()).unwrap_or(0);
+    let last = rate.frame_at_or_before(window.end()).unwrap_or(first);
+    if usize::try_from(last.saturating_sub(first))
+        .map_or(true, |frames| frames > alpha2_model::MAX_KEYFRAMES)
+    {
+        return Err(too_many_keyframes(at));
+    }
+    let mut frames = Vec::new();
+    let mut frame = first;
+    while let Some(time) = rate.frame_start(frame) {
+        if time.ticks() >= end {
+            break;
+        }
+        if time.ticks() > start {
+            frames.push(time.ticks());
+        }
+        frame += 1;
+    }
+    Ok(frames)
 }
 
 enum Reader<'a> {
@@ -623,9 +651,10 @@ fn line_breaks(
     binding: &DataBinding,
     window: TimeRange,
     changes: &[i64],
-) -> Vec<i64> {
+    at: &str,
+) -> Result<Vec<i64>, EditError> {
     let (DataAnchor::Source { .. }, Some(DataVia::Clip(via))) = (&set.anchor, &binding.via) else {
-        return Vec::new();
+        return Ok(Vec::new());
     };
     let Some(clip) = project
         .timeline
@@ -634,40 +663,50 @@ fn line_breaks(
         .flat_map(|track| &track.clips)
         .find(|clip| &clip.id == via)
     else {
-        return Vec::new();
+        return Ok(Vec::new());
     };
     let (start, end) = (window.start().ticks(), window.end().ticks());
+    let rate = project.settings.frame_rate;
     let mut breaks = crate::picture_line_breaks(
         clip.timeline_range,
         clip.source_range,
         &clip.time_map,
-        project.settings.frame_rate,
+        rate,
+        (start, end),
+        alpha2_model::MAX_KEYFRAMES,
     )
-    .unwrap_or_default();
+    .ok_or_else(|| too_many_keyframes(at))?;
     if let Some(curve) = crate::TimeCurve::of(&clip.time_map) {
-        let rate = project.settings.frame_rate;
-        let mut frame = rate.frame_at_or_before(window.start()).unwrap_or(0);
-        while let Some(time) = rate.frame_start(frame) {
-            if time.ticks() >= end {
-                break;
+        let bends = curve
+            .bend_spans(start, end, alpha2_model::MAX_KEYFRAMES)
+            .ok_or_else(|| too_many_keyframes(at))?;
+        for (from, to) in bends {
+            let mut frame = rate.frame_at_or_before(MediaTime(from)).unwrap_or(0);
+            while let Some(time) = rate.frame_start(frame) {
+                if time.ticks() >= to {
+                    break;
+                }
+                if time.ticks() >= from {
+                    breaks.push(time.ticks());
+                    if breaks.len() > alpha2_model::MAX_KEYFRAMES {
+                        return Err(too_many_keyframes(at));
+                    }
+                }
+                frame += 1;
             }
-            if curve.motion_at(time.ticks()) == Motion::Bend {
-                breaks.push(time.ticks());
-            }
-            frame += 1;
         }
         let jumps = changes
             .iter()
             .map(|change| change - 1)
             .filter(|before| curve.motion_at(*before) == Motion::Stairs);
         let cuts = curve
-            .cuts(start, end, crate::retime::MAX_STRETCHES)
-            .unwrap_or_default();
+            .cuts(start, end, alpha2_model::MAX_KEYFRAMES)
+            .ok_or_else(|| too_many_keyframes(at))?;
         breaks.extend(jumps.chain(cuts.iter().map(|cut| cut - 1)));
     }
     breaks.push(end - 1);
     breaks.retain(|tick| (start..end).contains(tick));
-    breaks
+    Ok(breaks)
 }
 
 #[allow(clippy::too_many_lines)]

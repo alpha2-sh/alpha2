@@ -339,9 +339,15 @@ fn turbulent_displace_matches_at_several_times() {
 
 #[test]
 fn displacement_map_matches() {
+    for canvas in [size(), RenderSize::new(95, 63).expect("odd size")] {
+        displacement_map_matches_at(canvas);
+    }
+}
+
+fn displacement_map_matches_at(canvas: RenderSize) {
     let parity = Parity::new();
-    let card = parity.picture(size(), &test_card(size(), false));
-    let map = parity.picture(size(), &coverage_picture(size(), 3));
+    let card = parity.picture(canvas, &test_card(canvas, false));
+    let map = parity.picture(canvas, &coverage_picture(canvas, 3));
     let displace = |x, y, amount_x, amount_y, edge| {
         vec![
             ("channel_x", choice(x)),
@@ -360,10 +366,11 @@ fn displacement_map_matches() {
     for (index, values) in cases.iter().enumerate() {
         for small in [false, true] {
             let name = format!(
-                "displacement-map-{index}{}",
+                "displacement-map-{}-{index}{}",
+                canvas.width,
                 if small { "-small" } else { "" }
             );
-            parity.check(&name, size(), Tolerance::Edges, |graph, side| {
+            parity.check(&name, canvas, Tolerance::Edges, |graph, side| {
                 // Never composited: a displacement magnifies the map's rounding, a 16-bit step
                 // being a fraction of a pixel.
                 let mut source = graph.add_source(card.view(side));

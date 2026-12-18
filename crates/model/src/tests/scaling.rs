@@ -356,3 +356,122 @@ fn count_limits_admit_their_maximum_and_refuse_one_more() {
         ))
     ));
 }
+
+fn far_apart_composition_clips(nodes: usize) -> Project {
+    let mut project = project();
+    let frame = 4_004;
+    let source = id(SourceId::new, "shared");
+    project.sources = vec![MediaSource::new(
+        source.clone(),
+        "shared.mp4".to_owned(),
+        MediaKind::Video,
+    )];
+    let composition = id(crate::CompositionId::new, "reads");
+    project.compositions = vec![crate::Composition {
+        id: composition.clone(),
+        nodes: (0..nodes)
+            .map(|node| {
+                crate::CompositionNode::new(
+                    id(crate::NodeId::new, &format!("m{node}")),
+                    crate::NodeOp::Media {
+                        source_id: source.clone(),
+                        start: MediaTime(0),
+                        frame_interpolation: crate::FrameInterpolation::Hold,
+                        time_map: None,
+                    },
+                )
+            })
+            .collect(),
+        output: None,
+        inputs: Vec::new(),
+        controls: Vec::new(),
+    }];
+    let mut tracks: Vec<Track> = Vec::new();
+    for index in 0..100 * nodes {
+        let at = index % crate::MAX_CLIPS_PER_TRACK;
+        if at == 0 {
+            tracks.push(Track::new(
+                id(TrackId::new, &format!("t{}", tracks.len())),
+                "V",
+                TrackKind::Video,
+            ));
+        }
+        let start = MediaTime(i64::try_from(at).expect("index") * frame);
+        let range = TimeRange::new(start, MediaTime(start.0 + frame)).expect("range");
+        let mut clip = Clip::new(
+            id(ClipId::new, &format!("c{index}")),
+            source.clone(),
+            range,
+            range,
+        );
+        let mut shown = crate::ClipComposition::new(composition.clone());
+        shown.offset = MediaTime(i64::try_from(index).expect("index") * 1_000_000);
+        clip.composition = Some(shown);
+        tracks.last_mut().expect("a track").clips.push(clip);
+    }
+    project.timeline = Timeline { tracks };
+    project
+}
+
+#[test]
+fn lint_follows_composition_times_in_time_linear_in_clips_and_nodes() {
+    far_apart_composition_clips(crate::MAX_COMPOSITION_NODES)
+        .validate()
+        .expect("a large valid project");
+    alpha2_scaling_support::assert_linear_shared(
+        "lint of shown composition times",
+        crate::MAX_COMPOSITION_NODES / alpha2_scaling_support::GROWTH,
+        far_apart_composition_clips,
+        Project::lint,
+    );
+}
+
+#[test]
+fn a_keyframe_past_every_span_of_many_composition_clips_is_still_unreached() {
+    use crate::{Extrapolation, Interpolation, LintIssue};
+    let mut project = far_apart_composition_clips(3);
+    assert_eq!(
+        project
+            .timeline
+            .tracks
+            .iter()
+            .map(|track| track.clips.len())
+            .sum::<usize>(),
+        300
+    );
+    let opacity = crate::Animated::Keyframes {
+        keyframes: [0, 350_000_000, 400_000_000]
+            .into_iter()
+            .map(|time| crate::Keyframe {
+                time: MediaTime(time),
+                value: 1.0,
+                interpolation: Interpolation::Linear,
+            })
+            .collect(),
+        before: Extrapolation::Hold,
+        after: Extrapolation::Hold,
+    };
+    let transform = crate::VisualProperties {
+        opacity,
+        ..crate::VisualProperties::default()
+    };
+    project.compositions[0]
+        .nodes
+        .push(crate::CompositionNode::new(
+            id(crate::NodeId::new, "placed"),
+            crate::NodeOp::Transform {
+                input: None,
+                transform,
+                motion_blur: false,
+            },
+        ));
+    let unreached = project
+        .lint()
+        .into_iter()
+        .filter_map(|issue| match issue {
+            LintIssue::UnreachedKeyframe { time, .. } => Some(time.ticks()),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(unreached, [400_000_000]);
+}

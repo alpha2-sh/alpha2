@@ -571,3 +571,67 @@ fn radial_lines_redraw_with_each_turn_of_evolution_and_with_the_seed() {
     assert_ne!(with(-1.0, 0.0), with(0.0, 0.0));
     assert_ne!(with(0.0, 0.0), with(0.0, 1.0));
 }
+
+const OFFSET_GENERATORS: [&str; 4] = ["checkerboard", "grid", "fractal-noise", "cellular-noise"];
+
+fn offset_params(name: &str, offset: [f32; 2]) -> Params {
+    let mut values = vec![("offset", vec2(offset))];
+    match name {
+        "checkerboard" | "grid" => values.push(("size", float(0.001))),
+        "fractal-noise" => {
+            values.push(("scale", float(256.0)));
+            values.push(("stretch", vec2([0.05, 0.05])));
+        }
+        _ => values.push(("scale", float(256.0))),
+    }
+    values
+}
+
+#[test]
+fn generators_with_offset_refuse_values_past_the_range() {
+    let size = RenderSize::new(16, 16).expect("size");
+    let parity = Parity::new();
+    for name in OFFSET_GENERATORS {
+        for offset in [[-1.0e36, 0.0], [0.0, 10_000.5]] {
+            let values = offset_params(name, offset);
+            let mut graph = RenderGraph::new(size);
+            let output =
+                graph.add_generator(generator(name), params(&values), EffectRuntime::default());
+            graph.set_output(output).expect("output");
+            assert!(
+                matches!(
+                    parity.cpu.execute_graph(&graph),
+                    Err(crate::GraphError::Render(
+                        crate::RenderError::InvalidEffectParams
+                    ))
+                ),
+                "{name} {offset:?} on the CPU"
+            );
+            assert!(
+                matches!(
+                    parity.gpu.execute_graph(&graph),
+                    Err(crate::GraphError::Render(
+                        crate::RenderError::InvalidEffectParams
+                    ))
+                ),
+                "{name} {offset:?} on the GPU"
+            );
+        }
+    }
+}
+
+#[test]
+fn generators_at_the_offset_bound_draw_finite_pixels() {
+    let size = RenderSize::new(16, 16).expect("size");
+    for name in OFFSET_GENERATORS {
+        let values = offset_params(name, [-10_000.0, 10_000.0]);
+        let (non_finite, composited) = super::cpu_transitions::drawn_on_cpu(size, |graph, _, _| {
+            Ok(graph.add_generator(generator(name), params(&values), EffectRuntime::default()))
+        });
+        assert!(
+            non_finite == 0 && composited.is_ok(),
+            "{name}: {non_finite} of {} stored halves not finite; composited {composited:?}",
+            16 * 16 * 4
+        );
+    }
+}

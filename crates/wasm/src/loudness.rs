@@ -12,8 +12,8 @@ use crate::web::invalid_input;
 /// limiterLimited }`, or `null` for a mix silent below the absolute gate.
 ///
 /// # Errors
-/// Rejects a report that is not a JSON object with `frames`, or whose `limiterThreshold` is
-/// neither a positive number nor `null`.
+/// Rejects a non-finite `target_lufs` or `ceiling_dbtp`, a report that is not a JSON object with
+/// `frames`, or one whose `limiterThreshold` is neither a positive number nor `null`.
 #[wasm_bindgen(js_name = planLoudnessNormalization)]
 pub fn plan_loudness_normalization(
     report_json: &str,

@@ -501,8 +501,12 @@ fn sequence_original(
         rate: frame_rate,
         frames,
     };
+    let read = alpha2_host_pipeline::providers::read_resource(
+        &SourceLocation::File(first.clone()),
+        alpha2_extensions::MAX_RESOURCE_BYTES,
+    );
     // OpenEXR frames are the provider's to read; PNG frames the image decoder's.
-    let streams = match std::fs::read(first) {
+    let streams = match read {
         Ok(bytes) => match registry.probe(&bytes) {
             Some(Ok((_, report))) => Ok(Some(StreamTopology {
                 video: Some(VideoStreamShape::new(report.width, report.height, None)),

@@ -122,14 +122,20 @@ impl DemuxInput {
             .unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(check));
     }
 
-    /// The `AVStream` index of the best decodable stream of `media_type`, never an attached
-    /// picture such as cover art.
+    /// The `AVStream` index of the best decodable stream of `media_type` that `usable` accepts,
+    /// never an attached picture such as cover art.
     ///
-    /// `None` when no stream of the type can be decoded; the input's other streams still may.
+    /// `FFmpeg`'s own choice when `usable` accepts it; otherwise the decodable streams `usable`
+    /// accepts, ranked by `FFmpeg`'s disposition score, then bit rate, then stream order. `None`
+    /// when no stream of the type qualifies; the input's other streams still may.
     ///
     /// # Errors
     /// Any other `av_find_best_stream` failure.
-    pub fn best_stream(&self, media_type: ffi::AVMediaType) -> Result<Option<usize>, RsmpegError> {
+    pub fn best_stream(
+        &self,
+        media_type: ffi::AVMediaType,
+        usable: impl Fn(usize) -> bool,
+    ) -> Result<Option<usize>, RsmpegError> {
         let attached = |index: usize| {
             // bindgen's flag type differs by target, so widen both sides.
             self.streams().get(index).is_some_and(|stream| {
@@ -157,18 +163,28 @@ impl DemuxInput {
             }
         };
         match find(-1)? {
-            Some(index) if attached(index) => {}
+            Some(index) if attached(index) || !usable(index) => {}
             found => return Ok(found),
         }
+        let mut candidates = Vec::new();
         for (index, stream) in self.streams().iter().enumerate() {
-            if stream.codecpar().codec_type != media_type || attached(index) {
+            if stream.codecpar().codec_type != media_type || attached(index) || !usable(index) {
                 continue;
             }
-            if let Some(found) = find(c_int::try_from(index).unwrap_or(c_int::MAX))? {
-                return Ok(Some(found));
+            if find(c_int::try_from(index).unwrap_or(c_int::MAX))?.is_none() {
+                continue;
             }
+            let disposition = i64::from(stream.disposition);
+            let impaired = i64::from(ffi::AV_DISPOSITION_HEARING_IMPAIRED)
+                | i64::from(ffi::AV_DISPOSITION_VISUAL_IMPAIRED);
+            candidates.push(StreamCandidate {
+                index,
+                impaired: disposition & impaired != 0,
+                default: disposition & i64::from(ffi::AV_DISPOSITION_DEFAULT) != 0,
+                bit_rate: stream.codecpar().bit_rate,
+            });
         }
-        Ok(None)
+        Ok(rank_streams(&candidates))
     }
 
     /// The next packet in file order, or `None` at the end of the file.
@@ -712,6 +728,30 @@ fn close_io(output: &mut AVFormatContextOutput) -> Result<(), BridgeError> {
             Ok(())
         }
     }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct StreamCandidate {
+    index: usize,
+    impaired: bool,
+    default: bool,
+    bit_rate: i64,
+}
+
+/// `av_find_best_stream`'s order without its frame-count term, which lives in `FFmpeg`'s private
+/// stream state: one point each for not impaired and default, then bit rate, then the first.
+fn rank_streams(candidates: &[StreamCandidate]) -> Option<usize> {
+    candidates
+        .iter()
+        .min_by_key(|candidate| {
+            let score = u8::from(!candidate.impaired) + u8::from(candidate.default);
+            (
+                std::cmp::Reverse(score),
+                std::cmp::Reverse(candidate.bit_rate),
+                candidate.index,
+            )
+        })
+        .map(|candidate| candidate.index)
 }
 
 #[cfg(test)]

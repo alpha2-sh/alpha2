@@ -341,15 +341,23 @@ impl Tile {
 
     fn grow(&mut self, bounds: PixelBox) {
         if self.width == 0 || self.height == 0 {
+            let width = usize::try_from(bounds.right - bounds.left).unwrap_or(0);
+            let height = usize::try_from(bounds.bottom - bounds.top).unwrap_or(0);
+            let Some(area) = width
+                .checked_mul(height)
+                .filter(|area| area.checked_mul(4).is_some())
+            else {
+                *self = Self::empty();
+                return;
+            };
             *self = Self {
                 left: bounds.left,
                 top: bounds.top,
-                width: usize::try_from(bounds.right - bounds.left).unwrap_or(0),
-                height: usize::try_from(bounds.bottom - bounds.top).unwrap_or(0),
-                coverage: Vec::new(),
+                width,
+                height,
+                coverage: vec![0; area],
                 colors: None,
             };
-            self.coverage = vec![0; self.width * self.height];
             return;
         }
         let right = (self.left + i64::try_from(self.width).unwrap_or(0)).max(bounds.right);
@@ -368,8 +376,14 @@ impl Tile {
             usize::try_from(self.left - left).unwrap_or(0),
             usize::try_from(self.top - top).unwrap_or(0),
         );
-        let mut coverage = vec![0; width * height];
-        let mut colors = self.colors.as_ref().map(|_| vec![0; width * height * 4]);
+        let Some(area) = width
+            .checked_mul(height)
+            .filter(|area| area.checked_mul(4).is_some())
+        else {
+            return;
+        };
+        let mut coverage = vec![0; area];
+        let mut colors = self.colors.as_ref().map(|_| vec![0; area * 4]);
         for row in 0..self.height {
             let to = (row + dy) * width + dx;
             coverage[to..to + self.width]
@@ -826,18 +840,15 @@ impl TextRasterizer {
                 .as_deref()
                 .unwrap_or(&shaping.looks[usize::from(layout.clusters[cluster].look)].strokes)
         };
-        let decorations = decorations
-            .decorations
+        let decorations = decorations.decorations;
+        for decoration in &decorations {
+            let baseline = layout.baseline(layout.clusters[decoration.owner].line);
+            ink_ascent = ink_ascent.max(baseline - decoration.rect[1]);
+            ink_descent = ink_descent.max(decoration.rect[3] - baseline);
+        }
+        let decoration_bounds = decorations
             .iter()
-            .map(|decoration| {
-                let line = layout.clusters[decoration.owner].line;
-                let baseline = layout.baseline(line);
-                ink_ascent = ink_ascent.max(baseline - decoration.rect[1]);
-                ink_descent = ink_descent.max(decoration.rect[3] - baseline);
-                let strokes = cluster_strokes(decoration.owner);
-                let drawn = draw_box(decoration.rect, decoration.affine, strokes);
-                (decoration.owner, (Arc::new(drawn), [0, 0]))
-            })
+            .map(|decoration| box_corners(decoration.rect, decoration.affine).1)
             .collect::<Vec<_>>();
         // Tiles depend only on the glyphs, the linear part of the map and the subpixel position,
         // so they can be cached. Every tile is sized here, before any is drawn.
@@ -872,7 +883,7 @@ impl TextRasterizer {
                 whole: [whole[0] as i64, whole[1] as i64],
                 local,
                 bounds,
-                color,
+                color_bytes: color,
             }));
         }
         // Same symmetric margin as the static raster, with room for strokes.
@@ -954,11 +965,7 @@ impl TextRasterizer {
             .iter()
             .flatten()
             .filter_map(|cluster| cluster.bounds.map(|bounds| bounds.moved(cluster.whole)))
-            .chain(
-                decorations
-                    .iter()
-                    .filter_map(|(_, (drawn, _))| drawn.tile.bounds()),
-            )
+            .chain(decoration_bounds.iter().flatten().copied())
         {
             overflow_x = overflow_x
                 .max(bounds.left.saturating_neg())
@@ -1020,7 +1027,10 @@ impl TextRasterizer {
             .and_then(|margins| box_height.checked_add(margins))
             .ok_or(TextRasterError::TooLarge)?;
         // Two owner planes of `u32`, and an owner plane per stroke band.
-        let colors = planned.iter().flatten().any(|cluster| cluster.color);
+        let colors = planned
+            .iter()
+            .flatten()
+            .any(|cluster| cluster.color_bytes > 0);
         let owners = 8 + 4 * band_count as u64;
         let pixel_count = raster_pixels(
             width,
@@ -1042,9 +1052,22 @@ impl TextRasterizer {
                 tile_bytes = tile_bytes.saturating_add(cluster.drawing_bytes(strokes.len(), reach));
             }
         }
+        for (decoration, bounds) in decorations.iter().zip(&decoration_bounds) {
+            let strokes = cluster_strokes(decoration.owner);
+            let reach = stroke_radius(strokes).map_or(0, disc_extent);
+            tile_bytes = tile_bytes.saturating_add(drawing_bytes(*bounds, 5, strokes.len(), reach));
+        }
         if tile_bytes > MAX_REQUEST_TILE_BYTES {
             return Err(TextRasterError::TooLarge);
         }
+        let decorations = decorations
+            .iter()
+            .map(|decoration| {
+                let strokes = cluster_strokes(decoration.owner);
+                let drawn = draw_box(decoration.rect, decoration.affine, strokes);
+                (decoration.owner, (Arc::new(drawn), [0, 0]))
+            })
+            .collect::<Vec<_>>();
         let mut tiles = Vec::with_capacity(states.len());
         for cluster in &planned {
             let Some(cluster) = cluster else {
@@ -1870,43 +1893,54 @@ struct PlannedCluster {
     local: Affine,
     /// The box [`draw_cluster`] gives the tile, in the frame offset by `whole`.
     bounds: Option<PixelBox>,
-    /// Whether a glyph is a color glyph.
-    color: bool,
+    /// Bytes per pixel the most demanding color glyph holds while drawn; 0 without one.
+    color_bytes: u64,
 }
 
 impl PlannedCluster {
     /// Bytes drawing the tile takes: coverage and the outline accumulator (4 bytes) per pixel,
-    /// color glyphs and their resampled copy (8 more), and over the box padded by `reach` the
-    /// ink plane and one band per stroke.
+    /// a color glyph's drawing, its resampled copy and the tile's color plane (8 more), and over
+    /// the box padded by `reach` the ink plane and one band per stroke.
     fn drawing_bytes(&self, strokes: usize, reach: u32) -> u64 {
-        let Some(bounds) = self.bounds else {
-            return 0;
+        let color = if self.color_bytes == 0 {
+            0
+        } else {
+            self.color_bytes + 8
         };
-        let side = |from: i64, to: i64| u64::try_from(to.saturating_sub(from)).unwrap_or(0);
-        let (width, height) = (
-            side(bounds.left, bounds.right),
-            side(bounds.top, bounds.bottom),
-        );
-        let pixels = width.saturating_mul(height);
-        let padded = width
-            .saturating_add(2 * u64::from(reach))
-            .saturating_mul(height.saturating_add(2 * u64::from(reach)));
-        let per_pixel = 5 + if self.color { 8 } else { 0 };
-        let planes = if strokes == 0 { 0 } else { strokes as u64 + 1 };
-        pixels
-            .saturating_mul(per_pixel)
-            .saturating_add(padded.saturating_mul(planes))
+        drawing_bytes(self.bounds, 5 + color, strokes, reach)
     }
 }
 
-/// The tile box [`draw_cluster`] draws `glyphs` into through `affine`, and whether any has color.
+/// Bytes drawing a tile of `bounds` takes at `per_pixel`, and over the box padded by `reach` the
+/// ink plane and one band per stroke.
+fn drawing_bytes(bounds: Option<PixelBox>, per_pixel: u64, strokes: usize, reach: u32) -> u64 {
+    let Some(bounds) = bounds else {
+        return 0;
+    };
+    let side = |from: i64, to: i64| u64::try_from(to.saturating_sub(from)).unwrap_or(0);
+    let (width, height) = (
+        side(bounds.left, bounds.right),
+        side(bounds.top, bounds.bottom),
+    );
+    let pixels = width.saturating_mul(height);
+    let padded = width
+        .saturating_add(2 * u64::from(reach))
+        .saturating_mul(height.saturating_add(2 * u64::from(reach)));
+    let planes = if strokes == 0 { 0 } else { strokes as u64 + 1 };
+    pixels
+        .saturating_mul(per_pixel)
+        .saturating_add(padded.saturating_mul(planes))
+}
+
+/// The tile box [`draw_cluster`] draws `glyphs` into through `affine`, and the most bytes per
+/// pixel a color glyph of them holds while drawn.
 fn cluster_box(
     drawings: &HashMap<DrawingKey, Drawing>,
     glyphs: &[Placed],
     affine: Affine,
-) -> (Option<PixelBox>, bool) {
+) -> (Option<PixelBox>, u64) {
     let mut union: Option<PixelBox> = None;
-    let mut color = false;
+    let mut color = 0;
     for glyph in glyphs {
         let drawing = &drawings[&glyph.key];
         let Some(bounds) = drawing.bounds() else {
@@ -1916,7 +1950,7 @@ fn cluster_box(
         if target.right <= target.left || target.bottom <= target.top {
             continue;
         }
-        color |= !matches!(drawing, Drawing::Outline(_));
+        color = color.max(drawing.color_bytes_per_pixel());
         union = Some(union.map_or(target, |held| PixelBox {
             left: held.left.min(target.left),
             top: held.top.min(target.top),
@@ -2257,11 +2291,9 @@ fn with_bands(tile: Tile, strokes: &[TextStroke]) -> DrawnCluster {
 
 #[expect(
     clippy::cast_possible_truncation,
-    clippy::cast_precision_loss,
-    clippy::cast_sign_loss,
     reason = "pixel boxes of layout positions"
 )]
-fn draw_box(rect: [f32; 4], affine: Affine, strokes: &[TextStroke]) -> DrawnCluster {
+fn box_corners(rect: [f32; 4], affine: Affine) -> ([[f32; 2]; 4], Option<PixelBox>) {
     let [left, top, right, bottom] = rect;
     let corners = [[left, top], [right, top], [right, bottom], [left, bottom]]
         .map(|corner| apply(affine, corner));
@@ -2275,10 +2307,26 @@ fn draw_box(rect: [f32; 4], affine: Affine, strokes: &[TextStroke]) -> DrawnClus
         right: x_max.ceil() as i64,
         bottom: y_max.ceil() as i64,
     };
+    (
+        corners,
+        (bounds.right > bounds.left && bounds.bottom > bounds.top).then_some(bounds),
+    )
+}
+
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_precision_loss,
+    clippy::cast_sign_loss,
+    reason = "pixel boxes of layout positions"
+)]
+fn draw_box(rect: [f32; 4], affine: Affine, strokes: &[TextStroke]) -> DrawnCluster {
+    let (corners, bounds) = box_corners(rect, affine);
     let mut tile = Tile::empty();
-    if bounds.right > bounds.left && bounds.bottom > bounds.top {
+    if let Some(bounds) = bounds {
         tile.grow(bounds);
-        let (origin_x, origin_y) = (bounds.left as f32, bounds.top as f32);
+    }
+    if tile.width > 0 && tile.height > 0 {
+        let (origin_x, origin_y) = (tile.left as f32, tile.top as f32);
         let mut raster = ab_glyph_rasterizer::Rasterizer::new(tile.width, tile.height);
         for (at, corner) in corners.iter().enumerate() {
             let next = corners[(at + 1) % corners.len()];

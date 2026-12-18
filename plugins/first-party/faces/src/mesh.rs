@@ -49,7 +49,7 @@ impl Mesh {
         width: usize,
         height: usize,
         face: &Detection,
-    ) -> TractResult<Outline> {
+    ) -> TractResult<Option<Outline>> {
         if width == 0 || height == 0 || rgba.len() != width * height * 4 {
             return Err(TractError::msg("the frame is not width x height RGBA"));
         }
@@ -61,13 +61,21 @@ impl Mesh {
             .filter_map(|output| output.try_as_plain_ram().ok()?.as_slice::<f32>().ok())
             .find(|values| values.len() == 3 * MESH_POINTS)
             .ok_or_else(|| TractError::msg("the model has no output of 468 points"))?;
-        let mut outline = [[0.0; 2]; OUTLINE_POINTS];
-        for (point, &index) in outline.iter_mut().zip(&FACE_OVAL) {
-            let [x, y] = crop.to_frame([mesh[3 * index], mesh[3 * index + 1]]);
-            *point = [x / width as f32, y / height as f32];
-        }
-        Ok(outline)
+        Ok(project_outline(mesh, crop, [width as f32, height as f32]))
     }
+}
+
+fn project_outline(mesh: &[f32], crop: Crop, frame: [f32; 2]) -> Option<Outline> {
+    let mut outline = [[0.0; 2]; OUTLINE_POINTS];
+    for (point, &index) in outline.iter_mut().zip(&FACE_OVAL) {
+        let [x, y] = crop.to_frame([mesh[3 * index], mesh[3 * index + 1]]);
+        *point = [x / frame[0], y / frame[1]];
+    }
+    outline
+        .iter()
+        .flatten()
+        .all(|value| value.is_finite())
+        .then_some(outline)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -188,6 +196,26 @@ mod tests {
         );
         let right = crop.to_frame([192.0, 96.0]);
         assert!((right[0] - 50.0).abs() < 1e-4 && (right[1] - 65.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn an_outline_with_a_non_finite_point_is_dropped() {
+        let crop = Crop::around(
+            &face([0.5, 0.5], 0.2, [[0.45, 0.45], [0.55, 0.45]]),
+            100.0,
+            100.0,
+        );
+        let mut mesh = vec![96.0_f32; 3 * MESH_POINTS];
+        let outline = project_outline(&mesh, crop, [100.0, 100.0]).expect("a finite outline");
+        assert_eq!(outline, [[0.5, 0.5]; OUTLINE_POINTS]);
+        for value in [f32::NAN, f32::INFINITY] {
+            mesh[3 * FACE_OVAL[7] + 1] = value;
+            assert_eq!(
+                project_outline(&mesh, crop, [100.0, 100.0]),
+                None,
+                "{value}"
+            );
+        }
     }
 
     #[test]

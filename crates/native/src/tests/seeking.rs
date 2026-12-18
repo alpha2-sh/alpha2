@@ -280,6 +280,11 @@ fn stream_selection_names_streams_by_index_and_skips_what_does_not_play() {
         Err(DecodeError::Unsupported(_))
     ));
     NativeAudioDecoder::open(corpus("cover-art.m4a"), 48_000).expect("its audio opens");
+
+    let policy = probe(corpus("audio-disallowed-first.mov")).expect("probe");
+    assert_eq!(policy.selected_audio, Some(1), "the allowed AAC track");
+    NativeAudioDecoder::open(corpus("audio-disallowed-first.mov"), 48_000)
+        .expect("the allowed track opens");
 }
 
 #[test]

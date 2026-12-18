@@ -983,3 +983,38 @@ fn cancel_during_an_audio_only_export_removes_the_partial() {
     assert_eq!(files_in(&directory), before);
     assert_eq!(serving.finish(), Some(0));
 }
+
+#[test]
+fn a_video_export_reports_progress_while_its_stems_are_written() {
+    let _gpu = gpu_test_lock();
+    let directory = scratch_directory("stems-progress");
+    let assets = stem_assets(&directory, 3);
+    let project = stem_project(3 * alpha2_time::TICKS_PER_SECOND);
+    let mut request = export_request(
+        &project,
+        &assets,
+        &directory.join("video.mp4"),
+        &json!({ "endTicks": 3 * alpha2_time::TICKS_PER_SECOND }),
+    );
+    request["includeVideo"] = json!(true);
+    request["videoCodec"] = json!("mpeg4-part2");
+    request["inputPolicy"] = json!("cpu-readback");
+    request["stems"] = json!([
+        { "node": { "track": "dialogue" }, "output": directory.join("dialogue.wav") }
+    ]);
+    let mut host = create_host(VideoDecodePolicy::Software).expect("host");
+    let mut phases = Vec::new();
+    host.handle(
+        Request::Export(Box::new(parsed(&request))),
+        &mut |progress| {
+            phases.push(progress.phase);
+            Ok(())
+        },
+    )
+    .expect("video export");
+    assert_eq!(
+        phases.first(),
+        Some(&crate::protocol::ProgressPhase::Samples),
+        "samples progress before the video frames: {phases:?}"
+    );
+}

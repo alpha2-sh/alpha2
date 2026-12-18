@@ -290,20 +290,46 @@ fn channels_without_a_speaker_are_mappable() {
     );
 }
 
-#[test]
-fn a_map_naming_a_channel_the_stream_lacks_leaves_the_source_missing() {
-    let provider = Streams::new(&[(None, quad(), &[0.1, 0.2, 0.3, 0.4])]);
-    for map in [
-        ChannelMap::mono(4),
-        rows(&[(0, 1.0)], &[(1, 1.0), (4, 0.0)]),
-        rows(&[(5, 1.0), (5, -1.0)], &[(1, 1.0)]),
-    ] {
-        assert_eq!(
-            mixed(lane(None, Some(map.clone())), &provider),
-            (false, [0.0, 0.0]),
-            "{map:?}"
-        );
+fn render_error(project: Project, provider: &Streams, hold: bool) -> Option<EngineError> {
+    let snapshot = EngineProject::new(project).expect("valid project");
+    let mut renderer = AudioRenderer::new(&snapshot, 2, 512).expect("renderer");
+    renderer.set_hold_incomplete_blocks(hold);
+    renderer
+        .render(&snapshot, 0, 512, provider, TransportState::Playing)
+        .err()
+}
+
+fn missing_channel(channel: u32, channels: usize) -> EngineError {
+    EngineError::AudioMisfit {
+        clip: "c1".to_owned(),
+        misfit: crate::AudioMisfit::MissingChannel { channel, channels },
     }
+}
+
+#[test]
+fn a_map_naming_a_channel_the_stream_lacks_fails_the_render() {
+    let provider = Streams::new(&[(None, quad(), &[0.1, 0.2, 0.3, 0.4])]);
+    for (map, channel) in [
+        (ChannelMap::mono(4), 4),
+        (rows(&[(0, 1.0)], &[(1, 1.0), (4, 0.0)]), 4),
+        (rows(&[(5, 1.0), (5, -1.0)], &[(1, 1.0)]), 5),
+    ] {
+        for hold in [false, true] {
+            assert_eq!(
+                render_error(lane(None, Some(map.clone())), &provider, hold),
+                Some(missing_channel(channel, 4)),
+                "{map:?}"
+            );
+        }
+    }
+    let error = missing_channel(4, 4);
+    assert_eq!(
+        (error.code(), error.to_string()),
+        (
+            crate::ErrorCode::InvalidInput,
+            "clip c1: channel 4 does not exist; the audio stream has 4 channels".to_owned()
+        )
+    );
 }
 
 #[test]
@@ -358,4 +384,40 @@ fn a_channel_map_has_a_term_and_stays_within_its_bounds() {
             "{taken:?}"
         );
     }
+}
+
+#[test]
+fn a_channel_map_beyond_the_media_is_not_reported_as_a_missing_source() {
+    let provider = Streams::new(&[(None, SpeakerLayout::STEREO, &[0.25, 0.5])]);
+    assert_eq!(
+        render_error(
+            lane(None, Some(rows(&[(0, 1.0)], &[(2, 1.0)]))),
+            &provider,
+            true
+        ),
+        Some(missing_channel(2, 2))
+    );
+    assert_eq!(
+        mixed(lane(None, Some(rows(&[(0, 1.0)], &[(1, 1.0)]))), &provider),
+        (true, [0.25, 0.5])
+    );
+}
+
+#[test]
+fn a_block_whose_speakers_do_not_match_its_planes_fails_the_render() {
+    let block = AudioBlock {
+        start_sample: 0,
+        sample_rate: RATE,
+        speakers: SpeakerLayout::STEREO,
+        channels: vec![vec![0.5; RATE as usize]],
+    };
+    let provider = Streams(vec![(
+        (SourceId::new("mics".to_owned()).expect("id"), None),
+        block,
+    )]);
+    let error = render_error(lane(None, None), &provider, false).expect("error");
+    assert_eq!(
+        error.to_string(),
+        "clip c1: the audio block names 2 speakers for 1 channels"
+    );
 }

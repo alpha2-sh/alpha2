@@ -634,7 +634,7 @@ fn declared_color(project: Option<&EngineProject>, source_id: &str) -> Option<Co
             .sources
             .iter()
             .find(|source| source.id.as_str() == source_id)
-            .and_then(|source| source.color_metadata)
+            .and_then(alpha2_model::MediaSource::declared_video_color)
     })
 }
 
@@ -1605,12 +1605,8 @@ impl WebEffectRegistry {
     #[wasm_bindgen(js_name = hdrSource)]
     #[must_use]
     pub fn hdr_source(&self, source_id: &str) -> bool {
-        self.project.as_ref().is_some_and(|project| {
-            project.project().sources.iter().any(|source| {
-                source.id.as_str() == source_id
-                    && alpha2_render::is_hdr(source.effective_color_metadata())
-            })
-        })
+        self.declared_color(source_id)
+            .is_some_and(alpha2_render::is_hdr)
     }
 
     /// The color metadata the loaded project declares for `source_id`, as JSON, or `undefined`.

@@ -141,7 +141,7 @@ fn export_case(path: &Path, case: &Case) -> (u64, u64) {
                 pixels: alpha2_media::PixelLayout::YUV420P,
             },
             audio_sample_rate: case.audio_rate,
-            audio_channels: 2,
+            audio_speakers: alpha2_media::SpeakerLayout::STEREO,
             audio_codec: case.audio,
             audio_bit_rate: 128_000,
         },

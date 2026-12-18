@@ -20,7 +20,7 @@ fuzz_target!(|text: &str| {
             .iter()
             .any(|fix| fix.applicability == Applicability::Certain)
     });
-    if fixable && read.recovered() {
+    if fixable && read.dropped == 0 && read.recovered() {
         let edits = fix::certain(&read.diagnostics).flat_map(|fix| &fix.edits);
         if let Ok(fixed) = fix::apply_text(text, edits) {
             let again = read::json(&fixed, &root);

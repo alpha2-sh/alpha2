@@ -36,7 +36,7 @@ use alpha2_engine::{
     AudioRenderer, EngineProject, ExportStep, ExportStepTimings, Exporter, FrameProvider,
     FramesWithText, QualityProfile,
 };
-use alpha2_media::{CancelToken, EncodeEvent};
+use alpha2_media::{CancelToken, EncodeEvent, SpeakerLayout};
 use alpha2_model::{MediaKind, Project};
 use alpha2_native::{
     AvEncodeConfig, ExistingOutput, NativeAvEncodeSink, NativeVideoEncodeSink, OutputTarget,
@@ -148,6 +148,7 @@ impl Host {
         audio_quality: AudioQualityRequest,
         existing: ExistingOutput,
         cancel: &CancelToken,
+        progress: &mut dyn FnMut(crate::protocol::Progress) -> Result<(), HostError>,
     ) -> Result<crate::audio_export::Stems, HostPipelineError> {
         if stems.is_empty() {
             return Ok(crate::audio_export::Stems::none());
@@ -182,6 +183,7 @@ impl Host {
             audio_quality,
             existing,
             &self.failure,
+            progress,
         )
     }
 
@@ -801,7 +803,7 @@ impl Host {
                     AvEncodeConfig {
                         video: video_config,
                         audio_sample_rate: project.settings.sample_rate,
-                        audio_channels: 2,
+                        audio_speakers: SpeakerLayout::STEREO,
                         audio_codec,
                         audio_bit_rate: audio_rate.bitrate,
                     },
