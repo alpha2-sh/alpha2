@@ -204,6 +204,12 @@ pub fn to_path(geometry_json: &str, ticks: f64, width: u32, height: u32) -> Resu
 pub fn motion_path(point_json: &str, width: u32, height: u32) -> Result<String, String> {
     let point: AnimatedPoint =
         serde_json::from_str(point_json).map_err(|error| format!("invalid position: {error}"))?;
+    if !point.is_valid() {
+        return Err(
+            "invalid position: a value or tangent is not finite, or the keyframes are invalid"
+                .into(),
+        );
+    }
     let size = canvas(width, height)?;
     let scale = size.scale();
     let pixel = |value: Vec2| {

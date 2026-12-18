@@ -150,3 +150,34 @@ fn geometry_queries_match_the_pinned_answers() {
         serde_json::from_str(&std::fs::read_to_string(path).expect("golden")).expect("JSON");
     assert_eq!(actual, pinned);
 }
+
+#[test]
+fn a_motion_path_refuses_a_position_past_f32_range() {
+    let answers: Vec<_> = [
+        r#"{"mode":"constant","value":{"x":1e39,"y":0}}"#,
+        r#"{"mode":"keyframes","keyframes":[
+            {"time":0,"value":{"x":0,"y":0},"interpolation":{"type":"linear"}},
+            {"time":1000,"value":{"x":1e39,"y":0},"interpolation":{"type":"linear"}}]}"#,
+    ]
+    .into_iter()
+    .map(|point| {
+        motion_path(point, 320, 180).map(|answer| answer.chars().take(80).collect::<String>())
+    })
+    .collect();
+    assert!(answers.iter().all(Result::is_err), "{answers:?}");
+}
+
+#[test]
+fn a_motion_path_answers_finite_coordinates_for_a_large_finite_position() {
+    let answer = motion_path(
+        r#"{"mode":"constant","value":{"x":3.0e38,"y":0}}"#,
+        320,
+        180,
+    )
+    .expect("a finite position");
+    let points: Vec<Value> = serde_json::from_str(&answer).expect("JSON");
+    let [point] = points.as_slice() else {
+        panic!("one point, not {answer}");
+    };
+    assert!(point["x"].is_f64() && point["y"].is_f64(), "{answer}");
+}
