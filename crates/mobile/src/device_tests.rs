@@ -627,6 +627,48 @@ fn a_source_with_alpha_is_reported_as_drawn_opaque() {
     let _ = std::fs::remove_file(path);
 }
 
+#[test]
+fn cuts_of_one_source_hand_its_decoder_to_the_next_clip() {
+    let clip = |id: &str, start: i64, offset: i64| {
+        serde_json::json!({"id": id, "source_id": "video-source",
+            "timeline_range": {"start": start, "end": start + 36_000},
+            "source_range": {"start": offset, "end": offset + 36_000}})
+    };
+    let project = serde_json::json!({
+        "schema_version": 1, "id": "cuts", "name": "cuts",
+        "settings": {"width": 128, "height": 96, "frame_rate": {"num": 30, "den": 1},
+            "sample_rate": 48000},
+        "sources": [{"id": "video-source", "locator": "fixture://cuts", "kind": "video"}],
+        "timeline": {"tracks": [{"id": "video", "name": "Video", "kind": "video", "clips": [
+            clip("first", 0, 0), clip("forward", 36_000, 48_000), clip("backward", 72_000, 0)
+        ]}]}
+    });
+    let output = std::env::temp_dir().join("cuts-of-one-source.mp4");
+    let request = ExportRequest {
+        project_json: project.to_string(),
+        assets: HashMap::from([(
+            "video-source".to_owned(),
+            tests_dir()
+                .join("corpus/h264-long-gop.mp4")
+                .to_string_lossy()
+                .into_owned(),
+        )]),
+        output_path: output.to_string_lossy().into_owned(),
+        overwrite: true,
+        ..ExportRequest::default()
+    };
+    let handle = Alpha2::new(EngineConfig::default())
+        .export(request, Arc::new(Quiet))
+        .expect("export starts");
+    let outcome = pollster::block_on(handle.outcome()).expect("export");
+    let report: Value = serde_json::from_str(&outcome.report_json).expect("report");
+    eprintln!("cuts of one source: {report}");
+    check(&output, &report, false);
+    assert_eq!(report["frames"], 27, "{report}");
+    assert_eq!(report["decoderHandovers"], 2, "{report}");
+    let _ = std::fs::remove_file(output);
+}
+
 /// A session drawing on the CPU renderer, whose extraction bytes every device pins alike.
 fn cpu_engine() -> Arc<Alpha2> {
     Alpha2::new(EngineConfig {

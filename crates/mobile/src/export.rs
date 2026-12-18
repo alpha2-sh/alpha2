@@ -572,6 +572,7 @@ fn attempt(
         error => Failure::Other(export_error_to_alpha2(error)),
     })?;
     let decode_diagnostics = layer_diagnostics(sources.dropped_layers());
+    let decoder_handovers = sources.handovers();
     drop(sources);
     let surface_frames = drawing.gpu_frames().map_or(0, GpuFrames::imported);
     let surface_fallbacks = drawing.gpu_frames().map_or(0, GpuFrames::fallbacks);
@@ -601,6 +602,7 @@ fn attempt(
         "surfaceFallbacks": surface_fallbacks,
         "framesRenderedInPlace": in_place,
         "decodeDiagnostics": decode_diagnostics,
+        "decoderHandovers": decoder_handovers,
         "frames": frames,
         "width": size.width,
         "height": size.height,
