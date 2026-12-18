@@ -123,15 +123,16 @@ export async function displaySize(track) {
     : { width: height, height: width };
 }
 
-/** Minimum frames the rate is measured over, about four seconds at 30 fps. */
 const RATE_FRAMES = 120;
+const RATE_SPAN_SECONDS = 4;
+const RATE_MATCH_TOLERANCE = 2.6e-4;
 
 /**
  * The rate `track` presents its first frames at, from packet times only (durations differ between
- * demuxers). Past {@link RATE_FRAMES}, packets run up to the first presented after every one taken,
- * so reordered frames stay in the span. `null` with fewer than two frames or no span. Mirrors the
- * engine's `alpha2_assets::FrameRateEvidence` (checked by
- * `tests/cases/media-evidence-corpus.json`); declared rates are not consistent across hosts.
+ * demuxers). Past {@link RATE_FRAMES} packets spanning {@link RATE_SPAN_SECONDS}, packets run up to
+ * the first presented after every one taken, so reordered frames stay in the span. `null` with
+ * fewer than two frames or no span. Mirrors the engine's `alpha2_assets::FrameRateEvidence`
+ * (checked by `tests/cases/media-evidence-corpus.json`); declared rates differ between hosts.
  * @param {import("mediabunny").InputVideoTrack} track
  * @returns {Promise<number | null>}
  */
@@ -146,7 +147,12 @@ async function presentedRate(track) {
   )) {
     const time = packet.timestamp;
     if (!Number.isFinite(time)) continue;
-    if (count >= RATE_FRAMES && time > last) break;
+    if (
+      count >= RATE_FRAMES &&
+      last - first >= RATE_SPAN_SECONDS &&
+      time > last
+    )
+      break;
     first = Math.min(first, time);
     last = Math.max(last, time);
     count += 1;
@@ -155,20 +161,22 @@ async function presentedRate(track) {
 }
 
 /**
- * A measured frame rate as a declared rational: NTSC and whole rates exactly, others to a
- * thousandth (mirrors the engine's `alpha2_assets::rational_rate`). `null` when no project rate
- * fits (too slow to round to a frame, or a frame shorter than a tick from broken timestamps), so
- * the fingerprint records no rate rather than one the engine refuses.
+ * A measured frame rate as a declared rational: NTSC and whole rates within a relative 2.6e-4,
+ * others to a thousandth (mirrors the engine's `alpha2_assets::rational_rate`). `null` when no
+ * project rate fits (too slow to round to a frame, or a frame shorter than a tick from broken
+ * timestamps), so the fingerprint records no rate rather than one the engine refuses.
  */
 export function rationalRate(rate) {
   if (!Number.isFinite(rate) || rate <= 0) return null;
+  const matches = (candidate) =>
+    Math.abs(rate / candidate - 1) < RATE_MATCH_TOLERANCE;
   for (const base of [24, 30, 48, 60, 120]) {
-    if (Math.abs(rate - (base * 1000) / 1001) < 0.005)
-      return { num: base * 1000, den: 1001 };
+    if (matches((base * 1000) / 1001)) return { num: base * 1000, den: 1001 };
   }
+  const rounded = Math.round(rate);
   const rational =
-    Math.abs(rate - Math.round(rate)) < 0.005
-      ? { num: Math.round(rate), den: 1 }
+    rounded > 0 && matches(rounded)
+      ? { num: rounded, den: 1 }
       : { num: Math.round(rate * 1000), den: 1000 };
   return validFrameRate(rational) ? rational : null;
 }

@@ -799,11 +799,63 @@ fn a_frame_rate_is_measured_from_presentation_times() {
         .collect::<Vec<_>>();
     let (taken, measured) = measure(&reordered);
     assert_eq!(measured, Some(rate(30_000, 1_001)));
-    // After 120 frames, the 121st stored is presented after all of them, so the measure stops.
-    assert_eq!(taken, 120);
+    assert_eq!(taken, 121);
     assert_eq!(measure(&[0.0]).1, None);
     assert_eq!(measure(&[1.0, 1.0, 1.0]).1, None);
     assert_eq!(measure(&[f64::NAN, 0.0, 0.5]).1, Some(rate(2, 1)));
+}
+
+#[test]
+fn a_frame_rate_from_millisecond_timestamps_matches_ntsc_and_whole_rates() {
+    let measure = |num: u32, den: u32| {
+        let mut evidence = crate::FrameRateEvidence::new();
+        for frame in 0..200_u32 {
+            let millis = (f64::from(frame) * f64::from(den) * 1_000.0 / f64::from(num)).round();
+            if !evidence.push(millis / 1_000.0) {
+                break;
+            }
+        }
+        evidence.rate()
+    };
+    let measured = [
+        (24_000, 1_001),
+        (24, 1),
+        (30_000, 1_001),
+        (30, 1),
+        (48_000, 1_001),
+        (48, 1),
+        (60_000, 1_001),
+        (60, 1),
+        (120_000, 1_001),
+        (120, 1),
+    ]
+    .map(|(num, den)| (rate(num, den), measure(num, den)));
+    let missed: Vec<_> = measured
+        .iter()
+        .filter(|(declared, measured)| *measured != Some(*declared))
+        .collect();
+    assert!(missed.is_empty(), "declared and measured: {missed:?}");
+}
+
+#[test]
+fn a_frame_rate_from_millisecond_timestamps_past_a_start_offset_matches() {
+    let measure = |num: u32, den: u32| {
+        let mut evidence = crate::FrameRateEvidence::new();
+        for frame in 0..1_000_u32 {
+            let millis =
+                7.0 + (f64::from(frame) * f64::from(den) * 1_000.0 / f64::from(num)).round();
+            if !evidence.push(millis / 1_000.0) {
+                break;
+            }
+        }
+        evidence.rate()
+    };
+    assert_eq!(measure(60, 1), Some(rate(60, 1)));
+    assert_eq!(measure(60_000, 1_001), Some(rate(60_000, 1_001)));
+    assert_eq!(measure(120, 1), Some(rate(120, 1)));
+    assert_eq!(measure(120_000, 1_001), Some(rate(120_000, 1_001)));
+    assert_eq!(crate::rational_rate(29.985), Some(rate(29_985, 1_000)));
+    assert_eq!(crate::rational_rate(29.9786), Some(rate(29_979, 1_000)));
 }
 
 #[test]
