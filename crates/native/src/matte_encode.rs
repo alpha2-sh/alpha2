@@ -358,9 +358,6 @@ impl NativeMatteEncodeSink {
             });
             match received {
                 Ok(mut packet) => {
-                    if self.encoder_name == "h264_videotoolbox" {
-                        crate::vt_sei::strip_vt_user_data_sei(&mut packet)?;
-                    }
                     packet.set_stream_index(self.stream_index);
                     crate::mux::fill_frame_duration(&mut packet, self.frame_units);
                     packet.rescale_ts(self.encoder_time_base, self.stream_time_base);
