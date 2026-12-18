@@ -127,6 +127,14 @@ pub struct ExtractRequest {
     /// Effect resource files in the app's sandbox, by resource ID; timeline frames draw them.
     #[uniffi(default)]
     pub effect_assets: HashMap<String, String>,
+    /// Each image sequence's frame files, by source ID; an empty path where it has a gap.
+    /// Timeline frames draw them.
+    #[uniffi(default)]
+    pub frames: HashMap<String, Vec<String>>,
+    /// Files an SVG or Lottie source names outside itself, by source ID and locator. Timeline
+    /// frames draw them.
+    #[uniffi(default)]
+    pub resources: HashMap<String, HashMap<String, String>>,
 }
 
 /// Calls the app's extractor as the engine's.
@@ -226,8 +234,7 @@ impl TimelineFrames {
     fn start(
         session: &Alpha2,
         project: &Project,
-        (assets, effect_assets): (HashMap<String, String>, HashMap<String, String>),
-        effects_json: Option<String>,
+        inputs: &MediaInputs<'_>,
         (width, height): (u32, u32),
         cancel: CancelToken,
     ) -> Result<Self, Alpha2Error> {
@@ -235,15 +242,15 @@ impl TimelineFrames {
             project_json: project
                 .to_json()
                 .map_err(|error| Alpha2Error::invalid(error.to_string()))?,
-            assets,
-            frames: HashMap::new(),
-            resources: HashMap::new(),
+            assets: inputs.assets.clone(),
+            frames: inputs.frames.clone(),
+            resources: inputs.resources.clone(),
             stills: Vec::new(),
             alpha: false,
             overwrite: false,
-            effects_json,
+            effects_json: inputs.effects_json.map(str::to_owned),
             size: Some(crate::StillSize { width, height }),
-            effect_assets,
+            effect_assets: inputs.effect_assets.clone(),
         };
         let kept = session.kept();
         let config = session.engine_config().clone();
@@ -438,6 +445,8 @@ pub(crate) struct MediaInputs<'a> {
     pub input: &'a alpha2_engine::extract::RequestInput,
     pub descriptor_input: &'a InputSpec,
     pub assets: &'a HashMap<String, String>,
+    pub frames: &'a HashMap<String, Vec<String>>,
+    pub resources: &'a HashMap<String, HashMap<String, String>>,
     pub effect_assets: &'a HashMap<String, String>,
     pub effects_json: Option<&'a str>,
     pub pcm_audio_fallback: bool,
@@ -518,8 +527,7 @@ pub(crate) fn open_supplier<'a>(
             Some(TimelineFrames::start(
                 session,
                 inputs.project,
-                (inputs.assets.clone(), inputs.effect_assets.clone()),
-                inputs.effects_json.map(str::to_owned),
+                inputs,
                 delivered,
                 cancel.clone(),
             )?)
@@ -577,6 +585,8 @@ fn extract(
             input: &run_request.input,
             descriptor_input: &descriptor.input,
             assets: &request.assets,
+            frames: &request.frames,
+            resources: &request.resources,
             effect_assets: &request.effect_assets,
             effects_json: request.effects_json.as_deref(),
             pcm_audio_fallback: false,
@@ -954,6 +964,8 @@ mod tests {
             made_from_json: None,
             effects_json: None,
             effect_assets: HashMap::new(),
+            frames: HashMap::new(),
+            resources: HashMap::new(),
         }
     }
 
@@ -1008,6 +1020,47 @@ mod tests {
         let (found, pinned) =
             crate::extract_cases::client_case_hash(&engine(), "digest-timeline-cpu").expect("data");
         assert_eq!(found, pinned);
+    }
+
+    #[test]
+    fn a_timeline_extraction_draws_an_image_sequence_source() {
+        let table = crate::extract_cases::table();
+        let case = crate::extract_cases::case(&table, "digest-timeline-cpu");
+        let project = serde_json::json!({
+            "schema_version": 1, "id": "sequence", "name": "Sequence",
+            "settings": {"width": 96, "height": 64, "frame_rate": {"num": 10, "den": 1}, "sample_rate": 48_000},
+            "sources": [{"id": "seq", "locator": "sequence://frames", "kind": "video", "provider": {
+                "format": "image_sequence", "frames": ["f1", "f2"], "frame_rate": {"num": 10, "den": 1}
+            }}],
+            "timeline": {"tracks": [{"id": "v1", "name": "V1", "kind": "video", "clips": [
+                {"id": "a", "source_id": "seq",
+                 "timeline_range": {"start": 0, "end": 24_000},
+                 "source_range": {"start": 0, "end": 24_000}}
+            ]}]}
+        });
+        let frame = |name: &str| {
+            crate::extract_cases::tests_dir()
+                .join("corpus/extensions")
+                .join(name)
+                .to_string_lossy()
+                .into_owned()
+        };
+        let request = ExtractRequest {
+            project_json: project.to_string(),
+            request_json: case["request"].to_string(),
+            frames: HashMap::from([(
+                "seq".to_owned(),
+                vec![frame("sequence_0007.png"), frame("sequence_0008.png")],
+            )]),
+            ..ExtractRequest::default()
+        };
+        let extractor = Arc::new(crate::extract_cases::Digest::new(&case));
+        let handle = engine()
+            .extract(request, Arc::clone(&extractor) as Arc<dyn Extractor>)
+            .expect("started");
+        let outcome = crate::extract_cases::settled(handle, 120);
+        assert!(outcome.is_ok(), "{outcome:?}");
+        assert!(extractor.frames.load(std::sync::atomic::Ordering::SeqCst) > 0);
     }
 
     #[test]

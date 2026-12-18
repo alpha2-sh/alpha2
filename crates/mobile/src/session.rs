@@ -474,9 +474,15 @@ impl Alpha2 {
         if !problems.is_empty() {
             return Err(Alpha2Error::InvalidInput { problems });
         }
-        if request.stills.is_empty() {
-            return Err(Alpha2Error::invalid("stills names no frame"));
-        }
+        alpha2_host_protocol::still_entries::check_still_entries(request.stills.iter().map(
+            |still| {
+                (
+                    still.time_ticks,
+                    Some(std::path::Path::new(&still.output_path)),
+                )
+            },
+        ))
+        .map_err(Alpha2Error::invalid)?;
         check_still_size(request.size)?;
         crate::stills::render(
             &request,

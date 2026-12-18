@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use serde::Deserialize;
 
 use super::RequestError;
-use super::media::{ExportMedia, ProjectJson, ProxyRequest, output_key};
+use super::media::{ExportMedia, ProjectJson, ProxyRequest};
 use crate::effect_request::EffectRequest;
 
 /// A `still` request.
@@ -63,8 +63,7 @@ pub struct StillRequest {
     pub overwrite: bool,
 }
 
-/// The most stills one request draws.
-pub const MAX_STILLS: usize = 256;
+pub use crate::still_entries::MAX_STILLS;
 
 /// The widest and tallest still.
 pub const MAX_STILL_DIMENSION: u32 = alpha2_model::MAX_CANVAS_DIMENSION;
@@ -109,37 +108,12 @@ impl StillRequest {
         for output in self.stills.iter().filter_map(|still| still.output.as_ref()) {
             super::refuse_url("a still's output", output)?;
         }
-        if self.stills.is_empty() || self.stills.len() > MAX_STILLS {
-            return Err(RequestError::invalid_input(format!(
-                "stills has {} entries; a still request renders 1 to {MAX_STILLS}",
-                self.stills.len()
-            )));
-        }
-        // Keyed as a case- and normalization-insensitive file system sees the name.
-        let mut outputs = std::collections::HashMap::new();
-        for still in &self.stills {
-            if still.time < 0 {
-                return Err(RequestError::invalid_input(format!(
-                    "a still's time is a timeline time from 0, not {}",
-                    still.time
-                )));
-            }
-            let Some(output) = &still.output else {
-                continue;
-            };
-            if output.as_os_str().is_empty() {
-                return Err(RequestError::invalid_input(
-                    "a still's output must not be empty",
-                ));
-            }
-            if let Some(earlier) = outputs.insert(output_key(output), output) {
-                return Err(RequestError::invalid_input(format!(
-                    "two stills write one file: {} and {}",
-                    earlier.display(),
-                    output.display()
-                )));
-            }
-        }
+        crate::still_entries::check_still_entries(
+            self.stills
+                .iter()
+                .map(|still| (still.time, still.output.as_deref())),
+        )
+        .map_err(RequestError::invalid_input)?;
         let fits = |pixels: u32| (1..=MAX_STILL_DIMENSION).contains(&pixels);
         if self
             .size
