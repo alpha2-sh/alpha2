@@ -643,10 +643,12 @@ pub fn host_cache_directory_from(
 ///
 /// On Unix new directories get mode 0700, symlinks and non-directories are refused, a directory is
 /// refused when another user owns it or group or others have any permission, and ancestor
-/// directories must not be world-writable unless the sticky bit is set. On Windows new directories
-/// receive a protected DACL granting access only to the current user, `SYSTEM` and
-/// `Administrators`, and existing directories must not be reparse points, must be owned by the
-/// current user or `Administrators`, and must not grant write access to `Everyone` or `Users`.
+/// directories must not be world-writable unless the sticky bit is set. On Windows new directories,
+/// missing parents included, receive a protected DACL granting access only to the current user,
+/// `SYSTEM` and `Administrators`; the directory must not be a reparse point, must be owned by the
+/// current user (or by `Administrators` when this process runs with that group enabled), and every
+/// allow entry that grants a write right must name the current user, `SYSTEM` or `Administrators`.
+/// Deny entries are ignored and any other entry type is refused.
 ///
 /// # Errors
 /// When a directory cannot be created, or the existing one is refused (`PermissionDenied`).
@@ -1447,5 +1449,91 @@ mod tests {
 
         let _ = fs::remove_dir(&junction);
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn private_directory_refuses_write_access_for_any_other_group() {
+        let base = scratch("private-dir-groups");
+        let _ = fs::remove_dir_all(&base);
+        let mut accepted = Vec::new();
+        for (name, sid) in [
+            ("authenticated-users", "*S-1-5-11"),
+            ("interactive", "*S-1-5-4"),
+            ("guests", "*S-1-5-32-546"),
+        ] {
+            let shared = base.join(name);
+            create_private_directory(&shared).expect("private");
+            let status = std::process::Command::new("icacls")
+                .arg(&shared)
+                .args(["/grant", &format!("{sid}:(OI)(CI)M")])
+                .status()
+                .expect("icacls");
+            assert!(status.success(), "icacls failed: {status}");
+            if create_private_directory(&shared).is_ok() {
+                accepted.push(name);
+            }
+        }
+        let _ = fs::remove_dir_all(&base);
+        assert_eq!(accepted, Vec::<&str>::new(), "accepted with a write grant");
+    }
+
+    #[cfg(windows)]
+    fn icacls(path: &Path, args: &[&str]) {
+        let status = std::process::Command::new("icacls")
+            .arg(path)
+            .args(args)
+            .status()
+            .expect("icacls");
+        assert!(status.success(), "icacls {args:?} failed: {status}");
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn private_directory_accepts_read_grants_and_the_users_own_write_grant() {
+        let base = scratch("private-dir-accepted");
+        let _ = fs::remove_dir_all(&base);
+        let read_only = base.join("read-only");
+        create_private_directory(&read_only).expect("private");
+        icacls(&read_only, &["/grant", "*S-1-5-11:(OI)(CI)RX"]);
+        create_private_directory(&read_only).expect("a read grant to other users is accepted");
+
+        let own = base.join("own");
+        create_private_directory(&own).expect("private");
+        let user = std::env::var("USERNAME").expect("USERNAME");
+        icacls(&own, &["/grant", &format!("{user}:(OI)(CI)M")]);
+        create_private_directory(&own).expect("a write grant to this user is accepted");
+
+        let denied = base.join("denied");
+        create_private_directory(&denied).expect("private");
+        icacls(&denied, &["/deny", "*S-1-5-11:(OI)(CI)W"]);
+        create_private_directory(&denied).expect("a deny entry is accepted");
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn private_directory_creates_missing_parents_private() {
+        let base = scratch("private-dir-parents");
+        let _ = fs::remove_dir_all(&base);
+        let leaf = base.join("a").join("b").join("c");
+        create_private_directory(&leaf).expect("leaf and parents");
+        for directory in [base.clone(), base.join("a"), base.join("a").join("b"), leaf] {
+            create_private_directory(&directory)
+                .unwrap_or_else(|error| panic!("{}: {error}", directory.display()));
+        }
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn private_directory_under_the_default_host_cache_verifies_again() {
+        let root = host_cache_directory().expect("a host cache directory");
+        let scratch = root.join(format!("private-dir-check-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&scratch);
+        create_private_directory(&scratch).expect("created under the host cache");
+        create_private_directory(&scratch).expect("verified again");
+        let _ = fs::remove_dir_all(&scratch);
     }
 }
