@@ -76,6 +76,41 @@ impl Scan {
             .or_insert_with(|| (path.to_owned(), 1));
     }
 
+    fn masks(&mut self, masks: &[Value], path: &str) {
+        // velato clips by each mask in turn, drawing their intersection.
+        if masks.len() > 1 {
+            self.found(
+                "several masks on one layer",
+                &format!("{path}/masksProperties"),
+            );
+        }
+        for (index, mask) in masks.iter().enumerate() {
+            let path = format!("{path}/masksProperties/{index}");
+            // velato draws a mask at full opacity and unexpanded.
+            let differs = |key: &str, value: f64| {
+                mask.get(key)
+                    .and_then(|property| span(property, 0))
+                    .is_some_and(|(low, high)| low < value || high > value)
+            };
+            if differs("o", 100.0) {
+                self.found("mask opacity", &path);
+            }
+            if differs("x", 0.0) {
+                self.found("mask expansion", &path);
+            }
+            if mask
+                .get("mode")
+                .and_then(Value::as_str)
+                .is_some_and(|mode| mode != "a")
+            {
+                self.found("mask modes other than add", &path);
+            }
+            if mask.get("inv").and_then(Value::as_bool) == Some(true) {
+                self.found("inverted masks", &path);
+            }
+        }
+    }
+
     fn refuse(&mut self, feature: &str, path: &str) {
         self.fail(ExtensionError::Unsupported(format!(
             "the Lottie backend cannot read {feature} (at {path})"
@@ -149,21 +184,7 @@ impl Scan {
                 self.found("luma mattes", path);
             }
             if let Some(masks) = object.get("masksProperties").and_then(Value::as_array) {
-                for (index, mask) in masks.iter().enumerate() {
-                    if mask
-                        .get("mode")
-                        .and_then(Value::as_str)
-                        .is_some_and(|mode| mode != "a")
-                    {
-                        self.found(
-                            "mask modes other than add",
-                            &format!("{path}/masksProperties/{index}"),
-                        );
-                    }
-                    if mask.get("inv").and_then(Value::as_bool) == Some(true) {
-                        self.found("inverted masks", &format!("{path}/masksProperties/{index}"));
-                    }
-                }
+                self.masks(masks, path);
             }
         }
         match kind.as_deref() {
