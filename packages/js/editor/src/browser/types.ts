@@ -11,6 +11,7 @@ import type {
   ConformReport,
   MediaPurpose,
 } from "alpha2/assets";
+import type { TextBreaksBinding } from "alpha2/text";
 import type { BuiltinEffectCatalog, EffectDefinition } from "alpha2/effects";
 import type { TrackDecodeFacts } from "alpha2/hdr-frames";
 import type { EditorSession } from "../core/session.js";
@@ -237,10 +238,10 @@ export interface BrowserBridgeOptions {
    */
   readonly onError?: (error: unknown) => void;
   /**
-   * The engine's asset decisions (fingerprint comparison, conform). Defaults to the packaged wasm
-   * module, loaded on first use.
+   * The engine's asset decisions (fingerprint comparison, conform) and the line breaks text is
+   * drawn with. Defaults to the packaged wasm module, loaded on first use.
    */
-  readonly assetDecisions?: AssetBinding;
+  readonly assetDecisions?: AssetBinding & TextBreaksBinding;
   /**
    * Preview resolution scale relative to the document's size, above 0 and at most 8, default 0.5.
    * At 1, text and effects match export pixel for pixel. See `BrowserBridge.setPreviewScale`.

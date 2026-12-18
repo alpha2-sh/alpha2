@@ -20,7 +20,7 @@ import {
 } from "alpha2/mediabunny";
 import { TICKS_PER_SECOND } from "alpha2/project";
 import type { ColorMetadata } from "alpha2/project";
-import { OffscreenTextRasterizer } from "alpha2/text";
+import { OffscreenTextRasterizer, type TextBreaksBinding } from "alpha2/text";
 import type { BrowserTextTexture } from "alpha2/text";
 import { ALL_FORMATS, AudioSampleSink, Input } from "mediabunny";
 import { isRangeFile, mediaSource } from "./range-file.js";
@@ -247,6 +247,8 @@ export type LibraryAsset =
 export interface AssetLibraryOptions {
   hdrWithoutPlanes?: HdrWithoutPlanesPolicy;
   wasmUrl?: string | URL;
+  /** The engine's line breaks (`alpha2/wasm`), which text needs; other assets do not. */
+  textBreaks?: TextBreaksBinding;
 }
 
 export interface ImportFilesResult {
@@ -271,7 +273,8 @@ export class AssetLibrary {
   #hdrWithoutPlanes: HdrWithoutPlanesPolicy;
   #wasmUrl?: string | URL;
   #urls: string[] = [];
-  #rasterizer = new OffscreenTextRasterizer();
+  #textBreaks?: TextBreaksBinding;
+  #rasterizer: OffscreenTextRasterizer | null = null;
   #textVersion = 1n;
 
   /**
@@ -283,6 +286,7 @@ export class AssetLibrary {
   constructor({
     hdrWithoutPlanes = "refuse",
     wasmUrl,
+    textBreaks,
   }: AssetLibraryOptions = {}) {
     if (
       hdrWithoutPlanes !== "refuse" &&
@@ -293,6 +297,7 @@ export class AssetLibrary {
       );
     this.#hdrWithoutPlanes = hdrWithoutPlanes;
     this.#wasmUrl = wasmUrl;
+    this.#textBreaks = textBreaks;
   }
 
   get map(): Map<string, LibraryAsset> {
@@ -795,6 +800,11 @@ export class AssetLibrary {
     asset.text = { ...asset.text, ...text };
     asset.name = asset.text.content.split("\n")[0].slice(0, 28) || "Text";
     this.#textVersion += 1n;
+    if (this.#rasterizer === null) {
+      if (this.#textBreaks === undefined)
+        throw new Error("Rasterizing text needs the textBreaks option");
+      this.#rasterizer = new OffscreenTextRasterizer(this.#textBreaks);
+    }
     const raster = this.#rasterizer.rasterize({
       text: asset.text.content || " ",
       contentVersion: this.#textVersion,
@@ -816,7 +826,7 @@ export class AssetLibrary {
 
   dispose(): void {
     this.clear();
-    this.#rasterizer.close();
+    this.#rasterizer?.close();
   }
 
   clear(): void {

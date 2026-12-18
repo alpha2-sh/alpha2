@@ -727,6 +727,25 @@ pub(crate) fn file_faces(
         .collect()
 }
 
+pub(crate) fn text_breaks_json(text: &str) -> String {
+    let paragraphs = alpha2_text::paragraphs(text)
+        .into_iter()
+        .map(|paragraph| {
+            let mut units = 0;
+            let mut bytes = 0;
+            let breaks = alpha2_text::break_opportunities(&paragraph)
+                .map(|at| {
+                    units += paragraph[bytes..at].encode_utf16().count();
+                    bytes = at;
+                    units
+                })
+                .collect::<Vec<_>>();
+            serde_json::json!({ "text": paragraph, "breaks": breaks })
+        })
+        .collect();
+    serde_json::Value::Array(paragraphs).to_string()
+}
+
 #[cfg(target_arch = "wasm32")]
 mod web {
     use std::sync::Arc;
@@ -738,6 +757,14 @@ mod web {
     use web_sys::js_sys::{Float32Array, Uint8Array};
 
     use crate::web::{invalid_input, typed_error};
+
+    /// The paragraphs of `text` and where each may break, as the portable host breaks lines:
+    /// JSON `[{ text, breaks }]`, `breaks` holding UTF-16 offsets into the paragraph's `text`.
+    #[wasm_bindgen(js_name = textBreaks)]
+    #[must_use]
+    pub fn text_breaks(text: &str) -> String {
+        super::text_breaks_json(text)
+    }
 
     /// How many faces the font file `bytes` holds: a collection's count, else 1.
     #[wasm_bindgen(js_name = fontFaceCount)]

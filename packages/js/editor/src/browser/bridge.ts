@@ -34,6 +34,7 @@ import { engineTimelineAudio, runExtractor } from "alpha2/extract";
 import type { TimelineAudio } from "alpha2/extract";
 import { loadPlugin } from "alpha2/plugins";
 import type { LoadedPlugin, PluginCapabilities } from "alpha2/plugins";
+import type { TextBreaksBinding } from "alpha2/text";
 import type {
   BuiltinEffectCatalog,
   EffectDefinition,
@@ -668,15 +669,17 @@ export function createBrowserBridge(
   const proxyStore =
     (options as BrowserBridgeOptions & { proxyStore?: ProxyStore })
       .proxyStore ?? new ProxyStore();
-  let decisionBinding: AssetBinding | null = assetDecisions ?? null;
+  let decisionBinding: (AssetBinding & TextBreaksBinding) | null =
+    assetDecisions ?? null;
   /** The wasm module's authoring functions, loaded on first use; the preview engine's instance. */
   const loadWasm = async () => {
     const { loadEngineWasm } = await import("./runtime/wasm.js");
     return loadEngineWasm(runtimeAssets.wasmUrl);
   };
   /** The engine's asset decisions, from the wasm module, loaded on first use. */
-  const decisions = async (): Promise<AssetBinding> =>
-    (decisionBinding ??= (await loadWasm()) as unknown as AssetBinding);
+  const decisions = async (): Promise<AssetBinding & TextBreaksBinding> =>
+    (decisionBinding ??= (await loadWasm()) as unknown as AssetBinding &
+      TextBreaksBinding);
   /** Text measurer for `measureText` and `measureLayout`, made on first use, and its font stack. */
   let measurer: TextMeasurerHandle | null = null,
     measuredFonts: readonly CaptionFontLike[] | null = null;
@@ -950,7 +953,7 @@ export function createBrowserBridge(
       purpose === "preview_proxy" || purpose === "export_proxy",
     );
     const binding = await decisions();
-    materializeText(document);
+    materializeText(document, binding);
     const compiled = compileEditorDocument(document);
     if (compiled.diagnostics.length) throw compiled.diagnostics[0];
     requireShownText(document, compiled.project);
@@ -1338,13 +1341,27 @@ export function createBrowserBridge(
    * that now resolves to another family). A text that cannot be drawn (too large for a texture,
    * say) is recorded, not thrown, and fails only renders that show it.
    */
-  function materializeText(document: EditorDocument): void {
+  function textPending(document: EditorDocument): boolean {
+    return Object.values(document.assets).some((asset) => {
+      const resourceKey = ownerKey(document, asset);
+      return (
+        asset.kind === "text" &&
+        Boolean(textAuthoringOf(asset)) &&
+        !owners.has(resourceKey) &&
+        !textFailures.has(resourceKey)
+      );
+    });
+  }
+  function materializeText(
+    document: EditorDocument,
+    binding: TextBreaksBinding,
+  ): void {
     for (const asset of Object.values(document.assets)) {
       const text = textAuthoringOf(asset);
       if (asset.kind !== "text" || !text) continue;
       const resourceKey = ownerKey(document, asset);
       if (owners.has(resourceKey) || textFailures.has(resourceKey)) continue;
-      const staged = new AssetLibrary();
+      const staged = new AssetLibrary({ textBreaks: binding });
       try {
         const runtime = staged.createText(
           {
@@ -1460,8 +1477,14 @@ export function createBrowserBridge(
       Object.values(document.assets).map((a) => ownerKey(document, a)),
     );
   const loaded = async (): Promise<Project> => {
-    const document = editor.draft;
-    materializeText(document);
+    let document = editor.draft;
+    if (textPending(document)) {
+      const binding = await decisions();
+      if (disposed)
+        throw new EditorError("disposed", "Bridge is disposed", "preview");
+      document = editor.draft;
+      materializeText(document, binding);
+    }
     const checked = compileEditorDocument(document);
     if (checked.diagnostics.length) throw checked.diagnostics[0];
     const compiled = {
@@ -3305,7 +3328,13 @@ export function createBrowserBridge(
         "export",
       );
     const withVideo = options.video !== false;
-    materializeText(editor.document);
+    if (!decisionBinding)
+      throw new EditorError(
+        "conform_pending",
+        "Check the media with conform() before exporting",
+        "export",
+      );
+    materializeText(editor.document, decisionBinding);
     const snapshot = editor.document,
       revision = editor.revision,
       effects = keptEffects();
@@ -3915,7 +3944,12 @@ export function createBrowserBridge(
           "extract",
         );
       const timeline = run.input.from === "timeline";
-      if (timeline) materializeText(editor.document);
+      if (timeline) {
+        const binding = await decisions();
+        if (disposed)
+          throw new EditorError("disposed", "Bridge is disposed", "extract");
+        materializeText(editor.document, binding);
+      }
       const { project, read } = editor.extractionProject();
       const document = editor.document;
       const id = run.input.from === "source" ? (run.input.source_id ?? "") : "";
@@ -4223,9 +4257,9 @@ export function createBrowserBridge(
       const compiled = compileEditorDocument(snapshot);
       if (compiled.diagnostics.length) throw compiled.diagnostics[0];
       await discoverProxies(snapshot, options.media === "proxies");
-      await decisions();
+      const binding = await decisions();
       // Leased after the waits and before the next await, so no release can come between.
-      materializeText(snapshot);
+      materializeText(snapshot, binding);
       requireShownText(snapshot, compiled.project);
       const selection = exportSelection(snapshot, compiled.project, options);
       const used = shownSources(compiled.project);

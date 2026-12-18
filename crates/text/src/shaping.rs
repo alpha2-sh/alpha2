@@ -20,6 +20,28 @@ pub(crate) fn normalize(text: &str, policy: EmojiPolicy) -> String {
     normalize_mapped(text, policy, None)
 }
 
+/// The paragraphs of `text` as the host lays them out: CR LF, a line or paragraph separator and
+/// the other hard breaks end a paragraph, and a tab is a space.
+#[must_use]
+pub fn paragraphs(text: &str) -> Vec<String> {
+    normalize(text, EmojiPolicy::Color)
+        .split('\n')
+        .map(str::to_owned)
+        .collect()
+}
+
+/// The byte offsets in `paragraph` before which a line may break: the UAX #14 break
+/// opportunities, except between two Hangul characters, so Korean breaks between words.
+pub fn break_opportunities(paragraph: &str) -> impl Iterator<Item = usize> + '_ {
+    unicode_linebreak::linebreaks(paragraph)
+        .filter(|&(at, kind)| {
+            kind == BreakOpportunity::Allowed
+                && !(paragraph[..at].chars().next_back().is_some_and(is_hangul)
+                    && paragraph[at..].chars().next().is_some_and(is_hangul))
+        })
+        .map(|(at, _)| at)
+}
+
 /// [`normalize`], optionally filling `map` with the source byte of each output byte (grapheme
 /// start for replaced ones) plus a final entry for `text`'s length.
 pub(crate) fn normalize_mapped(
@@ -117,8 +139,10 @@ fn in_table(table: &[(u32, u32)], character: char) -> bool {
         .is_ok()
 }
 
-/// A space that hangs at a line end. Excludes no-break spaces and the visible Ogham space mark.
-fn hangs(character: char) -> bool {
+/// Whether `character` hangs at a line end, past the wrap width: white space other than the
+/// no-break spaces and the visible Ogham space mark.
+#[must_use]
+pub fn hangs(character: char) -> bool {
     character.is_whitespace()
         && !matches!(character, '\u{a0}' | '\u{2007}' | '\u{202f}' | '\u{1680}')
 }
@@ -419,14 +443,7 @@ pub(crate) fn clusters(
     shaping: &runs::Shaping,
     look_of: impl Fn(usize) -> u16,
 ) -> Vec<Cluster> {
-    let mut opportunities = unicode_linebreak::linebreaks(paragraph)
-        .filter(|&(at, kind)| {
-            kind == BreakOpportunity::Allowed
-                && !(paragraph[..at].chars().next_back().is_some_and(is_hangul)
-                    && paragraph[at..].chars().next().is_some_and(is_hangul))
-        })
-        .map(|(at, _)| at)
-        .peekable();
+    let mut opportunities = break_opportunities(paragraph).peekable();
     let mut clusters = Vec::<Cluster>::new();
     for (index, glyph) in glyphs.iter().enumerate() {
         match clusters.last_mut() {
