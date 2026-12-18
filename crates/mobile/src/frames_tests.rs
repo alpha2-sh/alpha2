@@ -553,7 +553,6 @@ fn cancelling_frames_while_paused_returns_aborted_without_resume() {
 }
 
 #[test]
-#[ignore = "provider sources are accepted but never pictured"]
 fn a_provider_source_is_pictured_or_refused_before_it_starts() {
     let engine = session();
     for (format, kind, file) in [
