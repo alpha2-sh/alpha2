@@ -1611,6 +1611,17 @@ impl ProjectSettings {
         Ok(self)
     }
 
+    /// How far the shutter samples of an owner's frames reach around them, in ticks
+    /// ([`crate::Shutter::reach`]); `(0, 0)` for an owner not marked `motion_blur`.
+    #[must_use]
+    pub fn shutter_reach(&self, motion_blur: bool) -> (i64, i64) {
+        if motion_blur {
+            self.shutter.reach(self.frame_rate)
+        } else {
+            (0, 0)
+        }
+    }
+
     fn validate(&self) -> Result<(), ModelError> {
         if !HDR_PEAK_NITS_RANGE.contains(&self.color.hdr_peak_nits) {
             return Err(ModelError::InvalidColorPipeline);

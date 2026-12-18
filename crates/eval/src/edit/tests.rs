@@ -1312,3 +1312,114 @@ fn parts_of_a_time_curve_clip_show_what_the_clip_showed() {
         "a part keeps only the keys that decide it"
     );
 }
+
+#[test]
+fn a_split_keeps_what_the_first_motion_blurred_frame_of_a_part_samples() {
+    let key = |time: i64, x: f64| json!({ "time": time, "value": { "x": x, "y": 0.5 }, "interpolation": { "type": "linear" } });
+    let project = load(&json!({
+        "schema_version": 1, "id": "p", "name": "P",
+        "settings": { "width": 64, "height": 36, "frame_rate": { "num": 30, "den": 1 }, "sample_rate": 48_000 },
+        "sources": [ { "id": "v", "kind": "video", "locator": "v.mp4" } ],
+        "timeline": { "tracks": [ { "id": "t", "name": "T", "kind": "video", "clips": [
+            { "id": "c", "source_id": "v", "timeline_range": { "start": 0, "end": 240_000 },
+              "source_range": { "start": 0, "end": 240_000 }, "motion_blur": true,
+              "visual": { "position": { "mode": "keyframes",
+                "keyframes": [key(0, 0.0), key(120_000, 1.0), key(240_000, 0.0)] } } } ] } ] }
+    }));
+    let (edited, report) = apply(
+        &project,
+        &EditRequest::SplitAt {
+            times: Times::List(TimeList {
+                list: vec![MediaTime(120_000)],
+                anchor: Some(alpha2_model::DataAnchor::Timeline),
+            }),
+            target: Target::Clips(vec![alpha2_model::ClipId::new("c").expect("id")]),
+        },
+    )
+    .expect("split");
+    let [created] = report.created.as_slice() else {
+        panic!("one new part: {report:?}");
+    };
+    let right = edited.timeline.tracks[0]
+        .clips
+        .iter()
+        .find(|clip| clip.id == created.id)
+        .expect("the right part");
+    let shutter = crate::FrameShutter::new(project.settings.shutter, project.settings.frame_rate);
+    let first_frame = |visual: &alpha2_model::VisualProperties| {
+        let mut samples = Vec::new();
+        crate::sample_shutter(
+            visual,
+            &shutter,
+            MediaTime(120_000),
+            shutter.shutter.samples,
+            16.0 / 9.0,
+            &crate::SampleContext::NONE,
+            &mut samples,
+        );
+        samples
+            .iter()
+            .map(|sample| sample.position.x)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        first_frame(&right.visual),
+        first_frame(&project.timeline.tracks[0].clips[0].visual)
+    );
+}
+
+#[test]
+fn a_split_without_motion_blur_keeps_only_the_keys_of_its_window() {
+    let key = |time: i64, x: f64| json!({ "time": time, "value": { "x": x, "y": 0.5 }, "interpolation": { "type": "linear" } });
+    let split_keys = |motion_blur: bool| {
+        let project = load(&json!({
+            "schema_version": 1, "id": "p", "name": "P",
+            "settings": { "width": 64, "height": 36, "frame_rate": { "num": 30, "den": 1 }, "sample_rate": 48_000 },
+            "sources": [ { "id": "v", "kind": "video", "locator": "v.mp4" } ],
+            "timeline": { "tracks": [ { "id": "t", "name": "T", "kind": "video", "clips": [
+                { "id": "c", "source_id": "v", "timeline_range": { "start": 0, "end": 240_000 },
+                  "source_range": { "start": 0, "end": 240_000 }, "motion_blur": motion_blur,
+                  "visual": { "position": { "mode": "keyframes",
+                    "keyframes": [key(0, 0.0), key(120_000, 1.0), key(240_000, 0.0)] } },
+                  "audio": { "gain": { "mode": "keyframes", "keyframes": [
+                    { "time": 0, "value": 1.0, "interpolation": { "type": "linear" } },
+                    { "time": 119_000, "value": 0.5, "interpolation": { "type": "linear" } },
+                    { "time": 240_000, "value": 1.0, "interpolation": { "type": "linear" } } ] } } } ] } ] }
+        }));
+        let (edited, _) = apply(
+            &project,
+            &EditRequest::SplitAt {
+                times: Times::List(TimeList {
+                    list: vec![MediaTime(120_000)],
+                    anchor: Some(alpha2_model::DataAnchor::Timeline),
+                }),
+                target: Target::Clips(vec![alpha2_model::ClipId::new("c").expect("id")]),
+            },
+        )
+        .expect("split");
+        let right = &edited.timeline.tracks[0].clips[1];
+        let times = |value: &Value| {
+            value["keyframes"]
+                .as_array()
+                .map(|keys| {
+                    keys.iter()
+                        .filter_map(|key| key["time"].as_i64())
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default()
+        };
+        let right = serde_json::to_value(right).expect("serializes");
+        (
+            times(&right["visual"]["position"]),
+            times(&right["audio"]["gain"]),
+        )
+    };
+    assert_eq!(
+        split_keys(false),
+        (vec![120_000, 240_000], vec![119_000, 240_000])
+    );
+    assert_eq!(
+        split_keys(true),
+        (vec![0, 120_000, 240_000], vec![119_000, 240_000])
+    );
+}

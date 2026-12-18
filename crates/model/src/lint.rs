@@ -300,12 +300,14 @@ impl Project {
                         clip: clip.id.clone(),
                     });
                 }
+                let shown = [span(clip.timeline_range)];
+                let sampled = widened(&shown, self.settings.shutter_reach(clip.motion_blur));
                 let mut keyframes = Keyframes {
                     owner: &owner,
-                    shown: &[span(clip.timeline_range)],
+                    shown: &shown,
                     issues: &mut issues,
                 };
-                keyframes.check_clip(clip);
+                keyframes.check_clip(clip, &sampled);
                 if track.kind == TrackKind::Video
                     && !mattes.contains(&clip.id)
                     && let Some(by) = covering_clip(&covers, order, clip.timeline_range)
@@ -506,9 +508,24 @@ impl Project {
                     composition: composition.id.clone(),
                     node: node.id.clone(),
                 };
-                let shifted = shifts
-                    .as_ref()
-                    .map(|shifts| widened(spans, shifts[position]));
+                let blurred = matches!(
+                    node.op,
+                    crate::NodeOp::Transform {
+                        motion_blur: true,
+                        ..
+                    }
+                );
+                let (before, after) = self.settings.shutter_reach(blurred);
+                let shift = shifts.as_ref().map_or((0, 0), |shifts| shifts[position]);
+                let shifted = (shifts.is_some() || blurred).then(|| {
+                    widened(
+                        spans,
+                        (
+                            shift.0.saturating_add(before),
+                            shift.1.saturating_add(after),
+                        ),
+                    )
+                });
                 let mut keyframes = Keyframes {
                     owner: &owner,
                     shown: shifted.as_deref().unwrap_or(spans),
@@ -774,12 +791,17 @@ fn widened(spans: &[(i64, i64)], (earliest, latest): (i64, i64)) -> Vec<(i64, i6
 }
 
 impl Keyframes<'_> {
-    fn check_clip(&mut self, clip: &crate::Clip) {
+    fn check_clip(&mut self, clip: &crate::Clip, shutter_sampled: &[(i64, i64)]) {
         let visual = &clip.visual;
-        self.check_point("visual.position", &visual.position);
-        self.check("visual.scale", &visual.scale);
-        self.check("visual.rotation_degrees", &visual.rotation_degrees);
-        self.check("visual.opacity", &visual.opacity);
+        let mut blurred = Keyframes {
+            owner: self.owner,
+            shown: shutter_sampled,
+            issues: &mut *self.issues,
+        };
+        blurred.check_point("visual.position", &visual.position);
+        blurred.check("visual.scale", &visual.scale);
+        blurred.check("visual.rotation_degrees", &visual.rotation_degrees);
+        blurred.check("visual.opacity", &visual.opacity);
         for (index, mask) in clip.masks.iter().enumerate() {
             self.check_geometry(&format!("masks[{index}].shape"), &mask.shape);
             self.check(&format!("masks[{index}].feather"), &mask.feather);
