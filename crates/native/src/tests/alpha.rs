@@ -600,7 +600,7 @@ fn an_hevc_alpha_source_opens_a_hardware_session_and_reports_alpha_dropped() {
     feature = "hwdecode"
 ))]
 #[test]
-fn a_source_whose_own_format_carries_alpha_opens_no_hardware_session() {
+fn an_alpha_source_with_no_hardware_decoder_is_refused_for_the_decoder_not_its_alpha() {
     let Some(context) = hardware_decode_context() else {
         return;
     };
@@ -609,7 +609,7 @@ fn a_source_whose_own_format_carries_alpha_opens_no_hardware_session() {
         .expect("a hardware session opened");
     assert_eq!(
         refused.reason,
-        HardwareDecodeFallback::AlphaChannel,
+        HardwareDecodeFallback::NoHardwareConfig,
         "{refused}"
     );
 }

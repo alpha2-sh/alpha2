@@ -1463,17 +1463,6 @@ impl NativeDecoder {
                     )),
                 ));
             }
-            // FFmpeg's hwaccels output no plane of a format's own alpha.
-            if let Some(alpha @ SourceAlpha::Planar) = selected.alpha {
-                return Err(HardwareOpenError::new(
-                    crate::video_frame::HardwareDecodeFallback::AlphaChannel,
-                    DecodeError::Unsupported(format!(
-                        "the stream carries alpha ({}), which {} decode drops",
-                        alpha.as_str(),
-                        spec.backend
-                    )),
-                ));
-            }
             let preferred = AVCodec::find_decoder(parameters.codec_id).ok_or_else(|| {
                 HardwareOpenError::new(
                     NoHardwareConfig,
@@ -1523,6 +1512,17 @@ impl NativeDecoder {
                     )),
                 ));
             };
+            // FFmpeg's hwaccels output no plane of a format's own alpha.
+            if let Some(alpha @ SourceAlpha::Planar) = selected.alpha {
+                return Err(HardwareOpenError::new(
+                    crate::video_frame::HardwareDecodeFallback::AlphaChannel,
+                    DecodeError::Unsupported(format!(
+                        "the stream carries alpha ({}), which {} decode drops",
+                        alpha.as_str(),
+                        spec.backend
+                    )),
+                ));
+            }
             check_hardware_sample_profile(parameters.format, spec)?;
             check_hardware_crop(&parameters, spec)?;
             let open_failed = |error| HardwareOpenError::new(DecoderOpenFailed, error);
