@@ -6,8 +6,17 @@ cd "$(dirname "$0")/.."
 seconds=${1:-1800}
 shift || true
 targets=("$@")
+mapfile -t known < <(sed -n 's/^name = "\(.*\)"$/\1/p' fuzz/Cargo.toml | grep -vx alpha2-fuzz)
 if [ ${#targets[@]} -eq 0 ]; then
-  mapfile -t targets < <(sed -n 's/^name = "\(.*\)"$/\1/p' fuzz/Cargo.toml | grep -vx alpha2-fuzz)
+  targets=("${known[@]}")
+fi
+unknown=()
+for target in "${targets[@]}"; do
+  printf '%s\n' "${known[@]}" | grep -qxF -- "$target" || unknown+=("$target")
+done
+if [ ${#unknown[@]} -gt 0 ]; then
+  echo "not a fuzz target of fuzz/Cargo.toml: ${unknown[*]}" >&2
+  exit 2
 fi
 toolchain=${ALPHA2_FUZZ_TOOLCHAIN:-nightly-2026-11-16}
 timeout=${ALPHA2_FUZZ_TIMEOUT:-20}
@@ -257,8 +266,10 @@ seed() {
         const [golden, dir] = process.argv.slice(1);
         const fs = require("fs");
         const head = Buffer.from([6, 0, 40, 64, 64, 0, 0, 1, 128, 128, 128, 26, 26, 0, 255, 128]);
-        JSON.parse(fs.readFileSync(golden, "utf8")).cases.forEach((test, index) =>
-          fs.writeFileSync(`${dir}/text-${index}`, Buffer.concat([head, Buffer.from(test.request.text)])));
+        JSON.parse(fs.readFileSync(golden, "utf8")).cases.forEach((test, index) => {
+          const text = test.request.text ?? test.request.runs?.map((run) => run.text ?? "").join("");
+          if (text) fs.writeFileSync(`${dir}/text-${index}`, Buffer.concat([head, Buffer.from(text)]));
+        });
       ' tests/golden/text_raster.json "$dir"
       ;;
     font_bytes) cp tests/fonts/*.ttf tests/fonts/*.ttc "$dir"/ ;;
@@ -297,8 +308,34 @@ seed() {
       done
       rm -r "$plain"
       ;;
-    evaluate | vector_raster | audio_worklet) ;;
-    *) echo "unknown target $target" >&2; exit 2 ;;
+    curve_ops)
+      plain=$(mktemp -d)
+      projects "$plain"
+      node -e '
+        const [from, dir] = process.argv.slice(1);
+        const fs = require("fs");
+        const choices = Buffer.from([0, 1, 2, 3, 4, 5, 6, 7]);
+        for (const file of fs.readdirSync(from)) {
+          let project;
+          try {
+            project = JSON.parse(fs.readFileSync(`${from}/${file}`, "utf8"));
+          } catch {
+            continue;
+          }
+          let index = 0;
+          const walk = (value) => {
+            if (!value || typeof value !== "object") return;
+            const keys = value.keyframes;
+            if (Array.isArray(keys) && keys.length > 0 && keys.every((key) => typeof key?.value === "number"))
+              fs.writeFileSync(`${dir}/${file}-${index++}`, Buffer.concat([choices, Buffer.from(JSON.stringify(value))]));
+            Object.values(value).forEach(walk);
+          };
+          walk(project);
+        }' "$plain" "$dir"
+      rm -r "$plain"
+      ;;
+    parameter_sets) cp tests/corpus/h264-*.ts "$dir"/ ;;
+    *) ;;
   esac
   if [ -d "tests/corpus/hostile/$target" ]; then
     cp "tests/corpus/hostile/$target"/* "$dir"/

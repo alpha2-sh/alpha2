@@ -313,3 +313,10 @@ path = "fuzz_targets/audio_worklet.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "parameter_sets"
+path = "fuzz_targets/parameter_sets.rs"
+test = false
+doc = false
+bench = false
