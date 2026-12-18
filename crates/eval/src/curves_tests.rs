@@ -984,6 +984,50 @@ fn velocity_is_the_change_per_second_arriving_at_the_time() {
     }
 }
 
+fn corner_table() -> Interpolation {
+    Interpolation::Points {
+        points: vec![EasingPoint { x: 0.25, y: 1.0 }],
+    }
+}
+
+#[test]
+fn velocity_at_a_table_corner_is_the_one_the_curve_arrives_with() {
+    let animation = keyed(&[
+        (0, 0.0, corner_table()),
+        (120_000, 1.0, Interpolation::Linear),
+    ]);
+    let velocities: Vec<f64> = sample(&animation, &[MediaTime(30_000), MediaTime(29_999)])
+        .iter()
+        .map(|sample| sample.velocity)
+        .collect();
+    assert!(
+        velocities
+            .iter()
+            .all(|velocity| (velocity - 4.0).abs() < 1e-6),
+        "at the corner and a tick before it: {velocities:?}"
+    );
+}
+
+#[test]
+fn velocity_just_after_a_table_corner_is_the_level_piece() {
+    let animation = keyed(&[
+        (0, 0.0, corner_table()),
+        (120_000, 1.0, Interpolation::Linear),
+    ]);
+    assert_eq!(sample(&animation, &[MediaTime(30_001)])[0].velocity, 0.0);
+    let mirrored = extrapolated(
+        &[
+            (0, 0.0, corner_table()),
+            (120_000, 1.0, Interpolation::Linear),
+        ],
+        Extrapolation::Hold,
+        Extrapolation::PingPong,
+    );
+    let returning = sample(&mirrored, &[MediaTime(210_000), MediaTime(210_001)]);
+    assert_eq!(returning[0].velocity, 0.0, "{returning:?}");
+    assert!((returning[1].velocity + 4.0).abs() < 1e-6, "{returning:?}");
+}
+
 #[test]
 fn velocity_on_a_key_is_the_one_the_curve_arrives_with() {
     let animation = keyed(&slow_curve());

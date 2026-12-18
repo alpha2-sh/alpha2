@@ -1,7 +1,7 @@
 use super::{
     Easing, EasingPoint, MAX_EASING_POINTS, MAX_EASING_STEPS, StepPosition, Steps,
     easing_points_at, easing_points_between, easing_points_range, easing_points_reversed,
-    easing_points_slope, easing_points_valid,
+    easing_points_slope, easing_points_slope_before, easing_points_valid,
 };
 use crate::Interpolation;
 
@@ -95,6 +95,17 @@ fn points_join_their_values_with_straight_lines() {
     assert!((easing_points_slope(&points, 0.0) - 2.0).abs() < 1e-12);
     assert!((easing_points_slope(&points, 0.3) + 3.0).abs() < 1e-12);
     assert!((easing_points_slope(&points, 1.0) + 2.0).abs() < 1e-12);
+    assert!((easing_points_slope(&points, 0.25) + 3.0).abs() < 1e-12);
+    for (progress, slope) in [
+        (0.0, 2.0),
+        (0.25, 2.0),
+        (0.3, -3.0),
+        (0.5, -3.0),
+        (1.0, -2.0),
+    ] {
+        let before = easing_points_slope_before(&points, progress);
+        assert!((before - slope).abs() < 1e-12, "{progress}: {before}");
+    }
     let straight: [EasingPoint; 0] = [];
     for step in 0..=16 {
         let progress = f64::from(step) / 16.0;

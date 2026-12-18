@@ -282,10 +282,13 @@ fn per_second(slope: f64, left: &Keyframe<f32>, right: &Keyframe<f32>) -> f64 {
     }
 }
 
-fn slope_at(left: &Keyframe<f32>, right: &Keyframe<f32>, progress: f64) -> f64 {
+fn slope_at(left: &Keyframe<f32>, right: &Keyframe<f32>, progress: f64, arriving: bool) -> f64 {
     let change = f64::from(right.value) - f64::from(left.value);
     let slope = match left.interpolation {
         Interpolation::Hold | Interpolation::Steps(_) => 0.0,
+        Interpolation::Points { ref points } if arriving => {
+            alpha2_model::easing_points_slope_before(points, progress) * change
+        }
         Interpolation::Points { ref points } => {
             alpha2_model::easing_points_slope(points, progress) * change
         }
@@ -310,22 +313,22 @@ fn continued_slope(left: &Keyframe<f32>, right: &Keyframe<f32>, at_end: bool) ->
 
 fn slope_before(keyframes: &[Keyframe<f32>], at: i128) -> f64 {
     let right = keyframes.partition_point(|keyframe| i128::from(keyframe.time.ticks()) < at);
-    slope_in(&keyframes[right - 1], &keyframes[right], at)
+    slope_in(&keyframes[right - 1], &keyframes[right], at, true)
 }
 
 fn slope_after(keyframes: &[Keyframe<f32>], at: i128) -> f64 {
     let right = keyframes.partition_point(|keyframe| i128::from(keyframe.time.ticks()) <= at);
-    slope_in(&keyframes[right - 1], &keyframes[right], at)
+    slope_in(&keyframes[right - 1], &keyframes[right], at, false)
 }
 
 #[expect(
     clippy::cast_precision_loss,
     reason = "ticks as a fraction of a segment"
 )]
-fn slope_in(left: &Keyframe<f32>, right: &Keyframe<f32>, at: i128) -> f64 {
+fn slope_in(left: &Keyframe<f32>, right: &Keyframe<f32>, at: i128, arriving: bool) -> f64 {
     let start = i128::from(left.time.ticks());
     let progress = (at - start) as f64 / (i128::from(right.time.ticks()) - start) as f64;
-    slope_at(left, right, progress)
+    slope_at(left, right, progress, arriving)
 }
 
 fn velocity(

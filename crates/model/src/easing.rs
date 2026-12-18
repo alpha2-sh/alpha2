@@ -820,9 +820,16 @@ pub fn easing_points_valid(points: &[EasingPoint]) -> bool {
         && points.windows(2).all(|pair| pair[0].x < pair[1].x)
 }
 
-fn table_piece(points: &[EasingPoint], progress: f64) -> [(f64, f64); 2] {
+fn table_piece(points: &[EasingPoint], progress: f64, arriving: bool) -> [(f64, f64); 2] {
     let wide = |point: &EasingPoint| (f64::from(point.x), f64::from(point.y));
-    let next = points.partition_point(|point| f64::from(point.x) <= progress);
+    let next = points.partition_point(|point| {
+        let x = f64::from(point.x);
+        if arriving {
+            x < progress
+        } else {
+            x <= progress
+        }
+    });
     [
         next.checked_sub(1)
             .and_then(|index| points.get(index))
@@ -841,7 +848,7 @@ pub fn easing_points_at(points: &[EasingPoint], progress: f64) -> f64 {
     if progress >= 1.0 {
         return 1.0;
     }
-    let [(xa, ya), (xb, yb)] = table_piece(points, progress);
+    let [(xa, ya), (xb, yb)] = table_piece(points, progress, false);
     ya + (yb - ya) * ((progress - xa) / (xb - xa))
 }
 
@@ -849,7 +856,15 @@ pub fn easing_points_at(points: &[EasingPoint], progress: f64) -> f64 {
 /// `progress` lies on, the later one at a point and the last at 1.
 #[must_use]
 pub fn easing_points_slope(points: &[EasingPoint], progress: f64) -> f64 {
-    let [(xa, ya), (xb, yb)] = table_piece(points, progress.clamp(0.0, 1.0));
+    let [(xa, ya), (xb, yb)] = table_piece(points, progress.clamp(0.0, 1.0), false);
+    (yb - ya) / (xb - xa)
+}
+
+/// The slope a `points` curve arrives with at linear `progress` (clamped to `0..=1`): that of
+/// the piece `progress` lies on, the earlier one at a point and the first at 0.
+#[must_use]
+pub fn easing_points_slope_before(points: &[EasingPoint], progress: f64) -> f64 {
+    let [(xa, ya), (xb, yb)] = table_piece(points, progress.clamp(0.0, 1.0), true);
     (yb - ya) / (xb - xa)
 }
 
