@@ -1312,6 +1312,88 @@ fn a_group_composites_its_children_into_one_layer_with_effects_and_a_transform()
     assert_eq!(times, [0, SECOND, 3 * SECOND]);
 }
 
+fn group_child_opacity(child: &Value) -> Value {
+    let compiled = compile(&json!({
+        "canvas": "youtube-1080p",
+        "duration": 5,
+        "body": {"type": "group", "duration": 5, "children": [child]},
+    }));
+    let clip = &tracks(&compiled)[0]["clips"][0];
+    let group = composition(&compiled, clip);
+    group["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|node| node["op"]["type"] == "transform" && node["id"] != group["output"])
+        .expect("the child's transform")["op"]["transform"]["opacity"]
+        .clone()
+}
+
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "tick counts in a test stay far below 2^52"
+)]
+fn opacity_at(opacity: &Value, time: i64) -> f64 {
+    let keys = opacity["keyframes"].as_array().expect("keyed opacity");
+    let at = |key: &Value| key["time"].as_i64().unwrap();
+    let value = |key: &Value| key["value"].as_f64().unwrap();
+    let after = keys.partition_point(|key| at(key) <= time);
+    match (
+        after.checked_sub(1).map(|index| &keys[index]),
+        keys.get(after),
+    ) {
+        (Some(key), Some(next)) if key["interpolation"]["type"] == "linear" => {
+            let progress = (time - at(key)) as f64 / (at(next) - at(key)) as f64;
+            value(key) + (value(next) - value(key)) * progress
+        }
+        (Some(key), _) => value(key),
+        (None, next) => value(next.expect("a keyframe")),
+    }
+}
+
+#[test]
+fn a_group_child_that_ends_before_the_group_keeps_its_fade_out() {
+    let faded =
+        group_child_opacity(&json!({"type": "text", "text": "Hi", "duration": 2, "fade": 0.5}));
+    let mid_fade = opacity_at(&faded, 2 * SECOND - SECOND / 4);
+    assert!((mid_fade - 0.5).abs() < 0.01, "{mid_fade} in {faded}");
+}
+
+#[test]
+fn a_group_child_that_ends_before_the_group_keeps_its_exit_fade() {
+    let exiting = group_child_opacity(&json!({
+        "type": "text", "text": "Hi", "duration": 2,
+        "exit": {"type": "fade", "duration": 1},
+    }));
+    let late = opacity_at(&exiting, 2 * SECOND - SECOND / 16);
+    let earlier = opacity_at(&exiting, 2 * SECOND - SECOND / 8);
+    assert!(late < earlier, "{late} after {earlier} in {exiting}");
+}
+
+#[test]
+fn a_group_child_that_starts_late_and_ends_with_the_group_fades_out() {
+    let faded = group_child_opacity(
+        &json!({"type": "text", "text": "Hi", "at": 3, "duration": 2, "fade": 0.5}),
+    );
+    let mid_fade = opacity_at(&faded, 5 * SECOND - SECOND / 4);
+    assert!((mid_fade - 0.5).abs() < 0.01, "{mid_fade} in {faded}");
+}
+
+#[test]
+fn a_box_leaf_that_ends_before_the_box_keeps_its_fade_out() {
+    let compiled = compile(&json!({
+        "canvas": {"width": 1000, "height": 500},
+        "duration": 2,
+        "body": {"type": "box", "duration": 2, "children": [
+            {"box": {}, "node": {"type": "text", "text": "Hi", "duration": 1, "fade": 0.5}},
+        ]},
+    }));
+    let leaf = &layout_roots(&compiled)[0]["children"][0]["children"][0];
+    let mid_fade = opacity_at(&leaf["opacity"], SECOND - SECOND / 4);
+    assert!((mid_fade - 0.5).abs() < 0.01, "{mid_fade} in {leaf}");
+    assert!(opacity_at(&leaf["opacity"], SECOND).abs() < 1e-6, "{leaf}");
+}
+
 #[test]
 fn a_group_marked_for_motion_blur_lowers_to_a_marked_transform() {
     let spec = |marked: bool| {

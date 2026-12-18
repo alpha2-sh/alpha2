@@ -1,9 +1,9 @@
 use std::collections::BTreeSet;
 
 use alpha2_model::{
-    Animated, AnimatedPoint, Easing, EllipseGeometry, GradientStop, Interpolation, Keyframe, Paint,
-    PathGeometry, PolystarGeometry, RectangleGeometry, Rgba, ShapeGeometry, Spread, Vec2,
-    VisualProperties,
+    Animated, AnimatedPoint, Easing, EllipseGeometry, Extrapolation, GradientStop, Interpolation,
+    Keyframe, Paint, PathGeometry, PolystarGeometry, RectangleGeometry, Rgba, ShapeGeometry,
+    Spread, Vec2, VisualProperties,
 };
 use alpha2_time::{MediaTime, TimeRange};
 
@@ -269,69 +269,112 @@ pub(super) fn windowed(opacity: &Animated<f32>, start: i64, end: i64, len: i64) 
     if start <= 0 && end >= len {
         return opacity.clone();
     }
-    let hold = |time: i64, value: f32| Keyframe {
+    let at = |time: i64| {
+        alpha2_eval::sample_scalar(
+            opacity,
+            MediaTime::from_ticks(time),
+            &alpha2_eval::SampleContext::NONE,
+        )
+    };
+    let key = |time: i64, value: f32, interpolation: Interpolation| Keyframe {
         time: MediaTime::from_ticks(time),
         value,
-        interpolation: Interpolation::Hold,
+        interpolation,
     };
     let mut keyframes = Vec::new();
     if start > 0 {
-        keyframes.push(hold(0, 0.0));
+        keyframes.push(key(0, 0.0, Interpolation::Hold));
     }
+    let mut moves_past_end = false;
     match opacity {
-        Animated::Constant { value } => keyframes.push(hold(start, *value)),
+        Animated::Constant { value } => keyframes.push(key(start, *value, Interpolation::Hold)),
         Animated::Data(_) | Animated::Split { .. } => {
-            keyframes.push(hold(start, sample_scalar(opacity, start)));
+            keyframes.push(key(start, at(start), Interpolation::Hold));
         }
-        Animated::Keyframes { keyframes: own, .. } => {
+        Animated::Keyframes {
+            keyframes: own,
+            before,
+            after,
+        } => {
             let inside = own
                 .iter()
-                .filter(|keyframe| (start..end).contains(&keyframe.time.ticks()))
+                .filter(|keyframe| (start..=end).contains(&keyframe.time.ticks()))
                 .cloned()
                 .collect::<Vec<_>>();
             if inside
                 .first()
                 .is_none_or(|first| first.time.ticks() > start)
             {
-                keyframes.push(hold(start, sample_scalar(opacity, start)));
+                let interpolation = if moves_across(own, *before, *after, start) {
+                    Interpolation::Linear
+                } else {
+                    Interpolation::Hold
+                };
+                keyframes.push(key(start, at(start), interpolation));
             }
             keyframes.extend(inside);
+            moves_past_end =
+                !after.is_hold() || own.last().is_some_and(|last| last.time.ticks() > end);
         }
     }
     if end < len {
-        if let Some(last) = keyframes.last_mut() {
-            last.interpolation = Interpolation::Hold;
-        }
-        keyframes.push(hold(end, 0.0));
+        close_at(&mut keyframes, end, moves_past_end, at);
     }
     Animated::keyed(keyframes)
 }
 
-/// `animation` at `time`, linear between keys, holding outside them.
-#[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
-fn sample_scalar(animation: &Animated<f32>, time: i64) -> f32 {
-    match animation {
-        Animated::Constant { value } => *value,
-        Animated::Data(_) | Animated::Split { .. } => 0.0,
-        Animated::Keyframes { keyframes, .. } => {
-            let after = keyframes.partition_point(|keyframe| keyframe.time.ticks() <= time);
-            match (
-                after.checked_sub(1).map(|index| &keyframes[index]),
-                keyframes.get(after),
-            ) {
-                (Some(before), Some(next)) if before.interpolation != Interpolation::Hold => {
-                    let span = (next.time.ticks() - before.time.ticks()) as f64;
-                    let progress = (time - before.time.ticks()) as f64 / span;
-                    (f64::from(before.value)
-                        + (f64::from(next.value) - f64::from(before.value)) * progress)
-                        as f32
-                }
-                (Some(before), _) => before.value,
-                (None, Some(next)) => next.value,
-                (None, None) => 1.0,
-            }
-        }
+fn moves_across(
+    own: &[Keyframe<f32>],
+    before: Extrapolation,
+    after: Extrapolation,
+    time: i64,
+) -> bool {
+    let next = own.partition_point(|keyframe| keyframe.time.ticks() < time);
+    match (next.checked_sub(1).map(|index| &own[index]), own.get(next)) {
+        (Some(previous), Some(_)) => previous.interpolation != Interpolation::Hold,
+        (Some(_), None) => !after.is_hold(),
+        (None, Some(_)) => !before.is_hold(),
+        (None, None) => false,
     }
+}
+
+fn close_at(
+    keyframes: &mut Vec<Keyframe<f32>>,
+    end: i64,
+    moves_past_end: bool,
+    at: impl Fn(i64) -> f32,
+) {
+    let hold = |time: i64, value: f32| Keyframe {
+        time: MediaTime::from_ticks(time),
+        value,
+        interpolation: Interpolation::Hold,
+    };
+    let mut moves = moves_past_end;
+    if let Some(last) = keyframes.last_mut()
+        && last.time.ticks() == end
+    {
+        if last.value == 0.0 {
+            last.interpolation = Interpolation::Hold;
+            return;
+        }
+        keyframes.pop();
+        moves = true;
+    }
+    let Some(last) = keyframes.last_mut() else {
+        keyframes.push(hold(end, 0.0));
+        return;
+    };
+    let cut = end - 1;
+    if moves && last.interpolation != Interpolation::Hold {
+        if last.time.ticks() >= cut {
+            last.interpolation = Interpolation::Hold;
+        } else {
+            keyframes.push(hold(cut, at(cut)));
+        }
+    } else {
+        last.interpolation = Interpolation::Hold;
+    }
+    keyframes.push(hold(end, 0.0));
 }
 
 /// Maps an area's unit square, and lengths in its shorter side, to canvas fractions.
@@ -745,3 +788,7 @@ impl Opacity {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "motion_tests.rs"]
+mod tests;
