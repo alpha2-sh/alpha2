@@ -129,6 +129,45 @@ alpha2-host export --project project.json --asset voice=voice.wav --asset music=
 | `--plugin-gpu` | `auto`, `off`, `force` | `auto` | Controls native plugin GPU hints passed in `begin` context (`context.gpu`). `auto` allows hardware GPUs and lets each plugin pick CPU or GPU by workload and adapter class; `off` denies GPU access (`allowed: false`) without probing; `force` sets preference to `"gpu"` when a non-software hardware GPU is available. Software adapters are never offered as hardware GPUs, and no GPU probe runs unless `--plugins native` is set, `--plugin-gpu` is not `off`, and a native plugin or `capabilities` asks for it. |
 | `--plugin-warm-workers` | `on`, `off` | `on` (`off` when `--max-requests 1`) | Reuses idle native plugin worker processes across runs under `--plugin-isolation process` via a bounded warm pool to avoid repeated library and GPU initialization overhead. Automatically disabled when `--max-requests 1` is set. See [Security: Warm worker pool](security.md#warm-worker-pool) for keying, reset, fail-closed disposal, and multi-tenant isolation details. |
 
+### Environment variables
+
+`alpha2-host` reads these variables; a request field or flag that sets the same thing wins over the variable. Unreadable values fall back to the default unless the row says otherwise.
+
+| Variable | What it changes | Default | Described in |
+| --- | --- | --- | --- |
+| `ALPHA2_RENDERER` | Renderer: `auto`, `cpu` or `gpu`; another value is fatal at the first request needing a device | `auto` | [GPU or CPU rendering](#gpu-or-cpu-rendering) |
+| `ALPHA2_GPU_ADAPTER` | Adapter policy: `auto`, `performance`, an index or a name substring | `auto` | [Which GPU adapter](#which-gpu-adapter) |
+| `ALPHA2_RENDER_THREADS` | CPU renderer threads | every thread the process may run on | [GPU or CPU rendering](#gpu-or-cpu-rendering) |
+| `ALPHA2_GPU_TIMEOUT_MS` | Longest GPU wait in milliseconds; the single-step stall limit is 10 s plus this | `30000` | [Host protocol: Progress, stalls, fatal errors, and exit codes](host-protocol.md#progress-stalls-fatal-errors-and-exit-codes) |
+| `ALPHA2_GPU_WATCHDOG_MS` | GPU watchdog: a submission running half of it before a device loss makes the loss `GPU_DEVICE_HUNG` | `2000` | [Host protocol: Errors](host-protocol.md#errors) |
+| `ALPHA2_GPU_STRICT` | `1` panics on an uncaptured GPU error instead of dropping it (always on in debug builds) | off | - |
+| `ALPHA2_VALIDATION_LOG` | GPU validation messages: `off`, `report` or `fail` (an error fails the turn); another value panics | `report` | - |
+| `ALPHA2_VALIDATION_REPORT` | File the validation messages are written to | none | - |
+| `ALPHA2_DXC_PATH` | DXC library for DX12 shaders (Windows) | `dxcompiler.dll` beside the host | [Installing from crates.io](#installing-from-cratesio) |
+| `ALPHA2_GPU_ENCODE` | `0`, `false` or `off` turns off GPU-resident encode (readback only) | on | [Hardware decoding and encoding](#hardware-decoding-and-encoding) |
+| `ALPHA2_YUV_TRANSCODE` | `0`, `false` or `off` turns off copying eligible YUV planes straight to the encoder past the renderer | on | - |
+| `ALPHA2_VIDEO_DECODE` | Decode mode: `auto`, `software` or `hardware-required`; another value is fatal | `auto` | [Hardware decoding and encoding](#hardware-decoding-and-encoding) |
+| `ALPHA2_DECODE_POLICY` | Damaged input: `strict` or `tolerant`; another value is refused | `strict` | [`alpha2`](#alpha2) |
+| `ALPHA2_DECODE_CONCURRENCY` | Decode shards per export, 1 to 4 | `2` | - |
+| `ALPHA2_DECODE_LOOKAHEAD` | Frames decoded ahead, 1 to 3 | `2` | - |
+| `ALPHA2_DECODE_SURFACES`, `ALPHA2_DECODE_SURFACE_BYTES` | Hardware decode surfaces held at once, and their bytes | `32`, 512 MiB | - |
+| `ALPHA2_REVERSE_DECODE_SURFACES` | Hardware surfaces for reverse playback, up to 16 | `0`, or `8` when hardware decode is required | - |
+| `ALPHA2_DECODER_SESSIONS` | Open decoder sessions, 1 to 32, replacing the workload, memory and cap limits | from the workload | [Decoder sessions](#decoder-sessions) |
+| `ALPHA2_EXPORT_IN_FLIGHT_FRAMES` | Frames rendered ahead of the encoder, 1 to 3 | `2` | - |
+| `ALPHA2_ENCODE_QUEUE_DEPTH` | Encoder channel depth, up to 8 | from `inFlightBytes` | - |
+| `ALPHA2_EXPORT_PIPELINE` | `0`, `false` or `off` exports on one thread | on | - |
+| `ALPHA2_FFMPEG_THREADS` | Software codec worker budget, 1 to 64 | the machine's cores less two, up to 16 per codec | - |
+| `ALPHA2_DETERMINISTIC_ENCODE` | `1` makes software encodes byte-identical at the cost of speed: SVT-AV1 runs at parallelism level 1; only `libsvtav1` depends on it | off | [Encoders](#encoders) |
+| `ALPHA2_VIDEO_ENCODER_HYBRID` | `hardware` tries Media Foundation's hardware transform first (Windows) | software transform | [Encoders](#encoders) |
+| `ALPHA2_EXPORT_IN_FLIGHT_BYTES`, `ALPHA2_DECODE_QUEUE_BYTES`, `ALPHA2_REVERSE_DECODE_CACHE_BYTES`, `ALPHA2_AUDIO_WINDOW_BYTES`, `ALPHA2_PROVIDER_SOURCE_BYTES`, `ALPHA2_DECODER_SESSION_BYTES`, `ALPHA2_REMOTE_CACHE_BYTES` | The export byte budgets `memory.inFlightBytes`, `decodeQueueBytes`, `reverseCacheBytes`, `audioWindowBytes`, `providerSourceBytes`, `decoderSessionBytes` and `remoteCacheBytes` set per request | 256 MiB, 256 MiB, 256 MiB, 256 MiB, 512 MiB, 4 GiB, 64 MiB, scaled to the machine | [Host protocol: Memory budgets and admission](host-protocol.md#memory-budgets-and-admission) |
+| `ALPHA2_HOST_CACHE_DIR` | The host cache directory | the platform cache directory | [The host cache](#the-host-cache) |
+| `ALPHA2_PLUGIN_CACHE`, `ALPHA2_PLUGIN_CACHE_QUOTA` | Fetched plugin files, and the bytes kept before eviction | `<host cache>/plugins`, 4 GiB | [Host protocol: Plugins](host-protocol.md#plugins) |
+| `ALPHA2_OPENH264_LIBRARY`, `ALPHA2_OPENH264_UNVERIFIED`, `ALPHA2_OPENH264` | The OpenH264 library to load, whether its hash may differ from Cisco's, and turning it off | discovered | [OpenH264](#openh264-software-h264) |
+| `ALPHA2_EXPORT_FRAMES_Y4M` | Also writes each exported 8-bit frame to this YUV4MPEG2 file | none | [Security: Running contained](security.md#running-contained) |
+| `ALPHA2_EXPORT_TRACE` | Writes per-frame export timings to this file | none | [Security: Running contained](security.md#running-contained) |
+
+The export fault-injection hooks `ALPHA2_EXPORT_CANCEL_AT_FRAME`, `ALPHA2_EXPORT_FAIL_READBACK_AT_FRAME`, `ALPHA2_EXPORT_LOSE_DEVICE_AT_FRAME`, `ALPHA2_EXPORT_FAIL_ONCE_MARKER` and the fixed-bitrate `ALPHA2_EXPORT_VIDEO_BITRATE` are read only by a host built with `--features test-hooks`; release builds ignore them. `wgpu`'s own `WGPU_*` variables and glibc's `MALLOC_ARENA_MAX` keep their meaning.
+
 ### GPU or CPU rendering
 
 `alpha2-host` selects its renderer once (`export` at startup via `--renderer`; `serve` at the first request needing a device via `ALPHA2_RENDERER` or the client `renderer` option):
@@ -195,11 +234,6 @@ An export keeps one open video decoder session per simultaneously read video str
 ### Encoders
 
 The bundled LGPL FFmpeg runtime includes CPU encoders `libvpx-vp9` (VP9), `libsvtav1` (AV1), `mpeg4` (MPEG-4 Part 2), `prores_ks` (ProRes), `aac`, and `libopus` (Opus). VP9 and AV1 use one fixed speed setting each so quality selects bitrate only; software AV1 is slow at 4K. Software AV1 output depends on the encoder's thread parallelism, so two machines (or two worker budgets) can write different bytes unless `ALPHA2_DETERMINISTIC_ENCODE=1` is set.
-
-| Variable | Effect |
-| --- | --- |
-| `ALPHA2_DETERMINISTIC_ENCODE=1` | Byte-identical software encodes at the cost of speed: SVT-AV1 runs at parallelism level 1. Only `libsvtav1` depends on it. |
-| `ALPHA2_EXPORT_CANCEL_AT_FRAME`, `ALPHA2_EXPORT_FAIL_READBACK_AT_FRAME`, `ALPHA2_EXPORT_LOSE_DEVICE_AT_FRAME`, `ALPHA2_EXPORT_FAIL_ONCE_MARKER`, `ALPHA2_EXPORT_VIDEO_BITRATE` | Fault-injection and fixed-bitrate test hooks. Only a host built with `--features test-hooks` reads them; release builds ignore them. |
 
 Because the runtime is LGPL, it ships no built-in software H.264 encoder. H.264 and HEVC come from:
 

@@ -362,8 +362,9 @@ decoded, on `HostClient(...)` for every request or per call to `export`, `still`
 ## Compose: videos by intent
 
 `alpha2.compose` describes a video by what it is made of and compiles it into a project. Times are
-seconds, lengths are pixels of the canvas, and files are paths: the compiled project carries its
-assets, fonts and loudness to `alpha2.export`.
+seconds, lengths are pixels of the canvas, and files are paths; effect parameters keep the effect
+catalog's units (`gaussian-blur` `radius` is a fraction of the picture's shorter side). The
+compiled project carries its assets, fonts and loudness to `alpha2.export`.
 
 ```python
 from pathlib import Path
@@ -390,7 +391,7 @@ alpha2.export(compiled, "summer.mp4")
   `ComparisonGrid`, `Reframe`, `Logo`, `MusicBed`. Themes `clean-dark` and `clean-light`, or your
   own (`theme={"base": "clean-light", "accent": "#e63946"}`).
 - Wrappers combine any nodes: `Group` (one layer, with `effects=[Effect("gaussian-blur",
-  radius=8)]`, a transform and a blend mode), `Matte` (one node shown through another's alpha or
+  radius=0.01)]`, a transform and a blend mode), `Matte` (one node shown through another's alpha or
   luma), `Mask` (shapes cut out of a node), `Shape` (rectangles, ellipses, polygons and SVG paths)
   and `Box` (CSS flexbox or grid around text, shapes and any other node). `Adjustment` has no
   picture: its effects apply to everything under it (in a `Group`, the children before it), and a
