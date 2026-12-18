@@ -3626,3 +3626,39 @@ fn a_box_leaf_with_no_inset_and_no_motion_blur_compiles() {
     ]}}))
     .expect("compiles");
 }
+
+#[test]
+fn a_cue_speaker_and_a_dash_pattern_are_checked_where_written() {
+    for (speaker, at) in [
+        ("", "spec.body.cues[0].speaker"),
+        (&*"x".repeat(65), "spec.body.cues[0].speaker"),
+    ] {
+        let error = compile_error(&json!({"body": {"type": "captions",
+            "cues": [{"text": "hi", "start": 0, "end": 1, "speaker": speaker}]}}));
+        assert!(error.starts_with(&format!("{at}: ")), "{error}");
+    }
+    for dash in [json!([0, 0]), json!(vec![0.1; 17])] {
+        let error = compile_error(&json!({"duration": 1, "body": {"type": "shape",
+            "shapes": [{"shape": "ellipse"}],
+            "stroke": {"paint": "#ffffff", "width": 0.02, "dash": dash}}}));
+        assert!(error.starts_with("spec.body.stroke.dash: "), "{error}");
+    }
+}
+
+#[test]
+fn a_word_speaker_is_checked_where_written_and_a_long_name_or_sparse_dash_compiles() {
+    let words = |speaker: &str| {
+        json!({"body": {"type": "captions",
+            "words": [{"text": "hi", "start": 0, "end": 1, "speaker": speaker}]}})
+    };
+    let error = compile_error(&words(""));
+    assert!(error.starts_with("spec.body.words[0].speaker: "), "{error}");
+    compile(&words(&"x".repeat(64)));
+    let mut sparse = vec![0.0; 16];
+    sparse[3] = 0.1;
+    for dash in [json!(sparse), json!([0, 1])] {
+        compile(&json!({"duration": 1, "body": {"type": "shape",
+            "shapes": [{"shape": "ellipse"}],
+            "stroke": {"paint": "#ffffff", "width": 0.02, "dash": dash}}}));
+    }
+}

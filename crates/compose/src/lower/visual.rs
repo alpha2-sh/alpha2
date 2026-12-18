@@ -113,6 +113,22 @@ impl Context<'_> {
                         "dash lengths are not negative",
                     ));
                 }
+                if stroke.dash.len() > alpha2_model::MAX_DASH_ENTRIES {
+                    return Err(Self::error(
+                        &format!("{at}.dash"),
+                        format!(
+                            "{} dash lengths; a dash pattern has at most {}",
+                            stroke.dash.len(),
+                            alpha2_model::MAX_DASH_ENTRIES
+                        ),
+                    ));
+                }
+                if !stroke.dash.is_empty() && !stroke.dash.iter().any(|length| *length > 0.0) {
+                    return Err(Self::error(
+                        &format!("{at}.dash"),
+                        "a dash pattern has a positive length",
+                    ));
+                }
                 Ok(StrokePrim {
                     paint: match &stroke.paint {
                         Some(paint) => self.paint(paint, &format!("{at}.paint"))?,
