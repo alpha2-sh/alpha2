@@ -739,6 +739,45 @@ fn max_mask_record_fits_within_child_wire_frame() {
     assert_eq!(frame.payload.len(), batch.len());
 }
 
+fn audio_block(channels: u32) -> Vec<u8> {
+    let frames =
+        u32::try_from(alpha2_plugin_abi::records::DEFAULT_MAX_AUDIO_FRAMES).expect("small");
+    let mut batch = Vec::new();
+    alpha2_plugin_abi::records::encode(
+        &alpha2_plugin_abi::records::Record::AudioBlock {
+            output: 0,
+            start_sample: 0,
+            frames,
+            rate: 48_000,
+            channels,
+            samples: vec![0.25; frames as usize * channels as usize],
+        },
+        &mut batch,
+    );
+    batch
+}
+
+#[test]
+fn max_audio_record_fits_within_child_wire_frame() {
+    let batch = audio_block(24);
+    assert_eq!(wire::MAX_CHILD_FRAME_BYTES, 8 + 20 + 65_536 * 24 * 4);
+    assert_eq!(batch.len(), wire::MAX_CHILD_FRAME_BYTES);
+    let decoded = alpha2_plugin_abi::records::records(&batch, crate::RECORD_LIMITS)
+        .collect::<Result<Vec<_>, _>>()
+        .expect("24 channels decode");
+    assert_eq!(decoded.len(), 1);
+    let runs = wire::record_runs(&batch);
+    assert_eq!(runs.len(), 1);
+    let mut framed = Vec::new();
+    wire::write_frame(&mut framed, wire::child::RECORDS, &[runs[0]]).expect("write frame");
+    let frame = wire::read_frame(&mut framed.as_slice(), wire::MAX_CHILD_FRAME_BYTES)
+        .expect("max audio frame fits wire limit");
+    assert_eq!(frame.payload.len(), batch.len());
+    let refused = alpha2_plugin_abi::records::records(&audio_block(25), crate::RECORD_LIMITS)
+        .collect::<Result<Vec<_>, _>>();
+    assert!(refused.is_err(), "25 channels: {refused:?}");
+}
+
 const TIMED_FRAMES: u32 = 100;
 
 fn ms_per_frame(

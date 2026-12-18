@@ -33,6 +33,7 @@ import {
   readPluginDescriptor,
   resolveLazyResources,
 } from "./plugin-manifest.js";
+import { MAX_AUDIO_CHANNELS } from "./generated/project-schema.js";
 
 export {
   MAX_ABOUT_AUTHOR_CHARS,
@@ -368,8 +369,8 @@ export const MASK_FORMAT_LUMA8 = 0;
 
 /** Mirrors `alpha2_plugin_abi::records::DEFAULT_MAX_AUDIO_FRAMES`. */
 export const DEFAULT_MAX_AUDIO_FRAMES = 65_536;
-/** Mirrors `alpha2_plugin_abi::records::DEFAULT_MAX_AUDIO_CHANNELS`. */
-export const DEFAULT_MAX_AUDIO_CHANNELS = 8;
+/** Mirrors `alpha2_plugin_abi::records::DEFAULT_MAX_AUDIO_CHANNELS`, the engine's channel limit. */
+export const DEFAULT_MAX_AUDIO_CHANNELS = MAX_AUDIO_CHANNELS;
 /** Mirrors `alpha2_plugin_abi::records::DEFAULT_MAX_MASK_PIXELS`. */
 export const DEFAULT_MAX_MASK_PIXELS = 2048 * 2048;
 

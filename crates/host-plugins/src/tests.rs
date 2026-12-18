@@ -3596,3 +3596,94 @@ fn warm_worker_reuses_processor_worker_across_runs() {
     pool.shutdown();
     assert_eq!(pool.idle_count(), 0);
 }
+
+struct TwelveChannelSource;
+
+impl Supplier for TwelveChannelSource {
+    fn frame(&mut self, _need: &Need) -> Result<Option<SuppliedFrame>, String> {
+        Err("source audio only".into())
+    }
+    fn audio(&mut self, need: &Need) -> Result<SuppliedAudio, String> {
+        let Need::SourceAudio { frames, .. } = need else {
+            return Err("source audio only".into());
+        };
+        Ok(SuppliedAudio {
+            channels: 12,
+            samples: vec![0.5; 12 * *frames as usize],
+        })
+    }
+}
+
+#[test]
+fn source_channel_processor_runs_over_a_twelve_channel_source() {
+    use alpha2_engine::process::{
+        OutputSummary, ProcessRequest, ProcessSession, drive as drive_processor,
+    };
+    use std::collections::BTreeSet;
+
+    let project = Project::from_json(
+        &json!({
+            "schema_version": 1, "id": "p", "name": "P",
+            "settings": { "width": 64, "height": 64, "frame_rate": { "num": 30, "den": 1 }, "sample_rate": 48_000 },
+            "sources": [{ "id": "a", "kind": "audio", "locator": "a.wav" }],
+            "timeline": { "tracks": [] }
+        })
+        .to_string(),
+    )
+    .expect("project");
+    let manifest =
+        parse_manifest(&fixture_manifest_with_kind(4, "processor", true, true).to_string())
+            .expect("audio-gain manifest");
+    let mut failures = Vec::new();
+    for (label, policy) in [
+        ("wasm", Policy::default()),
+        ("native", native_allowed()),
+        ("isolated", super::process_tests::isolated()),
+    ] {
+        let params = json!({ "gain": 0.5 }).as_object().cloned().expect("obj");
+        let mut processor = load_processor(
+            LoadRequest {
+                manifest: &manifest,
+                manifest_sha256: MANIFEST_SHA256,
+                params: &params,
+                supplied: &BTreeMap::new(),
+            },
+            &policy,
+            &mut Local,
+            &CancelToken::default(),
+        )
+        .unwrap_or_else(|error| panic!("{label} load: {error}"));
+        let request = ProcessRequest {
+            processor: "alpha2.test.audio_gain".into(),
+            version: 1,
+            params,
+            input: serde_json::from_value(json!({
+                "from": "source",
+                "source_id": "a",
+                "range": { "start": 0, "end": 4800 }
+            }))
+            .expect("input"),
+            outputs: BTreeSet::from(["audio".to_owned()]),
+        };
+        let session =
+            ProcessSession::new(&project, &manifest.descriptor, request).expect("session");
+        let mut sink = CollectMediaSink::default();
+        match drive_processor(session, &mut processor, &mut TwelveChannelSource, &mut sink) {
+            Ok(summary) => {
+                assert_eq!(
+                    summary.get("audio"),
+                    Some(&OutputSummary::Audio {
+                        sample_rate: 48_000,
+                        channels: 12,
+                        frames: 1920,
+                        range_start_sample: 0,
+                    }),
+                    "{label}"
+                );
+                assert_eq!(sink.audio.len(), 1920 * 12, "{label}");
+            }
+            Err(error) => failures.push(format!("{label}: {error}")),
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+}
