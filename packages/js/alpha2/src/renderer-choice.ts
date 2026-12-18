@@ -6,8 +6,8 @@ import type {
 /**
  * Renderer selection for a browser render host.
  *
- * - `"auto"` uses a hardware GPU (WebGPU, else WebGL2) and falls back to the wasm CPU renderer when
- *   only a software adapter or none is available.
+ * - `"auto"` uses a hardware GPU (WebGPU, else WebGL2, also when a WebGPU device fails to open) and
+ *   falls back to the wasm CPU renderer when only a software adapter or none is available.
  * - `"gpu"` uses any GPU adapter, software included, and never falls back.
  * - `"cpu"` uses the CPU renderer and opens no GPU context.
  */
@@ -79,7 +79,7 @@ export async function createRenderer(
       return cpu(
         message.startsWith("the browser offers only the software adapter")
           ? `${message}, which renderer "auto" does not draw on`
-          : `the browser offers no WebGPU adapter and no WebGL2 context (${message})`,
+          : `the browser offers no hardware GPU renderer (${message})`,
       );
     } catch {
       // Report the GPU's failure, which explains why there is no renderer at all.

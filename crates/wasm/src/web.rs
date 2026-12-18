@@ -740,13 +740,15 @@ impl WebEffectRegistry {
         .to_owned()
     }
 
-    /// Creates a worker-owned renderer for an `OffscreenCanvas` (WebGPU first, then WebGL2).
+    /// Creates a worker-owned renderer for an `OffscreenCanvas` (WebGPU first, then WebGL2, also
+    /// when the WebGPU device fails to open).
     ///
     /// `options.softwareAdapter` is `"allow"` (default) or `"refuse"`, which skips software
     /// adapters before binding the canvas.
     ///
     /// # Errors
-    /// - `GPU_INIT_FAILED`: no device opened or only a refused software adapter was offered.
+    /// - `GPU_INIT_FAILED`: no device opened or only a refused software adapter was offered; after
+    ///   a failed WebGPU device, any WebGL2 failure, naming both.
     /// - `GPU_DEVICE_LOST`: WebGL context was lost and not restored.
     /// - `INVALID_INPUT`: canvas cannot take a GPU surface or options are invalid.
     #[wasm_bindgen(js_name = createForCanvas)]
@@ -786,29 +788,48 @@ impl WebEffectRegistry {
         // A software adapter refused on WebGPU, named in the refusal if WebGL2 has nothing
         // better.
         let mut refused = None;
+        let mut webgpu_failure = None;
         if wgpu::util::is_browser_webgpu_supported().await {
             let instance = alpha2_gpu::new_instance(wgpu::Backends::BROWSER_WEBGPU);
             // Binding the canvas to `webgpu` is permanent, so open (or refuse) the device first.
-            let gpu = GpuContext::request_compatible(&instance, None)
-                .await
-                .map_err(|error| coded_error(Code::GpuInitFailed, error.to_string()))?;
-            let adapter_info = BrowserAdapterInfo::read().await;
-            if software == SoftwareAdapter::Refuse
-                && (gpu.capabilities().software_rasterizer || adapter_info.software())
-            {
-                refused = Some(adapter_info.name(&gpu.capabilities().adapter_name));
-                gpu.device().destroy();
-            } else {
-                let surface = instance.create_surface(canvas.target()).map_err(|error| {
-                    invalid_input(format!("the canvas takes no GPU surface: {error}"))
-                })?;
-                return Self::on_surface(gpu, surface, &canvas, width, height, adapter_info, true);
+            match GpuContext::request_compatible(&instance, None).await {
+                Err(error) => webgpu_failure = Some(error.to_string()),
+                Ok(gpu) => {
+                    let adapter_info = BrowserAdapterInfo::read().await;
+                    if software == SoftwareAdapter::Refuse
+                        && (gpu.capabilities().software_rasterizer || adapter_info.software())
+                    {
+                        refused = Some(adapter_info.name(&gpu.capabilities().adapter_name));
+                        gpu.device().destroy();
+                    } else {
+                        let surface =
+                            instance.create_surface(canvas.target()).map_err(|error| {
+                                invalid_input(format!("the canvas takes no GPU surface: {error}"))
+                            })?;
+                        return Self::on_surface(
+                            gpu,
+                            surface,
+                            &canvas,
+                            width,
+                            height,
+                            adapter_info,
+                            true,
+                        );
+                    }
+                }
             }
         }
+        let refusal = |code: Code, reason: String| match &webgpu_failure {
+            Some(webgpu) => coded_error(
+                Code::GpuInitFailed,
+                format!("could not open a WebGPU device ({webgpu}); {reason}"),
+            ),
+            None => coded_error(code, reason),
+        };
         if software == SoftwareAdapter::Refuse
             && let Some(renderer) = software_webgl2_renderer()
         {
-            return Err(coded_error(
+            return Err(refusal(
                 Code::GpuInitFailed,
                 format!(
                     "the browser offers only the software adapter {}",
@@ -819,9 +840,12 @@ impl WebEffectRegistry {
         // WebGL2 needs the surface during adapter selection; a `getContext("webgl2")` that fails
         // binds nothing.
         let instance = alpha2_gpu::new_instance(wgpu::Backends::GL);
-        let surface = instance
-            .create_surface(canvas.target())
-            .map_err(|error| invalid_input(format!("the canvas takes no GPU surface: {error}")))?;
+        let surface = instance.create_surface(canvas.target()).map_err(|error| {
+            refusal(
+                Code::INVALID_INPUT,
+                format!("the canvas takes no GPU surface: {error}"),
+            )
+        })?;
         // glow panics on a lost WebGL context's null extensions during adapter selection, so
         // wait for restoration or fail as a lost device.
         let target = canvas.event_target();
@@ -838,7 +862,7 @@ impl WebEffectRegistry {
         }
         let gpu = GpuContext::request_compatible(&instance, Some(&surface))
             .await
-            .map_err(|error| coded_error(Code::GpuInitFailed, error.to_string()))?;
+            .map_err(|error| refusal(Code::GpuInitFailed, error.to_string()))?;
         Self::on_surface(
             gpu,
             surface,

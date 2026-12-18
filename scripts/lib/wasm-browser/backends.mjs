@@ -498,6 +498,26 @@ report({ ok: running && shown, adapter, frames, control });
 `;
 }
 
+export function webgpuDeviceFailureTriesWebgl2() {
+  return `
+if (!navigator.gpu) skip("webgpu", "this browser offers no WebGPU");
+if (!new OffscreenCanvas(1, 1).getContext("webgl2")) skip("webgl2", "this browser offers no WebGL2");
+GPUAdapter.prototype.requestDevice = () =>
+  Promise.reject(new DOMException("the GPU process restarted", "OperationError"));
+const { default: init, WebEffectRegistry } = await import("/packages/js/alpha2/wasm/alpha2_wasm.js");
+await init();
+let backend = null;
+let refusal = null;
+try {
+  const engine = await WebEffectRegistry.createForCanvas(new OffscreenCanvas(64, 48));
+  backend = JSON.parse(engine.diagnostics()).adapter?.backend ?? null;
+} catch (error) {
+  refusal = { code: error?.code ?? null, message: String(error?.message ?? error) };
+}
+report({ ok: refusal === null && backend !== null && backend !== "BrowserWebGpu", backend, refusal });
+`;
+}
+
 export function webgpuDegradedFramesStayRefused() {
   return `
 if (!navigator.gpu) skip("webgpu", "this browser offers no WebGPU");
