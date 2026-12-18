@@ -1667,6 +1667,10 @@ impl crate::PlayerListener for Timed {
             .push((std::time::Instant::now(), event));
         Ok(())
     }
+
+    fn on_end(&self) -> Result<(), crate::ListenerFailure> {
+        Ok(())
+    }
 }
 
 #[cfg(any(target_os = "android", target_os = "ios"))]
@@ -2180,6 +2184,23 @@ fn update_shortening_the_timeline(player: &crate::Player, wait: Wait<'_>) {
 }
 
 #[cfg(any(target_os = "android", target_os = "ios"))]
+fn a_lost_device_is_replaced_on_the_next_frame(player: &crate::Player, wait: Wait<'_>) {
+    player.seek(30_000);
+    assert!(wait(10, &|| player.position_ticks() == 30_000));
+    let presented = player.frames_presented();
+    player.lose_device();
+    player.seek(60_000);
+    assert!(wait(10, &|| player.position_ticks() == 60_000));
+    player.seek(90_000);
+    assert!(
+        wait(10, &|| player.frames_presented() > presented + 1),
+        "{} frames presented after the device was lost, last error {:?}",
+        player.frames_presented() - presented,
+        player.last_error()
+    );
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
 fn text_request() -> crate::PlayerRequest {
     let second = alpha2_time::TICKS_PER_SECOND;
     let clip = |id: &str, source: &str, start: i64| {
@@ -2241,6 +2262,10 @@ struct Heard(std::sync::Mutex<Vec<crate::PlayerEvent>>);
 impl crate::PlayerListener for Heard {
     fn on_event(&self, event: crate::PlayerEvent) -> Result<(), crate::ListenerFailure> {
         self.0.lock().expect("events").push(event);
+        Ok(())
+    }
+
+    fn on_end(&self) -> Result<(), crate::ListenerFailure> {
         Ok(())
     }
 }
@@ -3751,6 +3776,15 @@ mod reader_window {
     }
 
     #[test]
+    fn a_lost_device_is_replaced_on_the_next_frame() {
+        on_window(
+            Alpha2::new(EngineConfig::default()),
+            super::video_request(120_000, None),
+            |player, wait, _| super::a_lost_device_is_replaced_on_the_next_frame(player, wait),
+        );
+    }
+
+    #[test]
     fn an_update_that_shortens_the_timeline_clamps_the_position() {
         on_window(
             Alpha2::new(EngineConfig::default()),
@@ -4257,6 +4291,15 @@ mod metal_layer {
     }
 
     #[test]
+    fn a_lost_device_is_replaced_on_the_next_frame() {
+        on_layer(
+            Alpha2::new(EngineConfig::default()),
+            super::video_request(120_000, None),
+            |player, wait, _| super::a_lost_device_is_replaced_on_the_next_frame(player, wait),
+        );
+    }
+
+    #[test]
     fn an_update_that_shortens_the_timeline_clamps_the_position() {
         on_layer(
             Alpha2::new(EngineConfig::default()),
@@ -4510,6 +4553,36 @@ fn the_memory_frame_path_stays_selectable() {
         let _ = std::fs::remove_file(path);
     }
     let _ = std::fs::remove_file(project);
+}
+
+#[cfg(target_os = "android")]
+#[test]
+fn a_refused_decoder_buffer_is_copied_through_memory_and_counted() {
+    if !gpu_frames::renders_surfaces("h264-padded.mp4") {
+        return;
+    }
+    let assets: &[(&str, &str)] = &[("v", "h264-padded.mp4")];
+    let project = std::env::temp_dir().join("refused-import-project.json");
+    std::fs::write(&project, gpu_frames::project(320, 180, 15)).expect("project file");
+    let project_path = project.to_string_lossy().into_owned();
+    crate::zero_copy::hooks::refuse_imports(1);
+    let (path, report) = try_export(
+        EngineConfig::default(),
+        &project_path,
+        (assets, &[]),
+        &[],
+        "refused-import.mp4",
+    );
+    crate::zero_copy::hooks::refuse_imports(0);
+    let _ = std::fs::remove_file(&project);
+    let report =
+        report.unwrap_or_else(|error| panic!("one refused buffer failed the export: {error:?}"));
+    check(&path, &report, false);
+    let _ = std::fs::remove_file(path);
+    let fallbacks = report["surfaceFallbacks"].as_u64().expect("fallbacks");
+    let surfaces = report["surfaceFrames"].as_u64().expect("surface frames");
+    assert!(fallbacks >= 1, "{report}");
+    assert_eq!(surfaces + fallbacks, 15, "{report}");
 }
 
 #[cfg(target_os = "android")]

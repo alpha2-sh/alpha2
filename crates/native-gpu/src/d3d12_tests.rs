@@ -961,8 +961,7 @@ struct Conformance;
 impl crate::conformance::Backend for Conformance {
     type Context = SharedD3D12Context;
     type Surface = D3D12FrameLease;
-    const BACKEND: alpha2_ffmpeg_bridge::NativeGpuBackend =
-        alpha2_ffmpeg_bridge::NativeGpuBackend::D3D12;
+    const BACKEND: &'static str = alpha2_ffmpeg_bridge::NativeGpuBackend::D3D12.as_str();
     // What `CreateCommittedResource` can return; E_INVALIDARG names no fault.
     const STATUSES: &'static [(i32, Option<GpuFault>)] = &[
         (0x887A_0005_u32.cast_signed(), Some(GpuFault::DeviceLost)),
@@ -986,7 +985,7 @@ impl crate::conformance::Backend for Conformance {
     fn import(
         context: &SharedD3D12Context,
         surface: Arc<D3D12FrameLease>,
-    ) -> Result<(), BridgeError> {
+    ) -> Result<(), crate::conformance::ImportFailure> {
         let imported = context.copy_surface(surface)?;
         imported.lease.prepare_submission();
         let submitted = context.gpu.submit([]);

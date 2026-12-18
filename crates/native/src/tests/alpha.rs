@@ -154,6 +154,47 @@ fn a_seek_into_a_vp9_alpha_source_pairs_each_frame_with_its_alpha() {
     assert!(next_video(&mut decoder).expect("decodes").is_none());
 }
 
+#[test]
+fn a_flushed_decoder_continues_after_the_last_frame_returned() {
+    let mut decoder =
+        NativeDecoder::open_with_threads(corpus("vp9-alpha-gop.webm"), 4).expect("open");
+    assert_gop_frame(&seek_video_frame(&mut decoder, 4), 4);
+    for index in 5..10 {
+        assert_gop_frame(
+            &next_video(&mut decoder).expect("decodes").expect("a frame"),
+            index,
+        );
+    }
+    decoder.flush().expect("flush");
+    decoder.flush().expect("second flush");
+    for index in 10..13 {
+        assert_gop_frame(
+            &next_video(&mut decoder).expect("decodes").expect("a frame"),
+            index,
+        );
+    }
+}
+
+#[test]
+fn a_flush_after_a_peek_still_returns_the_first_frame() {
+    let mut decoder =
+        NativeDecoder::open_with_threads(corpus("vp9-alpha-gop.webm"), 4).expect("open");
+    let cancel = CancelToken::default();
+    assert_eq!(
+        decoder.peek_video_pts(&cancel).expect("peek"),
+        Some(MediaTime::ZERO)
+    );
+    decoder.flush().expect("flush");
+    assert_gop_frame(
+        &next_video(&mut decoder).expect("decodes").expect("a frame"),
+        0,
+    );
+    assert_gop_frame(
+        &next_video(&mut decoder).expect("decodes").expect("a frame"),
+        1,
+    );
+}
+
 /// `vp9-alpha-gop.webm`'s first `frames` colour packets, each with the alpha payload `payload`
 /// picks from the fixture's (`None` leaves the block without one), in a `WebM` still tagged
 /// `alpha_mode` 1.

@@ -3,9 +3,9 @@
 //!
 //! [`AudioStream`] applies what `FFmpeg`'s demuxers and decoders do for the native host: each
 //! packet's skip-samples (priming, end padding) are dropped, decoded samples sit at their packet's
-//! timestamp with gaps left silent and overlaps dropped, and everything is resampled to the
-//! project rate. A seek decodes from a pre-roll before its target and hands out samples from the
-//! target on.
+//! timestamp with gaps left silent and overlaps dropped, a chunk near its expected start continues
+//! there by [`continues`], and everything is resampled to the project rate. A seek decodes from a
+//! pre-roll before its target and hands out samples from the target on.
 
 use std::collections::{HashMap, VecDeque};
 
@@ -18,7 +18,7 @@ use alpha2_media::{
 };
 use alpha2_time::{AudioFrameGrid, MediaTime, TICKS_PER_SECOND, audio_frame_grid};
 
-use crate::audio_timeline::SourceTimeline;
+use crate::audio_timeline::{SourceTimeline, continues};
 use crate::recovery::{DecodePolicy, Recovery, WorkBudget, audio_timestamp_in_range};
 use crate::video_stream::{BackendError, Submit};
 
@@ -256,6 +256,7 @@ pub struct AudioStream {
     timeline: SourceTimeline,
     pending: Vec<VecDeque<f32>>,
     next_sample: Option<i64>,
+    last_end: Option<i64>,
     input: Input,
     pending_packet: Option<Packet>,
     /// Skip-samples of submitted packets, by presentation time.
@@ -573,6 +574,7 @@ impl AudioStream {
             timeline: SourceTimeline::new(project_rate, channels, None),
             pending: vec![VecDeque::new(); channels],
             next_sample: None,
+            last_end: None,
             input: Input::Open,
             pending_packet: None,
             discards: HashMap::new(),
@@ -627,7 +629,9 @@ impl AudioStream {
             .iter_mut()
             .map(|plane| plane.drain(..frames).collect())
             .collect();
-        self.next_sample = Some(start_sample + i64::try_from(frames).unwrap_or(0));
+        let end = start_sample + i64::try_from(frames).unwrap_or(0);
+        self.next_sample = Some(end);
+        self.last_end = Some(end);
         Ok(Some(AudioBlock {
             start_sample,
             sample_rate: self.project_rate,
@@ -649,13 +653,17 @@ impl AudioStream {
         let target =
             i128::from(time.ticks()) * i128::from(self.project_rate) / i128::from(TICKS_PER_SECOND);
         let target = i64::try_from(target).unwrap_or(i64::MAX);
+        self.position(target, time)?;
+        self.next_block(cancel)?.ok_or(DecodeError::OutOfRange)
+    }
+
+    fn position(&mut self, target: i64, time: MediaTime) -> Result<(), DecodeError> {
         let from = MediaTime::from_ticks(time.ticks().saturating_sub(self.preroll.ticks()));
         let units = i128::from(from.ticks()) * i128::from(self.track.timescale.max(1))
             / i128::from(TICKS_PER_SECOND);
         self.reader
             .seek(self.track.id, i64::try_from(units).unwrap_or(i64::MIN))?;
-        self.restart(Some(target))?;
-        self.next_block(cancel)?.ok_or(DecodeError::OutOfRange)
+        self.restart(Some(target))
     }
 
     fn restart(&mut self, first: Option<i64>) -> Result<(), DecodeError> {
@@ -804,7 +812,9 @@ impl AudioStream {
                     at = grid.place(at, frames);
                 }
             }
-            Some(expected) if self.snaps(at, expected, rate) => at = expected,
+            Some(expected) if continues(at, expected, frames, rate, self.unit_samples(rate)) => {
+                at = expected;
+            }
             Some(_) => {}
         }
         if let Some(expected) = self.timeline.expected(rate) {
@@ -833,15 +843,9 @@ impl AudioStream {
         self.grid.filter(|_| declared == Some(rate))
     }
 
-    /// Whether a continuing chunk whose timestamp says `at` starts at `expected`, the end of the
-    /// samples before it.
-    ///
-    /// Both positions come from timestamps rounded to the container's unit (Matroska's
-    /// milliseconds): each is within half a unit of its exact position, and truncating to samples
-    /// adds under one sample to their difference. One unit rounded up to samples bounds it.
-    fn snaps(&self, at: i64, expected: i64, rate: u32) -> bool {
-        let unit = u64::from(rate).div_ceil(u64::from(self.track.timescale.max(1)));
-        unit > 1 && at.abs_diff(expected) <= unit
+    fn unit_samples(&self, rate: u32) -> i64 {
+        i64::try_from(u64::from(rate).div_ceil(u64::from(self.track.timescale.max(1))))
+            .unwrap_or(i64::MAX)
     }
 
     /// Where a `length`-sample chunk whose timestamp says `scaled` starts before any skip, as
@@ -852,7 +856,11 @@ impl AudioStream {
             None => self
                 .grid_at(rate)
                 .map_or(scaled, |grid| grid.place(scaled, frames)),
-            Some(expected) if self.snaps(scaled, expected, rate) => expected,
+            Some(expected)
+                if continues(scaled, expected, frames, rate, self.unit_samples(rate)) =>
+            {
+                expected
+            }
             Some(_) => scaled,
         }
     }
@@ -864,8 +872,14 @@ impl Decoder for AudioStream {
     }
 
     fn flush(&mut self) -> Result<(), DecodeError> {
-        self.reader.seek(self.track.id, i64::MIN)?;
-        self.restart(None)
+        let Some(end) = self.last_end else {
+            self.reader.seek(self.track.id, i64::MIN)?;
+            return self.restart(None);
+        };
+        let ticks =
+            i128::from(end) * i128::from(TICKS_PER_SECOND) / i128::from(self.project_rate.max(1));
+        let time = MediaTime::from_ticks(i64::try_from(ticks).unwrap_or(i64::MAX));
+        self.position(end, time)
     }
 
     fn seek(

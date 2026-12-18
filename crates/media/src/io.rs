@@ -1226,7 +1226,10 @@ impl Error for DecodeError {}
 pub trait Decoder {
     /// Returns deterministic stream metadata and stream selection.
     fn streams(&self) -> &[StreamInfo];
-    /// Flushes queued packets and frames without changing stream selection.
+    /// Drops queued packets and frames without changing stream selection.
+    ///
+    /// The next [`Self::decode_next`] returns what follows the last block or frame returned, or
+    /// the first one when none was returned.
     ///
     /// # Errors
     /// Returns a platform-neutral adapter failure when flushing fails.

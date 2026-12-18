@@ -19,7 +19,7 @@ use alpha2_render::{
 use alpha2_time::MediaTime;
 
 use super::budget::FrameBudget;
-use super::prepare::{GpuSource, SurfaceImport, prepare_cpu, prepare_gpu};
+use super::prepare::{GpuSource, SurfaceImport, SurfaceImportError, prepare_cpu, prepare_gpu};
 use crate::cursor::{CursorReads, DecodeCursorKey, decode_cursor_key};
 use alpha2_engine::frame_store::{FramePair, FrameStore, StoredFrame, WorkingSetOverBudget};
 use alpha2_host_media::encode::{LentBuffer, PlaneBuffer, SinkLender, VideoSink};
@@ -132,6 +132,16 @@ pub trait SourceFrames {
         _cancel: &CancelToken,
     ) -> Result<Option<SourceFrame>, String> {
         Ok(None)
+    }
+
+    /// Makes `need`'s stream decode into memory from now on, after the GPU refused one of its
+    /// surfaces; the next [`Self::frame`] for `need` reads it again. `false` when it cannot (the
+    /// default, and a stream that already decodes into memory).
+    ///
+    /// # Errors
+    /// The stream cannot be reopened.
+    fn switch_to_memory(&mut self, _need: &FrameNeed) -> Result<bool, String> {
+        Ok(false)
     }
 
     /// Lets go of what only frames before timeline `time` read; called before the frame at `time`
@@ -573,21 +583,91 @@ fn prepare(
     size: RenderSize,
     color: ColorPolicy,
     frame: SourceFrame,
-) -> Result<Prepared, String> {
+) -> Result<Prepared, SurfaceImportError> {
+    let failed = |message: String| SurfaceImportError::Failed {
+        fault: None,
+        message,
+    };
     match (renderer, frame) {
         (ExportRenderer::Gpu(renderer), SourceFrame::Cpu(frame)) => {
-            prepare_gpu(renderer, size, color, &frame).map(Prepared::Gpu)
+            prepare_gpu(renderer, size, color, &frame)
+                .map(Prepared::Gpu)
+                .map_err(failed)
         }
         (ExportRenderer::Gpu(renderer), SourceFrame::Surface(surface)) => surface
             .import
             .prepare(renderer, size, color, &surface.facts, &surface.lease)
             .map(Prepared::Gpu),
         (ExportRenderer::Cpu(renderer), SourceFrame::Cpu(frame)) => {
-            prepare_cpu(renderer, size, color, frame).map(Prepared::Cpu)
+            prepare_cpu(renderer, size, color, frame)
+                .map(Prepared::Cpu)
+                .map_err(failed)
         }
-        (ExportRenderer::Cpu(_), SourceFrame::Surface(_)) => {
-            Err("the decoder produced a GPU surface, which the CPU renderer cannot draw".into())
+        (ExportRenderer::Cpu(_), SourceFrame::Surface(_)) => Err(failed(
+            "the decoder produced a GPU surface, which the CPU renderer cannot draw".into(),
+        )),
+    }
+}
+
+fn prepare_error(source: &SourceId, error: SurfaceImportError) -> ExportError {
+    match error {
+        SurfaceImportError::Failed {
+            fault: Some(fault),
+            message,
+        } => ExportError::Render {
+            code: match fault {
+                alpha2_media::GpuFault::Timeout => ErrorCode::GpuTimeout,
+                alpha2_media::GpuFault::DeviceLost => ErrorCode::GpuDeviceLost,
+                alpha2_media::GpuFault::DeviceHung => ErrorCode::GpuDeviceHung,
+                _ => ErrorCode::Alpha2Error,
+            },
+            message,
+        },
+        SurfaceImportError::Refused(reason)
+        | SurfaceImportError::Failed {
+            message: reason, ..
+        } => ExportError::Source {
+            source: source.clone(),
+            reason,
+        },
+    }
+}
+
+fn read_from_memory(
+    sources: &mut dyn SourceFrames,
+    need: &FrameNeed,
+    (index, cancel): (u64, &CancelToken),
+    reason: String,
+) -> Result<SourceFrame, ExportError> {
+    let failed = |reason: String| ExportError::Source {
+        source: need.source_id.clone(),
+        reason,
+    };
+    if !sources.switch_to_memory(need).map_err(failed)? {
+        return Err(failed(reason));
+    }
+    sources
+        .frame(need, index, cancel)
+        .map_err(failed)?
+        .ok_or_else(|| failed(reason))
+}
+
+fn prepare_or_read(
+    (renderer, size, color): (ExportRenderer<'_>, RenderSize, ColorPolicy),
+    frame: SourceFrame,
+    sources: &mut dyn SourceFrames,
+    need: &FrameNeed,
+    at: (u64, &CancelToken),
+) -> Result<(Prepared, bool), ExportError> {
+    match prepare(renderer, size, color, frame) {
+        Ok(prepared) => Ok((prepared, false)),
+        Err(SurfaceImportError::Refused(reason)) => {
+            let frame = read_from_memory(sources, need, at, reason)?;
+            prepare(renderer, size, color, frame)
+                .map(|prepared| (prepared, true))
+                .map_err(|error| prepare_error(&need.source_id, error))
         }
+        Err(error) => Err(prepare_error(&need.source_id, error)),
     }
 }
 
@@ -852,15 +932,20 @@ fn fill(
         let Some(frame) = answer.map_err(failed)? else {
             continue;
         };
+        let drawing = (renderer, size, color);
         if !need.following {
-            let prepared = prepare(renderer, size, color, frame).map_err(failed)?;
+            let (prepared, _) = prepare_or_read(drawing, frame, sources, need, (index, cancel))?;
             store.insert(key, prepared).map_err(over)?;
             continue;
         }
-        let after = sources.following(need, index, cancel).map_err(failed)?;
+        let mut after = sources.following(need, index, cancel).map_err(failed)?;
         let presented_at = frame.pts().ticks();
         if !store.share(presented_at, &key, None).map_err(over)? {
-            let prepared = prepare(renderer, size, color, frame).map_err(failed)?;
+            let (prepared, switched) =
+                prepare_or_read(drawing, frame, sources, need, (index, cancel))?;
+            if switched {
+                after = sources.following(need, index, cancel).map_err(failed)?;
+            }
             store.insert(key.clone(), prepared).map_err(over)?;
         }
         let Some(after) = after else {
@@ -872,7 +957,19 @@ fn fill(
             at: after.pts().ticks(),
         };
         if !store.share(times.at, &key, Some(times)).map_err(over)? {
-            let prepared = prepare(renderer, size, color, after).map_err(failed)?;
+            let prepared = match prepare(renderer, size, color, after) {
+                Ok(prepared) => prepared,
+                Err(SurfaceImportError::Refused(reason)) => {
+                    read_from_memory(sources, need, (index, cancel), reason)?;
+                    let after = sources
+                        .following(need, index, cancel)
+                        .map_err(failed)?
+                        .ok_or_else(|| failed("the frame after is gone from memory".into()))?;
+                    prepare(renderer, size, color, after)
+                        .map_err(|error| prepare_error(&need.source_id, error))?
+                }
+                Err(error) => return Err(prepare_error(&need.source_id, error)),
+            };
             store.insert_following(key, prepared, times).map_err(over)?;
         }
     }
@@ -923,6 +1020,7 @@ struct Cursor {
     same_keyframe_until: Option<MediaTime>,
     following: Option<StreamFrame>,
     used: u64,
+    memory_fallback: bool,
 }
 
 impl<F> StreamSources<F>
@@ -1145,6 +1243,7 @@ where
                     same_keyframe_until: None,
                     following: None,
                     used: index,
+                    memory_fallback: false,
                 },
             );
         }
@@ -1207,7 +1306,22 @@ where
         entry.last = Some((time, frame.clone()));
         entry.reached = false;
         entry.same_keyframe_until = None;
-        source_frame(frame, self.surfaces.as_ref()).map(Some)
+        let answer = source_frame(frame, self.surfaces.as_ref())?;
+        note_fallback(entry.memory_fallback, &answer, self.surfaces.as_ref());
+        Ok(Some(answer))
+    }
+}
+
+fn note_fallback(
+    memory_fallback: bool,
+    frame: &SourceFrame,
+    surfaces: Option<&Arc<dyn SurfaceImport>>,
+) {
+    if memory_fallback
+        && matches!(frame, SourceFrame::Cpu(_))
+        && let Some(import) = surfaces
+    {
+        import.note_fallback();
     }
 }
 
@@ -1274,11 +1388,34 @@ where
         {
             entry.following = stream.next(cancel).map_err(|error| error.to_string())?;
         }
-        entry
-            .following
-            .clone()
-            .map(|frame| source_frame(frame, self.surfaces.as_ref()))
-            .transpose()
+        let Some(frame) = entry.following.clone() else {
+            return Ok(None);
+        };
+        let answer = source_frame(frame, self.surfaces.as_ref())?;
+        note_fallback(entry.memory_fallback, &answer, self.surfaces.as_ref());
+        Ok(Some(answer))
+    }
+
+    fn switch_to_memory(&mut self, need: &FrameNeed) -> Result<bool, String> {
+        let Some(entry) = self.streams.get_mut(&decode_cursor_key(need)) else {
+            return Ok(false);
+        };
+        let SourceStream::Video(stream) = &mut entry.stream else {
+            return Ok(false);
+        };
+        if entry.memory_fallback {
+            return Ok(false);
+        }
+        stream
+            .switch_to_memory()
+            .map_err(|error| error.to_string())?;
+        entry.last = None;
+        entry.following = None;
+        entry.reached = false;
+        entry.same_keyframe_until = None;
+        entry.memory_fallback = true;
+        self.collect_surfaces();
+        Ok(true)
     }
 
     fn release_finished(&mut self, time: MediaTime) {

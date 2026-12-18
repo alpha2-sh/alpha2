@@ -577,9 +577,12 @@ fn attempt(
     let surface_fallbacks = drawing.gpu_frames().map_or(0, GpuFrames::fallbacks);
     let in_place = drawing.gpu_frames().map_or(0, GpuFrames::rendered_in_place);
     let applied_rate_control = sink.video_encoder().2;
+    let stems = stems.seal().map_err(encode)?;
     sink.finish().map_err(encode)?;
-    let stems = stems.finish(&job.cancel).map_err(encode)?;
-    partial.finish(&job.cancel).map_err(encode)?;
+    let (stems, published) = stems.publish(&job.cancel).map_err(encode)?;
+    partial
+        .finish(&job.cancel)
+        .map_err(|error| encode(crate::export_audio::already_in_place(error, &published)))?;
     let report = json!({
         "container": container.as_str(),
         "videoCodec": video_codec.as_str(),
@@ -1064,6 +1067,7 @@ mod tests {
         hardware_fails_at: Option<u64>,
         /// The audio encoder fails every frame.
         audio_fails: bool,
+        audio_finish_fails: bool,
         /// Whether each video encoder opened was asked for software.
         video_opened: std::sync::Mutex<Vec<bool>>,
         audio_opened: std::sync::atomic::AtomicUsize,
@@ -1139,6 +1143,7 @@ mod tests {
 
     struct FakeAudio {
         fails: bool,
+        finish_fails: bool,
         queued: std::collections::VecDeque<i64>,
         ended: bool,
     }
@@ -1186,6 +1191,11 @@ mod tests {
         }
 
         fn finish_input(&mut self) -> Result<(), EncodeError> {
+            if self.finish_fails {
+                return Err(EncodeError::Adapter(
+                    "the audio session broke at the end".into(),
+                ));
+            }
             self.ended = true;
             Ok(())
         }
@@ -1230,6 +1240,7 @@ mod tests {
             self.audio_configs.lock().expect("lock").push(*config);
             Ok(Box::new(FakeAudio {
                 fails: self.audio_fails,
+                finish_fails: self.audio_finish_fails,
                 queued: std::collections::VecDeque::new(),
                 ended: false,
             }))
@@ -2168,6 +2179,100 @@ mod tests {
         );
         for path in [video, beside, stem_path] {
             std::fs::remove_file(path).expect("cleanup");
+        }
+    }
+
+    #[test]
+    fn a_main_output_that_fails_to_seal_leaves_no_stem_behind() {
+        let encoders = Arc::new(Encoders {
+            audio_finish_fails: true,
+            ..Encoders::default()
+        });
+        for (name, include_video) in [("sealed.mkv", true), ("sealed.m4a", false)] {
+            let (main, beside) = (temp_output(name), temp_output(&format!("{name}.stem.wav")));
+            let failed = export_tone(
+                &encoders,
+                &main,
+                crate::ExportRequest {
+                    include_video: Some(include_video),
+                    video_codec: include_video.then(|| "vp9".into()),
+                    include_audio: true,
+                    audio_codec: Some("aac".into()),
+                    stems: vec![stem(&beside)],
+                    ..crate::ExportRequest::default()
+                },
+            );
+            let (main_left, stem_left) = (main.exists(), beside.exists());
+            for path in [&main, &beside] {
+                let _ = std::fs::remove_file(path);
+            }
+            assert!(failed.is_err(), "{name}: {failed:?}");
+            assert!(
+                !main_left && !stem_left,
+                "{name}: after {failed:?} the main output is left {main_left}, the stem {stem_left}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_move_that_fails_after_a_stem_names_the_stems_already_in_place() {
+        let encoders = Arc::new(Encoders::default());
+        for (name, include_video) in [("placed.mkv", true), ("placed.m4a", false)] {
+            let main = temp_output(name);
+            let stems = [
+                temp_output(&format!("{name}.first.wav")),
+                temp_output(&format!("{name}.second.wav")),
+            ];
+            for (failing, placed) in [(&main, &stems[..]), (&stems[1], &stems[..1])] {
+                alpha2_host_media::partial::hooks::FAIL_PUBLISH_TO
+                    .with_borrow_mut(|fail| *fail = Some((failing.clone(), 28)));
+                let failed = export_tone(
+                    &encoders,
+                    &main,
+                    crate::ExportRequest {
+                        include_video: Some(include_video),
+                        video_codec: include_video.then(|| "vp9".into()),
+                        include_audio: true,
+                        audio_codec: Some("aac".into()),
+                        stems: stems.iter().map(|path| stem(path)).collect(),
+                        ..crate::ExportRequest::default()
+                    },
+                );
+                alpha2_host_media::partial::hooks::FAIL_PUBLISH_TO
+                    .with_borrow_mut(|fail| *fail = None);
+                let left: Vec<bool> = stems.iter().map(|path| path.exists()).collect();
+                let main_left = main.exists();
+                for path in stems.iter().chain([&main]) {
+                    let _ = std::fs::remove_file(path);
+                }
+                let (reason, kept) = match failed {
+                    Err(Alpha2Error::OutputPublishFailed { reason, kept_path }) => {
+                        (reason, kept_path)
+                    }
+                    other => panic!("{name}: {other:?}"),
+                };
+                if let Some(kept) = kept {
+                    let _ = std::fs::remove_file(kept);
+                }
+                let listed = placed
+                    .iter()
+                    .map(|path| path.display().to_string())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                assert!(
+                    reason.ends_with(&format!("; already in place: {listed}")),
+                    "{name}: {reason}"
+                );
+                assert!(!main_left, "{name}: the main output is in place");
+                assert_eq!(
+                    left,
+                    stems
+                        .iter()
+                        .map(|path| placed.contains(path))
+                        .collect::<Vec<_>>(),
+                    "{name}: stems in place after {reason}"
+                );
+            }
         }
     }
 

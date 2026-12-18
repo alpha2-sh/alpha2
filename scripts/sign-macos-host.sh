@@ -61,4 +61,8 @@ if ! "$root/bin/alpha2-host" serve < "$scratch/request" > "$scratch/answer" 2> "
   fail "the signed alpha2-host gave no capability report:
 $(cat "$scratch/serve.log")"
 fi
-echo "signed and verified $root with $identity${entitlements:+ and $entitlements}; alpha2-host answers capabilities"
+case $entitlements in
+  *disable-library-validation*) plugins="fetched native plugins can load" ;;
+  *) plugins="library validation is on, so fetched native plugins will not load" ;;
+esac
+echo "signed and verified $root with $identity and entitlements ${entitlements:-none}; alpha2-host answers capabilities; $plugins"

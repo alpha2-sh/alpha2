@@ -551,3 +551,31 @@ fn cancelling_frames_while_paused_returns_aborted_without_resume() {
     assert!(started.elapsed() < Duration::from_secs(1));
     waiter.join().expect("waiter");
 }
+
+#[test]
+fn a_provider_source_is_pictured_or_refused_before_it_starts() {
+    let engine = session();
+    for (format, kind, file) in [
+        ("animated_image", "video", "corpus/extensions/animation.gif"),
+        ("svg", "image", "corpus/extensions/shapes.svg"),
+    ] {
+        let mut project: serde_json::Value =
+            serde_json::from_str(&source_project(kind)).expect("JSON");
+        project["sources"][0]["provider"] = serde_json::json!({ "format": format });
+        let request = FramesRequest {
+            project_json: project.to_string(),
+            ..source_request(kind, file, 64, vec![at(0)])
+        };
+        let (send, heard) = channel();
+        let outcome = match engine.frames(request, Arc::new(Listener(Mutex::new(send)))) {
+            Err(Alpha2Error::InvalidInput { .. }) => continue,
+            Err(other) => panic!("{format}: {other:?}"),
+            Ok(handle) => pollster::block_on(handle.outcome()),
+        };
+        let heard: Vec<Heard> = heard.try_iter().collect();
+        assert!(
+            matches!(&outcome, Ok(summary) if summary.made == 1),
+            "{format}: accepted, then {outcome:?} with {heard:?}"
+        );
+    }
+}

@@ -49,18 +49,51 @@ pub(crate) fn set_wait_timeout(timeout: Duration) {
 
 /// Why a device cannot import decoder buffers, or why one buffer failed to import.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct AhbImportError(String);
+pub enum AhbImportError {
+    /// This buffer cannot be imported on this device; the device is fine and the buffer's
+    /// pixels can still be read through memory.
+    Refused(String),
+    /// A Vulkan call failed with `result`.
+    Failed {
+        /// The call.
+        step: &'static str,
+        /// What it returned.
+        result: vk::Result,
+    },
+    /// A conversion did not finish within the GPU wait timeout; its buffer stays held.
+    TimedOut,
+    /// The device cannot import at all.
+    Other(String),
+}
+
+impl AhbImportError {
+    /// What the failure says about the device: lost, out of memory or timed out.
+    #[must_use]
+    pub const fn fault(&self) -> Option<alpha2_media::GpuFault> {
+        match self {
+            Self::Failed { result, .. } => crate::status::vulkan_fault(result.as_raw()),
+            Self::TimedOut => Some(alpha2_media::GpuFault::Timeout),
+            Self::Refused(_) | Self::Other(_) => None,
+        }
+    }
+}
 
 impl fmt::Display for AhbImportError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(&self.0)
+        match self {
+            Self::Refused(message) | Self::Other(message) => formatter.write_str(message),
+            Self::Failed { step, result } => write!(formatter, "{step} failed: {result}"),
+            Self::TimedOut => {
+                formatter.write_str("a decoder buffer conversion did not finish in time")
+            }
+        }
     }
 }
 
 impl std::error::Error for AhbImportError {}
 
-fn failed(step: &str, result: vk::Result) -> AhbImportError {
-    AhbImportError(format!("{step} failed: {result}"))
+const fn failed(step: &'static str, result: vk::Result) -> AhbImportError {
+    AhbImportError::Failed { step, result }
 }
 
 /// The lock wgpu's queue calls and this module's submissions share. Re-entrant, as
@@ -137,7 +170,7 @@ fn adapter_support(
     let capabilities = hal.physical_device_capabilities();
     let version = capabilities.properties().api_version;
     if version < vk::API_VERSION_1_1 {
-        return Err(AhbImportError(format!(
+        return Err(AhbImportError::Other(format!(
             "the Vulkan device is version {}.{}, and the import needs 1.1",
             vk::api_version_major(version),
             vk::api_version_minor(version)
@@ -148,7 +181,7 @@ fn adapter_support(
         ash::ext::queue_family_foreign::NAME,
     ] {
         if !capabilities.supports_extension(extension) {
-            return Err(AhbImportError(format!(
+            return Err(AhbImportError::Other(format!(
                 "the Vulkan device lacks {}",
                 extension.to_string_lossy()
             )));
@@ -161,7 +194,7 @@ fn adapter_support(
     // SAFETY: `physical` belongs to `instance`, and the chained structure outlives the call.
     unsafe { instance.get_physical_device_features2(physical, &mut queried) };
     if ycbcr.sampler_ycbcr_conversion != vk::TRUE {
-        return Err(AhbImportError(
+        return Err(AhbImportError::Other(
             "the Vulkan device has no sampler YCbCr conversion".into(),
         ));
     }
@@ -201,7 +234,7 @@ fn open_device(
 ) -> Result<(wgpu_hal::OpenDevice<wgpu_hal::api::Vulkan>, bool), AhbImportError> {
     // SAFETY: the guard is only read, and dropped before the adapter is used again.
     let hal = unsafe { adapter.as_hal::<wgpu_hal::api::Vulkan>() }
-        .ok_or_else(|| AhbImportError("the GPU device is not Vulkan".into()))?;
+        .ok_or_else(|| AhbImportError::Other("the GPU device is not Vulkan".into()))?;
     let ten_bit = adapter_support(&hal, features)?;
     let mut extensions = hal.required_device_extensions(features);
     for extension in [
@@ -252,7 +285,7 @@ fn open_device(
             0,
         )
     }
-    .map_err(|error| AhbImportError(format!("wgpu-hal adoption: {error}")))?;
+    .map_err(|error| AhbImportError::Other(format!("wgpu-hal adoption: {error}")))?;
     Ok((open, ten_bit))
 }
 
@@ -283,7 +316,12 @@ pub fn reopen_for_ahb_import(
     // SAFETY: `open` was made from this adapter with exactly the descriptor's features.
     let (device, queue) = match unsafe { adapter.create_device_from_hal(open, &descriptor) } {
         Ok(created) => created,
-        Err(error) => return Err((gpu, AhbImportError(format!("wgpu adoption: {error}")))),
+        Err(error) => {
+            return Err((
+                gpu,
+                AhbImportError::Other(format!("wgpu adoption: {error}")),
+            ));
+        }
     };
     drop(gpu);
     let lock = Arc::new(QueueLock::default());
@@ -500,7 +538,7 @@ impl AhbImporter {
             // SAFETY: the context was just made on a Vulkan device; the handles copied out stay
             // valid while `gpu`, which the importer keeps, keeps the device.
             let hal = unsafe { gpu.device().as_hal::<wgpu_hal::api::Vulkan>() }
-                .ok_or_else(|| AhbImportError("the GPU device is not Vulkan".into()))?;
+                .ok_or_else(|| AhbImportError::Other("the GPU device is not Vulkan".into()))?;
             let instance = hal.shared_instance().raw_instance();
             let device = hal.raw_device().clone();
             // SAFETY: the physical device belongs to `instance`.
@@ -603,7 +641,9 @@ impl AhbImporter {
         unsafe { ndk_sys::AHardwareBuffer_describe(buffer.as_ptr().cast(), &raw mut description) };
         let (width, height) = (description.width, description.height);
         if width == 0 || height == 0 {
-            return Err(AhbImportError("the decoder buffer is empty".into()));
+            return Err(AhbImportError::Refused(
+                "the decoder buffer is empty".into(),
+            ));
         }
         let mut format = vk::AndroidHardwareBufferFormatPropertiesANDROID::default();
         let mut properties =
@@ -620,7 +660,7 @@ impl AhbImporter {
             .format_features
             .contains(vk::FormatFeatureFlags::SAMPLED_IMAGE)
         {
-            return Err(AhbImportError(format!(
+            return Err(AhbImportError::Refused(format!(
                 "Vulkan cannot sample decoder buffers of format {:#x}",
                 description.format
             )));
@@ -629,7 +669,7 @@ impl AhbImporter {
             || description.format == AHB_FORMAT_P010
             || format.format == vk::Format::G10X6_B10X6R10X6_2PLANE_420_UNORM_3PACK16;
         if ten_bit && !self.ten_bit {
-            return Err(AhbImportError(
+            return Err(AhbImportError::Refused(
                 "this GPU has no 16-bit planes for 10-bit decoder buffers".into(),
             ));
         }
@@ -702,21 +742,12 @@ impl AhbImporter {
         let device = &self.raw.device;
         while let Some(oldest) = state.in_flight.front() {
             let fence = oldest.slot.fence;
-            // SAFETY: the fence belongs to this device.
-            let done = unsafe { device.get_fence_status(fence) }
-                .map_err(|error| failed("vkGetFenceStatus", error))?;
-            if !done {
+            if !fence_done(device, fence)? {
                 if state.in_flight.len() <= most {
                     break;
                 }
-                // SAFETY: as above.
-                unsafe {
-                    device.wait_for_fences(&[fence], true, WAIT_TIMEOUT_NS.load(Ordering::Relaxed))
-                }
-                .map_err(|error| match error {
-                    vk::Result::TIMEOUT => {
-                        AhbImportError("a decoder buffer conversion did not finish in time".into())
-                    }
+                wait_for(device, fence).map_err(|error| match error {
+                    vk::Result::TIMEOUT => AhbImportError::TimedOut,
                     error => failed("vkWaitForFences", error),
                 })?;
             }
@@ -1035,7 +1066,7 @@ impl AhbImporter {
                 requirements.memory_type_bits,
                 vk::MemoryPropertyFlags::DEVICE_LOCAL,
             )
-            .ok_or_else(|| AhbImportError("no memory type holds a plane".into()))
+            .ok_or_else(|| AhbImportError::Other("no memory type holds a plane".into()))
             .and_then(|index| {
                 // SAFETY: a plain allocation of a type the image allows.
                 unsafe {
@@ -1073,7 +1104,7 @@ impl AhbImporter {
         let texture = {
             // SAFETY: the context is Vulkan, checked when the importer was made.
             let hal = unsafe { self.gpu.device().as_hal::<wgpu_hal::api::Vulkan>() }
-                .ok_or_else(|| AhbImportError("the GPU device is not Vulkan".into()))?;
+                .ok_or_else(|| AhbImportError::Other("the GPU device is not Vulkan".into()))?;
             // SAFETY: the image and its dedicated memory were made on this device with the
             // descriptor's format and size; wgpu-hal takes ownership of both.
             unsafe {
@@ -1174,7 +1205,7 @@ impl AhbImporter {
         let memory_type = self
             .raw
             .memory_type(memory_bits, vk::MemoryPropertyFlags::DEVICE_LOCAL)
-            .ok_or_else(|| AhbImportError("no memory type imports the buffer".into()))?;
+            .ok_or_else(|| AhbImportError::Refused("no memory type imports the buffer".into()))?;
         let mut import =
             vk::ImportAndroidHardwareBufferInfoANDROID::default().buffer(buffer.as_ptr());
         let mut dedicated = vk::MemoryDedicatedAllocateInfo::default().image(frame.image);
@@ -1197,7 +1228,7 @@ impl AhbImporter {
         let kit = state
             .kits
             .get(&key)
-            .ok_or_else(|| AhbImportError("the buffer format has no conversion".into()))?;
+            .ok_or_else(|| AhbImportError::Other("the buffer format has no conversion".into()))?;
         let mut sampled = vk::SamplerYcbcrConversionInfo::default().conversion(kit.conversion);
         // SAFETY: a view of the whole image through its format's conversion, as YCbCr sampling
         // requires.
@@ -1348,6 +1379,10 @@ impl AhbImporter {
         .map_err(|error| failed("vkEndCommandBuffer", error))?;
         let commands = [command];
         let submit = vk::SubmitInfo::default().command_buffers(&commands);
+        #[cfg(test)]
+        if let Some(status) = inject::fails(inject::Hook::Submit) {
+            return Err(failed("vkQueueSubmit", vk::Result::from_raw(status)));
+        }
         self.queue_lock.acquire();
         // SAFETY: the queue is wgpu's, held under the lock every wgpu queue call takes.
         let submitted = unsafe { device.queue_submit(self.raw.queue, &[submit], slot.fence) };
@@ -1386,6 +1421,24 @@ impl Drop for AhbImporter {
         }
         destroy_state(&device, state);
     }
+}
+
+fn fence_done(device: &ash::Device, fence: vk::Fence) -> Result<bool, AhbImportError> {
+    #[cfg(test)]
+    if inject::armed(inject::Hook::Wait) {
+        return Ok(false);
+    }
+    // SAFETY: the fence belongs to this device.
+    unsafe { device.get_fence_status(fence) }.map_err(|error| failed("vkGetFenceStatus", error))
+}
+
+fn wait_for(device: &ash::Device, fence: vk::Fence) -> Result<(), vk::Result> {
+    #[cfg(test)]
+    if let Some(status) = inject::fails(inject::Hook::Wait) {
+        return Err(vk::Result::from_raw(status));
+    }
+    // SAFETY: the fence belongs to this device.
+    unsafe { device.wait_for_fences(&[fence], true, WAIT_TIMEOUT_NS.load(Ordering::Relaxed)) }
 }
 
 fn shader_module(device: &ash::Device, bytes: &[u8]) -> Result<vk::ShaderModule, AhbImportError> {
@@ -1452,5 +1505,235 @@ fn destroy_state(device: &ash::Device, state: &mut State) {
         device.destroy_shader_module(state.vertex, None);
         device.destroy_shader_module(state.fragment, None);
         device.destroy_command_pool(state.commands, None);
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod inject {
+    use std::sync::{Mutex, PoisonError};
+    use std::thread::ThreadId;
+
+    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    pub(crate) enum Hook {
+        Submit,
+        Wait,
+    }
+
+    static ARMED: Mutex<Vec<(ThreadId, Hook, i32)>> = Mutex::new(Vec::new());
+
+    fn arm(hook: Hook, status: i32) {
+        let me = std::thread::current().id();
+        let mut armed = ARMED.lock().unwrap_or_else(PoisonError::into_inner);
+        armed.retain(|&(thread, armed, _)| (thread, armed) != (me, hook));
+        armed.push((me, hook, status));
+    }
+
+    pub(crate) fn fail_next_import(status: i32) {
+        arm(Hook::Submit, status);
+    }
+
+    pub(crate) fn fail_next_wait(status: i32) {
+        arm(Hook::Wait, status);
+    }
+
+    fn position(armed: &[(ThreadId, Hook, i32)], hook: Hook) -> Option<usize> {
+        let me = std::thread::current().id();
+        armed
+            .iter()
+            .position(|&(thread, armed, _)| (thread, armed) == (me, hook))
+    }
+
+    pub(super) fn armed(hook: Hook) -> bool {
+        position(&ARMED.lock().unwrap_or_else(PoisonError::into_inner), hook).is_some()
+    }
+
+    pub(super) fn fails(hook: Hook) -> Option<i32> {
+        let mut armed = ARMED.lock().unwrap_or_else(PoisonError::into_inner);
+        position(&armed, hook).map(|index| armed.swap_remove(index).2)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Weak;
+
+    use alpha2_media::GpuFault;
+
+    use super::*;
+    use crate::conformance::{Backend, ImportFailure};
+
+    struct Buffer(NonNull<ndk_sys::AHardwareBuffer>);
+
+    // SAFETY: an `AHardwareBuffer` reference may be used and released on any thread.
+    unsafe impl Send for Buffer {}
+    // SAFETY: as above; nothing here writes the buffer.
+    unsafe impl Sync for Buffer {}
+
+    impl Drop for Buffer {
+        fn drop(&mut self) {
+            // SAFETY: this holds one reference, given back once.
+            unsafe { ndk_sys::AHardwareBuffer_release(self.0.as_ptr()) };
+        }
+    }
+
+    fn buffer() -> Arc<Buffer> {
+        let description = ndk_sys::AHardwareBuffer_Desc {
+            width: 64,
+            height: 64,
+            layers: 1,
+            format: ndk_sys::AHardwareBuffer_Format::AHARDWAREBUFFER_FORMAT_Y8Cb8Cr8_420.0,
+            usage: ndk_sys::AHardwareBuffer_UsageFlags::AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE.0,
+            stride: 0,
+            rfu0: 0,
+            rfu1: 0,
+        };
+        let mut buffer = std::ptr::null_mut();
+        // SAFETY: both pointers outlive the call.
+        let status =
+            unsafe { ndk_sys::AHardwareBuffer_allocate(&raw const description, &raw mut buffer) };
+        assert_eq!(status, 0, "AHardwareBuffer_allocate");
+        Arc::new(Buffer(NonNull::new(buffer).expect("an allocated buffer")))
+    }
+
+    fn importer() -> Option<AhbImporter> {
+        let gpu = match pollster::block_on(GpuContext::request_product()) {
+            Ok(gpu) => gpu,
+            Err(error) => {
+                eprintln!("no GPU here: {error}");
+                return None;
+            }
+        };
+        match reopen_for_ahb_import(gpu) {
+            Ok((_, importer)) => Some(importer),
+            Err((_, error)) => {
+                eprintln!("no decoder buffer import here: {error}");
+                None
+            }
+        }
+    }
+
+    fn submit(
+        importer: &AhbImporter,
+        buffer: Arc<Buffer>,
+    ) -> Result<ImportedAhbFrame, AhbImportError> {
+        let pointer = buffer.0.cast::<c_void>();
+        // SAFETY: the importer holds `buffer` until the conversion has read it; nothing writes it.
+        unsafe { importer.import(pointer, false, Box::new(buffer)) }
+    }
+
+    fn import_and_finish(
+        importer: &AhbImporter,
+        buffer: Arc<Buffer>,
+    ) -> Result<(), AhbImportError> {
+        drop(submit(importer, buffer)?);
+        importer.reclaim(&mut importer.lock(), 0)
+    }
+
+    struct Conformance;
+
+    impl Backend for Conformance {
+        type Context = AhbImporter;
+        type Surface = Buffer;
+        const BACKEND: &'static str = "Vulkan";
+        const STATUSES: &'static [(i32, Option<GpuFault>)] = &[
+            (
+                vk::Result::ERROR_DEVICE_LOST.as_raw(),
+                Some(GpuFault::DeviceLost),
+            ),
+            (
+                vk::Result::ERROR_OUT_OF_DEVICE_MEMORY.as_raw(),
+                Some(GpuFault::DeviceMemory),
+            ),
+            (vk::Result::TIMEOUT.as_raw(), Some(GpuFault::Timeout)),
+        ];
+
+        fn context() -> Option<AhbImporter> {
+            importer()
+        }
+
+        fn surface(_: &AhbImporter) -> Arc<Buffer> {
+            buffer()
+        }
+
+        fn fail_next_import(status: i32) {
+            inject::fail_next_import(status);
+        }
+
+        fn import(importer: &AhbImporter, surface: Arc<Buffer>) -> Result<(), ImportFailure> {
+            import_and_finish(importer, surface).map_err(|error| ImportFailure {
+                native: match &error {
+                    AhbImportError::Failed { result, .. } => {
+                        Some((Self::BACKEND, result.as_raw(), error.fault()))
+                    }
+                    AhbImportError::TimedOut => {
+                        Some((Self::BACKEND, vk::Result::TIMEOUT.as_raw(), error.fault()))
+                    }
+                    AhbImportError::Refused(_) | AhbImportError::Other(_) => None,
+                },
+                message: error.to_string(),
+            })
+        }
+
+        fn leaked() -> u64 {
+            0
+        }
+    }
+
+    #[test]
+    fn ahb_import_conformance() {
+        crate::conformance::check::<Conformance>();
+    }
+
+    #[test]
+    fn a_timed_out_conversion_keeps_its_slot() {
+        let Some(importer) = importer() else {
+            return;
+        };
+        let held: Vec<Weak<Buffer>> = (0..MAX_CONVERSIONS_IN_FLIGHT)
+            .map(|_| {
+                let buffer = buffer();
+                let probe = Arc::downgrade(&buffer);
+                drop(submit(&importer, buffer).expect("an import"));
+                probe
+            })
+            .collect();
+        let (oldest, idle) = {
+            let state = importer.lock();
+            assert_eq!(state.in_flight.len(), MAX_CONVERSIONS_IN_FLIGHT);
+            (
+                state.in_flight.front().map(|oldest| oldest.slot.fence),
+                state.idle.len(),
+            )
+        };
+        inject::fail_next_wait(vk::Result::TIMEOUT.as_raw());
+        let refused = buffer();
+        let refused_probe = Arc::downgrade(&refused);
+        let error = submit(&importer, refused).expect_err("the wait times out");
+        assert_eq!(error, AhbImportError::TimedOut);
+        assert_eq!(error.fault(), Some(GpuFault::Timeout));
+        {
+            let state = importer.lock();
+            assert_eq!(state.in_flight.len(), MAX_CONVERSIONS_IN_FLIGHT);
+            assert_eq!(
+                state.in_flight.front().map(|oldest| oldest.slot.fence),
+                oldest
+            );
+            assert_eq!(
+                state.idle.len(),
+                idle,
+                "a slot came back while its work may run"
+            );
+            assert!(
+                state.idle.iter().all(|slot| Some(slot.fence) != oldest),
+                "the timed-out conversion's slot is idle"
+            );
+        }
+        assert!(
+            held[0].upgrade().is_some(),
+            "the timed-out conversion let go of its decoder buffer"
+        );
+        assert!(refused_probe.upgrade().is_none());
+        import_and_finish(&importer, buffer()).expect("the next import");
+        assert!(held.iter().all(|probe| probe.upgrade().is_none()));
     }
 }

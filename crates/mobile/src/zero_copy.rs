@@ -84,14 +84,16 @@ pub(crate) fn open(gpu: GpuContext, allowed: bool) -> (GpuContext, Option<GpuFra
 #[cfg(target_os = "android")]
 mod android {
     use std::sync::Arc;
-    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
     use alpha2_android_media::{AndroidSurface, AndroidVideo, VideoOutput};
     use alpha2_gpu::GpuContext;
     use alpha2_host_media::video_stream::{FrameFacts, SurfaceLease};
-    use alpha2_host_pipeline::export::{GpuSource, SurfaceImport, prepare_gpu_planes};
+    use alpha2_host_pipeline::export::{
+        GpuSource, SurfaceImport, SurfaceImportError, prepare_gpu_planes,
+    };
     use alpha2_media::YuvFormat;
-    use alpha2_native_gpu::{AhbImporter, AhbPlanes, NativePlaneLayout};
+    use alpha2_native_gpu::{AhbImportError, AhbImporter, AhbPlanes, NativePlaneLayout};
     use alpha2_render::{ColorPolicy, ExternalTextureLease, GpuVideoPlanes, RenderSize, Renderer};
 
     use super::GpuFrames;
@@ -103,14 +105,17 @@ mod android {
                     ten_bit: importer.supports_ten_bit(),
                 };
                 let count = Arc::new(AtomicU64::new(0));
+                let fallbacks = Arc::new(AtomicU64::new(0));
                 let frames = GpuFrames {
                     decoders: Arc::new(AndroidVideo { output }),
                     import: Arc::new(AhbImport {
                         importer: Arc::new(importer),
                         imported: Arc::clone(&count),
+                        fallbacks: Arc::clone(&fallbacks),
+                        refusal_told: AtomicBool::new(false),
                     }),
                     imported: count,
-                    fallbacks: Arc::default(),
+                    fallbacks,
                     targets: None,
                     in_place: Arc::default(),
                 };
@@ -129,6 +134,8 @@ mod android {
     struct AhbImport {
         importer: Arc<AhbImporter>,
         imported: Arc<AtomicU64>,
+        fallbacks: Arc<AtomicU64>,
+        refusal_told: AtomicBool,
     }
 
     /// Keeps a frame's planes and decoder buffer until the renderer drops it after sampling.
@@ -160,32 +167,59 @@ mod android {
             color: ColorPolicy,
             facts: &FrameFacts,
             lease: &Arc<dyn SurfaceLease>,
-        ) -> Result<GpuSource, String> {
+        ) -> Result<GpuSource, SurfaceImportError> {
+            let failed = |message: String| SurfaceImportError::Failed {
+                fault: None,
+                message,
+            };
             let surface = lease
                 .as_any()
                 .downcast_ref::<AndroidSurface>()
-                .ok_or_else(|| "the surface is not an Android decoder buffer".to_owned())?;
+                .ok_or_else(|| failed("the surface is not an Android decoder buffer".to_owned()))?;
             let owner: Box<dyn Send> = Box::new(Arc::clone(lease));
-            // SAFETY: `owner` holds the decoder's image, so its buffer lives and the decoder does
-            // not write it until the importer drops `owner` after the conversion.
-            let imported = unsafe {
-                self.importer
-                    .import(surface.hardware_buffer(), surface.ten_bit(), owner)
-            }
-            .map_err(|error| error.to_string())?;
-            self.imported.fetch_add(1, Ordering::Relaxed);
+            #[cfg(test)]
+            let refused = hooks::refuse_import();
+            #[cfg(not(test))]
+            let refused = false;
+            let imported = if refused {
+                Err(AhbImportError::Refused(
+                    "the decoder buffer is refused by a test".to_owned(),
+                ))
+            } else {
+                // SAFETY: `owner` holds the decoder's image, so its buffer lives and the decoder
+                // does not write it until the importer drops `owner` after the conversion.
+                unsafe {
+                    self.importer
+                        .import(surface.hardware_buffer(), surface.ten_bit(), owner)
+                }
+            };
+            let imported = imported.map_err(|error| match error {
+                AhbImportError::Refused(reason) => {
+                    if !self.refusal_told.swap(true, Ordering::Relaxed) {
+                        alpha2_os::diagnostic!(
+                            "alpha2: a decoder buffer is refused, so its stream is copied through \
+                             memory: {reason}"
+                        );
+                    }
+                    SurfaceImportError::Refused(reason)
+                }
+                error => SurfaceImportError::Failed {
+                    fault: error.fault(),
+                    message: error.to_string(),
+                },
+            })?;
             let coded = RenderSize::new(imported.coded_size[0], imported.coded_size[1])
-                .map_err(|error| error.to_string())?;
+                .map_err(|error| failed(error.to_string()))?;
             let format = match imported.layout {
                 NativePlaneLayout::P010 => YuvFormat::P010,
                 NativePlaneLayout::Nv12 => YuvFormat::NV12,
                 NativePlaneLayout::I420 => {
-                    return Err(
+                    return Err(failed(
                         "the import made three planes, which decoder buffers never have".into(),
-                    );
+                    ));
                 }
             };
-            prepare_gpu_planes(
+            let prepared = prepare_gpu_planes(
                 renderer,
                 size,
                 color,
@@ -201,10 +235,36 @@ mod android {
                 },
                 Arc::new(PlaneLease(imported.lease, Arc::clone(&self.importer))),
             )
+            .map_err(failed)?;
+            self.imported.fetch_add(1, Ordering::Relaxed);
+            Ok(prepared)
+        }
+
+        fn note_fallback(&self) {
+            self.fallbacks.fetch_add(1, Ordering::Relaxed);
         }
 
         fn collect(&self) {
             let _ = self.importer.collect();
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) mod hooks {
+        use std::sync::atomic::{AtomicU64, Ordering};
+
+        static REFUSALS: AtomicU64 = AtomicU64::new(0);
+
+        pub(crate) fn refuse_imports(count: u64) {
+            REFUSALS.store(count, Ordering::SeqCst);
+        }
+
+        pub(super) fn refuse_import() -> bool {
+            REFUSALS
+                .try_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
+                    left.checked_sub(1)
+                })
+                .is_ok()
         }
     }
 }
@@ -219,7 +279,8 @@ mod apple {
     use alpha2_host_media::encode::LentBuffer;
     use alpha2_host_media::video_stream::{BackendImage, FrameFacts, StreamFrame, SurfaceLease};
     use alpha2_host_pipeline::export::{
-        EncoderTargets, GpuSource, LentPlanes, SurfaceImport, prepare_gpu, prepare_gpu_planes,
+        EncoderTargets, GpuSource, LentPlanes, SurfaceImport, SurfaceImportError, prepare_gpu,
+        prepare_gpu_planes,
     };
     use alpha2_media::YuvFormat;
     use alpha2_native_gpu::{
@@ -324,11 +385,17 @@ mod apple {
             color: ColorPolicy,
             facts: &FrameFacts,
             lease: &Arc<dyn SurfaceLease>,
-        ) -> Result<GpuSource, String> {
+        ) -> Result<GpuSource, SurfaceImportError> {
+            let failed = |message: String| SurfaceImportError::Failed {
+                fault: None,
+                message,
+            };
             let surface = lease
                 .as_any()
                 .downcast_ref::<AppleSurface>()
-                .ok_or_else(|| "the surface is not a VideoToolbox pixel buffer".to_owned())?;
+                .ok_or_else(|| {
+                    failed("the surface is not a VideoToolbox pixel buffer".to_owned())
+                })?;
             let owner: Box<dyn Send + Sync> = Box::new(Arc::clone(lease));
             #[cfg(test)]
             let refused = hooks::refuse_import();
@@ -349,18 +416,26 @@ mod apple {
             let imported = match imported {
                 Ok(imported) => imported,
                 Err(error) => {
-                    return self.copy(renderer, size, color, facts, surface, &error.to_string());
+                    if let Some(fault) = error.fault() {
+                        return Err(SurfaceImportError::Failed {
+                            fault: Some(fault),
+                            message: error.to_string(),
+                        });
+                    }
+                    return self
+                        .copy(renderer, size, color, facts, surface, &error.to_string())
+                        .map_err(failed);
                 }
             };
             let coded = RenderSize::new(imported.coded_size[0], imported.coded_size[1])
-                .map_err(|error| error.to_string())?;
+                .map_err(|error| failed(error.to_string()))?;
             let format = match imported.layout {
                 NativePlaneLayout::P010 => YuvFormat::P010,
                 NativePlaneLayout::Nv12 => YuvFormat::NV12,
                 NativePlaneLayout::I420 => {
-                    return Err(
+                    return Err(failed(
                         "the import made three planes, which pixel buffers never have".into(),
-                    );
+                    ));
                 }
             };
             let prepared = prepare_gpu_planes(
@@ -378,7 +453,8 @@ mod apple {
                     color: facts.color,
                 },
                 Arc::new(PlaneLease(imported.lease)),
-            )?;
+            )
+            .map_err(failed)?;
             self.imported.fetch_add(1, Ordering::Relaxed);
             Ok(prepared)
         }
@@ -626,5 +702,7 @@ mod apple {
     }
 }
 
+#[cfg(all(test, target_os = "android"))]
+pub(crate) use android::hooks;
 #[cfg(all(test, target_vendor = "apple"))]
 pub(crate) use apple::hooks;

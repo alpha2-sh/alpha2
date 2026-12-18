@@ -180,6 +180,19 @@ pub trait VideoBackends: Send + Sync {
         track: &TrackInfo,
         kind: BackendKind,
     ) -> Result<Box<dyn VideoDecodeBackend>, BackendError>;
+
+    /// A session of `kind` for `track` whose pictures are in memory, for a stream whose
+    /// surfaces the renderer refused. The default is [`Self::open`].
+    ///
+    /// # Errors
+    /// As [`Self::open`].
+    fn open_memory(
+        &self,
+        track: &TrackInfo,
+        kind: BackendKind,
+    ) -> Result<Box<dyn VideoDecodeBackend>, BackendError> {
+        self.open(track, kind)
+    }
 }
 
 /// What the bitstream's configuration declares beyond the container, which hardware sessions
@@ -434,6 +447,7 @@ pub struct VideoStream {
     backend: Box<dyn VideoDecodeBackend>,
     options: StreamOptions,
     software_fallback_used: bool,
+    memory_only: bool,
     reopens: u32,
     recovery: Recovery,
     reorder: ReorderBuffer,
@@ -593,6 +607,7 @@ impl VideoStream {
             backend,
             options,
             software_fallback_used,
+            memory_only: false,
             reopens: 0,
             recovery,
             reorder,
@@ -941,13 +956,41 @@ impl VideoStream {
             }
             _ => return Err(error.into()),
         };
-        self.backend = self.backends.open(&self.track, kind).map_err(|reopen| {
+        self.open_session(kind).map_err(|reopen| {
             DecodeError::Adapter(format!("{error}; no session replaces it: {reopen}"))
-        })?;
+        })
+    }
+
+    fn open_session(&mut self, kind: BackendKind) -> Result<(), BackendError> {
+        self.backend = if self.memory_only {
+            self.backends.open_memory(&self.track, kind)?
+        } else {
+            self.backends.open(&self.track, kind)?
+        };
         self.reorder = ReorderBuffer::new(reorder_depth(self.backend.as_ref(), &self.track));
         self.recovery
             .set_hardware(self.backend.kind() == BackendKind::Hardware);
         Ok(())
+    }
+
+    /// Replaces the session with one whose pictures are in memory, for the rest of the stream,
+    /// and forgets the position: the next read must be a [`Self::seek`].
+    ///
+    /// # Errors
+    /// No memory session opens, or the new session fails to start.
+    pub fn switch_to_memory(&mut self) -> Result<(), DecodeError> {
+        self.memory_only = true;
+        let kind = self.backend.kind();
+        self.open_session(kind).map_err(|error| {
+            DecodeError::Adapter(format!("no session decodes into memory: {error}"))
+        })?;
+        self.last_returned = None;
+        self.resume_after = None;
+        match self.reset(None) {
+            Ok(()) => Ok(()),
+            Err(Interrupt::Decode(error)) => Err(error),
+            Err(Interrupt::Backend(error)) => Err(error.into()),
+        }
     }
 
     /// Positions a new session after the last frame handed out.

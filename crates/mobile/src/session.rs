@@ -1106,6 +1106,49 @@ mod tests {
         }
     }
 
+    #[test]
+    fn capabilities_list_wav_always_and_webm_only_with_its_codecs() {
+        use crate::platform::Platform;
+        use alpha2_media::{AudioCodec, VideoCodec};
+
+        type Codecs = (fn() -> Vec<VideoCodec>, fn() -> Vec<AudioCodec>);
+
+        let media = Arc::new(fake_media::Media);
+        let platform = |video_codecs: fn() -> Vec<VideoCodec>,
+                        audio_codecs: fn() -> Vec<AudioCodec>| {
+            crate::platform::MediaPlatform {
+                name: "test",
+                media: crate::export::MediaBackends {
+                    video_decoders: media.clone(),
+                    audio_decoders: media.clone(),
+                    video_encoders: media.clone(),
+                    audio_encoders: media.clone(),
+                },
+                video_codecs,
+                audio_codecs,
+            }
+            .media_capabilities()["containers"]
+                .clone()
+        };
+        let cases: [(Codecs, bool); 5] = [
+            ((Vec::new, Vec::new), false),
+            ((|| vec![VideoCodec::H264], || vec![AudioCodec::Aac]), false),
+            ((|| vec![VideoCodec::Vp9], || vec![AudioCodec::Aac]), false),
+            (
+                (|| vec![VideoCodec::H264], || vec![AudioCodec::Opus]),
+                false,
+            ),
+            ((|| vec![VideoCodec::Av1], || vec![AudioCodec::Opus]), true),
+        ];
+        for ((video, audio), webm) in cases {
+            let mut expected = vec!["mp4", "mov", "mkv", "wav"];
+            if webm {
+                expected.push("webm");
+            }
+            assert_eq!(platform(video, audio), serde_json::json!(expected));
+        }
+    }
+
     fn fake_media() -> Arc<Alpha2> {
         let media = Arc::new(fake_media::Media);
         let platform = crate::platform::MediaPlatform {

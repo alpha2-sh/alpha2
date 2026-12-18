@@ -155,4 +155,33 @@ final class Alpha2Tests: XCTestCase {
         player.end()
         guard case .playing = seen.first else { return XCTFail("\(seen)") }
     }
+
+    func testEndingAnOlderEventsStreamKeepsTheNewerOneListening() async throws {
+        let player = try Player(engine: engine(), request: PlayerRequest(
+            projectJson: try String(contentsOf: fixture("host-parity-project.json"), encoding: .utf8),
+            assets: ["image-source": try fixture("cross_topology_parity.png").path],
+            frames: [:], resources: [:]
+        ))
+        let older = player.events()
+        let olderTask = Task { for await _ in older {} }
+        let newer = player.events()
+        olderTask.cancel()
+        await olderTask.value
+        let heard = Task { () -> Bool in
+            for await event in newer {
+                if case .paused = event { return true }
+            }
+            return false
+        }
+        player.play()
+        player.pause()
+        let deadline = Task {
+            try await Task.sleep(nanoseconds: 5_000_000_000)
+            heard.cancel()
+        }
+        let paused = await heard.value
+        deadline.cancel()
+        player.end()
+        XCTAssertTrue(paused, "the newer stream heard nothing after the older one ended")
+    }
 }

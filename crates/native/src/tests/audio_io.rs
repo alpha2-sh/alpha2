@@ -146,8 +146,27 @@ fn native_audio_decode_resamples_and_wav_sink_round_trips() {
     };
     // 1200 ticks is sample 480 at 48 kHz.
     assert_eq!(seeked_block.start_sample, 480);
-    decoder.flush().expect("audio reset");
-    let first = match decoder.decode_next(&cancel).expect("reset first block") {
+    decoder.flush().expect("flush");
+    decoder.flush().expect("second flush");
+    let continued = match decoder.decode_next(&cancel).expect("block after the flush") {
+        DecodeEvent::Audio(block) => block,
+        event => panic!("unexpected {event:?}"),
+    };
+    assert_eq!(continued.start_sample, 480 + 257);
+    assert_eq!(continued.channels[0].len(), 257);
+    let first = match decoder
+        .seek(
+            DecodeRequest {
+                source: alpha2_media::SourceId::new("audio-round-trip").expect("source ID"),
+                time: MediaTime::ZERO,
+                kind: alpha2_media::DecodeRequestKind::Seek,
+                generation: 2,
+            },
+            &cancel,
+        )
+        .expect("seek to the start")
+        .event
+    {
         DecodeEvent::Audio(block) => block,
         event => panic!("unexpected {event:?}"),
     };

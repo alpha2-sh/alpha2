@@ -449,6 +449,24 @@ fn a_decoded_still_is_one_straight_rgba_frame() {
 }
 
 #[test]
+fn a_flush_continues_after_the_picture_given() {
+    let path =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/corpus/exif-orientation-6.jpg");
+    let cancel = CancelToken::default();
+    let mut stream = StillStream::open(&path).expect("still");
+    stream.flush().expect("flush");
+    assert!(matches!(
+        stream.decode_next(&cancel).expect("picture"),
+        DecodeEvent::Video(_)
+    ));
+    stream.flush().expect("flush");
+    assert!(matches!(
+        stream.decode_next(&cancel).expect("end"),
+        DecodeEvent::EndOfStream
+    ));
+}
+
+#[test]
 fn truncated_stills_fail_without_panicking() {
     let pixels = gradient(5, 4);
     let mut webp = Vec::new();

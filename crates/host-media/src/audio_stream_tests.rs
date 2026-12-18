@@ -175,16 +175,41 @@ fn a_timestamp_gap_is_silence_and_an_overlap_is_dropped() {
     let mut gapped = packets(0, 2);
     gapped.extend(packets(4_096, 2));
     gapped.push((6_000, 1_024, (0, 0)));
+    gapped.push((5_120, 1_024, (0, 0)));
     let mut stream = open(&gapped, 48_000);
     let (start, samples) = linear(&mut stream);
     assert_eq!(start, 0);
     assert!(samples[2_048..4_096].iter().all(|sample| *sample == 0.0));
     assert_eq!(samples[4_096], value(4_096));
-    assert_eq!(samples.len(), 6_000 + 1_024);
-    assert_eq!(samples[6_500], value(6_500));
+    assert_eq!(samples[6_144], value(6_000));
+    assert_eq!(samples[6_644], value(6_500));
+    assert_eq!(samples.len(), 7_168);
     let diagnostics = &stream.recovery().diagnostics;
     assert_eq!(diagnostics.audio_gaps.len(), 1);
     assert_eq!(diagnostics.audio_overlaps.len(), 1);
+}
+
+#[test]
+fn a_chunk_a_sample_off_its_expected_start_continues_without_a_gap() {
+    let jittered = [
+        (0, 1_024, (0, 0)),
+        (1_025, 1_024, (0, 0)),
+        (2_048, 1_024, (0, 0)),
+    ];
+    let mut stream = open(&jittered, 48_000);
+    let (start, samples) = linear(&mut stream);
+    let diagnostics = &stream.recovery().diagnostics;
+    assert_eq!(
+        (
+            start,
+            samples.len(),
+            samples[1_024].to_bits() == value(1_025).to_bits(),
+            diagnostics.audio_gaps.len(),
+            diagnostics.audio_overlaps.len()
+        ),
+        (0, 3_072, true, 0, 0),
+        "start, samples, second chunk continuing at 1024, gaps, overlaps"
+    );
 }
 
 #[test]
@@ -412,4 +437,42 @@ fn matroska_audio_timestamps_no_sample_index_holds_are_corruption() {
     let (start, samples) = linear(&mut tolerant);
     assert_eq!((start, samples.len()), (0, 20 * 1_024));
     assert_eq!(tolerant.recovery().diagnostics.corrupt_packets.len(), 10);
+}
+
+#[test]
+fn a_flushed_stream_continues_after_the_last_block_returned() {
+    let cancel = CancelToken::default();
+    let mut stream = open(&packets(0, 8), 48_000);
+    let mut end = 0;
+    for _ in 0..2 {
+        let block = stream.next_block(&cancel).expect("block").expect("audio");
+        end = block.start_sample + i64::try_from(block.channels[0].len()).expect("small");
+    }
+    Decoder::flush(&mut stream).expect("flush");
+    let next = match Decoder::decode_next(&mut stream, &cancel).expect("decode") {
+        DecodeEvent::Audio(block) => Some(block.start_sample),
+        _ => None,
+    };
+    assert_eq!(next, Some(end), "first block after a flush");
+}
+
+#[test]
+fn flushing_twice_continues_at_the_same_sample() {
+    let cancel = CancelToken::default();
+    let mut stream = open(&packets(0, 8), 48_000);
+    let block = stream.next_block(&cancel).expect("block").expect("audio");
+    let end = block.start_sample + i64::try_from(block.channels[0].len()).expect("small");
+    Decoder::flush(&mut stream).expect("flush");
+    Decoder::flush(&mut stream).expect("second flush");
+    let block = stream.next_block(&cancel).expect("block").expect("audio");
+    assert_eq!(block.start_sample, end);
+    assert_eq!(block.channels[0][0], value(end));
+}
+
+#[test]
+fn a_flush_before_any_block_starts_from_the_first_sample() {
+    let mut stream = open(&packets(0, 4), 48_000);
+    Decoder::flush(&mut stream).expect("flush");
+    let (start, samples) = linear(&mut stream);
+    assert_eq!((start, samples.len()), (0, 4_096));
 }
