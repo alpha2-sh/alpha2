@@ -384,7 +384,7 @@ out does nothing.
 |---|---|---|---|---|
 | `advance_follows_scale` | `boolean` | optional |  | Whether the character's advance follows this animator's horizontal scale, pushing the characters after it along its line, which is re-aligned; lines are not re-broken, and the text wraps with room for the largest scale this can reach. Needs `scale`. |
 | `fill` | [`Keyframed`](animation.md#keyframed)`<`[`Rgba`](animation.md#rgba)`> \| null` | optional |  | The fill color a fully selected character takes; a gradient fill is mixed toward it. |
-| `offset` | [`Animated`](animation.md#animated)`<`[`Vec2`](animation.md#vec2)`> \| null` | optional |  | Moves the character, in font sizes, +y down. |
+| `offset` | [`Animated`](animation.md#animated)`<`[`Vec2`](animation.md#vec2)`> \| null` | optional |  | Moves the character, in font sizes, +y down. An animated text is drawn on one raster of its box plus, on each side, the reach of a moved character's ink past the box; a frame whose raster is over 16,384 pixels on a side or 2^25 pixels fails. |
 | `opacity` | [`Animated`](animation.md#animated)`<number> \| null` | optional |  | The opacity a fully selected character takes, in `[0, 1]`. |
 | `reveal` | [`TextReveal`](#textreveal)` \| null` | optional |  | Wipes the character's unit (its group, as `animator_grouping` gives) in along a straight edge, cutting its fill, strokes and color glyphs alike; a fully selected unit shows `progress` of itself. |
 | `rotation_degrees` | [`Animated`](animation.md#animated)`<number> \| null` | optional |  | Turns the character about its center, clockwise degrees. |

@@ -3904,7 +3904,10 @@ class TextAnimatorProperties(TypedDict):
     fill: NotRequired[Keyframed[Rgba] | None]
     """The fill color a fully selected character takes; a gradient fill is mixed toward it."""
     offset: NotRequired[Animated[Vec2] | None]
-    """Moves the character, in font sizes, +y down."""
+    """Moves the character, in font sizes, +y down. An animated text is drawn on one raster of
+    its box plus, on each side, the reach of a moved character's ink past the box; a frame
+    whose raster is over 16,384 pixels on a side or 2^25 pixels fails.
+    """
     opacity: NotRequired[Animated[float] | None]
     """The opacity a fully selected character takes, in `[0, 1]`."""
     reveal: NotRequired[TextReveal | None]

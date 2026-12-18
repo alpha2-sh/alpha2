@@ -4178,3 +4178,67 @@ fn a_reveal_leaves_the_background_boxes_whole() {
         .expect("draws");
     assert_eq!(hidden.pixels.rgba8, boxed_only.pixels.rgba8);
 }
+
+#[test]
+fn a_cluster_offset_the_model_accepts_still_draws() {
+    let mut rasterizer = fixture();
+    for (version, size, offset) in [(1, 48.0, [-9_600.0, 0.0]), (2, 200.0, [-4_600.0, -2_600.0])] {
+        let text = TextRasterRequest {
+            content_version: version,
+            ..request("Hello", size)
+        };
+        let mut states = identity_states(&rasterizer, &text);
+        states[0].offset = offset;
+        assert!(
+            offset.iter().all(|value| value.abs() / size <= 1_024.0),
+            "within the animator offset bound"
+        );
+        let drawn = rasterizer.rasterize_animated(&text, &states);
+        assert!(drawn.is_ok(), "size {size} offset {offset:?}: {drawn:?}");
+    }
+}
+
+#[test]
+#[ignore = "the hanging space after a right-to-left line is placed at the line's right end"]
+fn a_hanging_space_of_a_right_to_left_line_sits_at_its_left_end() {
+    let rasterizer = fixture();
+    let word = "\u{5e9}\u{5dc}\u{5d5}\u{5dd}";
+    let one = rasterizer.layout(&request(word, 40.0)).expect("lays out");
+    let wrapped = TextRasterRequest {
+        max_width: one.lines[0].width * 1.5,
+        ..request(&format!("{word} {word}"), 40.0)
+    };
+    let layout = rasterizer.layout(&wrapped).expect("lays out");
+    assert_eq!(layout.lines.len(), 2, "{layout:?}");
+    let line = &layout.lines[0];
+    let space = layout.clusters[line.clusters.clone()]
+        .iter()
+        .find(|cluster| cluster.is_space)
+        .expect("the hanging space");
+    assert_eq!(space.advance, 0.0);
+    assert!(
+        (space.x - line.left).abs() < 1e-3,
+        "space at {}, line from {} to {}",
+        space.x,
+        line.left,
+        line.left + line.width
+    );
+}
+
+#[test]
+fn a_cluster_moved_past_the_largest_raster_on_one_side_is_too_large() {
+    let mut rasterizer = fixture();
+    let text = request("Hello", 48.0);
+    let mut states = identity_states(&rasterizer, &text);
+    states[0].offset = [-1_000.0 * 48.0, 0.0];
+    assert_eq!(
+        rasterizer.rasterize_animated(&text, &states),
+        Err(TextRasterError::TooLarge)
+    );
+    states[0].offset = [-300.0 * 48.0, 0.0];
+    let drawn = rasterizer
+        .rasterize_animated(&text, &states)
+        .expect("a raster under the side limit");
+    assert!(drawn.margins[0] > 300 * 48 - 100, "{:?}", drawn.margins);
+    assert!(drawn.margins[2] < 100, "{:?}", drawn.margins);
+}

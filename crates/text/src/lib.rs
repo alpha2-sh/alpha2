@@ -806,6 +806,7 @@ impl TextRasterizer {
             background,
             casters,
             bleed: bleed_boxes(request, [margin_x, margin_y], &line_boxes),
+            margins: [margin_x, margin_y, margin_x, margin_y],
         })
     }
 

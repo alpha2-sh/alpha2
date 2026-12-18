@@ -886,7 +886,6 @@ impl TextRasterizer {
                 color_bytes: color,
             }));
         }
-        // Same symmetric margin as the static raster, with room for strokes.
         let (_, padding) = decoration_extents(request);
         let outline = shaping
             .looks
@@ -960,21 +959,23 @@ impl TextRasterizer {
                     highlight,
                 )
             });
-        let (mut overflow_x, mut overflow_y) = (0_i64, 0_i64);
+        let mut overflow = [0_i64; 4];
         for bounds in planned
             .iter()
             .flatten()
             .filter_map(|cluster| cluster.bounds.map(|bounds| bounds.moved(cluster.whole)))
             .chain(decoration_bounds.iter().flatten().copied())
         {
-            overflow_x = overflow_x
-                .max(bounds.left.saturating_neg())
-                .max(bounds.right.saturating_sub(i64::from(box_width)));
-            overflow_y = overflow_y
-                .max(bounds.top.saturating_neg())
-                .max(bounds.bottom.saturating_sub(i64::from(box_height)));
+            for (side, reach) in overflow.iter_mut().zip([
+                bounds.left.saturating_neg(),
+                bounds.top.saturating_neg(),
+                bounds.right.saturating_sub(i64::from(box_width)),
+                bounds.bottom.saturating_sub(i64::from(box_height)),
+            ]) {
+                *side = (*side).max(reach);
+            }
         }
-        let (mut boxes_x, mut boxes_y) = (0_i64, 0_i64);
+        let mut boxes = [0_i64; 4];
         for [left, top, right, bottom] in line_boxes
             .iter()
             .map(|&(left, width, top, height)| [left, top, left + width, top + height])
@@ -996,12 +997,13 @@ impl TextRasterizer {
             )
             .chain(pieces.iter().map(|piece| piece.reach))
         {
-            boxes_x = boxes_x
-                .max((-left).ceil() as i64)
-                .max((right - layout.width).ceil() as i64);
-            boxes_y = boxes_y
-                .max((-top).ceil() as i64)
-                .max((bottom - layout.height).ceil() as i64);
+            for (side, reach) in
+                boxes
+                    .iter_mut()
+                    .zip([-left, -top, right - layout.width, bottom - layout.height])
+            {
+                *side = (*side).max(reach.ceil() as i64);
+            }
         }
         let margin = |overflow: i64, boxes: i64, padding: u32| -> Result<u32, TextRasterError> {
             let boxes = u32::try_from(boxes.max(0))
@@ -1014,16 +1016,18 @@ impl TextRasterizer {
                 .map(|margin| margin.max(outline.max(padding)).max(boxes))
                 .ok_or(TextRasterError::TooLarge)
         };
-        let (margin_x, margin_y) = (
-            margin(overflow_x, boxes_x, padding[0])?,
-            margin(overflow_y, boxes_y, padding[1])?,
-        );
-        let width = margin_x
-            .checked_mul(2)
+        let [margin_left, margin_top, margin_right, margin_bottom] = [
+            margin(overflow[0], boxes[0], padding[0])?,
+            margin(overflow[1], boxes[1], padding[1])?,
+            margin(overflow[2], boxes[2], padding[0])?,
+            margin(overflow[3], boxes[3], padding[1])?,
+        ];
+        let width = margin_left
+            .checked_add(margin_right)
             .and_then(|margins| box_width.checked_add(margins))
             .ok_or(TextRasterError::TooLarge)?;
-        let height = margin_y
-            .checked_mul(2)
+        let height = margin_top
+            .checked_add(margin_bottom)
             .and_then(|margins| box_height.checked_add(margins))
             .ok_or(TextRasterError::TooLarge)?;
         // Two owner planes of `u32`, and an owner plane per stroke band.
@@ -1103,7 +1107,7 @@ impl TextRasterizer {
             };
             tiles.push(Some((drawn, cluster.whole)));
         }
-        let margins = [margin_x, margin_y];
+        let margins = [margin_left, margin_top];
         let mut coverage = vec![0_u8; pixel_count];
         let mut fill_owner = vec![u32::MAX; pixel_count];
         let mut color_owner = vec![u32::MAX; pixel_count];
@@ -1149,8 +1153,8 @@ impl TextRasterizer {
                         if source[3] == 0 {
                             continue;
                         }
-                        let x = tile.left + column as i64 + i64::from(margin_x);
-                        let y = tile.top + row as i64 + i64::from(margin_y);
+                        let x = tile.left + column as i64 + i64::from(margin_left);
+                        let y = tile.top + row as i64 + i64::from(margin_top);
                         if x < 0 || y < 0 || x >= i64::from(width) || y >= i64::from(height) {
                             continue;
                         }
@@ -1256,8 +1260,8 @@ impl TextRasterizer {
         Ok(TextRasterResult {
             descriptor: TextTexture {
                 texture: texture.clone(),
-                layout_x: margin_x as f32,
-                layout_y: margin_y as f32,
+                layout_x: margin_left as f32,
+                layout_y: margin_top as f32,
                 layout_width: layout.width,
                 layout_height: layout.height,
                 first_baseline: layout.baseline(0),
@@ -1269,6 +1273,7 @@ impl TextRasterizer {
             background,
             casters,
             bleed: super::bleed_boxes(request, margins, &line_boxes),
+            margins: [margin_left, margin_top, margin_right, margin_bottom],
         })
     }
 }

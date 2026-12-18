@@ -525,6 +525,9 @@ pub struct TextRasterResult {
     /// edges run on are merged into the one box over both. The caller runs each bleeding edge on
     /// to its frame and draws them under the raster, which leaves them out. Empty otherwise.
     pub bleed: Vec<[f32; 4]>,
+    /// Pixels between the layout box and each raster edge, `[left, top, right, bottom]`; the
+    /// left and top are [`TextTexture::layout_x`] and [`TextTexture::layout_y`].
+    pub margins: [u32; 4],
 }
 
 /// Text geometry from [`crate::TextRasterizer::measure`]. Rectangles are

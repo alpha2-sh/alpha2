@@ -1124,8 +1124,18 @@ fn text_placement(texture: TextTexture<'_>, style: &TextStyle, size: RenderSize)
     LayerTransform {
         position: [style.position.x, style.position.y],
         anchor: [
-            box_anchor(style.anchor.x, texture.width, texture.margin[0]),
-            box_anchor(style.anchor.y, texture.height, texture.margin[1]),
+            box_anchor(
+                style.anchor.x,
+                texture.width,
+                texture.margin[0],
+                texture.margin[2],
+            ),
+            box_anchor(
+                style.anchor.y,
+                texture.height,
+                texture.margin[1],
+                texture.margin[3],
+            ),
         ],
         scale,
         rotation_degrees: 0.0,
@@ -1174,15 +1184,13 @@ fn caption_layers<'a>(
         .collect()
 }
 
-/// Maps a text anchor into texture space, past a `margin` reserved for ink overflow so accents
-/// and descenders never move the text.
 #[allow(clippy::cast_precision_loss)]
-fn box_anchor(anchor: f32, extent: u32, margin: u32) -> f32 {
-    if margin == 0 {
+fn box_anchor(anchor: f32, extent: u32, before: u32, after: u32) -> f32 {
+    if before == 0 && after == 0 {
         return anchor;
     }
-    let inner = extent.saturating_sub(margin * 2) as f32;
-    (margin as f32 + anchor * inner) / extent as f32
+    let inner = extent.saturating_sub(before.saturating_add(after)) as f32;
+    (before as f32 + anchor * inner) / extent as f32
 }
 
 #[allow(clippy::cast_precision_loss)]

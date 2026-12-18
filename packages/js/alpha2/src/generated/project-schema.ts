@@ -5095,7 +5095,9 @@ export interface TextAnimatorProperties {
    */
   readonly fill?: Keyframed<Rgba> | null;
   /**
-   * Moves the character, in font sizes, +y down.
+   * Moves the character, in font sizes, +y down. An animated text is drawn on one raster of
+   * its box plus, on each side, the reach of a moved character's ink past the box; a frame
+   * whose raster is over 16,384 pixels on a side or 2^25 pixels fails.
    */
   readonly offset?: Animated<Vec2> | null;
   /**

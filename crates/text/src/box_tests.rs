@@ -786,3 +786,89 @@ fn a_block_box_follows_units_only_as_one_group() {
     let [left, top, right, bottom] = painted(&still);
     assert_eq!(painted(&moved), [left + 10.0, top, right + 10.0, bottom]);
 }
+
+#[test]
+#[ignore = "measured ink leaves out box offsets, minimum sizes, span boxes and the highlight"]
+fn measured_ink_covers_every_box_drawn() {
+    let mut rasterizer = fixture();
+    let plain = || TextRasterRequest {
+        background: None,
+        ..boxed("II II", TextBackground::padded(BOX, 0.0))
+    };
+    let span = TextSpan {
+        bytes: 0..2,
+        font_family: None,
+        font_weight: 400,
+        synthesize_bold: false,
+        font_style: FontStyle::Normal,
+        font_size: 40.0,
+        letter_spacing: 0.0,
+        fill: TextFill::Solid([0, 0, 0, 0]),
+        strokes: Vec::new(),
+        background_color: None,
+        background: Some(TextBackground::padded(BOX, 10.0)),
+        caster: 0,
+        underline: false,
+        line_through: false,
+    };
+    let cases = [
+        (
+            "a box offset",
+            TextRasterRequest {
+                background: Some(TextBackground {
+                    offset: [0.0, 30.0],
+                    ..TextBackground::padded(BOX, 4.0)
+                }),
+                ..plain()
+            },
+        ),
+        (
+            "a minimum size",
+            TextRasterRequest {
+                background: Some(TextBackground {
+                    min_size: [300.0, 120.0],
+                    ..TextBackground::padded(BOX, 4.0)
+                }),
+                ..plain()
+            },
+        ),
+        (
+            "a span box",
+            TextRasterRequest {
+                spans: vec![span],
+                ..plain()
+            },
+        ),
+        (
+            "a highlight",
+            TextRasterRequest {
+                highlight: Some(TextHighlightRequest {
+                    look: TextBackground::padded(BOX, 10.0),
+                    steps: vec![(0..2, 1.0)],
+                }),
+                ..plain()
+            },
+        ),
+    ];
+    let mut short = Vec::new();
+    for (version, (name, request)) in (1..).zip(cases) {
+        let request = TextRasterRequest {
+            content_version: version,
+            ..request
+        };
+        let drawn = painted(&rasterizer.rasterize(&request).expect("draws"));
+        let ink = rasterizer
+            .measure(&request)
+            .expect("measures")
+            .ink
+            .unwrap_or_default();
+        let covers = ink[0] <= drawn[0] + 1.0
+            && ink[1] <= drawn[1] + 1.0
+            && ink[2] >= drawn[2] - 1.0
+            && ink[3] >= drawn[3] - 1.0;
+        if !covers {
+            short.push(format!("{name}: drawn {drawn:?}, ink {ink:?}"));
+        }
+    }
+    assert!(short.is_empty(), "{short:#?}");
+}
