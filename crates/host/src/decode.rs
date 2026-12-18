@@ -953,6 +953,7 @@ pub struct ExportDecodeState {
     pub decoder_threads: i64,
     /// `decoder_threads` until a pool sets it.
     pub hardware_decoder_threads: i64,
+    /// 0 on a provider-only shard: placement gives it no decoder cursor or file still.
     pub max_sessions: usize,
     pub session_clock: u64,
     pub session_use: HashMap<DecodeCursorKey, u64>,
@@ -1116,7 +1117,7 @@ impl ExportDecodeState {
             software_only: HashSet::new(),
             decoder_threads,
             hardware_decoder_threads: decoder_threads,
-            max_sessions: max_sessions.max(1),
+            max_sessions,
             session_clock: 0,
             session_use: HashMap::new(),
             reads: Arc::default(),
