@@ -16,6 +16,9 @@ pub(super) const MAX_DRAWN: u64 = 100_000;
 /// Most offscreen layers one frame composites (masks, two per track matte, fading repeater
 /// copies). A full-frame one costs about 9 ms at 1080p.
 pub(super) const MAX_OFFSCREEN: u64 = 512;
+/// Most layer transforms one frame evaluates. velato evaluates a layer's transform and each of
+/// its parents' again for every layer it draws.
+pub(super) const MAX_TRANSFORMS: u64 = 2_000_000;
 /// Most nested offscreen layers at once (precomposition levels, masks, repeaters, two per track
 /// matte). Each is a frame-sized layer and a level of recursion.
 pub(super) const MAX_NESTING: u64 = 64;
@@ -38,7 +41,7 @@ pub(super) fn normalize(mut json: Value) -> Result<(Normalized, Value), Extensio
     let canvas = number("w") * number("h");
     let images = image_sizes(&json);
     let mut scan = Scan::default();
-    scan.value(&mut json, "");
+    scan.value(&mut json);
     let sets = Structure {
         scan: &mut scan,
         canvas,
@@ -66,6 +69,12 @@ struct Scan {
     /// Unsupported features with their first location and count.
     found: BTreeMap<&'static str, (String, usize)>,
     refused: Option<ExtensionError>,
+    path: Vec<Step>,
+}
+
+enum Step {
+    Key(String),
+    Index(usize),
 }
 
 impl Scan {
@@ -76,64 +85,75 @@ impl Scan {
             .or_insert_with(|| (path.to_owned(), 1));
     }
 
+    fn found_here(&mut self, feature: &'static str) {
+        let path = &self.path;
+        self.found
+            .entry(feature)
+            .and_modify(|(_, count)| *count += 1)
+            .or_insert_with(|| (json_pointer(path), 1));
+    }
+
     fn refuse(&mut self, feature: &str, path: &str) {
-        self.fail(ExtensionError::Unsupported(format!(
-            "the Lottie backend cannot read {feature} (at {path})"
-        )));
+        if self.refused.is_none() {
+            self.fail(ExtensionError::Unsupported(format!(
+                "the Lottie backend cannot read {feature} (at {path})"
+            )));
+        }
     }
 
     fn fail(&mut self, error: ExtensionError) {
         self.refused.get_or_insert(error);
     }
 
-    fn value(&mut self, value: &mut Value, path: &str) {
+    fn value(&mut self, value: &mut Value) {
         match value {
             Value::Array(items) => {
                 for (index, item) in items.iter_mut().enumerate() {
-                    self.value(item, &format!("{path}/{index}"));
+                    self.path.push(Step::Index(index));
+                    self.value(item);
+                    self.path.pop();
                 }
             }
             Value::Object(object) => {
-                self.object(object, path);
+                self.object(object);
                 for (key, child) in object.iter_mut() {
-                    self.value(child, &format!("{path}/{key}"));
+                    self.path.push(Step::Key(key.clone()));
+                    self.value(child);
+                    self.path.pop();
                 }
             }
             _ => {}
         }
     }
 
-    fn object(&mut self, object: &mut Map<String, Value>, path: &str) {
+    fn object(&mut self, object: &mut Map<String, Value>) {
         let kind = object.get("ty").and_then(Value::as_str).map(str::to_owned);
         let is_layer =
             object.contains_key("ty") && object.contains_key("ip") && object.contains_key("op");
         if is_layer {
             if object.contains_key("tm") {
-                self.found("time remapping", path);
+                self.found_here("time remapping");
             }
             if object
                 .get("ef")
                 .and_then(Value::as_array)
                 .is_some_and(|effects| !effects.is_empty())
             {
-                self.found("layer effects", path);
+                self.found_here("layer effects");
             }
             if object.get("mb").and_then(Value::as_bool) == Some(true) {
-                self.found("motion blur", path);
+                self.found_here("motion blur");
             }
             if object.get("ddd").and_then(Value::as_i64) == Some(1) {
-                self.found("3D layers", path);
+                self.found_here("3D layers");
             }
             // Add and Hard Mix stop the backend: they are drawn as Normal, and reported.
             if let Some(mode @ (16 | 17)) = object.get("bm").and_then(Value::as_i64) {
-                self.found(
-                    if mode == 16 {
-                        "the Add blend mode"
-                    } else {
-                        "the Hard Mix blend mode"
-                    },
-                    path,
-                );
+                self.found_here(if mode == 16 {
+                    "the Add blend mode"
+                } else {
+                    "the Hard Mix blend mode"
+                });
                 object.insert("bm".into(), Value::from(0));
             }
             // velato reads a layer's blend mode and never applies it.
@@ -142,51 +162,52 @@ impl Scan {
                 .and_then(Value::as_i64)
                 .is_some_and(|mode| (1..=15).contains(&mode))
             {
-                self.found("layer blend modes", path);
+                self.found_here("layer blend modes");
             }
             // velato mattes by alpha whatever the mode says.
             if let Some(3 | 4) = object.get("tt").and_then(Value::as_i64) {
-                self.found("luma mattes", path);
+                self.found_here("luma mattes");
             }
             if let Some(masks) = object.get("masksProperties").and_then(Value::as_array) {
+                self.path.push(Step::Key("masksProperties".to_owned()));
                 for (index, mask) in masks.iter().enumerate() {
+                    self.path.push(Step::Index(index));
                     if mask
                         .get("mode")
                         .and_then(Value::as_str)
                         .is_some_and(|mode| mode != "a")
                     {
-                        self.found(
-                            "mask modes other than add",
-                            &format!("{path}/masksProperties/{index}"),
-                        );
+                        self.found_here("mask modes other than add");
                     }
                     if mask.get("inv").and_then(Value::as_bool) == Some(true) {
-                        self.found("inverted masks", &format!("{path}/masksProperties/{index}"));
+                        self.found_here("inverted masks");
                     }
+                    self.path.pop();
                 }
+                self.path.pop();
             }
         }
         match kind.as_deref() {
-            Some("mm") => self.found("merge paths", path),
-            Some("op") => self.found("offset paths", path),
-            Some("pb") => self.found("pucker and bloat", path),
-            Some("rd") => self.found("rounded corners", path),
-            Some("tw") => self.found("twist", path),
+            Some("mm") => self.found_here("merge paths"),
+            Some("op") => self.found_here("offset paths"),
+            Some("pb") => self.found_here("pucker and bloat"),
+            Some("rd") => self.found_here("rounded corners"),
+            Some("tw") => self.found_here("twist"),
             // velato fills nonzero whatever the rule says.
             Some("fl" | "gf") if object.get("r").and_then(Value::as_i64) == Some(2) => {
-                self.found("even-odd fills", path);
+                self.found_here("even-odd fills");
             }
             Some("st" | "gs")
                 if object
                     .get("d")
                     .is_some_and(|dashes| dashes.as_array().is_some_and(|d| !d.is_empty())) =>
             {
-                self.found("stroke dashes", path);
+                self.found_here("stroke dashes");
             }
             _ => {}
         }
         if object.get("x").is_some_and(Value::is_string) && object.contains_key("k") {
-            self.found("expressions", path);
+            self.found_here("expressions");
         }
         if object.contains_key("ti") && object.contains_key("to") && object.contains_key("t") {
             let nonzero = |key: &str| {
@@ -198,10 +219,22 @@ impl Scan {
                     })
             };
             if nonzero("ti") || nonzero("to") {
-                self.found("curved position paths", path);
+                self.found_here("curved position paths");
             }
         }
     }
+}
+
+fn json_pointer(path: &[Step]) -> String {
+    use std::fmt::Write as _;
+    let mut pointer = String::new();
+    for step in path {
+        let _ = match step {
+            Step::Key(key) => write!(pointer, "/{key}"),
+            Step::Index(index) => write!(pointer, "/{index}"),
+        };
+    }
+    pointer
 }
 
 /// The layers of the root composition or of one precomposition asset.
@@ -218,6 +251,7 @@ struct LayerSet {
 struct Cost {
     /// Layers, masks, shapes, and styles drawn.
     drawn: u64,
+    transforms: u64,
     offscreen: u64,
     /// Most offscreen layers (recursion levels) held at once.
     depth: u64,
@@ -228,6 +262,7 @@ impl Cost {
     fn then(self, other: Self) -> Self {
         Self {
             drawn: self.drawn.saturating_add(other.drawn),
+            transforms: self.transforms.saturating_add(other.transforms),
             offscreen: self.offscreen.saturating_add(other.offscreen),
             depth: self.depth.max(other.depth),
             paint: self.paint.then(other.paint),
@@ -579,9 +614,10 @@ impl Structure<'_> {
             .iter()
             .map(|layer| layer.scale.area)
             .collect::<Vec<_>>();
-        for (layer, growth) in set.layers.iter_mut().zip(chain_growth(&own, &parents)) {
+        for (layer, (growth, hops)) in set.layers.iter_mut().zip(chain_growth(&own, &parents)) {
             layer.growth = growth;
             layer.own.paint = layer.own.paint.grown(growth);
+            layer.own.transforms = hops.saturating_add(1);
         }
         set
     }
@@ -1527,6 +1563,7 @@ fn check_drawing(sets: &[(Option<String>, LayerSet)]) -> Result<u64, ExtensionEr
     }
     let Cost {
         drawn,
+        transforms,
         offscreen,
         depth,
         paint,
@@ -1534,6 +1571,12 @@ fn check_drawing(sets: &[(Option<String>, LayerSet)]) -> Result<u64, ExtensionEr
     if drawn > MAX_DRAWN {
         return Err(ExtensionError::Budget(format!(
             "a frame of the Lottie animation draws more than {MAX_DRAWN} layers, masks, and shapes"
+        )));
+    }
+    if transforms > MAX_TRANSFORMS {
+        return Err(ExtensionError::Budget(format!(
+            "a frame of the Lottie animation evaluates more than {MAX_TRANSFORMS} layer \
+             transforms, each layer's parents counted again for it"
         )));
     }
     if offscreen > MAX_OFFSCREEN {
@@ -1564,9 +1607,10 @@ fn check_drawing(sets: &[(Option<String>, LayerSet)]) -> Result<u64, ExtensionEr
     Ok(depth)
 }
 
-/// The most each layer's transform chain grows an area. velato follows parent loops too, so a
+/// The most each layer's transform chain grows an area, and the parents velato evaluates with it.
+/// velato follows parent loops too, stopping after as many parents as the set has layers, so a
 /// loop that grows areas is unbounded, and one that does not grows at most by its growing layers.
-fn chain_growth(own: &[f64], parents: &[Option<usize>]) -> Vec<f64> {
+fn chain_growth(own: &[f64], parents: &[Option<usize>]) -> Vec<(f64, u64)> {
     #[derive(Clone, Copy, PartialEq)]
     enum State {
         New,
@@ -1574,6 +1618,8 @@ fn chain_growth(own: &[f64], parents: &[Option<usize>]) -> Vec<f64> {
         Done,
     }
     let mut growth = vec![1.0; own.len()];
+    let mut hops = vec![0_u64; own.len()];
+    let most_hops = own.len() as u64;
     let mut state = vec![State::New; own.len()];
     for start in 0..own.len() {
         let mut path: Vec<usize> = Vec::new();
@@ -1595,6 +1641,7 @@ fn chain_growth(own: &[f64], parents: &[Option<usize>]) -> Vec<f64> {
                     };
                     for layer in cycle {
                         growth[layer] = most;
+                        hops[layer] = most_hops;
                         state[layer] = State::Done;
                     }
                     break;
@@ -1609,10 +1656,11 @@ fn chain_growth(own: &[f64], parents: &[Option<usize>]) -> Vec<f64> {
         while let Some(layer) = path.pop() {
             let above = parents[layer].map_or(1.0, |parent| growth[parent]);
             growth[layer] = grown(own[layer], above);
+            hops[layer] = parents[layer].map_or(0, |parent| (hops[parent] + 1).min(most_hops));
             state[layer] = State::Done;
         }
     }
-    growth
+    growth.into_iter().zip(hops).collect()
 }
 
 #[cfg(test)]
@@ -1700,10 +1748,21 @@ mod tests {
         // too, one growing and one shrinking as much.
         let own = [2.0, 3.0, 0.5, 2.0, 1.0, 4.0, 0.25];
         let parents = [Some(1), Some(2), None, Some(4), Some(3), Some(6), Some(5)];
-        let growth = chain_growth(&own, &parents);
+        let (growth, hops): (Vec<f64>, Vec<u64>) = chain_growth(&own, &parents).into_iter().unzip();
         assert_eq!(growth[..3], [3.0, 1.5, 0.5]);
         assert!(growth[3].is_infinite() && growth[4].is_infinite());
         assert_eq!(growth[5..], [4.0, 4.0]);
+        assert_eq!(hops, [2, 1, 0, 7, 7, 7, 7]);
+    }
+
+    #[test]
+    fn a_chain_into_a_loop_is_followed_as_far_as_the_set_has_layers() {
+        let parents = [Some(1), Some(2), Some(1), None];
+        let hops: Vec<u64> = chain_growth(&[1.0; 4], &parents)
+            .into_iter()
+            .map(|(_, hops)| hops)
+            .collect();
+        assert_eq!(hops, [4, 4, 4, 0]);
     }
 
     #[test]

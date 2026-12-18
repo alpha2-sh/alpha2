@@ -218,7 +218,6 @@ fn package_with_a_decoy_end_record(files: u32) -> Vec<u8> {
 }
 
 #[test]
-#[ignore = "the directory guard reads a decoy ZIP64 end record the ZIP reader skips"]
 fn the_directory_guard_counts_the_files_the_zip_reader_indexes() {
     let files = 20_000;
     let bytes = package_with_a_decoy_end_record(files);
@@ -231,4 +230,105 @@ fn the_directory_guard_counts_the_files_the_zip_reader_indexes() {
         "{} bytes: guard {guard:?}, the ZIP reader indexes {indexed:?}, then {read:?}",
         bytes.len()
     );
+}
+
+fn zip64_end(locator: u64, files: u16, size: u32, offset: u32) -> Vec<u8> {
+    let mut bytes = b"PK\x06\x07\0\0\0\0".to_vec();
+    bytes.extend_from_slice(&locator.to_le_bytes());
+    bytes.extend_from_slice(&1_u32.to_le_bytes());
+    bytes.extend_from_slice(b"PK\x05\x06\0\0\0\0");
+    bytes.extend_from_slice(&files.to_le_bytes());
+    bytes.extend_from_slice(&files.to_le_bytes());
+    bytes.extend_from_slice(&size.to_le_bytes());
+    bytes.extend_from_slice(&offset.to_le_bytes());
+    bytes.extend_from_slice(&0_u16.to_le_bytes());
+    bytes
+}
+
+fn zip64_record(files: u64, size: u64, offset: u64) -> Vec<u8> {
+    let mut bytes = b"PK\x06\x06".to_vec();
+    bytes.extend_from_slice(&44_u64.to_le_bytes());
+    bytes.extend_from_slice(&[45, 0, 45, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+    bytes.extend_from_slice(&files.to_le_bytes());
+    bytes.extend_from_slice(&files.to_le_bytes());
+    bytes.extend_from_slice(&size.to_le_bytes());
+    bytes.extend_from_slice(&offset.to_le_bytes());
+    bytes
+}
+
+#[test]
+fn many_zip64_locators_are_checked_in_one_pass() {
+    let checked = |locators: usize| {
+        let mut bytes = vec![0_u8; 8 << 20];
+        for _ in 0..locators {
+            bytes.extend_from_slice(&zip64_end(0, u16::MAX, 0, 0));
+        }
+        let start = std::time::Instant::now();
+        let result = check_directory(&bytes);
+        (result, start.elapsed())
+    };
+    let (one, single) = checked(1);
+    assert!(one.is_ok(), "{one:?}");
+    let (many, all) = checked(1_500);
+    assert!(many.is_ok(), "{many:?}");
+    assert!(
+        all < single * 10 + std::time::Duration::from_millis(50),
+        "1,500 locators checked in {all:?} against {single:?} for one"
+    );
+}
+
+#[test]
+fn an_end_record_at_the_edge_of_the_search_window_is_checked() {
+    let mut bytes = vec![0_u8; 1 << 16];
+    bytes.extend_from_slice(b"PK\x05\x06\0\0\0\0\xd0\x07\xd0\x07\0\0\0\0\0\0\0\0\xff\xff");
+    bytes.extend(std::iter::repeat_n(0, 65_550));
+    assert_eq!(bytes.len() - (1 << 16), 65_572);
+    assert!(
+        matches!(check_directory(&bytes), Err(ExtensionError::Budget(message)) if message.contains("files")),
+        "{:?}",
+        check_directory(&bytes)
+    );
+}
+
+#[test]
+fn an_end_record_whose_directory_size_is_unknown_reads_its_zip64_record() {
+    let mut bytes = vec![0_u8; 64];
+    let record = bytes.len() as u64;
+    bytes.extend_from_slice(&zip64_record(2_000, 100, 0));
+    bytes.extend_from_slice(&zip64_end(record, 1, u32::MAX, 0));
+    assert!(
+        matches!(check_directory(&bytes), Err(ExtensionError::Budget(message)) if message.contains("files")),
+        "{:?}",
+        check_directory(&bytes)
+    );
+}
+
+#[test]
+fn a_package_with_a_zip64_end_record_opens() {
+    use std::io::Write as _;
+    let mut writer = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let options = zip::write::SimpleFileOptions::default();
+    writer.start_file("manifest.json", options).expect("entry");
+    writer
+        .write_all(br#"{"version":"2","animations":[{"id":"moving"}]}"#)
+        .expect("write");
+    writer.start_file("a/moving.json", options).expect("entry");
+    writer.write_all(&corpus("moving.json")).expect("write");
+    let mut bytes = writer.finish().expect("finish").into_inner();
+    let end = bytes.len() - 22;
+    assert!(bytes[end..].starts_with(b"PK\x05\x06"));
+    let field = |at: usize, size: usize| {
+        bytes[at..at + size]
+            .iter()
+            .rev()
+            .fold(0_u64, |value, byte| value << 8 | u64::from(*byte))
+    };
+    let (files, size, offset) = (field(end + 10, 2), field(end + 12, 4), field(end + 16, 4));
+    bytes.truncate(end);
+    let record = bytes.len() as u64;
+    bytes.extend_from_slice(&zip64_record(files, size, offset));
+    bytes.extend_from_slice(&zip64_end(record, u16::MAX, u32::MAX, u32::MAX));
+    check_directory(&bytes).expect("checked");
+    let package = Package::read(&bytes).map(|_| ());
+    assert!(package.is_ok(), "{:?}", package.err());
 }

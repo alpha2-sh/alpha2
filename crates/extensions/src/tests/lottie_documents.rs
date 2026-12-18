@@ -990,7 +990,6 @@ fn lottie_timed(
 
 #[cfg(feature = "lottie")]
 #[test]
-#[ignore = "a layer's parent chain is not charged, and velato walks it for every layer"]
 fn a_long_parent_chain_is_refused_or_drawn_about_as_fast_as_unparented_layers() {
     let (_, flat) = lottie_timed(lottie_null_layers(20_000, false), (100, 100))
         .expect("unparented layers open");
@@ -1080,7 +1079,6 @@ fn lottie_long_key(key_bytes: usize, items: usize) -> Vec<u8> {
 
 #[cfg(feature = "lottie")]
 #[test]
-#[ignore = "the feature scan formats the full path of every node, so a long key costs its length per item"]
 fn a_long_key_over_a_large_array_is_refused_or_probed_about_as_fast_as_a_short_one() {
     let probed = |file: Vec<u8>| {
         let start = std::time::Instant::now();
@@ -1097,4 +1095,71 @@ fn a_long_key_over_a_large_array_is_refused_or_probed_about_as_fast_as_a_short_o
             "a 256 KiB key over 100,000 items probed in {long:?} against {short:?} for a 1-byte key"
         );
     }
+}
+
+#[cfg(feature = "lottie")]
+#[test]
+fn layers_parented_into_a_loop_are_refused_or_drawn_about_as_fast_as_unparented_layers() {
+    let (_, flat) =
+        lottie_timed(lottie_null_layers(2_000, false), (100, 100)).expect("unparented layers open");
+    let mut file: serde_json::Value =
+        serde_json::from_slice(&lottie_null_layers(2_000, false)).expect("json");
+    for (position, layer) in file["layers"]
+        .as_array_mut()
+        .expect("layers")
+        .iter_mut()
+        .enumerate()
+    {
+        layer["parent"] = serde_json::json!(if position == 0 { 2 } else { 1 });
+    }
+    if let Some((_, looped)) = lottie_timed(serde_json::to_vec(&file).expect("json"), (100, 100)) {
+        assert!(
+            looped < flat * 2,
+            "2,000 layers parented into a loop drew in {looped:?} against {flat:?} unparented"
+        );
+    }
+}
+
+#[cfg(feature = "lottie")]
+#[test]
+fn a_chain_of_fifty_parented_layers_opens() {
+    assert!(lottie_timed(lottie_null_layers(50, true), (100, 100)).is_some());
+}
+
+#[cfg(feature = "lottie")]
+fn lottie_long_key_of_merges(key_bytes: usize, items: usize) -> Vec<u8> {
+    let mut json =
+        serde_json::json!({"v": "5.7.4", "fr": 30, "ip": 0, "op": 1, "w": 1, "h": 1, "layers": []});
+    json["k".repeat(key_bytes)] =
+        serde_json::Value::Array(vec![serde_json::json!({"ty": "mm"}); items]);
+    serde_json::to_vec(&json).expect("json")
+}
+
+#[cfg(feature = "lottie")]
+#[test]
+fn unsupported_items_under_a_long_key_are_probed_about_as_fast_and_report_the_first_path() {
+    let probed = |key_bytes: usize| {
+        let file = lottie_long_key_of_merges(key_bytes, 100_000);
+        let start = std::time::Instant::now();
+        let report = crate::VisualProvider::probe(&crate::LottieProvider, &file)
+            .expect("claimed")
+            .expect("probes");
+        (report, start.elapsed())
+    };
+    let (_, short) = probed(1);
+    let (report, long) = probed(64 * 1024);
+    assert!(
+        long < short * 10,
+        "a 64 KiB key over 100,000 items probed in {long:?} against {short:?} for a 1-byte key"
+    );
+    let expected = format!("/{}/0", "k".repeat(64 * 1024));
+    assert!(
+        report.diagnostics.iter().any(|diagnostic| matches!(
+            diagnostic,
+            Diagnostic::UnsupportedFeature { feature, path, count }
+                if feature == "merge paths" && *path == expected && *count == 100_000
+        )),
+        "{:?}",
+        report.diagnostics.len()
+    );
 }
