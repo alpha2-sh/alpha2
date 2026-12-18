@@ -413,11 +413,12 @@ fn auto_quality_preparation_fallback_logs_warning_at_first_frame() {
 #[cfg(feature = "gpu")]
 #[test]
 fn gpu_matches_cpu_within_tight_luma_tolerance_across_fast_and_balanced() {
-    if !alpha2_plugin_gpu_test_support::require_hardware_gpu(
-        "alpha2_plugin_matte::gpu_matches_cpu_within_tight_luma_tolerance_across_fast_and_balanced",
-    ) {
+    let Some(_) = alpha2_plugin_gpu_test_support::hardware_gpu(
+        env!("CARGO_PKG_NAME"),
+        "gpu_matches_cpu_within_tight_luma_tolerance_across_fast_and_balanced",
+    ) else {
         return;
-    }
+    };
     let gpu_hints = Some(GpuHints {
         allowed: true,
         preference: GpuPreference::Auto,
