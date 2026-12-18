@@ -14,9 +14,8 @@ import {
   compileEditorDocument,
   executeCommand,
   programEnd,
-  sequenceEnd,
 } from "../dist/index.js";
-import { validateProject } from "alpha2/project";
+import { projectEnd, validateProject } from "alpha2/project";
 import { assertScalesBelow, minOf } from "../../../../scripts/lib/timing.mjs";
 const fixture = async (name) =>
   JSON.parse(
@@ -216,6 +215,32 @@ test("a frozen document compiles once, serializing its key on first read", () =>
     ["other"],
   );
 });
+test("the program ends where the last timeline word a caption track shows ends", () => {
+  const project = structuredClone(simple().project);
+  project.data = [
+    {
+      id: "w",
+      kind: "words",
+      anchor: { type: "timeline" },
+      words: [
+        { start: 0, end: 600000, text: "Hello" },
+        { start: 1320000, end: 1440000, text: "there" },
+      ],
+    },
+  ];
+  project.timeline.tracks.push({
+    id: "subs",
+    name: "Subs",
+    kind: "caption",
+    captions: { cues: [], from_words: { data: "w", max_chars: 32 } },
+  });
+  assert.deepEqual(validateProject(project), []);
+  const e = createEditor({ document: createDocument(project) });
+  assert.equal(programEnd(e.document), 1440000);
+  project.timeline.tracks.shift();
+  const wordsOnly = createEditor({ document: createDocument(project) });
+  assert.equal(programEnd(wordsOnly.document), 1440000);
+});
 test("the program ends where the last clip or cue of an enabled track ends", () => {
   const e = createEditor({ document: simple() });
   assert.equal(programEnd(e.document), 1200000);
@@ -232,7 +257,7 @@ test("the program ends where the last clip or cue of an enabled track ends", () 
   });
   assert.equal(programEnd(e.document), 1800000);
   e.dispatch({ type: "track.metadata", id: "subs", patch: { enabled: false } });
-  assert.equal(sequenceEnd(e.document.project), 1800000);
+  assert.equal(projectEnd(e.document.project), 1800000);
   assert.equal(programEnd(e.document), 1200000);
 });
 test("locked tracks reject direct and indirect edits and can be unlocked", () => {

@@ -27,6 +27,7 @@ import {
   canonicalPaint,
   canonicalProject,
   canonicalRgba,
+  projectEnd,
   validateProject,
   validateProjectJson,
 } from "../dist/project.js";
@@ -1256,6 +1257,22 @@ test("an integer field spelled as a float is refused, and fractions elsewhere ar
     validateProjectJson(text.replace('"width":1920', '"width":1920')),
     [],
   );
+});
+
+test("projectEnd matches the model's extent on the shared extent corpus", async () => {
+  const { cases } = JSON.parse(
+    await readFile(
+      new URL(
+        "../../../../tests/cases/project-extent-corpus.json",
+        import.meta.url,
+      ),
+      "utf8",
+    ),
+  );
+  for (const { name, project, end } of cases) {
+    assert.deepEqual(validateProject(project), [], name);
+    assert.equal(projectEnd(project), end, name);
+  }
 });
 
 test("the routing matches the model's on the shared routing corpus", async () => {

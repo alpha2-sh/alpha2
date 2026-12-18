@@ -20,6 +20,7 @@ import type {
   Track,
 } from "./generated/project-schema.js";
 import { MAX_GAIN, MAX_KEYFRAMES, validateProject } from "./project.js";
+import { projectEnd } from "./project/extent.js";
 import { dataReferences } from "./project-data.js";
 import { renameVia, rippleTimelineData } from "./edit-data.js";
 import {
@@ -257,7 +258,7 @@ export function rippleTrim(
   } else {
     // Trim the head, then slide the clip back to its original start.
     delta = before.start - to;
-    edited = shift(clip, delta);
+    edited = shiftClip(clip, delta);
     pivot = before.start;
   }
   if (pullsOnto(track, before.end, delta, clipId)) return pulledOnto(track);
@@ -271,7 +272,7 @@ export function rippleTrim(
   const shifted = (track.clips ?? []).map((candidate) => {
     if (candidate.id === clipId) return edited;
     return candidate.timeline_range.start >= before.end
-      ? shift(candidate, delta)
+      ? shiftClip(candidate, delta)
       : candidate;
   });
   return rippled(
@@ -290,7 +291,7 @@ export function rippleTrim(
           },
         }
       : { opened: { at: pivot, length: delta } },
-    extentEnd(project),
+    projectEnd(project),
   );
 }
 
@@ -319,7 +320,7 @@ export function rippleDelete(
     .filter((candidate) => candidate.id !== clipId)
     .map((candidate) =>
       candidate.timeline_range.start >= range.start
-        ? shift(candidate, delta)
+        ? shiftClip(candidate, delta)
         : candidate,
     );
   const transitions = (track.transitions ?? [])
@@ -343,7 +344,7 @@ export function rippleDelete(
     track.id,
     options.syncTracks,
     { removed: gap },
-    extentEnd(project),
+    projectEnd(project),
   );
 }
 
@@ -577,7 +578,7 @@ export function slide(
       "outside_clip",
       `clip ${clipId} would overlap the content beside it`,
     );
-  const replaced = new Map<string, Clip>([[clipId, shift(clip, delta)]]);
+  const replaced = new Map<string, Clip>([[clipId, shiftClip(clip, delta)]]);
   for (const [neighbour, edge, to] of [
     [left, "end", range.start + delta],
     [right, "start", range.end + delta],
@@ -708,7 +709,7 @@ export function retime(
     candidate.id === clipId
       ? edited
       : candidate.timeline_range.start >= range.end
-        ? shift(candidate, delta)
+        ? shiftClip(candidate, delta)
         : candidate,
   );
   return rippled(
@@ -722,7 +723,7 @@ export function retime(
     delta < 0
       ? { removed: { start: range.end + delta, end: range.end } }
       : { opened: { at: range.end, length: delta } },
-    extentEnd(project),
+    projectEnd(project),
   );
 }
 
@@ -764,7 +765,7 @@ export function insert(
       ...track,
       clips: [
         ...(track.clips ?? []).map((c) =>
-          c.timeline_range.start >= at ? shift(c, length) : c,
+          c.timeline_range.start >= at ? shiftClip(c, length) : c,
         ),
         placed.clip,
       ],
@@ -773,7 +774,7 @@ export function insert(
     trackId,
     options.syncTracks,
     { opened: { at, length } },
-    extentEnd(project),
+    projectEnd(project),
   );
 }
 
@@ -899,7 +900,7 @@ function placeAt(
   return {
     ok: true,
     track,
-    clip: shift(clip, at - clip.timeline_range.start),
+    clip: shiftClip(clip, at - clip.timeline_range.start),
   };
 }
 
@@ -954,7 +955,7 @@ function rippleSyncTracks(
     result = replaceTrack(result, {
       ...track,
       clips: (track.clips ?? []).map((c) =>
-        c.timeline_range.start >= pivot ? shift(c, delta) : c,
+        c.timeline_range.start >= pivot ? shiftClip(c, delta) : c,
       ),
       transitions: shiftTransitions(track, pivot, delta),
       ...(track.captions
@@ -1089,7 +1090,7 @@ function relocate(
   if (transitionsOf(track, clipId).length > 0) {
     return failure("in_transition", `clip ${clipId} is in a transition`);
   }
-  const moved = shift(
+  const moved = shiftClip(
     clip,
     (to ?? clip.timeline_range.start) - clip.timeline_range.start,
   );
@@ -1421,22 +1422,6 @@ export function withClipId(clip: Clip, id: string): Clip {
   return { ...renameVia(clip, clip.id, id), id };
 }
 
-/** Mirrors `Project::extent`. */
-function extentEnd(project: Project): number {
-  let end = 0;
-  for (const track of project.timeline.tracks) {
-    for (const clip of track.clips ?? [])
-      end = Math.max(end, clip.timeline_range.end);
-    for (const cue of track.captions?.cues ?? [])
-      end = Math.max(end, cue.timeline_range.end);
-    const from = track.captions?.from_words;
-    const set = from && project.data?.find((data) => data.id === from.data);
-    if (set?.kind === "words" && set.anchor.type === "timeline")
-      for (const word of set.words) end = Math.max(end, word.end);
-  }
-  return end;
-}
-
 /** A closing or opening of timeline time. */
 type TimeShift =
   | { readonly removed: TimeRange }
@@ -1567,8 +1552,10 @@ function offset(range: TimeRange, delta: number): TimeRange {
   return { start: range.start + delta, end: range.end + delta };
 }
 
-/** Moves a clip and its keyframes by `delta`; the composition keeps its own time. */
-function shift(clip: Clip, delta: number): Clip {
+/**
+ * Moves a clip, its keyframes and its time curve by `delta`; the composition keeps its own time.
+ */
+export function shiftClip(clip: Clip, delta: number): Clip {
   const map = clip.time_map;
   return {
     ...shiftKeyframes(clip, delta),
@@ -1588,7 +1575,7 @@ function shift(clip: Clip, delta: number): Clip {
 }
 
 /** Moves a transition and its keyframes by `delta`. */
-function shiftTransition(
+export function shiftTransition(
   transition: ClipTransition,
   delta: number,
 ): ClipTransition {

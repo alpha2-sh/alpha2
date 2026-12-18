@@ -1,34 +1,9 @@
-import type {
-  ClipEffect,
-  ClipTransition,
-  TimeRange,
-  Track,
-} from "alpha2/project";
+import type { ClipEffect, ClipTransition, Track } from "alpha2/project";
+import { shiftClip, shiftTransition } from "alpha2/edit";
 import { EditorError } from "./document.js";
 const fail = (message: string): never => {
   throw new EditorError("invalid_transition", message, "transition");
 };
-/**
- * `value` with every keyframe time moved `delta` ticks. Clip animation, masks included, uses
- * timeline ticks; its composition keeps its own time.
- */
-function shifted<T>(value: T, delta: number): T {
-  if (!value || typeof value !== "object") return value;
-  if (Array.isArray(value))
-    return value.map((v: unknown) => shifted(v, delta)) as T;
-  const object = value as Record<string, unknown>;
-  if (object.mode === "keyframes" && Array.isArray(object.keyframes))
-    return {
-      ...object,
-      keyframes: object.keyframes.map((key: Record<string, unknown>) => ({
-        ...key,
-        time: (key.time as number) + delta,
-      })),
-    } as T;
-  return Object.fromEntries(
-    Object.entries(object).map(([key, v]) => [key, shifted(v, delta)]),
-  ) as T;
-}
 /**
  * `track` with clip `id` starting at `start`, and the clips chained after it through transitions
  * moved by the same amount, so every overlap stays exact. Collisions are left to validation.
@@ -43,21 +18,11 @@ function moveChain(track: Track, id: string, start: number): Track {
     const from: string = at;
     at = track.transitions?.find((t) => t.from_clip === from)?.to_clip;
   }
-  const range = (r: TimeRange): TimeRange => ({
-    start: r.start + delta,
-    end: r.end + delta,
-  });
   return {
     ...track,
-    clips: track.clips!.map((c) =>
-      chain.has(c.id)
-        ? { ...shifted(c, delta), timeline_range: range(c.timeline_range) }
-        : c,
-    ),
+    clips: track.clips!.map((c) => (chain.has(c.id) ? shiftClip(c, delta) : c)),
     transitions: track.transitions?.map((t) =>
-      chain.has(t.from_clip)
-        ? { ...shifted(t, delta), timeline_range: range(t.timeline_range) }
-        : t,
+      chain.has(t.from_clip) ? shiftTransition(t, delta) : t,
     ),
   };
 }

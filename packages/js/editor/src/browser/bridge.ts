@@ -3,7 +3,6 @@ import {
   compileEditorDocument,
   EditorError,
   readsMediaFile,
-  sequenceEnd,
 } from "../core/document.js";
 import type {
   AssetDescriptor,
@@ -15,6 +14,7 @@ import { captionsAsset } from "../core/captions.js";
 import {
   CURRENT_SCHEMA_VERSION,
   MAX_CAPTION_FILE_BYTES,
+  projectEnd,
   providerKind,
   providerReadsFile,
 } from "alpha2/project";
@@ -2192,7 +2192,7 @@ export function createBrowserBridge(
       const waits = wanted.waitForFrame;
       wanted.free();
       const end =
-        editor.draft.metadata.exportRange?.end ?? sequenceEnd(activeProject);
+        editor.draft.metadata.exportRange?.end ?? projectEnd(activeProject);
       const lower = editor.draft.metadata.exportRange?.start ?? 0;
       if ((rate > 0 && tick >= end) || (rate < 0 && tick <= lower)) {
         pause();
@@ -3402,7 +3402,7 @@ export function createBrowserBridge(
           audio.configure(renderer.audioEngine, project);
           const range = document.metadata.exportRange ?? {
             start: 0,
-            end: sequenceEnd(project),
+            end: projectEnd(project),
           };
           if (range.end <= range.start)
             throw new EditorError(

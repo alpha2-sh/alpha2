@@ -1,4 +1,4 @@
-//! The validation, lint, and used-sources corpora the TypeScript port reads too.
+//! The validation, lint, used-sources and extent corpora the TypeScript port reads too.
 
 use super::*;
 
@@ -353,4 +353,20 @@ fn shared_rust_and_typescript_audio_routing_corpus_agrees() {
         cases, pinned,
         "rerun with ALPHA2_UPDATE_GOLDENS=1 after an intended change"
     );
+}
+
+#[test]
+fn project_extent_ends_where_the_shared_corpus_says() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/cases/project-extent-corpus.json");
+    let corpus: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(path).expect("extent corpus"))
+            .expect("corpus JSON");
+    for case in corpus["cases"].as_array().expect("cases") {
+        let name = case["name"].as_str().expect("name");
+        let project = Project::from_json(&case["project"].to_string())
+            .unwrap_or_else(|error| panic!("{name}: {error}"));
+        let end = project.extent().map_or(0, |range| range.end().0);
+        assert_eq!(Some(end), case["end"].as_i64(), "{name}");
+    }
 }
