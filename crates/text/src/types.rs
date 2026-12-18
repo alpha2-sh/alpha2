@@ -30,6 +30,7 @@ const MAX_TEXT_BOX_PIXELS: f32 = MAX_TEXT_BOX as f32;
 pub(crate) const LETTER_SPACING_RANGE: std::ops::RangeInclusive<f32> = -0.5..=1.0;
 /// Bytes the planes of one raster may take together.
 pub(crate) const MAX_RASTER_BYTES: u64 = 1 << 30;
+pub(crate) const MAX_DILATION_TAPS: u64 = 1 << 29;
 
 /// The pixel count of a `width` x `height` raster whose planes hold `bytes_per_pixel` bytes per
 /// pixel together, or [`TextRasterError::TooLarge`] past the largest frame

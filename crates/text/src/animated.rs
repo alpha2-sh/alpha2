@@ -11,10 +11,11 @@
 
 use super::{
     BoxExtent, Drawing, DrawingKey, Faces, GlyphLayer, HashMap, HostTexture, HostTexturePixels,
-    Layout, PixelBox, PixelLook, Premultiplication, RasterColorSpace, RequestLook, TextFill,
-    TextRasterError, TextRasterRequest, TextRasterResult, TextRasterizer, TextStroke, TextTexture,
-    decoration_extents, dilate, disc_extent, drawing_key, gradient, normalize_mapped, over, paint,
-    point, raster_bytes_per_pixel, raster_pixels, stroke_radius, validate_request,
+    Layout, MAX_DILATION_TAPS, PixelBox, PixelLook, Premultiplication, RasterColorSpace,
+    RequestLook, TextFill, TextRasterError, TextRasterRequest, TextRasterResult, TextRasterizer,
+    TextStroke, TextTexture, decoration_extents, dilate, dilation_taps, disc_extent, drawing_key,
+    gradient, normalize_mapped, over, paint, point, raster_bytes_per_pixel, raster_pixels,
+    stroke_radius, validate_request,
 };
 use std::ops::Range;
 use std::sync::Arc;
@@ -1032,6 +1033,7 @@ impl TextRasterizer {
         }
         let mut drawing = std::collections::HashSet::new();
         let mut tile_bytes = 0_u64;
+        let mut taps = 0_u64;
         for (index, cluster) in planned.iter().enumerate() {
             let Some(cluster) = cluster else {
                 continue;
@@ -1040,14 +1042,16 @@ impl TextRasterizer {
             let reach = stroke_radius(strokes).map_or(0, disc_extent);
             if !cache.contains(cluster.key) && drawing.insert(cluster.key) {
                 tile_bytes = tile_bytes.saturating_add(cluster.drawing_bytes(strokes.len(), reach));
+                taps = taps.saturating_add(band_taps(cluster.bounds, strokes, reach));
             }
         }
         for (decoration, bounds) in decorations.iter().zip(&decoration_bounds) {
             let strokes = cluster_strokes(decoration.owner);
             let reach = stroke_radius(strokes).map_or(0, disc_extent);
             tile_bytes = tile_bytes.saturating_add(drawing_bytes(*bounds, 5, strokes.len(), reach));
+            taps = taps.saturating_add(band_taps(*bounds, strokes, reach));
         }
-        if tile_bytes > MAX_REQUEST_TILE_BYTES {
+        if tile_bytes > MAX_REQUEST_TILE_BYTES || taps > MAX_DILATION_TAPS {
             return Err(TextRasterError::TooLarge);
         }
         let decorations = decorations
@@ -1900,6 +1904,22 @@ impl PlannedCluster {
         };
         drawing_bytes(self.bounds, 5 + color, strokes, reach)
     }
+}
+
+fn band_taps(bounds: Option<PixelBox>, strokes: &[TextStroke], reach: u32) -> u64 {
+    let Some(bounds) = bounds else {
+        return 0;
+    };
+    let side = |from: i64, to: i64| {
+        u64::try_from(to.saturating_sub(from))
+            .unwrap_or(0)
+            .saturating_add(2 * u64::from(reach))
+    };
+    dilation_taps(
+        side(bounds.left, bounds.right),
+        side(bounds.top, bounds.bottom),
+        strokes,
+    )
 }
 
 /// Bytes drawing a tile of `bounds` takes at `per_pixel`, and over the box padded by `reach` the

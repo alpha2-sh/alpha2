@@ -85,7 +85,7 @@ strokes (outermost lowest), fill, then color glyphs.
 | `max_width` | `number` | default `0.9` |  | Width text wraps at, as a fraction of the canvas width, in `(0, 1]`. |
 | `position` | [`Vec2`](animation.md#vec2) | default `{"x":0.5,"y":0.92}` |  | Where on the canvas the text's anchor lies, `(0, 0)` top-left to `(1, 1)` bottom-right; each coordinate within `MAX_TEXT_POSITION` (1024). |
 | `shadows` | [`TextShadow`](#textshadow)`[]` | optional | items <= 4 | Shadows of the glyphs and strokes, the first on top, as CSS `text-shadow` lists them. At most `MAX_TEXT_SHADOWS` (4). |
-| `strokes` | [`TextStroke`](#textstroke)`[]` | optional | items <= 8 | Bands around the glyphs, innermost first, each outside the one before. At most `MAX_TEXT_STROKES` (8), widths summing to at most `MAX_TEXT_STROKE_EXTENT` (0.5). |
+| `strokes` | [`TextStroke`](#textstroke)`[]` | optional | items <= 8 | Bands around the glyphs, innermost first, each outside the one before. At most `MAX_TEXT_STROKES` (8), widths summing to at most `MAX_TEXT_STROKE_EXTENT` (0.5). A band whose outer edge lies `r` pixels out takes `2 * ceil(r + 0.5) + 1` taps per pixel of the text's raster (of each character's, in an animated text); a frame whose bands take more than 2^29 taps fails. |
 | `underline` | `boolean` | optional |  | A line under the glyphs, as CSS `text-decoration-line: underline`, placed by the font. |
 
 ## TextStylePatch

@@ -4268,3 +4268,60 @@ fn a_hanging_space_of_a_left_to_right_line_sits_at_its_right_end() {
         line.left + line.width
     );
 }
+
+fn strokes(count: usize, width: f32) -> Vec<TextStroke> {
+    vec![
+        TextStroke {
+            color: [0, 0, 0, 255],
+            width,
+        };
+        count
+    ]
+}
+
+#[test]
+fn strokes_past_the_dilation_budget_are_refused_and_fewer_draw() {
+    let mut rasterizer = fixture();
+    let heavy = TextRasterRequest {
+        strokes: strokes(8, 8.0),
+        ..request("HelloHelloHello", 300.0)
+    };
+    assert_eq!(rasterizer.rasterize(&heavy), Err(TextRasterError::TooLarge));
+    let light = TextRasterRequest {
+        content_version: 2,
+        strokes: strokes(1, 2.0),
+        ..heavy.clone()
+    };
+    assert!(rasterizer.rasterize(&light).is_ok());
+}
+
+#[test]
+fn animated_tiles_past_the_dilation_budget_are_refused_and_smaller_ones_draw() {
+    let mut rasterizer = fixture();
+    let word = TextRasterRequest {
+        content_version: 3,
+        strokes: strokes(8, 8.0),
+        ..request("Hello", 300.0)
+    };
+    let mut states = identity_states(&rasterizer, &word);
+    for state in &mut states {
+        state.scale = [4.0, 4.0];
+    }
+    assert_eq!(
+        rasterizer.rasterize_animated(&word, &states),
+        Err(TextRasterError::TooLarge)
+    );
+    let small = TextRasterRequest {
+        content_version: 4,
+        ..request("Hello", 30.0)
+    };
+    let mut states = identity_states(&rasterizer, &small);
+    for state in &mut states {
+        state.scale = [2.0, 2.0];
+    }
+    let small = TextRasterRequest {
+        strokes: strokes(8, 8.0),
+        ..small
+    };
+    assert!(rasterizer.rasterize_animated(&small, &states).is_ok());
+}

@@ -64,8 +64,8 @@ pub(crate) use outline::{Drawing, DrawingKey, Outline, PixelBox, Segment, drawin
 pub(crate) use outline::{MAX_GLYPH_SEGMENTS, OUTLINES_READ, OutlineSink};
 pub(crate) use raster::{
     GlyphLayer, PixelLook, RequestLook, bleed_boxes, compose, decoration_extents, dilate,
-    disc_extent, drawn_boxes, over, place_color_glyph, place_glyph, premultiplied, run_layers,
-    stroke_bands, stroke_radius,
+    dilation_taps, disc_extent, drawn_boxes, over, place_color_glyph, place_glyph, premultiplied,
+    run_layers, stroke_bands, stroke_radius,
 };
 #[cfg(test)]
 pub(crate) use shaping::{Cluster, ShapeSegment, itemize, shape_paragraph};
@@ -73,8 +73,9 @@ pub(crate) use shaping::{normalize, normalize_mapped};
 #[cfg(test)]
 pub(crate) use types::box_height;
 pub(crate) use types::{
-    LETTER_SPACING_RANGE, MAX_FONT_SIZE, MAX_RASTER_BYTES, MAX_STROKE_EXTENT, MAX_TEXT_BYTES,
-    checked_dimension, raster_bytes_per_pixel, raster_pixels, valid_strokes, validate_request,
+    LETTER_SPACING_RANGE, MAX_DILATION_TAPS, MAX_FONT_SIZE, MAX_RASTER_BYTES, MAX_STROKE_EXTENT,
+    MAX_TEXT_BYTES, checked_dimension, raster_bytes_per_pixel, raster_pixels, valid_strokes,
+    validate_request,
 };
 
 /// Default result cache budget in bytes: a few full-frame 4K titles.
@@ -718,6 +719,7 @@ impl TextRasterizer {
             .saturating_mul(canvas_bytes)
             .saturating_add(glyph_bytes)
             > MAX_RASTER_BYTES
+            || dilation_taps(width.into(), height.into(), &request.strokes) > MAX_DILATION_TAPS
         {
             return Err(TextRasterError::TooLarge);
         }

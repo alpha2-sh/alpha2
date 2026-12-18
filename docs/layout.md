@@ -221,7 +221,7 @@ A generated source has no inputs, so a layout used as a generated source, or thr
 
 A layout tree holds at most 256 boxes, the root included, nested at most 16 deep (the root is depth 1). Any of them may have text or an image, and at most 64 are drawn as one group (a box with `opacity`, `translate`, `scale`, `rotation_degrees`, `blend_mode`, `clip_path` or hidden overflow). Its shape boxes hold at most 1,024 shape items together. A tree past a limit is refused.
 
-A text box is drawn at most 16,384 pixels wide and tall at the size the picture is drawn at. A frame with a wider or taller text box fails; measuring reports that box as overflowing. An animated text is drawn on one raster of its box plus, on each side, the reach of a moved character's ink past the box; a frame whose raster is over 16,384 pixels on a side or 2^25 pixels fails.
+A text box is drawn at most 16,384 pixels wide and tall at the size the picture is drawn at. A frame with a wider or taller text box fails; measuring reports that box as overflowing. An animated text is drawn on one raster of its box plus, on each side, the reach of a moved character's ink past the box; a frame whose raster is over 16,384 pixels on a side or 2^25 pixels fails. A stroke whose outer edge lies `r` pixels out takes `2 * ceil(r + 0.5) + 1` taps per pixel of the text's raster (of each character's, in an animated text); a frame whose strokes take more than 2^29 taps fails.
 
 ## Animation
 

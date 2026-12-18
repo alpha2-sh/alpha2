@@ -4536,7 +4536,10 @@ class TextStyle(TypedDict):
     """
     strokes: NotRequired[list[TextStroke]]
     """Bands around the glyphs, innermost first, each outside the one before. At most
-    `MAX_TEXT_STROKES`, widths summing to at most `MAX_TEXT_STROKE_EXTENT`.
+    `MAX_TEXT_STROKES`, widths summing to at most `MAX_TEXT_STROKE_EXTENT`. A band whose
+    outer edge lies `r` pixels out takes `2 * ceil(r + 0.5) + 1` taps per pixel of the text's
+    raster (of each character's, in an animated text); a frame whose bands take more than 2^29
+    taps fails.
     """
     underline: NotRequired[bool]
     """A line under the glyphs, as CSS `text-decoration-line: underline`, placed by the font."""
