@@ -32,6 +32,11 @@ import {
   validateProjectJson,
 } from "../dist/project.js";
 import { trim } from "../dist/edit.js";
+import {
+  EFFECT_PARAMS,
+  EQ_BAND_PARAMS,
+  MATRIX_GAIN_RANGE,
+} from "../dist/project/audio.js";
 import { layout } from "../dist/layout.js";
 import { readValidationCorpus } from "../../../../scripts/lib/validation-corpus.mjs";
 import { assertScalesBelow } from "../../../../scripts/lib/timing.mjs";
@@ -1326,4 +1331,109 @@ test("a routing problem is named as validation names it", () => {
     ok: false,
     problems: ["track a routes to unknown bus nowhere"],
   });
+});
+
+test("each animating effect parameter accepts its range and nothing past it", () => {
+  const f32 = new Float32Array(1);
+  const bits = new Int32Array(f32.buffer);
+  const past = (bound, direction) => {
+    if (bound === 0) return direction * 2 ** -149;
+    f32[0] = bound;
+    bits[0] += Math.sign(bound) === direction ? 1 : -1;
+    return f32[0];
+  };
+  const effects = {
+    eq: () => ({
+      type: "eq",
+      bands: [
+        {
+          kind: "peaking",
+          frequency_hz: constant(1000),
+          q: constant(1),
+          gain_db: constant(0),
+        },
+      ],
+    }),
+    compressor: () => ({
+      type: "compressor",
+      threshold_db: constant(-20),
+      ratio: constant(4),
+      knee_db: constant(0),
+      makeup_db: constant(0),
+      attack_ms: 10,
+      release_ms: 100,
+    }),
+    expander: () => ({
+      type: "expander",
+      threshold_db: constant(-20),
+      ratio: constant(4),
+      range_db: constant(0),
+      attack_ms: 10,
+      release_ms: 100,
+    }),
+    delay: () => ({
+      type: "delay",
+      time_ms: 100,
+      feedback: constant(0),
+      mix: constant(0.5),
+    }),
+    ducker: () => ducker("v1"),
+    reverb: () => ({
+      type: "reverb",
+      room_size: 0.5,
+      damping: 0.5,
+      mix: constant(0.5),
+    }),
+  };
+  const valid = (effect) =>
+    validateProject(withAudioTrack({ effects: [effect] })).length === 0;
+  const params = [
+    ...EQ_BAND_PARAMS.map(([name, range]) => [
+      "eq",
+      range,
+      (effect, value) => {
+        effect.bands[0][name] = constant(value);
+      },
+    ]),
+    ...Object.entries(EFFECT_PARAMS).flatMap(([type, list]) =>
+      list.map(([name, range]) => [
+        type,
+        range,
+        (effect, value) => {
+          effect[name] = constant(value);
+        },
+      ]),
+    ),
+  ];
+  for (const [type, [min, max], set] of params) {
+    assert.equal(valid(effects[type]()), true, type);
+    for (const [value, accepted] of [
+      [min, true],
+      [past(min, -1), false],
+      ...(Number.isFinite(max)
+        ? [
+            [max, true],
+            [past(max, 1), false],
+          ]
+        : []),
+    ]) {
+      const effect = effects[type]();
+      set(effect, value);
+      assert.equal(valid(effect), accepted, `${type} ${value}`);
+    }
+  }
+  const [low, high] = MATRIX_GAIN_RANGE;
+  for (const [value, accepted] of [
+    [low, true],
+    [past(low, -1), false],
+    [high, true],
+    [past(high, 1), false],
+  ]) {
+    const effect = {
+      type: "matrix",
+      left: [constant(value), constant(0)],
+      right: [constant(0), constant(1)],
+    };
+    assert.equal(valid(effect), accepted, `matrix ${value}`);
+  }
 });

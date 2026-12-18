@@ -751,77 +751,111 @@ const rangeOf = (project, id) =>
     .flatMap((track) => track.clips ?? [])
     .find((clip) => clip.id === id).timeline_range;
 
-test(
-  "a ripple trim of a start edge moves the rest of its own track from where time closes",
-  {
-    skip: "a start trim shifts only clips that start after the trimmed clip's end",
-  },
-  () => {
-    const sound = tracksProject([
-      {
-        id: "a1",
-        name: "Sound",
-        kind: "audio",
-        clips: [span("A", "au", 0, 240_000), span("B", "au", 120_000, 360_000)],
-      },
-      {
-        id: "v1",
-        name: "Picture",
-        kind: "video",
-        clips: [span("V", "v", 120_000, 360_000)],
-      },
-    ]);
-    assert.deepEqual(validateProject(sound), []);
-    const audio = rippleTrim(sound, "A", "start", 60_000, {
-      syncTracks: ["v1"],
-    });
-    assert.equal(audio.ok, true, JSON.stringify(audio.error));
-    assert.deepEqual(rangeOf(audio.project, "A"), { start: 0, end: 180_000 });
-    assert.deepEqual(rangeOf(audio.project, "V"), {
-      start: 60_000,
-      end: 300_000,
-    });
-    assert.deepEqual(rangeOf(audio.project, "B"), {
-      start: 60_000,
-      end: 300_000,
-    });
+test("a ripple trim of a start edge moves the rest of its own track from where time closes", () => {
+  const sound = tracksProject([
+    {
+      id: "a1",
+      name: "Sound",
+      kind: "audio",
+      clips: [span("A", "au", 0, 240_000), span("B", "au", 120_000, 360_000)],
+    },
+    {
+      id: "v1",
+      name: "Picture",
+      kind: "video",
+      clips: [span("V", "v", 120_000, 360_000)],
+    },
+  ]);
+  assert.deepEqual(validateProject(sound), []);
+  const audio = rippleTrim(sound, "A", "start", 60_000, {
+    syncTracks: ["v1"],
+  });
+  assert.equal(audio.ok, true, JSON.stringify(audio.error));
+  assert.deepEqual(rangeOf(audio.project, "A"), { start: 0, end: 180_000 });
+  assert.deepEqual(rangeOf(audio.project, "V"), {
+    start: 60_000,
+    end: 300_000,
+  });
+  assert.deepEqual(rangeOf(audio.project, "B"), {
+    start: 60_000,
+    end: 300_000,
+  });
 
-    const picture = tracksProject([
-      {
-        id: "v1",
-        name: "Picture",
-        kind: "video",
-        clips: [
-          span("A", "v", 100_000, 300_000),
-          span("B", "v", 270_000, 600_000, 300_000),
-        ],
-        transitions: [
-          {
-            from_clip: "A",
-            to_clip: "B",
-            timeline_range: { start: 270_000, end: 300_000 },
-            easing: { type: "linear" },
-            effect: { id: "cross_dissolve", version: 1, params: {} },
-          },
-        ],
-      },
-    ]);
-    assert.deepEqual(validateProject(picture), []);
-    const video = rippleTrim(picture, "A", "start", 160_000);
-    assert.equal(video.ok, true, JSON.stringify(video.error));
-    assert.deepEqual(rangeOf(video.project, "B"), {
+  const picture = tracksProject([
+    {
+      id: "v1",
+      name: "Picture",
+      kind: "video",
+      clips: [
+        span("A", "v", 100_000, 300_000),
+        span("B", "v", 270_000, 600_000, 300_000),
+      ],
+      transitions: [
+        {
+          from_clip: "A",
+          to_clip: "B",
+          timeline_range: { start: 270_000, end: 300_000 },
+          easing: { type: "linear" },
+          effect: { id: "cross_dissolve", version: 1, params: {} },
+        },
+      ],
+    },
+  ]);
+  assert.deepEqual(validateProject(picture), []);
+  const video = rippleTrim(picture, "A", "start", 160_000);
+  assert.equal(video.ok, true, JSON.stringify(video.error));
+  assert.deepEqual(rangeOf(video.project, "B"), {
+    start: 210_000,
+    end: 540_000,
+  });
+  assert.deepEqual(
+    video.project.timeline.tracks[0].transitions[0].timeline_range,
+    {
       start: 210_000,
-      end: 540_000,
+      end: 240_000,
+    },
+  );
+});
+
+test("a start trim refuses own-track content in the time it closes or across the start it opens", () => {
+  const project = (clips) =>
+    tracksProject([{ id: "v1", name: "Picture", kind: "video", clips }]);
+  const inside = project([
+    span("A", "v", 0, 240_000),
+    span("B", "v", 60_000, 300_000),
+  ]);
+  const shrink = rippleTrim(inside, "A", "start", 120_000);
+  assert.equal(shrink.ok, false);
+  assert.equal(shrink.error.code, "sync_conflict");
+
+  const widen = project([
+    span("E", "v", 0, 60_000),
+    span("A", "v", 120_000, 240_000, 240_000),
+    span("L", "v", 240_000, 300_000),
+  ]);
+  for (const to of [60_000, -60_000]) {
+    const result = rippleTrim(widen, "A", "start", to);
+    assert.equal(result.ok, true, JSON.stringify(result.error));
+    const delta = 120_000 - to;
+    assert.deepEqual(rangeOf(result.project, "E"), { start: 0, end: 60_000 });
+    assert.deepEqual(rangeOf(result.project, "A"), {
+      start: 120_000,
+      end: 240_000 + delta,
     });
-    assert.deepEqual(
-      video.project.timeline.tracks[0].transitions[0].timeline_range,
-      {
-        start: 210_000,
-        end: 240_000,
-      },
-    );
-  },
-);
+    assert.deepEqual(rangeOf(result.project, "L"), {
+      start: 240_000 + delta,
+      end: 300_000 + delta,
+    });
+  }
+
+  const across = project([
+    span("E", "v", 0, 180_000),
+    span("A", "v", 120_000, 240_000, 240_000),
+  ]);
+  const opened = rippleTrim(across, "A", "start", 60_000);
+  assert.equal(opened.ok, false);
+  assert.equal(opened.error.code, "sync_conflict");
+});
 
 test("slide limits reach as far as a slow neighbour's recorded source lets slide go", () => {
   const project = tracksProject([
@@ -943,31 +977,35 @@ test("a stretched composition scale past the term limit keeps the nearest repres
   }
 });
 
-test(
-  "a sync track id that names no track is refused",
-  { skip: "syncTracks ids that name no track are dropped" },
-  () => {
-    const project = tracksProject([
-      {
-        id: "v1",
-        name: "Picture",
-        kind: "video",
-        clips: [span("X", "v", 0, 120_000), span("Y", "v", 120_000, 240_000)],
-      },
-      {
-        id: "a1",
-        name: "Sound",
-        kind: "audio",
-        clips: [span("S", "au", 120_000, 240_000)],
-      },
-    ]);
-    assert.deepEqual(validateProject(project), []);
-    for (const result of [
-      rippleDelete(project, "X", { syncTracks: ["A1"] }),
-      rippleTrim(project, "X", "end", 60_000, { syncTracks: ["nope"] }),
-    ]) {
-      assert.equal(result.ok, false, JSON.stringify(result.timeline));
-      assert.equal(result.error.code, "unknown_track");
-    }
-  },
-);
+test("a sync track id that names no track is refused", () => {
+  const project = tracksProject([
+    {
+      id: "v1",
+      name: "Picture",
+      kind: "video",
+      clips: [span("X", "v", 0, 120_000), span("Y", "v", 120_000, 240_000)],
+    },
+    {
+      id: "a1",
+      name: "Sound",
+      kind: "audio",
+      clips: [span("S", "au", 120_000, 240_000)],
+    },
+  ]);
+  assert.deepEqual(validateProject(project), []);
+  for (const result of [
+    rippleDelete(project, "X", { syncTracks: ["A1"] }),
+    rippleTrim(project, "X", "end", 60_000, { syncTracks: ["nope"] }),
+  ]) {
+    assert.equal(result.ok, false, JSON.stringify(result.timeline));
+    assert.equal(result.error.code, "unknown_track");
+  }
+  const named = rippleTrim(project, "X", "end", 60_000, {
+    syncTracks: ["a1"],
+  });
+  assert.equal(named.ok, true, JSON.stringify(named.error));
+  assert.deepEqual(rangeOf(named.project, "S"), {
+    start: 60_000,
+    end: 180_000,
+  });
+});

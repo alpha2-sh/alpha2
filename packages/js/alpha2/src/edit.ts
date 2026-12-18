@@ -21,6 +21,7 @@ import type {
 } from "./generated/project-schema.js";
 import { MAX_GAIN, MAX_KEYFRAMES, validateProject } from "./project.js";
 import { projectEnd } from "./project/extent.js";
+import { withEffectParams } from "./project/audio.js";
 import {
   dataReferences,
   type DataOwner,
@@ -61,7 +62,7 @@ export type EditErrorCode =
   | "incompatible_track"
   /** Two clips do not meet at one cut, so there is nothing to roll. */
   | "not_adjacent"
-  /** A sync track has content across the edit point, or would collide after the edit. */
+  /** A track has content across the edit point, or would collide after the edit. */
   | "sync_conflict"
   /** The edit splits a clip without an id for the new part, or splits more than one clip. */
   | "needs_id"
@@ -112,7 +113,10 @@ export type ClipEdge = "start" | "end";
 
 /** How a ripple edit reaches other tracks. */
 export interface RippleOptions {
-  /** Sync-locked tracks whose content after the edit point moves with the edited track. */
+  /**
+   * Sync-locked tracks whose content after the edit point moves with the edited track. An id that
+   * names no track is refused (`unknown_track`).
+   */
   readonly syncTracks?: readonly string[];
 }
 
@@ -277,8 +281,11 @@ export function trim(
 
 /**
  * Trims like {@link trim} and shifts later clips on the track by the same amount. A start trim
- * keeps the clip's start in place, so `to` may be before the timeline start. Sync tracks and
- * timeline data close or open time at the trimmed edge, which for a start trim is the clip's start.
+ * keeps the clip's start in place, so `to` may be before the timeline start. The clip's own track,
+ * sync tracks and timeline data close or open time at the same place: the trimmed edge, which for
+ * a start trim is the clip's start, and for a start trim that shortens the clip the span from its
+ * start to `to`. Content of the track in the time that closes, or across the clip's start when a
+ * start trim opens time, is refused (`sync_conflict`).
  */
 export function rippleTrim(
   project: Project,
@@ -289,6 +296,8 @@ export function rippleTrim(
 ): EditResult {
   const time = notTicks(to, "the trim time");
   if (time) return time;
+  const unknown = unknownSyncTrack(project, options.syncTracks);
+  if (unknown) return unknown;
   const trimmed = trimmedClip(project, clipId, edge, to, true);
   if (!trimmed.ok) return trimmed;
   const { track, clip } = trimmed;
@@ -304,17 +313,40 @@ export function rippleTrim(
     edited = shiftClip(clip, delta);
     pivot = before.start;
   }
-  if (pullsOnto(track, before.end, delta, clipId)) return pulledOnto(track);
-  if (edge === "start" && delta < 0)
-    for (const other of syncTracksOf(project, options.syncTracks, track.id))
+  const ownPivot = edge === "end" ? before.end : delta < 0 ? to : before.start;
+  if (pullsOnto(track, ownPivot, delta, clipId)) return pulledOnto(track);
+  if (edge === "start" && delta < 0) {
+    const others = {
+      ...track,
+      clips: (track.clips ?? []).filter((c) => c.id !== clipId),
+    };
+    for (const other of [
+      others,
+      ...syncTracksOf(project, options.syncTracks, track.id),
+    ])
       if (occupies(other, { start: before.start, end: to }))
         return failure(
           "sync_conflict",
           `track ${other.id} has content in the time the trim closes`,
         );
+  }
+  if (edge === "start" && delta > 0) {
+    const across = (r: TimeRange) =>
+      r.start < before.start && r.end > before.start;
+    if (
+      (track.clips ?? []).some(
+        (c) => c.id !== clipId && across(c.timeline_range),
+      ) ||
+      (track.transitions ?? []).some((t) => across(t.timeline_range))
+    )
+      return failure(
+        "sync_conflict",
+        `track ${track.id} has content across ${before.start}`,
+      );
+  }
   const shifted = (track.clips ?? []).map((candidate) => {
     if (candidate.id === clipId) return edited;
-    return candidate.timeline_range.start >= before.end
+    return candidate.timeline_range.start >= ownPivot
       ? shiftClip(candidate, delta)
       : candidate;
   });
@@ -322,7 +354,7 @@ export function rippleTrim(
     replaceTrack(project, {
       ...track,
       clips: shifted,
-      transitions: shiftTransitions(track, before.end, delta),
+      transitions: shiftTransitions(track, ownPivot, delta),
     }),
     track.id,
     options.syncTracks,
@@ -348,6 +380,8 @@ export function rippleDelete(
   clipId: string,
   options: RippleOptions = {},
 ): EditResult {
+  const unknown = unknownSyncTrack(project, options.syncTracks);
+  if (unknown) return unknown;
   const found = locate(project, clipId);
   if (!found.ok) return found;
   const { track, clip } = found;
@@ -667,6 +701,8 @@ export function retime(
   duration: number,
   options: RetimeOptions = {},
 ): EditResult {
+  const unknown = unknownSyncTrack(project, options.syncTracks);
+  if (unknown) return unknown;
   const found = locate(project, clipId);
   if (!found.ok) return found;
   const { track, clip } = found;
@@ -781,6 +817,8 @@ export function insert(
   at: number,
   options: PlaceOptions = {},
 ): EditResult {
+  const unknown = unknownSyncTrack(project, options.syncTracks);
+  if (unknown) return unknown;
   const placed = placeAt(project, trackId, clip, at);
   if (!placed.ok) return placed;
   let edited = project;
@@ -945,6 +983,18 @@ function placeAt(
     track,
     clip: shiftClip(clip, at - clip.timeline_range.start),
   };
+}
+
+function unknownSyncTrack(
+  project: Project,
+  ids: readonly string[] | undefined,
+): EditResult | undefined {
+  const missing = (ids ?? []).find(
+    (id) => !project.timeline.tracks.some((track) => track.id === id),
+  );
+  return missing === undefined
+    ? undefined
+    : failure("unknown_track", `no track ${missing}`);
 }
 
 function syncTracksOf(
@@ -1551,6 +1601,32 @@ function rippled(
     tooMany ??= of;
     return value;
   };
+  type Bus = Record<string, unknown>;
+  const busValues = (bus: Bus, prefix: string, owner: string): Bus => {
+    const next: Bus = { ...bus };
+    const value = (name: string, range: readonly [number, number]) => {
+      if (bus[name] !== undefined)
+        next[name] = keys(bus[name], range, `${prefix}.${name} of ${owner}`);
+    };
+    value("gain", gain);
+    if (prefix !== "MasterAudio") value("pan", pan);
+    if (Array.isArray(bus.sends))
+      next.sends = (bus.sends as Bus[]).map((send) =>
+        send.gain === undefined
+          ? send
+          : {
+              ...send,
+              gain: keys(send.gain, gain, `AudioSend.gain of ${owner}`),
+            },
+      );
+    if (Array.isArray(bus.effects))
+      next.effects = (bus.effects as Bus[]).map((effect) =>
+        withEffectParams(effect, (param, range, place) =>
+          keys(param, range, `${place} of ${owner}`),
+        ),
+      );
+    return next;
+  };
   let result: Project = {
     ...synced.project,
     timeline: {
@@ -1559,41 +1635,29 @@ function rippled(
         reached.has(track.id) && track.audio
           ? {
               ...track,
-              audio: {
-                ...track.audio,
-                ...(track.audio.gain
-                  ? {
-                      gain: keys(
-                        track.audio.gain,
-                        gain,
-                        `gain of track ${track.id}`,
-                      ),
-                    }
-                  : {}),
-                ...(track.audio.pan
-                  ? {
-                      pan: keys(
-                        track.audio.pan,
-                        pan,
-                        `pan of track ${track.id}`,
-                      ),
-                    }
-                  : {}),
-              },
+              audio: busValues(
+                track.audio as Bus,
+                "TrackAudio",
+                `track ${track.id}`,
+              ),
             }
           : track,
       ),
     },
   };
   if (everyTrack) {
-    if (result.audio?.gain)
-      result = {
-        ...result,
-        audio: {
-          ...result.audio,
-          gain: keys(result.audio.gain, gain, "gain of the master bus"),
-        },
-      };
+    if (result.audio) {
+      const audio = busValues(
+        result.audio as Bus,
+        "MasterAudio",
+        "the master bus",
+      );
+      if (Array.isArray(audio.buses))
+        audio.buses = (audio.buses as Bus[]).map((bus) =>
+          busValues(bus, "AudioBus", `bus ${String(bus.id)}`),
+        );
+      result = { ...result, audio: audio };
+    }
     result = rippleTimelineData(result, pivot, delta);
   }
   if (tooMany !== undefined)
