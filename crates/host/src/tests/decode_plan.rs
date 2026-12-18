@@ -1169,7 +1169,9 @@ fn placed(
             following: false,
         })
         .collect::<Vec<_>>();
-    placement.place(&needs, &[], &kinds, |_| None::<()>).0
+    placement
+        .place(&needs, &[], &kinds, |_| None::<()>, |_| false)
+        .0
 }
 
 /// Placed by a hash, two clips could share a shard and leave the other idle, or a shard could get
@@ -1199,6 +1201,84 @@ fn decode_shards_share_the_cursors_that_read_together() {
     let with_still = placed(&mut placement, &["c1", "c2", "c3"], &["still"]);
     assert_eq!(with_still[3], lighter);
     assert_eq!(placement.shard_of(&cursor_of("c1")), Some(shards[0]));
+}
+
+fn placed_cursors(
+    placement: &mut crate::decode::ShardPlacement,
+    cursors: &[(&str, &str)],
+    finished: &[&str],
+) -> Vec<usize> {
+    let kinds = cursors
+        .iter()
+        .map(|(source, _)| (SourceId::new(*source).expect("source ID"), MediaKind::Video))
+        .collect::<HashMap<_, _>>();
+    let needs = cursors
+        .iter()
+        .map(|(source, clip)| FrameNeed {
+            reader: None,
+            clip_id: ClipId::new(*clip).expect("clip ID"),
+            source_id: SourceId::new(*source).expect("source ID"),
+            media_time: MediaTime::ZERO,
+            following: false,
+        })
+        .collect::<Vec<_>>();
+    placement
+        .place(
+            &needs,
+            &[],
+            &kinds,
+            |_| None::<()>,
+            |cursor| finished.contains(&cursor.1.as_str()),
+        )
+        .0
+}
+
+#[test]
+fn a_cut_goes_to_the_shard_of_the_finished_cursor_of_its_source() {
+    let mut placement = crate::decode::ShardPlacement::new(vec![2, 2, 2]);
+    let reading = [("a", "x"), ("b", "b1"), ("c", "c1")];
+    let first = placed_cursors(
+        &mut placement,
+        &[&[("a", "a1")], &reading[..]].concat(),
+        &[],
+    );
+    assert_eq!(first, [0, 1, 2, 0]);
+    let cut = placed_cursors(
+        &mut placement,
+        &[&[("a", "a2")], &reading[..]].concat(),
+        &["a1"],
+    );
+    assert_eq!(
+        cut,
+        [0, 1, 2, 0],
+        "a2 takes a1's shard, not the least placed one"
+    );
+    let apart = placed_cursors(
+        &mut placement,
+        &[&[("a", "a3")], &reading[..]].concat(),
+        &[],
+    );
+    assert_eq!(
+        apart[0], 1,
+        "with no finished cursor of its source, the least placed shard"
+    );
+    let again = placed_cursors(&mut placement, &[("a", "a4"), ("a", "x")], &["a2", "a3"]);
+    assert_eq!(again[0], 1, "the latest finished cursor's shard");
+
+    let mut placement = crate::decode::ShardPlacement::new(vec![1, 1]);
+    assert_eq!(
+        placed_cursors(&mut placement, &[("a", "a1"), ("z", "z1")], &[]),
+        [0, 1]
+    );
+    assert_eq!(
+        placed_cursors(
+            &mut placement,
+            &[("a", "a1"), ("b", "b1"), ("z", "z2")],
+            &["z1"]
+        ),
+        [0, 1, 0],
+        "z1's shard is full"
+    );
 }
 
 #[test]
@@ -1242,7 +1322,9 @@ fn placed_with_providers(
             None
         }
     };
-    placement.place(&needs, &[], &kinds, provider_source).0
+    placement
+        .place(&needs, &[], &kinds, provider_source, |_| false)
+        .0
 }
 
 fn per_shard(shards: &[usize], count: usize) -> Vec<usize> {

@@ -2212,6 +2212,10 @@ pub fn decode_pool_loop(
     let providers = decode_states
         .first()
         .map(|state| Arc::clone(&state.providers));
+    let reads = decode_states
+        .first()
+        .map(|state| Arc::clone(&state.reads))
+        .unwrap_or_default();
     let provider_source = |cursor: &DecodeCursorKey| {
         providers
             .as_ref()
@@ -2293,8 +2297,13 @@ pub fn decode_pool_loop(
                 previous_stills = Some((job.generation, stills.clone()));
                 let runs = job.reverse_runs.into_iter().collect::<Vec<_>>();
                 let run_cursors = runs.iter().map(|(cursor, _)| cursor).collect::<Vec<_>>();
-                let (need_shards, run_shards) =
-                    placement.place(&job_needs, &run_cursors, &kinds, provider_source);
+                let (need_shards, run_shards) = placement.place(
+                    &job_needs,
+                    &run_cursors,
+                    &kinds,
+                    provider_source,
+                    |cursor| reads.finished(cursor, job.time),
+                );
                 for (need, shard) in job_needs.into_iter().zip(need_shards) {
                     needs[shard].push(need);
                 }
@@ -2527,6 +2536,7 @@ pub(crate) struct ShardPlacement {
     placed: HashMap<DecodeCursorKey, usize>,
     /// Cursors ever placed on each shard, to spread ties.
     placed_on: Vec<usize>,
+    untaken: HashMap<SourceId, Vec<(DecodeCursorKey, usize)>>,
 }
 
 impl ShardPlacement {
@@ -2536,6 +2546,7 @@ impl ShardPlacement {
             shares,
             placed: HashMap::new(),
             placed_on: vec![0; count],
+            untaken: HashMap::new(),
         }
     }
 
@@ -2546,6 +2557,7 @@ impl ShardPlacement {
         runs: &[&DecodeCursorKey],
         kinds: &HashMap<SourceId, MediaKind>,
         provider_source: impl Fn(&DecodeCursorKey) -> Option<K>,
+        finished: impl Fn(&DecodeCursorKey) -> bool,
     ) -> (Vec<usize>, Vec<Option<usize>>) {
         let providers = needs
             .iter()
@@ -2571,14 +2583,20 @@ impl ShardPlacement {
                 load[shard] += 1;
             }
         }
-        for cursor in cursors {
-            if self.placed.contains_key(&cursor) {
+        for cursor in &cursors {
+            if self.placed.contains_key(cursor) {
                 continue;
             }
-            let shard = self.least_loaded(&load);
+            let shard = self
+                .take_over(cursor, &finished, &load)
+                .unwrap_or_else(|| self.least_loaded(&load));
             load[shard] += 1;
             self.placed_on[shard] += 1;
-            self.placed.insert(cursor, shard);
+            self.placed.insert(cursor.clone(), shard);
+            self.untaken
+                .entry(cursor.0.clone())
+                .or_default()
+                .push((cursor.clone(), shard));
         }
         let mut stills = HashMap::<&SourceId, usize>::new();
         let mut need_shards = needs
@@ -2634,6 +2652,24 @@ impl ShardPlacement {
                 .collect(),
             run_shards,
         )
+    }
+
+    fn take_over(
+        &mut self,
+        cursor: &DecodeCursorKey,
+        finished: impl Fn(&DecodeCursorKey) -> bool,
+        load: &[usize],
+    ) -> Option<usize> {
+        let share = |shard: usize| self.shares.get(shard).copied().unwrap_or(1);
+        let lightest = (0..load.len())
+            .filter(|&shard| share(shard) > 0)
+            .map(|shard| load[shard])
+            .min()?;
+        let untaken = self.untaken.get_mut(&cursor.0)?;
+        let position = untaken.iter().rposition(|(placed, shard)| {
+            finished(placed) && load[*shard] < share(*shard) && load[*shard] <= lightest + 1
+        })?;
+        Some(untaken.remove(position).1)
     }
 
     /// Among shards with sessions: one with a session to spare, then the fewest read, then the
