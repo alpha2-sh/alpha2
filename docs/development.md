@@ -82,7 +82,7 @@ cargo test --workspace --no-default-features --no-fail-fast
 - `scripts/check-extension-features.sh` and `scripts/check-native-features.sh` verify building each extension format and native feature in isolation.
 - `scripts/miri.sh` runs `cargo +nightly miri test` on `alpha2-audio-worklet`, `alpha2-plugin-abi`, `alpha2-plugin-sdk --features testing`, and plugin fixtures (`alpha2-plugin-fixture-digest`, `alpha2-plugin-fixture-scripted`).
 - CI Valgrind covers `alpha2-ffmpeg-bridge`, `alpha2-native`, `alpha2-os` (`--lib --bins --tests`), and `alpha2-native-gpu --lib`.
-- Fuzz targets in `fuzz/` run via `scripts/fuzz.sh` (including `container_audio` with `OggS` prefix coverage, `compose_template`, and `audio_worklet`); check `fuzz/deny.toml` with `cargo deny --manifest-path fuzz/Cargo.toml check bans licenses sources`.
+- Fuzz targets in `fuzz/` run via `scripts/fuzz.sh` (including `container_audio` with `OggS` prefix coverage, `compose_template`, and `audio_worklet`); a name that is not a `[[bin]]` of `fuzz/Cargo.toml` fails before anything runs, and a target without a seed recipe runs from the shared seeds (`tests/corpus/hostile/<target>/` and `ALPHA2_FUZZ_SEEDS`). Check `fuzz/deny.toml` with `cargo deny --manifest-path fuzz/Cargo.toml check bans licenses sources`.
 - `scripts/pack-plugins.sh --fixtures <dir>` pre-packs all first-party plugins and fixtures for `ALPHA2_PLUGINS_DIR=<dir>`. Use `--fast` (or `ALPHA2_PLUGINS_FAST=1`) to skip LTO for local test runs only (never for publishing).
 
 ### GPU
