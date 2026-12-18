@@ -976,3 +976,56 @@ fn gpu_planes_with_an_uploaded_alpha_plane_match_a_cpu_upload_with_alpha() {
         );
     }
 }
+
+#[test]
+fn gpu_linear_uploads_write_non_finite_halves_as_zero_or_the_largest_half() {
+    let _lock = gpu_test_lock();
+    let renderer = Renderer::new(gpu());
+    let size = RenderSize::new(2, 2).expect("size");
+    let plane = |pixel: [u16; 4], stride: usize| {
+        let mut row = [pixel, pixel]
+            .iter()
+            .flatten()
+            .flat_map(|half| half.to_le_bytes())
+            .collect::<Vec<u8>>();
+        row.resize(stride, 0xff);
+        row.repeat(2)
+    };
+    let presented = |bytes: Vec<u8>, stride: usize| {
+        let scope = renderer
+            .gpu
+            .device()
+            .push_error_scope(wgpu::ErrorFilter::Validation);
+        let upload = renderer
+            .write_linear_rgba16f(
+                size,
+                crate::SourcePlane {
+                    bytes: &bytes,
+                    stride: u32::try_from(stride).expect("stride"),
+                },
+            )
+            .expect("upload");
+        let (target, pending) = renderer
+            .prepare_linear_presented(upload, size, SourcePresentation::identity(size))
+            .expect("presentation")
+            .into_parts();
+        renderer.submit_pending_source(&pending.expect("pending work"));
+        assert!(pollster::block_on(scope.pop()).is_none());
+        target
+    };
+    let non_finite = [0x7e00, 0x7c00, 0xfc00, 0x3c00];
+    let sanitized = [0x0000, 0x7bff, 0xfbff, 0x3c00];
+    let expected = presented(plane(sanitized, 16), 16);
+    for stride in [16, 24] {
+        let target = presented(plane(non_finite, stride), stride);
+        if renderer.intermediate_format() == wgpu::TextureFormat::Rgba16Float {
+            let stored = read_rgba16f(&renderer, &target);
+            assert!(stored.iter().all(|value| value.is_finite()), "{stored:?}");
+            assert_eq!(stored, read_rgba16f(&renderer, &expected), "{stride}");
+        }
+        assert_eq!(
+            read_rgba8(&renderer, &target),
+            read_rgba8(&renderer, &expected)
+        );
+    }
+}

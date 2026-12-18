@@ -132,6 +132,53 @@ pub(crate) fn table() -> &'static [f32; 65_536] {
     })
 }
 
+const EXPONENT: u16 = 0x7c00;
+const FRACTION: u16 = 0x03ff;
+const SIGN: u16 = 0x8000;
+const LARGEST_FINITE: u16 = 0x7bff;
+
+#[inline]
+fn is_finite_bits(bits: u16) -> bool {
+    bits & EXPONENT != EXPONENT
+}
+
+#[inline]
+fn nan_zeroed_infinity_saturated(bits: u16) -> u16 {
+    if is_finite_bits(bits) {
+        bits
+    } else if bits & FRACTION != 0 {
+        0
+    } else {
+        (bits & SIGN) | LARGEST_FINITE
+    }
+}
+
+/// The live halves of a validated little-endian half-float plane (rows `stride` bytes apart,
+/// `row_bytes` of them live), tightly packed with NaN as 0 and infinity as the largest finite
+/// half of its sign; `None` when every live half is finite.
+pub(crate) fn finite_plane(bytes: &[u8], stride: usize, row_bytes: usize) -> Option<Vec<u8>> {
+    let rows = || {
+        bytes
+            .chunks_exact(stride)
+            .map(|row| row[..row_bytes].as_chunks::<2>().0)
+    };
+    let all_finite = rows().all(|row| {
+        row.iter().fold(0_u16, |non_finite, half| {
+            non_finite | u16::from(!is_finite_bits(u16::from_le_bytes(*half)))
+        }) == 0
+    });
+    if all_finite {
+        return None;
+    }
+    let mut packed = Vec::with_capacity(row_bytes * (bytes.len() / stride));
+    for row in rows() {
+        packed.extend(row.iter().flat_map(|half| {
+            nan_zeroed_infinity_saturated(u16::from_le_bytes(*half)).to_le_bytes()
+        }));
+    }
+    Some(packed)
+}
+
 /// An 8-bit code as the GPU stores a value in an `Rgba8Unorm` target: clamped, scaled, rounded
 /// to nearest even.
 #[must_use]
@@ -229,6 +276,42 @@ mod tests {
         assert_eq!(store_nearest(65_520.0), 0x7bff);
         assert_eq!(store_nearest(f32::INFINITY), 0x7c00);
         assert!(half::f16::from_bits(store_nearest(f32::NAN)).is_nan());
+    }
+
+    fn plane(rows: &[&[u16]], stride: usize) -> Vec<u8> {
+        rows.iter()
+            .flat_map(|row| {
+                let mut bytes: Vec<u8> = row.iter().flat_map(|half| half.to_le_bytes()).collect();
+                bytes.resize(stride, 0xff);
+                bytes
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_plane_of_finite_halves_needs_no_copy() {
+        let rows: [&[u16]; 2] = [
+            &[0x3c00, 0x7bff, 0xfbff, 0x0001],
+            &[0x8000, 0, 0x03ff, 0x83ff],
+        ];
+        assert_eq!(finite_plane(&plane(&rows, 8), 8, 8), None);
+        assert_eq!(finite_plane(&plane(&rows, 12), 12, 8), None);
+    }
+
+    #[test]
+    fn non_finite_halves_become_zero_or_the_largest_finite_half() {
+        let rows: [&[u16]; 2] = [
+            &[0x7e00, 0x7c00, 0xfc00, 0x3c00],
+            &[0xfe01, 0x7bff, 0xfbff, 0],
+        ];
+        let sanitized: [&[u16]; 2] = [&[0, 0x7bff, 0xfbff, 0x3c00], &[0, 0x7bff, 0xfbff, 0]];
+        for stride in [8, 12] {
+            assert_eq!(
+                finite_plane(&plane(&rows, stride), stride, 8),
+                Some(plane(&sanitized, 8)),
+                "{stride}"
+            );
+        }
     }
 
     #[test]

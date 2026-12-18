@@ -645,3 +645,133 @@ fn the_cpu_reads_an_unspecified_siting_of_horizontally_subsampled_chroma_as_left
         drawn(YuvFormat::I420, ChromaLocation::Center)
     );
 }
+
+#[test]
+fn a_linear_frame_holding_nan_composites_without_panicking() {
+    let size = sized(2, 2);
+    let pixels = [[0x7e00_u16, 0, 0, 0x3800], [0x3800, 0x3800, 0x3800, 0x3c00]]
+        .iter()
+        .cycle()
+        .take(4)
+        .flatten()
+        .flat_map(|half| half.to_le_bytes())
+        .collect::<Vec<u8>>();
+    let renderer = crate::CpuRenderer::new(1);
+    let source = renderer
+        .present_linear_rgba16f(Arc::new(pixels), size, 0, presentation(size, size))
+        .expect("present");
+    let drawn = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let mut graph = RenderGraph::new(size);
+        graph.set_blend_space(crate::BlendSpace::LinearLight);
+        let node = graph.add_source(SourceView::cpu(&source));
+        let output = graph
+            .add_composite_over(
+                vec![GraphLayer {
+                    source: node,
+                    visual: LayerTransform {
+                        position: [0.5, 0.5],
+                        anchor: [0.5, 0.5],
+                        scale: [1.0, 1.0],
+                        rotation_degrees: 0.0,
+                        opacity: 1.0,
+                    },
+                    blend_mode: BlendMode::Normal,
+                }],
+                crate::Color::rgba(1.0, 1.0, 1.0, 1.0),
+            )
+            .expect("composite");
+        graph.set_output(output).expect("output");
+        renderer
+            .execute_graph(&graph)
+            .map(|frame| frame.read_rgba8())
+    }));
+    assert!(
+        matches!(drawn, Ok(Ok(_))),
+        "{:?}",
+        drawn.map_err(|panic| panic.downcast_ref::<String>().cloned().unwrap_or_default())
+    );
+}
+
+fn half_bytes(rows: &[&[u16]], stride: usize) -> Vec<u8> {
+    rows.iter()
+        .flat_map(|row| {
+            let mut bytes = row
+                .iter()
+                .flat_map(|half| half.to_le_bytes())
+                .collect::<Vec<u8>>();
+            bytes.resize(stride, 0xff);
+            bytes
+        })
+        .collect()
+}
+
+const NON_FINITE_PIXEL: [u16; 4] = [0x7e00, 0x7c00, 0xfc00, 0x3c00];
+const SANITIZED_PIXEL: [u16; 4] = [0x0000, 0x7bff, 0xfbff, 0x3c00];
+
+#[test]
+fn a_linear_frame_presents_non_finite_halves_as_zero_or_the_largest_half() {
+    let size = sized(2, 2);
+    let renderer = crate::CpuRenderer::new(1);
+    let stored = |pixels: Vec<u8>, stride: u32| {
+        renderer
+            .present_linear_rgba16f(Arc::new(pixels), size, stride, presentation(size, size))
+            .expect("present")
+            .presented_by(&renderer, false)
+            .stored_bits()
+    };
+    let row = [NON_FINITE_PIXEL, NON_FINITE_PIXEL].concat();
+    let sanitized_row = [SANITIZED_PIXEL, SANITIZED_PIXEL].concat();
+    let expected = stored(half_bytes(&[&sanitized_row, &sanitized_row], 16), 0);
+    assert!(
+        expected
+            .iter()
+            .flatten()
+            .all(|&bits| half::f16::from_bits(bits).is_finite()),
+        "{expected:?}"
+    );
+    assert_eq!(stored(half_bytes(&[&row, &row], 16), 0), expected);
+    assert_eq!(stored(half_bytes(&[&row, &row], 24), 24), expected);
+}
+
+#[test]
+fn a_short_or_narrow_linear_frame_is_refused() {
+    let size = sized(2, 2);
+    let renderer = crate::CpuRenderer::new(1);
+    let row = [NON_FINITE_PIXEL, NON_FINITE_PIXEL].concat();
+    for (pixels, stride) in [
+        (half_bytes(&[&row], 16), 0),
+        (half_bytes(&[&row, &row], 16), 8),
+        (half_bytes(&[&row, &row], 24), 16),
+    ] {
+        assert!(matches!(
+            renderer.present_linear_rgba16f(
+                Arc::new(pixels),
+                size,
+                stride,
+                presentation(size, size)
+            ),
+            Err(crate::RenderError::InvalidImageData)
+        ));
+    }
+}
+
+#[test]
+fn a_finite_linear_frame_is_presented_without_a_copy() {
+    let size = sized(2, 2);
+    let renderer = crate::CpuRenderer::new(1);
+    let row = [[0x7bff, 0xfbff, 0x3800, 0x3c00], SANITIZED_PIXEL].concat();
+    for stride in [0, 24] {
+        let pixels = Arc::new(half_bytes(&[&row, &row], if stride == 0 { 16 } else { 24 }));
+        let source = renderer
+            .present_linear_rgba16f(pixels.clone(), size, stride, presentation(size, size))
+            .expect("present");
+        assert_eq!(Arc::strong_count(&pixels), 2, "{stride}");
+        drop(source);
+    }
+    let mixed = [NON_FINITE_PIXEL, SANITIZED_PIXEL].concat();
+    let pixels = Arc::new(half_bytes(&[&mixed, &mixed], 16));
+    let _source = renderer
+        .present_linear_rgba16f(pixels.clone(), size, 0, presentation(size, size))
+        .expect("present");
+    assert_eq!(Arc::strong_count(&pixels), 1);
+}

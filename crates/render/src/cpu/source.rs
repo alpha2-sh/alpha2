@@ -1830,7 +1830,8 @@ impl CpuRenderer {
 
     /// A source showing premultiplied linear BT.709 RGBA half-float bits (`1.0` = SDR white); the
     /// CPU counterpart of [`crate::Renderer::prepare_linear_presented`]. A zero `stride` means
-    /// packed rows.
+    /// packed rows. NaN halves present as 0 and infinite ones as the largest finite half of their
+    /// sign.
     ///
     /// # Errors
     /// [`RenderError::InvalidImageData`] for short pixels or an invalid presentation.
@@ -1853,7 +1854,7 @@ impl CpuRenderer {
 
     fn present_rgba(
         &self,
-        pixels: Arc<dyn RgbaPixels>,
+        mut pixels: Arc<dyn RgbaPixels>,
         size: RenderSize,
         stride: u32,
         bytes_per_pixel: u32,
@@ -1865,8 +1866,15 @@ impl CpuRenderer {
             .width
             .checked_mul(bytes_per_pixel)
             .ok_or(RenderError::InvalidImageData)?;
-        let stride = if stride == 0 { row_bytes } else { stride };
+        let mut stride = if stride == 0 { row_bytes } else { stride };
         crate::yuv::validate_plane(pixels.plane().bytes, stride, row_bytes, size.height)?;
+        if encoding == PresentedEncoding::Linear
+            && let Some(finite) =
+                half::finite_plane(pixels.plane().bytes, stride as usize, row_bytes as usize)
+        {
+            pixels = Arc::new(finite);
+            stride = row_bytes;
+        }
         #[allow(clippy::cast_precision_loss)]
         let bytes = presentation_uniform_bytes(
             size,

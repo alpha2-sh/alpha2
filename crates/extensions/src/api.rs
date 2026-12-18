@@ -256,7 +256,8 @@ pub enum FramePixels {
     /// Premultiplied, sRGB-encoded RGBA8.
     Rgba8(Arc<[u8]>),
     /// Premultiplied linear-light RGBA as IEEE 754 half-float bits, BT.709 primaries, `1.0` at
-    /// SDR white; values outside `0.0..=1.0` are kept.
+    /// SDR white; values outside `0.0..=1.0` are kept, NaN draws as 0 and infinity as the largest
+    /// finite half of its sign.
     LinearF16(Arc<[u16]>),
 }
 
