@@ -241,7 +241,7 @@ export class Alpha2NodeClient {
   /**
    * Compiles a compose spec or binds, lints or describes a template without a GPU, with the
    * functions `alpha2/compose` and Python's `alpha2.compose` use. `compile` takes
-   * `{spec, facts?, fonts?, templates?}`, `bind` `{template, data?, theme?, templates?}`,
+   * `{spec, facts?, fonts?, theme?, templates?}`, `bind` `{template, data?, theme?, templates?}`,
    * `dataSchema` `{template}`, `lint` `{template, data?, templates?}`, `requirements` `{spec}`
    * and `templates` nothing. Rejects with {@link Alpha2HostError} `INVALID_INPUT`, whose `path`
    * and `problem` name where a spec, template or data fails.
