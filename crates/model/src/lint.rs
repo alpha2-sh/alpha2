@@ -960,12 +960,12 @@ impl<'a> Shown<'a> {
     /// Extends `self` with what it shows in turn: composition sources' compositions, groups'
     /// compositions, and media nodes' sources. Each pass adds one level; the graph is acyclic,
     /// so one pass per composition and source reaches every level.
-    fn propagated(self, project: &'a Project) -> Self {
+    fn propagated(mut self, project: &'a Project) -> Self {
+        self.normalize();
         let mut shown = Self {
             compositions: self.compositions.clone(),
             sources: self.sources.clone(),
         };
-        shown.normalize();
         let shifts: HashMap<&CompositionId, Vec<(i64, i64)>> = project
             .compositions
             .iter()
@@ -985,10 +985,7 @@ impl<'a> Shown<'a> {
                 if let (Some(composition), Some(spans)) =
                     (&source.composition, shown.sources.get(&source.id))
                 {
-                    next.compositions
-                        .entry(composition)
-                        .or_default()
-                        .extend(spans);
+                    extend_merged(next.compositions.entry(composition).or_default(), spans);
                 }
             }
             for composition in &project.compositions {
@@ -1001,33 +998,23 @@ impl<'a> Shown<'a> {
                     let spans = shifted.as_ref().unwrap_or(spans);
                     match &node.op {
                         crate::NodeOp::Group { composition, .. } => {
-                            next.compositions
-                                .entry(composition)
-                                .or_default()
-                                .extend(spans);
+                            extend_merged(next.compositions.entry(composition).or_default(), spans);
                         }
                         crate::NodeOp::Media {
                             source_id,
                             time_map: Some(map),
                             ..
                         } => {
-                            next.sources
-                                .entry(source_id)
-                                .or_default()
-                                .push(map.shown_bounds().unwrap_or((0, i64::MAX)));
+                            extend_merged(
+                                next.sources.entry(source_id).or_default(),
+                                &[map.shown_bounds().unwrap_or((0, i64::MAX))],
+                            );
                         }
                         crate::NodeOp::Media {
                             source_id, start, ..
                         } => {
-                            next.sources
-                                .entry(source_id)
-                                .or_default()
-                                .extend(spans.iter().map(|&(first, last)| {
-                                    (
-                                        first.saturating_add(start.ticks()),
-                                        last.saturating_add(start.ticks()),
-                                    )
-                                }));
+                            let started = widened(spans, (start.ticks(), start.ticks()));
+                            extend_merged(next.sources.entry(source_id).or_default(), &started);
                         }
                         _ => {}
                     }
@@ -1075,22 +1062,49 @@ impl<'a> Shown<'a> {
         }
     }
 
-    /// Sorts each list and merges spans that meet or touch.
+    /// Sorts each list, merges spans that meet or touch, and bridges the narrowest gaps of a
+    /// list past [`MAX_SHOWN_SPANS`] spans.
     fn normalize(&mut self) {
-        fn merge(spans: &mut Vec<(i64, i64)>) {
-            spans.sort_unstable();
-            let mut merged: Vec<(i64, i64)> = Vec::with_capacity(spans.len());
-            for &(first, last) in spans.iter() {
-                match merged.last_mut() {
-                    Some(held) if first <= held.1.saturating_add(1) => held.1 = held.1.max(last),
-                    _ => merged.push((first, last)),
-                }
-            }
-            *spans = merged;
-        }
-        self.compositions.values_mut().for_each(merge);
-        self.sources.values_mut().for_each(merge);
+        self.compositions.values_mut().for_each(merge_spans);
+        self.sources.values_mut().for_each(merge_spans);
     }
+}
+
+const MAX_SHOWN_SPANS: usize = 256;
+
+fn extend_merged(list: &mut Vec<(i64, i64)>, spans: &[(i64, i64)]) {
+    list.extend_from_slice(spans);
+    merge_spans(list);
+}
+
+fn merge_spans(spans: &mut Vec<(i64, i64)>) {
+    spans.sort_unstable();
+    let mut merged: Vec<(i64, i64)> = Vec::with_capacity(spans.len());
+    for &(first, last) in spans.iter() {
+        match merged.last_mut() {
+            Some(held) if first <= held.1.saturating_add(1) => held.1 = held.1.max(last),
+            _ => merged.push((first, last)),
+        }
+    }
+    if merged.len() > MAX_SHOWN_SPANS {
+        let mut gaps = (0..merged.len() - 1).collect::<Vec<_>>();
+        let gap = |at: usize| merged[at + 1].0.saturating_sub(merged[at].1);
+        let bridged = merged.len() - MAX_SHOWN_SPANS;
+        gaps.select_nth_unstable_by_key(bridged - 1, |&at| (gap(at), at));
+        let mut bridge = vec![false; merged.len() - 1];
+        for &at in &gaps[..bridged] {
+            bridge[at] = true;
+        }
+        let mut kept: Vec<(i64, i64)> = Vec::with_capacity(MAX_SHOWN_SPANS);
+        for (at, &span) in merged.iter().enumerate() {
+            match kept.last_mut() {
+                Some(held) if at > 0 && bridge[at - 1] => held.1 = held.1.max(span.1),
+                _ => kept.push(span),
+            }
+        }
+        merged = kept;
+    }
+    *spans = merged;
 }
 
 /// Calls `visit` with each keyframed setting of a node, by its path in the node
