@@ -12,6 +12,9 @@ use svgtypes::{PathParser, PathSegment};
 pub(super) struct PathData {
     /// One per segment, plus each arc's cubics.
     pub(super) vertices: u64,
+    /// Points usvg's path holds: one per line or move, two per quadratic, three per cubic, and
+    /// one per close for the move svgtypes adds when another command follows it.
+    pub(super) points: u64,
     /// Conversion cost beyond parsing: arc cubics made and moved.
     pub(super) steps: u64,
 }
@@ -27,6 +30,11 @@ pub(super) fn path_data(d: &str) -> PathData {
             break;
         };
         data.vertices = data.vertices.saturating_add(1);
+        data.points = data.points.saturating_add(match segment {
+            PathSegment::Quadratic { .. } | PathSegment::SmoothQuadratic { .. } => 2,
+            PathSegment::CurveTo { .. } | PathSegment::SmoothCurveTo { .. } => 3,
+            _ => 1,
+        });
         let to = |abs: bool, to_x: f64, to_y: f64| {
             if abs {
                 (to_x, to_y)
@@ -95,6 +103,9 @@ pub(super) fn path_data(d: &str) -> PathData {
                 };
                 let cubics = kurbo::Arc::from_svg_arc(&arc).map_or(1, |arc| cubics(&arc));
                 data.vertices = data.vertices.saturating_add(cubics - 1);
+                data.points = data
+                    .points
+                    .saturating_add(cubics.saturating_mul(3).saturating_sub(1));
                 data.steps = data.steps.saturating_add(arc_steps(cubics));
                 (x, y) = end;
             }
@@ -136,12 +147,14 @@ mod tests {
             path_data("M 0 0 L 10 0 H 20 V 10 Q 1 1 2 2 T 3 3 C 1 1 2 2 3 3 S 1 1 2 2 Z"),
             PathData {
                 vertices: 9,
+                points: 1 + 1 + 1 + 1 + 2 + 2 + 3 + 3 + 1,
                 steps: 0
             }
         );
         // A half circle of radius 10: two cubics (kurbo makes at least four a circle).
         let half = path_data("M 0 0 A 10 10 0 0 0 20 0");
         assert_eq!(half.vertices, 1 + 2);
+        assert_eq!(half.points, 1 + 2 * 3);
         assert_eq!(half.steps, arc_steps(2));
         // Relative to where the pen is: a half circle of radius 1e29.
         let far = path_data("M 1 0 a 1 1 0 0 0 2e29 0 Z");
@@ -161,6 +174,46 @@ mod tests {
         ] {
             let made = svgtypes::SimplifyingPathParser::from(d).flatten().count() as u64;
             assert_eq!(path_data(d).vertices, made, "{d}");
+        }
+    }
+
+    #[test]
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "coordinates narrow to f32 as usvg narrows them"
+    )]
+    fn the_counted_points_are_at_least_the_ones_the_path_holds() {
+        use resvg::tiny_skia::PathBuilder;
+        use svgtypes::SimplePathSegment;
+        for d in [
+            "M 0 0 L 10 0 H 20 V 10 Q 1 1 2 2 T 3 3 C 1 1 2 2 3 3 S 1 1 2 2 Z",
+            "M 0 0 L 1 1 Z L 2 2 Z L 3 3 Z Z M 4 4 z l 1 1",
+            "M 3 4 A 7 2 30 1 1 -20 9 A 0 0 0 0 0 5 5",
+            "M 0 0 a 2.5 2.5 0 0 0 0.4 1e6",
+        ] {
+            let mut builder = PathBuilder::new();
+            for segment in svgtypes::SimplifyingPathParser::from(d).flatten() {
+                match segment {
+                    SimplePathSegment::MoveTo { x, y } => builder.move_to(x as f32, y as f32),
+                    SimplePathSegment::LineTo { x, y } => builder.line_to(x as f32, y as f32),
+                    SimplePathSegment::Quadratic { x1, y1, x, y } => {
+                        builder.quad_to(x1 as f32, y1 as f32, x as f32, y as f32);
+                    }
+                    SimplePathSegment::CurveTo {
+                        x1,
+                        y1,
+                        x2,
+                        y2,
+                        x,
+                        y,
+                    } => builder.cubic_to(
+                        x1 as f32, y1 as f32, x2 as f32, y2 as f32, x as f32, y as f32,
+                    ),
+                    SimplePathSegment::ClosePath => builder.close(),
+                }
+            }
+            let held = builder.finish().expect("a path").points().len() as u64;
+            assert!(path_data(d).points >= held, "{d}: {held}");
         }
     }
 }

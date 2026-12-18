@@ -193,65 +193,108 @@ fn parse_lottie(bytes: &[u8]) -> Option<Value> {
         .map(|()| json)
 }
 
-/// Refuses, from the end record, a central directory with too many files or bytes before the ZIP
-/// reader indexes it (an archive of empty files indexes to several times its size).
+/// Refuses, from the end records, a central directory with too many files or bytes before the
+/// ZIP reader indexes it (an archive of empty files indexes to several times its size).
 ///
-/// Reads the same end record (and ZIP64 record) the ZIP reader starts from. If the reader falls
-/// back to an earlier record, the file count is still checked after reading.
+/// zip 9.0.5 tries every end record in the last 65,572 bytes, and for one that may be ZIP64,
+/// every ZIP64 record between the offset its locator names and the locator, until one describes
+/// a directory. Each of those it could take is checked, so a decoy it skips hides nothing. The
+/// file count is checked again after reading.
 fn check_directory(bytes: &[u8]) -> Result<(), ExtensionError> {
     const END: &[u8] = b"PK\x05\x06";
     const END64_LOCATOR: &[u8] = b"PK\x06\x07";
     const END64: &[u8] = b"PK\x06\x06";
-    let malformed = |what: &str| ExtensionError::Malformed(format!("dotLottie: {what}"));
+    const END_SEARCH: usize = 65_572;
     let field = |at: usize, size: usize| {
-        bytes.get(at..at + size).map(|field| {
+        bytes.get(at..at.checked_add(size)?).map(|field| {
             field
                 .iter()
                 .rev()
                 .fold(0_u64, |value, byte| value << 8 | u64::from(*byte))
         })
     };
-    let from = bytes.len().saturating_sub(22 + usize::from(u16::MAX));
-    let end = (from..bytes.len().saturating_sub(21))
-        .rev()
-        .find(|&at| {
-            bytes[at..].starts_with(END)
-                && field(at + 20, 2)
-                    .is_some_and(|comment| at as u64 + 22 + comment <= bytes.len() as u64)
-        })
-        .ok_or_else(|| malformed("no end of central directory record"))?;
-    let (mut files, mut size) = (field(end + 10, 2), field(end + 12, 4));
-    let zip64 =
-        files == Some(u64::from(u16::MAX)) || field(end + 16, 4) == Some(u64::from(u32::MAX));
-    if zip64
-        && let Some(locator) = end.checked_sub(20)
-        && bytes[locator..].starts_with(END64_LOCATOR)
-    {
-        let at = field(locator + 8, 8)
-            .and_then(|at| usize::try_from(at).ok())
-            .filter(|&at| at < locator)
-            .and_then(|start| {
-                bytes[start..locator]
-                    .windows(END64.len())
-                    .position(|window| window == END64)
-                    .map(|found| start + found)
-            })
-            .ok_or_else(|| malformed("no ZIP64 end of central directory record"))?;
-        (files, size) = (field(at + 32, 8), field(at + 40, 8));
-    }
-    let (Some(files), Some(size)) = (files, size) else {
-        return Err(malformed("the end of central directory record is cut off"));
+    let check = |files: u64, size: u64| {
+        if files > MAX_DOTLOTTIE_FILES as u64 {
+            return Err(ExtensionError::Budget(format!(
+                "the dotLottie package holds more than {MAX_DOTLOTTIE_FILES} files"
+            )));
+        }
+        if size > MAX_DOTLOTTIE_DIRECTORY_BYTES {
+            return Err(ExtensionError::Budget(format!(
+                "the dotLottie package's central directory takes more than \
+                 {MAX_DOTLOTTIE_DIRECTORY_BYTES} bytes"
+            )));
+        }
+        Ok(())
     };
-    if files > MAX_DOTLOTTIE_FILES as u64 {
-        return Err(ExtensionError::Budget(format!(
-            "the dotLottie package holds more than {MAX_DOTLOTTIE_FILES} files"
-        )));
+    let from = bytes.len().saturating_sub(END_SEARCH);
+    let mut found = false;
+    let mut zip64_searches = Vec::new();
+    for at in (from..bytes.len().saturating_sub(21)).rev() {
+        if !bytes[at..].starts_with(END)
+            || field(at + 20, 2).is_none_or(|comment| at as u64 + 22 + comment > bytes.len() as u64)
+        {
+            continue;
+        }
+        found = true;
+        let (Some(files), Some(size), Some(offset)) =
+            (field(at + 10, 2), field(at + 12, 4), field(at + 16, 4))
+        else {
+            continue;
+        };
+        let zip64 = files == u64::from(u16::MAX)
+            || size == u64::from(u32::MAX)
+            || offset == u64::from(u32::MAX);
+        let locator = at
+            .checked_sub(20)
+            .filter(|&locator| zip64 && bytes[locator..].starts_with(END64_LOCATOR));
+        match locator {
+            Some(locator) => {
+                if let Some(start) = field(locator + 8, 8)
+                    .and_then(|start| usize::try_from(start).ok())
+                    .filter(|&start| start < locator)
+                {
+                    zip64_searches.push((start, locator));
+                }
+            }
+            None => check(files, size)?,
+        }
     }
-    if size > MAX_DOTLOTTIE_DIRECTORY_BYTES {
-        return Err(ExtensionError::Budget(format!(
-            "the dotLottie package's central directory takes more than \
-             {MAX_DOTLOTTIE_DIRECTORY_BYTES} bytes"
-        )));
+    if !found {
+        return Err(ExtensionError::Malformed(
+            "dotLottie: no end of central directory record".into(),
+        ));
+    }
+    let Some(&(lowest, _)) = zip64_searches.iter().min() else {
+        return Ok(());
+    };
+    let highest = zip64_searches
+        .iter()
+        .map(|&(_, end)| end)
+        .max()
+        .unwrap_or(lowest);
+    zip64_searches.sort_unstable();
+    let furthest_end: Vec<usize> = zip64_searches
+        .iter()
+        .scan(0, |furthest, &(_, end)| {
+            *furthest = end.max(*furthest);
+            Some(*furthest)
+        })
+        .collect();
+    let mut at = lowest;
+    while let Some(found) = bytes[at..highest]
+        .windows(END64.len())
+        .position(|window| window == END64)
+    {
+        let record = at + found;
+        let starts = zip64_searches.partition_point(|&(start, _)| start <= record);
+        if starts > 0
+            && furthest_end[starts - 1] > record
+            && let (Some(files), Some(size)) = (field(record + 32, 8), field(record + 40, 8))
+        {
+            check(files, size)?;
+        }
+        at = record + 1;
     }
     Ok(())
 }

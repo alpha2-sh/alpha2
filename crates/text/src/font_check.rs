@@ -159,11 +159,16 @@ fn paint_visits(colr: &[u8]) -> Result<(), String> {
     };
     let layer_list = offset(18).and_then(|at| usize::try_from(at).ok());
     let mut bases = HashMap::new();
+    let mut previous = None;
     for record in 0..u32_at(colr, base_list).unwrap_or(0) {
         let at = base_list + 4 + 6 * usize::try_from(record).unwrap_or(usize::MAX);
         let (Some(glyph), Some(paint)) = (u16_at(colr, at), u32_at(colr, at + 2)) else {
             break;
         };
+        if previous.is_some_and(|previous| glyph <= previous) {
+            return Err("the color glyph list of the font is not sorted by glyph".into());
+        }
+        previous = Some(glyph);
         bases.insert(
             glyph,
             base_list + usize::try_from(paint).unwrap_or(usize::MAX),
@@ -230,5 +235,123 @@ mod tests {
         let ring = |node: u32| vec![(node + 1) % 3];
         let error = totals([0_u32], |_| 1, ring, u64::MAX, "x").expect_err("a ring");
         assert!(error.contains("itself"), "{error}");
+    }
+
+    const DOUBLING_CHAIN: usize = 0;
+    const SOLID: usize = 1;
+    const OTHER_SOLID: usize = 2;
+
+    fn colr_with_bases(depth: u32, bases: &[(u16, usize)]) -> Vec<u8> {
+        let base_list = 34_u32;
+        let layer_list = base_list + 4 + 6 * u32::try_from(bases.len()).expect("few bases");
+        let first_paint = layer_list + 4 + 8 * depth;
+        let level = |index: u32| first_paint + 6 * index;
+        let solid = |index: u32| level(depth) + 5 * index;
+        let paints = [level(0), solid(1), solid(2)];
+        let mut table = Vec::new();
+        table.extend_from_slice(&1_u16.to_be_bytes());
+        table.extend_from_slice(&[0; 12]);
+        for offset in [base_list, layer_list, 0, 0, 0] {
+            table.extend_from_slice(&offset.to_be_bytes());
+        }
+        table.extend_from_slice(&u32::try_from(bases.len()).expect("few bases").to_be_bytes());
+        for &(glyph, paint) in bases {
+            table.extend_from_slice(&glyph.to_be_bytes());
+            table.extend_from_slice(&(paints[paint] - base_list).to_be_bytes());
+        }
+        table.extend_from_slice(&(2 * depth).to_be_bytes());
+        for index in 0..depth {
+            for _ in 0..2 {
+                table.extend_from_slice(&(level(index + 1) - layer_list).to_be_bytes());
+            }
+        }
+        for index in 0..depth {
+            table.extend_from_slice(&[1, 2]);
+            table.extend_from_slice(&(2 * index).to_be_bytes());
+        }
+        for _ in 0..3 {
+            table.extend_from_slice(&[2, 0, 0, 0x40, 0]);
+        }
+        table
+    }
+
+    fn with_table_replaced(font: &[u8], tag: [u8; 4], table: &[u8]) -> Vec<u8> {
+        let mut bytes = font.to_vec();
+        while !bytes.len().is_multiple_of(4) {
+            bytes.push(0);
+        }
+        let tables = usize::from(u16_at(font, 4).expect("table count"));
+        let record = (0..tables)
+            .map(|index| 12 + 16 * index)
+            .find(|at| font[*at..*at + 4] == tag)
+            .expect("the table is present");
+        let offset = u32::try_from(bytes.len()).expect("small font");
+        bytes[record + 8..record + 12].copy_from_slice(&offset.to_be_bytes());
+        let length = u32::try_from(table.len()).expect("small table");
+        bytes[record + 12..record + 16].copy_from_slice(&length.to_be_bytes());
+        bytes.extend_from_slice(table);
+        bytes
+    }
+
+    #[derive(Default)]
+    struct CountingPainter {
+        fills: u64,
+    }
+
+    impl ttf_parser::colr::Painter<'_> for CountingPainter {
+        fn outline_glyph(&mut self, _: ttf_parser::GlyphId) {}
+        fn paint(&mut self, _: ttf_parser::colr::Paint<'_>) {
+            self.fills += 1;
+        }
+        fn push_clip(&mut self) {}
+        fn push_clip_box(&mut self, _: ttf_parser::colr::ClipBox) {}
+        fn pop_clip(&mut self) {}
+        fn push_layer(&mut self, _: ttf_parser::colr::CompositeMode) {}
+        fn pop_layer(&mut self) {}
+        fn push_transform(&mut self, _: ttf_parser::Transform) {}
+        fn pop_transform(&mut self) {}
+    }
+
+    #[test]
+    fn the_paint_budget_counts_the_base_record_drawing_paints() {
+        let fixture = std::fs::read("../../tests/fonts/Alpha2FixtureColor.ttf").expect("fixture");
+        let glyph = |text: char| {
+            ttf_parser::Face::parse(&fixture, 0)
+                .expect("fixture face")
+                .glyph_index(text)
+                .expect("mapped")
+                .0
+        };
+        let (first, second) = (glyph('\u{E001}'), glyph('\u{E002}'));
+        assert!(first < second);
+        let depth = 20;
+        let sorted = colr_with_bases(depth, &[(first, DOUBLING_CHAIN), (second, SOLID)]);
+        let error = paint_visits(&sorted).expect_err("the budget refuses the chain as a base");
+        assert!(error.contains("painting"), "{error}");
+        // ttf-parser looks a base glyph up by binary search: here it finds the first record.
+        let unsorted = colr_with_bases(
+            depth,
+            &[
+                (first, DOUBLING_CHAIN),
+                (second, SOLID),
+                (first, OTHER_SOLID),
+            ],
+        );
+        let font = with_table_replaced(&fixture, *b"COLR", &unsorted);
+        let checked = crate::check_font(&font, 0);
+        let face = ttf_parser::Face::parse(&font, 0).expect("face");
+        let mut painter = CountingPainter::default();
+        face.paint_color_glyph(
+            ttf_parser::GlyphId(first),
+            0,
+            ttf_parser::RgbaColor::new(0, 0, 0, 255),
+            &mut painter,
+        )
+        .expect("paints");
+        assert!(
+            checked.is_err() || painter.fills <= MAX_PAINT_VISITS,
+            "registration gives {checked:?} while drawing the glyph fills {} times",
+            painter.fills
+        );
     }
 }
