@@ -258,11 +258,11 @@ const sha256 = [...new Uint8Array(await crypto.subtle.digest("SHA-256", manifest
   .map((byte) => byte.toString(16).padStart(2, "0")).join("");
 let refused;
 try {
-  await loadPlugin(manifestUrl, "0".repeat(64));
+  await loadPlugin(wasm, manifestUrl, "0".repeat(64));
 } catch (error) {
   refused = error.code;
 }
-const plugin = await loadPlugin(manifestUrl, sha256);
+const plugin = await loadPlugin(wasm, manifestUrl, sha256);
 const pinned = await (await fetch("/tests/golden/extract-recipe.json")).json();
 const name = "h264-bt709-copy.mp4";
 const { dataSets } = await runExtractor({
@@ -319,7 +319,7 @@ for (const fixture of table.edit) {
 const plugins = {};
 const plugin = async (name) => {
   const url = "/plugins/target/browser-fixtures/" + name.slice("plugins/".length) + "/manifest.json";
-  plugins[name] ??= await loadPlugin(url, await sha256(await (await fetch(url)).arrayBuffer()));
+  plugins[name] ??= await loadPlugin(wasm, url, await sha256(await (await fetch(url)).arrayBuffer()));
   return plugins[name];
 };
 const found = {};
@@ -441,7 +441,7 @@ const sha256 = async (bytes) => [...new Uint8Array(await crypto.subtle.digest("S
 const loadFixture = async (name) => {
   const url = "/plugins/target/browser-fixtures/fixtures/" + name + "/manifest.json";
   const manifestBytes = await (await fetch(url)).arrayBuffer();
-  return loadPlugin(url, await sha256(manifestBytes));
+  return loadPlugin(wasm, url, await sha256(manifestBytes));
 };
 const audioGain = await loadFixture("audio-gain");
 const matteBox = await loadFixture("matte-box");

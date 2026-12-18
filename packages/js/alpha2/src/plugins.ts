@@ -25,6 +25,7 @@ import {
   PluginError,
   type PinnedPluginResource,
   type PluginAbout,
+  type PluginBinding,
   type PluginKind,
   type PluginManifest,
   parsePluginManifest,
@@ -78,6 +79,7 @@ export type {
   PinnedPluginResource,
   PluginAbout,
   PluginArtifact,
+  PluginBinding,
   PluginKind,
   PluginManifest,
   PluginResource,
@@ -995,7 +997,8 @@ function abiContext(
 /**
  * Loads the plugin whose manifest is at `manifest` (a URL, absolute or relative to the page) and
  * whose bytes have SHA-256 `sha256`, with its wasm artifact and resources, each checked against
- * the hash and length the manifest pins.
+ * the hash and length the manifest pins. `binding` is the loaded engine wasm module, whose reader
+ * checks the manifest and the artifact's descriptor.
  *
  * `supplied` fills the manifest's resource slots as `docs/plugin-abi.md` describes, with the
  * limits and refusals of the native loaders: a `File` for a `file` slot, a directory handle or a
@@ -1014,6 +1017,7 @@ function abiContext(
  * `supplied` does not fill as the manifest asks, `details` `{ slot, reason }`).
  */
 export async function loadPlugin(
+  binding: PluginBinding,
   manifest: string | URL,
   sha256: string,
   options: LoadPluginOptions = {},
@@ -1048,7 +1052,7 @@ export async function loadPlugin(
       cause,
     });
   }
-  const parsed = parsePluginManifest(decoded);
+  const parsed = parsePluginManifest(binding, decoded);
   const descriptor = parsed.descriptor;
   const artifact = parsed.artifacts.find(
     (entry) => entry.target === "wasm32" && entry.type === "wasm",
@@ -1104,16 +1108,7 @@ export async function loadPlugin(
     memoryBytes,
   };
   const described = (await Run.start(parts, resources, undefined)).describe();
-  let own: unknown;
-  try {
-    own = readPluginDescriptor(JSON.parse(described), parsed.kind);
-  } catch (cause) {
-    throw new PluginError(
-      "PLUGIN_DESCRIPTOR_MISMATCH",
-      `the artifact ${artifact.url} describes no ${parsed.kind}: ${String(cause)}`,
-      { cause },
-    );
-  }
+  const own = readPluginDescriptor(binding, described);
   if (!sameJson(own, parsed.descriptor))
     throw new PluginError(
       "PLUGIN_DESCRIPTOR_MISMATCH",

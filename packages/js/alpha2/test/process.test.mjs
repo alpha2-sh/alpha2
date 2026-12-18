@@ -85,14 +85,20 @@ async function loadPackedFixture(name) {
   const packed = packedFixtureOrNull(name);
   if (packed === undefined) return null;
   const baseUrl = `https://fixtures.test/${name}/`;
-  const plugin = await loadPlugin(`${baseUrl}manifest.json`, packed.sha256, {
-    fetch: async (url) => {
-      const relative = new URL(url).pathname.slice(`/${name}/`.length);
-      const filePath = join(packed.dir, relative);
-      if (!existsSync(filePath)) return new Response(null, { status: 404 });
-      return new Response(readFileSync(filePath));
+  const wasm = await packagedWasmOrNull();
+  const plugin = await loadPlugin(
+    wasm,
+    `${baseUrl}manifest.json`,
+    packed.sha256,
+    {
+      fetch: async (url) => {
+        const relative = new URL(url).pathname.slice(`/${name}/`.length);
+        const filePath = join(packed.dir, relative);
+        if (!existsSync(filePath)) return new Response(null, { status: 404 });
+        return new Response(readFileSync(filePath));
+      },
     },
-  });
+  );
   return { plugin, packed };
 }
 
@@ -447,7 +453,9 @@ test("decodeRecords reads tag 4 audio_block and tag 5 mask_frame and refuses inv
   );
 });
 
-test("lazy resources are skipped at loadPlugin, resolved per run, cached, and absent when unmatched", async () => {
+test("lazy resources are skipped at loadPlugin, resolved per run, cached, and absent when unmatched", async (t) => {
+  const wasm = await packagedWasmOrNull();
+  if (wasm === null) return skipWithoutWasm(t);
   const eagerBytes = new TextEncoder().encode("EAGER");
   const modelABytes = new TextEncoder().encode("MODEL_A_DATA");
   const modelBBytes = new TextEncoder().encode("MODEL_B_LONGER");
@@ -528,6 +536,7 @@ test("lazy resources are skipped at loadPlugin, resolved per run, cached, and ab
   };
 
   const plugin = await loadPlugin(
+    wasm,
     "https://plugins.test/manifest.json",
     manifestSha,
     { fetch: countingFetch },
@@ -577,6 +586,7 @@ test("lazy resources are skipped at loadPlugin, resolved per run, cached, and ab
 
   const progress = [];
   const fresh = await loadPlugin(
+    wasm,
     "https://plugins.test/manifest.json",
     manifestSha,
     { fetch: countingFetch },
@@ -606,7 +616,9 @@ test("lazy resources are skipped at loadPlugin, resolved per run, cached, and ab
   ]);
 });
 
-test("shared lazy resource download survives one caller aborting and aborts only when all callers abort", async () => {
+test("shared lazy resource download survives one caller aborting and aborts only when all callers abort", async (t) => {
+  const wasm = await packagedWasmOrNull();
+  if (wasm === null) return skipWithoutWasm(t);
   const modelBytes = new TextEncoder().encode("SHARED_LAZY_MODEL");
   const descriptor = {
     id: "alpha2.test.lazy_abort",
@@ -693,6 +705,7 @@ test("shared lazy resource download survives one caller aborting and aborts only
 
   const one = makeDeferredFetch();
   const plugin1 = await loadPlugin(
+    wasm,
     "https://plugins.test/manifest.json",
     manifestSha,
     { fetch: one.fetcher },
@@ -720,6 +733,7 @@ test("shared lazy resource download survives one caller aborting and aborts only
 
   const two = makeDeferredFetch();
   const plugin2 = await loadPlugin(
+    wasm,
     "https://plugins.test/manifest.json",
     manifestSha,
     { fetch: two.fetcher },
@@ -741,44 +755,44 @@ test("shared lazy resource download survives one caller aborting and aborts only
   two.gates[1]();
   await retry;
 
-  const wasm = await packagedWasmOrNull();
-  if (wasm !== null) {
-    const three = makeDeferredFetch();
-    const plugin3 = await loadPlugin(
-      "https://plugins.test/manifest.json",
-      manifestSha,
-      { fetch: three.fetcher },
-    );
-    const runAbort = new AbortController();
-    const runPromise = runProcessor(
-      {
-        binding: wasm,
-        project: BASE_PROJECT,
-        request: {
-          params: { quality: "high" },
-          input: {
-            from: "timeline",
-            range: { start: 0, end: 12_000 },
-          },
+  const three = makeDeferredFetch();
+  const plugin3 = await loadPlugin(
+    wasm,
+    "https://plugins.test/manifest.json",
+    manifestSha,
+    { fetch: three.fetcher },
+  );
+  const runAbort = new AbortController();
+  const runPromise = runProcessor(
+    {
+      binding: wasm,
+      project: BASE_PROJECT,
+      request: {
+        params: { quality: "high" },
+        input: {
+          from: "timeline",
+          range: { start: 0, end: 12_000 },
         },
-        timelineAudio: (_start, frames) => ({
-          left: new Float32Array(frames),
-          right: new Float32Array(frames),
-        }),
-        signal: runAbort.signal,
       },
-      plugin3,
-    );
-    await Promise.resolve();
-    assert.equal(three.fetchCount, 1);
-    assert.equal(three.signals[0]?.aborted, false);
-    runAbort.abort();
-    await assert.rejects(runPromise, { code: "ABORTED" });
-    assert.equal(three.signals[0]?.aborted, true);
-  }
+      timelineAudio: (_start, frames) => ({
+        left: new Float32Array(frames),
+        right: new Float32Array(frames),
+      }),
+      signal: runAbort.signal,
+    },
+    plugin3,
+  );
+  await Promise.resolve();
+  assert.equal(three.fetchCount, 1);
+  assert.equal(three.signals[0]?.aborted, false);
+  runAbort.abort();
+  await assert.rejects(runPromise, { code: "ABORTED" });
+  assert.equal(three.signals[0]?.aborted, true);
 });
 
-test("extractors refuse media emits and processor plugins refuse extractor handles", async () => {
+test("extractors refuse media emits and processor plugins refuse extractor handles", async (t) => {
+  const wasm = await packagedWasmOrNull();
+  if (wasm === null) return skipWithoutWasm(t);
   const extractorDesc = {
     id: "alpha2.test.bad-emit",
     version: 1,
@@ -809,6 +823,7 @@ test("extractors refuse media emits and processor plugins refuse extractor handl
     end: `(drop (call $emit (i32.const 131072) (i32.const ${maskRecord.byteLength}))) i32.const 0`,
   });
   const loadedExt = await loadPlugin(
+    wasm,
     "https://plugins.test/manifest.json",
     extSha,
     {
@@ -868,6 +883,7 @@ test("extractors refuse media emits and processor plugins refuse extractor handl
     end: `(drop (call $emit (i32.const 131072) (i32.const ${sampleRecord.byteLength}))) i32.const 0`,
   });
   const loadedProc = await loadPlugin(
+    wasm,
     "https://plugins.test/manifest.json",
     procSha,
     {

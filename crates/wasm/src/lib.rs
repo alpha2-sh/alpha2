@@ -48,6 +48,8 @@ mod loudness;
 mod panic_hook;
 #[cfg(target_arch = "wasm32")]
 mod playback;
+#[cfg(any(target_arch = "wasm32", test))]
+mod plugin_manifest;
 #[cfg(target_arch = "wasm32")]
 mod present;
 #[cfg(target_arch = "wasm32")]

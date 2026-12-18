@@ -110,7 +110,7 @@ const VIDEO_DESCRIPTOR = {
   input: { media: "video", from: ["source"], format: "luma8" },
 };
 
-async function testPlugin(descriptor = AUDIO_DESCRIPTOR) {
+async function testPlugin(wasm, descriptor = AUDIO_DESCRIPTOR) {
   const binaryen = (await import("binaryen")).default;
   const { loadPlugin } = await import("alpha2/plugins");
   const json = JSON.stringify(descriptor);
@@ -136,7 +136,7 @@ async function testPlugin(descriptor = AUDIO_DESCRIPTOR) {
       (f32.store (i32.const 4120) (f32.convert_i32_s (local.get 2)))
       (call $emit (i32.const 4096) (i32.const 28)))
     (func (export "alpha2_end") (result i32) i32.const 0))`);
-  const wasm = module.emitBinary();
+  const artifact = module.emitBinary();
   module.dispose();
   const hex = async (bytes) =>
     Buffer.from(await crypto.subtle.digest("SHA-256", bytes)).toString("hex");
@@ -151,17 +151,22 @@ async function testPlugin(descriptor = AUDIO_DESCRIPTOR) {
           target: "wasm32",
           type: "wasm",
           url: "m.wasm",
-          sha256: await hex(wasm),
-          bytes: wasm.byteLength,
+          sha256: await hex(artifact),
+          bytes: artifact.byteLength,
         },
       ],
       descriptor,
     }),
   );
-  const files = { "manifest.json": manifest, "m.wasm": wasm };
-  return loadPlugin("https://plugins.test/manifest.json", await hex(manifest), {
-    fetch: async (url) => new Response(files[new URL(url).pathname.slice(1)]),
-  });
+  const files = { "manifest.json": manifest, "m.wasm": artifact };
+  return loadPlugin(
+    wasm,
+    "https://plugins.test/manifest.json",
+    await hex(manifest),
+    {
+      fetch: async (url) => new Response(files[new URL(url).pathname.slice(1)]),
+    },
+  );
 }
 
 function fakeExtractWorker() {
@@ -208,7 +213,7 @@ test(
         url: server.url("/a.wav"),
         name: "a.wav",
       });
-      const plugin = await testPlugin();
+      const plugin = await testPlugin(wasm);
       const result = await extractInWorker(fakeExtractWorker, {
         plugin,
         project: {
@@ -256,7 +261,7 @@ test(
     wasm.initSync({
       module: readFileSync(join(wasmDirectory, "alpha2_wasm_bg.wasm")),
     });
-    const plugin = await testPlugin(VIDEO_DESCRIPTOR);
+    const plugin = await testPlugin(wasm, VIDEO_DESCRIPTOR);
     await assert.rejects(
       extractInWorker(fakeExtractWorker, {
         plugin,

@@ -19,6 +19,8 @@ pub(crate) enum Code {
     GpuInitFailed,
     /// An export would show a source the browser gave only as frames the engine cannot convert.
     PlanarDecodeUnavailable,
+    PluginAbiUnsupported,
+    PluginLoadFailed,
     /// An extractor emitted a value the session refuses.
     #[cfg(target_arch = "wasm32")]
     InvalidEmit,
@@ -38,24 +40,6 @@ impl Code {
 
     /// Every code the binding makes.
     #[cfg(all(test, not(target_arch = "wasm32")))]
-    pub(crate) const ALL: [Self; 14] = [
-        Self::Engine(ErrorCode::ALL[0]),
-        Self::Engine(ErrorCode::ALL[1]),
-        Self::Engine(ErrorCode::ALL[2]),
-        Self::Engine(ErrorCode::ALL[3]),
-        Self::Engine(ErrorCode::ALL[4]),
-        Self::Engine(ErrorCode::ALL[5]),
-        Self::Engine(ErrorCode::ALL[6]),
-        Self::Engine(ErrorCode::ALL[7]),
-        Self::Engine(ErrorCode::ALL[8]),
-        Self::Engine(ErrorCode::ALL[9]),
-        Self::InvalidState,
-        Self::ResourceLimit,
-        Self::GpuInitFailed,
-        Self::PlanarDecodeUnavailable,
-    ];
-    /// Every code the binding makes.
-    #[cfg(all(test, target_arch = "wasm32"))]
     pub(crate) const ALL: [Self; 16] = [
         Self::Engine(ErrorCode::ALL[0]),
         Self::Engine(ErrorCode::ALL[1]),
@@ -71,6 +55,28 @@ impl Code {
         Self::ResourceLimit,
         Self::GpuInitFailed,
         Self::PlanarDecodeUnavailable,
+        Self::PluginAbiUnsupported,
+        Self::PluginLoadFailed,
+    ];
+    /// Every code the binding makes.
+    #[cfg(all(test, target_arch = "wasm32"))]
+    pub(crate) const ALL: [Self; 18] = [
+        Self::Engine(ErrorCode::ALL[0]),
+        Self::Engine(ErrorCode::ALL[1]),
+        Self::Engine(ErrorCode::ALL[2]),
+        Self::Engine(ErrorCode::ALL[3]),
+        Self::Engine(ErrorCode::ALL[4]),
+        Self::Engine(ErrorCode::ALL[5]),
+        Self::Engine(ErrorCode::ALL[6]),
+        Self::Engine(ErrorCode::ALL[7]),
+        Self::Engine(ErrorCode::ALL[8]),
+        Self::Engine(ErrorCode::ALL[9]),
+        Self::InvalidState,
+        Self::ResourceLimit,
+        Self::GpuInitFailed,
+        Self::PlanarDecodeUnavailable,
+        Self::PluginAbiUnsupported,
+        Self::PluginLoadFailed,
         Self::InvalidEmit,
         Self::ExtractorFailed,
     ];
@@ -83,6 +89,8 @@ impl Code {
             Self::ResourceLimit => "RESOURCE_LIMIT",
             Self::GpuInitFailed => "GPU_INIT_FAILED",
             Self::PlanarDecodeUnavailable => "PLANAR_DECODE_UNAVAILABLE",
+            Self::PluginAbiUnsupported => "PLUGIN_ABI_UNSUPPORTED",
+            Self::PluginLoadFailed => "PLUGIN_LOAD_FAILED",
             #[cfg(target_arch = "wasm32")]
             Self::InvalidEmit => "INVALID_EMIT",
             #[cfg(target_arch = "wasm32")]
@@ -187,13 +195,15 @@ mod tests {
             Code::ResourceLimit,
             Code::GpuInitFailed,
             Code::PlanarDecodeUnavailable,
+            Code::PluginAbiUnsupported,
+            Code::PluginLoadFailed,
         ];
         for code in codes {
             assert!(!code.fatal(), "{}", code.as_str());
         }
         assert!(Code::GPU_DEVICE_LOST.fatal());
         assert!(Code::GPU_DEVICE_HUNG.fatal());
-        assert_eq!(ErrorCode::ALL.len() + 4, codes.len() + 2);
+        assert_eq!(ErrorCode::ALL.len() + 6, codes.len() + 2);
         let mut names: Vec<_> = codes
             .iter()
             .chain([&Code::GPU_DEVICE_LOST, &Code::GPU_DEVICE_HUNG])
@@ -216,7 +226,9 @@ mod tests {
                 | Code::InvalidState
                 | Code::ResourceLimit
                 | Code::GpuInitFailed
-                | Code::PlanarDecodeUnavailable => {}
+                | Code::PlanarDecodeUnavailable
+                | Code::PluginAbiUnsupported
+                | Code::PluginLoadFailed => {}
                 #[cfg(target_arch = "wasm32")]
                 Code::InvalidEmit | Code::ExtractorFailed => {}
             }
@@ -228,7 +240,7 @@ mod tests {
         }
         assert_eq!(
             Code::ALL.len(),
-            ErrorCode::ALL.len() + if cfg!(target_arch = "wasm32") { 6 } else { 4 }
+            ErrorCode::ALL.len() + if cfg!(target_arch = "wasm32") { 8 } else { 6 }
         );
     }
 
