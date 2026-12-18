@@ -527,35 +527,7 @@ fn flac_bits(blocks: &[u8]) -> Option<u16> {
 
 /// The output sample rate and channel count of an AAC `AudioSpecificConfig`.
 pub(crate) fn audio_specific_config(config: &[u8]) -> Option<(u32, u32)> {
-    const RATES: [u32; 13] = [
-        96_000, 88_200, 64_000, 48_000, 44_100, 32_000, 24_000, 22_050, 16_000, 12_000, 11_025,
-        8_000, 7_350,
-    ];
-    let mut bits = super::nal::Bits::new(config);
-    let mut object_type = bits.read(5)?;
-    if object_type == 31 {
-        object_type = 32 + bits.read(6)?;
-    }
-    let rate_of = |bits: &mut super::nal::Bits<'_>| -> Option<u32> {
-        let index = bits.read(4)?;
-        if index == 15 {
-            bits.read(24)
-        } else {
-            RATES.get(index as usize).copied()
-        }
-    };
-    let rate = rate_of(&mut bits)?;
-    let configuration = bits.read(4)?;
-    let mut output_rate = rate;
-    if object_type == 5 || object_type == 29 {
-        output_rate = rate_of(&mut bits)?;
-    }
-    let channels = match configuration {
-        1..=6 => configuration,
-        7 => 8,
-        _ => 0,
-    };
-    Some((output_rate, channels))
+    crate::audio::layout::aac_config(config).map(|config| (config.output_rate, config.channels))
 }
 
 /// The PCM layout of an uncompressed sound entry, by `FFmpeg`'s codec choice for its type,

@@ -460,13 +460,23 @@ fn aac_object_type(bits: &mut Bits<'_>) -> Option<u32> {
     }
 }
 
+fn aac_rate(bits: &mut Bits<'_>) -> Option<u32> {
+    let index = bits.read(4)? as usize;
+    if index == 15 {
+        bits.read(24)
+    } else {
+        Some(AAC_SAMPLE_RATES.get(index).copied().unwrap_or(0))
+    }
+}
+
 fn scan_aac_sync_extension(
     bits: &Bits<'_>,
     sample_rate: u32,
     sbr: &mut i8,
     ps: &mut i8,
-) -> Option<()> {
+) -> Option<u32> {
     let mut sync = bits.clone();
+    let mut extension_rate = 0;
     while sync.left() > 15 {
         if sync.show(11) != 0x2b7 {
             sync.skip(1)?;
@@ -476,13 +486,8 @@ fn scan_aac_sync_extension(
         if aac_object_type(&mut sync)? == AOT_SBR {
             *sbr = i8::try_from(sync.read(1)?).ok()?;
             if *sbr == 1 {
-                let extension = sync.read(4)? as usize;
-                let extension_rate = if extension == 15 {
-                    Some(sync.read(24)?)
-                } else {
-                    AAC_SAMPLE_RATES.get(extension).copied()
-                };
-                if extension_rate == Some(sample_rate) {
+                extension_rate = aac_rate(&mut sync)?;
+                if extension_rate == sample_rate {
                     *sbr = -1;
                 }
             }
@@ -492,23 +497,61 @@ fn scan_aac_sync_extension(
         }
         break;
     }
-    Some(())
+    Some(extension_rate)
 }
 
-fn aac_config_elements(config: &[u8]) -> Option<(u8, Vec<AacElement>, bool)> {
+/// Whether a mono AAC track carries parametric stereo, which decodes it to a stereo pair.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ParametricStereo {
+    /// The config signals it explicitly (object type 29, or sync extension `0x548` set).
+    Signalled,
+    /// The config leaves it open; only the raw frames tell, so only a decoder does.
+    Possible,
+    /// The config rules it out, or the core is not mono.
+    Absent,
+}
+
+/// An `AudioSpecificConfig` as `FFmpeg`'s `avpriv_mpeg4audio_get_config2` reads it.
+pub(crate) struct AacConfig {
+    pub(crate) core_rate: u32,
+    pub(crate) core_frame: u32,
+    pub(crate) output_rate: u32,
+    pub(crate) channels: u32,
+    elements: Option<Vec<AacElement>>,
+    pub(crate) ps: ParametricStereo,
+    configuration: u8,
+    decoder_ps: bool,
+    decoder_accepts: bool,
+}
+
+fn element_channels(elements: &[AacElement]) -> u32 {
+    elements
+        .iter()
+        .map(|element| {
+            if element.position == CC {
+                0
+            } else if element.kind == CPE {
+                2
+            } else {
+                1
+            }
+        })
+        .sum()
+}
+
+pub(crate) fn aac_config(config: &[u8]) -> Option<AacConfig> {
     let mut bits = Bits::new(config, 0);
     let mut object_type = aac_object_type(&mut bits)?;
-    let rate_index = bits.read(4)? as usize;
-    let sample_rate = if rate_index == 15 {
-        bits.read(24)?
-    } else {
-        AAC_SAMPLE_RATES.get(rate_index).copied().unwrap_or(0)
-    };
+    let rate_index = bits.show(4) as usize;
+    let core_rate = aac_rate(&mut bits)?;
+    if core_rate == 0 {
+        return None;
+    }
     let configuration = u8::try_from(bits.read(4)?).ok()?;
     let cfg_channels = *AAC_CONFIGURATION_CHANNELS.get(usize::from(configuration))?;
     let mut sbr = -1_i8;
     let mut ps = -1_i8;
-    let mut explicit_sbr = false;
+    let extension_rate;
     if object_type == AOT_SBR
         || (object_type == AOT_PS
             && !((bits.show(3) & 0x03) != 0 && bits.show(9).trailing_zeros() >= 6))
@@ -516,18 +559,14 @@ fn aac_config_elements(config: &[u8]) -> Option<(u8, Vec<AacElement>, bool)> {
         if object_type == AOT_PS {
             ps = 1;
         }
-        explicit_sbr = true;
         sbr = 1;
-        if bits.read(4)? == 15 {
-            bits.skip(24)?;
-        }
+        extension_rate = aac_rate(&mut bits)?;
         object_type = aac_object_type(&mut bits)?;
         if object_type == 22 {
             bits.skip(4)?;
         }
-    }
-    if !explicit_sbr {
-        scan_aac_sync_extension(&bits, sample_rate, &mut sbr, &mut ps)?;
+    } else {
+        extension_rate = scan_aac_sync_extension(&bits, core_rate, &mut sbr, &mut ps)?;
     }
     if sbr == 0 {
         ps = 0;
@@ -535,44 +574,82 @@ fn aac_config_elements(config: &[u8]) -> Option<(u8, Vec<AacElement>, bool)> {
     if (ps == -1 && object_type != AOT_AAC_LC) || (cfg_channels & !1) != 0 {
         ps = 0;
     }
-    if rate_index > 12 {
-        return None;
-    }
-    let map = if matches!(object_type, 1 | 2 | 3 | 4 | 17 | 23) {
-        bits.skip(1)?;
-        if bits.read(1)? != 0 {
-            bits.skip(14)?;
+    let mut decoder_accepts = rate_index <= 12;
+    let mut core_frame = 1_024;
+    let elements = if matches!(object_type, 1..=4 | 6 | 7 | 17 | 19..=23) {
+        let frame_length = bits.read(1);
+        if frame_length == Some(1) {
+            core_frame = 960;
         }
-        bits.skip(1)?;
-        let elements = if configuration == 0 {
-            bits.skip(4)?;
-            decode_pce(&mut bits, 0)?
-        } else {
-            aac_configuration_elements(configuration)?.to_vec()
-        };
-        let channels: usize = elements
-            .iter()
-            .map(|element| {
-                if element.position == CC {
-                    0
-                } else if element.kind == CPE {
-                    2
-                } else {
-                    1
-                }
-            })
-            .sum();
-        if channels > 1 {
+        let ga_complete = frame_length.is_some()
+            && match bits.read(1) {
+                Some(1) => bits.skip(14).is_some(),
+                Some(_) => true,
+                None => false,
+            }
+            && bits.skip(1).is_some();
+        let decoded_type = matches!(object_type, 1 | 2 | 3 | 4 | 17 | 23);
+        if !decoded_type {
             ps = 0;
-        } else if sbr == 1 && ps == -1 {
-            ps = 1;
+        } else if !ga_complete {
+            decoder_accepts = false;
         }
-        elements
+        if configuration == 0 {
+            (decoded_type && ga_complete)
+                .then(|| {
+                    bits.skip(4)?;
+                    decode_pce(&mut bits, 0)
+                })
+                .flatten()
+        } else {
+            aac_configuration_elements(configuration).map(<[AacElement]>::to_vec)
+        }
     } else {
         ps = 0;
-        aac_configuration_elements(configuration)?.to_vec()
+        aac_configuration_elements(configuration).map(<[AacElement]>::to_vec)
     };
-    Some((configuration, map, ps == 1))
+    let core_channels = elements.as_deref().map_or(0, element_channels);
+    if core_channels > 1 {
+        ps = 0;
+    }
+    let decoder_ps = ps == 1 || (sbr == 1 && ps == -1);
+    let ps = match (core_channels, ps) {
+        (1, 1) => ParametricStereo::Signalled,
+        (1, -1) => ParametricStereo::Possible,
+        _ => ParametricStereo::Absent,
+    };
+    Some(AacConfig {
+        core_rate,
+        core_frame,
+        output_rate: if sbr == 1 && extension_rate > 0 {
+            extension_rate
+        } else {
+            core_rate
+        },
+        channels: core_channels + u32::from(ps == ParametricStereo::Signalled),
+        elements,
+        ps,
+        configuration,
+        decoder_ps,
+        decoder_accepts,
+    })
+}
+
+/// Whether a mono AAC track may decode to a stereo pair (parametric stereo). `None` stands for
+/// a track without an `AudioSpecificConfig` (ADTS), whose frames alone tell.
+#[must_use]
+pub fn aac_parametric_stereo(config: Option<&[u8]>) -> ParametricStereo {
+    config.map_or(ParametricStereo::Possible, |config| {
+        aac_config(config).map_or(ParametricStereo::Absent, |config| config.ps)
+    })
+}
+
+fn decoder_elements(config: &[u8]) -> Option<(u8, Vec<AacElement>, bool)> {
+    let config = aac_config(config)?;
+    if !config.decoder_accepts {
+        return None;
+    }
+    Some((config.configuration, config.elements?, config.decoder_ps))
 }
 
 /// AAC channel configuration from an `AudioSpecificConfig`, or `None` when truncated or `0`.
@@ -590,7 +667,7 @@ pub fn aac_channel_configuration(config: &[u8]) -> Option<u8> {
 /// Speakers of an `AudioSpecificConfig` as `FFmpeg`'s `ff_aac_output_configure` orders them.
 #[must_use]
 pub fn aac_speakers(config: &[u8]) -> AacLayout {
-    let Some((_, map, ps)) = aac_config_elements(config) else {
+    let Some((_, map, ps)) = decoder_elements(config) else {
         return AacLayout::Invalid;
     };
     let mask = aac_elements_mask(&map, ps);
@@ -605,7 +682,7 @@ pub fn aac_speakers(config: &[u8]) -> AacLayout {
 /// the config has a non-zero channel configuration or is invalid.
 #[must_use]
 pub fn aac_program_config_elements(config: &[u8]) -> Option<String> {
-    let (configuration, map, _) = aac_config_elements(config)?;
+    let (configuration, map, _) = decoder_elements(config)?;
     if configuration != 0 {
         return None;
     }

@@ -1,7 +1,8 @@
+use std::fmt::Write as _;
 use std::io::Cursor;
 
 use crate::mp4::tests::{corpus_dir, packets};
-use crate::{ContainerReader, DemuxError, MatroskaReader, Packet};
+use crate::{ContainerReader, DemuxError, MatroskaReader, Packet, TrackInfo};
 
 /// Opens `data` and reads and seeks every track; damaged data may fail but must not panic.
 fn exercise(data: Vec<u8>) -> Result<usize, DemuxError> {
@@ -174,4 +175,125 @@ fn hostile_matroska_inputs_read_and_seek_without_a_panic() {
             }
         }
     }
+}
+
+#[test]
+fn aac_configs_with_a_sync_extension_report_the_sbr_rate() {
+    use crate::mp4::describe::audio_specific_config;
+    assert_eq!(
+        (
+            audio_specific_config(&[0x13, 0x10, 0x56, 0xe5, 0x98]),
+            audio_specific_config(&[0x13, 0x90, 0x56, 0xe5, 0xa0])
+        ),
+        (Some((48_000, 2)), Some((44_100, 2)))
+    );
+}
+
+#[test]
+fn laced_sbr_aac_frames_step_by_one_output_frame() {
+    let tracks = "b6aeb4d781018381028692415f4141432f4d504547342f4c432f534252e198b58840d7700000000000\
+                  78b58840e77000000000009f8102";
+    let rest = "1f43b67596e78100a3918100008402001122330011223300112233";
+    let mut reader = MatroskaReader::new(Cursor::new(file(tracks, rest))).expect("opens");
+    let track = reader.tracks()[0].clone();
+    let rate = track.audio.as_ref().map(|audio| audio.sample_rate);
+    let times = packets(&mut reader, track.id)
+        .iter()
+        .map(|packet| packet.pts * 1000 / i64::from(track.timescale))
+        .collect::<Vec<_>>();
+    assert_eq!((rate, times), (Some(48_000), vec![0, 43, 85]));
+}
+
+fn element(id: &str, body: &str) -> String {
+    assert!(body.len() / 2 < 0x7f, "one-byte EBML size");
+    format!("{id}{:02x}{body}", 0x80 | (body.len() / 2))
+}
+
+fn aac_tracks(codec_id: &str, private: &str, output: Option<&str>, extra: &str) -> String {
+    let id = codec_id.bytes().fold(String::new(), |mut hex, byte| {
+        let _ = write!(hex, "{byte:02x}");
+        hex
+    });
+    let output = output.map_or(String::new(), |rate| format!("78b588{rate}"));
+    let audio = format!("b58840d7700000000000{output}9f8101");
+    let private = if private.is_empty() {
+        String::new()
+    } else {
+        element("63a2", private)
+    };
+    let entry = format!(
+        "d78101838102{}{private}{extra}{}",
+        element("86", &id),
+        element("e1", &audio)
+    );
+    element("", &element("ae", &entry))
+}
+
+fn aac_times(tracks: &str, rest: &str) -> (TrackInfo, Vec<Packet>) {
+    let mut reader = MatroskaReader::new(Cursor::new(file(tracks, rest))).expect("opens");
+    let track = reader.tracks()[0].clone();
+    let packets = packets(&mut reader, track.id);
+    (track, packets)
+}
+
+#[test]
+fn implicit_sbr_keeps_the_output_sampling_frequency_and_steps_by_core_frames() {
+    let tracks = aac_tracks("A_AAC", "1310", Some(RATE_48K), "");
+    let rest = "1f43b67596e78100a3918100008402001122330011223300112233";
+    let (track, packets) = aac_times(&tracks, rest);
+    let audio = track.audio.expect("audio");
+    let times: Vec<i64> = packets
+        .iter()
+        .map(|packet| packet.pts * 1_000 / i64::from(track.timescale))
+        .collect();
+    assert_eq!(
+        (audio.sample_rate, audio.channels, times),
+        (48_000, 2, vec![0, 43, 85])
+    );
+}
+
+#[test]
+fn a_codec_delay_on_an_implicit_sbr_track_counts_at_the_output_rate() {
+    let tracks = aac_tracks("A_AAC", "1310", Some(RATE_48K), "56aa8401458556");
+    let rest = "1f43b67596e78100a3918100008402001122330011223300112233";
+    let (track, packets) = aac_times(&tracks, rest);
+    assert_eq!(
+        (track.audio.expect("audio").priming, packets[0].discard.0),
+        (1_024, 1_024)
+    );
+}
+
+#[test]
+fn an_unlaced_sbr_aac_block_after_the_first_lasts_one_output_frame() {
+    let tracks = aac_tracks("A_AAC", "131056e598", None, "");
+    let rest = "1f43b67597e78100a3888100008011223344a38881002a8011223344";
+    let (track, packets) = aac_times(&tracks, rest);
+    let millis: Vec<i64> = packets
+        .iter()
+        .map(|packet| packet.duration * 1_000 / i64::from(track.timescale))
+        .collect();
+    assert_eq!(millis, [0, 42]);
+}
+
+#[test]
+fn explicit_sbr_and_synthesized_mono_sbr_stay_one_channel() {
+    let tracks = aac_tracks("A_AAC", "2b098800", None, "");
+    let (track, _) = aac_times(&tracks, "");
+    let audio = track.audio.expect("audio");
+    assert_eq!((audio.sample_rate, audio.channels), (48_000, 1));
+    let tracks = aac_tracks("A_AAC/MPEG4/LC/SBR", "", Some(RATE_48K), "");
+    let (track, packets) = aac_times(
+        &tracks,
+        "1f43b67596e78100a3918100008402001122330011223300112233",
+    );
+    let audio = track.audio.expect("audio");
+    assert_eq!(
+        (
+            audio.sample_rate,
+            audio.channels,
+            crate::aac_parametric_stereo(Some(&audio.codec_private)),
+            packets[1].pts * 1_000 / i64::from(track.timescale)
+        ),
+        (48_000, 1, crate::ParametricStereo::Possible, 43)
+    );
 }

@@ -291,3 +291,55 @@ fn hostile_mp4_inputs_read_and_seek_without_a_panic() {
         }
     }
 }
+fn aac_written(config: &'static [u8], channels: u32) -> Vec<u8> {
+    let track = TrackInfo {
+        id: TrackId(1),
+        kind: TrackKind::Audio,
+        timescale: 48_000,
+        duration: None,
+        language: None,
+        title: None,
+        default: true,
+        enabled: true,
+        video: None,
+        audio: Some(crate::AudioTrack {
+            codec: AudioCodec::Aac,
+            codec_private: Bytes::from_static(config),
+            sample_rate: 48_000,
+            channels,
+            speakers: None,
+            bits_per_sample: None,
+            priming: 0,
+            seek_preroll: None,
+        }),
+    };
+    let shared = super::Shared::default();
+    let mut writer = Box::new(Mp4Writer::new(shared.clone(), Mp4Flavor::Mp4));
+    let id = writer.add_track(&track).expect("track");
+    for frame in 0..4 {
+        writer
+            .write(Packet {
+                track: id,
+                pts: frame * 1024,
+                dts: frame * 1024,
+                duration: 1024,
+                keyframe: true,
+                data: Bytes::from_static(&[0x21, 0x10, 0x04, 0x60]),
+                discard: (0, 0),
+            })
+            .expect("write");
+    }
+    writer.finish().expect("finish");
+    shared.contents()
+}
+
+#[test]
+fn aac_channel_configurations_11_to_14_set_the_channel_count() {
+    use crate::mp4::describe::audio_specific_config;
+    let counts = [[0x11, 0xd8], [0x11, 0xe0], [0x11, 0xe8], [0x11, 0xf0]]
+        .map(|config| audio_specific_config(&config).map(|(_, channels)| channels));
+    assert_eq!(counts, [Some(7), Some(8), Some(24), Some(8)]);
+    let reader = Mp4Reader::new(Cursor::new(aac_written(&[0x11, 0xe0], 2))).expect("open");
+    let audio = track_of(&reader, TrackKind::Audio).audio.expect("audio");
+    assert_eq!(audio.channels, 8);
+}
