@@ -1222,7 +1222,8 @@ jobs:
           targets: ${{ env.MOBILE_TARGETS }}
           shared-key: linux-x64-android
           save-cache: "false"
-      - if: matrix.platform == 'ios'
+      - id: ready-ios
+        if: matrix.platform == 'ios'
         uses: ./.github/actions/setup-rust
         with:
           targets: ${{ env.MOBILE_TARGETS }}
@@ -1255,7 +1256,7 @@ jobs:
           exit "$status"
       - name: Clippy of the mobile bundle for iOS
         id: clippy-bundle
-        if: ${{ !cancelled() && matrix.platform == 'ios' }}
+        if: ${{ !cancelled() && matrix.platform == 'ios' && steps.ready-ios.outcome == 'success' }}
         run: >-
           cargo clippy --manifest-path plugins/mobile-bundle/Cargo.toml --locked --lib
           --target aarch64-apple-ios -- -D warnings
