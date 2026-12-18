@@ -197,6 +197,26 @@ fn a_builtin_generator_is_checked_against_its_definition() {
 }
 
 #[test]
+fn a_generator_offset_past_its_range_is_refused() {
+    let offset = |value: [f64; 2]| json!({ "offset": { "mode": "constant", "value": { "type": "vec2", "value": value } } });
+    for name in ["checkerboard", "grid", "fractal-noise", "cellular-noise"] {
+        let id = format!("alpha2.generator.{name}");
+        let at_bound =
+            generator(&json!({ "id": id, "version": 1, "params": offset([10_000.0, -10_000.0]) }));
+        load(&document(&at_bound, &made(&at_bound))).expect("an offset at the bound");
+        let past = generator(&json!({ "id": id, "version": 1, "params": offset([20_000.0, 0.0]) }));
+        assert_eq!(
+            model_error(&document(&past, &made(&past))),
+            ModelError::InvalidEffect {
+                owner: Box::new(source_owner()),
+                id,
+                problem: EffectProblem::InvalidParam("offset".to_owned()),
+            }
+        );
+    }
+}
+
+#[test]
 fn an_effect_where_a_generator_belongs_is_the_wrong_kind_and_the_reverse() {
     let fill = json!({ "type": "fill", "paint": { "red": 1, "green": 1, "blue": 1, "alpha": 1 } });
     let wrong = |effect_id: &str, owner: EffectOwner| ModelError::InvalidEffect {

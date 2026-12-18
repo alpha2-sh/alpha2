@@ -58,6 +58,23 @@ fn slides_matches() {
 }
 
 #[test]
+fn slides_in_at_a_subnormal_progress_draws_as_at_zero() {
+    let size = RenderSize::new(16, 16).expect("size");
+    let stored = |progress: f32| {
+        super::stored_on_cpu(size, |graph, from, to| {
+            super::transition_node(
+                graph,
+                "slides",
+                (from, to),
+                &[("slide_in", ParamValue::Bool(true))],
+                progress,
+            )
+        })
+    };
+    assert_eq!(stored(1.0e-42), stored(0.0));
+}
+
+#[test]
 fn fold_matches() {
     check("fold", Tolerance::Edges, &[]);
 }

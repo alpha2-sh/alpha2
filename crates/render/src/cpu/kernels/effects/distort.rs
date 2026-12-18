@@ -712,13 +712,14 @@ impl CpuKernel for DisplacementMap {
     }
 }
 
-/// The pixel whose centre is `uv` in a picture of `resolution`.
+/// The pixel whose centre is `uv` in a picture of `resolution`, or the edge pixel for a quad
+/// neighbour past the last column or row, as `sample_map` clamps to the edge.
 #[inline]
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 fn pixel_of(uv: [f32; 2], resolution: [f32; 2]) -> (u32, u32) {
     (
-        (uv[0] * resolution[0]).floor() as u32,
-        (uv[1] * resolution[1]).floor() as u32,
+        (uv[0] * resolution[0]).floor().min(resolution[0] - 1.0) as u32,
+        (uv[1] * resolution[1]).floor().min(resolution[1] - 1.0) as u32,
     )
 }
 

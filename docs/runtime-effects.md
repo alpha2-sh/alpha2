@@ -60,7 +60,7 @@ A body reads its parameters as `params.<name>`:
 | `enum` | `u32` | the index of one of `enumValues` |
 | `bool` | `u32` | 1 for true, 0 for false |
 
-`min` and `max` bound every component of a `float`, `vec2` or `vec4`: a value a project writes outside them is an error, and keyframes that overshoot between keys are clamped to them. `unit` (`normalized`, `degrees`, `color`, `enum` or `bool`) and `step` tell an editor how to show the value. `float`, `vec2`, `vec4` and `color` keyframes interpolate; `enum` and `bool` keyframes hold.
+`min` and `max` bound every component of a `float`, `vec2` or `vec4`: a value a project writes outside them is an error, and keyframes that overshoot between keys are clamped to them. `unit` (`normalized`, `degrees`, `color`, `enum` or `bool`) and `step` tell an editor how to show the value. `float`, `vec2`, `vec4` and `color` keyframes interpolate; `enum` and `bool` keyframes hold. A subnormal float component (magnitude below `1.17549435e-38`) and a subnormal transition progress act as 0 on every renderer.
 
 ## Limits
 
