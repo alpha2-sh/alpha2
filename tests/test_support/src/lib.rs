@@ -476,9 +476,94 @@ macro_rules! available {
     };
 }
 
+/// Fails unless `output`, a test binary run on one test path, ran that one test and passed.
+///
+/// # Panics
+/// With "`what` failed" on a failed status, and "`what` did not run" when the run succeeded
+/// without reporting exactly one passed test (an `--exact` path that matches nothing).
+pub fn assert_child_ran(output: &std::process::Output, what: &str) {
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success(),
+        "{what} failed ({}):\n{stdout}\n{stderr}",
+        output.status
+    );
+    assert!(
+        stdout
+            .lines()
+            .any(|line| line.starts_with("test result: ok. 1 passed;")),
+        "{what} did not run:\n{stdout}\n{stderr}"
+    );
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn exit_status(code: u8) -> std::process::ExitStatus {
+        #[cfg(unix)]
+        {
+            // POSIX wait status: the exit code is its second byte.
+            std::os::unix::process::ExitStatusExt::from_raw(i32::from(code) << 8)
+        }
+        #[cfg(windows)]
+        {
+            std::os::windows::process::ExitStatusExt::from_raw(u32::from(code))
+        }
+    }
+
+    fn child_output(success: bool, stdout: &str) -> std::process::Output {
+        std::process::Output {
+            status: exit_status(u8::from(!success)),
+            stdout: stdout.as_bytes().to_vec(),
+            stderr: Vec::new(),
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "the child did not run")]
+    fn a_child_that_ran_no_test_did_not_run() {
+        assert_child_ran(
+            &child_output(
+                true,
+                "running 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.00s\n",
+            ),
+            "the child",
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "the child did not run")]
+    fn a_child_that_ran_many_tests_did_not_run_one() {
+        assert_child_ran(
+            &child_output(
+                true,
+                "test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n",
+            ),
+            "the child",
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "the child failed")]
+    fn a_failed_child_failed() {
+        assert_child_ran(
+            &child_output(false, "test result: FAILED. 0 passed; 1 failed;\n"),
+            "the child",
+        );
+    }
+
+    #[test]
+    fn a_child_that_passed_one_test_ran() {
+        assert_child_ran(
+            &child_output(
+                true,
+                "running 1 test\ntest a::b ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 3 filtered out; finished in 0.01s\n",
+            ),
+            "the child",
+        );
+    }
 
     #[test]
     fn the_enum_names_every_capability_in_the_json() {

@@ -172,8 +172,8 @@ fn a_host_under_a_validation_layer_older_than_1_4_decodes_in_software() {
         .env_remove("VK_LAYER_PATH")
         .output()
         .expect("child");
+    alpha2_test_support::assert_child_ran(&output, "old_validation_layer_host_child");
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(output.status.success(), "{}\n{stderr}", output.status);
     if let Some(note) = stderr.lines().find(|line| line.starts_with("skipped:")) {
         eprintln!("{note}");
     }
