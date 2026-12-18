@@ -6,7 +6,8 @@
  * budget, the renderer and the video encoder, never the output settings.
  *
  * - `DEVICE_HUNG`, or a GPU loss recurring at the same frame, is never retried on the GPU; it moves
- *   to the CPU renderer when available, else stops.
+ *   to the CPU renderer when available, else stops. A browser decoder or encoder stall
+ *   (`GPU_TIMEOUT` in `decode` or `encode`) is not such a loss: repeated, it steps down the profile.
  * - Memory exhaustion steps down to a smaller profile, then GPU memory exhaustion moves to the CPU
  *   renderer when the client allows it.
  * - An encode failure retries once with the software video encoder when available.
@@ -113,6 +114,14 @@ const GPU_LOSSES: ReadonlySet<ExportFailureCode> = new Set<ExportFailureCode>([
   "GPU_TIMEOUT",
 ]);
 
+function isStall(failure: ExportFailure): boolean {
+  return (
+    failure.origin === "browser" &&
+    failure.code === "GPU_TIMEOUT" &&
+    (failure.phase === "decode" || failure.phase === "encode")
+  );
+}
+
 /**
  * Whether a retry could help. False for invalid input, validation errors, budget or storage
  * refusals, cancellation, `DEVICE_HUNG`, output I/O failures and download failures. Use
@@ -175,7 +184,9 @@ export function decideRetry(
     (previous.failure.frameIndex ?? null) === (failure.frameIndex ?? null);
   const recurredLoss =
     GPU_LOSSES.has(failure.code) &&
+    !isStall(failure) &&
     previous !== undefined &&
+    !isStall(previous.failure) &&
     previous.renderer === "gpu" &&
     (GPU_LOSSES.has(previous.failure.code) ||
       previous.failure.code === "DEVICE_HUNG") &&
