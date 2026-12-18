@@ -5,7 +5,9 @@ use std::collections::{BTreeMap, HashMap};
 use serde_json::{Map, Value};
 
 use crate::api::{Diagnostic, ExtensionError};
-use crate::budget::{FLOOR_CANVAS, MAX_DASHES, MAX_DRAWING, dash_geometry, fill_geometry};
+use crate::budget::{
+    FLOOR_CANVAS, MAX_DASHES, MAX_DRAWING, dash_geometry, fill_geometry, gradient_weight,
+};
 
 /// Most copies a repeater makes at any frame.
 pub(super) const MAX_REPEATER_COPIES: f64 = 1_000.0;
@@ -19,6 +21,9 @@ pub(super) const MAX_OFFSCREEN: u64 = 512;
 /// Most layer transforms one frame evaluates. velato evaluates a layer's transform and each of
 /// its parents' again for every layer it draws.
 pub(super) const MAX_TRANSFORMS: u64 = 2_000_000;
+/// Most steps velato's import may spend merging gradient alpha stops into color stops, which it
+/// does for every color stop against every alpha stop of every gradient value and keyframe.
+pub(super) const MAX_GRADIENT_WORK: u64 = 1 << 24;
 /// Most nested offscreen layers at once (precomposition levels, masks, repeaters, two per track
 /// matte). Each is a frame-sized layer and a level of recursion.
 pub(super) const MAX_NESTING: u64 = 64;
@@ -51,6 +56,12 @@ pub(super) fn normalize(mut json: Value) -> Result<(Normalized, Value), Extensio
     if let Some(error) = scan.refused {
         return Err(error);
     }
+    if scan.gradient_work > MAX_GRADIENT_WORK {
+        return Err(ExtensionError::Budget(format!(
+            "the Lottie animation's gradients take more than {MAX_GRADIENT_WORK} steps to read, \
+             each color stop against each alpha stop of every value"
+        )));
+    }
     let depth = check_drawing(&sets)?;
     let diagnostics = scan
         .found
@@ -70,6 +81,7 @@ struct Scan {
     found: BTreeMap<&'static str, (String, usize)>,
     refused: Option<ExtensionError>,
     path: Vec<Step>,
+    gradient_work: u64,
 }
 
 enum Step {
@@ -825,9 +837,13 @@ impl Structure<'_> {
         outline: Outline,
     ) -> Paint {
         self.scalars(item, &["o", "w", "ml2", "h", "a"], path);
+        let mut weight = 1.0;
         if let Some(colors) = item.get_mut("g").and_then(Value::as_object_mut) {
             // velato reads gradient keyframes' easing as scalar handles.
             self.easings(colors.get_mut("k"), &format!("{path}/g/k"));
+            let (stops, work) = gradient_stops(colors);
+            weight = gradient_weight(stops);
+            self.scan.gradient_work = self.scan.gradient_work.saturating_add(work);
         }
         if stroke && let Some(dashes) = item.get_mut("d").and_then(Value::as_array_mut) {
             for (index, dash) in dashes.iter_mut().enumerate() {
@@ -861,7 +877,9 @@ impl Structure<'_> {
             };
             geometry += dash_geometry(count);
         }
-        Paint::draw(area / self.canvas).then(Paint::geometry(geometry / FLOOR_CANVAS))
+        Paint::draw(area / self.canvas)
+            .times(weight)
+            .then(Paint::geometry(geometry / FLOOR_CANVAS))
     }
 
     /// A repeater multiplies what it copies, adding an offscreen layer per shape and copy when
@@ -1010,6 +1028,51 @@ impl Structure<'_> {
             }
         }
     }
+}
+
+/// The most color stops velato 0.12 draws a gradient's colors with at any keyframe, and the steps
+/// its `conv_stops` spends on every value: each color stop of the first `p` against each alpha
+/// pair after them, when the value holds all `p` color stops.
+fn gradient_stops(colors: &Map<String, Value>) -> (usize, u64) {
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "a count, saturating"
+    )]
+    let count = colors
+        .get("p")
+        .and_then(Value::as_f64)
+        .map_or(0, |count| count.max(0.0) as usize);
+    let Some(property) = colors
+        .get("k")
+        .and_then(|property| property.get("k"))
+        .and_then(Value::as_array)
+    else {
+        return (0, 0);
+    };
+    let values: Vec<&[Value]> = if property.first().is_none_or(Value::is_number) {
+        vec![property.as_slice()]
+    } else {
+        property
+            .iter()
+            .flat_map(|keyframe| ["s", "e"].map(|key| keyframe.get(key)))
+            .flatten()
+            .filter_map(Value::as_array)
+            .map(Vec::as_slice)
+            .collect()
+    };
+    let mut most = 0;
+    let mut work = 0_u64;
+    for value in values {
+        let chunks = value.len() / 4;
+        let wanted = count.max(1);
+        most = most.max(wanted.min(chunks));
+        if chunks >= wanted {
+            let pairs = (value.len() / 2).saturating_sub(2 * count);
+            work = work.saturating_add((wanted as u64).saturating_mul(pairs as u64 + 1));
+        }
+    }
+    (most, work)
 }
 
 /// Rewrites a solid layer (`ty` 1) as a shape layer with a filled rectangle, since velato draws
@@ -1763,6 +1826,31 @@ mod tests {
             .map(|(_, hops)| hops)
             .collect();
         assert_eq!(hops, [4, 4, 4, 0]);
+    }
+
+    #[test]
+    fn gradient_stops_are_counted_as_velato_reads_them() {
+        let colors = |count: u64, value: Value| {
+            let colors = serde_json::json!({"p": count, "k": {"a": 0, "k": value}});
+            gradient_stops(colors.as_object().expect("object"))
+        };
+        assert_eq!(
+            colors(2, serde_json::json!([0, 1, 0, 0, 1, 0, 0, 1])),
+            (2, 2)
+        );
+        assert_eq!(
+            colors(2, serde_json::json!([0, 1, 0, 0, 1, 0, 0, 1, 0, 1, 1, 1])),
+            (2, 2 * 3)
+        );
+        assert_eq!(
+            colors(3, serde_json::json!([0, 1, 0, 0, 1, 0, 0, 1])),
+            (2, 0)
+        );
+        let keyframes = serde_json::json!([
+            {"t": 0, "s": [0, 1, 0, 0, 1, 0, 0, 1, 0, 1, 1, 1]},
+            {"t": 9, "s": [0, 1, 0, 0, 1, 0, 0, 1]}
+        ]);
+        assert_eq!(colors(2, keyframes), (2, 2 * 3 + 2));
     }
 
     #[test]

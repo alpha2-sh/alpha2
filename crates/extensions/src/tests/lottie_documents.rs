@@ -1003,7 +1003,6 @@ fn a_long_parent_chain_is_refused_or_drawn_about_as_fast_as_unparented_layers() 
 
 #[cfg(feature = "lottie")]
 #[test]
-#[ignore = "a gradient fill is charged the same whatever its stop count"]
 fn a_lottie_gradient_of_many_stops_is_refused_or_drawn_about_as_fast_as_two_stops() {
     let (_, two) = lottie_timed(lottie_gradient_fill(2, 0), (0, 0)).expect("two stops open");
     if let Some((_, many)) = lottie_timed(lottie_gradient_fill(20_000, 0), (0, 0)) {
@@ -1016,7 +1015,6 @@ fn a_lottie_gradient_of_many_stops_is_refused_or_drawn_about_as_fast_as_two_stop
 
 #[cfg(feature = "lottie")]
 #[test]
-#[ignore = "a gradient's color and alpha stops are not counted at open"]
 fn a_lottie_gradient_opens_in_time_linear_in_its_stops_or_is_refused() {
     let opened = |stops: u32| {
         lottie_timed(lottie_gradient_fill(stops, 2 * stops), (16, 16)).map(|(opened, _)| opened)
@@ -1162,4 +1160,18 @@ fn unsupported_items_under_a_long_key_are_probed_about_as_fast_and_report_the_fi
         "{:?}",
         report.diagnostics.len()
     );
+}
+
+#[cfg(feature = "lottie")]
+#[test]
+fn a_lottie_gradient_of_eight_stops_on_a_hundred_keyframes_opens() {
+    let mut file: serde_json::Value =
+        serde_json::from_slice(&lottie_gradient_fill(8, 8)).expect("json");
+    let colors = &mut file["layers"][0]["shapes"][0]["it"][1]["g"];
+    let values = colors["k"]["k"].clone();
+    colors["k"] = serde_json::json!({"a": 1, "k": (0..100)
+        .map(|frame| serde_json::json!({"t": frame, "s": values,
+            "i": {"x": [0.5], "y": [0.5]}, "o": {"x": [0.5], "y": [0.5]}}))
+        .collect::<Vec<_>>()});
+    assert!(lottie_timed(serde_json::to_vec(&file).expect("json"), (64, 64)).is_some());
 }

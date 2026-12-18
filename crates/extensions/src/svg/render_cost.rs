@@ -13,6 +13,7 @@ use resvg::usvg::{self, Group, Node, Paint, filter};
 use crate::api::ExtensionError;
 use crate::budget::{
     FLOOR_CANVAS, MAX_DASHES, MAX_DRAWING, MAX_HELD_PIXELS, dash_geometry, fill_geometry,
+    gradient_weight,
 };
 
 /// Most node draws per render, counting repeats through patterns, masks, clips, and filters.
@@ -440,7 +441,11 @@ impl Walk {
             self.paint(fill.paint(), ts);
             let bounds = Bounds::through(path.bounding_box(), ts);
             self.segments(path, bounds, ts, target, 0.0);
-            self.spend(area(bounds), weights::DRAW, || named("path", path.id()));
+            self.spend(
+                area(bounds),
+                weights::DRAW * paint_weight(fill.paint()),
+                || named("path", path.id()),
+            );
             let geometry = Geometry::of(path, ts, target, 0.0, true);
             self.spend(
                 fill_geometry(geometry.row_pairs, geometry.segments),
@@ -456,7 +461,11 @@ impl Walk {
             let reach = f64::from(stroke.width().get() / 2.0 * stroke.miterlimit().get().max(1.5))
                 * f64::from(sx.abs().max(sy.abs()));
             self.segments(path, bounds, ts, target, reach);
-            self.spend(area(bounds), weights::DRAW, || named("path", path.id()));
+            self.spend(
+                area(bounds),
+                weights::DRAW * paint_weight(stroke.paint()),
+                || named("path", path.id()),
+            );
             // The outline has an edge on each side of every segment; dashes follow the path.
             let geometry = Geometry::of(path, ts, target, reach, false);
             let mut cost = fill_geometry(4.0 * geometry.row_pairs, 2.0 * geometry.segments);
@@ -859,6 +868,14 @@ impl Walk {
         );
         self.nodes(fe.root(), ts, canvas);
         (self.bounds, self.origin) = parent;
+    }
+}
+
+fn paint_weight(paint: &Paint) -> f64 {
+    match paint {
+        Paint::LinearGradient(gradient) => gradient_weight(gradient.stops().len()),
+        Paint::RadialGradient(gradient) => gradient_weight(gradient.stops().len()),
+        Paint::Color(_) | Paint::Pattern(_) => 1.0,
     }
 }
 

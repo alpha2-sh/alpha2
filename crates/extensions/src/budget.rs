@@ -54,6 +54,22 @@ const FILL_SEGMENT: f64 = 400.0;
 #[cfg(any(feature = "svg", feature = "lottie"))]
 const DASH: f64 = 107.0;
 
+/// Gradient stops that cost one blended fill per pixel; tiny-skia's gradient stage walks every
+/// stop for each pixel.
+#[cfg(any(feature = "svg", feature = "lottie"))]
+const STOPS_PER_DRAW: f64 = 12.0;
+
+#[cfg(any(feature = "svg", feature = "lottie"))]
+pub(crate) fn gradient_weight(stops: usize) -> f64 {
+    if stops <= 2 {
+        1.0
+    } else {
+        #[expect(clippy::cast_precision_loss, reason = "a cost estimate")]
+        let stops = stops as f64;
+        1.0 + stops / STOPS_PER_DRAW
+    }
+}
+
 /// Most dashes tiny-skia makes of one path.
 #[cfg(any(feature = "svg", feature = "lottie"))]
 pub(crate) const MAX_DASHES: f64 = 1_000_000.0;

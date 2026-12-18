@@ -1239,7 +1239,6 @@ fn a_filter_nested_in_a_layer_inside_the_canvas_still_opens() {
 
 #[cfg(feature = "svg")]
 #[test]
-#[ignore = "a gradient fill is charged the same whatever its stop count"]
 fn a_gradient_of_many_stops_is_refused_or_drawn_about_as_fast_as_two_stops() {
     use std::fmt::Write as _;
     let gradient = |stops: usize| {
@@ -1271,4 +1270,21 @@ fn a_gradient_of_many_stops_is_refused_or_drawn_about_as_fast_as_two_stops() {
         many_took < two_took * 10,
         "20,000 stops took {many_took:?} against {two_took:?} for 2"
     );
+}
+
+#[cfg(feature = "svg")]
+#[test]
+fn a_hundred_canvas_fills_of_a_twelve_stop_gradient_open() {
+    use std::fmt::Write as _;
+    let mut body = String::from(r#"<linearGradient id="g">"#);
+    for at in 0..12 {
+        let _ = write!(
+            body,
+            r#"<stop offset="{}" stop-color="red"/>"#,
+            f64::from(at) / 11.0
+        );
+    }
+    body.push_str("</linearGradient>");
+    body.push_str(&r#"<rect width="1920" height="1080" fill="url(#g)"/>"#.repeat(100));
+    assert!(svg_opened(&svg_document(1920, 1080, &body)).is_ok());
 }
