@@ -13,7 +13,9 @@ use crate::lower::{
     Prim, StackPrim,
 };
 
-use super::motion::{Opacity, Placement, Ramp, animated, keys_fit, map_animated, windowed};
+use super::motion::{
+    Opacity, Placement, Ramp, animated, effect_param, keys_fit, map_animated, windowed,
+};
 use super::timeline::coverage_commutes;
 use super::visual::still_source;
 use super::{Context, Hold, Lane, Lanes, Rect, Slot, constant, range};
@@ -709,7 +711,7 @@ impl Context<'_> {
         let params = effect
             .params
             .iter()
-            .map(|(name, anim)| (name.clone(), animated(anim, whole)))
+            .map(|(name, anim)| (name.clone(), effect_param(anim, whole)))
             .collect();
         Ok(graph.add(NodeOp::Effect {
             input: Some(input),

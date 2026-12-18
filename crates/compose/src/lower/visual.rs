@@ -618,8 +618,17 @@ impl Context<'_> {
         };
         let anim: Anim<serde_json::Value> =
             crate::de::from_value(value.clone()).map_err(|error| Self::error(at, error.message))?;
-        let typed = map_anim(&anim, |value| effect_value(param, value))
-            .ok_or_else(|| Self::error(at, "a value of the parameter's type"))?;
+        let typed =
+            map_anim(&anim, |value| effect_value(param, value)).ok_or_else(|| {
+                match param.filter(|param| param.param_type == alpha2_model::EffectParamType::Enum)
+                {
+                    Some(param) => Self::error(
+                        at,
+                        format!("{name} is one of: {}", param.enum_values.join(", ")),
+                    ),
+                    None => Self::error(at, "a value of the parameter's type"),
+                }
+            })?;
         Self::anim(at, &typed, |value| {
             param.is_none_or(|param| param.accepts(value))
         })
@@ -686,8 +695,8 @@ pub(crate) fn generator_id(name: &str) -> String {
 }
 
 /// A parameter value from what a spec writes for it: a number, a list of numbers, a color as hex
-/// or the color object, a boolean, or an enum choice by name or index. Without a definition the
-/// value's JSON type decides.
+/// or the color object, a boolean, or an enum choice by name. Without a definition the value's
+/// JSON type decides.
 #[allow(clippy::cast_possible_truncation)]
 fn effect_value(
     param: Option<&alpha2_model::EffectParamSpec>,
@@ -725,12 +734,15 @@ fn effect_value(
             let color: Rgba = serde_json::from_value(value.clone()).ok()?;
             EffectValue::Color([color.red, color.green, color.blue, color.alpha])
         }
-        Type::Enum => EffectValue::Enum(match value {
-            serde_json::Value::String(name) => {
-                u32::try_from(param.enum_values.iter().position(|choice| choice == name)?).ok()?
-            }
-            other => u32::try_from(other.as_u64()?).ok()?,
-        }),
+        Type::Enum => EffectValue::Enum(
+            u32::try_from(
+                param
+                    .enum_values
+                    .iter()
+                    .position(|choice| Some(choice.as_str()) == value.as_str())?,
+            )
+            .ok()?,
+        ),
         Type::Bool => EffectValue::Bool(value.as_bool()?),
     })
 }

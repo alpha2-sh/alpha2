@@ -3662,3 +3662,82 @@ fn a_word_speaker_is_checked_where_written_and_a_long_name_or_sparse_dash_compil
             "stroke": {"paint": "#ffffff", "width": 0.02, "dash": dash}}}));
     }
 }
+
+fn adjusted(effect: &Value) -> Result<Value, String> {
+    compile_json(
+        &json!({"duration": 2, "body": {"type": "group", "effects": [effect],
+            "children": [{"type": "media", "path": "logo.png"}]}})
+        .to_string(),
+        &facts().to_string(),
+        &[],
+    )
+    .map(|text| serde_json::from_str(&text).expect("JSON"))
+    .map_err(|error| error.to_string())
+}
+
+fn effect_params(compiled: &Value) -> Value {
+    let group = composition(compiled, &tracks(compiled)[0]["clips"][0]);
+    group["nodes"]
+        .as_array()
+        .expect("nodes")
+        .iter()
+        .find(|node| node["op"]["type"] == "effect")
+        .expect("an effect node")["op"]["effect"]["params"]
+        .clone()
+}
+
+#[test]
+fn an_enum_parameter_is_written_by_name() {
+    let error = adjusted(&json!({"effect": "levels", "channel": 1})).expect_err("an index");
+    assert!(
+        error.starts_with("spec.body.effects[0].channel: channel is one of: all, red, green, blue"),
+        "{error}"
+    );
+    let named = adjusted(&json!({"effect": "levels", "channel": "red"})).expect("a name");
+    assert_eq!(
+        effect_params(&named)["channel"],
+        json!({"mode": "constant", "value": {"type": "enum", "value": 1}})
+    );
+}
+
+#[test]
+fn animated_discrete_parameters_hold_between_their_keys() {
+    let holds = |params: &Value, name: &str| {
+        let keyframes = params[name]["keyframes"].as_array().expect("keyframes");
+        assert_eq!(keyframes.len(), 2, "{params}");
+        assert!(
+            keyframes
+                .iter()
+                .all(|key| key["interpolation"]["type"] == "hold"),
+            "{params}"
+        );
+    };
+    let effect = adjusted(
+        &json!({"effect": "acme.glow", "on": {"from": true, "to": false},
+        "strength": {"from": 0, "to": 1}}),
+    )
+    .expect("an animated flag");
+    alpha2_model::Project::from_json(&effect["project"].to_string()).expect("a valid project");
+    let params = effect_params(&effect);
+    holds(&params, "on");
+    assert_eq!(
+        params["strength"]["keyframes"][0]["interpolation"]["type"],
+        "linear"
+    );
+    let named = adjusted(&json!({"effect": "levels", "channel": {"from": "red", "to": "blue"}}))
+        .expect("a ramp of names");
+    alpha2_model::Project::from_json(&named["project"].to_string()).expect("a valid project");
+    holds(&effect_params(&named), "channel");
+    let generated = compile(
+        &json!({"duration": 2, "body": {"type": "generator", "generator": {
+        "effect": "acme.sparkle", "on": {"from": false, "to": true}}}}),
+    );
+    alpha2_model::Project::from_json(&generated["project"].to_string()).expect("a valid project");
+    let source = generated["project"]["sources"]
+        .as_array()
+        .expect("sources")
+        .iter()
+        .find(|source| source["generator"]["type"] == "effect")
+        .expect("the generator");
+    holds(&source["generator"]["effect"]["params"], "on");
+}
