@@ -111,10 +111,11 @@ export function measureLoudness(
 /**
  * Plans the gain that brings `report` to `targetLufs` without the true peak exceeding
  * `ceilingDbtp` or the sample peak reaching `report.limiterThreshold`. Returns `null` for audio
- * below the absolute gate.
+ * below the absolute gate; a mix shorter than 400 ms is measured over its whole length.
  *
  * @throws TypeError When `report` is not an object (for example the unparsed JSON string from
  *   `loudnessReport()`, or its `null` while metering is off).
+ * @throws Error When `targetLufs` or `ceilingDbtp` is not a finite number.
  */
 export function planLoudnessNormalization(
   binding: LoudnessBinding,

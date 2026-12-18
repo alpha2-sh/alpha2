@@ -27,7 +27,8 @@ const FLUSH_BELOW: f64 = 1.0e-30;
 /// What a [`LoudnessMeter`] has measured.
 #[derive(Copy, Clone, Debug, Default, PartialEq)]
 pub struct LoudnessReport {
-    /// Gated integrated loudness in LUFS; `None` while no block passes the absolute gate.
+    /// Gated integrated loudness in LUFS; `None` while no block passes the absolute gate. A
+    /// program shorter than one 400 ms gating block is measured as one block over its length.
     pub integrated_lufs: Option<f64>,
     /// Loudness range in LU; `None` until a 3 s window passes the gates.
     pub loudness_range_lu: Option<f64>,
@@ -450,6 +451,24 @@ impl LoudnessMeter {
         (samples > 0).then(|| energy / samples as f64)
     }
 
+    #[expect(clippy::cast_precision_loss, reason = "under one second of frames")]
+    fn short_program_lufs(&self) -> Option<f64> {
+        let (energy, samples) = self
+            .recent
+            .iter()
+            .chain([&self.open])
+            .fold((0.0, 0_u64), |(energy, samples), step| {
+                (energy + step.energy, samples + step.samples)
+            });
+        if samples == 0 {
+            return None;
+        }
+        let power = energy / samples as f64;
+        (power.is_finite() && power > 0.0)
+            .then(|| lufs(power))
+            .filter(|loudness| *loudness > ABSOLUTE_GATE_LUFS)
+    }
+
     /// Momentary loudness of the last 400 ms, in LUFS.
     #[must_use]
     pub fn momentary_lufs(&self) -> Option<f64> {
@@ -467,7 +486,11 @@ impl LoudnessMeter {
     pub fn report(&self) -> LoudnessReport {
         let peak = |amplitude: f64| (amplitude > 0.0).then(|| decibels(amplitude));
         LoudnessReport {
-            integrated_lufs: self.blocks.gated_mean(INTEGRATED_RELATIVE_GATE).map(lufs),
+            integrated_lufs: if self.step_index < MOMENTARY_STEPS as u64 {
+                self.short_program_lufs()
+            } else {
+                self.blocks.gated_mean(INTEGRATED_RELATIVE_GATE).map(lufs)
+            },
             loudness_range_lu: self.short_terms.range(RANGE_RELATIVE_GATE),
             true_peak_dbtp: peak(self.true_peak.max(self.sample_peak)),
             sample_peak_dbfs: peak(self.sample_peak),
@@ -535,7 +558,8 @@ impl LoudnessNormalization {
     /// `ceiling_dbtp` and, with a master limiter at linear `limiter_threshold`, the sample peak
     /// stays [`LIMITER_MARGIN_DB`] under it (the limiter detects sample peaks), so it never acts.
     ///
-    /// `None` without integrated loudness, or for non-finite inputs or a non-positive threshold.
+    /// `None` without integrated loudness, or for a non-finite report, target or ceiling, or a
+    /// non-positive threshold.
     #[must_use]
     pub fn plan(
         report: &LoudnessReport,
@@ -544,7 +568,8 @@ impl LoudnessNormalization {
         limiter_threshold: Option<f64>,
     ) -> Option<Self> {
         let integrated = report.integrated_lufs.filter(|value| value.is_finite())?;
-        if report.true_peak_dbtp.is_some_and(|peak| !peak.is_finite())
+        if !(target_lufs.is_finite() && ceiling_dbtp.is_finite())
+            || report.true_peak_dbtp.is_some_and(|peak| !peak.is_finite())
             || report
                 .sample_peak_dbfs
                 .is_some_and(|peak| !peak.is_finite())

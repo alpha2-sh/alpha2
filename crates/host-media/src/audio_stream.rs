@@ -10,7 +10,8 @@
 use std::collections::{HashMap, VecDeque};
 
 use alpha2_container::{
-    AudioCodec, AudioTrack, ContainerReader, Packet, PcmFormat, TrackInfo, TrackKind,
+    AudioCodec, AudioTrack, ContainerReader, Packet, ParametricStereo, PcmFormat, TrackId,
+    TrackInfo, TrackKind,
 };
 use alpha2_media::{
     AudioBlock, CancelToken, DecodeError, DecodeEvent, DecodeRequest, DecodeResult, Decoder,
@@ -340,6 +341,67 @@ fn frame_grid(
     ))
 }
 
+fn open_as_pair(track: &mut TrackInfo, audio: &mut AudioTrack) {
+    audio.channels = 2;
+    audio.speakers = Some(SpeakerLayout::STEREO);
+    track.audio = Some(audio.clone());
+}
+
+const TRIAL_PACKETS: usize = 16;
+
+const TRIAL_STEPS: usize = 64;
+
+fn decodes_to_a_pair(
+    reader: &mut dyn ContainerReader,
+    backend: &mut dyn AudioDecodeBackend,
+    track: TrackId,
+) -> Result<bool, DecodeError> {
+    let mut pending: Option<Packet> = None;
+    let mut submitted = 0;
+    let mut ended = false;
+    let mut pair = false;
+    for _ in 0..TRIAL_STEPS {
+        let Ok(poll) = backend.receive(submitted > 0 || ended || pending.is_some()) else {
+            break;
+        };
+        match poll {
+            AudioPoll::Chunk(chunk) => {
+                pair = chunk.planes.len() == 2;
+                break;
+            }
+            AudioPoll::Drained => break,
+            AudioPoll::Pending => {}
+        }
+        if ended || (pending.is_none() && submitted == TRIAL_PACKETS) {
+            continue;
+        }
+        if pending.is_none() {
+            pending = reader.next_packet(track)?;
+            if pending.is_none() {
+                if backend.finish_input().is_err() {
+                    break;
+                }
+                ended = true;
+                continue;
+            }
+        }
+        let Some(packet) = pending.as_ref() else {
+            continue;
+        };
+        match backend.submit(packet) {
+            Ok(Submit::Accepted) => {
+                pending = None;
+                submitted += 1;
+            }
+            Ok(Submit::Busy) => {}
+            Err(_) => break,
+        }
+    }
+    backend.flush()?;
+    reader.seek(track, i64::MIN)?;
+    Ok(pair)
+}
+
 /// How far before a seek target decoding starts, so samples from the target on come out as a
 /// straight decode gives them.
 ///
@@ -434,14 +496,27 @@ fn decoded_speakers(audio: &AudioTrack, channels: usize) -> Option<SpeakerLayout
     }
     let codec_layout = match audio.codec {
         AudioCodec::Aac => crate::aac::layout(&audio.codec_private, channels),
-        AudioCodec::Opus | AudioCodec::Vorbis | AudioCodec::Flac => vorbis_family_layout(channels),
+        AudioCodec::Flac => flac_layout(&audio.codec_private, channels),
+        AudioCodec::Opus | AudioCodec::Vorbis => vorbis_family_layout(channels),
         _ => None,
     };
     codec_layout.or_else(|| SpeakerLayout::default_for(channels))
 }
 
-/// The layouts Vorbis defines by channel count (Opus mapping family 1 and FLAC share them), in
-/// native order.
+fn flac_layout(codec_private: &[u8], channels: usize) -> Option<SpeakerLayout> {
+    let count = u32::try_from(channels).ok()?;
+    alpha2_container::flac_description_speakers(codec_private, count).or_else(|| {
+        SpeakerLayout::new(&alpha2_container::codec_speakers(
+            Some("flac"),
+            None,
+            count,
+            None,
+        )?)
+    })
+}
+
+/// The layouts Vorbis defines by channel count (Opus mapping family 1 shares them), in native
+/// order.
 fn vorbis_family_layout(channels: usize) -> Option<SpeakerLayout> {
     use Speaker::{
         BackCenter, BackLeft, BackRight, FrontCenter, FrontLeft, FrontRight, LowFrequency,
@@ -534,17 +609,32 @@ impl AudioStream {
         if project_rate == 0 {
             return Err(DecodeError::OutOfRange);
         }
-        let track =
+        let mut track =
             reader.tracks().get(index).cloned().ok_or_else(|| {
                 DecodeError::Unsupported(format!("the file has no track {index}"))
             })?;
-        let Some(audio) = track.audio.clone() else {
+        let Some(mut audio) = track.audio.clone() else {
             return Err(DecodeError::Unsupported(format!(
                 "track {} is not audio",
                 track.id.0
             )));
         };
-        let backend = backends.open(&track)?;
+        let stereo = if audio.codec == AudioCodec::Aac && audio.channels == 1 {
+            alpha2_container::aac_parametric_stereo(Some(&audio.codec_private))
+        } else {
+            ParametricStereo::Absent
+        };
+        if stereo == ParametricStereo::Signalled {
+            open_as_pair(&mut track, &mut audio);
+        }
+        let mut backend = backends.open(&track)?;
+        let grid = frame_grid(reader.as_mut(), &track, audio.sample_rate)?;
+        reader.seek(track.id, i64::MIN)?;
+        if stereo == ParametricStereo::Possible
+            && decodes_to_a_pair(reader.as_mut(), backend.as_mut(), track.id)?
+        {
+            open_as_pair(&mut track, &mut audio);
+        }
         let channels = usize::try_from(audio.channels).unwrap_or(0);
         if channels == 0 || channels > alpha2_media::MAX_AUDIO_CHANNELS {
             return Err(DecodeError::Unsupported(format!(
@@ -554,8 +644,6 @@ impl AudioStream {
         let speakers = decoded_speakers(&audio, channels).ok_or_else(|| {
             DecodeError::Unsupported(format!("no layout for {channels} channels"))
         })?;
-        let grid = frame_grid(reader.as_mut(), &track, audio.sample_rate)?;
-        reader.seek(track.id, i64::MIN)?;
         let mut recovery = Recovery::new((1, i32::try_from(track.timescale).unwrap_or(i32::MAX)));
         recovery.policy = policy;
         // Every audio stream of the file, as the desktop decoder lists them.
@@ -563,7 +651,9 @@ impl AudioStream {
             .tracks()
             .iter()
             .enumerate()
-            .filter_map(|(index, track)| audio_stream_info(index, track))
+            .filter_map(|(at, listed)| {
+                audio_stream_info(at, if at == index { &track } else { listed })
+            })
             .collect();
         Ok(Self {
             reader,

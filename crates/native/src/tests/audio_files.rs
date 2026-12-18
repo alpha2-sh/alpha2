@@ -501,3 +501,147 @@ fn the_container_wave_writer_writes_the_desktops_files() {
         }
     }
 }
+
+#[test]
+fn an_encoded_audio_file_keeps_its_speaker_layout() {
+    use alpha2_media::Speaker;
+    let speakers = [
+        Speaker::FrontLeft,
+        Speaker::FrontRight,
+        Speaker::FrontCenter,
+    ];
+    let layout = SpeakerLayout::new(&speakers).expect("layout");
+    let path = output_path("encoded-speakers").with_extension("m4a");
+    let _ = fs::remove_file(&path);
+    let cancel = CancelToken::default();
+    let mut sink = NativeAudioFileSink::create(
+        &path,
+        AudioFileConfig {
+            container: Container::Mp4,
+            codec: AudioFileCodec::Encoded {
+                codec: crate::NativeAudioCodec::Aac,
+                bit_rate: 192_000,
+            },
+            sample_rate: 48_000,
+            speakers: layout,
+        },
+    )
+    .expect("sink");
+    let mut block = tone_block(0, 4_096, 48_000);
+    block.speakers = layout;
+    block.channels.push(block.channels[0].clone());
+    sink.write_audio(&block, &cancel).expect("block");
+    sink.seal().expect("seal");
+    sink.publish(&cancel).expect("publish");
+    let name = std::ffi::CString::new(path.to_str().expect("UTF-8")).expect("no NUL");
+    let input = rsmpeg::avformat::AVFormatContextInput::open(&name).expect("input");
+    let written = input
+        .streams()
+        .iter()
+        .find(|stream| stream.codecpar().codec_type == ffi::AVMEDIA_TYPE_AUDIO)
+        .map(|stream| crate::decode::layout_speakers(&stream.codecpar().ch_layout()))
+        .expect("an audio stream");
+    drop(input);
+    fs::remove_file(&path).expect("cleanup");
+    assert_eq!(written, speakers);
+}
+
+fn encoded_speakers_sink(
+    label: &str,
+    codec: crate::NativeAudioCodec,
+    speakers: SpeakerLayout,
+) -> (
+    PathBuf,
+    Result<NativeAudioFileSink, alpha2_media::EncodeError>,
+) {
+    let path = output_path(label).with_extension("mkv");
+    let _ = fs::remove_file(&path);
+    let sink = NativeAudioFileSink::create(
+        &path,
+        AudioFileConfig {
+            container: Container::Mkv,
+            codec: AudioFileCodec::Encoded {
+                codec,
+                bit_rate: 128_000,
+            },
+            sample_rate: 48_000,
+            speakers,
+        },
+    );
+    (path, sink)
+}
+
+#[test]
+fn a_stereo_encoded_audio_file_reads_back_front_left_and_right() {
+    use alpha2_media::Speaker;
+    let cancel = CancelToken::default();
+    let (path, sink) = encoded_speakers_sink(
+        "encoded-stereo",
+        crate::NativeAudioCodec::Aac,
+        SpeakerLayout::STEREO,
+    );
+    let mut sink = sink.expect("sink");
+    sink.write_audio(&tone_block(0, 4_096, 48_000), &cancel)
+        .expect("block");
+    sink.seal().expect("seal");
+    sink.publish(&cancel).expect("publish");
+    let name = std::ffi::CString::new(path.to_str().expect("UTF-8")).expect("no NUL");
+    let input = rsmpeg::avformat::AVFormatContextInput::open(&name).expect("input");
+    let written = crate::decode::layout_speakers(&input.streams()[0].codecpar().ch_layout());
+    drop(input);
+    fs::remove_file(&path).expect("cleanup");
+    assert_eq!(written, [Speaker::FrontLeft, Speaker::FrontRight]);
+}
+
+#[test]
+fn an_encoder_refuses_speakers_it_does_not_take_and_leaves_no_file() {
+    use alpha2_media::Speaker;
+    let reversed = SpeakerLayout::new(&[Speaker::FrontRight, Speaker::FrontLeft]).expect("layout");
+    let two_one = SpeakerLayout::new(&[
+        Speaker::FrontLeft,
+        Speaker::FrontRight,
+        Speaker::LowFrequency,
+    ])
+    .expect("layout");
+    for (label, codec, speakers, expected) in [
+        (
+            "refused-aac",
+            crate::NativeAudioCodec::Aac,
+            reversed,
+            "the aac encoder does not take speakers FR+FL",
+        ),
+        (
+            "refused-opus",
+            crate::NativeAudioCodec::Opus,
+            two_one,
+            "the opus encoder does not take speakers FL+FR+LFE",
+        ),
+    ] {
+        let (path, sink) = encoded_speakers_sink(label, codec, speakers);
+        let error = sink.err().expect("refused").to_string();
+        assert!(error.contains(expected), "{error}");
+        assert!(!path.exists() && !partial_beside(&path).exists(), "{label}");
+    }
+}
+
+#[test]
+fn an_encoded_audio_sink_refuses_a_block_of_other_speakers() {
+    use alpha2_media::Speaker;
+    let cancel = CancelToken::default();
+    let (path, sink) = encoded_speakers_sink(
+        "encoded-speakers-changed",
+        crate::NativeAudioCodec::Aac,
+        SpeakerLayout::STEREO,
+    );
+    let mut sink = sink.expect("sink");
+    let mut block = tone_block(0, 4_096, 48_000);
+    block.speakers =
+        SpeakerLayout::new(&[Speaker::FrontLeft, Speaker::FrontCenter]).expect("layout");
+    let error = sink
+        .write_audio(&block, &cancel)
+        .expect_err("refused")
+        .to_string();
+    sink.abort_audio().expect("abort");
+    assert!(!path.exists());
+    assert!(error.contains("audio block speakers changed"), "{error}");
+}

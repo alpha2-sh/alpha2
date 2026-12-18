@@ -48,6 +48,32 @@ pub enum EngineError {
         /// The nearest even size: odd dimensions one pixel smaller (larger if one pixel).
         suggested: (u32, u32),
     },
+    /// A source's audio block does not fit a clip that reads it.
+    AudioMisfit {
+        /// The clip's id.
+        clip: String,
+        /// How the block does not fit.
+        misfit: AudioMisfit,
+    },
+}
+
+/// How a source's audio block does not fit a clip.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AudioMisfit {
+    /// The clip's channel map names a channel the block lacks.
+    MissingChannel {
+        /// The channel the map names.
+        channel: u32,
+        /// The block's channel count.
+        channels: usize,
+    },
+    /// The block names another number of speakers than it carries planes.
+    Speakers {
+        /// The speakers the block names.
+        speakers: usize,
+        /// The block's channel count.
+        channels: usize,
+    },
 }
 
 impl fmt::Display for EngineError {
@@ -84,6 +110,21 @@ impl fmt::Display for EngineError {
                 formatter,
                 "4:2:0 video export must have even dimensions, but the output is \
                  {width}x{height}; the nearest even size is {suggested_width}x{suggested_height}"
+            ),
+            Self::AudioMisfit {
+                clip,
+                misfit: AudioMisfit::MissingChannel { channel, channels },
+            } => write!(
+                formatter,
+                "clip {clip}: channel {channel} does not exist; the audio stream has {channels} \
+                 channels"
+            ),
+            Self::AudioMisfit {
+                clip,
+                misfit: AudioMisfit::Speakers { speakers, channels },
+            } => write!(
+                formatter,
+                "clip {clip}: the audio block names {speakers} speakers for {channels} channels"
             ),
         }
     }

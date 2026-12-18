@@ -73,13 +73,16 @@ fn report_from_json(json: &str) -> Result<(LoudnessReport, Option<f64>), String>
 /// mix silent below the absolute gate.
 ///
 /// # Errors
-/// Refuses a report that is not a JSON object with `frames`, or whose `limiterThreshold` is
-/// neither a positive number nor `null`.
+/// Refuses a non-finite `target_lufs` or `ceiling_dbtp`, a report that is not a JSON object with
+/// `frames`, or one whose `limiterThreshold` is neither a positive number nor `null`.
 pub fn plan_normalization_json(
     report_json: &str,
     target_lufs: f64,
     ceiling_dbtp: f64,
 ) -> Result<String, String> {
+    if !(target_lufs.is_finite() && ceiling_dbtp.is_finite()) {
+        return Err("targetLufs and ceilingDbtp are finite numbers".to_owned());
+    }
     let (report, limiter_threshold) = report_from_json(report_json)?;
     Ok(
         LoudnessNormalization::plan(&report, target_lufs, ceiling_dbtp, limiter_threshold)
@@ -97,4 +100,22 @@ pub fn plan_normalization_json(
                 },
             ),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::plan_normalization_json;
+
+    const SILENT: &str = r#"{ "integratedLufs": null, "frames": 4800, "limiterThreshold": null }"#;
+
+    #[test]
+    fn a_non_finite_target_or_ceiling_is_refused_and_silence_plans_nothing() {
+        for (target, ceiling) in [(f64::NAN, -1.0), (-14.0, f64::INFINITY)] {
+            assert!(plan_normalization_json(SILENT, target, ceiling).is_err());
+        }
+        assert_eq!(
+            plan_normalization_json(SILENT, -14.0, -1.0).as_deref(),
+            Ok("null")
+        );
+    }
 }

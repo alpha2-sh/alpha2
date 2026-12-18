@@ -313,7 +313,7 @@ fn mux_in_band(name: &str, color: ColorMetadata, audio: usize, audio_first: usiz
         (audio > 0).then_some(crate::AudioStreamConfig {
             codec: crate::NativeAudioCodec::Aac,
             sample_rate: 48_000,
-            channels: 2,
+            speakers: alpha2_media::SpeakerLayout::STEREO,
             bit_rate: 128_000,
         }),
     )
@@ -550,7 +550,7 @@ fn a_deferred_header_that_never_comes_leaves_no_file() {
     let audio = Some(crate::AudioStreamConfig {
         codec: crate::NativeAudioCodec::Aac,
         sample_rate: 48_000,
-        channels: 2,
+        speakers: alpha2_media::SpeakerLayout::STEREO,
         bit_rate: 128_000,
     });
     let mut stages = crate::EncodeStageTimings::default();

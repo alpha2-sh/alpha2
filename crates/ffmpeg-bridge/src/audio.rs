@@ -1,17 +1,20 @@
 use std::ptr;
 
-use rsmpeg::{avutil::AVFrame, ffi};
+use rsmpeg::avcodec::{AVCodec, AVCodecContext};
+use rsmpeg::avutil::{AVChannelLayout, AVFrame};
+use rsmpeg::ffi;
 
 use crate::BridgeError;
 
-/// Copies planar `f32` samples into an audio frame of `format` (`FLTP`, `FLT` or `S16`). 16-bit
-/// samples are clamped to [-1, 1] and rounded.
+/// Copies planar `f32` samples into an audio frame of `format` (`FLTP`, `FLT` or `S16`) laid out
+/// as `layout`. 16-bit samples are clamped to [-1, 1] and rounded.
 ///
 /// # Errors
-/// Returns an error for mismatched channels, invalid dimensions, another sample format, or an
-/// allocation failure.
+/// Returns an error for mismatched channels, a layout of another channel count, invalid
+/// dimensions, another sample format, or an allocation failure.
 pub fn audio_frame(
     channels: &[Vec<f32>],
+    layout: &AVChannelLayout,
     format: ffi::AVSampleFormat,
     sample_rate: i32,
     pts: i64,
@@ -38,11 +41,16 @@ pub fn audio_frame(
         .map_err(|_| BridgeError::InvalidInput("audio channel count overflow"))?;
     let sample_count = i32::try_from(samples)
         .map_err(|_| BridgeError::InvalidInput("audio sample count overflow"))?;
+    if layout.nb_channels != channel_count {
+        return Err(BridgeError::InvalidInput(
+            "the channel layout does not match the audio planes",
+        ));
+    }
     let mut frame = AVFrame::new();
     frame.set_format(format);
-    frame.set_ch_layout(
-        rsmpeg::avutil::AVChannelLayout::from_nb_channels(channel_count).into_inner(),
-    );
+    let mut owned = AVChannelLayout::from_nb_channels(channel_count);
+    owned.copy(layout);
+    frame.set_ch_layout(owned.into_inner());
     frame.set_sample_rate(sample_rate);
     frame.set_nb_samples(sample_count);
     frame.set_pts(pts);
@@ -199,4 +207,28 @@ pub fn audio_f32_interleaved(frame: &AVFrame) -> Result<Vec<f32>, BridgeError> {
         ptr::copy_nonoverlapping(frame.data[0], output.as_mut_ptr().cast::<u8>(), bytes);
     }
     Ok(output)
+}
+
+/// Whether `layout` is one of the layouts `codec`, opened from `context`, lists; `true` for a
+/// codec that lists none and decides when it opens.
+#[must_use]
+pub fn codec_supports_channel_layout(
+    context: &AVCodecContext,
+    codec: &AVCodec,
+    layout: &AVChannelLayout,
+) -> bool {
+    // SAFETY: `AV_CODEC_CONFIG_CHANNEL_LAYOUT` lists `AVChannelLayout` values.
+    let listed = unsafe {
+        context.get_supported_config::<ffi::AVChannelLayout>(
+            Some(codec),
+            ffi::AV_CODEC_CONFIG_CHANNEL_LAYOUT,
+        )
+    };
+    match listed {
+        Ok(listed) if !listed.is_empty() => listed.iter().any(|candidate| {
+            // SAFETY: both point to initialized layouts that outlive the call.
+            unsafe { ffi::av_channel_layout_compare(candidate, layout.as_ptr()) == 0 }
+        }),
+        _ => true,
+    }
 }

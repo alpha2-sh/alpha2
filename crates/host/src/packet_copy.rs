@@ -17,7 +17,7 @@ use crate::metrics::{VideoPipeline, frames_per_second};
 use crate::protocol::{HostError, LoudnessRequest};
 use alpha2_audio::TransportState;
 use alpha2_engine::{AudioRenderer, EngineProject, PassthroughAudio};
-use alpha2_media::{AudioBlock, CancelToken, YuvEncoding};
+use alpha2_media::{AudioBlock, CancelToken, SpeakerLayout, YuvEncoding};
 use alpha2_model::Project;
 use alpha2_native::{
     AudioBlockFeed, AudioStreamConfig, CopyAudio, NativeAudioCodec, NativeVideoCodec, PacketCopy,
@@ -425,7 +425,7 @@ impl Host {
         let audio_config = AudioStreamConfig {
             codec: export.audio_codec,
             sample_rate: export.project.settings.sample_rate,
-            channels: 2,
+            speakers: SpeakerLayout::STEREO,
             bit_rate: export.audio_rate.bitrate,
         };
         let audio_strategy = match (&feed, plan.copies_audio()) {

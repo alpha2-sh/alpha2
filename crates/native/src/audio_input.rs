@@ -6,9 +6,9 @@
 //! by `alpha2_audio::Resampler`. The last frame is exactly what is left (`aac` accepts a short
 //! frame, `libopus` pads it), so the track ends where the export's audio does.
 
-use alpha2_media::EncodeError;
+use alpha2_media::{EncodeError, SpeakerLayout};
 use rsmpeg::avcodec::{AVCodecContext, AVCodecRef};
-use rsmpeg::avutil::{AVChannelLayout, AVRational, ra};
+use rsmpeg::avutil::{AVRational, ra};
 use rsmpeg::ffi;
 
 use crate::capabilities::NativeAudioCodec;
@@ -22,11 +22,15 @@ pub struct AudioStreamConfig {
     pub codec: NativeAudioCodec,
     /// Project audio sample rate.
     pub sample_rate: u32,
-    /// Channel count.
-    pub channels: u16,
+    /// Speakers, the encoder's channel layout.
+    pub speakers: SpeakerLayout,
     /// Bitrate in bits per second; the host resolves the level.
     pub bit_rate: u32,
 }
+
+// `aac` ("Unsupported channel layout") and `libopus` ("Invalid channel layout") list no layouts
+// and refuse one at open with this in their message.
+const FFMPEG_LAYOUT_REFUSAL: &str = "channel layout";
 
 /// An opened audio encoder, before it has a stream.
 pub(crate) struct OpenedAudioEncoder {
@@ -45,7 +49,7 @@ pub(crate) struct OpenedAudioEncoder {
 ///
 /// # Errors
 /// When the runtime has no encoder for the codec, it takes none of the sample formats alpha2 can
-/// provide, it has no fixed frame size, or it does not open.
+/// provide or not the speakers, it has no fixed frame size, or it does not open.
 pub(crate) fn open_audio_encoder(
     config: AudioStreamConfig,
     global_header: bool,
@@ -53,7 +57,7 @@ pub(crate) fn open_audio_encoder(
     let AudioStreamConfig {
         codec,
         sample_rate,
-        channels,
+        speakers,
         bit_rate,
     } = config;
     let encoder_codec = crate::capabilities::audio_encoder(codec).ok_or_else(|| {
@@ -75,7 +79,19 @@ pub(crate) fn open_audio_encoder(
     let mut encoder = AVCodecContext::new(&encoder_codec);
     encoder.set_sample_rate(rate);
     encoder.set_sample_fmt(sample_format);
-    encoder.set_ch_layout(AVChannelLayout::from_nb_channels(i32::from(channels)).into_inner());
+    let layout = crate::decode::ffmpeg_layout(&speakers)
+        .map_err(|error| EncodeError::Adapter(error.to_string()))?;
+    let refused = || {
+        EncodeError::Adapter(format!(
+            "the {} encoder does not take speakers {}",
+            codec.as_str(),
+            speakers.describe()
+        ))
+    };
+    if !alpha2_ffmpeg_bridge::codec_supports_channel_layout(&encoder, &encoder_codec, &layout) {
+        return Err(refused());
+    }
+    encoder.set_ch_layout(layout.into_inner());
     encoder.set_time_base(encoder_time_base);
     encoder.set_bit_rate(i64::from(bit_rate));
     if global_header {
@@ -83,7 +99,21 @@ pub(crate) fn open_audio_encoder(
             encoder.flags | i32::try_from(ffi::AV_CODEC_FLAG_GLOBAL_HEADER).unwrap_or(0),
         );
     }
-    encoder.open(None).map_err(encode_adapter_error)?;
+    let encoder_name = encoder_codec.name().to_string_lossy().into_owned();
+    let mark = alpha2_ffmpeg_bridge::log_mark();
+    if let Err(error) = encoder.open(None) {
+        let lines = alpha2_ffmpeg_bridge::log_since(mark, &[&encoder_name]);
+        return Err(
+            if lines
+                .iter()
+                .any(|line| line.text.contains(FFMPEG_LAYOUT_REFUSAL))
+            {
+                refused()
+            } else {
+                encode_adapter_error(error)
+            },
+        );
+    }
     let frame_size = usize::try_from(encoder.frame_size)
         .ok()
         .filter(|size| *size > 0)
@@ -95,9 +125,9 @@ pub(crate) fn open_audio_encoder(
         })?;
     Ok(OpenedAudioEncoder {
         encoder,
-        encoder_name: encoder_codec.name().to_string_lossy().into_owned(),
+        encoder_name,
         encoder_time_base,
-        input: EncoderAudioInput::new(sample_rate, encoder_rate, usize::from(channels), frame_size),
+        input: EncoderAudioInput::new(sample_rate, encoder_rate, speakers.channels(), frame_size),
         encoder_rate,
         sample_format,
     })

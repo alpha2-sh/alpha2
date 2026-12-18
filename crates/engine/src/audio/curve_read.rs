@@ -5,8 +5,7 @@ use alpha2_time::TICKS_PER_SECOND;
 
 use super::stretch_read::{CurveRun, stretched_request, stretches};
 use super::{
-    AudioRenderer, Fill, SourceMap, clip_downmix, filtered_sample, sample_at_or_after, ticks_at,
-    wrap_fade,
+    AudioRenderer, Fill, SourceMap, filtered_sample, sample_at_or_after, ticks_at, wrap_fade,
 };
 use crate::EngineProject;
 
@@ -380,7 +379,7 @@ impl AudioRenderer {
         if source.sample_rate != rate {
             return false;
         }
-        let Some(downmix) = clip_downmix(clip, source, self.layout) else {
+        let Some(downmix) = self.downmix_or_record_misfit(clip, source) else {
             return false;
         };
         if fill == Fill::Presence {
