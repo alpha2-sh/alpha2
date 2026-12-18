@@ -98,7 +98,9 @@ export interface EditorMetadata {
   readonly clips: Readonly<Record<string, ClipMetadata>>;
   /**
    * Stable ids for list items the project stores without one, by list (`<trackId>/cues`,
-   * `<trackId>/transitions`, `<clipId>/masks`). Maintained by {@link withInstanceIds}.
+   * `<trackId>/transitions`, `<clipId>/masks`). Maintained by {@link withInstanceIds}. Cues keep
+   * their ids under the cue commands and engine edits; a transition's id names its clips; masks
+   * keep ids by position when a `clip.update` replaces the list.
    */
   readonly instanceIds: Readonly<Record<string, readonly string[]>>;
   readonly markers: readonly Marker[];

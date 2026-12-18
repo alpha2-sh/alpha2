@@ -22,8 +22,8 @@ mod tests;
 
 pub use json::{EditFailure, EditedJson, apply_json};
 pub use request::{
-    BakeTarget, Created, DataRef, EditError, EditReport, EditRequest, Moved, RangeList, Ranges,
-    RawRange, Ripple, SkipReason, Skipped, Target, TimeList, Times,
+    BakeTarget, Created, CuesRemoved, DataRef, EditError, EditReport, EditRequest, Moved,
+    RangeList, Ranges, RawRange, Ripple, SkipReason, Skipped, Target, TimeList, Times,
 };
 
 use crate::curves;
@@ -387,7 +387,14 @@ fn remove_ranges(
         if let Some(captions) = &mut track.captions
             && shifted_tracks.contains(&position)
         {
-            captions.cues = shift_cues(&captions.cues, &removal);
+            let (cues, removed) = shift_cues(&captions.cues, &removal);
+            captions.cues = cues;
+            if !removed.is_empty() {
+                report.cues.push(CuesRemoved {
+                    track: track.id.clone(),
+                    removed,
+                });
+            }
         }
     }
     if ripple == Ripple::Timeline {
@@ -536,25 +543,26 @@ fn new_time(tick: i64, removal: &[(i64, i64)]) -> Option<i64> {
 }
 
 /// Cues trimmed where they cross a removed range, dropped when wholly inside one, and shifted;
-/// run times stay with the text they time.
+/// run times stay with the text they time. Also returns the indexes of the dropped cues.
 fn shift_cues(
     cues: &[alpha2_model::CaptionCue],
     removal: &[(i64, i64)],
-) -> Vec<alpha2_model::CaptionCue> {
+) -> (Vec<alpha2_model::CaptionCue>, Vec<usize>) {
     let mut out = Vec::new();
-    for cue in cues {
+    let mut removed = Vec::new();
+    for (index, cue) in cues.iter().enumerate() {
         let windows = kept_windows(cue.timeline_range, removal);
         let (Some(first), Some(last)) = (windows.first(), windows.last()) else {
+            removed.push(index);
             continue;
         };
         let start = first.0 - shift_of(first.0, removal);
         let end = last.1 - 1 - shift_of(last.1 - 1, removal) + 1;
-        let Ok(range) = TimeRange::new(MediaTime(start), MediaTime(end.max(start))) else {
+        let range = TimeRange::new(MediaTime(start), MediaTime(end.max(start)));
+        let Some(range) = range.ok().filter(|range| !range.is_empty()) else {
+            removed.push(index);
             continue;
         };
-        if range.is_empty() {
-            continue;
-        }
         let mut cue = cue.clone();
         let old_start = cue.timeline_range.start().ticks();
         cue.timeline_range = range;
@@ -588,7 +596,7 @@ fn shift_cues(
         alpha2_model::clip_runs(&mut cue);
         out.push(cue);
     }
-    out
+    (out, removed)
 }
 
 /// Keyframes of a bus curve on a rippled timeline. Keys inside removed ranges go and the rest

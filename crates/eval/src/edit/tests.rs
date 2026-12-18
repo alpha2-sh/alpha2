@@ -551,6 +551,54 @@ fn no_ripple_keeps_a_transition_partners_second_transition() {
     );
 }
 
+fn captioned() -> Project {
+    let cue = |start: i64, end: i64, text: &str| json!({ "timeline_range": { "start": start * FRAME, "end": end * FRAME }, "text": text });
+    load(&json!({
+        "schema_version": 1, "id": "p", "name": "P",
+        "settings": { "width": 640, "height": 360, "frame_rate": { "num": 30, "den": 1 }, "sample_rate": 48_000 },
+        "sources": [{ "id": "v", "kind": "video", "locator": "v.mp4" }],
+        "timeline": { "tracks": [
+            { "id": "t-v", "name": "V", "kind": "video",
+              "clips": [clip("v1", "v", (0, 60), (0, 60), &json!({ "type": "forward" }))] },
+            { "id": "t-subs", "name": "C", "kind": "caption", "captions": { "cues": [
+                cue(0, 10, "one"), cue(20, 30, "two"), cue(40, 50, "three")] } }
+        ] }
+    }))
+}
+
+#[test]
+fn a_removed_cue_is_named_in_the_report() {
+    let project = captioned();
+    let video = || Target::Track(alpha2_model::TrackId::new("t-v").expect("id"));
+    let removed = |ranges: &[(i64, i64)]| {
+        let (_, report) = remove(&project, timeline_list(ranges), video(), Ripple::Timeline);
+        report
+    };
+    let report = removed(&[(18, 32)]);
+    assert_eq!(
+        report.cues,
+        [CuesRemoved {
+            track: alpha2_model::TrackId::new("t-subs").expect("id"),
+            removed: vec![1],
+        }]
+    );
+    assert_eq!(
+        serde_json::to_value(&report).expect("json")["cues"],
+        json!([{ "track": "t-subs", "removed": [1] }])
+    );
+    let report = removed(&[(0, 12), (38, 52)]);
+    assert_eq!(report.cues.len(), 1);
+    assert_eq!(report.cues[0].removed, [0, 2]);
+    let report = removed(&[(25, 28)]);
+    assert!(report.cues.is_empty(), "{:?}", report.cues);
+    assert!(
+        serde_json::to_value(&report)
+            .expect("json")
+            .get("cues")
+            .is_none()
+    );
+}
+
 #[test]
 fn invert_keeps_exactly_the_ranges() {
     let project = load(&corpus());

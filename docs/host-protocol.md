@@ -349,7 +349,7 @@ Applies one structural edit to a project without a GPU or media reads (same as `
 
 ### Result and refusals
 
-Returns `{projectJson, report}` where `projectJson` is canonical project JSON and `report` contains `removed` (old-timeline ranges), `moved` (`{from, to}`), `created` (`{id, from}`), and for `split_at`, `skipped` (`{clip, time, reason}` with `in_transition`, `in_fade`, `matte_source`, or `read_through`). Validation failure on the output is `INTERNAL` (`invalid_result`). Refusals fail with `INVALID_INPUT` and `details.refusal`:
+Returns `{projectJson, report}` where `projectJson` is canonical project JSON and `report` contains `removed` (old-timeline ranges), `moved` (`{from, to}`), `created` (`{id, from}`), for `split_at`, `skipped` (`{clip, time, reason}` with `in_transition`, `in_fade`, `matte_source`, or `read_through`), and when an operation removed caption cues, `cues` (`{track, removed}`, ascending indexes into the track's old cue list). Validation failure on the output is `INTERNAL` (`invalid_result`). Refusals fail with `INVALID_INPUT` and `details.refusal`:
 
 | `details.refusal` | Meaning |
 | --- | --- |
