@@ -576,3 +576,73 @@ await /** @type {{ release?: () => Promise<void> }} */ (artifact).release?.();
 await bridge.dispose();
 `;
 }
+
+// ALPHA2_CASE_QUERY='?project=<perf project>&assets=<id>:<path>,...&decode=software' \
+//   node scripts/test-wasm-browser.mjs --case editor-export-perf
+export function editorExportPerf() {
+  return `${prelude}
+const parameters = new URL(location.href).searchParams;
+const projectPath = parameters.get("project") ?? "/target/perf/p2c.json";
+const assetPaths = new Map((parameters.get("assets")
+  ?? "cuts:/target/perf/source-cuts-1080p60.mp4,src:/target/perf/source-1080p.mp4")
+  .split(",").map((pair) => [pair.slice(0, pair.indexOf(":")), pair.slice(pair.indexOf(":") + 1)]));
+const fetched = async (path) => {
+  const response = await fetch(path);
+  if (!response.ok) throw new Error(path + " answered " + response.status + "; make the perf inputs first");
+  return response;
+};
+const project = await (await fetched(projectPath)).json();
+const editor = createEditor();
+const bridge = createBrowserBridge({ editor, runtimeAssets, audio: false });
+const assetIds = new Map();
+/** @type {any[]} */
+const commands = [{ type: "project.update", patch: { settings: project.settings } }];
+for (const source of project.sources) {
+  if (source.kind !== "video") {
+    commands.push({ type: "asset.put", asset: { id: source.id, kind: source.kind, name: source.id, contentRevision: 0 }, source });
+    assetIds.set(source.id, source.id);
+    continue;
+  }
+  const path = assetPaths.get(source.id);
+  if (path === undefined) throw new Error("no ?assets= file for source " + source.id);
+  assetIds.set(source.id, await importVideo(bridge, await (await fetched(path)).blob()));
+}
+const used = new Set(project.timeline.tracks.flatMap((track) => track.clips.map((clip) => clip.source_id)));
+for (const track of project.timeline.tracks)
+  commands.push({ type: "track.add", track: { ...track, clips: track.clips.map((clip) => ({ ...clip, source_id: assetIds.get(clip.source_id) })) } });
+const edited = editor.dispatch({ type: "transaction", commands });
+if (edited.ok === false) throw edited.error;
+await bridge.conform("export_original");
+const started = performance.now();
+const { MediabunnyVideoDecoder } = await import("alpha2/mediabunny");
+const opens = new Map();
+const open = MediabunnyVideoDecoder.open;
+MediabunnyVideoDecoder.open = (id, ...rest) => {
+  opens.set(id, (opens.get(id) ?? 0) + 1);
+  return open.call(MediabunnyVideoDecoder, id, ...rest);
+};
+const videoDecode = parameters.get("decode") === "software" ? "software" : "auto";
+const artifact = await bridge.startExport({
+  includeAudio: false, media: "original", videoDecode, output: { kind: "memory", maxBytes: 1 << 30 },
+}).result;
+const wallMs = performance.now() - started;
+MediabunnyVideoDecoder.open = open;
+const end = Math.max(...project.timeline.tracks.flatMap((track) => track.clips.map((clip) => clip.timeline_range.end)));
+const expected = Math.round((end / 120000) * project.settings.frame_rate.num / project.settings.frame_rate.den);
+const result = /** @type {{ frames: number, renderMs: number, fps: number, performance: unknown, videoCodecString?: string }} */ (artifact.report);
+report({
+  ok: result.frames === expected,
+  frames: result.frames,
+  expected,
+  decoderOpens: Object.fromEntries([...assetIds].filter(([source]) => used.has(source)).map(([source, asset]) => [source, opens.get(asset) ?? 0])),
+  renderMs: Math.round(result.renderMs),
+  wallMs: Math.round(wallMs),
+  fps: +result.fps.toFixed(2),
+  performance: result.performance,
+  videoDecode,
+  videoCodecString: result.videoCodecString,
+});
+await /** @type {{ release?: () => Promise<void> }} */ (artifact).release?.();
+await bridge.dispose();
+`;
+}
