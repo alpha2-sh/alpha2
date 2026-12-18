@@ -63,6 +63,7 @@ struct Segment {
 struct Scan {
     pos: u64,
     cluster: Option<Cluster>,
+    stop: Option<u64>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -150,6 +151,7 @@ impl TrackState {
             scan: Scan {
                 pos: segment.first_cluster.unwrap_or(segment.end),
                 cluster: None,
+                stop: None,
             },
             first_block: None,
             ready: VecDeque::new(),
@@ -500,6 +502,9 @@ impl MatroskaReader {
     fn next_block(&mut self, scan: &mut Scan) -> Result<Option<Found>, DemuxError> {
         let segment_end = self.segment.end;
         loop {
+            if scan.stop.is_some_and(|stop| scan.pos >= stop) {
+                return Ok(None);
+            }
             if let Some(cluster) = scan.cluster.as_mut() {
                 let mut walk = Span {
                     pos: scan.pos,
@@ -802,7 +807,11 @@ impl MatroskaReader {
     fn restart(&mut self, index: usize, pos: u64, skip_until: Option<(u64, usize)>) {
         let from_start = Some(pos) == self.segment.first_cluster;
         let state = &mut self.states[index];
-        state.scan = Scan { pos, cluster: None };
+        state.scan = Scan {
+            pos,
+            cluster: None,
+            stop: None,
+        };
         state.clock = state.clock_start.clone();
         state.ready.clear();
         state.held.clear();
@@ -923,14 +932,15 @@ impl MatroskaReader {
         target: i64,
         stop: Option<u64>,
     ) -> Result<Option<Landing>, DemuxError> {
-        let mut scan = Scan { pos, cluster: None };
+        let mut scan = Scan {
+            pos,
+            cluster: None,
+            stop,
+        };
         let mut clock = self.states[index].clock_start.clone();
         let mut best = None;
         let mut from_start = Some(pos) == self.segment.first_cluster;
         while let Some((found, block)) = self.next_track_block(index, &mut scan)? {
-            if stop.is_some_and(|stop| found.at >= stop) {
-                break;
-            }
             let first = self.is_first_block(index, found.at);
             let produced = Self::packets_of(&self.states[index], &mut clock, &found, &block, first);
             let state = &mut self.states[index];
@@ -977,6 +987,7 @@ impl MatroskaReader {
         let mut scan = Scan {
             pos: start,
             cluster: None,
+            stop: None,
         };
         while counts.iter().zip(&needs).any(|(count, need)| count < need) {
             let Some(found) = self.next_block(&mut scan)? else {

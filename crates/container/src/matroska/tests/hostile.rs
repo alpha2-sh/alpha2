@@ -1,4 +1,6 @@
-use std::io::Cursor;
+use std::io::{Cursor, Read, Seek, SeekFrom};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::mp4::tests::{corpus_dir, packets};
 use crate::{ContainerReader, DemuxError, MatroskaReader, Packet};
@@ -174,4 +176,58 @@ fn hostile_matroska_inputs_read_and_seek_without_a_panic() {
             }
         }
     }
+}
+
+struct CountedReads {
+    inner: Cursor<Vec<u8>>,
+    read: Arc<AtomicU64>,
+}
+
+impl Read for CountedReads {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let read = self.inner.read(buf)?;
+        self.read.fetch_add(read as u64, Ordering::Relaxed);
+        Ok(read)
+    }
+}
+
+impl Seek for CountedReads {
+    fn seek(&mut self, pos: SeekFrom) -> std::io::Result<u64> {
+        self.inner.seek(pos)
+    }
+}
+
+fn bytes_read_seeking_past_the_last_block(clusters: usize) -> (u64, u64) {
+    let padding = 1 << 18;
+    let mut empty = from_hex(&format!(
+        "1f43b67501{:014x}e78100ec01{padding:014x}",
+        3 + 9 + padding
+    ));
+    empty.resize(empty.len() + padding, 0);
+    let mut data = file(&pcm_track(RATE_48K), "1f43b6758de78100a3888100008000000000");
+    for _ in 0..clusters {
+        data.extend_from_slice(&empty);
+    }
+    let length = data.len() as u64;
+    let read = Arc::new(AtomicU64::new(0));
+    let source = CountedReads {
+        inner: Cursor::new(data),
+        read: Arc::clone(&read),
+    };
+    let mut reader = MatroskaReader::new(source).expect("opens");
+    let track = reader.tracks()[0].id;
+    read.store(0, Ordering::Relaxed);
+    assert_eq!(reader.seek(track, i64::MAX).expect("seek"), Some(0));
+    (length, read.load(Ordering::Relaxed))
+}
+
+#[test]
+fn a_seek_past_the_last_block_of_its_track_reads_linearly_in_the_clusters_after_it() {
+    let (short, short_read) = bytes_read_seeking_past_the_last_block(16);
+    let (long, long_read) = bytes_read_seeking_past_the_last_block(32);
+    assert!(
+        long_read * 2 <= short_read * 5,
+        "doubling the clusters took a seek from {short_read} bytes read ({short}-byte file) to \
+         {long_read} ({long}-byte file)"
+    );
 }
