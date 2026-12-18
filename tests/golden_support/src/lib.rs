@@ -185,9 +185,11 @@ pub fn assert_rgba8_golden(
 /// Like [`assert_rgba8_golden`] for equal-width side-by-side tiles, one per label in `tiles`.
 /// Each tile must match the same tile of a non-stale variant in `run`'s scope.
 ///
-/// On update, a changed tile goes to the most specific in-scope variant (or the one
-/// `ALPHA2_GOLDEN_VARIANT` names), and other variants' differing copies of it are marked stale
-/// until a run in their scope draws it again. Out-of-scope variants are never written.
+/// On update, a changed tile goes to the most specific in-scope variant, and other variants'
+/// differing copies of it are marked stale until a run in their scope draws it again. A variant
+/// named by `ALPHA2_GOLDEN_VARIANT` takes every tile that differs from its copy or is stale in
+/// it, even when another variant matches the tile, and then no other copy is marked stale.
+/// Out-of-scope variants are never written.
 ///
 /// # Panics
 /// Panics when a tile matches no variant, when the width does not divide among the tiles, or
@@ -552,14 +554,20 @@ impl Tiled<'_> {
             }
         }
         for (tile, label) in self.tiles.iter().enumerate() {
-            let accepted = state.iter().any(|(variant, _, current, sidecar, _)| {
+            let holds = |variant: &Variant, current: &Option<Vec<u8>>, sidecar: &Sidecar| {
                 variant.scope.covers(run)
                     && !sidecar.tile(label).stale()
                     && current.as_ref().is_some_and(|expected| {
                         self.tile_mismatch(tile, actual, expected).is_none()
                     })
+            };
+            let accepted = state
+                .iter()
+                .any(|(variant, _, current, sidecar, _)| holds(variant, current, sidecar));
+            let target_holds = state.iter().any(|(variant, _, current, sidecar, _)| {
+                *variant == *target && holds(variant, current, sidecar)
             });
-            if accepted {
+            if target_holds || (accepted && forced.is_none()) {
                 continue;
             }
             for (variant, path, current, sidecar, changed) in &mut state {
@@ -572,7 +580,8 @@ impl Tiled<'_> {
                     }
                     sidecar.0.insert((*label).to_owned(), run.provenance());
                     *changed = true;
-                } else if self.tile_mismatch(tile, actual, pixels).is_some()
+                } else if !accepted
+                    && self.tile_mismatch(tile, actual, pixels).is_some()
                     && !sidecar.tile(label).stale()
                 {
                     let mut provenance = sidecar.tile(label);
@@ -850,6 +859,50 @@ mod tests {
         assert_eq!(
             read_png(&directory.join("alternative.png"), (4, 1)),
             image(10, 26)
+        );
+    }
+
+    #[test]
+    fn a_forced_variant_takes_stale_tiles_another_variant_matches() {
+        let directory = scratch("forced-stale");
+        let paravirtual = Variant {
+            name: "paravirtual",
+            scope: Scope {
+                backend: Some("Metal"),
+                adapter_contains: Some("Paravirtual"),
+                intermediate: None,
+            },
+        };
+        let variants = [VULKAN, paravirtual];
+        let golden = tiled(&directory, &variants);
+        write_png(&directory.join("first.png"), (4, 1), &image(10, 20));
+        write_png(&directory.join("paravirtual.png"), (4, 1), &image(10, 25));
+        let mut sidecar = Sidecar::default();
+        let mut stale = Provenance::Unrecorded;
+        stale.mark_stale();
+        sidecar.0.insert("left".to_owned(), stale);
+        sidecar.0.insert("right".to_owned(), Provenance::Unrecorded);
+        sidecar.write(&directory, "paravirtual");
+        let metal = run("Metal", "Apple Paravirtual device");
+        golden.update(&metal, &image(10, 20), Some("paravirtual"));
+        assert_eq!(
+            read_png(&directory.join("paravirtual.png"), (4, 1)),
+            image(10, 20)
+        );
+        let written = Sidecar::read(&directory, "paravirtual");
+        for label in ["left", "right"] {
+            assert_eq!(written.tile(label), metal.provenance(), "{label}");
+        }
+        assert!(!directory.join("first.provenance.json").exists());
+        assert_eq!(
+            read_png(&directory.join("first.png"), (4, 1)),
+            image(10, 20)
+        );
+        assert_eq!(
+            golden
+                .compare(&run("Vulkan", "RTX"), &image(10, 20))
+                .failures,
+            [] as [String; 0]
         );
     }
 
