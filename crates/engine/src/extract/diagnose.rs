@@ -8,7 +8,7 @@ use alpha2_diagnose::schema::Schema;
 use alpha2_diagnose::shape::Finding;
 use alpha2_diagnose::{Code, Diagnostic, Node, Options, Path, Report, Severity, Value, read};
 
-use super::manifest::{MAX_MANIFEST_BYTES, ManifestError, PluginManifest};
+use super::manifest::{MAX_MANIFEST_BYTES, ManifestError, PlaceStep, PluginManifest};
 
 /// The manifest is longer than a manifest may be.
 pub static MANIFEST_TOO_LARGE: Code = Code {
@@ -104,11 +104,14 @@ impl Pack for ManifestPack {
                 let span = judged.tree.at(&path).and_then(|node| node.span);
                 unsupported_abi(path, &abi).at(span)
             }
-            Err(ManifestError::Invalid(why)) => {
-                let path = serde_place(judged, &why)
-                    .unwrap_or_else(|| named_place(judged.tree, judged.root, &why));
+            Err(ManifestError::Invalid { message, place }) => {
+                let path = match place {
+                    Some(place) => deepest_present(judged, &place),
+                    None => serde_place(judged, &message)
+                        .unwrap_or_else(|| named_place(judged.tree, judged.root, &message)),
+                };
                 let span = judged.tree.at(&path).and_then(|node| node.span);
-                Diagnostic::new(&MANIFEST_REFUSED, path, why).at(span)
+                Diagnostic::new(&MANIFEST_REFUSED, path, message).at(span)
             }
         };
         if !judged.covered(&diagnostic.path) {
@@ -131,6 +134,21 @@ fn unsupported_abi(path: Path, abi: &str) -> Diagnostic {
         ("found", Node::text(abi)),
         ("implemented", Node::text(alpha2_plugin_abi::ABI)),
     ]))
+}
+
+fn deepest_present(judged: &Judged<'_>, place: &[PlaceStep]) -> Path {
+    let mut path = judged.root.clone();
+    for step in place {
+        let next = match step {
+            PlaceStep::Key(key) => path.key(key.clone()),
+            PlaceStep::Index(index) => path.index(*index),
+        };
+        if judged.tree.at(&next).is_none() {
+            break;
+        }
+        path = next;
+    }
+    path
 }
 
 fn serde_place(judged: &Judged<'_>, why: &str) -> Option<Path> {
