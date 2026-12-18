@@ -410,7 +410,6 @@ fn a_request_with_attachments_is_refused_by_its_id() {
 }
 
 #[test]
-#[ignore = "an acknowledgement with attachments is answered under the extraction's id"]
 fn an_extract_ack_with_attachments_is_not_answered_under_the_extraction_id() {
     use alpha2_host_protocol::host_frames::frame_bytes;
     let input = frame_bytes(
@@ -429,6 +428,72 @@ fn an_extract_ack_with_attachments_is_not_answered_under_the_extraction_id() {
         answers.iter().all(|answer| answer["requestId"] != "7"),
         "a second answer for the running extraction: {answers:?}"
     );
+}
+
+#[test]
+fn an_unreadable_frame_is_refused_without_a_device() {
+    use alpha2_host_protocol::host_frames::frame_bytes;
+    let mut input = frame_bytes(b"\xFF\xFE", &[]).expect("frame");
+    input.extend(
+        frame_bytes(
+            br#"{"protocolVersion":2,"requestId":"next","operation":"compose","action":"templates"}"#,
+            &[],
+        )
+        .expect("frame"),
+    );
+    let captured = crate::serve_io::Captured::default();
+    let out = captured.responder();
+    let mut serving = Serving::new(VideoDecodePolicy::Software);
+    serving.create = no_gpu;
+    let requests = crate::serve_io::requests_of(&input, &out, &serving.lifecycle);
+    let served = serve_requests(&mut serving, &requests, &out, &|_| None);
+    let answers = answers_of(&captured.bytes())
+        .into_iter()
+        .map(|answer| {
+            (
+                answer["requestId"].clone(),
+                answer["type"].clone(),
+                answer["error"]["code"].clone(),
+            )
+        })
+        .collect::<Vec<_>>();
+    assert!(served.is_ok(), "{:?} {answers:?}", served.err());
+    assert_eq!(
+        answers,
+        [
+            (json!("unknown"), Value::Null, json!("INVALID_REQUEST")),
+            (json!("next"), Value::Null, Value::Null),
+        ]
+    );
+}
+
+#[test]
+fn an_oversized_frame_on_a_host_without_a_gpu_is_refused_with_a_startup_report() {
+    use alpha2_host_protocol::host_frames::frame_bytes;
+    let header_limit = crate::protocol::MAX_REQUEST_HEADER_BYTES as usize;
+    let mut input = frame_bytes(&vec![b'x'; header_limit + 1], &[]).expect("frame");
+    input.extend(
+        frame_bytes(
+            br#"{"protocolVersion":2,"requestId":"next","operation":"compose","action":"templates"}"#,
+            &[],
+        )
+        .expect("frame"),
+    );
+    let captured = crate::serve_io::Captured::default();
+    let out = captured.responder();
+    let mut serving = Serving::new(VideoDecodePolicy::Software);
+    serving.create = no_gpu;
+    let requests = crate::serve_io::requests_of(&input, &out, &serving.lifecycle);
+    serve_requests(&mut serving, &requests, &out, &|_| None).expect("serve");
+    let answers = answers_of(&captured.bytes());
+    assert_eq!(answers.len(), 2, "{answers:?}");
+    assert_eq!(answers[0]["requestId"], "unknown");
+    assert_eq!(answers[0]["error"]["code"], "INVALID_REQUEST");
+    let diagnostics = &answers[0]["error"]["failure"]["diagnostics"];
+    assert!(diagnostics.get("environment").is_some(), "{}", answers[0]);
+    assert!(diagnostics.get("gpu").is_none(), "{}", answers[0]);
+    assert_eq!(answers[1]["requestId"], "next");
+    assert_eq!(answers[1]["ok"], true, "{}", answers[1]);
 }
 
 #[test]
@@ -476,6 +541,12 @@ fn serve_answers_oversized_requests_and_then_the_next() {
         answers[0]["error"]["message"]
             .as_str()
             .is_some_and(|message| message.contains("the request frame is")),
+        "{}",
+        answers[0]
+    );
+    let diagnostics = &answers[0]["error"]["failure"]["diagnostics"];
+    assert!(
+        diagnostics.get("gpu").is_some() && diagnostics.get("memory").is_some(),
         "{}",
         answers[0]
     );

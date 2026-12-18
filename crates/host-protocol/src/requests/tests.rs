@@ -86,7 +86,6 @@ fn process_plugin_request_checks_outputs_and_paths() {
 }
 
 #[test]
-#[ignore = "control requests answer a missing or non-integer version as an invalid request"]
 fn a_control_request_without_an_integer_version_is_an_unsupported_protocol() {
     let codes = [
         r#"{"requestId":"c","operation":"cancel","target":"1"}"#,
@@ -108,4 +107,29 @@ fn a_control_request_without_an_integer_version_is_an_unsupported_protocol() {
     )
     .collect::<Vec<_>>();
     assert_eq!(codes, ["UNSUPPORTED_PROTOCOL"; 5]);
+}
+
+#[test]
+fn a_control_request_of_another_version_is_refused_before_its_fields_are_read() {
+    let status = r#"{"protocolVersion":1,"requestId":"s","operation":"status","since":0}"#;
+    let cancel = r#"{"protocolVersion":1,"requestId":"c","operation":"cancel","reason":"x"}"#;
+    assert_eq!(
+        parse_status(status).expect_err("refused").code,
+        "UNSUPPORTED_PROTOCOL"
+    );
+    assert_eq!(
+        parse_cancel(cancel).expect_err("refused").code,
+        "UNSUPPORTED_PROTOCOL"
+    );
+    let unknown = r#"{"protocolVersion":2,"requestId":"s","operation":"status","since":0}"#;
+    assert_eq!(
+        parse_status(unknown).expect_err("refused").code,
+        "INVALID_REQUEST"
+    );
+    let cancel = parse_cancel(r#"{"protocolVersion":2,"requestId":"c","target":"r"}"#)
+        .expect("version 2 parses");
+    assert_eq!(
+        (cancel.request_id.as_str(), cancel.target.as_str()),
+        ("c", "r")
+    );
 }
