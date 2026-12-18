@@ -257,14 +257,10 @@ pub fn decode_capabilities_json(
             "hardwareConfig": capability.hardware_config,
             "softwareDecoder": capability.software_decoder,
         })).collect::<Vec<_>>(),
-        "alpha": alpha_decode_codecs(),
+        "alpha": alpha2_native::alpha_decode_codecs(),
         "sourceDecoders": alpha2_native::source_decoders(),
         "everyDecoder": alpha2_native::every_decoder_allowed(),
     })
-}
-
-const fn alpha_decode_codecs() -> [&'static str; 2] {
-    ["prores", "vp9"]
 }
 
 /// Status (`available`, `not-installed`, `disabled`, `unusable`), what loaded, why not, and the

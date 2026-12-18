@@ -2433,6 +2433,29 @@ pub const SOURCE_DECODERS: &[&str] = &[
     "pcm_mulaw",
 ];
 
+/// Codecs whose alpha a source keeps, by codec id, each with the [`SOURCE_DECODERS`] entry that
+/// decodes it.
+pub const ALPHA_DECODERS: &[(&str, &str)] = &[
+    ("ffv1", "ffv1"),
+    ("gif", "gif"),
+    ("png", "png"),
+    ("prores", "prores"),
+    ("qtrle", "qtrle"),
+    ("rawvideo", "rawvideo"),
+    ("vp9", "vp9"),
+];
+
+/// The [`ALPHA_DECODERS`] codecs whose decoder the linked `FFmpeg` has.
+#[must_use]
+pub fn alpha_decode_codecs() -> Vec<&'static str> {
+    let present = source_decoders();
+    ALPHA_DECODERS
+        .iter()
+        .filter(|(_, decoder)| present.contains(decoder))
+        .map(|(codec, _)| *codec)
+        .collect()
+}
+
 static EVERY_DECODER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Lets sources select every decoder of the linked `FFmpeg`, not only [`SOURCE_DECODERS`], for

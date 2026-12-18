@@ -1856,6 +1856,120 @@
     }
    ]
   },
+  "ffv1-alpha.mkv": {
+   "tracks": [
+    {
+     "codec": "ffv1",
+     "codec_id": "V_MS/VFW/FOURCC",
+     "color": {
+      "primaries": "unknown",
+      "range": "tv",
+      "space": "unknown",
+      "transfer": "unknown"
+     },
+     "default": false,
+     "duration": null,
+     "first_packets": [
+      [
+       0,
+       0,
+       33,
+       1,
+       196,
+       "7a9a7ea64bdb205e32a8eaee9e79518795115f92bf4c95874b6b85309fc15111",
+       0,
+       0
+      ],
+      [
+       33,
+       33,
+       33,
+       0,
+       174,
+       "1f0edbe94c2fe1f757b054d800f7e6c8cbec27fe8dd754c2bb9a8e07b1660ccd",
+       0,
+       0
+      ],
+      [
+       67,
+       67,
+       33,
+       0,
+       170,
+       "b72b4e3132909de7ceb71a41828780683141a230beda137325e4858a8214dec3",
+       0,
+       0
+      ],
+      [
+       100,
+       100,
+       33,
+       0,
+       170,
+       "8fb0024692feb878b2f1566f95c04351be294ef8e61a9a10b1f89e2654670fe2",
+       0,
+       0
+      ],
+      [
+       133,
+       133,
+       33,
+       0,
+       170,
+       "91829e2ec8f204b6c9e5409298de11e7f966a18cba705f7d46442e4d8c773f8f",
+       0,
+       0
+      ],
+      [
+       167,
+       167,
+       33,
+       0,
+       170,
+       "a062d1cc6ff56d9ea92e6d3edf9016527e1f22edffa55fba5f5508b3b77b690c",
+       0,
+       0
+      ],
+      [
+       200,
+       200,
+       33,
+       0,
+       170,
+       "6533cda8081e9ebc34e5df040add8ec48e42cf73fb004df8ba9b31e1473be521",
+       0,
+       0
+      ],
+      [
+       233,
+       233,
+       33,
+       0,
+       170,
+       "86758d86465dfa54d0a7394aaa146f38911e9ad0bd2a889cdea32d93bf3237b5",
+       0,
+       0
+      ]
+     ],
+     "height": 48,
+     "id": 1,
+     "index": 0,
+     "kind": "video",
+     "language": null,
+     "orientation": {
+      "mirror": false,
+      "rotation": 0
+     },
+     "packet_count": 12,
+     "packets_sha256": "65a0044f5921b3748792bab3cdcfe96eb9bee54700643905c571f018030fe8df",
+     "sar": "1:1",
+     "time_base": "1/1000",
+     "timescale": 1000,
+     "title": null,
+     "width": 64
+    }
+   ]
+  },
   "frame-index-2997.mkv": {
    "remux": {
     "tracks": [

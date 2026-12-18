@@ -42,3 +42,12 @@ fn a_stream_of_an_unlisted_codec_is_unsupported_unless_every_decoder_is_allowed(
         "{opened:?}"
     );
 }
+
+#[test]
+fn every_alpha_decoder_is_a_source_decoder() {
+    let unlisted = crate::ALPHA_DECODERS
+        .iter()
+        .filter(|(_, decoder)| !crate::SOURCE_DECODERS.contains(decoder))
+        .collect::<Vec<_>>();
+    assert!(unlisted.is_empty(), "not source decoders: {unlisted:?}");
+}
