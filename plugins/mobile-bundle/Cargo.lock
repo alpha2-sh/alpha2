@@ -299,20 +299,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "alpha2-host-protocol"
-version = "0.12.0"
-dependencies = [
- "alpha2-engine",
- "alpha2-gpu",
- "alpha2-host-media",
- "alpha2-model",
- "alpha2-render",
- "serde",
- "serde_json",
- "wgpu",
-]
-
-[[package]]
 name = "alpha2-layout"
 version = "0.12.0"
 dependencies = [
@@ -355,7 +341,6 @@ dependencies = [
  "alpha2-host-media",
  "alpha2-host-pipeline",
  "alpha2-host-plugins",
- "alpha2-host-protocol",
  "alpha2-layout",
  "alpha2-media",
  "alpha2-model",

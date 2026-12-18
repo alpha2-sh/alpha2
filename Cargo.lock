@@ -547,16 +547,13 @@ dependencies = [
  "alpha2-assets",
  "alpha2-compose",
  "alpha2-engine",
- "alpha2-gpu",
  "alpha2-host-media",
  "alpha2-media",
  "alpha2-model",
- "alpha2-render",
  "alpha2-test-support",
  "alpha2-time",
  "serde",
  "serde_json",
- "wgpu",
 ]
 
 [[package]]
