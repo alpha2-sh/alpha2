@@ -144,12 +144,14 @@ impl PlayOptions {
         Ok(())
     }
 
-    fn range(&self, content_end: MediaTime) -> (MediaTime, MediaTime) {
+    fn range(&self, content_end: MediaTime, rate: FrameRate) -> (MediaTime, MediaTime) {
         let end = self
             .end_ticks
             .map_or(content_end, MediaTime::from_ticks)
             .min(content_end);
-        let start = MediaTime::from_ticks(self.start_ticks.unwrap_or(0)).min(end);
+        let start = MediaTime::from_ticks(self.start_ticks.unwrap_or(0))
+            .min(last_frame(rate, end))
+            .max(MediaTime::ZERO);
         (start, end)
     }
 
@@ -783,7 +785,6 @@ struct Showing {
     snapshot: Arc<EngineProject>,
     request: PlayerRequest,
     fonts: Vec<LoadedFont>,
-    frame_length: MediaTime,
     frame_rate: FrameRate,
     end: MediaTime,
     decoder_peak: usize,
@@ -810,10 +811,6 @@ impl Showing {
             .validate()
             .map_err(|error| Alpha2Error::invalid(error.to_string()))?;
         let rate = project.settings.frame_rate;
-        let frame_length = MediaTime::from_ticks(
-            alpha2_time::TICKS_PER_SECOND * i64::from(rate.denominator())
-                / i64::from(rate.numerator().max(1)),
-        );
         let range = snapshot.timeline_range();
         let (decoder_peak, cursors) = range.map_or_else(
             || (1, HashSet::new()),
@@ -836,7 +833,6 @@ impl Showing {
             snapshot: Arc::new(snapshot),
             request,
             fonts,
-            frame_length,
             frame_rate: rate,
             decoder_peak,
             cursors,
@@ -1123,11 +1119,11 @@ fn run(session: &Session, showing: Showing, commands: &Receiver<Command>, shared
         let Some(turn) = state.turn() else {
             continue;
         };
-        let frame_length = state.showing.frame_length;
+        let rate = state.showing.frame_rate;
         let time = match turn {
             Turn::End(last) => {
-                let drawn = state.played_frame == Some(last.ticks() / frame_length.ticks().max(1));
-                state.play_frame(last, frame_length, shared);
+                let drawn = state.played_frame == Some(frame_index(rate, last));
+                state.play_frame(last, shared);
                 if !drawn {
                     state.position = last;
                     let token = shared.render_token();
@@ -1149,7 +1145,7 @@ fn run(session: &Session, showing: Showing, commands: &Receiver<Command>, shared
         };
         // A frame already drawn is not drawn again: the loop waits for the next one by the clock
         // that drives playing (the heard audio, which can lag the wall clock, or the wall clock).
-        let frame = time.ticks() / frame_length.ticks().max(1);
+        let frame = frame_index(rate, time);
         if let (Some(run), Some(last)) = (state.run.as_ref(), state.played_frame) {
             let forward = run.options.forward();
             if (forward && frame < last) || (!forward && frame > last) {
@@ -1157,7 +1153,7 @@ fn run(session: &Session, showing: Showing, commands: &Receiver<Command>, shared
             }
         }
         if state.played_frame != Some(frame) {
-            state.play_frame(time, frame_length, shared);
+            state.play_frame(time, shared);
             state.position = time;
             let token = shared.render_token();
             state.show(session, shared, &token);
@@ -1291,7 +1287,7 @@ impl Run {
 
     fn turn(&mut self, now_ms: f64, heard: Option<i64>, content_end: MediaTime) -> Turn {
         let step = self.clock.step(now_ms, heard, true);
-        let (start, end) = self.options.range(content_end);
+        let (start, end) = self.options.range(content_end, self.frame_rate);
         let (first, last) = (
             frame_start(self.frame_rate, start),
             last_frame(self.frame_rate, end),
@@ -1327,6 +1323,10 @@ fn frame_start(rate: FrameRate, time: MediaTime) -> MediaTime {
 
 fn last_frame(rate: FrameRate, end: MediaTime) -> MediaTime {
     frame_start(rate, MediaTime::from_ticks(end.ticks() - 1))
+}
+
+fn frame_index(rate: FrameRate, time: MediaTime) -> i64 {
+    rate.frame_at_or_before(time).unwrap_or(i64::MAX)
 }
 
 /// The window and size a paused session held back, applied with one frame drawn on resume.
@@ -1552,7 +1552,9 @@ impl State {
         let ticks = i128::from(sample) * i128::from(alpha2_time::TICKS_PER_SECOND)
             / i128::from(self.rate.max(1));
         let floor = if run.gapless && !unwrapped {
-            run.options.range(self.showing.end).0
+            run.options
+                .range(self.showing.end, self.showing.frame_rate)
+                .0
         } else {
             run.from
         };
@@ -1574,14 +1576,17 @@ impl State {
         let Some(run) = self.run.as_ref() else {
             return Duration::ZERO;
         };
-        let length = self.showing.frame_length.ticks().max(1);
+        let rate = self.showing.frame_rate;
+        let start = |frame: i64| rate.frame_start(frame).map_or(i64::MAX, MediaTime::ticks);
+        let (this, next) = (start(frame), start(frame.saturating_add(1)));
+        let span = next.saturating_sub(this).max(1);
         let now = self.clock_time_of(run).ticks();
         let ahead = if run.options.forward() {
-            (frame + 1) * length - now
+            next.saturating_sub(now)
         } else {
-            now - frame * length + 1
+            now.saturating_sub(this).saturating_add(1)
         };
-        let ticks = u32::try_from(ahead.clamp(0, length)).unwrap_or(u32::MAX);
+        let ticks = u32::try_from(ahead.clamp(0, span)).unwrap_or(u32::MAX);
         Duration::from_secs_f64(
             (f64::from(ticks) / TICKS_PER_SECOND_F64 / run.options.rate.abs()).min(0.1),
         )
@@ -1594,7 +1599,7 @@ impl State {
     }
 
     fn play_from(&self, options: &PlayOptions) -> MediaTime {
-        let (start, end) = options.range(self.showing.end);
+        let (start, end) = options.range(self.showing.end, self.showing.frame_rate);
         let (first, last) = (
             frame_start(self.showing.frame_rate, start),
             last_frame(self.showing.frame_rate, end),
@@ -1609,8 +1614,8 @@ impl State {
     }
 
     /// Counts the frames between the last one drawn while playing and `time`'s as dropped.
-    fn play_frame(&mut self, time: MediaTime, frame_length: MediaTime, shared: &Shared) {
-        let frame = time.ticks() / frame_length.ticks().max(1);
+    fn play_frame(&mut self, time: MediaTime, shared: &Shared) {
+        let frame = frame_index(self.showing.frame_rate, time);
         if let Some(last) = self.played_frame
             && frame.abs_diff(last) > 1
         {
@@ -1759,7 +1764,7 @@ impl State {
         // Frames from `from` on count: one the clock passes before the first draw (audio that
         // starts a little in) is dropped like any other.
         let step = if options.forward() { -1 } else { 1 };
-        self.played_frame = Some(from.ticks() / self.showing.frame_length.ticks().max(1) + step);
+        self.played_frame = Some(frame_index(self.showing.frame_rate, from) + step);
         self.heard = HeardClock::default();
         self.run = Some(Run::new(from, options, self.showing.frame_rate));
         if !options.audible() {
@@ -1769,7 +1774,7 @@ impl State {
         shared.sounding.store(false, Ordering::Release);
         let sample = self.sample_at(from);
         let looped = options.looping.then(|| {
-            let (start, end) = options.range(self.showing.end);
+            let (start, end) = options.range(self.showing.end, self.showing.frame_rate);
             (self.sample_at(start), self.sample_at(end))
         });
         let sounding = match self.audio.as_mut() {
@@ -1986,6 +1991,10 @@ impl State {
         let end = self.showing.end;
         let time = now.min(end).max(MediaTime::ZERO);
         self.position = time;
+        if end == MediaTime::ZERO && (self.run.is_some() || self.held.is_some()) {
+            self.end_emptied(rate, session, shared, token);
+            return;
+        }
         if rate == self.rate {
             if let Err(error) = self.replace_audio(session, &stale) {
                 alpha2_os::diagnostic!("alpha2 preview: no audio: {error}");
@@ -1998,15 +2007,15 @@ impl State {
                 }
                 Some(options)
                     if options.looping
-                        && options.range(previous_end) != options.range(self.showing.end) =>
+                        && options.range(previous_end, previous_rate)
+                            != options.range(self.showing.end, self.showing.frame_rate) =>
                 {
-                    let (start, end) = options.range(self.showing.end);
+                    let (start, end) = options.range(self.showing.end, self.showing.frame_rate);
                     let within = time.clamp(start, last_frame(self.showing.frame_rate, end));
                     self.start_playing(within, options, session, shared);
                 }
                 Some(_) if self.showing.frame_rate != previous_rate => {
-                    self.played_frame =
-                        Some(time.ticks() / self.showing.frame_length.ticks().max(1));
+                    self.played_frame = Some(frame_index(self.showing.frame_rate, time));
                     self.restart_clock(time);
                 }
                 _ => {}
@@ -2022,6 +2031,14 @@ impl State {
         if playing.is_none() {
             self.show(session, shared, token);
         }
+    }
+
+    fn end_emptied(&mut self, rate: u32, session: &Session, shared: &Shared, token: &CancelToken) {
+        self.rate = rate;
+        self.audio = None;
+        self.pause_at(MediaTime::ZERO, shared);
+        shared.events.post(PlayerEvent::Ended { position_ticks: 0 });
+        self.show(session, shared, token);
     }
 
     fn replace_audio(&self, session: &Session, stale: &HashSet<SourceId>) -> Result<(), String> {
@@ -2908,7 +2925,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "reverse play over a range past a shortened timeline panics in clamp"]
     fn reverse_play_keeps_running_when_the_timeline_ends_before_its_range() {
         let frame_rate = FrameRate::new(30, 1).expect("rate");
         let options = PlayOptions {
@@ -2926,7 +2942,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "a looping range past a shortened timeline holds no frame"]
     fn a_looping_range_past_a_shortened_timeline_still_holds_a_frame() {
         let frame_rate = FrameRate::new(30, 1).expect("rate");
         let options = PlayOptions {
@@ -2935,7 +2950,7 @@ mod tests {
             looping: true,
             rate: 1.0,
         };
-        let (start, end) = options.range(MediaTime::from_ticks(600_000));
+        let (start, end) = options.range(MediaTime::from_ticks(600_000), frame_rate);
         assert!(
             start <= last_frame(frame_rate, end),
             "{start:?}..{end:?} has no frame to clamp a position into"
@@ -2943,7 +2958,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "a forward loop over an empty range wraps at once with no frame shown"]
     fn a_forward_loop_over_a_shortened_timeline_shows_a_frame_before_wrapping() {
         let frame_rate = FrameRate::new(30, 1).expect("rate");
         let options = PlayOptions {
@@ -2953,7 +2967,7 @@ mod tests {
             rate: 1.0,
         };
         let content_end = MediaTime::from_ticks(600_000);
-        let (start, _) = options.range(content_end);
+        let (start, _) = options.range(content_end, frame_rate);
         let mut run = Run::new(start, options, frame_rate);
         assert_ne!(run.turn(0.0, None, content_end), Turn::Wrap(start));
     }
@@ -3058,36 +3072,94 @@ mod tests {
             0,
         )
         .expect("loads");
-        let session = Session {
+        let shared = Arc::new(Shared::default());
+        let state = State::new(&test_session(&engine), shown, &shared);
+        (state, shared)
+    }
+
+    fn test_session(engine: &Alpha2) -> Session {
+        Session {
             video: engine.video_backends(),
             audio: engine.audio_backends(),
             preference: engine.decode_preference(),
             gpu_frames: engine.gpu_frames_allowed(),
             paused: engine.pause_gate(),
             budget: engine.frame_budget(PREVIEW_FRAME_BYTES),
-        };
-        let shared = Arc::new(Shared::default());
-        let state = State::new(&session, shown, &shared);
-        (state, shared)
+        }
     }
 
     #[test]
-    #[ignore = "frames are numbered by a truncated frame length"]
+    fn a_range_inside_a_shortened_timeline_is_unchanged() {
+        let rate = FrameRate::new(30, 1).expect("rate");
+        let options = PlayOptions {
+            start_ticks: Some(4_000),
+            end_ticks: Some(400_000),
+            looping: true,
+            rate: 1.0,
+        };
+        assert_eq!(
+            options.range(MediaTime::from_ticks(600_000), rate),
+            (MediaTime::from_ticks(4_000), MediaTime::from_ticks(400_000))
+        );
+        assert_eq!(
+            options.range(MediaTime::from_ticks(200_000), rate),
+            (MediaTime::from_ticks(4_000), MediaTime::from_ticks(200_000))
+        );
+    }
+
+    #[test]
+    fn frame_numbers_at_thirty_frames_match_whole_frame_lengths() {
+        let rate = FrameRate::new(30, 1).expect("rate");
+        for frame in 0..10_000_i64 {
+            for offset in [0, 1, 3_999] {
+                let time = MediaTime::from_ticks(frame * 4_000 + offset);
+                assert_eq!(frame_index(rate, time), frame, "{time:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn emptying_the_timeline_while_held_ends_playing_and_does_not_resume() {
+        let engine = Alpha2::new(crate::EngineConfig::default());
+        let session = test_session(&engine);
+        let shared = Arc::new(Shared::default());
+        let mut state = State::new(&session, showing(&[("a", "a.mp4")], &[], 0), &shared);
+        state.held = Some(PlayOptions::default());
+        state.position = MediaTime::from_ticks(SECOND / 2);
+        shared.playing.store(true, Ordering::Release);
+        state.update(
+            showing(&[], &[], 1),
+            &session,
+            &shared,
+            &CancelToken::default(),
+        );
+        assert_eq!(
+            (
+                state.held,
+                state.run.is_some(),
+                state.position,
+                shared.playing.load(Ordering::Acquire)
+            ),
+            (None, false, MediaTime::ZERO, false)
+        );
+        state.resume(&session, &shared);
+        assert!(state.run.is_none(), "resumed an emptied timeline");
+    }
+
+    #[test]
     fn playing_every_frame_in_turn_counts_none_dropped_at_rates_that_do_not_divide_a_second() {
         for numerator in [144, 90] {
             let (mut state, shared) = state_at_rate(numerator);
             let rate = state.showing.frame_rate;
-            let length = state.showing.frame_length;
             for frame in 0..5000 {
                 let time = rate.frame_start(frame).expect("frame start");
-                state.play_frame(time, length, &shared);
+                state.play_frame(time, &shared);
             }
             assert_eq!(shared.dropped.load(Ordering::Acquire), 0, "{numerator} fps");
         }
     }
 
     #[test]
-    #[ignore = "the wait for the next frame aims at a truncated frame length"]
     fn the_wait_for_the_next_frame_lasts_until_it_starts_at_rates_that_do_not_divide_a_second() {
         let (mut state, _shared) = state_at_rate(144);
         let rate = state.showing.frame_rate;
