@@ -3150,6 +3150,7 @@ impl GpuState {
         let mut report =
             alpha2_engine::CapabilityReport::new(alpha2_engine::Runtime::Browser, &self.renderer);
         report.gpu.software_adapter |= self.adapter_info.software();
+        report.gpu.adapter = self.adapter_info.name(&report.gpu.adapter);
         let report = report
             .with_feature("renderer.gpu", alpha2_engine::Feature::available())
             .with_feature("frames.following", alpha2_engine::Feature::available())

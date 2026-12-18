@@ -500,6 +500,19 @@ report({ ok: running && shown, adapter, frames, control });
 
 // wgpu reduces `GPUAdapterInfo` to a name Chrome leaves empty, so diagnostics carry every field.
 // Values may be empty (SwiftShader); keys may not be missing.
+export function webgpuCapabilityAdapterName() {
+  return `
+if (!navigator.gpu) skip("webgpu", "this browser offers no WebGPU");
+const { default: init, WebEffectRegistry } = await import("/packages/js/alpha2/wasm/alpha2_wasm.js");
+await init();
+const engine = await WebEffectRegistry.createForCanvas(new OffscreenCanvas(64, 48));
+webgpuAdapter(engine);
+const named = JSON.parse(engine.diagnostics()).adapter.name;
+const reported = JSON.parse(engine.capabilityReport()).gpu.adapter;
+report({ ok: reported === named, reported, named });
+`;
+}
+
 export function webgpuAdapterInfo() {
   return `
 if (!navigator.gpu) skip("webgpu", "this browser offers no WebGPU");
