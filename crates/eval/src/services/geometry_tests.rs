@@ -181,3 +181,24 @@ fn a_motion_path_answers_finite_coordinates_for_a_large_finite_position() {
     };
     assert!(point["x"].is_f64() && point["y"].is_f64(), "{answer}");
 }
+
+#[test]
+fn queries_refuse_a_point_that_is_not_finite() {
+    for (x, y) in [
+        (f64::NAN, 0.5),
+        (0.5, f64::INFINITY),
+        (f64::NEG_INFINITY, 0.5),
+    ] {
+        let error = nearest_point(SQUARE, (200, 100), (x, y)).expect_err("refused");
+        assert_eq!(
+            error,
+            format!("a point is two finite numbers, not ({x}, {y})")
+        );
+        let error = hit_test(&items(), 0.0, (200, 100), (x, y)).expect_err("refused");
+        assert_eq!(
+            error,
+            format!("a point is two finite numbers, not ({x}, {y})")
+        );
+    }
+    assert!(nearest_point(SQUARE, (200, 100), (0.5, 0.5)).is_ok());
+}

@@ -1,7 +1,7 @@
 //! Time curve services for the web (`alpha2_eval::services::time_curves`).
 
 use crate::web::invalid_input;
-use alpha2_eval::services::time_curves as service;
+use alpha2_eval::services::{frame_rate_term, time_curves as service};
 use wasm_bindgen::prelude::*;
 
 /// The time curve of a speed that is linear between points, as JSON
@@ -22,12 +22,16 @@ pub fn time_curve_from_speeds(source_start: f64, points_json: &str) -> Result<St
 #[wasm_bindgen(js_name = sampleTimeCurve)]
 pub fn sample_time_curve(
     clip_json: &str,
-    frame_rate_num: u32,
-    frame_rate_den: u32,
+    frame_rate_num: f64,
+    frame_rate_den: f64,
     times: &[i64],
 ) -> Result<String, JsValue> {
-    service::sample_time_curve(clip_json, (frame_rate_num, frame_rate_den), times)
-        .map_err(invalid_input)
+    service::sample_time_curve(
+        clip_json,
+        frame_rate(frame_rate_num, frame_rate_den)?,
+        times,
+    )
+    .map_err(invalid_input)
 }
 
 /// The segments of a time curve as JSON `[{ kind, start, end, controls }]`, values in ticks
@@ -47,10 +51,11 @@ pub fn time_curve_segments(time_map_json: &str) -> Result<String, JsValue> {
 #[wasm_bindgen(js_name = clipStretches)]
 pub fn clip_stretches(
     clip_json: &str,
-    frame_rate_num: u32,
-    frame_rate_den: u32,
+    frame_rate_num: f64,
+    frame_rate_den: f64,
 ) -> Result<String, JsValue> {
-    service::clip_stretches(clip_json, (frame_rate_num, frame_rate_den)).map_err(invalid_input)
+    service::clip_stretches(clip_json, frame_rate(frame_rate_num, frame_rate_den)?)
+        .map_err(invalid_input)
 }
 
 /// The time curve with a keyframe added at a time inside its keyframes.
@@ -88,12 +93,16 @@ pub fn time_auto_tangents(
 #[wasm_bindgen(js_name = clipSourceTimes)]
 pub fn clip_source_times(
     clip_json: &str,
-    frame_rate_num: u32,
-    frame_rate_den: u32,
+    frame_rate_num: f64,
+    frame_rate_den: f64,
     times: &[i64],
 ) -> Result<String, JsValue> {
-    service::clip_source_times(clip_json, (frame_rate_num, frame_rate_den), times)
-        .map_err(invalid_input)
+    service::clip_source_times(
+        clip_json,
+        frame_rate(frame_rate_num, frame_rate_den)?,
+        times,
+    )
+    .map_err(invalid_input)
 }
 
 /// The timeline ranges at which a clip's picture shows each source range, as JSON
@@ -104,12 +113,16 @@ pub fn clip_source_times(
 #[wasm_bindgen(js_name = clipTimelineRanges)]
 pub fn clip_timeline_ranges(
     clip_json: &str,
-    frame_rate_num: u32,
-    frame_rate_den: u32,
+    frame_rate_num: f64,
+    frame_rate_den: f64,
     ranges: &[i64],
 ) -> Result<String, JsValue> {
-    service::clip_timeline_ranges(clip_json, (frame_rate_num, frame_rate_den), ranges)
-        .map_err(invalid_input)
+    service::clip_timeline_ranges(
+        clip_json,
+        frame_rate(frame_rate_num, frame_rate_den)?,
+        ranges,
+    )
+    .map_err(invalid_input)
 }
 
 /// The timeline times at which a clip's picture reaches each source instant, as
@@ -120,12 +133,16 @@ pub fn clip_timeline_ranges(
 #[wasm_bindgen(js_name = clipTimelineTimes)]
 pub fn clip_timeline_times(
     clip_json: &str,
-    frame_rate_num: u32,
-    frame_rate_den: u32,
+    frame_rate_num: f64,
+    frame_rate_den: f64,
     instants: &[i64],
 ) -> Result<String, JsValue> {
-    service::clip_timeline_times(clip_json, (frame_rate_num, frame_rate_den), instants)
-        .map_err(invalid_input)
+    service::clip_timeline_times(
+        clip_json,
+        frame_rate(frame_rate_num, frame_rate_den)?,
+        instants,
+    )
+    .map_err(invalid_input)
 }
 
 /// Answers to the time curve services the native tests pin
@@ -138,4 +155,11 @@ pub fn time_curve_parity_answers() -> String {
         .map(|(name, answer)| (name.to_owned(), serde_json::Value::String(answer)))
         .collect();
     serde_json::Value::Object(answers).to_string()
+}
+
+fn frame_rate(num: f64, den: f64) -> Result<(u32, u32), JsValue> {
+    Ok((
+        frame_rate_term(num).map_err(invalid_input)?,
+        frame_rate_term(den).map_err(invalid_input)?,
+    ))
 }

@@ -1,7 +1,7 @@
 //! Shape geometry queries for the web (`alpha2_eval::services::geometry`).
 
 use crate::web::invalid_input;
-use alpha2_eval::services::geometry as service;
+use alpha2_eval::services::{canvas_size, count, geometry as service};
 use wasm_bindgen::prelude::*;
 
 /// Each item's normalized bounds as JSON `[{ at, bounds }]`.
@@ -12,9 +12,10 @@ use wasm_bindgen::prelude::*;
 pub fn shape_bounds(
     items_json: &str,
     time: f64,
-    width: u32,
-    height: u32,
+    width: f64,
+    height: f64,
 ) -> Result<String, JsValue> {
+    let (width, height) = canvas_size(width, height).map_err(invalid_input)?;
     service::shape_bounds(items_json, time, width, height).map_err(invalid_input)
 }
 
@@ -26,12 +27,13 @@ pub fn shape_bounds(
 pub fn hit_test(
     items_json: &str,
     time: f64,
-    width: u32,
-    height: u32,
+    width: f64,
+    height: f64,
     x: f64,
     y: f64,
 ) -> Result<Option<String>, JsValue> {
-    service::hit_test(items_json, time, (width, height), (x, y)).map_err(invalid_input)
+    let size = canvas_size(width, height).map_err(invalid_input)?;
+    service::hit_test(items_json, time, size, (x, y)).map_err(invalid_input)
 }
 
 /// The point of a path nearest a normalized point, as JSON or `null`.
@@ -41,12 +43,13 @@ pub fn hit_test(
 #[wasm_bindgen(js_name = nearestPoint)]
 pub fn nearest_point(
     path_json: &str,
-    width: u32,
-    height: u32,
+    width: f64,
+    height: f64,
     x: f64,
     y: f64,
 ) -> Result<String, JsValue> {
-    service::nearest_point(path_json, (width, height), (x, y)).map_err(invalid_input)
+    let size = canvas_size(width, height).map_err(invalid_input)?;
+    service::nearest_point(path_json, size, (x, y)).map_err(invalid_input)
 }
 
 /// Each subpath's length in pixels, as a JSON array.
@@ -54,7 +57,8 @@ pub fn nearest_point(
 /// # Errors
 /// Rejects an invalid path or size.
 #[wasm_bindgen(js_name = pathLength)]
-pub fn path_length(path_json: &str, width: u32, height: u32) -> Result<String, JsValue> {
+pub fn path_length(path_json: &str, width: f64, height: f64) -> Result<String, JsValue> {
+    let (width, height) = canvas_size(width, height).map_err(invalid_input)?;
     service::path_length(path_json, width, height).map_err(invalid_input)
 }
 
@@ -65,13 +69,14 @@ pub fn path_length(path_json: &str, width: u32, height: u32) -> Result<String, J
 #[wasm_bindgen(js_name = trimPath)]
 pub fn trim_path(
     path_json: &str,
-    width: u32,
-    height: u32,
+    width: f64,
+    height: f64,
     start: f64,
     end: f64,
     offset: f64,
 ) -> Result<String, JsValue> {
-    service::trim_path(path_json, (width, height), (start, end, offset)).map_err(invalid_input)
+    let size = canvas_size(width, height).map_err(invalid_input)?;
+    service::trim_path(path_json, size, (start, end, offset)).map_err(invalid_input)
 }
 
 /// A path with the given vertex count per subpath, as a path.
@@ -81,11 +86,17 @@ pub fn trim_path(
 #[wasm_bindgen(js_name = resamplePath)]
 pub fn resample_path(
     path_json: &str,
-    width: u32,
-    height: u32,
-    counts: &[u32],
+    width: f64,
+    height: f64,
+    counts: &[f64],
 ) -> Result<String, JsValue> {
-    service::resample_path(path_json, (width, height), counts).map_err(invalid_input)
+    let size = canvas_size(width, height).map_err(invalid_input)?;
+    let counts = counts
+        .iter()
+        .map(|&value| count(value))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(invalid_input)?;
+    service::resample_path(path_json, size, &counts).map_err(invalid_input)
 }
 
 /// A rectangle, ellipse, or polystar as a path of the same outline.
@@ -93,7 +104,8 @@ pub fn resample_path(
 /// # Errors
 /// Rejects an invalid geometry, size, or time.
 #[wasm_bindgen(js_name = toPath)]
-pub fn to_path(geometry_json: &str, time: f64, width: u32, height: u32) -> Result<String, JsValue> {
+pub fn to_path(geometry_json: &str, time: f64, width: f64, height: f64) -> Result<String, JsValue> {
+    let (width, height) = canvas_size(width, height).map_err(invalid_input)?;
     service::to_path(geometry_json, time, width, height).map_err(invalid_input)
 }
 
@@ -102,7 +114,8 @@ pub fn to_path(geometry_json: &str, time: f64, width: u32, height: u32) -> Resul
 /// # Errors
 /// Rejects an invalid position or size.
 #[wasm_bindgen(js_name = motionPath)]
-pub fn motion_path(point_json: &str, width: u32, height: u32) -> Result<String, JsValue> {
+pub fn motion_path(point_json: &str, width: f64, height: f64) -> Result<String, JsValue> {
+    let (width, height) = canvas_size(width, height).map_err(invalid_input)?;
     service::motion_path(point_json, width, height).map_err(invalid_input)
 }
 
