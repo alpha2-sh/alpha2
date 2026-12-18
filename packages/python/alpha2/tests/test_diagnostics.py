@@ -107,6 +107,12 @@ def test_the_kind_is_read_from_the_document() -> None:
     assert document_kind('{"abi": "alpha2-plugin/1", "artifacts": []}') == "plugin_manifest"
     assert document_kind('{"abi": "alpha2-plugn/1", ') == "plugin_manifest"
     assert document_kind('{"duration": 1, "body": {}}') == "spec"
+    assert document_kind('{"schema_version": 1, "timline": {}}') == "project"
+    assert document_kind('{"id": "p", "timeline": {"tracks": []}}') == "project"
+    assert (
+        document_kind('{"abi": "alpha2-plugin/2", "reads": {"from": ["source", "timeline"]')
+        == "plugin_manifest"
+    )
 
 
 def test_plugin_manifests_are_diagnosed_directly_and_through_dispatch() -> None:

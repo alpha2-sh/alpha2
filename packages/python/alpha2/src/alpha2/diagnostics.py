@@ -187,10 +187,11 @@ def diagnose(
 
 _TEMPLATE_HEADER = re.compile(r'"template"\s*:\s*\{')
 _PLUGIN_MANIFEST_KEY = re.compile(r'"(?:abi|artifacts)"\s*:')
+_PROJECT_KEY = re.compile(r'"(?:schema_version|timeline)"\s*:')
 
 
 def document_kind(text: str) -> DocumentKind:
-    """Which document ``text`` holds: ``project`` when it has ``schema_version`` and ``timeline``,
+    """Which document ``text`` holds: ``project`` when it has ``schema_version`` or ``timeline``,
     ``template`` when it has a ``template`` header, ``plugin_manifest`` when it has ``abi`` or
     ``artifacts``, else ``spec``. Text that is not JSON is judged by the keys it spells."""
     try:
@@ -198,14 +199,14 @@ def document_kind(text: str) -> DocumentKind:
     except ValueError:
         document = None
     if isinstance(document, dict):
-        if "schema_version" in document and "timeline" in document:
+        if "schema_version" in document or "timeline" in document:
             return "project"
         if isinstance(document.get("template"), dict):
             return "template"
         if "abi" in document or "artifacts" in document:
             return "plugin_manifest"
         return "spec"
-    if '"schema_version"' in text and '"timeline"' in text:
+    if _PROJECT_KEY.search(text):
         return "project"
     if _TEMPLATE_HEADER.search(text):
         return "template"

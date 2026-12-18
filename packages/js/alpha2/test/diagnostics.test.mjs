@@ -219,3 +219,92 @@ test(
     );
   },
 );
+
+test("documentKind calls a document with either project key a project", () => {
+  assert.equal(
+    documentKind({
+      schema_version: 1,
+      id: "p",
+      name: "p",
+      settings: {},
+      sources: [],
+      timline: {},
+    }),
+    "project",
+  );
+  assert.equal(
+    documentKind('{"id": "p", "timeline": {"tracks": []}}'),
+    "project",
+  );
+  assert.equal(documentKind('{"schema_version": 1, "timline": {'), "project");
+});
+
+test("documentKind keeps a broken plugin manifest naming timeline as a value", () => {
+  assert.equal(
+    documentKind(
+      '{"abi": "alpha2-plugin/2", "reads": {"from": ["source", "timeline"]',
+    ),
+    "plugin_manifest",
+  );
+  assert.equal(documentKind('{"duration": 1, "body": {'), "spec");
+});
+
+test(
+  "unified diagnose still refuses an option no kind takes",
+  { skip },
+  async () => {
+    const engine = await load("alpha2_wasm");
+    const compose = await load("alpha2_compose");
+    const both = {
+      diagnoseProject: engine.diagnoseProject,
+      diagnosePluginManifest: engine.diagnosePluginManifest,
+      composeDiagnose: compose.composeDiagnose,
+    };
+    const shape = cases.find((entry) => entry.name.includes("shape"));
+    for (const document of [
+      shape.text,
+      { abi: "alpha2-plugin/2" },
+      {
+        template: { id: "acme/card", params: {} },
+        spec: { duration: 1, body: { type: "text", text: "x" } },
+      },
+      { duration: 1, body: { type: "text", text: "x" } },
+    ])
+      assert.throws(
+        () => diagnose(both, document, { bogus: true }),
+        (error) => error.code === "INVALID_INPUT",
+      );
+  },
+);
+
+test(
+  "unified diagnose gives each kind only the options it takes",
+  { skip },
+  async () => {
+    const engine = await load("alpha2_wasm");
+    const compose = await load("alpha2_compose");
+    const both = {
+      diagnoseProject: engine.diagnoseProject,
+      diagnosePluginManifest: engine.diagnosePluginManifest,
+      composeDiagnose: compose.composeDiagnose,
+    };
+    const shape = cases.find((entry) => entry.name.includes("shape"));
+    assert.deepEqual(
+      diagnose(both, shape.text, { templates: [], theme: {}, limit: 100 }),
+      diagnose(both, shape.text, { limit: 100 }),
+    );
+    const manifest = { abi: "alpha2-plugin/2" };
+    assert.deepEqual(
+      diagnose(both, manifest, { facts: {}, data: {} }),
+      diagnose(both, manifest),
+    );
+    const template = {
+      template: { id: "acme/card", params: { title: { type: "text" } } },
+      spec: { duration: 1, body: { type: "text", text: { param: "title" } } },
+    };
+    assert.deepEqual(
+      diagnose(both, template, { facts: {}, theme: {} }),
+      diagnose(both, template),
+    );
+  },
+);

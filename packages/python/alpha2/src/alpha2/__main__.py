@@ -383,7 +383,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     diagnose.add_argument(
         "--kind",
         choices=["project", "spec", "template", "plugin_manifest"],
-        help="default: a project when it has schema_version and timeline, a template when it "
+        help="default: a project when it has schema_version or timeline, a template when it "
         "has a template header, a plugin_manifest when it has abi or artifacts, else a spec",
     )
     diagnose.add_argument(
