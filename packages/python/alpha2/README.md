@@ -44,7 +44,8 @@ print(result["output"], result["videoPipeline"], result["frames"])
   `alpha2.results.AudioExportResult`. `stems=[{"node": {"bus": "music"}, "output": "music.wav"}]`,
   on `export` or `export_audio`, also writes that track's or bus's signal as a file of its own,
   read before the master (`"tap": "pre_fader"` reads it before its fader and pan); at most 32.
-  `python -m alpha2 export --no-video` is the command-line form.
+  `python -m alpha2 export --no-video` is the command-line form; `--overwrite` replaces a file
+  already at the output.
 - The package installs no command. Its command line is `python -m alpha2` with `install`,
   `export`, `still`, `mcp` and `capabilities`. The `alpha2` program in a
   [native archive](https://github.com/alpha2-sh/alpha2/blob/main/docs/native.md) is another

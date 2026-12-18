@@ -399,6 +399,26 @@ def test_audio_exports_and_stems_the_host_would_refuse_are_refused_before_a_host
     assert lines_in(starts) == []
 
 
+def test_the_command_line_export_replaces_an_output_only_with_overwrite(
+    tmp_path: Path, fake_host: FakeHost
+) -> None:
+    from alpha2.__main__ import main
+
+    project = tmp_path / "project.json"
+    project.write_text(json.dumps(project_document()), encoding="utf-8")
+    for extra, output in (([], "out.mp4"), (["--no-video"], "mix.wav")):
+        recorded = tmp_path / f"request-{output}"
+        host = fake_host(tmp_path, recording_host(recorded))
+        command = [
+            *("export", str(project), str(tmp_path / output), "--host", str(host)),
+            *("--end-ticks", "48000", "--json", *extra),
+        ]
+        assert main(command) == 0
+        assert main([*command, "--overwrite"]) == 0
+        sent = [json.loads(line)["overwrite"] for line in lines_in(recorded)]
+        assert sent == [False, True], output
+
+
 def test_the_command_line_writes_audio_alone_and_refuses_video_flags_with_it(
     tmp_path: Path,
     fake_host: FakeHost,
