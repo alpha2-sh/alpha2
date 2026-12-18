@@ -55,7 +55,7 @@ import {
   finishStems,
   openStems,
 } from "./audio-files.js";
-import { exportAudioWriter } from "./export-audio.js";
+import { exportAudioWindow, exportAudioWriter } from "./export-audio.js";
 import { storageSupport } from "./output.js";
 import { estimatedStagingBytes, minimumExportWorkingSet } from "./staging.js";
 import { DEFAULT_IN_FLIGHT_BYTES } from "./budget.js";
@@ -68,7 +68,11 @@ import type {
   EncodeLatency,
   VideoLatencyProbe,
 } from "alpha2/export-metrics";
-import type { BrowserExportOptions, BrowserExportStem } from "../types.js";
+import type {
+  BrowserExportOptions,
+  BrowserExportStem,
+  ExportHostAudioReader,
+} from "../types.js";
 
 // Upper bounds on frames per stage; within them the byte budget decides.
 const MAX_IN_FLIGHT_READBACKS = 3;
@@ -447,8 +451,12 @@ export async function exportTimeline({
   const end = Math.max(start + 1 / fps, range.end);
   let frameCount = Math.max(1, Math.round((end - start) * fps));
   const audio = project ? audibleSources(project, library) : [];
+  const hostAudio =
+    options.includeAudio === false ? undefined : options.hostAudio;
   const wantsAudio =
-    options.includeAudio !== false && audio.length > 0 && engine != null;
+    options.includeAudio !== false &&
+    (hostAudio !== undefined || audio.length > 0) &&
+    engine != null;
   // Container defaults fill what the options omit; the audio codec depends on what this browser
   // encodes.
   const format = exportFormat(options);
@@ -527,6 +535,7 @@ export async function exportTimeline({
 
   // Audio is written a window ahead of video so the file comes out interleaved.
   let writeAudioThrough: (seconds: number) => Promise<void> = async () => {};
+  let hostReader: ExportHostAudioReader | null = null;
   let stems: OpenedStem[] = [];
 
   // Staged readbacks and queued encoder frames share one byte budget that must fit one of each.
@@ -572,6 +581,24 @@ export async function exportTimeline({
         phase: "prepare",
         resource: "unknown",
       });
+    if (hostAudio !== undefined) {
+      const refusal =
+        (options.stems?.length ?? 0) > 0
+          ? "Stems are written from the document's mix, which an export with host audio does not read."
+          : hostAudio.sampleRate !== settings.sampleRate
+            ? `Host audio at ${hostAudio.sampleRate} Hz does not match the project's ${settings.sampleRate} Hz.`
+            : null;
+      if (refusal !== null)
+        throw new ExportFailureError({
+          code: "INVALID_INPUT",
+          message: refusal,
+          origin: "browser",
+          operation: "export",
+          backend: "unknown",
+          phase: "prepare",
+          resource: "unknown",
+        });
+    }
     stems = await openStems({
       engine,
       stems: options.stems,
@@ -592,10 +619,13 @@ export async function exportTimeline({
     frameCount = (
       JSON.parse(engine.exportProgress()) as { readonly total: number }
     ).total;
+    if (wantsAudio && hostAudio !== undefined)
+      hostReader = hostAudio.open(exportAudioWindow(engine).startSample);
     if (wantsAudio)
       writeAudioThrough = exportAudioWriter({
         engine,
         audioSupplier,
+        hostAudio: hostReader,
         sink,
         stems: stems.map((stem) => stem.sink),
         sampleRate: settings.sampleRate,
@@ -821,6 +851,8 @@ export async function exportTimeline({
     }
 
     await writeAudioThrough(Infinity);
+    hostReader?.close();
+    hostReader = null;
 
     enter("mux", undefined);
     onProgress?.({ phase: "finalizing", ratio: FRAMES_SHARE });
@@ -917,6 +949,7 @@ export async function exportTimeline({
     throwIfAborted(signal);
     return { written, output, stems: stemArtifacts, result };
   } catch (error) {
+    hostReader?.close();
     await abortStems(stems, error);
     // Discard first so a muxer that closes its stream on cancel cannot commit a partial file.
     const discarded = output.abort(error).then(

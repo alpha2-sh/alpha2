@@ -5160,6 +5160,14 @@
           ],
           "description": "How the box lays its children out. Default `flex`. Like every container field, not on a\nbox with text or shape content."
         },
+        "embolden": {
+          "description": "How far each glyph's outline moves outward on each side, as a fraction of the font size,\nin [`EMBOLDEN_RANGE`], as a text style's `embolden`. Not animated. Inherited; the root's\nis 0.",
+          "format": "float",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
         "fill": {
           "anyOf": [
             {
@@ -9595,6 +9603,11 @@
           "default": null,
           "description": "A box behind each line."
         },
+        "embolden": {
+          "description": "How far each glyph's outline is moved outward on each side, as a fraction of its font\nsize, in [`EMBOLDEN_RANGE`], as `FT_Outline_Embolden` moves it: the ink a platform's\nfont smoothing adds, or a weight between two faces. Added to a synthetic bold. Advances,\nline breaks and the layout do not change; strokes and shadows follow the moved outline;\ncolor and bitmap glyphs draw as they are. Default 0.",
+          "format": "float",
+          "type": "number"
+        },
         "fill": {
           "$ref": "#/$defs/Styled_Paint",
           "default": {
@@ -9800,6 +9813,14 @@
             }
           ],
           "description": "The box behind each line; `null` removes the base's."
+        },
+        "embolden": {
+          "description": "See [`TextStyle::embolden`].",
+          "format": "float",
+          "type": [
+            "number",
+            "null"
+          ]
         },
         "fill": {
           "anyOf": [

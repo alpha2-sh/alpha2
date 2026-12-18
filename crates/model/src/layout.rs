@@ -5,7 +5,7 @@
 //! A length is a number (a fraction of the picture's shorter side), `"<n>px"` (project canvas
 //! pixels), or, for sizes and insets, `"<n>%"` of the parent's content box (see
 //! [`crate::layout_values`]). Boxes are `border-box`. Text style fields (`font_family`,
-//! `font_size`, `fill`, `font_weight`, `font_synthesis_weight`, `line_height`, `letter_spacing`,
+//! `font_size`, `fill`, `font_weight`, `font_synthesis_weight`, `embolden`, `line_height`, `letter_spacing`,
 //! `text_align`, `strokes`, `shadows`) may be set on any box and inherit as in CSS.
 //! `font_size_fit`, `line_clamp` and `text_animators` apply to the box's own text only.
 
@@ -19,9 +19,9 @@ use crate::layout_values::{
     TrackComponent, TrackList,
 };
 use crate::{
-    Animated, FONT_WEIGHT_RANGE, Interpolation, LETTER_SPACING_RANGE, LINE_HEIGHT_RANGE,
-    MAX_FONT_FAMILY_BYTES, MAX_TEXT_CONTENT_BYTES, Paint, Rgba, ShapeIssue, ShapeItem, TextAlign,
-    TextShadow, TextStroke, Vec2,
+    Animated, EMBOLDEN_RANGE, FONT_WEIGHT_RANGE, Interpolation, LETTER_SPACING_RANGE,
+    LINE_HEIGHT_RANGE, MAX_FONT_FAMILY_BYTES, MAX_TEXT_CONTENT_BYTES, Paint, Rgba, ShapeIssue,
+    ShapeItem, TextAlign, TextShadow, TextStroke, Vec2,
 };
 use serde::{Deserialize, Serialize};
 use std::fmt;
@@ -57,6 +57,7 @@ pub const LAYOUT_TEXT_DEFAULTS: LayoutTextStyle = LayoutTextStyle {
     letter_spacing: 0.0,
     font_weight: 400,
     font_synthesis_weight: crate::FontSynthesis::None,
+    embolden: 0.0,
     text_align: TextAlign::Start,
     strokes: Vec::new(),
     shadows: Vec::new(),
@@ -79,6 +80,8 @@ pub struct LayoutTextStyle {
     pub font_weight: u16,
     /// Whether a bold its faces lack is drawn.
     pub font_synthesis_weight: crate::FontSynthesis,
+    /// How far each glyph's outline moves outward on each side, a fraction of the font size.
+    pub embolden: f32,
     /// How lines align within the content width.
     pub text_align: TextAlign,
     /// Bands around the glyphs, innermost first; widths are fractions of the font size.
@@ -276,6 +279,11 @@ pub struct LayoutNode {
     /// Inherited; the root's is `none`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub font_synthesis_weight: Option<crate::FontSynthesis>,
+    /// How far each glyph's outline moves outward on each side, as a fraction of the font size,
+    /// in [`EMBOLDEN_RANGE`], as a text style's `embolden`. Not animated. Inherited; the root's
+    /// is 0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub embolden: Option<f32>,
     /// How lines align within the content width. Inherited; the root's is `start`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text_align: Option<TextAlign>,
@@ -1179,6 +1187,12 @@ fn validate_style(node: &LayoutNode, at: &str, shorter_side: Option<f32>) -> Lay
         .is_some_and(|spacing| !LETTER_SPACING_RANGE.contains(&spacing))
     {
         return out_of_range("letter_spacing");
+    }
+    if node
+        .embolden
+        .is_some_and(|embolden| !EMBOLDEN_RANGE.contains(&embolden))
+    {
+        return out_of_range("embolden");
     }
     if node
         .font_weight

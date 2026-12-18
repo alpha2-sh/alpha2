@@ -75,23 +75,27 @@ test("a timeout after a reported page does not end the run", async () => {
   assert.deepEqual(stop, []);
 });
 
-test("default cases classify into 5 isolated, 17 serial and 119 pooled including all safari-sim cases", () => {
+test("default cases classify into the isolated and serial lists, the rest pooled including all safari-sim cases", () => {
   const all = Object.keys(cases);
-  assert.equal(all.length, 141);
   for (const name of [...isolatedCases, ...serialCases, ...fastTierExcluded])
     assert.ok(Object.hasOwn(cases, name), name);
   for (const name of isolatedCases)
     assert.equal(serialCases.has(name), false, name);
 
   const buckets = classifyCases(all);
-  assert.equal(buckets.isolated.length, 5);
-  assert.equal(buckets.serial.length, 17);
-  assert.equal(buckets.pooled.length, 119);
+  assert.deepEqual([...buckets.isolated].sort(), [...isolatedCases].sort());
+  assert.deepEqual([...buckets.serial].sort(), [...serialCases].sort());
+  assert.deepEqual(
+    [...buckets.pooled].sort(),
+    all
+      .filter((name) => !isolatedCases.has(name) && !serialCases.has(name))
+      .sort(),
+  );
   for (const name of all.filter((entry) => entry.startsWith("safari-sim-")))
     assert.ok(buckets.pooled.includes(name), name);
 });
 
-test("--shard 1/3 + 2/3 + 3/3 and 1/2 + 2/2 partition all 141 cases with zero overlap", () => {
+test("--shard 1/3 + 2/3 + 3/3 and 1/2 + 2/2 partition all cases with zero overlap", () => {
   const all = Object.keys(cases);
   const buckets = classifyCases(all);
   for (const count of [2, 3]) {
@@ -103,8 +107,8 @@ test("--shard 1/3 + 2/3 + 3/3 and 1/2 + 2/2 partition all 141 cases with zero ov
       assert.ok(part.isolated.length > 0);
       seen.push(...part.pooled, ...part.serial, ...part.isolated);
     }
-    assert.equal(seen.length, 141);
-    assert.equal(new Set(seen).size, 141);
+    assert.equal(seen.length, all.length);
+    assert.equal(new Set(seen).size, all.length);
     assert.deepEqual([...seen].sort(), [...all].sort());
   }
 });
@@ -136,7 +140,10 @@ test("CLI parsing, tier selection, query overrides and concurrency resolution", 
   assert.equal(parsed.noReuse, true);
 
   const fast = selectCases(parseWasmBrowserArgs(["--tier", "fast"]));
-  assert.equal(fast.names.length, 141 - fastTierExcluded.size);
+  assert.equal(
+    fast.names.length,
+    Object.keys(cases).length - fastTierExcluded.size,
+  );
   for (const excluded of fastTierExcluded)
     assert.equal(fast.names.includes(excluded), false, excluded);
 

@@ -2,6 +2,26 @@
 
 All notable changes to this project are documented in this file.
 
+## [Unreleased]
+
+### Added
+
+- `embolden` on text styles and caption style patches (and `embolden` on the JS
+  `WasmTextRasterizer` request): moves each glyph's outline outward by a fraction of its font size
+  on each side, up to `MAX_EMBOLDEN` (0.1), as `FT_Outline_Embolden` does, added to a synthetic
+  bold. Advances, line breaks and layout do not change; strokes and shadows follow the moved
+  outline. A host can match the ink a platform's font smoothing adds (Chrome on macOS draws
+  canvas text 0.07 to 0.44 px wider per side below 256 px).
+
+### Fixed
+
+- Browser WebGPU drew hardware-decoded SDR video brighter than the source in Chrome on macOS
+  (grey 64, 128 and 192 as 73, 139 and 199): its `VideoFrame` copy converts the BT.709 transfer to
+  sRGB, which software-decoded frames and a 2D canvas do not. `uploadPresentedVideoFrame` now draws
+  every frame on the reused 2D canvas first, as WebGL2 already did, and copies the canvas (about
+  0.26 ms more per 1080p frame and 0.7 ms per 2160p frame in a Chrome worker). `videoFrameCopy` is
+  `"canvas"` on every backend.
+
 ## [0.11.1] - 2026-12-13
 
 ### Fixed

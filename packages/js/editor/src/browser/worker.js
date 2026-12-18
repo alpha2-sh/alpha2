@@ -1,7 +1,12 @@
 import { Alpha2WasmError, serializeError } from "alpha2/worker-error";
 import { withinActiveTime } from "alpha2/active-clock";
 import { SourcePixels } from "./runtime/sources.js";
-import { reviveAssetFiles } from "./runtime/range-file.js";
+import {
+  RangeFile,
+  keepRangeBlocks,
+  reviveAssetFiles,
+  reviveRangeFile,
+} from "./runtime/range-file.js";
 import { extensionWasmUrls } from "./runtime/extension-import.js";
 import { AudioWindowSupplier, mixBlock } from "./runtime/audio.js";
 
@@ -179,6 +184,14 @@ function serveEditorWorker(scope) {
             const renderSize = sizeCanvas();
             scope.postMessage({ ...response, ok: true, value: { renderSize } });
             return;
+          } else if (type === "warm-files") {
+            // Files whose import just read their container there: open them here from those bytes.
+            for (const { name, file, blocks } of request.files) {
+              const range = reviveRangeFile(file);
+              if (!(range instanceof RangeFile)) continue;
+              keepRangeBlocks(range.url, blocks);
+              pixels.warmFile(name, range);
+            }
           } else if (type === "set-preview-shutter-samples") {
             engine.setPreviewShutterSamples(request.samples);
           } else if (type === "set-tracing") {
@@ -400,6 +413,10 @@ export function createWorkerPreview(
     async seek(tick) {
       await ready;
       return call("seek", { tick });
+    },
+    async warmFiles(files) {
+      await ready;
+      return call("warm-files", { files });
     },
     async setPreviewScale(scale) {
       await ready;

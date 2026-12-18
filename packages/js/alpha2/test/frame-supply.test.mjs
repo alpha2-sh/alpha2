@@ -21,6 +21,59 @@ test("webcodecs primaries read as the engine's, display p3 included", () => {
   assert.equal(primaries(null), "bt709");
 });
 
+test("upcoming needs are the reads that begin in the window, each found at the first tick it is read", () => {
+  // Clip a plays to 150 037; clip b reads from there on; a composition step of clip x reads its
+  // own source from 100 000; clip c starts past the window.
+  const needsAt = (ticks) => [
+    ticks < 150_037n
+      ? { clipId: "a", sourceId: "v", mediaTimeTicks: String(ticks) }
+      : {
+          clipId: "b",
+          sourceId: "v",
+          mediaTimeTicks: String(ticks - 150_037n + 600_000n),
+        },
+    ...(ticks >= 100_000n
+      ? [{ clipId: "x", readerId: "r", sourceId: "w", mediaTimeTicks: "7" }]
+      : []),
+    ...(ticks >= 300_000n
+      ? [{ clipId: "c", sourceId: "v", mediaTimeTicks: "0" }]
+      : []),
+  ];
+  let calls = 0;
+  const supply = new FrameSupply({
+    deviceLost: false,
+    supportsExternalVideoFrame: false,
+    frameNeeds: (ticks) => {
+      calls += 1;
+      return JSON.stringify(needsAt(ticks));
+    },
+  });
+  assert.deepEqual(supply.upcomingNeeds(60_000n, 180_000n), [
+    {
+      need: { clipId: "b", sourceId: "v", mediaTimeTicks: "600000" },
+      consumerId: "b",
+      atTicks: 150_037n,
+    },
+    {
+      need: { clipId: "x", readerId: "r", sourceId: "w", mediaTimeTicks: "7" },
+      consumerId: "x\u0000r",
+      atTicks: 100_000n,
+    },
+  ]);
+  // A read under way, or one the host already opened, is not searched for.
+  calls = 0;
+  assert.deepEqual(
+    supply.upcomingNeeds(
+      120_000n,
+      240_000n,
+      (cursor) => cursor === decoderCursorKey("v", "b"),
+    ),
+    [],
+  );
+  assert.equal(calls, 2);
+  assert.deepEqual(supply.upcomingNeeds(180_000n, 180_000n), []);
+});
+
 test("independent decoder cursors run concurrently and upload in need order", async () => {
   const needs = [
     { clipId: "a", sourceId: "video", mediaTimeTicks: "0" },

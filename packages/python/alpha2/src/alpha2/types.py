@@ -151,6 +151,9 @@ MAX_EFFECT_INPUTS = 8
 MAX_EFFECT_RESOURCES = 10000
 """Mirrors `alpha2_model::MAX_EFFECT_RESOURCES`."""
 
+MAX_EMBOLDEN = 0.1
+"""Mirrors `alpha2_model::MAX_EMBOLDEN`."""
+
 MAX_ENVELOPE_MS = 10000
 """Mirrors `alpha2_model::MAX_ENVELOPE_MS`."""
 
@@ -2412,6 +2415,11 @@ class LayoutNode(TypedDict):
     """How the box lays its children out. Default `flex`. Like every container field, not on a
     box with text or shape content.
     """
+    embolden: NotRequired[float | None]
+    """How far each glyph's outline moves outward on each side, as a fraction of the font size,
+    in `EMBOLDEN_RANGE`, as a text style's `embolden`. Not animated. Inherited; the root's
+    is 0.
+    """
     fill: NotRequired[Styled[Paint] | None]
     """What paints the text's glyphs, as a text style's `fill`, bare or keyframed. Inherited; the
     root's is white.
@@ -4449,6 +4457,13 @@ class TextStyle(TypedDict):
 
     Default: `null`.
     """
+    embolden: NotRequired[float]
+    """How far each glyph's outline is moved outward on each side, as a fraction of its font
+    size, in `EMBOLDEN_RANGE`, as `FT_Outline_Embolden` moves it: the ink a platform's
+    font smoothing adds, or a weight between two faces. Added to a synthetic bold. Advances,
+    line breaks and the layout do not change; strokes and shadows follow the moved outline;
+    color and bitmap glyphs draw as they are. Default 0.
+    """
     fill: NotRequired[Styled[Paint]]
     """What paints the glyphs; a color reads as a solid paint. Gradient positions are in the
     text's layout box, `(0, 0)` top-left to `(1, 1)` bottom-right, and a radial radius is a
@@ -4556,6 +4571,8 @@ class TextStylePatch(TypedDict):
     """See `TextStyle::animators`."""
     background: NotRequired[TextBackground | None]
     """The box behind each line; `null` removes the base's."""
+    embolden: NotRequired[float | None]
+    """See `TextStyle::embolden`."""
     fill: NotRequired[Styled[Paint] | None]
     """See `TextStyle::fill`."""
     font_family: NotRequired[str | None]

@@ -295,6 +295,12 @@ export interface RangeReader {
   readonly size: number;
   readonly name?: string;
   read(start: number, end: number): Promise<Uint8Array>;
+  /**
+   * The reader fetches whole blocks and keeps them for its later reads (and may read ahead of them
+   * itself). A media input over it asks for the bytes it reads and little more, rather than growing
+   * sequential reads into larger requests that each read waits for and that may go unread.
+   */
+  readonly keepsBytes?: boolean;
 }
 
 /** Whether `value` is a {@link RangeReader} rather than a `Blob` or bytes. */

@@ -183,6 +183,11 @@ export interface TextStyleProps {
   readonly font_weight?: number;
   /** Whether a bold weight the matched face lacks is drawn emboldened. Default `none`. */
   readonly font_synthesis_weight?: FontSynthesis;
+  /**
+   * How far each glyph's outline moves outward on each side, as a fraction of the font size, in
+   * `[0, 0.1]`. Not animated.
+   */
+  readonly embolden?: number;
   /** A color, or a gradient over the text's layout box; keyframes animate it. */
   readonly fill?: Fill | Keyframed<Paint>;
   readonly line_height?: number;

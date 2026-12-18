@@ -136,6 +136,150 @@ for (const fail of ["init", "load", "replace-project"]) {
 }
 
 test(
+  "the preview worker starts while the main renderer is still starting",
+  { skip },
+  async () => {
+    const workers = [];
+    const { editor, bridge } = await session({
+      workerFactory: () => {
+        const worker = workingWorker();
+        workers.push(worker);
+        return worker;
+      },
+    });
+    addColor(editor);
+    let release;
+    const held = new Promise((resolve) => (release = resolve));
+    globalThis.stubEngine.start = () => held;
+    try {
+      const binding = bridge.bindPreview(new FakeCanvas(64, 36));
+      for (let i = 0; i < 50 && workers.length === 0; i++)
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      assert.equal(
+        workers.length,
+        1,
+        "the worker is made before the main renderer has started",
+      );
+      assert.ok(
+        workers[0].requests.some((request) => request.type === "init"),
+        "and asked to start",
+      );
+      release();
+      const surface = await binding;
+      assert.equal(bridge.previewBackend, "worker");
+      assert.equal(workers.length, 1);
+      await surface.dispose();
+    } finally {
+      globalThis.stubEngine.start = null;
+    }
+    await bridge.dispose();
+    editor.dispose();
+  },
+);
+
+test(
+  "the page compiles the engine's wasm once and its preview worker starts on that module",
+  { skip },
+  async () => {
+    const wasmUrl = "https://cdn.example.test/assets/alpha2_wasm_bg.wasm";
+    const bytes = readFileSync(join(wasmDirectory, "alpha2_wasm_bg.wasm"));
+    const fetched = [];
+    let release;
+    const held = new Promise((resolve) => (release = resolve));
+    const workers = [];
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = async (input) => {
+      fetched.push(String(input));
+      await held;
+      return new Response(bytes, {
+        headers: { "content-type": "application/wasm" },
+      });
+    };
+    resetPageGpuLosses();
+    const editor = createEditor({
+      document: createEmptyDocument({ width: 64, height: 36 }),
+    });
+    const bridge = createBrowserBridge({
+      editor,
+      audio: false,
+      assetDecisions: await engineWasm(),
+      runtimeAssets: {
+        wasmUrl,
+        workerFactory: () => {
+          const worker = workingWorker();
+          workers.push(worker);
+          return worker;
+        },
+      },
+    });
+    addColor(editor);
+    try {
+      const binding = bridge.bindPreview(new FakeCanvas(64, 36));
+      for (let i = 0; i < 50 && fetched.length === 0; i++) await settle();
+      assert.equal(
+        workers.length,
+        1,
+        "the worker's script loads while the page compiles the module",
+      );
+      release();
+      const surface = await binding;
+      const init = workers[0].requests.find(
+        (request) => request.type === "init",
+      );
+      assert.ok(init.runtimeAssets.wasmModule instanceof WebAssembly.Module);
+      assert.equal(init.runtimeAssets.wasmUrl, wasmUrl);
+      // A second preview of the page compiles nothing.
+      await surface.dispose();
+      const again = await bridge.bindPreview(new FakeCanvas(64, 36));
+      assert.deepEqual(fetched, [wasmUrl]);
+      assert.equal(
+        workers[1].requests.find((request) => request.type === "init")
+          .runtimeAssets.wasmModule,
+        init.runtimeAssets.wasmModule,
+      );
+      await again.dispose();
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+    await bridge.dispose();
+    editor.dispose();
+  },
+);
+
+test(
+  "a worker started beside a main renderer that lands on the CPU starts again on the CPU",
+  { skip },
+  async () => {
+    const workers = [];
+    const { editor, bridge } = await session({
+      workerFactory: () => {
+        const worker = workingWorker();
+        workers.push(worker);
+        return worker;
+      },
+    });
+    addColor(editor);
+    globalThis.stubEngine.renderer = () => "cpu";
+    try {
+      const surface = await bridge.bindPreview(new FakeCanvas(64, 36));
+      const asked = workers.map(
+        (worker) =>
+          worker.requests.find((request) => request.type === "init")?.renderer,
+      );
+      assert.deepEqual(asked, ["auto", "cpu"]);
+      assert.equal(workers[0].terminated, true);
+      assert.equal(workers[1].terminated, false);
+      assert.equal(bridge.previewBackend, "worker");
+      await surface.dispose();
+    } finally {
+      globalThis.stubEngine.renderer = null;
+    }
+    await bridge.dispose();
+    editor.dispose();
+  },
+);
+
+test(
   "a worker seek that fails keeps drawing on a bound OffscreenCanvas",
   { skip },
   async () => {
@@ -455,6 +599,59 @@ test(
       entityId: "src-0b7c2a6e",
       message: "Relink interview.mov before preview",
     });
+    await bridge.dispose();
+    editor.dispose();
+  },
+);
+
+test(
+  "an adjustment layer previews with no file, as it has no media",
+  { skip },
+  async () => {
+    const { editor, bridge, reported } = await session();
+    addColor(editor);
+    const trackId = crypto.randomUUID();
+    ok(
+      editor.dispatch({
+        type: "transaction",
+        commands: [
+          {
+            type: "asset.put",
+            asset: {
+              id: "look",
+              kind: "adjustment",
+              name: "Look",
+              contentRevision: 0,
+            },
+            source: { id: "look", kind: "adjustment" },
+          },
+          {
+            type: "track.add",
+            track: { id: trackId, kind: "video", name: "V2", clips: [] },
+          },
+          {
+            type: "clip.insert",
+            trackId,
+            clip: {
+              id: crypto.randomUUID(),
+              source_id: "look",
+              timeline_range: { start: 0, end: 120000 },
+              source_range: { start: 0, end: 120000 },
+              time_map: { type: "forward" },
+            },
+          },
+        ],
+      }),
+    );
+    await bridge.bindPreview(new FakeCanvas(64, 36));
+    await bridge.seek(0);
+    const drawn = latestEngine().renders.at(-1);
+    assert.equal(drawn.seconds, 0);
+    assert.deepEqual(
+      drawn.project.sources.map((source) => source.kind).sort(),
+      ["adjustment", "generated"],
+    );
+    assert.deepEqual(reported, []);
     await bridge.dispose();
     editor.dispose();
   },

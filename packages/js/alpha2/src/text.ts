@@ -152,6 +152,12 @@ export interface WasmTextRequest {
    * color and bitmap glyphs are drawn as they are.
    */
   readonly synthesizeBold?: boolean;
+  /**
+   * How far each glyph's outline moves outward on each side, as a fraction of its font size, 0 to
+   * 0.1 (default 0), as `FT_Outline_Embolden` moves it; added to a synthetic bold. Advances stay as
+   * they are; color and bitmap glyphs are drawn as they are.
+   */
+  readonly embolden?: number;
   readonly align?: "start" | "center" | "end";
   /** A solid color or a gradient over the layout box; also fills color glyphs' text parts. */
   readonly fill: WasmTextColor | WasmTextGradient;

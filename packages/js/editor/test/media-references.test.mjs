@@ -9,6 +9,9 @@ import { createEditor } from "../dist/index.js";
 import { createNativeClient } from "../dist/native-client/index.js";
 import {
   RangeFile,
+  SMALL_FILE_BYTES,
+  keepRangeBlocks,
+  rangeBlocksOf,
   reviveRangeFile,
 } from "../dist/browser/runtime/range-file.js";
 import { openMediaReference } from "../dist/browser/runtime/media-reference.js";
@@ -93,6 +96,507 @@ test("a range file reads, slices and streams the bytes its URL serves", async ()
     );
   } finally {
     await server.close();
+  }
+});
+
+/** Bytes whose every position reads differently, `length` long. */
+function patterned(length) {
+  return Uint8Array.from(
+    { length },
+    (_, index) => (index * 7 + (index >> 8)) & 255,
+  );
+}
+
+const BLOCK = 256 * 1024;
+
+test("reads of one URL share its bytes: read again, or by another file of the URL, they are not fetched again", async () => {
+  const data = patterned(3 * BLOCK + 1000);
+  const server = await serve({ "/shared.bin": data });
+  try {
+    const fields = {
+      url: server.url("/shared.bin"),
+      name: "shared.bin",
+      size: data.length,
+    };
+    const file = new RangeFile(fields);
+    assert.deepEqual(
+      await file.read(10, BLOCK + 10),
+      data.subarray(10, BLOCK + 10),
+    );
+    assert.deepEqual(
+      await new RangeFile(fields).read(20, 30),
+      data.subarray(20, 30),
+    );
+    assert.deepEqual(
+      await file.read(BLOCK, 2 * BLOCK + 5),
+      data.subarray(BLOCK, 2 * BLOCK + 5),
+    );
+    assert.deepEqual(server.requests, [
+      `bytes=0-${2 * BLOCK - 1}`,
+      `bytes=${2 * BLOCK}-${3 * BLOCK - 1}`,
+    ]);
+  } finally {
+    await server.close();
+  }
+});
+
+test("a slice that stops inside a block leaves the rest of it to be fetched by a read that goes on", async () => {
+  const data = patterned(2 * BLOCK);
+  const server = await serve({ "/sliced.bin": data });
+  try {
+    const file = new RangeFile({
+      url: server.url("/sliced.bin"),
+      name: "sliced.bin",
+      size: data.length,
+    });
+    const head = file.slice(100, BLOCK + 50);
+    assert.deepEqual(await head.bytes(), data.subarray(100, BLOCK + 50));
+    assert.deepEqual(await file.read(BLOCK, 2 * BLOCK), data.subarray(BLOCK));
+    assert.deepEqual(server.requests, [
+      `bytes=0-${BLOCK + 49}`,
+      `bytes=${BLOCK}-${2 * BLOCK - 1}`,
+    ]);
+  } finally {
+    await server.close();
+  }
+});
+
+test("a playback reader fetches what follows its read in the background, which the next read waits for instead of fetching", async () => {
+  const data = patterned(5 * BLOCK);
+  const server = await serve({ "/ahead.bin": data });
+  try {
+    const file = new RangeFile({
+      url: server.url("/ahead.bin"),
+      name: "ahead.bin",
+      size: data.length,
+    });
+    const reader = file.playbackReader();
+    assert.equal(reader.size, data.length);
+    // Before `play()` (while a decoder reads the container) it reads only what it is asked for.
+    await reader.read(0, 100);
+    await settled(server.requests);
+    assert.deepEqual(server.requests, [`bytes=0-${BLOCK - 1}`]);
+    reader.play();
+    assert.deepEqual(await reader.read(0, 100), data.subarray(0, 100));
+    assert.deepEqual(
+      await reader.read(4 * BLOCK, 4 * BLOCK + 100),
+      data.subarray(4 * BLOCK, 4 * BLOCK + 100),
+    );
+    // The file is smaller than a read-ahead: the rest of it comes in one request.
+    assert.deepEqual(server.requests, [
+      `bytes=0-${BLOCK - 1}`,
+      `bytes=${BLOCK}-${5 * BLOCK - 1}`,
+    ]);
+    // A plain read reads no further than it asks.
+    await new RangeFile({
+      url: server.url("/ahead.bin"),
+      name: "ahead.bin",
+      size: data.length,
+    }).read(10, 20);
+    assert.equal(server.requests.length, 2);
+  } finally {
+    await server.close();
+  }
+});
+
+/** Resolves once `requests` has not grown for a while: the reads in the background are done. */
+async function settled(requests) {
+  for (let seen = -1; seen !== requests.length;) {
+    seen = requests.length;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+}
+
+/** Serves a file of `size` bytes, each byte as `patterned` has it, made for each range asked. */
+async function serveLarge(size, hold = () => null) {
+  const requests = [];
+  /** Ranges whose client went away before the answer was sent. */
+  const dropped = [];
+  const server = createServer(async (request, response) => {
+    requests.push(request.headers.range);
+    response.on("close", () => {
+      if (!response.writableFinished) dropped.push(request.headers.range);
+    });
+    await hold(request.headers.range);
+    if (response.destroyed) return;
+    const [, first, last] = /^bytes=(\d+)-(\d+)$/
+      .exec(request.headers.range)
+      .map(Number);
+    const end = Math.min(last, size - 1);
+    const bytes = Uint8Array.from({ length: end + 1 - first }, (_, at) => {
+      const index = first + at;
+      return (index * 7 + (index >> 8)) & 255;
+    });
+    response
+      .writeHead(206, { "content-range": `bytes ${first}-${end}/${size}` })
+      .end(bytes);
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  return {
+    requests,
+    dropped,
+    url: (path) => `http://127.0.0.1:${server.address().port}${path}`,
+    close: () => new Promise((resolve) => server.close(resolve)),
+  };
+}
+
+test("a read-ahead grows while each read goes on from the last, a chunk at a time, and starts small again after a seek", async () => {
+  // Larger than a small file: its read-ahead starts small after a seek.
+  const size = SMALL_FILE_BYTES + BLOCK;
+  const data = {
+    subarray: (from, to) =>
+      Uint8Array.from(
+        { length: to - from },
+        (_, at) => ((from + at) * 7 + ((from + at) >> 8)) & 255,
+      ),
+  };
+  const server = await serveLarge(size);
+  try {
+    const reader = new RangeFile({
+      url: server.url("/seek.bin"),
+      name: "seek.bin",
+      size,
+    }).playbackReader();
+    reader.play();
+    const spans = () =>
+      server.requests.map((range) =>
+        /^bytes=(\d+)-(\d+)$/.exec(range).slice(1).map(Number),
+      );
+    const furthest = () =>
+      Math.max(...spans().map(([, last]) => Math.floor(last / BLOCK)));
+    // The first read reads one chunk (8 blocks) ahead.
+    await reader.read(0, 100);
+    await settled(server.requests);
+    assert.equal(furthest(), 8);
+    // A read that goes on from the last doubles it, up to a share of the file (here 4 MiB: 16 blocks).
+    await reader.read(100, 2 * BLOCK);
+    await settled(server.requests);
+    assert.equal(furthest(), 2 + 16 - 1);
+    // And again, to 8 MiB (32 blocks) past the next read.
+    await reader.read(2 * BLOCK, 4 * BLOCK);
+    await settled(server.requests);
+    assert.equal(furthest(), 4 + 32 - 1);
+    // A seek reads one chunk ahead of where it went, and nothing between.
+    const before = server.requests.length;
+    assert.deepEqual(
+      await reader.read(60 * BLOCK, 60 * BLOCK + 10),
+      data.subarray(60 * BLOCK, 60 * BLOCK + 10),
+    );
+    await settled(server.requests);
+    assert.deepEqual(server.requests.slice(before), [
+      `bytes=${60 * BLOCK}-${61 * BLOCK - 1}`,
+      `bytes=${61 * BLOCK}-${69 * BLOCK - 1}`,
+    ]);
+    // No request of a read-ahead is larger than a chunk.
+    assert.ok(
+      spans().every(([first, last]) => last + 1 - first <= 8 * BLOCK),
+      JSON.stringify(spans()),
+    );
+  } finally {
+    await server.close();
+  }
+});
+
+test("a seek stops the read-ahead it left and reads ahead of where it went at once; a block that read-ahead was bringing is fetched by the read that needs it", async () => {
+  const size = SMALL_FILE_BYTES + BLOCK;
+  let release;
+  const held = new Promise((resolve) => (release = resolve));
+  let holding = true;
+  const server = await serveLarge(size, (range) => {
+    if (!holding || !range.startsWith(`bytes=${BLOCK}-`)) return null;
+    holding = false;
+    return held;
+  });
+  try {
+    const reader = new RangeFile({
+      url: server.url("/far.bin"),
+      name: "far.bin",
+      size,
+    }).playbackReader();
+    reader.play();
+    await reader.read(0, 100);
+    while (server.requests.length < 2)
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    // The read-ahead past the first read waits on the network; the reads go to block 60.
+    await reader.read(60 * BLOCK, 60 * BLOCK + 10);
+    await settled(server.requests);
+    assert.deepEqual(server.requests, [
+      `bytes=0-${BLOCK - 1}`,
+      `bytes=${BLOCK}-${9 * BLOCK - 1}`,
+      `bytes=${60 * BLOCK}-${61 * BLOCK - 1}`,
+      `bytes=${61 * BLOCK}-${69 * BLOCK - 1}`,
+    ]);
+    // The read-ahead that was held stopped: block 1 comes with a read of its own.
+    const before = server.requests.length;
+    assert.deepEqual(
+      await reader.read(BLOCK + 5, BLOCK + 15),
+      Uint8Array.from(
+        { length: 10 },
+        (_, at) => ((BLOCK + 5 + at) * 7 + ((BLOCK + 5 + at) >> 8)) & 255,
+      ),
+    );
+    assert.equal(server.requests[before], `bytes=${BLOCK}-${2 * BLOCK - 1}`);
+  } finally {
+    release();
+    await server.close();
+  }
+});
+
+/**
+ * Serves `data`, answering 503 to the ranges `refuses` picks, each once `gate` (if it gives a
+ * promise for that range) has settled.
+ */
+async function serveRefusing(data, refuses, gate = () => null) {
+  const requests = [];
+  const server = createServer(async (request, response) => {
+    const range = request.headers.range;
+    requests.push(range);
+    await gate(range);
+    if (refuses(range)) return void response.writeHead(503).end();
+    const [, first, last] = /^bytes=(\d+)-(\d+)$/.exec(range).map(Number);
+    response
+      .writeHead(206, {
+        "content-range": `bytes ${first}-${last}/${data.length}`,
+      })
+      .end(data.subarray(first, last + 1));
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  return {
+    requests,
+    url: (path) => `http://127.0.0.1:${server.address().port}${path}`,
+    close: () => new Promise((resolve) => server.close(resolve)),
+  };
+}
+
+test("a read waiting on a block a read-ahead fails to bring fetches it itself, once", async () => {
+  const data = patterned(5 * BLOCK);
+  const ahead = `bytes=${BLOCK}-${5 * BLOCK - 1}`;
+  let fail;
+  const failing = new Promise((resolve) => (fail = resolve));
+  const server = await serveRefusing(
+    data,
+    (range) => range === ahead,
+    (range) => (range === ahead ? failing : null),
+  );
+  try {
+    const reader = new RangeFile({
+      url: server.url("/ahead-fails.bin"),
+      name: "ahead-fails.bin",
+      size: data.length,
+    }).playbackReader();
+    reader.play();
+    await reader.read(0, 100);
+    while (!server.requests.includes(ahead))
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    // The read waits on the read-ahead's block 4, which then fails.
+    const reading = reader.read(4 * BLOCK, 4 * BLOCK + 100);
+    await settled(server.requests);
+    fail();
+    assert.deepEqual(await reading, data.subarray(4 * BLOCK, 4 * BLOCK + 100));
+    await settled(server.requests);
+    assert.deepEqual(server.requests, [
+      `bytes=0-${BLOCK - 1}`,
+      ahead,
+      `bytes=${4 * BLOCK}-${5 * BLOCK - 1}`,
+    ]);
+  } finally {
+    fail();
+    await server.close();
+  }
+});
+
+test("a read whose own fetch fails rejects with that failure, also when it was fetching again what a failed read-ahead left", async () => {
+  const data = patterned(5 * BLOCK);
+  const ahead = `bytes=${BLOCK}-${5 * BLOCK - 1}`;
+  let fail;
+  const failing = new Promise((resolve) => (fail = resolve));
+  const server = await serveRefusing(
+    data,
+    (range) => range !== `bytes=0-${BLOCK - 1}`,
+    (range) => (range === ahead ? failing : null),
+  );
+  try {
+    const reader = new RangeFile({
+      url: server.url("/all-fail.bin"),
+      name: "all-fail.bin",
+      size: data.length,
+    }).playbackReader();
+    reader.play();
+    await reader.read(0, 100);
+    while (!server.requests.includes(ahead))
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    const reading = reader.read(4 * BLOCK, 4 * BLOCK + 100);
+    await settled(server.requests);
+    fail();
+    await assert.rejects(
+      reading,
+      new RegExp(`answered bytes ${4 * BLOCK}-${5 * BLOCK - 1} with 503`),
+    );
+    await settled(server.requests);
+    assert.deepEqual(server.requests, [
+      `bytes=0-${BLOCK - 1}`,
+      ahead,
+      `bytes=${4 * BLOCK}-${5 * BLOCK - 1}`,
+    ]);
+    // A read's own request that fails is not asked again: the read rejects with it.
+    const file = new RangeFile({
+      url: server.url("/own-fails.bin"),
+      name: "own-fails.bin",
+      size: data.length,
+    });
+    await assert.rejects(
+      file.read(2 * BLOCK, 2 * BLOCK + 10),
+      new RegExp(`answered bytes ${2 * BLOCK}-${3 * BLOCK - 1} with 503`),
+    );
+    assert.equal(server.requests.length, 4);
+  } finally {
+    fail();
+    await server.close();
+  }
+});
+
+test("a read the read-ahead has left stops that read-ahead as it is asked for, not once it has come", async () => {
+  const size = SMALL_FILE_BYTES + BLOCK;
+  const gates = new Map();
+  const gate = (range) => {
+    if (!gates.has(range)) {
+      let open;
+      const promise = new Promise((resolve) => (open = resolve));
+      gates.set(range, { promise, open });
+    }
+    return gates.get(range);
+  };
+  const ahead = `bytes=${BLOCK}-${9 * BLOCK - 1}`;
+  const far = `bytes=${60 * BLOCK}-${61 * BLOCK - 1}`;
+  const server = await serveLarge(size, (range) =>
+    range === ahead || range === far ? gate(range).promise : null,
+  );
+  try {
+    const reader = new RangeFile({
+      url: server.url("/far.bin"),
+      name: "far.bin",
+      size,
+    }).playbackReader();
+    reader.play();
+    await reader.read(0, 100);
+    while (!server.requests.includes(ahead))
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    const reading = reader.read(60 * BLOCK, 60 * BLOCK + 10);
+    while (!server.requests.includes(far))
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    await settled(server.requests);
+    // The far read has not come yet, and the read-ahead it left is already gone.
+    assert.deepEqual(server.dropped, [ahead]);
+    gate(far).open();
+    assert.equal((await reading).length, 10);
+  } finally {
+    for (const { open } of gates.values()) open();
+    await server.close();
+  }
+});
+
+test("a small file is read its share ahead of every read, a seek's too", async () => {
+  const data = patterned(20 * BLOCK);
+  const server = await serve({ "/proxy.bin": data });
+  try {
+    const reader = new RangeFile({
+      url: server.url("/proxy.bin"),
+      name: "proxy.bin",
+      size: data.length,
+    }).playbackReader();
+    reader.play();
+    const asked = () =>
+      server.requests.map((range) => {
+        const [first, last] = /^bytes=(\d+)-(\d+)$/
+          .exec(range)
+          .slice(1)
+          .map(Number);
+        return [first / BLOCK, (last + 1) / BLOCK];
+      });
+    await reader.read(10 * BLOCK, 10 * BLOCK + 10);
+    await settled(server.requests);
+    // The read's block, then 4 MiB (16 blocks) past it, a chunk (8 blocks) at a time, to the file's end.
+    assert.deepEqual(asked(), [
+      [10, 11],
+      [11, 19],
+      [19, 20],
+    ]);
+    // A seek back reads as far ahead again, up to what is here.
+    assert.deepEqual(
+      await reader.read(2 * BLOCK, 2 * BLOCK + 10),
+      data.subarray(2 * BLOCK, 2 * BLOCK + 10),
+    );
+    await settled(server.requests);
+    assert.deepEqual(asked().slice(3), [
+      [2, 3],
+      [3, 10],
+    ]);
+  } finally {
+    await server.close();
+  }
+});
+
+test("the blocks one realm read are handed to another, which reads them without fetching them", async () => {
+  const data = patterned(3 * BLOCK);
+  const server = await serve({ "/read.bin": data, "/handed.bin": data });
+  try {
+    const size = data.length;
+    await new RangeFile({
+      url: server.url("/read.bin"),
+      name: "read.bin",
+      size,
+    }).read(0, BLOCK + 10);
+    const held = rangeBlocksOf(server.url("/read.bin"));
+    assert.deepEqual(held.map(([index]) => index).sort(), [0, 1]);
+    // Another realm's cache, stood in for by another URL of the same bytes.
+    keepRangeBlocks(server.url("/handed.bin"), held);
+    const handed = new RangeFile({
+      url: server.url("/handed.bin"),
+      name: "handed.bin",
+      size,
+    });
+    assert.deepEqual(
+      await handed.read(100, 2 * BLOCK),
+      data.subarray(100, 2 * BLOCK),
+    );
+    assert.deepEqual(server.requests, [`bytes=0-${2 * BLOCK - 1}`]);
+    assert.deepEqual(
+      await handed.read(2 * BLOCK, 3 * BLOCK),
+      data.subarray(2 * BLOCK),
+    );
+    assert.equal(server.requests.length, 2);
+  } finally {
+    await server.close();
+  }
+});
+
+test("a fetch that fails rejects the read, and is not kept: the next read fetches again", async () => {
+  const data = patterned(1000);
+  let refuse = true;
+  const requests = [];
+  const server = createServer((request, response) => {
+    requests.push(request.headers.range);
+    if (refuse) return void response.writeHead(503).end();
+    const [, first, last] = /^bytes=(\d+)-(\d+)$/.exec(request.headers.range);
+    response
+      .writeHead(206, {
+        "content-range": `bytes ${first}-${last}/${data.length}`,
+      })
+      .end(data.subarray(Number(first), Number(last) + 1));
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  try {
+    const file = new RangeFile({
+      url: `http://127.0.0.1:${server.address().port}/refused.bin`,
+      name: "refused.bin",
+      size: data.length,
+    });
+    await assert.rejects(file.read(0, 10), /answered bytes 0-999 with 503/);
+    refuse = false;
+    assert.deepEqual(await file.read(0, 10), data.subarray(0, 10));
+    assert.deepEqual(requests, ["bytes=0-999", "bytes=0-999"]);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
   }
 });
 

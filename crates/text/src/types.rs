@@ -17,6 +17,8 @@ pub(crate) const MAX_LINE_HEIGHT: f32 = 10.0;
 /// Combined stroke width limit, in pixels.
 pub(crate) const MAX_STROKE_EXTENT: f32 = 64.0;
 pub(crate) const MAX_STROKES: usize = 8;
+/// The most [`TextRasterRequest::embolden`] moves an outline, in font sizes.
+pub const MAX_EMBOLDEN: f32 = 0.1;
 /// Most spans one request holds.
 pub const MAX_TEXT_SPANS: usize = 1_024;
 /// The largest caster plane a span may name ([`TextSpan::caster`]).
@@ -139,6 +141,11 @@ pub struct TextRasterRequest {
     /// [`crate::SYNTHETIC_BOLD_OFFSET`] on each side. Advances do not change, so neither do lines
     /// nor the layout. Color and bitmap glyphs are drawn as they are.
     pub synthesize_bold: bool,
+    /// How far each glyph's outline is moved outward on each side, as a fraction of the glyph's
+    /// font size (a span's own size in a span), as `FT_Outline_Embolden` moves it; added to a
+    /// synthetic bold, in `[0, MAX_EMBOLDEN]`. Advances, lines and the layout do not change;
+    /// strokes and shadows follow the moved outline. Color and bitmap glyphs draw as they are.
+    pub embolden: f32,
     /// Where lines are cut, as CSS `line-clamp` cuts them; `None` keeps every line.
     pub clamp: Option<TextClamp>,
     /// Byte ranges of `text` drawn with their own values, as CSS inline boxes: in order, without
@@ -768,6 +775,7 @@ pub(crate) fn validate_request(request: &TextRasterRequest) -> Result<(), TextRa
         && request.letter_spacing >= LETTER_SPACING_RANGE.start() * request.font_size
         && request.letter_spacing <= LETTER_SPACING_RANGE.end() * request.font_size
         && (1..=1000).contains(&request.font_weight)
+        && (0.0..=MAX_EMBOLDEN).contains(&request.embolden)
         && request.content_version > 0
         && request.fill.is_valid()
         && valid_strokes(&request.strokes)

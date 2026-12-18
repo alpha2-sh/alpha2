@@ -50,6 +50,7 @@ fn request(text: &str, size: f32) -> TextRasterRequest {
         letter_spacing: 0.0,
         font_weight: 400,
         synthesize_bold: false,
+        embolden: 0.0,
         clamp: None,
         spans: Vec::new(),
         advance_headroom: 1.0,
@@ -1057,6 +1058,130 @@ fn synthetic_bold_leaves_color_and_bitmap_glyphs_alone() {
             .expect("draws");
         assert!(alpha_sum(&plain) > 0, "{face}");
         assert_eq!(bold.pixels.rgba8, plain.pixels.rgba8, "{face}");
+    }
+}
+
+#[test]
+fn embolden_moves_every_outline_out_by_its_share_of_each_glyphs_size_and_keeps_the_layout() {
+    let rasterizer = rasterizer(&["Alpha2FixtureStyles.ttf"]);
+    let size = 96.0;
+    let text = TextRasterRequest {
+        font_family: Some(STYLES.into()),
+        ..request("HI TEL", size)
+    };
+    // The second word at half the size: its glyphs move by half as much.
+    let spanned = with(
+        &text,
+        vec![TextSpan {
+            font_size: size / 2.0,
+            ..span(&text, 3..6)
+        }],
+    );
+    let emboldened = |request: &TextRasterRequest, embolden: f32| TextRasterRequest {
+        embolden,
+        content_version: request.content_version + 10,
+        ..request.clone()
+    };
+    for (request, cluster, glyph_size) in [(&text, 1, size), (&spanned, 4, size / 2.0)] {
+        let share = 0.01;
+        let plain = rasterizer.layout_with_ink(request).expect("lays out");
+        let moved = rasterizer
+            .layout_with_ink(&emboldened(request, share))
+            .expect("lays out");
+        assert_eq!(
+            rasterizer
+                .layout(&emboldened(request, share))
+                .expect("lays out"),
+            rasterizer.layout(request).expect("lays out")
+        );
+        let (thin, thick) = (
+            plain.clusters[cluster].ink.expect("inked"),
+            moved.clusters[cluster].ink.expect("inked"),
+        );
+        let reach = glyph_size * share;
+        for (grown, expected) in [
+            (thin[0] - thick[0], reach),
+            (thin[1] - thick[1], reach),
+            (thick[2] - thin[2], reach),
+            (thick[3] - thin[3], reach),
+        ] {
+            assert!((grown - expected).abs() < 1e-3, "{thin:?} {thick:?}");
+        }
+    }
+}
+
+#[test]
+fn embolden_adds_to_a_synthetic_bold() {
+    let rasterizer = rasterizer(&["Alpha2FixtureStyles.ttf"]);
+    let size = 96.0;
+    let text = TextRasterRequest {
+        font_family: Some(STYLES.into()),
+        ..request("HI", size)
+    };
+    let ink = |request: &TextRasterRequest| {
+        rasterizer
+            .layout_with_ink(request)
+            .expect("lays out")
+            .clusters[1]
+            .ink
+            .expect("inked")
+    };
+    let thin = ink(&bolded(&text, 700, false));
+    let both = ink(&TextRasterRequest {
+        embolden: 0.01,
+        ..bolded(&text, 700, true)
+    });
+    let reach = size * (SYNTHETIC_BOLD_OFFSET + 0.01);
+    assert!(
+        (both[2] - thin[2] - reach).abs() < 1e-3,
+        "{thin:?} {both:?}"
+    );
+}
+
+#[test]
+fn an_animated_raster_does_not_reuse_a_tile_drawn_at_another_embolden() {
+    let text = TextRasterRequest {
+        font_family: Some(STYLES.into()),
+        ..request("HI", 96.0)
+    };
+    let thick = TextRasterRequest {
+        embolden: 0.02,
+        content_version: text.content_version + 1,
+        ..text.clone()
+    };
+    let mut warm = rasterizer(&["Alpha2FixtureStyles.ttf"]);
+    let states = vec![
+        ClusterState {
+            offset: [0.5, 0.0],
+            ..ClusterState::IDENTITY
+        };
+        warm.layout(&text).expect("lays out").clusters.len()
+    ];
+    warm.rasterize_animated(&text, &states).expect("draws");
+    let reused = warm.rasterize_animated(&thick, &states).expect("draws");
+    let fresh = rasterizer(&["Alpha2FixtureStyles.ttf"])
+        .rasterize_animated(&thick, &states)
+        .expect("draws");
+    assert_eq!(reused.descriptor, fresh.descriptor);
+    assert!(
+        reused.pixels.rgba8 == fresh.pixels.rgba8,
+        "the thin tile was reused"
+    );
+}
+
+#[test]
+fn embolden_out_of_range_is_refused() {
+    let mut rasterizer = rasterizer(&["Alpha2Fixture.ttf"]);
+    for embolden in [-0.001, MAX_EMBOLDEN + 0.001, f32::NAN] {
+        let refused = TextRasterRequest {
+            embolden,
+            ..request("A", 32.0)
+        };
+        assert_eq!(
+            rasterizer.rasterize(&refused).map(|_| ()),
+            Err(TextRasterError::InvalidRequest),
+            "{embolden}"
+        );
     }
 }
 

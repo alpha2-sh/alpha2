@@ -100,11 +100,11 @@ report({
 }
 
 // Premultiply exactly once before filtering. `rejectVideoFrame` makes WebGPU refuse VideoFrame
-// sources as Firefox does, so the engine must fall back to canvas bitmaps.
+// sources as Firefox does; the engine copies frames from a canvas, so it never sends one.
 export function transparentEdges(webgl, rejectVideoFrame = false) {
   return `
 ${webgl ? 'Object.defineProperty(Navigator.prototype, "gpu", { get: () => undefined });' : 'if (!navigator.gpu) skip("webgpu", "this browser offers no WebGPU");'}
-const copies = { videoFrame: 0, bitmap: 0 };
+const copies = { videoFrame: 0, canvas: 0 };
 ${
   rejectVideoFrame
     ? `const copyExternalImage = GPUQueue.prototype.copyExternalImageToTexture;
@@ -113,9 +113,9 @@ GPUQueue.prototype.copyExternalImageToTexture = function (source, ...rest) {
     copies.videoFrame += 1;
     throw new TypeError("GPUQueue.copyExternalImageToTexture: 'source' member of GPUCopyExternalImageSourceInfo is not an object of one of ImageBitmap, HTMLImageElement, HTMLCanvasElement, OffscreenCanvas.");
   }
-  if (source.source instanceof ImageBitmap) {
-    copies.bitmap += 1;
-    if (copies.failBitmap) throw new DOMException("the bitmap copy failed", "OperationError");
+  if (source.source instanceof OffscreenCanvas) {
+    copies.canvas += 1;
+    if (copies.failCanvas) throw new DOMException("the canvas copy failed", "OperationError");
   }
   return copyExternalImage.call(this, source, ...rest);
 };`
@@ -170,9 +170,9 @@ const edgeWorst = worstDifference(overBlack, overWhite);
 const alphaWorst = worstDifference(halfFrame, halfImage);
 let fellBack = true;
 if (${rejectVideoFrame}) {
-  fellBack = copies.videoFrame === 1 && copies.bitmap === 3;
+  fellBack = copies.videoFrame === 0 && copies.canvas === 3;
   // A refused copy fails only this frame; the next upload works.
-  copies.failBitmap = true;
+  copies.failCanvas = true;
   const kept = engine.uploadedFrameCount;
   const refused = frame(() => [0, 0, 0, 255]);
   let failure;
@@ -181,12 +181,12 @@ if (${rejectVideoFrame}) {
   } catch (error) {
     failure = error;
   }
-  copies.failBitmap = false;
+  copies.failCanvas = false;
   copies.failure = failure && { code: failure.code, fatal: failure.fatal };
   fellBack &&= failure?.code === "INVALID_INPUT" && failure.fatal === false &&
     refused.format === null && engine.uploadedFrameCount === kept;
   await duringVideoImport(() => engine.uploadPresentedVideoFrame("video", 1n, frame(() => [0, 0, 0, 255]), 64, 48, 0, false));
-  fellBack &&= engine.uploadedFrameCount === kept + 1 && copies.videoFrame === 1;
+  fellBack &&= engine.uploadedFrameCount === kept + 1 && copies.videoFrame === 0;
 }
 report({
   adapter,
@@ -197,8 +197,8 @@ report({
 `;
 }
 
-// A bitmap upload renders as the frame upload does, and `uploadPresentedFrame` sends bitmaps only
-// where WebGPU refused a frame. `rejectVideoFrame` refuses VideoFrame copies as Firefox does.
+// A bitmap upload renders as the frame upload does, and frames go through the engine's canvas.
+// `rejectVideoFrame` refuses VideoFrame copies as Firefox does.
 export function bitmapUploads(webgl, rejectVideoFrame = false) {
   return `
 ${webgl ? 'Object.defineProperty(Navigator.prototype, "gpu", { get: () => undefined });' : 'if (!navigator.gpu) skip("webgpu", "this browser offers no WebGPU");'}
@@ -212,14 +212,7 @@ GPUQueue.prototype.copyExternalImageToTexture = function (source, ...rest) {
 };`
     : ""
 }
-let draws = 0;
-const drawImage = OffscreenCanvasRenderingContext2D.prototype.drawImage;
-OffscreenCanvasRenderingContext2D.prototype.drawImage = function (...args) {
-  draws += 1;
-  return drawImage.apply(this, args);
-};
 const { default: init, WebEffectRegistry } = await import("/packages/js/alpha2/wasm/alpha2_wasm.js");
-const { uploadPresentedFrame } = await import("/packages/js/alpha2/dist/presented-frames.js");
 await init();
 const engine = await WebEffectRegistry.createForCanvas(new OffscreenCanvas(64, 48));
 const adapter = ${webgl} ? undefined : webgpuAdapter(engine);
@@ -266,18 +259,11 @@ for (const [name, texel] of Object.entries(pictures)) {
   worst[name] = Math.max(...sent.map((value, index) => Math.abs(value - drawn[index])));
 }
 const mode = engine.videoFrameCopy;
-const drawsBefore = draws;
-const handed = frame(pictures.half);
-await duringVideoImport(() => uploadPresentedFrame(engine, "video", 0n, handed, 64, 48, 0, false));
-const helperDraws = draws - drawsBefore;
-// Firefox refuses every VideoFrame; Chrome and Safari take them.
-const expected = ${webgl ? '["canvas"]' : rejectVideoFrame ? '["bitmap"]' : '["direct", "bitmap"]'};
 report({
   adapter,
-  ok: Object.values(worst).every((value) => value <= ${webgl ? 2 : 1}) && expected.includes(mode) &&
-    before === ${webgl ? '"canvas"' : '"untried"'} && helperDraws === ${webgl ? 1 : 0} &&
-    handed.format === null && !engine.deviceLost,
-  worst, before, mode, helperDraws,
+  ok: Object.values(worst).every((value) => value <= ${webgl ? 2 : 1}) && mode === "canvas" &&
+    before === "canvas" && !engine.deviceLost,
+  worst, before, mode,
   ...(${webgl} ? { webgl2Uploads: JSON.parse(engine.diagnostics()).webgl2Uploads } : {}),
 });
 `;
