@@ -2331,7 +2331,7 @@ export function createBrowserBridge(
     const wanted = useWorker && !workerGivenUp && runtimeAssets.workerFactory;
     let early: Worker | undefined;
     try {
-      early = wanted ? runtimeAssets.workerFactory!() : undefined;
+      early = wanted ? runtimeAssets.workerFactory() : undefined;
     } catch {
       // `startWorker` asks the factory again and reports its failure.
     }
@@ -2372,6 +2372,7 @@ export function createBrowserBridge(
         ready.catch(() => {});
         return { preview, ready, renderer };
       } catch (error) {
+        // eslint-disable-next-line @typescript-eslint/prefer-promise-reject-errors -- forwards the caught failure verbatim
         return { preview: null, ready: Promise.reject(error), renderer };
       }
     };

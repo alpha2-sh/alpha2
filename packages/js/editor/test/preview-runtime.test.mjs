@@ -155,7 +155,11 @@ test(
       const binding = bridge.bindPreview(new FakeCanvas(64, 36));
       for (let i = 0; i < 50 && workers.length === 0; i++)
         await new Promise((resolve) => setTimeout(resolve, 0));
-      assert.equal(workers.length, 1, "the worker is made before the main renderer has started");
+      assert.equal(
+        workers.length,
+        1,
+        "the worker is made before the main renderer has started",
+      );
       assert.ok(
         workers[0].requests.some((request) => request.type === "init"),
         "and asked to start",
@@ -187,10 +191,14 @@ test(
     globalThis.fetch = async (input) => {
       fetched.push(String(input));
       await held;
-      return new Response(bytes, { headers: { "content-type": "application/wasm" } });
+      return new Response(bytes, {
+        headers: { "content-type": "application/wasm" },
+      });
     };
     resetPageGpuLosses();
-    const editor = createEditor({ document: createEmptyDocument({ width: 64, height: 36 }) });
+    const editor = createEditor({
+      document: createEmptyDocument({ width: 64, height: 36 }),
+    });
     const bridge = createBrowserBridge({
       editor,
       audio: false,
@@ -208,10 +216,16 @@ test(
     try {
       const binding = bridge.bindPreview(new FakeCanvas(64, 36));
       for (let i = 0; i < 50 && fetched.length === 0; i++) await settle();
-      assert.equal(workers.length, 1, "the worker's script loads while the page compiles the module");
+      assert.equal(
+        workers.length,
+        1,
+        "the worker's script loads while the page compiles the module",
+      );
       release();
       const surface = await binding;
-      const init = workers[0].requests.find((request) => request.type === "init");
+      const init = workers[0].requests.find(
+        (request) => request.type === "init",
+      );
       assert.ok(init.runtimeAssets.wasmModule instanceof WebAssembly.Module);
       assert.equal(init.runtimeAssets.wasmUrl, wasmUrl);
       // A second preview of the page compiles nothing.
@@ -219,7 +233,8 @@ test(
       const again = await bridge.bindPreview(new FakeCanvas(64, 36));
       assert.deepEqual(fetched, [wasmUrl]);
       assert.equal(
-        workers[1].requests.find((request) => request.type === "init").runtimeAssets.wasmModule,
+        workers[1].requests.find((request) => request.type === "init")
+          .runtimeAssets.wasmModule,
         init.runtimeAssets.wasmModule,
       );
       await again.dispose();

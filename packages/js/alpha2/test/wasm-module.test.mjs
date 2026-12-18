@@ -54,12 +54,17 @@ test("a wasm file is fetched and compiled once per URL, and a failed fetch is tr
   globalThis.fetch = async (url) => {
     fetched.push(url);
     if (fetched.length === 1) return new Response("", { status: 503 });
-    return new Response(bytes, { headers: { "content-type": "application/wasm" } });
+    return new Response(bytes, {
+      headers: { "content-type": "application/wasm" },
+    });
   };
   try {
     const url = "https://cdn.example.test/once.wasm";
     await assert.rejects(compileWasm(url), /answered 503/);
-    const [first, second] = await Promise.all([compileWasm(url), compileWasm(new URL(url))]);
+    const [first, second] = await Promise.all([
+      compileWasm(url),
+      compileWasm(new URL(url)),
+    ]);
     assert.ok(first instanceof WebAssembly.Module);
     assert.equal(second, first);
     assert.equal(await compileWasm(url), first);
@@ -79,7 +84,9 @@ test("a wasm fetch the caller started is the one compiled, and later calls share
   };
   try {
     const url = "https://cdn.example.test/started.wasm";
-    const started = Promise.resolve(new Response(bytes, { headers: { "content-type": "application/wasm" } }));
+    const started = Promise.resolve(
+      new Response(bytes, { headers: { "content-type": "application/wasm" } }),
+    );
     const module = await compileWasm(url, started);
     assert.ok(module instanceof WebAssembly.Module);
     assert.equal(await compileWasm(url), module);

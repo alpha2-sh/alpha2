@@ -349,9 +349,14 @@ test(
       .assetIds;
     const [again] = (await bridge.importFiles([toneWav(0.5, 48000, "b.wav")]))
       .assetIds;
-    await bridge.importFiles([toneWav(0.5, 48000, "c.wav")], { thumbnail: false });
+    await bridge.importFiles([toneWav(0.5, 48000, "c.wav")], {
+      thumbnail: false,
+    });
     assert.deepEqual(asked, [{ contentHash: false }, {}, { thumbnail: false }]);
-    assert.equal(editor.document.assets[id].fingerprint.content_sha256, undefined);
+    assert.equal(
+      editor.document.assets[id].fingerprint.content_sha256,
+      undefined,
+    );
     assert.match(
       editor.document.assets[again].fingerprint.content_sha256,
       /^[0-9a-f]{64}$/,

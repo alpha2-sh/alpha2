@@ -466,7 +466,10 @@ export class AssetLibrary {
   /** `thumbnail: false` imports a video without its thumbnail (`thumbnail: null`): no picture is decoded for it. */
   async importFile(
     file: MediaFile,
-    { signal, thumbnail = true }: { signal?: AbortSignal; thumbnail?: boolean } = {},
+    {
+      signal,
+      thumbnail = true,
+    }: { signal?: AbortSignal; thumbnail?: boolean } = {},
   ): Promise<ImageAsset | VideoAsset | AudioAsset> {
     return (await this.#import(file, signal, thumbnail)).asset;
   }
@@ -640,7 +643,6 @@ export class AssetLibrary {
       } catch (error) {
         unloadVideo(video);
         if (signal?.aborted) throw signal.reason;
-        // eslint-disable-next-line @typescript-eslint/only-throw-error -- DOM MediaError is not an Error
         throw error;
       }
     }

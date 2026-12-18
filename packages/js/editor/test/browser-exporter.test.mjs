@@ -243,7 +243,10 @@ function countingHostAudio({ sampleRate = 48_000, failAt = Infinity } = {}) {
           async read(frames) {
             seen.reads.push(frames);
             if (at + frames > failAt) throw new Error("host mix broke");
-            const left = Float32Array.from({ length: frames }, (_, i) => at + i);
+            const left = Float32Array.from(
+              { length: frames },
+              (_, i) => at + i,
+            );
             at += frames;
             return [left, new Float32Array(frames)];
           },
@@ -286,7 +289,10 @@ test(
       [0, 4_096, 8_192],
     );
     const left = log.audio.flatMap((block) => [...block.channels[0]]);
-    assert.deepEqual(left, Array.from({ length: frames }, (_, i) => i));
+    assert.deepEqual(
+      left,
+      Array.from({ length: frames }, (_, i) => i),
+    );
     assert.equal(seen.closed, 1);
   },
 );

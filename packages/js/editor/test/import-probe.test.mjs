@@ -254,7 +254,11 @@ audioTest(
       [["none", 0]],
       "one element, never loaded",
     );
-    assert.equal(asset.video, made[0], "the element an element-seek fallback clones");
+    assert.equal(
+      asset.video,
+      made[0],
+      "the element an element-seek fallback clones",
+    );
     assert.equal(drawn.length, 1, "a thumbnail of the decoded picture");
     assert.ok(drawn[0] instanceof TestVideoFrame && drawn[0].closed);
     assert.deepEqual(
@@ -274,10 +278,17 @@ audioTest(
     drawn.length = 0;
     made.length = 0;
     const asset = await withVideoDecoder("decodes", async () =>
-      library.importFile(new File([bytes], "remote.mp4", { type: "video/mp4" }), { thumbnail: false }),
+      library.importFile(
+        new File([bytes], "remote.mp4", { type: "video/mp4" }),
+        { thumbnail: false },
+      ),
     );
     assert.deepEqual(
-      { thumbnail: asset.thumbnail, drawn: drawn.length, fetches: made.map((video) => video.fetches) },
+      {
+        thumbnail: asset.thumbnail,
+        drawn: drawn.length,
+        fetches: made.map((video) => video.fetches),
+      },
       { thumbnail: null, drawn: 0, fetches: [0] },
     );
     assert.equal(asset.duration, expected.duration);
@@ -322,10 +333,15 @@ audioTest(
     const library = new AssetLibrary();
     await withVideoDecoder("fails", () =>
       assert.rejects(
-        library.importFile(new File([bytes], "broken.mp4", { type: "video/mp4" })),
+        library.importFile(
+          new File([bytes], "broken.mp4", { type: "video/mp4" }),
+        ),
         (error) => {
           assert.equal(error.code, "unreadable_media");
-          assert.match(error.message, /the media element could not open it, and decoding it with WebCodecs failed too/);
+          assert.match(
+            error.message,
+            /the media element could not open it, and decoding it with WebCodecs failed too/,
+          );
           return true;
         },
       ),
