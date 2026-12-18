@@ -6,7 +6,7 @@ Mobile is a preview in this release and is not published to Maven; take the AAR 
 
 ## Install
 
-Each [GitHub release](https://github.com/alpha2-sh/alpha2/releases) publishes `alpha2-android-<version>.aar` (without plugins) and `alpha2-android-<version>-plugins.aar` (built with `--plugins` for bundled wasm and native plugins). Verify against `checksums.sha256` and the build provenance attestation:
+Each [GitHub release](https://github.com/alpha2-sh/alpha2/releases) publishes `alpha2-android-<version>.aar` (without plugins) and `alpha2-android-<version>-plugins.aar` (built with `--plugins` for bundled wasm and native plugins), each with `alpha2-android-<version>[-plugins]-symbols.zip`, the unstripped native libraries for symbolicating crashes. Verify against `checksums.sha256` and the build provenance attestation:
 
 ```sh
 grep -F alpha2-android-<version>.aar checksums.sha256 | sha256sum -c

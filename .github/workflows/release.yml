@@ -281,7 +281,9 @@ jobs:
           ls -la "$out"
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
-          subject-path: target/alpha2-mobile/alpha2-android-*.aar
+          subject-path: |
+            target/alpha2-mobile/alpha2-android-*.aar
+            target/alpha2-mobile/alpha2-android-*-symbols.zip
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: alpha2-android
@@ -743,8 +745,9 @@ jobs:
           VERSION: ${{ needs.version.outputs.version }}
         run: |
           for suffix in "" -plugins; do
-            for name in "alpha2-android-$VERSION$suffix.aar" "Alpha2FFI-$VERSION$suffix.xcframework.zip" \
-              "Alpha2FFI-$VERSION$suffix.xcframework.zip.checksum" "alpha2-swift-$VERSION$suffix.zip"; do
+            for name in "alpha2-android-$VERSION$suffix.aar" "alpha2-android-$VERSION$suffix-symbols.zip" \
+              "Alpha2FFI-$VERSION$suffix.xcframework.zip" "Alpha2FFI-$VERSION$suffix.xcframework.zip.checksum" \
+              "alpha2-swift-$VERSION$suffix.zip"; do
               mv "mobile/$name" artifacts/
             done
           done

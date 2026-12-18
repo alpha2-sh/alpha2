@@ -242,6 +242,7 @@ describe("classifyChangedPaths", () => {
     for (const file of [
       "scripts/release/release-identity.mjs",
       "scripts/release/release-identity.test.mjs",
+      "scripts/native-release-archive.test.mjs",
     ]) {
       assert.deepEqual(
         classifyChangedPaths([file]),
