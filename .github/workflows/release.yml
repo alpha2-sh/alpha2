@@ -39,6 +39,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
       - name: Check main tree CI and observe status
         id: check
         env:
@@ -67,26 +70,9 @@ jobs:
             echo "skip_validate=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          workflow_green() {
-            local workflow="$1"
-            local sha runs run total unfinished
-            for sha in $commits; do
-              runs="$(gh api "repos/$REPO/actions/workflows/$workflow/runs?head_sha=$sha&branch=main&status=success&per_page=100" \
-                --jq '.workflow_runs[] | select(.head_branch == "main") | .id')"
-              for run in $runs; do
-                total="$(gh api --paginate "repos/$REPO/actions/runs/$run/jobs?per_page=100" \
-                  --jq '.jobs | length' | awk '{ s += $1 } END { print s + 0 }')"
-                unfinished="$(gh api --paginate "repos/$REPO/actions/runs/$run/jobs?per_page=100" \
-                  --jq '[.jobs[] | select(.conclusion != "success" and .conclusion != "skipped")] | length' | awk '{ s += $1 } END { print s + 0 }')"
-                if [ "$total" -gt 0 ] && [ "$unfinished" -eq 0 ]; then
-                  echo "$workflow passed every job ($total) on main at $sha in run $run"
-                  return 0
-                fi
-              done
-            done
-            return 1
-          }
-          if workflow_green ci.yml && workflow_green observe.yml; then
+          mapfile -t shas <<< "$commits"
+          if node scripts/lib/validated-run.mjs --repo "$REPO" --workflow ci.yml "${shas[@]}" &&
+            node scripts/lib/validated-run.mjs --repo "$REPO" --workflow observe.yml "${shas[@]}"; then
             echo "skip_validate=true" >> "$GITHUB_OUTPUT"
           else
             echo "skip_validate=false" >> "$GITHUB_OUTPUT"

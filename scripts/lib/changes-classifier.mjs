@@ -45,6 +45,8 @@ const META_EXACT = new Set([
   "scripts/preflight.sh",
   "scripts/lib/changes-classifier.mjs",
   "scripts/lib/changes-classifier.test.mjs",
+  "scripts/lib/validated-run.mjs",
+  "scripts/lib/validated-run.test.mjs",
   "tests/capabilities.json",
 ]);
 

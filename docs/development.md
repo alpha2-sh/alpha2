@@ -214,7 +214,7 @@ Checks whose prerequisites (target, NDK, Python env, build) are absent on the cu
 Pushes to `main` and `release/v*` run two workflows on the same commit:
 
 - **`ci` (gate)**: deterministic code-only jobs. PRs and pushes run affected areas; nightly, manual dispatch, and releases run all jobs. Zero ledger tolerance.
-- **`observe`**: environment-dependent lanes (macOS VM and Windows browsers, Android emulators, iOS simulator, GPU validation, RustSec advisories). Steps continue on failure and are evaluated against `.github/known-failures.json`. Lanes fail on unlisted failures, failed steps without failed tests, or expired entries. Releases require both `ci` and `observe`.
+- **`observe`**: environment-dependent lanes (macOS VM and Windows browsers, Android emulators, iOS simulator, GPU validation, RustSec advisories). Steps continue on failure and are evaluated against `.github/known-failures.json`. Lanes fail on unlisted failures, failed steps without failed tests, or expired entries. Releases require both `ci` and `observe`. A release skips running them only when a run of each, at a commit with the tag's tree and not from a pull request, ran and passed every job; a docs-only or partial run does not count, so dispatch both in full on `main` or `release/v*` before tagging.
 
 CI policies and reporting:
 

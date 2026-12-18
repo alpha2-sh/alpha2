@@ -223,6 +223,7 @@ describe("classifyChangedPaths", () => {
       "scripts/preflight.sh",
       "scripts/lib/test-report.mjs",
       "scripts/lib/changes-classifier.mjs",
+      "scripts/lib/validated-run.mjs",
       "tests/capabilities.json",
       "unknown-top-level.txt",
     ]) {

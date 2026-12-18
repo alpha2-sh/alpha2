@@ -44,6 +44,9 @@ outputs:
 runs:
   using: composite
   steps:
+    - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      with:
+        node-version: 22
     - name: Areas this change touches
       id: areas
       shell: bash
@@ -72,16 +75,12 @@ runs:
           for parent in $(git rev-list --parents -n 1 "$SHA" | cut -d ' ' -f 2-); do
             [ "$(git rev-parse "$parent^{tree}")" = "$tree" ] && checked=$parent && break
           done
-          runs="$(gh api "repos/$REPO/actions/workflows/$WORKFLOW/runs?head_sha=$checked&status=success" \
-            --jq '.workflow_runs[] | select(.head_branch != "main" and .event == "push") | .id')"
-          for run in $runs; do
-            unfinished="$(gh api "repos/$REPO/actions/runs/$run/jobs?per_page=100" \
-              --jq '[.jobs[] | select(.conclusion != "success")] | length')"
-            if [ "$unfinished" -eq 0 ]; then
-              echo "$WORKFLOW already passed every job at $checked, the tree of $SHA, in run $run"
-              out="$(node scripts/lib/changes-classifier.mjs --none)"
-              break
-            fi
-          done
+          rc=0
+          node scripts/lib/validated-run.mjs --repo "$REPO" --workflow "$WORKFLOW" "$checked" || rc=$?
+          if [ "$rc" -eq 0 ]; then
+            out="$(node scripts/lib/changes-classifier.mjs --none)"
+          elif [ "$rc" -ne 1 ]; then
+            exit "$rc"
+          fi
         fi
         printf '%s\n' "$out" | tee -a "$GITHUB_OUTPUT"
