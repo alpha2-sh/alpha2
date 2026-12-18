@@ -287,7 +287,10 @@ impl Context<'_> {
                 "theme" => Some(self.theme.transition.clone()),
                 kind => Some(Transition {
                     kind: kind.to_owned(),
-                    ..self.theme.transition.clone()
+                    duration: self.theme.transition.duration,
+                    easing: self.theme.transition.easing.clone(),
+                    params: BTreeMap::new(),
+                    version: None,
                 }),
             },
             Some(TransitionChoice::Given(transition)) => Some(transition.clone()),

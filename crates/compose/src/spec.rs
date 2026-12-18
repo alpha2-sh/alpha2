@@ -234,7 +234,7 @@ pub struct Transition {
 #[serde(untagged)]
 pub enum TransitionChoice {
     /// `none` for cuts, `theme` for the theme's transition, or a transition name at the theme's
-    /// duration.
+    /// duration and easing, with its own parameters.
     Named(String),
     /// A transition.
     Given(Transition),

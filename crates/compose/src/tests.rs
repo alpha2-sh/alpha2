@@ -3345,3 +3345,137 @@ fn box_item_fields_that_place_the_child_compile_and_an_image_keeps_its_message()
         );
     }
 }
+
+#[test]
+fn a_sequence_transition_longer_than_a_first_stack_is_refused() {
+    let inner = json!({"type": "sequence", "transition": {"type": "crossfade", "duration": 1},
+    "children": [
+        {"type": "stack", "duration": 0.5, "children": [{"type": "color", "color": "#0000ff"}]},
+        {"type": "color", "color": "#00ff00", "duration": 3},
+    ]});
+    let nested = compile_json(
+        &json!({"body": {"type": "sequence", "children": [
+            {"type": "color", "color": "#ff0000", "duration": 3}, inner.clone()]}})
+        .to_string(),
+        &facts().to_string(),
+        &[],
+    );
+    if let Ok(text) = nested {
+        let project: Value = serde_json::from_str(&text).expect("JSON");
+        let starts = tracks(&project)
+            .iter()
+            .flat_map(|track| track["clips"].as_array().expect("clips"))
+            .map(|clip| clip["timeline_range"]["start"].as_i64().expect("start"))
+            .collect::<Vec<_>>();
+        assert!(
+            starts
+                .iter()
+                .all(|start| *start == 0 || *start >= 3 * SECOND),
+            "a clip of the inner sequence starts before it: {starts:?}"
+        );
+    }
+    let error = compile_error(&json!({"body": inner}));
+    assert!(error.contains("shorter than the 1 s transition"), "{error}");
+}
+
+#[test]
+fn a_transition_named_by_kind_takes_only_the_theme_timing() {
+    let spec = |kind: &str| {
+        json!({
+            "theme": {"transition": {"type": "circle-open", "duration": 0.6,
+                "params": {"smoothness": {"mode": "constant", "value": {"type": "float", "value": 0.25}}}}},
+            "body": {"type": "sequence", "transition": kind, "children": [
+                {"type": "color", "color": "#ff0000", "duration": 3},
+                {"type": "color", "color": "#0000ff", "duration": 3},
+            ]},
+        })
+    };
+    let wiped = compile_json(&spec("wipe-left").to_string(), &facts().to_string(), &[]);
+    assert!(wiped.is_ok(), "{}", wiped.expect_err("refused"));
+    let radial = compile(&spec("radial"));
+    let transition = &tracks(&radial)[0]["transitions"][0];
+    assert_eq!(
+        transition["effect"]["id"], "alpha2.transition.radial",
+        "{transition}"
+    );
+    assert!(
+        transition["effect"]["params"].get("smoothness").is_none(),
+        "{transition}"
+    );
+}
+
+#[test]
+fn a_first_stack_as_long_as_the_transition_starts_the_next_child_at_the_sequence_start() {
+    let inner = json!({"type": "sequence", "transition": {"type": "crossfade", "duration": 1},
+    "children": [
+        {"type": "stack", "duration": 1, "children": [{"type": "color", "color": "#0000ff"}]},
+        {"type": "color", "color": "#00ff00", "duration": 3},
+    ]});
+    let project = compile(&json!({"body": {"type": "sequence", "children": [
+        {"type": "color", "color": "#ff0000", "duration": 3}, inner]}}));
+    let mut starts = tracks(&project)
+        .iter()
+        .flat_map(|track| track["clips"].as_array().expect("clips"))
+        .map(|clip| clip["timeline_range"]["start"].as_i64().expect("start"))
+        .collect::<Vec<_>>();
+    starts.sort_unstable();
+    assert_eq!(starts, [0, 3 * SECOND, 3 * SECOND], "{starts:?}");
+}
+
+#[test]
+fn a_sequence_child_shorter_than_the_transition_out_of_it_is_refused_at_its_own_path() {
+    let error = compile_error(&json!({"body": {"type": "sequence",
+    "transition": {"type": "crossfade", "duration": 1}, "children": [
+        {"type": "media", "path": "slides/01.jpg", "duration": 0.5},
+        {"type": "media", "path": "slides/02.jpg", "duration": 3},
+    ]}}));
+    assert_eq!(
+        error,
+        "spec.body.children[0]: it is shorter than the 1 s transition out of it"
+    );
+    let error = compile_error(&json!({"body": {"type": "sequence",
+    "transition": {"type": "crossfade", "duration": 1}, "children": [
+        {"type": "media", "path": "slides/01.jpg", "duration": 0.5},
+        {"type": "media", "path": "slides/02.jpg", "duration": 0.75},
+    ]}}));
+    assert_eq!(
+        error,
+        "spec.body.children[0]: it is shorter than the 1 s transition out of it"
+    );
+    let error = compile_error(&json!({"body": {"type": "sequence",
+    "transition": {"type": "crossfade", "duration": 1}, "children": [
+        {"type": "media", "path": "slides/01.jpg", "duration": 3},
+        {"type": "media", "path": "slides/02.jpg", "duration": 0.5},
+    ]}}));
+    assert_eq!(
+        error,
+        "spec.body.children[1]: it is shorter than the 1 s transition into it"
+    );
+}
+
+#[test]
+fn a_transition_named_as_the_themes_kind_takes_no_parameters_and_theme_keeps_them() {
+    let spec = |kind: &str| {
+        json!({
+            "theme": {"transition": {"type": "circle-open", "duration": 0.6,
+                "params": {"smoothness": {"mode": "constant", "value": {"type": "float", "value": 0.25}}}}},
+            "body": {"type": "sequence", "transition": kind, "children": [
+                {"type": "color", "color": "#ff0000", "duration": 3},
+                {"type": "color", "color": "#0000ff", "duration": 3},
+            ]},
+        })
+    };
+    let named = compile(&spec("circle-open"));
+    let transition = &tracks(&named)[0]["transitions"][0];
+    assert_eq!(transition["effect"]["id"], "alpha2.transition.circle-open");
+    assert!(
+        transition["effect"]["params"].get("smoothness").is_none(),
+        "{transition}"
+    );
+    let themed = compile(&spec("theme"));
+    let transition = &tracks(&themed)[0]["transitions"][0];
+    assert_eq!(
+        transition["effect"]["params"]["smoothness"]["value"]["value"], 0.25,
+        "{transition}"
+    );
+}

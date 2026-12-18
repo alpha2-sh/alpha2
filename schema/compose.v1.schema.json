@@ -12453,7 +12453,7 @@
     "TransitionChoice": {
       "anyOf": [
         {
-          "description": "`none` for cuts, `theme` for the theme's transition, or a transition name at the theme's\nduration.",
+          "description": "`none` for cuts, `theme` for the theme's transition, or a transition name at the theme's\nduration and easing, with its own parameters.",
           "type": "string"
         },
         {

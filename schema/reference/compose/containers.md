@@ -116,7 +116,7 @@ A sequence's transitions: none, the theme's, or one given.
 
 | Form | Limits | Text |
 |---|---|---|
-| `string` |  | `none` for cuts, `theme` for the theme's transition, or a transition name at the theme's duration. |
+| `string` |  | `none` for cuts, `theme` for the theme's transition, or a transition name at the theme's duration and easing, with its own parameters. |
 | [`Transition`](#transition) |  | A transition. |
 
 ## Transition
