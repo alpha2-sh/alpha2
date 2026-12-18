@@ -383,13 +383,20 @@ pub(crate) fn render_stems(
     quality: AudioQualityRequest,
     existing: ExistingOutput,
     failure: &FailureContext,
+    progress: &mut dyn FnMut(Progress) -> Result<(), HostError>,
 ) -> Result<Stems, HostPipelineError> {
     let mut stems = Stems::open(pass.project, requests, quality, existing)?;
     let written = (|| {
         let mut renderer =
             AudioRenderer::with_taps(pass.snapshot, 2, AUDIO_BLOCK_FRAMES, &stems.taps())
                 .map_err(HostPipelineError::from_error)?;
-        pass.run(&mut renderer, None, &mut stems, failure, &mut |_| Ok(()))?;
+        pass.run(
+            &mut renderer,
+            None,
+            &mut stems,
+            failure,
+            &mut samples_progress(pass.frames, progress),
+        )?;
         failure.enter(ExportPhase::Mux, None);
         stems.seal()
     })();
@@ -402,6 +409,25 @@ pub(crate) fn render_stems(
             stems.abort();
             Err(error)
         }
+    }
+}
+
+fn samples_progress(
+    frames: usize,
+    progress: &mut dyn FnMut(Progress) -> Result<(), HostError>,
+) -> impl FnMut(usize) -> Result<(), HostPipelineError> {
+    let total = u64::try_from(frames).unwrap_or(u64::MAX);
+    let mut reported = 0_usize;
+    move |produced| {
+        if produced - reported >= PROGRESS_INTERVAL_FRAMES && produced < frames {
+            reported = produced;
+            progress(Progress::samples(
+                u64::try_from(produced).unwrap_or(u64::MAX),
+                total,
+            ))
+            .map_err(|error| HostPipelineError::coded(error.code, error.message))?;
+        }
+        Ok(())
     }
 }
 
@@ -634,23 +660,12 @@ impl AudioExport {
                 .transpose()?;
             loudness_time = loudness_started.elapsed();
             setup = started.elapsed();
-            let mut reported = 0_usize;
             let timings = pass.run(
                 &mut renderer,
                 Some(&mut main),
                 &mut stems,
                 &self.failure,
-                &mut |produced| {
-                    if produced - reported >= PROGRESS_INTERVAL_FRAMES && produced < window.frames {
-                        reported = produced;
-                        progress(Progress::samples(
-                            u64::try_from(produced).unwrap_or(u64::MAX),
-                            total,
-                        ))
-                        .map_err(|error| HostPipelineError::coded(error.code, error.message))?;
-                    }
-                    Ok(())
-                },
+                &mut samples_progress(window.frames, progress),
             )?;
             self.failure.enter(ExportPhase::Mux, None);
             progress(Progress::finalizing(total, total))
@@ -751,7 +766,7 @@ impl AudioExport {
             json!({ "process": crate::failure::process_memory_json() }),
         );
         diagnostics.insert("environment".to_owned(), environment_json());
-        let failure = crate::failure::failure_json(
+        let mut failure = crate::failure::failure_json(
             error.code,
             &error.message,
             error.evidence,
@@ -759,6 +774,7 @@ impl AudioExport {
             &gpu,
             diagnostics,
         );
+        crate::failure::apply_error_details(&mut failure, error.details.as_ref());
         error.with_failure(failure)
     }
 }

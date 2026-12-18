@@ -9,7 +9,6 @@ fn audio_export() -> AudioExport {
 }
 
 #[test]
-#[ignore = "audio-only failure reports keep the constant retry delay and no stage"]
 fn an_audio_only_failure_report_takes_the_retry_delay_and_stage_from_the_error() {
     let export = audio_export();
     let busy = export.attach_failure(

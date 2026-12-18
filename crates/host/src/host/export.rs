@@ -148,6 +148,7 @@ impl Host {
         audio_quality: AudioQualityRequest,
         existing: ExistingOutput,
         cancel: &CancelToken,
+        progress: &mut dyn FnMut(crate::protocol::Progress) -> Result<(), HostError>,
     ) -> Result<crate::audio_export::Stems, HostPipelineError> {
         if stems.is_empty() {
             return Ok(crate::audio_export::Stems::none());
@@ -182,6 +183,7 @@ impl Host {
             audio_quality,
             existing,
             &self.failure,
+            progress,
         )
     }
 

@@ -262,6 +262,7 @@ impl Host {
                 audio_quality,
                 output.existing,
                 &stems_cancel,
+                progress,
             )
             .and_then(|stems| Ok((stems, self.set_fonts(&font_files)?)))
             .and_then(|(mut stems, fonts)| {

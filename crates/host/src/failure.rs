@@ -385,6 +385,21 @@ pub fn failure_json(
     failure
 }
 
+pub fn apply_error_details(failure: &mut Value, details: Option<&Value>) {
+    let Some(details) = details else {
+        return;
+    };
+    if let Some(stage) = details.get("stage") {
+        failure["stage"] = stage.clone();
+    }
+    if let Some(delay) = details
+        .get("retryAfterMs")
+        .filter(|_| failure["code"] == "RESOURCE_BUSY")
+    {
+        failure["retryAfterMs"] = delay.clone();
+    }
+}
+
 /// For a start that failed before any device exists; only the build is known.
 pub fn startup_failure_json(host_code: &str, message: &str, native: Option<&str>) -> Value {
     minimal_failure_json(host_code, message, native, ExportPhase::Prepare)
