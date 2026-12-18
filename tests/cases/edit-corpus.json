@@ -19888,5 +19888,4043 @@
     "operation": "retime",
     "arguments": { "clip": "A", "duration": 120000, "reverse": true },
     "error": "unsupported_time_map"
+  },
+  {
+    "name": "split-a-clip-read-through-is-refused-and-skipped-by-the-engine",
+    "project": {
+      "schema_version": 1,
+      "id": "bindings",
+      "name": "Bindings",
+      "settings": {
+        "width": 64,
+        "height": 36,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "v",
+          "kind": "video",
+          "locator": "test://v"
+        },
+        {
+          "id": "w",
+          "kind": "video",
+          "locator": "test://w"
+        },
+        {
+          "id": "au",
+          "kind": "audio",
+          "locator": "test://au"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "Picture",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "A",
+                "source_id": "v",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 240000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 240000
+                },
+                "time_map": {
+                  "type": "forward"
+                },
+                "visual": {
+                  "position": {
+                    "mode": "data",
+                    "data": "face",
+                    "channel": "nose",
+                    "via": {
+                      "clip": "A"
+                    },
+                    "space": "picture"
+                  }
+                }
+              },
+              {
+                "id": "B",
+                "source_id": "v",
+                "timeline_range": {
+                  "start": 240000,
+                  "end": 400000
+                },
+                "source_range": {
+                  "start": 800000,
+                  "end": 960000
+                },
+                "time_map": {
+                  "type": "forward"
+                }
+              },
+              {
+                "id": "C",
+                "source_id": "v",
+                "timeline_range": {
+                  "start": 400000,
+                  "end": 640000
+                },
+                "source_range": {
+                  "start": 400000,
+                  "end": 640000
+                },
+                "time_map": {
+                  "type": "reverse"
+                }
+              }
+            ],
+            "audio": {
+              "gain": {
+                "mode": "keyframes",
+                "keyframes": [
+                  {
+                    "time": 0,
+                    "value": 0.2,
+                    "interpolation": {
+                      "type": "hold"
+                    }
+                  },
+                  {
+                    "time": 200000,
+                    "value": 1,
+                    "interpolation": {
+                      "type": "cubic_bezier",
+                      "x1": 0.42,
+                      "y1": 0,
+                      "x2": 0.58,
+                      "y2": 1
+                    }
+                  },
+                  {
+                    "time": 480000,
+                    "value": 0.4,
+                    "interpolation": {
+                      "type": "linear"
+                    }
+                  },
+                  {
+                    "time": 680000,
+                    "value": 0.8,
+                    "interpolation": {
+                      "type": "linear"
+                    }
+                  }
+                ]
+              },
+              "pan": {
+                "mode": "keyframes",
+                "keyframes": [
+                  {
+                    "time": 0,
+                    "value": -0.5,
+                    "interpolation": {
+                      "type": "linear"
+                    }
+                  },
+                  {
+                    "time": 560000,
+                    "value": 0.5,
+                    "interpolation": {
+                      "type": "linear"
+                    }
+                  }
+                ]
+              }
+            }
+          },
+          {
+            "id": "t2",
+            "name": "Sound",
+            "kind": "audio",
+            "clips": [
+              {
+                "id": "M",
+                "source_id": "au",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 160000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 160000
+                },
+                "time_map": {
+                  "type": "forward"
+                },
+                "audio": {
+                  "fade_in": 40000,
+                  "fade_out": 20000
+                }
+              },
+              {
+                "id": "N",
+                "source_id": "au",
+                "timeline_range": {
+                  "start": 400000,
+                  "end": 680000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 80000
+                },
+                "time_map": {
+                  "type": "loop",
+                  "mode": "repeat"
+                }
+              }
+            ],
+            "audio": {
+              "gain": {
+                "mode": "keyframes",
+                "keyframes": [
+                  {
+                    "time": 40000,
+                    "value": 1,
+                    "interpolation": {
+                      "type": "cubic_bezier",
+                      "x1": 0.42,
+                      "y1": 0,
+                      "x2": 0.58,
+                      "y2": 1
+                    }
+                  },
+                  {
+                    "time": 280000,
+                    "value": 0.3,
+                    "interpolation": {
+                      "type": "hold"
+                    }
+                  },
+                  {
+                    "time": 600000,
+                    "value": 0.9,
+                    "interpolation": {
+                      "type": "linear"
+                    }
+                  }
+                ]
+              }
+            }
+          },
+          {
+            "id": "t3",
+            "name": "Matte",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "S",
+                "source_id": "w",
+                "timeline_range": {
+                  "start": 400000,
+                  "end": 680000
+                },
+                "source_range": {
+                  "start": 400000,
+                  "end": 680000
+                },
+                "time_map": {
+                  "type": "forward"
+                }
+              }
+            ]
+          },
+          {
+            "id": "t4",
+            "name": "Matted",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "K",
+                "source_id": "v",
+                "timeline_range": {
+                  "start": 400000,
+                  "end": 680000
+                },
+                "source_range": {
+                  "start": 400000,
+                  "end": 680000
+                },
+                "time_map": {
+                  "type": "forward"
+                },
+                "matte": {
+                  "source": "S",
+                  "mode": "luma"
+                }
+              }
+            ]
+          },
+          {
+            "id": "t5",
+            "name": "Label",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "F",
+                "source_id": "w",
+                "timeline_range": {
+                  "start": 440000,
+                  "end": 640000
+                },
+                "source_range": {
+                  "start": 440000,
+                  "end": 640000
+                },
+                "time_map": {
+                  "type": "forward"
+                },
+                "visual": {
+                  "position": {
+                    "mode": "data",
+                    "data": "face",
+                    "channel": "nose",
+                    "via": {
+                      "clip": "C"
+                    },
+                    "space": "canvas"
+                  }
+                }
+              }
+            ]
+          },
+          {
+            "id": "t6",
+            "name": "Mix",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "P",
+                "source_id": "v",
+                "timeline_range": {
+                  "start": 400000,
+                  "end": 560000
+                },
+                "source_range": {
+                  "start": 400000,
+                  "end": 560000
+                },
+                "time_map": {
+                  "type": "forward"
+                }
+              },
+              {
+                "id": "Q",
+                "source_id": "w",
+                "timeline_range": {
+                  "start": 520000,
+                  "end": 680000
+                },
+                "source_range": {
+                  "start": 520000,
+                  "end": 680000
+                },
+                "time_map": {
+                  "type": "forward"
+                }
+              }
+            ],
+            "transitions": [
+              {
+                "from_clip": "P",
+                "to_clip": "Q",
+                "timeline_range": {
+                  "start": 520000,
+                  "end": 560000
+                },
+                "easing": {
+                  "type": "linear"
+                },
+                "effect": {
+                  "id": "alpha2.transition.angular",
+                  "version": 1,
+                  "params": {
+                    "starting_angle": {
+                      "mode": "keyframes",
+                      "keyframes": [
+                        {
+                          "time": 520000,
+                          "value": {
+                            "type": "float",
+                            "value": 0
+                          },
+                          "interpolation": {
+                            "type": "linear"
+                          }
+                        },
+                        {
+                          "time": 560000,
+                          "value": {
+                            "type": "float",
+                            "value": 90
+                          },
+                          "interpolation": {
+                            "type": "linear"
+                          }
+                        }
+                      ]
+                    }
+                  }
+                }
+              }
+            ]
+          },
+          {
+            "id": "t7",
+            "name": "Loops",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "L",
+                "source_id": "v",
+                "timeline_range": {
+                  "start": 400000,
+                  "end": 640000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 80000
+                },
+                "time_map": {
+                  "type": "loop",
+                  "mode": "ping_pong"
+                }
+              },
+              {
+                "id": "Z",
+                "source_id": "v",
+                "timeline_range": {
+                  "start": 640000,
+                  "end": 720000
+                },
+                "source_range": {
+                  "start": 640000,
+                  "end": 720000
+                },
+                "time_map": {
+                  "type": "freeze",
+                  "source_time": 680000
+                }
+              }
+            ]
+          },
+          {
+            "id": "t8",
+            "name": "Captions",
+            "kind": "caption",
+            "captions": {
+              "cues": [
+                {
+                  "timeline_range": {
+                    "start": 440000,
+                    "end": 520000
+                  },
+                  "text": "after"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "audio": {
+        "gain": {
+          "mode": "keyframes",
+          "keyframes": [
+            {
+              "time": 0,
+              "value": 0.5,
+              "interpolation": {
+                "type": "linear"
+              }
+            },
+            {
+              "time": 320000,
+              "value": 1,
+              "interpolation": {
+                "type": "hold"
+              }
+            },
+            {
+              "time": 600000,
+              "value": 0.25,
+              "interpolation": {
+                "type": "cubic_bezier",
+                "x1": 0.42,
+                "y1": 0,
+                "x2": 0.58,
+                "y2": 1
+              }
+            }
+          ]
+        }
+      },
+      "data": [
+        {
+          "id": "level",
+          "kind": "scalars",
+          "anchor": {
+            "type": "timeline"
+          },
+          "channels": [
+            "level"
+          ],
+          "interpolation": "hold",
+          "times": [
+            0,
+            120000,
+            280000,
+            480000
+          ],
+          "values": [
+            0.1,
+            0.4,
+            0.7,
+            0.9
+          ]
+        },
+        {
+          "id": "ramp",
+          "kind": "scalars",
+          "anchor": {
+            "type": "timeline"
+          },
+          "channels": [
+            "level"
+          ],
+          "interpolation": "linear",
+          "times": [
+            0,
+            220000,
+            360000,
+            600000
+          ],
+          "values": [
+            0,
+            0.5,
+            0.25,
+            1
+          ]
+        },
+        {
+          "id": "path",
+          "kind": "points",
+          "anchor": {
+            "type": "timeline"
+          },
+          "channels": [
+            "p"
+          ],
+          "interpolation": "linear",
+          "times": [
+            80000,
+            320000,
+            520000
+          ],
+          "values": [
+            0.1,
+            0.2,
+            0.5,
+            0.6,
+            0.9,
+            0.3
+          ]
+        },
+        {
+          "id": "said",
+          "kind": "words",
+          "anchor": {
+            "type": "timeline"
+          },
+          "words": [
+            {
+              "start": 80000,
+              "end": 180000,
+              "text": "early"
+            },
+            {
+              "start": 420000,
+              "end": 500000,
+              "text": "late"
+            }
+          ]
+        },
+        {
+          "id": "quiet",
+          "kind": "intervals",
+          "anchor": {
+            "type": "timeline"
+          },
+          "intervals": [
+            {
+              "start": 120000,
+              "end": 280000
+            },
+            {
+              "start": 600000,
+              "end": 620000
+            }
+          ]
+        },
+        {
+          "id": "face",
+          "kind": "points",
+          "anchor": {
+            "type": "source",
+            "source_id": "v"
+          },
+          "channels": [
+            "nose"
+          ],
+          "interpolation": "hold",
+          "times": [
+            0,
+            16000,
+            32000,
+            48000,
+            64000,
+            80000,
+            96000,
+            112000,
+            128000,
+            144000,
+            160000,
+            176000,
+            192000,
+            208000,
+            224000,
+            240000,
+            256000,
+            272000,
+            288000,
+            304000,
+            320000,
+            336000,
+            352000,
+            368000,
+            384000,
+            400000,
+            416000,
+            432000,
+            448000,
+            464000,
+            480000,
+            496000,
+            512000,
+            528000,
+            544000,
+            560000,
+            576000,
+            592000,
+            608000,
+            624000,
+            640000,
+            656000,
+            672000,
+            688000,
+            704000,
+            720000,
+            736000,
+            752000,
+            768000,
+            784000,
+            800000,
+            816000,
+            832000,
+            848000,
+            864000,
+            880000,
+            896000,
+            912000,
+            928000,
+            944000
+          ],
+          "values": [
+            0.2,
+            0.5,
+            0.21000000000000002,
+            0.5,
+            0.22,
+            0.5,
+            0.23,
+            0.5,
+            0.24000000000000002,
+            0.5,
+            0.25,
+            0.5,
+            0.26,
+            0.5,
+            0.27,
+            0.5,
+            0.28,
+            0.5,
+            0.29000000000000004,
+            0.5,
+            0.30000000000000004,
+            0.5,
+            0.31,
+            0.5,
+            0.32,
+            0.5,
+            0.33,
+            0.5,
+            0.34,
+            0.5,
+            0.35,
+            0.5,
+            0.36,
+            0.5,
+            0.37,
+            0.5,
+            0.38,
+            0.5,
+            0.39,
+            0.5,
+            0.4,
+            0.5,
+            0.41000000000000003,
+            0.5,
+            0.42000000000000004,
+            0.5,
+            0.43000000000000005,
+            0.5,
+            0.44,
+            0.5,
+            0.45,
+            0.5,
+            0.46,
+            0.5,
+            0.47000000000000003,
+            0.5,
+            0.48000000000000004,
+            0.5,
+            0.49,
+            0.5,
+            0.5,
+            0.5,
+            0.51,
+            0.5,
+            0.52,
+            0.5,
+            0.53,
+            0.5,
+            0.54,
+            0.5,
+            0.55,
+            0.5,
+            0.56,
+            0.5,
+            0.5700000000000001,
+            0.5,
+            0.5800000000000001,
+            0.5,
+            0.5900000000000001,
+            0.5,
+            0.6000000000000001,
+            0.5,
+            0.6100000000000001,
+            0.5,
+            0.62,
+            0.5,
+            0.63,
+            0.5,
+            0.64,
+            0.5,
+            0.65,
+            0.5,
+            0.66,
+            0.5,
+            0.67,
+            0.5,
+            0.6799999999999999,
+            0.5,
+            0.69,
+            0.5,
+            0.7,
+            0.5,
+            0.71,
+            0.5,
+            0.72,
+            0.5,
+            0.73,
+            0.5,
+            0.74,
+            0.5,
+            0.75,
+            0.5,
+            0.76,
+            0.5,
+            0.77,
+            0.5,
+            0.78,
+            0.5,
+            0.79,
+            0.5
+          ]
+        }
+      ]
+    },
+    "operation": "split",
+    "arguments": {
+      "clip": "C",
+      "at": 520000,
+      "newId": "C2"
+    },
+    "error": "read_through",
+    "engine": {
+      "request": {
+        "op": "split_at",
+        "times": {
+          "list": [
+            520000
+          ],
+          "anchor": {
+            "type": "timeline"
+          }
+        },
+        "target": {
+          "clips": [
+            "C"
+          ]
+        }
+      },
+      "skipped": [
+        "read_through"
+      ]
+    }
+  },
+  {
+    "name": "split-keeps-a-reader-through-the-left-part-on-the-clip",
+    "project": {
+      "schema_version": 1,
+      "id": "bindings",
+      "name": "Bindings",
+      "settings": {
+        "width": 64,
+        "height": 36,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "v",
+          "kind": "video",
+          "locator": "test://v"
+        },
+        {
+          "id": "w",
+          "kind": "video",
+          "locator": "test://w"
+        },
+        {
+          "id": "au",
+          "kind": "audio",
+          "locator": "test://au"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "Picture",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "A",
+                "source_id": "v",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 240000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 240000
+                },
+                "time_map": {
+                  "type": "forward"
+                },
+                "visual": {
+                  "position": {
+                    "mode": "data",
+                    "data": "face",
+                    "channel": "nose",
+                    "via": {
+                      "clip": "A"
+                    },
+                    "space": "picture"
+                  }
+                }
+              },
+              {
+                "id": "B",
+                "source_id": "v",
+                "timeline_range": {
+                  "start": 240000,
+                  "end": 400000
+                },
+                "source_range": {
+                  "start": 800000,
+                  "end": 960000
+                },
+                "time_map": {
+                  "type": "forward"
+                }
+              },
+              {
+                "id": "C",
+                "source_id": "v",
+                "timeline_range": {
+                  "start": 400000,
+                  "end": 640000
+                },
+                "source_range": {
+                  "start": 400000,
+                  "end": 640000
+                },
+                "time_map": {
+                  "type": "reverse"
+                }
+              }
+            ],
+            "audio": {
+              "gain": {
+                "mode": "keyframes",
+                "keyframes": [
+                  {
+                    "time": 0,
+                    "value": 0.2,
+                    "interpolation": {
+                      "type": "hold"
+                    }
+                  },
+                  {
+                    "time": 200000,
+                    "value": 1,
+                    "interpolation": {
+                      "type": "cubic_bezier",
+                      "x1": 0.42,
+                      "y1": 0,
+                      "x2": 0.58,
+                      "y2": 1
+                    }
+                  },
+                  {
+                    "time": 480000,
+                    "value": 0.4,
+                    "interpolation": {
+                      "type": "linear"
+                    }
+                  },
+                  {
+                    "time": 680000,
+                    "value": 0.8,
+                    "interpolation": {
+                      "type": "linear"
+                    }
+                  }
+                ]
+              },
+              "pan": {
+                "mode": "keyframes",
+                "keyframes": [
+                  {
+                    "time": 0,
+                    "value": -0.5,
+                    "interpolation": {
+                      "type": "linear"
+                    }
+                  },
+                  {
+                    "time": 560000,
+                    "value": 0.5,
+                    "interpolation": {
+                      "type": "linear"
+                    }
+                  }
+                ]
+              }
+            }
+          },
+          {
+            "id": "t2",
+            "name": "Sound",
+            "kind": "audio",
+            "clips": [
+              {
+                "id": "M",
+                "source_id": "au",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 160000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 160000
+                },
+                "time_map": {
+                  "type": "forward"
+                },
+                "audio": {
+                  "fade_in": 40000,
+                  "fade_out": 20000
+                }
+              },
+              {
+                "id": "N",
+                "source_id": "au",
+                "timeline_range": {
+                  "start": 400000,
+                  "end": 680000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 80000
+                },
+                "time_map": {
+                  "type": "loop",
+                  "mode": "repeat"
+                }
+              }
+            ],
+            "audio": {
+              "gain": {
+                "mode": "keyframes",
+                "keyframes": [
+                  {
+                    "time": 40000,
+                    "value": 1,
+                    "interpolation": {
+                      "type": "cubic_bezier",
+                      "x1": 0.42,
+                      "y1": 0,
+                      "x2": 0.58,
+                      "y2": 1
+                    }
+                  },
+                  {
+                    "time": 280000,
+                    "value": 0.3,
+                    "interpolation": {
+                      "type": "hold"
+                    }
+                  },
+                  {
+                    "time": 600000,
+                    "value": 0.9,
+                    "interpolation": {
+                      "type": "linear"
+                    }
+                  }
+                ]
+              }
+            }
+          },
+          {
+            "id": "t3",
+            "name": "Matte",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "S",
+                "source_id": "w",
+                "timeline_range": {
+                  "start": 400000,
+                  "end": 680000
+                },
+                "source_range": {
+                  "start": 400000,
+                  "end": 680000
+                },
+                "time_map": {
+                  "type": "forward"
+                }
+              }
+            ]
+          },
+          {
+            "id": "t4",
+            "name": "Matted",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "K",
+                "source_id": "v",
+                "timeline_range": {
+                  "start": 400000,
+                  "end": 680000
+                },
+                "source_range": {
+                  "start": 400000,
+                  "end": 680000
+                },
+                "time_map": {
+                  "type": "forward"
+                },
+                "matte": {
+                  "source": "S",
+                  "mode": "luma"
+                }
+              }
+            ]
+          },
+          {
+            "id": "t5",
+            "name": "Label",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "F",
+                "source_id": "w",
+                "timeline_range": {
+                  "start": 400000,
+                  "end": 480000
+                },
+                "source_range": {
+                  "start": 400000,
+                  "end": 480000
+                },
+                "time_map": {
+                  "type": "forward"
+                },
+                "visual": {
+                  "position": {
+                    "mode": "data",
+                    "data": "face",
+                    "channel": "nose",
+                    "via": {
+                      "clip": "C"
+                    },
+                    "space": "canvas"
+                  }
+                }
+              }
+            ]
+          },
+          {
+            "id": "t6",
+            "name": "Mix",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "P",
+                "source_id": "v",
+                "timeline_range": {
+                  "start": 400000,
+                  "end": 560000
+                },
+                "source_range": {
+                  "start": 400000,
+                  "end": 560000
+                },
+                "time_map": {
+                  "type": "forward"
+                }
+              },
+              {
+                "id": "Q",
+                "source_id": "w",
+                "timeline_range": {
+                  "start": 520000,
+                  "end": 680000
+                },
+                "source_range": {
+                  "start": 520000,
+                  "end": 680000
+                },
+                "time_map": {
+                  "type": "forward"
+                }
+              }
+            ],
+            "transitions": [
+              {
+                "from_clip": "P",
+                "to_clip": "Q",
+                "timeline_range": {
+                  "start": 520000,
+                  "end": 560000
+                },
+                "easing": {
+                  "type": "linear"
+                },
+                "effect": {
+                  "id": "alpha2.transition.angular",
+                  "version": 1,
+                  "params": {
+                    "starting_angle": {
+                      "mode": "keyframes",
+                      "keyframes": [
+                        {
+                          "time": 520000,
+                          "value": {
+                            "type": "float",
+                            "value": 0
+                          },
+                          "interpolation": {
+                            "type": "linear"
+                          }
+                        },
+                        {
+                          "time": 560000,
+                          "value": {
+                            "type": "float",
+                            "value": 90
+                          },
+                          "interpolation": {
+                            "type": "linear"
+                          }
+                        }
+                      ]
+                    }
+                  }
+                }
+              }
+            ]
+          },
+          {
+            "id": "t7",
+            "name": "Loops",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "L",
+                "source_id": "v",
+                "timeline_range": {
+                  "start": 400000,
+                  "end": 640000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 80000
+                },
+                "time_map": {
+                  "type": "loop",
+                  "mode": "ping_pong"
+                }
+              },
+              {
+                "id": "Z",
+                "source_id": "v",
+                "timeline_range": {
+                  "start": 640000,
+                  "end": 720000
+                },
+                "source_range": {
+                  "start": 640000,
+                  "end": 720000
+                },
+                "time_map": {
+                  "type": "freeze",
+                  "source_time": 680000
+                }
+              }
+            ]
+          },
+          {
+            "id": "t8",
+            "name": "Captions",
+            "kind": "caption",
+            "captions": {
+              "cues": [
+                {
+                  "timeline_range": {
+                    "start": 440000,
+                    "end": 520000
+                  },
+                  "text": "after"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "audio": {
+        "gain": {
+          "mode": "keyframes",
+          "keyframes": [
+            {
+              "time": 0,
+              "value": 0.5,
+              "interpolation": {
+                "type": "linear"
+              }
+            },
+            {
+              "time": 320000,
+              "value": 1,
+              "interpolation": {
+                "type": "hold"
+              }
+            },
+            {
+              "time": 600000,
+              "value": 0.25,
+              "interpolation": {
+                "type": "cubic_bezier",
+                "x1": 0.42,
+                "y1": 0,
+                "x2": 0.58,
+                "y2": 1
+              }
+            }
+          ]
+        }
+      },
+      "data": [
+        {
+          "id": "level",
+          "kind": "scalars",
+          "anchor": {
+            "type": "timeline"
+          },
+          "channels": [
+            "level"
+          ],
+          "interpolation": "hold",
+          "times": [
+            0,
+            120000,
+            280000,
+            480000
+          ],
+          "values": [
+            0.1,
+            0.4,
+            0.7,
+            0.9
+          ]
+        },
+        {
+          "id": "ramp",
+          "kind": "scalars",
+          "anchor": {
+            "type": "timeline"
+          },
+          "channels": [
+            "level"
+          ],
+          "interpolation": "linear",
+          "times": [
+            0,
+            220000,
+            360000,
+            600000
+          ],
+          "values": [
+            0,
+            0.5,
+            0.25,
+            1
+          ]
+        },
+        {
+          "id": "path",
+          "kind": "points",
+          "anchor": {
+            "type": "timeline"
+          },
+          "channels": [
+            "p"
+          ],
+          "interpolation": "linear",
+          "times": [
+            80000,
+            320000,
+            520000
+          ],
+          "values": [
+            0.1,
+            0.2,
+            0.5,
+            0.6,
+            0.9,
+            0.3
+          ]
+        },
+        {
+          "id": "said",
+          "kind": "words",
+          "anchor": {
+            "type": "timeline"
+          },
+          "words": [
+            {
+              "start": 80000,
+              "end": 180000,
+              "text": "early"
+            },
+            {
+              "start": 420000,
+              "end": 500000,
+              "text": "late"
+            }
+          ]
+        },
+        {
+          "id": "quiet",
+          "kind": "intervals",
+          "anchor": {
+            "type": "timeline"
+          },
+          "intervals": [
+            {
+              "start": 120000,
+              "end": 280000
+            },
+            {
+              "start": 600000,
+              "end": 620000
+            }
+          ]
+        },
+        {
+          "id": "face",
+          "kind": "points",
+          "anchor": {
+            "type": "source",
+            "source_id": "v"
+          },
+          "channels": [
+            "nose"
+          ],
+          "interpolation": "hold",
+          "times": [
+            0,
+            16000,
+            32000,
+            48000,
+            64000,
+            80000,
+            96000,
+            112000,
+            128000,
+            144000,
+            160000,
+            176000,
+            192000,
+            208000,
+            224000,
+            240000,
+            256000,
+            272000,
+            288000,
+            304000,
+            320000,
+            336000,
+            352000,
+            368000,
+            384000,
+            400000,
+            416000,
+            432000,
+            448000,
+            464000,
+            480000,
+            496000,
+            512000,
+            528000,
+            544000,
+            560000,
+            576000,
+            592000,
+            608000,
+            624000,
+            640000,
+            656000,
+            672000,
+            688000,
+            704000,
+            720000,
+            736000,
+            752000,
+            768000,
+            784000,
+            800000,
+            816000,
+            832000,
+            848000,
+            864000,
+            880000,
+            896000,
+            912000,
+            928000,
+            944000
+          ],
+          "values": [
+            0.2,
+            0.5,
+            0.21000000000000002,
+            0.5,
+            0.22,
+            0.5,
+            0.23,
+            0.5,
+            0.24000000000000002,
+            0.5,
+            0.25,
+            0.5,
+            0.26,
+            0.5,
+            0.27,
+            0.5,
+            0.28,
+            0.5,
+            0.29000000000000004,
+            0.5,
+            0.30000000000000004,
+            0.5,
+            0.31,
+            0.5,
+            0.32,
+            0.5,
+            0.33,
+            0.5,
+            0.34,
+            0.5,
+            0.35,
+            0.5,
+            0.36,
+            0.5,
+            0.37,
+            0.5,
+            0.38,
+            0.5,
+            0.39,
+            0.5,
+            0.4,
+            0.5,
+            0.41000000000000003,
+            0.5,
+            0.42000000000000004,
+            0.5,
+            0.43000000000000005,
+            0.5,
+            0.44,
+            0.5,
+            0.45,
+            0.5,
+            0.46,
+            0.5,
+            0.47000000000000003,
+            0.5,
+            0.48000000000000004,
+            0.5,
+            0.49,
+            0.5,
+            0.5,
+            0.5,
+            0.51,
+            0.5,
+            0.52,
+            0.5,
+            0.53,
+            0.5,
+            0.54,
+            0.5,
+            0.55,
+            0.5,
+            0.56,
+            0.5,
+            0.5700000000000001,
+            0.5,
+            0.5800000000000001,
+            0.5,
+            0.5900000000000001,
+            0.5,
+            0.6000000000000001,
+            0.5,
+            0.6100000000000001,
+            0.5,
+            0.62,
+            0.5,
+            0.63,
+            0.5,
+            0.64,
+            0.5,
+            0.65,
+            0.5,
+            0.66,
+            0.5,
+            0.67,
+            0.5,
+            0.6799999999999999,
+            0.5,
+            0.69,
+            0.5,
+            0.7,
+            0.5,
+            0.71,
+            0.5,
+            0.72,
+            0.5,
+            0.73,
+            0.5,
+            0.74,
+            0.5,
+            0.75,
+            0.5,
+            0.76,
+            0.5,
+            0.77,
+            0.5,
+            0.78,
+            0.5,
+            0.79,
+            0.5
+          ]
+        }
+      ]
+    },
+    "operation": "split",
+    "arguments": {
+      "clip": "C",
+      "at": 520000,
+      "newId": "C2"
+    },
+    "expected": {
+      "schema_version": 1,
+      "id": "bindings",
+      "name": "Bindings",
+      "settings": {
+        "width": 64,
+        "height": 36,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "v",
+          "kind": "video",
+          "locator": "test://v"
+        },
+        {
+          "id": "w",
+          "kind": "video",
+          "locator": "test://w"
+        },
+        {
+          "id": "au",
+          "kind": "audio",
+          "locator": "test://au"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "Picture",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "A",
+                "source_id": "v",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 240000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 240000
+                },
+                "time_map": {
+                  "type": "forward"
+                },
+                "visual": {
+                  "position": {
+                    "mode": "data",
+                    "data": "face",
+                    "channel": "nose",
+                    "via": {
+                      "clip": "A"
+                    },
+                    "space": "picture"
+                  }
+                }
+              },
+              {
+                "id": "B",
+                "source_id": "v",
+                "timeline_range": {
+                  "start": 240000,
+                  "end": 400000
+                },
+                "source_range": {
+                  "start": 800000,
+                  "end": 960000
+                },
+                "time_map": {
+                  "type": "forward"
+                }
+              },
+              {
+                "id": "C",
+                "source_id": "v",
+                "timeline_range": {
+                  "start": 400000,
+                  "end": 520000
+                },
+                "source_range": {
+                  "start": 520000,
+                  "end": 640000
+                },
+                "time_map": {
+                  "type": "reverse"
+                }
+              },
+              {
+                "id": "C2",
+                "source_id": "v",
+                "timeline_range": {
+                  "start": 520000,
+                  "end": 640000
+                },
+                "source_range": {
+                  "start": 400000,
+                  "end": 520000
+                },
+                "time_map": {
+                  "type": "reverse"
+                }
+              }
+            ],
+            "audio": {
+              "gain": {
+                "mode": "keyframes",
+                "keyframes": [
+                  {
+                    "time": 0,
+                    "value": 0.2,
+                    "interpolation": {
+                      "type": "hold"
+                    }
+                  },
+                  {
+                    "time": 200000,
+                    "value": 1,
+                    "interpolation": {
+                      "type": "cubic_bezier",
+                      "x1": 0.42,
+                      "y1": 0,
+                      "x2": 0.58,
+                      "y2": 1
+                    }
+                  },
+                  {
+                    "time": 480000,
+                    "value": 0.4,
+                    "interpolation": {
+                      "type": "linear"
+                    }
+                  },
+                  {
+                    "time": 680000,
+                    "value": 0.8,
+                    "interpolation": {
+                      "type": "linear"
+                    }
+                  }
+                ]
+              },
+              "pan": {
+                "mode": "keyframes",
+                "keyframes": [
+                  {
+                    "time": 0,
+                    "value": -0.5,
+                    "interpolation": {
+                      "type": "linear"
+                    }
+                  },
+                  {
+                    "time": 560000,
+                    "value": 0.5,
+                    "interpolation": {
+                      "type": "linear"
+                    }
+                  }
+                ]
+              }
+            },
+            "transitions": []
+          },
+          {
+            "id": "t2",
+            "name": "Sound",
+            "kind": "audio",
+            "clips": [
+              {
+                "id": "M",
+                "source_id": "au",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 160000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 160000
+                },
+                "time_map": {
+                  "type": "forward"
+                },
+                "audio": {
+                  "fade_in": 40000,
+                  "fade_out": 20000
+                }
+              },
+              {
+                "id": "N",
+                "source_id": "au",
+                "timeline_range": {
+                  "start": 400000,
+                  "end": 680000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 80000
+                },
+                "time_map": {
+                  "type": "loop",
+                  "mode": "repeat"
+                }
+              }
+            ],
+            "audio": {
+              "gain": {
+                "mode": "keyframes",
+                "keyframes": [
+                  {
+                    "time": 40000,
+                    "value": 1,
+                    "interpolation": {
+                      "type": "cubic_bezier",
+                      "x1": 0.42,
+                      "y1": 0,
+                      "x2": 0.58,
+                      "y2": 1
+                    }
+                  },
+                  {
+                    "time": 280000,
+                    "value": 0.3,
+                    "interpolation": {
+                      "type": "hold"
+                    }
+                  },
+                  {
+                    "time": 600000,
+                    "value": 0.9,
+                    "interpolation": {
+                      "type": "linear"
+                    }
+                  }
+                ]
+              }
+            }
+          },
+          {
+            "id": "t3",
+            "name": "Matte",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "S",
+                "source_id": "w",
+                "timeline_range": {
+                  "start": 400000,
+                  "end": 680000
+                },
+                "source_range": {
+                  "start": 400000,
+                  "end": 680000
+                },
+                "time_map": {
+                  "type": "forward"
+                }
+              }
+            ]
+          },
+          {
+            "id": "t4",
+            "name": "Matted",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "K",
+                "source_id": "v",
+                "timeline_range": {
+                  "start": 400000,
+                  "end": 680000
+                },
+                "source_range": {
+                  "start": 400000,
+                  "end": 680000
+                },
+                "time_map": {
+                  "type": "forward"
+                },
+                "matte": {
+                  "source": "S",
+                  "mode": "luma"
+                }
+              }
+            ]
+          },
+          {
+            "id": "t5",
+            "name": "Label",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "F",
+                "source_id": "w",
+                "timeline_range": {
+                  "start": 400000,
+                  "end": 480000
+                },
+                "source_range": {
+                  "start": 400000,
+                  "end": 480000
+                },
+                "time_map": {
+                  "type": "forward"
+                },
+                "visual": {
+                  "position": {
+                    "mode": "data",
+                    "data": "face",
+                    "channel": "nose",
+                    "via": {
+                      "clip": "C"
+                    },
+                    "space": "canvas"
+                  }
+                }
+              }
+            ]
+          },
+          {
+            "id": "t6",
+            "name": "Mix",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "P",
+                "source_id": "v",
+                "timeline_range": {
+                  "start": 400000,
+                  "end": 560000
+                },
+                "source_range": {
+                  "start": 400000,
+                  "end": 560000
+                },
+                "time_map": {
+                  "type": "forward"
+                }
+              },
+              {
+                "id": "Q",
+                "source_id": "w",
+                "timeline_range": {
+                  "start": 520000,
+                  "end": 680000
+                },
+                "source_range": {
+                  "start": 520000,
+                  "end": 680000
+                },
+                "time_map": {
+                  "type": "forward"
+                }
+              }
+            ],
+            "transitions": [
+              {
+                "from_clip": "P",
+                "to_clip": "Q",
+                "timeline_range": {
+                  "start": 520000,
+                  "end": 560000
+                },
+                "easing": {
+                  "type": "linear"
+                },
+                "effect": {
+                  "id": "alpha2.transition.angular",
+                  "version": 1,
+                  "params": {
+                    "starting_angle": {
+                      "mode": "keyframes",
+                      "keyframes": [
+                        {
+                          "time": 520000,
+                          "value": {
+                            "type": "float",
+                            "value": 0
+                          },
+                          "interpolation": {
+                            "type": "linear"
+                          }
+                        },
+                        {
+                          "time": 560000,
+                          "value": {
+                            "type": "float",
+                            "value": 90
+                          },
+                          "interpolation": {
+                            "type": "linear"
+                          }
+                        }
+                      ]
+                    }
+                  }
+                }
+              }
+            ]
+          },
+          {
+            "id": "t7",
+            "name": "Loops",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "L",
+                "source_id": "v",
+                "timeline_range": {
+                  "start": 400000,
+                  "end": 640000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 80000
+                },
+                "time_map": {
+                  "type": "loop",
+                  "mode": "ping_pong"
+                }
+              },
+              {
+                "id": "Z",
+                "source_id": "v",
+                "timeline_range": {
+                  "start": 640000,
+                  "end": 720000
+                },
+                "source_range": {
+                  "start": 640000,
+                  "end": 720000
+                },
+                "time_map": {
+                  "type": "freeze",
+                  "source_time": 680000
+                }
+              }
+            ]
+          },
+          {
+            "id": "t8",
+            "name": "Captions",
+            "kind": "caption",
+            "captions": {
+              "cues": [
+                {
+                  "timeline_range": {
+                    "start": 440000,
+                    "end": 520000
+                  },
+                  "text": "after"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "audio": {
+        "gain": {
+          "mode": "keyframes",
+          "keyframes": [
+            {
+              "time": 0,
+              "value": 0.5,
+              "interpolation": {
+                "type": "linear"
+              }
+            },
+            {
+              "time": 320000,
+              "value": 1,
+              "interpolation": {
+                "type": "hold"
+              }
+            },
+            {
+              "time": 600000,
+              "value": 0.25,
+              "interpolation": {
+                "type": "cubic_bezier",
+                "x1": 0.42,
+                "y1": 0,
+                "x2": 0.58,
+                "y2": 1
+              }
+            }
+          ]
+        }
+      },
+      "data": [
+        {
+          "id": "level",
+          "kind": "scalars",
+          "anchor": {
+            "type": "timeline"
+          },
+          "channels": [
+            "level"
+          ],
+          "interpolation": "hold",
+          "times": [
+            0,
+            120000,
+            280000,
+            480000
+          ],
+          "values": [
+            0.1,
+            0.4,
+            0.7,
+            0.9
+          ]
+        },
+        {
+          "id": "ramp",
+          "kind": "scalars",
+          "anchor": {
+            "type": "timeline"
+          },
+          "channels": [
+            "level"
+          ],
+          "interpolation": "linear",
+          "times": [
+            0,
+            220000,
+            360000,
+            600000
+          ],
+          "values": [
+            0,
+            0.5,
+            0.25,
+            1
+          ]
+        },
+        {
+          "id": "path",
+          "kind": "points",
+          "anchor": {
+            "type": "timeline"
+          },
+          "channels": [
+            "p"
+          ],
+          "interpolation": "linear",
+          "times": [
+            80000,
+            320000,
+            520000
+          ],
+          "values": [
+            0.1,
+            0.2,
+            0.5,
+            0.6,
+            0.9,
+            0.3
+          ]
+        },
+        {
+          "id": "said",
+          "kind": "words",
+          "anchor": {
+            "type": "timeline"
+          },
+          "words": [
+            {
+              "start": 80000,
+              "end": 180000,
+              "text": "early"
+            },
+            {
+              "start": 420000,
+              "end": 500000,
+              "text": "late"
+            }
+          ]
+        },
+        {
+          "id": "quiet",
+          "kind": "intervals",
+          "anchor": {
+            "type": "timeline"
+          },
+          "intervals": [
+            {
+              "start": 120000,
+              "end": 280000
+            },
+            {
+              "start": 600000,
+              "end": 620000
+            }
+          ]
+        },
+        {
+          "id": "face",
+          "kind": "points",
+          "anchor": {
+            "type": "source",
+            "source_id": "v"
+          },
+          "channels": [
+            "nose"
+          ],
+          "interpolation": "hold",
+          "times": [
+            0,
+            16000,
+            32000,
+            48000,
+            64000,
+            80000,
+            96000,
+            112000,
+            128000,
+            144000,
+            160000,
+            176000,
+            192000,
+            208000,
+            224000,
+            240000,
+            256000,
+            272000,
+            288000,
+            304000,
+            320000,
+            336000,
+            352000,
+            368000,
+            384000,
+            400000,
+            416000,
+            432000,
+            448000,
+            464000,
+            480000,
+            496000,
+            512000,
+            528000,
+            544000,
+            560000,
+            576000,
+            592000,
+            608000,
+            624000,
+            640000,
+            656000,
+            672000,
+            688000,
+            704000,
+            720000,
+            736000,
+            752000,
+            768000,
+            784000,
+            800000,
+            816000,
+            832000,
+            848000,
+            864000,
+            880000,
+            896000,
+            912000,
+            928000,
+            944000
+          ],
+          "values": [
+            0.2,
+            0.5,
+            0.21000000000000002,
+            0.5,
+            0.22,
+            0.5,
+            0.23,
+            0.5,
+            0.24000000000000002,
+            0.5,
+            0.25,
+            0.5,
+            0.26,
+            0.5,
+            0.27,
+            0.5,
+            0.28,
+            0.5,
+            0.29000000000000004,
+            0.5,
+            0.30000000000000004,
+            0.5,
+            0.31,
+            0.5,
+            0.32,
+            0.5,
+            0.33,
+            0.5,
+            0.34,
+            0.5,
+            0.35,
+            0.5,
+            0.36,
+            0.5,
+            0.37,
+            0.5,
+            0.38,
+            0.5,
+            0.39,
+            0.5,
+            0.4,
+            0.5,
+            0.41000000000000003,
+            0.5,
+            0.42000000000000004,
+            0.5,
+            0.43000000000000005,
+            0.5,
+            0.44,
+            0.5,
+            0.45,
+            0.5,
+            0.46,
+            0.5,
+            0.47000000000000003,
+            0.5,
+            0.48000000000000004,
+            0.5,
+            0.49,
+            0.5,
+            0.5,
+            0.5,
+            0.51,
+            0.5,
+            0.52,
+            0.5,
+            0.53,
+            0.5,
+            0.54,
+            0.5,
+            0.55,
+            0.5,
+            0.56,
+            0.5,
+            0.5700000000000001,
+            0.5,
+            0.5800000000000001,
+            0.5,
+            0.5900000000000001,
+            0.5,
+            0.6000000000000001,
+            0.5,
+            0.6100000000000001,
+            0.5,
+            0.62,
+            0.5,
+            0.63,
+            0.5,
+            0.64,
+            0.5,
+            0.65,
+            0.5,
+            0.66,
+            0.5,
+            0.67,
+            0.5,
+            0.6799999999999999,
+            0.5,
+            0.69,
+            0.5,
+            0.7,
+            0.5,
+            0.71,
+            0.5,
+            0.72,
+            0.5,
+            0.73,
+            0.5,
+            0.74,
+            0.5,
+            0.75,
+            0.5,
+            0.76,
+            0.5,
+            0.77,
+            0.5,
+            0.78,
+            0.5,
+            0.79,
+            0.5
+          ]
+        }
+      ]
+    },
+    "timeline": {
+      "tracks": "all"
+    },
+    "engine": {
+      "request": {
+        "op": "split_at",
+        "times": {
+          "list": [
+            520000
+          ],
+          "anchor": {
+            "type": "timeline"
+          }
+        },
+        "target": {
+          "clips": [
+            "C"
+          ]
+        }
+      }
+    }
+  },
+  {
+    "name": "split-retargets-a-reader-through-the-right-part-to-the-new-part",
+    "project": {
+      "schema_version": 1,
+      "id": "bindings",
+      "name": "Bindings",
+      "settings": {
+        "width": 64,
+        "height": 36,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "v",
+          "kind": "video",
+          "locator": "test://v"
+        },
+        {
+          "id": "w",
+          "kind": "video",
+          "locator": "test://w"
+        },
+        {
+          "id": "au",
+          "kind": "audio",
+          "locator": "test://au"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "Picture",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "A",
+                "source_id": "v",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 240000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 240000
+                },
+                "time_map": {
+                  "type": "forward"
+                },
+                "visual": {
+                  "position": {
+                    "mode": "data",
+                    "data": "face",
+                    "channel": "nose",
+                    "via": {
+                      "clip": "A"
+                    },
+                    "space": "picture"
+                  }
+                }
+              },
+              {
+                "id": "B",
+                "source_id": "v",
+                "timeline_range": {
+                  "start": 240000,
+                  "end": 400000
+                },
+                "source_range": {
+                  "start": 800000,
+                  "end": 960000
+                },
+                "time_map": {
+                  "type": "forward"
+                }
+              },
+              {
+                "id": "C",
+                "source_id": "v",
+                "timeline_range": {
+                  "start": 400000,
+                  "end": 640000
+                },
+                "source_range": {
+                  "start": 400000,
+                  "end": 640000
+                },
+                "time_map": {
+                  "type": "reverse"
+                }
+              }
+            ],
+            "audio": {
+              "gain": {
+                "mode": "keyframes",
+                "keyframes": [
+                  {
+                    "time": 0,
+                    "value": 0.2,
+                    "interpolation": {
+                      "type": "hold"
+                    }
+                  },
+                  {
+                    "time": 200000,
+                    "value": 1,
+                    "interpolation": {
+                      "type": "cubic_bezier",
+                      "x1": 0.42,
+                      "y1": 0,
+                      "x2": 0.58,
+                      "y2": 1
+                    }
+                  },
+                  {
+                    "time": 480000,
+                    "value": 0.4,
+                    "interpolation": {
+                      "type": "linear"
+                    }
+                  },
+                  {
+                    "time": 680000,
+                    "value": 0.8,
+                    "interpolation": {
+                      "type": "linear"
+                    }
+                  }
+                ]
+              },
+              "pan": {
+                "mode": "keyframes",
+                "keyframes": [
+                  {
+                    "time": 0,
+                    "value": -0.5,
+                    "interpolation": {
+                      "type": "linear"
+                    }
+                  },
+                  {
+                    "time": 560000,
+                    "value": 0.5,
+                    "interpolation": {
+                      "type": "linear"
+                    }
+                  }
+                ]
+              }
+            }
+          },
+          {
+            "id": "t2",
+            "name": "Sound",
+            "kind": "audio",
+            "clips": [
+              {
+                "id": "M",
+                "source_id": "au",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 160000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 160000
+                },
+                "time_map": {
+                  "type": "forward"
+                },
+                "audio": {
+                  "fade_in": 40000,
+                  "fade_out": 20000
+                }
+              },
+              {
+                "id": "N",
+                "source_id": "au",
+                "timeline_range": {
+                  "start": 400000,
+                  "end": 680000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 80000
+                },
+                "time_map": {
+                  "type": "loop",
+                  "mode": "repeat"
+                }
+              }
+            ],
+            "audio": {
+              "gain": {
+                "mode": "keyframes",
+                "keyframes": [
+                  {
+                    "time": 40000,
+                    "value": 1,
+                    "interpolation": {
+                      "type": "cubic_bezier",
+                      "x1": 0.42,
+                      "y1": 0,
+                      "x2": 0.58,
+                      "y2": 1
+                    }
+                  },
+                  {
+                    "time": 280000,
+                    "value": 0.3,
+                    "interpolation": {
+                      "type": "hold"
+                    }
+                  },
+                  {
+                    "time": 600000,
+                    "value": 0.9,
+                    "interpolation": {
+                      "type": "linear"
+                    }
+                  }
+                ]
+              }
+            }
+          },
+          {
+            "id": "t3",
+            "name": "Matte",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "S",
+                "source_id": "w",
+                "timeline_range": {
+                  "start": 400000,
+                  "end": 680000
+                },
+                "source_range": {
+                  "start": 400000,
+                  "end": 680000
+                },
+                "time_map": {
+                  "type": "forward"
+                }
+              }
+            ]
+          },
+          {
+            "id": "t4",
+            "name": "Matted",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "K",
+                "source_id": "v",
+                "timeline_range": {
+                  "start": 400000,
+                  "end": 680000
+                },
+                "source_range": {
+                  "start": 400000,
+                  "end": 680000
+                },
+                "time_map": {
+                  "type": "forward"
+                },
+                "matte": {
+                  "source": "S",
+                  "mode": "luma"
+                }
+              }
+            ]
+          },
+          {
+            "id": "t5",
+            "name": "Label",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "F",
+                "source_id": "w",
+                "timeline_range": {
+                  "start": 440000,
+                  "end": 640000
+                },
+                "source_range": {
+                  "start": 440000,
+                  "end": 640000
+                },
+                "time_map": {
+                  "type": "forward"
+                },
+                "visual": {
+                  "position": {
+                    "mode": "data",
+                    "data": "face",
+                    "channel": "nose",
+                    "via": {
+                      "clip": "C"
+                    },
+                    "space": "canvas"
+                  }
+                }
+              }
+            ]
+          },
+          {
+            "id": "t6",
+            "name": "Mix",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "P",
+                "source_id": "v",
+                "timeline_range": {
+                  "start": 400000,
+                  "end": 560000
+                },
+                "source_range": {
+                  "start": 400000,
+                  "end": 560000
+                },
+                "time_map": {
+                  "type": "forward"
+                }
+              },
+              {
+                "id": "Q",
+                "source_id": "w",
+                "timeline_range": {
+                  "start": 520000,
+                  "end": 680000
+                },
+                "source_range": {
+                  "start": 520000,
+                  "end": 680000
+                },
+                "time_map": {
+                  "type": "forward"
+                }
+              }
+            ],
+            "transitions": [
+              {
+                "from_clip": "P",
+                "to_clip": "Q",
+                "timeline_range": {
+                  "start": 520000,
+                  "end": 560000
+                },
+                "easing": {
+                  "type": "linear"
+                },
+                "effect": {
+                  "id": "alpha2.transition.angular",
+                  "version": 1,
+                  "params": {
+                    "starting_angle": {
+                      "mode": "keyframes",
+                      "keyframes": [
+                        {
+                          "time": 520000,
+                          "value": {
+                            "type": "float",
+                            "value": 0
+                          },
+                          "interpolation": {
+                            "type": "linear"
+                          }
+                        },
+                        {
+                          "time": 560000,
+                          "value": {
+                            "type": "float",
+                            "value": 90
+                          },
+                          "interpolation": {
+                            "type": "linear"
+                          }
+                        }
+                      ]
+                    }
+                  }
+                }
+              }
+            ]
+          },
+          {
+            "id": "t7",
+            "name": "Loops",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "L",
+                "source_id": "v",
+                "timeline_range": {
+                  "start": 400000,
+                  "end": 640000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 80000
+                },
+                "time_map": {
+                  "type": "loop",
+                  "mode": "ping_pong"
+                }
+              },
+              {
+                "id": "Z",
+                "source_id": "v",
+                "timeline_range": {
+                  "start": 640000,
+                  "end": 720000
+                },
+                "source_range": {
+                  "start": 640000,
+                  "end": 720000
+                },
+                "time_map": {
+                  "type": "freeze",
+                  "source_time": 680000
+                }
+              }
+            ]
+          },
+          {
+            "id": "t8",
+            "name": "Captions",
+            "kind": "caption",
+            "captions": {
+              "cues": [
+                {
+                  "timeline_range": {
+                    "start": 440000,
+                    "end": 520000
+                  },
+                  "text": "after"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "audio": {
+        "gain": {
+          "mode": "keyframes",
+          "keyframes": [
+            {
+              "time": 0,
+              "value": 0.5,
+              "interpolation": {
+                "type": "linear"
+              }
+            },
+            {
+              "time": 320000,
+              "value": 1,
+              "interpolation": {
+                "type": "hold"
+              }
+            },
+            {
+              "time": 600000,
+              "value": 0.25,
+              "interpolation": {
+                "type": "cubic_bezier",
+                "x1": 0.42,
+                "y1": 0,
+                "x2": 0.58,
+                "y2": 1
+              }
+            }
+          ]
+        }
+      },
+      "data": [
+        {
+          "id": "level",
+          "kind": "scalars",
+          "anchor": {
+            "type": "timeline"
+          },
+          "channels": [
+            "level"
+          ],
+          "interpolation": "hold",
+          "times": [
+            0,
+            120000,
+            280000,
+            480000
+          ],
+          "values": [
+            0.1,
+            0.4,
+            0.7,
+            0.9
+          ]
+        },
+        {
+          "id": "ramp",
+          "kind": "scalars",
+          "anchor": {
+            "type": "timeline"
+          },
+          "channels": [
+            "level"
+          ],
+          "interpolation": "linear",
+          "times": [
+            0,
+            220000,
+            360000,
+            600000
+          ],
+          "values": [
+            0,
+            0.5,
+            0.25,
+            1
+          ]
+        },
+        {
+          "id": "path",
+          "kind": "points",
+          "anchor": {
+            "type": "timeline"
+          },
+          "channels": [
+            "p"
+          ],
+          "interpolation": "linear",
+          "times": [
+            80000,
+            320000,
+            520000
+          ],
+          "values": [
+            0.1,
+            0.2,
+            0.5,
+            0.6,
+            0.9,
+            0.3
+          ]
+        },
+        {
+          "id": "said",
+          "kind": "words",
+          "anchor": {
+            "type": "timeline"
+          },
+          "words": [
+            {
+              "start": 80000,
+              "end": 180000,
+              "text": "early"
+            },
+            {
+              "start": 420000,
+              "end": 500000,
+              "text": "late"
+            }
+          ]
+        },
+        {
+          "id": "quiet",
+          "kind": "intervals",
+          "anchor": {
+            "type": "timeline"
+          },
+          "intervals": [
+            {
+              "start": 120000,
+              "end": 280000
+            },
+            {
+              "start": 600000,
+              "end": 620000
+            }
+          ]
+        },
+        {
+          "id": "face",
+          "kind": "points",
+          "anchor": {
+            "type": "source",
+            "source_id": "v"
+          },
+          "channels": [
+            "nose"
+          ],
+          "interpolation": "hold",
+          "times": [
+            0,
+            16000,
+            32000,
+            48000,
+            64000,
+            80000,
+            96000,
+            112000,
+            128000,
+            144000,
+            160000,
+            176000,
+            192000,
+            208000,
+            224000,
+            240000,
+            256000,
+            272000,
+            288000,
+            304000,
+            320000,
+            336000,
+            352000,
+            368000,
+            384000,
+            400000,
+            416000,
+            432000,
+            448000,
+            464000,
+            480000,
+            496000,
+            512000,
+            528000,
+            544000,
+            560000,
+            576000,
+            592000,
+            608000,
+            624000,
+            640000,
+            656000,
+            672000,
+            688000,
+            704000,
+            720000,
+            736000,
+            752000,
+            768000,
+            784000,
+            800000,
+            816000,
+            832000,
+            848000,
+            864000,
+            880000,
+            896000,
+            912000,
+            928000,
+            944000
+          ],
+          "values": [
+            0.2,
+            0.5,
+            0.21000000000000002,
+            0.5,
+            0.22,
+            0.5,
+            0.23,
+            0.5,
+            0.24000000000000002,
+            0.5,
+            0.25,
+            0.5,
+            0.26,
+            0.5,
+            0.27,
+            0.5,
+            0.28,
+            0.5,
+            0.29000000000000004,
+            0.5,
+            0.30000000000000004,
+            0.5,
+            0.31,
+            0.5,
+            0.32,
+            0.5,
+            0.33,
+            0.5,
+            0.34,
+            0.5,
+            0.35,
+            0.5,
+            0.36,
+            0.5,
+            0.37,
+            0.5,
+            0.38,
+            0.5,
+            0.39,
+            0.5,
+            0.4,
+            0.5,
+            0.41000000000000003,
+            0.5,
+            0.42000000000000004,
+            0.5,
+            0.43000000000000005,
+            0.5,
+            0.44,
+            0.5,
+            0.45,
+            0.5,
+            0.46,
+            0.5,
+            0.47000000000000003,
+            0.5,
+            0.48000000000000004,
+            0.5,
+            0.49,
+            0.5,
+            0.5,
+            0.5,
+            0.51,
+            0.5,
+            0.52,
+            0.5,
+            0.53,
+            0.5,
+            0.54,
+            0.5,
+            0.55,
+            0.5,
+            0.56,
+            0.5,
+            0.5700000000000001,
+            0.5,
+            0.5800000000000001,
+            0.5,
+            0.5900000000000001,
+            0.5,
+            0.6000000000000001,
+            0.5,
+            0.6100000000000001,
+            0.5,
+            0.62,
+            0.5,
+            0.63,
+            0.5,
+            0.64,
+            0.5,
+            0.65,
+            0.5,
+            0.66,
+            0.5,
+            0.67,
+            0.5,
+            0.6799999999999999,
+            0.5,
+            0.69,
+            0.5,
+            0.7,
+            0.5,
+            0.71,
+            0.5,
+            0.72,
+            0.5,
+            0.73,
+            0.5,
+            0.74,
+            0.5,
+            0.75,
+            0.5,
+            0.76,
+            0.5,
+            0.77,
+            0.5,
+            0.78,
+            0.5,
+            0.79,
+            0.5
+          ]
+        }
+      ]
+    },
+    "operation": "split",
+    "arguments": {
+      "clip": "C",
+      "at": 440000,
+      "newId": "C2"
+    },
+    "expected": {
+      "schema_version": 1,
+      "id": "bindings",
+      "name": "Bindings",
+      "settings": {
+        "width": 64,
+        "height": 36,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "v",
+          "kind": "video",
+          "locator": "test://v"
+        },
+        {
+          "id": "w",
+          "kind": "video",
+          "locator": "test://w"
+        },
+        {
+          "id": "au",
+          "kind": "audio",
+          "locator": "test://au"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "Picture",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "A",
+                "source_id": "v",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 240000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 240000
+                },
+                "time_map": {
+                  "type": "forward"
+                },
+                "visual": {
+                  "position": {
+                    "mode": "data",
+                    "data": "face",
+                    "channel": "nose",
+                    "via": {
+                      "clip": "A"
+                    },
+                    "space": "picture"
+                  }
+                }
+              },
+              {
+                "id": "B",
+                "source_id": "v",
+                "timeline_range": {
+                  "start": 240000,
+                  "end": 400000
+                },
+                "source_range": {
+                  "start": 800000,
+                  "end": 960000
+                },
+                "time_map": {
+                  "type": "forward"
+                }
+              },
+              {
+                "id": "C",
+                "source_id": "v",
+                "timeline_range": {
+                  "start": 400000,
+                  "end": 440000
+                },
+                "source_range": {
+                  "start": 600000,
+                  "end": 640000
+                },
+                "time_map": {
+                  "type": "reverse"
+                }
+              },
+              {
+                "id": "C2",
+                "source_id": "v",
+                "timeline_range": {
+                  "start": 440000,
+                  "end": 640000
+                },
+                "source_range": {
+                  "start": 400000,
+                  "end": 600000
+                },
+                "time_map": {
+                  "type": "reverse"
+                }
+              }
+            ],
+            "audio": {
+              "gain": {
+                "mode": "keyframes",
+                "keyframes": [
+                  {
+                    "time": 0,
+                    "value": 0.2,
+                    "interpolation": {
+                      "type": "hold"
+                    }
+                  },
+                  {
+                    "time": 200000,
+                    "value": 1,
+                    "interpolation": {
+                      "type": "cubic_bezier",
+                      "x1": 0.42,
+                      "y1": 0,
+                      "x2": 0.58,
+                      "y2": 1
+                    }
+                  },
+                  {
+                    "time": 480000,
+                    "value": 0.4,
+                    "interpolation": {
+                      "type": "linear"
+                    }
+                  },
+                  {
+                    "time": 680000,
+                    "value": 0.8,
+                    "interpolation": {
+                      "type": "linear"
+                    }
+                  }
+                ]
+              },
+              "pan": {
+                "mode": "keyframes",
+                "keyframes": [
+                  {
+                    "time": 0,
+                    "value": -0.5,
+                    "interpolation": {
+                      "type": "linear"
+                    }
+                  },
+                  {
+                    "time": 560000,
+                    "value": 0.5,
+                    "interpolation": {
+                      "type": "linear"
+                    }
+                  }
+                ]
+              }
+            },
+            "transitions": []
+          },
+          {
+            "id": "t2",
+            "name": "Sound",
+            "kind": "audio",
+            "clips": [
+              {
+                "id": "M",
+                "source_id": "au",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 160000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 160000
+                },
+                "time_map": {
+                  "type": "forward"
+                },
+                "audio": {
+                  "fade_in": 40000,
+                  "fade_out": 20000
+                }
+              },
+              {
+                "id": "N",
+                "source_id": "au",
+                "timeline_range": {
+                  "start": 400000,
+                  "end": 680000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 80000
+                },
+                "time_map": {
+                  "type": "loop",
+                  "mode": "repeat"
+                }
+              }
+            ],
+            "audio": {
+              "gain": {
+                "mode": "keyframes",
+                "keyframes": [
+                  {
+                    "time": 40000,
+                    "value": 1,
+                    "interpolation": {
+                      "type": "cubic_bezier",
+                      "x1": 0.42,
+                      "y1": 0,
+                      "x2": 0.58,
+                      "y2": 1
+                    }
+                  },
+                  {
+                    "time": 280000,
+                    "value": 0.3,
+                    "interpolation": {
+                      "type": "hold"
+                    }
+                  },
+                  {
+                    "time": 600000,
+                    "value": 0.9,
+                    "interpolation": {
+                      "type": "linear"
+                    }
+                  }
+                ]
+              }
+            }
+          },
+          {
+            "id": "t3",
+            "name": "Matte",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "S",
+                "source_id": "w",
+                "timeline_range": {
+                  "start": 400000,
+                  "end": 680000
+                },
+                "source_range": {
+                  "start": 400000,
+                  "end": 680000
+                },
+                "time_map": {
+                  "type": "forward"
+                }
+              }
+            ]
+          },
+          {
+            "id": "t4",
+            "name": "Matted",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "K",
+                "source_id": "v",
+                "timeline_range": {
+                  "start": 400000,
+                  "end": 680000
+                },
+                "source_range": {
+                  "start": 400000,
+                  "end": 680000
+                },
+                "time_map": {
+                  "type": "forward"
+                },
+                "matte": {
+                  "source": "S",
+                  "mode": "luma"
+                }
+              }
+            ]
+          },
+          {
+            "id": "t5",
+            "name": "Label",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "F",
+                "source_id": "w",
+                "timeline_range": {
+                  "start": 440000,
+                  "end": 640000
+                },
+                "source_range": {
+                  "start": 440000,
+                  "end": 640000
+                },
+                "time_map": {
+                  "type": "forward"
+                },
+                "visual": {
+                  "position": {
+                    "mode": "data",
+                    "data": "face",
+                    "channel": "nose",
+                    "via": {
+                      "clip": "C2"
+                    },
+                    "space": "canvas"
+                  }
+                }
+              }
+            ]
+          },
+          {
+            "id": "t6",
+            "name": "Mix",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "P",
+                "source_id": "v",
+                "timeline_range": {
+                  "start": 400000,
+                  "end": 560000
+                },
+                "source_range": {
+                  "start": 400000,
+                  "end": 560000
+                },
+                "time_map": {
+                  "type": "forward"
+                }
+              },
+              {
+                "id": "Q",
+                "source_id": "w",
+                "timeline_range": {
+                  "start": 520000,
+                  "end": 680000
+                },
+                "source_range": {
+                  "start": 520000,
+                  "end": 680000
+                },
+                "time_map": {
+                  "type": "forward"
+                }
+              }
+            ],
+            "transitions": [
+              {
+                "from_clip": "P",
+                "to_clip": "Q",
+                "timeline_range": {
+                  "start": 520000,
+                  "end": 560000
+                },
+                "easing": {
+                  "type": "linear"
+                },
+                "effect": {
+                  "id": "alpha2.transition.angular",
+                  "version": 1,
+                  "params": {
+                    "starting_angle": {
+                      "mode": "keyframes",
+                      "keyframes": [
+                        {
+                          "time": 520000,
+                          "value": {
+                            "type": "float",
+                            "value": 0
+                          },
+                          "interpolation": {
+                            "type": "linear"
+                          }
+                        },
+                        {
+                          "time": 560000,
+                          "value": {
+                            "type": "float",
+                            "value": 90
+                          },
+                          "interpolation": {
+                            "type": "linear"
+                          }
+                        }
+                      ]
+                    }
+                  }
+                }
+              }
+            ]
+          },
+          {
+            "id": "t7",
+            "name": "Loops",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "L",
+                "source_id": "v",
+                "timeline_range": {
+                  "start": 400000,
+                  "end": 640000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 80000
+                },
+                "time_map": {
+                  "type": "loop",
+                  "mode": "ping_pong"
+                }
+              },
+              {
+                "id": "Z",
+                "source_id": "v",
+                "timeline_range": {
+                  "start": 640000,
+                  "end": 720000
+                },
+                "source_range": {
+                  "start": 640000,
+                  "end": 720000
+                },
+                "time_map": {
+                  "type": "freeze",
+                  "source_time": 680000
+                }
+              }
+            ]
+          },
+          {
+            "id": "t8",
+            "name": "Captions",
+            "kind": "caption",
+            "captions": {
+              "cues": [
+                {
+                  "timeline_range": {
+                    "start": 440000,
+                    "end": 520000
+                  },
+                  "text": "after"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "audio": {
+        "gain": {
+          "mode": "keyframes",
+          "keyframes": [
+            {
+              "time": 0,
+              "value": 0.5,
+              "interpolation": {
+                "type": "linear"
+              }
+            },
+            {
+              "time": 320000,
+              "value": 1,
+              "interpolation": {
+                "type": "hold"
+              }
+            },
+            {
+              "time": 600000,
+              "value": 0.25,
+              "interpolation": {
+                "type": "cubic_bezier",
+                "x1": 0.42,
+                "y1": 0,
+                "x2": 0.58,
+                "y2": 1
+              }
+            }
+          ]
+        }
+      },
+      "data": [
+        {
+          "id": "level",
+          "kind": "scalars",
+          "anchor": {
+            "type": "timeline"
+          },
+          "channels": [
+            "level"
+          ],
+          "interpolation": "hold",
+          "times": [
+            0,
+            120000,
+            280000,
+            480000
+          ],
+          "values": [
+            0.1,
+            0.4,
+            0.7,
+            0.9
+          ]
+        },
+        {
+          "id": "ramp",
+          "kind": "scalars",
+          "anchor": {
+            "type": "timeline"
+          },
+          "channels": [
+            "level"
+          ],
+          "interpolation": "linear",
+          "times": [
+            0,
+            220000,
+            360000,
+            600000
+          ],
+          "values": [
+            0,
+            0.5,
+            0.25,
+            1
+          ]
+        },
+        {
+          "id": "path",
+          "kind": "points",
+          "anchor": {
+            "type": "timeline"
+          },
+          "channels": [
+            "p"
+          ],
+          "interpolation": "linear",
+          "times": [
+            80000,
+            320000,
+            520000
+          ],
+          "values": [
+            0.1,
+            0.2,
+            0.5,
+            0.6,
+            0.9,
+            0.3
+          ]
+        },
+        {
+          "id": "said",
+          "kind": "words",
+          "anchor": {
+            "type": "timeline"
+          },
+          "words": [
+            {
+              "start": 80000,
+              "end": 180000,
+              "text": "early"
+            },
+            {
+              "start": 420000,
+              "end": 500000,
+              "text": "late"
+            }
+          ]
+        },
+        {
+          "id": "quiet",
+          "kind": "intervals",
+          "anchor": {
+            "type": "timeline"
+          },
+          "intervals": [
+            {
+              "start": 120000,
+              "end": 280000
+            },
+            {
+              "start": 600000,
+              "end": 620000
+            }
+          ]
+        },
+        {
+          "id": "face",
+          "kind": "points",
+          "anchor": {
+            "type": "source",
+            "source_id": "v"
+          },
+          "channels": [
+            "nose"
+          ],
+          "interpolation": "hold",
+          "times": [
+            0,
+            16000,
+            32000,
+            48000,
+            64000,
+            80000,
+            96000,
+            112000,
+            128000,
+            144000,
+            160000,
+            176000,
+            192000,
+            208000,
+            224000,
+            240000,
+            256000,
+            272000,
+            288000,
+            304000,
+            320000,
+            336000,
+            352000,
+            368000,
+            384000,
+            400000,
+            416000,
+            432000,
+            448000,
+            464000,
+            480000,
+            496000,
+            512000,
+            528000,
+            544000,
+            560000,
+            576000,
+            592000,
+            608000,
+            624000,
+            640000,
+            656000,
+            672000,
+            688000,
+            704000,
+            720000,
+            736000,
+            752000,
+            768000,
+            784000,
+            800000,
+            816000,
+            832000,
+            848000,
+            864000,
+            880000,
+            896000,
+            912000,
+            928000,
+            944000
+          ],
+          "values": [
+            0.2,
+            0.5,
+            0.21000000000000002,
+            0.5,
+            0.22,
+            0.5,
+            0.23,
+            0.5,
+            0.24000000000000002,
+            0.5,
+            0.25,
+            0.5,
+            0.26,
+            0.5,
+            0.27,
+            0.5,
+            0.28,
+            0.5,
+            0.29000000000000004,
+            0.5,
+            0.30000000000000004,
+            0.5,
+            0.31,
+            0.5,
+            0.32,
+            0.5,
+            0.33,
+            0.5,
+            0.34,
+            0.5,
+            0.35,
+            0.5,
+            0.36,
+            0.5,
+            0.37,
+            0.5,
+            0.38,
+            0.5,
+            0.39,
+            0.5,
+            0.4,
+            0.5,
+            0.41000000000000003,
+            0.5,
+            0.42000000000000004,
+            0.5,
+            0.43000000000000005,
+            0.5,
+            0.44,
+            0.5,
+            0.45,
+            0.5,
+            0.46,
+            0.5,
+            0.47000000000000003,
+            0.5,
+            0.48000000000000004,
+            0.5,
+            0.49,
+            0.5,
+            0.5,
+            0.5,
+            0.51,
+            0.5,
+            0.52,
+            0.5,
+            0.53,
+            0.5,
+            0.54,
+            0.5,
+            0.55,
+            0.5,
+            0.56,
+            0.5,
+            0.5700000000000001,
+            0.5,
+            0.5800000000000001,
+            0.5,
+            0.5900000000000001,
+            0.5,
+            0.6000000000000001,
+            0.5,
+            0.6100000000000001,
+            0.5,
+            0.62,
+            0.5,
+            0.63,
+            0.5,
+            0.64,
+            0.5,
+            0.65,
+            0.5,
+            0.66,
+            0.5,
+            0.67,
+            0.5,
+            0.6799999999999999,
+            0.5,
+            0.69,
+            0.5,
+            0.7,
+            0.5,
+            0.71,
+            0.5,
+            0.72,
+            0.5,
+            0.73,
+            0.5,
+            0.74,
+            0.5,
+            0.75,
+            0.5,
+            0.76,
+            0.5,
+            0.77,
+            0.5,
+            0.78,
+            0.5,
+            0.79,
+            0.5
+          ]
+        }
+      ]
+    },
+    "timeline": {
+      "tracks": "all"
+    },
+    "engine": {
+      "request": {
+        "op": "split_at",
+        "times": {
+          "list": [
+            440000
+          ],
+          "anchor": {
+            "type": "timeline"
+          }
+        },
+        "target": {
+          "clips": [
+            "C"
+          ]
+        }
+      }
+    }
   }
 ]

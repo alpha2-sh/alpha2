@@ -78,9 +78,8 @@ pub(super) fn pieces(clip: &Clip, window: (i64, i64)) -> Vec<Clip> {
                 .collect()
         }
         TimeMap::Reverse => {
-            // A reversed clip shows the source end first; each part keeps its mirror.
-            let from = s1 - scale(b - t0, span, length);
-            let to = s1 - scale(a - t0, span, length);
+            let from = s0 + scale(t1 - b, span, length);
+            let to = s0 + scale(t1 - a, span, length);
             piece(clip, window, (from, to), TimeMap::Reverse)
                 .into_iter()
                 .collect()

@@ -21,7 +21,11 @@ import type {
 } from "./generated/project-schema.js";
 import { MAX_GAIN, MAX_KEYFRAMES, validateProject } from "./project.js";
 import { projectEnd } from "./project/extent.js";
-import { dataReferences } from "./project-data.js";
+import {
+  dataReferences,
+  type DataOwner,
+  type DataReference,
+} from "./project-data.js";
 import { renameVia, rippleTimelineData } from "./edit-data.js";
 import {
   closeKeys,
@@ -119,10 +123,12 @@ export interface PlaceOptions extends RippleOptions {
 }
 
 /**
- * Splits a clip at `at`. The left part keeps the id, incoming transitions and fade in; the right
- * part becomes `newId` with outgoing transitions, fade out, and its own copy of the composition
- * ({@link copyComposition}). The right part's bindings that read through the clip read through
- * `newId`. Refused inside a transition or fade, for a matte source, and for a loop.
+ * Splits a clip at `at`. The left part keeps the id and fade in; the right part becomes `newId`
+ * with the fade out and its own copy of the composition ({@link copyComposition}). A transition
+ * of the clip goes to the part that covers it. The right part's bindings that read through the
+ * clip read through `newId`, and so does every other clip or transition that reads through the
+ * clip within the right part only. Refused inside a transition or fade, for a matte source, for a
+ * loop, and (`read_through`) when another owner reads through the clip in both parts or neither.
  */
 export function split(
   project: Project,
@@ -164,6 +170,14 @@ export function split(
   if (sources === undefined) {
     return failure("unsupported_time_map", `a loop cannot be split`);
   }
+  const retargeted = new Set<string>();
+  for (const reader of readersThrough(project, clipId)) {
+    const span = ownerSpan(project, reader.owner);
+    const inLeft = span.start < at && range.start < span.end;
+    const inRight = span.start < range.end && at < span.end;
+    if (inLeft === inRight) return readThroughFailure(reader, clipId);
+    if (inRight) retargeted.add(ownerKey(reader.owner));
+  }
   const audio = clip.audio;
   const left: Clip = {
     ...clip,
@@ -199,20 +213,49 @@ export function split(
     },
     newId,
   );
-  const transitions = (track.transitions ?? []).map((transition) =>
-    transition.from_clip === clipId
-      ? { ...transition, from_clip: newId }
-      : transition,
-  );
-  return finish(
-    replaceTrack(edited, {
-      ...track,
-      clips: (track.clips ?? []).flatMap((candidate) =>
-        candidate.id === clipId ? [left, right] : [candidate],
-      ),
-      transitions,
-    }),
-  );
+  const covers = (transition: ClipTransition) =>
+    transition.timeline_range.start >= at &&
+    transition.timeline_range.end <= range.end;
+  const reads = (owner: DataOwner) => retargeted.has(ownerKey(owner));
+  const tracks = edited.timeline.tracks.map((candidate) => {
+    const own = candidate.id === track.id;
+    const readsTransition = (transition: ClipTransition) =>
+      reads({
+        kind: "transition",
+        track: candidate.id,
+        from: transition.from_clip,
+        to: transition.to_clip,
+      });
+    if (
+      !own &&
+      !candidate.clips?.some((c) => reads({ kind: "clip", clip: c.id })) &&
+      !candidate.transitions?.some(readsTransition)
+    )
+      return candidate;
+    const clips = (candidate.clips ?? []).flatMap((c) =>
+      own && c.id === clipId
+        ? [left, right]
+        : [
+            reads({ kind: "clip", clip: c.id })
+              ? renameVia(c, clipId, newId)
+              : c,
+          ],
+    );
+    const transitions = (
+      own ? (candidate.transitions ?? []) : candidate.transitions
+    )?.map((transition) => {
+      let next = readsTransition(transition)
+        ? renameVia(transition, clipId, newId)
+        : transition;
+      if (own && covers(transition)) {
+        if (next.from_clip === clipId) next = { ...next, from_clip: newId };
+        if (next.to_clip === clipId) next = { ...next, to_clip: newId };
+      }
+      return next;
+    });
+    return { ...candidate, clips, ...(transitions ? { transitions } : {}) };
+  });
+  return finish({ ...edited, timeline: { ...edited.timeline, tracks } });
 }
 
 /**
@@ -1397,21 +1440,57 @@ function readThrough(
   project: Project,
   clipId: string,
 ): { readonly ok: false; readonly error: EditError } | undefined {
-  if (!project.data?.length) return undefined;
-  const reader = dataReferences(project).find(
+  const [reader] = readersThrough(project, clipId);
+  return reader && readThroughFailure(reader, clipId);
+}
+
+function readersThrough(
+  project: Project,
+  clipId: string,
+): readonly DataReference[] {
+  if (!project.data?.length) return [];
+  return dataReferences(project).filter(
     (reference) =>
       reference.via !== undefined &&
       "clip" in reference.via &&
       reference.via.clip === clipId &&
       !(reference.owner.kind === "clip" && reference.owner.clip === clipId),
   );
-  if (!reader) return undefined;
+}
+
+function readThroughFailure(
+  reader: DataReference,
+  clipId: string,
+): { readonly ok: false; readonly error: EditError } {
   const owner =
     reader.owner.kind === "clip" ? `clip ${reader.owner.clip} ` : "";
   return failure(
     "read_through",
     `${owner}${reader.property} reads data through clip ${clipId}`,
   );
+}
+
+function ownerSpan(project: Project, owner: DataOwner): TimeRange {
+  const everything = {
+    start: Number.NEGATIVE_INFINITY,
+    end: Number.POSITIVE_INFINITY,
+  };
+  for (const track of project.timeline.tracks) {
+    if (owner.kind === "clip") {
+      const clip = track.clips?.find((c) => c.id === owner.clip);
+      if (clip) return clip.timeline_range;
+    } else if (owner.kind === "transition" && owner.track === track.id) {
+      const transition = track.transitions?.find(
+        (t) => t.from_clip === owner.from && t.to_clip === owner.to,
+      );
+      if (transition) return transition.timeline_range;
+    }
+  }
+  return everything;
+}
+
+function ownerKey(owner: DataOwner): string {
+  return JSON.stringify(owner, Object.keys(owner).sort());
 }
 
 /**
