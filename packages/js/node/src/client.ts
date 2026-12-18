@@ -109,15 +109,11 @@ export class Alpha2NodeClient {
     }
     checkVideoDecode("videoDecode", options.videoDecode);
     checkRenderer("renderer", options.renderer);
-    const serveFlags = [
-      ...pluginFlags(options.plugins, options.cwd ?? process.cwd()),
-      ...remoteMediaFlags(options.remoteMedia),
-    ];
     this.#pool = new HostPool(
       resolveHostBinary(options),
       concurrency,
       checkHostStartTimeout(options.hostStartTimeoutMs),
-      serveFlags,
+      serveFlagsOf(options),
     );
     this.#videoDecode = options.videoDecode;
     this.#renderer = options.renderer;
@@ -810,7 +806,8 @@ function sharedClient(options: Alpha2NodeOptions): Alpha2NodeClient {
     options.cacheDirectory === undefined
       ? undefined
       : resolve(options.cwd ?? process.cwd(), options.cacheDirectory);
-  const key = `${concurrency}\0${hostStartTimeoutMs}\0${binary}\0${cacheDirectory ?? ""}`;
+  const flags = serveFlagsOf(options);
+  const key = `${concurrency}\0${hostStartTimeoutMs}\0${binary}\0${cacheDirectory ?? ""}\0${JSON.stringify(flags)}`;
   let client = convenienceClients.get(key);
   if (client === undefined) {
     client = new Alpha2NodeClient({
@@ -818,10 +815,22 @@ function sharedClient(options: Alpha2NodeOptions): Alpha2NodeClient {
       concurrency,
       hostStartTimeoutMs,
       ...(cacheDirectory === undefined ? {} : { cacheDirectory }),
+      ...(options.plugins === undefined ? {} : { plugins: options.plugins }),
+      ...(options.remoteMedia === undefined
+        ? {}
+        : { remoteMedia: options.remoteMedia }),
+      ...(options.cwd === undefined ? {} : { cwd: options.cwd }),
     });
     convenienceClients.set(key, client);
   }
   return client;
+}
+
+function serveFlagsOf(options: Alpha2NodeOptions): string[] {
+  return [
+    ...pluginFlags(options.plugins, options.cwd ?? process.cwd()),
+    ...remoteMediaFlags(options.remoteMedia),
+  ];
 }
 
 /** `callback` with its next report marked `restarted`. */

@@ -4445,3 +4445,82 @@ test("remoteContentHash is sent on conform, export, still and extract only when 
     ],
   );
 });
+
+const LOGGING_HOST = (
+  starts,
+  requests,
+) => `import { appendFileSync } from "node:fs";
+import { respond, serve } from ${IO};
+appendFileSync(${JSON.stringify(starts)}, JSON.stringify(process.argv.slice(2)) + "\\n");
+serve((request) => {
+  appendFileSync(${JSON.stringify(requests)}, JSON.stringify(request) + "\\n");
+  if (request.operation === "stills")
+    respond(request, { ok: true, result: { renderer: "cpu", stills: request.stills.map(({ time, output }) => ({ output, frameTime: time, width: 16, height: 16, publish: { method: "rename" } })) } });
+  else if (request.operation === "export")
+    respond(request, { ok: true, result: { output: request.output } });
+  else
+    respond(request, { ok: true, result: { status: "ready", capabilities: {}, effectCatalog: {} } });
+});
+`;
+
+test("module-level calls start their hosts with the remoteMedia option and check it", async () => {
+  const root = await scratch("alpha2-node-module-media-");
+  const starts = join(root, "starts");
+  const hostPath = await fakeHost(
+    root,
+    LOGGING_HOST(starts, join(root, "requests")),
+  );
+  await getCapabilities({
+    hostPath,
+    cacheDirectory: join(root, "kept"),
+    remoteMedia: { origins: ["https://media.example"] },
+  });
+  assert.deepEqual(
+    (await startsIn(starts)).map((line) => JSON.parse(line)),
+    [["--media-origins", "https://media.example"]],
+  );
+  await assert.rejects(
+    getCapabilities({
+      hostPath,
+      cacheDirectory: join(root, "refused"),
+      remoteMedia: { origins: "bogus" },
+    }),
+    (error) =>
+      error.code === "INVALID_INPUT" && /^remoteMedia/.test(error.message),
+  );
+});
+
+test("module-level calls share a host per plugin and remote media policy", async () => {
+  const root = await scratch("alpha2-node-module-policies-");
+  const starts = join(root, "starts");
+  const hostPath = await fakeHost(
+    root,
+    LOGGING_HOST(starts, join(root, "requests")),
+  );
+  const cacheDirectory = join(root, "kept");
+  const origins = { origins: ["https://media.example"] };
+  await getCapabilities({ hostPath, cacheDirectory, remoteMedia: origins });
+  await getCapabilities({
+    hostPath,
+    cacheDirectory,
+    remoteMedia: { origins: ["https://media.example"] },
+  });
+  await getCapabilities({
+    hostPath,
+    cacheDirectory,
+    remoteMedia: { origins: ["https://other.example"] },
+  });
+  await getCapabilities({
+    hostPath,
+    cacheDirectory,
+    plugins: { root: "plugins" },
+    cwd: root,
+  });
+  const lines = (await startsIn(starts)).map((line) => JSON.parse(line));
+  assert.equal(lines.length, 3);
+  assert.deepEqual(lines.slice(0, 2), [
+    ["--media-origins", "https://media.example"],
+    ["--media-origins", "https://other.example"],
+  ]);
+  assert.deepEqual(lines[2], ["--plugin-root", join(root, "plugins")]);
+});
