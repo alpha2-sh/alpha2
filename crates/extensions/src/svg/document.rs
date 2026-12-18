@@ -50,6 +50,16 @@ const DATA_URL_BYTES_PER_STEP: u64 = 8;
 /// its start for every cluster, about 0.5 ns per pair of characters natively.
 const TEXT_PAIRS_PER_STEP: u64 = 15;
 
+/// Bytes a path point can take in usvg's tree: the point and its verb, twice over because
+/// tiny-skia's path builder grows its vectors by doubling and does not shrink them.
+const POINT_BYTES: u64 = 2
+    * (std::mem::size_of::<tiny_skia_path::Point>()
+        + std::mem::size_of::<tiny_skia_path::PathVerb>()) as u64;
+
+const STOP_BYTES: u64 = std::mem::size_of::<resvg::usvg::Stop>() as u64;
+
+const STOP_MOVES_PER_STEP: u64 = 16;
+
 /// A property whose value can name another element.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Property {
@@ -112,18 +122,34 @@ fn urls(value: &str) -> impl Iterator<Item = &str> {
     })
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct Allowance {
+    pub(super) steps: u64,
+    pub(super) depth: usize,
+    pub(super) held_bytes: u64,
+}
+
+impl Allowance {
+    #[cfg(test)]
+    const UNBOUNDED: Self = Self {
+        steps: u64::MAX,
+        depth: usize::MAX,
+        held_bytes: u64::MAX,
+    };
+}
+
 pub(super) struct Conversion {
     pub(super) steps: u64,
     pub(super) depth: usize,
+    pub(super) held_bytes: u64,
 }
 
-/// Counts the conversion cost of `doc`, refusing it past `steps` or `depth`.
+/// Counts the conversion cost of `doc`, refusing it past its allowance.
 pub(super) fn conversion(
     doc: &Document,
-    steps: u64,
-    depth: usize,
+    allowance: Allowance,
 ) -> Result<Conversion, ExtensionError> {
-    let mut count = Count::new(steps, depth);
+    let mut count = Count::new(allowance);
     count.match_styles(doc)?;
     count.index(doc);
     let root = count.subtree(doc.root(), 0, 0)?;
@@ -137,9 +163,13 @@ pub(super) fn conversion(
     if root.elements > MAX_ELEMENTS {
         return Err(too_many());
     }
+    if root.held_bytes > count.held_budget {
+        return Err(too_much_held(count.held_budget));
+    }
     Ok(Conversion {
         steps,
         depth: root.height,
+        held_bytes: root.held_bytes,
     })
 }
 
@@ -158,10 +188,21 @@ fn too_costly(budget: u64) -> ExtensionError {
     ))
 }
 
+fn too_much_held(budget: u64) -> ExtensionError {
+    ExtensionError::Budget(format!(
+        "the SVG converts to more than {budget} bytes of path points and gradient stops with its \
+         `use` copies, markers, and the paths that hold each gradient"
+    ))
+}
+
 fn ring() -> ExtensionError {
     ExtensionError::Malformed(
         "a paint, mask, clip path or filter of the SVG refers to itself".to_owned(),
     )
+}
+
+fn use_ring() -> ExtensionError {
+    ExtensionError::Malformed("a `use` of the SVG copies itself through another element".to_owned())
 }
 
 /// One element's share of the converted tree, wherever it is copied.
@@ -170,17 +211,41 @@ struct Subtree {
     /// Sum of each element's depth below this one.
     depths: u64,
     elements: u64,
-    /// Selector matching, declarations, and `<use>` loop checks.
+    /// Selector matching, declarations, `<use>` loop checks, path points, and gradient stops.
     work: u64,
+    held_bytes: u64,
     /// Levels reached, itself included.
     height: usize,
 }
 
-/// A subtree being counted, with the references on the path when it started, or counted.
+/// A subtree being counted, with the references, markers and `<use>` copies on the path when it
+/// started, or counted.
 #[derive(Clone, Copy)]
 enum Counted {
-    Counting(usize),
+    Counting(Enclosing),
     Done(Subtree),
+}
+
+#[derive(Clone, Copy, Default)]
+struct Enclosing {
+    references: usize,
+    markers: usize,
+    uses: usize,
+}
+
+#[derive(Clone, Copy, Default)]
+struct Stops {
+    count: u64,
+    from_template: bool,
+    removal_moves: u64,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Reference {
+    Owned,
+    Shared,
+    /// A paint server a fill or stroke names, which holds its own copy of the gradient stops.
+    Paint,
 }
 
 /// What an element and its ancestors name that its content uses: markers, and the paints a
@@ -195,13 +260,15 @@ struct Context {
 struct Count<'a> {
     budget: u64,
     depth_limit: usize,
+    held_budget: u64,
     /// Style matching cost per element.
     styles: HashMap<NodeId, u64>,
     /// Declarations of [`PROPERTIES`] that matching style rules make, per element. A fill or
     /// stroke value that names nothing is kept empty.
     styled: HashMap<NodeId, Vec<(Property, String)>>,
-    /// Counted subtrees per (element, context). usvg leaves out a `<use>` of itself, so a subtree
-    /// reached again while counting counts as empty, unless a reference lies on the way back.
+    /// Counted subtrees per (element, context). usvg leaves out a marker inside itself, so a
+    /// subtree reached again through a marker counts as empty; through a reference or a `<use>`
+    /// copy it is a ring.
     subtrees: HashMap<(NodeId, usize), Counted>,
     /// The first element carrying each id, as usvg resolves `<use>`.
     ids: HashMap<&'a str, NodeId>,
@@ -211,8 +278,8 @@ struct Count<'a> {
     context_ids: HashMap<Context, usize>,
     /// The context each referenced element's ancestors give its content.
     outside: HashMap<NodeId, usize>,
-    /// References on the path being counted.
-    references: usize,
+    /// References, markers and `<use>` copies on the path being counted.
+    entered: Enclosing,
     /// Paint servers and templates usvg converts once and shares.
     shared: HashSet<NodeId>,
     /// Steps spent resolving the paints contexts name, one per candidate element.
@@ -221,14 +288,17 @@ struct Count<'a> {
     matching: u64,
     /// Elements under and including each `<use>` target, which usvg checks per copy.
     descendants: HashMap<NodeId, u64>,
+    used_inside: HashMap<NodeId, HashSet<NodeId>>,
     paths: HashMap<NodeId, PathData>,
+    stops: HashMap<NodeId, Stops>,
 }
 
 impl<'a> Count<'a> {
-    fn new(budget: u64, depth_limit: usize) -> Self {
+    fn new(allowance: Allowance) -> Self {
         Count {
-            budget,
-            depth_limit,
+            budget: allowance.steps,
+            depth_limit: allowance.depth,
+            held_budget: allowance.held_bytes,
             styles: HashMap::new(),
             styled: HashMap::new(),
             subtrees: HashMap::new(),
@@ -237,12 +307,14 @@ impl<'a> Count<'a> {
             contexts: vec![Context::default()],
             context_ids: HashMap::from([(Context::default(), 0)]),
             outside: HashMap::new(),
-            references: 0,
+            entered: Enclosing::default(),
             shared: HashSet::new(),
             resolving: 0,
             matching: 0,
             descendants: HashMap::new(),
+            used_inside: HashMap::new(),
             paths: HashMap::new(),
+            stops: HashMap::new(),
         }
     }
 
@@ -335,8 +407,14 @@ impl<'a> Count<'a> {
         }
         let key = (node.id(), inherited);
         match self.subtrees.get(&key) {
-            Some(Counted::Counting(references)) if self.references > *references => {
+            Some(Counted::Counting(entered)) if self.entered.references > entered.references => {
                 return Err(ring());
+            }
+            Some(Counted::Counting(entered)) if self.entered.markers > entered.markers => {
+                return Ok(Subtree::default());
+            }
+            Some(Counted::Counting(entered)) if self.entered.uses > entered.uses => {
+                return Err(use_ring());
             }
             Some(Counted::Counting(_)) => return Ok(Subtree::default()),
             Some(Counted::Done(known)) => {
@@ -347,8 +425,7 @@ impl<'a> Count<'a> {
             }
             None => {}
         }
-        self.subtrees
-            .insert(key, Counted::Counting(self.references));
+        self.subtrees.insert(key, Counted::Counting(self.entered));
         let own = if node.is_element() {
             // usvg keeps only SVG or unnamespaced elements, and drops `<style>`.
             if !matches!(node.tag_name().namespace(), None | Some(SVG_NS))
@@ -366,6 +443,7 @@ impl<'a> Count<'a> {
                 subtree.depths = subtree.depths.saturating_add(child.depths);
                 subtree.elements = subtree.elements.saturating_add(child.elements);
                 subtree.work = subtree.work.saturating_add(child.work);
+                subtree.held_bytes = subtree.held_bytes.saturating_add(child.held_bytes);
                 subtree.height = subtree.height.max(child.height);
                 self.within_budget(&subtree)?;
             }
@@ -401,8 +479,10 @@ impl<'a> Count<'a> {
                     u64::try_from(link.descendants().count()).unwrap_or(u64::MAX)
                 });
                 subtree.work = subtree.work.saturating_add(checked);
-                let copy = self.subtree(link, level + 1, here)?;
-                subtree.add(copy);
+                self.entered.uses += 1;
+                let copy = self.subtree(link, level + 1, here);
+                self.entered.uses -= 1;
+                subtree.add(copy?);
             }
         } else {
             for child in node.children().filter(Node::is_element) {
@@ -435,36 +515,35 @@ impl<'a> Count<'a> {
                 .saturating_add(pairs / TEXT_PAIRS_PER_STEP);
             self.within_budget(&subtree)?;
         }
-        let steps = self.path(node).steps;
-        subtree.work = subtree.work.saturating_add(steps);
-        // A text path reads the path it follows again.
-        if name == "textPath"
-            && let Some(link) = self.link(node)
-        {
-            let steps = self.path(link).steps;
-            subtree.work = subtree.work.saturating_add(steps);
-        }
+        self.charge_geometry(node, &mut subtree);
+        self.within_budget(&subtree)?;
         if let Some(vertices) = self.vertices(node) {
             for marker in self.contexts[here].markers.clone() {
                 let Some(marker) = node.document().get_node(marker) else {
                     continue;
                 };
                 let outside = self.outside_context(marker);
-                let instance = self.subtree(marker, level + 1, outside)?;
-                subtree.add_copies(instance, vertices);
+                self.entered.markers += 1;
+                let instance = self.subtree(marker, level + 1, outside);
+                self.entered.markers -= 1;
+                subtree.add_copies(instance?, vertices);
                 self.within_budget(&subtree)?;
             }
         }
-        for (target, shared) in self.referenced(node, here, &mut subtree) {
+        for (target, reference) in self.referenced(node, here, &mut subtree) {
             let Some(target) = node.document().get_node(target) else {
                 continue;
             };
+            if reference == Reference::Paint && gradient(target.tag_name().name()) {
+                let stops = self.stops(target);
+                subtree.charge_stops(stops.count);
+            }
             let outside = self.outside_context(target);
-            self.references += 1;
+            self.entered.references += 1;
             let counted = self.subtree(target, level + REFERENCE_LEVELS, outside);
-            self.references -= 1;
+            self.entered.references -= 1;
             let counted = counted?;
-            if shared && !self.shared.insert(target.id()) {
+            if reference != Reference::Owned && !self.shared.insert(target.id()) {
                 subtree.height = subtree.height.max(counted.height + REFERENCE_LEVELS);
             } else {
                 subtree.add(counted);
@@ -473,6 +552,33 @@ impl<'a> Count<'a> {
             self.within_budget(&subtree)?;
         }
         Ok(subtree)
+    }
+
+    fn charge_geometry(&mut self, node: Node<'a, '_>, subtree: &mut Subtree) {
+        let name = node.tag_name().name();
+        let path = self.path(node);
+        subtree.charge_points(path.points);
+        subtree.work = subtree.work.saturating_add(path.steps);
+        if matches!(name, "polyline" | "polygon") {
+            subtree.charge_points(node.attribute("points").map_or(0, points));
+        }
+        // A text path reads the path it follows again.
+        if name == "textPath"
+            && let Some(link) = self.named(node)
+        {
+            let path = self.path(link);
+            subtree.charge_points(path.points);
+            subtree.work = subtree.work.saturating_add(path.steps);
+        }
+        if gradient(name) {
+            let stops = self.stops(node);
+            if stops.from_template {
+                subtree.charge_stops(stops.count);
+            }
+            subtree.work = subtree
+                .work
+                .saturating_add(stops.removal_moves / STOP_MOVES_PER_STEP);
+        }
     }
 
     /// Refuses a subtree being counted as soon as it is past the step or element budget.
@@ -487,30 +593,34 @@ impl<'a> Count<'a> {
         if subtree.elements > MAX_ELEMENTS {
             return Err(too_many());
         }
+        if subtree.held_bytes > self.held_budget {
+            return Err(too_much_held(self.held_budget));
+        }
         Ok(())
     }
 
-    /// The elements usvg converts in place of `node`'s references, and whether each is converted
-    /// once and shared. Every candidate an id could resolve to counts, at one step each.
+    /// The elements usvg converts in place of `node`'s references, and how each is converted.
+    /// Every candidate an id could resolve to counts, at one step each.
     fn referenced(
         &self,
         node: Node<'_, '_>,
         here: usize,
         subtree: &mut Subtree,
-    ) -> Vec<(NodeId, bool)> {
+    ) -> Vec<(NodeId, Reference)> {
         let name = node.tag_name().name();
         let mut found = Vec::new();
-        let mut add = |id: &str, accept: fn(&str) -> bool, shared: bool, found: &mut Vec<_>| {
-            for &target in self.all_ids.get(id).into_iter().flatten() {
-                subtree.work = subtree.work.saturating_add(1);
-                let Some(element) = node.document().get_node(target) else {
-                    continue;
-                };
-                if accept(element.tag_name().name()) {
-                    found.push((target, shared));
+        let mut add =
+            |id: &str, accept: fn(&str) -> bool, shared: Reference, found: &mut Vec<_>| {
+                for &target in self.all_ids.get(id).into_iter().flatten() {
+                    subtree.work = subtree.work.saturating_add(1);
+                    let Some(element) = node.document().get_node(target) else {
+                        continue;
+                    };
+                    if accept(element.tag_name().name()) {
+                        found.push((target, shared));
+                    }
                 }
-            }
-        };
+            };
         for (property, value) in self.declarations(node) {
             let accept: fn(&str) -> bool = match property {
                 Property::Mask => |name| name == "mask",
@@ -519,13 +629,13 @@ impl<'a> Count<'a> {
                 Property::Marker | Property::Fill | Property::Stroke => continue,
             };
             for id in urls(value) {
-                add(id, accept, false, &mut found);
+                add(id, accept, Reference::Owned, &mut found);
             }
         }
         if paints(name) {
             let context = &self.contexts[here];
             for &target in context.fills.iter().chain(&context.strokes) {
-                found.push((target, true));
+                found.push((target, Reference::Paint));
             }
         }
         let href = node
@@ -535,9 +645,9 @@ impl<'a> Count<'a> {
         if let Some(id) = href {
             if paint_server(name) {
                 // A pattern or gradient takes what it lacks from the one it names.
-                add(id, paint_server, true, &mut found);
+                add(id, paint_server, Reference::Shared, &mut found);
             } else if name == "feImage" {
-                add(id, |_| true, false, &mut found);
+                add(id, |_| true, Reference::Owned, &mut found);
             }
         }
         found
@@ -674,19 +784,119 @@ impl<'a> Count<'a> {
         context
     }
 
-    /// The element a `<use>` copies, resolved as usvg does (`xlink:href` or `href`).
-    fn link<'input>(&self, node: Node<'a, 'input>) -> Option<Node<'a, 'input>> {
+    /// The element `node`'s `xlink:href` or `href` names, resolved as usvg resolves a `<use>`.
+    fn named<'input>(&self, node: Node<'a, 'input>) -> Option<Node<'a, 'input>> {
         let href = node
             .attribute((XLINK_NS, "href"))
             .or_else(|| node.attribute("href"))?;
         let id = href.trim().strip_prefix('#')?.trim_end();
-        let link = node.document().get_node(*self.ids.get(id)?)?;
-        // A `<use>` of itself or an ancestor is left out.
-        if node.ancestors().any(|ancestor| ancestor == link) {
+        node.document().get_node(*self.ids.get(id)?)
+    }
+
+    /// The element a `<use>` copies. As in usvg, a `<use>` of itself, or of an element holding a
+    /// `<use>` of it or of that element, is left out.
+    fn link<'input>(&mut self, node: Node<'a, 'input>) -> Option<Node<'a, 'input>> {
+        let link = self.named(node)?;
+        if link == node {
+            return None;
+        }
+        if !self.used_inside.contains_key(&link.id()) {
+            let named = link
+                .descendants()
+                .skip(1)
+                .filter(|inner| inner.has_tag_name((SVG_NS, "use")))
+                .filter_map(|inner| self.named(inner))
+                .map(|named| named.id())
+                .collect();
+            self.used_inside.insert(link.id(), named);
+        }
+        let named = &self.used_inside[&link.id()];
+        if named.contains(&node.id()) || named.contains(&link.id()) {
             return None;
         }
         Some(link)
     }
+
+    /// The stops usvg converts for gradient `node`: its own, or those of the first gradient its
+    /// `href` chain reaches that has any.
+    fn stops(&mut self, node: Node<'a, '_>) -> Stops {
+        if let Some(&known) = self.stops.get(&node.id()) {
+            return known;
+        }
+        let mut visited = HashSet::new();
+        let mut at = Some(node);
+        let mut found = Stops::default();
+        while let Some(gradient_node) = at.filter(|at| visited.insert(at.id())) {
+            if !gradient(gradient_node.tag_name().name()) {
+                break;
+            }
+            let stops: Vec<_> = gradient_node
+                .children()
+                .filter(|child| {
+                    child.is_element()
+                        && matches!(child.tag_name().namespace(), None | Some(SVG_NS))
+                        && child.tag_name().name() == "stop"
+                })
+                .collect();
+            if !stops.is_empty() {
+                found = Stops {
+                    count: stops.len() as u64,
+                    from_template: gradient_node != node,
+                    removal_moves: repeated_offset_moves(&stops),
+                };
+                break;
+            }
+            at = self.named(gradient_node);
+        }
+        self.stops.insert(node.id(), found);
+        found
+    }
+}
+
+fn gradient(name: &str) -> bool {
+    matches!(name, "linearGradient" | "radialGradient")
+}
+
+/// Stops usvg 0.47 moves while it removes the middle of every three stops at one offset, one
+/// `Vec::remove` at a time, after inheriting missing offsets, scaling percentages and clamping
+/// to `[0, 1]` as it does.
+fn repeated_offset_moves(stops: &[Node<'_, '_>]) -> u64 {
+    use std::str::FromStr as _;
+    let total = stops.len() as u64;
+    let mut previous = 0.0_f64;
+    let mut kept: Vec<f32> = Vec::new();
+    let mut moves = 0_u64;
+    for (at, stop) in stops.iter().enumerate() {
+        let offset = stop
+            .attribute("offset")
+            .and_then(|value| svgtypes::Length::from_str(value).ok())
+            .map_or(previous, |length| match length.unit {
+                svgtypes::LengthUnit::None => length.number,
+                svgtypes::LengthUnit::Percent => length.number / 100.0,
+                _ => previous,
+            });
+        previous = offset;
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "usvg narrows offsets to f32"
+        )]
+        let offset = (offset as f32).clamp(0.0, 1.0);
+        if let [.., first, second] = kept[..]
+            && same_offset(first, second)
+            && same_offset(second, offset)
+        {
+            kept.pop();
+            moves = moves.saturating_add(total - at as u64);
+        }
+        kept.push(offset);
+    }
+    moves
+}
+
+/// float-cmp's `approx_eq_ulps(4)`, which usvg uses, for offsets in `[0, 1]`.
+#[expect(clippy::float_cmp, reason = "float-cmp compares exactly first")]
+fn same_offset(a: f32, b: f32) -> bool {
+    a == b || a.to_bits().abs_diff(b.to_bits()) <= 4
 }
 
 impl Subtree {
@@ -714,7 +924,24 @@ impl Subtree {
             .elements
             .saturating_add(child.elements.saturating_mul(copies));
         self.work = self.work.saturating_add(child.work.saturating_mul(copies));
+        self.held_bytes = self
+            .held_bytes
+            .saturating_add(child.held_bytes.saturating_mul(copies));
         self.height = self.height.max(child.height + 1);
+    }
+
+    fn charge_points(&mut self, points: u64) {
+        self.work = self.work.saturating_add(points);
+        self.held_bytes = self
+            .held_bytes
+            .saturating_add(points.saturating_mul(POINT_BYTES));
+    }
+
+    fn charge_stops(&mut self, stops: u64) {
+        self.work = self.work.saturating_add(stops);
+        self.held_bytes = self
+            .held_bytes
+            .saturating_add(stops.saturating_mul(STOP_BYTES));
     }
 }
 
@@ -801,6 +1028,12 @@ impl simplecss::Element for Styled<'_, '_, '_> {
 mod tests {
     use super::*;
 
+    const FULL: Allowance = Allowance {
+        steps: super::super::MAX_READING,
+        depth: super::super::MAX_NESTING,
+        held_bytes: super::super::MAX_CONVERTED_BYTES,
+    };
+
     fn parse(text: &str) -> Document<'_> {
         Document::parse(text).expect("parses")
     }
@@ -810,7 +1043,7 @@ mod tests {
         let doc = parse(
             r##"<svg xmlns="http://www.w3.org/2000/svg"><defs><g id="a"><g><rect/></g></g></defs><use href="#a"/><use href="#a"/></svg>"##,
         );
-        let counted = conversion(&doc, u64::MAX, usize::MAX).expect("counted");
+        let counted = conversion(&doc, Allowance::UNBOUNDED).expect("counted");
         // svg 1, defs 2, g 3, g 4, rect 5; each use 2, its copy 3, 4, 5.
         assert_eq!(counted.depth, 5);
         // Depths below svg: defs 1, g 2, g 3, rect 4; use 1, 2, 3, 4 twice.
@@ -824,7 +1057,7 @@ mod tests {
         let doc = parse(
             r##"<svg xmlns="http://www.w3.org/2000/svg"><g id="a"><use href="#a"/></g><use id="b" href="#b"/></svg>"##,
         );
-        let counted = conversion(&doc, u64::MAX, usize::MAX).expect("counted");
+        let counted = conversion(&doc, Allowance::UNBOUNDED).expect("counted");
         assert_eq!(counted.depth, 3);
     }
 
@@ -842,12 +1075,30 @@ mod tests {
         }));
         text.push_str(r##"</defs><use href="#a10"/></svg>"##);
         let doc = parse(&text);
-        let depth = conversion(&doc, u64::MAX, usize::MAX)
+        let depth = conversion(&doc, Allowance::UNBOUNDED)
             .expect("counted")
             .depth;
         assert!(depth > 100, "{depth}");
-        assert!(conversion(&doc, u64::MAX, depth).is_ok());
-        assert!(conversion(&doc, u64::MAX, depth - 1).is_err());
+        assert!(
+            conversion(
+                &doc,
+                Allowance {
+                    depth,
+                    ..Allowance::UNBOUNDED
+                }
+            )
+            .is_ok()
+        );
+        assert!(
+            conversion(
+                &doc,
+                Allowance {
+                    depth: depth - 1,
+                    ..Allowance::UNBOUNDED
+                }
+            )
+            .is_err()
+        );
     }
 
     #[test]
@@ -861,7 +1112,7 @@ mod tests {
         };
         let cost = |rule: &str| {
             let text = deep(rule);
-            conversion(&parse(&text), u64::MAX, usize::MAX)
+            conversion(&parse(&text), Allowance::UNBOUNDED)
                 .expect("counted")
                 .steps
         };
@@ -879,14 +1130,23 @@ mod tests {
             "{simple} {two} {three}"
         );
         let text = deep("x g g g g g rect{fill:red}");
-        assert!(conversion(&parse(&text), 1 << 16, usize::MAX).is_err());
+        assert!(
+            conversion(
+                &parse(&text),
+                Allowance {
+                    steps: 1 << 16,
+                    ..Allowance::UNBOUNDED
+                }
+            )
+            .is_err()
+        );
     }
 
     #[test]
     fn a_marker_counts_at_each_vertex_of_each_shape_that_names_it() {
         let elements = |text: &str| {
             let doc = parse(text);
-            let mut count = Count::new(u64::MAX, usize::MAX);
+            let mut count = Count::new(Allowance::UNBOUNDED);
             count.match_styles(&doc).expect("matched");
             count.index(&doc);
             count.subtree(doc.root(), 0, 0).expect("counted").elements
@@ -959,7 +1219,7 @@ mod tests {
             "<rect/>".repeat(100),
             "L 1 1 ".repeat(20_000)
         );
-        let error = conversion(&parse(&text), u64::MAX, usize::MAX)
+        let error = conversion(&parse(&text), Allowance::UNBOUNDED)
             .err()
             .expect("refused");
         assert!(
@@ -975,10 +1235,10 @@ mod tests {
                 r#"<svg xmlns="http://www.w3.org/2000/svg"><path d="M 0 0 A 1 1 0 0 0 {end} 0"/></svg>"#
             )
         };
-        let near = conversion(&parse(&arc("2")), u64::MAX, usize::MAX)
+        let near = conversion(&parse(&arc("2")), Allowance::UNBOUNDED)
             .expect("counted")
             .steps;
-        let far = conversion(&parse(&arc("2e29")), u64::MAX, usize::MAX)
+        let far = conversion(&parse(&arc("2e29")), Allowance::UNBOUNDED)
             .expect("counted")
             .steps;
         assert!(near < 100 && far > 1 << 27, "{near} {far}");
@@ -991,7 +1251,7 @@ mod tests {
             r#"<svg xmlns="http://www.w3.org/2000/svg"><style>{rule}</style>{}</svg>"#,
             "<rect/>".repeat(700)
         );
-        let error = conversion(&parse(&text), u64::MAX, usize::MAX)
+        let error = conversion(&parse(&text), Allowance::UNBOUNDED)
             .err()
             .expect("refused");
         assert!(error.to_string().contains("looks more than 512"), "{error}");
@@ -1000,7 +1260,10 @@ mod tests {
     /// Counts `text` with the full budgets, answering the result and the counter.
     fn counted(text: &str) -> (Result<Subtree, ExtensionError>, usize, usize, usize) {
         let doc = parse(text);
-        let mut count = Count::new(super::super::MAX_READING, usize::MAX);
+        let mut count = Count::new(Allowance {
+            steps: super::super::MAX_READING,
+            ..Allowance::UNBOUNDED
+        });
         count.match_styles(&doc).expect("matched");
         count.index(&doc);
         let result = count.subtree(doc.root(), 0, 0);
@@ -1078,7 +1341,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "a path copied by use is charged once, not for each copy usvg converts"]
     fn a_long_path_copied_by_use_is_charged_for_every_copy() {
         let document = |pairs: usize, copies: usize| {
             format!(
@@ -1089,15 +1351,11 @@ mod tests {
         };
         let small = document(25_000, 200);
         let (points, _, _) = held(&small);
-        let charged = conversion(&parse(&small), u64::MAX, usize::MAX)
+        let charged = conversion(&parse(&small), Allowance::UNBOUNDED)
             .expect("counted")
             .steps;
         let large = document(125_000, 10_000);
-        let refused = conversion(
-            &parse(&large),
-            super::super::MAX_READING,
-            super::super::MAX_NESTING,
-        );
+        let refused = conversion(&parse(&large), FULL);
         assert!(
             charged >= points && refused.is_err(),
             "{points} points held by 200 copies against {charged} steps charged; \
@@ -1107,7 +1365,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "a gradient's stops are charged once, not for each path usvg copies them into"]
     fn gradient_stops_are_charged_for_every_path_that_holds_them() {
         use std::fmt::Write as _;
         let document = |stops: u32, rects: usize| {
@@ -1128,15 +1385,11 @@ mod tests {
         };
         let small = document(20_000, 200);
         let (_, stops, gradients) = held(&small);
-        let charged = conversion(&parse(&small), u64::MAX, usize::MAX)
+        let charged = conversion(&parse(&small), Allowance::UNBOUNDED)
             .expect("counted")
             .steps;
         let large = document(400_000, 10_000);
-        let refused = conversion(
-            &parse(&large),
-            super::super::MAX_READING,
-            super::super::MAX_NESTING,
-        );
+        let refused = conversion(&parse(&large), FULL);
         assert!(
             charged >= stops && refused.is_err(),
             "{stops} stops held in {gradients} gradients by 200 paths against {charged} steps \
@@ -1146,16 +1399,172 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "a use ring through two groups is counted as one copy"]
     fn a_use_ring_through_two_groups_is_refused() {
         let doc = parse(
             r##"<svg xmlns="http://www.w3.org/2000/svg"><defs><g id="a"><rect/><use href="#b"/></g><g id="b"><use href="#a"/></g></defs><use href="#a"/></svg>"##,
         );
-        let counted = conversion(&doc, super::super::MAX_READING, super::super::MAX_NESTING);
+        let counted = conversion(&doc, FULL);
         assert!(
             counted.is_err(),
             "accepted at depth {:?}",
             counted.map(|counted| counted.depth)
         );
+    }
+
+    #[test]
+    fn a_long_path_copied_a_few_times_opens() {
+        let text = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><defs><path id="p" d="M0 0 {}"/></defs>{}</svg>"#,
+            "1 1 0 0 ".repeat(25_000),
+            r##"<use href="#p"/>"##.repeat(20)
+        );
+        let counted = conversion(&parse(&text), FULL).expect("opens");
+        assert!(
+            counted.held_bytes >= 21 * 50_001 * POINT_BYTES,
+            "{}",
+            counted.held_bytes
+        );
+    }
+
+    #[test]
+    fn cubics_and_text_paths_are_charged_the_points_usvg_holds() {
+        let held = |body: &str| {
+            let text = format!(r#"<svg xmlns="http://www.w3.org/2000/svg">{body}</svg>"#);
+            conversion(&parse(&text), Allowance::UNBOUNDED)
+                .expect("counted")
+                .held_bytes
+        };
+        let path = r#"<path id="p" d="M 0 0 C 1 1 2 2 3 3 C 4 4 5 5 6 6"/>"#;
+        assert_eq!(held(path), (1 + 2 * 3) * POINT_BYTES);
+        assert_eq!(
+            held(&format!(
+                r##"{path}<text><textPath href="#p">a</textPath></text>"##
+            )),
+            2 * (1 + 2 * 3) * POINT_BYTES
+        );
+        assert_eq!(held(r#"<polygon points="0,0 1,1 2,2"/>"#), 3 * POINT_BYTES);
+    }
+
+    fn gradient_document(stop: &str, stops: usize, rects: usize) -> String {
+        format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><defs><linearGradient id="g">{}</linearGradient></defs>{}</svg>"#,
+            stop.repeat(stops),
+            r#"<rect width="1" height="1" fill="url(#g)"/>"#.repeat(rects)
+        )
+    }
+
+    #[test]
+    fn a_gradient_of_a_hundred_stops_used_by_a_thousand_rects_opens() {
+        use std::fmt::Write as _;
+        let stops = (0..100).fold(String::new(), |mut stops, at| {
+            let _ = write!(stops, r#"<stop offset="{at}%"/>"#);
+            stops
+        });
+        let text = gradient_document("<stop/>", 1, 0)
+            .replace("<stop/>", &stops)
+            .replace(
+                "</svg>",
+                &format!(
+                    "{}</svg>",
+                    r#"<rect width="1" height="1" fill="url(#g)"/>"#.repeat(1000)
+                ),
+            );
+        let counted = conversion(&parse(&text), FULL).expect("opens");
+        assert!(
+            counted.held_bytes >= 1000 * 100 * STOP_BYTES,
+            "{}",
+            counted.held_bytes
+        );
+    }
+
+    #[test]
+    fn stops_at_one_offset_are_refused_for_the_moves_usvg_makes_removing_them() {
+        use std::fmt::Write as _;
+        for stop in [
+            "<stop/>",
+            r#"<stop offset="2"/>"#,
+            r#"<stop offset="150%"/>"#,
+        ] {
+            let text = gradient_document(stop, 400_000, 1);
+            let error = conversion(&parse(&text), FULL).err().expect("refused");
+            assert!(
+                matches!(error, ExtensionError::Budget(_)),
+                "{stop}: {error}"
+            );
+        }
+        let spread = (0..4000).fold(String::new(), |mut stops, at| {
+            let _ = write!(stops, r#"<stop offset="{}"/>"#, f64::from(at) / 4000.0);
+            stops
+        });
+        let text = gradient_document("", 0, 1).replace(
+            r#"<linearGradient id="g"></linearGradient>"#,
+            &format!(r#"<linearGradient id="g">{spread}</linearGradient>"#),
+        );
+        assert!(conversion(&parse(&text), FULL).is_ok());
+    }
+
+    #[test]
+    fn the_removal_moves_follow_usvgs_offsets() {
+        let moves = |stops: &str| {
+            let text = format!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg"><linearGradient id="g">{stops}</linearGradient></svg>"#
+            );
+            let doc = parse(&text);
+            let gradient = doc
+                .descendants()
+                .find(|node| node.has_tag_name("linearGradient"))
+                .expect("gradient");
+            let stops: Vec<_> = gradient.children().filter(Node::is_element).collect();
+            repeated_offset_moves(&stops)
+        };
+        assert_eq!(
+            moves(r#"<stop offset="0.1"/><stop offset="0.5"/><stop/>"#),
+            0
+        );
+        assert_eq!(
+            moves(r#"<stop offset="0.1"/><stop offset="0.5"/><stop/><stop/><stop offset="1"/>"#),
+            2
+        );
+        assert_eq!(
+            moves(
+                r#"<stop offset="50%"/><stop offset="0.5"/><stop offset="0.5"/><stop offset="2"/><stop offset="1"/><stop offset="1"/>"#
+            ),
+            4 + 1
+        );
+    }
+
+    #[test]
+    fn a_gradient_href_ring_without_stops_ends() {
+        let text = r##"<svg xmlns="http://www.w3.org/2000/svg"><linearGradient id="a" href="#b"/><linearGradient id="b" href="#a"/><rect width="1" height="1" fill="url(#a)"/></svg>"##;
+        let error = conversion(&parse(text), FULL).err().expect("refused");
+        assert!(matches!(error, ExtensionError::Malformed(_)), "{error}");
+    }
+
+    #[test]
+    fn a_gradient_charges_the_stops_its_template_gives_it() {
+        let held = |body: &str| {
+            let text = format!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg"><linearGradient id="t"><stop offset="0"/><stop offset="1"/></linearGradient>{body}</svg>"#
+            );
+            conversion(&parse(&text), Allowance::UNBOUNDED)
+                .expect("counted")
+                .held_bytes
+        };
+        let template = held("");
+        let inheriting = held(r##"<linearGradient id="g" href="#t"/>"##);
+        assert_eq!(inheriting - template, 2 * STOP_BYTES);
+        let painted = held(
+            r##"<linearGradient id="g" href="#t"/><rect fill="url(#g)"/><rect fill="url(#g)"/>"##,
+        );
+        assert!(painted - inheriting >= 2 * 2 * STOP_BYTES);
+    }
+
+    #[test]
+    fn a_use_of_an_element_holding_a_use_of_it_is_left_out() {
+        let doc = parse(
+            r##"<svg xmlns="http://www.w3.org/2000/svg"><defs><g id="g"><rect/><use href="#u"/></g></defs><use id="u" href="#g"/></svg>"##,
+        );
+        let counted = conversion(&doc, FULL).expect("opens");
+        assert_eq!(counted.depth, 5);
     }
 }
