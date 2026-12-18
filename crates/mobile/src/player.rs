@@ -1083,7 +1083,7 @@ fn run(session: &Session, showing: Showing, commands: &Receiver<Command>, shared
         let wait = if paused {
             (state.deferred.is_some() || state.held.is_some()).then_some(PAUSED_POLL)
         } else {
-            (state.playing() && state.output.is_some()).then_some(Duration::ZERO)
+            state.playing().then_some(Duration::ZERO)
         };
         let command = if let Some(wait) = wait {
             match commands.recv_timeout(wait) {
@@ -1530,6 +1530,12 @@ impl State {
         self.run.is_some()
     }
 
+    fn has_surface(&self) -> bool {
+        self.output
+            .as_ref()
+            .is_some_and(|output| output.surface.is_some())
+    }
+
     fn clock_time(&self) -> MediaTime {
         self.run
             .as_ref()
@@ -1637,9 +1643,12 @@ impl State {
 
     fn detach(&mut self, ack: SyncSender<()>, generation: u64, seek: Option<i64>, shared: &Shared) {
         self.release_surface();
-        if self.run.is_some() {
-            self.position = self.clock_time();
-            self.run = None;
+        if let Some(run) = self.run.take() {
+            let (start, end) = run.options.range(self.showing.end, self.showing.frame_rate);
+            let rate = self.showing.frame_rate;
+            self.position = self
+                .clock_time_of(&run)
+                .clamp(frame_start(rate, start), last_frame(rate, end));
         }
         self.held = None;
         self.silence(shared);
@@ -1647,8 +1656,10 @@ impl State {
             let time = MediaTime::from_ticks(ticks.clamp(0, self.showing.end.ticks()));
             self.sought_back = time < self.position;
             self.position = time;
-            shared.position.store(time.ticks(), Ordering::Release);
         }
+        shared
+            .position
+            .store(self.position.ticks(), Ordering::Release);
         if shared.playing.swap(false, Ordering::AcqRel) {
             shared.events.post(PlayerEvent::Paused {
                 position_ticks: self.position.ticks(),
@@ -1698,9 +1709,6 @@ impl State {
                 let token = shared.seeks().token_for(number, drawing);
                 self.sought_back = time < self.position;
                 self.position = time;
-                if self.output.is_none() {
-                    shared.position.store(time.ticks(), Ordering::Release);
-                }
                 if let Some(options) = playing {
                     self.start_playing(time, options, session, shared);
                 }
@@ -1846,6 +1854,12 @@ impl State {
         shared: &Shared,
         cancel: &CancelToken,
     ) -> Result<(), String> {
+        if !self.has_surface() {
+            shared
+                .position
+                .store(self.position.ticks(), Ordering::Release);
+            return Ok(());
+        }
         let (Some(output), Some(cache)) = (self.output.as_ref(), self.cache.as_mut()) else {
             return Ok(());
         };
@@ -1986,7 +2000,6 @@ impl State {
         let rate = next.project.settings.sample_rate;
         let previous_rate = self.showing.frame_rate;
         let previous_end = self.showing.end;
-        let gains_sound = !audible(&self.showing.project) && audible(&next.project);
         self.showing = next;
         let end = self.showing.end;
         let time = now.min(end).max(MediaTime::ZERO);
@@ -1996,29 +2009,18 @@ impl State {
             return;
         }
         if rate == self.rate {
-            if let Err(error) = self.replace_audio(session, &stale) {
+            let had_audio = self.audio.is_some();
+            if !audible(&self.showing.project) {
+                self.audio = None;
+                shared.sounding.store(false, Ordering::Release);
+            } else if let Err(error) = self.replace_audio(session, &stale) {
                 alpha2_os::diagnostic!("alpha2 preview: no audio: {error}");
                 self.audio = None;
                 shared.sounding.store(false, Ordering::Release);
             }
-            match playing {
-                Some(options) if options.audible() && self.audio.is_none() && gains_sound => {
-                    self.start_playing(time, options, session, shared);
-                }
-                Some(options)
-                    if options.looping
-                        && options.range(previous_end, previous_rate)
-                            != options.range(self.showing.end, self.showing.frame_rate) =>
-                {
-                    let (start, end) = options.range(self.showing.end, self.showing.frame_rate);
-                    let within = time.clamp(start, last_frame(self.showing.frame_rate, end));
-                    self.start_playing(within, options, session, shared);
-                }
-                Some(_) if self.showing.frame_rate != previous_rate => {
-                    self.played_frame = Some(frame_index(self.showing.frame_rate, time));
-                    self.restart_clock(time);
-                }
-                _ => {}
+            if let Some(options) = playing {
+                let previous = (previous_end, previous_rate);
+                self.follow_update(options, time, previous, had_audio, session, shared);
             }
         } else {
             self.rate = rate;
@@ -2030,6 +2032,40 @@ impl State {
         }
         if playing.is_none() {
             self.show(session, shared, token);
+        }
+    }
+
+    fn follow_update(
+        &mut self,
+        options: PlayOptions,
+        time: MediaTime,
+        (previous_end, previous_rate): (MediaTime, FrameRate),
+        had_audio: bool,
+        session: &Session,
+        shared: &Shared,
+    ) {
+        let rate = self.showing.frame_rate;
+        let range = options.range(self.showing.end, rate);
+        let range_moved = options.looping && options.range(previous_end, previous_rate) != range;
+        let gains_audio = !had_audio
+            && options.audible()
+            && self.audio.is_none()
+            && audible(&self.showing.project);
+        if range_moved || gains_audio {
+            let target = if range_moved {
+                time.clamp(range.0, last_frame(rate, range.1))
+            } else {
+                time
+            };
+            self.start_playing(target, options, session, shared);
+            return;
+        }
+        if rate != previous_rate {
+            self.played_frame = Some(frame_index(rate, time));
+            self.restart_clock(time);
+        }
+        if had_audio && self.audio.is_none() {
+            self.restart_clock(time);
         }
     }
 
@@ -2571,7 +2607,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "an update that supplies a missing audio asset leaves the preview silent"]
     fn an_update_that_supplies_a_missing_audio_asset_starts_the_sound() {
         let tests = crate::extract_cases::tests_dir();
         let wav = std::env::temp_dir().join(format!(
@@ -2651,7 +2686,87 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "playing without a window never advances or ends"]
+    fn an_update_that_removes_every_sound_plays_on_by_the_wall_clock() {
+        let tests = crate::extract_cases::tests_dir();
+        let wav = std::env::temp_dir().join(format!(
+            "alpha2-mobile-{}-preview-unsounded.wav",
+            std::process::id()
+        ));
+        silent_wav(&wav);
+        let mut project: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(tests.join("cases/host-audio-export-project.json"))
+                .expect("project"),
+        )
+        .expect("JSON");
+        let assets = HashMap::from([
+            (
+                "image-source".to_owned(),
+                tests
+                    .join("corpus/cross_topology_parity.png")
+                    .to_string_lossy()
+                    .into_owned(),
+            ),
+            (
+                "audio-source".to_owned(),
+                wav.to_string_lossy().into_owned(),
+            ),
+        ]);
+        let showing = |project: &serde_json::Value, revision: u64| {
+            Showing::new(
+                PlayerRequest {
+                    project_json: project.to_string(),
+                    assets: assets.clone(),
+                    ..PlayerRequest::default()
+                },
+                Vec::new(),
+                revision,
+            )
+            .expect("loads")
+        };
+        let sounded = showing(&project, 0);
+        project["sources"]
+            .as_array_mut()
+            .expect("sources")
+            .retain(|source| source["kind"] != "audio");
+        project["timeline"]["tracks"]
+            .as_array_mut()
+            .expect("tracks")
+            .retain(|track| track["kind"] != "audio");
+        let engine = Alpha2::new(crate::EngineConfig::default());
+        let session = Session {
+            audio: Some(Arc::new(alpha2_host_media::audio_stream::WithPcm(
+                alpha2_host_media::audio_stream::PcmOnly,
+            ))),
+            ..test_session(&engine)
+        };
+        let shared = Arc::new(Shared::default());
+        let mut state = State::new(&session, sounded, &shared);
+        state.apply(Command::Play(PlayOptions::default()), &session, &shared);
+        if state.audio.is_none() {
+            drop(state);
+            std::fs::remove_file(&wav).expect("cleanup");
+            eprintln!("no audio output opens here; skipped");
+            return;
+        }
+        state.apply(
+            Command::Update(Box::new(showing(&project, 1)), CancelToken::default()),
+            &session,
+            &shared,
+        );
+        let silenced = (
+            state.audio.is_some(),
+            shared.sounding.load(Ordering::Acquire),
+        );
+        let before = state.clock_time();
+        std::thread::sleep(Duration::from_millis(50));
+        let after = state.clock_time();
+        drop(state);
+        std::fs::remove_file(&wav).expect("cleanup");
+        assert_eq!(silenced, (false, false), "audio stream, sounding");
+        assert!(after > before, "the clock stays at {before:?}");
+    }
+
+    #[test]
     fn playing_without_a_window_advances_and_ends_at_the_range_end() {
         let engine = Alpha2::new(crate::EngineConfig::default());
         let player = Player::new(
