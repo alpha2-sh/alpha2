@@ -44,6 +44,11 @@ impl AudioRenderer {
                 for channel in 0..self.layout.channels() {
                     self.output[channel][..frames].fill(0.0);
                 }
+                for tap in &mut self.host_taps {
+                    for plane in tap.planes.iter_mut().take(self.layout.channels()) {
+                        plane[..frames].fill(0.0);
+                    }
+                }
                 return Ok(AudioRenderStatus {
                     start_sample,
                     frames,
@@ -145,17 +150,24 @@ impl AudioRenderer {
                 return Err(EngineError::Evaluate(error));
             }
         };
+        let mut misfit = Ok(());
         for clip in described.iter() {
             let Some(read) = self.clip_read(&clip, start, frames, stages) else {
                 continue;
             };
-            let complete = self.fill_clip(snapshot, &clip, &read, provider, Fill::Presence);
+            let complete = match self.fill_clip(snapshot, &clip, &read, provider, Fill::Presence) {
+                Ok(complete) => complete,
+                Err(error) => {
+                    misfit = Err(error);
+                    break;
+                }
+            };
             if !complete && !missing.contains(clip.source_id) {
                 missing.push(clip.source_id.clone());
             }
         }
         self.span_scratch = scratch;
-        Ok(())
+        misfit
     }
 
     /// Mixes output samples `[start, start + frames)` into `output`, carrying processor state
@@ -208,13 +220,20 @@ impl AudioRenderer {
 
         self.keep_mixed_chains(&described, start, frames, stages);
         let mut complete_block = true;
+        let mut misfit = Ok(());
         for clip in described.iter() {
             let clip = &clip;
             let Some(read) = self.clip_read(clip, start, frames, stages) else {
                 continue;
             };
             let window = read.window;
-            let complete = self.fill_clip(snapshot, clip, &read, provider, Fill::Samples);
+            let complete = match self.fill_clip(snapshot, clip, &read, provider, Fill::Samples) {
+                Ok(complete) => complete,
+                Err(error) => {
+                    misfit = Err(error);
+                    break;
+                }
+            };
             complete_block &= complete;
             if !complete && !missing_sources.contains(clip.source_id) {
                 missing_sources.push(clip.source_id.clone());
@@ -233,6 +252,7 @@ impl AudioRenderer {
             );
         }
         self.span_scratch = scratch;
+        misfit?;
         // Drop stretch readers this block did not use.
         let block = self.blocks_mixed;
         self.stretch_slots.retain(|_, slot| slot.used_in == block);

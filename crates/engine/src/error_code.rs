@@ -200,7 +200,8 @@ impl EngineError {
             | Self::ExportTooLarge { .. }
             | Self::InvalidAudioConfiguration
             | Self::InvalidNormalizationGain
-            | Self::OddExportDimensions { .. } => ErrorCode::InvalidInput,
+            | Self::OddExportDimensions { .. }
+            | Self::AudioMisfit { .. } => ErrorCode::InvalidInput,
             // The caller's mistake, not the project's.
             Self::ExportProjectChanged => ErrorCode::Alpha2Error,
             Self::UnregisteredEffect { .. } => ErrorCode::EffectError,

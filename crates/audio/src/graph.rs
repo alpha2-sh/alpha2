@@ -842,11 +842,11 @@ impl DelayLine {
     /// Writes `input` delayed into `output` for one channel, covering the shorter of the two.
     pub fn process(&mut self, channel: usize, input: &[f32], output: &mut [f32]) {
         let line = &mut self.lines[channel];
+        let frames = input.len().min(output.len());
         if line.is_empty() {
-            output.copy_from_slice(input);
+            output[..frames].copy_from_slice(&input[..frames]);
             return;
         }
-        let frames = input.len().min(output.len());
         let mut cursor = self.cursor;
         let mut done = 0;
         while done < frames {

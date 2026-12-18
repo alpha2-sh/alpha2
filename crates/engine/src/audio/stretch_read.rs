@@ -547,7 +547,7 @@ impl AudioRenderer {
         if source.sample_rate != rate {
             return false;
         }
-        let Some(downmix) = super::clip_downmix(clip, source, self.layout) else {
+        let Some(downmix) = self.downmix_or_record_misfit(clip, source) else {
             return false;
         };
         if fill == Fill::Presence {
