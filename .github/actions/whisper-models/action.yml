@@ -1,0 +1,32 @@
+name: Whisper test models
+description: Fetches the pinned whisper.cpp tiny models and makes the transcribe model tests required.
+runs:
+  using: composite
+  steps:
+    - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/whisper-models
+        key: whisper-models-921e4cf8686fdd993dcd081a5da5b6c365bfde1162e72b08d75ac75289920b1f-be07e048e1e599ad46341c8d2a135645097a538221678b7acdd1b1919c6e1b21
+    - name: Fetch and verify the whisper test models
+      shell: bash
+      env:
+        MODELS: ${{ runner.temp }}/whisper-models
+        REVISION: 5359861c739e955e79d9a303bcbc70fb988958b1
+      run: |
+        mkdir -p "$MODELS"
+        while read -r name sha256; do
+          path="$MODELS/$name"
+          if ! echo "$sha256  $path" | sha256sum --check --status 2>/dev/null; then
+            curl --fail --location --retry 3 --retry-all-errors --max-time 600 --silent --show-error \
+              --output "$path" "https://huggingface.co/ggerganov/whisper.cpp/resolve/$REVISION/$name"
+            echo "$sha256  $path" | sha256sum --check
+          fi
+        done <<'LIST'
+        ggml-tiny.en.bin 921e4cf8686fdd993dcd081a5da5b6c365bfde1162e72b08d75ac75289920b1f
+        ggml-tiny.bin be07e048e1e599ad46341c8d2a135645097a538221678b7acdd1b1919c6e1b21
+        LIST
+        {
+          echo "ALPHA2_TEST_WHISPER_MODEL=$MODELS/ggml-tiny.en.bin"
+          echo "ALPHA2_TEST_WHISPER_MODEL_MULTILINGUAL=$MODELS/ggml-tiny.bin"
+          echo "ALPHA2_TEST_WHISPER_REQUIRED=1"
+        } >> "$GITHUB_ENV"

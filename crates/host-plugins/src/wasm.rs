@@ -531,10 +531,20 @@ impl Transport for WasmTransport {
         let failed = |why: String| PluginError::new(codes::DESCRIPTOR_MISMATCH, why);
         self.start_call();
         let describe = self.exports.describe.clone();
-        let packed = describe
-            .call(&mut self.store, ())
-            .map_err(|error| failed(format!("describe trapped: {error}")))?
-            .cast_unsigned();
+        let packed = match describe.call(&mut self.store, ()) {
+            Ok(packed) => packed.cast_unsigned(),
+            Err(error) => {
+                let failure = self.failure(&error);
+                let refused = PluginError::new(
+                    failure.code.unwrap_or(codes::TRAPPED),
+                    format!("describe failed: {}", failure.message),
+                );
+                return Err(match failure.details {
+                    Some(details) => refused.with_details(details),
+                    None => refused,
+                });
+            }
+        };
         let start = usize::try_from(packed & 0xffff_ffff).unwrap_or(usize::MAX);
         let len = usize::try_from(packed >> 32).unwrap_or(usize::MAX);
         if len > MAX_MANIFEST_BYTES {

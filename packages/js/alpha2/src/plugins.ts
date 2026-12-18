@@ -744,8 +744,19 @@ class Run {
 
   /** The descriptor JSON the module itself returns. */
   describe(): string {
+    let packed: bigint;
     try {
-      const packed = BigInt.asUintN(64, this.#exports.alpha2_describe());
+      packed = BigInt.asUintN(64, this.#exports.alpha2_describe());
+    } catch (cause) {
+      this.#withinMemory();
+      throw new PluginError(
+        "PLUGIN_TRAPPED",
+        `describe trapped: ${String(cause)}`,
+        { cause },
+      );
+    }
+    this.#withinMemory();
+    try {
       const ptr = Number(packed & 0xffffffffn);
       const len = Number(packed >> 32n);
       return new TextDecoder().decode(
@@ -758,6 +769,14 @@ class Run {
         { cause },
       );
     }
+  }
+
+  #withinMemory(): void {
+    if (this.#exports.memory.buffer.byteLength > this.#memoryBytes)
+      throw new PluginError(
+        "PLUGIN_LIMIT",
+        `the plugin needed more than ${this.#memoryBytes} bytes of memory`,
+      );
   }
 
   /** Runs a guest call outside a step, reporting a trap or an out-of-range pointer as one. */
@@ -785,11 +804,7 @@ class Run {
         { cause },
       );
     }
-    if (this.#exports.memory.buffer.byteLength > this.#memoryBytes)
-      throw new PluginError(
-        "PLUGIN_LIMIT",
-        `the plugin needed more than ${this.#memoryBytes} bytes of memory`,
-      );
+    this.#withinMemory();
     const records = this.#records;
     this.#records = [];
     const readFailure = this.#readFailure;

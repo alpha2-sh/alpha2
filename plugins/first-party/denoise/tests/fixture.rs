@@ -293,6 +293,22 @@ fn fast_mode_denoises_speech_with_zero_onnx_resources() {
 }
 
 #[test]
+fn fast_mode_keeps_peaks_of_a_source_above_full_scale() {
+    let speech = load_librivox_48k();
+    let peak = |samples: &[f32]| samples.iter().fold(0.0_f32, |peak, s| peak.max(s.abs()));
+    let gain = 3.0 / peak(&speech);
+    let loud: Vec<f32> = speech.iter().map(|sample| sample * gain).collect();
+    let (out, _) = run_plugin(
+        &json!({ "quality": "fast", "strength": 1.0 }),
+        HashMap::new(),
+        1,
+        std::slice::from_ref(&loud),
+        0,
+    );
+    assert!(peak(&out[0]) > 1.0, "peak {}", peak(&out[0]));
+}
+
+#[test]
 fn fast_mode_strength_zero_is_bit_identical_and_preserves_odd_lengths() {
     for len in [1_usize, 17, 479, 480, 481, 1_457] {
         let left = deterministic_noise(len, 0.2, 0x1111 + len as u64);

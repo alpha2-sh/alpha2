@@ -1755,6 +1755,60 @@ fn wasm_huge_len_hostcalls_and_describe_fail_cleanly_without_allocating() {
 }
 
 #[test]
+fn a_wasm_describe_that_traps_or_runs_too_long_fails_as_trapped_or_limit() {
+    let mut trapping =
+        instantiated(&hostcall_module(&[0x00], &[0x41, 0x00]), 64 << 20).expect("loads");
+    let trapped = trapping.describe().expect_err("traps");
+    let looping = hostcall_module(&[0x03, 0x40, 0x0c, 0x00, 0x0b, 0x00], &[0x41, 0x00]);
+    let mut spinning = wasm::WasmTransport::new(
+        "test",
+        &looping,
+        &sha256_hex(&looping),
+        resources::ResourceReader::new(resources::ResourceSet::default(), CancelToken::default()),
+        Vec::new(),
+        &Policy {
+            memory_bytes: 64 << 20,
+            call_deadline: Duration::from_millis(300),
+            ..Policy::default()
+        },
+        CancelToken::default(),
+    )
+    .expect("loads");
+    let spun = spinning.describe().expect_err("runs past the deadline");
+    assert_eq!(
+        (trapped.code, spun.code),
+        (codes::TRAPPED, codes::LIMIT),
+        "{trapped:?} {spun:?}"
+    );
+}
+
+#[test]
+fn a_wasm_describe_that_traps_after_a_refused_grow_fails_as_limit() {
+    let mut body = vec![0x41];
+    sleb128(2_000, &mut body);
+    body.extend_from_slice(&[0x40, 0x00, 0x1a, 0x00]);
+    let mut growing = instantiated(&hostcall_module(&body, &[0x00]), 64 << 20).expect("loads");
+    let refused = growing.describe().expect_err("traps");
+    assert_eq!(refused.code, codes::LIMIT, "{refused:?}");
+    assert!(refused.message.contains("bytes of memory"), "{refused:?}");
+    let next = growing.pass(0, 0).expect_err("the next call traps");
+    assert_eq!(next.code, Some(codes::TRAPPED), "{next:?}");
+}
+
+#[test]
+fn a_wasm_describe_outside_its_memory_is_still_a_descriptor_mismatch() {
+    let mut body = vec![0x42];
+    sleb128((16_i64 << 32) | 0x1_0000, &mut body);
+    let mut outside =
+        instantiated(&hostcall_module(&body, &[0x41, 0x00]), 64 << 20).expect("loads");
+    let refused = outside.describe().expect_err("outside memory");
+    assert_eq!(refused.code, codes::DESCRIPTOR_MISMATCH, "{refused:?}");
+    let mut empty =
+        instantiated(&hostcall_module(&[0x42, 0x00], &[0x41, 0x00]), 64 << 20).expect("loads");
+    assert_eq!(empty.describe().expect("an empty descriptor"), "");
+}
+
+#[test]
 fn four_threads_compile_distinct_wasm_modules_concurrently() {
     let modules: Vec<Vec<u8>> = (0..4_i64)
         .map(|id| {

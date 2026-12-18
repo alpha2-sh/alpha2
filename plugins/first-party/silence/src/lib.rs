@@ -4,7 +4,7 @@
 //! intervals. Params: `threshold` (0.5), `min_silence_ms` (200).
 
 use alpha2_plugin_sdk::{
-    Audio, Context, Emitter, Error, Extractor, Host, NumberParam, TICKS_PER_SECOND,
+    Audio, Context, Direction, Emitter, Error, Extractor, Host, NumberParam, TICKS_PER_SECOND,
 };
 use tract_onnx::prelude::*;
 
@@ -117,6 +117,13 @@ impl Extractor for Silence {
     const DESCRIPTOR: &'static str = include_str!("../descriptor.json");
 
     fn begin(context: &Context, host: &Host) -> Result<Self, Error> {
+        if context
+            .passes
+            .iter()
+            .any(|pass| pass.direction == Direction::Backward)
+        {
+            return Err("alpha2.silence reads forward passes".into());
+        }
         let bytes = host
             .resource("vad.onnx")
             .ok_or("no resource named vad.onnx")?;
@@ -143,7 +150,7 @@ impl Extractor for Silence {
         })
     }
 
-    fn pass(&mut self, _pass: u32, _direction: alpha2_plugin_sdk::Direction) -> Result<(), Error> {
+    fn pass(&mut self, _pass: u32, _direction: Direction) -> Result<(), Error> {
         self.state = Self::fresh_state();
         self.context = [0.0; CONTEXT];
         Ok(())
@@ -164,6 +171,10 @@ impl Extractor for Silence {
         let speech = self.speech();
         let (first, last) = self.range;
         let block = i64::try_from(BLOCK).unwrap_or(i64::MAX);
+        let heard_from_first = self
+            .blocks
+            .first()
+            .is_some_and(|(start, _)| *start <= first);
         let mut index = 0;
         while index < self.blocks.len() {
             if speech[index] {
@@ -183,11 +194,8 @@ impl Extractor for Silence {
             while run_end < self.blocks.len() && to > from + 1 && self.blocks[to - 1].1 >= RISE {
                 to -= 1;
             }
-            let start = if from == 0 {
-                first
-            } else {
-                self.blocks[from].0
-            };
+            let leading = from == 0 && heard_from_first;
+            let start = if leading { first } else { self.blocks[from].0 };
             let end = if run_end == self.blocks.len() {
                 last
             } else {
@@ -210,7 +218,7 @@ impl Extractor for Silence {
                     .sum::<f32>()
                     / (to - from) as f32;
             if end - start >= self.shortest.max(1) {
-                let start = if from == 0 {
+                let start = if leading {
                     self.range_start
                 } else {
                     to_ticks(start).max(self.range_start)

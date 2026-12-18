@@ -1714,3 +1714,107 @@ fn gpu_hints_round_trips_json_and_honors_probe_and_preference() {
         );
     }
 }
+
+#[test]
+fn client_emits_with_mistyped_or_unknown_fields_are_refused() {
+    let accepted = [
+        serde_json::json!({"output": "o", "start": 0, "end": 10, "label": 5}),
+        serde_json::json!({"output": "o", "start": 0, "end": 10, "score": "0.5"}),
+        serde_json::json!({"output": "o", "start": 0, "end": 10, "text": "a", "speaker": 1}),
+        serde_json::json!({"output": "o", "start": 0, "end": 10, "lable": "x"}),
+        serde_json::json!({"output": "o", "start": 0, "end": 10, "text": 42}),
+    ]
+    .into_iter()
+    .filter_map(|emit| {
+        emit_from_json(&emit)
+            .ok()
+            .map(|parsed| format!("{emit} -> {parsed:?}"))
+    })
+    .collect::<Vec<_>>();
+    assert!(accepted.is_empty(), "accepted: {accepted:#?}");
+}
+
+#[test]
+fn a_refused_client_emit_names_the_field() {
+    for (emit, field) in [
+        (
+            serde_json::json!({"output": "o", "time": 0, "values": [], "start": 0}),
+            "`start`",
+        ),
+        (
+            serde_json::json!({"output": "o", "start": 0, "end": 10, "text": "a", "label": "x"}),
+            "`label`",
+        ),
+        (
+            serde_json::json!({"output": "o", "start": 0, "end": 10, "score": true}),
+            "`score`",
+        ),
+        (
+            serde_json::json!({"output": 1, "time": 0, "values": []}),
+            "`output`",
+        ),
+        (
+            serde_json::json!({"output": "o", "time": 0.5, "values": []}),
+            "`time`",
+        ),
+    ] {
+        let reason = emit_from_json(&emit).expect_err("refused");
+        assert!(reason.contains(field), "{emit}: {reason}");
+    }
+    assert!(emit_from_json(&serde_json::json!(["o", 0])).is_err());
+}
+
+#[test]
+fn client_emits_with_every_optional_field_set_or_null_parse() {
+    let parsed = |emit: serde_json::Value| emit_from_json(&emit).expect("parses");
+    assert_eq!(
+        parsed(serde_json::json!({"output": "o", "time": 4, "values": [0.5, null]})),
+        Emit::Sample {
+            output: "o".to_owned(),
+            time: MediaTime(4),
+            values: vec![Some(0.5), None],
+        }
+    );
+    let word = |speaker: Option<&str>| Emit::Word {
+        output: "o".to_owned(),
+        word: DataWord {
+            start: MediaTime(0),
+            end: MediaTime(10),
+            text: "a".to_owned(),
+            speaker: speaker.map(str::to_owned),
+        },
+    };
+    assert_eq!(
+        parsed(
+            serde_json::json!({"output": "o", "start": 0, "end": 10, "text": "a", "speaker": "s"})
+        ),
+        word(Some("s"))
+    );
+    for emit in [
+        serde_json::json!({"output": "o", "start": 0, "end": 10, "text": "a", "speaker": null}),
+        serde_json::json!({"output": "o", "start": 0, "end": 10, "text": "a"}),
+    ] {
+        assert_eq!(parsed(emit), word(None));
+    }
+    let interval = |label: Option<&str>, score: Option<f32>| Emit::Interval {
+        output: "o".to_owned(),
+        interval: DataInterval {
+            start: MediaTime(0),
+            end: MediaTime(10),
+            label: label.map(str::to_owned),
+            score,
+        },
+    };
+    assert_eq!(
+        parsed(
+            serde_json::json!({"output": "o", "start": 0, "end": 10, "label": "x", "score": 0.5})
+        ),
+        interval(Some("x"), Some(0.5))
+    );
+    for emit in [
+        serde_json::json!({"output": "o", "start": 0, "end": 10, "label": null, "score": null}),
+        serde_json::json!({"output": "o", "start": 0, "end": 10}),
+    ] {
+        assert_eq!(parsed(emit), interval(None, None));
+    }
+}

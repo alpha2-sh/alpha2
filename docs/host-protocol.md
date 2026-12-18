@@ -420,6 +420,7 @@ The host sends one `extract.step` at a time and waits for `extract.ack`:
   - Sampled (`points`, `scalars`, `similarity`): `{ "output", "time", "values": [...] }` (finite numbers or `null` for lost channels).
   - `words`: `{ "output", "start", "end", "text", "speaker"? }`.
   - `intervals`: `{ "output", "start", "end", "label"?, "score"? }` (finite score).
+  - `values` selects the sampled shape and `text` the word shape. Each shape is closed: a key outside it, or a present field of the wrong type, fails; `null` reads as an absent optional field.
 - Client-side type violations fail inside the step with `EXTRACTOR_FAILED`; host-side rejections fail with `INVALID_EMIT` (`details: { "index", "reason" }`); ack `error` fails with `EXTRACTOR_FAILED`.
 - **Timeouts and bounds**: `pass`/`video`/`audio` acks must arrive within `--extract-step-timeout <ms>` (default `60000`, `0` disables; else `EXTRACTOR_TIMEOUT`). `begin` and `end` have no timeout. Each extraction buffers at most 4 pending `extract.ack` frames, each header <= `MAX_EXTRACT_ACK_BYTES` (64 MiB).
 - **Progress**: emits `"phase": "extract"` with `stage` (`begin`, `pass`, `end`), `pass`, `completed`/`total` (`total: null` for ungridded source video), and `covered`/`span` in ticks (`covered` monotonic, equals `span` at pass end; `span` is `0` for backward pass starting at range start).

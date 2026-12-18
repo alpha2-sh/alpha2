@@ -305,6 +305,7 @@ jobs:
     env:
       ALPHA2_REQUIRE: c-compiler,ffmpeg-tools
       ALPHA2_GPU_ADAPTER: llvmpipe
+      ALPHA2_TEST_WHISPER_REQUIRED: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Free disk space
@@ -351,6 +352,7 @@ jobs:
       - uses: ./.github/actions/test-watchdog
         with:
           binary-path: ${{ runner.temp }}/watchdog/alpha2-test-watchdog
+      - uses: ./.github/actions/whisper-models
       - id: rust
         run: >-
           cargo test --workspace --${{ matrix.features }} --no-fail-fast 2>&1
@@ -1031,6 +1033,8 @@ jobs:
     needs: [changes, build-watchdog]
     runs-on: ubuntu-24.04
     timeout-minutes: 45
+    env:
+      ALPHA2_TEST_WHISPER_REQUIRED: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install native media build dependencies
@@ -1072,8 +1076,11 @@ jobs:
       - uses: ./.github/actions/test-watchdog
         with:
           binary-path: ${{ runner.temp }}/watchdog/alpha2-test-watchdog
-      - id: test
+      - id: whisper
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        uses: ./.github/actions/whisper-models
+      - id: test
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && steps.whisper.outcome == 'success' }}
         run: scripts/preflight.sh plugins-test 2>&1 | tee target/test-logs/test.log
       - id: bundle-test
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
