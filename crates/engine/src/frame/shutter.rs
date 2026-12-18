@@ -59,7 +59,7 @@ impl FrameMotion {
         let finest = shutter.shutter.samples;
         motion.sample(&shutter, finest, &mut samples);
         if samples.iter().all(|sample| *sample == samples[0]) {
-            return Placement::Plain(at_frame);
+            return Placement::Plain(samples.swap_remove(0));
         }
         if samples.iter().all(|sample| sample.opacity <= 0.0) {
             return Placement::Plain(EvaluatedVisual {
