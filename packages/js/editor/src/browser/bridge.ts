@@ -70,6 +70,7 @@ import type { GpuLossReport, RecoveryStep } from "alpha2/gpu-recovery";
 import type { RendererChoice } from "alpha2/renderer-choice";
 import { attemptOptions } from "./runtime/budget.js";
 import { readUserText } from "./runtime/text.js";
+import { hasContent } from "./runtime/content.js";
 import { createWorkerPreview } from "./worker.js";
 import { registerCaptionFonts } from "./runtime/caption-fonts.js";
 import { AssetLibrary, audioDecoding, streamPeaks } from "./runtime/assets.js";
@@ -1405,13 +1406,6 @@ export function createBrowserBridge(
       }
     }
   }
-  const hasContent = (project: Project | null | undefined): boolean =>
-    Boolean(
-      project?.timeline.tracks.some(
-        (track) =>
-          (track.clips?.length ?? 0) + (track.captions?.cues?.length ?? 0) > 0,
-      ),
-    );
   // Node shown instead of a composition's output; preview only.
   let previewOutput: {
     readonly compositionId: string;
@@ -2420,17 +2414,29 @@ export function createBrowserBridge(
    */
   async function recoverPreview(step: RecoveryStep): Promise<boolean> {
     if (!boundCanvas) return false;
+    const token = binding;
+    let attempt = step;
     recoveryPending = true;
     pendingStep = step;
     const resume = playing ? playRequest : null;
     const stalled = stalledAudio;
     for (;;) {
       try {
-        if (!(await buildPreview(boundCanvas, binding))) return false;
+        if (!(await buildPreview(boundCanvas, token))) {
+          recoveryPending = false;
+          pendingStep = null;
+          return false;
+        }
         break;
       } catch (error) {
-        const next = previewLadder.onRecoveryFailed(pendingStep, error);
+        if (disposed || token !== binding) {
+          recoveryPending = false;
+          pendingStep = null;
+          return false;
+        }
+        const next = previewLadder.onRecoveryFailed(attempt, error);
         if (next !== "terminal") {
+          attempt = next;
           pendingStep = next;
           continue;
         }
@@ -2662,6 +2668,9 @@ export function createBrowserBridge(
           await sources?.dispose();
           engine = null;
           sources = null;
+          boundCanvas = null;
+          recoveryPending = false;
+          pendingStep = null;
           renderKey = null;
           workerSent = new Map();
           workerFonts = null;

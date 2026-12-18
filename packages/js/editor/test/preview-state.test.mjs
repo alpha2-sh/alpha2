@@ -655,9 +655,7 @@ test(
 
 test(
   "a timeline whose only content is captions from words draws a frame",
-  {
-    skip: skip || "preview counts only clips and literal cues as content",
-  },
+  { skip },
   async () => {
     const document = createDocument({
       schema_version: 1,

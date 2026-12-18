@@ -269,7 +269,7 @@ test("a request unanswered past its active-time deadline fails the worker with a
 
 test(
   "a caption track whose cues come from words loads in the worker",
-  { skip: skip || "the worker reads captions.cues.length without a cues key" },
+  { skip },
   async () => {
     const { scope, worker } = channel();
     const installed = installEditorWorker(scope);
