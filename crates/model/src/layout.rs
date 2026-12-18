@@ -30,6 +30,8 @@ use std::fmt;
 pub const MAX_LAYOUT_NODES: usize = 256;
 /// Deepest nesting of one layout tree; the root is depth 1.
 pub const MAX_LAYOUT_DEPTH: usize = 16;
+/// The fields of a [`LayoutNode`] that hold its content: at most one of them is set.
+pub const LAYOUT_CONTENT_FIELDS: [&str; 4] = ["children", "text", "shape", "image"];
 /// Most nodes with text in one layout tree.
 pub const MAX_LAYOUT_TEXTS: usize = 256;
 /// Most isolated nodes (with a visual field, blend mode, clip path, or hidden overflow) in one
