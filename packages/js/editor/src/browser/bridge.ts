@@ -3947,19 +3947,24 @@ export function createBrowserBridge(
               ? undefined
               : isLoadedPlugin(plugin)
                 ? plugin
-                : await loadPlugin(plugin.manifest, plugin.sha256, {
-                    ...(plugin.memoryBytes === undefined
-                      ? {}
-                      : { memoryBytes: plugin.memoryBytes }),
-                    ...(plugin.fetch === undefined
-                      ? {}
-                      : { fetch: plugin.fetch }),
-                    ...(plugin.supplied === undefined
-                      ? {}
-                      : { supplied: plugin.supplied }),
-                    ...(onProgress ? { onProgress } : {}),
-                    signal: aborted,
-                  });
+                : await loadPlugin(
+                    await loadWasm(),
+                    plugin.manifest,
+                    plugin.sha256,
+                    {
+                      ...(plugin.memoryBytes === undefined
+                        ? {}
+                        : { memoryBytes: plugin.memoryBytes }),
+                      ...(plugin.fetch === undefined
+                        ? {}
+                        : { fetch: plugin.fetch }),
+                      ...(plugin.supplied === undefined
+                        ? {}
+                        : { supplied: plugin.supplied }),
+                      ...(onProgress ? { onProgress } : {}),
+                      signal: aborted,
+                    },
+                  );
           const factory = runtimeAssets.extractWorkerFactory;
           const inWorker =
             loaded && typeof factory === "function"

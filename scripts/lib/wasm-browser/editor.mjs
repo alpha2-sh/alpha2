@@ -73,7 +73,9 @@ const set = editor.document.project.data?.[0];
 const madeFrom = set?.made_from?.content_sha256 === editor.document.assets[id].fingerprint?.content_sha256;
 
 const { loadPlugin } = await import("alpha2/plugins");
-const loaded = await loadPlugin(manifest, plugin.sha256);
+const wasm = await import("/packages/js/alpha2/wasm/alpha2_wasm.js");
+await wasm.default();
+const loaded = await loadPlugin(wasm, manifest, plugin.sha256);
 const shared = await Promise.all([1, 2].map(async () =>
   dataHash((await bridge.extract(run, { plugin: loaded })).result.dataSets)));
 const fetched = [];
@@ -176,8 +178,10 @@ const unknown = await bridge.extract(refusal.request, { extractor: digest })
   .then(() => "resolved", (error) => error?.code + ": " + error?.message);
 
 const { loadPlugin } = await import("alpha2/plugins");
+const wasm = await import("/packages/js/alpha2/wasm/alpha2_wasm.js");
+await wasm.default();
 const manifest = "/plugins/target/browser-fixtures/first-party/beats/manifest.json";
-const beats = await loadPlugin(manifest, await sha256(await (await fetch(manifest)).arrayBuffer()));
+const beats = await loadPlugin(wasm, manifest, await sha256(await (await fetch(manifest)).arrayBuffer()));
 /** @type {import("/packages/js/alpha2/dist/extractor.js").ExtractRun} */
 const beatsRun = { extractor: "alpha2.beats", version: 1,
   input: { from: "timeline", range: mixed.request.input.range },

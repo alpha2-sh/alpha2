@@ -6,6 +6,8 @@ declare module "alpha2/wasm" {
     face_index: number,
   ): string | undefined;
   export function parseCaptions(text: string, format: string): string;
+  export function parsePluginManifest(text: string): string;
+  export function pluginDescriptor(text: string): string;
   export function qualityLevels(): string;
   export function resolveAudioBitrate(codec: string, level: string): number;
   export function resolveRateControl(
