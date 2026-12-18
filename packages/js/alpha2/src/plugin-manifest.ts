@@ -192,10 +192,11 @@ export function resolveLazyResources(
   return selected;
 }
 
-/** The engine wasm binding's plugin readers; `alpha2/wasm` is one. */
+/** The engine wasm binding's plugin readers and module check; `alpha2/wasm` is one. */
 export interface PluginBinding {
   parsePluginManifest(text: string): string;
   pluginDescriptor(text: string): string;
+  preparePluginModule(bytes: Uint8Array, memoryBytes: number): Uint8Array;
 }
 
 function bindingMessage(error: unknown): string | undefined {
@@ -258,4 +259,40 @@ export function readPluginDescriptor(
     throw new PluginError("PLUGIN_DESCRIPTOR_MISMATCH", message, { cause });
   }
   return JSON.parse(read) as PluginDescriptor;
+}
+
+const MODULE_CODES = new Set([
+  "PLUGIN_UNSUPPORTED_FEATURE",
+  "PLUGIN_LOAD_FAILED",
+  "PLUGIN_LIMIT",
+]);
+
+/**
+ * Checks a wasm module with the engine's check, as every native loader does, and returns it with
+ * its memory maximum at most `memoryBytes` and its table maxima within the element bound.
+ *
+ * Throws a {@link PluginError}: `PLUGIN_UNSUPPORTED_FEATURE`, `PLUGIN_LOAD_FAILED` or
+ * `PLUGIN_LIMIT`.
+ */
+export function preparePluginModule(
+  binding: Pick<PluginBinding, "preparePluginModule">,
+  bytes: Uint8Array,
+  memoryBytes: number,
+): Uint8Array<ArrayBuffer> {
+  let prepared: Uint8Array;
+  try {
+    prepared = binding.preparePluginModule(bytes, memoryBytes);
+  } catch (cause) {
+    const message = bindingMessage(cause);
+    if (message === undefined) throw cause;
+    const code = (cause as { code?: unknown }).code;
+    throw new PluginError(
+      typeof code === "string" && MODULE_CODES.has(code)
+        ? code
+        : "PLUGIN_LOAD_FAILED",
+      message,
+      { cause },
+    );
+  }
+  return new Uint8Array(prepared);
 }
