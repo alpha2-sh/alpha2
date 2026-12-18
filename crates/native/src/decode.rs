@@ -119,7 +119,8 @@ pub fn probe(source: impl Into<SourceLocation>) -> Result<ProbeResult, DecodeErr
 }
 
 /// Visits each packet time (seconds) of `AVStream` index `stream` in file order until `visit`
-/// returns false. Falls back to decode time; packets with neither are skipped. Nothing is decoded.
+/// returns false. Falls back to decode time; packets with neither, and packets outside every edit,
+/// are skipped. Nothing is decoded.
 ///
 /// # Errors
 /// Returns why the file cannot be opened or read.
@@ -139,7 +140,9 @@ pub fn visit_packet_times(
         .read_packet()
         .map_err(|error| demux_error(&input, error))?
     {
-        if usize::try_from(packet.stream_index).ok() != Some(stream) {
+        if usize::try_from(packet.stream_index).ok() != Some(stream)
+            || packet.flags & i32::try_from(ffi::AV_PKT_FLAG_DISCARD).unwrap_or(0) != 0
+        {
             continue;
         }
         let time = [packet.pts, packet.dts]
