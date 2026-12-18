@@ -120,7 +120,7 @@ error[shape.unknown_field] project.timeline.tracks[0].clips[0].visual.opactiy (l
   see: project VisualProperties
 ```
 
-One header line with the counts, then per diagnostic its severity, code, path and line, the message, the help lines, the fix titles and the reference. Plain ASCII without color or tables, so a model reads it as it reads a compiler's output.
+One header line with the counts, then per diagnostic its severity, code, path and line, the message, the help lines, the fix titles and the reference. Plain ASCII without color or tables, so a model reads it as it reads a compiler's output; a character outside printable ASCII (a control character, a tab, any non-ASCII character) is written as `\uXXXX`, one per UTF-16 unit.
 
 ## A reviewer (level 3)
 
