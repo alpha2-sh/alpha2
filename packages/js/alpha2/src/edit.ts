@@ -1336,12 +1336,11 @@ function extensionRoom(
         return length === undefined ? undefined : length - source.end;
       })();
   if (available === undefined) return undefined;
-  // floor(available * T / S).
-  return stretched(
-    available,
-    timeline.end - timeline.start,
-    source.end - source.start,
-  );
+  if (available <= 0) return 0;
+  const length = BigInt(timeline.end - timeline.start);
+  const span = BigInt(source.end - source.start);
+  if (readsStart) return Number((BigInt(available) * length) / span);
+  return Number(((BigInt(available) + 1n) * length - 1n) / span);
 }
 
 /** Maps every keyframe time `t` to `start + floor((t - start) * to / from)`. */
@@ -1381,7 +1380,8 @@ const MAX_SCALE_TERM = 0xffff_ffff;
 
 /**
  * `scale * from / to` in lowest terms, or the closest convergent whose terms fit
- * {@link MAX_SCALE_TERM}.
+ * {@link MAX_SCALE_TERM}. A ratio past the range of every convergent clamps to
+ * `MAX_SCALE_TERM / 1` above it or `1 / MAX_SCALE_TERM` below it.
  */
 function rescaled(
   scale: { readonly num: number; readonly den: number },
@@ -1406,7 +1406,11 @@ function rescaled(
     [p0, q0, p1, q1] = [p1, q1, p2, q2];
     [n, d] = [d, n - a * d];
   }
-  return { num: Number(p1 === 0n ? 1n : p1), den: Number(q1 === 0n ? 1n : q1) };
+  if (p1 === 0n || q1 === 0n)
+    return num > den
+      ? { num: MAX_SCALE_TERM, den: 1 }
+      : { num: 1, den: MAX_SCALE_TERM };
+  return { num: Number(p1), den: Number(q1) };
 }
 
 function gcd(a: bigint, b: bigint): bigint {

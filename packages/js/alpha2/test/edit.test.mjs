@@ -823,36 +823,72 @@ test(
   },
 );
 
-test(
-  "slide limits reach as far as a slow neighbour's recorded source lets slide go",
-  {
-    skip: "slideLimits rounds a slow neighbour's room toward its source end down",
-  },
-  () => {
-    const project = tracksProject([
-      {
-        id: "v1",
-        name: "Picture",
-        kind: "video",
-        clips: [
-          {
-            ...span("L", "v", 0, 1_000),
-            source_range: { start: 0, end: 500 },
-          },
-          span("C", "w", 1_000, 2_000),
-        ],
-      },
-    ]);
-    project.sources[0].fingerprint = { duration_ticks: 501 };
-    project.sources.push({ id: "w", kind: "video", locator: "c.mp4" });
-    assert.deepEqual(validateProject(project), []);
-    const limits = slideLimits(project, "C");
-    assert.equal(limits.ok, true, JSON.stringify(limits.error));
-    assert.equal(slide(project, "C", 3).ok, true);
-    assert.equal(slide(project, "C", 4).ok, false);
-    assert.equal(limits.max, 3);
-  },
-);
+test("slide limits reach as far as a slow neighbour's recorded source lets slide go", () => {
+  const project = tracksProject([
+    {
+      id: "v1",
+      name: "Picture",
+      kind: "video",
+      clips: [
+        {
+          ...span("L", "v", 0, 1_000),
+          source_range: { start: 0, end: 500 },
+        },
+        span("C", "w", 1_000, 2_000),
+      ],
+    },
+  ]);
+  project.sources[0].fingerprint = { duration_ticks: 501 };
+  project.sources.push({ id: "w", kind: "video", locator: "c.mp4" });
+  assert.deepEqual(validateProject(project), []);
+  const limits = slideLimits(project, "C");
+  assert.equal(limits.ok, true, JSON.stringify(limits.error));
+  assert.equal(slide(project, "C", 3).ok, true);
+  assert.equal(slide(project, "C", 4).ok, false);
+  assert.equal(limits.max, 3);
+});
+
+test("slide limits at unit speed and of a slow reversed neighbour", () => {
+  const unit = tracksProject([
+    {
+      id: "v1",
+      name: "Picture",
+      kind: "video",
+      clips: [span("L", "v", 0, 1_000), span("C", "w", 1_000, 2_000)],
+    },
+  ]);
+  unit.sources[0].fingerprint = { duration_ticks: 1_001 };
+  unit.sources.push({ id: "w", kind: "video", locator: "c.mp4" });
+  assert.deepEqual(validateProject(unit), []);
+  assert.equal(slideLimits(unit, "C").max, 1);
+  assert.equal(slide(unit, "C", 1).ok, true);
+  assert.equal(slide(unit, "C", 2).ok, false);
+
+  const reversed = tracksProject([
+    {
+      id: "v1",
+      name: "Picture",
+      kind: "video",
+      clips: [
+        span("L", "w", 0, 1_000),
+        span("C", "w", 1_000, 2_000),
+        {
+          ...span("R", "v", 2_000, 3_000),
+          source_range: { start: 0, end: 500 },
+          time_map: { type: "reverse" },
+        },
+      ],
+    },
+  ]);
+  reversed.sources[0].fingerprint = { duration_ticks: 501 };
+  reversed.sources.push({ id: "w", kind: "video", locator: "c.mp4" });
+  assert.deepEqual(validateProject(reversed), []);
+  const limits = slideLimits(reversed, "C");
+  assert.equal(limits.ok, true, JSON.stringify(limits.error));
+  assert.equal(slide(reversed, "C", -3).ok, true);
+  assert.equal(slide(reversed, "C", -4).ok, false);
+  assert.equal(limits.min, -3);
+});
 
 test("a split keeps a transition on the part that covers it", async () => {
   const project = tracksProject([
@@ -878,40 +914,34 @@ test("a split keeps a transition on the part that covers it", async () => {
   assert.equal(result.project.timeline.tracks[0].transitions[0].from_clip, "A");
 });
 
-test(
-  "a stretched composition scale past the term limit keeps the nearest representable scale",
-  {
-    skip: "rescaled falls back to 1/1 when no convergent fits",
-  },
-  () => {
-    const fixture = corpus.find(
-      (entry) =>
-        entry.name ===
-        "retime-stretch-scales-keyframes-fades-and-composition-time",
+test("a stretched composition scale past the term limit keeps the nearest representable scale", () => {
+  const fixture = corpus.find(
+    (entry) =>
+      entry.name ===
+      "retime-stretch-scales-keyframes-fades-and-composition-time",
+  );
+  const limit = 4_294_967_295;
+  for (const [scale, duration, expected] of [
+    [{ num: limit, den: 1 }, 60_000, { num: limit, den: 1 }],
+    [{ num: 1, den: limit }, 240_000, { num: 1, den: limit }],
+  ]) {
+    const project = structuredClone(fixture.project);
+    const clip = project.timeline.tracks[0].clips.find(
+      (candidate) => candidate.id === "B",
     );
-    const limit = 4_294_967_295;
-    for (const [scale, duration, expected] of [
-      [{ num: limit, den: 1 }, 60_000, { num: limit, den: 1 }],
-      [{ num: 1, den: limit }, 240_000, { num: 1, den: limit }],
-    ]) {
-      const project = structuredClone(fixture.project);
-      const clip = project.timeline.tracks[0].clips.find(
-        (candidate) => candidate.id === "B",
-      );
-      clip.composition.scale = scale;
-      assert.deepEqual(validateProject(project), []);
-      const result = retime(project, "B", duration, {
-        keyframes: "stretch",
-        ripple: true,
-      });
-      assert.equal(result.ok, true, JSON.stringify(result.error));
-      const retimed = result.project.timeline.tracks[0].clips.find(
-        (candidate) => candidate.id === "B",
-      );
-      assert.deepEqual(retimed.composition.scale, expected);
-    }
-  },
-);
+    clip.composition.scale = scale;
+    assert.deepEqual(validateProject(project), []);
+    const result = retime(project, "B", duration, {
+      keyframes: "stretch",
+      ripple: true,
+    });
+    assert.equal(result.ok, true, JSON.stringify(result.error));
+    const retimed = result.project.timeline.tracks[0].clips.find(
+      (candidate) => candidate.id === "B",
+    );
+    assert.deepEqual(retimed.composition.scale, expected);
+  }
+});
 
 test(
   "a sync track id that names no track is refused",
