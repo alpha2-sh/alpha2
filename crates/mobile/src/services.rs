@@ -52,8 +52,9 @@ pub fn insert_key(animation_json: String, time: f64) -> Result<String, Alpha2Err
 /// The position with a keyframe added that changes neither its path nor its speed.
 ///
 /// # Errors
-/// As [`insert_key`], and where the timing curve overshoots at the time or a part of the
-/// position has no timing curve.
+/// As [`insert_key`], and where the timing curve overshoots at the time, runs past the cut
+/// value on either side of it or off the path between the keyframes, or a part of the position
+/// has no timing curve.
 #[uniffi::export]
 pub fn insert_point_key(
     point_json: String,

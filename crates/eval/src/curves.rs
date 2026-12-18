@@ -39,8 +39,8 @@ pub enum CurveError {
     LevelSegment,
     /// The result would hold more than [`MAX_KEYFRAMES`] keyframes.
     TooManyKeys,
-    /// The timing curve overshoots at the time, so the value is off the path between the two
-    /// keyframes.
+    /// The timing curve overshoots at the time, or a part of it runs past the cut on either
+    /// side or off the path between the two keyframes.
     OffThePath,
 }
 
@@ -53,7 +53,9 @@ impl std::fmt::Display for CurveError {
             Self::OnAKey => "a keyframe already lies at the time",
             Self::LevelSegment => "a part of the segment has no timing curve",
             Self::TooManyKeys => "the result would hold too many keyframes",
-            Self::OffThePath => "the value is off the path between the keyframes at the time",
+            Self::OffThePath => {
+                "a part of the timing curve runs off the path between the keyframes"
+            }
         })
     }
 }
@@ -582,6 +584,16 @@ fn timing_parts(
     }
 }
 
+fn amount_range(interpolation: &Interpolation) -> [f64; 2] {
+    match interpolation {
+        Interpolation::CubicBezier(curve) => curve.output_range(),
+        Interpolation::Points { points } => alpha2_model::easing_points_range(points),
+        _ => [0.0, 1.0],
+    }
+}
+
+const PART_AMOUNT_SLACK: f64 = 1e-9;
+
 /// Adds a keyframe holding `value` at `time` to a value that has no value axis (a colour, a
 /// paint, a path), cutting the segment's timing curve so both parts keep their shape. `value`
 /// is the caller's sample of the animation at `time`.
@@ -619,7 +631,8 @@ pub fn insert_eased_key<T>(
 /// # Errors
 ///
 /// As [`insert_eased_key`], and [`CurveError::OffThePath`] where the timing curve overshoots
-/// at `time`.
+/// at `time`, runs past the cut value on either side of it, or runs off the path past an end
+/// without a tangent on a curved segment.
 pub fn insert_point_key(
     animation: &mut AnimatedPoint,
     time: MediaTime,
@@ -654,6 +667,16 @@ pub fn insert_point_key(
     }
     let (leading, trailing) = timing_parts(&left.interpolation, progress)?;
     let straight = left.out_tangent.is_zero() && right.in_tangent.is_zero();
+    let continued = |tangent: Vec2| straight || !tangent.is_zero();
+    let ([leading_low, leading_high], [trailing_low, trailing_high]) =
+        (amount_range(&leading), amount_range(&trailing));
+    if leading_high > 1.0 + PART_AMOUNT_SLACK
+        || trailing_low < -PART_AMOUNT_SLACK
+        || (leading_low < -PART_AMOUNT_SLACK && !continued(left.out_tangent))
+        || (trailing_high > 1.0 + PART_AMOUNT_SLACK && !continued(right.in_tangent))
+    {
+        return Err(CurveError::OffThePath);
+    }
     let aspect = if aspect.is_finite() && aspect > 0.0 {
         aspect
     } else {

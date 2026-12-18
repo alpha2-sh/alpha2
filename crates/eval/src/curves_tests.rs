@@ -470,6 +470,70 @@ fn inserting_a_position_key_keeps_the_path_and_the_speed() {
     println!("worst move of a position after a key is inserted: {worst:e}");
 }
 
+fn moved_by_a_position_cut(arc: &AnimatedPoint, at: i64) -> Vec<(i64, Vec2, Vec2)> {
+    let mut cut = arc.clone();
+    insert_point_key(&mut cut, MediaTime(at), 1.0).expect("a cut on the arc");
+    (0..=120_000)
+        .step_by(6_000)
+        .filter_map(|tick| {
+            let (old, new) = (
+                sample_point(arc, MediaTime(tick), 1.0, &NONE),
+                sample_point(&cut, MediaTime(tick), 1.0, &NONE),
+            );
+            let error = (old.x - new.x).abs().max((old.y - new.y).abs());
+            (error >= 1e-4).then_some((tick, old, new))
+        })
+        .collect()
+}
+
+#[test]
+fn a_position_key_cut_inside_a_timing_that_turns_back_keeps_the_path() {
+    let there_and_back = Interpolation::Points {
+        points: vec![
+            EasingPoint { x: 0.3, y: 1.0 },
+            EasingPoint { x: 0.6, y: 0.2 },
+        ],
+    };
+    let arc = AnimatedPoint::keyed(vec![
+        point_key(0, (0.0, 0.0), there_and_back, (0.0, 0.5), (0.0, 0.0)),
+        point_key(
+            120_000,
+            (1.0, 0.0),
+            Interpolation::Linear,
+            (0.0, 0.0),
+            (0.0, 0.5),
+        ),
+    ]);
+    let mut cut = arc.clone();
+    assert_eq!(
+        insert_point_key(&mut cut, MediaTime(72_000), 1.0),
+        Err(CurveError::OffThePath)
+    );
+    assert_eq!(cut, arc);
+}
+
+#[test]
+fn a_position_key_cut_before_an_end_overshoot_keeps_the_path() {
+    let arc = AnimatedPoint::keyed(vec![
+        point_key(
+            0,
+            (0.0, 0.0),
+            timing(0.25, 0.0, 0.75, 1.5),
+            (0.0, 0.5),
+            (0.0, 0.0),
+        ),
+        point_key(
+            120_000,
+            (1.0, 0.0),
+            Interpolation::Linear,
+            (0.0, 0.0),
+            (0.0, 0.5),
+        ),
+    ]);
+    let moved = moved_by_a_position_cut(&arc, 30_000);
+    assert!(moved.is_empty(), "ticks, original and cut: {moved:?}");
+}
+
 #[test]
 fn a_position_key_on_a_straight_or_held_segment_adds_no_tangents() {
     let straight = AnimatedPoint::keyed(vec![

@@ -44,8 +44,8 @@ pub fn insert_key(animation_json: &str, time: f64) -> Result<String, JsValue> {
 /// The position with a keyframe added that changes neither its path nor its speed.
 ///
 /// # Errors
-/// As `insertKey`, and where the timing curve overshoots at the time or a part of it has no
-/// timing curve.
+/// As `insertKey`, and where the timing curve overshoots at the time, runs past the cut value on
+/// either side of it or off the path between the keyframes, or a part of it has no timing curve.
 #[wasm_bindgen(js_name = insertPointKey)]
 pub fn insert_point_key(
     point_json: &str,

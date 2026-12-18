@@ -114,6 +114,39 @@ impl CubicBezier {
         curve.is_valid().then_some(curve)
     }
 
+    /// The least and largest output over the whole curve, at its ends and where the slope of
+    /// its output is zero.
+    #[must_use]
+    pub fn output_range(self) -> [f64; 2] {
+        let (y1, y2) = (f64::from(self.y1), f64::from(self.y2));
+        let output = |t: f64| {
+            let rest = 1.0 - t;
+            3.0 * rest * rest * t * y1 + 3.0 * rest * t * t * y2 + t * t * t
+        };
+        let (d0, d1, d2) = (y1, y2 - y1, 1.0 - y2);
+        let (a, b, c) = (d0 - 2.0 * d1 + d2, 2.0 * (d1 - d0), d0);
+        let mut roots = [None, None];
+        if a.abs() <= f64::EPSILON {
+            if b.abs() > f64::EPSILON {
+                roots[0] = Some(-c / b);
+            }
+        } else {
+            let discriminant = b * b - 4.0 * a * c;
+            if discriminant >= 0.0 {
+                let root = discriminant.sqrt();
+                roots = [Some((-b + root) / (2.0 * a)), Some((-b - root) / (2.0 * a))];
+            }
+        }
+        roots
+            .into_iter()
+            .flatten()
+            .filter(|t| *t > 0.0 && *t < 1.0)
+            .map(output)
+            .fold([0.0, 1.0], |[low, high], value| {
+                [low.min(value), high.max(value)]
+            })
+    }
+
     /// The curve played backwards: its output at `progress` is one minus this curve's at
     /// `1 - progress`.
     #[must_use]

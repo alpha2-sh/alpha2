@@ -238,7 +238,8 @@ export function insertKey(
  * picture of `size`.
  *
  * @throws As {@link insertKey}, and when the timing curve overshoots at `time` (the position is
- * then off the path between the two keyframes) or a part of it has no timing curve.
+ * then off the path between the two keyframes), runs past the cut value on either side of it, or
+ * runs off the path past an end without a tangent, or a part of it has no timing curve.
  */
 export function insertPointKey(
   binding: CurvesBinding,
