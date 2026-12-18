@@ -465,3 +465,26 @@ fn params_outside_the_schema_fail_begin_naming_the_key() {
         assert!(failure.contains(&format!("params.{key}")), "{failure}");
     }
 }
+
+#[test]
+fn a_pass_from_inside_the_range_hears_nothing_before_it() {
+    let Some(model) = model() else { return };
+    let (speech, _) = fixture();
+    let skipped = 40 * RATE as usize / BLOCK;
+    let mut samples = vec![0.0; skipped * BLOCK];
+    samples.extend_from_slice(&speech);
+    let blocks = samples.len().div_ceil(BLOCK);
+    let run = run(
+        &model,
+        &samples,
+        &json!({}),
+        &[(direction::FORWARD, (skipped..blocks).collect())],
+    );
+    let before = seconds(skipped * BLOCK);
+    let early: Vec<&Heard> = run
+        .words
+        .iter()
+        .filter(|word| word.start < before)
+        .collect();
+    assert!(early.is_empty(), "words before the pass start: {early:?}");
+}
