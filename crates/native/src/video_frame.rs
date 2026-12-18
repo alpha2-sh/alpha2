@@ -282,6 +282,9 @@ pub struct NativeVideoFrameMetadata {
     pub sample_aspect_ratio: SampleAspectRatio,
     /// Color declaration.
     pub color: Option<ColorMetadata>,
+    /// Whether `color` is the project's declaration, which a surface importer uses as it is;
+    /// `false` for a CPU frame, whose color the decoder already applied.
+    pub color_declared: bool,
     /// Chroma sample position.
     pub chroma_location: ChromaLocation,
     /// Significant component bits.
@@ -1134,6 +1137,7 @@ fn d3d12_frame(
         orientation: decoder.orientation,
         sample_aspect_ratio: decoder.picture_sample_aspect_ratio(&frame),
         color: decoder.picture_color(&frame),
+        color_declared: decoder.declared_color.is_some(),
         chroma_location: decoder.picture_chroma_location(&frame),
         bit_depth: plane_layout.bit_depth(),
         plane_layout,
@@ -1228,6 +1232,7 @@ fn videotoolbox_frame(
         orientation: decoder.orientation,
         sample_aspect_ratio: decoder.picture_sample_aspect_ratio(&frame),
         color: decoder.picture_color(&frame),
+        color_declared: decoder.declared_color.is_some(),
         chroma_location: decoder.picture_chroma_location(&frame),
         bit_depth: plane_layout.bit_depth(),
         plane_layout,
@@ -1294,6 +1299,7 @@ fn hardware_frame(
         orientation: decoder.orientation,
         sample_aspect_ratio: decoder.picture_sample_aspect_ratio(&frame),
         color: decoder.picture_color(&frame),
+        color_declared: decoder.declared_color.is_some(),
         chroma_location: decoder.picture_chroma_location(&frame),
         bit_depth: plane_layout.bit_depth(),
         plane_layout,
@@ -1347,6 +1353,7 @@ fn metadata_from_cpu(frame: &DecodedVideoFrame) -> NativeVideoFrameMetadata {
         orientation: frame.orientation,
         sample_aspect_ratio: frame.sample_aspect_ratio,
         color: frame.color,
+        color_declared: false,
         chroma_location: frame.chroma_location,
         bit_depth: plane_layout.bit_depth(),
         plane_layout,

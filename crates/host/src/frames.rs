@@ -1427,7 +1427,8 @@ pub fn upload_native_frame(
                 let imported = context
                     .import_surface(lease)
                     .map_err(HostPipelineError::from_error)?;
-                let surface_color = videotoolbox_color(metadata.color, &imported);
+                let surface_color =
+                    videotoolbox_color(metadata.color, metadata.color_declared, &imported);
                 // Normalize against the imported image's own extent so the shader cannot disagree
                 // with the texture it samples.
                 let coded = RenderSize::new(imported.coded_size[0], imported.coded_size[1])
@@ -2123,7 +2124,8 @@ impl NativeGpuFrames {
             let imported = context
                 .import_surface(lease)
                 .map_err(HostPipelineError::from_error)?;
-            let surface_color = videotoolbox_color(metadata.color, &imported);
+            let surface_color =
+                videotoolbox_color(metadata.color, metadata.color_declared, &imported);
             let [x, y, width, height] = imported.visible_rect;
             let external: Arc<dyn ExternalTextureLease> = Arc::new(HostMetalLease {
                 import: Arc::clone(&imported.lease),
@@ -2332,21 +2334,26 @@ fn repack_cpu(
     })
 }
 
-/// The stream's colour with the range the pixel buffer's format says. A buffer whose range
-/// differs from the stream's tag is reported once per pair of format and tag.
+/// A declared colour as it is, else the stream's colour with the range the pixel buffer's format
+/// says. A buffer whose range differs from an undeclared stream's tag is reported once per pair
+/// of format and tag.
 #[cfg(all(target_os = "macos", feature = "hwdecode"))]
 fn videotoolbox_color(
     tagged: Option<alpha2_media::ColorMetadata>,
+    declared: bool,
     imported: &alpha2_native_gpu::ImportedMetalFrame,
 ) -> alpha2_media::ColorMetadata {
     use alpha2_media::ColorRange;
     static REPORTED: std::sync::Mutex<Vec<(String, bool)>> = std::sync::Mutex::new(Vec::new());
+    let color = tagged.unwrap_or(alpha2_media::ColorMetadata::UNDECLARED);
+    if declared {
+        return color;
+    }
     let range = if imported.full_range {
         ColorRange::Full
     } else {
         ColorRange::Limited
     };
-    let color = tagged.unwrap_or(alpha2_media::ColorMetadata::UNDECLARED);
     if color.range != range
         && let Ok(mut reported) = REPORTED.lock()
     {
