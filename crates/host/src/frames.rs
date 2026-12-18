@@ -789,16 +789,13 @@ pub struct NativeFrames {
     decoding: std::sync::Arc<crate::recovery::ExportDecoding>,
 }
 
-/// The declared `color_metadata` wins over what frames and streams are tagged with, on every host.
-/// A still is read as sRGB code values whatever it declares.
 pub(crate) fn declared_video_colors(
     project: &Project,
 ) -> HashMap<SourceId, alpha2_media::ColorMetadata> {
     project
         .sources
         .iter()
-        .filter(|source| source.kind == MediaKind::Video && source.is_host_supplied())
-        .filter_map(|source| Some((source.id.clone(), source.color_metadata?)))
+        .filter_map(|source| Some((source.id.clone(), source.declared_video_color()?)))
         .collect()
 }
 

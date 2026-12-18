@@ -623,13 +623,9 @@ pub fn handle(
             let path = path(id).ok_or_else(|| {
                 HostError::new("MISSING_INPUT", format!("no media for source {id}"))
             })?;
-            let decoder = alpha2_native::NativeDecoder::open(&path)
-                .map_err(|error| HostError::from(HostPipelineError::from_error(error)))?;
-            Some(alpha2_host_pipeline::extract::VideoReader::new(
-                decoder,
-                id.clone(),
-                (*cancel).clone(),
-            ))
+            Some(crate::extract_request::source_video_reader(
+                &parsed, id, &path, &cancel,
+            )?)
         }
         _ => None,
     };

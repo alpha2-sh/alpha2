@@ -708,3 +708,107 @@ fn spamming_extract_acks_on_serve_does_not_block_or_break_cancellation() {
     );
     assert_eq!(serving.finish(), Some(0));
 }
+
+fn full_range_declared() -> alpha2_media::ColorMetadata {
+    alpha2_media::ColorMetadata {
+        primaries: alpha2_media::ColorPrimaries::Bt709,
+        transfer: alpha2_media::TransferFunction::Bt709,
+        matrix: alpha2_media::ColorMatrix::Bt709,
+        range: alpha2_media::ColorRange::Full,
+        dynamic_range: alpha2_media::DynamicRange::Sdr,
+    }
+}
+
+#[test]
+fn a_source_extraction_reads_frames_with_the_declared_color() {
+    let declared = full_range_declared();
+    let mut project = project();
+    project["sources"][0]["color_metadata"] = serde_json::to_value(declared).expect("color");
+    let range = 40_000;
+    let mut request: Value = serde_json::from_str(&extract("x", range)).expect("request");
+    request["project"] = project.clone();
+
+    let parsed = alpha2_model::Project::from_json(&project.to_string()).expect("project");
+    let extract_request: alpha2_engine::extract::ExtractRequest = serde_json::from_value(json!({
+        "extractor": "alpha2.test.digest", "version": 1,
+        "input": { "from": "source", "source_id": "v", "range": { "start": 0, "end": range }, "size": 64 },
+        "outputs": { "digest": "frames" }
+    }))
+    .expect("request");
+    let mut extractor = alpha2_engine::extract::fixtures::Digest::new(
+        alpha2_engine::extract::fixtures::video_input(
+            alpha2_engine::extract::VideoFormat::Luma8,
+            960,
+        ),
+    );
+    let renderer = alpha2_render::CpuRenderer::new(1);
+    let mut decoder = alpha2_native::NativeDecoder::open(corpus(VIDEO)).expect("decoder");
+    decoder.declare_color(Some(declared));
+    let reader = alpha2_host_pipeline::extract::VideoReader::new(
+        decoder,
+        SourceId::new("v").expect("id"),
+        alpha2_media::CancelToken::default(),
+    );
+    let mut supplier = alpha2_host_pipeline::extract::ReaderSupplier::<
+        _,
+        alpha2_native::NativeAudioDecoder,
+    >::new(&renderer, Some(reader), None);
+    let mut expected = alpha2_host_pipeline::extract::run(
+        &parsed,
+        extract_request,
+        &mut extractor,
+        &mut supplier,
+        None,
+    )
+    .expect("run");
+    assert_ne!(
+        digests(&expected),
+        digests(&in_process(range)),
+        "the declaration changes the frames"
+    );
+
+    let _gpu = gpu_test_lock();
+    let mut serving = ServeChild::start(SERVE_CHILD, &[]);
+    serving.write(&request.to_string());
+    let (answer, _) = run_client(&mut serving, "x", |_, _| None);
+    assert_eq!(answer["ok"], true, "{answer}");
+    let sets: Vec<alpha2_model::DataSet> =
+        serde_json::from_value(answer["result"]["dataSets"].clone()).expect("data sets");
+    expected[0].made_from.clone_from(&sets[0].made_from);
+    let undeclared = digests(&in_process(range));
+    assert_ne!(
+        digests(&sets),
+        undeclared,
+        "the host extraction reads the frames as their tags say"
+    );
+    assert_eq!(sets, expected);
+    assert_eq!(serving.finish(), Some(0));
+}
+
+#[test]
+fn the_source_video_reader_gives_frames_the_declared_color_else_the_file_tags() {
+    let first_color = |project: &Value| {
+        let parsed = alpha2_model::Project::from_json(&project.to_string()).expect("project");
+        let mut reader = crate::extract_request::source_video_reader(
+            &parsed,
+            &SourceId::new("v").expect("id"),
+            corpus(VIDEO),
+            &alpha2_media::CancelToken::default(),
+        )
+        .expect("reader");
+        reader
+            .frame(
+                alpha2_engine::extract::FrameFrom::Start(alpha2_time::MediaTime(0)),
+                alpha2_engine::extract::Direction::Forward,
+            )
+            .expect("decode")
+            .expect("a frame")
+            .color
+    };
+    let declared = full_range_declared();
+    let mut project = project();
+    let tagged = first_color(&project).expect("tagged color");
+    assert_eq!(tagged.range, alpha2_media::ColorRange::Limited);
+    project["sources"][0]["color_metadata"] = serde_json::to_value(declared).expect("color");
+    assert_eq!(first_color(&project), Some(declared));
+}

@@ -199,6 +199,14 @@ impl MediaSource {
     pub fn effective_color_metadata(&self) -> ColorMetadata {
         self.color_metadata.unwrap_or_default()
     }
+
+    /// Returns the declared color of a video source, which overrides frame and stream tags;
+    /// `None` for an undeclared source and for every other kind.
+    #[must_use]
+    pub fn declared_video_color(&self) -> Option<ColorMetadata> {
+        self.color_metadata
+            .filter(|_| matches!(self.kind, MediaKind::Video))
+    }
 }
 
 /// The payload domain of a source.

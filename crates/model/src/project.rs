@@ -321,6 +321,19 @@ impl Project {
             .collect()
     }
 
+    /// Returns the declared color of the video source `id`, per
+    /// [`MediaSource::declared_video_color`]; `None` for an unknown id.
+    #[must_use]
+    pub fn declared_video_color(
+        &self,
+        id: &alpha2_media::SourceId,
+    ) -> Option<alpha2_media::ColorMetadata> {
+        self.sources
+            .iter()
+            .find(|source| &source.id == id)
+            .and_then(MediaSource::declared_video_color)
+    }
+
     /// Returns the HDR sources (PQ, HLG or declared HDR, per
     /// [`alpha2_media::ColorMetadata::is_hdr`]), which the project tone-maps or refuses as its
     /// [`ColorPipeline`] says.

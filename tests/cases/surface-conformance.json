@@ -1853,6 +1853,59 @@
     },
     {
       "assets": {
+        "v": "tests/corpus/h264-bt709-copy.mp4"
+      },
+      "extractor": {
+        "client": {
+          "id": "alpha2.test.digest",
+          "input": {
+            "format": "rgba8",
+            "from": [
+              "source",
+              "timeline"
+            ],
+            "max_size": 960,
+            "media": "video"
+          },
+          "outputs": [
+            {
+              "channels": [
+                "hi",
+                "lo"
+              ],
+              "interpolation": "hold",
+              "kind": "scalars",
+              "name": "digest"
+            }
+          ],
+          "params_schema": {
+            "type": "object"
+          },
+          "version": 1
+        }
+      },
+      "name": "digest-source-declared-full-range",
+      "project": "media-declared",
+      "request": {
+        "extractor": "alpha2.test.digest",
+        "input": {
+          "from": "source",
+          "range": {
+            "end": 40000,
+            "start": 0
+          },
+          "size": 96,
+          "source_id": "v"
+        },
+        "outputs": {
+          "digest": "frames"
+        },
+        "version": 1
+      },
+      "sha256": "874a26ae902efa7bc118b4b9bf91843e301d00444305c5eda8aef73b7aa44854"
+    },
+    {
+      "assets": {
         "v": "tests/corpus/hevc-hvc1.mp4"
       },
       "extractor": {
@@ -3530,6 +3583,37 @@
       },
       "sources": [
         {
+          "id": "v",
+          "kind": "video",
+          "locator": "v.mp4"
+        }
+      ],
+      "timeline": {
+        "tracks": []
+      }
+    },
+    "media-declared": {
+      "id": "p",
+      "name": "P",
+      "schema_version": 1,
+      "settings": {
+        "frame_rate": {
+          "den": 1,
+          "num": 30
+        },
+        "height": 180,
+        "sample_rate": 48000,
+        "width": 320
+      },
+      "sources": [
+        {
+          "color_metadata": {
+            "dynamic_range": "sdr",
+            "matrix": "bt709",
+            "primaries": "bt709",
+            "range": "full",
+            "transfer": "bt709"
+          },
           "id": "v",
           "kind": "video",
           "locator": "v.mp4"
