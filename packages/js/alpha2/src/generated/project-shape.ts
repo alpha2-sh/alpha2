@@ -2441,7 +2441,7 @@ export const PROJECT_SHAPE: unknown = {
         max_lines: {
           format: "uint32",
           maximum: 4294967295,
-          minimum: 0,
+          minimum: 1,
           type: ["integer", "null"],
         },
       },

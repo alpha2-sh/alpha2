@@ -176,7 +176,7 @@ for the ellipsis, which moves with the character before it.
 | Field | Type | Required | Limits | Text |
 |---|---|---|---|---|
 | `block_ellipsis` | [`BlockEllipsis`](#blockellipsis) | default `"ellipsis"` |  | What ends the last kept line of cut text. Default `ellipsis`, as CSS `line-clamp` sets it. |
-| `max_lines` | `integer \| null` | optional | format uint32 | Most lines, at least 1, as CSS `max-lines`. `None` cuts at the box's height alone. |
+| `max_lines` | `integer \| null` | optional | format uint32, >= 1 | Most lines, at least 1, as CSS `max-lines`. `None` cuts at the box's height alone. |
 
 ## BlockEllipsis
 
@@ -186,7 +186,7 @@ What ends a line that a clamp cuts, as CSS `block-ellipsis`.
 |---|---|---|
 | `"no_ellipsis"` |  | No mark. The cut line keeps its own end. |
 | `"ellipsis"` |  | U+2026 HORIZONTAL ELLIPSIS. |
-| `{ string }` |  | This text, 1 to `MAX_BLOCK_ELLIPSIS_BYTES` bytes with no control characters or line and paragraph separators. |
+| `{ string }` |  | This text, 1 to `MAX_BLOCK_ELLIPSIS_BYTES` (64) bytes with no control characters or line and paragraph separators. |
 
 ### Form { string }
 

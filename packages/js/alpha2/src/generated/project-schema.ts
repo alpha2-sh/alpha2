@@ -32,6 +32,9 @@ export const MAX_AUDIO_EFFECTS = 8192;
 /** Mirrors `alpha2_model::MAX_AUDIO_SENDS`. */
 export const MAX_AUDIO_SENDS = 8;
 
+/** Mirrors `alpha2_model::MAX_BLOCK_ELLIPSIS_BYTES`. */
+export const MAX_BLOCK_ELLIPSIS_BYTES = 64;
+
 /** Mirrors `alpha2_model::MAX_CANVAS_DIMENSION`. */
 export const MAX_CANVAS_DIMENSION = 16384;
 

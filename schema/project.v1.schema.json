@@ -5809,7 +5809,7 @@
           "description": "Most lines, at least 1, as CSS `max-lines`. `None` cuts at the box's height alone.",
           "format": "uint32",
           "maximum": 4294967295,
-          "minimum": 0,
+          "minimum": 1,
           "type": [
             "integer",
             "null"
