@@ -433,14 +433,27 @@ fn decoded_speakers(audio: &AudioTrack, channels: usize) -> Option<SpeakerLayout
     }
     let codec_layout = match audio.codec {
         AudioCodec::Aac => crate::aac::layout(&audio.codec_private, channels),
-        AudioCodec::Opus | AudioCodec::Vorbis | AudioCodec::Flac => vorbis_family_layout(channels),
+        AudioCodec::Flac => flac_layout(&audio.codec_private, channels),
+        AudioCodec::Opus | AudioCodec::Vorbis => vorbis_family_layout(channels),
         _ => None,
     };
     codec_layout.or_else(|| SpeakerLayout::default_for(channels))
 }
 
-/// The layouts Vorbis defines by channel count (Opus mapping family 1 and FLAC share them), in
-/// native order.
+fn flac_layout(codec_private: &[u8], channels: usize) -> Option<SpeakerLayout> {
+    let count = u32::try_from(channels).ok()?;
+    alpha2_container::flac_description_speakers(codec_private, count).or_else(|| {
+        SpeakerLayout::new(&alpha2_container::codec_speakers(
+            Some("flac"),
+            None,
+            count,
+            None,
+        )?)
+    })
+}
+
+/// The layouts Vorbis defines by channel count (Opus mapping family 1 shares them), in native
+/// order.
 fn vorbis_family_layout(channels: usize) -> Option<SpeakerLayout> {
     use Speaker::{
         BackCenter, BackLeft, BackRight, FrontCenter, FrontLeft, FrontRight, LowFrequency,

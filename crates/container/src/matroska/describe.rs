@@ -8,7 +8,7 @@ use alpha2_time::FrameRate;
 use bytes::{Bytes, BytesMut};
 
 use super::ebml::{Children, float, id, sint, string, uint};
-use crate::audio::layout::aac_config;
+use crate::audio::layout::{FLAC_FFMPEG_MASKS, aac_config};
 use crate::audio::ogg::VorbisModes;
 use crate::audio::{flac, speakers_from_mask, vorbis_order};
 use crate::{
@@ -853,7 +853,7 @@ fn audio_track(entry: &Entry) -> AudioParts {
             speakers = mask
                 .and_then(|mask| speakers_from_mask(mask, channels))
                 .or_else(|| {
-                    let default = flac::CHANNEL_MASKS.get(channels.checked_sub(1)? as usize)?;
+                    let default = FLAC_FFMPEG_MASKS.get(channels.checked_sub(1)? as usize)?;
                     speakers_from_mask(*default, channels)
                 });
         }

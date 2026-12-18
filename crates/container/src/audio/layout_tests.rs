@@ -723,3 +723,35 @@ fn an_in_band_program_config_keeps_its_rate_without_speakers() {
     assert_eq!(rate_and_count(&[0x11, 0x80]), Some((48_000, 0)));
     assert_eq!(aac_speakers(&[0x11, 0x80]), AacLayout::Invalid);
 }
+
+#[test]
+fn a_dependent_frame_after_an_ac3_core_adds_its_speakers() {
+    let mut packet = ac3_frame(7, true);
+    packet.resize(320, 0);
+    packet.extend_from_slice(&eac3_frame(true, 2, false, Some(1 << 9), 3, 64));
+    assert_eq!(
+        opt_names(ac3_speakers(&packet)),
+        Some(vec!["FL", "FR", "FC", "LFE", "BL", "BR", "SL", "SR"])
+    );
+}
+
+#[test]
+fn an_ac3_core_keeps_its_speakers_without_a_matching_dependent_frame() {
+    let core = Some(vec!["FL", "FR", "FC", "LFE", "SL", "SR"]);
+    let mut other_blocks = ac3_frame(7, true);
+    other_blocks.resize(320, 0);
+    other_blocks.extend_from_slice(&eac3_frame(true, 2, false, Some(1 << 9), 0, 64));
+    assert_eq!(opt_names(ac3_speakers(&other_blocks)), core);
+    let mut short = ac3_frame(7, true);
+    short.extend_from_slice(&eac3_frame(true, 2, false, Some(1 << 9), 3, 64));
+    assert_eq!(opt_names(ac3_speakers(&short)), core);
+}
+
+#[test]
+fn ac3_frame_sizes_follow_the_bit_rate_and_sample_rate() {
+    assert_eq!(
+        [(0, 0), (0, 1), (1, 1), (37, 1), (37, 2), (30, 1)]
+            .map(|(code, rate)| super::layout::ac3_frame_words(code, rate)),
+        [64, 69, 70, 1394, 1920, 975]
+    );
+}

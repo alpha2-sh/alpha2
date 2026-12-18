@@ -413,3 +413,58 @@ fn matroska_audio_timestamps_no_sample_index_holds_are_corruption() {
     assert_eq!((start, samples.len()), (0, 20 * 1_024));
     assert_eq!(tolerant.recovery().diagnostics.corrupt_packets.len(), 10);
 }
+
+fn flac_track(codec_private: Vec<u8>, channels: u32) -> AudioTrack {
+    AudioTrack {
+        codec: AudioCodec::Flac,
+        codec_private: Bytes::from(codec_private),
+        sample_rate: 48_000,
+        channels,
+        speakers: None,
+        bits_per_sample: Some(16),
+        priming: 0,
+        seek_preroll: None,
+    }
+}
+
+fn speaker_names(layout: Option<SpeakerLayout>) -> Vec<&'static str> {
+    layout.map_or_else(Vec::new, |layout| {
+        layout
+            .speakers()
+            .iter()
+            .map(|speaker| speaker.name())
+            .collect()
+    })
+}
+
+#[test]
+fn flac_without_a_mask_names_side_speakers_for_five_and_six_channels() {
+    assert_eq!(
+        [5, 6].map(|channels| speaker_names(decoded_speakers(
+            &flac_track(Vec::new(), channels),
+            channels as usize
+        ))),
+        [
+            vec!["FL", "FR", "FC", "SL", "SR"],
+            vec!["FL", "FR", "FC", "LFE", "SL", "SR"]
+        ]
+    );
+}
+
+#[test]
+fn flac_takes_the_speakers_of_its_channel_mask_comment() {
+    let comment = b"WAVEFORMATEXTENSIBLE_CHANNEL_MASK=0x37";
+    let mut body = 0_u32.to_le_bytes().to_vec();
+    body.extend(1_u32.to_le_bytes());
+    body.extend(u32::try_from(comment.len()).expect("short").to_le_bytes());
+    body.extend(comment);
+    let mut private = b"fLaC".to_vec();
+    private.extend([0x00, 0, 0, 34]);
+    private.extend([0; 34]);
+    private.extend([0x84, 0, 0, u8::try_from(body.len()).expect("short")]);
+    private.extend(body);
+    assert_eq!(
+        speaker_names(decoded_speakers(&flac_track(private, 5), 5)),
+        ["FL", "FR", "FC", "BL", "BR"]
+    );
+}

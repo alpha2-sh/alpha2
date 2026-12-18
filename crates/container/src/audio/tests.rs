@@ -6,7 +6,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use super::*;
-use crate::{AudioCodec, AudioTrack, PcmFormat};
+use crate::{AudioCodec, AudioTrack, CodecLayout, PcmFormat, codec_layout};
 
 const AUDIO_EXTENSIONS: [&str; 5] = ["wav", "aac", "flac", "ogg", "mp3"];
 
@@ -777,4 +777,52 @@ fn a_wav_writer_refuses_what_a_wave_file_cannot_hold() {
     assert!(writer.write(packet(5, 4)).is_err(), "a gap");
     writer.write(packet(0, 4)).expect("a frame");
     assert!(writer.write(packet(0, 4)).is_err(), "a repeat");
+}
+
+#[test]
+fn a_six_channel_flac_without_a_mask_names_the_speakers_its_codec_layout_names() {
+    let mut info = vec![0x10, 0x00, 0x10, 0x00, 0, 0, 0, 0, 0, 0];
+    let packed = (48_000_u64 << 44) | (5 << 41) | (15 << 36);
+    info.extend(packed.to_be_bytes());
+    info.extend([0; 16]);
+    let mut file = b"fLaC".to_vec();
+    file.extend([0x80, 0, 0, 34]);
+    file.extend(&info);
+    let reader = open_bytes(file).expect("open");
+    let audio = reader.tracks()[0].audio.clone().expect("audio");
+    let declared = audio.speakers.map(|layout| names(&layout));
+    let codec = match codec_layout(Some("flac"), None, 6, None) {
+        CodecLayout::Declared(speakers) => Some(
+            speakers
+                .iter()
+                .map(|speaker| speaker.name().to_owned())
+                .collect::<Vec<_>>(),
+        ),
+        _ => None,
+    };
+    assert_eq!(declared, codec);
+}
+
+fn unmasked_flac_speakers(channels: u64) -> Option<Vec<String>> {
+    let mut info = vec![0x10, 0x00, 0x10, 0x00, 0, 0, 0, 0, 0, 0];
+    let packed = (48_000_u64 << 44) | ((channels - 1) << 41) | (15 << 36);
+    info.extend(packed.to_be_bytes());
+    info.extend([0; 16]);
+    let mut file = b"fLaC".to_vec();
+    file.extend([0x80, 0, 0, 34]);
+    file.extend(&info);
+    let reader = open_bytes(file).expect("open");
+    let audio = reader.tracks()[0].audio.clone().expect("audio");
+    audio.speakers.map(|layout| names(&layout))
+}
+
+#[test]
+fn five_channel_flac_names_side_speakers_and_four_channel_flac_back_speakers() {
+    assert_eq!(
+        [5, 4].map(unmasked_flac_speakers),
+        [
+            Some(["FL", "FR", "FC", "SL", "SR"].map(String::from).to_vec()),
+            Some(["FL", "FR", "BL", "BR"].map(String::from).to_vec()),
+        ]
+    );
 }

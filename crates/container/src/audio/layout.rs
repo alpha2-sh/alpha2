@@ -766,6 +766,21 @@ const EAC3_CHANNEL_MAP: [u64; 16] = [
 ];
 
 const AC3_SAMPLE_RATES: [u32; 3] = [48_000, 44_100, 32_000];
+
+// ATSC A/52 Table 5.18 (`ff_ac3_bitrate_tab`), in kbit/s.
+const AC3_BIT_RATES: [usize; 19] = [
+    32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 384, 448, 512, 576, 640,
+];
+
+// `ff_ac3_frame_size_tab`: 16-bit words per frame; at 44.1 kHz odd codes carry one more word.
+pub(crate) fn ac3_frame_words(size_code: usize, rate: usize) -> usize {
+    let kbps = AC3_BIT_RATES[size_code / 2];
+    match rate {
+        0 => kbps * 2,
+        1 => kbps * 96_000 / 44_100 + (size_code & 1),
+        _ => kbps * 3,
+    }
+}
 const EAC3_DEPENDENT: u8 = 1;
 
 struct Ac3Header {
@@ -789,7 +804,8 @@ fn ac3_header(frame: &[u8]) -> Option<Ac3Header> {
     if bsid <= 10 {
         bits.skip(16)?;
         let rate = bits.read(2)? as usize;
-        if rate == 3 || bits.read(6)? > 37 {
+        let size_code = bits.read(6)? as usize;
+        if rate == 3 || size_code > 37 {
             return None;
         }
         bits.skip(5 + 3)?;
@@ -807,7 +823,7 @@ fn ac3_header(frame: &[u8]) -> Option<Ac3Header> {
         let lfe = bits.read(1)? == 1;
         return Some(Ac3Header {
             frame_type: 2,
-            frame_size: 0,
+            frame_size: ac3_frame_words(size_code, rate) * 2,
             blocks: 6,
             sample_rate: AC3_SAMPLE_RATES[rate] >> (bsid.max(8) - 8),
             mask: AC3_MODE_MASKS[mode] | if lfe { LFE_BIT } else { 0 },
@@ -988,7 +1004,7 @@ const VORBIS_FFMPEG_MASKS: [u64; 8] = [
 ];
 
 // RFC 9639 / `FFmpeg` `flac_channel_layouts`.
-const FLAC_FFMPEG_MASKS: [u64; 8] = [
+pub(crate) const FLAC_FFMPEG_MASKS: [u64; 8] = [
     FC,
     FL | FR,
     FL | FR | FC,
