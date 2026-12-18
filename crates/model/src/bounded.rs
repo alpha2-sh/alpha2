@@ -17,7 +17,21 @@ use crate::{
 };
 
 thread_local! {
+    #[cfg_attr(
+        target_os = "android",
+        allow(
+            clippy::missing_const_for_thread_local,
+            reason = "clippy misreads the emulated-TLS expansion on Android"
+        )
+    )]
     static LAYOUT_NESTING: Cell<usize> = const { Cell::new(0) };
+    #[cfg_attr(
+        target_os = "android",
+        allow(
+            clippy::missing_const_for_thread_local,
+            reason = "clippy misreads the emulated-TLS expansion on Android"
+        )
+    )]
     static SHAPE_NESTING: Cell<usize> = const { Cell::new(0) };
 }
 
