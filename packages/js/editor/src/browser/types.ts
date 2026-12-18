@@ -357,7 +357,9 @@ export interface BrowserExportOptions {
   readonly frameRate?: { readonly num: number; readonly den: number };
   /**
    * `original` (the default) reads originals and refuses without them; `proxies` reads fresh
-   * proxies where there are some.
+   * proxies where there are some. `startExport` reads the proxies the bridge has found: kept
+   * proxies of online sources are found by `conform("export_proxy")` or `nativeAssets` with
+   * `media: "proxies"`, so call one of them first.
    */
   readonly media?: "original" | "proxies";
   /**

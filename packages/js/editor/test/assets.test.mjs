@@ -278,6 +278,80 @@ test(
 );
 
 test(
+  "proxy exports find kept proxies of online sources while preview reads originals",
+  { skip },
+  async () => {
+    const first = await session();
+    await first.bridge.importFiles([
+      { name: "clip", fingerprint: fingerprint("a") },
+    ]);
+    show(first.editor, "clip");
+    await first.bridge.generateProxy("clip");
+    const saved = first.editor.document;
+    await first.bridge.dispose();
+    first.editor.dispose();
+
+    const second = await session({ kept: first.kept });
+    second.editor.open({
+      ...saved,
+      assets: { clip: { ...saved.assets.clip, missing: true } },
+    });
+    await second.bridge.relink("clip", {
+      name: "clip",
+      fingerprint: fingerprint("a"),
+    });
+    assert.equal(second.editor.document.assets.clip.missing ?? false, false);
+    const report = await second.bridge.conform("export_proxy");
+    assert.equal(report.sources[0].selection.media, "proxy");
+    const native = await second.bridge.nativeAssets(second.editor.document, {
+      media: "proxies",
+    });
+    assert.deepEqual(
+      native.map(({ id, kind }) => ({ id, kind })),
+      [{ id: "clip", kind: "proxies" }],
+    );
+    await second.bridge.dispose();
+    second.editor.dispose();
+  },
+);
+
+test(
+  "an original export of an online source adopts no kept proxy",
+  { skip },
+  async () => {
+    const first = await session();
+    await first.bridge.importFiles([
+      { name: "clip", fingerprint: fingerprint("a") },
+    ]);
+    show(first.editor, "clip");
+    await first.bridge.generateProxy("clip");
+    const saved = first.editor.document;
+    await first.bridge.dispose();
+    first.editor.dispose();
+
+    const second = await session({ kept: first.kept });
+    second.editor.open({
+      ...saved,
+      assets: { clip: { ...saved.assets.clip, missing: true } },
+    });
+    await second.bridge.relink("clip", {
+      name: "clip",
+      fingerprint: fingerprint("a"),
+    });
+    const report = await second.bridge.conform("export_original");
+    assert.equal(report.sources[0].selection.media, "original");
+    const native = await second.bridge.nativeAssets(second.editor.document);
+    assert.deepEqual(
+      native.map(({ id, kind }) => ({ id, kind })),
+      [{ id: "clip", kind: "assets" }],
+    );
+    assert.equal(second.bridge.proxyStatus("clip").available, false);
+    await second.bridge.dispose();
+    second.editor.dispose();
+  },
+);
+
+test(
   "an image sequence relinks to its frames under the same asset",
   { skip },
   async () => {

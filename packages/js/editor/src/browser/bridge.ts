@@ -895,10 +895,14 @@ export function createBrowserBridge(
   /** Kept proxies that failed to adopt, by hash, not tried again in this project. */
   let failedProxies = new Map<string, unknown>();
   /**
-   * Finds kept proxies for offline sources, and for every source while preview prefers proxies. A
-   * proxy that fails to adopt is reported once and its source reads the original.
+   * Finds kept proxies for offline sources, and for every source when the caller `wanted` proxies
+   * (a proxy conform or export, or preview while it prefers proxies). A proxy that fails to adopt
+   * is reported once and its source reads the original.
    */
-  async function discoverProxies(document: EditorDocument): Promise<void> {
+  async function discoverProxies(
+    document: EditorDocument,
+    wanted: boolean,
+  ): Promise<void> {
     for (const source of document.project.sources) {
       const descriptor = document.assets[source.id];
       const hash = hashOf(descriptor);
@@ -907,8 +911,7 @@ export function createBrowserBridge(
         proxies.has(hash) ||
         absentProxies.has(hash) ||
         failedProxies.has(hash) ||
-        (preferredPreviewMedia === "original" &&
-          originalOf(document, source.id))
+        (!wanted && originalOf(document, source.id))
       )
         continue;
       // Hold before reading so no other page removes it in between.
@@ -942,7 +945,10 @@ export function createBrowserBridge(
     purpose: MediaPurpose,
     document: EditorDocument = editor.document,
   ): Promise<ConformReport> {
-    await discoverProxies(document);
+    await discoverProxies(
+      document,
+      purpose === "preview_proxy" || purpose === "export_proxy",
+    );
     const binding = await decisions();
     materializeText(document);
     const compiled = compileEditorDocument(document);
@@ -1465,7 +1471,7 @@ export function createBrowserBridge(
     if (!engine || !hasContent(compiled.project)) return compiled.project;
     // The engine selects original or proxy. The answer depends only on the projection, the shown
     // node and the catalog, so a scrub over an unchanged document asks once.
-    await discoverProxies(document);
+    await discoverProxies(document, preferredPreviewMedia === "proxies");
     const catalog = catalogOf(document);
     const conformKey =
       checked.revisionKey +
@@ -4216,7 +4222,7 @@ export function createBrowserBridge(
     async nativeAssets(snapshot = editor.document, options = {}) {
       const compiled = compileEditorDocument(snapshot);
       if (compiled.diagnostics.length) throw compiled.diagnostics[0];
-      await discoverProxies(snapshot);
+      await discoverProxies(snapshot, options.media === "proxies");
       await decisions();
       // Leased after the waits and before the next await, so no release can come between.
       materializeText(snapshot);
