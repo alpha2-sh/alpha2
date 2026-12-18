@@ -70,30 +70,6 @@ impl MediaTransport {
     }
 }
 
-/// Where a `Location` points, resolved against the URL that answered with it (RFC 3986 section 5).
-fn redirect_target(from: &str, location: &str) -> String {
-    if location.starts_with("//") {
-        return format!("https:{location}");
-    }
-    if location
-        .split_once(':')
-        .is_some_and(|(scheme, _)| !scheme.contains('/') && !scheme.is_empty())
-    {
-        return location.to_owned();
-    }
-    let after_scheme = from.find("://").map_or(0, |at| at + 3);
-    let path_start = from[after_scheme..]
-        .find(['/', '?', '#'])
-        .map_or(from.len(), |at| after_scheme + at);
-    let origin = &from[..path_start];
-    if location.starts_with('/') {
-        return format!("{origin}{location}");
-    }
-    let path = from[path_start..].split(['?', '#']).next().unwrap_or("/");
-    let directory = path.rfind('/').map_or("/", |at| &path[..=at]);
-    format!("{origin}{directory}{location}")
-}
-
 fn header(response: &ureq::http::Response<ureq::Body>, name: &str) -> Option<String> {
     response
         .headers()
@@ -173,7 +149,7 @@ impl RangeTransport for MediaTransport {
                         shown_url(&current)
                     ))
                 })?;
-                let target = redirect_target(&current, &location);
+                let target = crate::url_ref::resolve(&current, &location);
                 self.policy.check(&target, RefusalPolicy::Redirect)?;
                 if matches!(status, 301 | 308) {
                     self.permanent
@@ -206,40 +182,6 @@ impl RangeTransport for MediaTransport {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_redirect_target_resolves_against_the_url_that_answered() {
-        let from = "https://a.example/media/take.mp4?sig=1";
-        assert_eq!(
-            redirect_target(from, "https://b.example/x"),
-            "https://b.example/x"
-        );
-        assert_eq!(
-            redirect_target(from, "//b.example/x"),
-            "https://b.example/x"
-        );
-        assert_eq!(redirect_target(from, "/x?y"), "https://a.example/x?y");
-        assert_eq!(
-            redirect_target(from, "other.mp4"),
-            "https://a.example/media/other.mp4"
-        );
-    }
-
-    #[test]
-    #[ignore = "a relative Location with a colon in its query is taken as absolute"]
-    fn a_relative_redirect_with_a_colon_after_its_path_resolves_against_the_url() {
-        let from = "https://cdn.example/v/a.mp4";
-        assert_eq!(
-            [
-                redirect_target(from, "b.mp4?sig=x:y"),
-                redirect_target(from, "b.mp4?range=0:100"),
-            ],
-            [
-                "https://cdn.example/v/b.mp4?sig=x:y",
-                "https://cdn.example/v/b.mp4?range=0:100",
-            ]
-        );
-    }
 
     fn range_request(url: String) -> RangeRequest {
         RangeRequest {

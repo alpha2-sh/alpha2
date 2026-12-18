@@ -68,6 +68,7 @@ mod termination;
 mod tests;
 mod text_file;
 mod trace;
+mod url_ref;
 #[cfg(feature = "hwencode")]
 mod yuv_transcode;
 
