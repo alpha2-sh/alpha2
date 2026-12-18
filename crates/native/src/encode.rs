@@ -835,8 +835,7 @@ pub(crate) fn encode_audio_block(
 impl EncodeSink for NativeAvEncodeSink {
     fn write(&mut self, event: EncodeEvent, cancel: &CancelToken) -> Result<(), EncodeError> {
         if cancel.is_cancelled() {
-            self.cleanup()?;
-            return Err(EncodeError::Cancelled);
+            return Err(crate::partial::cancelled_after_discard(self.cleanup()));
         }
         let ticks = match &event {
             EncodeEvent::Video(frame) => frame.pts.ticks(),
@@ -858,8 +857,7 @@ impl EncodeSink for NativeAvEncodeSink {
     }
     fn finish(&mut self, cancel: &CancelToken) -> Result<(), EncodeError> {
         if cancel.is_cancelled() {
-            self.cleanup()?;
-            return Err(EncodeError::Cancelled);
+            return Err(crate::partial::cancelled_after_discard(self.cleanup()));
         }
         self.close_output()
             .map_err(|error| self.partial.explain(error))?;
@@ -959,13 +957,23 @@ impl NativeWavEncodeSink {
         speakers: SpeakerLayout,
         samples: PcmSampleFormat,
     ) -> Result<Self, EncodeError> {
-        let channels = u16::try_from(speakers.channels())
-            .ok()
-            .filter(|_| sample_rate != 0 && speakers.channels() <= MAX_AUDIO_CHANNELS)
-            .ok_or_else(|| EncodeError::Adapter("invalid WAV format".into()))?;
-        let (channel_mask, plane_order) = wav_channel_layout(&speakers)?;
-        let target = path.into();
-        let partial = PartialOutput::claim(&target, SeekNeed::Required)?;
+        wav_layout(sample_rate, &speakers)?;
+        let partial = PartialOutput::claim(&path.into(), SeekNeed::Required)?;
+        Self::create_claimed(partial, sample_rate, speakers, samples)
+    }
+
+    /// [`Self::create_with_format`] into a partial output the caller claimed with
+    /// [`SeekNeed::Required`]; a refused format drops the claim, which removes its partial file.
+    ///
+    /// # Errors
+    /// As [`Self::create_with_format`], without the claim's.
+    pub fn create_claimed(
+        partial: PartialOutput,
+        sample_rate: u32,
+        speakers: SpeakerLayout,
+        samples: PcmSampleFormat,
+    ) -> Result<Self, EncodeError> {
+        let (channels, channel_mask, plane_order) = wav_layout(sample_rate, &speakers)?;
         let mut file = BufWriter::with_capacity(WAV_WRITE_BUFFER, partial.open_file()?);
         let format = WavFormat {
             sample_rate,
@@ -1110,15 +1118,13 @@ impl NativeWavEncodeSink {
         cancel: &CancelToken,
     ) -> Result<crate::SealedFileReport, EncodeError> {
         if cancel.is_cancelled() {
-            let _ = self.abort_audio();
-            return Err(EncodeError::Cancelled);
+            return Err(crate::partial::cancelled_after_discard(self.abort_audio()));
         }
         self.seal()?;
         let (bytes, sha256) = crate::matte_encode::hash_file_sha256(self.partial.write_path())
             .map_err(|error| self.partial.explain(error))?;
         if cancel.is_cancelled() {
-            let _ = self.abort_audio();
-            return Err(EncodeError::Cancelled);
+            return Err(crate::partial::cancelled_after_discard(self.abort_audio()));
         }
         Ok(crate::SealedFileReport {
             bytes,
@@ -1154,16 +1160,14 @@ impl NativeWavEncodeSink {
 impl AudioBlockSink for NativeWavEncodeSink {
     fn write_audio(&mut self, block: &AudioBlock, cancel: &CancelToken) -> Result<(), EncodeError> {
         if cancel.is_cancelled() {
-            self.abort_audio()?;
-            return Err(EncodeError::Cancelled);
+            return Err(crate::partial::cancelled_after_discard(self.abort_audio()));
         }
         self.write_block(block)
             .map_err(|error| self.partial.explain(error))
     }
     fn finish_audio(&mut self, cancel: &CancelToken) -> Result<(), EncodeError> {
         if cancel.is_cancelled() {
-            self.abort_audio()?;
-            return Err(EncodeError::Cancelled);
+            return Err(crate::partial::cancelled_after_discard(self.abort_audio()));
         }
         self.commit(cancel)
     }
@@ -1197,6 +1201,18 @@ impl Drop for NativeWavEncodeSink {
             let _ = self.abort_audio();
         }
     }
+}
+
+fn wav_layout(
+    sample_rate: u32,
+    speakers: &SpeakerLayout,
+) -> Result<(u16, Option<u32>, Vec<usize>), EncodeError> {
+    let channels = u16::try_from(speakers.channels())
+        .ok()
+        .filter(|_| sample_rate != 0 && speakers.channels() <= MAX_AUDIO_CHANNELS)
+        .ok_or_else(|| EncodeError::Adapter("invalid WAV format".into()))?;
+    let (channel_mask, plane_order) = wav_channel_layout(speakers)?;
+    Ok((channels, channel_mask, plane_order))
 }
 
 /// The channel mask for `speakers` (`None` for the default layout) and the plane order of
