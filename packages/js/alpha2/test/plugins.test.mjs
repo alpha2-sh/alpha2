@@ -305,12 +305,44 @@ test(
 );
 
 test(
+  "a describe outside its memory is a descriptor mismatch",
+  { skip },
+  async () => {
+    const end = BigInt(128 * 65536);
+    await assert.rejects(
+      hostedPlugin({
+        describe: `i64.const ${((16n << 32n) | end).toString()}`,
+      }),
+      (error) => error.code === "PLUGIN_DESCRIPTOR_MISMATCH",
+    );
+    await hostedPlugin();
+  },
+);
+
+test("a describe cannot grow memory past memoryBytes", { skip }, async () => {
+  const memoryBytes = 16 * 1024 * 1024;
+  const json = JSON.stringify(DESCRIPTOR);
+  const packed = (BigInt(json.length) << 32n).toString();
+  const grow = "(drop (memory.grow (i32.const 1000)))";
+  await assert.rejects(
+    hostedPlugin({ describe: `${grow} unreachable`, options: { memoryBytes } }),
+    (error) => error.code === "PLUGIN_TRAPPED",
+  );
+  await hostedPlugin({
+    describe: `${grow} i64.const ${packed}`,
+    options: { memoryBytes },
+  });
+});
+
+test(
   "a trap in describe or in the allocation is a PluginError",
   { skip },
   async () => {
     await assert.rejects(
       hostedPlugin({ describe: "unreachable" }),
-      (error) => error.code === "PLUGIN_DESCRIPTOR_MISMATCH",
+      (error) =>
+        error.code === "PLUGIN_TRAPPED" &&
+        /describe trapped/.test(error.message),
     );
     const trapping = await hostedPlugin({ alloc: "unreachable" });
     const extractor = trapping.extractor();
