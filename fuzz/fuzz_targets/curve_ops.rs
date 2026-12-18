@@ -7,7 +7,7 @@ use alpha2_eval::curves::{
     AutoTangent, auto_tangents, insert_key, materialize, range, sample, segments, to_timing_curves,
     to_value_curves,
 };
-use alpha2_model::{Animated, Interpolation};
+use alpha2_model::{Animated, Domain, Interpolation};
 use alpha2_time::{MediaTime, TimeRange};
 use libfuzzer_sys::fuzz_target;
 
@@ -54,7 +54,7 @@ fuzz_target!(|data: &[u8]| {
                 let offset = i128::from(choice / 7) * i128::from(last - first) / 36;
                 let time = MediaTime(first + i64::try_from(offset).unwrap_or(0));
                 let old = sample(&animation, &[time])[0].value;
-                if insert_key(&mut animation, time).is_ok() {
+                if insert_key(&mut animation, time, Domain::ANY).is_ok() {
                     let stepped = keys(&before).len() + 1 != keys(&animation).len();
                     let at = |animation: &Animated<f32>, tick: i64| {
                         sample(animation, &[MediaTime(tick)])[0].value.to_bits()

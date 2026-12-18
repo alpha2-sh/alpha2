@@ -105,7 +105,10 @@ fn each_curve_service_passes_its_arguments_to_the_engine_function() {
         curve_range(s(RAMP), 10.0, 60.0),
         curves::curve_range(RAMP, 10.0, 60.0),
     );
-    agree(insert_key(s(RAMP), 30.0), curves::insert_key(RAMP, 30.0));
+    agree(
+        insert_key(s(RAMP), 30.0, Some(0.0), Some(1.0)),
+        curves::insert_key(RAMP, 30.0, Some(0.0), Some(1.0)),
+    );
     agree(
         insert_point_key(s(POSITION), 400.0, 320, 180),
         curves::insert_point_key(POSITION, 400.0, 320, 180),
@@ -183,8 +186,8 @@ fn each_time_curve_service_passes_its_arguments_to_the_engine_function() {
         time_curves::clip_stretches(&clip(), rate),
     );
     agree(
-        insert_time_key(s(TIME_CURVE), 40.0),
-        time_curves::insert_time_key(TIME_CURVE, 40.0),
+        insert_time_key(s(TIME_CURVE), 40.0, 1000.0, 1300.0),
+        time_curves::insert_time_key(TIME_CURVE, 40.0, 1000.0, 1300.0),
     );
     agree(
         time_auto_tangents(s(TIME_CURVE), s("smooth"), None),
@@ -294,7 +297,7 @@ fn the_other_services_answer_as_the_engine_functions() {
 
 #[test]
 fn an_error_carries_the_services_message() {
-    let refused = insert_key(RAMP.into(), 100.0).expect_err("on a key");
+    let refused = insert_key(RAMP.into(), 100.0, None, None).expect_err("on a key");
     assert_eq!(refused.code(), "INVALID_INPUT");
     assert!(matches!(
         &refused,

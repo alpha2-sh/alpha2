@@ -41,7 +41,12 @@ export interface CurvesBinding {
   curveSegments(animationJson: string): string;
   sampleCurve(animationJson: string, times: BigInt64Array): string;
   curveRange(animationJson: string, start: number, end: number): string;
-  insertKey(animationJson: string, time: number): string;
+  insertKey(
+    animationJson: string,
+    time: number,
+    min?: number,
+    max?: number,
+  ): string;
   insertPointKey(
     pointJson: string,
     time: number,
@@ -101,7 +106,12 @@ export interface CurvesBinding {
     frameRateNum: number,
     frameRateDen: number,
   ): string;
-  insertTimeKey(timeMapJson: string, time: number): string;
+  insertTimeKey(
+    timeMapJson: string,
+    time: number,
+    sourceStart: number,
+    sourceEnd: number,
+  ): string;
   timeAutoTangents(
     timeMapJson: string,
     mode: string,
@@ -220,16 +230,22 @@ export function curveRange(
  * keyframe takes the curve's value there. A `steps` segment becomes `hold` keyframes, one where
  * each value starts.
  *
+ * `range` bounds the values the property accepts (an opacity's `{ min: 0, max: 1 }`); a bound
+ * left out is unbounded.
+ *
  * @throws When `time` is on a keyframe or outside the keyframes (a time past an end needs a
- * keyframe of its own), or the value is not keyed or already holds the most keyframes it can.
+ * keyframe of its own), the value is not keyed or already holds the most keyframes it can,
+ * `range` has a bound that is not a finite 32-bit number or a `min` above its `max`, or a
+ * keyframe the cut adds would hold a value outside `range` (a cut inside an overshoot).
  */
 export function insertKey(
   binding: CurvesBinding,
   animation: Animated<number>,
   time: Ticks,
+  range?: { readonly min?: number; readonly max?: number },
 ): Animated<number> {
   return JSON.parse(
-    binding.insertKey(JSON.stringify(animation), time),
+    binding.insertKey(JSON.stringify(animation), time, range?.min, range?.max),
   ) as Animated<number>;
 }
 
@@ -657,16 +673,27 @@ export function clipStretches(
  * `time`, so between the keyframes the curve names source times within one tick of those it
  * named. A `time` that already has a keyframe changes nothing.
  *
+ * `sourceRange` is the clip's source range; a source time at its `end` is accepted, as a
+ * project accepts it.
+ *
  * @throws When `time` is before the first keyframe or after the last, whatever the curve does
- * there, or the curve already holds the most keyframes it can.
+ * there, the curve already holds the most keyframes it can, `sourceRange` is not whole ticks or
+ * ends before it starts, or a keyframe the cut adds would name a source time outside
+ * `sourceRange` (a cut inside an overshoot).
  */
 export function insertTimeKey(
   binding: CurvesBinding,
   timeMap: TimeCurve,
   time: Ticks,
+  sourceRange: TickRange,
 ): TimeCurve {
   return JSON.parse(
-    binding.insertTimeKey(JSON.stringify(timeMap), time),
+    binding.insertTimeKey(
+      JSON.stringify(timeMap),
+      time,
+      sourceRange.start,
+      sourceRange.end,
+    ),
   ) as TimeCurve;
 }
 

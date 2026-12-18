@@ -184,17 +184,26 @@ pub fn clip_stretches(clip_json: &str, (num, den): (u32, u32)) -> Result<String,
     to_text(&stretches)
 }
 
-/// The time curve with a keyframe added at a time inside its keyframes.
+/// The time curve with a keyframe added at a time inside its keyframes, for a clip whose source
+/// range is `source_start..source_end` in ticks.
 ///
 /// # Errors
-/// Refuses a time map that is not a valid curve, a time outside its keyframes, and a curve
-/// already at the keyframe limit.
-pub fn insert_time_key(time_map_json: &str, ticks: f64) -> Result<String, String> {
+/// Refuses a time map that is not a valid curve, a time outside its keyframes, a curve already
+/// at the keyframe limit, a source range that is not whole ticks or ends before it starts, and
+/// a cut whose added keyframes name a source time outside the source range.
+pub fn insert_time_key(
+    time_map_json: &str,
+    ticks: f64,
+    source_start: f64,
+    source_end: f64,
+) -> Result<String, String> {
+    let source = TimeRange::new(time(source_start)?, time(source_end)?)
+        .map_err(|_| "invalid time map: the source range ends before it starts".to_owned())?;
     let mut map = time_map(time_map_json)?;
     if !matches!(map, TimeMap::Curve { .. }) {
         return Err("invalid time map: only a curve takes a keyframe".into());
     }
-    crate::insert_time_key(&mut map, time(ticks)?)
+    crate::insert_time_key(&mut map, time(ticks)?, source)
         .map_err(|error| format!("invalid time map: {error}"))?;
     to_text(&map)
 }
@@ -371,7 +380,7 @@ pub fn parity_cases() -> Vec<(&'static str, String)> {
         (
             "insertTimeKey",
             [10_000.0, 40_000.0, 66_000.0, 80_000.0, 90_000.0, 100_000.0]
-                .map(|time| insert_time_key(keyed, time).expect("a key"))
+                .map(|time| insert_time_key(keyed, time, 0.0, 360_000.0).expect("a key"))
                 .join("\n"),
         ),
         (

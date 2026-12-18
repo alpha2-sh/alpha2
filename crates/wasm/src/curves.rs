@@ -31,14 +31,21 @@ pub fn curve_range(animation_json: &str, start: f64, end: f64) -> Result<String,
     service::curve_range(animation_json, start, end).map_err(invalid_input)
 }
 
-/// The animated number with a keyframe added that changes no value.
+/// The animated number with a keyframe added that changes no value. `min` and `max` bound the
+/// values the property accepts; an absent one is unbounded.
 ///
 /// # Errors
 /// Rejects a value that is not a valid animated number, a time outside its keyframes or on
-/// one, and a value already at the keyframe limit.
+/// one, a value already at the keyframe limit, a bound that is not a finite 32-bit number or a
+/// `min` above `max`, and a cut whose added keyframes hold a value outside `min..=max`.
 #[wasm_bindgen(js_name = insertKey)]
-pub fn insert_key(animation_json: &str, time: f64) -> Result<String, JsValue> {
-    service::insert_key(animation_json, time).map_err(invalid_input)
+pub fn insert_key(
+    animation_json: &str,
+    time: f64,
+    min: Option<f64>,
+    max: Option<f64>,
+) -> Result<String, JsValue> {
+    service::insert_key(animation_json, time, min, max).map_err(invalid_input)
 }
 
 /// The position with a keyframe added that changes neither its path nor its speed.

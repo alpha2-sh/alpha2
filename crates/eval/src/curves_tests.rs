@@ -274,7 +274,7 @@ fn inserting_a_key_changes_no_sampled_value() {
             }
         };
         let mut after = before.clone();
-        insert_key(&mut after, MediaTime(time)).expect("a time between two keys");
+        insert_key(&mut after, MediaTime(time), Domain::ANY).expect("a time between two keys");
         assert!(keys_of(&after).len() > keys_of(&before).len());
         assert!(keys_of(&after).iter().any(|key| key.time.ticks() == time));
         assert!(well_formed(&after), "{after:?}");
@@ -302,10 +302,40 @@ fn inserting_a_key_changes_no_sampled_value() {
 }
 
 #[test]
+fn a_key_cut_where_an_opacity_overshoots_keeps_the_project_valid() {
+    let json = r#"{ "schema_version": 1, "id": "p", "name": "P",
+      "settings": { "width": 16, "height": 16, "frame_rate": { "num": 30, "den": 1 }, "sample_rate": 48000 },
+      "sources": [ { "id": "v", "kind": "video", "locator": "v.mp4" } ],
+      "timeline": { "tracks": [ { "id": "t", "name": "T", "kind": "video", "clips": [
+        { "id": "c", "source_id": "v", "timeline_range": { "start": 0, "end": 120000 },
+          "source_range": { "start": 0, "end": 120000 },
+          "visual": { "opacity": { "mode": "keyframes", "keyframes": [
+            { "time": 0, "value": 0, "interpolation": { "type": "cubic_bezier",
+              "x1": 0.25, "y1": 0, "x2": 0.75, "y2": 1.5 } },
+            { "time": 120000, "value": 1, "interpolation": { "type": "linear" } } ] } } } ] } ] } }"#;
+    let project = alpha2_model::Project::from_json(json).expect("a valid project");
+    let original = project.timeline.tracks[0].clips[0].visual.opacity.clone();
+    let mut opacity = original.clone();
+    assert_eq!(
+        insert_key(&mut opacity, MediaTime(99_000), Domain::UNIT),
+        Err(CurveError::OutsideRange)
+    );
+    assert_eq!(opacity, original);
+    let mut unbounded = original.clone();
+    insert_key(&mut unbounded, MediaTime(99_000), Domain::ANY).expect("an unbounded number");
+    assert!(keys_of(&unbounded)[1].value > 1.0);
+    let mut cut = project.clone();
+    let opacity = &mut cut.timeline.tracks[0].clips[0].visual.opacity;
+    insert_key(opacity, MediaTime(60_000), Domain::UNIT).expect("a key below one");
+    assert_eq!(keys_of(opacity).len(), 3);
+    assert_eq!(cut.validate(), Ok(()));
+}
+
+#[test]
 fn inserting_a_key_is_refused_where_no_segment_is() {
     let mut constant = Animated::Constant { value: 1.0 };
     assert_eq!(
-        insert_key(&mut constant, MediaTime(5)),
+        insert_key(&mut constant, MediaTime(5), Domain::ANY),
         Err(CurveError::NotKeyed)
     );
     let mut empty = Animated::<f32>::Keyframes {
@@ -313,7 +343,10 @@ fn inserting_a_key_is_refused_where_no_segment_is() {
         before: Extrapolation::Hold,
         after: Extrapolation::Hold,
     };
-    assert_eq!(insert_key(&mut empty, MediaTime(5)), Err(CurveError::Empty));
+    assert_eq!(
+        insert_key(&mut empty, MediaTime(5), Domain::ANY),
+        Err(CurveError::Empty)
+    );
     let mut animation = keyed(&[
         (10, 0.0, Interpolation::Linear),
         (20, 1.0, Interpolation::Linear),
@@ -325,7 +358,10 @@ fn inserting_a_key_is_refused_where_no_segment_is() {
         (10, CurveError::OnAKey),
         (20, CurveError::OnAKey),
     ] {
-        assert_eq!(insert_key(&mut animation, MediaTime(time)), Err(error));
+        assert_eq!(
+            insert_key(&mut animation, MediaTime(time), Domain::ANY),
+            Err(error)
+        );
         assert_eq!(animation, untouched);
     }
     assert_eq!(
@@ -341,7 +377,7 @@ fn inserting_a_key_between_equal_values_writes_value_curves() {
         (100, 1.5, Interpolation::Linear),
     ]);
     let before = animation.clone();
-    insert_key(&mut animation, MediaTime(40)).expect("no level segment for a number");
+    insert_key(&mut animation, MediaTime(40), Domain::ANY).expect("no level segment for a number");
     let keyframes = keys_of(&animation);
     assert_eq!(keyframes.len(), 3);
     assert_eq!(keyframes[1].value.to_bits(), 1.5_f32.to_bits());
@@ -1370,7 +1406,7 @@ fn inserting_a_key_in_steps_and_tables_writes_what_each_shows() {
         (100, 4.0, Interpolation::Linear),
     ]);
     let mut cut = stepped.clone();
-    insert_key(&mut cut, MediaTime(60)).expect("a time between two keys");
+    insert_key(&mut cut, MediaTime(60), Domain::ANY).expect("a time between two keys");
     let held: Vec<(i64, f32)> = keys_of(&cut)
         .iter()
         .map(|key| (key.time.ticks(), key.value))
@@ -1415,7 +1451,7 @@ fn inserting_a_key_in_steps_and_tables_writes_what_each_shows() {
     assert!((velocity[1].velocity + 4800.0).abs() < 1e-6);
     assert!(velocity[2].velocity.abs() < 1e-6);
     let mut cut = listed.clone();
-    insert_key(&mut cut, MediaTime(150)).expect("a time between two keys");
+    insert_key(&mut cut, MediaTime(150), Domain::ANY).expect("a time between two keys");
     assert_eq!(keys_of(&cut).len(), 3);
     let tables: Vec<usize> = keys_of(&cut)[..2]
         .iter()
@@ -1426,7 +1462,7 @@ fn inserting_a_key_in_steps_and_tables_writes_what_each_shows() {
         .collect();
     assert_eq!(tables, [1, 2]);
     let mut level = listed.clone();
-    insert_key(&mut level, MediaTime(300)).expect("a part that ends level");
+    insert_key(&mut level, MediaTime(300), Domain::ANY).expect("a part that ends level");
     assert!(
         keys_of(&level)
             .iter()

@@ -3,8 +3,8 @@
 
 use crate::{SampleContext, sample_scalar};
 use alpha2_model::{
-    Animated, AnimatedPoint, CubicBezier, Extrapolation, Interpolation, Keyframe, MAX_KEYFRAMES,
-    PointKeyframe, ValueBezier, Vec2,
+    Animated, AnimatedPoint, CubicBezier, Domain, Extrapolation, Interpolation, Keyframe,
+    MAX_KEYFRAMES, PointKeyframe, ValueBezier, Vec2,
 };
 use alpha2_time::{MediaTime, TICKS_PER_SECOND, TimeRange};
 
@@ -39,6 +39,8 @@ pub enum CurveError {
     LevelSegment,
     /// The result would hold more than [`MAX_KEYFRAMES`] keyframes.
     TooManyKeys,
+    /// A keyframe the cut adds would hold a value outside the accepted range.
+    OutsideRange,
     /// The timing curve overshoots at the time, or a part of it runs past the cut on either
     /// side or off the path between the two keyframes.
     OffThePath,
@@ -53,6 +55,7 @@ impl std::fmt::Display for CurveError {
             Self::OnAKey => "a keyframe already lies at the time",
             Self::LevelSegment => "a part of the segment has no timing curve",
             Self::TooManyKeys => "the result would hold too many keyframes",
+            Self::OutsideRange => "a key added by the cut lies outside the accepted range",
             Self::OffThePath => {
                 "a part of the timing curve runs off the path between the keyframes"
             }
@@ -536,14 +539,19 @@ pub(crate) fn between_keys(
 /// # Errors
 ///
 /// [`CurveError::NotKeyed`], [`CurveError::Empty`], [`CurveError::OutsideKeys`] (a time past an
-/// end needs a keyframe of its own, not a cut), [`CurveError::OnAKey`], or
-/// [`CurveError::TooManyKeys`].
-pub fn insert_key(animation: &mut Animated<f32>, time: MediaTime) -> Result<(), CurveError> {
+/// end needs a keyframe of its own, not a cut), [`CurveError::OnAKey`],
+/// [`CurveError::TooManyKeys`], or [`CurveError::OutsideRange`] where a keyframe the cut adds
+/// holds a value outside `accepted` (an overshoot); the value is then left as it was.
+pub fn insert_key(
+    animation: &mut Animated<f32>,
+    time: MediaTime,
+    accepted: Domain,
+) -> Result<(), CurveError> {
     let Animated::Keyframes { keyframes, .. } = animation else {
         return Err(CurveError::NotKeyed);
     };
     let (index, _) = between_keys(keyframes.iter().map(|key| key.time), time)?;
-    wide::split_at(keyframes, index, time)
+    wide::split_at(keyframes, index, time, |key| accepted.contains(key.value))
 }
 
 fn timing_parts(
