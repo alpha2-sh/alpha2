@@ -585,9 +585,9 @@ fn a_character_moved_past_one_side_leaves_the_text_where_it_lands_unmoved() {
     let mut texts = fixture_texts();
     let moved = |down: f32| {
         let style = format!(
-            r##"{{ "font_size": 0.2, "position": {{ "x": 0.5, "y": 0.5 }}, "anchor": {{ "x": 0.5, "y": 0.5 }},
+            r#"{{ "font_size": 0.2, "position": {{ "x": 0.5, "y": 0.5 }}, "anchor": {{ "x": 0.5, "y": 0.5 }},
             "animators": [ {{ "selector": {{ "type": "timing", "state": "active" }},
-                             "properties": {{ "offset": {{ "mode": "constant", "value": {{ "x": 0, "y": {down} }} }} }} }} ] }}"##
+                             "properties": {{ "offset": {{ "mode": "constant", "value": {{ "x": 0, "y": {down} }} }} }} }} ] }}"#
         );
         text_project("", "", &caption_track(&style, KARAOKE_RUNS))
     };
