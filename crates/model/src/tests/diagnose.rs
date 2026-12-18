@@ -300,3 +300,18 @@ fn each_misplacement_names_a_field_its_type_does_not_have() {
         );
     }
 }
+
+#[test]
+fn fixing_many_recoveries_stays_within_the_collector_capacity() {
+    let text = format!("[{}]", "1 ".repeat(200_000));
+    let options = DiagnoseOptions {
+        fix: true,
+        ..DiagnoseOptions::default()
+    };
+    let report = diagnose_project(&text, &options);
+    assert!(
+        report.applied.len() <= alpha2_diagnose::Collector::DEFAULT_CAPACITY,
+        "{} fixes applied",
+        report.applied.len()
+    );
+}

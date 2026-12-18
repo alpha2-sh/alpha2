@@ -53,27 +53,28 @@ pub struct Judged<'a> {
     pub placement: &'a Placement<'a>,
     /// What the reader and the walker found.
     pub found: &'a [Finding],
-    /// Containers the reader closed early.
-    pub incomplete: &'a [Path],
+    /// The innermost container the reader closed early, with every container around it.
+    pub incomplete: Option<&'a Path>,
     /// The root of the document's paths.
     pub root: &'a Path,
 }
 
 impl Judged<'_> {
     /// Whether an engine refusal at `path` is already told: an error found at, inside or
-    /// around it, or a container cut short around it.
+    /// around it, or a cut, which leaves the root and every container down to it open.
     #[must_use]
     pub fn covered(&self, path: &Path) -> bool {
         self.found.iter().any(|finding| {
             finding.diagnostic.is_error()
                 && (finding.diagnostic.path.starts_with(path)
                     || path.starts_with(&finding.diagnostic.path))
-        }) || self.incomplete.iter().any(|cut| path.starts_with(cut))
+        }) || self.incomplete.is_some()
     }
 }
 
 struct Pass {
     diagnostics: Vec<Diagnostic>,
+    dropped: usize,
     tree: Option<Node>,
     valid: bool,
 }
@@ -83,11 +84,14 @@ fn analyze(pack: &dyn Pack, text: &str) -> Pass {
     if let Some(refusal) = pack.refuse(text) {
         return Pass {
             diagnostics: vec![refusal],
+            dropped: 0,
             tree: None,
             valid: false,
         };
     }
     let read = read::json(text, &root);
+    let recovered = read.recovered();
+    let dropped = read.dropped;
     let mut findings: Vec<Finding> = read.diagnostics.into_iter().map(Finding::bare).collect();
     let Some(tree) = read.tree else {
         return Pass {
@@ -95,11 +99,11 @@ fn analyze(pack: &dyn Pack, text: &str) -> Pass {
                 .into_iter()
                 .map(|finding| finding.diagnostic)
                 .collect(),
+            dropped,
             tree: None,
             valid: false,
         };
     };
-    let recovered = !findings.is_empty();
     if let Some(refusal) = pack.refuse_tree(&tree, &root) {
         findings.push(Finding::bare(refusal));
         return Pass {
@@ -107,6 +111,7 @@ fn analyze(pack: &dyn Pack, text: &str) -> Pass {
                 .into_iter()
                 .map(|finding| finding.diagnostic)
                 .collect(),
+            dropped,
             tree: Some(tree),
             valid: false,
         };
@@ -114,7 +119,7 @@ fn analyze(pack: &dyn Pack, text: &str) -> Pass {
     let schema = pack.schema();
     if let Some(schema) = schema {
         let options = CheckOptions {
-            incomplete: &read.incomplete,
+            incomplete: read.incomplete.as_ref(),
             ..CheckOptions::default()
         };
         findings.extend(shape::check(schema, &tree, &root, &options));
@@ -127,7 +132,7 @@ fn analyze(pack: &dyn Pack, text: &str) -> Pass {
             written: &written,
             placement: &placement,
             found: &findings,
-            incomplete: &read.incomplete,
+            incomplete: read.incomplete.as_ref(),
             root: &root,
         },
         &mut judged_findings,
@@ -137,6 +142,7 @@ fn analyze(pack: &dyn Pack, text: &str) -> Pass {
     let diagnostics = advise::run(findings, schema, &tree, &advisors);
     Pass {
         diagnostics,
+        dropped,
         tree: Some(tree),
         valid: accepted && !recovered,
     }
@@ -153,7 +159,8 @@ pub fn diagnose(pack: &dyn Pack, text: &str, options: &Options) -> Report {
     let mut applied: Vec<Fix> = Vec::new();
     let mut pass = analyze(pack, &current);
     for _ in 0..MAX_FIX_ROUNDS {
-        let Some((next, done)) = fix_round(&current, &pass) else {
+        let room = Collector::DEFAULT_CAPACITY.saturating_sub(applied.len());
+        let Some((next, done)) = fix_round(&current, &pass, room) else {
             break;
         };
         applied.extend(done);
@@ -171,8 +178,11 @@ pub fn diagnose(pack: &dyn Pack, text: &str, options: &Options) -> Report {
 
 const MAX_FIX_ROUNDS: usize = 4;
 
-fn fix_round(current: &str, pass: &Pass) -> Option<(String, Vec<Fix>)> {
-    let certain: Vec<Fix> = fix::certain(&pass.diagnostics).cloned().collect();
+fn fix_round(current: &str, pass: &Pass, room: usize) -> Option<(String, Vec<Fix>)> {
+    let certain: Vec<Fix> = fix::certain(&pass.diagnostics)
+        .take(room)
+        .cloned()
+        .collect();
     if certain.is_empty() {
         return None;
     }
@@ -219,5 +229,6 @@ fn fix_round(current: &str, pass: &Pass) -> Option<(String, Vec<Fix>)> {
 fn assemble(pack: &dyn Pack, pass: Pass, text: &str, options: &Options) -> Report {
     let mut collected = Collector::default();
     collected.extend(pass.diagnostics);
+    collected.add_dropped(pass.dropped);
     Report::assemble(pack.document(), pass.valid, collected, Some(text), options)
 }
