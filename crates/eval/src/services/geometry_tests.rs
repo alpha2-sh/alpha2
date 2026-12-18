@@ -181,3 +181,26 @@ fn a_motion_path_answers_finite_coordinates_for_a_large_finite_position() {
     };
     assert!(point["x"].is_f64() && point["y"].is_f64(), "{answer}");
 }
+
+#[test]
+fn a_subpath_without_vertices_has_no_nearest_point() {
+    assert_eq!(
+        nearest_point(
+            r#"{ "subpaths": [ { "closed": false, "vertices": [] } ] }"#,
+            (100, 100),
+            (0.1, 0.1)
+        )
+        .expect("nearest"),
+        "null"
+    );
+    let square =
+        &SQUARE[SQUARE.find("{ \"closed\"").expect("subpath")..SQUARE.rfind(']').expect("end")];
+    let empty_first =
+        format!(r#"{{ "subpaths": [ {{ "closed": false, "vertices": [] }}, {square} ] }}"#);
+    let nearest: Value = serde_json::from_str(
+        &nearest_point(&empty_first, (100, 100), (0.0, 0.0)).expect("nearest"),
+    )
+    .expect("JSON");
+    assert_eq!(nearest["subpath"], 1, "{nearest}");
+    assert_eq!(nearest["point"]["x"], 0.25, "{nearest}");
+}

@@ -852,3 +852,20 @@ fn a_segments_direction_is_its_tangent_or_its_chord() {
         None
     );
 }
+
+#[test]
+fn a_one_vertex_subpath_is_a_point_and_an_empty_one_is_skipped() {
+    let mut path = line_path(&[(0.2, 0.4)], false);
+    path.subpaths.insert(
+        0,
+        EvaluatedSubpath {
+            closed: false,
+            vertices: Vec::new(),
+        },
+    );
+    let nearest = nearest_point(&path, SQUARE, Point::new(0.5, 0.4)).expect("a point");
+    assert_eq!((nearest.subpath, nearest.segment, nearest.t), (1, 0, 0.0));
+    assert!((nearest.point.x - 0.2).abs() < 1e-9 && (nearest.point.y - 0.4).abs() < 1e-9);
+    path.subpaths.remove(1);
+    assert_eq!(nearest_point(&path, SQUARE, Point::new(0.5, 0.4)), None);
+}
