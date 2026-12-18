@@ -84,6 +84,7 @@
               "summary": "Evidence of a source's media, each part recorded only when known.",
               "refers_to": [
                 "ColorMetadata",
+                "MediaTime",
                 "StreamTopology"
               ]
             },

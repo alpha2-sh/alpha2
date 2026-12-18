@@ -29,7 +29,7 @@ pub const MAX_DATA_VALUES: usize = 4_000_000;
 pub const MAX_DATA_WORDS: usize = 200_000;
 /// Most intervals of one `intervals` data set.
 pub const MAX_DATA_INTERVALS: usize = 200_000;
-/// Most bytes of an interval label, a word's text or speaker, or a channel name.
+/// Most bytes of an interval label, a word's text, or a channel name.
 pub const MAX_DATA_LABEL_BYTES: usize = 256;
 /// Most bytes of a data set's id.
 pub const MAX_DATA_ID_BYTES: usize = 64;
@@ -203,7 +203,7 @@ pub struct DataWord {
     pub end: MediaTime,
     /// The word, non-empty, at most [`MAX_DATA_LABEL_BYTES`] bytes.
     pub text: String,
-    /// Who says it, at most [`MAX_DATA_LABEL_BYTES`] bytes.
+    /// Who says it, 1 to [`crate::MAX_CAPTION_NAME_BYTES`] bytes, as a cue's speaker.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub speaker: Option<String>,
 }
@@ -1087,7 +1087,9 @@ pub fn valid_word(word: &DataWord) -> bool {
         && word.start < word.end
         && !word.text.is_empty()
         && valid_label(&word.text)
-        && word.speaker.as_deref().is_none_or(valid_label)
+        && word.speaker.as_deref().is_none_or(|speaker| {
+            !speaker.is_empty() && speaker.len() <= crate::MAX_CAPTION_NAME_BYTES
+        })
 }
 
 /// Checks an interval's own fields (order against its neighbors is checked by the caller).

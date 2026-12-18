@@ -1800,7 +1800,7 @@ class DataWord(TypedDict):
     end: MediaTime
     """When it ends; after `start`."""
     speaker: NotRequired[str | None]
-    """Who says it, at most `MAX_DATA_LABEL_BYTES` bytes."""
+    """Who says it, 1 to `MAX_CAPTION_NAME_BYTES` bytes, as a cue's speaker."""
     start: MediaTime
     """When the word starts, in ticks on the anchor's clock."""
     text: str
@@ -2731,7 +2731,7 @@ class MediaFingerprint(TypedDict):
     """The color the decoded pictures carry."""
     content_sha256: NotRequired[str | None]
     """SHA-256 of the whole file, as 64 lowercase hexadecimal digits."""
-    duration_ticks: NotRequired[int | None]
+    duration_ticks: NotRequired[MediaTime | None]
     """Where the media ends on its own timeline, in ticks: first presentation plus length (a
     stream starting at 1.4 s and lasting 2 s ends at 3.4 s). Non-negative.
     """

@@ -3,7 +3,7 @@ use alpha2_model::{
     AudioStreamShape, ChannelMap, ChannelTerm, ColorPipeline, HdrSources, MediaFingerprint,
     Project, StreamTopology, VideoStreamShape,
 };
-use alpha2_time::FrameRate;
+use alpha2_time::{FrameRate, MediaTime};
 use serde_json::json;
 
 use crate::{
@@ -34,7 +34,7 @@ fn fingerprint() -> MediaFingerprint {
             )),
             audio: Some(AudioStreamShape::new(2, 48_000)),
         }),
-        duration_ticks: Some(1_200_000),
+        duration_ticks: Some(MediaTime(1_200_000)),
         color: Some(ColorMetadata::default()),
     }
 }
@@ -146,13 +146,13 @@ fn without_hashes_every_shared_part_is_compared_with_demuxer_tolerance() {
             video: Some(VideoStreamShape::new(1_920, 1_080, Some(rate(2_997, 100)))),
             audio: Some(AudioStreamShape::new(2, 48_000)),
         }),
-        duration_ticks: Some(1_200_000 - 4_004),
+        duration_ticks: Some(MediaTime(1_200_000 - 4_004)),
         color: None,
         ..unhashed()
     };
     assert_eq!(compare(&unhashed(), &other), FingerprintMatch::Consistent);
     let longer = MediaFingerprint {
-        duration_ticks: Some(1_200_000 + 4_005),
+        duration_ticks: Some(MediaTime(1_200_000 + 4_005)),
         byte_length: Some(999),
         ..unhashed()
     };
@@ -720,12 +720,12 @@ fn a_rate_only_one_side_declares_sets_the_duration_tolerance_either_way() {
     };
     let without = MediaFingerprint {
         streams: shape(None),
-        duration_ticks: Some(1_200_000),
+        duration_ticks: Some(MediaTime(1_200_000)),
         ..MediaFingerprint::default()
     };
     let with = MediaFingerprint {
         streams: shape(Some(rate(30_000, 1_001))),
-        duration_ticks: Some(1_204_000),
+        duration_ticks: Some(MediaTime(1_204_000)),
         ..MediaFingerprint::default()
     };
     assert_eq!(compare(&without, &with), FingerprintMatch::Consistent);
@@ -733,7 +733,7 @@ fn a_rate_only_one_side_declares_sets_the_duration_tolerance_either_way() {
     // A proxy's declared rate does the same for a recording without one.
     let reference = MediaFingerprint {
         streams: shape(None),
-        duration_ticks: Some(1_200_000),
+        duration_ticks: Some(MediaTime(1_200_000)),
         ..MediaFingerprint::default()
     };
     let longer = ProxyVariant {
@@ -892,12 +892,12 @@ fn the_tolerances_between_hosts_hold_at_their_limits() {
     let duration = |streams: Option<StreamTopology>, ticks: i64| {
         let recorded = MediaFingerprint {
             streams: streams.clone(),
-            duration_ticks: Some(1_200_000),
+            duration_ticks: Some(MediaTime(1_200_000)),
             ..MediaFingerprint::default()
         };
         let found = MediaFingerprint {
             streams,
-            duration_ticks: Some(1_200_000 + ticks),
+            duration_ticks: Some(MediaTime(1_200_000 + ticks)),
             ..MediaFingerprint::default()
         };
         compare(&recorded, &found).is_acceptable()
@@ -1003,7 +1003,7 @@ fn a_catalog_with_malformed_evidence_is_refused_where_it_is_malformed() {
         OriginalState::Offline { path: None },
         vec![ProxyVariant {
             made_from: MediaFingerprint {
-                duration_ticks: Some(-5),
+                duration_ticks: Some(MediaTime(-5)),
                 ..MediaFingerprint::default()
             },
             ..proxy("half")

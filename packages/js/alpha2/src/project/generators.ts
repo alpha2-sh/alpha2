@@ -9,6 +9,7 @@ import {
   finiteNumber,
   isRecord,
   positive,
+  safeInteger,
   validPaint,
   validRgba,
 } from "./primitives.js";
@@ -106,7 +107,7 @@ export function validFingerprint(fingerprint: unknown): boolean {
   )
     return false;
   const duration = fingerprint.duration_ticks;
-  if (duration != null && !(typeof duration === "number" && duration >= 0))
+  if (duration != null && !(safeInteger(duration) && duration >= 0))
     return false;
   if (fingerprint.color != null && !consistentColor(fingerprint.color))
     return false;

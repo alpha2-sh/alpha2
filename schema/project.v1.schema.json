@@ -2827,7 +2827,7 @@
           "description": "When it ends; after `start`."
         },
         "speaker": {
-          "description": "Who says it, at most [`MAX_DATA_LABEL_BYTES`] bytes.",
+          "description": "Who says it, 1 to [`crate::MAX_CAPTION_NAME_BYTES`] bytes, as a cue's speaker.",
           "type": [
             "string",
             "null"
@@ -6096,12 +6096,15 @@
           ]
         },
         "duration_ticks": {
-          "description": "Where the media ends on its own timeline, in ticks: first presentation plus length (a\nstream starting at 1.4 s and lasting 2 s ends at 3.4 s). Non-negative.",
-          "format": "int64",
-          "type": [
-            "integer",
-            "null"
-          ]
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MediaTime"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Where the media ends on its own timeline, in ticks: first presentation plus length (a\nstream starting at 1.4 s and lasting 2 s ends at 3.4 s). Non-negative."
         },
         "modified_ms": {
           "description": "The file's modification time, in milliseconds since the Unix epoch.",

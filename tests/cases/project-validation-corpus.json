@@ -61828,9 +61828,18 @@
     }
   },
   {
-    "name": "fingerprint-times-at-the-i64-bounds-ok",
+    "name": "fingerprint-times-at-their-bounds-ok",
     "valid": true,
-    "json": "{\"schema_version\":1,\"id\":\"fingerprint-times-at-the-i64-bounds-ok\",\"name\":\"Shared fingerprint fixture\",\"settings\":{\"width\":1920,\"height\":1080,\"frame_rate\":{\"num\":30000,\"den\":1001},\"sample_rate\":48000},\"sources\":[{\"id\":\"video\",\"locator\":\"asset://video\",\"kind\":\"video\",\"fingerprint\":{\"content_sha256\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"byte_length\":1024,\"modified_ms\":-9223372036854775808,\"streams\":{\"video\":{\"width\":1920,\"height\":1080,\"frame_rate\":{\"num\":30000,\"den\":1001}},\"audio\":{\"channels\":2,\"sample_rate\":48000}},\"duration_ticks\":9223372036854775807,\"color\":{\"dynamic_range\":\"sdr\",\"matrix\":\"bt709\",\"primaries\":\"bt709\",\"range\":\"limited\",\"transfer\":\"bt709\"}}}],\"timeline\":{\"tracks\":[]}}"
+    "json": "{\"schema_version\":1,\"id\":\"fingerprint-times-at-their-bounds-ok\",\"name\":\"Shared fingerprint fixture\",\"settings\":{\"width\":1920,\"height\":1080,\"frame_rate\":{\"num\":30000,\"den\":1001},\"sample_rate\":48000},\"sources\":[{\"id\":\"video\",\"locator\":\"asset://video\",\"kind\":\"video\",\"fingerprint\":{\"content_sha256\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"byte_length\":1024,\"modified_ms\":-9223372036854775808,\"streams\":{\"video\":{\"width\":1920,\"height\":1080,\"frame_rate\":{\"num\":30000,\"den\":1001}},\"audio\":{\"channels\":2,\"sample_rate\":48000}},\"duration_ticks\":9007199254740991,\"color\":{\"dynamic_range\":\"sdr\",\"matrix\":\"bt709\",\"primaries\":\"bt709\",\"range\":\"limited\",\"transfer\":\"bt709\"}}}],\"timeline\":{\"tracks\":[]}}"
+  },
+  {
+    "name": "fingerprint-duration-past-the-largest-safe-integer",
+    "valid": false,
+    "rejected_by": "schema",
+    "problems": [
+      "project.sources[0].fingerprint.duration_ticks must be at most 9007199254740991"
+    ],
+    "json": "{\"schema_version\":1,\"id\":\"fingerprint-duration-past-the-largest-safe-integer\",\"name\":\"Shared fingerprint fixture\",\"settings\":{\"width\":1920,\"height\":1080,\"frame_rate\":{\"num\":30000,\"den\":1001},\"sample_rate\":48000},\"sources\":[{\"id\":\"video\",\"locator\":\"asset://video\",\"kind\":\"video\",\"fingerprint\":{\"content_sha256\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"byte_length\":1024,\"modified_ms\":-9223372036854775808,\"streams\":{\"video\":{\"width\":1920,\"height\":1080,\"frame_rate\":{\"num\":30000,\"den\":1001}},\"audio\":{\"channels\":2,\"sample_rate\":48000}},\"duration_ticks\":9007199254740992,\"color\":{\"dynamic_range\":\"sdr\",\"matrix\":\"bt709\",\"primaries\":\"bt709\",\"range\":\"limited\",\"transfer\":\"bt709\"}}}],\"timeline\":{\"tracks\":[]}}"
   },
   {
     "name": "fingerprint-modified-past-the-largest-i64",

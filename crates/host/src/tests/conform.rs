@@ -29,7 +29,7 @@ fn media_is_resolved_hashed_and_selected_before_anything_renders() {
         .and_then(|streams| streams.video.as_ref())
         .expect("video stream");
     assert_eq!((video.width, video.height), (96, 64));
-    assert_eq!(fingerprint.duration_ticks, Some(120_000));
+    assert_eq!(fingerprint.duration_ticks, Some(MediaTime(120_000)));
     assert_eq!(resolved.paths.get("video"), Some(&clip.clone().into()));
 
     let unhashed = resolve(
@@ -577,7 +577,7 @@ fn a_fingerprint_records_the_evidence_every_host_records() {
         });
         assert_eq!(rate, expected, "{name}: frame rate");
         assert_eq!(
-            found.duration_ticks,
+            found.duration_ticks.map(MediaTime::ticks),
             case["duration_ticks"].as_i64(),
             "{name}: duration"
         );

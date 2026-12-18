@@ -389,7 +389,7 @@ impl Project {
                 .find(|candidate| &candidate.id == source)
                 .and_then(|source| source.fingerprint.as_ref()?.duration_ticks);
             if let (Some(duration), Some(last)) = (duration, set.last_time())
-                && last.ticks() > duration
+                && last > duration
             {
                 issues.push(LintIssue::StaleData {
                     data: set.id.clone(),

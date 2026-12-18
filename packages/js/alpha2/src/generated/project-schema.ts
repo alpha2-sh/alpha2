@@ -2382,7 +2382,7 @@ export interface DataWord {
    */
   readonly end: MediaTime;
   /**
-   * Who says it, at most `MAX_DATA_LABEL_BYTES` bytes.
+   * Who says it, 1 to `MAX_CAPTION_NAME_BYTES` bytes, as a cue's speaker.
    */
   readonly speaker?: string | null;
   /**
@@ -3627,7 +3627,7 @@ export interface MediaFingerprint {
    * Where the media ends on its own timeline, in ticks: first presentation plus length (a
    * stream starting at 1.4 s and lasting 2 s ends at 3.4 s). Non-negative.
    */
-  readonly duration_ticks?: number | null;
+  readonly duration_ticks?: MediaTime | null;
   /**
    * The file's modification time, in milliseconds since the Unix epoch.
    */

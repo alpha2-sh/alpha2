@@ -422,7 +422,7 @@ fn provider_original(
                     video: Some(VideoStreamShape::new(report.width, report.height, None)),
                     audio: None,
                 }),
-                duration_ticks: report.timing.duration().map(MediaTime::ticks),
+                duration_ticks: report.timing.duration(),
                 color: None,
             },
         },
@@ -521,7 +521,7 @@ fn sequence_original(
         Ok(streams) => OriginalState::Online {
             fingerprint: MediaFingerprint {
                 streams,
-                duration_ticks: timing.duration().map(MediaTime::ticks),
+                duration_ticks: timing.duration(),
                 ..MediaFingerprint::default()
             },
         },
@@ -631,7 +631,10 @@ fn proxy_variant(
         width: video.map_or(0, |video| video.width),
         height: video.map_or(0, |video| video.height),
         frame_rate: video.and_then(|video| video.frame_rate),
-        duration_ticks: shape.as_ref().and_then(|shape| shape.duration_ticks),
+        duration_ticks: shape
+            .as_ref()
+            .and_then(|shape| shape.duration_ticks)
+            .map(MediaTime::ticks),
         audio_sample_rate: streams
             .and_then(|streams| streams.audio.as_ref())
             .map(|audio| audio.sample_rate),
@@ -716,13 +719,17 @@ fn probe_media(
         }),
         // As a browser demuxer reports it: a transport stream that starts at 1.4 s and lasts 2 s
         // ends at 3.4 s.
-        duration_ticks: probe.duration.filter(|_| !still).map(|duration| {
-            probe
-                .start
-                .map_or(0, alpha2_time::MediaTime::ticks)
-                .saturating_add(duration.ticks())
-                .max(0)
-        }),
+        duration_ticks: probe
+            .duration
+            .filter(|_| !still)
+            .map(|duration| {
+                probe
+                    .start
+                    .map_or(0, alpha2_time::MediaTime::ticks)
+                    .saturating_add(duration.ticks())
+                    .max(0)
+            })
+            .map(MediaTime::from_ticks),
         color: video.and_then(|video| video.color),
     };
     let alpha_dropped = video.and_then(alpha2_native::alpha_dropped_reason);

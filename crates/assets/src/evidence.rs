@@ -93,7 +93,7 @@ pub fn compare(recorded: &MediaFingerprint, found: &MediaFingerprint) -> Fingerp
     check(
         FingerprintField::Duration,
         both(recorded.duration_ticks, found.duration_ticks)
-            .map(|(a, b)| a.abs_diff(b) <= tolerance),
+            .map(|(a, b)| a.ticks().abs_diff(b.ticks()) <= tolerance),
     );
     check(
         FingerprintField::Color,

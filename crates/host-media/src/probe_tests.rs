@@ -57,7 +57,10 @@ fn the_probe_records_what_the_evidence_corpus_pins() {
         });
         assert_eq!(measured_rate(&probed), pinned, "{name}: frame rate");
         assert_eq!(
-            probed.fingerprint.duration_ticks,
+            probed
+                .fingerprint
+                .duration_ticks
+                .map(alpha2_time::MediaTime::ticks),
             case["duration_ticks"].as_i64(),
             "{name}: duration"
         );

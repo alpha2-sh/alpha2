@@ -126,7 +126,7 @@ a difference. `modified_ms` narrows a search and never decides identity.
 | `byte_length` | `integer \| null` | optional | format uint64 | The file's length in bytes. |
 | `color` | [`ColorMetadata`](color.md#colormetadata)` \| null` | optional |  | The color the decoded pictures carry. |
 | `content_sha256` | `string \| null` | optional |  | SHA-256 of the whole file, as 64 lowercase hexadecimal digits. |
-| `duration_ticks` | `integer \| null` | optional | format int64 | Where the media ends on its own timeline, in ticks: first presentation plus length (a stream starting at 1.4 s and lasting 2 s ends at 3.4 s). Non-negative. |
+| `duration_ticks` | [`MediaTime`](timeline.md#mediatime)` \| null` | optional |  | Where the media ends on its own timeline, in ticks: first presentation plus length (a stream starting at 1.4 s and lasting 2 s ends at 3.4 s). Non-negative. |
 | `modified_ms` | `integer \| null` | optional | format int64 | The file's modification time, in milliseconds since the Unix epoch. |
 | `streams` | [`StreamTopology`](#streamtopology)` \| null` | optional |  | The streams the file carries. |
 

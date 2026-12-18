@@ -16,7 +16,7 @@ fn fingerprints_round_trip_and_are_checked() {
             )),
             audio: Some(crate::AudioStreamShape::new(2, 48_000)),
         }),
-        duration_ticks: Some(120_000),
+        duration_ticks: Some(MediaTime(120_000)),
         color: Some(alpha2_media::ColorMetadata::default()),
     };
     project.sources[0].fingerprint = Some(fingerprint.clone());
@@ -40,7 +40,7 @@ fn fingerprints_round_trip_and_are_checked() {
             ..fingerprint.clone()
         },
         crate::MediaFingerprint {
-            duration_ticks: Some(-1),
+            duration_ticks: Some(MediaTime(-1)),
             ..fingerprint.clone()
         },
         crate::MediaFingerprint {
@@ -301,7 +301,7 @@ fn source_made_by_round_trips() {
             byte_length: Some(2_048),
             modified_ms: None,
             streams: None,
-            duration_ticks: Some(120_000),
+            duration_ticks: Some(MediaTime(120_000)),
             color: None,
         }),
         plugin: Some(crate::MadeByPlugin {
