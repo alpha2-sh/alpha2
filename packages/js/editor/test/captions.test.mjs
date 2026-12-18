@@ -327,7 +327,7 @@ test("splitting a cue rebases its runs", () => {
   ]);
 });
 
-test("trimming a cue start drops spoken runs", () => {
+test("trimming a cue start keeps the runs said before it, untimed", () => {
   const { editor, second, id } = karaokeEditor();
   const result = editor.dispatch({
     type: "cue.trim",
@@ -341,6 +341,7 @@ test("trimming a cue start drops spoken runs", () => {
   assert.deepEqual(
     cue.text.map((run) => [run.text, run.time]),
     [
+      ["one ", undefined],
       ["two ", { start: 0, end: second }],
       ["three", { start: second, end: 2 * second }],
     ],

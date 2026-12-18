@@ -5385,7 +5385,8 @@ export interface TextRun {
   readonly text: string;
   /**
    * When the run is said, from the holder's start (a caption cue's start, or a text
-   * generator's picture time zero).
+   * generator's picture time zero). A cut that removes the time a run is said keeps its text
+   * without a time; a split gives each part the runs said in it and every untimed run.
    */
   readonly time?: RunTime | null;
 }

@@ -24,7 +24,7 @@ A piece of a text with its own style, that animators' Class and Timing selectors
 | `class` | `string[]` | optional | items <= 8 | Names Class selectors match, each 1 to 64 bytes of `A-Z`, `a-z`, `0-9`, `_` and `-`; at most `MAX_RUN_CLASSES` (8). |
 | `style` | [`TextRunStyle`](#textrunstyle)` \| null` | optional |  | Changes to the holder's style for this run's characters. |
 | `text` | `string` | required |  | Non-empty; `\n` starts a line. A grapheme cluster spanning two runs belongs to the run holding its first byte. |
-| `time` | [`RunTime`](#runtime)` \| null` | optional |  | When the run is said, from the holder's start (a caption cue's start, or a text generator's picture time zero). |
+| `time` | [`RunTime`](#runtime)` \| null` | optional |  | When the run is said, from the holder's start (a caption cue's start, or a text generator's picture time zero). A cut that removes the time a run is said keeps its text without a time; a split gives each part the runs said in it and every untimed run. |
 
 ## TextRunStyle
 

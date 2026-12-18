@@ -458,8 +458,8 @@ export type Command =
       readonly at: number;
     }
   /**
-   * Shows cue `instanceId` from `start` to `end` within its range; runs outside are dropped and the
-   * rest rebased (`trimCue`).
+   * Shows cue `instanceId` from `start` to `end` within its range; runs said outside keep their
+   * text untimed, and the rest are clipped and rebased (`trimCue`).
    */
   | {
       readonly type: "cue.trim";
