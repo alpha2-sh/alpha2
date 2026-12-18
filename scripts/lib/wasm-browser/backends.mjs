@@ -498,6 +498,64 @@ report({ ok: running && shown, adapter, frames, control });
 `;
 }
 
+export function webgpuDegradedFramesStayRefused() {
+  return `
+if (!navigator.gpu) skip("webgpu", "this browser offers no WebGPU");
+const { default: init, WebEffectRegistry } = await import("/packages/js/alpha2/wasm/alpha2_wasm.js");
+await init();
+const W = 64;
+const H = 48;
+const project = JSON.stringify({
+  schema_version: 1, id: "d", name: "D",
+  settings: { width: W, height: H, frame_rate: { num: 30, den: 1 }, sample_rate: 48000 },
+  sources: [{ id: "s", locator: "fixture://s", kind: "video" }],
+  timeline: { tracks: [{ id: "v", name: "V", kind: "video", clips: [{
+    id: "c", source_id: "s", timeline_range: { start: 0, end: 120000 }, source_range: { start: 0, end: 120000 },
+  }] }] },
+});
+const opened = async () => {
+  const engine = await WebEffectRegistry.createForCanvas(new OffscreenCanvas(W, H));
+  webgpuAdapter(engine);
+  engine.loadProject(project);
+  const rgba = new Uint8Array(W * H * 4);
+  for (let index = 0; index < rgba.length; index += 4) rgba.set([200, 40, 40, 255], index);
+  engine.uploadDegradedVideoFrame("s", 0n,
+    new VideoFrame(rgba, { format: "RGBA", codedWidth: W, codedHeight: H, timestamp: 0 }), W, H, 0, false);
+  return { engine, rgba };
+};
+const exportAt = async (engine, ticks) => {
+  let ticket;
+  try {
+    ticket = engine.beginExportAt(ticks, "h264");
+  } catch (error) {
+    return error?.code ?? String(error?.message ?? error);
+  }
+  try {
+    if (ticket.kind === "rendered") await ticket.readback;
+    return ticket.kind;
+  } catch (error) {
+    return "readback " + (error?.code ?? String(error?.message ?? error));
+  }
+};
+const planar = await opened();
+const before = await exportAt(planar.engine, 0n);
+const i420 = new Uint8Array(W * H * 3 / 2).fill(128);
+planar.engine.uploadYuvFrame("s", 4000n, "I420", W, H, i420,
+  Uint32Array.of(0, W, W * H, W / 2, W * H + (W / 2) * (H / 2), W / 2), Uint32Array.of(0, 0, W, H), W, H,
+  JSON.stringify({ dynamic_range: "sdr", matrix: "bt709", primaries: "bt709", range: "limited", transfer: "bt709" }),
+  "left", W, H, 0, false);
+const afterPlanar = await exportAt(planar.engine, 0n);
+const rgbaEngine = await opened();
+rgbaEngine.engine.uploadPresentedRgbaFrame("s", 0n, W, H, rgbaEngine.rgba, false, W, H);
+const afterRgba = JSON.parse(rgbaEngine.engine.renderAt(0n)).degradedSources ?? null;
+report({
+  ok: before === "PLANAR_DECODE_UNAVAILABLE" && afterPlanar === "PLANAR_DECODE_UNAVAILABLE" &&
+    Array.isArray(afterRgba) && afterRgba.length === 0,
+  before, afterPlanar, afterRgba, copy: planar.engine.videoFrameCopy,
+});
+`;
+}
+
 // wgpu reduces `GPUAdapterInfo` to a name Chrome leaves empty, so diagnostics carry every field.
 // Values may be empty (SwiftShader); keys may not be missing.
 export function webgpuAdapterInfo() {

@@ -253,7 +253,6 @@ struct GpuState {
     browser_webgpu: bool,
     adapter_info: BrowserAdapterInfo,
     video_frame_copy: crate::interop::VideoFrameCopy,
-    degraded_sources: std::collections::BTreeSet<String>,
     context_loss: Option<ContextLossListener>,
 }
 
@@ -705,7 +704,6 @@ impl WebEffectRegistry {
             player: Player::default(),
             device_lost,
             health,
-            degraded_sources: std::collections::BTreeSet::new(),
             context_loss: None,
             surface: None,
             surface_config: None,
@@ -899,7 +897,6 @@ impl WebEffectRegistry {
             player: Player::default(),
             device_lost,
             health,
-            degraded_sources: std::collections::BTreeSet::new(),
             context_loss,
             surface: Some(surface),
             surface_config: Some(config),
@@ -1258,10 +1255,11 @@ impl WebEffectRegistry {
     /// (HDR, or declared color) but the browser decodes only without planes. The browser's
     /// conversion (and tone mapping) imports it, drawn as SDR BT.709.
     ///
-    /// The source is then degraded: `renderAt` lists it in `degradedSources`, and any export
-    /// frame showing it is refused with `PLANAR_DECODE_UNAVAILABLE`, so browser and native
-    /// exports never differ by the browser's conversion. A planar or presented upload of the
-    /// source clears this. Always closes `frame`.
+    /// The stored frame is then degraded: `renderAt` lists its source in `degradedSources` while
+    /// a frame draws it, and an export frame that draws it is refused with
+    /// `PLANAR_DECODE_UNAVAILABLE`, so browser and native exports never differ by the browser's
+    /// conversion. Uploading the same frame again in any other way replaces it. Always closes
+    /// `frame`.
     #[wasm_bindgen(js_name = uploadDegradedVideoFrame)]
     #[allow(clippy::needless_pass_by_value, clippy::too_many_arguments)]
     pub fn upload_degraded_video_frame(
@@ -1805,10 +1803,7 @@ impl WebEffectRegistry {
     #[wasm_bindgen(js_name = releaseSourceFrames)]
     pub fn release_source_frames(&mut self, source_id: &str) -> bool {
         match &mut self.backend {
-            Backend::Gpu(gpu) => {
-                gpu.degraded_sources.remove(source_id);
-                gpu.frames.release_source(source_id)
-            }
+            Backend::Gpu(gpu) => gpu.frames.release_source(source_id),
             Backend::Cpu(cpu) => cpu.frames.release_source(source_id),
         }
     }
@@ -1817,10 +1812,7 @@ impl WebEffectRegistry {
     #[wasm_bindgen(js_name = clearFrames)]
     pub fn clear_frames(&mut self) {
         match &mut self.backend {
-            Backend::Gpu(gpu) => {
-                gpu.degraded_sources.clear();
-                gpu.frames.clear();
-            }
+            Backend::Gpu(gpu) => gpu.frames.clear(),
             Backend::Cpu(cpu) => cpu.frames.clear(),
         }
     }
@@ -2730,6 +2722,7 @@ impl GpuState {
         key: (String, i64),
         prepared: alpha2_render::PreparedSourceTexture,
         source_uploads: &mut u64,
+        degraded: bool,
     ) -> Result<JsValue, JsValue> {
         let retained_bytes = prepared.retained_bytes();
         let (presented, pending) = prepared.into_parts();
@@ -2747,11 +2740,11 @@ impl GpuState {
                     view,
                     output_bytes,
                     pending,
+                    degraded,
                 },
             )
             .map_err(|refusal| working_set_refusal(refusal, &source_id))?;
         *source_uploads = source_uploads.saturating_add(1);
-        self.degraded_sources.remove(&source_id);
         frame_upload_receipt(generation, retained_bytes)
     }
 
@@ -2865,15 +2858,12 @@ impl GpuState {
                 alpha,
             )
             .map_err(|error| typed_error(&error))?;
-        let receipt = self.insert_presented_frame(
-            (source_id.clone(), media_time_ticks),
+        self.insert_presented_frame(
+            (source_id, media_time_ticks),
             prepared,
             source_uploads,
-        )?;
-        if degraded {
-            self.degraded_sources.insert(source_id);
-        }
-        Ok(receipt)
+            degraded,
+        )
     }
 
     #[expect(clippy::too_many_arguments, reason = "Internal YUV upload helper.")]
@@ -2912,7 +2902,12 @@ impl GpuState {
                 policy,
             )
             .map_err(|error| typed_error(&error))?;
-        self.insert_presented_frame((source_id, media_time_ticks), prepared, source_uploads)
+        self.insert_presented_frame(
+            (source_id, media_time_ticks),
+            prepared,
+            source_uploads,
+            false,
+        )
     }
 
     #[expect(clippy::too_many_arguments, reason = "Internal upload helper.")]
@@ -3028,6 +3023,7 @@ impl GpuState {
             view,
             output_bytes,
             pending,
+            degraded: false,
         })
     }
 
@@ -3087,6 +3083,7 @@ impl GpuState {
             output_bytes: u64::try_from(expected)
                 .map_err(|_| invalid_input("RGBA frame byte length exceeds u64"))?,
             pending: None,
+            degraded: false,
         })
     }
 
@@ -3098,8 +3095,6 @@ impl GpuState {
         if let Some(previous) = previous {
             let stale = crate::project_cache::stale_sources(previous.project(), snapshot.project());
             self.frames.retain_sources(|source| !stale.contains(source));
-            self.degraded_sources
-                .retain(|source| !stale.contains(source));
             let raw = |texture: &UploadedTexture| {
                 matches!(&texture.backing, UploadedTextureBacking::Raw { .. })
             };
@@ -3115,7 +3110,6 @@ impl GpuState {
                 }
             }
         } else {
-            self.degraded_sources.clear();
             self.frames.clear();
         }
     }
@@ -3322,7 +3316,7 @@ impl GpuState {
     ) -> Result<web_sys::js_sys::Promise, JsValue> {
         self.ensure_device()?;
         if let Some(time) = exporter.pending_time() {
-            refuse_degraded(&self.degraded_sources, project, time)?;
+            crate::degraded::refuse_degraded(&self.frames, project, time, is_degraded)?;
             let size = exporter
                 .render_size(project)
                 .map_err(|error| typed_error(&error))?;
@@ -3386,7 +3380,7 @@ impl GpuState {
     ) -> Result<JsValue, JsValue> {
         self.ensure_device()?;
         if let Some(time) = exporter.pending_time() {
-            refuse_degraded(&self.degraded_sources, project, time)?;
+            crate::degraded::refuse_degraded(&self.frames, project, time, is_degraded)?;
             let size = exporter
                 .render_size(project)
                 .map_err(|error| typed_error(&error))?;
@@ -3463,7 +3457,7 @@ impl GpuState {
     ) -> Result<JsValue, JsValue> {
         self.ensure_device()?;
         if let Some(time) = exporter.pending_time() {
-            refuse_degraded(&self.degraded_sources, project, time)?;
+            crate::degraded::refuse_degraded(&self.frames, project, time, is_degraded)?;
             let size = exporter
                 .render_size(project)
                 .map_err(|error| typed_error(&error))?;
@@ -3537,7 +3531,7 @@ impl GpuState {
         pixels: alpha2_media::PixelLayout,
     ) -> Result<JsValue, JsValue> {
         let time = MediaTime(time_ticks);
-        refuse_degraded(&self.degraded_sources, project, time)?;
+        crate::degraded::refuse_degraded(&self.frames, project, time, is_degraded)?;
         let mut frame = project
             .evaluate(time)
             .map_err(|error| typed_error(&error))?;
@@ -3665,8 +3659,12 @@ impl GpuState {
             .map_err(|error| typed_error(&error))?;
         let missing_frames =
             missing_frames(project, playback.requested_time, &playback.missing_sources)?;
-        let degraded_sources =
-            degraded_at(&self.degraded_sources, project, playback.requested_time)?;
+        let degraded_sources = crate::degraded::degraded_at(
+            &self.frames,
+            project,
+            playback.requested_time,
+            is_degraded,
+        )?;
         let result = WebPlaybackResult {
             requested_time_ticks: playback.requested_time.ticks(),
             presented_time_ticks: playback.presented_time.map(MediaTime::ticks),
@@ -3717,45 +3715,8 @@ pub fn check_lut_3d(cube: &str) -> Result<(), JsValue> {
         .map_err(|error| typed_error(&error))
 }
 
-/// The sources a frame at `time` shows that `degraded` names, in ID order.
-fn degraded_at(
-    degraded: &std::collections::BTreeSet<String>,
-    project: &EngineProject,
-    time: MediaTime,
-) -> Result<Vec<String>, JsValue> {
-    if degraded.is_empty() {
-        return Ok(Vec::new());
-    }
-    let mut sources: Vec<String> = project
-        .frame_needs(time)
-        .map_err(|error| typed_error(&error))?
-        .into_iter()
-        .map(|need| need.source_id.as_str().to_owned())
-        .filter(|source| degraded.contains(source))
-        .collect();
-    sources.sort_unstable();
-    sources.dedup();
-    Ok(sources)
-}
-
-/// Refuses an export frame at `time` that shows a degraded source, so a browser export never
-/// contains the browser's conversion of a source.
-fn refuse_degraded(
-    degraded: &std::collections::BTreeSet<String>,
-    project: &EngineProject,
-    time: MediaTime,
-) -> Result<(), JsValue> {
-    let sources = degraded_at(degraded, project, time)?;
-    if sources.is_empty() {
-        return Ok(());
-    }
-    Err(coded_error(
-        Code::PlanarDecodeUnavailable,
-        format!(
-            "this browser gives {} only as frames the engine cannot convert, shown in previews              through the browser's own conversion: a browser export cannot render them; export              with the native host",
-            sources.join(", ")
-        ),
-    ))
+const fn is_degraded(texture: &UploadedTexture) -> bool {
+    texture.degraded
 }
 
 /// The exact frame each of `missing` was needed at, from the snapshot that rendered `time`.

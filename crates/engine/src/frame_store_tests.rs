@@ -547,3 +547,36 @@ fn one_upload_serves_as_the_frame_after_one_key_and_the_frame_of_another() {
     assert!(!store.follows("video", 2_000) && !store.follows("video", 3_000));
     assert!(store.get("video", 2_000).is_some());
 }
+
+#[test]
+fn the_following_value_is_the_frame_stored_after_a_key() {
+    let mut store = FrameStore::default();
+    store.insert(("video".into(), 0), 1_u64).expect("admitted");
+    assert_eq!(store.following_value("video", 0), None);
+    store
+        .insert_following(("video".into(), 0), 2, PAIR)
+        .expect("fits")
+        .expect("its key holds a frame");
+    assert_eq!(store.following_value("video", 0), Some(&2));
+    assert_eq!(store.following_value("video", 1), None);
+    assert!(store.set_last(("video".into(), 0)));
+    assert_eq!(store.following_value("video", 0), None);
+}
+
+#[test]
+fn any_value_reads_live_frames_images_and_following_frames_but_not_retired_ones() {
+    let mut store = FrameStore::default();
+    store.insert(("video".into(), 0), 1_u64).expect("admitted");
+    store.insert(("video".into(), 0), 2).expect("admitted");
+    assert_eq!(store.retired_len(), 1);
+    assert!(!store.any_value(|value| *value == 1));
+    assert!(store.any_value(|value| *value == 2));
+    store.insert_image("image".into(), 3).expect("admitted");
+    assert!(store.any_value(|value| *value == 3));
+    store
+        .insert_following(("video".into(), 0), 4, PAIR)
+        .expect("fits")
+        .expect("its key holds a frame");
+    assert!(store.any_value(|value| *value == 4));
+    assert!(!store.any_value(|value| *value == 5));
+}

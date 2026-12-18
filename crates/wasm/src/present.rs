@@ -94,6 +94,7 @@ pub(crate) struct UploadedTexture {
     pub(crate) view: wgpu::TextureView,
     pub(crate) output_bytes: u64,
     pub(crate) pending: Option<PendingSourceWork>,
+    pub(crate) degraded: bool,
 }
 
 impl UploadedTexture {
