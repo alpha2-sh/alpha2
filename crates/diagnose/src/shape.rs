@@ -662,7 +662,6 @@ impl<'s> Walker<'s, '_> {
                 .tag_value(**form, tag)
                 .is_some_and(|known| known.same_value(value))
         });
-        let mut found = None;
         if let Some(form) = matching {
             let inner = Context {
                 definition: schema.definition_of(*form).or(context.definition),
@@ -677,10 +676,9 @@ impl<'s> Walker<'s, '_> {
                 &mut tried,
                 cap.saturating_sub(out.len()).max(1),
             );
-            if tried.is_empty() {
-                return false;
-            }
-            found = Some(tried);
+            let fits = tried.is_empty();
+            out.extend(tried);
+            return !fits;
         }
         self.trials += 1;
         for form in &open {
@@ -696,10 +694,6 @@ impl<'s> Walker<'s, '_> {
             }
         }
         self.trials -= 1;
-        if let Some(found) = found {
-            out.extend(found);
-            return true;
-        }
         let allowed: Vec<Node> = closed
             .iter()
             .filter_map(|form| schema.tag_value(*form, tag).cloned())

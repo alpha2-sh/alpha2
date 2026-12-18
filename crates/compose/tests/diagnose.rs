@@ -478,3 +478,72 @@ fn every_reference_names_a_definition_of_the_reference_set() {
     }
     assert!(checked > 0);
 }
+
+#[test]
+fn a_built_in_effect_use_reports_its_parameter_mistakes() {
+    for (effects, code, at) in [
+        (
+            json!([{"effect": "gaussian-blur", "radiuss": 0.1}]),
+            "shape.unknown_field",
+            "spec.body.effects[0].radiuss",
+        ),
+        (
+            json!([{"effect": "gaussian-blur", "radius": "x"}]),
+            "shape.wrong_type",
+            "spec.body.effects[0].radius",
+        ),
+    ] {
+        let text =
+            json!({"body": {"type": "adjustment", "duration": 2, "effects": effects}}).to_string();
+        let report = diagnose_spec(&text, &SpecOptions::default());
+        let found = report
+            .diagnostics
+            .iter()
+            .map(|diagnostic| (diagnostic.code.as_str(), diagnostic.path.to_string()))
+            .collect::<Vec<_>>();
+        assert!(found.contains(&(code, at.to_owned())), "{found:?}");
+    }
+}
+
+#[test]
+fn a_node_missing_a_required_field_is_reported_by_the_walker() {
+    for (node, at) in [
+        (json!({"type": "media", "duration": 2}), "spec.body"),
+        (json!({"type": "sequence", "duration": 5}), "spec.body"),
+    ] {
+        let text = json!({"body": node}).to_string();
+        let report = diagnose_spec(&text, &SpecOptions::default());
+        let found = report
+            .diagnostics
+            .iter()
+            .map(|diagnostic| (diagnostic.code.as_str(), diagnostic.path.to_string()))
+            .collect::<Vec<_>>();
+        assert!(
+            found.contains(&("shape.missing_field", at.to_owned())),
+            "{found:?}"
+        );
+    }
+}
+
+#[test]
+fn host_effects_template_nodes_and_valid_built_in_uses_have_no_shape_finding() {
+    for body in [
+        json!({"type": "adjustment", "duration": 2,
+            "effects": [{"effect": "acme.glow", "strength": 2}]}),
+        json!({"type": "adjustment", "duration": 2,
+            "effects": [{"effect": "gaussian-blur", "radius": 0.1}]}),
+        json!({"type": "generator", "duration": 2,
+            "generator": {"effect": "checkerboard", "offset": [0, 0]}}),
+        json!({"type": "acme/card", "with": {}}),
+    ] {
+        let text = json!({"body": body}).to_string();
+        let report = diagnose_spec(&text, &SpecOptions::default());
+        let shape = report
+            .diagnostics
+            .iter()
+            .filter(|diagnostic| diagnostic.code.starts_with("shape."))
+            .map(|diagnostic| (diagnostic.code.as_str(), diagnostic.path.to_string()))
+            .collect::<Vec<_>>();
+        assert!(shape.is_empty(), "{body}: {shape:?}");
+    }
+}
