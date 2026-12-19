@@ -566,6 +566,36 @@ test(
   },
 );
 
+test(
+  "an adjustment clip needs no media: the export conforms and no host asset is sent for it",
+  { skip },
+  async () => {
+    const { editor, bridge } = await plainSession();
+    addColor(editor);
+    ok(
+      editor.dispatch({
+        type: "asset.put",
+        asset: {
+          id: "adjust",
+          kind: "adjustment",
+          name: "Adjust",
+          contentRevision: 0,
+        },
+        source: { id: "adjust", kind: "adjustment" },
+      }),
+    );
+    show(editor, "adjust");
+    assert.equal((await bridge.conform("export_original")).ready, true);
+    const native = await bridge.nativeAssets(editor.document);
+    assert.deepEqual(
+      native.filter((entry) => entry.id === "adjust"),
+      [],
+    );
+    await bridge.dispose();
+    editor.dispose();
+  },
+);
+
 function textAsset(id, text) {
   return {
     type: "asset.put",

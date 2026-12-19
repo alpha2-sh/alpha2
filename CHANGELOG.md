@@ -289,6 +289,8 @@ All notable changes to this project are documented in this file.
   conversion of the same planes (Chrome on macOS converted the BT.709 transfer to sRGB in its
   `VideoFrame` copy): every presented frame is drawn on the reused 2D canvas and the canvas is
   copied, as WebGL2 already did.
+- Editor: adjustment sources count as media the engine draws, so a project with an adjustment
+  clip conforms and sends no host asset for it.
 - An export's `hardwareFallbackReasons` names `alphaChannel` only for a source a hardware
   decoder would otherwise decode; a lossless alpha source with no hardware decoder (QuickTime
   RLE, PNG, raw RGBA, FFV1, GIF, WebP) is counted as `noHardwareConfig`.

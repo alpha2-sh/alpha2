@@ -4672,9 +4672,13 @@ function checkedVideoConversion(
   return value;
 }
 
-/** Whether the engine draws a source itself with no backing file (generated or a composition). */
+/** Mirrors `MediaSource::is_host_supplied`, negated. */
 function drawnByEngine(source: { readonly kind: string }): boolean {
-  return source.kind === "generated" || source.kind === "composition";
+  return (
+    source.kind === "generated" ||
+    source.kind === "composition" ||
+    source.kind === "adjustment"
+  );
 }
 
 function settledOrAborted(
