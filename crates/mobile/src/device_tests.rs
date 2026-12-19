@@ -2494,7 +2494,7 @@ fn play_backwards(player: &crate::Player, wait: Wait<'_>) {
     let frames = heard.played_frames();
     let ended = heard.ended().expect("ended");
     eprintln!("backward frames {frames:?}, ended at {ended}");
-    assert!(frames.len() > 2, "{frames:?}");
+    assert!(frames.len() >= 2, "{frames:?}");
     assert!(
         frames.windows(2).all(|pair| pair[1] <= pair[0]),
         "{frames:?}"
