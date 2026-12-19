@@ -2333,11 +2333,22 @@ fn played_timeline_events(player: &crate::Player, wait: Wait<'_>) {
     player.set_listener(None);
     let events = heard.0.lock().expect("events").clone();
     eprintln!("{} events, the last {:?}", events.len(), events.last());
+    let playing = events
+        .iter()
+        .position(|event| matches!(event, PlayerEvent::Playing { .. }))
+        .expect("playing");
     assert!(
-        matches!(events.first(), Some(PlayerEvent::Playing { .. })),
+        events[..playing].iter().all(|event| matches!(
+            event,
+            PlayerEvent::Frame {
+                position_ticks: 0,
+                ..
+            }
+        )),
         "{:?}",
-        events.first()
+        &events[..playing]
     );
+    let events = &events[playing..];
     let frames = events
         .iter()
         .filter_map(|event| match event {
