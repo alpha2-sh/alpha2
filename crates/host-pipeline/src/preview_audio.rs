@@ -159,7 +159,8 @@ impl<S: ProjectAudioSources> Mixer<S> {
         self.renderer.levels()
     }
 
-    /// Mixes `snapshot` from the next block on, its sources the ones `rebind` leaves.
+    /// Mixes `snapshot` from the next block on, its sources the ones `rebind` leaves. A project
+    /// with the same audio graph keeps the mix's state ([`AudioRenderer::follow`]).
     ///
     /// # Errors
     /// The renderer's refusal of the project; the mix is then unchanged.
@@ -168,10 +169,12 @@ impl<S: ProjectAudioSources> Mixer<S> {
         snapshot: EngineProject,
         rebind: impl FnOnce(&mut S),
     ) -> Result<(), String> {
-        let mut renderer =
-            AudioRenderer::new(&snapshot, 2, MIX_BLOCK).map_err(|error| error.to_string())?;
-        renderer.set_levels(self.levels);
-        self.renderer = renderer;
+        if !self.renderer.follow(&snapshot) {
+            let mut renderer =
+                AudioRenderer::new(&snapshot, 2, MIX_BLOCK).map_err(|error| error.to_string())?;
+            renderer.set_levels(self.levels);
+            self.renderer = renderer;
+        }
         self.snapshot = snapshot;
         rebind(&mut self.sources);
         Ok(())
