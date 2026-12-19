@@ -1993,3 +1993,108 @@ test("moving a clip to another track keeps its metadata", () => {
   );
   assert.deepEqual(e.document.metadata.clips.c, { name: "Kept" });
 });
+
+const sharedComposition = () => {
+  const clip = (id, start, composition) => ({
+    id,
+    source_id: "s",
+    timeline_range: { start, end: start + 120000 },
+    source_range: { start: 0, end: 120000 },
+    ...(composition ? { composition: { id: composition } } : {}),
+  });
+  const graph = (id) => ({
+    id,
+    nodes: [{ id: "clip", op: { type: "clip" } }],
+    output: "clip",
+  });
+  return createDocument({
+    schema_version: 1,
+    id: "p",
+    name: "Test",
+    settings: {
+      width: 64,
+      height: 48,
+      frame_rate: { num: 30, den: 1 },
+      sample_rate: 48000,
+    },
+    sources: [{ id: "s", kind: "video", locator: "test://s" }],
+    compositions: [graph("shared"), graph("solo")],
+    timeline: {
+      tracks: [
+        {
+          id: "t",
+          name: "Video",
+          kind: "video",
+          clips: [
+            clip("a", 0, "shared"),
+            clip("b", 120000, "shared"),
+            clip("c", 240000, "solo"),
+          ],
+        },
+        { id: "other", name: "Other", kind: "video", clips: [] },
+      ],
+    },
+  });
+};
+
+test("clip.replace swaps one clip in place and leaves the rest of the document as it was", () => {
+  const editor = createEditor({ document: sharedComposition() });
+  editor.dispatch({ type: "clip.metadata", id: "b", patch: { name: "Kept" } });
+  const before = editor.document;
+  const [a, b, c] = before.project.timeline.tracks[0].clips;
+  const replacement = {
+    ...b,
+    cache: "pin",
+    source_range: { start: 60000, end: 180000 },
+  };
+  assert.equal(
+    editor.dispatch({ type: "clip.replace", clip: replacement }).ok,
+    true,
+  );
+  const [track, other] = editor.document.project.timeline.tracks;
+  assert.deepEqual(
+    track.clips.map((clip) => clip.id),
+    ["a", "b", "c"],
+  );
+  assert.equal(track.clips[0], a);
+  assert.equal(track.clips[2], c);
+  assert.equal(other, before.project.timeline.tracks[1]);
+  assert.equal(track.clips[1].cache, "pin");
+  assert.deepEqual(track.clips[1].source_range, { start: 60000, end: 180000 });
+  assert.equal(editor.document.metadata.clips.b.name, "Kept");
+  assert.deepEqual(validateProject(editor.document.project), []);
+  assert.equal(editor.undo(), true);
+  assert.equal(editor.document.project.timeline.tracks[0].clips[1], b);
+  const unknown = editor.dispatch({
+    type: "clip.replace",
+    clip: { ...b, id: "nope" },
+  });
+  assert.equal(unknown.ok, false);
+  assert.equal(unknown.error.code, "invalid_command");
+});
+
+test("clip.replace copies a composition another clip draws and drops one nothing draws any more", () => {
+  const editor = createEditor({ document: sharedComposition() });
+  const [, b, c] = editor.document.project.timeline.tracks[0].clips;
+  const { composition: _drawn, ...bare } = c;
+  assert.equal(
+    editor.dispatch({
+      type: "transaction",
+      commands: [
+        { type: "clip.replace", clip: { ...b, cache: "pin" } },
+        { type: "clip.replace", clip: bare },
+      ],
+    }).ok,
+    true,
+  );
+  const { project } = editor.document;
+  const [a2, b2, c2] = project.timeline.tracks[0].clips;
+  assert.equal(a2.composition.id, "shared");
+  assert.notEqual(b2.composition.id, "shared");
+  assert.equal(c2.composition ?? null, null);
+  const ids = project.compositions.map((composition) => composition.id);
+  assert.ok(ids.includes("shared"));
+  assert.ok(ids.includes(b2.composition.id));
+  assert.equal(ids.includes("solo"), false);
+  assert.deepEqual(validateProject(project), []);
+});

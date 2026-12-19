@@ -176,6 +176,7 @@ All notable changes to this project are documented in this file.
 - Releases publish `alpha2-android-<version>[-plugins]-symbols.zip`, the unstripped Android native
   libraries for symbolicating crashes, listed in `checksums.sha256` and covered by the build
   attestation.
+- Editor: the `clip.replace` command replaces one clip in place with every field given.
 - Editor: the preview worker loads the engine module the page compiled instead of fetching and
   compiling the wasm again (`WasmModule` takes a `compile` option and keeps the `module` it ran;
   `compileWasm` in `alpha2/wasm-module`).

@@ -265,6 +265,11 @@ export type Command =
       >;
     }
   /**
+   * Replaces clip `clip.id` with `clip` in place, every field included. A composition something
+   * else draws is copied for it, as in `clip.insert`; the clip's editor metadata stays.
+   */
+  | { readonly type: "clip.replace"; readonly clip: Clip }
+  /**
    * Adds an effect on top of clip `id`'s effect stack as `instanceId`. The `effect.*` commands are
    * refused when the clip's composition is a graph rather than a stack (see `effectStack`).
    */
@@ -1189,6 +1194,31 @@ function reduce(
           delete next.frame_interpolation;
         return next;
       });
+    case "clip.replace": {
+      const index = indexDocument(document);
+      const found = index.clips.get(command.clip.id);
+      if (!found) fail("Unknown clip", command.clip.id);
+      const held = index.tracks.get(found.trackId)!;
+      const clips = held.clips ?? [];
+      const at = clips.findIndex((c) => c.id === command.clip.id);
+      const owned = ownComposition(
+        replaceTrack(project, {
+          ...held,
+          clips: clips.filter((_, i) => i !== at),
+        }),
+        command.clip,
+      );
+      return withCopiedGraphs(
+        {
+          ...document,
+          project: replaceTrack(owned.project, {
+            ...held,
+            clips: clips.map((c, i) => (i === at ? owned.clip : c)),
+          }),
+        },
+        owned.copies,
+      );
+    }
     case "effect.add":
     case "effect.remove":
     case "effect.update":
