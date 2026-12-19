@@ -74,6 +74,33 @@ test("a step that is slow until its code warms up is read over many ticks of a c
   }
 });
 
+test("a first small reading long enough alone does not end the count while later ones read zero", async () => {
+  const tick = 6_000;
+  const cpuUsage = process.cpuUsage;
+  process.cpuUsage = () => {
+    const { user, system } = cpuUsage.call(process);
+    return { user: Math.floor((user + system) / tick) * tick, system: 0 };
+  };
+  let runs = 0;
+  const spin = (ms) => {
+    const until = performance.now() + ms;
+    while (performance.now() < until);
+  };
+  try {
+    await assertScalesBelow(
+      "a step whose first runs are slow",
+      1,
+      (size) => size,
+      (size) => {
+        runs += 1;
+        spin(runs <= 2 ? 75 : size);
+      },
+    );
+  } finally {
+    process.cpuUsage = cpuUsage;
+  }
+});
+
 test("the least of several readings is returned", () => {
   let runs = 0;
   const least = minOf(5, () => {
