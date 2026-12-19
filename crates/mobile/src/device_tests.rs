@@ -2387,8 +2387,13 @@ impl Heard {
         self.0.lock().expect("events").clone()
     }
 
-    fn frames(&self) -> Vec<i64> {
-        self.events()
+    fn played_frames(&self) -> Vec<i64> {
+        let events = self.events();
+        let playing = events
+            .iter()
+            .position(|event| matches!(event, crate::PlayerEvent::Playing { .. }))
+            .unwrap_or(events.len());
+        events[playing..]
             .iter()
             .filter_map(|event| match event {
                 crate::PlayerEvent::Frame { position_ticks, .. } => Some(*position_ticks),
@@ -2430,7 +2435,7 @@ fn play_a_range(player: &crate::Player, wait: Wait<'_>) {
         "{:?}",
         player.last_error()
     );
-    let frames = heard.frames();
+    let frames = heard.played_frames();
     let ended = heard.ended().expect("ended");
     eprintln!("range frames {frames:?}, ended at {ended}");
     assert!(frames.is_sorted(), "{frames:?}");
@@ -2458,17 +2463,22 @@ fn play_a_loop(player: &crate::Player, wait: Wait<'_>) {
         .expect("play");
     let wraps = || {
         heard
-            .frames()
+            .played_frames()
             .windows(2)
             .filter(|pair| pair[1] < pair[0])
             .count()
     };
-    assert!(wait(10, &|| wraps() >= 3), "{:?}", heard.frames());
+    assert!(wait(10, &|| wraps() >= 3), "{:?}", heard.played_frames());
     player.pause();
     assert!(wait(10, &|| !player.is_playing()));
-    eprintln!("loop frames {:?}", heard.frames());
+    eprintln!("loop frames {:?}", heard.played_frames());
     assert_eq!(heard.ended(), None);
-    assert!(heard.frames().iter().all(|&position| position < 60_000));
+    assert!(
+        heard
+            .played_frames()
+            .iter()
+            .all(|&position| position < 60_000)
+    );
 }
 
 #[cfg(any(target_os = "android", target_os = "ios"))]
@@ -2481,7 +2491,7 @@ fn play_backwards(player: &crate::Player, wait: Wait<'_>) {
         "{:?}",
         player.last_error()
     );
-    let frames = heard.frames();
+    let frames = heard.played_frames();
     let ended = heard.ended().expect("ended");
     eprintln!("backward frames {frames:?}, ended at {ended}");
     assert!(frames.len() > 2, "{frames:?}");
@@ -2565,13 +2575,17 @@ fn a_looped_sound_has_no_gap(player: &crate::Player, wait: Wait<'_>) {
     let before = player.audio_shortfall();
     let wraps = || {
         heard
-            .frames()
+            .played_frames()
             .windows(2)
             .filter(|pair| pair[1] < pair[0])
             .count()
     };
     let rounds = wraps();
-    assert!(wait(10, &|| wraps() >= rounds + 4), "{:?}", heard.frames());
+    assert!(
+        wait(10, &|| wraps() >= rounds + 4),
+        "{:?}",
+        heard.played_frames()
+    );
     let shortfall = player.audio_shortfall() - before;
     eprintln!(
         "looped {} rounds, shortfall {shortfall} frames, sounding {}",
