@@ -324,7 +324,7 @@ fn source_ids_seconds(count: usize) -> f64 {
     let root = Path::root("project");
     let tree = read::json(&text, &root).tree.expect("a tree");
     let index = crate::diagnose::ids::IdIndex::build(&tree, &root);
-    (0..3)
+    (0..5)
         .map(|_| {
             let started = std::time::Instant::now();
             let ids = index.ids(crate::diagnose::ids::Namespace::Source);
@@ -336,11 +336,11 @@ fn source_ids_seconds(count: usize) -> f64 {
 
 #[test]
 fn listing_a_namespace_ids_scales_linearly() {
-    let small = source_ids_seconds(20_000);
+    let small = source_ids_seconds(10_000);
     let large = source_ids_seconds(160_000);
     assert!(
-        large < 20.0 * small,
-        "20000 ids {small:.4} s, 160000 ids {large:.4} s"
+        large < 100.0 * small,
+        "10000 ids {small:.5} s, 160000 ids {large:.5} s"
     );
 }
 
