@@ -351,3 +351,122 @@ fn a_render_that_does_not_continue_the_last_starts_from_fresh_state() {
     assert_eq!(render(&mut previewed, 0), expected[0], "a jump back resets");
     assert_eq!(render(&mut previewed, 512), expected[1], "then continues");
 }
+
+fn edited(edit: impl FnOnce(&mut Project)) -> EngineProject {
+    let mut project = settling_project().project().clone();
+    edit(&mut project);
+    EngineProject::new(project).expect("project")
+}
+
+fn bits(plane: &[f32]) -> Vec<u32> {
+    plane.iter().map(|value| value.to_bits()).collect()
+}
+
+#[test]
+fn a_followed_project_goes_on_from_the_mixed_state_without_replaying() {
+    let total = RATE_LOW as usize * 14;
+    let sources = settling_sources(total);
+    let whole = low_rate_window(&sources, 0, total);
+    let snapshot = settling_project();
+    let at = 12 * i64::from(RATE_LOW);
+    let trimmed = edited(|project| {
+        project.timeline.tracks[0].clips[0] =
+            audio_clip("c1", "bursts", 0, MediaTime::from_seconds(13).ticks());
+    });
+    let mut kept = AudioRenderer::new(&snapshot, 2, 512).expect("renderer");
+    let mut followed = AudioRenderer::new(&snapshot, 2, 512).expect("renderer");
+    for renderer in [&mut kept, &mut followed] {
+        renderer
+            .render(&snapshot, at - 512, 512, &whole, TransportState::Playing)
+            .expect("render");
+    }
+    assert!(followed.follow(&trimmed));
+    let before = followed.blocks_mixed;
+    followed
+        .render(&trimmed, at, 512, &whole, TransportState::Playing)
+        .expect("render");
+    assert_eq!(
+        followed.blocks_mixed - before,
+        1,
+        "a follow replays nothing"
+    );
+    kept.render(&trimmed, at, 512, &whole, TransportState::Playing)
+        .expect("render");
+    assert_eq!(bits(followed.channel(0)), bits(kept.channel(0)));
+    assert_eq!(bits(followed.channel(1)), bits(kept.channel(1)));
+}
+
+#[test]
+fn a_followed_project_mixes_with_its_own_faders() {
+    let clip = audio_clip("c", "tone", 0, MediaTime::from_seconds(2).ticks());
+    let before = project(vec![track("a", vec![clip])], vec!["tone"]);
+    let mut after = before.clone();
+    after.timeline.tracks[0].audio.gain = 0.5.into();
+    after.timeline.tracks[0].audio.pan = (-0.5).into();
+    after.audio.gain = 0.8.into();
+    let before = EngineProject::new(before).expect("project");
+    let after = EngineProject::new(after).expect("project");
+    let fixture = Fixture::new(vec![("tone", 0.25, 1)]);
+    let mut followed = AudioRenderer::new(&before, 2, 512).expect("renderer");
+    followed
+        .render(&before, 0, 512, &fixture, TransportState::Playing)
+        .expect("render");
+    assert!(followed.follow(&after));
+    followed
+        .render(&after, 512, 512, &fixture, TransportState::Playing)
+        .expect("render");
+    let mut fresh = AudioRenderer::new(&after, 2, 512).expect("renderer");
+    fresh
+        .render(&after, 512, 512, &fixture, TransportState::Playing)
+        .expect("render");
+    assert_eq!(bits(followed.channel(0)), bits(fresh.channel(0)));
+    assert_eq!(bits(followed.channel(1)), bits(fresh.channel(1)));
+    assert_ne!(bits(followed.channel(0)), bits(followed.channel(1)));
+}
+
+#[test]
+fn a_project_with_another_audio_graph_is_not_followed_and_the_mix_goes_on() {
+    let total = RATE_LOW as usize * 14;
+    let sources = settling_sources(total);
+    let whole = low_rate_window(&sources, 0, total);
+    let snapshot = settling_project();
+    let at = 12 * i64::from(RATE_LOW);
+    let edits: [fn(&mut Project); 7] = [
+        |project| project.timeline.tracks[0].audio.effects.clear(),
+        |project| project.timeline.tracks[1].clips[0].audio.effects.clear(),
+        |project| project.timeline.tracks[2].audio.muted = true,
+        |project| project.audio.limiter = None,
+        |project| project.settings.sample_rate = RATE,
+        |project| {
+            project.timeline.tracks[0]
+                .clips
+                .push(audio_clip("c4", "bursts", 0, 10));
+        },
+        |project| {
+            project.timeline.tracks[0].audio.gain =
+                keyframed(&[0, TICKS_PER_SECOND], &[1.0, 0.5], &Interpolation::Linear);
+        },
+    ];
+    let control = render_steps(
+        &snapshot,
+        &whole,
+        AudioContinuity::Exact,
+        &[at - 512, at],
+        512,
+    );
+    for (index, edit) in edits.into_iter().enumerate() {
+        let mut renderer = AudioRenderer::new(&snapshot, 2, 512).expect("renderer");
+        renderer
+            .render(&snapshot, at - 512, 512, &whole, TransportState::Playing)
+            .expect("render");
+        assert!(!renderer.follow(&edited(edit)), "edit {index}");
+        renderer
+            .render(&snapshot, at, 512, &whole, TransportState::Playing)
+            .expect("render");
+        assert_eq!(
+            bits(&renderer.channel(0)[..512]),
+            bits(&control[1].0),
+            "edit {index}"
+        );
+    }
+}
