@@ -20,11 +20,6 @@ import {
 import { DecodeSlots } from "./decode-slots.js";
 import { decoderConsumerId, microsecondsToTicks } from "./media.js";
 import {
-  type PresentedFrameEngine,
-  sendsBitmaps,
-  uploadPresentedFrame,
-} from "./presented-frames.js";
-import {
   PhysicalFrameAliases,
   type PhysicalFrameIdentity,
 } from "./physical-frames.js";
@@ -390,8 +385,6 @@ export interface FrameSupplyEngine {
     rotation: number | undefined,
     mirror: boolean,
   ): FrameUploadReceipt;
-  readonly videoFrameCopy?: string;
-  uploadPresentedImageBitmap?: PresentedFrameEngine["uploadPresentedImageBitmap"];
   /** Presents a frame through the browser's conversion and marks its source degraded. */
   uploadDegradedVideoFrame?(
     sourceId: string,
@@ -823,8 +816,7 @@ export class FrameSupply {
             );
           }
           if (upload === undefined) {
-            const engine = this.#presentedEngine();
-            const presented = [
+            upload = this.#presentedEngine().uploadPresentedVideoFrame(
               need.sourceId,
               sourceTicks,
               videoFrame.frame,
@@ -832,10 +824,7 @@ export class FrameSupply {
               height,
               videoFrame.rotation ?? 0,
               videoFrame.mirror ?? false,
-            ] as const;
-            upload = sendsBitmaps(engine)
-              ? await uploadPresentedFrame(engine, ...presented)
-              : engine.uploadPresentedVideoFrame(...presented);
+            );
           }
           validateUploadReceipt(upload);
           uploaded.push(upload);
@@ -1723,6 +1712,10 @@ function planarIdentity(source: FrameSupplyVideoFrame): PlanarFrameIdentity {
       : { chromaSiting: source.chromaSiting }),
   };
 }
+
+type PresentedFrameEngine = Required<
+  Pick<FrameSupplyEngine, "uploadPresentedVideoFrame">
+>;
 
 /** Whether `engine` has `uploadPresentedVideoFrame`. */
 function takesPresentedFrames(

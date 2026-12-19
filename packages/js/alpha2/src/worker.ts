@@ -68,7 +68,6 @@ import {
   PhysicalFrameAliases,
   type PhysicalFrameIdentity,
 } from "./physical-frames.js";
-import { sendsBitmaps, uploadPresentedFrame } from "./presented-frames.js";
 import { withinActiveTime } from "./active-clock.js";
 
 /** A request to the render worker. The worker handles requests serially and echoes each `id`. */
@@ -675,20 +674,16 @@ class WasmRenderWorkerHost implements RenderWorkerHost {
         return;
       }
     }
-    const upload = [
-      frame.sourceId,
-      frame.requestedTimeTicks,
-      frame.frame,
-      this.#outputSize.width,
-      this.#outputSize.height,
-      rotation,
-      mirror,
-    ] as const;
-    // A frame the engine takes directly still uploads synchronously.
     this.#pendingUploads.push(
-      sendsBitmaps(this.#wasm)
-        ? await uploadPresentedFrame(this.#wasm, ...upload)
-        : this.#wasm.uploadPresentedVideoFrame(...upload),
+      this.#wasm.uploadPresentedVideoFrame(
+        frame.sourceId,
+        frame.requestedTimeTicks,
+        frame.frame,
+        this.#outputSize.width,
+        this.#outputSize.height,
+        rotation,
+        mirror,
+      ),
     );
     this.#physicalFrames.record(identity, exact);
   }

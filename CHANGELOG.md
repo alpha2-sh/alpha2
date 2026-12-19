@@ -71,6 +71,8 @@ All notable changes to this project are documented in this file.
   `SurfaceImport::prepare` returns `SurfaceImportError` (`Refused` or `Failed { fault, message }`),
   and `SurfaceImport::note_fallback`, `SourceFrames::switch_to_memory` and
   `VideoBackends::open_memory` are new trait methods with defaults.
+- wasm: the `videoFrameCopy` getter of `WebEffectRegistry` is removed; `uploadPresentedVideoFrame`
+  always draws the frame on a 2D canvas before the GPU copy.
 
 ### Security
 
@@ -275,6 +277,10 @@ All notable changes to this project are documented in this file.
 
 ### Fixed
 
+- Browser WebGPU no longer draws hardware-decoded SDR video brighter than the engine's own
+  conversion of the same planes (Chrome on macOS converted the BT.709 transfer to sRGB in its
+  `VideoFrame` copy): every presented frame is drawn on the reused 2D canvas and the canvas is
+  copied, as WebGL2 already did.
 - An export's `hardwareFallbackReasons` names `alphaChannel` only for a source a hardware
   decoder would otherwise decode; a lossless alpha source with no hardware decoder (QuickTime
   RLE, PNG, raw RGBA, FFV1, GIF, WebP) is counted as `noHardwareConfig`.
