@@ -77,17 +77,22 @@ async function scratch(prefix) {
 }
 
 after(async () => {
+  // Windows cannot remove a working directory.
+  process.chdir(tmpdir());
   for (const file of loggingHostPids) {
     for (const pid of (await startsIn(file)).map(Number)) {
       if (alive(pid)) process.kill(pid);
       await waitUntil(() => !alive(pid), `logging host ${pid} to exit`);
     }
   }
-  // Windows cannot remove a working directory.
-  process.chdir(tmpdir());
   await Promise.all(
     scratchDirectories.map((directory) =>
-      rm(directory, { recursive: true, force: true }),
+      rm(directory, {
+        recursive: true,
+        force: true,
+        maxRetries: 20,
+        retryDelay: 100,
+      }),
     ),
   );
 });
