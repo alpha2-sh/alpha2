@@ -92,17 +92,23 @@ export async function assertScalesBelow(
     repeats < 1 << 16
   )
     repeats *= 2;
-  let leastSmall = Infinity;
-  let leastLarge = Infinity;
-  for (let reading = 0; reading < READINGS; reading += 1) {
-    leastSmall = Math.min(
-      leastSmall,
-      await measure(small, repeats, setup, run, count(small, repeats)),
-    );
-    leastLarge = Math.min(
-      leastLarge,
-      await measure(large, repeats, setup, run, count(large, repeats)),
-    );
+  let leastSmall;
+  let leastLarge;
+  for (;;) {
+    leastSmall = Infinity;
+    leastLarge = Infinity;
+    for (let reading = 0; reading < READINGS; reading += 1) {
+      leastSmall = Math.min(
+        leastSmall,
+        await measure(small, repeats, setup, run, count(small, repeats)),
+      );
+      leastLarge = Math.min(
+        leastLarge,
+        await measure(large, repeats, setup, run, count(large, repeats)),
+      );
+    }
+    if (leastSmall >= leastWork || repeats >= 1 << 16) break;
+    repeats *= 2;
   }
   const ratio = leastLarge / Math.max(leastSmall, 1);
   if (!(leastLarge < Math.max(leastSmall, 1) * bound))
