@@ -12,6 +12,7 @@
 )]
 
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use alpha2_plugin_abi::records::Record;
@@ -31,6 +32,9 @@ const SPOKEN: [&str; 6] = [
     "will launch his men to the assault like swarming ants",
 ];
 const NEAR_SECONDS: f64 = 0.15;
+
+/// Held by every transcription, so one model runs at a time.
+static ONE_MODEL_AT_A_TIME: Mutex<()> = Mutex::new(());
 
 fn model_from(variable: &str) -> Option<PathBuf> {
     let path = std::env::var_os(variable).map(PathBuf::from);
@@ -199,6 +203,9 @@ fn pass_json((way, blocks): &Pass) -> Value {
 }
 
 fn run(model: &Path, samples: &[f32], params: &Value, passes: &[Pass]) -> Run {
+    let _alone = ONE_MODEL_AT_A_TIME
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
     let mut plugin = instance(model);
     let end = samples.len() as i64 * 120_000 / RATE;
     let described: Vec<Value> = passes.iter().map(pass_json).collect();
