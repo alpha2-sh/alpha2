@@ -403,7 +403,7 @@ if (typeof VideoEncoder === "undefined" || typeof VideoDecoder === "undefined")
   skip("webcodecs-video", "this browser has no WebCodecs video codecs");
 const { default: init, WebEffectRegistry } = await import("/packages/js/alpha2/wasm/alpha2_wasm.js");
 await init();
-const width = 128, height = 64, band = 32;
+const width = 1280, height = 720, band = 320;
 const bands = [64, 112, 160, 208];
 const planes = new Uint8Array(width * height * 3 / 2).fill(128);
 for (let y = 0; y < height; y++)
@@ -426,7 +426,9 @@ await encoder.flush();
 encoder.close();
 if (chunks.length === 0) throw new Error("the encoder gave no chunk");
 /** @type {VideoDecoderConfig} */
-const decoding = { codec, codedWidth: width, codedHeight: height, colorSpace };
+const decoding = { codec, codedWidth: width, codedHeight: height, colorSpace, hardwareAcceleration: "prefer-hardware" };
+const hardware = (await VideoDecoder.isConfigSupported(decoding)).supported === true;
+if (!hardware) decoding.hardwareAcceleration = "no-preference";
 /** @type {VideoFrame[]} */
 const decoded = [];
 const decoder = new VideoDecoder({ output: (frame) => decoded.push(frame), error: () => {} });
@@ -473,7 +475,7 @@ const planar = await lumaAtBands((engine) => engine.uploadYuvFrame("s", 0n, form
   Uint32Array.from([0, 0, width, height]), width, height, sdr, "left", width, height, 0, false));
 const presented = await lumaAtBands((engine) => engine.uploadPresentedVideoFrame("s", 0n, frame, width, height, 0, false));
 const worst = Math.max(...presented.luma.map((value, index) => Math.abs(value - planar.luma[index])));
-report({ adapter: presented.adapter, ok: worst <= 2, worst, format, planar: planar.luma, presented: presented.luma });
+report({ adapter: presented.adapter, ok: worst <= 2, worst, format, hardware, planar: planar.luma, presented: presented.luma });
 `;
 }
 
