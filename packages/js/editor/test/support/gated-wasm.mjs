@@ -10,3 +10,5 @@ export async function loadEngineWasm(url) {
   await gated.gate;
   return gated.binding;
 }
+
+export { engineWasmModule } from "../../dist/browser/runtime/wasm.js";

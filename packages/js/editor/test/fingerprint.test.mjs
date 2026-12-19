@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import { validateProject } from "alpha2/project";
 
 import {
+  fingerprintFile,
   probeEvidence,
   rationalRate,
 } from "../dist/browser/runtime/fingerprint.js";
@@ -71,4 +72,25 @@ test("the evidence recorded of the same bytes is what every host records", async
       `${file}: size`,
     );
   }
+});
+
+test("a fingerprint without a hash records the file's size and date and reads none of it", async () => {
+  const file = new File([new Uint8Array(8)], "still.bin", {
+    lastModified: 1234,
+  });
+  let hashed = 0;
+  const hash = async () => {
+    hashed += 1;
+    return "0".repeat(64);
+  };
+  assert.deepEqual(await fingerprintFile(file, "font", { hash: null }), {
+    byte_length: 8,
+    modified_ms: 1234,
+  });
+  assert.equal(hashed, 0);
+  assert.equal(
+    (await fingerprintFile(file, "font", { hash })).content_sha256,
+    "0".repeat(64),
+  );
+  assert.equal(hashed, 1);
 });

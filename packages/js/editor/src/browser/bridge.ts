@@ -474,28 +474,33 @@ export function createMediaAdapter({
       signal.throwIfAborted();
       return item;
     },
-    async stage(file, signal, { fingerprint: wanted = true } = {}) {
+    async stage(
+      file,
+      signal,
+      { fingerprint: wanted = true, contentHash = true, thumbnail = true } = {},
+    ) {
       signal.throwIfAborted();
       // Start hashing now so it overlaps probing.
       const hashing = new AbortController();
       const stop = () => hashing.abort(signal.reason);
       signal.addEventListener("abort", stop, { once: true });
-      const started = wanted ? hash(file, { signal: hashing.signal }) : null;
+      const started =
+        wanted && contentHash ? hash(file, { signal: hashing.signal }) : null;
       started?.catch(() => {}); // awaited below when used; a failed stage aborts it
       /** Skipped when the caller does not need it (a proxy being adopted). */
       const fingerprintOf = (
         kind: string,
         options?: { size?: { width: number; height: number } },
       ): Promise<MediaFingerprint> | undefined =>
-        wanted && started
+        wanted
           ? fingerprintFile(file as File, kind, {
               signal,
-              hash: () => started,
+              hash: started ? () => started : null,
               ...options,
             })
           : undefined;
       try {
-        return await stageFile(file, signal, fingerprintOf);
+        return await stageFile(file, signal, fingerprintOf, thumbnail);
       } catch (error) {
         hashing.abort(error);
         throw error;
@@ -512,6 +517,7 @@ export function createMediaAdapter({
       kind: string,
       options?: { size?: { width: number; height: number } },
     ) => Promise<MediaFingerprint> | undefined,
+    thumbnail: boolean,
   ): Promise<StagedAsset> {
     // Sniff the bytes first; the provider module loads only for bytes that could match.
     const head = new Uint8Array(await file.slice(0, 4096).arrayBuffer());
@@ -596,7 +602,7 @@ export function createMediaAdapter({
     try {
       const runtime = file.name.toLowerCase().endsWith(".cube")
         ? await library.importEffectResource(file, "lut3d")
-        : await library.importFile(file, { signal });
+        : await library.importFile(file, { signal, thumbnail });
       signal.throwIfAborted();
       if (runtime.kind === "lut3d") {
         // Validate the LUT once here rather than at every load.
@@ -654,6 +660,7 @@ export function createBrowserBridge(
     mediaAdapter = createMediaAdapter({ ...runtimeAssets, hdrWithoutPlanes }),
     resourceLimit = 128,
     audio = true,
+    waveforms = true,
     workerRequestTimeoutMs,
     onError = () => {},
     assetDecisions,
@@ -1044,6 +1051,7 @@ export function createBrowserBridge(
    */
   const analyze = (runtime: BridgeRuntime): void => {
     if (
+      !waveforms ||
       !runtime.file ||
       runtime.peaks ||
       !(
@@ -2358,10 +2366,14 @@ export function createBrowserBridge(
             : {}),
           extensionModuleUrls: extensionWasmUrls(runtimeAssets),
         };
+        const wasmModule = (
+          await import("./runtime/wasm.js")
+        ).engineWasmModule();
         // A worker that cannot be made or started leaves the surface to the main renderer.
         try {
           workerPreview = createWorkerPreview(runtimeAssets.workerFactory(), {
             runtimeAssets: workerRuntime,
+            ...(wasmModule ? { wasmModule } : {}),
             bitmapOutput: true,
             width: canvas.width,
             height: canvas.height,
@@ -2699,13 +2711,25 @@ export function createBrowserBridge(
   }
   function importFiles(
     files: readonly (File | MediaReference)[],
-    options: { signal?: AbortSignal; relinkId?: string } = {},
+    {
+      contentHash = true,
+      thumbnail = true,
+      ...options
+    }: {
+      signal?: AbortSignal;
+      relinkId?: string;
+      contentHash?: boolean;
+      thumbnail?: boolean;
+    } = {},
   ): Promise<{ assetIds: string[] }> {
     return importUnits(
       files.map((file) => ({
         name: file.name,
         stage: async (signal) =>
-          mediaAdapter.stage(await openMedia(file, signal), signal),
+          mediaAdapter.stage(await openMedia(file, signal), signal, {
+            contentHash,
+            thumbnail,
+          }),
       })),
       options,
     );
@@ -4648,9 +4672,13 @@ function checkedVideoConversion(
   return value;
 }
 
-/** Whether the engine draws a source itself with no backing file (generated or a composition). */
+/** Mirrors `MediaSource::is_host_supplied`, negated. */
 function drawnByEngine(source: { readonly kind: string }): boolean {
-  return source.kind === "generated" || source.kind === "composition";
+  return (
+    source.kind === "generated" ||
+    source.kind === "composition" ||
+    source.kind === "adjustment"
+  );
 }
 
 function settledOrAborted(

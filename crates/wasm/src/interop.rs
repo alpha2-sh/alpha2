@@ -133,11 +133,12 @@ impl std::future::Future for FirstOf {
 }
 
 // WebGL2 has no `copyExternalImageToTexture`, and `texSubImage2D(VideoFrame)` converts a
-// CPU-backed frame on the CPU (12 ms at 1080p in Chrome). A 2D canvas draws it on the GPU and
-// hands over a bitmap without a copy. One canvas per size (at most four) is reused.
+// CPU-backed frame on the CPU (12 ms at 1080p in Chrome). A 2D canvas draws it on the GPU.
+// Chrome's WebGPU `VideoFrame` copy on macOS applies a BT.709-to-sRGB transfer conversion to
+// hardware-decoded frames that a 2D canvas draw does not. One canvas per size (at most four).
 #[wasm_bindgen(inline_js = r#"
 const canvases = new Map();
-export function alpha2FrameBitmap(frame, width, height) {
+export function alpha2FrameCanvas(frame, width, height) {
   const key = `${width}x${height}`;
   let entry = canvases.get(key);
   if (entry === undefined) {
@@ -152,7 +153,10 @@ export function alpha2FrameBitmap(frame, width, height) {
   }
   canvases.set(key, entry);
   entry.context.drawImage(frame, 0, 0, width, height);
-  return entry.canvas.transferToImageBitmap();
+  return entry.canvas;
+}
+export function alpha2FrameBitmap(frame, width, height) {
+  return alpha2FrameCanvas(frame, width, height).transferToImageBitmap();
 }
 export function alpha2ImagePixels(image, width, height) {
   const canvas = new OffscreenCanvas(width, height);
@@ -219,6 +223,13 @@ export function alpha2BitmapUploadProbe() {
 }
 "#)]
 extern "C" {
+    #[wasm_bindgen(js_name = alpha2FrameCanvas, catch)]
+    fn frame_canvas(
+        frame: &web_sys::VideoFrame,
+        width: u32,
+        height: u32,
+    ) -> Result<web_sys::OffscreenCanvas, JsValue>;
+
     #[wasm_bindgen(js_name = alpha2FrameBitmap, catch)]
     fn frame_bitmap(
         frame: &web_sys::VideoFrame,
@@ -443,56 +454,22 @@ pub(crate) fn copy_out_failure(error: &JsValue) -> JsValue {
     coded
 }
 
-/// How browser WebGPU takes a `VideoFrame`. Firefox rejects a direct
-/// `copyExternalImageToTexture` with a `TypeError` (Mozilla bug 1922100) and needs an
-/// `ImageBitmap`; the first frame finds out which.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) enum VideoFrameCopy {
-    #[default]
-    Untried,
-    /// The browser took a frame directly; later failures are the frame's own.
-    Direct,
-    /// The browser refused the type; every frame goes through a bitmap.
-    Bitmap,
-}
-
-/// Uploads a `VideoFrame` into `texture` on browser WebGPU, directly or through a 2D canvas
-/// bitmap when the browser refuses the type. The texture holds straight color either way.
 pub(crate) fn upload_frame_webgpu(
     queue: &wgpu::Queue,
     frame: &web_sys::VideoFrame,
     texture: &wgpu::Texture,
     width: u32,
     height: u32,
-    copy: &mut VideoFrameCopy,
 ) -> Result<alpha2_render::SourceAlpha, JsValue> {
     let (Some(queue), Some(texture)) = (queue.as_webgpu(), texture.as_webgpu()) else {
         return Err(internal_error(
             "the WebGPU upload has no browser queue or texture",
         ));
     };
-    if *copy != VideoFrameCopy::Bitmap {
-        match copy_external_image(queue, frame, texture, width, height) {
-            Ok(()) => {
-                *copy = VideoFrameCopy::Direct;
-                return Ok(alpha2_render::SourceAlpha::Straight);
-            }
-            // After one direct copy succeeded, a `TypeError` is this frame's own failure.
-            Err(error)
-                if *copy == VideoFrameCopy::Untried
-                    && error.is_instance_of::<web_sys::js_sys::TypeError>() =>
-            {
-                *copy = VideoFrameCopy::Bitmap;
-            }
-            Err(error) => return Err(browser_rejected("VideoFrame", &error)),
-        }
-    }
-    let bitmap =
-        frame_bitmap(frame, width, height).map_err(|error| browser_rejected("canvas", &error))?;
-    // The copy reads the bitmap when issued, so it can close right after.
-    let copied = copy_external_image(queue, &bitmap, texture, width, height);
-    bitmap.close();
-    copied.map_err(|error| browser_rejected("ImageBitmap", &error))?;
+    let canvas =
+        frame_canvas(frame, width, height).map_err(|error| browser_rejected("canvas", &error))?;
+    copy_external_image(queue, &canvas, texture, width, height)
+        .map_err(|error| browser_rejected("canvas", &error))?;
     Ok(alpha2_render::SourceAlpha::Straight)
 }
 

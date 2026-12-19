@@ -130,6 +130,7 @@ import {
 } from "./preview.mjs";
 import {
   browserVideoConversion,
+  decodedFrameColor,
   decoderCursorBudget,
   webcodecsDecodeOrder,
   decoderSoftwareFallback,
@@ -185,6 +186,7 @@ export const cases = {
   "split-frame-rejected-submission": splitFrameRejectedSubmission,
   "video-color-contract": videoColorContract,
   "browser-video-conversion": browserVideoConversion,
+  "decoded-frame-color": decodedFrameColor,
   "decoder-software-fallback": decoderSoftwareFallback,
   "reverse-window-pixels": reverseWindowPixels,
   "decoder-cursor-budget": decoderCursorBudget,
@@ -352,6 +354,7 @@ export const videoImportCases = new Set([
   "webgpu-degraded-frames-stay-refused",
   "video-color-contract",
   "browser-video-conversion",
+  "decoded-frame-color",
   "sdr-chroma-siting",
   "time-offset-shifted-read",
   "frame-mix-slowed",

@@ -466,18 +466,24 @@ export class AssetLibrary {
    * `unsupported_media` for a file that is none of those or a video this browser decodes none of
    * (its `cause` a `DecodeUnavailableError` with the track's `facts`), `unreadable_media` when this
    * browser cannot read it (with the decoder's or demuxer's reason as message and `cause`), or with
-   * `signal`'s reason once it aborts a decode.
+   * `signal`'s reason once it aborts a decode. `thumbnail: false` imports a video with
+   * `thumbnail: null` and decodes none of its pictures, so a file the media element cannot open is
+   * then taken on the probe's word that this browser decodes it.
    */
   async importFile(
     file: MediaFile,
-    { signal }: { signal?: AbortSignal } = {},
+    {
+      signal,
+      thumbnail = true,
+    }: { signal?: AbortSignal; thumbnail?: boolean } = {},
   ): Promise<ImageAsset | VideoAsset | AudioAsset> {
-    return (await this.#import(file, signal)).asset;
+    return (await this.#import(file, signal, thumbnail)).asset;
   }
 
   async #import(
     file: MediaFile,
     signal?: AbortSignal,
+    thumbnail = true,
   ): Promise<{
     asset: ImageAsset | VideoAsset | AudioAsset;
     relinked: boolean;
@@ -500,7 +506,7 @@ export class AssetLibrary {
         as === "image"
           ? await this.#importImage(file, reference)
           : as === "video"
-            ? await this.#importVideo(file, reference, probe, signal)
+            ? await this.#importVideo(file, reference, probe, signal, thumbnail)
             : await this.#importAudio(file, reference);
       return { asset, relinked: !!reference };
     } catch (error) {
@@ -610,6 +616,7 @@ export class AssetLibrary {
     reference: MissingAsset | undefined = undefined,
     probe: VideoProbe | null = null,
     signal?: AbortSignal,
+    thumbnail = true,
   ): Promise<VideoAsset> {
     if (probe && !probe.video)
       throw new Error("the file has neither a picture nor sound");
@@ -684,9 +691,9 @@ export class AssetLibrary {
       thumbnail: null,
       peaks: null,
     };
-    if (element)
+    if (thumbnail && element)
       asset.thumbnail = await videoThumbnail(element, read.width, read.height);
-    else {
+    else if (thumbnail) {
       try {
         asset.thumbnail = await decodedThumbnail(asset, signal);
       } catch (error) {

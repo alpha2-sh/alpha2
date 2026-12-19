@@ -396,6 +396,87 @@ report({ ok: supply <= 1 && browser >= 8, supply, browser });
 `;
 }
 
+// Chrome on macOS converts the transfer of a hardware-decoded BT.709 frame when WebGPU copies it.
+export function decodedFrameColor() {
+  return `
+if (typeof VideoEncoder === "undefined" || typeof VideoDecoder === "undefined")
+  skip("webcodecs-video", "this browser has no WebCodecs video codecs");
+const { default: init, WebEffectRegistry } = await import("/packages/js/alpha2/wasm/alpha2_wasm.js");
+await init();
+const width = 128, height = 64, band = 32;
+const bands = [64, 112, 160, 208];
+const planes = new Uint8Array(width * height * 3 / 2).fill(128);
+for (let y = 0; y < height; y++)
+  for (let x = 0; x < width; x++) planes[y * width + x] = bands[Math.floor(x / band)];
+/** @type {VideoColorSpaceInit} */
+const colorSpace = { primaries: "bt709", transfer: "bt709", matrix: "bt709", fullRange: false };
+const codec = "avc1.42001f";
+/** @type {VideoEncoderConfig} */
+const encoding = { codec, width, height, bitrate: 4_000_000, avc: { format: "annexb" } };
+if (!(await VideoEncoder.isConfigSupported(encoding)).supported)
+  skip("webcodecs-video", "this browser encodes no H.264");
+/** @type {EncodedVideoChunk[]} */
+const chunks = [];
+const encoder = new VideoEncoder({ output: (chunk) => chunks.push(chunk), error: () => {} });
+encoder.configure(encoding);
+const source = new VideoFrame(planes, { format: "I420", codedWidth: width, codedHeight: height, timestamp: 0, colorSpace });
+encoder.encode(source, { keyFrame: true });
+source.close();
+await encoder.flush();
+encoder.close();
+if (chunks.length === 0) throw new Error("the encoder gave no chunk");
+/** @type {VideoDecoderConfig} */
+const decoding = { codec, codedWidth: width, codedHeight: height, colorSpace };
+/** @type {VideoFrame[]} */
+const decoded = [];
+const decoder = new VideoDecoder({ output: (frame) => decoded.push(frame), error: () => {} });
+decoder.configure(decoding);
+decoder.decode(chunks[0]);
+await decoder.flush();
+decoder.close();
+const frame = decoded.shift();
+for (const extra of decoded) extra.close();
+if (frame === undefined) throw new Error("the decoder gave no frame");
+const format = frame.format;
+if (format !== "I420" && format !== "NV12") {
+  frame.close();
+  skip("webcodecs-video", "the decoder gave " + format + " frames, which copy out as no planes");
+}
+const copied = new Uint8Array(frame.allocationSize());
+const layout = await frame.copyTo(copied);
+const project = JSON.stringify({
+  schema_version: 1, id: "decoded", name: "Decoded",
+  settings: { width, height, frame_rate: { num: 30, den: 1 }, sample_rate: 48000 },
+  sources: [{ id: "s", locator: "fixture://s", kind: "video" }],
+  timeline: { tracks: [{ id: "v", name: "V", kind: "video", clips: [{
+    id: "c", source_id: "s", timeline_range: { start: 0, end: 120000 }, source_range: { start: 0, end: 120000 },
+  }] }] },
+});
+const lumaAtBands = async (upload) => {
+  const engine = await gpuEngine(WebEffectRegistry);
+  const adapter = webgpuAdapter(engine);
+  engine.loadProject(project);
+  await duringVideoImport(engine, () => upload(engine));
+  const ticket = engine.beginExportAt(0n, "h264");
+  const rendered = ticket.kind === "rendered" ? await ticket.readback : ticket;
+  if (rendered.kind !== "rendered") throw new Error("the frame did not render: " + rendered.kind);
+  const { offset, stride } = rendered.layout[0];
+  const row = offset + (height / 2) * stride;
+  const luma = bands.map((_, index) => rendered.pixels[row + index * band + band / 2]);
+  engine.free();
+  return { adapter, luma };
+};
+const sdr = JSON.stringify({ primaries: "bt709", transfer: "bt709", matrix: "bt709", range: "limited", dynamic_range: "sdr" });
+const shown = frame.visibleRect ?? { width, height };
+const planar = await lumaAtBands((engine) => engine.uploadYuvFrame("s", 0n, format, shown.width, shown.height,
+  copied, Uint32Array.from(layout.flatMap((plane) => [plane.offset, plane.stride])),
+  Uint32Array.from([0, 0, width, height]), width, height, sdr, "left", width, height, 0, false));
+const presented = await lumaAtBands((engine) => engine.uploadPresentedVideoFrame("s", 0n, frame, width, height, 0, false));
+const worst = Math.max(...presented.luma.map((value, index) => Math.abs(value - planar.luma[index])));
+report({ adapter: presented.adapter, ok: worst <= 2, worst, format, planar: planar.luma, presented: presented.luma });
+`;
+}
+
 // copyExternalImageToTexture into an srgb-tagged rgba8unorm texture must not change the transfer.
 export function browserVideoConversion() {
   return `

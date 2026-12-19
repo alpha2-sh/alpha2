@@ -71,6 +71,8 @@ All notable changes to this project are documented in this file.
   `SurfaceImport::prepare` returns `SurfaceImportError` (`Refused` or `Failed { fault, message }`),
   and `SurfaceImport::note_fallback`, `SourceFrames::switch_to_memory` and
   `VideoBackends::open_memory` are new trait methods with defaults.
+- wasm: the `videoFrameCopy` getter of `WebEffectRegistry` is removed; `uploadPresentedVideoFrame`
+  always draws the frame on a 2D canvas before the GPU copy.
 
 ### Security
 
@@ -174,6 +176,14 @@ All notable changes to this project are documented in this file.
 - Releases publish `alpha2-android-<version>[-plugins]-symbols.zip`, the unstripped Android native
   libraries for symbolicating crashes, listed in `checksums.sha256` and covered by the build
   attestation.
+- Editor: `importFiles` takes `contentHash: false` (fingerprints without `content_sha256`, so a
+  file is not read whole) and `thumbnail: false` (no video picture decoded), and the media
+  adapter's `stage` takes the same options; `createBrowserBridge` takes `waveforms: false` to
+  derive no waveform peaks after imports.
+- Editor: the `clip.replace` command replaces one clip in place with every field given.
+- Editor: the preview worker loads the engine module the page compiled instead of fetching and
+  compiling the wasm again (`WasmModule` takes a `compile` option and keeps the `module` it ran;
+  `compileWasm` in `alpha2/wasm-module`).
 
 ### Changed
 
@@ -275,6 +285,12 @@ All notable changes to this project are documented in this file.
 
 ### Fixed
 
+- Browser WebGPU no longer draws hardware-decoded SDR video brighter than the engine's own
+  conversion of the same planes (Chrome on macOS converted the BT.709 transfer to sRGB in its
+  `VideoFrame` copy): every presented frame is drawn on the reused 2D canvas and the canvas is
+  copied, as WebGL2 already did.
+- Editor: adjustment sources count as media the engine draws, so a project with an adjustment
+  clip conforms and sends no host asset for it.
 - An export's `hardwareFallbackReasons` names `alphaChannel` only for a source a hardware
   decoder would otherwise decode; a lossless alpha source with no hardware decoder (QuickTime
   RLE, PNG, raw RGBA, FFV1, GIF, WebP) is counted as `noHardwareConfig`.

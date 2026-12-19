@@ -11,19 +11,24 @@ import { mediaSource } from "./range-file.js";
 
 /**
  * The fingerprint of `file` as media of `kind`. `size` is an image's decoded size; video and audio
- * are probed. `hash` computes the content hash (`sha256Blob` on this thread by default).
+ * are probed. `hash` computes the content hash (`sha256Blob` on this thread by default); `null`
+ * records none, so the file is not read whole.
  * @param {File} file
  * @param {string} kind
- * @param {{ signal?: AbortSignal, onProgress?: (bytes: number) => void, size?: { width: number, height: number }, hash?: (file: Blob, options: { signal?: AbortSignal, onProgress?: (bytes: number) => void }) => Promise<string> }} [options]
+ * @param {{ signal?: AbortSignal, onProgress?: (bytes: number) => void, size?: { width: number, height: number }, hash?: ((file: Blob, options: { signal?: AbortSignal, onProgress?: (bytes: number) => void }) => Promise<string>) | null }} [options]
  * @returns {Promise<import("alpha2/project").MediaFingerprint>}
  */
 export async function fingerprintFile(file, kind, options = {}) {
-  const hash = options.hash ?? sha256Blob;
+  const hash = options.hash === undefined ? sha256Blob : options.hash;
   const fingerprint = {
-    content_sha256: await hash(file, {
-      signal: options.signal,
-      onProgress: options.onProgress,
-    }),
+    ...(hash === null
+      ? {}
+      : {
+          content_sha256: await hash(file, {
+            signal: options.signal,
+            onProgress: options.onProgress,
+          }),
+        }),
     byte_length: file.size,
     modified_ms: file.lastModified,
   };

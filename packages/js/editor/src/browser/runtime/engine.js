@@ -44,7 +44,7 @@ export class Engine {
    * @param {any} sources
    * @param {any} library
    * @param {import("../types.js").RuntimeAssets} [runtimeAssets]
-   * @param {{ unreadableFrames?: string, videoConversion?: "engine" | "browser", opaqueEngineFrames?: "refuse" | "present-degraded", renderer?: "auto" | "gpu" | "cpu" }} [options]
+   * @param {{ unreadableFrames?: string, videoConversion?: "engine" | "browser", opaqueEngineFrames?: "refuse" | "present-degraded", renderer?: "auto" | "gpu" | "cpu", wasmModule?: WebAssembly.Module }} [options]
    */
   constructor(
     canvas,
@@ -56,12 +56,14 @@ export class Engine {
       videoConversion,
       opaqueEngineFrames,
       renderer = "auto",
+      wasmModule,
     } = {},
   ) {
     /** `"auto"` (hardware GPU, else CPU), `"gpu"` or `"cpu"`, as `createRenderer` takes them. */
     this.renderer = renderer;
     this.rendererChoice = null;
     this.runtimeAssets = runtimeAssets;
+    this.wasmModule = wasmModule;
     this.unreadableFrames = unreadableFrames;
     this.videoConversion = videoConversion;
     this.opaqueEngineFrames = opaqueEngineFrames;
@@ -83,7 +85,7 @@ export class Engine {
         "WebCodecs and OffscreenCanvas are required by this demo",
       );
     }
-    await loadEngineWasm(this.runtimeAssets.wasmUrl);
+    await loadEngineWasm(this.wasmModule ?? this.runtimeAssets.wasmUrl);
     const { wasm, choice } = await createRenderer(
       WebEffectRegistry,
       this.canvas,

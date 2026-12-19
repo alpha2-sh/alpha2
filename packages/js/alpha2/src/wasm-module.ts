@@ -6,7 +6,9 @@
 /** The parts of wasm-bindgen `web` glue a {@link WasmModule} uses. */
 export interface WasmBindgenGlue {
   /** The glue's asynchronous init; it reuses a finished instance. */
-  default(input?: { module_or_path: string | URL }): Promise<unknown>;
+  default(input?: {
+    module_or_path: string | URL | WebAssembly.Module;
+  }): Promise<unknown>;
   /**
    * Replaces the instance from the compiled module, invalidating objects made before. Present
    * when the glue is built to restart (the extension provider module).
@@ -14,30 +16,74 @@ export interface WasmBindgenGlue {
   __wbg_reset_state_async?(): Promise<void>;
 }
 
+/** Options of a {@link WasmModule}. */
+export interface WasmModuleOptions {
+  /**
+   * Compiles the `.wasm` file a load is given the URL of, instead of the glue, so that
+   * {@link WasmModule.module} holds the module this realm runs ({@link compileWasm}).
+   */
+  readonly compile?: (url: string | URL) => Promise<WebAssembly.Module>;
+}
+
+/**
+ * Fetches and compiles the `.wasm` file at `url`, streaming where the server types it
+ * `application/wasm`.
+ *
+ * @throws When the file cannot be fetched or is not a valid module.
+ */
+export async function compileWasm(
+  url: string | URL,
+): Promise<WebAssembly.Module> {
+  const response = await fetch(url);
+  if (!response.ok)
+    throw new Error(
+      `failed to fetch ${String(url)}: ${response.status} ${response.statusText}`,
+    );
+  const type = response.headers.get("content-type")?.split(";")[0]?.trim();
+  return typeof WebAssembly.compileStreaming === "function" &&
+    type === "application/wasm"
+    ? WebAssembly.compileStreaming(response)
+    : WebAssembly.compile(await response.arrayBuffer());
+}
+
 /**
  * One wasm-bindgen module. `importGlue` imports its glue, so a bundler sees a static specifier.
  */
 export class WasmModule<Glue extends WasmBindgenGlue> {
   readonly #importGlue: () => Promise<Glue>;
+  readonly #compile: WasmModuleOptions["compile"];
   #loading: Promise<Glue> | null = null;
   #glue: Glue | null = null;
+  #module: WebAssembly.Module | null = null;
 
-  constructor(importGlue: () => Promise<Glue>) {
+  constructor(
+    importGlue: () => Promise<Glue>,
+    { compile }: WasmModuleOptions = {},
+  ) {
     this.#importGlue = importGlue;
+    this.#compile = compile;
   }
 
   /**
-   * The loaded glue. `wasmUrl` locates the `.wasm` file when a bundler moved it, for the first
-   * load only. Concurrent calls share one load, and the next call retries a failed one.
+   * The loaded glue. `wasm` locates the `.wasm` file when a bundler moved it, or is the module
+   * compiled already (another realm's {@link module}), for the first load only. Concurrent calls
+   * share one load, and the next call retries a failed one.
    *
    * @throws When the module cannot be fetched, compiled or instantiated.
    */
-  load(wasmUrl?: string | URL): Promise<Glue> {
+  load(wasm?: string | URL | WebAssembly.Module): Promise<Glue> {
     this.#loading ??= (async () => {
-      const glue = await this.#importGlue();
+      const compile = this.#compile;
+      const [glue, input] = await Promise.all([
+        this.#importGlue(),
+        compile && (typeof wasm === "string" || wasm instanceof URL)
+          ? compile(wasm)
+          : Promise.resolve(wasm),
+      ]);
       await glue.default(
-        wasmUrl === undefined ? undefined : { module_or_path: wasmUrl },
+        input === undefined ? undefined : { module_or_path: input },
       );
+      this.#module = input instanceof WebAssembly.Module ? input : null;
       this.#glue = glue;
       return glue;
     })().catch((error: unknown) => {
@@ -45,6 +91,14 @@ export class WasmModule<Glue extends WasmBindgenGlue> {
       throw error;
     });
     return this.#loading;
+  }
+
+  /**
+   * The compiled module the loaded instance runs, which another realm can load from: `null`
+   * before a load, and after one where the glue fetched the file itself.
+   */
+  get module(): WebAssembly.Module | null {
+    return this.#module;
   }
 
   /**
