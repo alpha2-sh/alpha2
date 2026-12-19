@@ -266,6 +266,61 @@ fn a_rebind_keeps_the_windows_of_the_sources_named() {
     let _ = std::fs::remove_file(wav);
 }
 
+struct Watched(WindowedAudioSources<AudioStream>, Vec<i64>);
+
+impl alpha2_media::AudioBlockProvider for Watched {
+    fn block(
+        &self,
+        source: &alpha2_media::SourceId,
+        stream: Option<u32>,
+        start_sample: i64,
+        frames: usize,
+    ) -> Option<alpha2_media::AudioSpan<'_>> {
+        self.0.block(source, stream, start_sample, frames)
+    }
+}
+
+impl ProjectAudioSources for Watched {
+    fn prepare(
+        &mut self,
+        needs: &[alpha2_engine::AudioNeed],
+        cancel: &CancelToken,
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        if let Some(earliest) = needs
+            .iter()
+            .map(|need| need.source_range.start().ticks())
+            .min()
+        {
+            self.1.push(earliest);
+        }
+        self.0.prepare(needs, cancel).map_err(Into::into)
+    }
+}
+
+#[test]
+fn a_replacement_with_the_same_audio_graph_mixes_on_without_replaying_its_history() {
+    let wav = scratch_wav("followed", 20);
+    let sources = Watched(windowed(&wav, 4 << 20), Vec::new());
+    let mut mixer = Mixer::new(hour_project(), sources).expect("mix");
+    let at = 4 * frames(RATE as usize);
+    mix_range(&mut mixer, at, 2);
+    let next = at + 2 * frames(MIX_BLOCK);
+    let block_tick = next * SECOND_TICKS / i64::from(RATE);
+    let path = wav.clone();
+    mixer
+        .replace(project_reading_from(0), move |sources| {
+            sources.0.rebind(opener(&path, &Arc::default()), |_| true);
+        })
+        .expect("replaced");
+    mix_range(&mut mixer, next, 1);
+    let earliest = *mixer.sources.1.last().expect("prepared");
+    assert!(
+        block_tick - earliest < SECOND_TICKS / 100,
+        "the block at tick {block_tick} reads from tick {earliest}"
+    );
+    let _ = std::fs::remove_file(wav);
+}
+
 #[test]
 fn a_replaced_mix_goes_on_from_the_same_sample() {
     let wav = scratch_wav("replaced", 20);

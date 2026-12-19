@@ -30,6 +30,7 @@ mod curve_read;
 mod edge;
 mod envelope;
 mod graph;
+mod graph_key;
 mod mix;
 mod resample;
 mod stretch_read;
@@ -46,6 +47,7 @@ pub(in crate::audio) use envelope::{
 };
 pub(in crate::audio) use envelope::{constant_value, earliest, fill_envelope, pan_gains};
 use graph::{Format, MasterChain, MixGraph};
+use graph_key::GraphKey;
 #[cfg(test)]
 pub(in crate::audio) use resample::tick_cursor;
 pub(in crate::audio) use resample::{
@@ -286,6 +288,7 @@ pub struct AudioRenderer {
     /// at its own sample whatever the block size (see [`Self::replay_frames`]).
     stage_leads: Vec<i64>,
     master: MasterAudio,
+    graph: GraphKey,
     limiter: Option<PeakLimiter>,
     /// Loudness normalization gain, between the master gain and the limiter. 1.0 unless set.
     normalization_gain: f32,
@@ -429,6 +432,7 @@ impl AudioRenderer {
             limiter_lead,
             stage_leads,
             master: project.audio.clone(),
+            graph: GraphKey::of(project),
             limiter,
             normalization_gain: 1.0,
             hold_incomplete: false,
@@ -482,6 +486,31 @@ impl AudioRenderer {
         rebuilt.set_levels(self.measures_levels);
         *self = rebuilt;
         Ok(())
+    }
+
+    /// Mixes `snapshot` from the next block on with every processor's state kept, when its audio
+    /// graph is the one the renderer was built for: the same tracks, buses, routing and effects,
+    /// the same clips with the same effects, and faders and pans that move where they moved.
+    /// Their values come from `snapshot`. Returns `false` and changes nothing otherwise.
+    ///
+    /// For live preview: a renderer built for `snapshot` replays its settling history first, so
+    /// the two can differ until that history has passed.
+    pub fn follow(&mut self, snapshot: &EngineProject) -> bool {
+        let project = snapshot.project();
+        if GraphKey::of(project) != self.graph {
+            return false;
+        }
+        let (tracks, buses) = self.nodes.split_at_mut(self.track_count);
+        for (node, track) in tracks.iter_mut().zip(&project.timeline.tracks) {
+            node.gain.clone_from(&track.audio.gain);
+            node.pan.clone_from(&track.audio.pan);
+        }
+        for (node, bus) in buses.iter_mut().zip(&project.audio.buses) {
+            node.gain.clone_from(&bus.gain);
+            node.pan.clone_from(&bus.pan);
+        }
+        self.master.gain.clone_from(&project.audio.gain);
+        true
     }
 
     /// How many taps the renderer holds.

@@ -1907,7 +1907,9 @@ impl State {
         if shared.lose_device.swap(false, Ordering::AcqRel)
             && let Some(output) = self.output.as_ref()
         {
-            output.gpu.device().destroy();
+            let device = output.gpu.device();
+            device.destroy();
+            let _ = device.poll(wgpu::PollType::wait_indefinitely());
         }
         let lost = |state: &Self| state.output.as_ref().is_some_and(Output::is_lost);
         let reopened = lost(self) && self.reopen_output(session, shared);
