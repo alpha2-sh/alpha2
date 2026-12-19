@@ -303,8 +303,17 @@ MALFORMED: dict[str, tuple[str, Any, str]] = {
         "tool error",
     ),
     "a tool name that is a list": (raw_call(["describe_project"], {}), 1, "-32602"),
-    # A parser without a nesting limit (Python 3.15) reads it and finds no request instead.
-    "a line nested too deep to parse": ("[" * 100_000 + "]" * 100_000, None, "-32700|-32600"),
+    "a line nested too deep to parse": ("[" * 100_000 + "]" * 100_000, None, "-32700"),
+    "a request nested past the engine's limit": (
+        raw_call("describe_project", {"project": json.loads("[" * 128 + "]" * 128)}),
+        None,
+        "-32700",
+    ),
+    "a request whose strings hold many brackets": (
+        raw_call("describe_project", {"project": "[" * 1000}),
+        1,
+        "tool error",
+    ),
     "a ping whose id is a lone surrogate": (
         '{"jsonrpc":"2.0","id":"\\ud800","method":"ping"}',
         "\ud800",

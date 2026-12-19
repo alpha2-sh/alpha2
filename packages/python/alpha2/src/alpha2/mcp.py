@@ -17,6 +17,7 @@ import collections
 import json
 import math
 import os
+import re
 import stat
 import sys
 import threading
@@ -1034,12 +1035,34 @@ def serve(server: Server, reader: IO[bytes] | None = None, writer: IO[bytes] | N
         server.close()
 
 
+_DEEPEST = 128
+
+_NESTING = re.compile(rb'"(?:[^"\\]++|\\.)*+"|[\[\]{}]')
+
+
+def _nested_too_deep(line: bytes) -> bool:
+    if line.count(b"[") + line.count(b"{") <= _DEEPEST:
+        return False
+    depth = 0
+    for token in _NESTING.finditer(line):
+        bracket = token[0]
+        if bracket in (b"[", b"{"):
+            depth += 1
+            if depth > _DEEPEST:
+                return True
+        elif bracket in (b"]", b"}"):
+            depth -= 1
+    return False
+
+
 def _reply(protocol: _Protocol, line: bytes) -> dict[str, Any] | None:
+    if _nested_too_deep(line):
+        return _error(None, -32700, f"nested deeper than {_DEEPEST}")
     try:
         message = json.loads(line)
     except (KeyboardInterrupt, SystemExit, GeneratorExit):
         raise
-    except BaseException:  # noqa: BLE001 - also too deep (RecursionError) or not UTF-8
+    except BaseException:  # noqa: BLE001 - also not UTF-8
         return _error(None, -32700, "not JSON")
     try:
         return protocol.answer(message)
