@@ -102,6 +102,7 @@ function serveEditorWorker(scope) {
               videoConversion: request.videoConversion,
               opaqueEngineFrames: request.opaqueEngineFrames,
               renderer: request.renderer ?? "auto",
+              wasmModule: request.wasmModule,
             },
           );
           audio = new AudioWindowSupplier(library);
@@ -281,6 +282,7 @@ export function createWorkerPreview(
   {
     sessionId = crypto.randomUUID(),
     runtimeAssets = {},
+    wasmModule,
     canvas,
     bitmapOutput = false,
     width = 16,
@@ -370,6 +372,7 @@ export function createWorkerPreview(
     "init",
     {
       runtimeAssets,
+      ...(wasmModule ? { wasmModule } : {}),
       bitmapOutput,
       width,
       height,

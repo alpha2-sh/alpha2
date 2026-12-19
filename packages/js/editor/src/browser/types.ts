@@ -942,6 +942,11 @@ export interface WorkerPreviewOptions {
   /** Tags every message; replies for another session are dropped. A random UUID by default. */
   readonly sessionId?: string;
   readonly runtimeAssets?: RuntimeAssets;
+  /**
+   * The engine's wasm compiled already (`runtimeAssets.wasmUrl`'s file), which the worker loads
+   * instead of fetching and compiling the file again.
+   */
+  readonly wasmModule?: WebAssembly.Module;
   /** A canvas to render into, transferred to the worker. */
   readonly canvas?: OffscreenCanvas;
   /** `engine` (the default) or `browser`; see `BrowserBridgeOptions.videoConversion`. */

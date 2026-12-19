@@ -2358,10 +2358,14 @@ export function createBrowserBridge(
             : {}),
           extensionModuleUrls: extensionWasmUrls(runtimeAssets),
         };
+        const wasmModule = (
+          await import("./runtime/wasm.js")
+        ).engineWasmModule();
         // A worker that cannot be made or started leaves the surface to the main renderer.
         try {
           workerPreview = createWorkerPreview(runtimeAssets.workerFactory(), {
             runtimeAssets: workerRuntime,
+            ...(wasmModule ? { wasmModule } : {}),
             bitmapOutput: true,
             width: canvas.width,
             height: canvas.height,
