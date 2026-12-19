@@ -337,10 +337,10 @@ fn source_ids_seconds(count: usize) -> f64 {
 #[test]
 fn listing_a_namespace_ids_scales_linearly() {
     let small = source_ids_seconds(20_000);
-    let large = source_ids_seconds(40_000);
+    let large = source_ids_seconds(160_000);
     assert!(
-        large < 3.0 * small,
-        "20000 ids {small:.4} s, 40000 ids {large:.4} s"
+        large < 20.0 * small,
+        "20000 ids {small:.4} s, 160000 ids {large:.4} s"
     );
 }
 
