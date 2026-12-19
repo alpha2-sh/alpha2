@@ -89,14 +89,15 @@ impl AckRoutes {
         if header.len() > MAX_EXTRACT_ACK_BYTES {
             let bytes = header.len();
             drop(header);
-            if let Some(route) = self.routes.get(request_id) {
-                let _ = route.try_send(Err(HostError::new(
+            self.refuse(
+                request_id,
+                HostError::new(
                     "RESOURCE_LIMIT",
                     format!(
                         "extract.ack header is {bytes} bytes, more than the {MAX_EXTRACT_ACK_BYTES} allowed"
                     ),
-                )));
-            }
+                ),
+            );
             return AckRouteOutcome::TooLarge;
         }
         let Some(route) = self.routes.get(request_id) else {
@@ -106,6 +107,12 @@ impl AckRoutes {
             Ok(()) => AckRouteOutcome::Delivered,
             Err(TrySendError::Full(_)) => AckRouteOutcome::Full,
             Err(TrySendError::Disconnected(_)) => AckRouteOutcome::Unknown,
+        }
+    }
+
+    fn refuse(&self, request_id: &str, error: HostError) {
+        if let Some(route) = self.routes.get(request_id) {
+            let _ = route.try_send(Err(error));
         }
     }
 
@@ -129,6 +136,13 @@ pub fn route_ack(request_id: &str, header: String) -> AckRouteOutcome {
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .route_ack(request_id, header)
+}
+
+pub fn refuse_ack(request_id: &str, error: HostError) {
+    acks()
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .refuse(request_id, error);
 }
 
 struct AckRoute(String);
@@ -481,6 +495,7 @@ impl TimelineFrames<'_> {
             &[entry],
             false,
             alpha2_native::ExistingOutput::Refuse,
+            &mut Vec::new(),
         )?;
         let png = std::mem::take(&mut self.host.reply_attachments)
             .pop()
@@ -569,6 +584,22 @@ impl Supplier for HostSupplier<'_> {
     }
 }
 
+pub(crate) fn source_video_reader(
+    project: &Project,
+    id: &alpha2_media::SourceId,
+    location: impl Into<alpha2_host_media::remote::SourceLocation>,
+    cancel: &CancelToken,
+) -> Result<alpha2_host_pipeline::extract::VideoReader<alpha2_native::NativeDecoder>, HostError> {
+    let mut decoder = alpha2_native::NativeDecoder::open(location)
+        .map_err(|error| HostError::from(HostPipelineError::from_error(error)))?;
+    decoder.declare_color(project.declared_video_color(id));
+    Ok(alpha2_host_pipeline::extract::VideoReader::new(
+        decoder,
+        id.clone(),
+        cancel.clone(),
+    ))
+}
+
 /// Answers an `extract` request with a client-side extractor.
 ///
 /// # Errors
@@ -641,13 +672,7 @@ pub fn handle(
             let path = path(id).ok_or_else(|| {
                 HostError::new("MISSING_INPUT", format!("no media for source {id}"))
             })?;
-            let decoder = alpha2_native::NativeDecoder::open(&path)
-                .map_err(|error| HostError::from(HostPipelineError::from_error(error)))?;
-            Some(alpha2_host_pipeline::extract::VideoReader::new(
-                decoder,
-                id.clone(),
-                (*cancel).clone(),
-            ))
+            Some(source_video_reader(&parsed, id, &path, &cancel)?)
         }
         _ => None,
     };

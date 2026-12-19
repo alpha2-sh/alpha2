@@ -74,6 +74,10 @@ test(
       );
       for (const { id } of fixture.expected.report.created)
         assert.ok(editor.query().clips.has(id), `${fixture.name} ${id}`);
+      if (serializeDocument(editor.document) === before) {
+        assert.equal(editor.getSnapshot().canUndo, false, fixture.name);
+        continue;
+      }
       assert.equal(editor.getSnapshot().undoLabel, fixture.request.op);
       assert.ok(editor.undo());
       assert.equal(serializeDocument(editor.document), before, fixture.name);
@@ -240,6 +244,121 @@ test(
 );
 
 test(
+  "markers follow an engine edit's timeline ripple and refuse one that removes their time",
+  { skip },
+  async () => {
+    const wasm = await engine();
+    const removal = {
+      op: "remove_ranges",
+      ranges: {
+        list: [{ start: SECOND, end: 2 * SECOND }],
+        anchor: { type: "timeline" },
+      },
+      target: { clips: ["c"] },
+    };
+    const run = (time) => {
+      const editor = createEditor({ document: createDocument(project()) });
+      assert.ok(
+        editor.dispatch({
+          type: "marker.add",
+          marker: { id: "m", time, name: "Beat" },
+        }).ok,
+      );
+      const { project: base, read } = editor.editProject();
+      const applied = applyEdit(wasm, base, removal);
+      return {
+        editor,
+        result: editor.applyEdit(applied, { read, request: removal }),
+      };
+    };
+    const after = run(3 * SECOND);
+    assert.ok(after.result.ok, after.result.error?.message);
+    assert.equal(
+      after.editor.document.project.timeline.tracks[0].clips.at(-1)
+        .timeline_range.end,
+      3 * SECOND,
+    );
+    assert.equal(after.editor.document.metadata.markers[0].time, 2 * SECOND);
+    const inside = run(SECOND + SECOND / 2);
+    assert.equal(inside.result.ok, false);
+    assert.equal(inside.result.error.code, "sync_conflict");
+  },
+);
+
+test(
+  "an engine edit that changes nothing commits no step and keeps the redo stack",
+  { skip },
+  async () => {
+    const wasm = await engine();
+    const editor = createEditor({ document: createDocument(project()) });
+    for (const name of ["one", "two"])
+      assert.ok(
+        editor.dispatch({ type: "project.update", patch: { name } }).ok,
+      );
+    assert.ok(editor.undo());
+    assert.ok(editor.undo());
+    const before = editor.document;
+    const revision = editor.revision;
+    const outside = {
+      op: "split_at",
+      times: { list: [10 * SECOND], anchor: { type: "timeline" } },
+      target: { clips: ["c"] },
+    };
+    const { project: base, read } = editor.editProject();
+    const applied = applyEdit(wasm, base, outside);
+    assert.deepEqual(applied.report.created, []);
+    const result = editor.applyEdit(applied, { read, request: outside });
+    assert.ok(result.ok, result.error?.message);
+    assert.equal(editor.document, before);
+    assert.equal(editor.revision, revision);
+    assert.equal(editor.getSnapshot().canRedo, true);
+  },
+);
+
+test(
+  "a track ripple and a split leave markers where they were",
+  { skip },
+  async () => {
+    const wasm = await engine();
+    for (const request of [
+      {
+        op: "remove_ranges",
+        ranges: {
+          list: [{ start: SECOND, end: 2 * SECOND }],
+          anchor: { type: "timeline" },
+        },
+        target: { clips: ["c"] },
+        ripple: "track",
+      },
+      {
+        op: "split_at",
+        times: { list: [SECOND], anchor: { type: "timeline" } },
+        target: { clips: ["c"] },
+      },
+    ]) {
+      const editor = createEditor({ document: createDocument(project()) });
+      assert.ok(
+        editor.dispatch({
+          type: "marker.add",
+          marker: { id: "m", time: 3 * SECOND, name: "Beat" },
+        }).ok,
+      );
+      const { project: base, read } = editor.editProject();
+      const result = editor.applyEdit(applyEdit(wasm, base, request), {
+        read,
+        request,
+      });
+      assert.ok(result.ok, result.error?.message);
+      assert.equal(
+        editor.document.metadata.markers[0].time,
+        3 * SECOND,
+        request.op,
+      );
+    }
+  },
+);
+
+test(
   "a locked track refuses an edit result that changes it",
   { skip },
   async () => {
@@ -258,6 +377,116 @@ test(
       request: split,
     });
     assert.equal(result.error?.code, "locked");
+  },
+);
+
+test(
+  "cue ids stay with their cues when an engine edit removes a cue before them",
+  { skip },
+  async () => {
+    const wasm = await engine();
+    const captioned = project();
+    captioned.timeline.tracks.push({
+      id: "subs",
+      name: "Subs",
+      kind: "caption",
+      captions: {
+        cues: [
+          { timeline_range: { start: 0, end: SECOND / 2 }, text: "one" },
+          {
+            timeline_range: {
+              start: SECOND + SECOND / 4,
+              end: SECOND + SECOND / 2,
+            },
+            text: "two",
+          },
+          {
+            timeline_range: { start: 3 * SECOND, end: 3 * SECOND + SECOND / 2 },
+            text: "three",
+          },
+        ],
+      },
+    });
+    const editor = createEditor({ document: createDocument(captioned) });
+    const ids = editor.document.metadata.instanceIds["subs/cues"];
+    assert.equal(ids.length, 3);
+    const removal = {
+      op: "remove_ranges",
+      ranges: {
+        list: [{ start: SECOND, end: 2 * SECOND }],
+        anchor: { type: "timeline" },
+      },
+      target: { clips: ["c"] },
+    };
+    const { project: base, read } = editor.editProject();
+    const result = editor.applyEdit(applyEdit(wasm, base, removal), {
+      read,
+      request: removal,
+    });
+    assert.ok(result.ok, result.error?.message);
+    const cues = editor.document.project.timeline.tracks[1].captions.cues;
+    assert.deepEqual(
+      cues.map((cue) => cue.text),
+      ["one", "three"],
+    );
+    assert.deepEqual(editor.document.metadata.instanceIds["subs/cues"], [
+      ids[0],
+      ids[2],
+    ]);
+  },
+);
+
+test(
+  "an engine edit keeps the ids of the cues it keeps when it removes several or trims one",
+  { skip },
+  async () => {
+    const wasm = await engine();
+    const at = (start, end) => ({
+      start: Math.round(start * SECOND),
+      end: Math.round(end * SECOND),
+    });
+    const captioned = project();
+    captioned.timeline.tracks.push({
+      id: "subs",
+      name: "Subs",
+      kind: "caption",
+      captions: {
+        cues: [
+          { timeline_range: at(0, 0.5), text: "one" },
+          { timeline_range: at(1.25, 1.5), text: "two" },
+          { timeline_range: at(1.6, 1.9), text: "three" },
+          { timeline_range: at(3, 3.5), text: "four" },
+        ],
+      },
+    });
+    const removed = (start, end) => {
+      const editor = createEditor({ document: createDocument(captioned) });
+      const ids = editor.document.metadata.instanceIds["subs/cues"];
+      const removal = {
+        op: "remove_ranges",
+        ranges: { list: [at(start, end)], anchor: { type: "timeline" } },
+        target: { clips: ["c"] },
+      };
+      const { project: base, read } = editor.editProject();
+      const result = editor.applyEdit(applyEdit(wasm, base, removal), {
+        read,
+        request: removal,
+      });
+      assert.ok(result.ok, result.error?.message);
+      return {
+        ids,
+        texts: editor.document.project.timeline.tracks[1].captions.cues.map(
+          (cue) => cue.text,
+        ),
+        kept: editor.document.metadata.instanceIds["subs/cues"],
+      };
+    };
+    const several = removed(1, 2);
+    assert.deepEqual(several.texts, ["one", "four"]);
+    assert.deepEqual(several.kept, [several.ids[0], several.ids[3]]);
+    const trimmed = removed(1.3, 1.4);
+    assert.deepEqual(trimmed.texts, ["one", "two", "three", "four"]);
+    assert.deepEqual(trimmed.kept, trimmed.ids);
   },
 );
 

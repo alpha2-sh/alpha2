@@ -1,5 +1,5 @@
 {
-  "engine": "0.11.1",
+  "engine": "0.12.0",
   "topics": [
     {
       "topic": "project",
@@ -84,6 +84,7 @@
               "summary": "Evidence of a source's media, each part recorded only when known.",
               "refers_to": [
                 "ColorMetadata",
+                "MediaTime",
                 "StreamTopology"
               ]
             },
@@ -2099,7 +2100,8 @@
               "name": "MaskShape",
               "summary": "One mask outline and how it combines with those before it.",
               "refers_to": [
-                "Anim"
+                "Anim",
+                "MaskMode"
               ]
             },
             {

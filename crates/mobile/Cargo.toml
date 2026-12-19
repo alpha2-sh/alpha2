@@ -32,9 +32,9 @@ alpha2-eval.workspace = true
 alpha2-extensions = { workspace = true, features = ["svg", "animated-image", "image-sequence", "lottie", "exr", "latex", "pdf"] }
 alpha2-gpu.workspace = true
 alpha2-host-media = { workspace = true, features = ["cpal-host", "probe"] }
+alpha2-host-protocol.workspace = true
 alpha2-host-pipeline = { workspace = true, features = ["cpal-host", "providers"] }
 alpha2-host-plugins = { workspace = true, optional = true }
-alpha2-host-protocol = { workspace = true, features = ["effect-requests"] }
 alpha2-layout.workspace = true
 alpha2-media.workspace = true
 alpha2-model.workspace = true

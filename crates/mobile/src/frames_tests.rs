@@ -551,3 +551,108 @@ fn cancelling_frames_while_paused_returns_aborted_without_resume() {
     assert!(started.elapsed() < Duration::from_secs(1));
     waiter.join().expect("waiter");
 }
+
+#[test]
+fn a_provider_source_is_pictured_or_refused_before_it_starts() {
+    let engine = session();
+    for (format, kind, file) in [
+        ("animated_image", "video", "corpus/extensions/animation.gif"),
+        ("svg", "image", "corpus/extensions/shapes.svg"),
+    ] {
+        let mut project: serde_json::Value =
+            serde_json::from_str(&source_project(kind)).expect("JSON");
+        project["sources"][0]["provider"] = serde_json::json!({ "format": format });
+        let request = FramesRequest {
+            project_json: project.to_string(),
+            ..source_request(kind, file, 64, vec![at(0)])
+        };
+        let (send, heard) = channel();
+        let outcome = match engine.frames(request, Arc::new(Listener(Mutex::new(send)))) {
+            Err(Alpha2Error::InvalidInput { .. }) => continue,
+            Err(other) => panic!("{format}: {other:?}"),
+            Ok(handle) => pollster::block_on(handle.outcome()),
+        };
+        let heard: Vec<Heard> = heard.try_iter().collect();
+        assert!(
+            matches!(&outcome, Ok(summary) if summary.made == 1),
+            "{format}: accepted, then {outcome:?} with {heard:?}"
+        );
+    }
+}
+
+#[test]
+fn stills_are_checked_as_the_host_checks_them_before_any_render() {
+    let engine = session();
+    let directory = scratch("still-checks");
+    let path = |name: &str| directory.join(name).to_string_lossy().into_owned();
+    let entry = |time_ticks: i64, output: &str| StillEntry {
+        time_ticks,
+        output_path: path(output),
+    };
+    let cases = [
+        (
+            "two stills to one file",
+            vec![entry(0, "same.png"), entry(30_000, "same.png")],
+        ),
+        ("a negative time", vec![entry(-1, "negative.png")]),
+        (
+            "more than 256 stills",
+            (0..257)
+                .map(|index| entry(0, &format!("many-{index}.png")))
+                .collect(),
+        ),
+    ];
+    let mut unchecked = Vec::new();
+    for (case, stills) in cases {
+        let answer = engine.stills(StillsRequest {
+            project_json: project(),
+            assets: assets(),
+            stills,
+            size: Some(StillSize {
+                width: 64,
+                height: 36,
+            }),
+            ..StillsRequest::default()
+        });
+        let written = std::fs::read_dir(&directory).expect("directory").count();
+        if !matches!(answer, Err(Alpha2Error::InvalidInput { .. })) || written != 0 {
+            unchecked.push(format!("{case}: {answer:?}, {written} files written"));
+        }
+        for file in std::fs::read_dir(&directory).expect("directory") {
+            std::fs::remove_file(file.expect("entry").path()).expect("remove");
+        }
+    }
+    let _ = std::fs::remove_dir_all(&directory);
+    assert!(unchecked.is_empty(), "{unchecked:#?}");
+}
+
+#[test]
+fn two_stills_at_two_times_to_two_files_render() {
+    let engine = session();
+    let directory = scratch("still-pair");
+    let path = |name: &str| directory.join(name).to_string_lossy().into_owned();
+    engine
+        .stills(StillsRequest {
+            project_json: project(),
+            assets: assets(),
+            stills: vec![
+                StillEntry {
+                    time_ticks: 0,
+                    output_path: path("first.png"),
+                },
+                StillEntry {
+                    time_ticks: 30_000,
+                    output_path: path("second.png"),
+                },
+            ],
+            size: Some(StillSize {
+                width: 64,
+                height: 36,
+            }),
+            ..StillsRequest::default()
+        })
+        .expect("stills");
+    assert!(directory.join("first.png").is_file());
+    assert!(directory.join("second.png").is_file());
+    let _ = std::fs::remove_dir_all(&directory);
+}

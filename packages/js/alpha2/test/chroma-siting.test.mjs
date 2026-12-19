@@ -172,6 +172,42 @@ test("a stream's parameter sets say the shape of its samples, as FFmpeg's decode
   );
 });
 
+test("an hvcC record of configuration version 0 reads like version 1", async () => {
+  for (const name of ["hevc-topleft.mp4", "hevc-padded.mp4"]) {
+    const { codec, description } = await streamOf(name);
+    const first = Uint8Array.from(new Uint8Array(description));
+    assert.equal(first[0], 1, name);
+    const zero = Uint8Array.from(first);
+    zero[0] = 0;
+    assert.equal(
+      chromaSitingForStream(codec, zero),
+      chromaSitingForStream(codec, first),
+      name,
+    );
+    assert.deepEqual(
+      sampleAspectForStream(codec, zero),
+      sampleAspectForStream(codec, first),
+      name,
+    );
+  }
+});
+
+test("an HEVC description in Annex B is not read as an hvcC record", () => {
+  const sps = hevcSps(1, 1);
+  for (const start of [
+    [0, 0, 1],
+    [0, 0, 0, 1],
+  ]) {
+    const annexB = Uint8Array.from([...start, ...sps]);
+    assert.ok(annexB.length >= 23);
+    assert.equal(sampleAspectForStream("hvc1.1.6.L90.B0", annexB), undefined);
+    assert.deepEqual(sampleAspectForStream("hvc1.1.6.L90.B0", annexB, annexB), {
+      num: 4,
+      den: 3,
+    });
+  }
+});
+
 test("an AV1 sequence header names a position only for 4:2:0", () => {
   // seq_profile 0, reduced still picture header, 8-bit, no colour description, studio range.
   const header = (position) => {
@@ -469,3 +505,72 @@ function hevcSps(type, subLayers) {
   bits.flag(0);
   return bits.nal([0x42, 0x01]);
 }
+
+test("an HEVC SPS whose long-term picture order bits run past its end is refused", () => {
+  const bits = new BitWriter();
+  bits.u(4, 0).u(3, 0).u(1, 1);
+  bits.u(2, 0).u(1, 0).u(5, 1).u(32, 0x60000000).u(4, 0b1001).u(43, 0);
+  bits.u(1, 0).u(8, 90);
+  bits.ue(0).ue(1).ue(64).ue(48).flag(0).ue(0).ue(0);
+  bits.ue(2 ** 32 - 6);
+  bits.flag(1).ue(3).ue(1).ue(0);
+  bits.ue(0).ue(2).ue(0).ue(3).ue(1).ue(1);
+  bits.flag(0).flag(0).flag(0).flag(0);
+  bits.ue(0);
+  bits.flag(1).ue(1);
+  bits.flag(1).flag(1);
+  bits.flag(1).flag(0).flag(0).flag(0).flag(1).ue(2).ue(2);
+  bits.flag(0).flag(0).flag(0).flag(0).flag(0).flag(0);
+  const sps = bits.nal([0x42, 0x01]);
+  assert.throws(() => hevcSpsSiting(sps), /parameter set ends early/);
+});
+
+function hevcSpsWithLongTermPictures(pocLsbMinus4) {
+  const bits = new BitWriter();
+  bits.u(4, 0).u(3, 0).u(1, 1);
+  bits.u(2, 0).u(1, 0).u(5, 1).u(32, 0x60000000).u(4, 0b1001).u(43, 0);
+  bits.u(1, 0).u(8, 90);
+  bits.ue(0).ue(1).ue(64).ue(48).flag(0).ue(0).ue(0);
+  bits.ue(pocLsbMinus4);
+  bits.flag(1).ue(3).ue(1).ue(0);
+  bits.ue(0).ue(2).ue(0).ue(3).ue(1).ue(1);
+  bits.flag(0).flag(0).flag(0).flag(0);
+  bits.ue(0);
+  bits
+    .flag(1)
+    .ue(1)
+    .u(pocLsbMinus4 + 4, 1)
+    .flag(1);
+  bits.flag(1).flag(1);
+  bits.flag(0);
+  return bits.nal([0x42, 0x01]);
+}
+
+test("an HEVC SPS takes picture order bits up to the largest the spec allows", () => {
+  assert.equal(hevcSpsSiting(hevcSpsWithLongTermPictures(12)), "left");
+  assert.throws(
+    () => hevcSpsSiting(hevcSpsWithLongTermPictures(13)),
+    /parameter set ends early/,
+  );
+});
+
+function av1ProfileOneHeader(widthBits, heightBits) {
+  const bits = new BitWriter();
+  bits.u(3, 1).flag(0).flag(1).u(5, 8);
+  bits.u(4, widthBits - 1).u(4, heightBits - 1);
+  bits.u(widthBits, 0).u(heightBits, 0);
+  bits.u(3, 0).u(3, 0);
+  bits.flag(0).flag(0).flag(1);
+  return bits.bytes().subarray(0, 4);
+}
+
+test("an AV1 header whose last field ends at its last bit reads, one bit more is refused", () => {
+  assert.equal(
+    av1SequenceHeaderSiting(av1ProfileOneHeader(2, 3)),
+    "unspecified",
+  );
+  assert.throws(
+    () => av1SequenceHeaderSiting(av1ProfileOneHeader(3, 3)),
+    /parameter set ends early/,
+  );
+});

@@ -45,6 +45,7 @@ fn frame(track: TrackId, dts: i64) -> Packet {
         keyframe: true,
         data: Bytes::from_static(b"frame"),
         discard: (0, 0),
+        hidden: false,
     }
 }
 

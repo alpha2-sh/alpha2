@@ -203,6 +203,13 @@ impl Terminations {
         }
     }
 
+    pub(crate) fn request_stopped(&self) -> bool {
+        let state = self.lock();
+        state.requested.is_some()
+            || state.retiring.is_some()
+            || stop_of(&state, current_request()).is_some()
+    }
+
     /// The drain reason, when the host stopped request `sequence` because it retires.
     fn retired(&self, sequence: u64) -> Option<&'static str> {
         match stop_of(&self.lock(), Some(sequence)) {
@@ -393,6 +400,10 @@ pub(crate) fn export_cancel() -> ExportCancel {
     TERMINATIONS.export_cancel()
 }
 
+pub(crate) fn request_stopped() -> bool {
+    TERMINATIONS.request_stopped()
+}
+
 /// Once the request was cancelled or a termination asked for, the failure is reported as the
 /// cancel, whatever the export stopped at.
 pub(crate) fn cancelled_by_request_or_termination(
@@ -430,7 +441,11 @@ pub(crate) fn cancelled_by_request_or_termination(
 
 /// The answer of a request the host stopped because it retires for `reason`.
 pub(crate) fn retiring_message(reason: &str) -> String {
-    format!("the host is retiring ({reason}); the request was stopped and left no output")
+    format!("{} and left no output", retiring_stopped_message(reason))
+}
+
+pub(crate) fn retiring_stopped_message(reason: &str) -> String {
+    format!("the host is retiring ({reason}); the request was stopped")
 }
 
 /// How long a retiring host waits for the requests it stopped: as long as a termination does.

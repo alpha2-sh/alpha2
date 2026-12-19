@@ -17,7 +17,7 @@ use super::settings::{
     AudioQualityRequest, ExportStrategy, LoudnessRequest, MemoryRequest, RateRequest,
     RenderCacheRequest, VideoInputPolicy, VideoQualityRequest,
 };
-use crate::effect_request::EffectRequest;
+use alpha2_engine::effect_request::EffectRequest;
 use alpha2_host_media::codecs::{NativeAudioCodec, NativeVideoCodec};
 
 /// An `export` request.

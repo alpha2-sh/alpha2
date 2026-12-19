@@ -57,7 +57,7 @@ pub struct Faces {
     smoothing: f32,
     mesh: Option<Mesh>,
     detections: BTreeMap<i64, Vec<Detection>>,
-    outlines: BTreeMap<i64, Vec<Outline>>,
+    outlines: BTreeMap<i64, Vec<Option<Outline>>>,
     frame_size: Option<(u32, u32)>,
 }
 

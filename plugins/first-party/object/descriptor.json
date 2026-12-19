@@ -101,7 +101,7 @@
           "type": "string"
         },
         "title": "Classes",
-        "description": "Optional COCO class names to keep in detect mode; omitted or empty keeps all 80 classes.",
+        "description": "Optional COCO class names in detect mode: keep detections whose best class is one of these; omitted or empty keeps all 80 classes.",
         "x-alpha2-group": "Detect",
         "x-alpha2-order": 6
       },

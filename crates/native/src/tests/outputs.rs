@@ -28,7 +28,7 @@ fn an_audio_encode_thread_that_cannot_start_fails_the_open_and_leaves_no_partial
     let audio = crate::AudioStreamConfig {
         codec: crate::NativeAudioCodec::Aac,
         sample_rate: 48_000,
-        channels: 2,
+        speakers: alpha2_media::SpeakerLayout::STEREO,
         bit_rate: 128_000,
     };
     crate::encode::REFUSE_AUDIO_ENCODE_THREAD.set(true);
@@ -99,7 +99,7 @@ fn an_output_that_fails_to_open_removes_the_partial_it_created() {
         Some(crate::AudioStreamConfig {
             codec: crate::NativeAudioCodec::Opus,
             sample_rate: 48_000,
-            channels: 2,
+            speakers: alpha2_media::SpeakerLayout::STEREO,
             bit_rate: 96_000,
         }),
     )
@@ -765,4 +765,60 @@ fn a_published_video_is_synced_before_its_rename() {
     assert_eq!(report.method, crate::PublishMethod::RenameNoReplace);
     assert!(!report.staged_locally && report.retries == 0, "{report:?}");
     fs::remove_file(&path).expect("cleanup");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_cancelled_wav_write_whose_partial_cannot_be_removed_is_cancelled() {
+    use std::os::unix::fs::PermissionsExt;
+    let directory = output_path("wav-cancel-discard");
+    let _ = fs::remove_dir_all(&directory);
+    fs::create_dir(&directory).expect("folder");
+    let mut sink =
+        NativeWavEncodeSink::create(directory.join("out.wav"), 48_000, 1).expect("the WAV opens");
+    let block = AudioBlock {
+        start_sample: 0,
+        sample_rate: 48_000,
+        speakers: alpha2_media::SpeakerLayout::default_for(1).expect("mono"),
+        channels: vec![vec![0.25; 16]],
+    };
+    sink.write_audio(&block, &CancelToken::default())
+        .expect("a block");
+    fs::set_permissions(&directory, fs::Permissions::from_mode(0o555)).expect("read only");
+    let cancel = CancelToken::default();
+    cancel.cancel();
+    let written = sink.write_audio(&block, &cancel);
+    fs::set_permissions(&directory, fs::Permissions::from_mode(0o755)).expect("restore");
+    drop(sink);
+    let _ = fs::remove_dir_all(&directory);
+    assert!(
+        matches!(written, Err(EncodeError::Cancelled)),
+        "{written:?}"
+    );
+}
+
+#[test]
+fn an_audio_encode_thread_that_panics_at_finish_fails_the_export() {
+    let path = output_path("audio-thread-panics");
+    let _ = fs::remove_file(&path);
+    crate::encode::PANIC_NEXT_AUDIO_ENCODER_AT_FINISH.set(true);
+    let mut sink = NativeAvEncodeSink::create(&path, av_config(48_000)).expect("av sink");
+    let cancel = CancelToken::default();
+    sink.write(
+        EncodeEvent::Video(rgba_frame(MediaTime::ZERO, [0, 0, 0, 255])),
+        &cancel,
+    )
+    .expect("video");
+    sink.write(EncodeEvent::Audio(tone_block(0, 4_096, 48_000)), &cancel)
+        .expect("audio");
+    let finished = sink.finish(&cancel);
+    let published = path.exists();
+    let _ = fs::remove_file(&path);
+    assert!(
+        !published
+            && finished.as_ref().is_err_and(|error| error
+                .to_string()
+                .contains("the audio encoder panicked at finish")),
+        "finish {finished:?}, published {published}"
+    );
 }

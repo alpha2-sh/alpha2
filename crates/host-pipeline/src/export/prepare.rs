@@ -156,13 +156,39 @@ pub fn prepare_gpu_planes(
     Ok(gpu_source(prepared, size))
 }
 
+/// Why a decoder surface did not become a GPU source.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SurfaceImportError {
+    /// The device cannot import this surface, and is fine: the stream's frames can still be
+    /// decoded into memory.
+    Refused(String),
+    /// The import failed; `fault` says what it tells about the device.
+    Failed {
+        /// A lost, hung or timed-out device, or exhausted memory.
+        fault: Option<alpha2_media::GpuFault>,
+        /// Why.
+        message: String,
+    },
+}
+
+impl std::fmt::Display for SurfaceImportError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Refused(message) | Self::Failed { message, .. } => formatter.write_str(message),
+        }
+    }
+}
+
+impl std::error::Error for SurfaceImportError {}
+
 /// Turns a platform decoder's surfaces into GPU sources: the GPU renderer's path for frames that
 /// stay on the GPU, made by the platform that decodes them.
 pub trait SurfaceImport: Send + Sync {
     /// The surface `lease` of a frame with `facts`, prepared for `renderer` at `size`.
     ///
     /// # Errors
-    /// A surface of another platform, a failed import, or an error of [`prepare_gpu_planes`].
+    /// [`SurfaceImportError::Refused`] for a surface the device cannot import; otherwise a
+    /// surface of another platform, a failed import, or an error of [`prepare_gpu_planes`].
     fn prepare(
         &self,
         renderer: &Renderer,
@@ -170,7 +196,11 @@ pub trait SurfaceImport: Send + Sync {
         color: ColorPolicy,
         facts: &FrameFacts,
         lease: &Arc<dyn SurfaceLease>,
-    ) -> Result<GpuSource, String>;
+    ) -> Result<GpuSource, SurfaceImportError>;
+
+    /// Counts one frame drawn from memory because a surface of its stream was refused. The
+    /// default does nothing.
+    fn note_fallback(&self) {}
 
     /// Lets go of the surfaces whose preparation finished, without waiting; work that stops
     /// importing calls it so finished frames do not wait for the next import. The default does

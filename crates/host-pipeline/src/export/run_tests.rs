@@ -52,6 +52,7 @@ impl ContainerReader for Frames {
             keyframe: true,
             data: Bytes::new(),
             discard: (0, 0),
+            hidden: false,
         }))
     }
 }
@@ -86,8 +87,11 @@ impl SurfaceImport for Collecting {
         _color: ColorPolicy,
         _facts: &FrameFacts,
         _lease: &Arc<dyn SurfaceLease>,
-    ) -> Result<GpuSource, String> {
-        Err("not imported".into())
+    ) -> Result<GpuSource, SurfaceImportError> {
+        Err(SurfaceImportError::Failed {
+            fault: None,
+            message: "not imported".into(),
+        })
     }
 
     fn collect(&self) {
@@ -103,8 +107,11 @@ impl SurfaceImport for NoImport {
         _color: ColorPolicy,
         _facts: &FrameFacts,
         _lease: &Arc<dyn SurfaceLease>,
-    ) -> Result<GpuSource, String> {
-        Err("not imported".into())
+    ) -> Result<GpuSource, SurfaceImportError> {
+        Err(SurfaceImportError::Failed {
+            fault: None,
+            message: "not imported".into(),
+        })
     }
 }
 
@@ -854,6 +861,15 @@ fn export_counted_with(
     managed: bool,
     import: Option<Arc<dyn SurfaceImport>>,
 ) -> Vec<(u64, u8)> {
+    export_counted_limited(snapshot, sessions, (managed, None), import).0
+}
+
+fn export_counted_limited(
+    snapshot: &EngineProject,
+    sessions: &Counted,
+    (managed, limit): (bool, Option<usize>),
+    import: Option<Arc<dyn SurfaceImport>>,
+) -> (Vec<(u64, u8)>, u64) {
     let mut exporter = Exporter::for_project(
         snapshot,
         QualityProfile::export(),
@@ -873,13 +889,15 @@ fn export_counted_with(
         .map_err(|error| error.to_string())
     });
     if managed {
-        let range = snapshot.timeline_range().expect("range");
+        let range = exporter.effective_range();
         let crate::cursor::VisualDecodeReads {
             decoder_peak: peak,
             reads,
             ..
         } = crate::cursor::visual_decode_reads(snapshot.project(), range);
-        sources = sources.with_reads(reads).with_session_limit(peak + 2);
+        sources = sources
+            .with_reads(reads)
+            .with_session_limit(limit.unwrap_or(peak + 2));
     }
     if let Some(import) = import {
         sources = sources.with_surface_import(import);
@@ -897,8 +915,9 @@ fn export_counted_with(
         &mut |_, _| {},
     )
     .expect("export");
+    let handovers = sources.handovers();
     drop(sources);
-    sink.0
+    (sink.0, handovers)
 }
 
 fn peak(sessions: &Counted) -> usize {
@@ -912,6 +931,7 @@ fn back_to_back_clips_of_one_source_keep_one_session_open() {
     let frames = export_counted(&snapshot, &managed, true);
     assert_eq!(frames.len(), 40);
     assert_eq!(peak(&managed), 1, "sessions open at once");
+    assert_eq!(opened(&managed), 1, "sessions opened");
     assert_eq!(
         frames,
         export_counted(&snapshot, &Counted::default(), false)
@@ -920,7 +940,19 @@ fn back_to_back_clips_of_one_source_keep_one_session_open() {
 
 #[test]
 fn closing_a_finished_cursor_lets_the_surface_import_collect() {
-    let snapshot = clips_project(&(0..40).map(|clip| (clip, 1, clip)).collect::<Vec<_>>());
+    let mut document = clips_project(&(0..40).map(|clip| (clip, 1, clip)).collect::<Vec<_>>())
+        .project()
+        .clone();
+    document.sources.clear();
+    for clip in &mut document.timeline.tracks[0].clips {
+        clip.source_id = SourceId::new(format!("s{}", clip.id)).expect("id");
+        document.sources.push(MediaSource::new(
+            clip.source_id.clone(),
+            "asset://v",
+            MediaKind::Video,
+        ));
+    }
+    let snapshot = EngineProject::new(document).expect("project");
     let import = Arc::new(Collecting::default());
     let frames = export_counted_with(
         &snapshot,
@@ -947,6 +979,84 @@ fn overlapping_clips_of_one_source_keep_a_session_each() {
         frames,
         export_counted(&snapshot, &Counted::default(), false)
     );
+}
+
+fn opened(sessions: &Counted) -> usize {
+    sessions.opened.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+fn second_source_for(snapshot: &EngineProject, clip: usize) -> EngineProject {
+    let mut document = snapshot.project().clone();
+    let w = SourceId::new("w").expect("id");
+    document
+        .sources
+        .push(MediaSource::new(w.clone(), "asset://w", MediaKind::Video));
+    let id = ClipId::new(format!("c{clip}")).expect("id");
+    for track in &mut document.timeline.tracks {
+        for clip in &mut track.clips {
+            if clip.id == id {
+                clip.source_id = w.clone();
+            }
+        }
+    }
+    EngineProject::new(document).expect("project")
+}
+
+#[test]
+fn a_forward_cut_of_one_source_takes_over_the_finished_clips_stream() {
+    let snapshot = clips_project(&[(0, 20, 0), (20, 20, 35)]);
+    let managed = Counted::default();
+    let (frames, handovers) = export_counted_limited(&snapshot, &managed, (true, None), None);
+    assert_eq!(frames.len(), 40);
+    assert_eq!((opened(&managed), handovers), (1, 1));
+    let separate = Counted::default();
+    assert_eq!(frames, export_counted(&snapshot, &separate, false));
+    assert_eq!(opened(&separate), 2);
+}
+
+#[test]
+fn a_backward_cut_of_one_source_takes_over_the_stream_and_seeks() {
+    let snapshot = clips_project(&[(0, 20, 35), (20, 20, 0)]);
+    let managed = Counted::default();
+    let (frames, handovers) = export_counted_limited(&snapshot, &managed, (true, None), None);
+    assert_eq!((opened(&managed), handovers), (1, 1));
+    assert_eq!(
+        frames,
+        export_counted(&snapshot, &Counted::default(), false)
+    );
+}
+
+#[test]
+fn a_source_cut_away_from_and_back_to_keeps_its_stream_across_the_other() {
+    let snapshot = second_source_for(&clips_project(&[(0, 15, 0), (15, 15, 0), (30, 15, 20)]), 1);
+    let managed = Counted::default();
+    let (frames, handovers) = export_counted_limited(&snapshot, &managed, (true, None), None);
+    assert_eq!(frames.len(), 45);
+    assert_eq!((opened(&managed), handovers), (2, 1));
+    assert_eq!(
+        frames,
+        export_counted(&snapshot, &Counted::default(), false)
+    );
+}
+
+#[test]
+fn a_parked_stream_is_closed_first_when_the_limit_needs_its_slot() {
+    let snapshot = second_source_for(&clips_project(&[(0, 15, 0), (15, 15, 0), (30, 15, 20)]), 1);
+    let managed = Counted::default();
+    let (frames, handovers) = export_counted_limited(&snapshot, &managed, (true, Some(1)), None);
+    assert_eq!((opened(&managed), handovers, peak(&managed)), (3, 0, 1));
+    assert_eq!(
+        frames,
+        export_counted(&snapshot, &Counted::default(), false)
+    );
+}
+
+#[test]
+fn a_stream_its_source_reads_no_more_closes_at_its_clips_end() {
+    let snapshot = second_source_for(&clips_project(&[(0, 15, 0), (15, 15, 0)]), 0);
+    let managed = Counted::default();
+    let (_, handovers) = export_counted_limited(&snapshot, &managed, (true, None), None);
+    assert_eq!((opened(&managed), handovers, peak(&managed)), (2, 0, 1));
 }
 
 #[test]
@@ -1839,6 +1949,7 @@ impl ContainerReader for Gops {
             keyframe: pts % self.gop == 0,
             data: Bytes::new(),
             discard: (0, 0),
+            hidden: false,
         }))
     }
 }
@@ -2351,5 +2462,234 @@ fn export_error_preserves_engine_error_codes_in_source_chain() {
     ] {
         let error = ExportError::Engine(engine_error);
         assert_eq!(ErrorCode::of(&error), Some(expected));
+    }
+}
+
+struct MemoryCapable(Arc<std::sync::atomic::AtomicUsize>);
+
+impl VideoBackends for MemoryCapable {
+    fn open(
+        &self,
+        track: &TrackInfo,
+        kind: BackendKind,
+    ) -> Result<Box<dyn VideoDecodeBackend>, BackendError> {
+        Sessions(true).open(track, kind)
+    }
+
+    fn open_memory(
+        &self,
+        track: &TrackInfo,
+        kind: BackendKind,
+    ) -> Result<Box<dyn VideoDecodeBackend>, BackendError> {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Sessions(false).open(track, kind)
+    }
+}
+
+struct Refusing {
+    answer: SurfaceImportError,
+    imports_first: Option<DecodedVideoFrame>,
+    asked: std::sync::atomic::AtomicUsize,
+    fallbacks: std::sync::atomic::AtomicUsize,
+}
+
+impl Refusing {
+    fn new(answer: SurfaceImportError) -> Self {
+        Self {
+            answer,
+            imports_first: None,
+            asked: std::sync::atomic::AtomicUsize::new(0),
+            fallbacks: std::sync::atomic::AtomicUsize::new(0),
+        }
+    }
+
+    fn counts(&self) -> (usize, usize) {
+        (
+            self.asked.load(std::sync::atomic::Ordering::Relaxed),
+            self.fallbacks.load(std::sync::atomic::Ordering::Relaxed),
+        )
+    }
+}
+
+impl SurfaceImport for Refusing {
+    fn prepare(
+        &self,
+        renderer: &Renderer,
+        size: RenderSize,
+        color: ColorPolicy,
+        _facts: &FrameFacts,
+        _lease: &Arc<dyn SurfaceLease>,
+    ) -> Result<GpuSource, SurfaceImportError> {
+        let asked = self
+            .asked
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        match &self.imports_first {
+            Some(frame) if asked == 0 => {
+                prepare_gpu(renderer, size, color, frame).map_err(|message| {
+                    SurfaceImportError::Failed {
+                        fault: None,
+                        message,
+                    }
+                })
+            }
+            _ => Err(self.answer.clone()),
+        }
+    }
+
+    fn note_fallback(&self) {
+        self.fallbacks
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+fn refusing_sources(
+    import: &Arc<Refusing>,
+    memory_opens: &Arc<std::sync::atomic::AtomicUsize>,
+) -> StreamSources<BoxedOpener> {
+    let memory_opens = Arc::clone(memory_opens);
+    let open: BoxedOpener = Box::new(move |_: &SourceId| {
+        VideoStream::open(
+            reader(),
+            0,
+            Arc::new(MemoryCapable(Arc::clone(&memory_opens))),
+            StreamOptions::default(),
+        )
+        .map(|stream| SourceStream::Video(Box::new(stream)))
+        .map_err(|error| error.to_string())
+    });
+    StreamSources::new(open).with_surface_import(Arc::clone(import) as Arc<dyn SurfaceImport>)
+}
+
+fn export_on_gpu(
+    renderer: &Renderer,
+    sources: &mut dyn SourceFrames,
+) -> (Result<(), ExportError>, Vec<(u64, u8)>) {
+    let snapshot = project(0, 3);
+    let mut exporter = Exporter::for_project(
+        &snapshot,
+        QualityProfile::export(),
+        alpha2_media::VideoCodec::H264,
+    )
+    .expect("exporter");
+    let mut sink = Collect::default();
+    let result = export_video(
+        &snapshot,
+        &mut exporter,
+        (ExportRenderer::Gpu(renderer), None),
+        &mut TextTextures::new(),
+        sources,
+        &mut sink,
+        (&FrameBudget::new(1 << 30), &CancelToken::default()),
+        &mut |_| Ok(()),
+        &mut |_, _| {},
+    );
+    (result, sink.0)
+}
+
+#[test]
+fn a_refused_surface_switches_its_stream_to_memory_and_counts_every_frame_after() {
+    let Some((_turn, (_gpu, renderer))) = gpu_renderer() else {
+        return;
+    };
+    let mut in_memory = StreamSources::new(|_: &SourceId| {
+        VideoStream::open(
+            reader(),
+            0,
+            Arc::new(Sessions(false)),
+            StreamOptions::default(),
+        )
+        .map(|stream| SourceStream::Video(Box::new(stream)))
+        .map_err(|error| error.to_string())
+    });
+    let (expected, frames) = export_on_gpu(&renderer, &mut in_memory);
+    expected.expect("the export from memory");
+    let import = Arc::new(Refusing::new(SurfaceImportError::Refused(
+        "this device cannot import the buffer".into(),
+    )));
+    let memory_opens = Arc::default();
+    let (result, refused) = export_on_gpu(&renderer, &mut refusing_sources(&import, &memory_opens));
+    result.expect("an export whose surfaces are refused");
+    assert_eq!(refused, frames, "the frames drawn from memory");
+    assert_eq!(
+        import.counts(),
+        (1, 3),
+        "imports asked, frames drawn from memory"
+    );
+    assert_eq!(memory_opens.load(std::sync::atomic::Ordering::Relaxed), 1);
+}
+
+#[test]
+fn a_surface_failure_that_loses_the_device_fails_the_export_with_its_fault() {
+    let Some((_turn, (_gpu, renderer))) = gpu_renderer() else {
+        return;
+    };
+    let import = Arc::new(Refusing::new(SurfaceImportError::Failed {
+        fault: Some(alpha2_media::GpuFault::DeviceLost),
+        message: "vkQueueSubmit failed: ERROR_DEVICE_LOST".into(),
+    }));
+    let memory_opens = Arc::default();
+    let (result, _) = export_on_gpu(&renderer, &mut refusing_sources(&import, &memory_opens));
+    assert!(
+        matches!(
+            &result,
+            Err(ExportError::Render {
+                code: ErrorCode::GpuDeviceLost,
+                message,
+            }) if message.contains("ERROR_DEVICE_LOST")
+        ),
+        "{result:?}"
+    );
+    assert_eq!(memory_opens.load(std::sync::atomic::Ordering::Relaxed), 0);
+}
+
+#[test]
+fn a_following_need_reads_both_frames_from_memory_after_either_is_refused() {
+    let Some((_turn, (_gpu, renderer))) = gpu_renderer() else {
+        return;
+    };
+    let mut first = VideoStream::open(
+        reader(),
+        0,
+        Arc::new(Sessions(false)),
+        StreamOptions::default(),
+    )
+    .expect("stream");
+    let first = first
+        .seek(MediaTime::ZERO, &CancelToken::default())
+        .expect("frame")
+        .to_cpu()
+        .expect("planes");
+    for (imports_first, counts) in [(None, (1, 2)), (Some(first), (2, 2))] {
+        let import = Arc::new(Refusing {
+            imports_first,
+            ..Refusing::new(SurfaceImportError::Refused("refused".into()))
+        });
+        let memory_opens = Arc::default();
+        let mut sources = refusing_sources(&import, &memory_opens);
+        let mut cache = SourceFrameCache::for_renderer(ExportRenderer::Gpu(&renderer), 1 << 24);
+        let need = FrameNeed {
+            following: true,
+            ..need_of("v", 0)
+        };
+        cache
+            .fill(
+                ExportRenderer::Gpu(&renderer),
+                RenderSize::new(SIZE, SIZE).expect("size"),
+                alpha2_engine::color_policy(&alpha2_model::ColorPipeline::default()),
+                (0, std::slice::from_ref(&need)),
+                &mut sources,
+                &CancelToken::default(),
+            )
+            .expect("fill");
+        assert_eq!(
+            import.counts(),
+            counts,
+            "imports asked, frames read from memory"
+        );
+        assert_eq!(memory_opens.load(std::sync::atomic::Ordering::Relaxed), 1);
+        assert!(
+            cache.holds("v", 0) && cache.follows("v", 0),
+            "the frame and the one after are both kept"
+        );
     }
 }

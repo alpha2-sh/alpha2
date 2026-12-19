@@ -244,7 +244,7 @@ fn a_held_render_reads_each_source_sample_once_and_mixes_the_same_bits() {
     );
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Fault {
     Absent,
     Uncovered,
@@ -331,17 +331,108 @@ fn a_held_render_finds_missing_every_source_a_mix_would() {
             let missing = |hold: bool| {
                 let mut renderer = AudioRenderer::new(&snapshot, 2, 512).expect("renderer");
                 renderer.set_hold_incomplete_blocks(hold);
-                let status = renderer
-                    .render(&snapshot, 0, 512, &provider, TransportState::Playing)
-                    .expect("render");
+                let status =
+                    renderer.render(&snapshot, 0, 512, &provider, TransportState::Playing)?;
                 let silent = renderer.channel(0)[..512]
                     .iter()
                     .all(|sample| *sample == 0.0);
-                (status.missing_sources, silent)
+                Ok::<_, EngineError>((status.missing_sources, silent))
             };
             let late = SourceId::new("late").expect("id");
-            assert_eq!(missing(false), (vec![late.clone()], false), "{fault:?}");
-            assert_eq!(missing(true), (vec![late], true), "{fault:?}");
+            if fault == Fault::FewerPlanes {
+                for hold in [false, true] {
+                    assert!(
+                        matches!(missing(hold), Err(EngineError::AudioMisfit { .. })),
+                        "{fault:?}"
+                    );
+                }
+                continue;
+            }
+            assert_eq!(missing(false), Ok((vec![late.clone()], false)), "{fault:?}");
+            assert_eq!(missing(true), Ok((vec![late], true)), "{fault:?}");
         }
     }
+}
+
+#[test]
+fn a_held_block_leaves_its_taps_as_silent_as_its_mix() {
+    let seconds = MediaTime::from_seconds(1).ticks();
+    let project = project(
+        vec![
+            track("a1", vec![audio_clip("c1", "tone", 0, seconds)]),
+            track("a2", vec![audio_clip("c2", "late", 0, seconds)]),
+        ],
+        vec!["tone", "late"],
+    );
+    let snapshot = EngineProject::new(project).expect("valid project");
+    let provider = Arriving {
+        whole: Fixture::new(vec![("tone", 0.25, 2), ("late", 0.125, 2)]),
+        arrived: std::cell::Cell::new(true),
+    };
+    let taps = [crate::AudioTap {
+        node: AudioNodeRef::Track(TrackId::new("a1".to_owned()).expect("id")),
+        point: crate::TapPoint::PostFader,
+    }];
+    let mut renderer = AudioRenderer::with_taps(&snapshot, 2, 512, &taps).expect("renderer");
+    renderer.set_hold_incomplete_blocks(true);
+    let status = renderer
+        .render(&snapshot, 0, 512, &provider, TransportState::Playing)
+        .expect("render");
+    assert!(status.is_complete());
+    assert!(
+        renderer.tap_channel(0, 0)[..512]
+            .iter()
+            .any(|sample| *sample != 0.0)
+    );
+    provider.arrived.set(false);
+    let status = renderer
+        .render(&snapshot, 512, 512, &provider, TransportState::Playing)
+        .expect("render");
+    assert!(!status.is_complete());
+    assert!(
+        renderer.channel(0)[..512]
+            .iter()
+            .all(|sample| *sample == 0.0)
+    );
+    let sounding = renderer.tap_channel(0, 0)[..512]
+        .iter()
+        .filter(|sample| **sample != 0.0)
+        .count();
+    assert_eq!(sounding, 0, "tap samples left sounding in a held block");
+}
+
+#[test]
+fn a_complete_block_after_a_held_one_fills_its_taps_again() {
+    let seconds = MediaTime::from_seconds(1).ticks();
+    let project = project(
+        vec![track("a1", vec![audio_clip("c1", "late", 0, seconds)])],
+        vec!["late"],
+    );
+    let snapshot = EngineProject::new(project).expect("valid project");
+    let provider = Arriving {
+        whole: Fixture::new(vec![("late", 0.25, 2)]),
+        arrived: std::cell::Cell::new(false),
+    };
+    let taps = [crate::AudioTap {
+        node: AudioNodeRef::Track(TrackId::new("a1".to_owned()).expect("id")),
+        point: crate::TapPoint::PostFader,
+    }];
+    let mut renderer = AudioRenderer::with_taps(&snapshot, 2, 512, &taps).expect("renderer");
+    renderer.set_hold_incomplete_blocks(true);
+    renderer.set_levels(true);
+    let held = renderer
+        .render(&snapshot, 0, 512, &provider, TransportState::Playing)
+        .expect("render");
+    let silent = renderer.tap_channel(0, 0)[..512]
+        .iter()
+        .all(|sample| *sample == 0.0);
+    assert!(!held.is_complete() && silent && renderer.levels().is_empty());
+    provider.arrived.set(true);
+    let mixed = renderer
+        .render(&snapshot, 512, 512, &provider, TransportState::Playing)
+        .expect("render");
+    let sounding = renderer.tap_channel(0, 0)[..512]
+        .iter()
+        .any(|sample| *sample != 0.0);
+    assert!(mixed.is_complete() && sounding);
 }

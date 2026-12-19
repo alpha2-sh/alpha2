@@ -168,3 +168,236 @@ fn a_solid_paint_is_premultiplied_and_a_transform_undoes() {
     let back = apply(inverse, apply(transform, [11.0, 13.0]));
     assert!((back[0] - 11.0).abs() < 1e-4 && (back[1] - 13.0).abs() < 1e-4);
 }
+
+#[test]
+fn a_color_line_gives_a_color_for_an_offset_past_float_range() {
+    for (extend, offset, expected) in [
+        (GradientExtend::Pad, f32::INFINITY, BLUE),
+        (GradientExtend::Pad, f32::NEG_INFINITY, RED),
+        (GradientExtend::Pad, f32::NAN, CLEAR),
+        (GradientExtend::Repeat, f32::INFINITY, CLEAR),
+        (GradientExtend::Repeat, f32::NEG_INFINITY, CLEAR),
+        (GradientExtend::Repeat, f32::NAN, CLEAR),
+        (GradientExtend::Reflect, f32::INFINITY, CLEAR),
+        (GradientExtend::Reflect, f32::NEG_INFINITY, CLEAR),
+        (GradientExtend::Reflect, f32::NAN, CLEAR),
+    ] {
+        let actual = std::panic::catch_unwind(|| line(extend).at(offset));
+        assert!(
+            actual.is_ok_and(|actual| close(actual, expected)),
+            "{extend:?} at {offset}"
+        );
+    }
+}
+
+#[test]
+fn a_color_line_whose_position_overflows_takes_the_pad_end_or_no_color() {
+    for (extend, offset, expected) in [
+        (GradientExtend::Pad, 2.0e38, BLUE),
+        (GradientExtend::Pad, -2.0e38, RED),
+        (GradientExtend::Repeat, 2.0e38, CLEAR),
+        (GradientExtend::Repeat, -2.0e38, CLEAR),
+        (GradientExtend::Reflect, 2.0e38, CLEAR),
+        (GradientExtend::Reflect, -2.0e38, CLEAR),
+    ] {
+        assert_eq!(line(extend).at(offset), expected, "{extend:?} at {offset}");
+    }
+    for extend in [
+        GradientExtend::Pad,
+        GradientExtend::Repeat,
+        GradientExtend::Reflect,
+    ] {
+        let single = ColorLine {
+            stops: vec![(0.5, GREEN)],
+            extend,
+        };
+        let pad = extend == GradientExtend::Pad;
+        assert_eq!(single.at(f32::NAN), CLEAR, "{extend:?}");
+        assert_eq!(
+            single.at(f32::INFINITY),
+            if pad { GREEN } else { CLEAR },
+            "{extend:?}"
+        );
+        assert_eq!(
+            single.at(f32::NEG_INFINITY),
+            if pad { GREEN } else { CLEAR },
+            "{extend:?}"
+        );
+        assert_eq!(single.at(0.7), GREEN, "{extend:?}");
+    }
+}
+
+#[test]
+fn a_repeating_line_at_a_large_finite_offset_takes_its_fraction() {
+    let repeat = line(GradientExtend::Repeat);
+    assert!(
+        close(repeat.at(1.0e6), repeat.at(0.5)),
+        "{:?}",
+        repeat.at(1.0e6)
+    );
+}
+
+fn repeating_fill(transform: Transform, extend: GradientExtend) -> Painting {
+    Painting {
+        outlines: Vec::new(),
+        commands: vec![Command::Fill {
+            shape: None,
+            transform,
+            fill: Fill::Linear {
+                start: [0.0, 0.0],
+                end: [0.0, 100.0],
+                line: line(extend),
+            },
+        }],
+        bounds: Some([0.0, -1000.0, 1000.0, 0.0]),
+    }
+}
+
+const SIXTEEN_PIXELS: PixelBox = PixelBox {
+    left: 0,
+    top: 0,
+    right: 16,
+    bottom: 16,
+};
+
+#[test]
+fn a_repeating_gradient_under_a_near_singular_scale_draws() {
+    // COLR PaintScale takes an F2DOT14 scale, whose smallest step is 2^-14.
+    let scale = Transform {
+        a: 1.0,
+        b: 0.0,
+        c: 0.0,
+        d: 1.0 / 16_384.0,
+        e: 0.0,
+        f: 0.0,
+    };
+    let transform = (0..9).fold(Transform::default(), |transform, _| {
+        Transform::combine(transform, scale)
+    });
+    assert_eq!(transform.d, f32::MIN_POSITIVE);
+    assert!(invert(transform).is_none());
+    let painting = repeating_fill(transform, GradientExtend::Repeat);
+    let drawn = std::panic::catch_unwind(|| painting.draw([0.0, 0.0], 0.016, SIXTEEN_PIXELS));
+    assert!(drawn.is_ok(), "drawing the gradient panicked");
+}
+
+#[test]
+fn a_repeating_gradient_under_a_large_finite_inverse_draws() {
+    let stretch = Transform {
+        a: 16_384.0,
+        b: 0.0,
+        c: 0.0,
+        d: 1.0 / 32_768.0,
+        e: 0.0,
+        f: 0.0,
+    };
+    let transform = (0..8).fold(Transform::default(), |transform, _| {
+        Transform::combine(transform, stretch)
+    });
+    assert!(invert(transform).is_some());
+    for extend in [GradientExtend::Repeat, GradientExtend::Reflect] {
+        let painting = repeating_fill(transform, extend);
+        let drawn = std::panic::catch_unwind(|| painting.draw([0.0, 0.0], 0.016, SIXTEEN_PIXELS));
+        assert!(drawn.is_ok(), "drawing the {extend:?} gradient panicked");
+    }
+}
+
+#[test]
+fn a_transform_just_past_the_singular_tolerance_inverts() {
+    let transform = Transform {
+        a: 1.0 / 131_072.0,
+        b: 0.0,
+        c: 0.0,
+        d: 1.0 / 262_144.0,
+        e: 0.0,
+        f: 0.0,
+    };
+    let inverse = invert(transform).expect("invertible");
+    let back = apply(inverse, apply(transform, [11.0, 13.0]));
+    assert!((back[0] - 11.0).abs() < 1e-4 && (back[1] - 13.0).abs() < 1e-4);
+    let singular = Transform {
+        d: 1.0 / 524_288.0,
+        ..transform
+    };
+    assert!(invert(singular).is_none());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_layered_and_clipped_painting_stays_within_the_counted_bytes() {
+    crate::tests::run_alone("color::tests::layered_and_clipped_painting_peak_memory");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "run alone in a child process by a_layered_and_clipped_painting_stays_within_the_counted_bytes"]
+fn layered_and_clipped_painting_peak_memory() {
+    let peak_kib = || {
+        std::fs::read_to_string("/proc/self/status")
+            .expect("status")
+            .lines()
+            .find_map(|line| line.strip_prefix("VmHWM:"))
+            .and_then(|value| {
+                value
+                    .trim()
+                    .trim_end_matches("kB")
+                    .trim()
+                    .parse::<u64>()
+                    .ok()
+            })
+            .expect("peak")
+    };
+    let side = 512_u16;
+    let corners = [
+        [0.0, 0.0],
+        [f32::from(side), 0.0],
+        [f32::from(side), f32::from(side)],
+        [0.0, f32::from(side)],
+    ];
+    let square = Outline {
+        segments: (0..4)
+            .map(|index| Segment::Line(corners[index], corners[(index + 1) % 4]))
+            .collect(),
+        bounds: Some([0.0, 0.0, f32::from(side), f32::from(side)]),
+        contours: vec![0],
+    };
+    let shape = Shape {
+        outline: 0,
+        transform: Transform::default(),
+    };
+    let fill = || Command::Fill {
+        shape: None,
+        transform: Transform::default(),
+        fill: Fill::Solid([0.5, 0.0, 0.0, 0.5]),
+    };
+    let mut commands = Vec::new();
+    for _ in 0..MAX_PAINT_LAYERS {
+        commands.push(fill());
+        commands.push(Command::PushLayer(CompositeMode::SourceOver));
+    }
+    commands.extend((0..40).map(|_| Command::PushClip(shape)));
+    commands.push(fill());
+    commands.extend((0..40).map(|_| Command::PopClip));
+    commands.extend((0..MAX_PAINT_LAYERS).map(|_| Command::PopLayer));
+    let painting = Painting {
+        outlines: vec![square],
+        commands,
+        bounds: Some([0.0, 0.0, f32::from(side), f32::from(side)]),
+    };
+    let pixels = PixelBox {
+        left: 0,
+        top: 0,
+        right: i64::from(side),
+        bottom: i64::from(side),
+    };
+    let counted = u64::from(side) * u64::from(side) * painting.bytes_per_pixel();
+    std::fs::write("/proc/self/clear_refs", "5").expect("peak reset");
+    let before = peak_kib();
+    let drawn = painting.draw([0.0, f32::from(side)], 1.0, pixels);
+    let grown = (peak_kib().saturating_sub(before)) * 1024;
+    assert!(drawn.iter().any(|byte| *byte != 0));
+    assert!(
+        grown <= 2 * counted,
+        "the peak grew by {grown} bytes against {counted} counted"
+    );
+}

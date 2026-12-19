@@ -17,12 +17,8 @@ import {
   uploadPlanarYuvFrame,
   type VideoConversion,
 } from "./hdr-frames.js";
-import { decoderConsumerId } from "./media.js";
-import {
-  type PresentedFrameEngine,
-  sendsBitmaps,
-  uploadPresentedFrame,
-} from "./presented-frames.js";
+import { DecodeSlots } from "./decode-slots.js";
+import { decoderConsumerId, microsecondsToTicks } from "./media.js";
 import {
   PhysicalFrameAliases,
   type PhysicalFrameIdentity,
@@ -140,7 +136,8 @@ export type FrameSupplyRasterFrame = {
       readonly precision: "linear_f16";
       /**
        * Premultiplied linear-light RGBA half-float bits in BT.709 primaries, rows packed. Values
-       * outside 0 to 1 are kept.
+       * outside 0 to 1 are kept; NaN halves draw as 0 and infinite ones as the largest finite half
+       * of their sign.
        */
       readonly pixels: Uint16Array;
     }
@@ -388,8 +385,6 @@ export interface FrameSupplyEngine {
     rotation: number | undefined,
     mirror: boolean,
   ): FrameUploadReceipt;
-  readonly videoFrameCopy?: string;
-  uploadPresentedImageBitmap?: PresentedFrameEngine["uploadPresentedImageBitmap"];
   /** Presents a frame through the browser's conversion and marks its source degraded. */
   uploadDegradedVideoFrame?(
     sourceId: string,
@@ -532,8 +527,7 @@ export class FrameSupply {
   readonly #images = new Map<string, CachedImage>();
   readonly #physicalFrames = new PhysicalFrameAliases();
   readonly #decodeTails = new Map<string, Promise<void>>();
-  #activeDecodes = 0;
-  #decodeWaiters: Array<() => void> = [];
+  readonly #decodeSlots: DecodeSlots;
   #cachedImageBytes = 0;
   readonly #videoConversion: VideoConversion;
   readonly #unreadableFrames: "redecode" | "present";
@@ -567,6 +561,7 @@ export class FrameSupply {
     this.#engine = engine;
     this.#maxCachedImageBytes = maxCachedImageBytes;
     this.#maxDecodeConcurrency = maxDecodeConcurrency;
+    this.#decodeSlots = new DecodeSlots(maxDecodeConcurrency);
     const videoConversion = options.videoConversion ?? "engine";
     if (videoConversion !== "engine" && videoConversion !== "browser")
       throw new RangeError('videoConversion must be "engine" or "browser"');
@@ -821,8 +816,7 @@ export class FrameSupply {
             );
           }
           if (upload === undefined) {
-            const engine = this.#presentedEngine();
-            const presented = [
+            upload = this.#presentedEngine().uploadPresentedVideoFrame(
               need.sourceId,
               sourceTicks,
               videoFrame.frame,
@@ -830,10 +824,7 @@ export class FrameSupply {
               height,
               videoFrame.rotation ?? 0,
               videoFrame.mirror ?? false,
-            ] as const;
-            upload = sendsBitmaps(engine)
-              ? await uploadPresentedFrame(engine, ...presented)
-              : engine.uploadPresentedVideoFrame(...presented);
+            );
           }
           validateUploadReceipt(upload);
           uploaded.push(upload);
@@ -1015,10 +1006,10 @@ export class FrameSupply {
             }
             const shown = decoded as FrameSupplyFrame;
             const at =
-              following === null ? null : ticksAtOrAfter(timeOf(following));
+              following === null ? null : frameTicks(timeOf(following));
             results[index] = {
               ...route(need, shown),
-              follow: { presentedAt: ticksAtOrAfter(timeOf(shown)), at },
+              follow: { presentedAt: frameTicks(timeOf(shown)), at },
             };
             if (following === null || at === null) continue;
             if (at <= sourceTicks) {
@@ -1381,11 +1372,11 @@ export class FrameSupply {
     const result = previous
       .catch(() => {})
       .then(async () => {
-        await this.#acquireDecodeSlot();
+        await this.#decodeSlots.acquire();
         try {
           return await decode();
         } finally {
-          this.#releaseDecodeSlot();
+          this.#decodeSlots.release();
         }
       });
     const tail = result.then(
@@ -1398,20 +1389,6 @@ export class FrameSupply {
     } finally {
       if (this.#decodeTails.get(key) === tail) this.#decodeTails.delete(key);
     }
-  }
-
-  async #acquireDecodeSlot(): Promise<void> {
-    if (this.#activeDecodes < this.#maxDecodeConcurrency) {
-      this.#activeDecodes += 1;
-      return;
-    }
-    await new Promise<void>((resolve) => this.#decodeWaiters.push(resolve));
-    this.#activeDecodes += 1;
-  }
-
-  #releaseDecodeSlot(): void {
-    this.#activeDecodes -= 1;
-    this.#decodeWaiters.shift()?.();
   }
 
   /**
@@ -1688,12 +1665,10 @@ function timeOf(frame: FrameSupplyFrame): number {
     : frame.physicalTimeMicroseconds;
 }
 
-function ticksAtOrAfter(microseconds: number): bigint {
-  const scaled =
-    BigInt(validateFrameTime(microseconds, "frame timestamp")) *
-    BigInt(TICKS_PER_SECOND);
-  const ticks = scaled / 1_000_000n;
-  return scaled > 0n && scaled % 1_000_000n !== 0n ? ticks + 1n : ticks;
+function frameTicks(microseconds: number): bigint {
+  return microsecondsToTicks(
+    validateFrameTime(microseconds, "frame timestamp"),
+  );
 }
 
 function validateFrameTime(value: number, name: string): number {
@@ -1737,6 +1712,10 @@ function planarIdentity(source: FrameSupplyVideoFrame): PlanarFrameIdentity {
       : { chromaSiting: source.chromaSiting }),
   };
 }
+
+type PresentedFrameEngine = Required<
+  Pick<FrameSupplyEngine, "uploadPresentedVideoFrame">
+>;
 
 /** Whether `engine` has `uploadPresentedVideoFrame`. */
 function takesPresentedFrames(

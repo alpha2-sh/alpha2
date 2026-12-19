@@ -494,9 +494,16 @@ fn resolve(params: &[Param], data: &Value, path: &str) -> Result<Map<String, Val
     let mut resolved = Map::new();
     for param in params {
         let at = format!("{path}.{}", param.name);
-        match given.get(&param.name).filter(|value| !value.is_null()) {
-            Some(value) => {
-                check_value(param, value, &at)?;
+        let value = given
+            .get(&param.name)
+            .filter(|value| !value.is_null())
+            .map(|value| (value, true))
+            .or_else(|| param.default.as_ref().map(|value| (value, false)));
+        match value {
+            Some((value, given)) => {
+                if given {
+                    check_value(param, value, &at)?;
+                }
                 let value = match &param.kind {
                     ParamKind::List { item, .. } => Value::Array(
                         value
@@ -513,15 +520,10 @@ fn resolve(params: &[Param], data: &Value, path: &str) -> Result<Map<String, Val
                 };
                 resolved.insert(param.name.clone(), value);
             }
-            None => match &param.default {
-                Some(default) => {
-                    resolved.insert(param.name.clone(), default.clone());
-                }
-                None if param.required => {
-                    return Err(error(&at, format!("{} is required", param.name)));
-                }
-                None => {}
-            },
+            None if param.required => {
+                return Err(error(&at, format!("{} is required", param.name)));
+            }
+            None => {}
         }
     }
     Ok(resolved)
@@ -612,13 +614,7 @@ impl Binder<'_> {
     fn make(&mut self, count: usize, path: &str) -> Result<(), ComposeError> {
         self.made = self.made.saturating_add(count);
         if self.made > MAX_BOUND_VALUES {
-            return Err(error(
-                path,
-                format!(
-                    "binding makes more than {MAX_BOUND_VALUES} values here (a string counts one \
-                     per {STRING_BYTES_PER_VALUE} bytes)"
-                ),
-            ));
+            return Err(too_many_values(path));
         }
         Ok(())
     }
@@ -654,7 +650,8 @@ impl Binder<'_> {
                 let text = if key.is_some_and(|key| NAME_KEYS.contains(&key)) {
                     text.clone()
                 } else {
-                    interpolate(text, scope, path)?
+                    let most = (self.room() * STRING_BYTES_PER_VALUE).checked_sub(1);
+                    interpolate(text, scope, path, most)?
                 };
                 self.make(string_cost(&text), path)?;
                 Ok(Eval::Value(Value::String(text)))
@@ -941,19 +938,42 @@ impl Binder<'_> {
     }
 }
 
+fn too_many_values(path: &str) -> ComposeError {
+    error(
+        path,
+        format!(
+            "binding makes more than {MAX_BOUND_VALUES} values here (a string counts one per \
+             {STRING_BYTES_PER_VALUE} bytes)"
+        ),
+    )
+}
+
 /// `text` with each `{{name}}` replaced by its parameter's text, number or choice; `{{{{` is a
 /// literal `{{`.
-fn interpolate(text: &str, scope: &Scope<'_>, path: &str) -> Result<String, ComposeError> {
+fn interpolate(
+    text: &str,
+    scope: &Scope<'_>,
+    path: &str,
+    most: Option<usize>,
+) -> Result<String, ComposeError> {
     if !text.contains("{{") {
         return Ok(text.to_owned());
     }
-    let mut out = String::with_capacity(text.len());
+    let most = most.ok_or_else(|| too_many_values(path))?;
+    let mut out = String::with_capacity(text.len().min(most));
+    let push = |out: &mut String, chunk: &str| {
+        if out.len().saturating_add(chunk.len()) > most {
+            return Err(too_many_values(path));
+        }
+        out.push_str(chunk);
+        Ok(())
+    };
     let mut rest = text;
     while let Some(start) = rest.find("{{") {
-        out.push_str(&rest[..start]);
+        push(&mut out, &rest[..start])?;
         let after = &rest[start + 2..];
         if let Some(stripped) = after.strip_prefix("{{") {
-            out.push_str("{{");
+            push(&mut out, "{{")?;
             rest = stripped;
             continue;
         }
@@ -963,9 +983,9 @@ fn interpolate(text: &str, scope: &Scope<'_>, path: &str) -> Result<String, Comp
         let name = after[..end].trim();
         match scope.lookup(name) {
             None => {}
-            Some(Value::String(value)) => out.push_str(value),
-            Some(Value::Number(number)) => out.push_str(&format_number(number)),
-            Some(Value::Bool(flag)) => out.push_str(if *flag { "true" } else { "false" }),
+            Some(Value::String(value)) => push(&mut out, value)?,
+            Some(Value::Number(number)) => push(&mut out, &format_number(number))?,
+            Some(Value::Bool(flag)) => push(&mut out, if *flag { "true" } else { "false" })?,
             Some(_) => {
                 return Err(error(
                     path,
@@ -975,7 +995,7 @@ fn interpolate(text: &str, scope: &Scope<'_>, path: &str) -> Result<String, Comp
         }
         rest = &after[end + 2..];
     }
-    out.push_str(rest);
+    push(&mut out, rest)?;
     Ok(out)
 }
 
@@ -1481,9 +1501,6 @@ fn names(
                     issues,
                     declared,
                 );
-            }
-            if let Some(node) = object.get("node").filter(|_| alias.is_some()) {
-                names(node, scope, used, &format!("{path}.node"), issues, declared);
             }
             if added && let Some(alias) = alias {
                 scope.remove(&alias);

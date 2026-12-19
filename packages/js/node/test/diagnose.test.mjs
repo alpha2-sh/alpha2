@@ -166,9 +166,37 @@ test("a document's kind is taken from its keys, also when it is not JSON", () =>
     ['{"artifacts": []}', "plugin_manifest"],
     ['{"template": "not-an-object"}', "spec"],
     ['{"duration": 1, "body": {"type": "color"}}', "spec"],
-    ['{"schema_version": 1}', "spec"],
+    ['{"schema_version": 1}', "project"],
     ["not json", "spec"],
   ];
   for (const [text, kind] of cases)
     assert.equal(documentKind(text), kind, text);
+});
+
+test("alpha2-node diagnose without a host exits 2 with one line", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "alpha2-node-no-host-"));
+  try {
+    const file = join(directory, "spec.json");
+    await writeFile(file, '{"duration": 1, "body": {"type": "color"}}');
+    const answer = await new Promise((resolve) => {
+      execFile(
+        process.execPath,
+        [CLI, "diagnose", file],
+        {
+          cwd: directory,
+          env: {
+            ...process.env,
+            ALPHA2_HOST_PATH: join(directory, "no-such-alpha2-host"),
+          },
+        },
+        (error, stdout, stderr) =>
+          resolve({ code: error ? error.code : 0, stdout, stderr }),
+      );
+    });
+    assert.equal(answer.code, 2, answer.stderr);
+    assert.match(answer.stderr, /^alpha2-node diagnose: HOST_NOT_FOUND: /);
+    assert.equal(answer.stderr.trimEnd().split("\n").length, 1);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
 });

@@ -45,6 +45,7 @@ async function session({ kept = new Map() } = {}) {
             file,
             width: 64,
             height: 36,
+            colorMetadata: file.colorMetadata,
           },
           description: {},
           fingerprint: file.fingerprint,
@@ -165,6 +166,76 @@ test(
 );
 
 test(
+  "a relink keeps the project source's declared color and how it was made",
+  { skip },
+  async () => {
+    const { editor, bridge } = await session();
+    await bridge.importFiles([{ name: "clip", fingerprint: fingerprint("a") }]);
+    const declared = {
+      primaries: "bt2020",
+      transfer: "pq",
+      matrix: "bt2020_ncl",
+      range: "limited",
+      dynamic_range: "hdr",
+    };
+    const madeBy = { processor: "alpha2.denoise", version: 1 };
+    const [source] = editor.document.project.sources;
+    const put = editor.dispatch({
+      type: "asset.put",
+      asset: editor.document.assets.clip,
+      source: { ...source, color_metadata: declared, made_by: madeBy },
+    });
+    assert.ok(put.ok, put.error?.message);
+    goOffline(editor, "clip");
+    await bridge.relink("clip", {
+      name: "other-name.mov",
+      fingerprint: fingerprint("a"),
+    });
+    assert.equal(editor.document.assets.clip.missing, false);
+    const [relinked] = editor.document.project.sources;
+    assert.deepEqual(
+      { color_metadata: relinked.color_metadata, made_by: relinked.made_by },
+      { color_metadata: declared, made_by: madeBy },
+    );
+    await bridge.dispose();
+    editor.dispose();
+  },
+);
+
+test(
+  "a relink keeps the asset's name and takes the probed color only where the source records none",
+  { skip },
+  async () => {
+    const pq = {
+      primaries: "bt2020",
+      transfer: "pq",
+      matrix: "bt2020_ncl",
+      range: "limited",
+      dynamic_range: "hdr",
+    };
+    const { editor, bridge } = await session();
+    await bridge.importFiles([
+      { name: "clip", fingerprint: fingerprint("a") },
+      { name: "probed", fingerprint: fingerprint("b"), colorMetadata: pq },
+    ]);
+    const sourceOf = (id) =>
+      editor.document.project.sources.find((source) => source.id === id);
+    assert.equal(sourceOf("clip").color_metadata, null);
+    assert.deepEqual(sourceOf("probed").color_metadata, pq);
+    goOffline(editor, "clip");
+    await bridge.relink("clip", {
+      name: "other-name.mov",
+      fingerprint: fingerprint("a"),
+      colorMetadata: pq,
+    });
+    assert.equal(editor.document.assets.clip.name, "clip");
+    assert.deepEqual(sourceOf("clip").color_metadata, pq);
+    await bridge.dispose();
+    editor.dispose();
+  },
+);
+
+test(
   "without both hashes a relink compares what both recorded, and nothing shared accepts it",
   { skip },
   async () => {
@@ -274,6 +345,80 @@ test(
       await bridge.dispose();
       editor.dispose();
     }
+  },
+);
+
+test(
+  "proxy exports find kept proxies of online sources while preview reads originals",
+  { skip },
+  async () => {
+    const first = await session();
+    await first.bridge.importFiles([
+      { name: "clip", fingerprint: fingerprint("a") },
+    ]);
+    show(first.editor, "clip");
+    await first.bridge.generateProxy("clip");
+    const saved = first.editor.document;
+    await first.bridge.dispose();
+    first.editor.dispose();
+
+    const second = await session({ kept: first.kept });
+    second.editor.open({
+      ...saved,
+      assets: { clip: { ...saved.assets.clip, missing: true } },
+    });
+    await second.bridge.relink("clip", {
+      name: "clip",
+      fingerprint: fingerprint("a"),
+    });
+    assert.equal(second.editor.document.assets.clip.missing ?? false, false);
+    const report = await second.bridge.conform("export_proxy");
+    assert.equal(report.sources[0].selection.media, "proxy");
+    const native = await second.bridge.nativeAssets(second.editor.document, {
+      media: "proxies",
+    });
+    assert.deepEqual(
+      native.map(({ id, kind }) => ({ id, kind })),
+      [{ id: "clip", kind: "proxies" }],
+    );
+    await second.bridge.dispose();
+    second.editor.dispose();
+  },
+);
+
+test(
+  "an original export of an online source adopts no kept proxy",
+  { skip },
+  async () => {
+    const first = await session();
+    await first.bridge.importFiles([
+      { name: "clip", fingerprint: fingerprint("a") },
+    ]);
+    show(first.editor, "clip");
+    await first.bridge.generateProxy("clip");
+    const saved = first.editor.document;
+    await first.bridge.dispose();
+    first.editor.dispose();
+
+    const second = await session({ kept: first.kept });
+    second.editor.open({
+      ...saved,
+      assets: { clip: { ...saved.assets.clip, missing: true } },
+    });
+    await second.bridge.relink("clip", {
+      name: "clip",
+      fingerprint: fingerprint("a"),
+    });
+    const report = await second.bridge.conform("export_original");
+    assert.equal(report.sources[0].selection.media, "original");
+    const native = await second.bridge.nativeAssets(second.editor.document);
+    assert.deepEqual(
+      native.map(({ id, kind }) => ({ id, kind })),
+      [{ id: "clip", kind: "assets" }],
+    );
+    assert.equal(second.bridge.proxyStatus("clip").available, false);
+    await second.bridge.dispose();
+    second.editor.dispose();
   },
 );
 

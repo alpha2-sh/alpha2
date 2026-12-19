@@ -7,6 +7,7 @@
 //! back in presentation order; a failing hardware session is replaced by a software one once, and
 //! a session the system takes away is reopened where the stream was.
 
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
 use alpha2_container::{ContainerReader, Packet, TrackInfo, TrackKind, VideoCodec};
@@ -180,6 +181,19 @@ pub trait VideoBackends: Send + Sync {
         track: &TrackInfo,
         kind: BackendKind,
     ) -> Result<Box<dyn VideoDecodeBackend>, BackendError>;
+
+    /// A session of `kind` for `track` whose pictures are in memory, for a stream whose
+    /// surfaces the renderer refused. The default is [`Self::open`].
+    ///
+    /// # Errors
+    /// As [`Self::open`].
+    fn open_memory(
+        &self,
+        track: &TrackInfo,
+        kind: BackendKind,
+    ) -> Result<Box<dyn VideoDecodeBackend>, BackendError> {
+        self.open(track, kind)
+    }
 }
 
 /// What the bitstream's configuration declares beyond the container, which hardware sessions
@@ -434,12 +448,14 @@ pub struct VideoStream {
     backend: Box<dyn VideoDecodeBackend>,
     options: StreamOptions,
     software_fallback_used: bool,
+    memory_only: bool,
     reopens: u32,
     recovery: Recovery,
     reorder: ReorderBuffer,
     lookahead: Option<StreamFrame>,
     passed: Option<StreamFrame>,
     pending: Option<Packet>,
+    submitted: HashMap<i64, VecDeque<bool>>,
     input: Input,
     /// The last frame handed out, which a replacement session decodes past.
     last_returned: Option<i64>,
@@ -593,12 +609,14 @@ impl VideoStream {
             backend,
             options,
             software_fallback_used,
+            memory_only: false,
             reopens: 0,
             recovery,
             reorder,
             lookahead: None,
             passed: None,
             pending: None,
+            submitted: HashMap::new(),
             input: Input::Open,
             last_returned: None,
             resume_after: None,
@@ -849,7 +867,9 @@ impl VideoStream {
                 if self.input == Input::Full {
                     self.input = Input::Open;
                 }
-                self.reorder.arrive(picture);
+                if !self.hidden(picture.pts) {
+                    self.reorder.arrive(picture);
+                }
                 return Ok(false);
             }
             Ok(Poll::Drained) => {
@@ -891,6 +911,10 @@ impl VideoStream {
         };
         match self.backend.submit(packet) {
             Ok(Submit::Accepted) => {
+                self.submitted
+                    .entry(packet.pts)
+                    .or_default()
+                    .push_back(packet.hidden);
                 self.pending = None;
                 self.input = Input::Open;
                 advanced = true;
@@ -909,9 +933,21 @@ impl VideoStream {
         Ok(advanced)
     }
 
+    fn hidden(&mut self, pts: i64) -> bool {
+        let Some(queue) = self.submitted.get_mut(&pts) else {
+            return false;
+        };
+        let hidden = queue.pop_front().unwrap_or(false);
+        if queue.is_empty() {
+            self.submitted.remove(&pts);
+        }
+        hidden
+    }
+
     /// Empties the session and the queues, keeping `lookahead`.
     fn reset(&mut self, lookahead: Option<StreamFrame>) -> Result<(), Interrupt> {
         self.reorder.clear();
+        self.submitted.clear();
         self.lookahead = lookahead;
         self.passed = None;
         self.pending = None;
@@ -941,13 +977,41 @@ impl VideoStream {
             }
             _ => return Err(error.into()),
         };
-        self.backend = self.backends.open(&self.track, kind).map_err(|reopen| {
+        self.open_session(kind).map_err(|reopen| {
             DecodeError::Adapter(format!("{error}; no session replaces it: {reopen}"))
-        })?;
+        })
+    }
+
+    fn open_session(&mut self, kind: BackendKind) -> Result<(), BackendError> {
+        self.backend = if self.memory_only {
+            self.backends.open_memory(&self.track, kind)?
+        } else {
+            self.backends.open(&self.track, kind)?
+        };
         self.reorder = ReorderBuffer::new(reorder_depth(self.backend.as_ref(), &self.track));
         self.recovery
             .set_hardware(self.backend.kind() == BackendKind::Hardware);
         Ok(())
+    }
+
+    /// Replaces the session with one whose pictures are in memory, for the rest of the stream,
+    /// and forgets the position: the next read must be a [`Self::seek`].
+    ///
+    /// # Errors
+    /// No memory session opens, or the new session fails to start.
+    pub fn switch_to_memory(&mut self) -> Result<(), DecodeError> {
+        self.memory_only = true;
+        let kind = self.backend.kind();
+        self.open_session(kind).map_err(|error| {
+            DecodeError::Adapter(format!("no session decodes into memory: {error}"))
+        })?;
+        self.last_returned = None;
+        self.resume_after = None;
+        match self.reset(None) {
+            Ok(()) => Ok(()),
+            Err(Interrupt::Decode(error)) => Err(error),
+            Err(Interrupt::Backend(error)) => Err(error.into()),
+        }
     }
 
     /// Positions a new session after the last frame handed out.
@@ -1093,7 +1157,9 @@ pub(crate) fn first_timestamps(
             break;
         };
         bytes = bytes.saturating_add(packet.data.len() as u64);
-        timestamps.push(packet.pts);
+        if !packet.hidden {
+            timestamps.push(packet.pts);
+        }
     }
     Ok(timestamps)
 }

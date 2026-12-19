@@ -393,6 +393,46 @@ assert.deepEqual(
 assert.throws(() => curves.insertKey(wasm, ramp, 100), {
   code: "INVALID_INPUT",
 });
+/** @type {import("alpha2/project").Animated<number>} */
+const overshooting = {
+  mode: "keyframes",
+  keyframes: [
+    {
+      time: 0,
+      value: 0,
+      interpolation: {
+        type: "cubic_bezier",
+        x1: 0.25,
+        y1: 0,
+        x2: 0.75,
+        y2: 1.5,
+      },
+    },
+    { time: 120000, value: 1, interpolation: { type: "linear" } },
+  ],
+};
+assert.throws(
+  () => curves.insertKey(wasm, overshooting, 99000, { min: 0, max: 1 }),
+  { code: "INVALID_INPUT", message: /outside the accepted range/ },
+);
+for (const { time, range } of [
+  { time: 99000, range: { min: 0 } },
+  { time: 60000, range: { min: 0, max: 1 } },
+]) {
+  const cut = curves.insertKey(wasm, overshooting, time, range);
+  assert.ok(cut.mode === "keyframes");
+  assert.equal(cut.keyframes.length, 3);
+}
+for (const range of [
+  { min: 1, max: 0 },
+  { min: Number.NaN },
+  { max: Number.POSITIVE_INFINITY },
+  { min: -1e40 },
+  { max: 1e40 },
+])
+  assert.throws(() => curves.insertKey(wasm, ramp, 50, range), {
+    code: "INVALID_INPUT",
+  });
 const moved = curves.insertPointKey(
   wasm,
   {
@@ -560,7 +600,7 @@ assert.deepEqual(
 assert.deepEqual(curves.timeCurveSegments(wasm, { type: "reverse" }), []);
 assert.deepEqual(
   curves
-    .insertTimeKey(wasm, line, 25)
+    .insertTimeKey(wasm, line, 25, timed.source_range)
     .keyframes.map((key) => [key.time, key.source_time]),
   [
     [0, 1000],
@@ -568,10 +608,48 @@ assert.deepEqual(
     [100, 1300],
   ],
 );
-assert.deepEqual(curves.insertTimeKey(wasm, line, 100), line);
-assert.throws(() => curves.insertTimeKey(wasm, line, 101), {
+assert.deepEqual(
+  curves.insertTimeKey(wasm, line, 100, timed.source_range),
+  line,
+);
+assert.throws(() => curves.insertTimeKey(wasm, line, 101, timed.source_range), {
   code: "INVALID_INPUT",
 });
+assert.throws(
+  () => curves.insertTimeKey(wasm, line, 50, { start: 1300, end: 1000 }),
+  { code: "INVALID_INPUT" },
+);
+/** @type {import("alpha2/curves").TimeCurve} */
+const overshootingMap = {
+  type: "curve",
+  keyframes: [
+    {
+      time: 0,
+      source_time: 0,
+      interpolation: {
+        type: "cubic_bezier",
+        x1: 0.25,
+        y1: 0,
+        x2: 0.75,
+        y2: 1.5,
+      },
+    },
+    { time: 120000, source_time: 239999, interpolation: { type: "linear" } },
+  ],
+};
+assert.throws(
+  () =>
+    curves.insertTimeKey(wasm, overshootingMap, 99000, {
+      start: 0,
+      end: 240000,
+    }),
+  { code: "INVALID_INPUT", message: /outside the accepted range/ },
+);
+assert.equal(
+  curves.insertTimeKey(wasm, overshootingMap, 60000, { start: 0, end: 240000 })
+    .keyframes.length,
+  3,
+);
 assert.deepEqual(
   curves.timeAutoTangents(wasm, line, "flat", [0]).keyframes[0].interpolation,
   { type: "value_bezier", leave: 0, arrive: -100 },

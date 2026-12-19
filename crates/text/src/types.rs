@@ -29,7 +29,8 @@ const MAX_TEXT_BOX_PIXELS: f32 = MAX_TEXT_BOX as f32;
 /// In font sizes.
 pub(crate) const LETTER_SPACING_RANGE: std::ops::RangeInclusive<f32> = -0.5..=1.0;
 /// Bytes the planes of one raster may take together.
-const MAX_RASTER_BYTES: u64 = 1 << 30;
+pub(crate) const MAX_RASTER_BYTES: u64 = 1 << 30;
+pub(crate) const MAX_DILATION_TAPS: u64 = 1 << 29;
 
 /// The pixel count of a `width` x `height` raster whose planes hold `bytes_per_pixel` bytes per
 /// pixel together, or [`TextRasterError::TooLarge`] past the largest frame
@@ -525,6 +526,9 @@ pub struct TextRasterResult {
     /// edges run on are merged into the one box over both. The caller runs each bleeding edge on
     /// to its frame and draws them under the raster, which leaves them out. Empty otherwise.
     pub bleed: Vec<[f32; 4]>,
+    /// Pixels between the layout box and each raster edge, `[left, top, right, bottom]`; the
+    /// left and top are [`TextTexture::layout_x`] and [`TextTexture::layout_y`].
+    pub margins: [u32; 4],
 }
 
 /// Text geometry from [`crate::TextRasterizer::measure`]. Rectangles are
@@ -790,12 +794,7 @@ pub(crate) fn validate_request(request: &TextRasterRequest) -> Result<(), TextRa
             highlight.look.is_valid()
                 && !highlight.look.bleeds()
                 && highlight.look.follow == BoxFollow::Layout
-                && highlight.steps.len() <= MAX_HIGHLIGHT_STEPS
-                && highlight.steps.iter().all(|(bytes, progress)| {
-                    bytes.start <= bytes.end
-                        && bytes.end <= request.text.len()
-                        && (0.0..=1.0).contains(progress)
-                })
+                && valid_highlight_steps(&highlight.steps, &request.text)
         })
         && request
             .animator_pivot
@@ -806,6 +805,13 @@ pub(crate) fn validate_request(request: &TextRasterRequest) -> Result<(), TextRa
     } else {
         Err(TextRasterError::InvalidRequest)
     }
+}
+
+pub(crate) fn valid_highlight_steps(steps: &[(Range<usize>, f32)], text: &str) -> bool {
+    steps.len() <= MAX_HIGHLIGHT_STEPS
+        && steps.iter().all(|(bytes, progress)| {
+            bytes.start <= bytes.end && bytes.end <= text.len() && (0.0..=1.0).contains(progress)
+        })
 }
 
 pub(crate) fn valid_strokes(strokes: &[TextStroke]) -> bool {

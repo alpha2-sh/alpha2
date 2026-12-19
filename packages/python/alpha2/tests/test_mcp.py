@@ -162,6 +162,18 @@ def test_the_compose_reference_answers_a_node_as_text_with_its_references() -> N
     assert animated["structuredContent"]["text"].startswith("## Animated")
 
 
+def test_every_effect_name_the_compose_reference_lists_answers_a_section() -> None:
+    server = Server()
+    overview = answer(server, "compose_reference", {})["structuredContent"]
+    refused = [
+        (group, name)
+        for group, names in overview["effects"].items()
+        for name in names
+        if answer(server, "compose_reference", {"effect": name}).get("isError")
+    ]
+    assert refused == []
+
+
 def test_the_project_reference_answers_a_definition_and_a_group() -> None:
     server = Server()
     overview = answer(server, "project_reference", {})["structuredContent"]
@@ -291,8 +303,17 @@ MALFORMED: dict[str, tuple[str, Any, str]] = {
         "tool error",
     ),
     "a tool name that is a list": (raw_call(["describe_project"], {}), 1, "-32602"),
-    # A parser without a nesting limit (Python 3.15) reads it and finds no request instead.
-    "a line nested too deep to parse": ("[" * 100_000 + "]" * 100_000, None, "-32700|-32600"),
+    "a line nested too deep to parse": ("[" * 100_000 + "]" * 100_000, None, "-32700"),
+    "a request nested past the engine's limit": (
+        raw_call("describe_project", {"project": json.loads("[" * 128 + "]" * 128)}),
+        None,
+        "-32700",
+    ),
+    "a request whose strings hold many brackets": (
+        raw_call("describe_project", {"project": "[" * 1000}),
+        1,
+        "tool error",
+    ),
     "a ping whose id is a lone surrogate": (
         '{"jsonrpc":"2.0","id":"\\ud800","method":"ping"}',
         "\ud800",
@@ -621,3 +642,51 @@ def test_a_file_a_raw_fragment_reads_outside_the_roots_is_refused_before_renderi
             answer(server, "render_frame", {"spec": spec})
         )
     assert not (tmp_path / "host" / "starts").exists()
+
+
+def test_an_overwrite_that_is_not_a_boolean_is_refused_and_nothing_is_replaced(
+    tmp_path: Path, fake_host: FakeHost
+) -> None:
+    root, _ = rooted(tmp_path)
+    server = Server(roots=[str(root)], host_path=still_host(tmp_path, fake_host))
+    (root / "a.png").write_bytes(b"kept")
+    refused = answer(
+        server, "render_frame", {"spec": SPEC, "output": str(root / "a.png"), "overwrite": "false"}
+    )
+    assert refused["isError"] is True
+    assert (root / "a.png").read_bytes() == b"kept"
+    video = answer(
+        server, "render_video", {"spec": SPEC, "output": str(root / "a.mp4"), "overwrite": "false"}
+    )
+    assert refusal(video) == "overwrite is true or false"
+    assert not (tmp_path / "host" / "starts").exists()
+    replaced = answer(
+        server, "render_frame", {"spec": SPEC, "output": str(root / "a.png"), "overwrite": True}
+    )
+    assert replaced["isError"] is False
+    assert (root / "a.png").read_bytes() == b"PNG"
+
+
+def test_an_argument_the_tool_does_not_declare_is_refused(
+    tmp_path: Path, fake_host: FakeHost
+) -> None:
+    root, _ = rooted(tmp_path)
+    server = Server(roots=[str(root)], host_path=still_host(tmp_path, fake_host))
+    refused = answer(
+        server, "render_frame", {"spec": SPEC, "output": str(root / "a.png"), "secnds": 0.5}
+    )
+    assert refusal(refused) == "secnds is not an argument of render_frame"
+    assert not (root / "a.png").exists()
+
+
+def test_an_argument_of_several_types_takes_each_and_refuses_others(tmp_path: Path) -> None:
+    server = Server(roots=[str(tmp_path)])
+    path = tmp_path / "project.json"
+    path.write_text(json.dumps(project_document()), encoding="utf-8")
+    described = answer(server, "describe_project", {"project": project_document()})
+    assert described["isError"] is False
+    assert answer(server, "describe_project", {"project": str(path)})["isError"] is False
+    refused = answer(server, "describe_project", {"project": 3})
+    assert refusal(refused) == "project is an object or a string"
+    seconds = answer(server, "render_frame", {"spec": SPEC, "seconds": True})
+    assert refusal(seconds) == "seconds is a number"

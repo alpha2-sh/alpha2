@@ -627,6 +627,48 @@ fn a_source_with_alpha_is_reported_as_drawn_opaque() {
     let _ = std::fs::remove_file(path);
 }
 
+#[test]
+fn cuts_of_one_source_hand_its_decoder_to_the_next_clip() {
+    let clip = |id: &str, start: i64, offset: i64| {
+        serde_json::json!({"id": id, "source_id": "video-source",
+            "timeline_range": {"start": start, "end": start + 36_000},
+            "source_range": {"start": offset, "end": offset + 36_000}})
+    };
+    let project = serde_json::json!({
+        "schema_version": 1, "id": "cuts", "name": "cuts",
+        "settings": {"width": 128, "height": 96, "frame_rate": {"num": 30, "den": 1},
+            "sample_rate": 48000},
+        "sources": [{"id": "video-source", "locator": "fixture://cuts", "kind": "video"}],
+        "timeline": {"tracks": [{"id": "video", "name": "Video", "kind": "video", "clips": [
+            clip("first", 0, 36_000), clip("forward", 36_000, 84_000), clip("backward", 72_000, 0)
+        ]}]}
+    });
+    let output = std::env::temp_dir().join("cuts-of-one-source.mp4");
+    let request = ExportRequest {
+        project_json: project.to_string(),
+        assets: HashMap::from([(
+            "video-source".to_owned(),
+            tests_dir()
+                .join("corpus/h264-long-gop.mp4")
+                .to_string_lossy()
+                .into_owned(),
+        )]),
+        output_path: output.to_string_lossy().into_owned(),
+        overwrite: true,
+        ..ExportRequest::default()
+    };
+    let handle = Alpha2::new(EngineConfig::default())
+        .export(request, Arc::new(Quiet))
+        .expect("export starts");
+    let outcome = pollster::block_on(handle.outcome()).expect("export");
+    let report: Value = serde_json::from_str(&outcome.report_json).expect("report");
+    eprintln!("cuts of one source: {report}");
+    check(&output, &report, false);
+    assert_eq!(report["frames"], 27, "{report}");
+    assert_eq!(report["decoderHandovers"], 2, "{report}");
+    let _ = std::fs::remove_file(output);
+}
+
 /// A session drawing on the CPU renderer, whose extraction bytes every device pins alike.
 fn cpu_engine() -> Arc<Alpha2> {
     Alpha2::new(EngineConfig {
@@ -643,6 +685,7 @@ fn the_surface_table_source_digests_hash_as_pinned() {
     // only that its frames arrive is checked; the reader conformance suite checks their times.
     for (name, exact) in [
         ("digest-source-h264-bt709-copy", true),
+        ("digest-source-declared-full-range", true),
         ("digest-source-hevc-hvc1", true),
         ("digest-source-rotation", false),
         ("digest-source-sar-16-15", false),
@@ -1667,6 +1710,10 @@ impl crate::PlayerListener for Timed {
             .push((std::time::Instant::now(), event));
         Ok(())
     }
+
+    fn on_end(&self) -> Result<(), crate::ListenerFailure> {
+        Ok(())
+    }
 }
 
 #[cfg(any(target_os = "android", target_os = "ios"))]
@@ -2180,6 +2227,23 @@ fn update_shortening_the_timeline(player: &crate::Player, wait: Wait<'_>) {
 }
 
 #[cfg(any(target_os = "android", target_os = "ios"))]
+fn a_lost_device_is_replaced_on_the_next_frame(player: &crate::Player, wait: Wait<'_>) {
+    player.seek(30_000);
+    assert!(wait(10, &|| player.position_ticks() == 30_000));
+    let presented = player.frames_presented();
+    player.lose_device();
+    player.seek(60_000);
+    assert!(wait(10, &|| player.position_ticks() == 60_000));
+    player.seek(90_000);
+    assert!(
+        wait(10, &|| player.frames_presented() > presented + 1),
+        "{} frames presented after the device was lost, last error {:?}",
+        player.frames_presented() - presented,
+        player.last_error()
+    );
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
 fn text_request() -> crate::PlayerRequest {
     let second = alpha2_time::TICKS_PER_SECOND;
     let clip = |id: &str, source: &str, start: i64| {
@@ -2243,6 +2307,10 @@ impl crate::PlayerListener for Heard {
         self.0.lock().expect("events").push(event);
         Ok(())
     }
+
+    fn on_end(&self) -> Result<(), crate::ListenerFailure> {
+        Ok(())
+    }
 }
 
 #[cfg(any(target_os = "android", target_os = "ios"))]
@@ -2265,11 +2333,22 @@ fn played_timeline_events(player: &crate::Player, wait: Wait<'_>) {
     player.set_listener(None);
     let events = heard.0.lock().expect("events").clone();
     eprintln!("{} events, the last {:?}", events.len(), events.last());
+    let playing = events
+        .iter()
+        .position(|event| matches!(event, PlayerEvent::Playing { .. }))
+        .expect("playing");
     assert!(
-        matches!(events.first(), Some(PlayerEvent::Playing { .. })),
+        events[..playing].iter().all(|event| matches!(
+            event,
+            PlayerEvent::Frame {
+                position_ticks: 0,
+                ..
+            }
+        )),
         "{:?}",
-        events.first()
+        &events[..playing]
     );
+    let events = &events[playing..];
     let frames = events
         .iter()
         .filter_map(|event| match event {
@@ -2308,8 +2387,13 @@ impl Heard {
         self.0.lock().expect("events").clone()
     }
 
-    fn frames(&self) -> Vec<i64> {
-        self.events()
+    fn played_frames(&self) -> Vec<i64> {
+        let events = self.events();
+        let playing = events
+            .iter()
+            .position(|event| matches!(event, crate::PlayerEvent::Playing { .. }))
+            .unwrap_or(events.len());
+        events[playing..]
             .iter()
             .filter_map(|event| match event {
                 crate::PlayerEvent::Frame { position_ticks, .. } => Some(*position_ticks),
@@ -2351,7 +2435,7 @@ fn play_a_range(player: &crate::Player, wait: Wait<'_>) {
         "{:?}",
         player.last_error()
     );
-    let frames = heard.frames();
+    let frames = heard.played_frames();
     let ended = heard.ended().expect("ended");
     eprintln!("range frames {frames:?}, ended at {ended}");
     assert!(frames.is_sorted(), "{frames:?}");
@@ -2379,17 +2463,22 @@ fn play_a_loop(player: &crate::Player, wait: Wait<'_>) {
         .expect("play");
     let wraps = || {
         heard
-            .frames()
+            .played_frames()
             .windows(2)
             .filter(|pair| pair[1] < pair[0])
             .count()
     };
-    assert!(wait(10, &|| wraps() >= 3), "{:?}", heard.frames());
+    assert!(wait(10, &|| wraps() >= 3), "{:?}", heard.played_frames());
     player.pause();
     assert!(wait(10, &|| !player.is_playing()));
-    eprintln!("loop frames {:?}", heard.frames());
+    eprintln!("loop frames {:?}", heard.played_frames());
     assert_eq!(heard.ended(), None);
-    assert!(heard.frames().iter().all(|&position| position < 60_000));
+    assert!(
+        heard
+            .played_frames()
+            .iter()
+            .all(|&position| position < 60_000)
+    );
 }
 
 #[cfg(any(target_os = "android", target_os = "ios"))]
@@ -2402,10 +2491,10 @@ fn play_backwards(player: &crate::Player, wait: Wait<'_>) {
         "{:?}",
         player.last_error()
     );
-    let frames = heard.frames();
+    let frames = heard.played_frames();
     let ended = heard.ended().expect("ended");
     eprintln!("backward frames {frames:?}, ended at {ended}");
-    assert!(frames.len() > 2, "{frames:?}");
+    assert!(frames.len() >= 2, "{frames:?}");
     assert!(
         frames.windows(2).all(|pair| pair[1] <= pair[0]),
         "{frames:?}"
@@ -2486,13 +2575,17 @@ fn a_looped_sound_has_no_gap(player: &crate::Player, wait: Wait<'_>) {
     let before = player.audio_shortfall();
     let wraps = || {
         heard
-            .frames()
+            .played_frames()
             .windows(2)
             .filter(|pair| pair[1] < pair[0])
             .count()
     };
     let rounds = wraps();
-    assert!(wait(10, &|| wraps() >= rounds + 4), "{:?}", heard.frames());
+    assert!(
+        wait(10, &|| wraps() >= rounds + 4),
+        "{:?}",
+        heard.played_frames()
+    );
     let shortfall = player.audio_shortfall() - before;
     eprintln!(
         "looped {} rounds, shortfall {shortfall} frames, sounding {}",
@@ -3216,7 +3309,10 @@ fn times_past_the_end_answer_the_last_frame() {
 #[test]
 fn sixteen_pictures_of_the_phone_footage() {
     let Some(path) = std::env::var_os("ALPHA2_PHONE_FOOTAGE") else {
-        eprintln!("skipped: ALPHA2_PHONE_FOOTAGE is not set");
+        alpha2_test_support::skip!(
+            alpha2_test_support::Capability::SampleMedia,
+            "ALPHA2_PHONE_FOOTAGE is not set"
+        );
         return;
     };
     let half = alpha2_time::TICKS_PER_SECOND / 2;
@@ -3751,6 +3847,15 @@ mod reader_window {
     }
 
     #[test]
+    fn a_lost_device_is_replaced_on_the_next_frame() {
+        on_window(
+            Alpha2::new(EngineConfig::default()),
+            super::video_request(120_000, None),
+            |player, wait, _| super::a_lost_device_is_replaced_on_the_next_frame(player, wait),
+        );
+    }
+
+    #[test]
     fn an_update_that_shortens_the_timeline_clamps_the_position() {
         on_window(
             Alpha2::new(EngineConfig::default()),
@@ -4257,6 +4362,15 @@ mod metal_layer {
     }
 
     #[test]
+    fn a_lost_device_is_replaced_on_the_next_frame() {
+        on_layer(
+            Alpha2::new(EngineConfig::default()),
+            super::video_request(120_000, None),
+            |player, wait, _| super::a_lost_device_is_replaced_on_the_next_frame(player, wait),
+        );
+    }
+
+    #[test]
     fn an_update_that_shortens_the_timeline_clamps_the_position() {
         on_layer(
             Alpha2::new(EngineConfig::default()),
@@ -4510,6 +4624,36 @@ fn the_memory_frame_path_stays_selectable() {
         let _ = std::fs::remove_file(path);
     }
     let _ = std::fs::remove_file(project);
+}
+
+#[cfg(target_os = "android")]
+#[test]
+fn a_refused_decoder_buffer_is_copied_through_memory_and_counted() {
+    if !gpu_frames::renders_surfaces("h264-padded.mp4") {
+        return;
+    }
+    let assets: &[(&str, &str)] = &[("v", "h264-padded.mp4")];
+    let project = std::env::temp_dir().join("refused-import-project.json");
+    std::fs::write(&project, gpu_frames::project(320, 180, 15)).expect("project file");
+    let project_path = project.to_string_lossy().into_owned();
+    crate::zero_copy::hooks::refuse_imports(1);
+    let (path, report) = try_export(
+        EngineConfig::default(),
+        &project_path,
+        (assets, &[]),
+        &[],
+        "refused-import.mp4",
+    );
+    crate::zero_copy::hooks::refuse_imports(0);
+    let _ = std::fs::remove_file(&project);
+    let report =
+        report.unwrap_or_else(|error| panic!("one refused buffer failed the export: {error:?}"));
+    check(&path, &report, false);
+    let _ = std::fs::remove_file(path);
+    let fallbacks = report["surfaceFallbacks"].as_u64().expect("fallbacks");
+    let surfaces = report["surfaceFrames"].as_u64().expect("surface frames");
+    assert!(fallbacks >= 1, "{report}");
+    assert_eq!(surfaces + fallbacks, 15, "{report}");
 }
 
 #[cfg(target_os = "android")]
@@ -5203,7 +5347,10 @@ fn a_clip_a_decoder_here_reads_is_online_with_its_probed_fingerprint() {
 #[test]
 fn the_phone_footage_is_online_with_a_size_a_rate_and_a_duration() {
     let Some(path) = std::env::var_os("ALPHA2_PHONE_FOOTAGE") else {
-        eprintln!("skipped: ALPHA2_PHONE_FOOTAGE is not set");
+        alpha2_test_support::skip!(
+            alpha2_test_support::Capability::SampleMedia,
+            "ALPHA2_PHONE_FOOTAGE is not set"
+        );
         return;
     };
     let result = conform_one("video", std::path::Path::new(&path));

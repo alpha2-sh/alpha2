@@ -1,6 +1,6 @@
 //! What an AAC `AudioSpecificConfig` (ISO/IEC 14496-3 1.6.2.1) declares, for every backend.
 
-use alpha2_media::{Speaker, SpeakerLayout};
+use alpha2_media::SpeakerLayout;
 
 /// `samplingFrequencyIndex` values 0 to 12 (ISO/IEC 14496-3 Table 1.18).
 const SAMPLING_FREQUENCIES: [u32; 13] = [
@@ -51,7 +51,6 @@ struct Header<'a> {
     object: u32,
     /// The core coder's sampling frequency, when its index names one.
     core_rate: Option<u32>,
-    configuration: u8,
 }
 
 fn header(config: &[u8]) -> Option<Header<'_>> {
@@ -61,7 +60,7 @@ fn header(config: &[u8]) -> Option<Header<'_>> {
     };
     let mut object = bits.object_type()?;
     let core_rate = bits.sampling_frequency();
-    let configuration = u8::try_from(bits.read(4)?).ok()?;
+    bits.read(4)?;
     // Explicit SBR or PS signaling names the extension rate, then the core object type.
     if matches!(object, 5 | 29) {
         bits.sampling_frequency();
@@ -71,7 +70,6 @@ fn header(config: &[u8]) -> Option<Header<'_>> {
         bits,
         object,
         core_rate,
-        configuration,
     })
 }
 
@@ -109,125 +107,20 @@ pub fn core_frame(config: &[u8]) -> Option<(u32, u32)> {
 }
 
 /// The speakers an `AudioSpecificConfig` declares for `channels` channels, in native (WAVE mask)
-/// order: its channel configuration's, or for configuration 0 its program config element's.
+/// order, as `alpha2_container::aac_speakers` names them.
 ///
 /// ISO/IEC 14496-3 Table 1.19 assigns configuration 7's three channel pairs to the left and right
-/// center front, outside front and surround speakers (a front-wide 7.1). They are read here as
-/// the front, side and back pairs of configuration 12, as every alpha2 host reads them, so one
-/// file names the same speakers on every host.
+/// center front, outside front and surround speakers (a front-wide 7.1). They are read as the
+/// front, side and back pairs of configuration 12, as every alpha2 host reads them, so one file
+/// names the same speakers on every host.
 #[must_use]
 pub fn layout(config: &[u8], channels: usize) -> Option<SpeakerLayout> {
-    use Speaker::{
-        BackCenter, BackLeft, BackRight, FrontCenter, FrontLeft, FrontRight, LowFrequency,
-        SideLeft, SideRight,
-    };
-    let mut header = header(config)?;
-    let speakers: Vec<Speaker> = match header.configuration {
-        0 => {
-            if !matches!(header.object, 1..=4 | 6 | 7 | 17 | 19..=23) {
-                return None;
-            }
-            // GASpecificConfig: frameLengthFlag, dependsOnCoreCoder (and its delay),
-            // extensionFlag; then the program config element.
-            let bits = &mut header.bits;
-            bits.read(1)?;
-            if bits.read(1)? == 1 {
-                bits.read(14)?;
-            }
-            bits.read(1)?;
-            program_config_layout(bits)?
+    match alpha2_container::aac_speakers(config) {
+        alpha2_container::AacLayout::Declared(speakers) if speakers.len() == channels => {
+            SpeakerLayout::new(&speakers)
         }
-        1 => vec![FrontCenter],
-        2 => vec![FrontLeft, FrontRight],
-        3 => vec![FrontLeft, FrontRight, FrontCenter],
-        4 => vec![FrontLeft, FrontRight, FrontCenter, BackCenter],
-        5 => vec![FrontLeft, FrontRight, FrontCenter, BackLeft, BackRight],
-        6 => vec![
-            FrontLeft,
-            FrontRight,
-            FrontCenter,
-            LowFrequency,
-            BackLeft,
-            BackRight,
-        ],
-        7 | 12 => vec![
-            FrontLeft,
-            FrontRight,
-            FrontCenter,
-            LowFrequency,
-            BackLeft,
-            BackRight,
-            SideLeft,
-            SideRight,
-        ],
-        11 => vec![
-            FrontLeft,
-            FrontRight,
-            FrontCenter,
-            LowFrequency,
-            BackLeft,
-            BackRight,
-            BackCenter,
-        ],
-        _ => return None,
-    };
-    (speakers.len() == channels)
-        .then(|| SpeakerLayout::new(&speakers))
-        .flatten()
-}
-
-/// The speakers of an AAC `program_config_element()` (ISO/IEC 14496-3 4.4.1.1) in native order:
-/// front channels center first then left-right pairs, side pairs, back pairs then a back center,
-/// and the LFE.
-fn program_config_layout(bits: &mut Bits<'_>) -> Option<Vec<Speaker>> {
-    use Speaker::{
-        BackCenter, BackLeft, BackRight, FrontCenter, FrontLeft, FrontLeftOfCenter, FrontRight,
-        FrontRightOfCenter, LowFrequency, SideLeft, SideRight,
-    };
-    bits.read(4 + 2 + 4)?; // element_instance_tag, object_type, sampling_frequency_index
-    let (front, side, back, lfe) = (bits.read(4)?, bits.read(4)?, bits.read(4)?, bits.read(2)?);
-    bits.read(3 + 4)?; // num_assoc_data_elements, num_valid_cc_elements
-    for _ in 0..2 {
-        if bits.read(1)? == 1 {
-            bits.read(4)?; // mono and stereo mixdown element numbers
-        }
+        _ => None,
     }
-    if bits.read(1)? == 1 {
-        bits.read(3)?; // matrix_mixdown_idx, pseudo_surround_enable
-    }
-    let mut channels = |elements: u32| -> Option<u32> {
-        (0..elements).try_fold(0, |total, _| {
-            let pair = bits.read(1)?;
-            bits.read(4)?; // element tag
-            Some(total + 1 + pair)
-        })
-    };
-    let (front, side, back) = (channels(front)?, channels(side)?, channels(back)?);
-    let mut speakers = Vec::new();
-    if front % 2 == 1 {
-        speakers.push(FrontCenter);
-    }
-    let front_pairs = [
-        (FrontLeft, FrontRight),
-        (FrontLeftOfCenter, FrontRightOfCenter),
-    ];
-    for pair in front_pairs.iter().take(front as usize / 2) {
-        speakers.extend([pair.0, pair.1]);
-    }
-    if side / 2 > 0 {
-        speakers.extend([SideLeft, SideRight]);
-    }
-    if back / 2 > 0 {
-        speakers.extend([BackLeft, BackRight]);
-    }
-    if back % 2 == 1 {
-        speakers.push(BackCenter);
-    }
-    if lfe > 0 {
-        speakers.push(LowFrequency);
-    }
-    speakers.sort_by_key(|speaker| speaker.ffmpeg_channel());
-    Some(speakers)
 }
 
 #[cfg(test)]
@@ -265,6 +158,21 @@ mod tests {
         assert_eq!(names(&quad, 4).expect("quad"), ["FL", "FR", "BL", "BR"]);
         // A count other than the configuration's is left to the default.
         assert_eq!(names(&[0x11, 0x98], 2), None);
+    }
+
+    #[test]
+    fn channel_configuration_14_names_the_speakers_the_container_names() {
+        let mut ours = layout(&[0x11, 0xf0], 8)
+            .map(|layout| layout.speakers().to_vec())
+            .unwrap_or_default();
+        let alpha2_container::AacLayout::Declared(mut theirs) =
+            alpha2_container::aac_speakers(&[0x11, 0xf0])
+        else {
+            panic!("the container declares configuration 14");
+        };
+        ours.sort_by_key(|speaker| speaker.name());
+        theirs.sort_by_key(|speaker| speaker.name());
+        assert_eq!(ours, theirs);
     }
 
     #[test]

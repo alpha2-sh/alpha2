@@ -344,3 +344,121 @@ test("an insert opens bus keys: the value at the edit point holds across the ope
       }
     }
 });
+
+test(
+  "a ripple moves keyed sends, bus values and effect parameters as remove_ranges does",
+  { skip },
+  async () => {
+    const wasm = await binding();
+    const source = project("linear");
+    const moving = (points) => keys("linear", points);
+    source.timeline.tracks[0].audio = {
+      ...source.timeline.tracks[0].audio,
+      sends: [
+        {
+          to: "b",
+          gain: moving([
+            [20, 0.5],
+            [140, 1.5],
+          ]),
+        },
+      ],
+      effects: [
+        {
+          type: "compressor",
+          attack_ms: 10,
+          release_ms: 100,
+          threshold_db: { mode: "constant", value: -20 },
+          ratio: moving([
+            [30, 2],
+            [150, 8],
+          ]),
+        },
+      ],
+    };
+    source.audio.buses = [
+      {
+        id: "b",
+        gain: moving([
+          [10, 0.25],
+          [170, 2],
+        ]),
+      },
+    ];
+    assert.deepEqual(validateProject(source), []);
+    const result = rippleDelete(source, "A", { syncTracks: ["a1"] });
+    assert.ok(result.ok, JSON.stringify(result.error));
+    assert.deepEqual(result.timeline, {
+      removed: { start: 0, end: at(100) },
+      everyTrack: true,
+    });
+    const engine = applyEdit(
+      wasm,
+      plain(source),
+      removeRange(0, at(100), "A"),
+    ).project;
+    const mine = canonical(wasm, result.project);
+    assert.deepEqual(
+      mine.timeline.tracks[0].audio.sends,
+      engine.timeline.tracks[0].audio.sends,
+      "track sends",
+    );
+    assert.deepEqual(
+      mine.timeline.tracks[0].audio.effects,
+      engine.timeline.tracks[0].audio.effects,
+      "track effects",
+    );
+    assert.deepEqual(mine.audio.buses, engine.audio.buses, "buses");
+  },
+);
+
+test(
+  "a ripple clamps keyed bus pans and equalizer frequencies by their ranges as remove_ranges does",
+  { skip },
+  async () => {
+    const wasm = await binding();
+    const source = project("overshoot");
+    source.timeline.tracks[0].audio = {
+      ...source.timeline.tracks[0].audio,
+      effects: [
+        {
+          type: "eq",
+          bands: [
+            {
+              kind: "peaking",
+              frequency_hz: keys("overshoot", [
+                [30, 10],
+                [150, 47040],
+              ]),
+              q: { mode: "constant", value: 1 },
+            },
+          ],
+        },
+      ],
+    };
+    source.audio.buses = [
+      {
+        id: "b",
+        pan: keys("overshoot", [
+          [10, -1],
+          [170, 1],
+        ]),
+      },
+    ];
+    assert.deepEqual(validateProject(source), []);
+    const result = rippleDelete(source, "A", { syncTracks: ["a1"] });
+    assert.ok(result.ok, JSON.stringify(result.error));
+    const engine = applyEdit(
+      wasm,
+      plain(source),
+      removeRange(0, at(100), "A"),
+    ).project;
+    const mine = canonical(wasm, result.project);
+    assert.deepEqual(
+      mine.timeline.tracks[0].audio.effects,
+      engine.timeline.tracks[0].audio.effects,
+      "track effects",
+    );
+    assert.deepEqual(mine.audio.buses, engine.audio.buses, "buses");
+  },
+);

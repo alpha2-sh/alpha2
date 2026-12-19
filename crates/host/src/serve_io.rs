@@ -413,6 +413,19 @@ pub(crate) fn read_requests(
         let frame = match frame {
             InputFrame::Request {
                 header,
+                attachments,
+            } if !matches!(&attachments, Ok(attachments) if attachments.is_empty())
+                && crate::protocol::operation_from_header(&header).as_deref()
+                    == Some("extract.ack") =>
+            {
+                crate::extract_request::refuse_ack(
+                    &crate::protocol::request_id_from_header(&header),
+                    HostError::new("INVALID_REQUEST", "an extract.ack takes no attachments"),
+                );
+                continue;
+            }
+            InputFrame::Request {
+                header,
                 attachments: Ok(attachments),
             } if attachments.is_empty() => {
                 match crate::protocol::operation_from_header(&header).as_deref() {

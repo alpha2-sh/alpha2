@@ -4,8 +4,8 @@ use alpha2_media::{AudioBlock, AudioBlockProvider, SourceId};
 use alpha2_model::{LOOP_FADE_SECONDS, LoopMode, TimeMap};
 use alpha2_time::{MediaTime, TICKS_PER_SECOND, TimeRange};
 
-use crate::EngineProject;
 use crate::downmix::{ChannelMix, Downmix};
+use crate::{AudioMisfit, EngineError, EngineProject};
 
 use super::curve_read::curve_requests;
 use super::stretch_read::{stretched_request, stretches};
@@ -14,7 +14,42 @@ use super::{AudioNeed, AudioRenderer, Fill, MAX_CACHED_WEIGHTS};
 impl AudioRenderer {
     /// Reads one clip's source window into `clip_a` (or only checks it, with [`Fill::Presence`]).
     /// Returns whether every requested sample came from supplied media.
+    ///
+    /// # Errors
+    /// [`EngineError::AudioMisfit`] when a supplied block does not fit the clip's channel map or
+    /// names other speakers than it carries planes.
     pub(super) fn fill_clip(
+        &mut self,
+        snapshot: &EngineProject,
+        clip: &ActiveAudioClip,
+        read: &ClipRead,
+        provider: &dyn AudioBlockProvider,
+        fill: Fill,
+    ) -> Result<bool, EngineError> {
+        self.misfit = None;
+        let complete = self.read_clip(snapshot, clip, read, provider, fill);
+        match self.misfit.take() {
+            Some(misfit) => Err(EngineError::AudioMisfit {
+                clip: clip.clip_id.to_string(),
+                misfit,
+            }),
+            None => Ok(complete),
+        }
+    }
+
+    pub(super) fn downmix_or_record_misfit(
+        &mut self,
+        clip: &ActiveAudioClip,
+        source: &AudioBlock,
+    ) -> Option<Downmix> {
+        clip_downmix(clip, source, self.layout)
+            .map_err(|misfit| {
+                self.misfit.get_or_insert(misfit);
+            })
+            .ok()
+    }
+
+    fn read_clip(
         &mut self,
         snapshot: &EngineProject,
         clip: &ActiveAudioClip,
@@ -163,7 +198,7 @@ impl AudioRenderer {
             return false;
         }
 
-        let Some(downmix) = clip_downmix(clip, source, self.layout) else {
+        let Some(downmix) = self.downmix_or_record_misfit(clip, source) else {
             return false;
         };
         if fill == Fill::Presence {
@@ -356,13 +391,19 @@ pub(crate) fn clip_downmix(
     clip: &ActiveAudioClip,
     source: &AudioBlock,
     layout: ChannelLayout,
-) -> Option<Downmix> {
-    if source.speakers.channels() != source.channels.len() {
-        return None;
+) -> Result<Downmix, AudioMisfit> {
+    let channels = source.channels.len();
+    let speakers = AudioMisfit::Speakers {
+        speakers: source.speakers.channels(),
+        channels,
+    };
+    if source.speakers.channels() != channels {
+        return Err(speakers);
     }
     match &clip.audio.channel_map {
-        Some(map) => Downmix::mapped(map, source.channels.len(), layout),
-        None => Downmix::new(source.speakers.speakers(), layout),
+        Some(map) => Downmix::mapped(map, channels, layout)
+            .map_err(|channel| AudioMisfit::MissingChannel { channel, channels }),
+        None => Downmix::new(source.speakers.speakers(), layout).ok_or(speakers),
     }
 }
 

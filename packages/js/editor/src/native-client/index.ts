@@ -1,10 +1,7 @@
 import type { MediaFingerprint } from "alpha2/project";
+import { projectEnd } from "alpha2/project";
 import type { EditorDocument } from "../core/document.js";
-import {
-  compileEditorDocument,
-  EditorError,
-  sequenceEnd,
-} from "../core/document.js";
+import { compileEditorDocument, EditorError } from "../core/document.js";
 import type { EditorSnapshot } from "../core/session.js";
 import {
   ExportFailureError,
@@ -422,7 +419,7 @@ export function createNativeClient(options: NativeClientOptions) {
                 project,
                 ...capturedSettings,
                 startTicks: doc.metadata.exportRange?.start ?? 0,
-                endTicks: doc.metadata.exportRange?.end ?? sequenceEnd(project),
+                endTicks: doc.metadata.exportRange?.end ?? projectEnd(project),
                 fonts: captured
                   .filter((a) => a.kind === "caption-fonts")
                   .map((a) => a.id),
@@ -529,7 +526,7 @@ export function createNativeClient(options: NativeClientOptions) {
           },
         },
         () => jobs.delete(job),
-        { id },
+        { id, retry: { softwareVideoEncoder: false } },
       );
       jobs.add(job);
       return job;

@@ -57,7 +57,10 @@ fn the_probe_records_what_the_evidence_corpus_pins() {
         });
         assert_eq!(measured_rate(&probed), pinned, "{name}: frame rate");
         assert_eq!(
-            probed.fingerprint.duration_ticks,
+            probed
+                .fingerprint
+                .duration_ticks
+                .map(alpha2_time::MediaTime::ticks),
             case["duration_ticks"].as_i64(),
             "{name}: duration"
         );
@@ -233,4 +236,105 @@ fn a_missing_or_unread_file_says_why() {
         probe_file(&corpus("MANIFEST.md"), false, &cancel),
         Err(ProbeError::Unsupported(_))
     ));
+}
+
+#[cfg(target_os = "linux")]
+fn peak_resident_growth(work: impl FnOnce()) -> u64 {
+    let peak = || {
+        std::fs::read_to_string("/proc/self/status")
+            .expect("status")
+            .lines()
+            .find_map(|line| line.strip_prefix("VmHWM:"))
+            .and_then(|value| {
+                value
+                    .trim()
+                    .trim_end_matches("kB")
+                    .trim()
+                    .parse::<u64>()
+                    .ok()
+            })
+            .expect("VmHWM")
+            * 1024
+    };
+    std::fs::write("/proc/self/clear_refs", "5").expect("reset the peak");
+    let before = peak();
+    work();
+    peak().saturating_sub(before)
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_still_with_a_gigabyte_of_trailing_bytes_is_probed_and_opened_from_a_bounded_read() {
+    let dir = std::env::temp_dir().join(format!("alpha2-still-bound-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("dir");
+    let path = dir.join("padded.png");
+    std::fs::copy(corpus("parity-image.png"), &path).expect("copy");
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&path)
+        .expect("open")
+        .set_len(1 << 30)
+        .expect("sparse length");
+    let probed = peak_resident_growth(|| {
+        let _ = probe_file(&path, false, &CancelToken::default());
+    });
+    let opened = peak_resident_growth(|| {
+        let _ = crate::stills::StillStream::open(&path);
+    });
+    let _ = std::fs::remove_dir_all(&dir);
+    let bound = 64 << 20;
+    assert!(
+        probed < bound && opened < bound,
+        "peak resident growth: probe {} MiB, open {} MiB",
+        probed >> 20,
+        opened >> 20
+    );
+}
+
+fn sparse_png(name: &str, length: u64) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("alpha2-still-cap-{}-{name}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("dir");
+    let path = dir.join("padded.png");
+    std::fs::copy(corpus("parity-image.png"), &path).expect("copy");
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&path)
+        .expect("open")
+        .set_len(length)
+        .expect("sparse length");
+    path
+}
+
+#[test]
+fn a_still_at_the_cap_passes_the_length_check() {
+    use crate::stills::{MAX_STILL_FILE_BYTES, StillFormat, probe_still_file};
+    let path = sparse_png("at", MAX_STILL_FILE_BYTES);
+    let probed = probe_file(&path, false, &CancelToken::default());
+    let direct = probe_still_file(&mut File::open(&path).expect("open"));
+    let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
+    let expected = probe("parity-image.png");
+    assert_eq!(shown(&probed.expect("probe")), shown(&expected));
+    assert_eq!(direct.expect("probe").format, StillFormat::Png);
+}
+
+#[test]
+fn a_still_one_byte_over_the_cap_is_refused_as_unsupported() {
+    use crate::stills::{MAX_STILL_FILE_BYTES, StillStream, probe_still_file};
+    let path = sparse_png("over", MAX_STILL_FILE_BYTES + 1);
+    let probed = probe_file(&path, false, &CancelToken::default());
+    let direct = probe_still_file(&mut File::open(&path).expect("open"));
+    let opened = StillStream::open(&path).map(|_| ());
+    let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
+    assert!(
+        matches!(probed, Err(ProbeError::Unsupported(_))),
+        "{probed:?}"
+    );
+    assert!(
+        matches!(direct, Err(DecodeError::Unsupported(_))),
+        "{direct:?}"
+    );
+    assert!(
+        matches!(opened, Err(DecodeError::Unsupported(_))),
+        "{opened:?}"
+    );
 }

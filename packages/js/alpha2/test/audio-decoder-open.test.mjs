@@ -65,6 +65,35 @@ class StandInEac3Decoder extends CustomAudioDecoder {
 }
 registerDecoder(StandInEac3Decoder);
 
+const parametricStereo = { on: false, codec: "aac", planes: 2 };
+
+class StandInParametricStereoDecoder extends CustomAudioDecoder {
+  static supports(codec) {
+    return codec === parametricStereo.codec && parametricStereo.on;
+  }
+  init() {}
+  decode(packet) {
+    const frames = 1_024;
+    const planes = parametricStereo.planes;
+    const data = new Float32Array(planes * frames);
+    data.fill(0.1, 0, frames);
+    if (this.decoded) data.fill(0.2, frames);
+    this.decoded = true;
+    this.onSample(
+      new AudioSample({
+        data,
+        format: "f32-planar",
+        numberOfChannels: planes,
+        sampleRate: 48_000,
+        timestamp: packet.timestamp,
+      }),
+    );
+  }
+  flush() {}
+  close() {}
+}
+registerDecoder(StandInParametricStereoDecoder);
+
 const corpus = (name) =>
   readFile(new URL(`../../../../tests/corpus/${name}`, import.meta.url)).then(
     (bytes) => new Uint8Array(bytes),
@@ -165,5 +194,104 @@ test(
         changed,
       );
     }
+  },
+);
+
+function decodeToPlanes(t, codec, planes) {
+  Object.assign(parametricStereo, { on: true, codec, planes });
+  t.after(() => {
+    Object.assign(parametricStereo, { on: false, codec: "aac", planes: 2 });
+  });
+}
+
+const openedSpeakers = async (bytes) => {
+  const decoder = await MediabunnyAudioDecoder.open("audio", bytes, binding);
+  try {
+    return decoder.speakers;
+  } finally {
+    decoder.close();
+  }
+};
+
+function withBytesReplaced(bytes, from, to) {
+  const at = Buffer.from(bytes).indexOf(Buffer.from(from));
+  assert.ok(
+    at >= 0 && Buffer.from(bytes).indexOf(Buffer.from(from), at + 1) < 0,
+  );
+  const copy = new Uint8Array(bytes);
+  copy.set(to, at);
+  return copy;
+}
+
+test(
+  "a mono AAC track that decodes to two planes, the second quiet at first, is not given an LFE",
+  { skip: needsWasm },
+  async (t) => {
+    decodeToPlanes(t, "aac", 2);
+    assert.deepEqual(
+      await openedSpeakers(await corpus("audio-adts.aac")),
+      ["FL", "FR"],
+      "audio-adts.aac",
+    );
+    await assert.rejects(
+      MediabunnyAudioDecoder.open(
+        "audio",
+        await corpus("audio-seek-aac.mp4"),
+        binding,
+      ),
+      refusedWith({ channels: 1 }),
+      "audio-seek-aac.mp4",
+    );
+  },
+);
+
+test(
+  "a mono AAC config that leaves parametric stereo open or signals it opens as a pair",
+  { skip: needsWasm },
+  async (t) => {
+    decodeToPlanes(t, "aac", 2);
+    const original = await corpus("audio-seek-aac.mp4");
+    const seekConfig = [0x11, 0x88, 0x56, 0xe5, 0x00];
+    for (const config of [
+      [0x11, 0x88, 0x00, 0x00, 0x00],
+      [0xeb, 0x09, 0x88, 0x00, 0x00],
+    ])
+      assert.deepEqual(
+        await openedSpeakers(withBytesReplaced(original, seekConfig, config)),
+        ["FL", "FR"],
+        config.join(" "),
+      );
+  },
+);
+
+test(
+  "a silent second plane of another codec is neither a pair nor an LFE",
+  { skip: needsWasm },
+  async (t) => {
+    decodeToPlanes(t, "opus", 2);
+    await assert.rejects(
+      MediabunnyAudioDecoder.open(
+        "audio",
+        await corpus("audio-opus.ogg"),
+        binding,
+      ),
+      refusedWith({ channels: 1 }),
+    );
+  },
+);
+
+test(
+  "an AAC track that rules parametric stereo out is refused another plane count",
+  { skip: needsWasm },
+  async (t) => {
+    decodeToPlanes(t, "aac", 3);
+    await assert.rejects(
+      MediabunnyAudioDecoder.open(
+        "audio",
+        await corpus("h264-bt709-copy.mp4"),
+        binding,
+      ),
+      refusedWith({ channels: 2 }),
+    );
   },
 );

@@ -146,8 +146,27 @@ fn native_audio_decode_resamples_and_wav_sink_round_trips() {
     };
     // 1200 ticks is sample 480 at 48 kHz.
     assert_eq!(seeked_block.start_sample, 480);
-    decoder.flush().expect("audio reset");
-    let first = match decoder.decode_next(&cancel).expect("reset first block") {
+    decoder.flush().expect("flush");
+    decoder.flush().expect("second flush");
+    let continued = match decoder.decode_next(&cancel).expect("block after the flush") {
+        DecodeEvent::Audio(block) => block,
+        event => panic!("unexpected {event:?}"),
+    };
+    assert_eq!(continued.start_sample, 480 + 257);
+    assert_eq!(continued.channels[0].len(), 257);
+    let first = match decoder
+        .seek(
+            DecodeRequest {
+                source: alpha2_media::SourceId::new("audio-round-trip").expect("source ID"),
+                time: MediaTime::ZERO,
+                kind: alpha2_media::DecodeRequestKind::Seek,
+                generation: 2,
+            },
+            &cancel,
+        )
+        .expect("seek to the start")
+        .event
+    {
         DecodeEvent::Audio(block) => block,
         event => panic!("unexpected {event:?}"),
     };
@@ -199,7 +218,7 @@ fn audio_video_sink_interleaves_both_streams_transactionally() {
                 pixels: alpha2_media::PixelLayout::YUV420P,
             },
             audio_sample_rate: 48_000,
-            audio_channels: 2,
+            audio_speakers: alpha2_media::SpeakerLayout::STEREO,
             audio_codec: NativeAudioCodec::Aac,
             audio_bit_rate: 192_000,
         },
@@ -277,7 +296,7 @@ fn audio_video_sink_rejects_non_interleaved_input() {
                 pixels: alpha2_media::PixelLayout::YUV420P,
             },
             audio_sample_rate: 48_000,
-            audio_channels: 1,
+            audio_speakers: alpha2_media::SpeakerLayout::MONO,
             audio_codec: NativeAudioCodec::Aac,
             audio_bit_rate: 192_000,
         },
@@ -323,7 +342,7 @@ fn audio_only_use_of_av_sink_keeps_packet_queues_bounded() {
                 pixels: alpha2_media::PixelLayout::YUV420P,
             },
             audio_sample_rate: 48_000,
-            audio_channels: 1,
+            audio_speakers: alpha2_media::SpeakerLayout::MONO,
             audio_codec: NativeAudioCodec::Aac,
             audio_bit_rate: 192_000,
         },
@@ -368,7 +387,7 @@ fn the_audio_thread_does_not_change_the_container_interleave() {
                     pixels: alpha2_media::PixelLayout::YUV420P,
                 },
                 audio_sample_rate: 48_000,
-                audio_channels: 2,
+                audio_speakers: alpha2_media::SpeakerLayout::STEREO,
                 audio_codec: NativeAudioCodec::Aac,
                 audio_bit_rate: 192_000,
             },
@@ -647,6 +666,7 @@ fn write_silent_audio(path: &Path, encoder: &std::ffi::CStr, rate: i32, samples:
     for index in 0..frames {
         let planar = alpha2_ffmpeg_bridge::audio_frame(
             &[vec![0.0; usize::try_from(samples).expect("positive")]],
+            &rsmpeg::avutil::AVChannelLayout::from_nb_channels(1),
             ffi::AV_SAMPLE_FMT_FLTP,
             rate,
             index * i64::from(samples),

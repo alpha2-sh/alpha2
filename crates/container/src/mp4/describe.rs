@@ -9,7 +9,9 @@ use bytes::{BufMut, Bytes, BytesMut};
 
 use super::boxes::{RawBox, Reader, children, find};
 use super::movie::{AudioFields, EntryFields, Matrix, SampleEntry, Trak};
-use crate::{AudioCodec, AudioTrack, DemuxError, PcmFormat, TrackKind, VideoCodec, VideoTrack};
+use crate::{
+    AudioCodec, AudioTrack, DemuxError, FourCc, PcmFormat, TrackKind, VideoCodec, VideoTrack,
+};
 
 /// The codec family as `FFmpeg` sees it, where it changes how packets are timed or flagged.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -477,13 +479,15 @@ fn audio_track(entry: &SampleEntry, fields: &AudioFields, timescale: u32) -> Aud
         b"ac-3" => AudioCodec::Ac3,
         b"ec-3" => AudioCodec::Eac3,
         b"dtsc" | b"dtsh" | b"dtsl" | b"dtse" => AudioCodec::Dts,
-        _ => match pcm_format(entry, fields) {
-            Some(pcm) => {
+        _ => {
+            if let Some(pcm) = pcm_format(entry, fields) {
                 bits_per_sample = Some(pcm.bits);
                 AudioCodec::Pcm(pcm)
+            } else {
+                bits_per_sample = code_bits(format);
+                AudioCodec::Other(format)
             }
-            None => AudioCodec::Other(format),
-        },
+        }
     };
     if sample_rate == 0 && timescale > 1 {
         sample_rate = timescale;
@@ -497,6 +501,24 @@ fn audio_track(entry: &SampleEntry, fields: &AudioFields, timescale: u32) -> Aud
         bits_per_sample,
         priming: 0,
         seek_preroll: None,
+    }
+}
+
+/// `FFmpeg`'s `av_get_bits_per_sample` for the codec it picks for a compressed sound entry type.
+fn code_bits(format: FourCc) -> Option<u16> {
+    match &format.0 {
+        b"ima4" => Some(4),
+        b"alaw" | b"ulaw" => Some(8),
+        [b'm', b's', high, low] | [b'T', b'S', high, low] => {
+            match u16::from_be_bytes([*high, *low]) {
+                0x0041 | 0xcd02 => Some(2),
+                0x0002 | 0x0010 | 0x0011 | 0x0017 | 0x0020 | 0x0049 | 0x0069 | 0x0200 | 0x028f
+                | 0x5346 => Some(4),
+                0x0006 | 0x0007 => Some(8),
+                _ => None,
+            }
+        }
+        _ => None,
     }
 }
 
@@ -527,35 +549,7 @@ fn flac_bits(blocks: &[u8]) -> Option<u16> {
 
 /// The output sample rate and channel count of an AAC `AudioSpecificConfig`.
 pub(crate) fn audio_specific_config(config: &[u8]) -> Option<(u32, u32)> {
-    const RATES: [u32; 13] = [
-        96_000, 88_200, 64_000, 48_000, 44_100, 32_000, 24_000, 22_050, 16_000, 12_000, 11_025,
-        8_000, 7_350,
-    ];
-    let mut bits = super::nal::Bits::new(config);
-    let mut object_type = bits.read(5)?;
-    if object_type == 31 {
-        object_type = 32 + bits.read(6)?;
-    }
-    let rate_of = |bits: &mut super::nal::Bits<'_>| -> Option<u32> {
-        let index = bits.read(4)?;
-        if index == 15 {
-            bits.read(24)
-        } else {
-            RATES.get(index as usize).copied()
-        }
-    };
-    let rate = rate_of(&mut bits)?;
-    let configuration = bits.read(4)?;
-    let mut output_rate = rate;
-    if object_type == 5 || object_type == 29 {
-        output_rate = rate_of(&mut bits)?;
-    }
-    let channels = match configuration {
-        1..=6 => configuration,
-        7 => 8,
-        _ => 0,
-    };
-    Some((output_rate, channels))
+    crate::audio::layout::aac_config(config).map(|config| (config.output_rate, config.channels))
 }
 
 /// The PCM layout of an uncompressed sound entry, by `FFmpeg`'s codec choice for its type,

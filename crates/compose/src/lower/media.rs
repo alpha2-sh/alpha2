@@ -632,12 +632,7 @@ impl Context<'_> {
         // Each speaker's look is a style named after them, picked up by their cues.
         let mut styles = std::collections::BTreeMap::new();
         for (name, speaker) in &captions.speakers {
-            if name.is_empty() || name.len() > alpha2_model::MAX_CAPTION_NAME_BYTES {
-                return Err(Self::error(
-                    &format!("{path}.speakers"),
-                    format!("{name:?} is not a speaker name of 1 to 64 bytes"),
-                ));
-            }
+            Self::speaker_name(name, &format!("{path}.speakers"))?;
             styles.insert(
                 name.clone(),
                 alpha2_model::TextStylePatch {
@@ -671,6 +666,19 @@ impl Context<'_> {
         })))
     }
 
+    fn speaker_name(name: &str, path: &str) -> Result<(), ComposeError> {
+        if name.is_empty() || name.len() > alpha2_model::MAX_CAPTION_NAME_BYTES {
+            return Err(Self::error(
+                path,
+                format!(
+                    "{name:?} is not a speaker name of 1 to {} bytes",
+                    alpha2_model::MAX_CAPTION_NAME_BYTES
+                ),
+            ));
+        }
+        Ok(())
+    }
+
     fn cues(cues: &[Cue], path: &str) -> Result<Vec<CaptionCue>, ComposeError> {
         let mut out = Vec::with_capacity(cues.len());
         for (index, cue) in cues.iter().enumerate() {
@@ -684,6 +692,9 @@ impl Context<'_> {
                 return Err(Self::error(&format!("{at}.text"), "a cue has text"));
             }
             Self::text_length(&cue.text, &format!("{at}.text"))?;
+            if let Some(speaker) = &cue.speaker {
+                Self::speaker_name(speaker, &format!("{at}.speaker"))?;
+            }
             let mut caption = crate::compile::cue(start, end, cue.text.clone());
             caption.speaker.clone_from(&cue.speaker);
             out.push(caption);

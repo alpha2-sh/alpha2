@@ -106,6 +106,8 @@ mod session;
 #[cfg(test)]
 mod tests;
 mod timeline_audio;
+#[cfg(feature = "wasm-check")]
+mod wasm_module;
 mod wire;
 
 pub use descriptor::{
@@ -128,9 +130,10 @@ pub use manifest::{
     MAX_PLUGIN_ARTIFACTS, MAX_PLUGIN_RESOURCE_BYTES, MAX_PLUGIN_RESOURCES,
     MAX_PLUGIN_RESOURCES_TOTAL_BYTES, MAX_PLUGIN_SLOTS, MAX_RESOURCE_WHEN_KEYS,
     MAX_RESOURCE_WHEN_VALUES, MAX_SLOT_ACCEPT, MAX_SLOT_ACCEPT_BYTES, MAX_SLOT_NAME_BYTES,
-    ManifestError, PLUGIN_MANIFEST_SCHEMA_ID, ParamScalar, PinnedResource, PluginAbout,
-    PluginArtifact, PluginKind, PluginManifest, PluginResource, Reference, ResourceSource,
-    SlotShape, SuppliedSlot, WASM_TARGET, is_slot_name, reference, resolve_lazy_resources,
+    ManifestError, ManifestPlace, PLUGIN_MANIFEST_SCHEMA_ID, ParamScalar, PinnedResource,
+    PlaceStep, PluginAbout, PluginArtifact, PluginKind, PluginManifest, PluginResource, Reference,
+    ResourceSource, SlotShape, SuppliedSlot, WASM_TARGET, is_slot_name, reference,
+    resolve_lazy_resources,
 };
 #[cfg(feature = "schema")]
 pub use manifest::{plugin_manifest_json_schema, plugin_manifest_shape_json};
@@ -145,4 +148,9 @@ pub use session::{
 };
 pub(crate) use session::{InputStepper, samples_ceil, validate_descriptor};
 pub use timeline_audio::{TIMELINE_MIX_BLOCK, TimelineAudioRead};
+#[cfg(feature = "wasm-check")]
+pub use wasm_module::{
+    MAX_TABLE_ELEMENTS, ModuleError, allowed_wasm_features, capped_plugin_module,
+    check_plugin_module,
+};
 pub use wire::{client_context_json, emit_from_json, progress_json};

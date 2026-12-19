@@ -174,6 +174,84 @@ pub fn video_seek_matches_a_linear_decode(backend: &dyn Backend) -> Outcome {
     failures.outcome()
 }
 
+fn linear_pictures(decoder: &mut dyn VideoDecoder, name: &str) -> Result<Vec<(i64, u64)>, String> {
+    let cancel = CancelToken::default();
+    let mut pictures = Vec::new();
+    loop {
+        match decoder
+            .decode_next(&cancel)
+            .map_err(|error| format!("{name}: {error}"))?
+        {
+            DecodeEvent::Video(frame) => pictures.push((frame.pts.ticks(), picture_digest(&frame))),
+            DecodeEvent::EndOfStream => return Ok(pictures),
+            DecodeEvent::Retry => {}
+            event @ DecodeEvent::Audio(_) => return Err(format!("{name}: unexpected {event:?}")),
+        }
+    }
+}
+
+/// An MP4 edit list of two media ranges shows the frames inside them, one after the other, and
+/// none of the frames before, between or after them that their pictures are decoded from; a seek
+/// into either edit answers with its frame and goes on as a linear decode does.
+///
+/// # Errors
+/// What differed.
+pub fn video_edit_lists_show_only_the_frames_inside_the_edits(backend: &dyn Backend) -> Outcome {
+    // FFmpeg times the second edit from its first packet in decode order, a frame after the first
+    // edit ends: frames 2-16 of h264-bt709-copy.mp4 at 0, then frames 33-47 at 64000 ticks.
+    let Some(mut source) = video_or_refusal(backend, "h264-bt709-copy.mp4")? else {
+        return Ok(());
+    };
+    let source = linear_pictures(&mut *source, "h264-bt709-copy.mp4")?;
+    if source.len() != 60 {
+        return Err(format!(
+            "h264-bt709-copy.mp4: {} frames, not 60",
+            source.len()
+        ));
+    }
+    let expected = (2..17)
+        .zip(0_i64..)
+        .chain((33..48).zip(16_i64..))
+        .map(|(frame, at)| (at * 4_000, source[frame].1))
+        .collect::<Vec<_>>();
+    let name = "h264-two-edits.mp4";
+    let Some(mut decoder) = video_or_refusal(backend, name)? else {
+        return Ok(());
+    };
+    let mut failures = Failures::default();
+    let linear = linear_pictures(&mut *decoder, name)?;
+    failures.check(linear == expected, || {
+        format!("{name}: a linear decode shows {linear:?}, not {expected:?}")
+    });
+    let cancel = CancelToken::default();
+    for (generation, index) in (0_u64..).zip([13_usize, 14, 15, 20]) {
+        let target = expected[index].0;
+        let answered =
+            match decoder.seek(request(MediaTime::from_ticks(target), generation), &cancel) {
+                Ok(answer) => match answer.event {
+                    DecodeEvent::Video(frame) => Some((frame.pts.ticks(), picture_digest(&frame))),
+                    _ => None,
+                },
+                Err(error) => {
+                    failures.check(false, || format!("{name}: seek {target}: {error}"));
+                    continue;
+                }
+            };
+        let rest = linear_pictures(&mut *decoder, name)?;
+        failures.check(
+            answered == Some(expected[index]) && rest == expected[index + 1..],
+            || {
+                format!(
+                    "{name}: seek {target}: answered {answered:?} then {rest:?}, not {:?} then {:?}",
+                    expected[index],
+                    &expected[index + 1..]
+                )
+            },
+        );
+    }
+    failures.outcome()
+}
+
 fn picture_digest(frame: &DecodedVideoFrame) -> u64 {
     use std::hash::{Hash, Hasher};
     let (sample_bytes, interleaved) = match frame.pixel_format {

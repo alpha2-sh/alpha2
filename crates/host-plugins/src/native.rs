@@ -8,7 +8,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::c_void;
 use std::mem::{offset_of, size_of};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock, PoisonError, RwLock};
 
 use alpha2_engine::extract::AudioInput;
@@ -163,11 +163,27 @@ fn library(
         .map_err(|error| failed(format!("the library path: {error}")))?;
     // SAFETY: loading runs the library's initializers with the process's rights, which the
     // caller allowed for this plugin.
-    let library = unsafe { libloading::Library::new(&path) }
-        .map_err(|error| failed(format!("{}: {error}", path.display())))?;
+    let library = unsafe { libloading::Library::new(&path) }.map_err(|error| {
+        failed(load_failure(
+            &path,
+            &error,
+            alpha2_os::library_validation_enforced(),
+        ))
+    })?;
     let library: &'static libloading::Library = Box::leak(Box::new(library));
     loaded.insert(sha256.to_owned(), library);
     Ok(library)
+}
+
+fn load_failure(path: &Path, error: &dyn std::fmt::Display, library_validation: bool) -> String {
+    let mut message = format!("{}: {error}", path.display());
+    if library_validation {
+        message.push_str(
+            "; this host is signed with library validation, which refuses ad-hoc signed native \
+             plugins; sign it with release/macos/disable-library-validation.entitlements",
+        );
+    }
+    message
 }
 
 /// Borrows `len` items at `ptr`; empty for a null or zero-length pointer.
@@ -600,5 +616,37 @@ impl Drop for NativeInstance {
     fn drop(&mut self) {
         // SAFETY: the instance is live and destroyed once; the library stays loaded.
         unsafe { (self.table.destroy)(self.instance) };
+    }
+}
+
+#[cfg(test)]
+mod load_tests {
+    use super::load_failure;
+    use std::path::Path;
+
+    #[test]
+    fn a_load_failure_under_library_validation_names_the_entitlements_and_keeps_the_error() {
+        let path = Path::new("/cache/native/plugin.dylib");
+        let error = "code signature not valid for use in process";
+        assert_eq!(
+            load_failure(path, &error, false),
+            "/cache/native/plugin.dylib: code signature not valid for use in process"
+        );
+        let validated = load_failure(path, &error, true);
+        assert!(
+            validated.starts_with(
+                "/cache/native/plugin.dylib: code signature not valid for use in process; "
+            ),
+            "{validated}"
+        );
+        assert!(
+            validated.contains("release/macos/disable-library-validation.entitlements"),
+            "{validated}"
+        );
+    }
+
+    #[test]
+    fn a_test_process_is_not_library_validated() {
+        assert!(!alpha2_os::library_validation_enforced());
     }
 }

@@ -46,6 +46,7 @@ pub use animated::{
 pub use fonts::{check_font, face_count, fold_family, font_family, font_family_names};
 pub use gradient::{TextGradient, TextGradientKind, TextGradientStop, TextSpread};
 pub use outline::SYNTHETIC_BOLD_OFFSET;
+pub use shaping::{break_opportunities, hangs, paragraphs};
 pub use types::{
     BoxExtent, BoxFollow, ClampedLines, FontStyle, LineMetrics, MAX_ELLIPSIS_BYTES,
     MAX_HIGHLIGHT_STEPS, MAX_TEXT_BOX, MAX_TEXT_CASTER, MAX_TEXT_SPANS, ShapedText, TextBackground,
@@ -64,8 +65,8 @@ pub(crate) use outline::{Drawing, DrawingKey, Outline, PixelBox, Segment, drawin
 pub(crate) use outline::{MAX_GLYPH_SEGMENTS, OUTLINES_READ, OutlineSink};
 pub(crate) use raster::{
     GlyphLayer, PixelLook, RequestLook, bleed_boxes, compose, decoration_extents, dilate,
-    disc_extent, over, place_color_glyph, place_glyph, premultiplied, run_layers, stroke_bands,
-    stroke_radius,
+    dilation_taps, disc_extent, drawn_boxes, over, place_color_glyph, place_glyph, premultiplied,
+    run_layers, stroke_bands, stroke_radius,
 };
 #[cfg(test)]
 pub(crate) use shaping::{Cluster, ShapeSegment, itemize, shape_paragraph};
@@ -73,8 +74,9 @@ pub(crate) use shaping::{normalize, normalize_mapped};
 #[cfg(test)]
 pub(crate) use types::box_height;
 pub(crate) use types::{
-    LETTER_SPACING_RANGE, MAX_FONT_SIZE, MAX_STROKE_EXTENT, MAX_TEXT_BYTES, checked_dimension,
-    raster_bytes_per_pixel, raster_pixels, valid_strokes, validate_request,
+    LETTER_SPACING_RANGE, MAX_DILATION_TAPS, MAX_FONT_SIZE, MAX_RASTER_BYTES, MAX_STROKE_EXTENT,
+    MAX_TEXT_BYTES, checked_dimension, raster_bytes_per_pixel, raster_pixels, valid_strokes,
+    validate_request,
 };
 
 /// Default result cache budget in bytes: a few full-frame 4K titles.
@@ -184,6 +186,25 @@ impl ResultCache {
             }
         }
     }
+}
+
+fn static_highlight(
+    layout: &Layout,
+    shaping: &runs::Shaping,
+    request: &TextRasterRequest,
+) -> Vec<[f32; 4]> {
+    request
+        .highlight
+        .as_ref()
+        .map_or_else(Vec::new, |highlight| {
+            let clusters = animated::text_layout(layout, shaping, request).clusters;
+            highlight::boxes(
+                layout,
+                &clusters,
+                &layout.static_extents(request.align),
+                highlight,
+            )
+        })
 }
 
 impl TextRasterizer {
@@ -355,46 +376,21 @@ impl TextRasterizer {
         for run in &paint.boxes {
             include(&mut ink, [run.left, run.top, run.right, run.bottom]);
         }
-        let mut content = None;
-        for (index, line) in layout.lines.iter().enumerate() {
-            let left = layout.line_offset(line, request.align);
-            let top = layout.line_top(index);
-            include(&mut content, [left, 0.0, left + line.width, layout.height]);
-            if let (Some(background), true) = (
-                request
-                    .background
-                    .as_ref()
-                    .filter(|background| background.extent != BoxExtent::Block),
-                line.width > 0.0,
-            ) {
-                let [pad_top, pad_right, pad_bottom, pad_left] = background.padding;
-                include(
-                    &mut ink,
-                    [
-                        left - pad_left,
-                        top - pad_top,
-                        left + line.width + pad_right,
-                        top + layout.line_size(index) + pad_bottom,
-                    ],
-                );
-            }
+        let line_boxes = layout.background_boxes(request.align, request.background.as_ref());
+        let highlight = static_highlight(&layout, &shaping, request);
+        for shape in drawn_boxes(
+            request,
+            &shaping.looks,
+            &paint.fragments,
+            &line_boxes,
+            &highlight,
+        ) {
+            include(&mut ink, shape);
         }
-        if let Some((background, (left, width, top, height))) = request
-            .background
-            .as_ref()
-            .filter(|background| background.extent == BoxExtent::Block)
-            .zip(layout.block_box())
-        {
-            let [pad_top, pad_right, pad_bottom, pad_left] = background.padding;
-            include(
-                &mut ink,
-                [
-                    left - pad_left,
-                    top - pad_top,
-                    left + width + pad_right,
-                    top + height + pad_bottom,
-                ],
-            );
+        let mut content = None;
+        for line in &layout.lines {
+            let left = layout.line_offset(line, request.align);
+            include(&mut content, [left, 0.0, left + line.width, layout.height]);
         }
         let content = content.unwrap_or([0.0, 0.0, 0.0, layout.height]);
         let last = layout.lines.len().saturating_sub(1);
@@ -412,7 +408,7 @@ impl TextRasterizer {
     }
 
     /// Shapes `request` as [`Self::rasterize`] would, so lines can be broken at any width later.
-    /// `max_width`, fill, strokes, background and content version are ignored.
+    /// `max_width`, fill, strokes, background, highlight and content version are ignored.
     ///
     /// # Errors
     /// Returns [`TextRasterError::NoFonts`] without fonts, and
@@ -426,9 +422,21 @@ impl TextRasterizer {
             strokes: Vec::new(),
             background: None,
             spans: Vec::new(),
+            highlight: request
+                .highlight
+                .as_ref()
+                .map(|highlight| TextHighlightRequest {
+                    look: highlight.look.clone(),
+                    steps: Vec::new(),
+                }),
             ..request.clone()
         })?;
-        if request.text.len() > MAX_TEXT_BYTES || !runs::valid_spans(request) {
+        if request.text.len() > MAX_TEXT_BYTES
+            || !runs::valid_spans(request)
+            || request.highlight.as_ref().is_some_and(|highlight| {
+                !types::valid_highlight_steps(&highlight.steps, &request.text)
+            })
+        {
             return Err(TextRasterError::InvalidRequest);
         }
         if self.fonts.is_empty() {
@@ -696,27 +704,31 @@ impl TextRasterizer {
         let colors = placed
             .iter()
             .any(|(key, ..)| !matches!(drawings[key], Drawing::Outline(_)));
-        let pixel_count = raster_pixels(
-            width,
-            height,
-            raster_bytes_per_pixel(request, request.strokes.len(), colors),
-        )?;
+        let canvas_bytes = raster_bytes_per_pixel(request, request.strokes.len(), colors);
+        let pixel_count = raster_pixels(width, height, canvas_bytes)?;
+        let glyph_bytes = placed
+            .iter()
+            .map(|(key, _, _, pixels)| {
+                let side = |from: i64, to: i64| u64::try_from(to - from).unwrap_or(0);
+                side(pixels.left, pixels.right)
+                    .saturating_mul(side(pixels.top, pixels.bottom))
+                    .saturating_mul(drawings[key].color_bytes_per_pixel())
+            })
+            .max()
+            .unwrap_or(0);
+        if (pixel_count as u64)
+            .saturating_mul(canvas_bytes)
+            .saturating_add(glyph_bytes)
+            > MAX_RASTER_BYTES
+            || dilation_taps(width.into(), height.into(), &request.strokes) > MAX_DILATION_TAPS
+        {
+            return Err(TextRasterError::TooLarge);
+        }
         let mut coverage = vec![0_u8; pixel_count];
         // Allocated only once a color glyph is placed.
         let mut colors: Option<Vec<u8>> = None;
         let line_boxes = layout.background_boxes(request.align, request.background.as_ref());
-        let highlight = request
-            .highlight
-            .as_ref()
-            .map_or_else(Vec::new, |highlight| {
-                let clusters = animated::text_layout(&layout, &shaping, request).clusters;
-                highlight::boxes(
-                    &layout,
-                    &clusters,
-                    &layout.static_extents(request.align),
-                    highlight,
-                )
-            });
+        let highlight = static_highlight(&layout, &shaping, request);
         for (key, origin, scale, pixels) in placed {
             let (origin_x, origin_y) = (
                 pixels.left + i64::from(margin_x),
@@ -780,6 +792,7 @@ impl TextRasterizer {
             background,
             casters,
             bleed: bleed_boxes(request, [margin_x, margin_y], &line_boxes),
+            margins: [margin_x, margin_y, margin_x, margin_y],
         })
     }
 

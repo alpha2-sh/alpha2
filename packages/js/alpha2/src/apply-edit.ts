@@ -94,6 +94,14 @@ export interface EditReport {
     readonly reason:
       "in_transition" | "in_fade" | "matte_source" | "read_through";
   }[];
+  /**
+   * Caption cues the operation removed, per caption track, as ascending indexes into the
+   * track's old cue list; absent when it removed none.
+   */
+  readonly cues?: readonly {
+    readonly track: string;
+    readonly removed: readonly number[];
+  }[];
 }
 
 /** An operation's result. */

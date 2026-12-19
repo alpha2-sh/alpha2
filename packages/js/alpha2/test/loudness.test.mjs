@@ -5,8 +5,11 @@ import test from "node:test";
 import { pathToFileURL } from "node:url";
 
 import {
+  finishExportLoudness,
   measureLoudness,
+  normalizeExportLoudness,
   planLoudnessNormalization,
+  validateLoudnessTarget,
 } from "../dist/loudness.js";
 import {
   missingCapability,
@@ -190,3 +193,190 @@ test(
     }
   },
 );
+
+test(
+  "a plan refuses a target or ceiling that is not a finite number",
+  { skip: needsWasm },
+  () => {
+    const tone = Float32Array.from(
+      { length: 48_000 },
+      (_, index) => 0.1 * Math.sin((2 * Math.PI * 1_000 * index) / 48_000),
+    );
+    const report = measureLoudness(binding, [tone, tone], 48_000);
+    for (const [target, ceiling] of [
+      [Number.NaN, -1],
+      [-14, Number.POSITIVE_INFINITY],
+    ]) {
+      assert.throws(
+        () => planLoudnessNormalization(binding, report, target, ceiling),
+        /finite/,
+      );
+    }
+  },
+);
+
+test("a loudness target is checked as every host checks it", () => {
+  assert.deepEqual(validateLoudnessTarget({ targetLufs: -60 }), {
+    targetLufs: -60,
+    truePeakCeilingDbtp: -1,
+  });
+  assert.deepEqual(
+    validateLoudnessTarget({ targetLufs: 0, truePeakCeilingDbtp: -20 }),
+    { targetLufs: 0, truePeakCeilingDbtp: -20 },
+  );
+  for (const [target, message] of [
+    [{ targetLufs: -61 }, /targetLufs must be within -60\.\.=0/],
+    [{ targetLufs: 1 }, /targetLufs must be within -60\.\.=0/],
+    [
+      { targetLufs: -14, truePeakCeilingDbtp: 1 },
+      /truePeakCeilingDbtp must be within -20\.\.=0/,
+    ],
+    [{ targetLufs: Number.NaN }, /targetLufs must be within/],
+    [{ targetLufs: Number.POSITIVE_INFINITY }, /targetLufs must be within/],
+    [{ targetLufs: "-14" }, /loudness\.targetLufs must be a number/],
+    [{}, /loudness\.targetLufs is required/],
+    [{ targetLufs: -14, gain: 1 }, /unknown key "gain"/],
+    [-14, /loudness must be an object/],
+    [null, /loudness must be an object/],
+    [[-14], /loudness must be an object/],
+  ])
+    assert.throws(() => validateLoudnessTarget(target), message);
+});
+
+function exportEngine({ report, output }) {
+  const calls = [];
+  return {
+    calls,
+    engine: {
+      audioMaxBlock: 4_096,
+      setLoudnessMetering: (enabled) => calls.push(["metering", enabled]),
+      loudnessReport: () => {
+        calls.push(["report"]);
+        return JSON.stringify(report);
+      },
+      resetAudio: () => calls.push(["reset"]),
+      setNormalizationGainDb: (gainDb) => calls.push(["gain", gainDb]),
+      setOutputLoudnessMetering: (enabled) =>
+        calls.push(["output metering", enabled]),
+      outputLoudnessReport: () => {
+        calls.push(["output report"]);
+        return JSON.stringify(output);
+      },
+    },
+  };
+}
+
+const fullReport = (integratedLufs) => ({
+  integratedLufs,
+  loudnessRangeLu: 2,
+  truePeakDbtp: -6,
+  samplePeakDbfs: -6.5,
+  momentaryMaxLufs: integratedLufs + 1,
+  shortTermMaxLufs: integratedLufs + 0.5,
+  frames: 10_000,
+});
+
+const planningBinding = (plan) => ({
+  LoudnessMeter: class {},
+  planLoudnessNormalization: (reportJson, targetLufs, ceilingDbtp) =>
+    JSON.stringify(plan(JSON.parse(reportJson), targetLufs, ceilingDbtp)),
+});
+
+test("a normalized export meters every block, then resets, applies the gain and meters the output", async () => {
+  const { engine, calls } = exportEngine({
+    report: { ...fullReport(-24), limiterThreshold: 0.9 },
+    output: fullReport(-14.1),
+  });
+  const planned = [];
+  const binding = planningBinding((report, targetLufs, ceilingDbtp) => {
+    planned.push({ report, targetLufs, ceilingDbtp });
+    return { gainDb: 10, expectedLufs: -14, limitedBy: "target" };
+  });
+  const loudness = await normalizeExportLoudness(
+    binding,
+    engine,
+    { startSample: 100, frames: 10_000 },
+    { targetLufs: -14, truePeakCeilingDbtp: -2 },
+    async (startSample, frames) => {
+      calls.push(["block", startSample, frames]);
+    },
+  );
+  assert.deepEqual(calls, [
+    ["metering", true],
+    ["block", 100, 4_096],
+    ["block", 4_196, 4_096],
+    ["block", 8_292, 1_808],
+    ["report"],
+    ["metering", false],
+    ["reset"],
+    ["gain", 10],
+    ["output metering", true],
+  ]);
+  assert.equal(planned.length, 1);
+  assert.equal(planned[0].targetLufs, -14);
+  assert.equal(planned[0].ceilingDbtp, -2);
+  const summary = {
+    loudnessRangeLu: 2,
+    truePeakDbtp: -6,
+    samplePeakDbfs: -6.5,
+  };
+  assert.deepEqual(loudness, {
+    targetLufs: -14,
+    truePeakCeilingDbtp: -2,
+    limiterThreshold: 0.9,
+    measured: { integratedLufs: -24, ...summary },
+    applied: { gainDb: 10, expectedLufs: -14, limitedBy: "target" },
+    output: null,
+  });
+  calls.length = 0;
+  const finished = finishExportLoudness(engine, loudness);
+  assert.deepEqual(calls, [["output report"], ["output metering", false]]);
+  assert.deepEqual(finished, {
+    ...loudness,
+    output: { integratedLufs: -14.1, ...summary },
+  });
+});
+
+test("a silent mix is normalized with no gain and its plan is null", async () => {
+  const { engine, calls } = exportEngine({
+    report: { ...fullReport(null), limiterThreshold: null },
+    output: fullReport(null),
+  });
+  const loudness = await normalizeExportLoudness(
+    planningBinding(() => null),
+    engine,
+    { startSample: 0, frames: 10 },
+    { targetLufs: -14, truePeakCeilingDbtp: -1 },
+    async () => {},
+  );
+  assert.equal(loudness.applied, null);
+  assert.equal(loudness.limiterThreshold, null);
+  assert.equal(
+    calls.some(([name]) => name === "gain"),
+    false,
+  );
+});
+
+test("a block that cannot be supplied stops metering and fails the normalization", async () => {
+  const { engine, calls } = exportEngine({
+    report: fullReport(-20),
+    output: fullReport(-20),
+  });
+  await assert.rejects(
+    normalizeExportLoudness(
+      planningBinding(() => null),
+      engine,
+      { startSample: 0, frames: 10_000 },
+      { targetLufs: -14, truePeakCeilingDbtp: -1 },
+      async (startSample) => {
+        if (startSample > 0)
+          throw new Error("export is missing audio for voice");
+      },
+    ),
+    /missing audio for voice/,
+  );
+  assert.deepEqual(calls, [
+    ["metering", true],
+    ["metering", false],
+  ]);
+});

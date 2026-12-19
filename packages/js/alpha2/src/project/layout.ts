@@ -53,6 +53,7 @@ import {
   textFillSharesStructure,
   validAnimatorPivot,
   validFontWeight,
+  validLineClamp,
   validTextAnimators,
   validTextFillValues,
   validTextShadows,
@@ -724,26 +725,22 @@ function layoutStyleIssue(
   ) {
     return outOfRange("font_family");
   }
-  const size = layoutAnimatedIssue(
-    node.font_size,
-    `${at}.font_size`,
-    (value) => {
-      const length = lengthOf(value);
-      if (
-        length === undefined ||
-        !finiteNumber(length.value) ||
-        length.value <= 0
-      )
-        return false;
-      const fraction =
-        length.unit !== "px"
-          ? length.value
-          : shorterSide === undefined
-            ? 0
-            : Math.fround(length.value / shorterSide);
-      return fraction <= MAX_LAYOUT_FONT_SIZE;
-    },
-  );
+  const fraction = (length: Length) =>
+    length.unit !== "px"
+      ? length.value
+      : shorterSide === undefined
+        ? 0
+        : Math.fround(length.value / shorterSide);
+  const fontSize = (value: unknown) => {
+    const length = lengthOf(value);
+    return (
+      length !== undefined &&
+      finiteNumber(length.value) &&
+      length.value > 0 &&
+      fraction(length) <= MAX_LAYOUT_FONT_SIZE
+    );
+  };
+  const size = layoutAnimatedIssue(node.font_size, `${at}.font_size`, fontSize);
   if (size) return size;
   if (present(node.fill)) {
     if (!validTextFillValues(node.fill)) {
@@ -795,6 +792,28 @@ function layoutStyleIssue(
     !validAnimatorPivot(node.text_animator_pivot)
   ) {
     return outOfRange("text_animator_pivot");
+  }
+  const fit = node.font_size_fit;
+  if (present(fit)) {
+    const min = isRecord(fit) ? lengthOf(fit.min) : undefined;
+    const max = isRecord(fit) ? lengthOf(fit.max) : undefined;
+    const ordered =
+      min === undefined || max === undefined
+        ? true
+        : shorterSide !== undefined
+          ? Math.fround(fraction(min)) <= Math.fround(fraction(max))
+          : min.unit === max.unit
+            ? min.value <= max.value
+            : true;
+    if (
+      !fontSize(min) ||
+      (isRecord(fit) && present(fit.max) && !fontSize(max)) ||
+      !ordered
+    )
+      return outOfRange("font_size_fit");
+  }
+  if (present(node.line_clamp) && !validLineClamp(node.line_clamp)) {
+    return outOfRange("line_clamp");
   }
   return undefined;
 }

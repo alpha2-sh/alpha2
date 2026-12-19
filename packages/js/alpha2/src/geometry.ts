@@ -5,9 +5,10 @@
  * Positions are normalized, `(0, 0)` top-left to `(1, 1)` bottom-right of a `width` by `height`
  * picture. Lengths and distances are in pixels; times are in ticks.
  *
- * Every function throws an `INVALID_INPUT` error for a picture outside 1 to 16384 pixels a side, a
- * non-integer tick time, or input the model rejects (invalid content tree or geometry, non-finite
- * point or tangent).
+ * Every function throws an `INVALID_INPUT` error for a picture size that is not a whole number of
+ * pixels from 1 to 16384 a side, a non-integer tick time, a vertex count that is not a whole
+ * number, a query point that is not finite, or input the model rejects (invalid content tree or
+ * geometry, non-finite point or tangent).
  */
 
 import type {
@@ -55,7 +56,7 @@ export interface GeometryBinding {
     pathJson: string,
     width: number,
     height: number,
-    vertexCounts: Uint32Array,
+    vertexCounts: Float64Array,
   ): string;
   toPath(
     geometryJson: string,
@@ -214,7 +215,7 @@ export function resamplePath(
       JSON.stringify(path),
       size.width,
       size.height,
-      Uint32Array.from(vertexCounts),
+      Float64Array.from(vertexCounts),
     ),
   ) as Path;
 }
@@ -239,6 +240,9 @@ export function toPath(
 /**
  * Polyline a position follows between keyframes, along their spatial tangents. A `split` position
  * is sampled between each pair of consecutive key times of either channel.
+ *
+ * @throws When `position` is not valid: a value or tangent is not finite, or the keyframes are
+ * invalid.
  */
 export function motionPath(
   binding: GeometryBinding,

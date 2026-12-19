@@ -102,6 +102,30 @@ pub struct NativeMatteEncodeSink {
     stages: EncodeStageTimings,
 }
 
+fn matte_size(config: MatteEncodeConfig) -> Result<(i32, i32), EncodeError> {
+    if config.width == 0
+        || config.height == 0
+        || !config.width.is_multiple_of(2)
+        || !config.height.is_multiple_of(2)
+    {
+        return Err(EncodeError::Adapter(format!(
+            "a {}x{} matte output is refused: 4:2:0 video needs an even, non-zero width and height",
+            config.width, config.height
+        )));
+    }
+    if !alpha2_media::frame_size_supported(config.width, config.height) {
+        return Err(EncodeError::Adapter(format!(
+            "a {}x{} matte output exceeds the maximum supported frame size",
+            config.width, config.height
+        )));
+    }
+    let width = i32::try_from(config.width)
+        .map_err(|_| EncodeError::Adapter("matte width is out of range".into()))?;
+    let height = i32::try_from(config.height)
+        .map_err(|_| EncodeError::Adapter("matte height is out of range".into()))?;
+    Ok((width, height))
+}
+
 impl NativeMatteEncodeSink {
     /// Opens a transactional full-range matte MP4 sink targeting `path`.
     ///
@@ -111,28 +135,21 @@ impl NativeMatteEncodeSink {
         path: impl Into<OutputTarget>,
         config: MatteEncodeConfig,
     ) -> Result<Self, EncodeError> {
-        if config.width == 0
-            || config.height == 0
-            || !config.width.is_multiple_of(2)
-            || !config.height.is_multiple_of(2)
-        {
-            return Err(EncodeError::Adapter(format!(
-                "a {}x{} matte output is refused: 4:2:0 video needs an even, non-zero width and height",
-                config.width, config.height
-            )));
-        }
-        if !alpha2_media::frame_size_supported(config.width, config.height) {
-            return Err(EncodeError::Adapter(format!(
-                "a {}x{} matte output exceeds the maximum supported frame size",
-                config.width, config.height
-            )));
-        }
-        let width_i32 = i32::try_from(config.width)
-            .map_err(|_| EncodeError::Adapter("matte width is out of range".into()))?;
-        let height_i32 = i32::try_from(config.height)
-            .map_err(|_| EncodeError::Adapter("matte height is out of range".into()))?;
-        let target = path.into();
-        let partial = PartialOutput::claim(&target, SeekNeed::Required)?;
+        matte_size(config)?;
+        let partial = PartialOutput::claim(&path.into(), SeekNeed::Required)?;
+        Self::create_claimed(partial, config)
+    }
+
+    /// [`Self::create`] into a partial output the caller claimed with [`SeekNeed::Required`]; a
+    /// refused size drops the claim, which removes its partial file.
+    ///
+    /// # Errors
+    /// As [`Self::create`], without the claim's.
+    pub fn create_claimed(
+        partial: PartialOutput,
+        config: MatteEncodeConfig,
+    ) -> Result<Self, EncodeError> {
+        let (width_i32, height_i32) = matte_size(config)?;
         let mut output = crate::partial::open_muxer(&partial, Container::Mp4)?;
         let global_header =
             output.oformat().flags & i32::try_from(ffi::AVFMT_GLOBALHEADER).unwrap_or(0) != 0;
@@ -218,8 +235,7 @@ impl NativeMatteEncodeSink {
         cancel: &CancelToken,
     ) -> Result<(), EncodeError> {
         if cancel.is_cancelled() {
-            self.abort()?;
-            return Err(EncodeError::Cancelled);
+            return Err(crate::partial::cancelled_after_discard(self.abort()));
         }
         let expected = self
             .width
@@ -271,8 +287,7 @@ impl NativeMatteEncodeSink {
     /// Returns an error on cancellation, empty stream, codec/muxer failure, or hashing failure.
     pub fn seal_report(&mut self, cancel: &CancelToken) -> Result<SealedFileReport, EncodeError> {
         if cancel.is_cancelled() {
-            let _ = self.abort();
-            return Err(EncodeError::Cancelled);
+            return Err(crate::partial::cancelled_after_discard(self.abort()));
         }
         if self.frames_written == 0 {
             let _ = self.abort();
@@ -285,8 +300,7 @@ impl NativeMatteEncodeSink {
         let (bytes, sha256) = hash_file_sha256(self.partial.write_path())
             .map_err(|error| self.partial.explain(error))?;
         if cancel.is_cancelled() {
-            let _ = self.abort();
-            return Err(EncodeError::Cancelled);
+            return Err(crate::partial::cancelled_after_discard(self.abort()));
         }
         Ok(SealedFileReport {
             bytes,
@@ -358,9 +372,6 @@ impl NativeMatteEncodeSink {
             });
             match received {
                 Ok(mut packet) => {
-                    if self.encoder_name == "h264_videotoolbox" {
-                        crate::vt_sei::strip_vt_user_data_sei(&mut packet)?;
-                    }
                     packet.set_stream_index(self.stream_index);
                     crate::mux::fill_frame_duration(&mut packet, self.frame_units);
                     packet.rescale_ts(self.encoder_time_base, self.stream_time_base);

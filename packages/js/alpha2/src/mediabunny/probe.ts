@@ -293,14 +293,17 @@ async function trialAudioDecode(
 /**
  * Whether this browser decodes `track`, by a trial decode of its first packet (Firefox's
  * `canDecode()` says true for AAC layouts it then rejects), and the channel count, rate and
- * speakers it delivers. Pass the loaded `alpha2/wasm` exports as `binding`. A silent extra plane
- * is taken as an added LFE (Edge decodes E-AC-3 5.0 as 5.1). Rejects with
+ * speakers it delivers. Pass the track's decoder `description` (`null` without one) and the
+ * loaded `alpha2/wasm` exports as `binding`. A mono AAC track whose config does not rule out
+ * parametric stereo may decode to a stereo pair (`FL`, `FR`). An AC-3 or E-AC-3 track's silent
+ * extra plane is taken as an added LFE (Edge decodes E-AC-3 5.0 as 5.1). Rejects with
  * {@link DecodeUnavailableError} when the track does not decode as declared.
  */
 export async function probeAudioDecode(
   name: string,
   track: InputAudioTrack,
   declared: readonly AudioSpeaker[] | null,
+  description: Uint8Array | null,
   binding: AudioLayoutBinding,
 ): Promise<DecodableAudioTrack> {
   const codec =
@@ -350,8 +353,25 @@ export async function probeAudioDecode(
       addedLfe: false,
       trial,
     };
+  const declaredMono =
+    declared === null ? track.numberOfChannels === 1 : declared.length === 1;
+  if (
+    track.codec === "aac" &&
+    declaredMono &&
+    trial.channels === 2 &&
+    binding.aacParametricStereo(description ?? undefined) !== "absent"
+  )
+    return {
+      channels: 2,
+      sampleRate: trial.sampleRate,
+      speakers: ["FL", "FR"],
+      addedLfe: false,
+      trial,
+    };
   const withLfe =
-    declared !== null && trial.channels === declared.length + 1
+    (track.codec === "ac3" || track.codec === "eac3") &&
+    declared !== null &&
+    trial.channels === declared.length + 1
       ? speakersWithLfe(binding, declared)
       : null;
   if (withLfe !== null && trial.planeRms[withLfe.lfePlane] <= SILENT_PLANE_RMS)
@@ -417,18 +437,19 @@ export async function probeAudioSource(
     const track = await input.getPrimaryAudioTrack();
     if (track === null) throw new Error("mediabunny input has no audio track");
     const config = await track.getDecoderConfig();
+    const description = bufferBytes(config?.description);
     const declared = await readAudioSpeakers(
       binding,
       byteReader(resource),
       byteLength(resource),
       track,
-      bufferBytes(config?.description),
+      description,
       () =>
         new EncodedPacketSink(track)
           .getFirstPacket()
           .then((packet) => packet?.data ?? null),
     );
-    return await probeAudioDecode(name, track, declared, binding);
+    return await probeAudioDecode(name, track, declared, description, binding);
   } finally {
     input.dispose();
   }

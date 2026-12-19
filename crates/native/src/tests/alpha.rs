@@ -154,6 +154,47 @@ fn a_seek_into_a_vp9_alpha_source_pairs_each_frame_with_its_alpha() {
     assert!(next_video(&mut decoder).expect("decodes").is_none());
 }
 
+#[test]
+fn a_flushed_decoder_continues_after_the_last_frame_returned() {
+    let mut decoder =
+        NativeDecoder::open_with_threads(corpus("vp9-alpha-gop.webm"), 4).expect("open");
+    assert_gop_frame(&seek_video_frame(&mut decoder, 4), 4);
+    for index in 5..10 {
+        assert_gop_frame(
+            &next_video(&mut decoder).expect("decodes").expect("a frame"),
+            index,
+        );
+    }
+    decoder.flush().expect("flush");
+    decoder.flush().expect("second flush");
+    for index in 10..13 {
+        assert_gop_frame(
+            &next_video(&mut decoder).expect("decodes").expect("a frame"),
+            index,
+        );
+    }
+}
+
+#[test]
+fn a_flush_after_a_peek_still_returns_the_first_frame() {
+    let mut decoder =
+        NativeDecoder::open_with_threads(corpus("vp9-alpha-gop.webm"), 4).expect("open");
+    let cancel = CancelToken::default();
+    assert_eq!(
+        decoder.peek_video_pts(&cancel).expect("peek"),
+        Some(MediaTime::ZERO)
+    );
+    decoder.flush().expect("flush");
+    assert_gop_frame(
+        &next_video(&mut decoder).expect("decodes").expect("a frame"),
+        0,
+    );
+    assert_gop_frame(
+        &next_video(&mut decoder).expect("decodes").expect("a frame"),
+        1,
+    );
+}
+
 /// `vp9-alpha-gop.webm`'s first `frames` colour packets, each with the alpha payload `payload`
 /// picks from the fixture's (`None` leaves the block without one), in a `WebM` still tagged
 /// `alpha_mode` 1.
@@ -523,7 +564,10 @@ fn an_hevc_alpha_source_opens_a_hardware_session_and_reports_alpha_dropped() {
                 HardwareDecodeFallback::NoHardwareConfig,
                 "{refused}"
             );
-            eprintln!("skipping: no HEVC hardware decode here ({refused})");
+            alpha2_test_support::skip!(
+                alpha2_test_support::Capability::HardwareVideoDecode,
+                "no HEVC hardware decode here ({refused})"
+            );
             return;
         }
     };
@@ -542,7 +586,10 @@ fn an_hevc_alpha_source_opens_a_hardware_session_and_reports_alpha_dropped() {
                 Some(HardwareDecodeFallback::DecoderOpenFailed),
                 "{reason}"
             );
-            eprintln!("skipping: the hardware decoder refuses this 128x96 picture ({reason})");
+            alpha2_test_support::skip!(
+                alpha2_test_support::Capability::HardwareVideoDecode,
+                "the hardware decoder refuses this 128x96 picture ({reason})"
+            );
         }
         Err(error) => panic!("{error:?}"),
     }
@@ -553,7 +600,7 @@ fn an_hevc_alpha_source_opens_a_hardware_session_and_reports_alpha_dropped() {
     feature = "hwdecode"
 ))]
 #[test]
-fn a_source_whose_own_format_carries_alpha_opens_no_hardware_session() {
+fn an_alpha_source_with_no_hardware_decoder_is_refused_for_the_decoder_not_its_alpha() {
     let Some(context) = hardware_decode_context() else {
         return;
     };
@@ -562,7 +609,7 @@ fn a_source_whose_own_format_carries_alpha_opens_no_hardware_session() {
         .expect("a hardware session opened");
     assert_eq!(
         refused.reason,
-        HardwareDecodeFallback::AlphaChannel,
+        HardwareDecodeFallback::NoHardwareConfig,
         "{refused}"
     );
 }
@@ -611,7 +658,10 @@ fn a_vp9_alpha_source_decodes_its_colour_in_hardware_and_keeps_its_alpha() {
                 HardwareDecodeFallback::NoHardwareConfig,
                 "{refused}"
             );
-            eprintln!("skipping: no VP9 hardware decode here ({refused})");
+            alpha2_test_support::skip!(
+                alpha2_test_support::Capability::HardwareVideoDecode,
+                "no VP9 hardware decode here ({refused})"
+            );
             return;
         }
     };
@@ -622,7 +672,10 @@ fn a_vp9_alpha_source_decodes_its_colour_in_hardware_and_keeps_its_alpha() {
         let frame = match decoder.decode_video_next(&cancel) {
             Ok(frame) => frame.expect("a frame"),
             Err(DecodeError::Unsupported(reason)) if index == 0 => {
-                eprintln!("skipping: the hardware decoder refuses this stream ({reason})");
+                alpha2_test_support::skip!(
+                    alpha2_test_support::Capability::HardwareVideoDecode,
+                    "the hardware decoder refuses this stream ({reason})"
+                );
                 return;
             }
             Err(error) => panic!("frame {index}: {error:?}"),

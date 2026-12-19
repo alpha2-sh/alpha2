@@ -84,11 +84,16 @@ const AVC_LEVELS: [AvcLevel; 19] = [
     row(139_264, 16_711_680, 800_000_000, 62),
 ];
 
-/// The lowest `level_idc` that holds `width` x `height` at `frame_rate` and `bitrate`, else the
-/// highest level.
+/// The lowest `level_idc` that holds `width` x `height` at `frame_rate` and `bitrate`, with each
+/// side within `sqrt(8 * MaxFS)` macroblocks (ITU-T H.264 A.3.1), else the highest level.
 #[must_use]
 pub fn avc_level(width: u32, height: u32, frame_rate: FrameRate, bitrate: u64) -> u8 {
-    let frame = u64::from(width.div_ceil(16)) * u64::from(height.div_ceil(16));
+    let (width_mbs, height_mbs) = (
+        u64::from(width.div_ceil(16)),
+        u64::from(height.div_ceil(16)),
+    );
+    let frame = width_mbs * height_mbs;
+    let side = width_mbs.max(height_mbs);
     let (num, den) = (
         u64::from(frame_rate.numerator()),
         u64::from(frame_rate.denominator()),
@@ -97,6 +102,7 @@ pub fn avc_level(width: u32, height: u32, frame_rate: FrameRate, bitrate: u64) -
         .iter()
         .find(|level| {
             frame <= level.frame
+                && side.saturating_mul(side) <= 8 * level.frame
                 && frame.saturating_mul(num) <= level.rate.saturating_mul(den)
                 && bitrate <= level.bitrate
         })

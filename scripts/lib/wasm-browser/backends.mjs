@@ -100,26 +100,26 @@ report({
 }
 
 // Premultiply exactly once before filtering. `rejectVideoFrame` makes WebGPU refuse VideoFrame
-// sources as Firefox does, so the engine must fall back to canvas bitmaps.
+// sources as Firefox does; the engine copies frames from a canvas, so it never sends one.
 export function transparentEdges(webgl, rejectVideoFrame = false) {
   return `
 ${webgl ? 'Object.defineProperty(Navigator.prototype, "gpu", { get: () => undefined });' : 'if (!navigator.gpu) skip("webgpu", "this browser offers no WebGPU");'}
-const copies = { videoFrame: 0, bitmap: 0 };
+const copies = { videoFrame: 0, canvas: 0 };
 ${
-  rejectVideoFrame
-    ? `const copyExternalImage = GPUQueue.prototype.copyExternalImageToTexture;
+  webgl
+    ? ""
+    : `const copyExternalImage = GPUQueue.prototype.copyExternalImageToTexture;
 GPUQueue.prototype.copyExternalImageToTexture = function (source, ...rest) {
   if (source.source instanceof VideoFrame) {
     copies.videoFrame += 1;
-    throw new TypeError("GPUQueue.copyExternalImageToTexture: 'source' member of GPUCopyExternalImageSourceInfo is not an object of one of ImageBitmap, HTMLImageElement, HTMLCanvasElement, OffscreenCanvas.");
+    ${rejectVideoFrame ? `throw new TypeError("GPUQueue.copyExternalImageToTexture: 'source' member of GPUCopyExternalImageSourceInfo is not an object of one of ImageBitmap, HTMLImageElement, HTMLCanvasElement, OffscreenCanvas.");` : ""}
   }
-  if (source.source instanceof ImageBitmap) {
-    copies.bitmap += 1;
-    if (copies.failBitmap) throw new DOMException("the bitmap copy failed", "OperationError");
+  if (source.source instanceof OffscreenCanvas) {
+    copies.canvas += 1;
+    if (copies.failCanvas) throw new DOMException("the canvas copy failed", "OperationError");
   }
   return copyExternalImage.call(this, source, ...rest);
 };`
-    : ""
 }
 const { default: init, WebEffectRegistry } = await import("/packages/js/alpha2/wasm/alpha2_wasm.js");
 await init();
@@ -150,29 +150,27 @@ const frame = (texel) => {
 };
 const worstDifference = (a, b) => Math.max(...a.map((value, index) => Math.abs(value - b[index])));
 load("video", "video");
-const square = (hidden) =>
-  duringVideoImport(() => {
+const square = async (hidden) => {
+  await duringVideoImport(engine, () =>
     engine.uploadPresentedVideoFrame("video", 0n, frame((x, y) =>
-      x >= 4 && x < 12 && y >= 3 && y < 9 ? [255, 255, 255, 255] : [hidden, hidden, hidden, 0]), 64, 48, 0, false);
-    return exported();
-  });
+      x >= 4 && x < 12 && y >= 3 && y < 9 ? [255, 255, 255, 255] : [hidden, hidden, hidden, 0]), 64, 48, 0, false));
+  return exported();
+};
 const overBlack = await square(0);
 const overWhite = await square(255);
 const edges = overBlack.filter((value) => value > 20 && value < 230).length;
-const halfFrame = await duringVideoImport(() => {
-  engine.uploadPresentedVideoFrame("video", 0n, frame(() => [255, 255, 255, 128]), 64, 48, 0, false);
-  return exported();
-});
+await duringVideoImport(engine, () =>
+  engine.uploadPresentedVideoFrame("video", 0n, frame(() => [255, 255, 255, 128]), 64, 48, 0, false));
+const halfFrame = await exported();
 load("still", "image");
 engine.uploadRgbaImage("still", 64, 48, new Uint8Array(64 * 48 * 4).fill(128));
 const halfImage = await exported();
 const edgeWorst = worstDifference(overBlack, overWhite);
 const alphaWorst = worstDifference(halfFrame, halfImage);
 let fellBack = true;
-if (${rejectVideoFrame}) {
-  fellBack = copies.videoFrame === 1 && copies.bitmap === 3;
-  // A refused copy fails only this frame; the next upload works.
-  copies.failBitmap = true;
+if (!${webgl}) {
+  fellBack = copies.videoFrame === 0 && copies.canvas === 3;
+  copies.failCanvas = true;
   const kept = engine.uploadedFrameCount;
   const refused = frame(() => [0, 0, 0, 255]);
   let failure;
@@ -181,12 +179,12 @@ if (${rejectVideoFrame}) {
   } catch (error) {
     failure = error;
   }
-  copies.failBitmap = false;
+  copies.failCanvas = false;
   copies.failure = failure && { code: failure.code, fatal: failure.fatal };
   fellBack &&= failure?.code === "INVALID_INPUT" && failure.fatal === false &&
     refused.format === null && engine.uploadedFrameCount === kept;
-  await duringVideoImport(() => engine.uploadPresentedVideoFrame("video", 1n, frame(() => [0, 0, 0, 255]), 64, 48, 0, false));
-  fellBack &&= engine.uploadedFrameCount === kept + 1 && copies.videoFrame === 1;
+  await duringVideoImport(engine, () => engine.uploadPresentedVideoFrame("video", 1n, frame(() => [0, 0, 0, 255]), 64, 48, 0, false));
+  fellBack &&= engine.uploadedFrameCount === kept + 1 && copies.videoFrame === 0;
 }
 report({
   adapter,
@@ -197,8 +195,8 @@ report({
 `;
 }
 
-// A bitmap upload renders as the frame upload does, and `uploadPresentedFrame` sends bitmaps only
-// where WebGPU refused a frame. `rejectVideoFrame` refuses VideoFrame copies as Firefox does.
+// A bitmap upload renders as the frame upload does. `rejectVideoFrame` refuses VideoFrame copies
+// as Firefox does.
 export function bitmapUploads(webgl, rejectVideoFrame = false) {
   return `
 ${webgl ? 'Object.defineProperty(Navigator.prototype, "gpu", { get: () => undefined });' : 'if (!navigator.gpu) skip("webgpu", "this browser offers no WebGPU");'}
@@ -212,14 +210,7 @@ GPUQueue.prototype.copyExternalImageToTexture = function (source, ...rest) {
 };`
     : ""
 }
-let draws = 0;
-const drawImage = OffscreenCanvasRenderingContext2D.prototype.drawImage;
-OffscreenCanvasRenderingContext2D.prototype.drawImage = function (...args) {
-  draws += 1;
-  return drawImage.apply(this, args);
-};
 const { default: init, WebEffectRegistry } = await import("/packages/js/alpha2/wasm/alpha2_wasm.js");
-const { uploadPresentedFrame } = await import("/packages/js/alpha2/dist/presented-frames.js");
 await init();
 const engine = await WebEffectRegistry.createForCanvas(new OffscreenCanvas(64, 48));
 const adapter = ${webgl} ? undefined : webgpuAdapter(engine);
@@ -250,34 +241,22 @@ const pictures = {
   half: () => [255, 255, 255, 128],
   corner: (x, y) => (x < 4 && y < 3 ? [255, 255, 255, 255] : [40, 40, 40, 255]),
 };
-const before = engine.videoFrameCopy;
 const worst = {};
 for (const [name, texel] of Object.entries(pictures)) {
   const rotation = name === "corner" ? 90 : 0;
-  const sent = await duringVideoImport(() => {
-    engine.uploadPresentedVideoFrame("video", 0n, frame(texel), 64, 48, rotation, false);
-    return exported();
-  });
+  await duringVideoImport(engine, () =>
+    engine.uploadPresentedVideoFrame("video", 0n, frame(texel), 64, 48, rotation, false));
+  const sent = await exported();
   const bitmap = await createImageBitmap(frame(texel), { premultiplyAlpha: "none", resizeWidth: 16, resizeHeight: 12 });
-  const drawn = await duringVideoImport(() => {
-    engine.uploadPresentedImageBitmap("video", 0n, bitmap, 64, 48, rotation, false);
-    return exported();
-  });
+  await duringVideoImport(engine, () =>
+    engine.uploadPresentedImageBitmap("video", 0n, bitmap, 64, 48, rotation, false));
+  const drawn = await exported();
   worst[name] = Math.max(...sent.map((value, index) => Math.abs(value - drawn[index])));
 }
-const mode = engine.videoFrameCopy;
-const drawsBefore = draws;
-const handed = frame(pictures.half);
-await duringVideoImport(() => uploadPresentedFrame(engine, "video", 0n, handed, 64, 48, 0, false));
-const helperDraws = draws - drawsBefore;
-// Firefox refuses every VideoFrame; Chrome and Safari take them.
-const expected = ${webgl ? '["canvas"]' : rejectVideoFrame ? '["bitmap"]' : '["direct", "bitmap"]'};
 report({
   adapter,
-  ok: Object.values(worst).every((value) => value <= ${webgl ? 2 : 1}) && expected.includes(mode) &&
-    before === ${webgl ? '"canvas"' : '"untried"'} && helperDraws === ${webgl ? 1 : 0} &&
-    handed.format === null && !engine.deviceLost,
-  worst, before, mode, helperDraws,
+  ok: Object.values(worst).every((value) => value <= ${webgl ? 2 : 1}) && !engine.deviceLost,
+  worst,
   ...(${webgl} ? { webgl2Uploads: JSON.parse(engine.diagnostics()).webgl2Uploads } : {}),
 });
 `;
@@ -498,8 +477,99 @@ report({ ok: running && shown, adapter, frames, control });
 `;
 }
 
+export function webgpuDeviceFailureTriesWebgl2() {
+  return `
+if (!navigator.gpu) skip("webgpu", "this browser offers no WebGPU");
+if (!new OffscreenCanvas(1, 1).getContext("webgl2")) skip("webgl2", "this browser offers no WebGL2");
+GPUAdapter.prototype.requestDevice = () =>
+  Promise.reject(new DOMException("the GPU process restarted", "OperationError"));
+const { default: init, WebEffectRegistry } = await import("/packages/js/alpha2/wasm/alpha2_wasm.js");
+await init();
+let backend = null;
+let refusal = null;
+try {
+  const engine = await WebEffectRegistry.createForCanvas(new OffscreenCanvas(64, 48));
+  backend = JSON.parse(engine.diagnostics()).adapter?.backend ?? null;
+} catch (error) {
+  refusal = { code: error?.code ?? null, message: String(error?.message ?? error) };
+}
+report({ ok: refusal === null && backend !== null && backend !== "BrowserWebGpu", backend, refusal });
+`;
+}
+
+export function webgpuDegradedFramesStayRefused() {
+  return `
+if (!navigator.gpu) skip("webgpu", "this browser offers no WebGPU");
+const { default: init, WebEffectRegistry } = await import("/packages/js/alpha2/wasm/alpha2_wasm.js");
+await init();
+const W = 64;
+const H = 48;
+const project = JSON.stringify({
+  schema_version: 1, id: "d", name: "D",
+  settings: { width: W, height: H, frame_rate: { num: 30, den: 1 }, sample_rate: 48000 },
+  sources: [{ id: "s", locator: "fixture://s", kind: "video" }],
+  timeline: { tracks: [{ id: "v", name: "V", kind: "video", clips: [{
+    id: "c", source_id: "s", timeline_range: { start: 0, end: 120000 }, source_range: { start: 0, end: 120000 },
+  }] }] },
+});
+const opened = async () => {
+  const engine = await WebEffectRegistry.createForCanvas(new OffscreenCanvas(W, H));
+  webgpuAdapter(engine);
+  engine.loadProject(project);
+  const rgba = new Uint8Array(W * H * 4);
+  for (let index = 0; index < rgba.length; index += 4) rgba.set([200, 40, 40, 255], index);
+  await duringVideoImport(engine, () => engine.uploadDegradedVideoFrame("s", 0n,
+    new VideoFrame(rgba, { format: "RGBA", codedWidth: W, codedHeight: H, timestamp: 0 }), W, H, 0, false));
+  return { engine, rgba };
+};
+const exportAt = async (engine, ticks) => {
+  let ticket;
+  try {
+    ticket = engine.beginExportAt(ticks, "h264");
+  } catch (error) {
+    return error?.code ?? String(error?.message ?? error);
+  }
+  try {
+    if (ticket.kind === "rendered") await ticket.readback;
+    return ticket.kind;
+  } catch (error) {
+    return "readback " + (error?.code ?? String(error?.message ?? error));
+  }
+};
+const planar = await opened();
+const before = await exportAt(planar.engine, 0n);
+const i420 = new Uint8Array(W * H * 3 / 2).fill(128);
+planar.engine.uploadYuvFrame("s", 4000n, "I420", W, H, i420,
+  Uint32Array.of(0, W, W * H, W / 2, W * H + (W / 2) * (H / 2), W / 2), Uint32Array.of(0, 0, W, H), W, H,
+  JSON.stringify({ dynamic_range: "sdr", matrix: "bt709", primaries: "bt709", range: "limited", transfer: "bt709" }),
+  "left", W, H, 0, false);
+const afterPlanar = await exportAt(planar.engine, 0n);
+const rgbaEngine = await opened();
+rgbaEngine.engine.uploadPresentedRgbaFrame("s", 0n, W, H, rgbaEngine.rgba, false, W, H);
+const afterRgba = JSON.parse(rgbaEngine.engine.renderAt(0n)).degradedSources ?? null;
+report({
+  ok: before === "PLANAR_DECODE_UNAVAILABLE" && afterPlanar === "PLANAR_DECODE_UNAVAILABLE" &&
+    Array.isArray(afterRgba) && afterRgba.length === 0,
+  before, afterPlanar, afterRgba,
+});
+`;
+}
+
 // wgpu reduces `GPUAdapterInfo` to a name Chrome leaves empty, so diagnostics carry every field.
 // Values may be empty (SwiftShader); keys may not be missing.
+export function webgpuCapabilityAdapterName() {
+  return `
+if (!navigator.gpu) skip("webgpu", "this browser offers no WebGPU");
+const { default: init, WebEffectRegistry } = await import("/packages/js/alpha2/wasm/alpha2_wasm.js");
+await init();
+const engine = await WebEffectRegistry.createForCanvas(new OffscreenCanvas(64, 48));
+webgpuAdapter(engine);
+const named = JSON.parse(engine.diagnostics()).adapter.name;
+const reported = JSON.parse(engine.capabilityReport()).gpu.adapter;
+report({ ok: reported === named, reported, named });
+`;
+}
+
 export function webgpuAdapterInfo() {
   return `
 if (!navigator.gpu) skip("webgpu", "this browser offers no WebGPU");

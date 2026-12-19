@@ -222,8 +222,10 @@ fn cut_text_closes_what_is_open() {
     assert_eq!(tree.get("b").unwrap().as_map().unwrap().len(), 0);
     assert_eq!(read.diagnostics[0].path.to_string(), "doc.b");
     assert!(read.diagnostics[0].message.contains("doc.b.c"));
-    let open: Vec<String> = read.incomplete.iter().map(ToString::to_string).collect();
-    assert_eq!(open, ["doc.b", "doc"]);
+    assert_eq!(
+        read.incomplete.as_ref().map(ToString::to_string).as_deref(),
+        Some("doc.b")
+    );
     let span = read.diagnostics[0].span.unwrap();
     assert_eq!(span.offset, text.len());
 
@@ -363,4 +365,216 @@ fn agrees_with_serde_json_on_invalid_text() {
             "serde_json accepts {text:?}"
         );
     }
+}
+
+#[test]
+fn recoveries_past_the_collector_capacity_are_not_kept() {
+    let text = format!("[{}]", "1 ".repeat(200_000));
+    let read = json(&text, &root());
+    assert!(
+        read.diagnostics.len() <= crate::Collector::DEFAULT_CAPACITY,
+        "{} diagnostics kept",
+        read.diagnostics.len()
+    );
+}
+
+#[test]
+fn recoveries_under_long_keys_do_not_copy_the_keys_each_time() {
+    let key = "k".repeat(100_000);
+    let mut text = "[1 1 1 1 1]".to_owned();
+    for _ in 0..10 {
+        text = format!("{{\"{key}\": {text}}}");
+    }
+    let read = json(&text, &root());
+    let copied: usize = read
+        .diagnostics
+        .iter()
+        .flat_map(|diagnostic| diagnostic.path.segments())
+        .map(|segment| match segment {
+            crate::Segment::Key(key) => key.len(),
+            crate::Segment::Index(_) => 0,
+        })
+        .sum();
+    assert!(
+        copied <= text.len(),
+        "{copied} key bytes copied for a {} byte text",
+        text.len()
+    );
+}
+
+fn read_seconds(entries: usize) -> f64 {
+    let items: Vec<String> = (0..entries)
+        .map(|index| format!("\"k{index:07}\":[1 1]"))
+        .collect();
+    let text = format!("{{\"m\":{{{}}}}}", items.join(","));
+    (0..3)
+        .map(|_| {
+            let started = std::time::Instant::now();
+            let read = json(&text, &root());
+            assert_eq!(
+                read.diagnostics.len(),
+                entries.min(crate::Collector::DEFAULT_CAPACITY)
+            );
+            started.elapsed().as_secs_f64()
+        })
+        .fold(f64::INFINITY, f64::min)
+}
+
+#[test]
+fn reading_recoveries_in_a_wide_object_scales_linearly() {
+    let small = read_seconds(20_000);
+    let large = read_seconds(40_000);
+    assert!(
+        large < 3.0 * small,
+        "20000 entries {small:.3} s, 40000 entries {large:.3} s"
+    );
+}
+
+fn fix_edits(read: &Read, code: &str) -> usize {
+    read.diagnostics
+        .iter()
+        .filter(|diagnostic| diagnostic.code == code)
+        .flat_map(|diagnostic| &diagnostic.fixes)
+        .map(|fix| fix.edits.len())
+        .sum()
+}
+
+#[test]
+fn escaping_a_long_string_keeps_a_bounded_number_of_edits() {
+    let edit_bytes = std::mem::size_of::<crate::Edit>();
+    let mut kept = Vec::new();
+    for (text, code) in [
+        (
+            format!("{{\"a\":\"{}\"}}", "\t".repeat(100_000)),
+            "syntax.control_character",
+        ),
+        (
+            format!("{{\"a\":\"{}\"}}", "\\'".repeat(50_000)),
+            "syntax.invalid_escape",
+        ),
+    ] {
+        let read = json(&text, &root());
+        let fixed = fixed_text(&text, &read);
+        assert!(serde_json::from_str::<serde_json::Value>(&fixed).is_ok());
+        let edits = fix_edits(&read, code);
+        if edits > 16 {
+            kept.push(format!(
+                "{code}: {edits} edits of {edit_bytes} bytes each for a {} byte text",
+                text.len()
+            ));
+        }
+    }
+    assert!(kept.is_empty(), "{kept:#?}");
+}
+
+#[test]
+fn a_cut_under_long_keys_does_not_copy_the_keys_per_open_container() {
+    let key = "k".repeat(10_000);
+    let text = format!("{{\"{key}\":").repeat(20);
+    let read = json(&text, &root());
+    assert!(read.incomplete.is_some());
+    let copied: usize = read
+        .incomplete
+        .iter()
+        .flat_map(Path::segments)
+        .map(|segment| match segment {
+            crate::Segment::Key(key) => key.len(),
+            crate::Segment::Index(_) => 0,
+        })
+        .sum();
+    assert!(
+        copied <= text.len(),
+        "{copied} key bytes kept in incomplete for a {} byte text",
+        text.len()
+    );
+}
+
+fn wide_object_seconds(entries: usize, recovered: usize) -> f64 {
+    let items: Vec<String> = (0..entries)
+        .map(|index| {
+            let list = if index < recovered { "[1 1]" } else { "[1,1]" };
+            format!("\"k{index:07}\":{list}")
+        })
+        .collect();
+    let text = format!("{{\"m\":{{{}}}}}", items.join(","));
+    (0..3)
+        .map(|_| {
+            let started = std::time::Instant::now();
+            let read = json(&text, &root());
+            assert_eq!(read.diagnostics.len(), recovered);
+            started.elapsed().as_secs_f64()
+        })
+        .fold(f64::INFINITY, f64::min)
+}
+
+#[test]
+fn recoveries_at_the_front_of_a_wide_object_are_placed_without_a_scan_each() {
+    let clean = wide_object_seconds(200_000, 0);
+    let recovered = wide_object_seconds(200_000, crate::Collector::DEFAULT_CAPACITY);
+    assert!(
+        recovered < 3.0 * clean,
+        "no recoveries {clean:.3} s, 1000 recoveries {recovered:.3} s"
+    );
+}
+
+#[test]
+fn recoveries_up_to_the_collector_capacity_are_all_kept() {
+    let capacity = crate::Collector::DEFAULT_CAPACITY;
+    for (recoveries, dropped) in [(capacity - 1, 0), (capacity, 0), (capacity + 1, 1)] {
+        let text = format!("[{}1]", "1 ".repeat(recoveries));
+        let read = json(&text, &root());
+        assert_eq!(
+            (read.diagnostics.len(), read.dropped),
+            (recoveries - dropped, dropped)
+        );
+        assert!(read.recovered());
+    }
+}
+
+#[test]
+fn a_string_rewrite_is_certain_only_when_every_character_is_known() {
+    for text in ["\"a\tb\\xc\"", "\"a\tb\\ud800c\"", "\"a\\'b\\qc\""] {
+        let read = json(text, &root());
+        assert!(
+            fix::certain(&read.diagnostics).next().is_none(),
+            "{text}: {:?}",
+            read.diagnostics
+        );
+    }
+    let text = "{\"a\":\"x\ty\\'z\"}";
+    let read = json(text, &root());
+    assert_eq!(
+        codes(&read),
+        ["syntax.control_character", "syntax.invalid_escape"]
+    );
+    assert_eq!(fix_edits(&read, "syntax.control_character"), 1);
+    assert_eq!(fix_edits(&read, "syntax.invalid_escape"), 0);
+    let fixed = fixed_text(text, &read);
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&fixed).expect("fixed"),
+        serde_json::json!({"a": "x\ty'z"})
+    );
+    let text = "{'a':'x\ty'}";
+    let read = json(text, &root());
+    assert_eq!(fix_edits(&read, "syntax.control_character"), 0);
+    let fixed = fixed_text(text, &read);
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&fixed).expect("fixed"),
+        serde_json::json!({"a": "x\ty"})
+    );
+}
+
+#[test]
+fn many_lone_surrogates_give_one_diagnostic_and_no_edit() {
+    let text = format!("\"{}\"", "\\ud800".repeat(100_000));
+    let read = json(&text, &root());
+    assert_eq!(codes(&read), ["syntax.lone_surrogate"]);
+    assert_eq!(fix_edits(&read, "syntax.lone_surrogate"), 0);
+    assert_eq!(
+        read.tree
+            .expect("tree")
+            .as_str()
+            .map(|text| text.chars().count()),
+        Some(100_000)
+    );
 }

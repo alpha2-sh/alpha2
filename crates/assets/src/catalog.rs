@@ -386,8 +386,10 @@ fn mismatches(proxy: &ProxyVariant, reference: &MediaFingerprint) -> Vec<ProxyMi
             proxy.audio_sample_rate,
         ],
     );
-    if let (Some(original), Some(duration)) = (reference.duration_ticks, proxy.duration_ticks)
-        && original.abs_diff(duration) > tolerance
+    if let (Some(original), Some(duration)) = (
+        reference.duration_ticks.map(alpha2_time::MediaTime::ticks),
+        proxy.duration_ticks,
+    ) && original.abs_diff(duration) > tolerance
     {
         reasons.push(ProxyMismatch::Duration);
     }

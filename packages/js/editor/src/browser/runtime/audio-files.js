@@ -14,7 +14,14 @@ import {
   withSecondaryFailure,
 } from "alpha2/export-failure";
 import { secondsToTicks } from "alpha2/project";
-import { exportAudioWindow, exportAudioWriter } from "./export-audio.js";
+import { audibleSources } from "./audio.js";
+import {
+  exportAudioWindow,
+  exportAudioWriter,
+  exportLoudnessTarget,
+  finishExportLoudness,
+  startExportLoudness,
+} from "./export-audio.js";
 import { storageSupport } from "./output.js";
 
 /** The most stems one export writes, as on the native host. */
@@ -269,13 +276,15 @@ function abortReason(signal) {
  * `wav` takes `pcm-f32` (the default there), `pcm-s24` or `pcm-s16`. Resolves to the sink's
  * output, the opened output (not yet finished), the stems' artifacts and the export report. Any
  * failure discards every output and is rethrown as an `ExportFailureError`; a cancellation
- * rethrows the abort reason.
+ * rethrows the abort reason. `options.loudness` normalizes the mix to a target, as on every host,
+ * and the report's `loudness` says what was measured and written.
  * @returns {Promise<{ written: unknown, output: import("./exporter.js").OpenedExportOutput, stems: import("./exporter.js").StemArtifact[], result: Record<string, unknown> }>}
  */
 export async function exportAudioTimeline({
   engine,
   project,
   doc,
+  library,
   audioSupplier,
   range,
   options,
@@ -284,6 +293,7 @@ export async function exportAudioTimeline({
   onProgress,
   signal,
   createSink = (options) => new MediabunnyAudioSink(options),
+  loudnessBinding = engineBinding,
 }) {
   const started = performance.now();
   const settings = doc.settings;
@@ -293,6 +303,10 @@ export async function exportAudioTimeline({
   const fps = rate.num / rate.den;
   const start = range.start;
   const end = Math.max(start + 1 / fps, range.end);
+  const loudnessTarget = exportLoudnessTarget(
+    options,
+    project && library ? audibleSources(project, library).length : 0,
+  );
   if (options.includeAudio === false)
     throw invalidInput(
       "An export without video writes the export's audio alone and needs includeAudio.",
@@ -340,6 +354,18 @@ export async function exportAudioTimeline({
     );
     exporting = true;
     const window = exportAudioWindow(engine);
+    const loudness =
+      loudnessTarget === undefined
+        ? undefined
+        : await startExportLoudness({
+            binding: loudnessBinding,
+            engine,
+            audioSupplier,
+            target: loudnessTarget,
+            signal,
+            metrics,
+            enter,
+          });
     const writeThrough = exportAudioWriter({
       engine,
       audioSupplier,
@@ -358,6 +384,8 @@ export async function exportAudioTimeline({
         }),
     });
     await writeThrough(Infinity);
+    const loudnessResult =
+      loudness === undefined ? null : finishExportLoudness(engine, loudness);
     engine.endExport();
     exporting = false;
     enter("mux");
@@ -375,6 +403,7 @@ export async function exportAudioTimeline({
       renderMs,
       frames: 0,
       audio: true,
+      loudness: loudnessResult,
       audioFrames: window.frames,
       container: encoding.container,
       videoCodec: null,

@@ -39,21 +39,29 @@ pub fn curve_range(animation_json: String, start: f64, end: f64) -> Result<Strin
     curves::curve_range(&animation_json, start, end).map_err(Alpha2Error::invalid)
 }
 
-/// The animated number with a keyframe added at `time` ticks that changes no value.
+/// The animated number with a keyframe added at `time` ticks that changes no value. `min` and
+/// `max` bound the values the property accepts; an absent one is unbounded.
 ///
 /// # Errors
 /// `InvalidInput` for a value that is not a valid animated number, a time outside its keyframes
-/// or on one, and a value already at the keyframe limit.
+/// or on one, a value already at the keyframe limit, a bound that is not a finite 32-bit number
+/// or a `min` above `max`, and a cut whose added keyframes hold a value outside `min..=max`.
 #[uniffi::export]
-pub fn insert_key(animation_json: String, time: f64) -> Result<String, Alpha2Error> {
-    curves::insert_key(&animation_json, time).map_err(Alpha2Error::invalid)
+pub fn insert_key(
+    animation_json: String,
+    time: f64,
+    min: Option<f64>,
+    max: Option<f64>,
+) -> Result<String, Alpha2Error> {
+    curves::insert_key(&animation_json, time, min, max).map_err(Alpha2Error::invalid)
 }
 
 /// The position with a keyframe added that changes neither its path nor its speed.
 ///
 /// # Errors
-/// As [`insert_key`], and where the timing curve overshoots at the time or a part of the
-/// position has no timing curve.
+/// As [`insert_key`], and where the timing curve overshoots at the time, runs past the cut
+/// value on either side of it or off the path between the keyframes, or a part of the position
+/// has no timing curve.
 #[uniffi::export]
 pub fn insert_point_key(
     point_json: String,
@@ -266,14 +274,22 @@ pub fn clip_stretches(
         .map_err(Alpha2Error::invalid)
 }
 
-/// The time curve with a keyframe added at a time inside its keyframes.
+/// The time curve with a keyframe added at a time inside its keyframes, for a clip whose source
+/// range is `source_start..source_end` in ticks.
 ///
 /// # Errors
-/// `InvalidInput` for a time map that is not a valid curve, a time outside its keyframes, and a
-/// curve already at the keyframe limit.
+/// `InvalidInput` for a time map that is not a valid curve, a time outside its keyframes, a
+/// curve already at the keyframe limit, a bad source range, and a cut whose added keyframes name
+/// a source time outside the source range.
 #[uniffi::export]
-pub fn insert_time_key(time_map_json: String, time: f64) -> Result<String, Alpha2Error> {
-    time_curves::insert_time_key(&time_map_json, time).map_err(Alpha2Error::invalid)
+pub fn insert_time_key(
+    time_map_json: String,
+    time: f64,
+    source_start: f64,
+    source_end: f64,
+) -> Result<String, Alpha2Error> {
+    time_curves::insert_time_key(&time_map_json, time, source_start, source_end)
+        .map_err(Alpha2Error::invalid)
 }
 
 /// The time curve with handles computed from its keyframes, at `keys` or at all of them.
@@ -510,8 +526,8 @@ pub fn check_font(bytes: Vec<u8>, face_index: u32) -> Result<(), Alpha2Error> {
 /// peakLimited, limiterLimited }`, or `null` for a silent mix.
 ///
 /// # Errors
-/// `InvalidInput` for a report that is not a JSON object with `frames`, or whose
-/// `limiterThreshold` is neither a positive number nor `null`.
+/// `InvalidInput` for a non-finite `target_lufs` or `ceiling_dbtp`, a report that is not a JSON
+/// object with `frames`, or one whose `limiterThreshold` is neither a positive number nor `null`.
 #[uniffi::export]
 pub fn plan_loudness_normalization(
     report_json: String,

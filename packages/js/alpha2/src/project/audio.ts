@@ -141,6 +141,123 @@ function paramWithin(animation: unknown, min: number, max: number): boolean {
 
 const SMALLEST_POSITIVE_F32 = 2 ** -149;
 
+export type ParamRange = readonly [min: number, max: number];
+
+export const EFFECT_PARAMS: Readonly<
+  Record<string, readonly (readonly [name: string, range: ParamRange])[]>
+> = {
+  compressor: [
+    ["threshold_db", [MIN_LEVEL_DB, 0]],
+    ["ratio", [1, MAX_COMPRESSOR_RATIO]],
+    ["knee_db", [0, MAX_KNEE_DB]],
+    ["makeup_db", [-MAX_MAKEUP_DB, MAX_MAKEUP_DB]],
+  ],
+  expander: [
+    ["threshold_db", [MIN_LEVEL_DB, 0]],
+    ["ratio", [1, MAX_COMPRESSOR_RATIO]],
+    ["range_db", [0, MAX_EXPANDER_RANGE_DB]],
+  ],
+  delay: [
+    ["feedback", [0, MAX_DELAY_FEEDBACK]],
+    ["mix", [0, 1]],
+  ],
+  ducker: [
+    ["threshold", [SMALLEST_POSITIVE_F32, Infinity]],
+    ["depth_db", [MIN_LEVEL_DB, 0]],
+  ],
+  reverb: [["mix", [0, 1]]],
+};
+
+export const EQ_BAND_PARAMS: readonly (readonly [
+  name: string,
+  range: ParamRange,
+])[] = [
+  ["frequency_hz", [MIN_EQ_FREQUENCY_HZ, MAX_EQ_FREQUENCY_HZ]],
+  ["q", [MIN_EQ_Q, MAX_EQ_Q]],
+  ["gain_db", [-MAX_EQ_GAIN_DB, MAX_EQ_GAIN_DB]],
+];
+
+export const MATRIX_GAIN_RANGE: ParamRange = [
+  -MAX_MATRIX_GAIN,
+  MAX_MATRIX_GAIN,
+];
+
+export function effectParams(
+  effect: Record<string, unknown>,
+): [path: string, value: unknown][] {
+  const params: [string, unknown][] = [];
+  if (effect.type === "eq")
+    (Array.isArray(effect.bands) ? effect.bands : []).forEach(
+      (band: unknown, index: number) => {
+        if (!isRecord(band)) return;
+        for (const [name] of EQ_BAND_PARAMS)
+          params.push([`bands[${index}].${name}`, band[name]]);
+      },
+    );
+  for (const [name] of EFFECT_PARAMS[String(effect.type)] ?? [])
+    params.push([name, effect[name]]);
+  if (effect.type === "matrix")
+    for (const row of ["left", "right"])
+      (Array.isArray(effect[row]) ? effect[row] : []).forEach(
+        (value: unknown, from: number) => {
+          params.push([`${row}[${from}]`, value]);
+        },
+      );
+  return params;
+}
+
+export function withEffectParams(
+  effect: Record<string, unknown>,
+  map: (value: unknown, range: ParamRange, place: string) => unknown,
+): Record<string, unknown> {
+  const type = String(effect.type);
+  const next: Record<string, unknown> = { ...effect };
+  if (type === "eq" && Array.isArray(effect.bands))
+    next.bands = effect.bands.map((band: unknown) => {
+      if (!isRecord(band)) return band;
+      const mapped: Record<string, unknown> = { ...band };
+      for (const [name, range] of EQ_BAND_PARAMS)
+        if (band[name] !== undefined)
+          mapped[name] = map(band[name], range, `EqBand.${name}`);
+      return mapped;
+    });
+  for (const [name, range] of EFFECT_PARAMS[type] ?? [])
+    if (effect[name] !== undefined)
+      next[name] = map(effect[name], range, `AudioEffect[${type}].${name}`);
+  if (type === "matrix")
+    for (const row of ["left", "right"]) {
+      const gains = effect[row];
+      if (Array.isArray(gains))
+        next[row] = gains.map((value: unknown) =>
+          value === undefined
+            ? value
+            : map(value, MATRIX_GAIN_RANGE, `AudioEffect[matrix].${row}`),
+        );
+    }
+  return next;
+}
+
+function rangeOf(type: string, name: string): ParamRange {
+  const found = (
+    type === "eq" ? EQ_BAND_PARAMS : (EFFECT_PARAMS[type] ?? [])
+  ).find(([param]) => param === name);
+  if (!found) throw new Error(`no ${type} parameter ${name}`);
+  return found[1];
+}
+
+function paramIn(
+  record: Record<string, unknown>,
+  type: string,
+  name: string,
+  optional = false,
+): boolean {
+  const value = record[name];
+  return (
+    (optional && value === undefined) ||
+    paramWithin(value, ...rangeOf(type, name))
+  );
+}
+
 // Mirrors `DetectorFilter::is_valid`.
 function validDetectorFilter(filter: unknown): boolean {
   return (
@@ -157,6 +274,8 @@ function validDetectorFilter(filter: unknown): boolean {
 
 function validAudioEffect(effect: unknown): boolean {
   if (!isRecord(effect)) return false;
+  const param = (name: string, optional = false) =>
+    paramIn(effect, String(effect.type), name, optional);
   switch (effect.type) {
     case "eq": {
       const bands = effect.bands;
@@ -167,26 +286,19 @@ function validAudioEffect(effect: unknown): boolean {
         bands.every(
           (band: unknown) =>
             isRecord(band) &&
-            paramWithin(
-              band.frequency_hz,
-              MIN_EQ_FREQUENCY_HZ,
-              MAX_EQ_FREQUENCY_HZ,
-            ) &&
-            paramWithin(band.q, MIN_EQ_Q, MAX_EQ_Q) &&
-            (band.gain_db === undefined ||
-              paramWithin(band.gain_db, -MAX_EQ_GAIN_DB, MAX_EQ_GAIN_DB)),
+            paramIn(band, "eq", "frequency_hz") &&
+            paramIn(band, "eq", "q") &&
+            paramIn(band, "eq", "gain_db", true),
         )
       );
     }
     case "compressor":
       return (
         (effect.sidechain == null || isRecord(effect.sidechain)) &&
-        paramWithin(effect.threshold_db, MIN_LEVEL_DB, 0) &&
-        paramWithin(effect.ratio, 1, MAX_COMPRESSOR_RATIO) &&
-        (effect.knee_db === undefined ||
-          paramWithin(effect.knee_db, 0, MAX_KNEE_DB)) &&
-        (effect.makeup_db === undefined ||
-          paramWithin(effect.makeup_db, -MAX_MAKEUP_DB, MAX_MAKEUP_DB)) &&
+        param("threshold_db") &&
+        param("ratio") &&
+        param("knee_db", true) &&
+        param("makeup_db", true) &&
         positiveMs(effect.attack_ms) &&
         positiveMs(effect.release_ms) &&
         f32Within(effect.lookahead_ms ?? 0, 0, MAX_LOOKAHEAD_MS) &&
@@ -195,10 +307,9 @@ function validAudioEffect(effect: unknown): boolean {
     case "expander":
       return (
         (effect.sidechain == null || isRecord(effect.sidechain)) &&
-        paramWithin(effect.threshold_db, MIN_LEVEL_DB, 0) &&
-        paramWithin(effect.ratio, 1, MAX_COMPRESSOR_RATIO) &&
-        (effect.range_db === undefined ||
-          paramWithin(effect.range_db, 0, MAX_EXPANDER_RANGE_DB)) &&
+        param("threshold_db") &&
+        param("ratio") &&
+        param("range_db", true) &&
         positiveMs(effect.attack_ms) &&
         f32Within(effect.hold_ms ?? 0, 0, MAX_HOLD_MS) &&
         positiveMs(effect.release_ms) &&
@@ -208,29 +319,27 @@ function validAudioEffect(effect: unknown): boolean {
     case "delay":
       return (
         f32Within(effect.time_ms, 1, MAX_DELAY_MS) &&
-        paramWithin(effect.feedback, 0, MAX_DELAY_FEEDBACK) &&
-        paramWithin(effect.mix, 0, 1)
+        param("feedback") &&
+        param("mix")
       );
     case "matrix":
       return [effect.left, effect.right].every(
         (row) =>
           Array.isArray(row) &&
           row.length === 2 &&
-          row.every((gain: unknown) =>
-            paramWithin(gain, -MAX_MATRIX_GAIN, MAX_MATRIX_GAIN),
-          ),
+          row.every((gain: unknown) => paramWithin(gain, ...MATRIX_GAIN_RANGE)),
       );
     case "reverb":
       return (
         [effect.room_size, effect.damping].every(
           (value) => finiteNumber(value) && value >= 0 && value <= 1,
-        ) && paramWithin(effect.mix, 0, 1)
+        ) && param("mix")
       );
     case "ducker":
       return (
         isRecord(effect.sidechain) &&
-        paramWithin(effect.threshold, SMALLEST_POSITIVE_F32, Infinity) &&
-        paramWithin(effect.depth_db, MIN_LEVEL_DB, 0) &&
+        param("threshold") &&
+        param("depth_db") &&
         positiveMs(effect.attack_ms) &&
         positiveMs(effect.release_ms)
       );

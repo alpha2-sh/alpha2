@@ -110,7 +110,7 @@ const VIDEO_DESCRIPTOR = {
   input: { media: "video", from: ["source"], format: "luma8" },
 };
 
-async function testPlugin(descriptor = AUDIO_DESCRIPTOR) {
+async function testPlugin(wasm, descriptor = AUDIO_DESCRIPTOR) {
   const binaryen = (await import("binaryen")).default;
   const { loadPlugin } = await import("alpha2/plugins");
   const json = JSON.stringify(descriptor);
@@ -136,7 +136,7 @@ async function testPlugin(descriptor = AUDIO_DESCRIPTOR) {
       (f32.store (i32.const 4120) (f32.convert_i32_s (local.get 2)))
       (call $emit (i32.const 4096) (i32.const 28)))
     (func (export "alpha2_end") (result i32) i32.const 0))`);
-  const wasm = module.emitBinary();
+  const artifact = module.emitBinary();
   module.dispose();
   const hex = async (bytes) =>
     Buffer.from(await crypto.subtle.digest("SHA-256", bytes)).toString("hex");
@@ -151,17 +151,22 @@ async function testPlugin(descriptor = AUDIO_DESCRIPTOR) {
           target: "wasm32",
           type: "wasm",
           url: "m.wasm",
-          sha256: await hex(wasm),
-          bytes: wasm.byteLength,
+          sha256: await hex(artifact),
+          bytes: artifact.byteLength,
         },
       ],
       descriptor,
     }),
   );
-  const files = { "manifest.json": manifest, "m.wasm": wasm };
-  return loadPlugin("https://plugins.test/manifest.json", await hex(manifest), {
-    fetch: async (url) => new Response(files[new URL(url).pathname.slice(1)]),
-  });
+  const files = { "manifest.json": manifest, "m.wasm": artifact };
+  return loadPlugin(
+    wasm,
+    "https://plugins.test/manifest.json",
+    await hex(manifest),
+    {
+      fetch: async (url) => new Response(files[new URL(url).pathname.slice(1)]),
+    },
+  );
 }
 
 function fakeExtractWorker() {
@@ -208,7 +213,7 @@ test(
         url: server.url("/a.wav"),
         name: "a.wav",
       });
-      const plugin = await testPlugin();
+      const plugin = await testPlugin(wasm);
       const result = await extractInWorker(fakeExtractWorker, {
         plugin,
         project: {
@@ -256,7 +261,7 @@ test(
     wasm.initSync({
       module: readFileSync(join(wasmDirectory, "alpha2_wasm_bg.wasm")),
     });
-    const plugin = await testPlugin(VIDEO_DESCRIPTOR);
+    const plugin = await testPlugin(wasm, VIDEO_DESCRIPTOR);
     await assert.rejects(
       extractInWorker(fakeExtractWorker, {
         plugin,
@@ -405,6 +410,156 @@ test(
       await bridge.dispose();
       editor.dispose();
       await server.close();
+    }
+  },
+);
+
+test(
+  "cancelling an import of a URL whose range reads stall rejects at once",
+  { skip },
+  async () => {
+    const engine = await import(
+      pathToFileURL(join(wasmDirectory, "alpha2_wasm.js")).href
+    );
+    engine.initSync({
+      module: readFileSync(join(wasmDirectory, "alpha2_wasm_bg.wasm")),
+    });
+    const editor = createEditor();
+    const bridge = createBrowserBridge({
+      editor,
+      audio: false,
+      assetDecisions: engine,
+    });
+    const realFetch = globalThis.fetch;
+    let reads = 0;
+    globalThis.fetch = async (_url, init) => {
+      if (init?.headers?.range === "bytes=0-0")
+        return new Response(new Uint8Array(1), {
+          status: 206,
+          headers: {
+            "content-type": "video/mp4",
+            "content-range": "bytes 0-0/1000000",
+          },
+        });
+      reads += 1;
+      return new Promise(() => {});
+    };
+    try {
+      const controller = new AbortController();
+      const reason = new Error("import cancelled");
+      const importing = bridge.importFiles(
+        [{ url: "https://media.invalid/clip.mp4", name: "clip.mp4" }],
+        { signal: controller.signal },
+      );
+      importing.catch(() => {});
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      assert.ok(reads > 0, "a range read is pending");
+      controller.abort(reason);
+      let timer;
+      const outcome = await Promise.race([
+        importing.then(
+          () => "resolved",
+          (error) => error,
+        ),
+        new Promise((resolve) => {
+          timer = setTimeout(() => resolve("still pending"), 1000);
+        }),
+      ]);
+      clearTimeout(timer);
+      assert.equal(outcome, reason);
+    } finally {
+      globalThis.fetch = realFetch;
+      await bridge.dispose();
+      editor.dispose();
+    }
+  },
+);
+
+test("a range file bound to a signal stops its reads on abort, and its slices keep the signal", async () => {
+  const server = await serve({ "/a.mp4": video });
+  try {
+    const opened = await openMediaReference({
+      url: server.url("/a.mp4"),
+      name: "a.mp4",
+    });
+    const controller = new AbortController();
+    const bound = opened.withSignal(controller.signal);
+    assert.deepEqual(await bound.read(0, 10), video.subarray(0, 10));
+    const reason = new Error("stopped");
+    controller.abort(reason);
+    await assert.rejects(bound.read(0, 10), (error) => error === reason);
+    await assert.rejects(bound.slice(5).bytes(), (error) => error === reason);
+    assert.deepEqual(
+      await bound.withSignal(undefined).read(0, 10),
+      video.subarray(0, 10),
+    );
+    assert.deepEqual(
+      await reviveRangeFile(structuredClone(bound)).read(0, 10),
+      video.subarray(0, 10),
+    );
+  } finally {
+    await server.close();
+  }
+});
+
+test(
+  "a URL import keeps reading its file after the import's signal aborts",
+  { skip },
+  async () => {
+    const server = await serve({ "/a.mp4": video });
+    const { editor, bridge } = await session();
+    try {
+      const controller = new AbortController();
+      const {
+        assetIds: [id],
+      } = await bridge.importFiles(
+        [{ url: server.url("/a.mp4"), name: "a.mp4" }],
+        { signal: controller.signal },
+      );
+      controller.abort(new Error("too late"));
+      const held = bridge.getAsset(id).file;
+      assert.ok(held instanceof RangeFile);
+      assert.deepEqual(await held.read(0, 10), video.subarray(0, 10));
+    } finally {
+      await bridge.dispose();
+      editor.dispose();
+      await server.close();
+    }
+  },
+);
+
+test(
+  "cancelling a local file import during staging rejects with the reason",
+  { skip },
+  async () => {
+    const editor = createEditor();
+    let entered;
+    const staging = new Promise((resolve) => (entered = resolve));
+    const bridge = createBrowserBridge({
+      editor,
+      audio: false,
+      mediaAdapter: {
+        async stage() {
+          entered();
+          return new Promise(() => {});
+        },
+      },
+    });
+    try {
+      const controller = new AbortController();
+      const importing = bridge.importFiles(
+        [new File([video], "clip.mp4", { type: "video/mp4" })],
+        { signal: controller.signal },
+      );
+      importing.catch(() => {});
+      await staging;
+      const reason = new Error("import cancelled");
+      controller.abort(reason);
+      await assert.rejects(importing, (error) => error === reason);
+      assert.equal(Object.keys(editor.document.assets).length, 0);
+    } finally {
+      await bridge.dispose();
+      editor.dispose();
     }
   },
 );

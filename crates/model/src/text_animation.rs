@@ -442,7 +442,8 @@ pub struct TextRun {
     #[cfg_attr(feature = "schema", schemars(length(max = crate::MAX_RUN_CLASSES)))]
     pub class: Vec<String>,
     /// When the run is said, from the holder's start (a caption cue's start, or a text
-    /// generator's picture time zero).
+    /// generator's picture time zero). A cut that removes the time a run is said keeps its text
+    /// without a time; a split gives each part the runs said in it and every untimed run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub time: Option<RunTime>,
     /// Changes to the holder's style for this run's characters.
@@ -783,7 +784,9 @@ pub enum RunState {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct TextAnimatorProperties {
-    /// Moves the character, in font sizes, +y down.
+    /// Moves the character, in font sizes, +y down. An animated text is drawn on one raster of
+    /// its box plus, on each side, the reach of a moved character's ink past the box; a frame
+    /// whose raster is over 16,384 pixels on a side or 2^25 pixels fails.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub offset: Option<Animated<Vec2>>,
     /// Scales the character about its center; 1 is none. Each axis in `[0, 10]`. The scales of
@@ -837,7 +840,7 @@ pub struct TextReveal {
     /// 90 top to bottom. Default 0.
     #[serde(default = "zero")]
     pub angle_degrees: Animated<f32>,
-    /// The edge's softness in font sizes, in `[0, MAX_REVEAL_FEATHER]`; 0 is a one-pixel
+    /// The edge's softness in font sizes, in `[0, 1]`; 0 is a one-pixel
     /// antialiased step. Default 0.
     #[serde(default = "zero")]
     pub feather: Animated<f32>,

@@ -93,8 +93,9 @@ pub fn hit_test(
     (x, y): (f64, f64),
 ) -> Result<Option<String>, String> {
     let size = canvas(width, height)?;
+    let at = point(x, y)?;
     let evaluated = crate::evaluate_items(&items(items_json)?, time(ticks)?, aspect(size));
-    Ok(query::hit_test(&evaluated, size, Point::new(x, y)))
+    Ok(query::hit_test(&evaluated, size, at))
 }
 
 /// The point of a path nearest `(x, y)`: `{ subpath, segment, t, point, distance }`
@@ -108,7 +109,8 @@ pub fn nearest_point(
     (x, y): (f64, f64),
 ) -> Result<String, String> {
     let size = canvas(width, height)?;
-    let nearest = query::nearest_point(&path(path_json)?, size, Point::new(x, y)).map(|found| {
+    let at = point(x, y)?;
+    let nearest = query::nearest_point(&path(path_json)?, size, at).map(|found| {
         json!({
             "subpath": found.subpath,
             "segment": found.segment,
@@ -204,6 +206,12 @@ pub fn to_path(geometry_json: &str, ticks: f64, width: u32, height: u32) -> Resu
 pub fn motion_path(point_json: &str, width: u32, height: u32) -> Result<String, String> {
     let point: AnimatedPoint =
         serde_json::from_str(point_json).map_err(|error| format!("invalid position: {error}"))?;
+    if !point.is_valid() {
+        return Err(
+            "invalid position: a value or tangent is not finite, or the keyframes are invalid"
+                .into(),
+        );
+    }
     let size = canvas(width, height)?;
     let scale = size.scale();
     let pixel = |value: Vec2| {
@@ -382,6 +390,14 @@ pub fn parity_cases() -> Vec<(&'static str, String)> {
             .expect("motion"),
         ),
     ]
+}
+
+fn point(x: f64, y: f64) -> Result<Point, String> {
+    if x.is_finite() && y.is_finite() {
+        Ok(Point::new(x, y))
+    } else {
+        Err(format!("a point is two finite numbers, not ({x}, {y})"))
+    }
 }
 
 #[cfg(test)]

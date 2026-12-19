@@ -1,6 +1,7 @@
 // Data sets and the places that bind to them, mirroring `alpha2-model`'s `data` and `data_places`.
 
 import {
+  MAX_CAPTION_NAME_BYTES,
   MAX_DATA_CHANNELS,
   MAX_DATA_COORDINATE,
   MAX_DATA_ID_BYTES,
@@ -18,6 +19,7 @@ import {
 } from "./generated/project-schema.js";
 import { BUILTIN_EFFECT_RULES } from "./generated/builtin-effects.js";
 import { PROJECT_SHAPE } from "./generated/project-shape.js";
+import { effectParams as paramsOfEffect } from "./project/audio.js";
 
 type Json = Record<string, unknown>;
 
@@ -87,6 +89,14 @@ function inBounds(kind: unknown, component: number, value: unknown): boolean {
 
 function label(text: unknown): boolean {
   return typeof text === "string" && bytes(text) <= MAX_DATA_LABEL_BYTES;
+}
+
+function speakerName(text: unknown): boolean {
+  return (
+    typeof text === "string" &&
+    text.length > 0 &&
+    bytes(text) <= MAX_CAPTION_NAME_BYTES
+  );
 }
 
 const isSha256 = (value: unknown): boolean =>
@@ -210,7 +220,7 @@ function setProblem(
         typeof item.text === "string" &&
         item.text.length > 0 &&
         label(item.text) &&
-        (item.speaker == null || label(item.speaker))
+        (item.speaker == null || speakerName(item.speaker))
       : start >= 0 &&
         start <= end &&
         (item.label == null || label(item.label)) &&
@@ -1266,42 +1276,20 @@ const audioProperties: BindableProperty[] = [
   { property: "audio.pan", accepts: ONE },
 ];
 
-const ANIMATING_EFFECT_PARAMS: Readonly<Record<string, readonly string[]>> = {
-  compressor: ["threshold_db", "ratio", "knee_db", "makeup_db"],
-  expander: ["threshold_db", "ratio", "range_db"],
-  ducker: ["threshold", "depth_db"],
-  delay: ["feedback", "mix"],
-  reverb: ["mix"],
-};
-
 // Mirrors `AudioEffect::for_each_param` over a chain.
 function audioEffectParams(
   effects: unknown,
   prefix: string,
 ): [string, unknown][] {
-  const params: [string, unknown][] = [];
-  (Array.isArray(effects) ? effects : []).forEach((effect: unknown, index) => {
-    if (!isRecord(effect)) return;
-    const at = `${prefix}[${index}]`;
-    if (effect.type === "eq")
-      (Array.isArray(effect.bands) ? effect.bands : []).forEach(
-        (band: unknown, position: number) => {
-          if (!isRecord(band)) return;
-          for (const name of ["frequency_hz", "q", "gain_db"])
-            params.push([`${at}.bands[${position}].${name}`, band[name]]);
-        },
-      );
-    for (const name of ANIMATING_EFFECT_PARAMS[String(effect.type)] ?? [])
-      params.push([`${at}.${name}`, effect[name]]);
-    if (effect.type === "matrix")
-      for (const row of ["left", "right"])
-        (Array.isArray(effect[row]) ? effect[row] : []).forEach(
-          (gain: unknown, from: number) => {
-            params.push([`${at}.${row}[${from}]`, gain]);
-          },
-        );
-  });
-  return params;
+  return (Array.isArray(effects) ? effects : []).flatMap(
+    (effect: unknown, index) =>
+      isRecord(effect)
+        ? paramsOfEffect(effect).map(([path, value]): [string, unknown] => [
+            `${prefix}[${index}].${path}`,
+            value,
+          ])
+        : [],
+  );
 }
 
 const effectProperties = (effects: unknown, prefix: string) =>

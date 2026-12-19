@@ -4,6 +4,7 @@
 use bytes::Bytes;
 
 use super::crc::{crc8, crc16};
+use super::layout::FLAC_FFMPEG_MASKS;
 use super::{Facts, Frame, Framer, Input, ScanReader, rescale_down, speakers_from_mask};
 use crate::{AudioCodec, AudioTrack, ContainerReader, DemuxError};
 
@@ -24,9 +25,6 @@ const SAMPLE_RATES: [u32; 12] = [
     0, 88_200, 176_400, 192_000, 8_000, 16_000, 22_050, 24_000, 32_000, 44_100, 48_000, 96_000,
 ];
 const SAMPLE_SIZES: [u32; 8] = [0, 8, 12, 0, 16, 20, 24, 32];
-
-/// The WAVE channel masks of FLAC's channel orders for 1 to 8 channels.
-pub(crate) const CHANNEL_MASKS: [u64; 8] = [0x4, 0x3, 0x7, 0x33, 0x37, 0x3f, 0x70f, 0x63f];
 
 /// A frame header, as `ff_flac_decode_frame_header` reads it.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -350,7 +348,9 @@ pub(super) fn open(mut input: Input, start: u64) -> Result<Box<dyn ContainerRead
         .find_map(|(_, body)| comment_channel_mask(body));
     let speakers = mask
         .and_then(|mask| speakers_from_mask(mask, info.channels))
-        .or_else(|| speakers_from_mask(CHANNEL_MASKS[info.channels as usize - 1], info.channels));
+        .or_else(|| {
+            speakers_from_mask(FLAC_FFMPEG_MASKS[info.channels as usize - 1], info.channels)
+        });
     let seek_points = blocks
         .iter()
         .filter(|(kind, _)| *kind == SEEKTABLE)
@@ -513,6 +513,14 @@ impl FlacFramer {
         Ok(None)
     }
 
+    fn start_sample(&self, header: &FrameHeader) -> i64 {
+        if header.variable {
+            header.number
+        } else {
+            header.number * self.max_blocksize
+        }
+    }
+
     /// Bisects the file for the latest verified frame starting at or before `pts`.
     fn bisect(&self, input: &mut Input, pts: i64) -> Result<Option<(i64, u64)>, DemuxError> {
         let mut low = self.first;
@@ -524,11 +532,7 @@ impl FlacFramer {
                 high = middle;
                 continue;
             };
-            let start = if header.variable {
-                header.number
-            } else {
-                header.number * self.max_blocksize
-            };
+            let start = self.start_sample(&header);
             if start <= pts {
                 best = Some((start, pos));
                 low = pos + 1;
@@ -618,9 +622,15 @@ impl Framer for FlacFramer {
             .filter(|(sample, _)| *sample <= pts)
             .max_by_key(|(sample, _)| *sample)
             .map(|(sample, offset)| (*sample, self.first.saturating_add(*offset)));
+        let point = match point {
+            Some((sample, pos)) if pos < input.len() => frame_header(input.peek(pos, HEADER_PEEK)?)
+                .filter(|header| self.start_sample(header) == sample)
+                .map(|_| (sample, pos)),
+            _ => None,
+        };
         let found = self.bisect(input, pts)?;
         let best = match (point, found) {
-            (Some(point), Some(found)) => Some(if found.0 > point.0 { found } else { point }),
+            (Some(point), Some(found)) => Some(if found.0 >= point.0 { found } else { point }),
             (point, found) => point.or(found),
         };
         Ok(best.map(|(sample, pos)| {

@@ -150,3 +150,78 @@ fn geometry_queries_match_the_pinned_answers() {
         serde_json::from_str(&std::fs::read_to_string(path).expect("golden")).expect("JSON");
     assert_eq!(actual, pinned);
 }
+
+#[test]
+fn a_motion_path_refuses_a_position_past_f32_range() {
+    let answers: Vec<_> = [
+        r#"{"mode":"constant","value":{"x":1e39,"y":0}}"#,
+        r#"{"mode":"keyframes","keyframes":[
+            {"time":0,"value":{"x":0,"y":0},"interpolation":{"type":"linear"}},
+            {"time":1000,"value":{"x":1e39,"y":0},"interpolation":{"type":"linear"}}]}"#,
+    ]
+    .into_iter()
+    .map(|point| {
+        motion_path(point, 320, 180).map(|answer| answer.chars().take(80).collect::<String>())
+    })
+    .collect();
+    assert!(answers.iter().all(Result::is_err), "{answers:?}");
+}
+
+#[test]
+fn a_motion_path_answers_finite_coordinates_for_a_large_finite_position() {
+    let answer = motion_path(
+        r#"{"mode":"constant","value":{"x":3.0e38,"y":0}}"#,
+        320,
+        180,
+    )
+    .expect("a finite position");
+    let points: Vec<Value> = serde_json::from_str(&answer).expect("JSON");
+    let [point] = points.as_slice() else {
+        panic!("one point, not {answer}");
+    };
+    assert!(point["x"].is_f64() && point["y"].is_f64(), "{answer}");
+}
+
+#[test]
+fn queries_refuse_a_point_that_is_not_finite() {
+    for (x, y) in [
+        (f64::NAN, 0.5),
+        (0.5, f64::INFINITY),
+        (f64::NEG_INFINITY, 0.5),
+    ] {
+        let error = nearest_point(SQUARE, (200, 100), (x, y)).expect_err("refused");
+        assert_eq!(
+            error,
+            format!("a point is two finite numbers, not ({x}, {y})")
+        );
+        let error = hit_test(&items(), 0.0, (200, 100), (x, y)).expect_err("refused");
+        assert_eq!(
+            error,
+            format!("a point is two finite numbers, not ({x}, {y})")
+        );
+    }
+    assert!(nearest_point(SQUARE, (200, 100), (0.5, 0.5)).is_ok());
+}
+
+#[test]
+fn a_subpath_without_vertices_has_no_nearest_point() {
+    assert_eq!(
+        nearest_point(
+            r#"{ "subpaths": [ { "closed": false, "vertices": [] } ] }"#,
+            (100, 100),
+            (0.1, 0.1)
+        )
+        .expect("nearest"),
+        "null"
+    );
+    let square =
+        &SQUARE[SQUARE.find("{ \"closed\"").expect("subpath")..SQUARE.rfind(']').expect("end")];
+    let empty_first =
+        format!(r#"{{ "subpaths": [ {{ "closed": false, "vertices": [] }}, {square} ] }}"#);
+    let nearest: Value = serde_json::from_str(
+        &nearest_point(&empty_first, (100, 100), (0.0, 0.0)).expect("nearest"),
+    )
+    .expect("JSON");
+    assert_eq!(nearest["subpath"], 1, "{nearest}");
+    assert_eq!(nearest["point"]["x"], 0.25, "{nearest}");
+}

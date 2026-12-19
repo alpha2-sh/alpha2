@@ -32,6 +32,9 @@ export const MAX_AUDIO_EFFECTS = 8192;
 /** Mirrors `alpha2_model::MAX_AUDIO_SENDS`. */
 export const MAX_AUDIO_SENDS = 8;
 
+/** Mirrors `alpha2_model::MAX_BLOCK_ELLIPSIS_BYTES`. */
+export const MAX_BLOCK_ELLIPSIS_BYTES = 64;
+
 /** Mirrors `alpha2_model::MAX_CANVAS_DIMENSION`. */
 export const MAX_CANVAS_DIMENSION = 16384;
 
@@ -2382,7 +2385,7 @@ export interface DataWord {
    */
   readonly end: MediaTime;
   /**
-   * Who says it, at most `MAX_DATA_LABEL_BYTES` bytes.
+   * Who says it, 1 to `MAX_CAPTION_NAME_BYTES` bytes, as a cue's speaker.
    */
   readonly speaker?: string | null;
   /**
@@ -3627,7 +3630,7 @@ export interface MediaFingerprint {
    * Where the media ends on its own timeline, in ticks: first presentation plus length (a
    * stream starting at 1.4 s and lasting 2 s ends at 3.4 s). Non-negative.
    */
-  readonly duration_ticks?: number | null;
+  readonly duration_ticks?: MediaTime | null;
   /**
    * The file's modification time, in milliseconds since the Unix epoch.
    */
@@ -3784,8 +3787,8 @@ export type NodeOp =
        */
       readonly time_map?: NodeTimeMap | null;
       /**
-       * Another visual source, read at `start` plus the composition time, or at the source time
-       * its `time_map` names. Adds no sound to the mix.
+       * Another visual source, read at `start` plus the composition time, holding `start` before
+       * composition time zero, or at the source time its `time_map` names. It adds no sound.
        */
       readonly type: "media";
     }
@@ -5095,7 +5098,9 @@ export interface TextAnimatorProperties {
    */
   readonly fill?: Keyframed<Rgba> | null;
   /**
-   * Moves the character, in font sizes, +y down.
+   * Moves the character, in font sizes, +y down. An animated text is drawn on one raster of
+   * its box plus, on each side, the reach of a moved character's ink past the box; a frame
+   * whose raster is over 16,384 pixels on a side or 2^25 pixels fails.
    */
   readonly offset?: Animated<Vec2> | null;
   /**
@@ -5350,7 +5355,7 @@ export interface TextReveal {
    */
   readonly angle_degrees?: Animated<number>;
   /**
-   * The edge's softness in font sizes, in `[0, MAX_REVEAL_FEATHER]`; 0 is a one-pixel
+   * The edge's softness in font sizes, in `[0, 1]`; 0 is a one-pixel
    * antialiased step. Default 0.
    *
    * @defaultValue `{"mode":"constant","value":0}`
@@ -5385,7 +5390,8 @@ export interface TextRun {
   readonly text: string;
   /**
    * When the run is said, from the holder's start (a caption cue's start, or a text
-   * generator's picture time zero).
+   * generator's picture time zero). A cut that removes the time a run is said keeps its text
+   * without a time; a split gives each part the runs said in it and every untimed run.
    */
   readonly time?: RunTime | null;
 }
@@ -5889,7 +5895,10 @@ export interface TextStyle {
   readonly shadows?: readonly TextShadow[];
   /**
    * Bands around the glyphs, innermost first, each outside the one before. At most
-   * `MAX_TEXT_STROKES`, widths summing to at most `MAX_TEXT_STROKE_EXTENT`.
+   * `MAX_TEXT_STROKES`, widths summing to at most `MAX_TEXT_STROKE_EXTENT`. A band whose
+   * outer edge lies `r` pixels out takes `2 * ceil(r + 0.5) + 1` taps per pixel of the text's
+   * raster (of each character's, in an animated text); a frame whose bands take more than 2^29
+   * taps fails.
    */
   readonly strokes?: readonly TextStroke[];
   /**

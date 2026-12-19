@@ -117,7 +117,11 @@ export type EffectParameter =
   | EnumParameter
   | BoolParameter;
 
-/** Data-only runtime shader contract accepted by the wasm binding. */
+/**
+ * Data-only runtime shader contract accepted by the wasm binding and the native host alike; a
+ * field the contract does not have, at the top level or in an input, parameter or resource, is
+ * refused.
+ */
 export interface EffectDefinition {
   /** Registered and referenced from projects as `id@version`. */
   readonly id: string;
@@ -254,8 +258,6 @@ export interface WasmCanvasRenderer extends WasmEffectRegistry {
     rotationDegrees: number,
     mirror: boolean,
   ): FrameUploadReceipt;
-  /** `"direct"`, `"bitmap"`, `"untried"` or `"canvas"` (WebGL2). */
-  readonly videoFrameCopy: string;
   /** `uploadPresentedVideoFrame` for a bitmap made with `premultiplyAlpha: "none"`. */
   uploadPresentedImageBitmap(
     sourceId: string,
@@ -381,6 +383,16 @@ export interface WasmCanvasRenderer extends WasmEffectRegistry {
   loudnessReport(): string;
   /** Static gain in dB before the master limiter; 0 removes it, as does starting metering. */
   setNormalizationGainDb(gainDb: number): void;
+  /**
+   * Starts (from empty) or stops loudness metering of the mix as written, after the master
+   * limiter. The normalization gain stays.
+   */
+  setOutputLoudnessMetering(enabled: boolean): void;
+  /**
+   * JSON `LoudnessReport` (`alpha2/loudness`, without `limiterThreshold`) of the mix as written
+   * since output metering started, or `null`.
+   */
+  outputLoudnessReport(): string;
   /**
    * Appends an OpenType font to the text fallback stack. The same fonts as the export host give
    * identical text.
@@ -580,8 +592,9 @@ export interface CanvasRendererOptions {
 export interface WasmEffectRegistryBinding {
   create(): Promise<WasmEffectRegistry>;
   /**
-   * GPU renderer on `canvas` (WebGPU, else WebGL2). On WebGPU a rejection happens before the canvas
-   * is bound, leaving it free for the CPU renderer.
+   * GPU renderer on `canvas`: WebGPU, else WebGL2, also when a WebGPU device fails to open (a
+   * refusal then names both failures). A refused software adapter rejects before the canvas is
+   * bound, leaving it free for the CPU renderer.
    */
   createForCanvas?(
     canvas: OffscreenCanvas,

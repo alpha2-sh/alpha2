@@ -801,12 +801,28 @@ fn a_second_memory_and_a_64_bit_memory_are_unsupported() {
     for refused in [two, wide] {
         let error = wasm::check_module(&refused).expect_err("refused");
         assert_eq!(error.code, codes::UNSUPPORTED_FEATURE, "{error}");
-        assert!(
-            error
-                .message
-                .contains("more than one memory or 64-bit memory"),
-            "{error}"
-        );
+        assert!(error.message.contains("plugins may not use"), "{error}");
+    }
+}
+
+#[test]
+fn the_check_and_wasmtime_accept_the_same_features() {
+    for case in alpha2_engine::extract::fixtures::wasm_feature_modules() {
+        if case.allowed {
+            assert!(wasm::check_module(&case.bytes).is_ok(), "{}", case.feature);
+            let error = instantiated(&case.bytes, 64 << 20)
+                .err()
+                .expect("no exports");
+            assert_eq!(
+                (error.code, error.message.as_str()),
+                (codes::LOAD_FAILED, "the module exports no memory"),
+                "{}",
+                case.feature
+            );
+        } else {
+            let error = wasm::check_module(&case.bytes).expect_err(case.feature);
+            assert_eq!(error.code, codes::UNSUPPORTED_FEATURE, "{}", case.feature);
+        }
     }
 }
 
@@ -1739,6 +1755,60 @@ fn wasm_huge_len_hostcalls_and_describe_fail_cleanly_without_allocating() {
 }
 
 #[test]
+fn a_wasm_describe_that_traps_or_runs_too_long_fails_as_trapped_or_limit() {
+    let mut trapping =
+        instantiated(&hostcall_module(&[0x00], &[0x41, 0x00]), 64 << 20).expect("loads");
+    let trapped = trapping.describe().expect_err("traps");
+    let looping = hostcall_module(&[0x03, 0x40, 0x0c, 0x00, 0x0b, 0x00], &[0x41, 0x00]);
+    let mut spinning = wasm::WasmTransport::new(
+        "test",
+        &looping,
+        &sha256_hex(&looping),
+        resources::ResourceReader::new(resources::ResourceSet::default(), CancelToken::default()),
+        Vec::new(),
+        &Policy {
+            memory_bytes: 64 << 20,
+            call_deadline: Duration::from_millis(300),
+            ..Policy::default()
+        },
+        CancelToken::default(),
+    )
+    .expect("loads");
+    let spun = spinning.describe().expect_err("runs past the deadline");
+    assert_eq!(
+        (trapped.code, spun.code),
+        (codes::TRAPPED, codes::LIMIT),
+        "{trapped:?} {spun:?}"
+    );
+}
+
+#[test]
+fn a_wasm_describe_that_traps_after_a_refused_grow_fails_as_limit() {
+    let mut body = vec![0x41];
+    sleb128(2_000, &mut body);
+    body.extend_from_slice(&[0x40, 0x00, 0x1a, 0x00]);
+    let mut growing = instantiated(&hostcall_module(&body, &[0x00]), 64 << 20).expect("loads");
+    let refused = growing.describe().expect_err("traps");
+    assert_eq!(refused.code, codes::LIMIT, "{refused:?}");
+    assert!(refused.message.contains("bytes of memory"), "{refused:?}");
+    let next = growing.pass(0, 0).expect_err("the next call traps");
+    assert_eq!(next.code, Some(codes::TRAPPED), "{next:?}");
+}
+
+#[test]
+fn a_wasm_describe_outside_its_memory_is_still_a_descriptor_mismatch() {
+    let mut body = vec![0x42];
+    sleb128((16_i64 << 32) | 0x1_0000, &mut body);
+    let mut outside =
+        instantiated(&hostcall_module(&body, &[0x41, 0x00]), 64 << 20).expect("loads");
+    let refused = outside.describe().expect_err("outside memory");
+    assert_eq!(refused.code, codes::DESCRIPTOR_MISMATCH, "{refused:?}");
+    let mut empty =
+        instantiated(&hostcall_module(&[0x42, 0x00], &[0x41, 0x00]), 64 << 20).expect("loads");
+    assert_eq!(empty.describe().expect("an empty descriptor"), "");
+}
+
+#[test]
 fn four_threads_compile_distinct_wasm_modules_concurrently() {
     let modules: Vec<Vec<u8>> = (0..4_i64)
         .map(|id| {
@@ -1934,7 +2004,8 @@ fn sleep_for_reap_test() {
         )
         .expect("hello");
         std::thread::sleep(Duration::from_secs(30));
-    } else if std::env::var_os("ALPHA2_TEST_REAP_HELPER").is_some() {
+    } else if let Some(pid_file) = std::env::var_os("ALPHA2_TEST_REAP_HELPER") {
+        std::fs::write(pid_file, std::process::id().to_string()).expect("pid");
         std::thread::sleep(Duration::from_secs(30));
     }
 }
@@ -1964,8 +2035,12 @@ fn wait_until_reaped(pid: u32, wait: Duration) -> bool {
     is_reaped(pid)
 }
 
+const HELPER_START_DEADLINE: Duration = Duration::from_secs(10);
+
 #[test]
 fn process_transport_teardown_and_reaper_error_leave_zero_zombies() {
+    let dir = scratch("reap-helper");
+    let started = dir.join("pid");
     let mut cmd = Command::new(std::env::current_exe().expect("test binary"));
     cmd.args([
         "--exact",
@@ -1974,13 +2049,23 @@ fn process_transport_teardown_and_reaper_error_leave_zero_zombies() {
         "--nocapture",
         "--test-threads=1",
     ])
-    .env("ALPHA2_TEST_REAP_HELPER", "1")
+    .env("ALPHA2_TEST_REAP_HELPER", &started)
     .stdin(std::process::Stdio::null())
     .stdout(std::process::Stdio::null())
     .stderr(std::process::Stdio::null());
     alpha2_os::own_process_tree(&mut cmd);
-    let child = cmd.spawn().expect("helper child");
+    let mut child = cmd.spawn().expect("helper child");
     let pid = child.id();
+    let deadline = std::time::Instant::now() + HELPER_START_DEADLINE;
+    while !started.exists() {
+        let exited = child.try_wait().expect("helper status");
+        if exited.is_some() || std::time::Instant::now() > deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("the helper child never started ({exited:?})");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
     process::spawn_reaper(child, None, false, |_| {
         Err(std::io::Error::other("simulated thread exhaustion"))
     });
@@ -2015,6 +2100,8 @@ fn process_transport_teardown_and_reaper_error_leave_zero_zombies() {
         wait_until_reaped(worker_pid, Duration::from_secs(5)),
         "worker {worker_pid} remained alive or zombie after drop"
     );
+
+    std::fs::remove_dir_all(&dir).expect("cleanup");
 
     let dir = scratch("reap-bad-hello");
     let pid_file = dir.join("pid");
@@ -3579,4 +3666,95 @@ fn warm_worker_reuses_processor_worker_across_runs() {
 
     pool.shutdown();
     assert_eq!(pool.idle_count(), 0);
+}
+
+struct TwelveChannelSource;
+
+impl Supplier for TwelveChannelSource {
+    fn frame(&mut self, _need: &Need) -> Result<Option<SuppliedFrame>, String> {
+        Err("source audio only".into())
+    }
+    fn audio(&mut self, need: &Need) -> Result<SuppliedAudio, String> {
+        let Need::SourceAudio { frames, .. } = need else {
+            return Err("source audio only".into());
+        };
+        Ok(SuppliedAudio {
+            channels: 12,
+            samples: vec![0.5; 12 * *frames as usize],
+        })
+    }
+}
+
+#[test]
+fn source_channel_processor_runs_over_a_twelve_channel_source() {
+    use alpha2_engine::process::{
+        OutputSummary, ProcessRequest, ProcessSession, drive as drive_processor,
+    };
+    use std::collections::BTreeSet;
+
+    let project = Project::from_json(
+        &json!({
+            "schema_version": 1, "id": "p", "name": "P",
+            "settings": { "width": 64, "height": 64, "frame_rate": { "num": 30, "den": 1 }, "sample_rate": 48_000 },
+            "sources": [{ "id": "a", "kind": "audio", "locator": "a.wav" }],
+            "timeline": { "tracks": [] }
+        })
+        .to_string(),
+    )
+    .expect("project");
+    let manifest =
+        parse_manifest(&fixture_manifest_with_kind(4, "processor", true, true).to_string())
+            .expect("audio-gain manifest");
+    let mut failures = Vec::new();
+    for (label, policy) in [
+        ("wasm", Policy::default()),
+        ("native", native_allowed()),
+        ("isolated", super::process_tests::isolated()),
+    ] {
+        let params = json!({ "gain": 0.5 }).as_object().cloned().expect("obj");
+        let mut processor = load_processor(
+            LoadRequest {
+                manifest: &manifest,
+                manifest_sha256: MANIFEST_SHA256,
+                params: &params,
+                supplied: &BTreeMap::new(),
+            },
+            &policy,
+            &mut Local,
+            &CancelToken::default(),
+        )
+        .unwrap_or_else(|error| panic!("{label} load: {error}"));
+        let request = ProcessRequest {
+            processor: "alpha2.test.audio_gain".into(),
+            version: 1,
+            params,
+            input: serde_json::from_value(json!({
+                "from": "source",
+                "source_id": "a",
+                "range": { "start": 0, "end": 4800 }
+            }))
+            .expect("input"),
+            outputs: BTreeSet::from(["audio".to_owned()]),
+        };
+        let session =
+            ProcessSession::new(&project, &manifest.descriptor, request).expect("session");
+        let mut sink = CollectMediaSink::default();
+        match drive_processor(session, &mut processor, &mut TwelveChannelSource, &mut sink) {
+            Ok(summary) => {
+                assert_eq!(
+                    summary.get("audio"),
+                    Some(&OutputSummary::Audio {
+                        sample_rate: 48_000,
+                        channels: 12,
+                        frames: 1920,
+                        range_start_sample: 0,
+                    }),
+                    "{label}"
+                );
+                assert_eq!(sink.audio.len(), 1920 * 12, "{label}");
+            }
+            Err(error) => failures.push(format!("{label}: {error}")),
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
 }

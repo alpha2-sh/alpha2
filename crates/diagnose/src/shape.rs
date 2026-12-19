@@ -40,8 +40,9 @@ impl Finding {
 /// What a walk is told besides the schema and the tree.
 #[derive(Clone, Debug)]
 pub struct CheckOptions<'a> {
-    /// Containers a reader closed early; what they lack is not reported.
-    pub incomplete: &'a [Path],
+    /// The innermost container a reader closed early; what it and the containers around it
+    /// lack is not reported.
+    pub incomplete: Option<&'a Path>,
     /// The most findings collected.
     pub limit: usize,
 }
@@ -49,7 +50,7 @@ pub struct CheckOptions<'a> {
 impl Default for CheckOptions<'_> {
     fn default() -> Self {
         Self {
-            incomplete: &[],
+            incomplete: None,
             limit: crate::diagnostic::Collector::DEFAULT_CAPACITY,
         }
     }
@@ -98,7 +99,7 @@ struct Context<'s> {
 
 struct Walker<'s, 'o> {
     schema: &'s Schema,
-    incomplete: &'o [Path],
+    incomplete: Option<&'o Path>,
     trial_budget: usize,
     trials: usize,
     depth: usize,
@@ -203,7 +204,7 @@ impl<'s> Walker<'s, '_> {
     }
 
     fn is_incomplete(&self, path: &Path) -> bool {
-        self.incomplete.contains(path)
+        self.incomplete.is_some_and(|cut| cut.starts_with(path))
     }
 
     fn spend(&mut self) -> bool {
@@ -661,7 +662,6 @@ impl<'s> Walker<'s, '_> {
                 .tag_value(**form, tag)
                 .is_some_and(|known| known.same_value(value))
         });
-        let mut found = None;
         if let Some(form) = matching {
             let inner = Context {
                 definition: schema.definition_of(*form).or(context.definition),
@@ -676,10 +676,9 @@ impl<'s> Walker<'s, '_> {
                 &mut tried,
                 cap.saturating_sub(out.len()).max(1),
             );
-            if tried.is_empty() {
-                return false;
-            }
-            found = Some(tried);
+            let fits = tried.is_empty();
+            out.extend(tried);
+            return !fits;
         }
         self.trials += 1;
         for form in &open {
@@ -695,10 +694,6 @@ impl<'s> Walker<'s, '_> {
             }
         }
         self.trials -= 1;
-        if let Some(found) = found {
-            out.extend(found);
-            return true;
-        }
         let allowed: Vec<Node> = closed
             .iter()
             .filter_map(|form| schema.tag_value(*form, tag).cloned())

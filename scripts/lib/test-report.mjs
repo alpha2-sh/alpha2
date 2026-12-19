@@ -441,13 +441,47 @@ export function validateLedger(ledger) {
   return /** @type {LedgerEntry[]} */ (failures);
 }
 
+const SEMVER = /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$/;
+
+/** @param {string} version */
+function parseVersion(version) {
+  const match = SEMVER.exec(version);
+  if (!match) throw new Error(`${version} is not a version x.y.z[-prerelease]`);
+  return {
+    core: match.slice(1, 4).map(Number),
+    prerelease: match[4] === undefined ? [] : match[4].split("."),
+  };
+}
+
 /** @param {string} a @param {string} b */
+function compareIdentifiers(a, b) {
+  const numeric = /^\d+$/;
+  if (numeric.test(a) && numeric.test(b))
+    return Math.sign(Number(a) - Number(b));
+  if (numeric.test(a) !== numeric.test(b)) return numeric.test(a) ? -1 : 1;
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+/**
+ * Orders two versions by SemVer 2.0.0 precedence (build metadata is not accepted): -1, 0 or 1.
+ * Throws when either is not `x.y.z` with an optional `-prerelease`.
+ *
+ * @param {string} a @param {string} b
+ */
 export function compareVersions(a, b) {
-  const left = a.split(".").map(Number);
-  const right = b.split(".").map(Number);
+  const left = parseVersion(a);
+  const right = parseVersion(b);
   for (let i = 0; i < 3; i += 1)
-    if (left[i] !== right[i]) return left[i] < right[i] ? -1 : 1;
-  return 0;
+    if (left.core[i] !== right.core[i])
+      return left.core[i] < right.core[i] ? -1 : 1;
+  if (left.prerelease.length === 0 || right.prerelease.length === 0)
+    return Math.sign(right.prerelease.length - left.prerelease.length);
+  const shared = Math.min(left.prerelease.length, right.prerelease.length);
+  for (let i = 0; i < shared; i += 1) {
+    const order = compareIdentifiers(left.prerelease[i], right.prerelease[i]);
+    if (order !== 0) return order;
+  }
+  return Math.sign(left.prerelease.length - right.prerelease.length);
 }
 
 /**

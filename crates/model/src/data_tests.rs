@@ -281,6 +281,48 @@ fn a_time_past_the_recorded_duration_is_stale_data_not_an_error() {
 }
 
 #[test]
+fn a_recorded_duration_past_the_json_safe_ticks_is_refused_as_a_time_is() {
+    let past = json!(9_007_199_254_740_993_i64);
+    let mut project = with_data(vec![scalars("s", &source("music"))]);
+    project["sources"][1]["fingerprint"] = json!({ "duration_ticks": past });
+    assert!(load(&project).is_err(), "a source fingerprint loads");
+    let mut set = scalars("s", &source("music"));
+    set["made_from"] = json!({ "duration_ticks": past });
+    assert!(
+        load(&with_data(vec![set])).is_err(),
+        "a made_from fingerprint loads"
+    );
+}
+
+#[test]
+fn a_recorded_duration_at_the_largest_json_safe_tick_loads() {
+    let largest = json!(9_007_199_254_740_991_i64);
+    let mut project = with_data(vec![scalars("s", &source("music"))]);
+    project["sources"][1]["fingerprint"] = json!({ "duration_ticks": largest });
+    let loaded = load(&project).expect("the largest JSON-safe duration loads");
+    assert_eq!(
+        loaded.sources[1]
+            .fingerprint
+            .as_ref()
+            .and_then(|fingerprint| fingerprint.duration_ticks),
+        Some(alpha2_time::MediaTime(9_007_199_254_740_991))
+    );
+}
+
+#[test]
+fn a_word_speaker_is_named_as_a_cue_speaker_is() {
+    let words = |speaker: &str| {
+        let project = with_data(vec![json!({ "id": "w", "anchor": { "type": "timeline" },
+            "kind": "words", "words": [ { "start": 0, "end": 1_000, "text": "hi", "speaker": speaker } ] })]);
+        load(&project).is_ok()
+    };
+    assert!(words("a"));
+    assert!(words(&"s".repeat(crate::MAX_CAPTION_NAME_BYTES)));
+    assert!(!words(""));
+    assert!(!words(&"s".repeat(crate::MAX_CAPTION_NAME_BYTES + 1)));
+}
+
+#[test]
 fn values_stay_inside_their_bounds() {
     let mut set = points("p", &timeline());
     set["values"][1] = json!(16.5);

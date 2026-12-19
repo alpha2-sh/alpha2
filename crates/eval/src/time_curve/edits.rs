@@ -1,7 +1,7 @@
 use super::{segment_tick, wide, wide_ticks};
 use crate::curves::{AutoTangent, CurveError, WideKey, between_keys, split_at, tangents_of};
 use alpha2_model::{CubicBezier, Interpolation, TimeKeyframe, TimeMap};
-use alpha2_time::MediaTime;
+use alpha2_time::{MediaTime, TimeRange};
 
 impl WideKey for TimeKeyframe {
     fn time(&self) -> MediaTime {
@@ -57,8 +57,14 @@ impl WideKey for TimeKeyframe {
 /// segment within 1 tick (no-op if a keyframe already exists at `time`).
 ///
 /// # Errors
-/// Returns [`CurveError::NotKeyed`], [`CurveError::OutsideKeys`], or [`CurveError::TooManyKeys`].
-pub fn insert_time_key(curve: &mut TimeMap, time: MediaTime) -> Result<(), CurveError> {
+/// Returns [`CurveError::NotKeyed`], [`CurveError::OutsideKeys`], [`CurveError::TooManyKeys`],
+/// or [`CurveError::OutsideRange`] where a keyframe the cut adds names a source time outside
+/// `source` (the clip's source range); the curve is then left as it was.
+pub fn insert_time_key(
+    curve: &mut TimeMap,
+    time: MediaTime,
+    source: TimeRange,
+) -> Result<(), CurveError> {
     let TimeMap::Curve { keyframes, .. } = curve else {
         return Err(CurveError::NotKeyed);
     };
@@ -69,7 +75,9 @@ pub fn insert_time_key(curve: &mut TimeMap, time: MediaTime) -> Result<(), Curve
         return Ok(());
     }
     let (index, _) = between_keys(keyframes.iter().map(|key| key.time), time)?;
-    split_at(keyframes, index, time)
+    split_at(keyframes, index, time, |key: &TimeKeyframe| {
+        (source.start()..=source.end()).contains(&key.source_time)
+    })
 }
 
 /// Writes value-curve handles, in ticks of source time, at the chosen keyframes of a time

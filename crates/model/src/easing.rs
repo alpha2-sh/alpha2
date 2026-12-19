@@ -114,6 +114,39 @@ impl CubicBezier {
         curve.is_valid().then_some(curve)
     }
 
+    /// The least and largest output over the whole curve, at its ends and where the slope of
+    /// its output is zero.
+    #[must_use]
+    pub fn output_range(self) -> [f64; 2] {
+        let (y1, y2) = (f64::from(self.y1), f64::from(self.y2));
+        let output = |t: f64| {
+            let rest = 1.0 - t;
+            3.0 * rest * rest * t * y1 + 3.0 * rest * t * t * y2 + t * t * t
+        };
+        let (d0, d1, d2) = (y1, y2 - y1, 1.0 - y2);
+        let (a, b, c) = (d0 - 2.0 * d1 + d2, 2.0 * (d1 - d0), d0);
+        let mut roots = [None, None];
+        if a.abs() <= f64::EPSILON {
+            if b.abs() > f64::EPSILON {
+                roots[0] = Some(-c / b);
+            }
+        } else {
+            let discriminant = b * b - 4.0 * a * c;
+            if discriminant >= 0.0 {
+                let root = discriminant.sqrt();
+                roots = [Some((-b + root) / (2.0 * a)), Some((-b - root) / (2.0 * a))];
+            }
+        }
+        roots
+            .into_iter()
+            .flatten()
+            .filter(|t| *t > 0.0 && *t < 1.0)
+            .map(output)
+            .fold([0.0, 1.0], |[low, high], value| {
+                [low.min(value), high.max(value)]
+            })
+    }
+
     /// The curve played backwards: its output at `progress` is one minus this curve's at
     /// `1 - progress`.
     #[must_use]
@@ -787,9 +820,16 @@ pub fn easing_points_valid(points: &[EasingPoint]) -> bool {
         && points.windows(2).all(|pair| pair[0].x < pair[1].x)
 }
 
-fn table_piece(points: &[EasingPoint], progress: f64) -> [(f64, f64); 2] {
+fn table_piece(points: &[EasingPoint], progress: f64, arriving: bool) -> [(f64, f64); 2] {
     let wide = |point: &EasingPoint| (f64::from(point.x), f64::from(point.y));
-    let next = points.partition_point(|point| f64::from(point.x) <= progress);
+    let next = points.partition_point(|point| {
+        let x = f64::from(point.x);
+        if arriving {
+            x < progress
+        } else {
+            x <= progress
+        }
+    });
     [
         next.checked_sub(1)
             .and_then(|index| points.get(index))
@@ -808,7 +848,7 @@ pub fn easing_points_at(points: &[EasingPoint], progress: f64) -> f64 {
     if progress >= 1.0 {
         return 1.0;
     }
-    let [(xa, ya), (xb, yb)] = table_piece(points, progress);
+    let [(xa, ya), (xb, yb)] = table_piece(points, progress, false);
     ya + (yb - ya) * ((progress - xa) / (xb - xa))
 }
 
@@ -816,7 +856,15 @@ pub fn easing_points_at(points: &[EasingPoint], progress: f64) -> f64 {
 /// `progress` lies on, the later one at a point and the last at 1.
 #[must_use]
 pub fn easing_points_slope(points: &[EasingPoint], progress: f64) -> f64 {
-    let [(xa, ya), (xb, yb)] = table_piece(points, progress.clamp(0.0, 1.0));
+    let [(xa, ya), (xb, yb)] = table_piece(points, progress.clamp(0.0, 1.0), false);
+    (yb - ya) / (xb - xa)
+}
+
+/// The slope a `points` curve arrives with at linear `progress` (clamped to `0..=1`): that of
+/// the piece `progress` lies on, the earlier one at a point and the first at 0.
+#[must_use]
+pub fn easing_points_slope_before(points: &[EasingPoint], progress: f64) -> f64 {
+    let [(xa, ya), (xb, yb)] = table_piece(points, progress.clamp(0.0, 1.0), true);
     (yb - ya) / (xb - xa)
 }
 

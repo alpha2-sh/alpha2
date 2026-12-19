@@ -324,7 +324,11 @@ function hevcSiting(
 function hevcConfigurationSps(
   record: Uint8Array | undefined,
 ): Uint8Array | undefined {
-  if (record === undefined || record.length < 23 || record[0] !== 1) {
+  if (
+    record === undefined ||
+    record.length < 23 ||
+    (record[0] === 0 && record[1] === 0 && record[2] <= 1)
+  ) {
     return undefined;
   }
   const arrays = record[22];
@@ -377,6 +381,8 @@ function hevcSpsFacts(nal: Uint8Array): VuiFacts {
   bits.ue(); // bit_depth_luma_minus8
   bits.ue(); // bit_depth_chroma_minus8
   const pocLsbBits = bits.ue() + 4;
+  // H.265 7.4.3.2.1: log2_max_pic_order_cnt_lsb_minus4 is 0 to 12.
+  if (pocLsbBits > 16) throw new RangeError("parameter set ends early");
   const orderingInfo = bits.flag();
   for (
     let layer = orderingInfo ? 0 : subLayers;
@@ -724,7 +730,7 @@ class BitReader {
   }
 
   skip(count: number): void {
-    if ((this.#position + count) >> 3 > this.#data.length) {
+    if (this.#position + count > this.#data.length * 8) {
       throw new RangeError("parameter set ends early");
     }
     this.#position += count;

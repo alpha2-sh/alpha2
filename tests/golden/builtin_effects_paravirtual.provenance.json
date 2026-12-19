@@ -55,37 +55,37 @@
       "unrecorded": true
     },
     "alpha2.effect.film-grain colored response": {
-      "adapter": "",
-      "backend": "",
+      "adapter": "Apple Paravirtual device",
+      "backend": "Metal",
       "driver": "",
-      "intermediate": "",
-      "profile": "",
-      "renderer": "",
-      "shaderCompiler": "",
-      "stale": true
-    },
-    "alpha2.effect.fracture": {
-      "adapter": "NVIDIA GeForce RTX 4090",
-      "backend": "Vulkan",
-      "driver": "NVIDIA 580.105.08",
       "intermediate": "Rgba16Float",
       "profile": "debug",
       "renderer": "gpu",
       "shaderCompiler": "",
-      "stale": true
+      "stale": false
+    },
+    "alpha2.effect.fracture": {
+      "adapter": "Apple Paravirtual device",
+      "backend": "Metal",
+      "driver": "",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
+      "shaderCompiler": "",
+      "stale": false
     },
     "alpha2.effect.gaussian-blur": {
       "unrecorded": true
     },
     "alpha2.effect.glint": {
-      "adapter": "",
-      "backend": "",
+      "adapter": "Apple Paravirtual device",
+      "backend": "Metal",
       "driver": "",
-      "intermediate": "",
-      "profile": "",
-      "renderer": "",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
       "shaderCompiler": "",
-      "stale": true
+      "stale": false
     },
     "alpha2.effect.glitch": {
       "unrecorded": true
@@ -94,14 +94,14 @@
       "unrecorded": true
     },
     "alpha2.effect.glow knee color": {
-      "adapter": "",
-      "backend": "",
+      "adapter": "Apple Paravirtual device",
+      "backend": "Metal",
       "driver": "",
-      "intermediate": "",
-      "profile": "",
-      "renderer": "",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
       "shaderCompiler": "",
-      "stale": true
+      "stale": false
     },
     "alpha2.effect.gradient-map": {
       "unrecorded": true
@@ -117,14 +117,14 @@
       "stale": false
     },
     "alpha2.effect.halftone ink paper": {
-      "adapter": "",
-      "backend": "",
+      "adapter": "Apple Paravirtual device",
+      "backend": "Metal",
       "driver": "",
-      "intermediate": "",
-      "profile": "",
-      "renderer": "",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
       "shaderCompiler": "",
-      "stale": true
+      "stale": false
     },
     "alpha2.effect.hue-saturation": {
       "unrecorded": true
@@ -142,14 +142,14 @@
       "unrecorded": true
     },
     "alpha2.effect.lens-flare": {
-      "adapter": "NVIDIA GeForce RTX 4090",
-      "backend": "Vulkan",
-      "driver": "NVIDIA 580.105.08",
+      "adapter": "Apple Paravirtual device",
+      "backend": "Metal",
+      "driver": "",
       "intermediate": "Rgba16Float",
       "profile": "debug",
       "renderer": "gpu",
       "shaderCompiler": "",
-      "stale": true
+      "stale": false
     },
     "alpha2.effect.letterbox": {
       "unrecorded": true
@@ -164,14 +164,14 @@
       "unrecorded": true
     },
     "alpha2.effect.light-sweep": {
-      "adapter": "NVIDIA GeForce RTX 4090",
-      "backend": "Vulkan",
-      "driver": "NVIDIA 580.105.08",
+      "adapter": "Apple Paravirtual device",
+      "backend": "Metal",
+      "driver": "",
       "intermediate": "Rgba16Float",
       "profile": "debug",
       "renderer": "gpu",
       "shaderCompiler": "",
-      "stale": true
+      "stale": false
     },
     "alpha2.effect.luma-key": {
       "unrecorded": true
@@ -216,14 +216,14 @@
       "unrecorded": true
     },
     "alpha2.effect.shadows-highlights": {
-      "adapter": "",
-      "backend": "",
+      "adapter": "Apple Paravirtual device",
+      "backend": "Metal",
       "driver": "",
-      "intermediate": "",
-      "profile": "",
-      "renderer": "",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
       "shaderCompiler": "",
-      "stale": true
+      "stale": false
     },
     "alpha2.effect.shake": {
       "unrecorded": true
@@ -268,57 +268,57 @@
       "unrecorded": true
     },
     "alpha2.effect.vignette center roundness color": {
-      "adapter": "",
-      "backend": "",
+      "adapter": "Apple Paravirtual device",
+      "backend": "Metal",
       "driver": "",
-      "intermediate": "",
-      "profile": "",
-      "renderer": "",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
       "shaderCompiler": "",
-      "stale": true
+      "stale": false
     },
     "alpha2.effect.wave-warp": {
       "unrecorded": true
     },
     "alpha2.effect.wave-warp noise": {
-      "adapter": "",
-      "backend": "",
+      "adapter": "Apple Paravirtual device",
+      "backend": "Metal",
       "driver": "",
-      "intermediate": "",
-      "profile": "",
-      "renderer": "",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
       "shaderCompiler": "",
-      "stale": true
+      "stale": false
     },
     "alpha2.effect.wave-warp sawtooth": {
-      "adapter": "",
-      "backend": "",
+      "adapter": "Apple Paravirtual device",
+      "backend": "Metal",
       "driver": "",
-      "intermediate": "",
-      "profile": "",
-      "renderer": "",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
       "shaderCompiler": "",
-      "stale": true
+      "stale": false
     },
     "alpha2.effect.wave-warp square": {
-      "adapter": "",
-      "backend": "",
+      "adapter": "Apple Paravirtual device",
+      "backend": "Metal",
       "driver": "",
-      "intermediate": "",
-      "profile": "",
-      "renderer": "",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
       "shaderCompiler": "",
-      "stale": true
+      "stale": false
     },
     "alpha2.effect.wave-warp triangle": {
-      "adapter": "",
-      "backend": "",
+      "adapter": "Apple Paravirtual device",
+      "backend": "Metal",
       "driver": "",
-      "intermediate": "",
-      "profile": "",
-      "renderer": "",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
       "shaderCompiler": "",
-      "stale": true
+      "stale": false
     }
   }
 }

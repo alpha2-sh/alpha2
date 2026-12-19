@@ -64,6 +64,7 @@ _CODE_CLASSES: dict[str, tuple[str, str]] = {
     "IO_ERROR": ("OUTPUT_IO_FAILED", "unknown"),
     "OUTPUT_PUBLISH_FAILED": ("OUTPUT_IO_FAILED", "unknown"),
     "HOST_RETIRING": ("HOST_EXITED", "unknown"),
+    "HOST_STALLED": ("HOST_EXITED", "unknown"),
     "INVALID_EMIT": _PERMANENT,
     "EXTRACTOR_FAILED": _PERMANENT,
     "EXTRACTOR_TIMEOUT": _UNKNOWN,

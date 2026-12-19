@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use alpha2_model::{EffectValue, Rgba};
+use alpha2_model::{EffectValue, LAYOUT_CONTENT_FIELDS, Rgba};
 
 use crate::ComposeError;
 use crate::compile::Context;
@@ -111,6 +111,22 @@ impl Context<'_> {
                     return Err(Self::error(
                         &format!("{at}.dash"),
                         "dash lengths are not negative",
+                    ));
+                }
+                if stroke.dash.len() > alpha2_model::MAX_DASH_ENTRIES {
+                    return Err(Self::error(
+                        &format!("{at}.dash"),
+                        format!(
+                            "{} dash lengths; a dash pattern has at most {}",
+                            stroke.dash.len(),
+                            alpha2_model::MAX_DASH_ENTRIES
+                        ),
+                    ));
+                }
+                if !stroke.dash.is_empty() && !stroke.dash.iter().any(|length| *length > 0.0) {
+                    return Err(Self::error(
+                        &format!("{at}.dash"),
+                        "a dash pattern has a positive length",
                     ));
                 }
                 Ok(StrokePrim {
@@ -349,13 +365,10 @@ impl Context<'_> {
 
     /// Lowers a box and sorts its children into nested boxes, layout leaves and other nodes.
     pub(super) fn box_tree(&mut self, node: &BoxNode, path: &str) -> Result<BoxTree, ComposeError> {
-        const OWN: [&str; 6] = ["children", "text", "shape", "position", "inset", "type"];
-        if let Some(field) = node.css.keys().find(|field| OWN.contains(&field.as_str())) {
-            return Err(Self::error(
-                &format!("{path}.{field}"),
-                format!("a box sets `{field}` itself"),
-            ));
-        }
+        let own = |field: &&String| {
+            LAYOUT_CONTENT_FIELDS.contains(&field.as_str())
+                || ["position", "inset", "type"].contains(&field.as_str())
+        };
         let image = |at: &str| {
             Self::error(
                 &format!("{at}.image"),
@@ -366,11 +379,24 @@ impl Context<'_> {
         if node.css.contains_key("image") {
             return Err(image(path));
         }
+        if let Some(field) = node.css.keys().find(own) {
+            return Err(Self::error(
+                &format!("{path}.{field}"),
+                format!("a box sets `{field}` itself"),
+            ));
+        }
         let mut children = Vec::with_capacity(node.children.len());
         for (index, child) in node.children.iter().enumerate() {
             let at = format!("{path}.children[{index}]");
-            if child.item().contains_key("image") {
+            let item = child.item();
+            if item.contains_key("image") {
                 return Err(image(&format!("{at}.box")));
+            }
+            if let Some(field) = item.keys().find(own) {
+                return Err(Self::error(
+                    &format!("{at}.box.{field}"),
+                    format!("a box child's item fields place it; `{field}` is not one"),
+                ));
             }
             let content = match child.node() {
                 Node::Box(inner) => {
@@ -385,7 +411,23 @@ impl Context<'_> {
                 }
                 Node::Text(_) | Node::Shape(_) | Node::Color(_) => {
                     match self.lower(child.node(), &at)? {
-                        Prim::Visual(visual) => BoxContent::Native(visual),
+                        Prim::Visual(visual) => {
+                            if visual.inset.iter().any(|side| *side != 0.0) {
+                                return Err(Self::error(
+                                    &format!("{at}.inset"),
+                                    "a node drawn by the box's layout takes its place from its \
+                                     item fields (`box`), so it has no `inset`; use `box.margin`",
+                                ));
+                            }
+                            if visual.motion_blur {
+                                return Err(Self::error(
+                                    &format!("{at}.motion_blur"),
+                                    "a node drawn by the box's layout is rendered by the layout, \
+                                     so it has no `motion_blur`",
+                                ));
+                            }
+                            BoxContent::Native(visual)
+                        }
                         other => BoxContent::Foreign(other),
                     }
                 }
@@ -576,8 +618,17 @@ impl Context<'_> {
         };
         let anim: Anim<serde_json::Value> =
             crate::de::from_value(value.clone()).map_err(|error| Self::error(at, error.message))?;
-        let typed = map_anim(&anim, |value| effect_value(param, value))
-            .ok_or_else(|| Self::error(at, "a value of the parameter's type"))?;
+        let typed =
+            map_anim(&anim, |value| effect_value(param, value)).ok_or_else(|| {
+                match param.filter(|param| param.param_type == alpha2_model::EffectParamType::Enum)
+                {
+                    Some(param) => Self::error(
+                        at,
+                        format!("{name} is one of: {}", param.enum_values.join(", ")),
+                    ),
+                    None => Self::error(at, "a value of the parameter's type"),
+                }
+            })?;
         Self::anim(at, &typed, |value| {
             param.is_none_or(|param| param.accepts(value))
         })
@@ -644,8 +695,8 @@ pub(crate) fn generator_id(name: &str) -> String {
 }
 
 /// A parameter value from what a spec writes for it: a number, a list of numbers, a color as hex
-/// or the color object, a boolean, or an enum choice by name or index. Without a definition the
-/// value's JSON type decides.
+/// or the color object, a boolean, or an enum choice by name. Without a definition the value's
+/// JSON type decides.
 #[allow(clippy::cast_possible_truncation)]
 fn effect_value(
     param: Option<&alpha2_model::EffectParamSpec>,
@@ -683,12 +734,15 @@ fn effect_value(
             let color: Rgba = serde_json::from_value(value.clone()).ok()?;
             EffectValue::Color([color.red, color.green, color.blue, color.alpha])
         }
-        Type::Enum => EffectValue::Enum(match value {
-            serde_json::Value::String(name) => {
-                u32::try_from(param.enum_values.iter().position(|choice| choice == name)?).ok()?
-            }
-            other => u32::try_from(other.as_u64()?).ok()?,
-        }),
+        Type::Enum => EffectValue::Enum(
+            u32::try_from(
+                param
+                    .enum_values
+                    .iter()
+                    .position(|choice| Some(choice.as_str()) == value.as_str())?,
+            )
+            .ok()?,
+        ),
         Type::Bool => EffectValue::Bool(value.as_bool()?),
     })
 }

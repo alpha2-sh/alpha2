@@ -9,14 +9,14 @@ use alpha2_assets::{AudioStreamFacts, FrameRateEvidence};
 use alpha2_container::{
     AudioCodec, ContainerReader, DemuxError, TrackInfo, TrackKind, VideoCodec, VideoTrack,
 };
-use alpha2_media::{CancelToken, ColorMetadata, SampleAspectRatio};
+use alpha2_media::{CancelToken, ColorMetadata, DecodeError, SampleAspectRatio};
 use alpha2_model::{AudioStreamShape, MediaFingerprint, StreamTopology, VideoStreamShape};
 use alpha2_time::FrameRate;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
 use crate::parameter_sets::{ParameterSetCodec, SequenceFacts, sequence_facts};
-use crate::stills::{probe_still, still_format};
+use crate::stills::{probe_still_file, still_format};
 use crate::video_stream::to_media_time;
 
 /// What a probe found in one file.
@@ -122,7 +122,7 @@ pub struct AudioFacts {
     pub sample_rate: u32,
     /// Channel count.
     pub channels: u32,
-    /// Bits per decoded sample, when stated.
+    /// Bits per coded sample, when the container states it or the codec fixes it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bits_per_sample: Option<u16>,
 }
@@ -253,10 +253,10 @@ fn unreadable(error: &std::io::Error) -> ProbeError {
 }
 
 fn probe_image(file: &mut File) -> Result<MediaProbe, ProbeError> {
-    let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes)
-        .map_err(|error| unreadable(&error))?;
-    let info = probe_still(&bytes).map_err(|error| ProbeError::Unreadable(error.to_string()))?;
+    let info = probe_still_file(file).map_err(|error| match error {
+        DecodeError::Unsupported(reason) => ProbeError::Unsupported(reason),
+        error => ProbeError::Unreadable(error.to_string()),
+    })?;
     let (width, height) = info.orientation.displayed_size(info.width, info.height);
     Ok(MediaProbe {
         fingerprint: MediaFingerprint {
@@ -352,7 +352,8 @@ fn probe_container(
         duration_ticks: presentation_end(
             &spans,
             reader.file_duration().map(alpha2_time::MediaTime::ticks),
-        ),
+        )
+        .map(alpha2_time::MediaTime::from_ticks),
         color,
         ..MediaFingerprint::default()
     };
@@ -408,6 +409,9 @@ fn video_presentation(
     while let Some(packet) = reader.next_packet(track.id)? {
         if cancel.is_cancelled() {
             return Err(ProbeError::Cancelled);
+        }
+        if packet.hidden {
+            continue;
         }
         first = Some(first.map_or(packet.pts, |first| first.min(packet.pts)));
         #[expect(

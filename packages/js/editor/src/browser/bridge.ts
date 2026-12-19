@@ -3,7 +3,6 @@ import {
   compileEditorDocument,
   EditorError,
   readsMediaFile,
-  sequenceEnd,
 } from "../core/document.js";
 import type {
   AssetDescriptor,
@@ -15,6 +14,7 @@ import { captionsAsset } from "../core/captions.js";
 import {
   CURRENT_SCHEMA_VERSION,
   MAX_CAPTION_FILE_BYTES,
+  projectEnd,
   providerKind,
   providerReadsFile,
 } from "alpha2/project";
@@ -32,8 +32,10 @@ import { applyEdit as applyEngineEdit } from "alpha2/apply-edit";
 import type { ApplyEditBinding } from "alpha2/apply-edit";
 import { engineTimelineAudio, runExtractor } from "alpha2/extract";
 import type { TimelineAudio } from "alpha2/extract";
+import { raceAbort } from "alpha2/abort";
 import { loadPlugin } from "alpha2/plugins";
 import type { LoadedPlugin, PluginCapabilities } from "alpha2/plugins";
+import type { TextBreaksBinding } from "alpha2/text";
 import type {
   BuiltinEffectCatalog,
   EffectDefinition,
@@ -53,7 +55,12 @@ import type { RetryPolicyOptions } from "alpha2/export-retry";
 import { drawnEffectResources, shownSources } from "../core/compositions.js";
 import { ResourceRegistry } from "./resources.js";
 import type { Lease } from "./resources.js";
-import { ExportJob, ExtractionJob, requireExportFrameRate } from "./jobs.js";
+import {
+  ExportJob,
+  ExtractionJob,
+  releaseArtifact,
+  requireExportFrameRate,
+} from "./jobs.js";
 import {
   GpuRecoveryLadder,
   lossReportFromJson,
@@ -63,6 +70,7 @@ import type { GpuLossReport, RecoveryStep } from "alpha2/gpu-recovery";
 import type { RendererChoice } from "alpha2/renderer-choice";
 import { attemptOptions } from "./runtime/budget.js";
 import { readUserText } from "./runtime/text.js";
+import { hasContent } from "./runtime/content.js";
 import { createWorkerPreview } from "./worker.js";
 import { registerCaptionFonts } from "./runtime/caption-fonts.js";
 import { AssetLibrary, audioDecoding, streamPeaks } from "./runtime/assets.js";
@@ -78,7 +86,7 @@ import {
 } from "./runtime/sources.js";
 import type { SourceLayerInput } from "./runtime/sources.js";
 import { fingerprintFile } from "./runtime/fingerprint.js";
-import { isRangeFile } from "./runtime/range-file.js";
+import { isRangeFile, withoutSignal } from "./runtime/range-file.js";
 import { openMediaReference } from "./runtime/media-reference.js";
 import { hashInWorker } from "./hash-worker.js";
 import { extractInWorker } from "./extract-worker.js";
@@ -466,28 +474,33 @@ export function createMediaAdapter({
       signal.throwIfAborted();
       return item;
     },
-    async stage(file, signal, { fingerprint: wanted = true } = {}) {
+    async stage(
+      file,
+      signal,
+      { fingerprint: wanted = true, contentHash = true, thumbnail = true } = {},
+    ) {
       signal.throwIfAborted();
       // Start hashing now so it overlaps probing.
       const hashing = new AbortController();
       const stop = () => hashing.abort(signal.reason);
       signal.addEventListener("abort", stop, { once: true });
-      const started = wanted ? hash(file, { signal: hashing.signal }) : null;
+      const started =
+        wanted && contentHash ? hash(file, { signal: hashing.signal }) : null;
       started?.catch(() => {}); // awaited below when used; a failed stage aborts it
       /** Skipped when the caller does not need it (a proxy being adopted). */
       const fingerprintOf = (
         kind: string,
         options?: { size?: { width: number; height: number } },
       ): Promise<MediaFingerprint> | undefined =>
-        wanted && started
+        wanted
           ? fingerprintFile(file as File, kind, {
               signal,
-              hash: () => started,
+              hash: started ? () => started : null,
               ...options,
             })
           : undefined;
       try {
-        return await stageFile(file, signal, fingerprintOf);
+        return await stageFile(file, signal, fingerprintOf, thumbnail);
       } catch (error) {
         hashing.abort(error);
         throw error;
@@ -504,6 +517,7 @@ export function createMediaAdapter({
       kind: string,
       options?: { size?: { width: number; height: number } },
     ) => Promise<MediaFingerprint> | undefined,
+    thumbnail: boolean,
   ): Promise<StagedAsset> {
     // Sniff the bytes first; the provider module loads only for bytes that could match.
     const head = new Uint8Array(await file.slice(0, 4096).arrayBuffer());
@@ -554,30 +568,41 @@ export function createMediaAdapter({
         face = new FontFace(`alpha2-font-${id}`, bytes);
         await face.load();
         signal.throwIfAborted();
-        globalThis.document?.fonts.add(face);
       }
-      const runtime: BridgeRuntime = {
-        id,
-        kind: "font",
-        name: file.name,
-        bytes,
-        faceIndex: 0,
-        family: `alpha2-font-${id}`,
-      };
-      return {
-        runtime,
-        description: { id, kind: "font", name: file.name },
-        fingerprint: await fingerprintOf("font"),
-        dispose() {
-          if (face) globalThis.document?.fonts.delete(face);
-        },
-      };
+      let added = false;
+      try {
+        if (face) {
+          added = true;
+          globalThis.document?.fonts.add(face);
+        }
+        const runtime: BridgeRuntime = {
+          id,
+          kind: "font",
+          name: file.name,
+          bytes,
+          faceIndex: 0,
+          family: `alpha2-font-${id}`,
+        };
+        const fingerprint = await fingerprintOf("font");
+        signal.throwIfAborted();
+        return {
+          runtime,
+          description: { id, kind: "font", name: file.name },
+          fingerprint,
+          dispose() {
+            if (face) globalThis.document?.fonts.delete(face);
+          },
+        };
+      } catch (error) {
+        if (added && face) globalThis.document?.fonts.delete(face);
+        throw error;
+      }
     }
     const library = new AssetLibrary({ hdrWithoutPlanes, wasmUrl });
     try {
       const runtime = file.name.toLowerCase().endsWith(".cube")
         ? await library.importEffectResource(file, "lut3d")
-        : await library.importFile(file, { signal });
+        : await library.importFile(file, { signal, thumbnail });
       signal.throwIfAborted();
       if (runtime.kind === "lut3d") {
         // Validate the LUT once here rather than at every load.
@@ -635,6 +660,7 @@ export function createBrowserBridge(
     mediaAdapter = createMediaAdapter({ ...runtimeAssets, hdrWithoutPlanes }),
     resourceLimit = 128,
     audio = true,
+    waveforms = true,
     workerRequestTimeoutMs,
     onError = () => {},
     assetDecisions,
@@ -668,15 +694,17 @@ export function createBrowserBridge(
   const proxyStore =
     (options as BrowserBridgeOptions & { proxyStore?: ProxyStore })
       .proxyStore ?? new ProxyStore();
-  let decisionBinding: AssetBinding | null = assetDecisions ?? null;
+  let decisionBinding: (AssetBinding & TextBreaksBinding) | null =
+    assetDecisions ?? null;
   /** The wasm module's authoring functions, loaded on first use; the preview engine's instance. */
   const loadWasm = async () => {
     const { loadEngineWasm } = await import("./runtime/wasm.js");
     return loadEngineWasm(runtimeAssets.wasmUrl);
   };
   /** The engine's asset decisions, from the wasm module, loaded on first use. */
-  const decisions = async (): Promise<AssetBinding> =>
-    (decisionBinding ??= (await loadWasm()) as unknown as AssetBinding);
+  const decisions = async (): Promise<AssetBinding & TextBreaksBinding> =>
+    (decisionBinding ??= (await loadWasm()) as unknown as AssetBinding &
+      TextBreaksBinding);
   /** Text measurer for `measureText` and `measureLayout`, made on first use, and its font stack. */
   let measurer: TextMeasurerHandle | null = null,
     measuredFonts: readonly CaptionFontLike[] | null = null;
@@ -895,10 +923,14 @@ export function createBrowserBridge(
   /** Kept proxies that failed to adopt, by hash, not tried again in this project. */
   let failedProxies = new Map<string, unknown>();
   /**
-   * Finds kept proxies for offline sources, and for every source while preview prefers proxies. A
-   * proxy that fails to adopt is reported once and its source reads the original.
+   * Finds kept proxies for offline sources, and for every source when the caller `wanted` proxies
+   * (a proxy conform or export, or preview while it prefers proxies). A proxy that fails to adopt
+   * is reported once and its source reads the original.
    */
-  async function discoverProxies(document: EditorDocument): Promise<void> {
+  async function discoverProxies(
+    document: EditorDocument,
+    wanted: boolean,
+  ): Promise<void> {
     for (const source of document.project.sources) {
       const descriptor = document.assets[source.id];
       const hash = hashOf(descriptor);
@@ -907,8 +939,7 @@ export function createBrowserBridge(
         proxies.has(hash) ||
         absentProxies.has(hash) ||
         failedProxies.has(hash) ||
-        (preferredPreviewMedia === "original" &&
-          originalOf(document, source.id))
+        (!wanted && originalOf(document, source.id))
       )
         continue;
       // Hold before reading so no other page removes it in between.
@@ -942,9 +973,12 @@ export function createBrowserBridge(
     purpose: MediaPurpose,
     document: EditorDocument = editor.document,
   ): Promise<ConformReport> {
-    await discoverProxies(document);
+    await discoverProxies(
+      document,
+      purpose === "preview_proxy" || purpose === "export_proxy",
+    );
     const binding = await decisions();
-    materializeText(document);
+    materializeText(document, binding);
     const compiled = compileEditorDocument(document);
     if (compiled.diagnostics.length) throw compiled.diagnostics[0];
     requireShownText(document, compiled.project);
@@ -1017,6 +1051,7 @@ export function createBrowserBridge(
    */
   const analyze = (runtime: BridgeRuntime): void => {
     if (
+      !waveforms ||
       !runtime.file ||
       runtime.peaks ||
       !(
@@ -1332,13 +1367,27 @@ export function createBrowserBridge(
    * that now resolves to another family). A text that cannot be drawn (too large for a texture,
    * say) is recorded, not thrown, and fails only renders that show it.
    */
-  function materializeText(document: EditorDocument): void {
+  function textPending(document: EditorDocument): boolean {
+    return Object.values(document.assets).some((asset) => {
+      const resourceKey = ownerKey(document, asset);
+      return (
+        asset.kind === "text" &&
+        Boolean(textAuthoringOf(asset)) &&
+        !owners.has(resourceKey) &&
+        !textFailures.has(resourceKey)
+      );
+    });
+  }
+  function materializeText(
+    document: EditorDocument,
+    binding: TextBreaksBinding,
+  ): void {
     for (const asset of Object.values(document.assets)) {
       const text = textAuthoringOf(asset);
       if (asset.kind !== "text" || !text) continue;
       const resourceKey = ownerKey(document, asset);
       if (owners.has(resourceKey) || textFailures.has(resourceKey)) continue;
-      const staged = new AssetLibrary();
+      const staged = new AssetLibrary({ textBreaks: binding });
       try {
         const runtime = staged.createText(
           {
@@ -1365,13 +1414,6 @@ export function createBrowserBridge(
       }
     }
   }
-  const hasContent = (project: Project | null | undefined): boolean =>
-    Boolean(
-      project?.timeline.tracks.some(
-        (track) =>
-          (track.clips?.length ?? 0) + (track.captions?.cues?.length ?? 0) > 0,
-      ),
-    );
   // Node shown instead of a composition's output; preview only.
   let previewOutput: {
     readonly compositionId: string;
@@ -1454,8 +1496,14 @@ export function createBrowserBridge(
       Object.values(document.assets).map((a) => ownerKey(document, a)),
     );
   const loaded = async (): Promise<Project> => {
-    const document = editor.draft;
-    materializeText(document);
+    let document = editor.draft;
+    if (textPending(document)) {
+      const binding = await decisions();
+      if (disposed)
+        throw new EditorError("disposed", "Bridge is disposed", "preview");
+      document = editor.draft;
+      materializeText(document, binding);
+    }
     const checked = compileEditorDocument(document);
     if (checked.diagnostics.length) throw checked.diagnostics[0];
     const compiled = {
@@ -1465,7 +1513,7 @@ export function createBrowserBridge(
     if (!engine || !hasContent(compiled.project)) return compiled.project;
     // The engine selects original or proxy. The answer depends only on the projection, the shown
     // node and the catalog, so a scrub over an unchanged document asks once.
-    await discoverProxies(document);
+    await discoverProxies(document, preferredPreviewMedia === "proxies");
     const catalog = catalogOf(document);
     const conformKey =
       checked.revisionKey +
@@ -2192,7 +2240,7 @@ export function createBrowserBridge(
       const waits = wanted.waitForFrame;
       wanted.free();
       const end =
-        editor.draft.metadata.exportRange?.end ?? sequenceEnd(activeProject);
+        editor.draft.metadata.exportRange?.end ?? projectEnd(activeProject);
       const lower = editor.draft.metadata.exportRange?.start ?? 0;
       if ((rate > 0 && tick >= end) || (rate < 0 && tick <= lower)) {
         pause();
@@ -2318,10 +2366,14 @@ export function createBrowserBridge(
             : {}),
           extensionModuleUrls: extensionWasmUrls(runtimeAssets),
         };
+        const wasmModule = (
+          await import("./runtime/wasm.js")
+        ).engineWasmModule();
         // A worker that cannot be made or started leaves the surface to the main renderer.
         try {
           workerPreview = createWorkerPreview(runtimeAssets.workerFactory(), {
             runtimeAssets: workerRuntime,
+            ...(wasmModule ? { wasmModule } : {}),
             bitmapOutput: true,
             width: canvas.width,
             height: canvas.height,
@@ -2374,17 +2426,29 @@ export function createBrowserBridge(
    */
   async function recoverPreview(step: RecoveryStep): Promise<boolean> {
     if (!boundCanvas) return false;
+    const token = binding;
+    let attempt = step;
     recoveryPending = true;
     pendingStep = step;
     const resume = playing ? playRequest : null;
     const stalled = stalledAudio;
     for (;;) {
       try {
-        if (!(await buildPreview(boundCanvas, binding))) return false;
+        if (!(await buildPreview(boundCanvas, token))) {
+          recoveryPending = false;
+          pendingStep = null;
+          return false;
+        }
         break;
       } catch (error) {
-        const next = previewLadder.onRecoveryFailed(pendingStep, error);
+        if (disposed || token !== binding) {
+          recoveryPending = false;
+          pendingStep = null;
+          return false;
+        }
+        const next = previewLadder.onRecoveryFailed(attempt, error);
         if (next !== "terminal") {
+          attempt = next;
           pendingStep = next;
           continue;
         }
@@ -2616,6 +2680,9 @@ export function createBrowserBridge(
           await sources?.dispose();
           engine = null;
           sources = null;
+          boundCanvas = null;
+          recoveryPending = false;
+          pendingStep = null;
           renderKey = null;
           workerSent = new Map();
           workerFonts = null;
@@ -2644,13 +2711,25 @@ export function createBrowserBridge(
   }
   function importFiles(
     files: readonly (File | MediaReference)[],
-    options: { signal?: AbortSignal; relinkId?: string } = {},
+    {
+      contentHash = true,
+      thumbnail = true,
+      ...options
+    }: {
+      signal?: AbortSignal;
+      relinkId?: string;
+      contentHash?: boolean;
+      thumbnail?: boolean;
+    } = {},
   ): Promise<{ assetIds: string[] }> {
     return importUnits(
       files.map((file) => ({
         name: file.name,
         stage: async (signal) =>
-          mediaAdapter.stage(await openMedia(file, signal), signal),
+          mediaAdapter.stage(await openMedia(file, signal), signal, {
+            contentHash,
+            thumbnail,
+          }),
       })),
       options,
     );
@@ -2802,7 +2881,11 @@ export function createBrowserBridge(
         while (next < units.length && !failed.set) {
           const index = next++;
           try {
-            staged[index] = await units[index].stage(controller.signal);
+            staged[index] = await raceAbort(
+              units[index].stage(controller.signal),
+              controller.signal,
+              (late) => late.dispose(),
+            );
           } catch (error) {
             if (!failed.set) {
               failed.set = true;
@@ -2834,6 +2917,9 @@ export function createBrowserBridge(
           unit.name ?? item.name ?? itemRuntime.name ?? itemRuntime.id;
         scope.assert(operation);
         const old = relinkId ? editor.document.assets[relinkId] : null;
+        const previous = relinkId
+          ? editor.document.project.sources.find((s) => s.id === relinkId)
+          : undefined;
         if (relinkId && !old)
           throw new EditorError(
             "missing_asset",
@@ -2873,11 +2959,7 @@ export function createBrowserBridge(
         const provider = (
           relinkId
             ? keepProviderChoices(
-                providerOfSource(
-                  editor.document.project.sources.find(
-                    (s) => s.id === relinkId,
-                  ),
-                ),
+                providerOfSource(previous),
                 itemRuntime.provider,
                 itemRuntime.report,
               )
@@ -2885,6 +2967,19 @@ export function createBrowserBridge(
         ) as ProviderSource | undefined;
         const runtime: BridgeRuntime = {
           ...itemRuntime,
+          ...(itemRuntime.file
+            ? { file: withoutSignal(itemRuntime.file) as MediaFile }
+            : {}),
+          ...(itemRuntime.frameFiles
+            ? {
+                frameFiles: new Map(
+                  [...itemRuntime.frameFiles].map(([locator, file]) => [
+                    locator,
+                    withoutSignal(file) as MediaFile,
+                  ]),
+                ),
+              }
+            : {}),
           id,
           ...(provider ? { provider } : {}),
         };
@@ -2896,7 +2991,7 @@ export function createBrowserBridge(
         const asset: AssetDescriptor = {
           id,
           kind: runtime.kind,
-          name: fileName,
+          name: old?.name ?? fileName,
           contentRevision,
           missing: false,
           locator: `browser://${id}`,
@@ -2925,14 +3020,21 @@ export function createBrowserBridge(
           runtime.kind === "lut3d"
             ? { id, kind: "lut3d", locator: asset.locator ?? `browser://${id}` }
             : undefined;
+        const {
+          fingerprint: _fingerprint,
+          provider: _provider,
+          ...kept
+        } = previous ?? ({} as Partial<MediaSource>);
         const source: MediaSource | undefined =
           runtime.kind !== "font" && runtime.kind !== "lut3d"
             ? ({
+                ...kept,
                 id,
                 kind: runtime.kind === "text" ? "image" : runtime.kind,
                 locator: asset.locator ?? `browser://${id}`,
                 has_audio: !!runtime.hasAudio,
-                color_metadata: runtime.colorMetadata ?? null,
+                color_metadata:
+                  kept.color_metadata ?? runtime.colorMetadata ?? null,
                 ...(item.fingerprint ? { fingerprint: item.fingerprint } : {}),
                 ...(runtime.provider ? { provider: runtime.provider } : {}),
               } as MediaSource)
@@ -3299,7 +3401,13 @@ export function createBrowserBridge(
         "export",
       );
     const withVideo = options.video !== false;
-    materializeText(editor.document);
+    if (!decisionBinding)
+      throw new EditorError(
+        "conform_pending",
+        "Check the media with conform() before exporting",
+        "export",
+      );
+    materializeText(editor.document, decisionBinding);
     const snapshot = editor.document,
       revision = editor.revision,
       effects = keptEffects();
@@ -3402,7 +3510,7 @@ export function createBrowserBridge(
           audio.configure(renderer.audioEngine, project);
           const range = document.metadata.exportRange ?? {
             start: 0,
-            end: sequenceEnd(project),
+            end: projectEnd(project),
           };
           if (range.end <= range.start)
             throw new EditorError(
@@ -3520,13 +3628,17 @@ export function createBrowserBridge(
                     ...estimate,
                   }),
               });
-          progress({ phase: "publishing", fraction: 0.99 });
           let artifact: Record<string, unknown>;
           try {
+            progress({ phase: "publishing", fraction: 0.99 });
             signal.throwIfAborted();
             artifact = await output.finish(written);
           } catch (error) {
             await output.abort(error).catch(() => {});
+            for (const stem of stems)
+              await releaseArtifact(stem as unknown as ExportArtifact).catch(
+                () => {},
+              );
             throw error;
           }
           return {
@@ -3909,7 +4021,12 @@ export function createBrowserBridge(
           "extract",
         );
       const timeline = run.input.from === "timeline";
-      if (timeline) materializeText(editor.document);
+      if (timeline) {
+        const binding = await decisions();
+        if (disposed)
+          throw new EditorError("disposed", "Bridge is disposed", "extract");
+        materializeText(editor.document, binding);
+      }
       const { project, read } = editor.extractionProject();
       const document = editor.document;
       const id = run.input.from === "source" ? (run.input.source_id ?? "") : "";
@@ -3947,19 +4064,24 @@ export function createBrowserBridge(
               ? undefined
               : isLoadedPlugin(plugin)
                 ? plugin
-                : await loadPlugin(plugin.manifest, plugin.sha256, {
-                    ...(plugin.memoryBytes === undefined
-                      ? {}
-                      : { memoryBytes: plugin.memoryBytes }),
-                    ...(plugin.fetch === undefined
-                      ? {}
-                      : { fetch: plugin.fetch }),
-                    ...(plugin.supplied === undefined
-                      ? {}
-                      : { supplied: plugin.supplied }),
-                    ...(onProgress ? { onProgress } : {}),
-                    signal: aborted,
-                  });
+                : await loadPlugin(
+                    await loadWasm(),
+                    plugin.manifest,
+                    plugin.sha256,
+                    {
+                      ...(plugin.memoryBytes === undefined
+                        ? {}
+                        : { memoryBytes: plugin.memoryBytes }),
+                      ...(plugin.fetch === undefined
+                        ? {}
+                        : { fetch: plugin.fetch }),
+                      ...(plugin.supplied === undefined
+                        ? {}
+                        : { supplied: plugin.supplied }),
+                      ...(onProgress ? { onProgress } : {}),
+                      signal: aborted,
+                    },
+                  );
           const factory = runtimeAssets.extractWorkerFactory;
           const inWorker =
             loaded && typeof factory === "function"
@@ -4211,10 +4333,10 @@ export function createBrowserBridge(
     async nativeAssets(snapshot = editor.document, options = {}) {
       const compiled = compileEditorDocument(snapshot);
       if (compiled.diagnostics.length) throw compiled.diagnostics[0];
-      await discoverProxies(snapshot);
-      await decisions();
+      await discoverProxies(snapshot, options.media === "proxies");
+      const binding = await decisions();
       // Leased after the waits and before the next await, so no release can come between.
-      materializeText(snapshot);
+      materializeText(snapshot, binding);
       requireShownText(snapshot, compiled.project);
       const selection = exportSelection(snapshot, compiled.project, options);
       const used = shownSources(compiled.project);
@@ -4550,9 +4672,13 @@ function checkedVideoConversion(
   return value;
 }
 
-/** Whether the engine draws a source itself with no backing file (generated or a composition). */
+/** Mirrors `MediaSource::is_host_supplied`, negated. */
 function drawnByEngine(source: { readonly kind: string }): boolean {
-  return source.kind === "generated" || source.kind === "composition";
+  return (
+    source.kind === "generated" ||
+    source.kind === "composition" ||
+    source.kind === "adjustment"
+  );
 }
 
 function settledOrAborted(

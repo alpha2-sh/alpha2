@@ -1493,6 +1493,48 @@
       }
     },
     {
+      "name": "a browser decoder stall twice at one frame steps down the profile on the GPU",
+      "surfaces": [
+        "browser"
+      ],
+      "history": [
+        {
+          "failure": {
+            "code": "GPU_TIMEOUT",
+            "phase": "decode",
+            "frameIndex": 12,
+            "resource": "unknown",
+            "origin": "browser"
+          },
+          "profile": "default",
+          "renderer": "gpu",
+          "videoEncoder": "default"
+        },
+        {
+          "failure": {
+            "code": "GPU_TIMEOUT",
+            "phase": "decode",
+            "frameIndex": 12,
+            "resource": "unknown",
+            "origin": "browser"
+          },
+          "profile": "default",
+          "renderer": "gpu",
+          "videoEncoder": "default"
+        }
+      ],
+      "options": {
+        "cpuRenderer": true
+      },
+      "decision": {
+        "retry": true,
+        "delayMs": 2000,
+        "profile": "reduced",
+        "renderer": "gpu",
+        "videoEncoder": "default"
+      }
+    },
+    {
       "name": "a DEFECT retries once at once with the same settings",
       "history": [
         {

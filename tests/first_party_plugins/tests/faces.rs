@@ -10,7 +10,9 @@ use alpha2_engine::extract::{
 use alpha2_engine::{EngineProject, FrameProvider, FrameRenderer};
 use alpha2_first_party_plugins::{MANIFEST_SHA256, Packed, native_allowed, packed, probed_gpu};
 use alpha2_host_media::decode_still;
-use alpha2_host_plugins::{GpuPolicy, LoadRequest, Policy, load, parse_manifest};
+use alpha2_host_plugins::{
+    Fetch, Fetched, GpuPolicy, LoadRequest, PluginError, Policy, load, parse_manifest,
+};
 use alpha2_media::{CancelToken, SourceId};
 use alpha2_model::{DataSet, DataValues, Project};
 use alpha2_render::{CpuImage, CpuRenderer, CpuSource, RenderSize, SourceView};
@@ -280,6 +282,66 @@ fn without_contours_the_outline_sets_are_empty_and_the_faces_are_the_same() {
     assert!(times.is_empty() && values.is_empty());
 }
 
+struct CountingFetch {
+    inner: Packed,
+    urls: Vec<String>,
+}
+
+impl Fetch for CountingFetch {
+    fn fetch(&mut self, url: &str, sha256: &str, bytes: u64) -> Result<Fetched, PluginError> {
+        self.urls.push(url.to_owned());
+        self.inner.fetch(url, sha256, bytes)
+    }
+}
+
+#[test]
+fn the_landmark_model_is_fetched_only_for_contours() {
+    let manifest = parse_manifest(
+        &std::fs::read_to_string(packed("faces").join("manifest.json")).expect("manifest"),
+    )
+    .expect("manifest");
+    let landmarks = manifest
+        .resources
+        .iter()
+        .find(|resource| resource.name == "landmarks.tflite")
+        .and_then(|resource| resource.pinned())
+        .expect("a pinned landmarks.tflite");
+    assert!(landmarks.lazy);
+    assert_eq!(
+        serde_json::to_value(&landmarks.when).expect("when"),
+        json!({ "contours": [true] })
+    );
+    for (params, fetched) in [
+        (json!({}), false),
+        (json!({ "contours": false }), false),
+        (json!({ "contours": true }), true),
+    ] {
+        let mut fetch = CountingFetch {
+            inner: Packed("faces"),
+            urls: Vec::new(),
+        };
+        load(
+            LoadRequest {
+                manifest: &manifest,
+                manifest_sha256: MANIFEST_SHA256,
+                params: params.as_object().expect("params"),
+                supplied: &BTreeMap::new(),
+            },
+            &Policy::default(),
+            &mut fetch,
+            &CancelToken::default(),
+        )
+        .expect("plugin loads");
+        let landmarks = fetch
+            .urls
+            .iter()
+            .any(|url| url.ends_with("landmarks.tflite"));
+        let detector = fetch.urls.iter().any(|url| url.ends_with("detector.onnx"));
+        assert_eq!(landmarks, fetched, "{params}: {:?}", fetch.urls);
+        assert!(detector, "{params}: {:?}", fetch.urls);
+    }
+}
+
 fn blanked_faces(policy: &Policy) -> Vec<DataSet> {
     faces_of(policy, true, Panned::open(BLANK_FROM_FRAME))
 }
@@ -522,8 +584,9 @@ fn a_mask_path_on_a_found_outline_covers_its_face_and_nothing_while_the_slot_is_
 fn the_faces_plugin_matches_cpu_on_native_gpu_with_contours() {
     let gpu = probed_gpu();
     if !gpu.allowed {
-        eprintln!(
-            "skipping the_faces_plugin_matches_cpu_on_native_gpu_with_contours: no hardware GPU available"
+        alpha2_test_support::skip!(
+            alpha2_test_support::Capability::HardwareGpu,
+            "no hardware GPU available"
         );
         return;
     }

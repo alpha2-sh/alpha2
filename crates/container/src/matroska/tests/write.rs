@@ -74,6 +74,7 @@ fn frame(track: TrackId, pts: i64, dts: i64, keyframe: bool) -> Packet {
         keyframe,
         data: Bytes::from_static(b"\0\0\0\x01frame"),
         discard: (0, 0),
+        hidden: false,
     }
 }
 
@@ -334,4 +335,84 @@ fn a_packet_time_beyond_the_millisecond_range_is_refused() {
             Err(MuxError::Invalid(_))
         ));
     }
+}
+
+#[test]
+fn seeks_land_on_their_track_when_the_other_track_runs_on_after_it() {
+    let buffer = Shared::default();
+    let mut writer = Box::new(MatroskaWriter::new(
+        buffer.clone(),
+        MatroskaFlavor::Matroska,
+    ));
+    let video = writer
+        .add_track(&video_info(VideoCodec::H264))
+        .expect("video");
+    let pcm = AudioCodec::Pcm(PcmFormat {
+        bits: 16,
+        float: false,
+        big_endian: false,
+        signed: true,
+    });
+    let audio = writer.add_track(&audio_info(pcm, 0)).expect("audio");
+    let picture = Bytes::from(vec![7; 2048]);
+    let samples = Bytes::from(vec![0; 9600]);
+    for second in 0..20_i64 {
+        if second < 4 {
+            for index in second * 30..(second + 1) * 30 {
+                let mut packet = frame(video, index * 3000, index * 3000, index % 30 == 0);
+                packet.data = picture.clone();
+                writer.write(packet).expect("video frame");
+            }
+        }
+        for part in 0..10 {
+            let pts = second * 48_000 + part * 4800;
+            writer
+                .write(Packet {
+                    track: audio,
+                    pts,
+                    dts: pts,
+                    duration: 4800,
+                    keyframe: true,
+                    data: samples.clone(),
+                    discard: (0, 0),
+                    hidden: false,
+                })
+                .expect("audio frame");
+        }
+    }
+    writer.finish().expect("finish");
+    let mut reader = read_back(&buffer);
+    let read = packets(&mut reader, video);
+    assert_eq!(read.len(), 120);
+    for target in [
+        i64::MIN,
+        0,
+        1,
+        89_999,
+        90_000,
+        179_999,
+        270_000,
+        359_999,
+        i64::MAX,
+    ] {
+        let expected = read
+            .iter()
+            .rfind(|packet| packet.keyframe && packet.pts <= target)
+            .map_or(0, |packet| packet.pts);
+        assert_eq!(
+            reader.seek(video, target).expect("seek"),
+            Some(expected),
+            "seek to {target}"
+        );
+        let next = reader.next_packet(video).expect("packet").expect("some");
+        assert_eq!(
+            next.pts, expected,
+            "first packet after the seek to {target}"
+        );
+    }
+    let sound = packets(&mut reader, audio);
+    let target = sound[190].pts;
+    assert_eq!(reader.seek(audio, target).expect("seek"), Some(target));
+    let next = reader.next_packet(audio).expect("packet").expect("some");
+    assert_eq!(next.pts, target);
 }

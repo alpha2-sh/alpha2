@@ -300,3 +300,130 @@ fn each_misplacement_names_a_field_its_type_does_not_have() {
         );
     }
 }
+
+#[test]
+fn fixing_many_recoveries_stays_within_the_collector_capacity() {
+    let text = format!("[{}]", "1 ".repeat(200_000));
+    let options = DiagnoseOptions {
+        fix: true,
+        ..DiagnoseOptions::default()
+    };
+    let report = diagnose_project(&text, &options);
+    assert!(
+        report.applied.len() <= alpha2_diagnose::Collector::DEFAULT_CAPACITY,
+        "{} fixes applied",
+        report.applied.len()
+    );
+}
+
+fn source_ids_seconds(count: usize) -> f64 {
+    let sources: Vec<String> = (0..count)
+        .map(|index| format!("{{\"id\":\"s{index:06}\"}}"))
+        .collect();
+    let text = format!("{{\"sources\":[{}]}}", sources.join(","));
+    let root = Path::root("project");
+    let tree = read::json(&text, &root).tree.expect("a tree");
+    let index = crate::diagnose::ids::IdIndex::build(&tree, &root);
+    (0..5)
+        .map(|_| {
+            let started = std::time::Instant::now();
+            let ids = index.ids(crate::diagnose::ids::Namespace::Source);
+            assert_eq!(ids.len(), count);
+            started.elapsed().as_secs_f64()
+        })
+        .fold(f64::INFINITY, f64::min)
+}
+
+#[test]
+fn listing_a_namespace_ids_scales_linearly() {
+    let small = source_ids_seconds(10_000);
+    let large = source_ids_seconds(160_000);
+    assert!(
+        large < 100.0 * small,
+        "10000 ids {small:.5} s, 160000 ids {large:.5} s"
+    );
+}
+
+#[test]
+fn a_document_under_the_byte_cap_is_not_too_large_for_its_escaped_rewrite() {
+    let mut project = serde_json::to_value(super::project()).expect("serializes");
+    project["name"] = serde_json::Value::String("\u{1F600}".repeat(6_000_000));
+    let text = project.to_string();
+    assert!(text.len() < crate::MAX_PROJECT_JSON_BYTES);
+    assert!(!matches!(
+        crate::Project::from_json(&text),
+        Err(crate::ProjectLoadError::TooLarge { .. })
+    ));
+    let report = diagnose_project(&text, &all());
+    let too_large = report
+        .diagnostics
+        .iter()
+        .filter(|diagnostic| diagnostic.code == "load.too_large")
+        .map(|diagnostic| diagnostic.message.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(too_large, [] as [&str; 0], "{} bytes sent", text.len());
+}
+
+#[test]
+fn a_document_over_the_byte_cap_is_too_large_by_its_own_size() {
+    let mut project = serde_json::to_value(super::project()).expect("serializes");
+    project["name"] = serde_json::Value::String("n".repeat(crate::MAX_PROJECT_JSON_BYTES));
+    let text = project.to_string();
+    let report = diagnose_project(&text, &all());
+    let too_large = report
+        .diagnostics
+        .iter()
+        .filter(|diagnostic| diagnostic.code == "load.too_large")
+        .map(|diagnostic| diagnostic.message.clone())
+        .collect::<Vec<_>>();
+    assert_eq!(too_large.len(), 1, "{:?}", report.diagnostics);
+    assert!(
+        too_large[0].contains(&text.len().to_string()),
+        "{too_large:?}"
+    );
+}
+
+#[test]
+fn node_ids_repeated_across_compositions_are_listed_once() {
+    let text = r#"{"compositions":[
+        {"id":"a","nodes":[{"id":"n1"},{"id":"n2"}]},
+        {"id":"b","nodes":[{"id":"n2"},{"id":"n3"},{"id":"n1"}]}
+    ]}"#;
+    let root = Path::root("project");
+    let tree = read::json(text, &root).tree.expect("a tree");
+    let index = crate::diagnose::ids::IdIndex::build(&tree, &root);
+    assert_eq!(
+        index.ids(crate::diagnose::ids::Namespace::Node),
+        ["n1", "n2", "n3"]
+    );
+    assert_eq!(
+        index.ids(crate::diagnose::ids::Namespace::Composition),
+        ["a", "b"]
+    );
+}
+
+#[test]
+fn a_text_report_is_ascii_without_control_characters() {
+    let mut project = serde_json::to_value(super::project()).expect("serializes");
+    project["sources"]
+        .as_array_mut()
+        .expect("sources")
+        .push(serde_json::json!({ "id": "s\u{1b}[31mX\u{202e}", "kind": "video", "locator": "unused.mp4" }));
+    let text = project.to_string();
+    crate::Project::from_json(&text).expect("valid");
+    let report = diagnose_project(
+        &text,
+        &DiagnoseOptions {
+            text: true,
+            ..all()
+        },
+    );
+    let rendered = report.text.expect("text");
+    assert!(rendered.contains("unused_source"), "{rendered}");
+    assert!(
+        rendered
+            .chars()
+            .all(|character| character == '\n' || (' '..='~').contains(&character)),
+        "{rendered:?}"
+    );
+}

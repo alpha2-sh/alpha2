@@ -991,3 +991,81 @@ fn an_extent_takes_the_spaces_scale_and_nothing_else() {
         );
     }
 }
+
+#[test]
+fn derived_cues_take_only_speakers_an_authored_cue_may_name() {
+    let long = "s".repeat(100);
+    for speaker in [String::new(), long] {
+        let mut document = json!({
+            "schema_version": 1, "id": "p", "name": "P",
+            "settings": { "width": 64, "height": 36, "frame_rate": { "num": 30, "den": 1 }, "sample_rate": 48_000 },
+            "sources": [],
+            "data": [{ "id": "words", "anchor": { "type": "timeline" }, "kind": "words",
+                "words": [ { "start": 0, "end": 60_000, "text": "hello.", "speaker": speaker } ] }],
+            "timeline": { "tracks": [ { "id": "subs", "name": "Subs", "kind": "caption",
+                "captions": { "from_words": { "data": "words", "max_chars": 42 }, "speaker_label": {} } } ] }
+        });
+        let Ok(project) = Project::from_json(&document.to_string()) else {
+            continue;
+        };
+        let captions = project.timeline.tracks[0]
+            .captions
+            .as_ref()
+            .expect("captions");
+        let mut cues = crate::caption_cues(&project, &project.timeline.tracks[0].id, captions)
+            .expect("within the limits");
+        captions
+            .speaker_label
+            .as_ref()
+            .expect("a label")
+            .apply(&mut cues);
+        let texts: Vec<_> = cues
+            .iter()
+            .map(|cue| cue.text.text().into_owned())
+            .collect();
+        document["timeline"]["tracks"][0]["captions"] = json!({
+            "cues": [ { "timeline_range": { "start": 0, "end": 60_000 }, "text": "hello.",
+                        "speaker": speaker } ] });
+        panic!(
+            "{} bytes of speaker load and draw {texts:?}; as an authored cue: {:?}",
+            speaker.len(),
+            Project::from_json(&document.to_string()).err()
+        );
+    }
+}
+
+#[test]
+fn a_word_speaker_of_one_to_the_most_bytes_labels_its_cue() {
+    for speaker in [
+        "a".to_owned(),
+        "s".repeat(alpha2_model::MAX_CAPTION_NAME_BYTES),
+    ] {
+        let document = json!({
+            "schema_version": 1, "id": "p", "name": "P",
+            "settings": { "width": 64, "height": 36, "frame_rate": { "num": 30, "den": 1 }, "sample_rate": 48_000 },
+            "sources": [],
+            "data": [{ "id": "words", "anchor": { "type": "timeline" }, "kind": "words",
+                "words": [ { "start": 0, "end": 60_000, "text": "hello.", "speaker": speaker } ] }],
+            "timeline": { "tracks": [ { "id": "subs", "name": "Subs", "kind": "caption",
+                "captions": { "from_words": { "data": "words", "max_chars": 42 },
+                              "speaker_label": { "text": "{speaker}: " } } } ] }
+        });
+        let project = Project::from_json(&document.to_string()).expect("a valid speaker");
+        let captions = project.timeline.tracks[0]
+            .captions
+            .as_ref()
+            .expect("captions");
+        let mut cues = crate::caption_cues(&project, &project.timeline.tracks[0].id, captions)
+            .expect("within the limits");
+        captions
+            .speaker_label
+            .as_ref()
+            .expect("a label")
+            .apply(&mut cues);
+        let texts: Vec<_> = cues
+            .iter()
+            .map(|cue| cue.text.text().into_owned())
+            .collect();
+        assert_eq!(texts, [format!("{speaker}: hello.")]);
+    }
+}

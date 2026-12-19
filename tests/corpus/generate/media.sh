@@ -248,6 +248,9 @@ done
   -f lavfi -i "aevalsrc=0.3|0.4|0.5|0.6:c=quad:s=48000:d=0.1" -map 0:a -map 1:a \
   -metadata:s:a:1 language=eng \
   -c:a pcm_s16le -fflags +bitexact -flags:a +bitexact audio-two-streams.mov
+"${FFMPEG[@]}" -f lavfi -i "sine=frequency=440:sample_rate=48000:duration=2" \
+  -f lavfi -i "sine=frequency=660:sample_rate=48000:duration=2" -map 0:a -map 1:a \
+  -c:a:0 adpcm_ima_qt -c:a:1 aac -b:a:1 64k -flags:a +bitexact audio-disallowed-first.mov
 # Codec-declared AAC layouts. Each speaker has its own tone so a decoded plane identifies it.
 "${FFMPEG[@]}" -f lavfi -i "aevalsrc=0.3*sin(2*PI*300*t)|0.3*sin(2*PI*500*t)|0.3*sin(2*PI*700*t):c=3.0:s=48000:d=0.5" \
   -c:a aac -b:a 192k -flags:a +bitexact audio-aac-3.0.mp4
@@ -314,6 +317,21 @@ setparams=color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc:range=t
     $([[ "$name" == alpha ]] && echo "-pix_fmt yuva444p10le -alpha_bits 16" || echo "-pix_fmt yuv444p10le") \
     -flags:v +bitexact "prores-pq-${name}.mov"
 done
+
+green_bands="color=c=0x00ff00:s=64x48:r=30:d=0.4,format=rgba,\
+geq=r='r(X,Y)':g='g(X,Y)':b='b(X,Y)':a='if(lt(X,16),0,if(lt(X,32),128,255))'"
+"${FFMPEG[@]}" -f lavfi -i "$green_bands" -an -c:v qtrle -pix_fmt argb -flags:v +bitexact qtrle-alpha.mov
+"${FFMPEG[@]}" -f lavfi -i "$green_bands" -an -c:v png -pix_fmt rgba -flags:v +bitexact png-alpha.mov
+"${FFMPEG[@]}" -f lavfi -i "$green_bands" -t 0.1 -an -c:v rawvideo -pix_fmt rgba \
+  -flags:v +bitexact rawvideo-alpha.mov
+"${FFMPEG[@]}" -f lavfi -i "color=c=0x00ff00:s=64x48:r=30:d=0.4,format=yuva420p,\
+geq=lum='lum(X,Y)':cb='cb(X,Y)':cr='cr(X,Y)':a='if(lt(X,16),0,if(lt(X,32),128,255))'" \
+  -an -c:v ffv1 -pix_fmt yuva420p -threads 1 -fflags +bitexact -flags:v +bitexact ffv1-alpha.mkv
+# GIF89a marks at most one palette index transparent, so its alpha is 0 or 255.
+"${FFMPEG[@]}" -f lavfi -i "color=c=0x00ff00:s=64x48:r=30:d=0.4,format=rgba,\
+geq=r='r(X,Y)':g='g(X,Y)':b='b(X,Y)':a='if(lt(X,32),0,255)'" -an \
+  -vf "split[a][b];[a]palettegen=reserve_transparent=1:max_colors=4[p];[b][p]paletteuse=alpha_threshold=128" \
+  -c:v gif -flags:v +bitexact gif-alpha.gif
 
 # ProRes 422 HQ, which declares no chroma siting, with a blue-difference step halfway across.
 "${FFMPEG[@]}" -f lavfi -i "color=black:size=64x48:rate=30:duration=0.1,format=yuv422p10le,\
@@ -488,6 +506,7 @@ PATCH
   "${FFMPEG[@]}" -i h264-bt709-copy.mp4 -map 0:v -c copy -bsf:v h264_metadata=level=4.1 h264-bt709-level.mp4
   "${FFMPEG[@]}" -i h264-bt709-copy.mp4 -map 0:v -c copy .first.mp4
   python3 "$here/two-stsd.py" .first.mp4 h264-bt709-level.mp4 h264-bt709-two-stsd.mp4
+  python3 "$here/two-edits.py" .first.mp4 h264-two-edits.mp4 2048:500 17920:500
   rm -f .first.mp4
   "${FFMPEG[@]}" -i h264-bt709-copy.mp4 -map 0:v -c copy .no-vui.mp4
   python3 "$here/no-vui.py" .no-vui.mp4 h264-bt709-no-vui.mp4

@@ -457,3 +457,32 @@ fn segments_are_control_points_in_ticks() {
         ]
     );
 }
+
+#[test]
+fn the_speed_at_a_table_corner_is_the_one_the_map_arrives_with() {
+    let table = Interpolation::Points {
+        points: vec![alpha2_model::EasingPoint { x: 0.25, y: 1.0 }],
+    };
+    let map = TimeMap::Curve {
+        keyframes: vec![
+            TimeKeyframe {
+                time: MediaTime(0),
+                source_time: MediaTime(0),
+                interpolation: table,
+            },
+            TimeKeyframe {
+                time: MediaTime(120_000),
+                source_time: MediaTime(120_000),
+                interpolation: Interpolation::Linear,
+            },
+        ],
+        before: Extrapolation::Hold,
+        after: Extrapolation::Hold,
+    };
+    let speeds = [speed(&map, 30_000), speed(&map, 29_999)];
+    assert!(
+        speeds.iter().all(|speed| (speed - 4.0).abs() < 1e-6),
+        "at the corner and a tick before it: {speeds:?}"
+    );
+    assert_eq!(speed(&map, 30_001), 0.0);
+}

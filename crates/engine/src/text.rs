@@ -98,9 +98,9 @@ pub struct TextTexture<'a> {
     pub width: u32,
     /// Height in pixels.
     pub height: u32,
-    /// Per-axis pixel margin around the decorated text for overflowing ink (such as accents).
-    /// Placement ignores it, so such ink never moves the text.
-    pub margin: [u32; 2],
+    /// Pixel margin on each side of the decorated text for overflowing ink (such as accents),
+    /// `[left, top, right, bottom]`. Placement ignores it, so such ink never moves the text.
+    pub margin: [u32; 4],
     /// Result cache key for this texture, or `None` to bypass the cache. Like
     /// [`crate::FrameProvider::source_key`], it promises the pixels depend on nothing else.
     pub cache_key: Option<RenderCacheKey>,
@@ -226,7 +226,7 @@ struct TextEntry {
     content: u64,
     width: u32,
     height: u32,
-    margin: [u32; 2],
+    margin: [u32; 4],
     /// Where the layout box's top-left corner lies in the texture.
     corner: [u32; 2],
     last_used: u64,
@@ -453,12 +453,11 @@ impl TextTextures {
         // Each text is rasterized once per key; keep no copy.
         self.rasterizer.invalidate(key);
         let texture_size = &raster.descriptor.texture;
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let corner =
-            [raster.descriptor.layout_x, raster.descriptor.layout_y].map(|corner| corner as u32);
-        // The margin holds only overflowing ink and takes no part in placement.
-        let decoration = request.decoration_margin();
-        let margin = [0, 1].map(|axis| corner[axis].saturating_sub(decoration[axis]));
+        let corner = [raster.margins[0], raster.margins[1]];
+        let [across, down] = request.decoration_margin();
+        let decoration = [across, down, across, down];
+        let margin =
+            std::array::from_fn(|side| raster.margins[side].saturating_sub(decoration[side]));
         let size =
             RenderSize::new(texture_size.width, texture_size.height).map_err(TextError::Render)?;
         let texture = renderer

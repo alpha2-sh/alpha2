@@ -22,8 +22,8 @@ mod tests;
 
 pub use json::{EditFailure, EditedJson, apply_json};
 pub use request::{
-    BakeTarget, Created, DataRef, EditError, EditReport, EditRequest, Moved, RangeList, Ranges,
-    RawRange, Ripple, SkipReason, Skipped, Target, TimeList, Times,
+    BakeTarget, Created, CuesRemoved, DataRef, EditError, EditReport, EditRequest, Moved,
+    RangeList, Ranges, RawRange, Ripple, SkipReason, Skipped, Target, TimeList, Times,
 };
 
 use crate::curves;
@@ -327,11 +327,22 @@ fn remove_ranges(
                 clips.push(clip.clone());
                 continue;
             }
-            let mut own = removal.clone();
+            let mut own = if shifts || cut_clips.contains(&clip.id) {
+                removal.clone()
+            } else {
+                Vec::new()
+            };
             own.extend(crossed.get(&clip.id).into_iter().flatten().copied());
-            let keep = kept_windows(clip.timeline_range, &union(own));
-            refuse_unsafe_cut(clip, &original_tracks[position], &keep, &removal)?;
-            let parts = split::parts(clip, &keep, &mut ids, &mut report.created);
+            let own = union(own);
+            let keep = kept_windows(clip.timeline_range, &own);
+            refuse_unsafe_cut(clip, &original_tracks[position], &keep, &own)?;
+            let parts = split::parts(
+                clip,
+                &keep,
+                project.settings.shutter_reach(clip.motion_blur),
+                &mut ids,
+                &mut report.created,
+            );
             let mut placed = Vec::with_capacity(parts.len());
             for part in parts {
                 let delta = if shifts {
@@ -352,20 +363,21 @@ fn remove_ranges(
         }
         track.clips = clips;
     }
-    let transition_spans =
-        retarget_transitions(&mut edited, project, &removal, &shifted_tracks, &renamed);
+    let transition_spans = retarget_transitions(
+        &mut edited,
+        project,
+        &removal,
+        &shifted_tracks,
+        &cut_clips,
+        &renamed,
+    );
     // Bus keys of every shifted track, and the master's when every track shifts.
     let end = project.extent().map_or(0, |extent| extent.end().ticks());
     let mut too_many = None;
-    edited.for_each_bus_value_mut(&mut |owner, property, value| {
+    edited.for_each_bus_value_mut(&mut |owner, property, domain, value| {
         let shifts = match owner {
             TimelineOwner::Track { track, .. } => shifted_tracks.contains(&track),
             _ => ripple == Ripple::Timeline,
-        };
-        let domain = if property == "TrackAudio.pan" {
-            alpha2_model::Domain::PAN
-        } else {
-            alpha2_model::Domain::GAIN
         };
         if shifts && too_many.is_none() && shift_keys(value, &removal, end, domain).is_err() {
             too_many = Some((Owner::of(owner), property));
@@ -381,7 +393,14 @@ fn remove_ranges(
         if let Some(captions) = &mut track.captions
             && shifted_tracks.contains(&position)
         {
-            captions.cues = shift_cues(&captions.cues, &removal);
+            let (cues, removed) = shift_cues(&captions.cues, &removal);
+            captions.cues = cues;
+            if !removed.is_empty() {
+                report.cues.push(CuesRemoved {
+                    track: track.id.clone(),
+                    removed,
+                });
+            }
         }
     }
     if ripple == Ripple::Timeline {
@@ -397,12 +416,13 @@ fn remove_ranges(
 }
 
 /// Refuses a removal that cuts `clip` (into the windows `keep`) inside one of its fades, or that
-/// leaves a loop piece boundary inside one of its transitions no removed range crosses.
+/// leaves a loop piece boundary inside one of its transitions none of the ranges `cut` from the
+/// clip crosses.
 fn refuse_unsafe_cut(
     clip: &Clip,
     track: &Track,
     keep: &[(i64, i64)],
-    removal: &[(i64, i64)],
+    cut: &[(i64, i64)],
 ) -> Result<(), EditError> {
     let (start, end) = (
         clip.timeline_range.start().ticks(),
@@ -423,8 +443,7 @@ fn refuse_unsafe_cut(
     }
     let kept = |transition: &alpha2_model::ClipTransition| {
         let range = transition.timeline_range;
-        !removal
-            .iter()
+        !cut.iter()
             .any(|(from, to)| *from < range.end().ticks() && range.start().ticks() < *to)
     };
     match plan::loop_boundary_in_transition(clip, track, keep, kept) {
@@ -530,25 +549,26 @@ fn new_time(tick: i64, removal: &[(i64, i64)]) -> Option<i64> {
 }
 
 /// Cues trimmed where they cross a removed range, dropped when wholly inside one, and shifted;
-/// run times stay with the text they time.
+/// run times stay with the text they time. Also returns the indexes of the dropped cues.
 fn shift_cues(
     cues: &[alpha2_model::CaptionCue],
     removal: &[(i64, i64)],
-) -> Vec<alpha2_model::CaptionCue> {
+) -> (Vec<alpha2_model::CaptionCue>, Vec<usize>) {
     let mut out = Vec::new();
-    for cue in cues {
+    let mut removed = Vec::new();
+    for (index, cue) in cues.iter().enumerate() {
         let windows = kept_windows(cue.timeline_range, removal);
         let (Some(first), Some(last)) = (windows.first(), windows.last()) else {
+            removed.push(index);
             continue;
         };
         let start = first.0 - shift_of(first.0, removal);
         let end = last.1 - 1 - shift_of(last.1 - 1, removal) + 1;
-        let Ok(range) = TimeRange::new(MediaTime(start), MediaTime(end.max(start))) else {
+        let range = TimeRange::new(MediaTime(start), MediaTime(end.max(start)));
+        let Some(range) = range.ok().filter(|range| !range.is_empty()) else {
+            removed.push(index);
             continue;
         };
-        if range.is_empty() {
-            continue;
-        }
         let mut cue = cue.clone();
         let old_start = cue.timeline_range.start().ticks();
         cue.timeline_range = range;
@@ -582,7 +602,7 @@ fn shift_cues(
         alpha2_model::clip_runs(&mut cue);
         out.push(cue);
     }
-    out
+    (out, removed)
 }
 
 /// Keyframes of a bus curve on a rippled timeline. Keys inside removed ranges go and the rest
@@ -718,6 +738,7 @@ fn retarget_transitions(
     original: &Project,
     removal: &[(i64, i64)],
     shifted: &HashSet<usize>,
+    cut: &HashSet<&ClipId>,
     renamed: &Parts,
 ) -> Vec<Vec<TimeRange>> {
     let mut spans = Vec::with_capacity(edited.timeline.tracks.len());
@@ -732,8 +753,8 @@ fn retarget_transitions(
                 .any(|(from, to)| *from < range.end().ticks() && range.start().ticks() < *to);
             if crosses
                 && (shifted.contains(&position)
-                    || renamed.contains_key(&transition.from_clip)
-                    || renamed.contains_key(&transition.to_clip))
+                    || cut.contains(&transition.from_clip)
+                    || cut.contains(&transition.to_clip))
             {
                 continue;
             }
@@ -1089,7 +1110,13 @@ fn split_at(
                 cursor = *cut;
             }
             windows.push((cursor, end));
-            let parts = split::parts(clip, &windows, &mut ids, &mut report.created);
+            let parts = split::parts(
+                clip,
+                &windows,
+                project.settings.shutter_reach(clip.motion_blur),
+                &mut ids,
+                &mut report.created,
+            );
             renamed.insert(
                 clip.id.clone(),
                 parts
@@ -1101,8 +1128,14 @@ fn split_at(
         }
         track.clips = clips;
     }
-    let transition_spans =
-        retarget_transitions(&mut edited, project, &[], &HashSet::new(), &renamed);
+    let transition_spans = retarget_transitions(
+        &mut edited,
+        project,
+        &[],
+        &HashSet::new(),
+        &HashSet::new(),
+        &renamed,
+    );
     retarget_clip_references(&mut edited, project, &renamed, &transition_spans)?;
     Ok((edited, report))
 }

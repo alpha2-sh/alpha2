@@ -13,6 +13,7 @@ mod bleed;
 mod builtin_effects_tests;
 mod capabilities;
 mod downmix;
+pub mod effect_request;
 mod error;
 mod error_code;
 mod exporter;
@@ -47,7 +48,7 @@ pub use capabilities::{
     CAPABILITY_SCHEMA, CAPABILITY_VERSION, CapabilityReport, ColorReport, Feature, GpuMemoryReport,
     GpuReport, PlaybackReport, Runtime,
 };
-pub use error::EngineError;
+pub use error::{AudioMisfit, EngineError};
 pub use error_code::{ErrorCode, gpu_error_of, gpu_fault_of};
 pub use exporter::{
     ExportAudioWindow, ExportFrameNeeds, ExportPlaneStep, ExportProgress, ExportStep,

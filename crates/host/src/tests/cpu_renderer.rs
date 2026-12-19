@@ -207,3 +207,95 @@ fn a_videotoolbox_export_is_byte_repeatable() {
         sha256_hex(&directory.join("second.mp4"))
     );
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_videotoolbox_export_with_audio_is_byte_repeatable() {
+    const APPLE_SEI_UUID: [u8; 16] = [
+        0x47, 0x56, 0x4a, 0xdc, 0x5c, 0x4c, 0x43, 0x3f, 0x94, 0xef, 0xc5, 0x11, 0x3c, 0xd1, 0x43,
+        0xa8,
+    ];
+    let directory = scratch_directory("videotoolbox-repeat-audio");
+    let mut project: Value = serde_json::from_str(include_str!(
+        "../../../../tests/cases/host-parity-complex-project.json"
+    ))
+    .expect("complex project");
+    let end = project["timeline"]["tracks"][0]["clips"][1]["timeline_range"]["end"]
+        .as_i64()
+        .expect("the project's end");
+    project["sources"]
+        .as_array_mut()
+        .expect("sources")
+        .push(json!({ "id": "tone", "locator": "fixture://tone", "kind": "audio" }));
+    project["timeline"]["tracks"]
+        .as_array_mut()
+        .expect("tracks")
+        .push(json!({
+            "id": "sound", "name": "Sound", "kind": "audio",
+            "clips": [{
+                "id": "tone-clip", "source_id": "tone",
+                "timeline_range": { "start": 0, "end": end },
+                "source_range": { "start": 0, "end": end }
+            }]
+        }));
+    let assets = HashMap::from([
+        ("video".to_owned(), corpus("h264-bt709-copy.mp4")),
+        ("still".to_owned(), corpus("cross_topology_parity.png")),
+        ("tone".to_owned(), corpus("audio-seek-aac.mp4")),
+    ]);
+    let export = |name: &str| {
+        let mut host = create_host_with(
+            VideoDecodePolicy::Software,
+            crate::config::RendererPolicy::Cpu,
+        )
+        .expect("host");
+        host.export(
+            &project.to_string(),
+            &crate::tests::locations(&assets),
+            &HashMap::new(),
+            Vec::new(),
+            0,
+            end,
+            RateRequest { num: 24, den: 1 },
+            true,
+            crate::protocol::ResolvedFormat {
+                container: alpha2_media::Container::Mp4,
+                video: NativeVideoCodec::H264,
+                audio: NativeAudioCodec::Aac,
+                pixels: alpha2_media::PixelLayout::YUV420P,
+            },
+            Some("h264_videotoolbox"),
+            VideoQualityRequest::Level(QualityLevel::VeryHigh),
+            AudioQualityRequest::Level(QualityLevel::High),
+            None,
+            directory.join(name),
+            &mut |_| Ok(()),
+        )
+    };
+    let Some(first) = alpha2_test_support::available!(
+        alpha2_test_support::Capability::Videotoolbox,
+        export("first.mp4")
+    ) else {
+        return;
+    };
+    assert_eq!(first["videoEncoder"], json!("h264_videotoolbox"), "{first}");
+    assert!(
+        first["audioFrames"]
+            .as_u64()
+            .is_some_and(|frames| frames > 0),
+        "{first}"
+    );
+    export("second.mp4").expect("a second VideoToolbox export");
+    let bytes = std::fs::read(directory.join("first.mp4")).expect("first export");
+    let sei = bytes
+        .windows(APPLE_SEI_UUID.len())
+        .any(|window| window == APPLE_SEI_UUID);
+    assert_eq!(
+        (
+            sei,
+            sha256_hex(&directory.join("first.mp4")) == sha256_hex(&directory.join("second.mp4"))
+        ),
+        (false, true),
+        "(Apple user data SEI present, two exports identical)"
+    );
+}

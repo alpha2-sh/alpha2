@@ -6,8 +6,17 @@ cd "$(dirname "$0")/.."
 seconds=${1:-1800}
 shift || true
 targets=("$@")
+mapfile -t known < <(sed -n 's/^name = "\(.*\)"$/\1/p' fuzz/Cargo.toml | grep -vx alpha2-fuzz)
 if [ ${#targets[@]} -eq 0 ]; then
-  mapfile -t targets < <(sed -n 's/^name = "\(.*\)"$/\1/p' fuzz/Cargo.toml | grep -vx alpha2-fuzz)
+  targets=("${known[@]}")
+fi
+unknown=()
+for target in "${targets[@]}"; do
+  printf '%s\n' "${known[@]}" | grep -qxF -- "$target" || unknown+=("$target")
+done
+if [ ${#unknown[@]} -gt 0 ]; then
+  echo "not a fuzz target of fuzz/Cargo.toml: ${unknown[*]}" >&2
+  exit 2
 fi
 toolchain=${ALPHA2_FUZZ_TOOLCHAIN:-nightly-2026-11-16}
 timeout=${ALPHA2_FUZZ_TIMEOUT:-20}
@@ -86,6 +95,14 @@ seed() {
         tests/corpus/*.ogg; do
         { head -c 9 /dev/zero; cat "$file"; } >"$dir/$(basename "$file")"
       done
+      ;;
+    container_layout)
+      printf '\x00\x06\x02\x11\xb0' >"$dir/aac-5.1"
+      printf '\x00\x04\x10\x11\x80\x04\xc4\x04\x00\x21\x10\x04\x4c\x61\x76\x63\x56\xe5\x00' >"$dir/aac-pce-quad"
+      printf '\x00\x02\x05\x13\x10\x56\xe5\x98' >"$dir/aac-sbr-sync"
+      printf '\x04\x06\x00\x0b\x77\x00\x00\x0a\xef\x00\x00' >"$dir/ac3-5.1"
+      printf '\x05\x08\x00\x0b\x77\x00\x1f\x3f\xff\x80\x00\x0b\x77\x80\x1f\x2f\x00\x80\x00' >"$dir/eac3-dependent"
+      printf '\x06\x06\x00\x7f\xfe\x80\x01\xfc\x3c\xa7\x9e\x8c\xa0\x00\x00\x00\x00\x00\x00' >"$dir/dts-core"
       ;;
     extension_pdf)
       cp "$corpus"/*.pdf "$dir"/
@@ -257,8 +274,10 @@ seed() {
         const [golden, dir] = process.argv.slice(1);
         const fs = require("fs");
         const head = Buffer.from([6, 0, 40, 64, 64, 0, 0, 1, 128, 128, 128, 26, 26, 0, 255, 128]);
-        JSON.parse(fs.readFileSync(golden, "utf8")).cases.forEach((test, index) =>
-          fs.writeFileSync(`${dir}/text-${index}`, Buffer.concat([head, Buffer.from(test.request.text)])));
+        JSON.parse(fs.readFileSync(golden, "utf8")).cases.forEach((test, index) => {
+          const text = test.request.text ?? test.request.runs?.map((run) => run.text ?? "").join("");
+          if (text) fs.writeFileSync(`${dir}/text-${index}`, Buffer.concat([head, Buffer.from(text)]));
+        });
       ' tests/golden/text_raster.json "$dir"
       ;;
     font_bytes) cp tests/fonts/*.ttf tests/fonts/*.ttc "$dir"/ ;;
@@ -297,8 +316,34 @@ seed() {
       done
       rm -r "$plain"
       ;;
-    evaluate | vector_raster | audio_worklet) ;;
-    *) echo "unknown target $target" >&2; exit 2 ;;
+    curve_ops)
+      plain=$(mktemp -d)
+      projects "$plain"
+      node -e '
+        const [from, dir] = process.argv.slice(1);
+        const fs = require("fs");
+        const choices = Buffer.from([0, 1, 2, 3, 4, 5, 6, 7]);
+        for (const file of fs.readdirSync(from)) {
+          let project;
+          try {
+            project = JSON.parse(fs.readFileSync(`${from}/${file}`, "utf8"));
+          } catch {
+            continue;
+          }
+          let index = 0;
+          const walk = (value) => {
+            if (!value || typeof value !== "object") return;
+            const keys = value.keyframes;
+            if (Array.isArray(keys) && keys.length > 0 && keys.every((key) => typeof key?.value === "number"))
+              fs.writeFileSync(`${dir}/${file}-${index++}`, Buffer.concat([choices, Buffer.from(JSON.stringify(value))]));
+            Object.values(value).forEach(walk);
+          };
+          walk(project);
+        }' "$plain" "$dir"
+      rm -r "$plain"
+      ;;
+    parameter_sets) cp tests/corpus/h264-*.ts "$dir"/ ;;
+    *) ;;
   esac
   if [ -d "tests/corpus/hostile/$target" ]; then
     cp "tests/corpus/hostile/$target"/* "$dir"/

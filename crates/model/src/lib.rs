@@ -99,7 +99,8 @@ pub use domain::Domain;
 pub use easing::{
     CubicBezier, Easing, EasingPoint, MAX_EASING_POINTS, MAX_EASING_STEPS, StepPosition, Steps,
     ValueBezier, easing_points_at, easing_points_between, easing_points_range,
-    easing_points_reversed, easing_points_slope, easing_points_valid, time_handles_valid,
+    easing_points_reversed, easing_points_slope, easing_points_slope_before, easing_points_valid,
+    time_handles_valid,
 };
 pub use effect::{ClipBlendMode, ClipEffect, EffectValue};
 pub use effect_spec::{
@@ -118,11 +119,11 @@ pub use ids::{
 };
 pub use layout::{
     ASPECT_RATIO_RANGE, AlignContent, AlignItems, Display, FlexDirection, FlexWrap, GeneratorIssue,
-    GridAutoFlow, JustifyContent, LAYOUT_TEXT_DEFAULTS, LayoutBorder, LayoutClipPath,
-    LayoutFontSizeFit, LayoutImage, LayoutInset, LayoutIssue, LayoutNode, LayoutProblem,
-    LayoutShape, LayoutTextStyle, MAX_FLEX_FACTOR, MAX_GRID_TRACKS, MAX_LAYOUT_DEPTH,
-    MAX_LAYOUT_FONT_SIZE, MAX_LAYOUT_ISOLATED, MAX_LAYOUT_NODES, MAX_LAYOUT_TEXTS, ObjectFit,
-    Overflow, Position,
+    GridAutoFlow, JustifyContent, LAYOUT_CONTENT_FIELDS, LAYOUT_TEXT_DEFAULTS, LayoutBorder,
+    LayoutClipPath, LayoutFontSizeFit, LayoutImage, LayoutInset, LayoutIssue, LayoutNode,
+    LayoutProblem, LayoutShape, LayoutTextStyle, MAX_FLEX_FACTOR, MAX_GRID_TRACKS,
+    MAX_LAYOUT_DEPTH, MAX_LAYOUT_FONT_SIZE, MAX_LAYOUT_ISOLATED, MAX_LAYOUT_NODES,
+    MAX_LAYOUT_TEXTS, ObjectFit, Overflow, Position,
 };
 pub use layout_values::{
     GridEdge, GridPlacement, Insets, LayoutLength, LayoutOffset, LayoutSize, MAX_LAYOUT_FRACTION,
@@ -187,4 +188,4 @@ pub use time_offset::TimeOffsetProblem;
 pub use timeline::{
     CacheIntent, Clip, ClipTransition, FrameInterpolation, Timeline, Track, TrackKind,
 };
-pub use timeline_values::{ClipReference, TimelineOwner, TimelineValue, TimelineVisit};
+pub use timeline_values::{BusVisit, ClipReference, TimelineOwner, TimelineValue, TimelineVisit};

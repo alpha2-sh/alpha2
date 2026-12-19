@@ -1,8 +1,8 @@
 //! The "Stylized" group's transitions on the CPU against the GPU.
 
 use super::super::cpu_parity::Tolerance;
-use super::check;
-use crate::ParamValue;
+use super::{check, check_progress, size};
+use crate::{ParamValue, RenderSize};
 
 #[test]
 fn block_dissolve_matches() {
@@ -328,5 +328,48 @@ fn water_drop_matches() {
                 ("speed", ParamValue::Float(70.0)),
             ],
         ],
+    );
+}
+
+#[test]
+fn hexagonalize_with_a_subnormal_step_count_draws_finite_pixels() {
+    let size = RenderSize::new(16, 16).expect("size");
+    let (non_finite, composited) = super::drawn_on_cpu(size, |graph, from, to| {
+        super::transition_node(
+            graph,
+            "hexagonalize",
+            (from, to),
+            &[("steps", ParamValue::Float(1.0e-40))],
+            0.5,
+        )
+    });
+    assert!(
+        non_finite == 0 && composited.is_ok(),
+        "{non_finite} of {} stored halves not finite; composited {composited:?}",
+        16 * 16 * 4
+    );
+}
+
+#[test]
+fn hexagonalize_draws_a_subnormal_step_count_as_zero() {
+    let canvas = RenderSize::new(16, 16).expect("size");
+    let stored = |steps: f32| {
+        super::stored_on_cpu(canvas, |graph, from, to| {
+            super::transition_node(
+                graph,
+                "hexagonalize",
+                (from, to),
+                &[("steps", ParamValue::Float(steps))],
+                0.5,
+            )
+        })
+    };
+    assert_eq!(stored(1.0e-40), stored(0.0));
+    check_progress(
+        size(),
+        "hexagonalize",
+        Tolerance::Edges,
+        &[&[("steps", ParamValue::Float(1.0e-40))]],
+        &[0.25, 0.5],
     );
 }

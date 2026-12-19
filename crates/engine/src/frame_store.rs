@@ -606,6 +606,25 @@ impl<T> FrameStore<T> {
         self.lookup(source, time).map(|entry| entry.value.as_ref())
     }
 
+    /// The frame stored as the one after the frame at `source` and `time`.
+    #[must_use]
+    pub fn following_value(&self, source: &str, time: i64) -> Option<&T> {
+        match self.following.get(&(source.to_owned(), time)) {
+            Some(Followed::Frame { entry, .. }) => Some(entry.value.as_ref()),
+            Some(Followed::Last) | None => None,
+        }
+    }
+
+    /// Whether `accept` holds for any live frame, image or following frame; retired entries are
+    /// not read.
+    pub fn any_value(&self, accept: impl Fn(&T) -> bool) -> bool {
+        self.frames
+            .values()
+            .chain(self.images.values())
+            .chain(self.following.values().filter_map(Followed::entry))
+            .any(|entry| accept(&entry.value))
+    }
+
     /// The upload generation `get` would answer from. A store never reuses generations.
     #[must_use]
     pub fn generation(&self, source: &str, time: i64) -> Option<u64> {

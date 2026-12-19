@@ -408,7 +408,7 @@
     },
     "BoxNode": {
       "additionalProperties": true,
-      "description": "A box laid out by CSS flexbox (the default) or grid, filling the node's area. Its fields are\nthe engine layout's container fields as CSS writes them (`flex_direction`, `gap`,\n`\"8px 16px\"` paddings, `\"repeat(3, 1fr)\"` tracks); `background` and `border` take theme\ncolors.\n\nText, shapes, colors and boxes among its children are drawn by the layout itself. Any other\nchild (a video, a group, a sequence) gets a place in the layout and is drawn there, clipped to\nits rounded corners; such a place keeps still.",
+      "description": "A box laid out by CSS flexbox (the default) or grid, filling the node's area. Its fields are\nthe engine layout's container fields as CSS writes them (`flex_direction`, `gap`,\n`\"8px 16px\"` paddings, `\"repeat(3, 1fr)\"` tracks); `background` and `border` take theme\ncolors.\n\nText, shapes, colors and boxes among its children are drawn by the layout itself; text, shapes\nand colors take their place from their item fields and have no `inset` or `motion_blur`. Any\nother child (a video, a group, a sequence) gets a place in the layout and is drawn there,\nclipped to its rounded corners; such a place keeps still.",
       "properties": {
         "at": {
           "description": "Seconds from the parent's start (an overlay's: the video's). Ignored in a sequence.",
@@ -7235,6 +7235,8 @@
               "anyOf": [
                 {
                   "items": {
+                    "maximum": 10000.0,
+                    "minimum": -10000.0,
                     "type": "number"
                   },
                   "maxItems": 2,
@@ -7436,6 +7438,8 @@
               "anyOf": [
                 {
                   "items": {
+                    "maximum": 10000.0,
+                    "minimum": -10000.0,
                     "type": "number"
                   },
                   "maxItems": 2,
@@ -7548,6 +7552,8 @@
               "anyOf": [
                 {
                   "items": {
+                    "maximum": 10000.0,
+                    "minimum": -10000.0,
                     "type": "number"
                   },
                   "maxItems": 2,
@@ -7660,6 +7666,8 @@
               "anyOf": [
                 {
                   "items": {
+                    "maximum": 10000.0,
+                    "minimum": -10000.0,
                     "type": "number"
                   },
                   "maxItems": 2,
@@ -9058,6 +9066,7 @@
       "description": "One mask outline and how it combines with those before it.",
       "oneOf": [
         {
+          "additionalProperties": false,
           "description": "A rectangle, optionally with rounded corners.",
           "properties": {
             "center": {
@@ -9081,6 +9090,32 @@
                 }
               ],
               "description": "Corner radius. Default 0."
+            },
+            "feather": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Anim"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Edge softness, as a fraction of the area's shorter side. Default 0."
+            },
+            "invert": {
+              "description": "Keeps the outside of the outline instead.",
+              "type": "boolean"
+            },
+            "mode": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/MaskMode"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "`add` (default; the first adds to nothing), `subtract` or `intersect`."
             },
             "rotation": {
               "anyOf": [
@@ -9115,6 +9150,7 @@
           "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "An ellipse.",
           "properties": {
             "center": {
@@ -9127,6 +9163,32 @@
                 }
               ],
               "description": "Center. Default `[0.5, 0.5]`."
+            },
+            "feather": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Anim"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Edge softness, as a fraction of the area's shorter side. Default 0."
+            },
+            "invert": {
+              "description": "Keeps the outside of the outline instead.",
+              "type": "boolean"
+            },
+            "mode": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/MaskMode"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "`add` (default; the first adds to nothing), `subtract` or `intersect`."
             },
             "rotation": {
               "anyOf": [
@@ -9161,6 +9223,7 @@
           "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "A regular polygon.",
           "properties": {
             "center": {
@@ -9173,6 +9236,32 @@
                 }
               ],
               "description": "Center. Default `[0.5, 0.5]`."
+            },
+            "feather": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Anim"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Edge softness, as a fraction of the area's shorter side. Default 0."
+            },
+            "invert": {
+              "description": "Keeps the outside of the outline instead.",
+              "type": "boolean"
+            },
+            "mode": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/MaskMode"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "`add` (default; the first adds to nothing), `subtract` or `intersect`."
             },
             "points": {
               "description": "Corners, 3 or more.",
@@ -9226,6 +9315,7 @@
           "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "A star.",
           "properties": {
             "center": {
@@ -9239,6 +9329,17 @@
               ],
               "description": "Center. Default `[0.5, 0.5]`."
             },
+            "feather": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Anim"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Edge softness, as a fraction of the area's shorter side. Default 0."
+            },
             "inner_radius": {
               "anyOf": [
                 {
@@ -9249,6 +9350,21 @@
                 }
               ],
               "description": "Distance of the inner corners from the center. Default 0.25."
+            },
+            "invert": {
+              "description": "Keeps the outside of the outline instead.",
+              "type": "boolean"
+            },
+            "mode": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/MaskMode"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "`add` (default; the first adds to nothing), `subtract` or `intersect`."
             },
             "outer_radius": {
               "anyOf": [
@@ -9291,11 +9407,38 @@
           "type": "object"
         },
         {
+          "additionalProperties": false,
           "description": "An outline as SVG path data (`d`), in the area's unit square.",
           "properties": {
             "d": {
               "description": "The path data: `M`, `L`, `H`, `V`, `C`, `S`, `Q`, `T`, `A` and `Z`, absolute or\nrelative.",
               "type": "string"
+            },
+            "feather": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Anim"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Edge softness, as a fraction of the area's shorter side. Default 0."
+            },
+            "invert": {
+              "description": "Keeps the outside of the outline instead.",
+              "type": "boolean"
+            },
+            "mode": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/MaskMode"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "`add` (default; the first adds to nothing), `subtract` or `intersect`."
             },
             "shape": {
               "const": "path",
@@ -9309,34 +9452,6 @@
           "type": "object"
         }
       ],
-      "properties": {
-        "feather": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/Anim"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "description": "Edge softness, as a fraction of the area's shorter side. Default 0."
-        },
-        "invert": {
-          "description": "Keeps the outside of the outline instead.",
-          "type": "boolean"
-        },
-        "mode": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/MaskMode"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "description": "`add` (default; the first adds to nothing), `subtract` or `intersect`."
-        }
-      },
       "type": "object"
     },
     "MatteUse": {
@@ -12854,7 +12969,7 @@
       "properties": {
         "box": {
           "additionalProperties": true,
-          "description": "Item fields of an engine layout box, as it writes them; lengths may be theme lengths.",
+          "description": "Item fields of an engine layout box, as it writes them; lengths may be theme lengths.\n`children`, `text`, `shape`, `image`, `type`, `position` and `inset` are refused.",
           "type": "object"
         },
         "node": {
@@ -13975,7 +14090,7 @@
     "TransitionChoice": {
       "anyOf": [
         {
-          "description": "`none` for cuts, `theme` for the theme's transition, or a transition name at the theme's\nduration.",
+          "description": "`none` for cuts, `theme` for the theme's transition, or a transition name at the theme's\nduration and easing, with its own parameters.",
           "type": "string"
         },
         {

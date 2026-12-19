@@ -2696,3 +2696,132 @@ fn process_plugin_handle_cleans_up_on_plugin_failure_and_cancel_alone() {
 
     host.shutdown_plugin_workers();
 }
+
+#[test]
+fn process_plugin_refuses_an_existing_output_before_the_processor_runs() {
+    let _gpu = gpu_test_lock();
+    let dir = scratch_directory("process-existing-early");
+    let (manifest, sha) = plugin_dir_with_kind(
+        &dir.join("audio-gain"),
+        "audio-gain",
+        "processor",
+        false,
+        true,
+    );
+    let input_wav = dir.join("input.wav");
+    write_stereo_test_wav(&input_wav);
+    let existing = dir.join("existing.wav");
+    std::fs::write(&existing, b"keep-me").expect("existing");
+    let captured = crate::serve_io::Captured::default();
+    let mut host = test_cpu_host();
+    let refused = crate::process_request::handle(
+        &mut host,
+        build_handle_audio_req(
+            "existing-early",
+            &input_wav,
+            &manifest,
+            &sha,
+            12_000,
+            &json!({ "gain": 0.5 }),
+            &existing,
+        ),
+        &captured.responder(),
+        leaked_native_options(false),
+    )
+    .expect_err("an existing output without overwrite");
+    host.shutdown_plugin_workers();
+    let progress = crate::serve_io::messages_of(&captured.bytes())
+        .into_iter()
+        .map(|(header, _)| header)
+        .filter(|message| message["type"] == "progress")
+        .collect::<Vec<_>>();
+    assert!(
+        refused.message.contains("refusing to overwrite"),
+        "{refused:?}"
+    );
+    assert_eq!(std::fs::read(&existing).expect("existing"), b"keep-me");
+    assert!(
+        progress.is_empty(),
+        "the processor ran before the refusal: {progress:?}"
+    );
+}
+
+fn process_progress(captured: &crate::serve_io::Captured) -> Vec<Value> {
+    crate::serve_io::messages_of(&captured.bytes())
+        .into_iter()
+        .map(|(header, _)| header)
+        .filter(|message| message["type"] == "progress")
+        .collect()
+}
+
+#[test]
+fn process_plugin_claims_its_outputs_before_the_plugin_loads() {
+    let _gpu = gpu_test_lock();
+    let dir = scratch_directory("process-claim-early");
+    let (manifest, sha) = plugin_dir_with_kind(
+        &dir.join("audio-gain"),
+        "audio-gain",
+        "processor",
+        false,
+        true,
+    );
+    let input_wav = dir.join("input.wav");
+    write_stereo_test_wav(&input_wav);
+    let options = leaked_native_options(false);
+    let mut host = test_cpu_host();
+    let run = |host: &mut Host, id: &str, sha: &str, output: &Path| {
+        let captured = crate::serve_io::Captured::default();
+        let result = crate::process_request::handle(
+            host,
+            build_handle_audio_req(
+                id,
+                &input_wav,
+                &manifest,
+                sha,
+                12_000,
+                &json!({ "gain": 0.5 }),
+                output,
+            ),
+            &captured.responder(),
+            options,
+        );
+        (result, process_progress(&captured))
+    };
+
+    let unloaded = dir.join("unloaded");
+    std::fs::create_dir_all(&unloaded).expect("folder");
+    let (refused, _) = run(
+        &mut host,
+        "bad-hash",
+        &"0".repeat(64),
+        &unloaded.join("out.wav"),
+    );
+    refused.expect_err("a plugin whose hash does not match");
+    assert!(!has_partial_files(&unloaded), "the claim is gone");
+    assert!(!unloaded.join("out.wav").exists());
+
+    let held = dir.join("held.wav");
+    let claim = alpha2_native::PartialOutput::claim(
+        &alpha2_native::OutputTarget {
+            path: held.clone(),
+            existing: alpha2_native::ExistingOutput::Refuse,
+        },
+        alpha2_native::SeekNeed::Required,
+    )
+    .expect("another run holds the output");
+    let (busy, progress) = run(&mut host, "busy", &sha, &held);
+    drop(claim);
+    let busy = busy.expect_err("the output is in use");
+    assert_eq!(busy.code, "OUTPUT_IN_USE", "{busy:?}");
+    assert!(progress.is_empty(), "the processor ran: {progress:?}");
+
+    let (missing, progress) = run(
+        &mut host,
+        "missing",
+        &sha,
+        &dir.join("absent").join("out.wav"),
+    );
+    missing.expect_err("the output folder does not exist");
+    assert!(progress.is_empty(), "the processor ran: {progress:?}");
+    host.shutdown_plugin_workers();
+}

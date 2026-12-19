@@ -3,8 +3,8 @@
 
 use crate::{SampleContext, sample_scalar};
 use alpha2_model::{
-    Animated, AnimatedPoint, CubicBezier, Extrapolation, Interpolation, Keyframe, MAX_KEYFRAMES,
-    PointKeyframe, ValueBezier, Vec2,
+    Animated, AnimatedPoint, CubicBezier, Domain, Extrapolation, Interpolation, Keyframe,
+    MAX_KEYFRAMES, PointKeyframe, ValueBezier, Vec2,
 };
 use alpha2_time::{MediaTime, TICKS_PER_SECOND, TimeRange};
 
@@ -39,8 +39,10 @@ pub enum CurveError {
     LevelSegment,
     /// The result would hold more than [`MAX_KEYFRAMES`] keyframes.
     TooManyKeys,
-    /// The timing curve overshoots at the time, so the value is off the path between the two
-    /// keyframes.
+    /// A keyframe the cut adds would hold a value outside the accepted range.
+    OutsideRange,
+    /// The timing curve overshoots at the time, or a part of it runs past the cut on either
+    /// side or off the path between the two keyframes.
     OffThePath,
 }
 
@@ -53,7 +55,10 @@ impl std::fmt::Display for CurveError {
             Self::OnAKey => "a keyframe already lies at the time",
             Self::LevelSegment => "a part of the segment has no timing curve",
             Self::TooManyKeys => "the result would hold too many keyframes",
-            Self::OffThePath => "the value is off the path between the keyframes at the time",
+            Self::OutsideRange => "a key added by the cut lies outside the accepted range",
+            Self::OffThePath => {
+                "a part of the timing curve runs off the path between the keyframes"
+            }
         })
     }
 }
@@ -277,10 +282,13 @@ fn per_second(slope: f64, left: &Keyframe<f32>, right: &Keyframe<f32>) -> f64 {
     }
 }
 
-fn slope_at(left: &Keyframe<f32>, right: &Keyframe<f32>, progress: f64) -> f64 {
+fn slope_at(left: &Keyframe<f32>, right: &Keyframe<f32>, progress: f64, arriving: bool) -> f64 {
     let change = f64::from(right.value) - f64::from(left.value);
     let slope = match left.interpolation {
         Interpolation::Hold | Interpolation::Steps(_) => 0.0,
+        Interpolation::Points { ref points } if arriving => {
+            alpha2_model::easing_points_slope_before(points, progress) * change
+        }
         Interpolation::Points { ref points } => {
             alpha2_model::easing_points_slope(points, progress) * change
         }
@@ -305,22 +313,22 @@ fn continued_slope(left: &Keyframe<f32>, right: &Keyframe<f32>, at_end: bool) ->
 
 fn slope_before(keyframes: &[Keyframe<f32>], at: i128) -> f64 {
     let right = keyframes.partition_point(|keyframe| i128::from(keyframe.time.ticks()) < at);
-    slope_in(&keyframes[right - 1], &keyframes[right], at)
+    slope_in(&keyframes[right - 1], &keyframes[right], at, true)
 }
 
 fn slope_after(keyframes: &[Keyframe<f32>], at: i128) -> f64 {
     let right = keyframes.partition_point(|keyframe| i128::from(keyframe.time.ticks()) <= at);
-    slope_in(&keyframes[right - 1], &keyframes[right], at)
+    slope_in(&keyframes[right - 1], &keyframes[right], at, false)
 }
 
 #[expect(
     clippy::cast_precision_loss,
     reason = "ticks as a fraction of a segment"
 )]
-fn slope_in(left: &Keyframe<f32>, right: &Keyframe<f32>, at: i128) -> f64 {
+fn slope_in(left: &Keyframe<f32>, right: &Keyframe<f32>, at: i128, arriving: bool) -> f64 {
     let start = i128::from(left.time.ticks());
     let progress = (at - start) as f64 / (i128::from(right.time.ticks()) - start) as f64;
-    slope_at(left, right, progress)
+    slope_at(left, right, progress, arriving)
 }
 
 fn velocity(
@@ -534,14 +542,19 @@ pub(crate) fn between_keys(
 /// # Errors
 ///
 /// [`CurveError::NotKeyed`], [`CurveError::Empty`], [`CurveError::OutsideKeys`] (a time past an
-/// end needs a keyframe of its own, not a cut), [`CurveError::OnAKey`], or
-/// [`CurveError::TooManyKeys`].
-pub fn insert_key(animation: &mut Animated<f32>, time: MediaTime) -> Result<(), CurveError> {
+/// end needs a keyframe of its own, not a cut), [`CurveError::OnAKey`],
+/// [`CurveError::TooManyKeys`], or [`CurveError::OutsideRange`] where a keyframe the cut adds
+/// holds a value outside `accepted` (an overshoot); the value is then left as it was.
+pub fn insert_key(
+    animation: &mut Animated<f32>,
+    time: MediaTime,
+    accepted: Domain,
+) -> Result<(), CurveError> {
     let Animated::Keyframes { keyframes, .. } = animation else {
         return Err(CurveError::NotKeyed);
     };
     let (index, _) = between_keys(keyframes.iter().map(|key| key.time), time)?;
-    wide::split_at(keyframes, index, time)
+    wide::split_at(keyframes, index, time, |key| accepted.contains(key.value))
 }
 
 fn timing_parts(
@@ -582,6 +595,16 @@ fn timing_parts(
     }
 }
 
+fn amount_range(interpolation: &Interpolation) -> [f64; 2] {
+    match interpolation {
+        Interpolation::CubicBezier(curve) => curve.output_range(),
+        Interpolation::Points { points } => alpha2_model::easing_points_range(points),
+        _ => [0.0, 1.0],
+    }
+}
+
+const PART_AMOUNT_SLACK: f64 = 1e-9;
+
 /// Adds a keyframe holding `value` at `time` to a value that has no value axis (a colour, a
 /// paint, a path), cutting the segment's timing curve so both parts keep their shape. `value`
 /// is the caller's sample of the animation at `time`.
@@ -619,7 +642,8 @@ pub fn insert_eased_key<T>(
 /// # Errors
 ///
 /// As [`insert_eased_key`], and [`CurveError::OffThePath`] where the timing curve overshoots
-/// at `time`.
+/// at `time`, runs past the cut value on either side of it, or runs off the path past an end
+/// without a tangent on a curved segment.
 pub fn insert_point_key(
     animation: &mut AnimatedPoint,
     time: MediaTime,
@@ -654,6 +678,16 @@ pub fn insert_point_key(
     }
     let (leading, trailing) = timing_parts(&left.interpolation, progress)?;
     let straight = left.out_tangent.is_zero() && right.in_tangent.is_zero();
+    let continued = |tangent: Vec2| straight || !tangent.is_zero();
+    let ([leading_low, leading_high], [trailing_low, trailing_high]) =
+        (amount_range(&leading), amount_range(&trailing));
+    if leading_high > 1.0 + PART_AMOUNT_SLACK
+        || trailing_low < -PART_AMOUNT_SLACK
+        || (leading_low < -PART_AMOUNT_SLACK && !continued(left.out_tangent))
+        || (trailing_high > 1.0 + PART_AMOUNT_SLACK && !continued(right.in_tangent))
+    {
+        return Err(CurveError::OffThePath);
+    }
     let aspect = if aspect.is_finite() && aspect > 0.0 {
         aspect
     } else {

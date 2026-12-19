@@ -55,6 +55,103 @@ pub(crate) fn from_value<T: DeserializeOwned>(value: Value) -> Result<T, Located
     })
 }
 
+/// A JSON text as a value, refusing an object that gives a name more than once, which JSON
+/// leaves to the reader (RFC 8259, section 4).
+pub(crate) fn json(text: &str) -> Result<Value, Located> {
+    let whole = |error: serde_json::Error| Located {
+        path: ".".to_owned(),
+        message: error.to_string(),
+    };
+    let mut reader = serde_json::Deserializer::from_str(text);
+    let Unique(value) = serde_path_to_error::deserialize(&mut reader).map_err(|error| {
+        let outer = error.path().to_string();
+        let error = error.into_inner();
+        let message = error.to_string();
+        let position = format!(" at line {} column {}", error.line(), error.column());
+        match message
+            .strip_suffix(&position)
+            .and_then(|message| message.strip_prefix(MARK))
+            .and_then(|rest| rest.split_once(MARK))
+        {
+            Some((key, message)) => Located {
+                path: join(&outer, key),
+                message: message.to_owned(),
+            },
+            None => whole(error),
+        }
+    })?;
+    reader.end().map_err(whole)?;
+    Ok(value)
+}
+
+struct Unique(Value);
+
+impl<'de> Deserialize<'de> for Unique {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_any(UniqueVisitor).map(Unique)
+    }
+}
+
+struct UniqueVisitor;
+
+impl<'de> serde::de::Visitor<'de> for UniqueVisitor {
+    type Value = Value;
+
+    fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("a JSON value")
+    }
+
+    fn visit_bool<E>(self, value: bool) -> Result<Value, E> {
+        Ok(Value::Bool(value))
+    }
+
+    fn visit_i64<E>(self, value: i64) -> Result<Value, E> {
+        Ok(value.into())
+    }
+
+    fn visit_u64<E>(self, value: u64) -> Result<Value, E> {
+        Ok(value.into())
+    }
+
+    fn visit_f64<E>(self, value: f64) -> Result<Value, E> {
+        Ok(serde_json::Number::from_f64(value).map_or(Value::Null, Value::Number))
+    }
+
+    fn visit_str<E>(self, value: &str) -> Result<Value, E> {
+        Ok(Value::String(value.to_owned()))
+    }
+
+    fn visit_string<E>(self, value: String) -> Result<Value, E> {
+        Ok(Value::String(value))
+    }
+
+    fn visit_unit<E>(self) -> Result<Value, E> {
+        Ok(Value::Null)
+    }
+
+    fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<Value, A::Error> {
+        let mut values = Vec::new();
+        while let Some(Unique(value)) = seq.next_element()? {
+            values.push(value);
+        }
+        Ok(Value::Array(values))
+    }
+
+    fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Value, A::Error> {
+        let mut object = serde_json::Map::new();
+        while let Some(key) = map.next_key::<String>()? {
+            if object.contains_key(&key) {
+                return Err(A::Error::custom(format!(
+                    "{MARK}{key}{MARK}the field \"{key}\" is given more than once"
+                )));
+            }
+            let Unique(value) = map.next_value()?;
+            object.insert(key, value);
+        }
+        Ok(Value::Object(object))
+    }
+}
+
 /// A serde error carrying `located`'s path up.
 #[allow(clippy::needless_pass_by_value)]
 fn carry<E: serde::de::Error>(located: Located) -> E {

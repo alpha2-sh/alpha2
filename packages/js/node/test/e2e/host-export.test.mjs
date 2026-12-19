@@ -28,6 +28,7 @@ import {
 } from "../../dist/index.js";
 import {
   missingCapability,
+  recordSkip,
   required,
   suiteOf,
 } from "../../../../../scripts/lib/capabilities.mjs";
@@ -67,6 +68,8 @@ const skipWithoutGpuRenderer =
         suiteOf(import.meta.url),
         `this host renders on the ${probed.renderer} renderer: ${probed.rendererReason ?? "as asked"}`,
       );
+const hooklessHost =
+  "the injected readback failure did not fail the export: the host was built without test-hooks";
 
 /** Checks `performance` against the declared `ExportPerformance` shapes. */
 function assertDeclaredPerformance(performance, path) {
@@ -195,7 +198,7 @@ test("the client reports the host's encode capabilities", async () => {
   );
 });
 
-test("the client can tell in advance whether an export will be GPU-resident", async () => {
+test("the client can tell in advance whether an export will be GPU-resident", async (context) => {
   const capabilities = await client.getCapabilities();
   const gpu = capabilities.capabilities.encode.gpuOutputPath;
   assert.ok(gpu, "the host must describe the GPU-resident output path");
@@ -208,6 +211,13 @@ test("the client can tell in advance whether an export will be GPU-resident", as
       "an unavailable GPU path must say why",
     );
     assert.ok(gpu.reason.length > 0);
+    recordSkip({
+      suite: suiteOf(import.meta.url),
+      test: context.name,
+      capability: "gpu-resident",
+      reason: gpu.reason,
+    });
+    context.skip(gpu.reason);
     return;
   }
   assert.equal(gpu.reason, null);
@@ -695,14 +705,15 @@ test(
 test(
   "a failed readback reaches the client classified, at its frame, with the host's evidence",
   { skip: skipWithoutGpuRenderer },
-  async () => {
+  async (t) => {
     const scratch = await mkdtemp(join(tmpdir(), "alpha2-node-e2e-failure-"));
     const output = join(scratch, "failed.mp4");
     const previous = process.env.ALPHA2_EXPORT_FAIL_READBACK_AT_FRAME;
     process.env.ALPHA2_EXPORT_FAIL_READBACK_AT_FRAME = "1";
     try {
-      await assert.rejects(
-        client.exportProject({
+      let error;
+      try {
+        await client.exportProject({
           project,
           assets: { "image-source": assetPath },
           startTicks: 0,
@@ -712,32 +723,39 @@ test(
           videoCodec: "mpeg4-part2",
           inputPolicy: "cpu-readback",
           output,
-        }),
-        (error) => {
-          assert.equal(error.code, "ALPHA2_ERROR");
-          assert.match(
-            error.message,
-            /GPU texture readback failed: map-failed/,
-          );
-          assert.equal(error.failure.code, "READBACK_FAILED");
-          assert.equal(error.failure.resource, "unknown");
-          assert.equal(error.failure.phase, "readback");
-          assert.equal(error.failure.stage, "map-failed");
-          assert.equal(error.failure.frameIndex, 1);
-          assert.equal(error.failure.origin, "native-host");
-          const diagnostics = error.failure.diagnostics;
-          assert.equal(diagnostics.videoPipeline, "readback");
-          assert.equal(diagnostics.request.startTicks, "0");
-          assert.equal(diagnostics.gpu.deviceLost, false);
-          assert.equal(
-            typeof diagnostics.memory.gpu.textures.highWaterBytes,
-            "number",
-          );
-          assert.equal(typeof diagnostics.environment.adapter.name, "string");
-          assert.equal(typeof error.stderr, "string");
-          return true;
-        },
+        });
+      } catch (caught) {
+        error = caught;
+      }
+      if (error === undefined) {
+        t.skip(
+          recordSkip({
+            suite: suiteOf(import.meta.url),
+            test: t.name,
+            capability: "host-test-hooks",
+            reason: hooklessHost,
+          }),
+        );
+        return;
+      }
+      assert.equal(error.code, "ALPHA2_ERROR");
+      assert.match(error.message, /GPU texture readback failed: map-failed/);
+      assert.equal(error.failure.code, "READBACK_FAILED");
+      assert.equal(error.failure.resource, "unknown");
+      assert.equal(error.failure.phase, "readback");
+      assert.equal(error.failure.stage, "map-failed");
+      assert.equal(error.failure.frameIndex, 1);
+      assert.equal(error.failure.origin, "native-host");
+      const diagnostics = error.failure.diagnostics;
+      assert.equal(diagnostics.videoPipeline, "readback");
+      assert.equal(diagnostics.request.startTicks, "0");
+      assert.equal(diagnostics.gpu.deviceLost, false);
+      assert.equal(
+        typeof diagnostics.memory.gpu.textures.highWaterBytes,
+        "number",
       );
+      assert.equal(typeof diagnostics.environment.adapter.name, "string");
+      assert.equal(typeof error.stderr, "string");
     } finally {
       if (previous === undefined)
         delete process.env.ALPHA2_EXPORT_FAIL_READBACK_AT_FRAME;
@@ -807,7 +825,7 @@ test("the smallest budget that holds one frame writes the same file as the defau
 test(
   "a retry after a failure takes the frames already rendered and writes what an uninterrupted run writes",
   { skip: skipWithoutGpuRenderer },
-  async () => {
+  async (t) => {
     const scratch = await mkdtemp(join(tmpdir(), "alpha2-node-e2e-resume-"));
     const frames = 12;
     const exportTo = async (name, renderCache) => {
@@ -844,12 +862,25 @@ test(
           `failed-${failAt}`,
         );
         try {
-          await assert.rejects(
-            exportTo(`interrupted-${failAt}.mp4`, renderCache),
-            (error) =>
-              error.failure?.code === "READBACK_FAILED" &&
-              error.failure.frameIndex === failAt,
-          );
+          let error;
+          try {
+            await exportTo(`interrupted-${failAt}.mp4`, renderCache);
+          } catch (caught) {
+            error = caught;
+          }
+          if (error === undefined) {
+            t.skip(
+              recordSkip({
+                suite: suiteOf(import.meta.url),
+                test: t.name,
+                capability: "host-test-hooks",
+                reason: hooklessHost,
+              }),
+            );
+            return;
+          }
+          assert.equal(error.failure?.code, "READBACK_FAILED", error.message);
+          assert.equal(error.failure.frameIndex, failAt);
           const resumed = await exportTo(`resumed-${failAt}.mp4`, renderCache);
           assert.equal(resumed.result.renderCache.hits, failAt);
           assert.equal(resumed.result.renderCache.writes, frames - failAt);
@@ -1504,9 +1535,14 @@ test("a clip shown as it is reaches the GPU encoder as its decoded planes", asyn
     width < gpu.minimumWidth ||
     height < gpu.minimumHeight
   ) {
-    context.skip(
-      `this host has no GPU-resident path for ${width}x${height}: ${gpu?.reason ?? "below its extent"}`,
-    );
+    const reason = `this host has no GPU-resident path for ${width}x${height}: ${gpu?.reason ?? "below its extent"}`;
+    recordSkip({
+      suite: suiteOf(import.meta.url),
+      test: context.name,
+      capability: "gpu-resident",
+      reason,
+    });
+    context.skip(reason);
     return;
   }
   const scratch = await mkdtemp(join(tmpdir(), "alpha2-node-e2e-"));

@@ -279,6 +279,19 @@ test("an encode failure retries with the software encoder", () => {
   assert.equal(again.profile, REDUCED);
 });
 
+test("an encode failure without a software encoder retries on a fresh host and says why", () => {
+  const decision = decideRetry(
+    [failed("UNKNOWN", DEFAULT, { phase: "encode" })],
+    { softwareVideoEncoder: false },
+  );
+  assert.equal(decision.retry, true);
+  assert.equal(decision.videoEncoder, "default");
+  assert.equal(
+    decision.reason,
+    "UNKNOWN: retrying on a fresh host (no software video encoder to switch to)",
+  );
+});
+
 test("attempts are bounded, and the backoff is the render server's", () => {
   const history = [
     failed("DEVICE_LOST"),
@@ -392,4 +405,86 @@ test("planar decode unavailable is not retried", () => {
   ]);
   assert.equal(decision.retry, false);
   assert.equal(isRetryableFailure(failure), false);
+});
+
+test("a decode or encode stall twice at one frame steps down the profile on the same renderer", () => {
+  const stall = (phase, stage) =>
+    failed(
+      "GPU_TIMEOUT",
+      DEFAULT,
+      { phase, stage, origin: "browser", frameIndex: 412 },
+      { videoEncoder: "software" },
+    );
+  for (const [phase, stage] of [
+    ["decode", "video-decoder-stalled"],
+    ["encode", "video-encoder-stalled"],
+  ]) {
+    for (const options of [{ cpuRenderer: true }, {}]) {
+      const decision = decideRetry(
+        [stall(phase, stage), stall(phase, stage)],
+        options,
+      );
+      assert.equal(decision.retry, true, `${phase} ${JSON.stringify(options)}`);
+      assert.equal(decision.renderer, "gpu", phase);
+      assert.equal(decision.profile, REDUCED, phase);
+      assert.match(decision.reason, /less in flight/);
+    }
+  }
+});
+
+test("a first browser encode stall switches to the software encoder before any profile step", () => {
+  const stall = failed("GPU_TIMEOUT", DEFAULT, {
+    phase: "encode",
+    origin: "browser",
+  });
+  const decision = decideRetry([stall], { cpuRenderer: true });
+  assert.equal(decision.retry, true);
+  assert.equal(decision.videoEncoder, "software");
+  assert.equal(decision.profile, DEFAULT);
+  assert.equal(decision.renderer, "gpu");
+});
+
+test("a native host timeout twice at one frame in decode or encode is still a hang", () => {
+  for (const phase of ["decode", "encode"]) {
+    const timeout = failed(
+      "GPU_TIMEOUT",
+      DEFAULT,
+      { phase },
+      { videoEncoder: "software" },
+    );
+    const onCpu = decideRetry([timeout, timeout], { cpuRenderer: true });
+    assert.equal(onCpu.retry, true, phase);
+    assert.equal(onCpu.renderer, "cpu", phase);
+    const stopped = decideRetry([timeout, timeout]);
+    assert.equal(stopped.retry, false, phase);
+    assert.equal(stopped.failure.code, "DEVICE_HUNG", phase);
+  }
+});
+
+test("a browser render timeout or decode loss twice at one frame is still a hang", () => {
+  for (const [code, phase] of [
+    ["GPU_TIMEOUT", "render"],
+    ["DEVICE_LOST", "decode"],
+  ]) {
+    const loss = failed(code, DEFAULT, { phase, origin: "browser" });
+    const decision = decideRetry([loss, loss], { cpuRenderer: true });
+    assert.equal(decision.retry, true, `${code} ${phase}`);
+    assert.equal(decision.renderer, "cpu", `${code} ${phase}`);
+  }
+  const stall = failed("GPU_TIMEOUT", DEFAULT, {
+    phase: "decode",
+    origin: "browser",
+  });
+  const loss = failed("DEVICE_LOST", DEFAULT, {
+    phase: "decode",
+    origin: "browser",
+  });
+  for (const history of [
+    [stall, loss],
+    [loss, stall],
+  ]) {
+    const decision = decideRetry(history, { cpuRenderer: true });
+    assert.equal(decision.retry, true);
+    assert.equal(decision.renderer, "gpu");
+  }
 });

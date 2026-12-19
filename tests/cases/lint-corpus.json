@@ -3061,5 +3061,292 @@
       }
     },
     "issues": []
+  },
+  {
+    "name": "a-track-built-from-words-uses-its-speaker-styles-highlight-and-keyframes",
+    "project": {
+      "schema_version": 1,
+      "id": "lint",
+      "name": "Lint",
+      "settings": {
+        "width": 64,
+        "height": 36,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "v1",
+          "kind": "video",
+          "locator": "a.mp4"
+        }
+      ],
+      "data": [
+        {
+          "id": "words",
+          "kind": "words",
+          "anchor": {
+            "type": "timeline"
+          },
+          "words": [
+            {
+              "start": 0,
+              "end": 60000,
+              "text": "hello",
+              "speaker": "Ana"
+            },
+            {
+              "start": 60000,
+              "end": 120000,
+              "text": "there.",
+              "speaker": "Ana"
+            },
+            {
+              "start": 120000,
+              "end": 180000,
+              "text": "hi",
+              "speaker": "Ben"
+            },
+            {
+              "start": 180000,
+              "end": 240000,
+              "text": "back.",
+              "speaker": "Ben"
+            }
+          ]
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "Video",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "v1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 240000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 240000
+                }
+              }
+            ],
+            "transitions": []
+          },
+          {
+            "id": "said",
+            "name": "Said",
+            "kind": "caption",
+            "captions": {
+              "from_words": {
+                "data": "words",
+                "max_chars": 42
+              },
+              "style": {
+                "highlight": {
+                  "color": "#ffff00"
+                },
+                "animators": [
+                  {
+                    "selector": {
+                      "type": "range"
+                    },
+                    "properties": {
+                      "reveal": {
+                        "progress": {
+                          "mode": "keyframes",
+                          "keyframes": [
+                            {
+                              "time": 0,
+                              "value": 0,
+                              "interpolation": {
+                                "type": "linear"
+                              }
+                            },
+                            {
+                              "time": 40000,
+                              "value": 1,
+                              "interpolation": {
+                                "type": "hold"
+                              }
+                            }
+                          ]
+                        }
+                      }
+                    }
+                  }
+                ]
+              },
+              "styles": {
+                "Ana": {
+                  "fill": "#ff0000"
+                },
+                "Ben": {
+                  "fill": "#0000ff",
+                  "highlight": {
+                    "color": "#00ff00"
+                  }
+                }
+              },
+              "cues": []
+            }
+          }
+        ]
+      }
+    },
+    "issues": []
+  },
+  {
+    "name": "a-style-no-word-speaker-names-is-unused",
+    "project": {
+      "schema_version": 1,
+      "id": "lint",
+      "name": "Lint",
+      "settings": {
+        "width": 64,
+        "height": 36,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "v1",
+          "kind": "video",
+          "locator": "a.mp4"
+        }
+      ],
+      "data": [
+        {
+          "id": "words",
+          "kind": "words",
+          "anchor": {
+            "type": "timeline"
+          },
+          "words": [
+            {
+              "start": 0,
+              "end": 60000,
+              "text": "hello",
+              "speaker": "Ana"
+            },
+            {
+              "start": 60000,
+              "end": 120000,
+              "text": "there.",
+              "speaker": "Ana"
+            },
+            {
+              "start": 120000,
+              "end": 180000,
+              "text": "hi",
+              "speaker": "Ben"
+            },
+            {
+              "start": 180000,
+              "end": 240000,
+              "text": "back.",
+              "speaker": "Ben"
+            }
+          ]
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "Video",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "v1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 240000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 240000
+                }
+              }
+            ],
+            "transitions": []
+          },
+          {
+            "id": "said",
+            "name": "Said",
+            "kind": "caption",
+            "captions": {
+              "from_words": {
+                "data": "words",
+                "max_chars": 42
+              },
+              "style": {
+                "highlight": {
+                  "color": "#ffff00"
+                },
+                "animators": [
+                  {
+                    "selector": {
+                      "type": "range"
+                    },
+                    "properties": {
+                      "reveal": {
+                        "progress": {
+                          "mode": "keyframes",
+                          "keyframes": [
+                            {
+                              "time": 0,
+                              "value": 0,
+                              "interpolation": {
+                                "type": "linear"
+                              }
+                            },
+                            {
+                              "time": 40000,
+                              "value": 1,
+                              "interpolation": {
+                                "type": "hold"
+                              }
+                            }
+                          ]
+                        }
+                      }
+                    }
+                  }
+                ]
+              },
+              "styles": {
+                "Ana": {
+                  "fill": "#ff0000"
+                },
+                "Cy": {
+                  "fill": "#00ff00"
+                }
+              },
+              "cues": []
+            }
+          }
+        ]
+      }
+    },
+    "issues": [
+      {
+        "kind": "unused_caption_style",
+        "track": "said",
+        "style": "Cy"
+      }
+    ]
   }
 ]

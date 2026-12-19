@@ -108,13 +108,16 @@ const HOMEPAGE_PATTERN: &str = "^https://[!-~]+$";
 const LICENSE_PATTERN: &str = r"^[A-Za-z0-9.+:() -]+$";
 
 impl PluginAbout {
-    fn validate(&self) -> Result<(), String> {
-        let text = |field: &str, value: &str, min: usize, max: usize| {
+    fn validate(&self) -> Result<(), Refusal> {
+        let text = |field: &'static str, value: &str, min: usize, max: usize| {
             if plain_text(value, min, max) {
                 Ok(())
             } else {
-                Err(format!(
-                    "about.{field} is not {min} to {max} characters without control characters"
+                Err(Refusal::at(
+                    &["about", field],
+                    format!(
+                        "about.{field} is not {min} to {max} characters without control characters"
+                    ),
                 ))
             }
         };
@@ -131,18 +134,24 @@ impl PluginAbout {
                 || rest.is_empty()
                 || !rest.bytes().all(|byte| matches!(byte, b'!'..=b'~'))
             {
-                return Err(format!(
-                    "about.homepage is not an https: URL of printable ASCII, at most \
-                     {MAX_ABOUT_HOMEPAGE_CHARS} characters"
+                return Err(Refusal::at(
+                    &["about", "homepage"],
+                    format!(
+                        "about.homepage is not an https: URL of printable ASCII, at most \
+                         {MAX_ABOUT_HOMEPAGE_CHARS} characters"
+                    ),
                 ));
             }
         }
         if let Some(license) = &self.license
             && (license.len() > MAX_ABOUT_LICENSE_CHARS || !spdx_expression(license))
         {
-            return Err(format!(
-                "about.license {license:?} is not an SPDX license expression of at most \
-                 {MAX_ABOUT_LICENSE_CHARS} characters"
+            return Err(Refusal::at(
+                &["about", "license"],
+                format!(
+                    "about.license {license:?} is not an SPDX license expression of at most \
+                     {MAX_ABOUT_LICENSE_CHARS} characters"
+                ),
             ));
         }
         Ok(())
@@ -544,6 +553,12 @@ impl TryFrom<ResourceEntry> for PluginResource {
     type Error = String;
 
     fn try_from(entry: ResourceEntry) -> Result<Self, String> {
+        Self::from_entry(entry).map_err(|(_, message)| message)
+    }
+}
+
+impl PluginResource {
+    fn from_entry(entry: ResourceEntry) -> Result<Self, (Option<&'static str>, String)> {
         let ResourceEntry {
             name,
             url,
@@ -557,8 +572,9 @@ impl TryFrom<ResourceEntry> for PluginResource {
             (Some(url), Some(sha256), Some(bytes), None) => {
                 let lazy = lazy.unwrap_or(false);
                 if !lazy && when.is_some() {
-                    return Err(format!(
-                        "resource {name:?} declares when without lazy: true"
+                    return Err((
+                        Some("when"),
+                        format!("resource {name:?} declares when without lazy: true"),
                     ));
                 }
                 ResourceSource::Pinned(PinnedResource {
@@ -571,26 +587,34 @@ impl TryFrom<ResourceEntry> for PluginResource {
             }
             (None, None, None, Some(slot)) => {
                 if lazy.is_some() || when.is_some() {
-                    return Err(format!(
-                        "resource {name:?} has supplied with lazy or when; only pinned resources \
-                         take lazy or when"
+                    return Err((
+                        None,
+                        format!(
+                            "resource {name:?} has supplied with lazy or when; only pinned \
+                             resources take lazy or when"
+                        ),
                     ));
                 }
                 ResourceSource::Supplied(slot)
             }
             (None, None, None, None) => {
-                return Err(format!(
-                    "resource {name:?} has neither url, sha256 and bytes nor supplied"
+                return Err((
+                    None,
+                    format!("resource {name:?} has neither url, sha256 and bytes nor supplied"),
                 ));
             }
             (_, _, _, Some(_)) => {
-                return Err(format!(
-                    "resource {name:?} has supplied and a pin; a resource is one or the other"
+                return Err((
+                    None,
+                    format!(
+                        "resource {name:?} has supplied and a pin; a resource is one or the other"
+                    ),
                 ));
             }
             _ => {
-                return Err(format!(
-                    "resource {name:?} needs all of url, sha256 and bytes"
+                return Err((
+                    None,
+                    format!("resource {name:?} needs all of url, sha256 and bytes"),
                 ));
             }
         };
@@ -726,6 +750,30 @@ pub fn is_slot_name(name: &str) -> bool {
         && name.bytes().all(|byte| allowed(byte) || byte == b'.')
 }
 
+/// One step from a manifest's root towards a value in it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum PlaceStep {
+    /// The value of an object's key.
+    Key(String),
+    /// An element of an array.
+    Index(usize),
+}
+
+impl From<&str> for PlaceStep {
+    fn from(key: &str) -> Self {
+        Self::Key(key.to_owned())
+    }
+}
+
+impl From<usize> for PlaceStep {
+    fn from(index: usize) -> Self {
+        Self::Index(index)
+    }
+}
+
+/// Where in a manifest a refusal lies, as the steps from its root.
+pub type ManifestPlace = Vec<PlaceStep>;
+
 /// Why a manifest was refused.
 #[derive(Clone, Debug, Eq, PartialEq)]
 #[non_exhaustive]
@@ -733,7 +781,30 @@ pub enum ManifestError {
     /// The manifest names an ABI this build does not implement.
     UnsupportedAbi(String),
     /// The manifest is not one: bad JSON, a missing or malformed field, or a broken rule.
-    Invalid(String),
+    Invalid {
+        /// What is wrong.
+        message: String,
+        /// The value the refusal is about, when the parser knows it.
+        place: Option<ManifestPlace>,
+    },
+}
+
+impl ManifestError {
+    fn invalid(message: impl Into<String>) -> Self {
+        Self::Invalid {
+            message: message.into(),
+            place: None,
+        }
+    }
+}
+
+impl From<Refusal> for ManifestError {
+    fn from(refusal: Refusal) -> Self {
+        Self::Invalid {
+            message: refusal.message,
+            place: Some(refusal.place),
+        }
+    }
 }
 
 impl fmt::Display for ManifestError {
@@ -744,12 +815,51 @@ impl fmt::Display for ManifestError {
                 "the plugin needs ABI {abi}; this build implements {}",
                 alpha2_plugin_abi::ABI
             ),
-            Self::Invalid(why) => write!(formatter, "invalid plugin manifest: {why}"),
+            Self::Invalid { message, .. } => {
+                write!(formatter, "invalid plugin manifest: {message}")
+            }
         }
     }
 }
 
 impl std::error::Error for ManifestError {}
+
+#[derive(Debug)]
+pub(crate) struct Refusal {
+    pub(crate) place: ManifestPlace,
+    pub(crate) message: String,
+}
+
+impl Refusal {
+    pub(crate) fn at<S: Into<PlaceStep> + Clone>(place: &[S], message: impl Into<String>) -> Self {
+        Self {
+            place: place.iter().cloned().map(Into::into).collect(),
+            message: message.into(),
+        }
+    }
+
+    fn within<S: Into<PlaceStep> + Clone>(mut self, prefix: &[S]) -> Self {
+        let mut place: ManifestPlace = prefix.iter().cloned().map(Into::into).collect();
+        place.append(&mut self.place);
+        self.place = place;
+        self
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Step<'a> {
+    Key(&'a str),
+    Index(usize),
+}
+
+impl From<Step<'_>> for PlaceStep {
+    fn from(step: Step<'_>) -> Self {
+        match step {
+            Step::Key(key) => key.into(),
+            Step::Index(index) => index.into(),
+        }
+    }
+}
 
 impl PluginManifest {
     /// Reads and checks a manifest.
@@ -759,64 +869,99 @@ impl PluginManifest {
     /// manifest of a later ABI is reported as such; [`ManifestError::Invalid`] otherwise.
     pub fn from_json(text: &str) -> Result<Self, ManifestError> {
         if text.len() > MAX_MANIFEST_BYTES {
-            return Err(ManifestError::Invalid(format!(
+            return Err(ManifestError::invalid(format!(
                 "longer than {MAX_MANIFEST_BYTES} bytes"
             )));
         }
-        let value: serde_json::Value = serde_json::from_str(text)
-            .map_err(|error| ManifestError::Invalid(error.to_string()))?;
+        Self::parse(text)
+    }
+
+    pub(crate) fn parse(text: &str) -> Result<Self, ManifestError> {
+        let mut value: serde_json::Value = serde_json::from_str(text)
+            .map_err(|error| ManifestError::invalid(error.to_string()))?;
         match value.get("abi").and_then(serde_json::Value::as_str) {
             Some(abi) if abi != alpha2_plugin_abi::ABI => {
                 return Err(ManifestError::UnsupportedAbi(abi.to_owned()));
             }
             _ => {}
         }
-        let manifest: Self = serde_json::from_value(value)
-            .map_err(|error| ManifestError::Invalid(error.to_string()))?;
-        manifest.validate().map_err(ManifestError::Invalid)?;
+        let entries = value
+            .as_object_mut()
+            .and_then(|object| object.remove("resources"));
+        let mut manifest: Self = serde_json::from_value(value)
+            .map_err(|error| ManifestError::invalid(error.to_string()))?;
+        if let Some(entries) = entries {
+            manifest.resources = resources_from(entries)?;
+        }
+        manifest.validate()?;
         Ok(manifest)
     }
 
-    fn validate(&self) -> Result<(), String> {
+    fn validate(&self) -> Result<(), Refusal> {
         if self.id != self.descriptor.id {
-            return Err(format!(
-                "id {} differs from the descriptor's {}",
-                self.id, self.descriptor.id
+            return Err(Refusal::at(
+                &["id"],
+                format!(
+                    "id {} differs from the descriptor's {}",
+                    self.id, self.descriptor.id
+                ),
             ));
         }
         if !semver(&self.version) {
-            return Err(format!(
-                "version {} is not a semantic version",
-                self.version
+            return Err(Refusal::at(
+                &["version"],
+                format!("version {} is not a semantic version", self.version),
             ));
         }
-        super::session::validate_descriptor(&self.descriptor, self.kind)
-            .map_err(|error| error.to_string())?;
+        super::session::descriptor_refusal(&self.descriptor, self.kind)
+            .map_err(|refusal| refusal.within(&["descriptor"]))?;
         if self.artifacts.is_empty() || self.artifacts.len() > MAX_PLUGIN_ARTIFACTS {
-            return Err(format!("needs 1 to {MAX_PLUGIN_ARTIFACTS} artifacts"));
+            return Err(Refusal::at(
+                &["artifacts"],
+                format!("needs 1 to {MAX_PLUGIN_ARTIFACTS} artifacts"),
+            ));
         }
         if self.resources.len() > MAX_PLUGIN_RESOURCES {
-            return Err(format!("lists more than {MAX_PLUGIN_RESOURCES} resources"));
+            return Err(Refusal::at(
+                &["resources"],
+                format!("lists more than {MAX_PLUGIN_RESOURCES} resources"),
+            ));
         }
         let mut targets = HashSet::new();
-        for artifact in &self.artifacts {
+        for (index, artifact) in self.artifacts.iter().enumerate() {
+            let at = |field: &'static str, message: String| {
+                Refusal::at(
+                    &[Step::Key("artifacts"), Step::Index(index), Step::Key(field)],
+                    message,
+                )
+            };
             if artifact.target.is_empty() || !targets.insert((&artifact.target, artifact.kind)) {
-                return Err(format!(
-                    "artifact target {:?} is empty or listed twice for one type",
-                    artifact.target
+                return Err(at(
+                    "target",
+                    format!(
+                        "artifact target {:?} is empty or listed twice for one type",
+                        artifact.target
+                    ),
                 ));
             }
             if (artifact.target == WASM_TARGET) != (artifact.kind == ArtifactKind::Wasm) {
-                return Err(format!(
-                    "artifact {}: only the wasm32 target is a wasm module",
-                    artifact.url
+                return Err(at(
+                    "type",
+                    format!(
+                        "artifact {}: only the wasm32 target is a wasm module",
+                        artifact.url
+                    ),
                 ));
             }
-            check_file(&artifact.url, &artifact.sha256)?;
+            check_file(&artifact.url, &artifact.sha256)
+                .map_err(|refusal| refusal.within(&[Step::Key("artifacts"), Step::Index(index)]))?;
             if artifact.bytes > MAX_PLUGIN_ARTIFACT_BYTES {
-                return Err(format!(
-                    "artifact {} is longer than {MAX_PLUGIN_ARTIFACT_BYTES} bytes",
-                    artifact.url
+                return Err(at(
+                    "bytes",
+                    format!(
+                        "artifact {} is longer than {MAX_PLUGIN_ARTIFACT_BYTES} bytes",
+                        artifact.url
+                    ),
                 ));
             }
         }
@@ -824,32 +969,41 @@ impl PluginManifest {
         self.about.as_ref().map_or(Ok(()), PluginAbout::validate)
     }
 
-    fn validate_resources(&self) -> Result<(), String> {
+    fn validate_resources(&self) -> Result<(), Refusal> {
         let mut names = HashSet::new();
         let mut directories = Vec::new();
         let (mut slots, mut total) = (0_usize, 0_u64);
-        for resource in &self.resources {
+        for (index, resource) in self.resources.iter().enumerate() {
+            let entry = [Step::Key("resources"), Step::Index(index)];
+            let at = |field: &'static str, message: String| {
+                Refusal::at(&[entry[0], entry[1], Step::Key(field)], message)
+            };
             if resource.name.is_empty() || !names.insert(&resource.name) {
-                return Err(format!(
-                    "resource name {:?} is empty or repeated",
-                    resource.name
+                return Err(at(
+                    "name",
+                    format!("resource name {:?} is empty or repeated", resource.name),
                 ));
             }
             match &resource.source {
                 ResourceSource::Pinned(pinned) => {
-                    check_file(&pinned.url, &pinned.sha256)?;
+                    check_file(&pinned.url, &pinned.sha256)
+                        .map_err(|refusal| refusal.within(&entry))?;
                     if pinned.bytes > MAX_PLUGIN_RESOURCE_BYTES {
-                        return Err(format!(
-                            "resource {} is longer than {MAX_PLUGIN_RESOURCE_BYTES} bytes",
-                            resource.name
+                        return Err(at(
+                            "bytes",
+                            format!(
+                                "resource {} is longer than {MAX_PLUGIN_RESOURCE_BYTES} bytes",
+                                resource.name
+                            ),
                         ));
                     }
-                    check_pinned_when(&resource.name, pinned, &self.descriptor.params_schema)?;
+                    check_pinned_when(&resource.name, pinned, &self.descriptor.params_schema)
+                        .map_err(|refusal| refusal.within(&entry))?;
                     total = total.saturating_add(pinned.bytes);
                 }
                 ResourceSource::Supplied(slot) => {
                     slots += 1;
-                    check_slot(&resource.name, slot)?;
+                    check_slot(&resource.name, slot).map_err(|refusal| refusal.within(&entry))?;
                     if slot.shape == SlotShape::Directory {
                         directories.push(format!("{}/", resource.name));
                     }
@@ -857,25 +1011,36 @@ impl PluginManifest {
             }
         }
         if slots > MAX_PLUGIN_SLOTS {
-            return Err(format!(
-                "declares more than {MAX_PLUGIN_SLOTS} resource slots"
+            return Err(Refusal::at(
+                &["resources"],
+                format!("declares more than {MAX_PLUGIN_SLOTS} resource slots"),
             ));
         }
-        if let Some(resource) = self.resources.iter().find(|resource| {
+        if let Some((index, resource)) = self.resources.iter().enumerate().find(|(_, resource)| {
             resource.pinned().is_some()
                 && directories
                     .iter()
                     .any(|prefix| resource.name.starts_with(prefix.as_str()))
         }) {
-            return Err(format!(
-                "pinned resource {} lies under a directory slot's names",
-                resource.name
+            return Err(Refusal::at(
+                &[
+                    Step::Key("resources"),
+                    Step::Index(index),
+                    Step::Key("name"),
+                ],
+                format!(
+                    "pinned resource {} lies under a directory slot's names",
+                    resource.name
+                ),
             ));
         }
         if total > MAX_PLUGIN_RESOURCES_TOTAL_BYTES {
-            return Err(format!(
-                "the pinned resources are longer than {MAX_PLUGIN_RESOURCES_TOTAL_BYTES} bytes \
-                 together"
+            return Err(Refusal::at(
+                &["resources"],
+                format!(
+                    "the pinned resources are longer than {MAX_PLUGIN_RESOURCES_TOTAL_BYTES} \
+                     bytes together"
+                ),
             ));
         }
         Ok(())
@@ -890,22 +1055,56 @@ impl PluginManifest {
     }
 }
 
+fn resources_from(entries: serde_json::Value) -> Result<Vec<PluginResource>, ManifestError> {
+    let serde_json::Value::Array(entries) = entries else {
+        let message = serde_json::from_value::<Vec<ResourceEntry>>(entries)
+            .err()
+            .map_or_else(
+                || "resources is not a list".to_owned(),
+                |error| error.to_string(),
+            );
+        return Err(Refusal::at(&["resources"], message).into());
+    };
+    entries
+        .into_iter()
+        .enumerate()
+        .map(|(index, entry)| {
+            let entry_place = [Step::Key("resources"), Step::Index(index)];
+            let entry: ResourceEntry = serde_json::from_value(entry)
+                .map_err(|error| Refusal::at(&entry_place, error.to_string()))?;
+            PluginResource::from_entry(entry).map_err(|(field, message)| {
+                let mut refusal = Refusal::at(&entry_place, message);
+                refusal.place.extend(field.map(PlaceStep::from));
+                refusal.into()
+            })
+        })
+        .collect()
+}
+
 fn check_pinned_when(
     name: &str,
     pinned: &PinnedResource,
     params_schema: &serde_json::Value,
-) -> Result<(), String> {
+) -> Result<(), Refusal> {
     if pinned.when.is_empty() {
         return Ok(());
     }
+    let at = |key: Option<&str>, message: String| match key {
+        Some(key) => Refusal::at(&["when", key], message),
+        None => Refusal::at(&["when"], message),
+    };
     if !pinned.lazy {
-        return Err(format!(
-            "resource {name:?} declares when without lazy: true"
+        return Err(at(
+            None,
+            format!("resource {name:?} declares when without lazy: true"),
         ));
     }
     if pinned.when.len() > MAX_RESOURCE_WHEN_KEYS {
-        return Err(format!(
-            "resource {name}: when names more than {MAX_RESOURCE_WHEN_KEYS} parameter keys"
+        return Err(at(
+            None,
+            format!(
+                "resource {name}: when names more than {MAX_RESOURCE_WHEN_KEYS} parameter keys"
+            ),
         ));
     }
     let properties = params_schema
@@ -913,22 +1112,30 @@ fn check_pinned_when(
         .and_then(serde_json::Value::as_object);
     for (key, values) in &pinned.when {
         if properties.is_none_or(|props| !props.contains_key(key)) {
-            return Err(format!(
-                "resource {name}: when key {key:?} is not declared in \
-                 descriptor.params_schema.properties"
+            return Err(at(
+                Some(key),
+                format!(
+                    "resource {name}: when key {key:?} is not declared in \
+                     descriptor.params_schema.properties"
+                ),
             ));
         }
         if values.is_empty() || values.len() > MAX_RESOURCE_WHEN_VALUES {
-            return Err(format!(
-                "resource {name}: when.{key} needs 1 to {MAX_RESOURCE_WHEN_VALUES} scalar values"
+            return Err(at(
+                Some(key),
+                format!(
+                    "resource {name}: when.{key} needs 1 to {MAX_RESOURCE_WHEN_VALUES} scalar \
+                     values"
+                ),
             ));
         }
         if values
             .iter()
             .any(|scalar| matches!(scalar, ParamScalar::Number(number) if !number.is_finite()))
         {
-            return Err(format!(
-                "resource {name}: when.{key} has a non-finite number"
+            return Err(at(
+                Some(key),
+                format!("resource {name}: when.{key} has a non-finite number"),
             ));
         }
     }
@@ -1032,43 +1239,59 @@ pub fn reference(url: &str) -> Result<Reference<'_>, String> {
     Ok(Reference::Relative(url))
 }
 
-fn check_slot(name: &str, slot: &SuppliedSlot) -> Result<(), String> {
+fn check_slot(name: &str, slot: &SuppliedSlot) -> Result<(), Refusal> {
     if !is_slot_name(name) {
-        return Err(format!(
-            "slot name {name:?} is not 1 to {MAX_SLOT_NAME_BYTES} of A-Z, a-z, 0-9, '.', '_' and \
-             '-', not starting with '.'"
+        return Err(Refusal::at(
+            &["name"],
+            format!(
+                "slot name {name:?} is not 1 to {MAX_SLOT_NAME_BYTES} of A-Z, a-z, 0-9, '.', '_' \
+                 and '-', not starting with '.'"
+            ),
         ));
     }
     if slot.max_bytes == Some(0) {
-        return Err(format!("slot {name}: max_bytes is 0"));
-    }
-    if slot.accept.len() > MAX_SLOT_ACCEPT {
-        return Err(format!(
-            "slot {name}: accept lists more than {MAX_SLOT_ACCEPT} suffixes"
+        return Err(Refusal::at(
+            &["supplied", "max_bytes"],
+            format!("slot {name}: max_bytes is 0"),
         ));
     }
-    if let Some(suffix) = slot
+    if slot.accept.len() > MAX_SLOT_ACCEPT {
+        return Err(Refusal::at(
+            &["supplied", "accept"],
+            format!("slot {name}: accept lists more than {MAX_SLOT_ACCEPT} suffixes"),
+        ));
+    }
+    if let Some((index, suffix)) = slot
         .accept
         .iter()
-        .find(|suffix| suffix.is_empty() || suffix.len() > MAX_SLOT_ACCEPT_BYTES)
+        .enumerate()
+        .find(|(_, suffix)| suffix.is_empty() || suffix.len() > MAX_SLOT_ACCEPT_BYTES)
     {
-        return Err(format!(
-            "slot {name}: accept suffix {suffix:?} is empty or longer than \
-             {MAX_SLOT_ACCEPT_BYTES} bytes"
+        return Err(Refusal::at(
+            &[
+                Step::Key("supplied"),
+                Step::Key("accept"),
+                Step::Index(index),
+            ],
+            format!(
+                "slot {name}: accept suffix {suffix:?} is empty or longer than \
+                 {MAX_SLOT_ACCEPT_BYTES} bytes"
+            ),
         ));
     }
     Ok(())
 }
 
-fn check_file(url: &str, sha256: &str) -> Result<(), String> {
-    reference(url)?;
+fn check_file(url: &str, sha256: &str) -> Result<(), Refusal> {
+    reference(url).map_err(|message| Refusal::at(&["url"], message))?;
     if sha256.len() != 64
         || !sha256
             .bytes()
             .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
     {
-        return Err(format!(
-            "{url}: sha256 is not 64 lowercase hexadecimal digits"
+        return Err(Refusal::at(
+            &["sha256"],
+            format!("{url}: sha256 is not 64 lowercase hexadecimal digits"),
         ));
     }
     Ok(())

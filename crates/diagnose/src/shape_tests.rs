@@ -69,7 +69,7 @@ fn problems(text: &str) -> Vec<(String, String)> {
     let read = read::json(text, &root);
     let tree = read.tree.unwrap();
     let options = CheckOptions {
-        incomplete: &read.incomplete,
+        incomplete: read.incomplete.as_ref(),
         ..CheckOptions::default()
     };
     check(&schema(), &tree, &root, &options)
@@ -347,4 +347,41 @@ fn nested_untagged_unions_stay_linear() {
     let found = check(&schema, &tree, &root, &CheckOptions::default());
     assert!(!found.is_empty());
     assert!(started.elapsed() < std::time::Duration::from_secs(10));
+}
+
+#[test]
+fn a_closed_form_keeps_its_findings_beside_an_open_form_with_a_pattern() {
+    let schema = r#"{"oneOf": [
+        {"type": "object", "additionalProperties": false,
+         "properties": {"effect": {"const": "blur", "type": "string"}, "r": {"type": "number"}},
+         "required": ["effect"]},
+        {"type": "object", "additionalProperties": true,
+         "properties": {"effect": {"type": "string", "pattern": "^[^.]+\\..+$"}},
+         "required": ["effect"]}
+    ]}"#;
+    let read = read::json(schema, &Path::root("schema"));
+    let schema = Schema::compile(&read.tree.unwrap(), "test").unwrap();
+    let root = Path::root("doc");
+    let found = |text: &str| {
+        let read = read::json(text, &root);
+        check(
+            &schema,
+            &read.tree.unwrap(),
+            &root,
+            &CheckOptions::default(),
+        )
+        .into_iter()
+        .map(|finding| (finding.diagnostic.code, finding.diagnostic.path.to_string()))
+        .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        found(r#"{"effect": "blur", "r": "x"}"#),
+        [("shape.wrong_type".to_owned(), "doc.r".to_owned())]
+    );
+    assert_eq!(
+        found(r#"{"effect": "blur", "rr": 1}"#),
+        [("shape.unknown_field".to_owned(), "doc.rr".to_owned())]
+    );
+    assert_eq!(found(r#"{"effect": "blur", "r": 1}"#), []);
+    assert_eq!(found(r#"{"effect": "x.y", "anything": 1}"#), []);
 }

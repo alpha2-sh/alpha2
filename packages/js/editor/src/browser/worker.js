@@ -4,6 +4,7 @@ import { SourcePixels } from "./runtime/sources.js";
 import { reviveAssetFiles } from "./runtime/range-file.js";
 import { extensionWasmUrls } from "./runtime/extension-import.js";
 import { AudioWindowSupplier, mixBlock } from "./runtime/audio.js";
+import { hasContent } from "./runtime/content.js";
 
 const INSTALLED = Symbol.for("alpha2.editorWorker");
 /** How long `WorkerPreview.dispose()` waits for the worker's reply before terminating it. */
@@ -48,11 +49,6 @@ function serveEditorWorker(scope) {
     tail = Promise.resolve();
   const assets = new Map(),
     library = { get: (id) => assets.get(id) };
-  const hasContent = (project) =>
-    project?.timeline.tracks.some(
-      (track) =>
-        (track.clips?.length ?? 0) + (track.captions?.cues.length ?? 0),
-    ) ?? false;
   // The canvas takes the render size (document size times preview scale); unchanged with nothing
   // loaded.
   const sizeCanvas = () => {
@@ -106,6 +102,7 @@ function serveEditorWorker(scope) {
               videoConversion: request.videoConversion,
               opaqueEngineFrames: request.opaqueEngineFrames,
               renderer: request.renderer ?? "auto",
+              wasmModule: request.wasmModule,
             },
           );
           audio = new AudioWindowSupplier(library);
@@ -285,6 +282,7 @@ export function createWorkerPreview(
   {
     sessionId = crypto.randomUUID(),
     runtimeAssets = {},
+    wasmModule,
     canvas,
     bitmapOutput = false,
     width = 16,
@@ -374,6 +372,7 @@ export function createWorkerPreview(
     "init",
     {
       runtimeAssets,
+      ...(wasmModule ? { wasmModule } : {}),
       bitmapOutput,
       width,
       height,

@@ -20,7 +20,7 @@ import {
 } from "alpha2/mediabunny";
 import { TICKS_PER_SECOND } from "alpha2/project";
 import type { ColorMetadata } from "alpha2/project";
-import { OffscreenTextRasterizer } from "alpha2/text";
+import { OffscreenTextRasterizer, type TextBreaksBinding } from "alpha2/text";
 import type { BrowserTextTexture } from "alpha2/text";
 import { ALL_FORMATS, AudioSampleSink, Input } from "mediabunny";
 import { isRangeFile, mediaSource } from "./range-file.js";
@@ -247,6 +247,8 @@ export type LibraryAsset =
 export interface AssetLibraryOptions {
   hdrWithoutPlanes?: HdrWithoutPlanesPolicy;
   wasmUrl?: string | URL;
+  /** The engine's line breaks (`alpha2/wasm`), which text needs; other assets do not. */
+  textBreaks?: TextBreaksBinding;
 }
 
 export interface ImportFilesResult {
@@ -271,7 +273,8 @@ export class AssetLibrary {
   #hdrWithoutPlanes: HdrWithoutPlanesPolicy;
   #wasmUrl?: string | URL;
   #urls: string[] = [];
-  #rasterizer = new OffscreenTextRasterizer();
+  #textBreaks?: TextBreaksBinding;
+  #rasterizer: OffscreenTextRasterizer | null = null;
   #textVersion = 1n;
 
   /**
@@ -283,6 +286,7 @@ export class AssetLibrary {
   constructor({
     hdrWithoutPlanes = "refuse",
     wasmUrl,
+    textBreaks,
   }: AssetLibraryOptions = {}) {
     if (
       hdrWithoutPlanes !== "refuse" &&
@@ -293,6 +297,7 @@ export class AssetLibrary {
       );
     this.#hdrWithoutPlanes = hdrWithoutPlanes;
     this.#wasmUrl = wasmUrl;
+    this.#textBreaks = textBreaks;
   }
 
   get map(): Map<string, LibraryAsset> {
@@ -461,18 +466,24 @@ export class AssetLibrary {
    * `unsupported_media` for a file that is none of those or a video this browser decodes none of
    * (its `cause` a `DecodeUnavailableError` with the track's `facts`), `unreadable_media` when this
    * browser cannot read it (with the decoder's or demuxer's reason as message and `cause`), or with
-   * `signal`'s reason once it aborts a decode.
+   * `signal`'s reason once it aborts a decode. `thumbnail: false` imports a video with
+   * `thumbnail: null` and decodes none of its pictures, so a file the media element cannot open is
+   * then taken on the probe's word that this browser decodes it.
    */
   async importFile(
     file: MediaFile,
-    { signal }: { signal?: AbortSignal } = {},
+    {
+      signal,
+      thumbnail = true,
+    }: { signal?: AbortSignal; thumbnail?: boolean } = {},
   ): Promise<ImageAsset | VideoAsset | AudioAsset> {
-    return (await this.#import(file, signal)).asset;
+    return (await this.#import(file, signal, thumbnail)).asset;
   }
 
   async #import(
     file: MediaFile,
     signal?: AbortSignal,
+    thumbnail = true,
   ): Promise<{
     asset: ImageAsset | VideoAsset | AudioAsset;
     relinked: boolean;
@@ -495,7 +506,7 @@ export class AssetLibrary {
         as === "image"
           ? await this.#importImage(file, reference)
           : as === "video"
-            ? await this.#importVideo(file, reference, probe, signal)
+            ? await this.#importVideo(file, reference, probe, signal, thumbnail)
             : await this.#importAudio(file, reference);
       return { asset, relinked: !!reference };
     } catch (error) {
@@ -605,6 +616,7 @@ export class AssetLibrary {
     reference: MissingAsset | undefined = undefined,
     probe: VideoProbe | null = null,
     signal?: AbortSignal,
+    thumbnail = true,
   ): Promise<VideoAsset> {
     if (probe && !probe.video)
       throw new Error("the file has neither a picture nor sound");
@@ -679,9 +691,9 @@ export class AssetLibrary {
       thumbnail: null,
       peaks: null,
     };
-    if (element)
+    if (thumbnail && element)
       asset.thumbnail = await videoThumbnail(element, read.width, read.height);
-    else {
+    else if (thumbnail) {
       try {
         asset.thumbnail = await decodedThumbnail(asset, signal);
       } catch (error) {
@@ -795,6 +807,11 @@ export class AssetLibrary {
     asset.text = { ...asset.text, ...text };
     asset.name = asset.text.content.split("\n")[0].slice(0, 28) || "Text";
     this.#textVersion += 1n;
+    if (this.#rasterizer === null) {
+      if (this.#textBreaks === undefined)
+        throw new Error("Rasterizing text needs the textBreaks option");
+      this.#rasterizer = new OffscreenTextRasterizer(this.#textBreaks);
+    }
     const raster = this.#rasterizer.rasterize({
       text: asset.text.content || " ",
       contentVersion: this.#textVersion,
@@ -816,7 +833,7 @@ export class AssetLibrary {
 
   dispose(): void {
     this.clear();
-    this.#rasterizer.close();
+    this.#rasterizer?.close();
   }
 
   clear(): void {

@@ -78,7 +78,7 @@ impl Lut3dData {
                         format!("unsupported .cube directive {directive}"),
                     ));
                 }
-                _ if fields.len() == 3 => values.push(parse_triplet(&fields, line_number)?),
+                _ if fields.len() == 3 => values.push(parse_sample_triplet(&fields, line_number)?),
                 _ => {
                     return Err(LutParseError::new(
                         line_number,
@@ -98,14 +98,10 @@ impl Lut3dData {
                 format!("expected {expected} RGB samples, found {}", values.len()),
             ));
         }
-        if domain_min
-            .iter()
-            .zip(domain_max)
-            .any(|(min, max)| *min >= max)
-        {
+        if !valid_domain(domain_min, domain_max) {
             return Err(LutParseError::new(
                 0,
-                ".cube input domain minimum must be below its maximum",
+                ".cube input domain minimum must be below its maximum by a finite, normal span",
             ));
         }
         Ok(Self {
@@ -123,13 +119,24 @@ impl Lut3dData {
                 .ok()
                 .and_then(|value| value.checked_pow(3))
                 .is_some_and(|expected| expected == self.values.len())
-            && self.values.iter().flatten().all(|value| value.is_finite())
             && self
-                .domain_min
+                .values
                 .iter()
-                .zip(self.domain_max)
-                .all(|(min, max)| min.is_finite() && max.is_finite() && *min < max)
+                .flatten()
+                .all(|value| fits_a_half(*value))
+            && valid_domain(self.domain_min, self.domain_max)
     }
+}
+
+fn fits_a_half(value: f32) -> bool {
+    f16::from_f32(value).is_finite()
+}
+
+fn valid_domain(min: [f32; 3], max: [f32; 3]) -> bool {
+    min.iter().zip(max).all(|(min, max)| {
+        let span = max - min;
+        min.is_finite() && max.is_finite() && span.is_finite() && span >= f32::MIN_POSITIVE
+    })
 }
 
 fn parse_triplet(fields: &[&str], line: usize) -> Result<[f32; 3], LutParseError> {
@@ -138,6 +145,18 @@ fn parse_triplet(fields: &[&str], line: usize) -> Result<[f32; 3], LutParseError
         *target = parse_component(field, line)?;
     }
     Ok(output)
+}
+
+fn parse_sample_triplet(fields: &[&str], line: usize) -> Result<[f32; 3], LutParseError> {
+    let sample = parse_triplet(fields, line)?;
+    if sample.iter().all(|value| fits_a_half(*value)) {
+        Ok(sample)
+    } else {
+        Err(LutParseError::new(
+            line,
+            "RGB sample outside the half-float range (largest magnitude 65504)",
+        ))
+    }
 }
 
 fn parse_component(field: &str, line: usize) -> Result<f32, LutParseError> {
@@ -190,7 +209,8 @@ pub(crate) type EffectResourceRegistry = HashMap<String, crate::Shared<Registere
 impl Renderer {
     /// Uploads or replaces one filterable 3D LUT resource; on failure the registry is unchanged.
     ///
-    /// # Errors [`RenderError::InvalidEffectResource`] for an invalid id, shape, sample or
+    /// # Errors [`RenderError::InvalidEffectResource`] for an invalid id, shape, sample (one past
+    /// the half-float range, 65504) or domain (a span that is not finite or is subnormal) or a
     /// device-incompatible edge length, and [`RenderError::Gpu`] when the device cannot create the
     /// texture (native only; a browser reports it as an uncaptured error).
     pub fn register_lut3d(
@@ -384,6 +404,58 @@ mod tests {
             .expect_err("an unknown directive is refused, not skipped");
         assert_eq!(unknown.line, 2);
         assert!(unknown.to_string().contains("LUT_3D_SHAPER"));
+    }
+
+    const CORNERS: &str = "0 0 0\n1 0 0\n0 1 0\n1 1 0\n0 0 1\n1 0 1\n0 1 1\n1 1 1\n";
+
+    #[test]
+    fn a_cube_sample_past_the_half_float_range_is_refused_by_line() {
+        let far = format!(
+            "LUT_3D_SIZE 2\n{}",
+            CORNERS.replacen("1 0 0", "100000 0 0", 1)
+        );
+        let error = Lut3dData::from_cube(&far).expect_err("a sample past 65504");
+        assert_eq!(error.line, 3);
+        assert!(error.to_string().contains("65504"), "{error}");
+        let limit = format!(
+            "LUT_3D_SIZE 2\n{}",
+            CORNERS.replacen("1 0 0", "65504 0 0", 1)
+        );
+        let parsed = Lut3dData::from_cube(&limit).expect("a sample at 65504");
+        assert!(parsed.is_valid(u32::MAX));
+        assert!(
+            crate::CpuRenderer::new(1)
+                .register_lut3d("limit", &parsed)
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn a_wide_domain_is_kept_and_a_degenerate_span_is_refused() {
+        let cube = |min: &str, max: &str| {
+            format!(
+                "LUT_3D_SIZE 2\nDOMAIN_MIN {min} {min} {min}\nDOMAIN_MAX {max} {max} {max}\n{CORNERS}"
+            )
+        };
+        let wide = Lut3dData::from_cube(&cube("0", "100000")).expect("a domain past 65504");
+        assert!(wide.is_valid(u32::MAX));
+        let renderer = crate::CpuRenderer::new(1);
+        for (min, max) in [(-3.0e38_f32, 3.0e38_f32), (0.0, 1.0e-40)] {
+            assert!(
+                Lut3dData::from_cube(&cube(&min.to_string(), &max.to_string())).is_err(),
+                "{min} {max}"
+            );
+            let lut = Lut3dData {
+                domain_min: [min; 3],
+                domain_max: [max; 3],
+                ..wide.clone()
+            };
+            assert!(!lut.is_valid(u32::MAX), "{min} {max}");
+            assert_eq!(
+                renderer.register_lut3d("degenerate", &lut),
+                Err(RenderError::InvalidEffectResource)
+            );
+        }
     }
 
     fn assert_triplet_eq(actual: [f32; 3], expected: [f32; 3]) {

@@ -504,6 +504,29 @@ fn missing_color_metadata_defaults_to_bt709_limited_and_hdr_is_reported() {
 }
 
 #[test]
+fn declared_video_color_answers_only_for_a_declared_video_source() {
+    let declared = alpha2_media::ColorMetadata {
+        range: alpha2_media::ColorRange::Full,
+        ..alpha2_media::ColorMetadata::default()
+    };
+    let mut project = project();
+    let video = project.sources[0].id.clone();
+    assert_eq!(project.sources[0].kind, MediaKind::Video);
+    assert_eq!(project.declared_video_color(&video), None);
+
+    project.sources[0].color_metadata = Some(declared);
+    assert_eq!(project.declared_video_color(&video), Some(declared));
+    assert_eq!(project.sources[0].declared_video_color(), Some(declared));
+
+    let unknown = id(SourceId::new, "missing");
+    assert_eq!(project.declared_video_color(&unknown), None);
+
+    project.sources[0].kind = MediaKind::Image;
+    assert_eq!(project.declared_video_color(&video), None);
+    assert_eq!(project.sources[0].declared_video_color(), None);
+}
+
+#[test]
 fn a_color_is_hdr_exactly_when_its_transfer_is_pq_or_hlg() {
     use alpha2_media::{
         ColorMatrix, ColorMetadata, ColorPrimaries, ColorRange, DynamicRange, TransferFunction,

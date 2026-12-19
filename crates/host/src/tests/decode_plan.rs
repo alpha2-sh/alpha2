@@ -69,6 +69,7 @@ fn a_decoded_frame_set_from_another_generation_is_refused() {
         hardware_decoded_frames: 0,
         hardware_fallbacks: HardwareFallbackCounts::default(),
         decoder_session_reopens: 0,
+        decoder_handovers: 0,
     };
     let mut scheduler = DecodeScheduler::new(2, &project);
     scheduler.generation = 3;
@@ -993,7 +994,7 @@ fn a_shard_short_of_one_session_reopens_at_most_two_a_frame_and_decodes_the_same
 }
 
 #[test]
-fn a_cursor_past_its_last_read_is_closed() {
+fn a_cursor_past_its_last_read_is_parked_while_its_source_is_read_and_then_closed() {
     let mut state = copy_source_state(8);
     let span =
         |end: i64| TimeRange::new(MediaTime::ZERO, MediaTime::from_ticks(end)).expect("span");
@@ -1008,27 +1009,32 @@ fn a_cursor_past_its_last_read_is_closed() {
     };
     state.reads = Arc::new(crate::decode::CursorReads::new(vec![
         read("short", 3 * 4_000),
-        read("long", 60 * 4_000),
+        read("long", 6 * 4_000),
     ]));
     let cancel = CancelToken::default();
-    for frame in 0..6 {
-        let clips: &[&str] = if frame < 3 {
-            &["long", "short"]
-        } else {
-            &["long"]
+    for frame in 0..8 {
+        let clips: &[&str] = match frame {
+            0..3 => &["long", "short"],
+            3..6 => &["long"],
+            _ => &[],
         };
         state
             .decode_job(frame_job(frame, clips), &cancel)
             .expect("decodes");
         assert_eq!(
             state.decoders.contains_key(&cursor_of("short")),
-            frame < 3,
+            frame < 6,
             "frame {frame}"
         );
-        assert!(state.decoders.contains_key(&cursor_of("long")));
+        assert_eq!(
+            state.decoders.contains_key(&cursor_of("long")),
+            frame < 6,
+            "frame {frame}"
+        );
         assert_eq!(state.decoded.len(), state.decoders.len());
     }
     assert_eq!(state.session_reopens, 0);
+    assert_eq!(state.handovers, 0);
 }
 
 #[test]
@@ -1094,6 +1100,51 @@ fn the_reverse_cache_counts_every_shards_windows() {
     assert_eq!(sets[1], 2 * sets[0]);
 }
 
+#[test]
+fn video_cursors_stay_within_the_planned_sessions_when_provider_only_shards_exist() {
+    let worker = decode_worker_over(corpus("long-gop.mp4"), 2, |config| {
+        config.decoder_shards = 1;
+        config.max_sessions = 1;
+    });
+    let need = |clip: &str, ticks: i64| FrameNeed {
+        reader: None,
+        clip_id: ClipId::new(clip).expect("clip ID"),
+        source_id: SourceId::new("video-source").expect("source ID"),
+        media_time: MediaTime::from_ticks(ticks),
+        following: false,
+    };
+    for index in 0..3_u64 {
+        let ticks = i64::try_from(index).expect("index fits") * 4_000;
+        worker
+            .send(DecodeJob {
+                generation: 0,
+                index,
+                time: MediaTime::from_ticks(ticks),
+                needs: vec![need("c1", ticks), need("c2", ticks)],
+                reverse_runs: HashMap::new(),
+            })
+            .expect("the pool takes the job");
+    }
+    let started = Instant::now();
+    let mut reopens = 0;
+    let mut sets = 0;
+    while sets < 3 {
+        assert!(started.elapsed() < Duration::from_secs(30));
+        if let Some(set) = worker
+            .result_timeout(Duration::from_millis(10))
+            .expect("decodes")
+        {
+            worker.release(set.bytes);
+            reopens += set.decoder_session_reopens;
+            sets += 1;
+        }
+    }
+    assert!(
+        reopens > 0,
+        "two cursors over one planned session never had to share it"
+    );
+}
+
 fn placed(
     placement: &mut crate::decode::ShardPlacement,
     clips: &[&str],
@@ -1119,7 +1170,9 @@ fn placed(
             following: false,
         })
         .collect::<Vec<_>>();
-    placement.place(&needs, &[], &kinds, |_| None::<()>).0
+    placement
+        .place(&needs, &[], &kinds, |_| None::<()>, |_| false)
+        .0
 }
 
 /// Placed by a hash, two clips could share a shard and leave the other idle, or a shard could get
@@ -1149,6 +1202,84 @@ fn decode_shards_share_the_cursors_that_read_together() {
     let with_still = placed(&mut placement, &["c1", "c2", "c3"], &["still"]);
     assert_eq!(with_still[3], lighter);
     assert_eq!(placement.shard_of(&cursor_of("c1")), Some(shards[0]));
+}
+
+fn placed_cursors(
+    placement: &mut crate::decode::ShardPlacement,
+    cursors: &[(&str, &str)],
+    finished: &[&str],
+) -> Vec<usize> {
+    let kinds = cursors
+        .iter()
+        .map(|(source, _)| (SourceId::new(*source).expect("source ID"), MediaKind::Video))
+        .collect::<HashMap<_, _>>();
+    let needs = cursors
+        .iter()
+        .map(|(source, clip)| FrameNeed {
+            reader: None,
+            clip_id: ClipId::new(*clip).expect("clip ID"),
+            source_id: SourceId::new(*source).expect("source ID"),
+            media_time: MediaTime::ZERO,
+            following: false,
+        })
+        .collect::<Vec<_>>();
+    placement
+        .place(
+            &needs,
+            &[],
+            &kinds,
+            |_| None::<()>,
+            |cursor| finished.contains(&cursor.1.as_str()),
+        )
+        .0
+}
+
+#[test]
+fn a_cut_goes_to_the_shard_of_the_finished_cursor_of_its_source() {
+    let mut placement = crate::decode::ShardPlacement::new(vec![2, 2, 2]);
+    let reading = [("a", "x"), ("b", "b1"), ("c", "c1")];
+    let first = placed_cursors(
+        &mut placement,
+        &[&[("a", "a1")], &reading[..]].concat(),
+        &[],
+    );
+    assert_eq!(first, [0, 1, 2, 0]);
+    let cut = placed_cursors(
+        &mut placement,
+        &[&[("a", "a2")], &reading[..]].concat(),
+        &["a1"],
+    );
+    assert_eq!(
+        cut,
+        [0, 1, 2, 0],
+        "a2 takes a1's shard, not the least placed one"
+    );
+    let apart = placed_cursors(
+        &mut placement,
+        &[&[("a", "a3")], &reading[..]].concat(),
+        &[],
+    );
+    assert_eq!(
+        apart[0], 1,
+        "with no finished cursor of its source, the least placed shard"
+    );
+    let again = placed_cursors(&mut placement, &[("a", "a4"), ("a", "x")], &["a2", "a3"]);
+    assert_eq!(again[0], 1, "the latest finished cursor's shard");
+
+    let mut placement = crate::decode::ShardPlacement::new(vec![1, 1]);
+    assert_eq!(
+        placed_cursors(&mut placement, &[("a", "a1"), ("z", "z1")], &[]),
+        [0, 1]
+    );
+    assert_eq!(
+        placed_cursors(
+            &mut placement,
+            &[("a", "a1"), ("b", "b1"), ("z", "z2")],
+            &["z1"]
+        ),
+        [0, 1, 0],
+        "z1's shard is full"
+    );
 }
 
 #[test]
@@ -1192,7 +1323,9 @@ fn placed_with_providers(
             None
         }
     };
-    placement.place(&needs, &[], &kinds, provider_source).0
+    placement
+        .place(&needs, &[], &kinds, provider_source, |_| false)
+        .0
 }
 
 fn per_shard(shards: &[usize], count: usize) -> Vec<usize> {

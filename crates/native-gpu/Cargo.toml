@@ -58,6 +58,7 @@ alpha2-build-support.workspace = true
 
 [dependencies]
 alpha2-ffmpeg-bridge = { workspace = true, optional = true }
+alpha2-media.workspace = true
 
 [dev-dependencies]
 alpha2-test-support.workspace = true
@@ -71,7 +72,6 @@ wgpu = { workspace = true, optional = true }
 wgpu-hal = { version = "30.0.1", features = ["vulkan"], optional = true }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
-alpha2-media.workspace = true
 alpha2-render = { workspace = true, features = ["wgpu-interop"] }
 pollster.workspace = true
 
@@ -103,6 +103,9 @@ wgpu = { workspace = true, optional = true }
 wgpu-hal = { version = "30.0.1", features = ["vulkan"], optional = true }
 
 [target.'cfg(target_os = "windows")'.dev-dependencies]
+pollster.workspace = true
+
+[target.'cfg(target_os = "android")'.dev-dependencies]
 pollster.workspace = true
 
 [lints.rust]

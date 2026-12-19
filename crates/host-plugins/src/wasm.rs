@@ -6,11 +6,13 @@
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use alpha2_engine::extract::{AudioInput, ExtractorError, MAX_MANIFEST_BYTES};
+use alpha2_engine::extract::{
+    AudioInput, ExtractorError, MAX_MANIFEST_BYTES, MAX_TABLE_ELEMENTS, allowed_wasm_features,
+    check_plugin_module,
+};
 use alpha2_media::CancelToken;
 use alpha2_model::SuppliedFile;
 use alpha2_plugin_abi::wasm as names;
-use wasmtime::wasmparser::{Parser, Payload, TypeRef, Validator, WasmFeatures};
 use wasmtime::{
     Caller, Config, Engine, Instance, Linker, Memory, Module, ResourceLimiter, Store, Trap,
     TypedFunc, UpdateDeadline,
@@ -29,21 +31,17 @@ const CHECK_TICKS: u64 = 5;
 /// Compiled modules kept by artifact hash, most recent last.
 const KEPT_MODULES: usize = 8;
 
-const IMPORTS: [&str; 5] = ["emit", "resource_size", "resource_read", "fail", "log"];
-/// Elements all of a module's tables may hold together.
-const MAX_TABLE_ELEMENTS: usize = 1 << 20;
-
 fn engine() -> Result<&'static Engine, PluginError> {
     static ENGINE: OnceLock<Result<Engine, String>> = OnceLock::new();
     ENGINE
         .get_or_init(|| {
             let mut config = Config::new();
+            let allowed = allowed_wasm_features();
             config
                 .epoch_interruption(true)
                 .cranelift_nan_canonicalization(true)
-                .wasm_relaxed_simd(false)
-                .wasm_multi_memory(false)
-                .wasm_memory64(false);
+                .wasm_features(allowed, true)
+                .wasm_features(!allowed, false);
             // Apps on iOS may not generate code at run time; the interpreter runs the module.
             #[cfg(target_os = "ios")]
             config
@@ -67,59 +65,12 @@ fn engine() -> Result<&'static Engine, PluginError> {
         .map_err(|error| PluginError::new(codes::LOAD_FAILED, format!("wasmtime: {error}")))
 }
 
-/// The default features minus those whose results differ between runtimes, that need threads, or
-/// that give a module memory the ABI cannot address.
-fn features() -> WasmFeatures {
-    let mut features = WasmFeatures::default();
-    features.remove(
-        WasmFeatures::RELAXED_SIMD
-            | WasmFeatures::THREADS
-            | WasmFeatures::SHARED_EVERYTHING_THREADS
-            | WasmFeatures::COMPONENT_MODEL
-            | WasmFeatures::MULTI_MEMORY
-            | WasmFeatures::MEMORY64,
-    );
-    features
-}
-
 /// # Errors
 /// `PLUGIN_UNSUPPORTED_FEATURE` for a module that uses a refused feature or imports anything but
-/// the `alpha2` host functions; `PLUGIN_LOAD_FAILED` for one that is not a valid module.
+/// the `alpha2` host functions; `PLUGIN_LOAD_FAILED` for one that is not a valid module;
+/// `PLUGIN_LIMIT` for tables that start past the element bound.
 pub(super) fn check_module(module: &[u8]) -> Result<(), PluginError> {
-    let unsupported = |why: String| PluginError::new(codes::UNSUPPORTED_FEATURE, why);
-    if let Err(error) = Validator::new_with_features(features()).validate_all(module) {
-        return Err(if Validator::new().validate_all(module).is_ok() {
-            unsupported(format!(
-                "the module uses relaxed SIMD, threads, shared memory, more than one memory or \
-                 64-bit memory, which plugins may not use: {error}"
-            ))
-        } else {
-            PluginError::new(
-                codes::LOAD_FAILED,
-                format!("the module is not valid: {error}"),
-            )
-        });
-    }
-    for payload in Parser::new(0).parse_all(module) {
-        let payload =
-            payload.map_err(|error| PluginError::new(codes::LOAD_FAILED, error.to_string()))?;
-        if let Payload::ImportSection(section) = payload {
-            for import in section.into_imports() {
-                let import = import
-                    .map_err(|error| PluginError::new(codes::LOAD_FAILED, error.to_string()))?;
-                if import.module != "alpha2"
-                    || !IMPORTS.contains(&import.name)
-                    || !matches!(import.ty, TypeRef::Func(_))
-                {
-                    return Err(unsupported(format!(
-                        "the module imports {}.{}; plugins import only the alpha2 host functions",
-                        import.module, import.name
-                    )));
-                }
-            }
-        }
-    }
-    Ok(())
+    check_plugin_module(module).map_err(|error| PluginError::new(error.code(), error.message()))
 }
 
 fn compiled(sha256: &str, bytes: &[u8]) -> Result<Module, PluginError> {
@@ -190,7 +141,7 @@ impl ResourceLimiter for Limiter {
     ) -> wasmtime::Result<bool> {
         let total =
             (self.table_elements - current.min(self.table_elements)).saturating_add(desired);
-        let fits = total <= MAX_TABLE_ELEMENTS;
+        let fits = u64::try_from(total).is_ok_and(|total| total <= MAX_TABLE_ELEMENTS);
         if fits {
             self.table_elements = total;
         } else {
@@ -580,10 +531,20 @@ impl Transport for WasmTransport {
         let failed = |why: String| PluginError::new(codes::DESCRIPTOR_MISMATCH, why);
         self.start_call();
         let describe = self.exports.describe.clone();
-        let packed = describe
-            .call(&mut self.store, ())
-            .map_err(|error| failed(format!("describe trapped: {error}")))?
-            .cast_unsigned();
+        let packed = match describe.call(&mut self.store, ()) {
+            Ok(packed) => packed.cast_unsigned(),
+            Err(error) => {
+                let failure = self.failure(&error);
+                let refused = PluginError::new(
+                    failure.code.unwrap_or(codes::TRAPPED),
+                    format!("describe failed: {}", failure.message),
+                );
+                return Err(match failure.details {
+                    Some(details) => refused.with_details(details),
+                    None => refused,
+                });
+            }
+        };
         let start = usize::try_from(packed & 0xffff_ffff).unwrap_or(usize::MAX);
         let len = usize::try_from(packed >> 32).unwrap_or(usize::MAX);
         if len > MAX_MANIFEST_BYTES {

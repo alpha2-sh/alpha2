@@ -254,9 +254,10 @@ export type BoxChild = PlacedChild | Node;
  * `"8px 16px"` paddings, `"repeat(3, 1fr)"` tracks); `background` and `border` take theme
  * colors.
  *
- * Text, shapes, colors and boxes among its children are drawn by the layout itself. Any other
- * child (a video, a group, a sequence) gets a place in the layout and is drawn there, clipped to
- * its rounded corners; such a place keeps still.
+ * Text, shapes, colors and boxes among its children are drawn by the layout itself; text, shapes
+ * and colors take their place from their item fields and have no `inset` or `motion_blur`. Any
+ * other child (a video, a group, a sequence) gets a place in the layout and is drawn there,
+ * clipped to its rounded corners; such a place keeps still.
  */
 export interface BoxNode {
   /**
@@ -2092,20 +2093,7 @@ export interface LoudnessTarget {
 /**
  * One mask outline and how it combines with those before it.
  */
-export type MaskShape = {
-  /**
-   * Edge softness, as a fraction of the area's shorter side. Default 0.
-   */
-  readonly feather?: Anim | null;
-  /**
-   * Keeps the outside of the outline instead.
-   */
-  readonly invert?: boolean;
-  /**
-   * `add` (default; the first adds to nothing), `subtract` or `intersect`.
-   */
-  readonly mode?: MaskMode | null;
-} & (
+export type MaskShape =
   | {
       /**
        * Center. Default `[0.5, 0.5]`.
@@ -2115,6 +2103,18 @@ export type MaskShape = {
        * Corner radius. Default 0.
        */
       readonly corner_radius?: Anim | null;
+      /**
+       * Edge softness, as a fraction of the area's shorter side. Default 0.
+       */
+      readonly feather?: Anim | null;
+      /**
+       * Keeps the outside of the outline instead.
+       */
+      readonly invert?: boolean;
+      /**
+       * `add` (default; the first adds to nothing), `subtract` or `intersect`.
+       */
+      readonly mode?: MaskMode | null;
       /**
        * Clockwise turn in degrees. Default 0.
        */
@@ -2134,6 +2134,18 @@ export type MaskShape = {
        */
       readonly center?: Anim2 | null;
       /**
+       * Edge softness, as a fraction of the area's shorter side. Default 0.
+       */
+      readonly feather?: Anim | null;
+      /**
+       * Keeps the outside of the outline instead.
+       */
+      readonly invert?: boolean;
+      /**
+       * `add` (default; the first adds to nothing), `subtract` or `intersect`.
+       */
+      readonly mode?: MaskMode | null;
+      /**
        * Clockwise turn in degrees. Default 0.
        */
       readonly rotation?: Anim | null;
@@ -2151,6 +2163,18 @@ export type MaskShape = {
        * Center. Default `[0.5, 0.5]`.
        */
       readonly center?: Anim2 | null;
+      /**
+       * Edge softness, as a fraction of the area's shorter side. Default 0.
+       */
+      readonly feather?: Anim | null;
+      /**
+       * Keeps the outside of the outline instead.
+       */
+      readonly invert?: boolean;
+      /**
+       * `add` (default; the first adds to nothing), `subtract` or `intersect`.
+       */
+      readonly mode?: MaskMode | null;
       /**
        * Corners, 3 or more.
        */
@@ -2178,9 +2202,21 @@ export type MaskShape = {
        */
       readonly center?: Anim2 | null;
       /**
+       * Edge softness, as a fraction of the area's shorter side. Default 0.
+       */
+      readonly feather?: Anim | null;
+      /**
        * Distance of the inner corners from the center. Default 0.25.
        */
       readonly inner_radius?: Anim | null;
+      /**
+       * Keeps the outside of the outline instead.
+       */
+      readonly invert?: boolean;
+      /**
+       * `add` (default; the first adds to nothing), `subtract` or `intersect`.
+       */
+      readonly mode?: MaskMode | null;
       /**
        * Distance of the tips from the center. Default 0.5.
        */
@@ -2205,11 +2241,22 @@ export type MaskShape = {
        */
       readonly d: string;
       /**
+       * Edge softness, as a fraction of the area's shorter side. Default 0.
+       */
+      readonly feather?: Anim | null;
+      /**
+       * Keeps the outside of the outline instead.
+       */
+      readonly invert?: boolean;
+      /**
+       * `add` (default; the first adds to nothing), `subtract` or `intersect`.
+       */
+      readonly mode?: MaskMode | null;
+      /**
        * An outline as SVG path data (`d`), in the area's unit square.
        */
       readonly shape: "path";
-    }
-);
+    };
 
 /**
  * What of a matte's picture is coverage.
@@ -4160,6 +4207,7 @@ export type PaintChoice =
 export interface PlacedChild {
   /**
    * Item fields of an engine layout box, as it writes them; lengths may be theme lengths.
+   * `children`, `text`, `shape`, `image`, `type`, `position` and `inset` are refused.
    */
   readonly box: Readonly<Record<string, unknown>>;
   /**

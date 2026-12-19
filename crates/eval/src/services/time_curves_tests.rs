@@ -68,12 +68,18 @@ fn each_export_answers_as_the_evaluator_does() {
         "[]"
     );
     let keyed: TimeMap =
-        serde_json::from_str(&insert_time_key(LINE, 25.0).expect("a key")).expect("a time map");
+        serde_json::from_str(&insert_time_key(LINE, 25.0, 1000.0, 1300.0).expect("a key"))
+            .expect("a time map");
     let mut expected: TimeMap = serde_json::from_str(LINE).expect("a time map");
-    crate::insert_time_key(&mut expected, MediaTime(25)).expect("a key");
+    crate::insert_time_key(
+        &mut expected,
+        MediaTime(25),
+        TimeRange::new(MediaTime(1000), MediaTime(1300)).expect("a range"),
+    )
+    .expect("a key");
     assert_eq!(keyed, expected);
     assert_eq!(
-        insert_time_key(LINE, 100.0),
+        insert_time_key(LINE, 100.0, 1000.0, 1300.0),
         to_text(&time_map(LINE).expect("a curve"))
     );
     let made = time_curve_from_speeds(
@@ -116,7 +122,7 @@ fn a_clip_or_time_map_no_project_can_hold_is_refused() {
     }
     for call in [
         time_curve_segments as fn(&str) -> Result<String, String>,
-        |map| insert_time_key(map, 50.0),
+        |map| insert_time_key(map, 50.0, 1000.0, 1300.0),
         |map| time_auto_tangents(map, "flat", None),
     ] {
         assert_eq!(
@@ -149,14 +155,28 @@ fn a_clip_or_time_map_no_project_can_hold_is_refused() {
 #[test]
 fn a_refused_time_edit_says_why() {
     assert_eq!(
-        insert_time_key(LINE, 101.0).expect_err("past the keys"),
+        insert_time_key(LINE, 101.0, 1000.0, 1300.0).expect_err("past the keys"),
         "invalid time map: the time lies outside the keyframes"
     );
     assert_eq!(
-        insert_time_key(r#"{ "type": "forward" }"#, 50.0).expect_err("not a curve"),
+        insert_time_key(r#"{ "type": "forward" }"#, 50.0, 1000.0, 1300.0).expect_err("not a curve"),
         "invalid time map: only a curve takes a keyframe"
     );
-    assert!(insert_time_key(LINE, 0.5).is_err());
+    assert!(insert_time_key(LINE, 0.5, 1000.0, 1300.0).is_err());
+    assert_eq!(
+        insert_time_key(LINE, 50.0, 1300.0, 1000.0).expect_err("a backwards source"),
+        "invalid time map: the source range ends before it starts"
+    );
+    assert!(insert_time_key(LINE, 50.0, 1000.0, 1300.5).is_err());
+    let overshoot = r#"{ "type": "curve", "keyframes": [
+        { "time": 0, "source_time": 0,
+          "interpolation": { "type": "cubic_bezier", "x1": 0.25, "y1": 0, "x2": 0.75, "y2": 1.5 } },
+        { "time": 120000, "source_time": 239999, "interpolation": { "type": "linear" } } ] }"#;
+    assert_eq!(
+        insert_time_key(overshoot, 99_000.0, 0.0, 240_000.0).expect_err("past the source"),
+        "invalid time map: a key added by the cut lies outside the accepted range"
+    );
+    assert!(insert_time_key(overshoot, 60_000.0, 0.0, 240_000.0).is_ok());
     assert_eq!(
         time_auto_tangents(LINE, "sharp", None).expect_err("an unknown mode"),
         "invalid curve: a tangent mode is smooth, monotone, flat or linear, not sharp"

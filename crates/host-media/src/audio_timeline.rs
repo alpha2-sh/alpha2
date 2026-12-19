@@ -107,6 +107,21 @@ impl Segment {
     }
 }
 
+/// Whether a `frames`-sample chunk whose timestamp says `at` continues the samples ending at
+/// `expected` instead of leaving a gap or repeating samples.
+///
+/// It continues within a chunk length, 2 ms, or two time-base units (`unit`, in source samples
+/// rounded up) of `expected`, since containers round timestamps (Matroska to the millisecond) and
+/// the browser demuxer ignores sub-frame jumps.
+#[must_use]
+pub fn continues(at: i64, expected: i64, frames: i64, rate: u32, unit: i64) -> bool {
+    let tolerance = u64::try_from(frames.max(0))
+        .unwrap_or(0)
+        .max(u64::from(rate).div_ceil(500))
+        .max(u64::try_from(unit.max(0).saturating_mul(2)).unwrap_or(0));
+    at.abs_diff(expected) < tolerance
+}
+
 /// Places one source's decoded audio by timestamp, leaving gaps silent, and resamples it to the
 /// target rate.
 pub struct SourceTimeline {
@@ -310,8 +325,41 @@ impl SourceTimeline {
 
 #[cfg(test)]
 mod tests {
-    use super::SourceTimeline;
+    use super::{SourceTimeline, continues};
     use std::collections::VecDeque;
+
+    #[test]
+    fn a_chunk_continues_strictly_within_its_tolerance() {
+        let cases = [
+            (1_024, 0, 1_024, false),
+            (1_023, 0, 1_024, true),
+            (-1_024, 0, 1_024, false),
+            (-1_023, 0, 1_024, true),
+            (95, 0, 1, true),
+            (96, 0, 1, false),
+            (-95, 0, 1, true),
+            (19, 0, 0, true),
+        ];
+        for (at, expected, frames, continuing) in cases {
+            assert_eq!(
+                continues(at, expected, frames, 48_000, 1),
+                continuing,
+                "at {at}, expected {expected}, {frames} frames"
+            );
+        }
+        assert!(continues(1_999, 0, 1, 48_000, 1_000));
+        assert!(!continues(2_000, 0, 1, 48_000, 1_000));
+    }
+
+    #[test]
+    fn extreme_positions_and_rates_do_not_overflow() {
+        assert!(!continues(i64::MIN, i64::MAX, i64::MAX, u32::MAX, i64::MAX));
+        assert!(!continues(i64::MAX, i64::MIN, i64::MIN, u32::MAX, i64::MIN));
+        assert!(!continues(i64::MAX, 0, i64::MAX, u32::MAX, i64::MAX));
+        assert!(continues(i64::MAX - 1, i64::MAX, 0, u32::MAX, 0));
+        assert!(continues(i64::MIN + 1, i64::MIN, -5, 48_000, -5));
+        assert!(continues(0, i64::MAX / 2, 0, 0, i64::MAX));
+    }
 
     fn drain(timeline: &mut SourceTimeline) -> (i64, Vec<f32>) {
         let mut output = vec![VecDeque::new()];

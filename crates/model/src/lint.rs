@@ -300,12 +300,14 @@ impl Project {
                         clip: clip.id.clone(),
                     });
                 }
+                let shown = [span(clip.timeline_range)];
+                let sampled = widened(&shown, self.settings.shutter_reach(clip.motion_blur));
                 let mut keyframes = Keyframes {
                     owner: &owner,
-                    shown: &[span(clip.timeline_range)],
+                    shown: &shown,
                     issues: &mut issues,
                 };
-                keyframes.check_clip(clip);
+                keyframes.check_clip(clip, &sampled);
                 if track.kind == TrackKind::Video
                     && !mattes.contains(&clip.id)
                     && let Some(by) = covering_clip(&covers, order, clip.timeline_range)
@@ -344,7 +346,7 @@ impl Project {
             }
             lint_cues(&grid, track, &mut issues);
             if let Some(captions) = &track.captions {
-                lint_caption_animators(&track.id, captions, &mut issues);
+                lint_caption_animators(self, &track.id, captions, &mut issues);
             }
         }
         self.lint_marked_nodes_without_motion(&mut issues);
@@ -387,7 +389,7 @@ impl Project {
                 .find(|candidate| &candidate.id == source)
                 .and_then(|source| source.fingerprint.as_ref()?.duration_ticks);
             if let (Some(duration), Some(last)) = (duration, set.last_time())
-                && last.ticks() > duration
+                && last > duration
             {
                 issues.push(LintIssue::StaleData {
                     data: set.id.clone(),
@@ -506,9 +508,24 @@ impl Project {
                     composition: composition.id.clone(),
                     node: node.id.clone(),
                 };
-                let shifted = shifts
-                    .as_ref()
-                    .map(|shifts| widened(spans, shifts[position]));
+                let blurred = matches!(
+                    node.op,
+                    crate::NodeOp::Transform {
+                        motion_blur: true,
+                        ..
+                    }
+                );
+                let (before, after) = self.settings.shutter_reach(blurred);
+                let shift = shifts.as_ref().map_or((0, 0), |shifts| shifts[position]);
+                let shifted = (shifts.is_some() || blurred).then(|| {
+                    widened(
+                        spans,
+                        (
+                            shift.0.saturating_add(before),
+                            shift.1.saturating_add(after),
+                        ),
+                    )
+                });
                 let mut keyframes = Keyframes {
                     owner: &owner,
                     shown: shifted.as_deref().unwrap_or(spans),
@@ -774,12 +791,17 @@ fn widened(spans: &[(i64, i64)], (earliest, latest): (i64, i64)) -> Vec<(i64, i6
 }
 
 impl Keyframes<'_> {
-    fn check_clip(&mut self, clip: &crate::Clip) {
+    fn check_clip(&mut self, clip: &crate::Clip, shutter_sampled: &[(i64, i64)]) {
         let visual = &clip.visual;
-        self.check_point("visual.position", &visual.position);
-        self.check("visual.scale", &visual.scale);
-        self.check("visual.rotation_degrees", &visual.rotation_degrees);
-        self.check("visual.opacity", &visual.opacity);
+        let mut blurred = Keyframes {
+            owner: self.owner,
+            shown: shutter_sampled,
+            issues: &mut *self.issues,
+        };
+        blurred.check_point("visual.position", &visual.position);
+        blurred.check("visual.scale", &visual.scale);
+        blurred.check("visual.rotation_degrees", &visual.rotation_degrees);
+        blurred.check("visual.opacity", &visual.opacity);
         for (index, mask) in clip.masks.iter().enumerate() {
             self.check_geometry(&format!("masks[{index}].shape"), &mask.shape);
             self.check(&format!("masks[{index}].feather"), &mask.feather);
@@ -960,12 +982,12 @@ impl<'a> Shown<'a> {
     /// Extends `self` with what it shows in turn: composition sources' compositions, groups'
     /// compositions, and media nodes' sources. Each pass adds one level; the graph is acyclic,
     /// so one pass per composition and source reaches every level.
-    fn propagated(self, project: &'a Project) -> Self {
+    fn propagated(mut self, project: &'a Project) -> Self {
+        self.normalize();
         let mut shown = Self {
             compositions: self.compositions.clone(),
             sources: self.sources.clone(),
         };
-        shown.normalize();
         let shifts: HashMap<&CompositionId, Vec<(i64, i64)>> = project
             .compositions
             .iter()
@@ -985,10 +1007,7 @@ impl<'a> Shown<'a> {
                 if let (Some(composition), Some(spans)) =
                     (&source.composition, shown.sources.get(&source.id))
                 {
-                    next.compositions
-                        .entry(composition)
-                        .or_default()
-                        .extend(spans);
+                    extend_merged(next.compositions.entry(composition).or_default(), spans);
                 }
             }
             for composition in &project.compositions {
@@ -1001,33 +1020,23 @@ impl<'a> Shown<'a> {
                     let spans = shifted.as_ref().unwrap_or(spans);
                     match &node.op {
                         crate::NodeOp::Group { composition, .. } => {
-                            next.compositions
-                                .entry(composition)
-                                .or_default()
-                                .extend(spans);
+                            extend_merged(next.compositions.entry(composition).or_default(), spans);
                         }
                         crate::NodeOp::Media {
                             source_id,
                             time_map: Some(map),
                             ..
                         } => {
-                            next.sources
-                                .entry(source_id)
-                                .or_default()
-                                .push(map.shown_bounds().unwrap_or((0, i64::MAX)));
+                            extend_merged(
+                                next.sources.entry(source_id).or_default(),
+                                &[map.shown_bounds().unwrap_or((0, i64::MAX))],
+                            );
                         }
                         crate::NodeOp::Media {
                             source_id, start, ..
                         } => {
-                            next.sources
-                                .entry(source_id)
-                                .or_default()
-                                .extend(spans.iter().map(|&(first, last)| {
-                                    (
-                                        first.saturating_add(start.ticks()),
-                                        last.saturating_add(start.ticks()),
-                                    )
-                                }));
+                            let started = widened(spans, (start.ticks(), start.ticks()));
+                            extend_merged(next.sources.entry(source_id).or_default(), &started);
                         }
                         _ => {}
                     }
@@ -1075,22 +1084,49 @@ impl<'a> Shown<'a> {
         }
     }
 
-    /// Sorts each list and merges spans that meet or touch.
+    /// Sorts each list, merges spans that meet or touch, and bridges the narrowest gaps of a
+    /// list past [`MAX_SHOWN_SPANS`] spans.
     fn normalize(&mut self) {
-        fn merge(spans: &mut Vec<(i64, i64)>) {
-            spans.sort_unstable();
-            let mut merged: Vec<(i64, i64)> = Vec::with_capacity(spans.len());
-            for &(first, last) in spans.iter() {
-                match merged.last_mut() {
-                    Some(held) if first <= held.1.saturating_add(1) => held.1 = held.1.max(last),
-                    _ => merged.push((first, last)),
-                }
-            }
-            *spans = merged;
-        }
-        self.compositions.values_mut().for_each(merge);
-        self.sources.values_mut().for_each(merge);
+        self.compositions.values_mut().for_each(merge_spans);
+        self.sources.values_mut().for_each(merge_spans);
     }
+}
+
+const MAX_SHOWN_SPANS: usize = 256;
+
+fn extend_merged(list: &mut Vec<(i64, i64)>, spans: &[(i64, i64)]) {
+    list.extend_from_slice(spans);
+    merge_spans(list);
+}
+
+fn merge_spans(spans: &mut Vec<(i64, i64)>) {
+    spans.sort_unstable();
+    let mut merged: Vec<(i64, i64)> = Vec::with_capacity(spans.len());
+    for &(first, last) in spans.iter() {
+        match merged.last_mut() {
+            Some(held) if first <= held.1.saturating_add(1) => held.1 = held.1.max(last),
+            _ => merged.push((first, last)),
+        }
+    }
+    if merged.len() > MAX_SHOWN_SPANS {
+        let mut gaps = (0..merged.len() - 1).collect::<Vec<_>>();
+        let gap = |at: usize| merged[at + 1].0.saturating_sub(merged[at].1);
+        let bridged = merged.len() - MAX_SHOWN_SPANS;
+        gaps.select_nth_unstable_by_key(bridged - 1, |&at| (gap(at), at));
+        let mut bridge = vec![false; merged.len() - 1];
+        for &at in &gaps[..bridged] {
+            bridge[at] = true;
+        }
+        let mut kept: Vec<(i64, i64)> = Vec::with_capacity(MAX_SHOWN_SPANS);
+        for (at, &span) in merged.iter().enumerate() {
+            match kept.last_mut() {
+                Some(held) if at > 0 && bridge[at - 1] => held.1 = held.1.max(span.1),
+                _ => kept.push(span),
+            }
+        }
+        merged = kept;
+    }
+    *spans = merged;
 }
 
 /// Calls `visit` with each keyframed setting of a node, by its path in the node
@@ -1279,9 +1315,39 @@ fn lint_cues(grid: &FrameGrid, track: &crate::Track, issues: &mut Vec<LintIssue>
     }
 }
 
+enum ShownCues<'a> {
+    Known(std::borrow::Cow<'a, [crate::CaptionCue]>),
+    Speakers(Vec<&'a str>),
+}
+
+fn shown_cues<'a>(project: &'a crate::Project, captions: &'a crate::Captions) -> ShownCues<'a> {
+    let own = ShownCues::Known(std::borrow::Cow::Borrowed(&captions.cues));
+    let Some(from) = &captions.from_words else {
+        return own;
+    };
+    let Some(set) = project.data.iter().find(|set| set.id == from.data) else {
+        return own;
+    };
+    let crate::DataValues::Words(words) = &set.values else {
+        return own;
+    };
+    match set.anchor {
+        crate::DataAnchor::Timeline => ShownCues::Known(std::borrow::Cow::Owned(
+            crate::group_words(words, from.max_chars),
+        )),
+        crate::DataAnchor::Source { .. } => ShownCues::Speakers(
+            words
+                .iter()
+                .filter_map(|word| word.speaker.as_deref())
+                .collect(),
+        ),
+    }
+}
+
 /// A caption track's animators: keyframes in cue time against every cue's span, empty
 /// animators, then styles no cue takes.
 fn lint_caption_animators(
+    project: &crate::Project,
     track: &TrackId,
     captions: &crate::Captions,
     issues: &mut Vec<LintIssue>,
@@ -1289,33 +1355,37 @@ fn lint_caption_animators(
     let owner = LintOwner::CaptionTrack {
         track: track.clone(),
     };
-    let spans = captions
-        .cues
-        .iter()
-        .filter_map(|cue| cue.timeline_range.duration())
-        .map(|duration| (0, duration.ticks().saturating_sub(1)))
-        .collect::<Vec<_>>();
-    let mut keyframes = Keyframes {
-        owner: &owner,
-        shown: &spans,
-        issues,
-    };
-    let mut check = |property: &str, keyed: Keyed<'_>| {
-        if let Keyed::Times(times, before, after) = keyed {
-            keyframes.check_times(property, times, before, after);
-        }
-    };
-    crate::text_animation::for_each_keyed_animator(
-        &captions.style.animators,
-        "style.animators",
-        &mut check,
-    );
-    crate::text::for_each_keyed_style(&captions.style, "style", &mut check);
+    let shown = shown_cues(project, captions);
+    if let ShownCues::Known(cues) = &shown {
+        let spans = cues
+            .iter()
+            .filter_map(|cue| cue.timeline_range.duration())
+            .map(|duration| (0, duration.ticks().saturating_sub(1)))
+            .collect::<Vec<_>>();
+        let mut keyframes = Keyframes {
+            owner: &owner,
+            shown: &spans,
+            issues,
+        };
+        let mut check = |property: &str, keyed: Keyed<'_>| {
+            if let Keyed::Times(times, before, after) = keyed {
+                keyframes.check_times(property, times, before, after);
+            }
+        };
+        crate::text_animation::for_each_keyed_animator(
+            &captions.style.animators,
+            "style.animators",
+            &mut check,
+        );
+        crate::text::for_each_keyed_style(&captions.style, "style", &mut check);
+    }
     empty_animators(&owner, &captions.style.animators, "style.animators", issues);
-    let timed = captions
-        .cues
-        .iter()
-        .any(|cue| cue.text.runs().iter().any(|run| run.time.is_some()));
+    let timed = match &shown {
+        ShownCues::Known(cues) => cues
+            .iter()
+            .any(|cue| cue.text.runs().iter().any(|run| run.time.is_some())),
+        ShownCues::Speakers(_) => true,
+    };
     if !timed {
         let highlights = captions
             .style
@@ -1338,10 +1408,13 @@ fn lint_caption_animators(
         }
     }
     for name in captions.styles.keys() {
-        let used = captions.cues.iter().any(|cue| {
-            cue.style.as_deref() == Some(name.as_str())
-                || (cue.style.is_none() && cue.speaker.as_deref() == Some(name.as_str()))
-        });
+        let used = match &shown {
+            ShownCues::Known(cues) => cues.iter().any(|cue| {
+                cue.style.as_deref() == Some(name.as_str())
+                    || (cue.style.is_none() && cue.speaker.as_deref() == Some(name.as_str()))
+            }),
+            ShownCues::Speakers(speakers) => speakers.contains(&name.as_str()),
+        };
         if !used {
             issues.push(LintIssue::UnusedCaptionStyle {
                 track: track.clone(),

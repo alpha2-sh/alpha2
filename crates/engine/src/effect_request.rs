@@ -1,4 +1,5 @@
-//! A runtime effect a request carries.
+//! A runtime effect definition as hosts and the browser receive it (camelCase JSON), and its
+//! conversion to [`EffectDef`]. Every type refuses fields it does not know.
 
 use alpha2_gpu::CapabilityTier;
 use alpha2_render::{
@@ -47,7 +48,7 @@ pub struct InputRequest {
 
 /// A table an effect samples.
 #[derive(Clone, Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ResourceRequest {
     /// The name the body samples it by.
     pub name: String,
@@ -87,7 +88,7 @@ pub enum TierRequest {
 
 /// A parameter of a runtime effect.
 #[derive(Clone, Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ParameterRequest {
     /// The name the body reads it by.
     pub name: String,
@@ -148,6 +149,17 @@ pub enum ParameterUnitRequest {
 }
 
 impl EffectRequest {
+    /// Parses a definition from its JSON text. The WGSL body is not compiled here.
+    ///
+    /// # Errors
+    /// Fails for JSON that is not a definition, a field the definition does not have, or a
+    /// parameter default that does not match its type.
+    pub fn parse(json: &str) -> Result<EffectDef, String> {
+        serde_json::from_str::<Self>(json)
+            .map_err(|error| error.to_string())?
+            .into_definition()
+    }
+
     /// # Errors
     /// Fails when a parameter's default does not match its type.
     pub fn into_definition(self) -> Result<EffectDef, String> {
@@ -272,3 +284,7 @@ fn value<const N: usize>(json: &Value, name: &str) -> Result<[f32; N], String> {
 fn default_tier() -> TierRequest {
     TierRequest::B
 }
+
+#[cfg(test)]
+#[path = "effect_request_tests.rs"]
+mod tests;

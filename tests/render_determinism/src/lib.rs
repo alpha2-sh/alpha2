@@ -32,16 +32,16 @@ use alpha2_time::MediaTime;
 pub const PINNED_GRAPH_HASH: u64 = 2_317_355_044_482_758_383;
 
 /// [`blur_and_stroke_hash`] on linux-x64.
-pub const PINNED_BLUR_AND_STROKE_HASH: u64 = 12_577_264_159_863_466_608;
+pub const PINNED_BLUR_AND_STROKE_HASH: u64 = 13_276_313_216_206_182_666;
 
 /// [`project_hash`] on linux-x64.
-pub const PINNED_PROJECT_HASH: u64 = 17_136_116_109_191_921_043;
+pub const PINNED_PROJECT_HASH: u64 = 13_843_114_425_496_064_382;
 
 /// [`text_fit_hash`] on linux-x64.
-pub const PINNED_TEXT_FIT_HASH: u64 = 13_886_038_456_557_030_929;
+pub const PINNED_TEXT_FIT_HASH: u64 = 14_541_541_559_430_586_104;
 
 /// [`rich_text_hash`] on linux-x64.
-pub const PINNED_RICH_TEXT_HASH: u64 = 5_665_811_289_508_202_365;
+pub const PINNED_RICH_TEXT_HASH: u64 = 18_085_095_481_186_464_807;
 
 /// A text generator and a caption cue whose runs set faces, sizes (one keyframed), paints,
 /// backgrounds and decorations.
@@ -71,7 +71,7 @@ const RICH_TEXT_FONTS: [(&str, &[u8]); 4] = [
 pub const RICH_TEXT_TIMES: [i64; 3] = [0, 30_000, 90_000];
 
 /// [`text_selectors_hash`] on linux-x64.
-pub const PINNED_TEXT_SELECTORS_HASH: u64 = 5_212_342_117_625_331_156;
+pub const PINNED_TEXT_SELECTORS_HASH: u64 = 3_005_304_510_031_162_598;
 
 /// Text generators, captions and a layout text whose animators select units in eased, ordered
 /// and patterned ways.

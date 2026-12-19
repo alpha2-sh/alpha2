@@ -762,3 +762,112 @@ test("a file that stops taking writes while the export finishes fails it as stal
   });
   assert.equal(file.committed, null);
 });
+
+test("a 10-bit export asks for a codec level that holds its picture size", async () => {
+  const levelOf = {
+    vp9: (codec) => Number(codec.split(".")[2]) / 10,
+    av1: (codec) => {
+      const index = Number.parseInt(codec.split(".")[2], 10);
+      return 2 + (index >> 2) + (index & 3) / 10;
+    },
+    hevc: (codec) => Number(codec.split(".")[3].slice(1)) / 30,
+  };
+  const asked = [];
+  for (const [videoCodec, width, height, minimum] of [
+    ["vp9", 3840, 2160, 5],
+    ["av1", 1920, 1080, 4],
+    ["av1", 3840, 2160, 5],
+    ["hevc", 3840, 2160, 5],
+  ]) {
+    class SizedFrame extends TestVideoFrame {
+      codedWidth = width;
+      codedHeight = height;
+      displayWidth = width;
+      displayHeight = height;
+      visibleRect = { x: 0, y: 0, width, height };
+      allocationSize() {
+        return width * height * 4;
+      }
+      async copyTo() {
+        return [{ offset: 0, stride: width * 4 }];
+      }
+      clone() {
+        return new SizedFrame();
+      }
+    }
+    encoders.configs = [];
+    const sink = new MediabunnySink({
+      container: "mp4",
+      videoCodec,
+      videoBitDepth: 10,
+      videoSize: { width, height },
+      videoRateControl: { bitrate: 40_000_000, bitrateMode: "variable" },
+      frameRate: { num: 30, den: 1 },
+      destination: {
+        kind: "stream",
+        writable: new WritableFileDestination(swapFile()).writable,
+      },
+    });
+    const sized = new Alpha2Exporter(
+      {
+        begin: async () => ({
+          kind: "rendered",
+          retainedBytes: 16,
+          readback: Promise.resolve(new SizedFrame()),
+        }),
+        isDeviceLost: () => false,
+        abort() {},
+      },
+      { num: 30n, den: 1n },
+      0n,
+      4_000n,
+    );
+    await exportToSink(sized, sink, async () => {}).catch(() => {});
+    const config = encoders.configs[0];
+    asked.push([
+      `${videoCodec} ${config.width}x${config.height}`,
+      config.codec,
+      levelOf[videoCodec](config.codec) >= minimum,
+    ]);
+  }
+  assert.deepEqual(
+    asked.filter(([, , holds]) => !holds),
+    [],
+  );
+});
+
+test("a 10-bit sink without a codec string needs a valid picture size and frame rate", async () => {
+  const options = (extra) => ({
+    container: "mp4",
+    videoCodec: "hevc",
+    videoBitDepth: 10,
+    videoRateControl: { bitrate: 8_000_000, bitrateMode: "variable" },
+    videoLatencyMode: "quality",
+    destination: { kind: "memory", maxBytes: 1 << 20 },
+    ...extra,
+  });
+  for (const extra of [
+    {},
+    { videoSize: { width: 0, height: 1080 } },
+    { videoSize: { width: 1920.5, height: 1080 } },
+    { videoSize: { width: 1920, height: -1 } },
+    { videoSize: { width: 1920, height: 1080 }, frameRate: { num: 0, den: 1 } },
+    {
+      videoSize: { width: 1920, height: 1080 },
+      frameRate: { num: 30, den: Number.NaN },
+    },
+  ])
+    assert.throws(
+      () => new MediabunnySink(options(extra)),
+      RangeError,
+      JSON.stringify(extra),
+    );
+  const named = new MediabunnySink(
+    options({ videoCodecString: "hvc1.2.4.L153.B0" }),
+  );
+  await named.abort(new Error("done"));
+  const sized = new MediabunnySink(
+    options({ videoSize: { width: 1920, height: 1080 } }),
+  );
+  await sized.abort(new Error("done"));
+});

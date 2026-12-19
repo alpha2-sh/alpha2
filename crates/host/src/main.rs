@@ -68,6 +68,7 @@ mod termination;
 mod tests;
 mod text_file;
 mod trace;
+mod url_ref;
 #[cfg(feature = "hwencode")]
 mod yuv_transcode;
 
@@ -1515,6 +1516,8 @@ struct Serving {
     extract: crate::extract_request::ExtractOptions,
     #[cfg(test)]
     pause_between_reads: bool,
+    #[cfg(test)]
+    device_init_limit: Option<Duration>,
 }
 
 impl Serving {
@@ -1532,6 +1535,8 @@ impl Serving {
             extract: crate::extract_request::ExtractOptions::DEFAULT,
             #[cfg(test)]
             pause_between_reads: false,
+            #[cfg(test)]
+            device_init_limit: None,
         }
     }
 
@@ -1556,14 +1561,64 @@ impl Serving {
         if let Some(device) = &self.device {
             return Ok(Arc::clone(device));
         }
-        let host = (self.create)(self.policy)?;
-        self.lifecycle.set_renderer(renderer_facts(&host));
-        let device = Arc::clone(host.device());
-        if self.extract.plugins.allows_gpu() && host.adapter_choice.is_some() {
-            let _ = device.plugin_gpu();
+        let (create, policy) = (self.create, self.policy);
+        let probe_plugin_gpu = self.extract.plugins.allows_gpu();
+        let made = std::thread::Builder::new()
+            .name("alpha2-device".to_owned())
+            .stack_size(COMMAND_STACK_BYTES)
+            .spawn(move || {
+                std::panic::catch_unwind(move || {
+                    let host = create(policy)?;
+                    let facts = renderer_facts(&host);
+                    let device = Arc::clone(host.device());
+                    if probe_plugin_gpu && host.adapter_choice.is_some() {
+                        let _ = device.plugin_gpu();
+                    }
+                    Ok((device, facts))
+                })
+                .unwrap_or_else(|payload| {
+                    Err(HostError::new(
+                        "INTERNAL",
+                        format!(
+                            "making the GPU device panicked: {}",
+                            crate::failure::panic_message(&*payload)
+                        ),
+                    ))
+                })
+            })
+            .map_err(|error| {
+                HostError::new(
+                    "INTERNAL",
+                    format!("starting the thread that makes the GPU device failed: {error}"),
+                )
+            })?;
+        #[cfg(test)]
+        let limit = self
+            .device_init_limit
+            .unwrap_or_else(heartbeat::configured_request_stall_limit);
+        #[cfg(not(test))]
+        let limit = heartbeat::configured_request_stall_limit();
+        match heartbeat::join_or_leave(made, &[], limit, Some(limit)) {
+            heartbeat::Joined::Finished(Ok((device, facts))) => {
+                self.lifecycle.set_renderer(facts);
+                self.device = Some(Arc::clone(&device));
+                Ok(device)
+            }
+            heartbeat::Joined::Finished(Err(error)) => Err(error),
+            heartbeat::Joined::Panicked => {
+                Err(HostError::new("INTERNAL", "making the GPU device panicked"))
+            }
+            heartbeat::Joined::Left => {
+                heartbeat::mark_threads_abandoned();
+                Err(HostError::new(
+                    "GPU_INIT_FAILED",
+                    format!(
+                        "making the GPU device did not finish within {} s",
+                        limit.as_secs()
+                    ),
+                ))
+            }
         }
-        self.device = Some(Arc::clone(&device));
-        Ok(device)
     }
 }
 
@@ -1712,7 +1767,7 @@ fn dispatch<'scope>(
                     | crate::protocol::Request::Edit(_)
                     | crate::protocol::Request::Diagnose(_)
             ),
-            Err(_) => refused_export,
+            Err(_) => false,
         };
         // Taken first, so a request that runs alone answers before the next one makes the device.
         // A request thread the supervisor left never frees its slot.
@@ -1842,6 +1897,7 @@ impl RequestWork {
         };
         let mut host = device.clone().map(Host::for_request);
         let missing = || HostError::new("INTERNAL", "the request has no GPU device to run on");
+        let stopped_request = StoppedRequest::of(&envelope);
         let is_extract = matches!(
             envelope,
             Ok(crate::protocol::Request::Extract(_) | crate::protocol::Request::ProcessPlugin(_))
@@ -1894,7 +1950,7 @@ impl RequestWork {
             },
             Err(error) if refused_export => match &host {
                 Some(host) => Err(host.refuse_export(error)),
-                None => Err(missing()),
+                None => Err(with_startup_failure(error)),
             },
             Err(error) => Err(error),
         }));
@@ -1912,7 +1968,7 @@ impl RequestWork {
             lifecycle.record_defect();
         }
         let response = match (response, guard.retired()) {
-            (Err(error), Some(reason)) => Err(stopped_by_retiring(error, reason, is_export)),
+            (Err(error), Some(reason)) => Err(stopped_by_retiring(error, reason, stopped_request)),
             (response, _) => response,
         };
         if is_extract && let Some(host) = host.as_mut() {
@@ -2014,15 +2070,48 @@ fn request_stalled(watch: &heartbeat::RequestWatch, stalled_for: Duration) {
     let _ = write_answer(out, &watch.id, Err(error), &[], lifecycle);
 }
 
-/// A request the host stopped because it retires is answered `CANCELLED` with
-/// `details.hostRetiring`; an export that failed for a reason of its own keeps that reason.
-fn stopped_by_retiring(error: HostError, reason: &str, is_export: bool) -> HostError {
-    let mut error = if error.code == "CANCELLED" {
-        error
-    } else if is_export {
-        return error;
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum StoppedRequest {
+    Export,
+    Extract,
+    Other,
+}
+
+impl StoppedRequest {
+    fn of(envelope: &Result<crate::protocol::Request, HostError>) -> Self {
+        match envelope {
+            Ok(crate::protocol::Request::Export(_)) => Self::Export,
+            Ok(crate::protocol::Request::Extract(_)) => Self::Extract,
+            _ => Self::Other,
+        }
+    }
+}
+
+fn retirement_code(reason: &str) -> &'static str {
+    if reason == DrainReason::DeviceLost.as_str() {
+        "GPU_DEVICE_LOST"
     } else {
-        HostError::new("CANCELLED", termination::retiring_message(reason))
+        "HOST_STALLED"
+    }
+}
+
+fn stopped_by_retiring(mut error: HostError, reason: &str, request: StoppedRequest) -> HostError {
+    if request == StoppedRequest::Export && error.code != "CANCELLED" {
+        return error;
+    }
+    let mut error = if request != StoppedRequest::Other {
+        error.code = retirement_code(reason);
+        if let Some(failure) = error.failure.as_mut() {
+            crate::failure::reclassify_failure_json(failure, error.code);
+        }
+        error
+    } else if error.outputs_in_place().is_empty() {
+        HostError::new("HOST_RETIRING", termination::retiring_message(reason))
+    } else {
+        error.restated(
+            retirement_code(reason),
+            &termination::retiring_stopped_message(reason),
+        )
     };
     let mut details = match error.details.take() {
         Some(Value::Object(details)) => details,
@@ -2384,11 +2473,15 @@ fn write_answer(
 fn cancelled_before_start(is_export: bool) -> HostError {
     let error = HostError::new("CANCELLED", "the request was cancelled before it started");
     if is_export {
-        let failure = crate::failure::startup_failure_json(error.code, &error.message, None);
-        error.with_failure(failure)
+        with_startup_failure(error)
     } else {
         error
     }
+}
+
+fn with_startup_failure(error: HostError) -> HostError {
+    let failure = crate::failure::startup_failure_json(error.code, &error.message, None);
+    error.with_failure(failure)
 }
 
 /// One JSON line on standard output, for the commands other than `serve`.

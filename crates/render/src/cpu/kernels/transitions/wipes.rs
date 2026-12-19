@@ -167,19 +167,23 @@ fn heart_terms(point: Vec2, center: Vec2, size: f32) -> (f32, f32) {
     )
 }
 
+/// Mirrors heart.wgsl's `SMALLEST_SIZE`.
+const HEART_SMALLEST_SIZE: f32 = 1.0e-6;
+
 fn heart(context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [Rgba]) {
     let progress = context.progress();
+    let size = progress.max(HEART_SMALLEST_SIZE);
     let center = [0.5, 0.4];
     transition_row(context, y, x0, out, |x, uv| {
         let width = fwidth_fine(context.size, x, y, |uv| {
-            let (edge, value) = heart_terms(gl_uv(uv), center, progress);
+            let (edge, value) = heart_terms(gl_uv(uv), center, size);
             value - edge
         });
         let uv = gl_uv(uv);
         let mask = if progress == 0.0 {
             0.0
         } else {
-            let (edge, value) = heart_terms(uv, center, progress);
+            let (edge, value) = heart_terms(uv, center, size);
             builtin_aa_step(edge, value, width)
         };
         mix4(gl_from_color(context, uv), gl_to_color(context, uv), mask)
@@ -199,7 +203,7 @@ fn barn_door(
     let regress = 1.0 - progress;
     let s = |uv: Vec2| {
         if opening {
-            2.0 - ((uv[axis] - 0.5) / (regress - 1.0)).abs() - 2.0 * regress
+            2.0 - ((uv[axis] - 0.5) / -progress).abs() - 2.0 * regress
         } else {
             2.0 - ((uv[axis] - 0.5) / (progress - 1.0)).abs() - 2.0 * progress
         }

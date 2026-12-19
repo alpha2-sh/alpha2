@@ -141,8 +141,8 @@ impl Renderer {
     #[allow(clippy::too_many_lines)]
     pub fn execute_graph(&self, graph: &RenderGraph<'_>) -> Result<RenderedTexture, GraphError> {
         let _frame = self.frame_lock.hold();
-        let start = self.prepare_graph(graph, &[], FramePack::Nothing)?;
         let mut command_encoder = self.command_encoder("alpha2 render graph encoder");
+        let start = self.prepare_graph(&command_encoder, graph, &[], FramePack::Nothing)?;
         let graph_work = self.encode_graph(start, graph, &mut command_encoder, &[], None)?;
         graph_work.flush_uniforms(self.gpu.queue());
         self.submit([command_encoder.finish()])
@@ -152,6 +152,7 @@ impl Renderer {
 
     pub(crate) fn prepare_graph(
         &self,
+        _encoder: &crate::renderer::RenderEncoder,
         graph: &RenderGraph<'_>,
         sources: &[SourceWorkTicket<'_>],
         pack: FramePack,

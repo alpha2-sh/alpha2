@@ -97,6 +97,14 @@ manifest_scalar() {
 release_tag=$(manifest_scalar release_tag)
 sdk_release_url="https://github.com/$(manifest_scalar repository)/releases"
 ffmpeg_version=$(manifest_scalar ffmpeg_version)
+source_url=$(manifest_scalar source_url)
+source_sha256=$(manifest_scalar source_sha256)
+require_manifest_value() {
+  test -n "$2" || { echo "$manifest has no $1" >&2; exit 1; }
+}
+require_manifest_value ffmpeg_version "$ffmpeg_version"
+require_manifest_value source_url "$source_url"
+require_manifest_value source_sha256 "$source_sha256"
 report_name=$(awk -F ' *= *' -v section="[assets.$target]" '
   $0 == section { active = 1; next }
   active && /^\[/ { exit }
@@ -202,15 +210,15 @@ package_archive() {
   cat > "$package/compliance/SOURCE.md" <<EOF
 # FFmpeg source and provenance
 
-This alpha2 archive was linked dynamically against FFmpeg 8.1.3 from the pinned
+This alpha2 archive was linked dynamically against FFmpeg $ffmpeg_version from the pinned
 shared SDK release:
 
 - SDK release: $sdk_release_url/tag/$release_tag
 - Corresponding source: $sdk_release_url/download/$release_tag/ffmpeg-$ffmpeg_version.tar.xz
   with these FFmpeg patches applied in order, each a release asset:
 $patch_list
-- Upstream source: https://ffmpeg.org/releases/ffmpeg-8.1.3.tar.xz
-- Source SHA-256: 7138d28c96d9d3e3af4ee3d8cad72741f8ffb40da90c1112235dea3ecd3178a3
+- Upstream source: $source_url
+- Source SHA-256: $source_sha256
 - License: LGPL-2.1-or-later
 
 The complete build scripts are published in the SDK repository. The exact

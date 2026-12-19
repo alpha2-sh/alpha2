@@ -1,7 +1,10 @@
-use std::io::Cursor;
+use std::fmt::Write as _;
+use std::io::{Cursor, Read, Seek, SeekFrom};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::mp4::tests::{corpus_dir, packets};
-use crate::{ContainerReader, DemuxError, MatroskaReader, Packet};
+use crate::{ContainerReader, DemuxError, MatroskaReader, Packet, TrackInfo};
 
 /// Opens `data` and reads and seeks every track; damaged data may fail but must not panic.
 fn exercise(data: Vec<u8>) -> Result<usize, DemuxError> {
@@ -173,5 +176,259 @@ fn hostile_matroska_inputs_read_and_seek_without_a_panic() {
                 let _ = reader.next_packet(track.id);
             }
         }
+    }
+}
+
+#[test]
+fn aac_configs_with_a_sync_extension_report_the_sbr_rate() {
+    use crate::mp4::describe::audio_specific_config;
+    assert_eq!(
+        (
+            audio_specific_config(&[0x13, 0x10, 0x56, 0xe5, 0x98]),
+            audio_specific_config(&[0x13, 0x90, 0x56, 0xe5, 0xa0])
+        ),
+        (Some((48_000, 2)), Some((44_100, 2)))
+    );
+}
+
+#[test]
+fn laced_sbr_aac_frames_step_by_one_output_frame() {
+    let tracks = "b6aeb4d781018381028692415f4141432f4d504547342f4c432f534252e198b58840d7700000000000\
+                  78b58840e77000000000009f8102";
+    let rest = "1f43b67596e78100a3918100008402001122330011223300112233";
+    let mut reader = MatroskaReader::new(Cursor::new(file(tracks, rest))).expect("opens");
+    let track = reader.tracks()[0].clone();
+    let rate = track.audio.as_ref().map(|audio| audio.sample_rate);
+    let times = packets(&mut reader, track.id)
+        .iter()
+        .map(|packet| packet.pts * 1000 / i64::from(track.timescale))
+        .collect::<Vec<_>>();
+    assert_eq!((rate, times), (Some(48_000), vec![0, 43, 85]));
+}
+
+fn element(id: &str, body: &str) -> String {
+    assert!(body.len() / 2 < 0x7f, "one-byte EBML size");
+    format!("{id}{:02x}{body}", 0x80 | (body.len() / 2))
+}
+
+fn aac_tracks(codec_id: &str, private: &str, output: Option<&str>, extra: &str) -> String {
+    let id = codec_id.bytes().fold(String::new(), |mut hex, byte| {
+        let _ = write!(hex, "{byte:02x}");
+        hex
+    });
+    let output = output.map_or(String::new(), |rate| format!("78b588{rate}"));
+    let audio = format!("b58840d7700000000000{output}9f8101");
+    let private = if private.is_empty() {
+        String::new()
+    } else {
+        element("63a2", private)
+    };
+    let entry = format!(
+        "d78101838102{}{private}{extra}{}",
+        element("86", &id),
+        element("e1", &audio)
+    );
+    element("", &element("ae", &entry))
+}
+
+fn aac_times(tracks: &str, rest: &str) -> (TrackInfo, Vec<Packet>) {
+    let mut reader = MatroskaReader::new(Cursor::new(file(tracks, rest))).expect("opens");
+    let track = reader.tracks()[0].clone();
+    let packets = packets(&mut reader, track.id);
+    (track, packets)
+}
+
+#[test]
+fn implicit_sbr_keeps_the_output_sampling_frequency_and_steps_by_core_frames() {
+    let tracks = aac_tracks("A_AAC", "1310", Some(RATE_48K), "");
+    let rest = "1f43b67596e78100a3918100008402001122330011223300112233";
+    let (track, packets) = aac_times(&tracks, rest);
+    let audio = track.audio.expect("audio");
+    let times: Vec<i64> = packets
+        .iter()
+        .map(|packet| packet.pts * 1_000 / i64::from(track.timescale))
+        .collect();
+    assert_eq!(
+        (audio.sample_rate, audio.channels, times),
+        (48_000, 2, vec![0, 43, 85])
+    );
+}
+
+#[test]
+fn a_codec_delay_on_an_implicit_sbr_track_counts_at_the_output_rate() {
+    let tracks = aac_tracks("A_AAC", "1310", Some(RATE_48K), "56aa8401458556");
+    let rest = "1f43b67596e78100a3918100008402001122330011223300112233";
+    let (track, packets) = aac_times(&tracks, rest);
+    assert_eq!(
+        (track.audio.expect("audio").priming, packets[0].discard.0),
+        (1_024, 1_024)
+    );
+}
+
+#[test]
+fn an_unlaced_sbr_aac_block_after_the_first_lasts_one_output_frame() {
+    let tracks = aac_tracks("A_AAC", "131056e598", None, "");
+    let rest = "1f43b67597e78100a3888100008011223344a38881002a8011223344";
+    let (track, packets) = aac_times(&tracks, rest);
+    let millis: Vec<i64> = packets
+        .iter()
+        .map(|packet| packet.duration * 1_000 / i64::from(track.timescale))
+        .collect();
+    assert_eq!(millis, [0, 42]);
+}
+
+#[test]
+fn explicit_sbr_and_synthesized_mono_sbr_stay_one_channel() {
+    let tracks = aac_tracks("A_AAC", "2b098800", None, "");
+    let (track, _) = aac_times(&tracks, "");
+    let audio = track.audio.expect("audio");
+    assert_eq!((audio.sample_rate, audio.channels), (48_000, 1));
+    let tracks = aac_tracks("A_AAC/MPEG4/LC/SBR", "", Some(RATE_48K), "");
+    let (track, packets) = aac_times(
+        &tracks,
+        "1f43b67596e78100a3918100008402001122330011223300112233",
+    );
+    let audio = track.audio.expect("audio");
+    assert_eq!(
+        (
+            audio.sample_rate,
+            audio.channels,
+            crate::aac_parametric_stereo(Some(&audio.codec_private)),
+            packets[1].pts * 1_000 / i64::from(track.timescale)
+        ),
+        (48_000, 1, crate::ParametricStereo::Possible, 43)
+    );
+}
+
+struct CountedReads {
+    inner: Cursor<Vec<u8>>,
+    read: Arc<AtomicU64>,
+}
+
+impl Read for CountedReads {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let read = self.inner.read(buf)?;
+        self.read.fetch_add(read as u64, Ordering::Relaxed);
+        Ok(read)
+    }
+}
+
+impl Seek for CountedReads {
+    fn seek(&mut self, pos: SeekFrom) -> std::io::Result<u64> {
+        self.inner.seek(pos)
+    }
+}
+
+fn bytes_read_seeking_past_the_last_block(clusters: usize) -> (u64, u64) {
+    let padding = 1 << 18;
+    let mut empty = from_hex(&format!(
+        "1f43b67501{:014x}e78100ec01{padding:014x}",
+        3 + 9 + padding
+    ));
+    empty.resize(empty.len() + padding, 0);
+    let mut data = file(&pcm_track(RATE_48K), "1f43b6758de78100a3888100008000000000");
+    for _ in 0..clusters {
+        data.extend_from_slice(&empty);
+    }
+    let length = data.len() as u64;
+    let read = Arc::new(AtomicU64::new(0));
+    let source = CountedReads {
+        inner: Cursor::new(data),
+        read: Arc::clone(&read),
+    };
+    let mut reader = MatroskaReader::new(source).expect("opens");
+    let track = reader.tracks()[0].id;
+    read.store(0, Ordering::Relaxed);
+    assert_eq!(reader.seek(track, i64::MAX).expect("seek"), Some(0));
+    (length, read.load(Ordering::Relaxed))
+}
+
+#[test]
+fn a_seek_past_the_last_block_of_its_track_reads_linearly_in_the_clusters_after_it() {
+    let (short, short_read) = bytes_read_seeking_past_the_last_block(16);
+    let (long, long_read) = bytes_read_seeking_past_the_last_block(32);
+    assert!(
+        long_read * 2 <= short_read * 5,
+        "doubling the clusters took a seek from {short_read} bytes read ({short}-byte file) to \
+         {long_read} ({long}-byte file)"
+    );
+}
+
+#[test]
+fn the_cluster_positions_kept_are_bounded() {
+    let clusters = (1 << 20) + (1 << 18);
+    let mut data = file(&pcm_track(RATE_48K), "");
+    data.reserve(clusters * 8 + 18);
+    for _ in 0..clusters {
+        data.extend_from_slice(&from_hex("1f43b67583e78100"));
+    }
+    data.extend_from_slice(&from_hex("1f43b6758de78100a3888100008000000000"));
+    let mut reader = MatroskaReader::new(Cursor::new(data)).expect("opens");
+    let track = reader.tracks()[0].id;
+    assert_eq!(reader.seek(track, i64::MAX).expect("seek"), Some(0));
+    assert!(
+        reader.clusters_seen() <= 1 << 20,
+        "{} cluster positions kept for {} clusters",
+        reader.clusters_seen(),
+        clusters + 1
+    );
+}
+
+#[test]
+fn a_thinned_cluster_map_seeks_to_the_same_keyframe() {
+    let clusters = (1_usize << 20) + (1 << 18);
+    let mut data = file(&pcm_track(RATE_48K), "");
+    data.reserve(clusters * 10);
+    for index in 0..clusters {
+        let hex = if index % 4096 == 2047 {
+            format!("1f43b6758fe783{index:06x}a3888100008000000000")
+        } else {
+            format!("1f43b67585e783{index:06x}")
+        };
+        data.extend_from_slice(&from_hex(&hex));
+    }
+    let blocks = only_packets(data.clone())
+        .iter()
+        .map(|packet| packet.pts)
+        .collect::<Vec<_>>();
+    assert_eq!(blocks.len(), clusters / 4096);
+    let mut reader = MatroskaReader::new(Cursor::new(data)).expect("opens");
+    let track = reader.tracks()[0].id;
+    let last = *blocks.last().expect("blocks");
+    assert_eq!(reader.seek(track, i64::MAX).expect("seek"), Some(last));
+    assert!(reader.clusters_seen() <= 1 << 20);
+    for pair in blocks.windows(2).step_by(37) {
+        let (at, next) = (pair[0], pair[1]);
+        for target in [at, at.midpoint(next), next - 1] {
+            assert_eq!(
+                reader.seek(track, target).expect("seek"),
+                Some(at),
+                "target {target}"
+            );
+            let packet = reader.next_packet(track).expect("packet").expect("a block");
+            assert_eq!(packet.pts, at, "target {target}");
+        }
+    }
+}
+
+#[test]
+fn stereo_modes_scale_the_display_size_as_ffmpeg_does() {
+    use crate::matroska::describe::{VideoFields, aspect};
+    let sar = |num, den| alpha2_media::SampleAspectRatio::new(num, den);
+    for mode in 0..=14 {
+        let fields = VideoFields {
+            pixel_width: 1920,
+            pixel_height: 1080,
+            display_width: Some(1920),
+            display_height: Some(1080),
+            stereo_mode: Some(mode),
+            ..VideoFields::default()
+        };
+        let expected = match mode {
+            1 | 8 | 9 | 11 => sar(2, 1),
+            2 | 3 | 6 | 7 => sar(1, 2),
+            _ => sar(1, 1),
+        };
+        assert_eq!(aspect(&fields), expected, "stereo mode {mode}");
     }
 }

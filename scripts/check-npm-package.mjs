@@ -119,7 +119,7 @@ if (packageNotices !== workspaceNotices) {
 // Raise a budget when a feature needs it; do not contort code to fit. Keep each budget at least
 // 20% over what the pinned toolchain builds, so feature work or a compiler release does not fail.
 const wasmBudgets = {
-  "alpha2_wasm_bg.wasm": 16_990_000,
+  "alpha2_wasm_bg.wasm": 19_110_000,
   "alpha2_audio_worklet.wasm": 180_000,
   "alpha2_compose_bg.wasm": 7_710_000,
   "alpha2_extensions_bg.wasm": 6_810_000,

@@ -13,9 +13,11 @@ the end of input, ``KeyboardInterrupt`` or ``SystemExit`` ends the server.
 from __future__ import annotations
 
 import base64
+import collections
 import json
 import math
 import os
+import re
 import stat
 import sys
 import threading
@@ -125,6 +127,26 @@ def _section(topic: str, name: str, fallback: str | None = None) -> dict[str, An
 
 def _topic(topic: str) -> list[dict[str, Any]]:
     return next(item["groups"] for item in _reference.index()["topics"] if item["topic"] == topic)
+
+
+def _effect_names() -> dict[str, list[str]]:
+    groups = _topic("effects")
+    short = collections.Counter(
+        name
+        for group in groups
+        for item in group["definitions"]
+        for name in item.get("also", ())[:1]
+    )
+    return {
+        group["title"]: [
+            next(
+                (name for name in item.get("also", ())[:1] if short[name] == 1),
+                item["name"],
+            )
+            for item in group["definitions"]
+        ]
+        for group in groups
+    }
 
 
 def _node_types() -> list[str]:
@@ -532,12 +554,7 @@ class Server:
                 {"type": name, "summary": _reference.entry("compose", name)["summary"]}
                 for name in _node_types()
             ],
-            "effects": {
-                group["title"]: [
-                    next(iter(item.get("also", ())), item["name"]) for item in group["definitions"]
-                ]
-                for group in _topic("effects")
-            },
+            "effects": _effect_names(),
             "templates": [template["template"]["id"] for template in self.all_templates()],
             "themes": list(_native.COMPOSE_THEMES),
             "note": "Pass `node` for one node type's section, `effect` for one built-in effect, "
@@ -614,7 +631,7 @@ class Server:
                 compiled,
                 at,
                 output,
-                overwrite=bool(arguments.get("overwrite", False)),
+                overwrite=arguments.get("overwrite", False),
             )
         )
         still = result["stills"][0]
@@ -634,7 +651,7 @@ class Server:
             raise ToolError("output is the path of a video file")
         output = self.writable(arguments["output"])
         compiled = self.renderable(arguments)
-        options: dict[str, Any] = {"overwrite": bool(arguments.get("overwrite", False))}
+        options: dict[str, Any] = {"overwrite": arguments.get("overwrite", False)}
         for name, option in (("start", "start_ticks"), ("end", "end_ticks")):
             value = _ticks(arguments, name)
             if value is not None:
@@ -885,8 +902,39 @@ def _failure(message: str, details: Mapping[str, Any], structured: bool) -> dict
     return answer
 
 
+_JSON_TYPES: dict[str, tuple[str, Callable[[Any], bool]]] = {
+    "object": ("an object", lambda value: isinstance(value, dict)),
+    "array": ("a list", lambda value: isinstance(value, list)),
+    "string": ("a string", lambda value: isinstance(value, str)),
+    "number": (
+        "a number",
+        lambda value: isinstance(value, (int, float)) and not isinstance(value, bool),
+    ),
+    "integer": (
+        "a whole number",
+        lambda value: isinstance(value, int) and not isinstance(value, bool),
+    ),
+    "boolean": ("true or false", lambda value: isinstance(value, bool)),
+    "null": ("null", lambda value: value is None),
+}
+
+
+def _check_arguments(tool: Tool, arguments: dict[str, Any]) -> None:
+    properties = tool.input_schema.get("properties", {})
+    for name, value in arguments.items():
+        if name not in properties:
+            raise ToolError(f"{name} is not an argument of {tool.name}")
+        declared = properties[name].get("type")
+        if declared is None:
+            continue
+        kinds = [declared] if isinstance(declared, str) else list(declared)
+        if not any(_JSON_TYPES[kind][1](value) for kind in kinds):
+            raise ToolError(f"{name} is {' or '.join(_JSON_TYPES[kind][0] for kind in kinds)}")
+
+
 def _call(tool: Tool, arguments: dict[str, Any], structured: bool) -> dict[str, Any]:
     try:
+        _check_arguments(tool, arguments)
         return _content(tool.run(arguments), structured)
     except ToolError as error:
         return _failure(str(error), error.details, structured)
@@ -987,12 +1035,34 @@ def serve(server: Server, reader: IO[bytes] | None = None, writer: IO[bytes] | N
         server.close()
 
 
+_DEEPEST = 128
+
+_NESTING = re.compile(rb'"(?:[^"\\]++|\\.)*+"|[\[\]{}]')
+
+
+def _nested_too_deep(line: bytes) -> bool:
+    if line.count(b"[") + line.count(b"{") <= _DEEPEST:
+        return False
+    depth = 0
+    for token in _NESTING.finditer(line):
+        bracket = token[0]
+        if bracket in (b"[", b"{"):
+            depth += 1
+            if depth > _DEEPEST:
+                return True
+        elif bracket in (b"]", b"}"):
+            depth -= 1
+    return False
+
+
 def _reply(protocol: _Protocol, line: bytes) -> dict[str, Any] | None:
+    if _nested_too_deep(line):
+        return _error(None, -32700, f"nested deeper than {_DEEPEST}")
     try:
         message = json.loads(line)
     except (KeyboardInterrupt, SystemExit, GeneratorExit):
         raise
-    except BaseException:  # noqa: BLE001 - also too deep (RecursionError) or not UTF-8
+    except BaseException:  # noqa: BLE001 - also not UTF-8
         return _error(None, -32700, "not JSON")
     try:
         return protocol.answer(message)

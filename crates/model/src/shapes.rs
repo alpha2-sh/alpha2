@@ -44,7 +44,7 @@ pub enum ShapeItem {
     /// enclosing group's for paints and trims after the group.
     Group {
         /// The group's items, front first.
-        #[serde(deserialize_with = "crate::bounded::seq::<_, _, { crate::MAX_SHAPE_ITEMS }>")]
+        #[serde(deserialize_with = "crate::bounded::shape_group_items")]
         #[cfg_attr(feature = "schema", schemars(length(max = crate::MAX_SHAPE_ITEMS)))]
         items: Vec<ShapeItem>,
         /// Where the group lies, and how opaque it is.

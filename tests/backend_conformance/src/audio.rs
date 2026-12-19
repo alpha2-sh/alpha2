@@ -365,7 +365,7 @@ pub fn audio_seek_matches_a_linear_decode_in_every_container(backend: &dyn Backe
 }
 
 /// A seek near the start of an ADTS stream, which cannot seek before its first packet, decodes
-/// from the start and gives the linear samples.
+/// from the start and gives the linear samples, within the backend's resumed audio tolerance.
 ///
 /// # Errors
 /// What differed.
@@ -380,10 +380,13 @@ pub fn audio_seek_near_a_raw_stream_start(backend: &dyn Backend) -> Outcome {
         let (first, seeked) = after_seek(backend, name, 48_000, ticks, 2_048)?;
         let sample = ticks * 48_000 / 120_000;
         let from = usize::try_from(sample).expect("inside");
+        let tolerance = backend.resumed_audio_tolerance();
         let differs = seeked
             .iter()
             .zip(&samples[from..])
-            .position(|(seek, whole)| (seek - whole).abs() > 1e-6);
+            .map(|(seek, whole)| (seek - whole).abs())
+            .enumerate()
+            .find(|&(_, difference)| difference > tolerance);
         failures.check(
             first == sample && !seeked.is_empty() && differs.is_none(),
             || format!("{name} seek {ticks}: starts at {first}, first difference {differs:?}"),

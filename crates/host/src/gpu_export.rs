@@ -29,7 +29,7 @@ use alpha2_audio::TransportState;
 use alpha2_engine::{
     AudioRenderer, EngineProject, ExportStepTimings, Exporter, FramesWithText, QualityProfile,
 };
-use alpha2_media::EncodeEvent;
+use alpha2_media::{EncodeEvent, SpeakerLayout};
 use alpha2_native::{
     AudioStreamConfig, HardwareEncodeCapability, HardwareEncodeDevice, HardwareEncodeOpenError,
     HardwareEncodeRequest, NativeAudioCodec,
@@ -340,7 +340,7 @@ impl Host {
                 audio: has_audio.then_some(AudioStreamConfig {
                     codec: audio_codec,
                     sample_rate: project.settings.sample_rate,
-                    channels: 2,
+                    speakers: SpeakerLayout::STEREO,
                     bit_rate: audio_rate.bitrate,
                 }),
             })
@@ -608,6 +608,9 @@ impl Host {
                 metrics.decoder_session_reopens = metrics
                     .decoder_session_reopens
                     .saturating_add(decoded.decoder_session_reopens);
+                metrics.decoder_handovers = metrics
+                    .decoder_handovers
+                    .saturating_add(decoded.decoder_handovers);
                 metrics.software_decoded_frames = metrics
                     .software_decoded_frames
                     .saturating_add(decoded.software_decoded_frames);

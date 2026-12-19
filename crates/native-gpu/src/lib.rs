@@ -7,8 +7,13 @@
 mod android;
 #[cfg(all(
     test,
-    feature = "hwdevice",
-    any(target_os = "linux", target_os = "windows", target_os = "macos")
+    any(
+        all(
+            feature = "hwdevice",
+            any(target_os = "linux", target_os = "windows", target_os = "macos")
+        ),
+        all(target_os = "android", feature = "ahb-import")
+    )
 ))]
 mod conformance;
 mod context;
@@ -90,7 +95,8 @@ mod memory_budget;
 mod metal;
 #[cfg(any(
     feature = "hwdevice",
-    all(target_vendor = "apple", feature = "iosurface-import")
+    all(target_vendor = "apple", feature = "iosurface-import"),
+    all(target_os = "android", feature = "ahb-import")
 ))]
 mod status;
 mod surface_budget;

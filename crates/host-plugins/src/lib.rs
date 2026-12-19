@@ -102,8 +102,8 @@ pub mod codes {
     pub const REFUSED: &str = "PLUGIN_REFUSED";
     /// The artifact's descriptor differs from the manifest's.
     pub const DESCRIPTOR_MISMATCH: &str = "PLUGIN_DESCRIPTOR_MISMATCH";
-    /// The wasm module uses relaxed SIMD, threads, shared memory, more than one memory or 64-bit
-    /// memory, or imports something else.
+    /// The wasm module uses a feature outside [`alpha2_engine::extract::allowed_wasm_features`],
+    /// or imports something else.
     pub const UNSUPPORTED_FEATURE: &str = "PLUGIN_UNSUPPORTED_FEATURE";
     /// The manifest is not one, or the artifact did not load.
     pub const LOAD_FAILED: &str = "PLUGIN_LOAD_FAILED";
@@ -832,6 +832,8 @@ fn output_caps(descriptor: &Descriptor) -> Vec<OutputCap> {
         })
         .collect()
 }
+
+const _: () = assert!(DEFAULT_MAX_AUDIO_CHANNELS == alpha2_media::MAX_AUDIO_CHANNELS);
 
 /// Bounds on one emitted record: the widest sample, text, audio block and mask frame any output
 /// takes.

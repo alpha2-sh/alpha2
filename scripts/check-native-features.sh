@@ -18,9 +18,7 @@ done
 for feature in cpal-host probe; do
   lint alpha2-host-media "$feature"
 done
-for feature in effect-requests requests; do
-  lint alpha2-host-protocol "$feature"
-done
+lint alpha2-host-protocol requests
 for feature in cpal-host providers; do
   lint alpha2-host-pipeline "$feature"
 done

@@ -158,7 +158,12 @@ export interface DiagnoseBindings {
   ) => string;
 }
 
-/** Options accepted by {@link diagnose}. */
+/**
+ * Options accepted by {@link diagnose}. Each kind reads its own: a spec `facts`, `templates`,
+ * `theme` and `fonts`; a template `templates` and `data`; a project and a plugin manifest none of
+ * them. The others are dropped for that kind; any other key goes to the engine, which refuses keys
+ * it does not take.
+ */
 export interface UnifiedDiagnoseOptions extends DiagnoseOptions {
   /** Explicit document kind; inferred with {@link documentKind} when omitted. */
   readonly kind?: DocumentKind;
@@ -171,38 +176,38 @@ export interface UnifiedDiagnoseOptions extends DiagnoseOptions {
 
 const TEMPLATE_HEADER = /"template"\s*:\s*\{/;
 const PLUGIN_MANIFEST_KEY = /"(?:abi|artifacts)"\s*:/;
+const PROJECT_KEY = /"(?:schema_version|timeline)"\s*:/;
 
 function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 /**
- * Which document `input` holds: `"project"` when it has `schema_version` and `timeline`,
+ * Which document `input` holds: `"project"` when it has `schema_version` or `timeline`,
  * `"template"` when it has a `template` header object, `"plugin_manifest"` when it has `abi` or
  * `artifacts`, else `"spec"`. Text that is not JSON is judged by the keys it spells.
  */
 export function documentKind(
   input: Readonly<Record<string, unknown>> | string,
 ): DocumentKind {
-  let parsed: unknown = null;
+  let parsed: unknown;
   if (typeof input === "string") {
     try {
       parsed = JSON.parse(input);
     } catch {
-      // Unparseable text falls back to key inspection below.
+      parsed = null;
     }
   } else {
     parsed = input;
   }
   if (isRecord(parsed)) {
-    if ("schema_version" in parsed && "timeline" in parsed) return "project";
+    if ("schema_version" in parsed || "timeline" in parsed) return "project";
     if (isRecord(parsed.template)) return "template";
     if ("abi" in parsed || "artifacts" in parsed) return "plugin_manifest";
     return "spec";
   }
   if (typeof input === "string") {
-    if (input.includes('"schema_version"') && input.includes('"timeline"'))
-      return "project";
+    if (PROJECT_KEY.test(input)) return "project";
     if (TEMPLATE_HEADER.test(input)) return "template";
     if (PLUGIN_MANIFEST_KEY.test(input)) return "plugin_manifest";
   }
@@ -240,10 +245,12 @@ export function diagnose(
   document: Readonly<Record<string, unknown>> | string,
   options: UnifiedDiagnoseOptions = {},
 ): DiagnosticReport {
-  const { kind, fonts = [], ...rest } = options;
+  const { kind, fonts = [], facts, templates, theme, data, ...rest } = options;
   const text =
     typeof document === "string" ? document : JSON.stringify(document);
   const resolved = kind ?? documentKind(document);
+  const given = (value: unknown, name: string) =>
+    value === undefined ? {} : { [name]: value };
   if (resolved === "project") {
     if (binding.diagnoseProject === undefined)
       throw new Error("diagnose requires a binding with diagnoseProject");
@@ -262,11 +269,19 @@ export function diagnose(
   }
   if (binding.composeDiagnose === undefined)
     throw new Error("diagnose requires a binding with composeDiagnose");
+  const read =
+    resolved === "spec"
+      ? {
+          ...given(facts, "facts"),
+          ...given(templates, "templates"),
+          ...given(theme, "theme"),
+        }
+      : { ...given(templates, "templates"), ...given(data, "data") };
   return JSON.parse(
     binding.composeDiagnose(
       resolved,
       text,
-      JSON.stringify(rest),
+      JSON.stringify({ ...rest, ...read }),
       resolved === "spec" ? fonts : [],
     ),
   ) as DiagnosticReport;

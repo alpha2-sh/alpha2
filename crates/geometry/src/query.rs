@@ -99,7 +99,14 @@ pub fn nearest_point(path: &EvaluatedPath, size: CanvasSize, point: Point) -> Op
     let device = size.point(point.x, point.y);
     let scale = size.scale();
     let mut best: Option<Nearest> = None;
-    for (index, subpath) in pixel_subpaths(path, size).iter().enumerate() {
+    for (index, (subpath, model)) in pixel_subpaths(path, size)
+        .iter()
+        .zip(&path.subpaths)
+        .enumerate()
+    {
+        if model.vertices.is_empty() {
+            continue;
+        }
         if subpath.segments.is_empty() {
             let distance = affine::distance(subpath.start, device);
             if best.is_none_or(|best| distance < best.distance) {

@@ -294,6 +294,32 @@ pub(crate) fn name_limit(dir: &Path) -> crate::NameLimit {
 }
 
 #[cfg(target_os = "macos")]
+pub(crate) fn library_validation_enforced() -> bool {
+    // XNU's sys/codesign.h.
+    const CS_OPS_STATUS: libc::c_uint = 0;
+    const CS_REQUIRE_LV: u32 = 0x0000_2000;
+    unsafe extern "C" {
+        fn csops(
+            pid: libc::pid_t,
+            ops: libc::c_uint,
+            useraddr: *mut libc::c_void,
+            usersize: libc::size_t,
+        ) -> libc::c_int;
+    }
+    let mut status = 0_u32;
+    // SAFETY: `status` is writable for the `u32` the status operation stores.
+    let answered = unsafe {
+        csops(
+            libc::getpid(),
+            CS_OPS_STATUS,
+            (&raw mut status).cast(),
+            std::mem::size_of::<u32>(),
+        )
+    };
+    answered == 0 && status & CS_REQUIRE_LV != 0
+}
+
+#[cfg(target_os = "macos")]
 pub(crate) fn quarantined(path: &Path) -> bool {
     let Ok(path) = c_path(path) else {
         return false;

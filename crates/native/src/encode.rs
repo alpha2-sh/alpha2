@@ -208,8 +208,14 @@ impl AudioEncodeThread {
     /// Stops the thread, leaving whatever it produced in the queue.
     pub(crate) fn shutdown(&mut self) {
         drop(self.commands.take());
-        if let Some(join) = self.join.take() {
-            let _ = join.join();
+        if let Some(join) = self.join.take()
+            && let Err(payload) = join.join()
+        {
+            let text = alpha2_host_media::panic_text(payload.as_ref());
+            let mut state = self.lock();
+            if state.failure.is_none() {
+                state.failure = Some(format!("the audio encoder thread panicked: {text}"));
+            }
         }
     }
 }
@@ -290,16 +296,11 @@ impl NativeAvEncodeSink {
                 config.audio_codec.as_str()
             )));
         }
-        if config.audio_sample_rate == 0
-            || config.audio_channels == 0
-            || config.audio_channels > 8
-            || config.audio_bit_rate == 0
-        {
-            return Err(EncodeError::Adapter(format!(
-                "the audio output ({} channels at {} Hz, {} bit/s) is refused: 1 to 8 channels, a positive rate and bitrate",
-                config.audio_channels, config.audio_sample_rate, config.audio_bit_rate
-            )));
-        }
+        crate::audio_encode::check_audio_stream(
+            config.audio_speakers,
+            config.audio_sample_rate,
+            config.audio_bit_rate,
+        )?;
         let target = path.into();
         let partial = PartialOutput::claim(&target, SeekNeed::Required)?;
         let mut output = crate::partial::open_muxer(&partial, config.video.container)?;
@@ -325,7 +326,7 @@ impl NativeAvEncodeSink {
             AudioStreamConfig {
                 codec: config.audio_codec,
                 sample_rate: config.audio_sample_rate,
-                channels: config.audio_channels,
+                speakers: config.audio_speakers,
                 bit_rate: config.audio_bit_rate,
             },
             global_header,
@@ -688,7 +689,17 @@ pub(crate) fn spawn_audio_encoder(
     let (commands, receiver) = mpsc::sync_channel(2);
     let state = Arc::new(Mutex::new(AudioQueueState::default()));
     let worker_state = Arc::clone(&state);
-    let run = move || run_audio_encoder(config, &receiver, &worker_state);
+    #[cfg(test)]
+    let panic_at_finish = PANIC_NEXT_AUDIO_ENCODER_AT_FINISH.with(std::cell::Cell::take);
+    let run = move || {
+        run_audio_encoder(
+            config,
+            &receiver,
+            &worker_state,
+            #[cfg(test)]
+            panic_at_finish,
+        );
+    };
     let builder = thread::Builder::new().name("alpha2-audio-encode".to_owned());
     #[cfg(test)]
     let spawned = if REFUSE_AUDIO_ENCODE_THREAD.with(std::cell::Cell::take) {
@@ -714,6 +725,8 @@ thread_local! {
     /// Makes the next audio encode thread on this thread fail to start, as a thread limit does.
     pub(crate) static REFUSE_AUDIO_ENCODE_THREAD: std::cell::Cell<bool> =
         const { std::cell::Cell::new(false) };
+    pub(crate) static PANIC_NEXT_AUDIO_ENCODER_AT_FINISH: std::cell::Cell<bool> =
+        const { std::cell::Cell::new(false) };
 }
 
 /// Encodes blocks into packets until the channel closes or a `Finish` lands.
@@ -721,6 +734,7 @@ fn run_audio_encoder(
     mut config: AudioEncoderConfig,
     commands: &Receiver<AudioCommand>,
     state: &Arc<Mutex<AudioQueueState>>,
+    #[cfg(test)] panic_at_finish: bool,
 ) {
     let mut encoded_samples = 0_u64;
     loop {
@@ -730,7 +744,11 @@ fn run_audio_encoder(
         };
         let (channels, covered, last) = match command {
             AudioCommand::Block(channels, covered) => (Some(channels), covered, false),
-            AudioCommand::Finish(covered) => (None, covered, true),
+            AudioCommand::Finish(covered) => {
+                #[cfg(test)]
+                assert!(!panic_at_finish, "the audio encoder panicked at finish");
+                (None, covered, true)
+            }
         };
         let mut stages = EncodeStageTimings::default();
         let outcome = encode_audio_block(
@@ -781,6 +799,7 @@ pub(crate) fn encode_audio_block(
         let pts = i64::try_from(*encoded_samples).map_err(|_| EncodeError::InvalidTimestamp)?;
         let frame = alpha2_ffmpeg_bridge::audio_frame(
             channels,
+            &config.encoder.ch_layout(),
             config.sample_format,
             i32::try_from(config.sample_rate).unwrap_or(i32::MAX),
             pts,
@@ -835,8 +854,7 @@ pub(crate) fn encode_audio_block(
 impl EncodeSink for NativeAvEncodeSink {
     fn write(&mut self, event: EncodeEvent, cancel: &CancelToken) -> Result<(), EncodeError> {
         if cancel.is_cancelled() {
-            self.cleanup()?;
-            return Err(EncodeError::Cancelled);
+            return Err(crate::partial::cancelled_after_discard(self.cleanup()));
         }
         let ticks = match &event {
             EncodeEvent::Video(frame) => frame.pts.ticks(),
@@ -858,8 +876,7 @@ impl EncodeSink for NativeAvEncodeSink {
     }
     fn finish(&mut self, cancel: &CancelToken) -> Result<(), EncodeError> {
         if cancel.is_cancelled() {
-            self.cleanup()?;
-            return Err(EncodeError::Cancelled);
+            return Err(crate::partial::cancelled_after_discard(self.cleanup()));
         }
         self.close_output()
             .map_err(|error| self.partial.explain(error))?;
@@ -883,8 +900,16 @@ impl NativeAvEncodeSink {
         }
         self.audio.send(AudioCommand::Finish(covered))?;
         self.audio.shutdown();
-        if let Some(error) = self.audio.lock().failure.clone() {
-            return Err(EncodeError::Adapter(error));
+        {
+            let state = self.audio.lock();
+            if let Some(error) = state.failure.clone() {
+                return Err(EncodeError::Adapter(error));
+            }
+            if !state.finished {
+                return Err(EncodeError::Adapter(
+                    "audio encoder stopped before it finished".into(),
+                ));
+            }
         }
         timed(&mut self.stages.video_send_frame, || {
             self.video_encoder.send_frame(None)
@@ -959,13 +984,23 @@ impl NativeWavEncodeSink {
         speakers: SpeakerLayout,
         samples: PcmSampleFormat,
     ) -> Result<Self, EncodeError> {
-        let channels = u16::try_from(speakers.channels())
-            .ok()
-            .filter(|_| sample_rate != 0 && speakers.channels() <= MAX_AUDIO_CHANNELS)
-            .ok_or_else(|| EncodeError::Adapter("invalid WAV format".into()))?;
-        let (channel_mask, plane_order) = wav_channel_layout(&speakers)?;
-        let target = path.into();
-        let partial = PartialOutput::claim(&target, SeekNeed::Required)?;
+        wav_layout(sample_rate, &speakers)?;
+        let partial = PartialOutput::claim(&path.into(), SeekNeed::Required)?;
+        Self::create_claimed(partial, sample_rate, speakers, samples)
+    }
+
+    /// [`Self::create_with_format`] into a partial output the caller claimed with
+    /// [`SeekNeed::Required`]; a refused format drops the claim, which removes its partial file.
+    ///
+    /// # Errors
+    /// As [`Self::create_with_format`], without the claim's.
+    pub fn create_claimed(
+        partial: PartialOutput,
+        sample_rate: u32,
+        speakers: SpeakerLayout,
+        samples: PcmSampleFormat,
+    ) -> Result<Self, EncodeError> {
+        let (channels, channel_mask, plane_order) = wav_layout(sample_rate, &speakers)?;
         let mut file = BufWriter::with_capacity(WAV_WRITE_BUFFER, partial.open_file()?);
         let format = WavFormat {
             sample_rate,
@@ -1110,15 +1145,13 @@ impl NativeWavEncodeSink {
         cancel: &CancelToken,
     ) -> Result<crate::SealedFileReport, EncodeError> {
         if cancel.is_cancelled() {
-            let _ = self.abort_audio();
-            return Err(EncodeError::Cancelled);
+            return Err(crate::partial::cancelled_after_discard(self.abort_audio()));
         }
         self.seal()?;
         let (bytes, sha256) = crate::matte_encode::hash_file_sha256(self.partial.write_path())
             .map_err(|error| self.partial.explain(error))?;
         if cancel.is_cancelled() {
-            let _ = self.abort_audio();
-            return Err(EncodeError::Cancelled);
+            return Err(crate::partial::cancelled_after_discard(self.abort_audio()));
         }
         Ok(crate::SealedFileReport {
             bytes,
@@ -1154,16 +1187,14 @@ impl NativeWavEncodeSink {
 impl AudioBlockSink for NativeWavEncodeSink {
     fn write_audio(&mut self, block: &AudioBlock, cancel: &CancelToken) -> Result<(), EncodeError> {
         if cancel.is_cancelled() {
-            self.abort_audio()?;
-            return Err(EncodeError::Cancelled);
+            return Err(crate::partial::cancelled_after_discard(self.abort_audio()));
         }
         self.write_block(block)
             .map_err(|error| self.partial.explain(error))
     }
     fn finish_audio(&mut self, cancel: &CancelToken) -> Result<(), EncodeError> {
         if cancel.is_cancelled() {
-            self.abort_audio()?;
-            return Err(EncodeError::Cancelled);
+            return Err(crate::partial::cancelled_after_discard(self.abort_audio()));
         }
         self.commit(cancel)
     }
@@ -1197,6 +1228,18 @@ impl Drop for NativeWavEncodeSink {
             let _ = self.abort_audio();
         }
     }
+}
+
+fn wav_layout(
+    sample_rate: u32,
+    speakers: &SpeakerLayout,
+) -> Result<(u16, Option<u32>, Vec<usize>), EncodeError> {
+    let channels = u16::try_from(speakers.channels())
+        .ok()
+        .filter(|_| sample_rate != 0 && speakers.channels() <= MAX_AUDIO_CHANNELS)
+        .ok_or_else(|| EncodeError::Adapter("invalid WAV format".into()))?;
+    let (channel_mask, plane_order) = wav_channel_layout(speakers)?;
+    Ok((channels, channel_mask, plane_order))
 }
 
 /// The channel mask for `speakers` (`None` for the default layout) and the plane order of

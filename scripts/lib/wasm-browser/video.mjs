@@ -110,10 +110,8 @@ const exported = async () => {
   engine.endExport();
   return result;
 };
-const original = await duringVideoImport(() => {
-  upload();
-  return exported();
-});
+await duringVideoImport(engine, upload);
+const original = await exported();
 project.name = "same-size edit";
 engine.loadProject(JSON.stringify(project));
 const sameSize = await exported();
@@ -121,10 +119,8 @@ project.settings.width = 128;
 engine.loadProject(JSON.stringify(project));
 const retained = engine.uploadedFrameCount;
 const needsUpload = await exported();
-const resized = await duringVideoImport(() => {
-  upload();
-  return exported();
-});
+await duringVideoImport(engine, upload);
+const resized = await exported();
 const luma = resized.kind === "rendered"
   ? Array.from({ length: 64 }, (_, row) => Array.from(resized.pixels.subarray(
       resized.layout[0].offset + row * resized.layout[0].stride,
@@ -253,15 +249,14 @@ const measure = async (upload) => {
   const engine = await WebEffectRegistry.createForHtmlCanvas(canvas);
   engine.loadProject(project);
   if (engine.deviceLost) throw Object.assign(new Error("the device was lost before the upload"), { beforeImport: true });
-  const rendered = await duringVideoImport(async () => {
-    await upload(engine, frame.clone());
-    const ticket = engine.beginExportAt(0n, "h264");
-    try {
-      return ticket.kind === "rendered" ? await ticket.readback : ticket;
-    } catch (error) {
-      throw new Error(String(error?.message ?? error) + " gpu=" + JSON.stringify(JSON.parse(engine.diagnostics()).gpu));
-    }
-  });
+  await duringVideoImport(engine, () => upload(engine, frame.clone()));
+  const ticket = engine.beginExportAt(0n, "h264");
+  let rendered;
+  try {
+    rendered = ticket.kind === "rendered" ? await ticket.readback : ticket;
+  } catch (error) {
+    throw new Error(String(error?.message ?? error) + " gpu=" + JSON.stringify(JSON.parse(engine.diagnostics()).gpu));
+  }
   if (rendered.kind !== "rendered") throw new Error("the frame did not render: " + JSON.stringify(rendered));
   const exportedFrame = new VideoFrame(rendered.pixels, {
     format: "I420", codedWidth: width, codedHeight: height, timestamp: 0, layout: rendered.layout,
@@ -368,11 +363,9 @@ const exported = async (upload) => {
   document.body.append(canvas);
   const engine = await WebEffectRegistry.createForHtmlCanvas(canvas);
   engine.loadProject(project);
-  const rendered = await duringVideoImport(async () => {
-    await upload(engine);
-    const ticket = engine.beginExportAt(0n, "h264");
-    return ticket.kind === "rendered" ? await ticket.readback : ticket;
-  });
+  await duringVideoImport(engine, () => upload(engine));
+  const ticket = engine.beginExportAt(0n, "h264");
+  const rendered = ticket.kind === "rendered" ? await ticket.readback : ticket;
   if (rendered.kind !== "rendered") throw new Error("the frame did not render: " + rendered.kind);
   const out = [];
   for (const plane of rendered.layout.slice(1))
@@ -400,6 +393,89 @@ const worst = (values) => Math.max(...values.map((value, index) => Math.abs(valu
 const supply = worst(await exported(supplied()));
 const browser = worst(await exported(supplied("browser")));
 report({ ok: supply <= 1 && browser >= 8, supply, browser });
+`;
+}
+
+// Chrome on macOS converts the transfer of a hardware-decoded BT.709 frame when WebGPU copies it.
+export function decodedFrameColor() {
+  return `
+if (typeof VideoEncoder === "undefined" || typeof VideoDecoder === "undefined")
+  skip("webcodecs-video", "this browser has no WebCodecs video codecs");
+const { default: init, WebEffectRegistry } = await import("/packages/js/alpha2/wasm/alpha2_wasm.js");
+await init();
+const width = 1280, height = 720, band = 320;
+const bands = [64, 112, 160, 208];
+const planes = new Uint8Array(width * height * 3 / 2).fill(128);
+for (let y = 0; y < height; y++)
+  for (let x = 0; x < width; x++) planes[y * width + x] = bands[Math.floor(x / band)];
+/** @type {VideoColorSpaceInit} */
+const colorSpace = { primaries: "bt709", transfer: "bt709", matrix: "bt709", fullRange: false };
+const codec = "avc1.42001f";
+/** @type {VideoEncoderConfig} */
+const encoding = { codec, width, height, bitrate: 4_000_000, avc: { format: "annexb" } };
+if (!(await VideoEncoder.isConfigSupported(encoding)).supported)
+  skip("webcodecs-video", "this browser encodes no H.264");
+/** @type {EncodedVideoChunk[]} */
+const chunks = [];
+const encoder = new VideoEncoder({ output: (chunk) => chunks.push(chunk), error: () => {} });
+encoder.configure(encoding);
+const source = new VideoFrame(planes, { format: "I420", codedWidth: width, codedHeight: height, timestamp: 0, colorSpace });
+encoder.encode(source, { keyFrame: true });
+source.close();
+await encoder.flush();
+encoder.close();
+if (chunks.length === 0) throw new Error("the encoder gave no chunk");
+/** @type {VideoDecoderConfig} */
+const decoding = { codec, codedWidth: width, codedHeight: height, colorSpace, hardwareAcceleration: "prefer-hardware" };
+const hardware = (await VideoDecoder.isConfigSupported(decoding)).supported === true;
+if (!hardware) decoding.hardwareAcceleration = "no-preference";
+/** @type {VideoFrame[]} */
+const decoded = [];
+const decoder = new VideoDecoder({ output: (frame) => decoded.push(frame), error: () => {} });
+decoder.configure(decoding);
+decoder.decode(chunks[0]);
+await decoder.flush();
+decoder.close();
+const frame = decoded.shift();
+for (const extra of decoded) extra.close();
+if (frame === undefined) throw new Error("the decoder gave no frame");
+const format = frame.format;
+if (format !== "I420" && format !== "NV12") {
+  frame.close();
+  skip("webcodecs-video", "the decoder gave " + format + " frames, which copy out as no planes");
+}
+const copied = new Uint8Array(frame.allocationSize());
+const layout = await frame.copyTo(copied);
+const project = JSON.stringify({
+  schema_version: 1, id: "decoded", name: "Decoded",
+  settings: { width, height, frame_rate: { num: 30, den: 1 }, sample_rate: 48000 },
+  sources: [{ id: "s", locator: "fixture://s", kind: "video" }],
+  timeline: { tracks: [{ id: "v", name: "V", kind: "video", clips: [{
+    id: "c", source_id: "s", timeline_range: { start: 0, end: 120000 }, source_range: { start: 0, end: 120000 },
+  }] }] },
+});
+const lumaAtBands = async (upload) => {
+  const engine = await gpuEngine(WebEffectRegistry);
+  const adapter = webgpuAdapter(engine);
+  engine.loadProject(project);
+  await duringVideoImport(engine, () => upload(engine));
+  const ticket = engine.beginExportAt(0n, "h264");
+  const rendered = ticket.kind === "rendered" ? await ticket.readback : ticket;
+  if (rendered.kind !== "rendered") throw new Error("the frame did not render: " + rendered.kind);
+  const { offset, stride } = rendered.layout[0];
+  const row = offset + (height / 2) * stride;
+  const luma = bands.map((_, index) => rendered.pixels[row + index * band + band / 2]);
+  engine.free();
+  return { adapter, luma };
+};
+const sdr = JSON.stringify({ primaries: "bt709", transfer: "bt709", matrix: "bt709", range: "limited", dynamic_range: "sdr" });
+const shown = frame.visibleRect ?? { width, height };
+const planar = await lumaAtBands((engine) => engine.uploadYuvFrame("s", 0n, format, shown.width, shown.height,
+  copied, Uint32Array.from(layout.flatMap((plane) => [plane.offset, plane.stride])),
+  Uint32Array.from([0, 0, width, height]), width, height, sdr, "left", width, height, 0, false));
+const presented = await lumaAtBands((engine) => engine.uploadPresentedVideoFrame("s", 0n, frame, width, height, 0, false));
+const worst = Math.max(...presented.luma.map((value, index) => Math.abs(value - planar.luma[index])));
+report({ adapter: presented.adapter, ok: worst <= 2, worst, format, hardware, planar: planar.luma, presented: presented.luma });
 `;
 }
 
@@ -441,17 +517,26 @@ const copied = cpu
   : frame;
 const row = Math.ceil((width * 4) / 256) * 256;
 const buffer = device.createBuffer({ size: row * height, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
-await duringVideoImport(async () => {
+let lost = false;
+device.lost.then(() => {
+  lost = true;
+});
+const importing = {
+  submittedWorkDone: () => device.queue.onSubmittedWorkDone(),
+  get deviceLost() {
+    return lost;
+  },
+};
+await duringVideoImport(importing, () =>
   device.queue.copyExternalImageToTexture(
     { source: copied, flipY: false },
     { texture, colorSpace: "srgb", premultipliedAlpha: false },
     [width, height],
-  );
-  const encoder = device.createCommandEncoder();
-  encoder.copyTextureToBuffer({ texture }, { buffer, bytesPerRow: row }, [width, height]);
-  device.queue.submit([encoder.finish()]);
-  await buffer.mapAsync(GPUMapMode.READ);
-});
+  ));
+const encoder = device.createCommandEncoder();
+encoder.copyTextureToBuffer({ texture }, { buffer, bytesPerRow: row }, [width, height]);
+device.queue.submit([encoder.finish()]);
+await buffer.mapAsync(GPUMapMode.READ);
 const rgba = new Uint8Array(buffer.getMappedRange());
 const matrix = ([y, u, v]) => {
   const Y = (y - 16) / 219, Cb = (u - 128) / 224, Cr = (v - 128) / 224;

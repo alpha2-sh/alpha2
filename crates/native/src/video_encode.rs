@@ -293,9 +293,6 @@ impl NativeVideoEncodeSink {
             });
             match received {
                 Ok(mut packet) => {
-                    if self.selection.encoder_name == "h264_videotoolbox" {
-                        crate::vt_sei::strip_vt_user_data_sei(&mut packet)?;
-                    }
                     packet.set_stream_index(self.stream_index);
                     crate::mux::fill_frame_duration(&mut packet, self.frame_units);
                     packet.rescale_ts(self.encoder_time_base, self.stream_time_base);
@@ -450,8 +447,7 @@ impl NativeVideoEncodeSink {
 impl EncodeSink for NativeVideoEncodeSink {
     fn write(&mut self, event: EncodeEvent, cancel: &CancelToken) -> Result<(), EncodeError> {
         if cancel.is_cancelled() {
-            self.abort()?;
-            return Err(EncodeError::Cancelled);
+            return Err(crate::partial::cancelled_after_discard(self.abort()));
         }
         match event {
             EncodeEvent::Video(frame) => self
@@ -465,8 +461,7 @@ impl EncodeSink for NativeVideoEncodeSink {
 
     fn finish(&mut self, cancel: &CancelToken) -> Result<(), EncodeError> {
         if cancel.is_cancelled() {
-            self.abort()?;
-            return Err(EncodeError::Cancelled);
+            return Err(crate::partial::cancelled_after_discard(self.abort()));
         }
         self.close_output()
             .map_err(|error| self.partial.explain(error))?;

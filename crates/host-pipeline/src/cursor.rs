@@ -158,6 +158,7 @@ pub fn visual_decode_reads(
 pub struct CursorReads {
     /// By start.
     spans: HashMap<DecodeCursorKey, Vec<TimeRange>>,
+    sources: HashMap<SourceId, Vec<TimeRange>>,
 }
 
 impl CursorReads {
@@ -165,16 +166,21 @@ impl CursorReads {
     #[must_use]
     pub fn new(reads: Vec<alpha2_eval::SourceRead>) -> Self {
         let mut spans = HashMap::<DecodeCursorKey, Vec<TimeRange>>::new();
+        let mut sources = HashMap::<SourceId, Vec<TimeRange>>::new();
         for read in reads {
+            sources
+                .entry(read.source_id.clone())
+                .or_default()
+                .push(read.span);
             spans
                 .entry((read.source_id, read.clip_id, read.reader))
                 .or_default()
                 .push(read.span);
         }
-        for cursor_spans in spans.values_mut() {
+        for cursor_spans in spans.values_mut().chain(sources.values_mut()) {
             cursor_spans.sort_unstable_by_key(|span| span.start());
         }
-        Self { spans }
+        Self { spans, sources }
     }
 
     /// Whether `cursor` has spans.
@@ -187,11 +193,13 @@ impl CursorReads {
     /// `time` on or the cursor is unknown.
     #[must_use]
     pub fn next_read(&self, cursor: &DecodeCursorKey, time: MediaTime) -> Option<MediaTime> {
-        self.spans
-            .get(cursor)?
-            .iter()
-            .find(|span| span.end() > time)
-            .map(|span| span.start().max(time))
+        first_read(self.spans.get(cursor)?, time)
+    }
+
+    /// The earliest time from `time` on that any cursor of `source` reads; `None` when none does.
+    #[must_use]
+    pub fn source_next_read(&self, source: &SourceId, time: MediaTime) -> Option<MediaTime> {
+        first_read(self.sources.get(source)?, time)
     }
 
     /// Whether `cursor` reads nothing from `time` on.
@@ -199,6 +207,13 @@ impl CursorReads {
     pub fn finished(&self, cursor: &DecodeCursorKey, time: MediaTime) -> bool {
         self.knows(cursor) && self.next_read(cursor, time).is_none()
     }
+}
+
+fn first_read(by_start: &[TimeRange], time: MediaTime) -> Option<MediaTime> {
+    by_start
+        .iter()
+        .find(|span| span.end() > time)
+        .map(|span| span.start().max(time))
 }
 
 #[cfg(test)]
@@ -337,6 +352,34 @@ mod tests {
         assert_eq!(
             visual_decode_reads(&none, range(0, 120_000)).sequence_peak,
             0
+        );
+    }
+
+    #[test]
+    fn a_source_reads_on_while_any_of_its_cursors_does() {
+        let read = |source: &str, clip: &str, start, end| alpha2_eval::SourceRead {
+            source_id: SourceId::new(source).expect("id"),
+            clip_id: ClipId::new(clip).expect("id"),
+            reader: None,
+            span: range(start, end),
+        };
+        let reads = CursorReads::new(vec![
+            read("a", "late", 300, 400),
+            read("a", "long", 0, 250),
+            read("a", "short", 100, 150),
+            read("b", "other", 0, 1000),
+        ]);
+        let a = SourceId::new("a").expect("id");
+        let at = MediaTime::from_ticks;
+        assert_eq!(reads.source_next_read(&a, at(0)), Some(at(0)));
+        assert_eq!(reads.source_next_read(&a, at(200)), Some(at(200)));
+        assert_eq!(reads.source_next_read(&a, at(250)), Some(at(300)));
+        assert_eq!(reads.source_next_read(&a, at(400)), None);
+        let short = (a.clone(), ClipId::new("short").expect("id"), None);
+        assert!(reads.finished(&short, at(150)));
+        assert_eq!(
+            reads.source_next_read(&SourceId::new("c").expect("id"), at(0)),
+            None
         );
     }
 }

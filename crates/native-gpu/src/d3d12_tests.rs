@@ -320,18 +320,6 @@ fn sample(
         .collect()
 }
 
-/// Fails unless the child test ran exactly the named test; `--exact` with a path that matches
-/// nothing would still succeed.
-fn assert_child_ran(output: &std::process::Output) {
-    assert!(
-        output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
-        "the child test failed or did not run ({}):\n{}\n{}",
-        output.status,
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
-}
-
 /// Runs `test` inside a validation error scope on `context`'s device. Debug layer output is
 /// reported or fails the test, per `ALPHA2_VALIDATION_LOG`.
 fn validated<T>(context: &SharedD3D12Context, test: impl FnOnce() -> T) -> T {
@@ -756,7 +744,7 @@ fn a_copy_that_does_not_finish_in_time_keeps_its_surface_from_the_decoder() {
         ])
         .output()
         .expect("child");
-    assert_child_ran(&output);
+    alpha2_test_support::assert_child_ran(&output, "copy_timeout_child");
     eprintln!("{}", String::from_utf8_lossy(&output.stderr));
     assert!(
         output.status.success(),
@@ -832,7 +820,7 @@ fn no_wait_timeout_reaches_the_d3d12_waits_as_infinite() {
         ])
         .output()
         .expect("child");
-    assert_child_ran(&output);
+    alpha2_test_support::assert_child_ran(&output, "wait_timeout_child");
     assert!(
         output.status.success(),
         "{:?}: {}",
@@ -871,7 +859,7 @@ fn a_d3d12va_context_gives_back_the_device_reference_it_took() {
         ])
         .output()
         .expect("child");
-    assert_child_ran(&output);
+    alpha2_test_support::assert_child_ran(&output, "device_reference_child");
     eprintln!("{}", String::from_utf8_lossy(&output.stderr));
     assert!(
         output.status.success(),
@@ -932,7 +920,7 @@ fn a_decoder_surface_outlives_the_renderer_device_it_was_made_on() {
         ])
         .output()
         .expect("child");
-    assert_child_ran(&output);
+    alpha2_test_support::assert_child_ran(&output, "renderer_released_first_child");
     eprintln!("{}", String::from_utf8_lossy(&output.stderr));
     assert!(
         output.status.success(),
@@ -961,8 +949,7 @@ struct Conformance;
 impl crate::conformance::Backend for Conformance {
     type Context = SharedD3D12Context;
     type Surface = D3D12FrameLease;
-    const BACKEND: alpha2_ffmpeg_bridge::NativeGpuBackend =
-        alpha2_ffmpeg_bridge::NativeGpuBackend::D3D12;
+    const BACKEND: &'static str = alpha2_ffmpeg_bridge::NativeGpuBackend::D3D12.as_str();
     // What `CreateCommittedResource` can return; E_INVALIDARG names no fault.
     const STATUSES: &'static [(i32, Option<GpuFault>)] = &[
         (0x887A_0005_u32.cast_signed(), Some(GpuFault::DeviceLost)),
@@ -986,7 +973,7 @@ impl crate::conformance::Backend for Conformance {
     fn import(
         context: &SharedD3D12Context,
         surface: Arc<D3D12FrameLease>,
-    ) -> Result<(), BridgeError> {
+    ) -> Result<(), crate::conformance::ImportFailure> {
         let imported = context.copy_surface(surface)?;
         imported.lease.prepare_submission();
         let submitted = context.gpu.submit([]);
@@ -1469,7 +1456,7 @@ fn an_encode_copier_that_does_not_finish_in_time_keeps_what_its_copies_use() {
         ])
         .output()
         .expect("child");
-    assert_child_ran(&output);
+    alpha2_test_support::assert_child_ran(&output, "encode_copier_timeout_child");
     eprintln!("{}", String::from_utf8_lossy(&output.stderr));
     assert!(
         output.status.success(),
@@ -1581,7 +1568,7 @@ fn the_copy_leaves_the_planes_where_wgpu_expects_them() {
         .env("WGPU_GPU_BASED_VALIDATION", "1")
         .output()
         .expect("child");
-    assert_child_ran(&output);
+    alpha2_test_support::assert_child_ran(&output, "encode_plane_state_child");
     eprintln!("{}", String::from_utf8_lossy(&output.stderr));
     assert!(
         output.status.success(),

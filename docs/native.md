@@ -8,7 +8,7 @@ Each release publishes:
 
 - One bundled archive per target: `alpha2-<version>-<target>-bundled.tar.gz` (`.zip` on Windows) for `linux-x64` and `linux-arm64` (glibc 2.35 or later; not musl), `macos-arm64` (macOS 11 or later; x64 processes under Rosetta also use it; no macOS x64 archive exists), and `win-x64`.
 - `alpha2-<version>-schema.tar.gz`: the engine's JSON Schemas and schema reference (matching `share/alpha2/schema/` inside bundled archives).
-- `checksums.sha256`: SHA-256 digests of every release archive.
+- `checksums.sha256`: SHA-256 digests of every release asset except `commit.txt` and itself.
 
 Bundled archives include the LGPL FFmpeg shared libraries (`libavcodec`, `libavdevice`, `libavfilter`, `libavformat`, `libavutil`, `libswresample`, `libswscale`) and load them relative to the binaries (`lib/` on Linux and macOS, `bin/` on Windows). Keep `bin/` and `lib/` together when moving or packaging an archive. To use a system FFmpeg 8 instead, build from source (`cargo install alpha2-host` with FFmpeg 8 development files).
 
@@ -39,14 +39,14 @@ The macOS archive is ad-hoc signed and not notarized. Applications shipping the 
 
 1. Signs every `lib/*.dylib`, then `bin/alpha2`, then `bin/alpha2-host` with `codesign --force --sign <identity> --options runtime --timestamp` (omitting `--timestamp` for ad-hoc `-`). Only `bin/alpha2-host` receives the entitlements file.
 2. Runs `codesign --verify --deep --strict` on every signed file.
-3. Runs `bin/alpha2-host serve` and sends a `capabilities` request to confirm the signed host loads its signed libraries.
+3. Runs `bin/alpha2-host serve` and sends a `capabilities` request to confirm the signed host loads its signed libraries, then names the entitlement set used and, without `disable-library-validation.entitlements`, says that fetched native plugins will not load.
 
 Sign the enclosing app bundle afterward, keeping `bin/` and `lib/` together (for example under `Contents/Resources` or `Contents/Helpers`; binaries resolve libraries via `@executable_path/../lib`).
 
 Two entitlement sets are provided in `release/macos/` (neither needs JIT or unsigned-executable-memory entitlements):
 
-- `library-validation.entitlements` (empty, same as passing none): keeps library validation enabled. Replaced FFmpeg libraries must be signed with the app's team identity, and Cisco's OpenH264 (signed by Cisco) cannot load; use Apple's hardware H.264 encoder instead.
-- `disable-library-validation.entitlements` (`com.apple.security.cs.disable-library-validation` on `bin/alpha2-host` only): allows replaced FFmpeg libraries and Cisco's OpenH264 to load. `bin/alpha2` keeps library validation.
+- `library-validation.entitlements` (empty, same as passing none): keeps library validation enabled. Replaced FFmpeg libraries must be signed with the app's team identity, and Cisco's OpenH264 (signed by Cisco) cannot load; use Apple's hardware H.264 encoder instead. Fetched native plugins cannot load either, since the plugin cache signs them ad hoc; a load answers `PLUGIN_LOAD_FAILED` with the loader's error and names the other entitlement set. Native plugins signed with the app's team identity still load.
+- `disable-library-validation.entitlements` (`com.apple.security.cs.disable-library-validation` on `bin/alpha2-host` only): allows replaced FFmpeg libraries, Cisco's OpenH264 and fetched native plugins to load. `bin/alpha2` keeps library validation.
 
 After notarization, verify with `spctl --assess --type execute --verbose <application>` and a `capabilities` run inside the installed bundle. See [FFmpeg and the LGPL](#ffmpeg-and-the-lgpl) for library replacement implications.
 
@@ -72,7 +72,7 @@ After notarization, verify with `spctl --assess --type execute --verbose <applic
   alpha2-host export --project project.json --asset image-1=image.png --out tutorial.mp4
   ```
 
-- `alpha2-host conform`: checks project media without rendering, prints per-source readiness, and exits with status `1` if anything blocks export. Accepts `--proxy`, `--purpose`, and `--remote-content-hash` (matching [`conform`](host-protocol.md#conform)).
+- `alpha2-host conform`: checks project media without rendering, prints per-source readiness, and exits with status `1` if anything blocks export. Takes `--project`, `--asset`, `--proxy`, `--frames`, `--resource`, `--video-decode`, `--purpose` and `--remote-content-hash` (matching [`conform`](host-protocol.md#conform)) plus the media policy flags. Each command refuses the other's flags with `INVALID_INPUT` (`export` does not take `--purpose`; `conform` takes none of the output, encode or render flags).
 - `alpha2-host probe-gpu-encode [<width> [<height>]]`: diagnostic checking whether the GPU-resident encode path opens and encodes a test frame (default `1920x1080`; tests every adapter on Windows).
 - `alpha2-host serve`: runs the length-prefixed stdio [host protocol](host-protocol.md). On Linux with glibc, caps the allocator at 2 arenas unless `MALLOC_ARENA_MAX` is set. The CPU renderer reuses frame buffers within a request and frees them when the request ends.
 
@@ -129,6 +129,45 @@ alpha2-host export --project project.json --asset voice=voice.wav --asset music=
 | `--plugin-gpu` | `auto`, `off`, `force` | `auto` | Controls native plugin GPU hints passed in `begin` context (`context.gpu`). `auto` allows hardware GPUs and lets each plugin pick CPU or GPU by workload and adapter class; `off` denies GPU access (`allowed: false`) without probing; `force` sets preference to `"gpu"` when a non-software hardware GPU is available. Software adapters are never offered as hardware GPUs, and no GPU probe runs unless `--plugins native` is set, `--plugin-gpu` is not `off`, and a native plugin or `capabilities` asks for it. |
 | `--plugin-warm-workers` | `on`, `off` | `on` (`off` when `--max-requests 1`) | Reuses idle native plugin worker processes across runs under `--plugin-isolation process` via a bounded warm pool to avoid repeated library and GPU initialization overhead. Automatically disabled when `--max-requests 1` is set. See [Security: Warm worker pool](security.md#warm-worker-pool) for keying, reset, fail-closed disposal, and multi-tenant isolation details. |
 
+### Environment variables
+
+`alpha2-host` reads these variables; a request field or flag that sets the same thing wins over the variable. Unreadable values fall back to the default unless the row says otherwise.
+
+| Variable | What it changes | Default | Described in |
+| --- | --- | --- | --- |
+| `ALPHA2_RENDERER` | Renderer: `auto`, `cpu` or `gpu`; another value is fatal at the first request needing a device | `auto` | [GPU or CPU rendering](#gpu-or-cpu-rendering) |
+| `ALPHA2_GPU_ADAPTER` | Adapter policy: `auto`, `performance`, an index or a name substring | `auto` | [Which GPU adapter](#which-gpu-adapter) |
+| `ALPHA2_RENDER_THREADS` | CPU renderer threads | every thread the process may run on | [GPU or CPU rendering](#gpu-or-cpu-rendering) |
+| `ALPHA2_GPU_TIMEOUT_MS` | Longest GPU wait in milliseconds; the single-step stall limit is 10 s plus this | `30000` | [Host protocol: Progress, stalls, fatal errors, and exit codes](host-protocol.md#progress-stalls-fatal-errors-and-exit-codes) |
+| `ALPHA2_GPU_WATCHDOG_MS` | GPU watchdog: a submission running half of it before a device loss makes the loss `GPU_DEVICE_HUNG` | `2000` | [Host protocol: Errors](host-protocol.md#errors) |
+| `ALPHA2_GPU_STRICT` | `1` panics on an uncaptured GPU error instead of dropping it (always on in debug builds) | off | - |
+| `ALPHA2_VALIDATION_LOG` | GPU validation messages: `off`, `report` or `fail` (an error fails the turn); another value panics | `report` | - |
+| `ALPHA2_VALIDATION_REPORT` | File the validation messages are written to | none | - |
+| `ALPHA2_DXC_PATH` | DXC library for DX12 shaders (Windows) | `dxcompiler.dll` beside the host | [Installing from crates.io](#installing-from-cratesio) |
+| `ALPHA2_GPU_ENCODE` | `0`, `false` or `off` turns off GPU-resident encode (readback only) | on | [Hardware decoding and encoding](#hardware-decoding-and-encoding) |
+| `ALPHA2_YUV_TRANSCODE` | `0`, `false` or `off` turns off copying eligible YUV planes straight to the encoder past the renderer | on | - |
+| `ALPHA2_VIDEO_DECODE` | Decode mode: `auto`, `software` or `hardware-required`; another value is fatal | `auto` | [Hardware decoding and encoding](#hardware-decoding-and-encoding) |
+| `ALPHA2_DECODE_POLICY` | Damaged input: `strict` or `tolerant`; another value is refused | `strict` | [`alpha2`](#alpha2) |
+| `ALPHA2_DECODE_CONCURRENCY` | Decode shards per export, 1 to 4 | `2` | - |
+| `ALPHA2_DECODE_LOOKAHEAD` | Frames decoded ahead, 1 to 3 | `2` | - |
+| `ALPHA2_DECODE_SURFACES`, `ALPHA2_DECODE_SURFACE_BYTES` | Hardware decode surfaces held at once, and their bytes | `32`, 512 MiB | - |
+| `ALPHA2_REVERSE_DECODE_SURFACES` | Hardware surfaces for reverse playback, up to 16 | `0`, or `8` when hardware decode is required | - |
+| `ALPHA2_DECODER_SESSIONS` | Open decoder sessions, 1 to 32, replacing the workload, memory and cap limits | from the workload | [Decoder sessions](#decoder-sessions) |
+| `ALPHA2_EXPORT_IN_FLIGHT_FRAMES` | Frames rendered ahead of the encoder, 1 to 3 | `2` | - |
+| `ALPHA2_ENCODE_QUEUE_DEPTH` | Encoder channel depth, up to 8 | from `inFlightBytes` | - |
+| `ALPHA2_EXPORT_PIPELINE` | `0`, `false` or `off` exports on one thread | on | - |
+| `ALPHA2_FFMPEG_THREADS` | Software codec worker budget, 1 to 64 | the machine's cores less two, up to 16 per codec | - |
+| `ALPHA2_DETERMINISTIC_ENCODE` | `1` makes software encodes byte-identical at the cost of speed: SVT-AV1 runs at parallelism level 1; only `libsvtav1` depends on it | off | [Encoders](#encoders) |
+| `ALPHA2_VIDEO_ENCODER_HYBRID` | `hardware` tries Media Foundation's hardware transform first (Windows) | software transform | [Encoders](#encoders) |
+| `ALPHA2_EXPORT_IN_FLIGHT_BYTES`, `ALPHA2_DECODE_QUEUE_BYTES`, `ALPHA2_REVERSE_DECODE_CACHE_BYTES`, `ALPHA2_AUDIO_WINDOW_BYTES`, `ALPHA2_PROVIDER_SOURCE_BYTES`, `ALPHA2_DECODER_SESSION_BYTES`, `ALPHA2_REMOTE_CACHE_BYTES` | The export byte budgets `memory.inFlightBytes`, `decodeQueueBytes`, `reverseCacheBytes`, `audioWindowBytes`, `providerSourceBytes`, `decoderSessionBytes` and `remoteCacheBytes` set per request | 256 MiB, 256 MiB, 256 MiB, 256 MiB, 512 MiB, 4 GiB, 64 MiB, scaled to the machine | [Host protocol: Memory budgets and admission](host-protocol.md#memory-budgets-and-admission) |
+| `ALPHA2_HOST_CACHE_DIR` | The host cache directory | the platform cache directory | [The host cache](#the-host-cache) |
+| `ALPHA2_PLUGIN_CACHE`, `ALPHA2_PLUGIN_CACHE_QUOTA` | Fetched plugin files, and the bytes kept before eviction | `<host cache>/plugins`, 4 GiB | [Host protocol: Plugins](host-protocol.md#plugins) |
+| `ALPHA2_OPENH264_LIBRARY`, `ALPHA2_OPENH264_UNVERIFIED`, `ALPHA2_OPENH264` | The OpenH264 library to load, whether its hash may differ from Cisco's, and turning it off | discovered | [OpenH264](#openh264-software-h264) |
+| `ALPHA2_EXPORT_FRAMES_Y4M` | Also writes each exported 8-bit frame to this YUV4MPEG2 file | none | [Security: Running contained](security.md#running-contained) |
+| `ALPHA2_EXPORT_TRACE` | Writes per-frame export timings to this file | none | [Security: Running contained](security.md#running-contained) |
+
+The export fault-injection hooks `ALPHA2_EXPORT_CANCEL_AT_FRAME`, `ALPHA2_EXPORT_FAIL_READBACK_AT_FRAME`, `ALPHA2_EXPORT_LOSE_DEVICE_AT_FRAME`, `ALPHA2_EXPORT_FAIL_ONCE_MARKER` and the fixed-bitrate `ALPHA2_EXPORT_VIDEO_BITRATE` are read only by a host built with `--features test-hooks`; release builds ignore them. `wgpu`'s own `WGPU_*` variables and glibc's `MALLOC_ARENA_MAX` keep their meaning.
+
 ### GPU or CPU rendering
 
 `alpha2-host` selects its renderer once (`export` at startup via `--renderer`; `serve` at the first request needing a device via `ALPHA2_RENDERER` or the client `renderer` option):
@@ -161,9 +200,9 @@ With the NVIDIA Container Toolkit:
 
 ### Hardware decoding and encoding
 
-Video decode mode (`--video-decode` on `export`/`conform`, `ALPHA2_VIDEO_DECODE`, or `videoDecode` in `@alpha2-sh/node`) is chosen at startup: `auto` (default, hardware where supported, else software), `software` (CPU only), or `hardware-required` (fails instead of software fallback).
+Video decode mode (`--video-decode` on `export`/`conform`, `ALPHA2_VIDEO_DECODE`, or `videoDecode` in `@alpha2-sh/node`) is chosen at startup: `auto` (default, hardware where supported, else software), `software` (CPU only), or `hardware-required` (fails instead of software fallback; this covers exports, stills and extracted timeline frames).
 
-- **Alpha decoding**: hardware decoding is used only when lossless relative to software. VP9 with alpha (`alpha_mode` 1) decodes color in hardware where supported and alpha on CPU with FFmpeg's `vp9` (refused under `hardware-required`). HEVC with auxiliary alpha decodes its base layer opaque (forced to software on VideoToolbox due to range conversion) and reports `decodeDiagnostics` alpha-dropped. Formats carrying alpha in primary planes (ProRes 4444, QuickTime Animation, PNG) decode in software. Hardware-refused alpha sources increment `performance.hardwareFallbackReasons.alphaChannel`.
+- **Alpha decoding**: hardware decoding is used only when lossless relative to software. VP9 with alpha (`alpha_mode` 1) decodes color in hardware where supported and alpha on CPU with FFmpeg's `vp9` (refused under `hardware-required`). HEVC with auxiliary alpha decodes its base layer opaque (forced to software on VideoToolbox due to range conversion) and reports `decodeDiagnostics` alpha-dropped. `capabilities.decode.alpha` lists the codecs whose alpha the host keeps: FFV1, GIF, PNG, ProRes 4444, QuickTime Animation (`qtrle`), uncompressed (`rawvideo`) and VP9. Formats carrying alpha in primary planes (ProRes 4444, QuickTime Animation, PNG) decode in software. Hardware-refused alpha sources increment `performance.hardwareFallbackReasons.alphaChannel`.
 - **Encode handoff**: frames reach the encoder via GPU-resident handoff or CPU readback, reported per export as `videoPipeline` (`readback`, `gpu-resident`, or `packet-copy`) alongside `videoDecodeMode`. `capabilities` reports `decode` and `encode`.
 
 ### Which decoders a source may use
@@ -189,12 +228,13 @@ Sources open only supported containers and decode only through a fixed FFmpeg de
 An export keeps one open video decoder session per simultaneously read video stream (each clip video, each composition media node, and one additional session per video read through a time offset node), with a minimum floor of 8 and a hard cap of 32 (`ALPHA2_DECODER_SESSIONS` overrides to `1`-`32`).
 
 - Sessions are bounded by `memory.decoderSessionBytes` (else `ALPHA2_DECODER_SESSION_BYTES`, else 4 GiB scaled to machine/container memory and `memory.scale`) divided by the largest video's estimated session size (one decoded picture in native format, 10-bit weighted 2x over 8-bit, times `2 * threads + 4`). Oversized sessions reduce decoder threads down to 1.
+- When a clip stops reading a video that a later or concurrent clip still reads, its session stays open, idle, and the next clip of that video takes it over instead of opening the file again: it decodes on from where the earlier clip stopped when the cut moves at most 2 s forward, and seeks the same session otherwise (identical output). An idle session counts toward the session limit and is the first to close when a slot is needed.
 - Sessions close once the timeline no longer reads that video. When concurrent reads exceed the session limit, the session needed furthest in the future is closed and reopened from its preceding keyframe when needed again (identical output, slower decode).
-- Results report `performance.decoderSessions`, `decoderSessionLimit` (`workload`, `memory`, `override`, or `cap`), `decoderSessionPeak`, `decoderSessionReopens`, and (when rotation occurred) `decoderSessionsShort` in `decodeDiagnostics`.
+- Results report `performance.decoderSessions`, `decoderSessionLimit` (`workload`, `memory`, `override`, or `cap`), `decoderSessionPeak`, `decoderSessionReopens`, `decoderHandovers` (sessions a clip took over from an earlier clip of the same video; a seek on a taken-over session still counts in `decodeSeeks`), and (when rotation occurred) `decoderSessionsShort` in `decodeDiagnostics`.
 
 ### Encoders
 
-The bundled LGPL FFmpeg runtime includes CPU encoders `libvpx-vp9` (VP9), `libsvtav1` (AV1), `mpeg4` (MPEG-4 Part 2), `prores_ks` (ProRes), `aac`, and `libopus` (Opus). VP9 and AV1 use one fixed speed setting each so quality selects bitrate only; software AV1 is slow at 4K.
+The bundled LGPL FFmpeg runtime includes CPU encoders `libvpx-vp9` (VP9), `libsvtav1` (AV1), `mpeg4` (MPEG-4 Part 2), `prores_ks` (ProRes), `aac`, and `libopus` (Opus). VP9 and AV1 use one fixed speed setting each so quality selects bitrate only; software AV1 is slow at 4K. Software AV1 output depends on the encoder's thread parallelism, so two machines (or two worker budgets) can write different bytes unless `ALPHA2_DETERMINISTIC_ENCODE=1` is set.
 
 Because the runtime is LGPL, it ships no built-in software H.264 encoder. H.264 and HEVC come from:
 

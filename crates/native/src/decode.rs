@@ -11,7 +11,7 @@ use crate::recovery::{
     DecodeDiagnostics, DecodePolicy, FfmpegRecovery, Recovery, WorkBudget,
     audio_timestamp_in_range, submit_packet,
 };
-use alpha2_host_media::audio_timeline::SourceTimeline;
+use alpha2_host_media::audio_timeline::{SourceTimeline, continues};
 use alpha2_host_media::{probe_still, still_format};
 
 use crate::convert::{
@@ -119,7 +119,8 @@ pub fn probe(source: impl Into<SourceLocation>) -> Result<ProbeResult, DecodeErr
 }
 
 /// Visits each packet time (seconds) of `AVStream` index `stream` in file order until `visit`
-/// returns false. Falls back to decode time; packets with neither are skipped. Nothing is decoded.
+/// returns false. Falls back to decode time; packets with neither, and packets outside every edit,
+/// are skipped. Nothing is decoded.
 ///
 /// # Errors
 /// Returns why the file cannot be opened or read.
@@ -139,7 +140,9 @@ pub fn visit_packet_times(
         .read_packet()
         .map_err(|error| demux_error(&input, error))?
     {
-        if usize::try_from(packet.stream_index).ok() != Some(stream) {
+        if usize::try_from(packet.stream_index).ok() != Some(stream)
+            || packet.flags & i32::try_from(ffi::AV_PKT_FLAG_DISCARD).unwrap_or(0) != 0
+        {
             continue;
         }
         let time = [packet.pts, packet.dts]
@@ -177,6 +180,8 @@ pub struct NativeDecoder {
     pub(crate) stages: DecodeStageTimings,
     /// When the stream's first frame is presented, once a seek from its first packet decoded it.
     first_video_pts: Option<MediaTime>,
+    last_returned: Option<MediaTime>,
+    resume_after: Option<MediaTime>,
     recovery: Recovery,
     /// How late a frame's timestamp may be and still be shown at a time
     /// ([`Self::presentation_deadline`]).
@@ -352,6 +357,7 @@ pub struct NativeAudioDecoder {
     /// Source-timeline index, at the output rate, of the first pending sample; `None` until a
     /// frame's timestamp places it.
     pub(crate) next_sample: Option<i64>,
+    last_end: Option<i64>,
     pub(crate) block_frames: usize,
     pub(crate) demux_eof: bool,
     pub(crate) decoder_flushed: bool,
@@ -544,6 +550,7 @@ impl NativeAudioDecoder {
             timeline: SourceTimeline::new(project_sample_rate, channel_count, None),
             pending: (0..channel_count).map(|_| VecDeque::new()).collect(),
             next_sample: None,
+            last_end: None,
             block_frames: 1_024,
             demux_eof: false,
             decoder_flushed: false,
@@ -633,6 +640,49 @@ impl NativeAudioDecoder {
         }
         self.restart(None);
         Ok(())
+    }
+
+    fn position(
+        &mut self,
+        target: i64,
+        time: MediaTime,
+        cancel: &CancelToken,
+    ) -> Result<DecodeEvent, DecodeError> {
+        let timestamp = av_rescale_q(
+            time.ticks().saturating_sub(self.seek_preroll),
+            tick_base(),
+            self.time_base,
+        );
+        // Raw elementary streams (MP3, ADTS AAC, AC-3) index from the first packet, so a pre-roll
+        // seek before the start fails with -1 (EPERM); reopen instead. The same applies when a rate
+        // change has put the made-up timestamps off the audio.
+        let rate_changed = self.made_up_rate_changed();
+        let from_start = timestamp <= self.stream_start() || rate_changed;
+        if from_start {
+            self.reset_to_start()?;
+        } else {
+            interrupt_on_cancel(&self.input, cancel);
+            self.input_position = InputPosition::Moved;
+            self.prefetched.clear();
+            self.input
+                .seek(
+                    i32::try_from(self.audio_index).map_err(|_| DecodeError::OutOfRange)?,
+                    timestamp,
+                    i32::try_from(ffi::AVSEEK_FLAG_BACKWARD).expect("seek flag fits i32"),
+                )
+                .map_err(|error| seek_failure(&self.input, error, cancel))?;
+        }
+        self.decoder.flush_buffers();
+        self.restart(Some(target));
+        let mut event = self.decode_next(cancel)?;
+        if !from_start && !rate_changed && self.made_up_rate_changed() {
+            // The seek landed past a rate change the made-up timestamps hide.
+            self.reset_to_start()?;
+            self.decoder.flush_buffers();
+            self.restart(Some(target));
+            event = self.decode_next(cancel)?;
+        }
+        Ok(event)
     }
 
     /// Forgets everything decoded; the next output is no earlier than `first`.
@@ -758,10 +808,9 @@ impl NativeAudioDecoder {
 
     /// Places one decoded frame where its timestamp says.
     ///
-    /// A timestamp within a frame duration, 2 ms, or two time-base units of the previous end
-    /// continues it, since containers round timestamps (Matroska to the millisecond) and the
-    /// browser demuxer ignores sub-frame jumps. Further ahead is a silent gap; further back repeats
-    /// samples, which are dropped. After damage the timestamp is trusted exactly.
+    /// A timestamp that [`continues`] the previous end is placed there. Further ahead is a silent
+    /// gap; further back repeats samples, which are dropped. After damage the timestamp is trusted
+    /// exactly.
     fn place_audio(
         &mut self,
         rate: u32,
@@ -819,13 +868,9 @@ impl NativeAudioDecoder {
             }
             return self.timeline.place(rate, at, planes);
         }
-        // One time-base unit in source samples, rounded up; 2 ms likewise.
         let den = i64::from(self.time_base.den.max(1));
         let unit = (i64::from(rate) * i64::from(self.time_base.num) + den - 1) / den;
-        let tolerance = frames
-            .max((i64::from(rate) + 499) / 500)
-            .max(unit.saturating_mul(2));
-        if ahead.abs() < tolerance {
+        if continues(at, expected, frames, rate, unit) {
             return self.timeline.place(rate, expected, planes);
         }
         if ahead > 0 {
@@ -968,7 +1013,23 @@ impl Decoder for NativeAudioDecoder {
         &self.streams
     }
     fn flush(&mut self) -> Result<(), DecodeError> {
-        self.reset_to_start()
+        let Some(end) = self.last_end else {
+            return self.reset_to_start();
+        };
+        let ticks =
+            i128::from(end) * i128::from(TICKS_PER_SECOND) / i128::from(self.sample_rate.max(1));
+        let time = MediaTime::from_ticks(i64::try_from(ticks).unwrap_or(i64::MAX));
+        let event = self.position(end, time, &CancelToken::default())?;
+        self.last_end = Some(end);
+        if let DecodeEvent::Audio(block) = event {
+            self.next_sample = Some(block.start_sample);
+            for (plane, samples) in self.pending.iter_mut().zip(block.channels) {
+                for sample in samples.into_iter().rev() {
+                    plane.push_front(sample);
+                }
+            }
+        }
+        Ok(())
     }
     fn seek(
         &mut self,
@@ -983,40 +1044,7 @@ impl Decoder for NativeAudioDecoder {
             .ticks()
             .saturating_mul(i64::from(self.sample_rate))
             .div_euclid(TICKS_PER_SECOND);
-        let timestamp = av_rescale_q(
-            request.time.ticks().saturating_sub(self.seek_preroll),
-            tick_base(),
-            self.time_base,
-        );
-        // Raw elementary streams (MP3, ADTS AAC, AC-3) index from the first packet, so a pre-roll
-        // seek before the start fails with -1 (EPERM); reopen instead. The same applies when a rate
-        // change has put the made-up timestamps off the audio.
-        let rate_changed = self.made_up_rate_changed();
-        let from_start = timestamp <= self.stream_start() || rate_changed;
-        if from_start {
-            self.reset_to_start()?;
-        } else {
-            interrupt_on_cancel(&self.input, cancel);
-            self.input_position = InputPosition::Moved;
-            self.prefetched.clear();
-            self.input
-                .seek(
-                    i32::try_from(self.audio_index).map_err(|_| DecodeError::OutOfRange)?,
-                    timestamp,
-                    i32::try_from(ffi::AVSEEK_FLAG_BACKWARD).expect("seek flag fits i32"),
-                )
-                .map_err(|error| seek_failure(&self.input, error, cancel))?;
-        }
-        self.decoder.flush_buffers();
-        self.restart(Some(target));
-        let mut event = self.decode_next(cancel)?;
-        if !from_start && !rate_changed && self.made_up_rate_changed() {
-            // The seek landed past a rate change the made-up timestamps hide.
-            self.reset_to_start()?;
-            self.decoder.flush_buffers();
-            self.restart(Some(target));
-            event = self.decode_next(cancel)?;
-        }
+        let event = self.position(target, request.time, cancel)?;
         if matches!(event, DecodeEvent::EndOfStream) {
             return Err(DecodeError::OutOfRange);
         }
@@ -1046,8 +1074,9 @@ impl Decoder for NativeAudioDecoder {
                 .map(|channel| channel.drain(..frames).collect())
                 .collect(),
         };
-        self.next_sample =
-            Some(start_sample.saturating_add(i64::try_from(frames).unwrap_or(i64::MAX)));
+        let end = start_sample.saturating_add(i64::try_from(frames).unwrap_or(i64::MAX));
+        self.next_sample = Some(end);
+        self.last_end = Some(end);
         Ok(DecodeEvent::Audio(block))
     }
 }
@@ -1363,6 +1392,8 @@ impl NativeDecoder {
             decoder_flushed: false,
             stages: DecodeStageTimings::default(),
             first_video_pts: None,
+            last_returned: None,
+            resume_after: None,
             recovery: Recovery::new(crate::recovery::time_base(time_base)),
             slack,
             prefetched,
@@ -1432,17 +1463,6 @@ impl NativeDecoder {
                     )),
                 ));
             }
-            // FFmpeg's hwaccels output no plane of a format's own alpha.
-            if let Some(alpha @ SourceAlpha::Planar) = selected.alpha {
-                return Err(HardwareOpenError::new(
-                    crate::video_frame::HardwareDecodeFallback::AlphaChannel,
-                    DecodeError::Unsupported(format!(
-                        "the stream carries alpha ({}), which {} decode drops",
-                        alpha.as_str(),
-                        spec.backend
-                    )),
-                ));
-            }
             let preferred = AVCodec::find_decoder(parameters.codec_id).ok_or_else(|| {
                 HardwareOpenError::new(
                     NoHardwareConfig,
@@ -1492,6 +1512,17 @@ impl NativeDecoder {
                     )),
                 ));
             };
+            // FFmpeg's hwaccels output no plane of a format's own alpha.
+            if let Some(alpha @ SourceAlpha::Planar) = selected.alpha {
+                return Err(HardwareOpenError::new(
+                    crate::video_frame::HardwareDecodeFallback::AlphaChannel,
+                    DecodeError::Unsupported(format!(
+                        "the stream carries alpha ({}), which {} decode drops",
+                        alpha.as_str(),
+                        spec.backend
+                    )),
+                ));
+            }
             check_hardware_sample_profile(parameters.format, spec)?;
             check_hardware_crop(&parameters, spec)?;
             let open_failed = |error| HardwareOpenError::new(DecoderOpenFailed, error);
@@ -1534,6 +1565,8 @@ impl NativeDecoder {
             decoder_flushed: false,
             stages: DecodeStageTimings::default(),
             first_video_pts: None,
+            last_returned: None,
+            resume_after: None,
             recovery: Recovery::hardware(crate::recovery::time_base(time_base)),
             slack,
             prefetched,
@@ -1709,6 +1742,17 @@ impl NativeDecoder {
         target: MediaTime,
         cancel: &CancelToken,
     ) -> Result<RawFrame, DecodeError> {
+        self.resume_after = None;
+        let frame = self.seek_presented(target, cancel)?;
+        self.last_returned = self.raw_frame_pts(&frame).ok();
+        Ok(frame)
+    }
+
+    fn seek_presented(
+        &mut self,
+        target: MediaTime,
+        cancel: &CancelToken,
+    ) -> Result<RawFrame, DecodeError> {
         if cancel.is_cancelled() {
             return Err(DecodeError::Cancelled);
         }
@@ -1722,7 +1766,9 @@ impl NativeDecoder {
             let from = MediaTime::from_ticks(deadline.ticks().saturating_sub(back_off));
             let from_start =
                 from <= stream_start || self.first_video_pts.is_some_and(|first| deadline < first);
-            if !from_start {
+            if from_start {
+                self.rewind_video(cancel)?;
+            } else {
                 // Rounded down, so a time just before a keyframe never seeks onto it.
                 let position = av_rescale_q_rnd(
                     from.ticks(),
@@ -1731,16 +1777,6 @@ impl NativeDecoder {
                     ffi::AV_ROUND_DOWN,
                 );
                 self.seek_video_to(position, cancel)?;
-            } else if let Err(error) = self.seek_video_to(STREAM_START_SEEK, cancel) {
-                if error == DecodeError::Cancelled {
-                    return Err(error);
-                }
-                let start = if start_time == ffi::AV_NOPTS_VALUE {
-                    0
-                } else {
-                    start_time
-                };
-                self.seek_video_to(start, cancel)?;
             }
             if let Some(companion) = &mut self.alpha {
                 companion.restarted_from_stream_start(from_start);
@@ -1765,6 +1801,22 @@ impl NativeDecoder {
                 back_off.saturating_mul(2)
             };
         }
+    }
+
+    fn rewind_video(&mut self, cancel: &CancelToken) -> Result<(), DecodeError> {
+        if let Err(error) = self.seek_video_to(STREAM_START_SEEK, cancel) {
+            if error == DecodeError::Cancelled {
+                return Err(error);
+            }
+            let start_time = self.input.streams()[self.video_index].start_time;
+            let start = if start_time == ffi::AV_NOPTS_VALUE {
+                0
+            } else {
+                start_time
+            };
+            self.seek_video_to(start, cancel)?;
+        }
+        Ok(())
     }
 
     fn seek_video_to(&mut self, position: i64, cancel: &CancelToken) -> Result<(), DecodeError> {
@@ -1795,7 +1847,7 @@ impl NativeDecoder {
         let mut budget = WorkBudget::new();
         loop {
             budget.step(cancel)?;
-            let Some(raw) = self.decode_raw_next(cancel)? else {
+            let Some(raw) = self.decode_raw_step(cancel)? else {
                 return Ok(presented.map_or(Landing::Empty, Landing::Presented));
             };
             // A keyframe far before the target takes long to decode from, and is still progress.
@@ -1851,7 +1903,7 @@ impl NativeDecoder {
         &mut self,
         cancel: &CancelToken,
     ) -> Result<Option<MediaTime>, DecodeError> {
-        let Some(raw) = self.decode_raw_next(cancel)? else {
+        let Some(raw) = self.decode_resumed(cancel)? else {
             return Ok(None);
         };
         let pts = self.raw_frame_pts(&raw);
@@ -1863,6 +1915,29 @@ impl NativeDecoder {
         &mut self,
         cancel: &CancelToken,
     ) -> Result<Option<RawFrame>, DecodeError> {
+        let frame = self.decode_resumed(cancel)?;
+        if let Some(frame) = &frame {
+            self.last_returned = self.raw_frame_pts(frame).ok();
+        }
+        Ok(frame)
+    }
+
+    fn decode_resumed(&mut self, cancel: &CancelToken) -> Result<Option<RawFrame>, DecodeError> {
+        loop {
+            let Some(frame) = self.decode_raw_step(cancel)? else {
+                return Ok(None);
+            };
+            if let Some(after) = self.resume_after {
+                if self.raw_frame_pts(&frame).is_ok_and(|pts| pts <= after) {
+                    continue;
+                }
+                self.resume_after = None;
+            }
+            return Ok(Some(frame));
+        }
+    }
+
+    fn decode_raw_step(&mut self, cancel: &CancelToken) -> Result<Option<RawFrame>, DecodeError> {
         if cancel.is_cancelled() {
             return Err(DecodeError::Cancelled);
         }
@@ -1984,7 +2059,20 @@ impl Decoder for NativeDecoder {
     }
 
     fn flush(&mut self) -> Result<(), DecodeError> {
-        self.flush_video();
+        let cancel = CancelToken::default();
+        let Some(last) = self.last_returned else {
+            self.resume_after = None;
+            self.rewind_video(&cancel)?;
+            if let Some(companion) = &mut self.alpha {
+                companion.restarted_from_stream_start(true);
+            }
+            return Ok(());
+        };
+        let landed = self.seek_presented(last, &cancel)?;
+        if self.raw_frame_pts(&landed).is_ok_and(|pts| pts > last) {
+            self.pending.push_front(landed);
+        }
+        self.resume_after = Some(last);
         Ok(())
     }
 
@@ -2348,6 +2436,29 @@ pub const SOURCE_DECODERS: &[&str] = &[
     "pcm_mulaw",
 ];
 
+/// Codecs whose alpha a source keeps, by codec id, each with the [`SOURCE_DECODERS`] entry that
+/// decodes it.
+pub const ALPHA_DECODERS: &[(&str, &str)] = &[
+    ("ffv1", "ffv1"),
+    ("gif", "gif"),
+    ("png", "png"),
+    ("prores", "prores"),
+    ("qtrle", "qtrle"),
+    ("rawvideo", "rawvideo"),
+    ("vp9", "vp9"),
+];
+
+/// The [`ALPHA_DECODERS`] codecs whose decoder the linked `FFmpeg` has.
+#[must_use]
+pub fn alpha_decode_codecs() -> Vec<&'static str> {
+    let present = source_decoders();
+    ALPHA_DECODERS
+        .iter()
+        .filter(|(_, decoder)| present.contains(decoder))
+        .map(|(codec, _)| *codec)
+        .collect()
+}
+
 static EVERY_DECODER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Lets sources select every decoder of the linked `FFmpeg`, not only [`SOURCE_DECODERS`], for
@@ -2676,13 +2787,13 @@ pub(crate) fn probe_context(
     source: &SourceLocation,
 ) -> Result<ProbeResult, DecodeError> {
     let selected_video = input
-        .best_stream(ffi::AVMEDIA_TYPE_VIDEO)
+        .best_stream(ffi::AVMEDIA_TYPE_VIDEO, |_| true)
         .map_err(adapter_error)?;
-    // An audio track whose decoder is not allowed is left out like one without a decoder.
     let selected_audio = input
-        .best_stream(ffi::AVMEDIA_TYPE_AUDIO)
-        .map_err(adapter_error)?
-        .filter(|&index| decoder_allowed(input, index));
+        .best_stream(ffi::AVMEDIA_TYPE_AUDIO, |index| {
+            decoder_allowed(input, index)
+        })
+        .map_err(adapter_error)?;
     let streams = input
         .streams()
         .iter()

@@ -85,6 +85,7 @@ pub(crate) struct TaggedVideoEncoder {
     filter: Option<EncodedVideoFilter>,
     filtered: VecDeque<AVPacket>,
     filter_flushed: bool,
+    strips_videotoolbox_sei: bool,
 }
 
 #[derive(Debug)]
@@ -100,12 +101,17 @@ impl TaggedVideoEncoder {
     ) -> Result<Self, EncodeError> {
         let filter =
             EncodedVideoFilter::tagging(&backend.codec_parameters(), color, backend.time_base())?;
+        let strips_videotoolbox_sei = match &backend {
+            VideoEncoderBackend::Ffmpeg(encoder) => encoder.codec().name() == c"h264_videotoolbox",
+            VideoEncoderBackend::OpenH264(_) => false,
+        };
         Ok(Self {
             backend,
             color: crate::convert::color_tags(color),
             filter,
             filtered: VecDeque::new(),
             filter_flushed: false,
+            strips_videotoolbox_sei,
         })
     }
 
@@ -138,22 +144,32 @@ impl TaggedVideoEncoder {
             if let Some(packet) = self.filtered.pop_front() {
                 return Ok(packet);
             }
+            let received = self
+                .backend
+                .receive_packet()
+                .map_err(VideoReceiveError::Codec)
+                .and_then(|mut packet| {
+                    if self.strips_videotoolbox_sei {
+                        crate::vt_sei::strip_vt_user_data_sei(&mut packet)
+                            .map_err(VideoReceiveError::Filter)?;
+                    }
+                    Ok(packet)
+                });
             let Some(filter) = self.filter.as_mut() else {
-                return self
-                    .backend
-                    .receive_packet()
-                    .map_err(VideoReceiveError::Codec);
+                return received;
             };
-            match self.backend.receive_packet() {
+            match received {
                 Ok(packet) => self
                     .filtered
                     .extend(filter.filter(packet).map_err(VideoReceiveError::Filter)?),
-                Err(RsmpegError::EncoderFlushedError) if !self.filter_flushed => {
+                Err(VideoReceiveError::Codec(RsmpegError::EncoderFlushedError))
+                    if !self.filter_flushed =>
+                {
                     self.filter_flushed = true;
                     self.filtered
                         .extend(filter.flush().map_err(VideoReceiveError::Filter)?);
                 }
-                Err(error) => return Err(VideoReceiveError::Codec(error)),
+                Err(error) => return Err(error),
             }
         }
     }

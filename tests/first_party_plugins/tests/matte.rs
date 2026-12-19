@@ -221,10 +221,7 @@ fn run_matte(policy: &Policy, params: &Value) -> (Vec<String>, Vec<MatteOutput>)
     let summary = drive_processor(session, &mut processor, &mut supplier, &mut sink)
         .expect("matte drive succeeds");
 
-    let expected_size = match params.get("quality").and_then(Value::as_str) {
-        Some("fast") => (256, 144),
-        _ => (256, 256),
-    };
+    let expected_size = (WIDTH, HEIGHT);
     assert_eq!(
         summary.get("matte"),
         Some(&OutputSummary::VideoMatte {
@@ -293,6 +290,26 @@ fn lazy_fetch_only_requests_the_model_needed_for_the_selected_quality() {
             );
         }
     }
+}
+
+#[test]
+fn a_portrait_matte_has_the_aspect_of_its_source() {
+    let mut sizes = Vec::new();
+    for quality in ["fast", "balanced", "auto"] {
+        let (_, frames) = run_matte(&native_allowed(), &json!({ "quality": quality }));
+        sizes.push((quality, frames[0].width, frames[0].height));
+    }
+    let off_aspect = sizes
+        .iter()
+        .filter(|(_, width, height)| {
+            let height_at_source_aspect = f64::from(*width) * f64::from(HEIGHT) / f64::from(WIDTH);
+            (f64::from(*height) - height_at_source_aspect).abs() > 2.0
+        })
+        .collect::<Vec<_>>();
+    assert!(
+        off_aspect.is_empty(),
+        "mattes not shaped like the {WIDTH}x{HEIGHT} source: {off_aspect:?}"
+    );
 }
 
 #[test]
@@ -416,12 +433,13 @@ fn matte_track() -> Value {
 fn emitted_matte_composites_over_solid_background_with_full_range_accuracy() {
     let (_, frames) = run_matte(&native_allowed(), &json!({ "quality": "balanced" }));
     let matte = &frames[0];
-    assert_eq!((matte.width, matte.height), (256, 256));
+    assert_eq!((matte.width, matte.height), (WIDTH, HEIGHT));
 
+    let stride = WIDTH as usize;
     let (bg_x, bg_y) = (4_usize, 4_usize);
-    let (fg_x, fg_y) = (154_usize, 140_usize);
-    assert_eq!(matte.luma[bg_y * 256 + bg_x], 0);
-    assert_eq!(matte.luma[fg_y * 256 + fg_x], 255);
+    let (fg_x, fg_y) = (247_usize, 280_usize);
+    assert_eq!(matte.luma[bg_y * stride + bg_x], 0);
+    assert_eq!(matte.luma[fg_y * stride + fg_x], 255);
 
     let provider = SingleSource {
         id: "matte_src",
@@ -520,8 +538,9 @@ fn run_as_worker() {
 fn native_gpu_matches_cpu_and_reuses_warm_worker() {
     let gpu = probed_gpu();
     if !gpu.allowed {
-        eprintln!(
-            "skipping native_gpu_matches_cpu_and_reuses_warm_worker: no hardware GPU available"
+        alpha2_test_support::skip!(
+            alpha2_test_support::Capability::HardwareGpu,
+            "no hardware GPU available"
         );
         return;
     }

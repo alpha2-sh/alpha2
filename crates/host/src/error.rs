@@ -1,7 +1,7 @@
 //! Typed internal errors carried across host pipeline stages and worker threads.
 
 use std::fmt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use alpha2_media::GpuFault;
 use serde_json::{Map, Value, json};
@@ -334,10 +334,15 @@ impl HostPipelineError {
         self
     }
 
+    /// Names the outputs `published` before the failure, in the message and in
+    /// `details.outputsInPlace`.
     #[must_use]
-    pub fn suffix(mut self, extra: impl fmt::Display) -> Self {
-        self.message = format!("{}{extra}", self.message);
-        self
+    pub fn already_in_place(mut self, published: &[PathBuf]) -> Self {
+        self.message.push_str(&in_place(published));
+        if published.is_empty() {
+            return self;
+        }
+        self.with_detail(OUTPUTS_IN_PLACE, outputs_in_place(published))
     }
 
     #[must_use]
@@ -399,6 +404,71 @@ impl From<RequestError> for HostPipelineError {
     fn from(error: RequestError) -> Self {
         Self::coded(error.code, error.message)
     }
+}
+
+impl HostError {
+    /// [`HostPipelineError::already_in_place`].
+    #[must_use]
+    pub fn already_in_place(mut self, published: &[PathBuf]) -> Self {
+        self.message.push_str(&in_place(published));
+        if published.is_empty() {
+            return self;
+        }
+        let mut details = match self.details.take() {
+            Some(Value::Object(details)) => details,
+            _ => Map::new(),
+        };
+        details.insert(OUTPUTS_IN_PLACE.to_owned(), outputs_in_place(published));
+        self.with_details(Value::Object(details))
+    }
+
+    /// The outputs the request had published before it failed.
+    #[must_use]
+    pub fn outputs_in_place(&self) -> Vec<&str> {
+        self.details
+            .as_ref()
+            .and_then(|details| details.get(OUTPUTS_IN_PLACE))
+            .and_then(Value::as_array)
+            .map(|paths| paths.iter().filter_map(Value::as_str).collect())
+            .unwrap_or_default()
+    }
+
+    /// This error answered as `code` with `message`, still naming its outputs in place.
+    #[must_use]
+    pub fn restated(self, code: &'static str, message: &str) -> Self {
+        let message = format!("{message}{}", listed(self.outputs_in_place()));
+        Self {
+            code,
+            message,
+            ..self
+        }
+    }
+}
+
+const OUTPUTS_IN_PLACE: &str = "outputsInPlace";
+
+fn outputs_in_place(published: &[PathBuf]) -> Value {
+    Value::Array(
+        published
+            .iter()
+            .map(|path| json!(crate::host::written_path(path)))
+            .collect(),
+    )
+}
+
+fn in_place(published: &[PathBuf]) -> String {
+    listed(published.iter().map(|path| path.display().to_string()))
+}
+
+fn listed<T: AsRef<str>>(paths: impl IntoIterator<Item = T>) -> String {
+    let listed = paths
+        .into_iter()
+        .map(|path| path.as_ref().to_owned())
+        .collect::<Vec<_>>();
+    if listed.is_empty() {
+        return String::new();
+    }
+    format!("; already in place: {}", listed.join(", "))
 }
 
 impl From<HostPipelineError> for HostError {

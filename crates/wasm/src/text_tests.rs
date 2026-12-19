@@ -1,4 +1,6 @@
-use super::{TextRequestWire, animated_request, descriptor_json, file_faces, font};
+use super::{
+    TextRequestWire, animated_request, descriptor_json, file_faces, font, text_breaks_json,
+};
 use alpha2_text::TextRasterizer;
 
 #[test]
@@ -283,4 +285,17 @@ fn a_wire_box_bleeds_out_of_the_raster() {
     let result = rasterizer.rasterize(&request).expect("raster");
     assert_eq!(result.bleed.len(), 1);
     assert!(result.background.is_none());
+}
+
+#[test]
+fn text_breaks_count_utf16_units_per_paragraph() {
+    let breaks: serde_json::Value =
+        serde_json::from_str(&text_breaks_json("\u{1f389} ab\r\n\u{4e16}\u{754c}")).expect("JSON");
+    assert_eq!(
+        breaks,
+        serde_json::json!([
+            { "text": "\u{1f389} ab", "breaks": [3] },
+            { "text": "\u{4e16}\u{754c}", "breaks": [1] },
+        ])
+    );
 }

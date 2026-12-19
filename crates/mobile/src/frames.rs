@@ -35,7 +35,7 @@ pub enum FramesFrom {
     Timeline,
     /// One video or image source of the project, drawn alone at its source times as the
     /// timeline draws a clip of it: displayed (orientation and pixel aspect ratio applied) and
-    /// scaled as extraction delivers its pictures.
+    /// scaled as extraction delivers its pictures. A source drawn by a provider is refused.
     Source {
         /// The source's ID.
         source_id: String,
@@ -269,6 +269,11 @@ fn check(request: &FramesRequest) -> Result<Pictured, Alpha2Error> {
         .iter()
         .find(|source| source.id.as_str() == source_id)
         .ok_or_else(|| Alpha2Error::invalid(format!("the project has no source {source_id}")))?;
+    if source.provider.is_some() {
+        return Err(Alpha2Error::invalid(format!(
+            "source {source_id} is drawn by a provider; frame it with FramesFrom.Timeline"
+        )));
+    }
     match source.kind {
         MediaKind::Video | MediaKind::Image => Ok(Pictured::Source(source.id.clone(), source.kind)),
         kind => Err(Alpha2Error::invalid(format!(
@@ -453,7 +458,10 @@ fn shown(path: &std::path::Path, cancel: &CancelToken) -> Result<Shown, Alpha2Er
         .iter()
         .find(|track| track.video.is_some())
         .and_then(|track| track.duration_ticks)
-        .or(probe.fingerprint.duration_ticks);
+        .or(probe
+            .fingerprint
+            .duration_ticks
+            .map(alpha2_time::MediaTime::ticks));
     Ok(Shown {
         size: (video.width, video.height),
         duration_ticks,

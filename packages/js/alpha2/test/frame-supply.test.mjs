@@ -10,6 +10,7 @@ import {
   NonPlanarVideoFrameError,
   PlanarDecodeUnavailableError,
 } from "../dist/hdr-frames.js";
+import { microsecondsToTicks } from "../dist/media.js";
 
 test("webcodecs primaries read as the engine's, display p3 included", () => {
   const primaries = (value) =>
@@ -2212,7 +2213,7 @@ test("a need that follows uploads the frame after its own once and links the two
   assert.equal(first.needs.length, 1);
 });
 
-test("a frame after another is keyed at the first tick that shows it", async () => {
+test("a frame after another is keyed at the tick nearest its timestamp", async () => {
   const log = [];
   const engine = mixingEngine(log);
   const supply = new FrameSupply(engine);
@@ -2220,7 +2221,20 @@ test("a frame after another is keyed at the first tick that shows it", async () 
     0n,
     mixingOptions([], () => greyFrame(33_333, 40, greyFrame(66_667, 200))),
   );
-  assert.deepEqual(log.at(-1), ["follow", 1_000n, 8_001n, 4_000n, 8_001n]);
+  assert.deepEqual(log.at(-1), ["follow", 1_000n, 8_000n, 4_000n, 8_000n]);
+});
+
+test("a mixing frame and the one after it are timed at the ticks the decoders give their microseconds", async () => {
+  const log = [];
+  const supply = new FrameSupply(mixingEngine(log));
+  await supply.supply(
+    0n,
+    mixingOptions([], () => greyFrame(33_367, 40, greyFrame(66_733, 200))),
+  );
+  const shown = microsecondsToTicks(33_367);
+  const after = microsecondsToTicks(66_733);
+  assert.deepEqual([shown, after], [4_004n, 8_008n]);
+  assert.deepEqual(log.at(-1), ["follow", 1_000n, after, shown, after]);
 });
 
 test("the last frame of a source that mixes is held", async () => {
@@ -2276,5 +2290,66 @@ test("a frame after another that is not later is refused", async () => {
       mixingOptions([], () => greyFrame(0, 40, greyFrame(0, 200))),
     ),
     /not later/,
+  );
+});
+
+test("a released decode slot goes to a waiting supply, so a supply arriving then waits too", async () => {
+  const peaks = [];
+  for (let delay = 0; delay < 60; delay += 1) {
+    let active = 0;
+    let peak = 0;
+    let generation = 0n;
+    const gates = new Map();
+    const engine = {
+      deviceLost: false,
+      supportsExternalVideoFrame: false,
+      frameNeeds: (ticks) =>
+        JSON.stringify([
+          { clipId: `c${ticks}`, sourceId: `s${ticks}`, mediaTimeTicks: "0" },
+        ]),
+      uploadRgbaFrame() {
+        generation += 1n;
+        return { generation, retainedBytes: 16 };
+      },
+      aliasVideoFrame: () => false,
+      releaseFrameGeneration() {},
+    };
+    const supply = new FrameSupply(engine, { maxDecodeConcurrency: 1 });
+    const options = {
+      width: 2,
+      height: 2,
+      liveSourceIds: new Set(["s1", "s2", "s3", "s4"]),
+      getLayer: (id) => ({ id, kind: "video" }),
+      pixelsFor: async (layer) => {
+        active += 1;
+        peak = Math.max(peak, active);
+        await new Promise((resolve) => gates.set(layer.id, resolve));
+        for (let step = 0; step < 40; step += 1) await null;
+        active -= 1;
+        return greyFrame(0, 40);
+      },
+      isCurrent: () => true,
+    };
+    const settle = async () => {
+      for (let turn = 0; turn < 200; turn += 1) await Promise.resolve();
+    };
+    const supplies = [1n, 2n, 3n].map((ticks) => supply.supply(ticks, options));
+    await settle();
+    gates.get("s1")();
+    for (let turn = 0; turn < delay; turn += 1) await Promise.resolve();
+    supplies.push(supply.supply(4n, options));
+    for (let round = 0; round < 6; round += 1) {
+      await settle();
+      for (const [id, open] of gates) {
+        gates.delete(id);
+        open();
+      }
+    }
+    await Promise.all(supplies);
+    peaks.push(peak);
+  }
+  assert.deepEqual(
+    peaks,
+    peaks.map(() => 1),
   );
 });

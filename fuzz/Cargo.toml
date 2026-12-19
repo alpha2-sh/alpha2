@@ -161,6 +161,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "container_layout"
+path = "fuzz_targets/container_layout.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "container_matroska"
 path = "fuzz_targets/container_matroska.rs"
 test = false
@@ -310,6 +317,13 @@ bench = false
 [[bin]]
 name = "audio_worklet"
 path = "fuzz_targets/audio_worklet.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "parameter_sets"
+path = "fuzz_targets/parameter_sets.rs"
 test = false
 doc = false
 bench = false

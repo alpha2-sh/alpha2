@@ -17,6 +17,8 @@ import {
   editorAudioLaneFailure,
   editorConformStaleData,
   editorExportAudioOnly,
+  editorExportLoudnessTarget,
+  editorExportPerf,
   editorExportUndecodableAudio,
   editorImportReference,
   editorImportUndecodable,
@@ -69,6 +71,9 @@ import {
   webglWorkerLostCalls,
   webglWorkerRecovery,
   webgpuAdapterInfo,
+  webgpuDegradedFramesStayRefused,
+  webgpuDeviceFailureTriesWebgl2,
+  webgpuCapabilityAdapterName,
   webgpuDroppedWork,
   webgpuRejectedFrame,
   webgpuUnconfiguredSurface,
@@ -98,6 +103,7 @@ import {
   exportEveryProjectRate,
   exportSchedule,
   exportSurvivesFrozenPage,
+  exportTenBitLevels,
   exportWaitingFrames,
   exportWorkingSet,
   freezeMidExport,
@@ -124,6 +130,7 @@ import {
 } from "./preview.mjs";
 import {
   browserVideoConversion,
+  decodedFrameColor,
   decoderCursorBudget,
   webcodecsDecodeOrder,
   decoderSoftwareFallback,
@@ -164,6 +171,7 @@ export const cases = {
   "editor-audio-lane-failure": editorAudioLaneFailure,
   "editor-export-undecodable-audio": editorExportUndecodableAudio,
   "editor-export-audio-only": editorExportAudioOnly,
+  "editor-export-loudness-target": editorExportLoudnessTarget,
   "editor-import-undecodable": editorImportUndecodable,
   "editor-import-reference": editorImportReference,
   "webgpu-smoke": () => smoke(false),
@@ -178,6 +186,7 @@ export const cases = {
   "split-frame-rejected-submission": splitFrameRejectedSubmission,
   "video-color-contract": videoColorContract,
   "browser-video-conversion": browserVideoConversion,
+  "decoded-frame-color": decodedFrameColor,
   "decoder-software-fallback": decoderSoftwareFallback,
   "reverse-window-pixels": reverseWindowPixels,
   "decoder-cursor-budget": decoderCursorBudget,
@@ -221,6 +230,7 @@ export const cases = {
   "export-every-project-rate": exportEveryProjectRate,
   "export-every-container": exportEveryContainer,
   "export-pixels": exportPixels,
+  "export-ten-bit-levels": exportTenBitLevels,
   "export-aac-priming": exportAacPriming,
   "export-cancel-during-finish": exportCancelDuringFinish,
   "loudness-under-limiter": loudnessUnderLimiter,
@@ -266,6 +276,9 @@ export const cases = {
   "sha256-blob-yields": sha256BlobYields,
   "webgpu-unconfigured-surface": webgpuUnconfiguredSurface,
   "webgpu-adapter-info": webgpuAdapterInfo,
+  "webgpu-degraded-frames-stay-refused": webgpuDegradedFramesStayRefused,
+  "webgpu-device-failure-tries-webgl2": webgpuDeviceFailureTriesWebgl2,
+  "webgpu-capability-adapter-name": webgpuCapabilityAdapterName,
   "preview-unchanged-frame": previewUnchangedFrame,
   "preview-full-resolution": previewFullResolution,
   "preview-every-animation-frame": previewEveryAnimationFrame,
@@ -323,10 +336,12 @@ export const caseLaunch = {
   // A 1080p export on the CPU renderer takes about a minute on a two-core machine.
   "cpu-worker-host-1080p": { timeoutMs: 180_000 },
   "cpu-grid-1080p": { timeoutMs: 180_000 },
+  "editor-export-perf": { timeoutMs: 600_000 },
 };
 
 // Need inputs the default run does not make.
 export const perfCases = {
+  "editor-export-perf": editorExportPerf,
   "export-perf": exportPerf,
   "plugin-silence-long-tasks": pluginSilenceLongTasks,
 };
@@ -336,8 +351,10 @@ export const videoImportCases = new Set([
   "webgpu-video-frame-rejected",
   "webgpu-bitmap-uploads",
   "webgpu-bitmap-uploads-rejected",
+  "webgpu-degraded-frames-stay-refused",
   "video-color-contract",
   "browser-video-conversion",
+  "decoded-frame-color",
   "sdr-chroma-siting",
   "time-offset-shifted-read",
   "frame-mix-slowed",

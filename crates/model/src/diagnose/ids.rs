@@ -1,6 +1,6 @@
 //! Where each id of a project document is written, read from the tree.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use alpha2_diagnose::{Node, Path};
 
@@ -179,13 +179,15 @@ impl IdIndex {
     /// composition, or of one with [`node_ids`](Self::node_ids).
     #[must_use]
     pub fn ids(&self, namespace: Namespace) -> Vec<&str> {
-        let mut ids: Vec<&str> = Vec::new();
-        for key in self.order.iter().filter(|key| key.namespace == namespace) {
-            if !ids.contains(&key.id.as_str()) {
-                ids.push(&key.id);
-            }
+        let listed = self.order.iter().filter(|key| key.namespace == namespace);
+        if namespace != Namespace::Node {
+            return listed.map(|key| key.id.as_str()).collect();
         }
-        ids
+        let mut seen = HashSet::new();
+        listed
+            .map(|key| key.id.as_str())
+            .filter(|id| seen.insert(*id))
+            .collect()
     }
 
     /// The node ids of one composition, in document order.

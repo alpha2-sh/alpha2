@@ -649,15 +649,64 @@ fn well_known_sid(
     Ok(buffer)
 }
 
-fn verify_dacl(
-    sd: &mut [u64],
-    world_sid: &[u32; 17],
-    builtin_users_sid: &[u32; 17],
-) -> io::Result<()> {
+fn sid_string(sid: windows_sys::Win32::Security::PSID) -> String {
+    use std::fmt::Write as _;
+    use windows_sys::Win32::Security::{
+        GetSidIdentifierAuthority, GetSidSubAuthority, GetSidSubAuthorityCount,
+    };
+
+    // SAFETY: `sid` is a valid SID, so its identifier authority is readable.
+    let authority = unsafe { (*GetSidIdentifierAuthority(sid)).Value };
+    let value = authority
+        .iter()
+        .fold(0_u64, |value, byte| (value << 8) | u64::from(*byte));
+    let mut text = if value >> 32 == 0 {
+        format!("S-1-{value}")
+    } else {
+        format!("S-1-0x{value:012X}")
+    };
+    // SAFETY: `sid` is a valid SID, so its sub-authority count is readable.
+    let count = unsafe { *GetSidSubAuthorityCount(sid) };
+    for index in 0..count {
+        // SAFETY: `index` is below the SID's sub-authority count.
+        let sub = unsafe { *GetSidSubAuthority(sid, u32::from(index)) };
+        let _ = write!(text, "-{sub}");
+    }
+    text
+}
+
+fn sid_in(sid: windows_sys::Win32::Security::PSID, allowed: &[&[u32]]) -> bool {
+    use windows_sys::Win32::Security::EqualSid;
+
+    allowed.iter().any(|known| {
+        // SAFETY: `sid` and every `known` buffer hold valid SIDs.
+        unsafe { EqualSid(sid, known.as_ptr().cast_mut().cast()) != 0 }
+    })
+}
+
+fn administrators_enabled(admin_sid: &[u32; 17]) -> io::Result<bool> {
+    use windows_sys::Win32::Security::CheckTokenMembership;
+
+    let mut member = 0;
+    // SAFETY: a null token checks the calling thread's token; `admin_sid` is a valid SID.
+    if unsafe {
+        CheckTokenMembership(
+            std::ptr::null_mut(),
+            admin_sid.as_ptr().cast_mut().cast(),
+            &raw mut member,
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(member != 0)
+}
+
+fn verify_dacl(sd: &mut [u64], allowed: &[&[u32]]) -> io::Result<()> {
     use windows_sys::Win32::Foundation::{GENERIC_ALL, GENERIC_WRITE};
     use windows_sys::Win32::Security::{
-        ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, ACL_SIZE_INFORMATION, AclSizeInformation, EqualSid,
-        GetAce, GetAclInformation, GetSecurityDescriptorDacl, PSID,
+        ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, ACL_SIZE_INFORMATION, AclSizeInformation, GetAce,
+        GetAclInformation, GetSecurityDescriptorDacl, PSID,
     };
     use windows_sys::Win32::Storage::FileSystem::{
         DELETE, FILE_APPEND_DATA, FILE_DELETE_CHILD, FILE_WRITE_ATTRIBUTES, FILE_WRITE_DATA,
@@ -665,6 +714,7 @@ fn verify_dacl(
     };
 
     const ACCESS_ALLOWED_ACE_TYPE: u8 = 0;
+    const ACCESS_DENIED_ACE_TYPES: [u8; 4] = [1, 6, 10, 12];
     const WRITE_RIGHTS: u32 = FILE_WRITE_DATA
         | FILE_APPEND_DATA
         | FILE_WRITE_EA
@@ -721,36 +771,60 @@ fn verify_dacl(
         }
         // SAFETY: every ACE in a valid ACL begins with an `ACE_HEADER`.
         let header = unsafe { &*ace_ptr.cast::<ACE_HEADER>() };
-        if header.AceType == ACCESS_ALLOWED_ACE_TYPE {
-            // SAFETY: an ACE with `ACCESS_ALLOWED_ACE_TYPE` has layout `ACCESS_ALLOWED_ACE`.
-            let ace = unsafe { &*ace_ptr.cast::<ACCESS_ALLOWED_ACE>() };
-            let ace_sid: PSID = std::ptr::addr_of!(ace.SidStart).cast_mut().cast();
-            // SAFETY: `ace_sid`, `world_sid`, and `builtin_users_sid` are valid Windows SIDs.
-            let broad_principal = unsafe {
-                EqualSid(ace_sid, world_sid.as_ptr().cast_mut().cast()) != 0
-                    || EqualSid(ace_sid, builtin_users_sid.as_ptr().cast_mut().cast()) != 0
-            };
-            if broad_principal && (ace.Mask & WRITE_RIGHTS) != 0 {
-                return Err(io::Error::new(
-                    io::ErrorKind::PermissionDenied,
-                    "Everyone or Users can write the directory",
-                ));
-            }
+        if ACCESS_DENIED_ACE_TYPES.contains(&header.AceType) {
+            continue;
+        }
+        if header.AceType != ACCESS_ALLOWED_ACE_TYPE {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!(
+                    "the directory has an access entry of type {} that cannot be checked",
+                    header.AceType
+                ),
+            ));
+        }
+        // SAFETY: an ACE with `ACCESS_ALLOWED_ACE_TYPE` has layout `ACCESS_ALLOWED_ACE`.
+        let ace = unsafe { &*ace_ptr.cast::<ACCESS_ALLOWED_ACE>() };
+        let ace_sid: PSID = std::ptr::addr_of!(ace.SidStart).cast_mut().cast();
+        if (ace.Mask & WRITE_RIGHTS) != 0 && !sid_in(ace_sid, allowed) {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!(
+                    "{} can write the directory; only this user, SYSTEM and Administrators may",
+                    sid_string(ace_sid)
+                ),
+            ));
         }
     }
     Ok(())
 }
 
-fn verify_private_directory(
-    wide: &[u16],
-    self_sid: &[u32],
-    admin_sid: &[u32; 17],
-    world_sid: &[u32; 17],
-    builtin_users_sid: &[u32; 17],
-) -> io::Result<()> {
+struct PrivateSids {
+    user: Vec<u32>,
+    system: [u32; 17],
+    administrators: [u32; 17],
+}
+
+impl PrivateSids {
+    fn current() -> io::Result<Self> {
+        use windows_sys::Win32::Security::{WinBuiltinAdministratorsSid, WinLocalSystemSid};
+
+        Ok(Self {
+            user: current_user_sid()?,
+            system: well_known_sid(WinLocalSystemSid)?,
+            administrators: well_known_sid(WinBuiltinAdministratorsSid)?,
+        })
+    }
+
+    fn all(&self) -> [&[u32]; 3] {
+        [&self.user, &self.system, &self.administrators]
+    }
+}
+
+fn verify_private_directory(wide: &[u16], sids: &PrivateSids) -> io::Result<()> {
     use windows_sys::Win32::Foundation::ERROR_INSUFFICIENT_BUFFER;
     use windows_sys::Win32::Security::{
-        DACL_SECURITY_INFORMATION, EqualSid, GetFileSecurityW, GetSecurityDescriptorOwner,
+        DACL_SECURITY_INFORMATION, GetFileSecurityW, GetSecurityDescriptorOwner,
         OWNER_SECURITY_INFORMATION, PSID,
     };
     use windows_sys::Win32::Storage::FileSystem::{
@@ -827,18 +901,16 @@ fn verify_private_directory(
             "the directory owner cannot be read",
         ));
     }
-    // SAFETY: `owner`, `self_sid`, and `admin_sid` are valid Windows SIDs.
-    let allowed_owner = unsafe {
-        EqualSid(owner, self_sid.as_ptr().cast_mut().cast()) != 0
-            || EqualSid(owner, admin_sid.as_ptr().cast_mut().cast()) != 0
-    };
+    let allowed_owner = sid_in(owner, &[&sids.user])
+        || (sid_in(owner, &[&sids.administrators])
+            && administrators_enabled(&sids.administrators)?);
     if !allowed_owner {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
-            "the directory belongs to another user",
+            format!("the directory belongs to {}", sid_string(owner)),
         ));
     }
-    verify_dacl(&mut sd, world_sid, builtin_users_sid)
+    verify_dacl(&mut sd, &sids.all())
 }
 
 pub(crate) fn create_private_directory(path: &Path) -> io::Result<()> {
@@ -847,34 +919,30 @@ pub(crate) fn create_private_directory(path: &Path) -> io::Result<()> {
         ACCESS_ALLOWED_ACE, ACL, ACL_REVISION, AddAccessAllowedAceEx, CONTAINER_INHERIT_ACE,
         GetLengthSid, InitializeAcl, InitializeSecurityDescriptor, OBJECT_INHERIT_ACE,
         SE_DACL_PROTECTED, SECURITY_ATTRIBUTES, SECURITY_DESCRIPTOR, SetSecurityDescriptorControl,
-        SetSecurityDescriptorDacl, WinBuiltinAdministratorsSid, WinBuiltinUsersSid,
-        WinLocalSystemSid, WinWorldSid,
+        SetSecurityDescriptorDacl,
     };
     use windows_sys::Win32::Storage::FileSystem::{CreateDirectoryW, FILE_ALL_ACCESS};
 
     const SECURITY_DESCRIPTOR_REVISION: u32 = 1;
 
-    if let Some(parent) = path.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        std::fs::create_dir_all(parent)?;
+    let path = std::path::absolute(path)?;
+    let mut missing = Vec::new();
+    let mut ancestor = path.parent();
+    while let Some(directory) = ancestor {
+        if directory.parent().is_none() || std::fs::symlink_metadata(directory).is_ok() {
+            break;
+        }
+        missing.push(directory);
+        ancestor = directory.parent();
     }
 
-    let self_sid = current_user_sid()?;
-    let system_sid = well_known_sid(WinLocalSystemSid)?;
-    let admin_sid = well_known_sid(WinBuiltinAdministratorsSid)?;
-    let world_sid = well_known_sid(WinWorldSid)?;
-    let builtin_users_sid = well_known_sid(WinBuiltinUsersSid)?;
-
-    let sids = [
-        self_sid.as_ptr().cast_mut().cast(),
-        system_sid.as_ptr().cast_mut().cast(),
-        admin_sid.as_ptr().cast_mut().cast(),
-    ];
+    let sids = PrivateSids::current()?;
+    let granted = sids.all();
     let mut acl_bytes = std::mem::size_of::<ACL>();
-    for sid in sids {
-        // SAFETY: each element in `sids` points to a valid SID buffer kept alive across the loop.
-        let sid_len = usize::try_from(unsafe { GetLengthSid(sid) }).unwrap_or(0);
+    for sid in granted {
+        // SAFETY: each element in `granted` points to a valid SID buffer kept alive across the loop.
+        let sid_len =
+            usize::try_from(unsafe { GetLengthSid(sid.as_ptr().cast_mut().cast()) }).unwrap_or(0);
         acl_bytes +=
             std::mem::size_of::<ACCESS_ALLOWED_ACE>() - std::mem::size_of::<u32>() + sid_len;
     }
@@ -888,10 +956,17 @@ pub(crate) fn create_private_directory(path: &Path) -> io::Result<()> {
         return Err(io::Error::last_os_error());
     }
     let inherit = OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE;
-    for sid in sids {
+    for sid in granted {
         // SAFETY: `acl_ptr` was sized for all three ACEs and `sid` is a valid SID.
-        if unsafe { AddAccessAllowedAceEx(acl_ptr, ACL_REVISION, inherit, FILE_ALL_ACCESS, sid) }
-            == 0
+        if unsafe {
+            AddAccessAllowedAceEx(
+                acl_ptr,
+                ACL_REVISION,
+                inherit,
+                FILE_ALL_ACCESS,
+                sid.as_ptr().cast_mut().cast(),
+            )
+        } == 0
         {
             return Err(io::Error::last_os_error());
         }
@@ -905,7 +980,7 @@ pub(crate) fn create_private_directory(path: &Path) -> io::Result<()> {
     {
         return Err(io::Error::last_os_error());
     }
-    // SAFETY: `sd` and `acl_ptr` are valid and both outlive the `CreateDirectoryW` call below.
+    // SAFETY: `sd` and `acl_ptr` are valid and both outlive the `CreateDirectoryW` calls below.
     if unsafe { SetSecurityDescriptorDacl((&raw mut sd).cast(), 1, acl_ptr, 0) } == 0 {
         return Err(io::Error::last_os_error());
     }
@@ -922,13 +997,20 @@ pub(crate) fn create_private_directory(path: &Path) -> io::Result<()> {
         lpSecurityDescriptor: (&raw mut sd).cast(),
         bInheritHandle: 0,
     };
-    let wide = verbatim(path)?;
-    // SAFETY: `wide` is NUL-terminated and `sa` references live `sd` and `acl_buf`.
-    if unsafe { CreateDirectoryW(wide.as_ptr(), &raw const sa) } == 0 {
-        let error = io::Error::last_os_error();
-        if error.raw_os_error() != Some(ERROR_ALREADY_EXISTS.cast_signed()) {
-            return Err(error);
+    let create = |wide: &[u16]| {
+        // SAFETY: `wide` is NUL-terminated and `sa` references live `sd` and `acl_buf`.
+        if unsafe { CreateDirectoryW(wide.as_ptr(), &raw const sa) } == 0 {
+            let error = io::Error::last_os_error();
+            if error.raw_os_error() != Some(ERROR_ALREADY_EXISTS.cast_signed()) {
+                return Err(error);
+            }
         }
+        Ok(())
+    };
+    for directory in missing.into_iter().rev() {
+        create(&verbatim(directory)?)?;
     }
-    verify_private_directory(&wide, &self_sid, &admin_sid, &world_sid, &builtin_users_sid)
+    let wide = verbatim(&path)?;
+    create(&wide)?;
+    verify_private_directory(&wide, &sids)
 }

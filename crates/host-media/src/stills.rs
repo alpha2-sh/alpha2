@@ -3,7 +3,8 @@
 //! Embedded ICC profiles are ignored: samples are read as sRGB code values, as the desktop host
 //! reads them.
 
-use std::io::Cursor;
+use std::io::{BufRead, BufReader, Cursor, Read, Seek, SeekFrom};
+use std::path::Path;
 
 use alpha2_media::{
     CancelToken, ChromaLocation, DecodeError, DecodeEvent, DecodeRequest, DecodeResult,
@@ -115,7 +116,7 @@ impl DecodedStill {
 pub fn probe_still(bytes: &[u8]) -> Result<StillInfo, DecodeError> {
     let format = still_format(bytes).ok_or_else(not_a_still)?;
     let (width, height) = contained(format, || match format {
-        StillFormat::Png => Ok(png_decoder(bytes)
+        StillFormat::Png => Ok(png_decoder(Cursor::new(bytes))
             .read_header_info()
             .map_err(|error| png_error(&error))?
             .size()),
@@ -124,7 +125,7 @@ pub fn probe_still(bytes: &[u8]) -> Result<StillInfo, DecodeError> {
             decoder.decode_headers().map_err(jpeg_error)?;
             jpeg_size(&decoder)
         }
-        StillFormat::WebP => Ok(webp_decoder(bytes)?.dimensions()),
+        StillFormat::WebP => Ok(webp_decoder(Cursor::new(bytes))?.dimensions()),
     })?;
     check_size(format, width, height)?;
     Ok(StillInfo {
@@ -133,6 +134,271 @@ pub fn probe_still(bytes: &[u8]) -> Result<StillInfo, DecodeError> {
         height,
         orientation: orientation(format, bytes),
     })
+}
+
+/// The largest still file the platform hosts read, in bytes: a picture at the frame pixel limit
+/// in 16-bit RGBA, plus one eighth.
+pub const MAX_STILL_FILE_BYTES: u64 =
+    alpha2_media::MAX_FRAME_PIXELS * 8 + alpha2_media::MAX_FRAME_PIXELS;
+
+const MAX_EXIF_BYTES: u64 = 64 * 1024;
+
+const MAX_METADATA_STEPS: usize = 1 << 16;
+
+/// Reads the still at `path` whole; `None` when it is no PNG, JPEG or WebP.
+///
+/// # Errors
+/// [`DecodeError::Unsupported`] for a file larger than [`MAX_STILL_FILE_BYTES`], refused before
+/// it is read; [`DecodeError::Adapter`] for read failures.
+pub fn read_still(path: &Path) -> Result<Option<Vec<u8>>, DecodeError> {
+    read_still_within(path, MAX_STILL_FILE_BYTES)
+}
+
+fn read_still_within(path: &Path, max_bytes: u64) -> Result<Option<Vec<u8>>, DecodeError> {
+    let failed = |error: std::io::Error| read_failed(&error);
+    let mut file = std::fs::File::open(path).map_err(failed)?;
+    let mut bytes = Vec::with_capacity(12);
+    (&mut file)
+        .take(12)
+        .read_to_end(&mut bytes)
+        .map_err(failed)?;
+    if still_format(&bytes).is_none() {
+        return Ok(None);
+    }
+    let length = file.metadata().map_err(failed)?.len();
+    if length > max_bytes {
+        return Err(too_large(length, max_bytes));
+    }
+    bytes.reserve(usize::try_from(length).unwrap_or(0));
+    file.take((max_bytes + 1).saturating_sub(bytes.len() as u64))
+        .read_to_end(&mut bytes)
+        .map_err(failed)?;
+    if bytes.len() as u64 > max_bytes {
+        return Err(too_large(bytes.len() as u64, max_bytes));
+    }
+    Ok(Some(bytes))
+}
+
+fn too_large(length: u64, max_bytes: u64) -> DecodeError {
+    DecodeError::Unsupported(format!(
+        "a {length}-byte still is larger than the {max_bytes} bytes a still may be"
+    ))
+}
+
+/// Reads a still's format, stored size and orientation as [`probe_still`] does, from its headers
+/// and at most 64 KiB of Exif metadata, without reading its samples.
+///
+/// # Errors
+/// As [`probe_still`], and [`DecodeError::Unsupported`] for a file larger than
+/// [`MAX_STILL_FILE_BYTES`].
+pub fn probe_still_file<R: Read + Seek>(file: &mut R) -> Result<StillInfo, DecodeError> {
+    let length = file
+        .seek(SeekFrom::End(0))
+        .map_err(|error| read_failed(&error))?;
+    if length > MAX_STILL_FILE_BYTES {
+        return Err(too_large(length, MAX_STILL_FILE_BYTES));
+    }
+    let mut walk = Walk::new(&mut *file, length)?;
+    let mut head = [0; 12];
+    let read = usize::try_from(length.min(12)).unwrap_or(12);
+    walk.read(0, &mut head[..read])?;
+    let format = still_format(&head[..read]).ok_or_else(not_a_still)?;
+    let (width, height, exif) = match format {
+        StillFormat::Png => {
+            let size = contained(format, || {
+                Ok(png_decoder(walk.restart()?)
+                    .read_header_info()
+                    .map_err(|error| png_error(&error))?
+                    .size())
+            })?;
+            (size.0, size.1, png_file_exif(&mut walk)?)
+        }
+        StillFormat::Jpeg => jpeg_file_headers(&mut walk)?,
+        StillFormat::WebP => {
+            let size = contained(format, || Ok(webp_decoder(walk.restart()?)?.dimensions()))?;
+            (size.0, size.1, webp_file_exif(&mut walk)?)
+        }
+    };
+    check_size(format, width, height)?;
+    Ok(StillInfo {
+        format,
+        width,
+        height,
+        orientation: exif_orientation_of(exif.as_deref()),
+    })
+}
+
+fn read_failed(error: &std::io::Error) -> DecodeError {
+    DecodeError::Adapter(format!("cannot read the file: {error}"))
+}
+
+struct Walk<R> {
+    reader: BufReader<R>,
+    at: u64,
+    length: u64,
+}
+
+impl<R: Read + Seek> Walk<R> {
+    fn new(mut reader: R, length: u64) -> Result<Self, DecodeError> {
+        reader
+            .seek(SeekFrom::Start(0))
+            .map_err(|error| read_failed(&error))?;
+        Ok(Self {
+            reader: BufReader::new(reader),
+            at: 0,
+            length,
+        })
+    }
+
+    fn restart(&mut self) -> Result<&mut BufReader<R>, DecodeError> {
+        self.reader
+            .seek(SeekFrom::Start(0))
+            .map_err(|error| read_failed(&error))?;
+        self.at = u64::MAX;
+        Ok(&mut self.reader)
+    }
+
+    fn read(&mut self, at: u64, buffer: &mut [u8]) -> Result<bool, DecodeError> {
+        let wanted = buffer.len() as u64;
+        if at.checked_add(wanted).is_none_or(|end| end > self.length) {
+            return Ok(false);
+        }
+        let moved = if self.at == u64::MAX {
+            self.reader.seek(SeekFrom::Start(at)).map(|_| ())
+        } else {
+            i64::try_from(i128::from(at) - i128::from(self.at))
+                .map_err(|_| std::io::Error::from(std::io::ErrorKind::InvalidInput))
+                .and_then(|offset| self.reader.seek_relative(offset))
+        };
+        moved
+            .and_then(|()| self.reader.read_exact(buffer))
+            .map_err(|error| read_failed(&error))?;
+        self.at = at + wanted;
+        Ok(true)
+    }
+
+    fn array<const N: usize>(&mut self, at: u64) -> Result<Option<[u8; N]>, DecodeError> {
+        let mut bytes = [0; N];
+        Ok(self.read(at, &mut bytes)?.then_some(bytes))
+    }
+
+    fn exif(&mut self, at: u64, length: u64) -> Result<Option<Vec<u8>>, DecodeError> {
+        if at.checked_add(length).is_none_or(|end| end > self.length) {
+            return Ok(None);
+        }
+        let mut bytes = vec![0; usize::try_from(length.min(MAX_EXIF_BYTES)).unwrap_or(0)];
+        self.read(at, &mut bytes)?;
+        Ok(Some(bytes))
+    }
+}
+
+/// Mirrors [`png_exif`].
+fn png_file_exif<R: Read + Seek>(walk: &mut Walk<R>) -> Result<Option<Vec<u8>>, DecodeError> {
+    let mut at = 8_u64;
+    for _ in 0..MAX_METADATA_STEPS {
+        let Some(header) = walk.array::<8>(at)? else {
+            return Ok(None);
+        };
+        let length = u64::from(u32::from_be_bytes([
+            header[0], header[1], header[2], header[3],
+        ]));
+        match &header[4..] {
+            b"eXIf" => return walk.exif(at + 8, length),
+            b"IEND" => return Ok(None),
+            _ => {}
+        }
+        if (at + 8).saturating_add(length) > walk.length {
+            return Ok(None);
+        }
+        at += 12 + length;
+    }
+    Ok(None)
+}
+
+/// Mirrors [`webp_exif`].
+fn webp_file_exif<R: Read + Seek>(walk: &mut Walk<R>) -> Result<Option<Vec<u8>>, DecodeError> {
+    let mut at = 12_u64;
+    for _ in 0..MAX_METADATA_STEPS {
+        let Some(header) = walk.array::<8>(at)? else {
+            return Ok(None);
+        };
+        let length = u64::from(u32::from_le_bytes([
+            header[4], header[5], header[6], header[7],
+        ]));
+        if &header[..4] == b"EXIF" {
+            return walk.exif(at + 8, length);
+        }
+        if (at + 8).saturating_add(length) > walk.length {
+            return Ok(None);
+        }
+        at += 8 + length + (length & 1);
+    }
+    Ok(None)
+}
+
+/// Mirrors [`jpeg_exif`].
+fn jpeg_file_headers<R: Read + Seek>(
+    walk: &mut Walk<R>,
+) -> Result<(u32, u32, Option<Vec<u8>>), DecodeError> {
+    let mut at = 2_u64;
+    let mut size = None;
+    let mut exif = None;
+    let mut steps = 0;
+    while steps < MAX_METADATA_STEPS {
+        let Some([first, second]) = walk.array::<2>(at)? else {
+            break;
+        };
+        if first == 0xff && second == 0xff {
+            at += 1;
+            continue;
+        }
+        if first != 0xff {
+            break;
+        }
+        steps += 1;
+        at += 2;
+        match second {
+            0xda | 0xd9 => break,
+            0x01 | 0xd0..=0xd7 => continue,
+            _ => {}
+        }
+        let Some(length) = walk.array::<2>(at)?.map(u16::from_be_bytes).map(u64::from) else {
+            break;
+        };
+        if length < 2 || at + length > walk.length {
+            break;
+        }
+        match second {
+            // Baseline, extended sequential and progressive Huffman frames.
+            0xc0..=0xc2 if size.is_none() => {
+                let header = walk
+                    .array::<5>(at + 2)?
+                    .filter(|_| length >= 7)
+                    .ok_or_else(|| DecodeError::Adapter("JPEG: a short frame header".into()))?;
+                size = Some((
+                    u32::from(u16::from_be_bytes([header[3], header[4]])),
+                    u32::from(u16::from_be_bytes([header[1], header[2]])),
+                ));
+            }
+            0xc3 | 0xc5..=0xc7 | 0xc9..=0xcb | 0xcd..=0xcf if size.is_none() => {
+                return Err(DecodeError::Unsupported(format!(
+                    "JPEG: frame type {second:#04x}"
+                )));
+            }
+            0xe1 if exif.is_none() => {
+                if let Some(segment) = walk.exif(at + 2, length - 2)?
+                    && let Some(tiff) = segment.strip_prefix(b"Exif\0\0")
+                {
+                    exif = Some(tiff.to_vec());
+                }
+            }
+            _ => {}
+        }
+        at += length;
+    }
+    let (width, height) =
+        size.ok_or_else(|| DecodeError::Adapter("JPEG: no frame header".into()))?;
+    Ok((width, height, exif))
 }
 
 /// Decodes a PNG, JPEG or WebP still to straight RGBA.
@@ -229,8 +495,8 @@ fn expand_in_place(
     }
 }
 
-fn png_decoder(bytes: &[u8]) -> png::Decoder<Cursor<&[u8]>> {
-    let mut decoder = png::Decoder::new(Cursor::new(bytes));
+fn png_decoder<R: BufRead + Seek>(reader: R) -> png::Decoder<R> {
+    let mut decoder = png::Decoder::new(reader);
     decoder.set_ignore_text_chunk(true);
     decoder.set_ignore_iccp_chunk(true);
     decoder
@@ -241,7 +507,7 @@ fn png_error(error: &png::DecodingError) -> DecodeError {
 }
 
 fn decode_png(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), DecodeError> {
-    let mut decoder = png_decoder(bytes);
+    let mut decoder = png_decoder(Cursor::new(bytes));
     let (width, height) = decoder
         .read_header_info()
         .map_err(|error| png_error(&error))?
@@ -364,8 +630,8 @@ fn webp_error(error: image_webp::DecodingError) -> DecodeError {
 }
 
 /// A WebP decoder past the headers of a picture that is not animated.
-fn webp_decoder(bytes: &[u8]) -> Result<image_webp::WebPDecoder<Cursor<&[u8]>>, DecodeError> {
-    let decoder = image_webp::WebPDecoder::new(Cursor::new(bytes)).map_err(webp_error)?;
+fn webp_decoder<R: BufRead + Seek>(reader: R) -> Result<image_webp::WebPDecoder<R>, DecodeError> {
+    let decoder = image_webp::WebPDecoder::new(reader).map_err(webp_error)?;
     if decoder.is_animated() {
         return Err(DecodeError::Unsupported(
             "WebP: an animated picture is not a still".into(),
@@ -375,7 +641,7 @@ fn webp_decoder(bytes: &[u8]) -> Result<image_webp::WebPDecoder<Cursor<&[u8]>>, 
 }
 
 fn decode_webp(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), DecodeError> {
-    let mut decoder = webp_decoder(bytes)?;
+    let mut decoder = webp_decoder(Cursor::new(bytes))?;
     let (width, height) = decoder.dimensions();
     check_size(StillFormat::WebP, width, height)?;
     let mut rgba = rgba_buffer(width, height);
@@ -398,6 +664,10 @@ fn orientation(format: StillFormat, bytes: &[u8]) -> Orientation {
         StillFormat::Png => png_exif(bytes),
         StillFormat::WebP => webp_exif(bytes),
     };
+    exif_orientation_of(exif)
+}
+
+fn exif_orientation_of(exif: Option<&[u8]>) -> Orientation {
     exif.and_then(exif_orientation)
         .and_then(Orientation::from_exif)
         .unwrap_or(Orientation::UPRIGHT)
@@ -525,8 +795,8 @@ impl StillStream {
     ///
     /// # Errors
     /// What [`decode_still`] refuses; read failures.
-    pub fn open(path: &std::path::Path) -> Result<Self, DecodeError> {
-        let bytes = std::fs::read(path).map_err(|error| DecodeError::Adapter(error.to_string()))?;
+    pub fn open(path: &Path) -> Result<Self, DecodeError> {
+        let bytes = read_still(path)?.ok_or_else(not_a_still)?;
         let still = decode_still(&bytes)?;
         let info = StreamInfo {
             index: 0,
@@ -559,7 +829,6 @@ impl Decoder for StillStream {
     }
 
     fn flush(&mut self) -> Result<(), DecodeError> {
-        self.given = false;
         Ok(())
     }
 

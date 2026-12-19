@@ -474,9 +474,15 @@ impl Alpha2 {
         if !problems.is_empty() {
             return Err(Alpha2Error::InvalidInput { problems });
         }
-        if request.stills.is_empty() {
-            return Err(Alpha2Error::invalid("stills names no frame"));
-        }
+        alpha2_host_protocol::still_entries::check_still_entries(request.stills.iter().map(
+            |still| {
+                (
+                    still.time_ticks,
+                    Some(std::path::Path::new(&still.output_path)),
+                )
+            },
+        ))
+        .map_err(Alpha2Error::invalid)?;
         check_still_size(request.size)?;
         crate::stills::render(
             &request,
@@ -1103,6 +1109,49 @@ mod tests {
             fn applied_rate_control(&self) -> AppliedRateControl {
                 AppliedRateControl::Bitrate
             }
+        }
+    }
+
+    #[test]
+    fn capabilities_list_wav_always_and_webm_only_with_its_codecs() {
+        use crate::platform::Platform;
+        use alpha2_media::{AudioCodec, VideoCodec};
+
+        type Codecs = (fn() -> Vec<VideoCodec>, fn() -> Vec<AudioCodec>);
+
+        let media = Arc::new(fake_media::Media);
+        let platform = |video_codecs: fn() -> Vec<VideoCodec>,
+                        audio_codecs: fn() -> Vec<AudioCodec>| {
+            crate::platform::MediaPlatform {
+                name: "test",
+                media: crate::export::MediaBackends {
+                    video_decoders: media.clone(),
+                    audio_decoders: media.clone(),
+                    video_encoders: media.clone(),
+                    audio_encoders: media.clone(),
+                },
+                video_codecs,
+                audio_codecs,
+            }
+            .media_capabilities()["containers"]
+                .clone()
+        };
+        let cases: [(Codecs, bool); 5] = [
+            ((Vec::new, Vec::new), false),
+            ((|| vec![VideoCodec::H264], || vec![AudioCodec::Aac]), false),
+            ((|| vec![VideoCodec::Vp9], || vec![AudioCodec::Aac]), false),
+            (
+                (|| vec![VideoCodec::H264], || vec![AudioCodec::Opus]),
+                false,
+            ),
+            ((|| vec![VideoCodec::Av1], || vec![AudioCodec::Opus]), true),
+        ];
+        for ((video, audio), webm) in cases {
+            let mut expected = vec!["mp4", "mov", "mkv", "wav"];
+            if webm {
+                expected.push("webm");
+            }
+            assert_eq!(platform(video, audio), serde_json::json!(expected));
         }
     }
 

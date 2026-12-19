@@ -900,6 +900,7 @@ fn a_decoded_picture_is_transcoded_only_when_a_render_would_not_change_it() {
         orientation: alpha2_media::Orientation::UPRIGHT,
         sample_aspect_ratio: alpha2_media::SampleAspectRatio::default(),
         color: Some(ColorMetadata::EXPORT),
+        color_declared: false,
         chroma_location: ChromaLocation::Left,
         bit_depth: 8,
         plane_layout: NativePlaneLayout::CpuYuv(YuvFormat::I420),
@@ -1115,6 +1116,7 @@ fn a_transcoded_picture_is_the_last_of_its_frame_set_and_a_changed_one_renders()
                 hardware_decoded_frames: 0,
                 hardware_fallbacks: HardwareFallbackCounts::default(),
                 decoder_session_reopens: 0,
+                decoder_handovers: 0,
             },
             held,
         )

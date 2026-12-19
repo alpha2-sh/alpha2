@@ -8,6 +8,7 @@ use alpha2_time::FrameRate;
 use bytes::{Bytes, BytesMut};
 
 use super::ebml::{Children, float, id, sint, string, uint};
+use crate::audio::layout::{FLAC_FFMPEG_MASKS, aac_config};
 use crate::audio::ogg::VorbisModes;
 use crate::audio::{flac, speakers_from_mask, vorbis_order};
 use crate::{
@@ -657,7 +658,7 @@ fn orientation(projection: Option<&Projection>) -> Orientation {
 
 /// The pixel aspect ratio the display size declares, as `FFmpeg` derives it; `None` when the
 /// display unit is unknown.
-fn aspect(fields: &VideoFields) -> Option<SampleAspectRatio> {
+pub(super) fn aspect(fields: &VideoFields) -> Option<SampleAspectRatio> {
     if fields.display_unit >= 4 {
         return None;
     }
@@ -672,8 +673,8 @@ fn aspect(fields: &VideoFields) -> Option<SampleAspectRatio> {
     let (display_width, display_height) = (display_width?, display_height?);
     let (mut width_mul, mut height_mul) = (1_u64, 1_u64);
     match fields.stereo_mode {
-        Some(1 | 11 | 13 | 14) => width_mul = 2,
-        Some(2 | 3 | 12) => height_mul = 2,
+        Some(1 | 8 | 9 | 11) => width_mul = 2,
+        Some(2 | 3 | 6 | 7) => height_mul = 2,
         _ => {}
     }
     if display_width == 0 || display_height == 0 {
@@ -809,6 +810,7 @@ fn audio_track(entry: &Entry) -> AudioParts {
     let mut private = entry.private.clone();
     let mut speakers = None;
     let mut bits_per_sample = None;
+    let mut aac_frame = None;
     let starts = |prefix: &str| codec_id.starts_with(prefix);
     let codec = if codec_id == "A_MS/ACM" && private.len() >= 14 {
         let found = acm_codec(&private);
@@ -825,11 +827,16 @@ fn audio_track(entry: &Entry) -> AudioParts {
         if private.is_empty() {
             private = synthesized_aac_config(codec_id, &fields);
         }
-        if let Some((rate, count)) = crate::mp4::describe::audio_specific_config(&private) {
-            sample_rate = rate;
-            if count > 0 {
-                channels = count;
+        if let Some(config) = aac_config(&private) {
+            sample_rate = if config.output_rate == config.core_rate && fields.output > 0.0 {
+                config.output_rate.max(rate_of(fields.output))
+            } else {
+                config.output_rate
+            };
+            if config.channels > 0 {
+                channels = config.channels;
             }
+            aac_frame = Some((config.core_frame, config.core_rate));
         }
         AudioCodec::Aac
     } else if starts("A_AC3") {
@@ -846,7 +853,7 @@ fn audio_track(entry: &Entry) -> AudioParts {
             speakers = mask
                 .and_then(|mask| speakers_from_mask(mask, channels))
                 .or_else(|| {
-                    let default = flac::CHANNEL_MASKS.get(channels.checked_sub(1)? as usize)?;
+                    let default = FLAC_FFMPEG_MASKS.get(channels.checked_sub(1)? as usize)?;
                     speakers_from_mask(*default, channels)
                 });
         }
@@ -928,10 +935,13 @@ fn audio_track(entry: &Entry) -> AudioParts {
         u32::try_from(samples.max(0)).unwrap_or(u32::MAX)
     });
     let timing = match codec {
-        AudioCodec::Aac => Timing::Aac {
-            frame: if aac_doubles(&private) { 2048 } else { 1024 },
-            rate: sample_rate,
-        },
+        AudioCodec::Aac => {
+            let (frame, rate) = aac_frame.unwrap_or((1_024, sample_rate));
+            Timing::Aac {
+                frame: i64::from(frame),
+                rate,
+            }
+        }
         AudioCodec::Pcm(format) => Timing::Pcm {
             bytes: u32::from(format.bits / 8).saturating_mul(channels),
             rate: sample_rate,
@@ -1016,19 +1026,6 @@ fn synthesized_aac_config(codec_id: &str, fields: &AudioFields) -> Bytes {
         config.extend_from_slice(&[0x56, 0xe5, 0x80 | (index(output) << 3)]);
     }
     Bytes::from(config)
-}
-
-/// Whether an `AudioSpecificConfig` signals SBR, whose decoder doubles the frame length.
-fn aac_doubles(config: &[u8]) -> bool {
-    let Some(&first) = config.first() else {
-        return false;
-    };
-    let object_type = first >> 3;
-    if object_type == 5 || object_type == 29 {
-        return true;
-    }
-    // Explicit backward-compatible signalling: sync extension 0x2b7 then SBR object type 5.
-    config.len() >= 5 && config[2] == 0x56 && config[3] == 0xe5 && config[4] & 0x80 != 0
 }
 
 /// The STREAMINFO facts (rate, channels, bits) and channel-mask comment of FLAC private data.

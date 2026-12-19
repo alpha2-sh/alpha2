@@ -38,7 +38,7 @@ import type {
   DataReference,
 } from "alpha2/project";
 import { dataReferences, shareUnchangedParts } from "alpha2/project";
-import type { AppliedEdit } from "alpha2/apply-edit";
+import type { AppliedEdit, EditRequest } from "alpha2/apply-edit";
 import {
   assertClipsUnread,
   assertDataUnread,
@@ -265,6 +265,11 @@ export type Command =
       >;
     }
   /**
+   * Replaces clip `clip.id` with `clip` in place, every field included. A composition something
+   * else draws is copied for it, as in `clip.insert`; the clip's editor metadata stays.
+   */
+  | { readonly type: "clip.replace"; readonly clip: Clip }
+  /**
    * Adds an effect on top of clip `id`'s effect stack as `instanceId`. The `effect.*` commands are
    * refused when the clip's composition is a graph rather than a stack (see `effectStack`).
    */
@@ -376,6 +381,25 @@ export type Command =
       readonly compositionId: string;
       readonly name: string;
     }
+  /**
+   * Removes a group input and its slot on every group node that uses the composition; the inputs
+   * after it move down one. Refused while a `group_input` node of the composition reads it.
+   */
+  | {
+      readonly type: "graph.port.remove";
+      readonly compositionId: string;
+      readonly name: string;
+    }
+  /**
+   * Renames a group input. Refused for an empty name or one another input has; the same name
+   * changes nothing.
+   */
+  | {
+      readonly type: "graph.port.rename";
+      readonly compositionId: string;
+      readonly name: string;
+      readonly newName: string;
+    }
   /** Exposes a node's effect parameter to the group nodes that use its composition. */
   | {
       readonly type: "graph.control.add";
@@ -439,8 +463,8 @@ export type Command =
       readonly at: number;
     }
   /**
-   * Shows cue `instanceId` from `start` to `end` within its range; runs outside are dropped and the
-   * rest rebased (`trimCue`).
+   * Shows cue `instanceId` from `start` to `end` within its range; runs said outside keep their
+   * text untimed, and the rest are clipped and rebased (`trimCue`).
    */
   | {
       readonly type: "cue.trim";
@@ -451,7 +475,8 @@ export type Command =
     }
   /**
    * Adds or replaces a bin asset, with the project source or effect resource of the same id when
-   * given. `contentRevision` may not go below the replaced asset's.
+   * given. `contentRevision` may not go below the replaced asset's, and a `source` or `resource`
+   * with another id than the asset's is refused.
    */
   | {
       readonly type: "asset.put";
@@ -1169,6 +1194,31 @@ function reduce(
           delete next.frame_interpolation;
         return next;
       });
+    case "clip.replace": {
+      const index = indexDocument(document);
+      const found = index.clips.get(command.clip.id);
+      if (!found) fail("Unknown clip", command.clip.id);
+      const held = index.tracks.get(found.trackId)!;
+      const clips = held.clips ?? [];
+      const at = clips.findIndex((c) => c.id === command.clip.id);
+      const owned = ownComposition(
+        replaceTrack(project, {
+          ...held,
+          clips: clips.filter((_, i) => i !== at),
+        }),
+        command.clip,
+      );
+      return withCopiedGraphs(
+        {
+          ...document,
+          project: replaceTrack(owned.project, {
+            ...held,
+            clips: clips.map((c, i) => (i === at ? owned.clip : c)),
+          }),
+        },
+        owned.copies,
+      );
+    }
     case "effect.add":
     case "effect.remove":
     case "effect.update":
@@ -1477,6 +1527,50 @@ function reduce(
         inputs: [...(op.inputs ?? []), null],
       }));
     }
+    case "graph.port.remove": {
+      let index = -1;
+      const next = changeComposition(document, command.compositionId, (c) => {
+        const inputs = c.inputs ?? [];
+        index = inputs.indexOf(command.name);
+        if (index < 0) fail("Unknown group input", command.name);
+        const nodes = c.nodes ?? [];
+        if (
+          nodes.some(
+            (node) => node.op.type === "group_input" && node.op.index === index,
+          )
+        )
+          fail("A node reads this group input", command.name);
+        return {
+          ...c,
+          inputs: inputs.filter((_, at) => at !== index),
+          nodes: nodes.map((node) =>
+            node.op.type === "group_input" && node.op.index > index
+              ? { ...node, op: { ...node.op, index: node.op.index - 1 } }
+              : node,
+          ),
+        };
+      });
+      return mapGroupNodes(next, command.compositionId, (op) => ({
+        ...op,
+        inputs: (op.inputs ?? []).filter((_, at) => at !== index),
+      }));
+    }
+    case "graph.port.rename": {
+      const name = command.newName.trim();
+      if (!name) fail("A group input needs a name", command.compositionId);
+      const composition = findComposition(project, command.compositionId);
+      if (!composition) fail("Unknown composition", command.compositionId);
+      const inputs = composition.inputs ?? [];
+      if (!inputs.includes(command.name))
+        fail("Unknown group input", command.name);
+      if (name === command.name) return document;
+      if (inputs.includes(name))
+        fail("A group input already has this name", command.compositionId);
+      return changeComposition(document, command.compositionId, (c) => ({
+        ...c,
+        inputs: inputs.map((input) => (input === command.name ? name : input)),
+      }));
+    }
     case "graph.control.add":
       return changeComposition(document, command.compositionId, (c) => {
         const target = nodeIn(c, command.control.node);
@@ -1640,6 +1734,9 @@ function reduce(
       };
     }
     case "asset.put": {
+      for (const part of [command.source, command.resource])
+        if (part && part.id !== command.asset.id)
+          fail("A source or resource must have its asset's id", part.id);
       const previous = document.assets[command.asset.id];
       if (previous && command.asset.contentRevision < previous.contentRevision)
         fail("Asset revision cannot go backwards");
@@ -1682,6 +1779,12 @@ function reduce(
           ),
         },
       };
+    }
+    default: {
+      const exhaustive: never = command;
+      return fail(
+        `Unknown command type ${String((exhaustive as { type?: unknown }).type)}`,
+      );
     }
   }
 }
@@ -1730,10 +1833,11 @@ function apply(document: DraftDocument, command: Command): DraftDocument {
 }
 /**
  * Refuses `command` when it changed what a locked track renders, directly or through a ripple,
- * matte, graph or asset edit. That covers the track, its clips and their metadata, the compositions
- * its clips reach, the sources it draws, and the effect resources its nodes and transitions read,
- * with their bin assets. Fonts are a project-wide fallback stack no clip names, so they are
- * excluded. Parts the edit left as the same object are skipped.
+ * matte, graph or asset edit. That covers the track, its `enabled` flag, its clips and their
+ * metadata, the compositions its clips reach, the sources it draws, and the effect resources its
+ * nodes and transitions read, with their bin assets. The track's `locked`, `color` and `syncLock`
+ * may change. Fonts are a project-wide fallback stack no clip names, so they are excluded. Parts
+ * the edit left as the same object are skipped.
  */
 function assertLocksKept(
   document: DraftDocument,
@@ -1765,13 +1869,9 @@ function assertLocksKept(
     [Map<string, EffectResource>, Map<string, EffectResource>] | null = null;
   const assetChanged = (id: string) => next.assets[id] !== document.assets[id];
   for (const track of locked) {
-    const unlock =
-      command.type === "track.metadata" &&
-      command.id === track.id &&
-      Object.keys(command.patch).length === 1 &&
-      command.patch.locked === false;
     const metadataChanged =
-      next.metadata.tracks[track.id] !== document.metadata.tracks[track.id] ||
+      (next.metadata.tracks[track.id]?.enabled ?? true) !==
+        (document.metadata.tracks[track.id]?.enabled ?? true) ||
       (next.metadata.clips !== document.metadata.clips &&
         (track.clips ?? []).some(
           (c) => next.metadata.clips[c.id] !== document.metadata.clips[c.id],
@@ -1835,7 +1935,7 @@ function assertLocksKept(
       }
       return false;
     };
-    if ((metadataChanged && !unlock) || changed())
+    if (metadataChanged || changed())
       throw new EditorError(
         "locked",
         "Track is locked",
@@ -1913,17 +2013,24 @@ function withoutRemovedMetadata(
  * Puts an engine edit result (`alpha2/apply-edit` `AppliedEdit`, computed from `document`'s
  * project) in `document`, then runs `then` on it as one transaction. Clips the edit created get the
  * editor metadata of the clip each was cut from (`report.created[].from`); removed clips lose
- * theirs. Every part the edit left equal to `document`'s keeps `document`'s object, so a locked
- * track the edit did not touch passes the lock check; the rest is the engine's project as written.
+ * theirs, and so do the caption cues it removed (`report.cues`). Every part the edit left equal
+ * to `document`'s keeps `document`'s object, so a locked track the edit did not touch passes the
+ * lock check; the rest is the engine's project as written. A `remove_ranges` that ripples the
+ * timeline (`request.ripple` `"timeline"`, the default) moves the markers after each removed range
+ * back with the time, as it moves timeline-anchored data.
  *
  * Never throws. A refusal is `{ ok: false }` with an `EditorError`, `locked` for a change to a
- * locked track, `invalid_result` for a result that does not validate (an engine defect), or the
- * refusal of a `then` command. `document` is not modified, and the result is deep-frozen.
+ * locked track, `sync_conflict` for a marker in a removed range, `invalid_result` for a result that
+ * does not validate (an engine defect), or the refusal of a `then` command. `document` is not
+ * modified, and the result is deep-frozen.
  */
 export function executeEditResult(
   document: EditorDocument,
   applied: Pick<AppliedEdit, "projectJson" | "report">,
-  then: readonly Command[] = [],
+  {
+    request,
+    then = [],
+  }: { readonly request: EditRequest; readonly then?: readonly Command[] },
 ): Result<EditorDocument> {
   let edited: EditorDocument;
   try {
@@ -1937,6 +2044,17 @@ export function executeEditResult(
       });
       for (const created of applied.report.created)
         next = afterSplit(next, created.id, created.from);
+      for (const { track, removed } of applied.report.cues ?? []) {
+        const key = `${track}/cues`;
+        const previous = next.metadata.instanceIds[key];
+        if (!previous) continue;
+        const gone = new Set(removed);
+        next = ids(
+          next,
+          key,
+          previous.filter((_, index) => !gone.has(index)),
+        );
+      }
       // What the edit stopped drawing goes, with its graph layout and names.
       const undrawn = withoutUndrawn(document.project, next.project);
       if (undrawn.removed.size)
@@ -1944,6 +2062,14 @@ export function executeEditResult(
           { ...next, project: undrawn.project },
           undrawn.removed,
         );
+      if (
+        request.op === "remove_ranges" &&
+        (request.ripple ?? "timeline") === "timeline"
+      )
+        for (const range of [...applied.report.removed].sort(
+          (a, b) => b.start - a.start,
+        ))
+          next = shiftMarkers(next, range.end, range.start - range.end);
       assertLocksKept(document, next, { type: "edit" });
       const result = freeze(withInstanceIds(canonicalDocument(next)));
       try {

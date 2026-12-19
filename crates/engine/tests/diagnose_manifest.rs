@@ -213,3 +213,171 @@ fn the_manifest_cases_of_the_diagnose_corpus() {
     }
     assert!(ran >= 2);
 }
+
+#[test]
+fn a_manifest_under_the_byte_cap_is_judged_whatever_its_escaped_rewrite_takes() {
+    let (_, text) = manifests()
+        .into_iter()
+        .find(|(name, _)| name == "complete")
+        .expect("the complete manifest");
+    let mut manifest: Value = serde_json::from_str(&text).expect("manifest");
+    manifest["descriptor"]["params_schema"]["description"] =
+        Value::String("\u{6587}".repeat(220_000));
+    let text = manifest.to_string();
+    assert!(text.len() > 600 * 1024 && text.len() < MAX_MANIFEST_BYTES);
+    PluginManifest::from_json(&text).expect("the engine reads it");
+    let report = diagnose_manifest(&text, &Options::default());
+    assert!(report.valid, "{report:#?}");
+    assert!(report.diagnostics.is_empty(), "{report:#?}");
+}
+
+fn corpus_manifest(name: &str) -> Value {
+    let corpus: Vec<Value> =
+        serde_json::from_str(&repository_file("tests/cases/plugin-manifest-corpus.json"))
+            .expect("corpus");
+    corpus
+        .into_iter()
+        .find(|case| case["name"] == name)
+        .map(|case| case["manifest"].clone())
+        .expect("a corpus case")
+}
+
+#[test]
+fn a_refusal_is_placed_inside_the_element_it_refuses() {
+    let mut named_like_an_output = corpus_manifest("when-without-lazy");
+    named_like_an_output["resources"][0]["name"] = "objects".into();
+    let mut second_output_bad = corpus_manifest("when-without-lazy");
+    second_output_bad["resources"][0]["lazy"] = true.into();
+    second_output_bad["descriptor"]["outputs"] = serde_json::json!([
+        {"name": "pose", "kind": "points", "channels": ["x", "y"]},
+        {"name": "text", "kind": "words", "channels": ["a"]},
+    ]);
+    let mut misplaced = Vec::new();
+    for (manifest, inside) in [
+        (named_like_an_output, "plugin_manifest.resources[0]"),
+        (second_output_bad, "plugin_manifest.descriptor.outputs[1]"),
+    ] {
+        let text = serde_json::to_string_pretty(&manifest).expect("manifest");
+        let refusal = PluginManifest::from_json(&text).expect_err("the parser refuses it");
+        let placed = diagnose_manifest(&text, &Options::default())
+            .diagnostics
+            .iter()
+            .filter(|diagnostic| diagnostic.code == "manifest.refused")
+            .map(|diagnostic| diagnostic.path.to_string())
+            .collect::<Vec<_>>();
+        if placed.len() != 1 || !placed[0].starts_with(inside) {
+            misplaced.push(format!("{refusal}: {placed:?}, wanted inside {inside}"));
+        }
+    }
+    assert!(misplaced.is_empty(), "{misplaced:#?}");
+}
+
+fn refused_at(manifest: &Value) -> Vec<String> {
+    let text = serde_json::to_string_pretty(manifest).expect("manifest");
+    assert!(PluginManifest::from_json(&text).is_err(), "{text}");
+    let tree = read::json(&text, &Path::root("plugin_manifest"))
+        .tree
+        .expect("tree");
+    diagnose_manifest(&text, &Options::default())
+        .diagnostics
+        .iter()
+        .filter(|diagnostic| diagnostic.code == "manifest.refused")
+        .inspect(|diagnostic| assert!(tree.at(&diagnostic.path).is_some(), "{diagnostic:?}"))
+        .map(|diagnostic| diagnostic.path.to_string())
+        .collect()
+}
+
+#[test]
+fn each_validator_places_its_refusal_at_the_value_it_refuses() {
+    let mut cases = Vec::new();
+    for (name, at) in [
+        ("when-without-lazy", "plugin_manifest.resources[0].when"),
+        ("id-differs-from-descriptor", "plugin_manifest.id"),
+        ("version-not-semver", "plugin_manifest.version"),
+        ("target-listed-twice", "plugin_manifest.artifacts[2].target"),
+        ("short-hash", "plugin_manifest.artifacts[1].sha256"),
+        ("absolute-path-artifact", "plugin_manifest.artifacts[0].url"),
+        ("parent-escape-resource", "plugin_manifest.resources[0].url"),
+        (
+            "resource-name-repeated",
+            "plugin_manifest.resources[1].name",
+        ),
+        ("file-url-resource", "plugin_manifest.resources[0].url"),
+        (
+            "wasm-type-on-native-target",
+            "plugin_manifest.artifacts[1].type",
+        ),
+        (
+            "descriptor-without-outputs",
+            "plugin_manifest.descriptor.outputs",
+        ),
+        (
+            "pinned-under-directory-slot",
+            "plugin_manifest.resources[0].name",
+        ),
+        ("oversized-resources-total", "plugin_manifest.resources"),
+        ("too-many-slots", "plugin_manifest.resources"),
+        (
+            "about-license-not-an-expression",
+            "plugin_manifest.about.license",
+        ),
+        (
+            "video-matte-output-zero-max-size",
+            "plugin_manifest.descriptor.outputs[0].max_size",
+        ),
+        (
+            "slot-name-starts-with-dot",
+            "plugin_manifest.resources[0].name",
+        ),
+        (
+            "when-unknown-param-key",
+            "plugin_manifest.resources[0].when",
+        ),
+        ("about-homepage-not-https", "plugin_manifest.about.homepage"),
+        (
+            "processor-with-data-output",
+            "plugin_manifest.descriptor.outputs[0].kind",
+        ),
+        (
+            "audio-output-bad-sample-rate",
+            "plugin_manifest.descriptor.outputs[0].sample_rate",
+        ),
+    ] {
+        cases.push((name.to_owned(), corpus_manifest(name), at));
+    }
+    let mut without_channels = corpus_manifest("complete");
+    without_channels["descriptor"]["outputs"] =
+        serde_json::json!([{"name": "pose", "kind": "points"}]);
+    cases.push((
+        "points without channels".to_owned(),
+        without_channels,
+        "plugin_manifest.descriptor.outputs[0]",
+    ));
+    let mut misplaced = Vec::new();
+    for (name, manifest, at) in cases {
+        let placed = refused_at(&manifest);
+        if placed.len() != 1 || !placed[0].starts_with(at) {
+            misplaced.push(format!("{name}: {placed:?}, wanted {at}"));
+        }
+    }
+    assert!(misplaced.is_empty(), "{misplaced:#?}");
+}
+
+#[test]
+fn every_valid_corpus_manifest_is_refused_nowhere() {
+    let corpus: Vec<Value> =
+        serde_json::from_str(&repository_file("tests/cases/plugin-manifest-corpus.json"))
+            .expect("corpus");
+    for case in corpus.iter().filter(|case| case["valid"] == true) {
+        let text = serde_json::to_string_pretty(&case["manifest"]).expect("manifest");
+        let report = diagnose_manifest(&text, &Options::default());
+        assert!(
+            report
+                .diagnostics
+                .iter()
+                .all(|diagnostic| diagnostic.code != "manifest.refused"),
+            "{}: {report:#?}",
+            case["name"]
+        );
+    }
+}

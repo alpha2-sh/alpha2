@@ -21,10 +21,10 @@ mod matroska;
 mod mp4;
 
 pub use audio::layout::{
-    AacLayout, CodecLayout, aac_channel_configuration, aac_program_config_elements, aac_speakers,
-    ac3_speakers, codec_layout, codec_speakers, decoder_order_key, dts_speakers,
-    flac_comment_speakers, flac_description_speakers, opus_mapping_family, speakers_of_mask,
-    speakers_with_lfe, wav_fmt_speakers,
+    AacLayout, CodecLayout, ParametricStereo, aac_channel_configuration, aac_parametric_stereo,
+    aac_program_config_elements, aac_speakers, ac3_speakers, codec_layout, codec_speakers,
+    decoder_order_key, dts_speakers, flac_comment_speakers, flac_description_speakers,
+    opus_mapping_family, speakers_of_mask, speakers_with_lfe, wav_fmt_speakers,
 };
 pub use audio::{WavWriter, vorbis_order, wave_channel_layout};
 pub use error::{DemuxError, MuxError};
@@ -177,7 +177,7 @@ pub struct AudioTrack {
     /// Speaker positions the container declares (`chan`, `WAVEFORMATEXTENSIBLE` mask), when it
     /// does.
     pub speakers: Option<SpeakerLayout>,
-    /// Bits per decoded sample, when stated.
+    /// Bits per coded sample, when the container states it or the codec fixes it.
     pub bits_per_sample: Option<u16>,
     /// Decoder output samples to drop at the start: AAC priming from the edit list or
     /// `iTunSMPB`, Matroska `CodecDelay`, Opus pre-skip.
@@ -231,6 +231,8 @@ pub struct Packet {
     /// Decoded samples to drop from the start and end of this packet's output (Matroska
     /// `DiscardPadding`, the last AAC frame's padding), as `FFmpeg`'s skip-samples side data.
     pub discard: (u32, u32),
+    /// Decoded for the frames that refer to it, not shown (outside every edit).
+    pub hidden: bool,
 }
 
 /// A demuxer: the tracks of one file and their packets.

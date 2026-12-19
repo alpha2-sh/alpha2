@@ -73,7 +73,9 @@ const set = editor.document.project.data?.[0];
 const madeFrom = set?.made_from?.content_sha256 === editor.document.assets[id].fingerprint?.content_sha256;
 
 const { loadPlugin } = await import("alpha2/plugins");
-const loaded = await loadPlugin(manifest, plugin.sha256);
+const wasm = await import("/packages/js/alpha2/wasm/alpha2_wasm.js");
+await wasm.default();
+const loaded = await loadPlugin(wasm, manifest, plugin.sha256);
 const shared = await Promise.all([1, 2].map(async () =>
   dataHash((await bridge.extract(run, { plugin: loaded })).result.dataSets)));
 const fetched = [];
@@ -176,8 +178,10 @@ const unknown = await bridge.extract(refusal.request, { extractor: digest })
   .then(() => "resolved", (error) => error?.code + ": " + error?.message);
 
 const { loadPlugin } = await import("alpha2/plugins");
+const wasm = await import("/packages/js/alpha2/wasm/alpha2_wasm.js");
+await wasm.default();
 const manifest = "/plugins/target/browser-fixtures/first-party/beats/manifest.json";
-const beats = await loadPlugin(manifest, await sha256(await (await fetch(manifest)).arrayBuffer()));
+const beats = await loadPlugin(wasm, manifest, await sha256(await (await fetch(manifest)).arrayBuffer()));
 /** @type {import("/packages/js/alpha2/dist/extractor.js").ExtractRun} */
 const beatsRun = { extractor: "alpha2.beats", version: 1,
   input: { from: "timeline", range: mixed.request.input.range },
@@ -531,6 +535,55 @@ await bridge.dispose();
 `;
 }
 
+export function editorExportLoudnessTarget() {
+  return `${prelude}
+const RATE = 48000;
+const wasm = await import("/packages/js/alpha2/wasm/alpha2_wasm.js");
+await wasm.default();
+const { measureLoudness } = await import("/packages/js/alpha2/dist/loudness.js");
+const tone = () => {
+  const frames = RATE * 2;
+  const bytes = new DataView(new ArrayBuffer(44 + frames * 4));
+  const text = (at, value) => [...value].forEach((character, index) => bytes.setUint8(at + index, character.charCodeAt(0)));
+  text(0, "RIFF"); bytes.setUint32(4, 36 + frames * 4, true); text(8, "WAVEfmt ");
+  bytes.setUint32(16, 16, true); bytes.setUint16(20, 1, true); bytes.setUint16(22, 2, true);
+  bytes.setUint32(24, RATE, true); bytes.setUint32(28, RATE * 4, true);
+  bytes.setUint16(32, 4, true); bytes.setUint16(34, 16, true);
+  text(36, "data"); bytes.setUint32(40, frames * 4, true);
+  for (let frame = 0; frame < frames; frame += 1) {
+    const sample = Math.round(3000 * Math.sin((2 * Math.PI * 997 * frame) / RATE));
+    bytes.setInt16(44 + frame * 4, sample, true);
+    bytes.setInt16(46 + frame * 4, sample, true);
+  }
+  return new File([bytes.buffer], "tone.wav", { type: "audio/wav" });
+};
+const editor = createEditor();
+const bridge = createBrowserBridge({ editor, runtimeAssets, audio: false });
+const { assetIds: [voice] } = await bridge.importFiles([tone()]);
+if (bridge.getAsset(voice).audioDecodable !== true)
+  skip("webcodecs-audio", "this browser decodes no PCM audio");
+const span = { start: 0, end: 240000 };
+const result = editor.dispatch({ type: "transaction", commands: [
+  { type: "track.add", track: { id: "a", kind: "audio", name: "A", clips: [
+    { id: "voice-clip", source_id: voice, timeline_range: span, source_range: span }] } },
+] });
+if (result.ok === false) throw result.error;
+await bridge.conform("export_original");
+const loudnessOf = async (options) => {
+  const artifact = await bridge.startExport({ video: false, container: "wav", output: { kind: "memory" }, ...options }).result;
+  const bytes = new Uint8Array(await (artifact.kind === "blob" ? artifact.blob : /** @type {{ readonly file: File }} */ (artifact).file).arrayBuffer());
+  await /** @type {{ release?: () => Promise<void> }} */ (artifact).release?.();
+  const samples = new Float32Array(bytes.slice(44).buffer);
+  const planes = [0, 1].map((channel) => samples.filter((_, index) => index % 2 === channel));
+  return measureLoudness(wasm, planes, RATE).integratedLufs;
+};
+const source = await loudnessOf({});
+const normalized = await loudnessOf({ loudness: { targetLufs: -14 } });
+report({ ok: source < -18 && Math.abs(normalized - -14) < 0.5, source, normalized });
+await bridge.dispose();
+`;
+}
+
 export function editorImportReference() {
   return `${prelude}
 const url = "/tests/corpus/h264-bt709-copy.mp4";
@@ -567,6 +620,76 @@ report({
     && exported > 0,
   size: held?.size, fingerprinted, previewed, byPath, relinked,
   native: native.map((asset) => ({ path: asset.path, bytes: asset.blob?.size })), exported,
+});
+await /** @type {{ release?: () => Promise<void> }} */ (artifact).release?.();
+await bridge.dispose();
+`;
+}
+
+// ALPHA2_CASE_QUERY='?project=<perf project>&assets=<id>:<path>,...&decode=software' \
+//   node scripts/test-wasm-browser.mjs --case editor-export-perf
+export function editorExportPerf() {
+  return `${prelude}
+const parameters = new URL(location.href).searchParams;
+const projectPath = parameters.get("project") ?? "/target/perf/p2c.json";
+const assetPaths = new Map((parameters.get("assets")
+  ?? "cuts:/target/perf/source-cuts-1080p60.mp4,src:/target/perf/source-1080p.mp4")
+  .split(",").map((pair) => [pair.slice(0, pair.indexOf(":")), pair.slice(pair.indexOf(":") + 1)]));
+const fetched = async (path) => {
+  const response = await fetch(path);
+  if (!response.ok) throw new Error(path + " answered " + response.status + "; make the perf inputs first");
+  return response;
+};
+const project = await (await fetched(projectPath)).json();
+const editor = createEditor();
+const bridge = createBrowserBridge({ editor, runtimeAssets, audio: false });
+const assetIds = new Map();
+/** @type {any[]} */
+const commands = [{ type: "project.update", patch: { settings: project.settings } }];
+for (const source of project.sources) {
+  if (source.kind !== "video") {
+    commands.push({ type: "asset.put", asset: { id: source.id, kind: source.kind, name: source.id, contentRevision: 0 }, source });
+    assetIds.set(source.id, source.id);
+    continue;
+  }
+  const path = assetPaths.get(source.id);
+  if (path === undefined) throw new Error("no ?assets= file for source " + source.id);
+  assetIds.set(source.id, await importVideo(bridge, await (await fetched(path)).blob()));
+}
+const used = new Set(project.timeline.tracks.flatMap((track) => track.clips.map((clip) => clip.source_id)));
+for (const track of project.timeline.tracks)
+  commands.push({ type: "track.add", track: { ...track, clips: track.clips.map((clip) => ({ ...clip, source_id: assetIds.get(clip.source_id) })) } });
+const edited = editor.dispatch({ type: "transaction", commands });
+if (edited.ok === false) throw edited.error;
+await bridge.conform("export_original");
+const started = performance.now();
+const { MediabunnyVideoDecoder } = await import("alpha2/mediabunny");
+const opens = new Map();
+const open = MediabunnyVideoDecoder.open;
+MediabunnyVideoDecoder.open = (id, ...rest) => {
+  opens.set(id, (opens.get(id) ?? 0) + 1);
+  return open.call(MediabunnyVideoDecoder, id, ...rest);
+};
+const videoDecode = parameters.get("decode") === "software" ? "software" : "auto";
+const artifact = await bridge.startExport({
+  includeAudio: false, media: "original", videoDecode, output: { kind: "memory", maxBytes: 1 << 30 },
+}).result;
+const wallMs = performance.now() - started;
+MediabunnyVideoDecoder.open = open;
+const end = Math.max(...project.timeline.tracks.flatMap((track) => track.clips.map((clip) => clip.timeline_range.end)));
+const expected = Math.round((end / 120000) * project.settings.frame_rate.num / project.settings.frame_rate.den);
+const result = /** @type {{ frames: number, renderMs: number, fps: number, performance: unknown, videoCodecString?: string }} */ (artifact.report);
+report({
+  ok: result.frames === expected,
+  frames: result.frames,
+  expected,
+  decoderOpens: Object.fromEntries([...assetIds].filter(([source]) => used.has(source)).map(([source, asset]) => [source, opens.get(asset) ?? 0])),
+  renderMs: Math.round(result.renderMs),
+  wallMs: Math.round(wallMs),
+  fps: +result.fps.toFixed(2),
+  performance: result.performance,
+  videoDecode,
+  videoCodecString: result.videoCodecString,
 });
 await /** @type {{ release?: () => Promise<void> }} */ (artifact).release?.();
 await bridge.dispose();

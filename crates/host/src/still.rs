@@ -5,7 +5,7 @@
 //! own loop; the host tests check both draw the same pixels.
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::PoisonError;
 use std::time::{Duration, Instant};
 
@@ -43,6 +43,7 @@ impl Host {
         stills: &[StillEntry],
         alpha: bool,
         existing: ExistingOutput,
+        written: &mut Vec<PathBuf>,
     ) -> Result<Value, HostPipelineError> {
         let started = Instant::now();
         let (project, snapshot) = self.prepare(project, effect_assets, effects)?;
@@ -90,7 +91,6 @@ impl Host {
         let mut metrics = ExportMetrics::default();
         let mut timings = StillTimings::default();
         let mut answers = vec![Value::Null; stills.len()];
-        let mut written: Vec<&Path> = Vec::with_capacity(stills.len());
         let mut pngs: Vec<(usize, Vec<u8>)> = Vec::new();
         let mut attached = 0_u64;
         for (index, mut exporter) in order.iter().map(|&index| (index, exporters[index].clone())) {
@@ -111,6 +111,19 @@ impl Host {
             };
             let bytes = decoded.bytes;
             if let Err(error) = scheduler.accept(&decoded, 0) {
+                worker.release(bytes);
+                return Err(error);
+            }
+            metrics.software_decoded_frames = metrics
+                .software_decoded_frames
+                .saturating_add(decoded.software_decoded_frames);
+            metrics.hardware_decoded_frames = metrics
+                .hardware_decoded_frames
+                .saturating_add(decoded.hardware_decoded_frames);
+            metrics
+                .hardware_fallbacks
+                .merge(&decoded.hardware_fallbacks);
+            if let Err(error) = self.refuse_software_frames(&metrics) {
                 worker.release(bytes);
                 return Err(error);
             }
@@ -184,7 +197,7 @@ impl Host {
                     &straight,
                 )
                 .map_err(|error| crate::encode::encode_failure("writing a still", error))?;
-                written.push(output);
+                written.push(output.clone());
                 answer["output"] = json!(written_path(output));
                 answer["publish"] = crate::host::publish_json(Some(published));
             } else {

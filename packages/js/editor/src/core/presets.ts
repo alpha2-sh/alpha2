@@ -5,7 +5,7 @@ import type {
   MediaSource,
   Project,
 } from "alpha2/project";
-import type { Command } from "./commands.js";
+import { type Command, executeCommand } from "./commands.js";
 import { findComposition, freeCompositionId } from "./compositions.js";
 import type { EditorDocument } from "./document.js";
 
@@ -257,8 +257,10 @@ export function placeGraphPreset(
 /**
  * The command applying `preset` to clip `clipId` as one undoable edit: its compositions under free
  * ids, and a group node drawing the first placed after the clip composition's output (reading it
- * if the group has an input) and made the output. A clip without a composition gets one. Returns
- * `null` for an unknown clip or a preset with more than one input.
+ * if the group has an input) and made the output. A clip without a composition gets one; a clip
+ * with one first gets its own copy (`clip.detachComposition`), so other clips sharing it are left
+ * as they were, and the edit fails with `locked` when that copy is refused. Returns `null` for an
+ * unknown clip or a preset with more than one input.
  */
 export function applyGraphPreset(
   document: EditorDocument,
@@ -268,13 +270,24 @@ export function applyGraphPreset(
 ): Command | null {
   const root = preset.compositions[0];
   if (!root || (root.inputs ?? []).length > 1) return null;
-  const project = document.project;
-  const clip = project.timeline.tracks
-    .flatMap((track) => track.clips ?? [])
-    .find((c) => c.id === clipId);
-  if (!clip) return null;
-  const added = presetAdditions(document, preset);
-  const commands = [...added.commands];
+  const clipIn = (project: EditorDocument["project"]) =>
+    project.timeline.tracks
+      .flatMap((track) => track.clips ?? [])
+      .find((c) => c.id === clipId);
+  const original = clipIn(document.project);
+  if (!original) return null;
+  const commands: Command[] = [];
+  let base = document;
+  if (original.composition) {
+    const detach: Command = { type: "clip.detachComposition", id: clipId };
+    commands.push(detach);
+    const detached = executeCommand(document, detach);
+    if (detached.ok) base = detached.value;
+  }
+  const project = base.project;
+  const clip = clipIn(project) ?? original;
+  const added = presetAdditions(base, preset);
+  commands.push(...added.commands);
   const target =
     clip.composition?.id ?? freeCompositionId(added.taken, `${clipId}-fx`);
   if (!clip.composition)

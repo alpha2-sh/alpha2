@@ -35,7 +35,6 @@ pub struct MatroskaReader {
     segment: Segment,
     tracks: Vec<TrackInfo>,
     states: Vec<TrackState>,
-    /// Clusters seen so far: position and timestamp.
     clusters: BTreeMap<u64, u64>,
     /// `CuePoint`s: cluster position and cue time, both of any track.
     cues: Vec<(u64, u64)>,
@@ -63,6 +62,7 @@ struct Segment {
 struct Scan {
     pos: u64,
     cluster: Option<Cluster>,
+    stop: Option<u64>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -150,6 +150,7 @@ impl TrackState {
             scan: Scan {
                 pos: segment.first_cluster.unwrap_or(segment.end),
                 cluster: None,
+                stop: None,
             },
             first_block: None,
             ready: VecDeque::new(),
@@ -374,6 +375,8 @@ fn seeks(body: &[u8]) -> Vec<(u32, u64)> {
 /// The most cue positions kept; later ones are ignored, since cues only shorten seeks.
 const MAX_CUE_POSITIONS: usize = 1 << 20;
 
+const MAX_CLUSTER_POSITIONS: usize = 1 << 20;
+
 fn cues(body: &[u8], start: u64) -> Vec<(u64, u64)> {
     let mut found = Vec::new();
     for (element, point) in Children::new(body) {
@@ -432,6 +435,11 @@ fn segment_duration(duration: f64, scale: u64) -> Option<MediaTime> {
 }
 
 impl MatroskaReader {
+    #[cfg(test)]
+    pub(super) fn clusters_seen(&self) -> usize {
+        self.clusters.len()
+    }
+
     /// Opens the Matroska or `WebM` file at `path`.
     ///
     /// # Errors
@@ -500,6 +508,9 @@ impl MatroskaReader {
     fn next_block(&mut self, scan: &mut Scan) -> Result<Option<Found>, DemuxError> {
         let segment_end = self.segment.end;
         loop {
+            if scan.stop.is_some_and(|stop| scan.pos >= stop) {
+                return Ok(None);
+            }
             if let Some(cluster) = scan.cluster.as_mut() {
                 let mut walk = Span {
                     pos: scan.pos,
@@ -572,7 +583,7 @@ impl MatroskaReader {
                         .size
                         .map(|size| payload.saturating_add(size).min(segment_end));
                     let timestamp = self.cluster_timestamp(payload, end)?;
-                    self.clusters.insert(scan.pos, timestamp);
+                    self.remember_cluster(scan.pos, timestamp);
                     scan.cluster = Some(Cluster { end, timestamp });
                     scan.pos = payload;
                     continue;
@@ -742,6 +753,7 @@ impl MatroskaReader {
                     keyframe: times.keyframe,
                     data,
                     discard,
+                    hidden: false,
                 },
                 origin: (found.at, lace),
                 has_dts,
@@ -802,7 +814,11 @@ impl MatroskaReader {
     fn restart(&mut self, index: usize, pos: u64, skip_until: Option<(u64, usize)>) {
         let from_start = Some(pos) == self.segment.first_cluster;
         let state = &mut self.states[index];
-        state.scan = Scan { pos, cluster: None };
+        state.scan = Scan {
+            pos,
+            cluster: None,
+            stop: None,
+        };
         state.clock = state.clock_start.clone();
         state.ready.clear();
         state.held.clear();
@@ -875,6 +891,19 @@ impl MatroskaReader {
         Ok(starts)
     }
 
+    fn remember_cluster(&mut self, pos: u64, timestamp: u64) {
+        self.clusters.insert(pos, timestamp);
+        if self.clusters.len() <= MAX_CLUSTER_POSITIONS {
+            return;
+        }
+        let last = self.clusters.pop_last();
+        self.clusters = std::mem::take(&mut self.clusters)
+            .into_iter()
+            .step_by(2)
+            .chain(last)
+            .collect();
+    }
+
     /// Finds clusters past the last one seen, by their headers alone, until one starts after
     /// `target` or one has no size.
     fn discover_clusters(&mut self, index: usize, target: i64) -> Result<(), DemuxError> {
@@ -900,7 +929,7 @@ impl MatroskaReader {
             if found.id == id::CLUSTER {
                 let end = payload.saturating_add(size).min(self.segment.end);
                 let timestamp = self.cluster_timestamp(payload, Some(end))?;
-                self.clusters.insert(pos, timestamp);
+                self.remember_cluster(pos, timestamp);
                 #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
                 let time = ((timestamp as f64 / track_scale) as i64)
                     .saturating_sub(delay)
@@ -923,14 +952,15 @@ impl MatroskaReader {
         target: i64,
         stop: Option<u64>,
     ) -> Result<Option<Landing>, DemuxError> {
-        let mut scan = Scan { pos, cluster: None };
+        let mut scan = Scan {
+            pos,
+            cluster: None,
+            stop,
+        };
         let mut clock = self.states[index].clock_start.clone();
         let mut best = None;
         let mut from_start = Some(pos) == self.segment.first_cluster;
         while let Some((found, block)) = self.next_track_block(index, &mut scan)? {
-            if stop.is_some_and(|stop| found.at >= stop) {
-                break;
-            }
             let first = self.is_first_block(index, found.at);
             let produced = Self::packets_of(&self.states[index], &mut clock, &found, &block, first);
             let state = &mut self.states[index];
@@ -977,6 +1007,7 @@ impl MatroskaReader {
         let mut scan = Scan {
             pos: start,
             cluster: None,
+            stop: None,
         };
         while counts.iter().zip(&needs).any(|(count, need)| count < need) {
             let Some(found) = self.next_block(&mut scan)? else {

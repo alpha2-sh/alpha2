@@ -1,4 +1,5 @@
 use super::*;
+use rsmpeg::avutil::AVChannelLayout;
 
 /// A device type the loaded `FFmpeg` lacks is an error, where `AVHWDeviceContext::alloc` would
 /// panic.
@@ -605,11 +606,13 @@ fn yuv_layouts_come_from_the_pixel_format_descriptor() {
 
 #[test]
 fn interleaved_audio_keeps_channel_order() {
+    let stereo = AVChannelLayout::from_nb_channels(2);
     let channels = [
         vec![0.25_f32, 0.5, 0.75, 1.0],
         vec![-0.25_f32, -0.5, -0.75, -1.5],
     ];
-    let frame = audio_frame(&channels, ffi::AV_SAMPLE_FMT_FLT, 48_000, 0).expect("FLT frame");
+    let frame =
+        audio_frame(&channels, &stereo, ffi::AV_SAMPLE_FMT_FLT, 48_000, 0).expect("FLT frame");
     assert_eq!(frame.format, ffi::AV_SAMPLE_FMT_FLT);
     assert_eq!(frame.nb_samples, 4);
     // SAFETY: an FLT frame has one plane of nb_samples x channels f32 samples.
@@ -621,7 +624,8 @@ fn interleaved_audio_keeps_channel_order() {
         .map(|bytes| f32::from_ne_bytes(*bytes))
         .collect::<Vec<_>>();
     assert_eq!(packed, [0.25, -0.25, 0.5, -0.5, 0.75, -0.75, 1.0, -1.5]);
-    let frame = audio_frame(&channels, ffi::AV_SAMPLE_FMT_S16, 48_000, 0).expect("S16 frame");
+    let frame =
+        audio_frame(&channels, &stereo, ffi::AV_SAMPLE_FMT_S16, 48_000, 0).expect("S16 frame");
     // SAFETY: an S16 frame has one plane of nb_samples x channels i16 samples.
     let packed = unsafe { slice::from_raw_parts(frame.data[0], 8 * size_of::<i16>()) };
     let packed = packed
@@ -637,7 +641,7 @@ fn interleaved_audio_keeps_channel_order() {
             8_192, -8_192, 16_384, -16_384, 24_575, -24_575, 32_767, -32_767
         ]
     );
-    assert!(audio_frame(&channels, ffi::AV_SAMPLE_FMT_DBL, 48_000, 0).is_err());
+    assert!(audio_frame(&channels, &stereo, ffi::AV_SAMPLE_FMT_DBL, 48_000, 0).is_err());
 }
 
 #[test]
@@ -648,8 +652,10 @@ fn planar_audio_supports_the_declared_channel_matrix() {
                 vec![f32::from(u8::try_from(channel).expect("small channel")) + 0.25; 1_024]
             })
             .collect::<Vec<_>>();
-        let frame =
-            audio_frame(&channels, ffi::AV_SAMPLE_FMT_FLTP, 48_000, 7).expect("valid planar frame");
+        let layout =
+            AVChannelLayout::from_nb_channels(i32::try_from(channel_count).expect("small"));
+        let frame = audio_frame(&channels, &layout, ffi::AV_SAMPLE_FMT_FLTP, 48_000, 7)
+            .expect("valid planar frame");
         assert_eq!(frame.nb_samples, 1_024);
         assert_eq!(
             frame.ch_layout().nb_channels,
@@ -1055,4 +1061,35 @@ fn hardware_interop_needs_the_libavutil_minor_the_shims_were_compiled_for() {
     assert!(interop_version_refusal(version(60, 26, 103), version(61, 0, 100)).is_some());
     assert_eq!(hardware_interop_refusal(), None, "the pinned SDK passes");
     check_hardware_interop().expect("the pinned SDK passes");
+}
+
+#[test]
+fn an_audio_frame_carries_the_layout_it_is_given() {
+    let surround = AVChannelLayout::from_mask(0x7).expect("3.0");
+    let channels = vec![vec![0.5_f32; 64]; 3];
+    let frame =
+        audio_frame(&channels, &surround, ffi::AV_SAMPLE_FMT_FLTP, 48_000, 0).expect("frame");
+    assert!(frame.ch_layout().equal(&surround).expect("compare"));
+    let stereo = AVChannelLayout::from_nb_channels(2);
+    assert!(audio_frame(&channels, &stereo, ffi::AV_SAMPLE_FMT_FLTP, 48_000, 0).is_err());
+}
+
+#[test]
+fn an_encoder_takes_the_layouts_it_lists_and_decides_at_open_without_a_list() {
+    let custom =
+        channel_layout_of(&[ffi::AV_CHAN_FRONT_RIGHT, ffi::AV_CHAN_FRONT_LEFT]).expect("custom");
+    let surround = AVChannelLayout::from_mask(0x7).expect("3.0");
+    let takes = |name: &std::ffi::CStr, layout: &AVChannelLayout| {
+        let codec = rsmpeg::avcodec::AVCodec::find_encoder_by_name(name).expect("encoder");
+        let context = rsmpeg::avcodec::AVCodecContext::new(&codec);
+        codec_supports_channel_layout(&context, &codec, layout)
+    };
+    assert_eq!(
+        [
+            takes(c"ac3", &surround),
+            takes(c"ac3", &custom),
+            takes(c"aac", &custom),
+        ],
+        [true, false, true]
+    );
 }

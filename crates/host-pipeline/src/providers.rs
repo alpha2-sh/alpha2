@@ -6,8 +6,8 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use alpha2_extensions::{
-    DEFAULT_FRAME_BUDGET, Diagnostic, ExtensionError, FramePixels, Registry, ResourceResolver,
-    SharedResolver, VisualSource, check_document_size, document_limit,
+    DEFAULT_FRAME_BUDGET, Diagnostic, ExtensionError, FramePixels, MAX_RESOURCE_BYTES, Registry,
+    ResourceResolver, SharedResolver, VisualSource, check_document_size, document_limit,
 };
 use alpha2_media::{
     ChromaLocation, DecodedVideoFrame, Orientation, PixelFormat, Plane, Rect, SampleAspectRatio,
@@ -683,13 +683,72 @@ pub fn read_source(
     Ok(bytes)
 }
 
-fn read(location: &SourceLocation) -> Result<Arc<[u8]>, SourceReadError> {
+/// Reads a resource or image sequence frame file whole. One past `limit` bytes is refused from
+/// its size before it is read, and a local path that is not a regular file before it is opened.
+///
+/// # Errors
+/// [`ExtensionError::Budget`] past `limit`, [`ExtensionError::MissingResource`] when it cannot be
+/// read or is not a file, and the remote failure of a remote source.
+pub fn read_resource(location: &SourceLocation, limit: u64) -> Result<Arc<[u8]>, SourceReadError> {
     use std::io::Read as _;
-    let mut bytes = Vec::new();
+    let failed = |error: std::io::Error| unreadable(location, &error);
+    if let SourceLocation::File(path) = location {
+        if !std::fs::metadata(path).map_err(failed)?.is_file() {
+            return Err(failed(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "not a regular file",
+            )));
+        }
+        hooks::before_read(path);
+    }
+    let too_large = |length: u64| {
+        SourceReadError::Extension(ExtensionError::Budget(format!(
+            "{} is {length} bytes, more than the {limit} a provider reads",
+            location.shown()
+        )))
+    };
+    let length = location.byte_length().map_err(failed)?;
+    if length > limit {
+        return Err(too_large(length));
+    }
+    let mut bytes = Vec::with_capacity(usize::try_from(length).unwrap_or(0));
     whole_reader(location)
-        .and_then(|mut reader| reader.read_to_end(&mut bytes))
-        .map_err(|error| unreadable(location, &error))?;
+        .map_err(failed)?
+        .take(limit.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(failed)?;
+    if bytes.len() as u64 > limit {
+        return Err(too_large(bytes.len() as u64));
+    }
     Ok(Arc::from(bytes))
+}
+
+#[cfg(not(any(test, feature = "test-hooks")))]
+mod hooks {
+    pub(super) const fn before_read(_path: &std::path::Path) {}
+}
+
+/// Test hooks for resource reads. Test builds only.
+#[cfg(any(test, feature = "test-hooks"))]
+pub mod hooks {
+    use std::path::Path;
+    use std::sync::{Arc, Mutex, PoisonError};
+
+    /// What [`BEFORE_READ`] calls.
+    pub type BeforeRead = Arc<dyn Fn(&Path) + Send + Sync>;
+
+    /// Called on every thread with each local resource or frame file before it is opened.
+    pub static BEFORE_READ: Mutex<Option<BeforeRead>> = Mutex::new(None);
+
+    pub(super) fn before_read(path: &Path) {
+        let hook = BEFORE_READ
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        if let Some(hook) = hook {
+            hook(path);
+        }
+    }
 }
 
 struct FileResolver {
@@ -738,7 +797,7 @@ impl ResourceResolver for FileResolver {
             .files
             .get(locator)
             .ok_or_else(|| ExtensionError::MissingResource(locator.to_owned()))?;
-        read(path).map_err(|error| error.kept_in(&self.remote_failure))
+        read_resource(path, MAX_RESOURCE_BYTES).map_err(|error| error.kept_in(&self.remote_failure))
     }
 
     fn fonts(&self) -> Vec<Arc<[u8]>> {

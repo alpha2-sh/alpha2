@@ -127,6 +127,14 @@ pub struct ExtractRequest {
     /// Effect resource files in the app's sandbox, by resource ID; timeline frames draw them.
     #[uniffi(default)]
     pub effect_assets: HashMap<String, String>,
+    /// Each image sequence's frame files, by source ID; an empty path where it has a gap.
+    /// Timeline frames draw them.
+    #[uniffi(default)]
+    pub frames: HashMap<String, Vec<String>>,
+    /// Files an SVG or Lottie source names outside itself, by source ID and locator. Timeline
+    /// frames draw them.
+    #[uniffi(default)]
+    pub resources: HashMap<String, HashMap<String, String>>,
 }
 
 /// Calls the app's extractor as the engine's.
@@ -226,8 +234,7 @@ impl TimelineFrames {
     fn start(
         session: &Alpha2,
         project: &Project,
-        (assets, effect_assets): (HashMap<String, String>, HashMap<String, String>),
-        effects_json: Option<String>,
+        inputs: &MediaInputs<'_>,
         (width, height): (u32, u32),
         cancel: CancelToken,
     ) -> Result<Self, Alpha2Error> {
@@ -235,15 +242,15 @@ impl TimelineFrames {
             project_json: project
                 .to_json()
                 .map_err(|error| Alpha2Error::invalid(error.to_string()))?,
-            assets,
-            frames: HashMap::new(),
-            resources: HashMap::new(),
+            assets: inputs.assets.clone(),
+            frames: inputs.frames.clone(),
+            resources: inputs.resources.clone(),
             stills: Vec::new(),
             alpha: false,
             overwrite: false,
-            effects_json,
+            effects_json: inputs.effects_json.map(str::to_owned),
             size: Some(crate::StillSize { width, height }),
-            effect_assets,
+            effect_assets: inputs.effect_assets.clone(),
         };
         let kept = session.kept();
         let config = session.engine_config().clone();
@@ -438,6 +445,8 @@ pub(crate) struct MediaInputs<'a> {
     pub input: &'a alpha2_engine::extract::RequestInput,
     pub descriptor_input: &'a InputSpec,
     pub assets: &'a HashMap<String, String>,
+    pub frames: &'a HashMap<String, Vec<String>>,
+    pub resources: &'a HashMap<String, HashMap<String, String>>,
     pub effect_assets: &'a HashMap<String, String>,
     pub effects_json: Option<&'a str>,
     pub pcm_audio_fallback: bool,
@@ -465,6 +474,7 @@ pub(crate) fn open_supplier<'a>(
         (Some(id), InputSpec::Video { .. }, Some(backends)) => {
             let options = StreamOptions {
                 preference: DecodePreference::Software,
+                declared_color: inputs.project.declared_video_color(id),
                 ..StreamOptions::default()
             };
             let stream = VideoStream::open_file(&path(id)?, backends, options)?;
@@ -518,8 +528,7 @@ pub(crate) fn open_supplier<'a>(
             Some(TimelineFrames::start(
                 session,
                 inputs.project,
-                (inputs.assets.clone(), inputs.effect_assets.clone()),
-                inputs.effects_json.map(str::to_owned),
+                inputs,
                 delivered,
                 cancel.clone(),
             )?)
@@ -577,6 +586,8 @@ fn extract(
             input: &run_request.input,
             descriptor_input: &descriptor.input,
             assets: &request.assets,
+            frames: &request.frames,
+            resources: &request.resources,
             effect_assets: &request.effect_assets,
             effects_json: request.effects_json.as_deref(),
             pcm_audio_fallback: false,
@@ -954,6 +965,8 @@ mod tests {
             made_from_json: None,
             effects_json: None,
             effect_assets: HashMap::new(),
+            frames: HashMap::new(),
+            resources: HashMap::new(),
         }
     }
 
@@ -1008,6 +1021,47 @@ mod tests {
         let (found, pinned) =
             crate::extract_cases::client_case_hash(&engine(), "digest-timeline-cpu").expect("data");
         assert_eq!(found, pinned);
+    }
+
+    #[test]
+    fn a_timeline_extraction_draws_an_image_sequence_source() {
+        let table = crate::extract_cases::table();
+        let case = crate::extract_cases::case(&table, "digest-timeline-cpu");
+        let project = serde_json::json!({
+            "schema_version": 1, "id": "sequence", "name": "Sequence",
+            "settings": {"width": 96, "height": 64, "frame_rate": {"num": 10, "den": 1}, "sample_rate": 48_000},
+            "sources": [{"id": "seq", "locator": "sequence://frames", "kind": "video", "provider": {
+                "format": "image_sequence", "frames": ["f1", "f2"], "frame_rate": {"num": 10, "den": 1}
+            }}],
+            "timeline": {"tracks": [{"id": "v1", "name": "V1", "kind": "video", "clips": [
+                {"id": "a", "source_id": "seq",
+                 "timeline_range": {"start": 0, "end": 24_000},
+                 "source_range": {"start": 0, "end": 24_000}}
+            ]}]}
+        });
+        let frame = |name: &str| {
+            crate::extract_cases::tests_dir()
+                .join("corpus/extensions")
+                .join(name)
+                .to_string_lossy()
+                .into_owned()
+        };
+        let request = ExtractRequest {
+            project_json: project.to_string(),
+            request_json: case["request"].to_string(),
+            frames: HashMap::from([(
+                "seq".to_owned(),
+                vec![frame("sequence_0007.png"), frame("sequence_0008.png")],
+            )]),
+            ..ExtractRequest::default()
+        };
+        let extractor = Arc::new(crate::extract_cases::Digest::new(&case));
+        let handle = engine()
+            .extract(request, Arc::clone(&extractor) as Arc<dyn Extractor>)
+            .expect("started");
+        let outcome = crate::extract_cases::settled(handle, 120);
+        assert!(outcome.is_ok(), "{outcome:?}");
+        assert!(extractor.frames.load(std::sync::atomic::Ordering::SeqCst) > 0);
     }
 
     #[test]
@@ -1246,5 +1300,240 @@ mod tests {
             }
             other => panic!("{other:?}"),
         }
+    }
+
+    mod flat_gray {
+        use alpha2_container::{Packet, TrackInfo};
+        use alpha2_host_media::audio_stream::{AudioBackends, AudioDecodeBackend};
+        use alpha2_host_media::encode::{
+            AudioEncodeBackend, AudioEncodeConfig, AudioEncoders, VideoEncodeBackend,
+            VideoEncodeConfig, VideoEncoders,
+        };
+        use alpha2_host_media::video_stream::{
+            BackendError, BackendFrame, BackendImage, BackendKind, Poll, Submit, VideoBackends,
+            VideoDecodeBackend,
+        };
+        use alpha2_media::{EncodeError, Plane, YuvFormat};
+
+        pub const LUMA: u8 = 64;
+
+        pub struct Media;
+
+        impl VideoBackends for Media {
+            fn open(
+                &self,
+                track: &TrackInfo,
+                kind: BackendKind,
+            ) -> Result<Box<dyn VideoDecodeBackend>, BackendError> {
+                let video = track.video.as_ref().expect("a video track");
+                Ok(Box::new(Session {
+                    kind,
+                    size: (video.width, video.height),
+                    out: std::collections::VecDeque::new(),
+                }))
+            }
+        }
+
+        impl AudioBackends for Media {
+            fn open(
+                &self,
+                _track: &TrackInfo,
+            ) -> Result<Box<dyn AudioDecodeBackend>, BackendError> {
+                Err(BackendError::Unsupported("no audio decoders".into()))
+            }
+        }
+
+        impl VideoEncoders for Media {
+            fn open(
+                &self,
+                _config: &VideoEncodeConfig,
+            ) -> Result<Box<dyn VideoEncodeBackend>, EncodeError> {
+                Err(EncodeError::Adapter("no video encoder".into()))
+            }
+        }
+
+        impl AudioEncoders for Media {
+            fn open(
+                &self,
+                _config: &AudioEncodeConfig,
+            ) -> Result<Box<dyn AudioEncodeBackend>, EncodeError> {
+                Err(EncodeError::Adapter("no audio encoder".into()))
+            }
+        }
+
+        struct Session {
+            kind: BackendKind,
+            size: (u32, u32),
+            out: std::collections::VecDeque<i64>,
+        }
+
+        fn plane(value: u8, width: u32, height: u32) -> Plane {
+            let len = usize::try_from(width * height).expect("small");
+            Plane {
+                bytes: bytes::Bytes::from(vec![value; len]),
+                stride: width,
+                width,
+                height,
+            }
+        }
+
+        impl VideoDecodeBackend for Session {
+            fn kind(&self) -> BackendKind {
+                self.kind
+            }
+
+            fn submit(&mut self, packet: &Packet) -> Result<Submit, BackendError> {
+                self.out.push_back(packet.pts);
+                Ok(Submit::Accepted)
+            }
+
+            fn receive(&mut self, _wait: bool) -> Result<Poll, BackendError> {
+                let Some(pts) = self.out.pop_front() else {
+                    return Ok(Poll::Pending);
+                };
+                let (width, height) = self.size;
+                let (half_width, half_height) = (width.div_ceil(2), height.div_ceil(2));
+                Ok(Poll::Frame(BackendFrame {
+                    pts,
+                    image: BackendImage::Cpu {
+                        format: YuvFormat::I420,
+                        planes: vec![
+                            plane(LUMA, width, height),
+                            plane(128, half_width, half_height),
+                            plane(128, half_width, half_height),
+                        ],
+                    },
+                    coded: self.size,
+                    visible: None,
+                    sample_aspect_ratio: None,
+                    color: None,
+                    chroma_location: None,
+                }))
+            }
+
+            fn presentation_order(&self) -> bool {
+                true
+            }
+
+            fn finish_input(&mut self) -> Result<(), BackendError> {
+                Ok(())
+            }
+
+            fn flush(&mut self) -> Result<(), BackendError> {
+                self.out.clear();
+                Ok(())
+            }
+        }
+    }
+
+    #[derive(Default)]
+    struct FirstRed(std::sync::Mutex<Vec<u8>>);
+
+    impl Extractor for FirstRed {
+        fn describe(&self) -> String {
+            r#"{"id":"com.example.first","version":1,
+                "input":{"media":"video","from":["source"],"format":"rgba8"},
+                "outputs":[{"name":"red","kind":"scalars","channels":["r"]}]}"#
+                .into()
+        }
+
+        fn begin(&self, _context_json: String) -> Result<(), ExtractorFailure> {
+            Ok(())
+        }
+
+        fn pass(&self, _pass: u32, _backward: bool) -> Result<(), ExtractorFailure> {
+            Ok(())
+        }
+
+        fn video(&self, frame: ExtractVideoFrame) -> Result<String, ExtractorFailure> {
+            self.0.lock().expect("lock").push(frame.data[0]);
+            Ok("[]".into())
+        }
+
+        fn audio(&self, _block: ExtractAudioBlock) -> Result<String, ExtractorFailure> {
+            Ok("[]".into())
+        }
+
+        fn end(&self) -> Result<String, ExtractorFailure> {
+            Ok("[]".into())
+        }
+    }
+
+    fn source_reds(color: Option<alpha2_media::ColorMetadata>) -> Vec<u8> {
+        let media = Arc::new(flat_gray::Media);
+        let platform = crate::platform::MediaPlatform {
+            name: "test",
+            media: crate::export::MediaBackends {
+                video_decoders: media.clone(),
+                audio_decoders: media.clone(),
+                video_encoders: media.clone(),
+                audio_encoders: media,
+            },
+            video_codecs: Vec::new,
+            audio_codecs: Vec::new,
+        };
+        let engine = Alpha2::with_platform(
+            EngineConfig {
+                renderer: RendererMode::Cpu,
+                ..EngineConfig::default()
+            },
+            Arc::new(platform),
+        );
+        let mut project = serde_json::json!({
+            "schema_version": 1, "id": "p", "name": "P",
+            "settings": { "width": 320, "height": 180, "frame_rate": { "num": 30, "den": 1 },
+                "sample_rate": 48000 },
+            "sources": [{ "id": "v", "kind": "video", "locator": "v.mp4" }],
+            "timeline": { "tracks": [] }
+        });
+        if let Some(color) = color {
+            project["sources"][0]["color_metadata"] = serde_json::to_value(color).expect("color");
+        }
+        let file = crate::extract_cases::tests_dir().join("corpus/h264-bt709-copy.mp4");
+        let request = ExtractRequest {
+            project_json: project.to_string(),
+            request_json: r#"{"extractor":"com.example.first","version":1,
+                "input":{"from":"source","source_id":"v","range":{"start":0,"end":40000},
+                  "size":64},
+                "outputs":{"red":"red"}}"#
+                .into(),
+            assets: HashMap::from([("v".to_owned(), file.to_string_lossy().into_owned())]),
+            frames: HashMap::new(),
+            resources: HashMap::new(),
+            made_from_json: None,
+            effects_json: None,
+            effect_assets: HashMap::new(),
+        };
+        let extractor = Arc::new(FirstRed::default());
+        let handle = engine
+            .extract(request, Arc::clone(&extractor) as Arc<dyn Extractor>)
+            .expect("started");
+        outcome(handle).expect("data");
+        let reds = extractor.0.lock().expect("lock").clone();
+        assert!(!reds.is_empty(), "the source frames reach the extractor");
+        reds
+    }
+
+    #[test]
+    fn a_source_extraction_reads_frames_with_the_declared_color() {
+        let declared = source_reds(Some(alpha2_media::ColorMetadata {
+            range: alpha2_media::ColorRange::Full,
+            ..alpha2_media::ColorMetadata::UNDECLARED
+        }));
+        assert!(
+            declared
+                .iter()
+                .all(|&red| red.abs_diff(flat_gray::LUMA) <= 2),
+            "full range keeps the gray: {declared:?}"
+        );
+    }
+
+    #[test]
+    fn an_undeclared_source_extraction_reads_frames_with_the_frame_tags() {
+        let reds = source_reds(None);
+        assert!(
+            reds.iter().all(|&red| red < flat_gray::LUMA - 4),
+            "limited range stretches the gray down: {reds:?}"
+        );
     }
 }

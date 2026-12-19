@@ -26,12 +26,13 @@ mod completion;
 mod cpu_backend;
 #[cfg(target_arch = "wasm32")]
 mod curves;
+#[cfg(any(target_arch = "wasm32", test))]
+mod degraded;
 #[cfg(target_arch = "wasm32")]
 mod diagnose;
 #[cfg(target_arch = "wasm32")]
 mod edit;
 #[cfg(any(target_arch = "wasm32", test))]
-mod effect;
 #[cfg(any(target_arch = "wasm32", test))]
 mod error;
 #[cfg(target_arch = "wasm32")]
@@ -48,6 +49,8 @@ mod loudness;
 mod panic_hook;
 #[cfg(target_arch = "wasm32")]
 mod playback;
+#[cfg(any(target_arch = "wasm32", test))]
+mod plugin_manifest;
 #[cfg(target_arch = "wasm32")]
 mod present;
 #[cfg(target_arch = "wasm32")]

@@ -1403,6 +1403,14 @@ fn a_delay_line_delays_each_channel_by_its_length_in_any_block_size() {
 }
 
 #[test]
+fn a_zero_length_delay_line_covers_the_shorter_slice() {
+    let mut line = DelayLine::new(0, 1);
+    let mut output = [0.0; 2];
+    line.process(0, &[1.0; 4], &mut output);
+    assert_eq!(output, [1.0, 1.0]);
+}
+
+#[test]
 fn a_delay_line_saves_and_restores_what_it_holds() {
     let mut line = DelayLine::new(5, 1);
     let mut scratch = [0.0; 3];

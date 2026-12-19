@@ -389,6 +389,33 @@ impl<'a> TimeCurve<'a> {
         }
     }
 
+    pub(crate) fn bend_spans(&self, from: i64, to: i64, most: usize) -> Option<Vec<(i64, i64)>> {
+        let cuts = self.cuts(from, to, most)?;
+        let ends = cuts.iter().skip(1).copied().chain([to]);
+        let mut spans: Vec<(i64, i64)> = Vec::new();
+        for (start, end) in cuts
+            .iter()
+            .copied()
+            .zip(ends)
+            .filter(|(start, end)| start < end)
+        {
+            if self.motion_at(end - 1) != Motion::Bend {
+                continue;
+            }
+            let start = if self.motion_at(start) == Motion::Bend {
+                start
+            } else {
+                start + 1
+            };
+            match spans.last_mut() {
+                Some(last) if last.1 == start => last.1 = end,
+                _ if start < end => spans.push((start, end)),
+                _ => {}
+            }
+        }
+        Some(spans)
+    }
+
     pub(crate) fn cuts(&self, from: i64, to: i64, most: usize) -> Option<Vec<i64>> {
         let mut cuts = vec![from];
         let Some(period) = self.period() else {
@@ -686,11 +713,16 @@ impl<'a> TimeCurve<'a> {
             return (wide_ticks(self.first().source_time), 0.0);
         };
         let length = wide_ticks(right.time) - wide_ticks(left.time);
-        segment_position(left, right, (time - wide_ticks(left.time)) / length)
+        segment_position(left, right, (time - wide_ticks(left.time)) / length, false)
     }
 }
 
-fn segment_position(left: &TimeKeyframe, right: &TimeKeyframe, progress: f64) -> (f64, f64) {
+fn segment_position(
+    left: &TimeKeyframe,
+    right: &TimeKeyframe,
+    progress: f64,
+    arriving: bool,
+) -> (f64, f64) {
     let (from, to) = (wide_ticks(left.source_time), wide_ticks(right.source_time));
     let length = wide_ticks(right.time) - wide_ticks(left.time);
     match &left.interpolation {
@@ -702,10 +734,17 @@ fn segment_position(left: &TimeKeyframe, right: &TimeKeyframe, progress: f64) ->
             from + (to - from) * curve.apply(progress),
             (to - from) * curve.slope(progress) / length,
         ),
-        Interpolation::Points { points } => (
-            from + (to - from) * alpha2_model::easing_points_at(points, progress),
-            (to - from) * alpha2_model::easing_points_slope(points, progress) / length,
-        ),
+        Interpolation::Points { points } => {
+            let slope = if arriving {
+                alpha2_model::easing_points_slope_before(points, progress)
+            } else {
+                alpha2_model::easing_points_slope(points, progress)
+            };
+            (
+                from + (to - from) * alpha2_model::easing_points_at(points, progress),
+                (to - from) * slope / length,
+            )
+        }
         Interpolation::ValueBezier(curve) => (
             curve.value_between(from, to, progress),
             curve.slope_between(from, to, progress) / length,

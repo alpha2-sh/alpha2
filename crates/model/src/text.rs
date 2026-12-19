@@ -162,7 +162,10 @@ pub struct TextStyle {
     #[serde(default = "default_anchor")]
     pub anchor: Vec2,
     /// Bands around the glyphs, innermost first, each outside the one before. At most
-    /// [`MAX_TEXT_STROKES`], widths summing to at most [`MAX_TEXT_STROKE_EXTENT`].
+    /// [`MAX_TEXT_STROKES`], widths summing to at most [`MAX_TEXT_STROKE_EXTENT`]. A band whose
+    /// outer edge lies `r` pixels out takes `2 * ceil(r + 0.5) + 1` taps per pixel of the text's
+    /// raster (of each character's, in an animated text); a frame whose bands take more than 2^29
+    /// taps fails.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[serde(deserialize_with = "crate::bounded::seq::<_, _, { crate::MAX_TEXT_STROKES }>")]
     #[cfg_attr(feature = "schema", schemars(length(max = crate::MAX_TEXT_STROKES)))]
@@ -322,11 +325,25 @@ impl FontSizeFit {
 #[serde(deny_unknown_fields)]
 pub struct LineClamp {
     /// Most lines, at least 1, as CSS `max-lines`. `None` cuts at the box's height alone.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "max_lines"
+    )]
+    #[cfg_attr(feature = "schema", schemars(range(min = 1)))]
     pub max_lines: Option<u32>,
     /// What ends the last kept line of cut text. Default `ellipsis`, as CSS `line-clamp` sets it.
     #[serde(default)]
     pub block_ellipsis: BlockEllipsis,
+}
+
+fn max_lines<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<u32>, D::Error> {
+    match Option::<u32>::deserialize(deserializer)? {
+        Some(0) => Err(serde::de::Error::custom(
+            "a line clamp keeps at least 1 line, not 0",
+        )),
+        lines => Ok(lines),
+    }
 }
 
 impl LineClamp {
@@ -889,9 +906,8 @@ impl<'de> Deserialize<'de> for TextInsets {
             Written::Shorthand(text) => text
                 .split(' ')
                 .filter(|token| !token.is_empty())
-                .map(str::parse::<f32>)
-                .collect::<Result<Vec<_>, _>>()
-                .ok()
+                .map(crate::layout_values::parse_number)
+                .collect::<Option<Vec<_>>>()
                 .and_then(|values| Self::from_shorthand(&values))
                 .ok_or_else(|| {
                     serde::de::Error::custom(format!(

@@ -93,6 +93,15 @@ pub(crate) fn stroke_radius(strokes: &[TextStroke]) -> Option<f32> {
     radius
 }
 
+pub(crate) fn dilation_taps(width: u64, height: u64, strokes: &[TextStroke]) -> u64 {
+    let pixels = width.saturating_mul(height);
+    let mut radius = 0.0;
+    strokes.iter().fold(0, |taps: u64, stroke| {
+        radius += stroke.width;
+        taps.saturating_add(pixels.saturating_mul(2 * u64::from(disc_extent(radius)) + 1))
+    })
+}
+
 /// Integer radius of the disc a band of radius `width` dilates by.
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 pub(crate) fn disc_extent(width: f32) -> u32 {
@@ -252,6 +261,24 @@ pub(crate) fn bleed_boxes(
         })
         .collect();
     boxes::merged(padded, background.bleed)
+}
+
+pub(crate) fn drawn_boxes(
+    request: &TextRasterRequest,
+    looks: &[runs::Look],
+    fragments: &[paint::RunFragment],
+    line_boxes: &[(f32, f32, f32, f32)],
+    highlight: &[[f32; 4]],
+) -> Vec<[f32; 4]> {
+    let (background, highlight) = box_layers(request, [0, 0], line_boxes, highlight);
+    background
+        .iter()
+        .chain(&highlight)
+        .chain(&run_layers(looks, fragments, [0, 0]))
+        .flat_map(|(_, boxes, _)| boxes)
+        .map(|shape| [shape.left, shape.top, shape.right, shape.bottom])
+        .chain(bleed_boxes(request, [0, 0], line_boxes))
+        .collect()
 }
 
 /// The background boxes and the highlight boxes of `request`, padded and moved by `margin` into
@@ -549,8 +576,9 @@ pub(crate) fn run_cover(
 /// Dilates coverage by a disc of radius `width` (max over the disc, rim pixels weighted).
 ///
 /// Only the ink bounds grown by the disc are visited. Each disc row's fully weighted taps form one
-/// run, computed as a van Herk/Gil-Werman sliding maximum; only the rim is visited tap by tap. The
-/// result is byte-identical to a tap-by-tap pass.
+/// run, computed as a van Herk/Gil-Werman sliding maximum. Rim taps of one weight are weighted
+/// once, at their maximum, as the weighting never decreases. The result is byte-identical to a
+/// tap-by-tap pass.
 #[allow(
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,
@@ -593,26 +621,42 @@ pub(crate) fn dilate(coverage: &[u8], width: u32, height: u32, radius: f32) -> V
             }
         }
     }
-    for &(dx, dy, weight) in &disc.rim {
-        for source_y in ink.top..ink.bottom {
-            let Some(y) = source_y.checked_add_signed(-dy) else {
-                continue;
-            };
-            if y >= height {
+    let mut highest = vec![0_u8; span];
+    for (weight, taps) in &disc.rim {
+        for y in reach.top..reach.bottom {
+            highest.fill(0);
+            let mut touched = false;
+            for &(dx, dy) in taps {
+                let Some(source_y) = y.checked_add_signed(dy) else {
+                    continue;
+                };
+                if source_y < ink.top || source_y >= ink.bottom {
+                    continue;
+                }
+                let first = reach
+                    .left
+                    .max(usize::try_from(ink.left as isize - dx).unwrap_or(0));
+                let last = reach
+                    .right
+                    .min(usize::try_from(ink.right as isize - dx).unwrap_or(0));
+                if first >= last {
+                    continue;
+                }
+                touched = true;
+                let from = (source_y * width + first) as isize + dx;
+                let source = &coverage[from as usize..from as usize + (last - first)];
+                for (held, value) in highest[first - reach.left..last - reach.left]
+                    .iter_mut()
+                    .zip(source)
+                {
+                    *held = (*held).max(*value);
+                }
+            }
+            if !touched {
                 continue;
             }
-            // Column x reads x + dx; keep both in the texture and the source in the ink.
-            let first = ink.left.max(usize::try_from(dx).unwrap_or(0));
-            let last = ink
-                .right
-                .min(usize::try_from(width as isize + dx.min(0)).unwrap_or(0));
-            if first >= last {
-                continue;
-            }
-            let source = &coverage[source_y * width + first..source_y * width + last];
-            let start = y * width + (first as isize - dx) as usize;
-            let out = &mut band[start..start + source.len()];
-            for (pixel, value) in out.iter_mut().zip(source) {
+            let out = &mut band[y * width + reach.left..y * width + reach.right];
+            for (pixel, value) in out.iter_mut().zip(&highest) {
                 *pixel = (*pixel).max((u32::from(*value) * weight / 255) as u8);
             }
         }
@@ -660,8 +704,8 @@ struct Disc {
     extent: usize,
     /// Run half-width and the row offsets whose full taps are exactly `-half..=half`.
     runs: Vec<(usize, Vec<isize>)>,
-    /// `(dx, dy, weight)` for taps weighted strictly between 0 and 255.
-    rim: Vec<(isize, isize, u32)>,
+    /// Taps weighted strictly between 0 and 255, `(dx, dy)` by weight.
+    rim: Vec<(u32, Vec<(isize, isize)>)>,
 }
 
 impl Disc {
@@ -675,7 +719,7 @@ impl Disc {
     fn new(radius: f32) -> Self {
         let extent = disc_extent(radius) as isize;
         let mut runs: Vec<(usize, Vec<isize>)> = Vec::new();
-        let mut rim = Vec::new();
+        let mut rim: Vec<(u32, Vec<(isize, isize)>)> = Vec::new();
         for dy in -extent..=extent {
             let mut half = None;
             for dx in -extent..=extent {
@@ -685,7 +729,10 @@ impl Disc {
                     0 => {}
                     // Weight falls with distance, so a row's full taps form one centered run.
                     255 => half = Some(dx.unsigned_abs()),
-                    _ => rim.push((dx, dy, weight)),
+                    _ => match rim.iter_mut().find(|(held, _)| *held == weight) {
+                        Some((_, taps)) => taps.push((dx, dy)),
+                        None => rim.push((weight, vec![(dx, dy)])),
+                    },
                 }
             }
             if let Some(half) = half {
@@ -730,21 +777,29 @@ impl WindowMax {
         self.from_start.resize(length, 0);
         self.to_end.clear();
         self.to_end.resize(length, 0);
-        for block in (0..length).step_by(window) {
-            let end = (block + window).min(length);
+        for ((block, from_start), to_end) in self
+            .padded
+            .chunks(window)
+            .zip(self.from_start.chunks_mut(window))
+            .zip(self.to_end.chunks_mut(window))
+        {
             let mut highest = 0;
-            for index in block..end {
-                highest = highest.max(self.padded[index]);
-                self.from_start[index] = highest;
+            for (value, held) in block.iter().zip(from_start) {
+                highest = highest.max(*value);
+                *held = highest;
             }
             highest = 0;
-            for index in (block..end).rev() {
-                highest = highest.max(self.padded[index]);
-                self.to_end[index] = highest;
+            for (value, held) in block.iter().zip(to_end).rev() {
+                highest = highest.max(*value);
+                *held = highest;
             }
         }
-        for (index, value) in out[..count].iter_mut().enumerate() {
-            *value = self.to_end[index].max(self.from_start[index + window - 1]);
+        for ((value, end), start) in out[..count]
+            .iter_mut()
+            .zip(&self.to_end)
+            .zip(&self.from_start[window - 1..])
+        {
+            *value = (*end).max(*start);
         }
     }
 }

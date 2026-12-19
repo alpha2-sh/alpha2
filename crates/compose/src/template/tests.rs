@@ -378,3 +378,164 @@ fn lint_answers_at_once_for_minimums_no_binding_meets() {
     let issues = lint(&text, None, &[]);
     assert!(issues.iter().all(|issue| !issue.is_error()), "{issues:?}");
 }
+
+fn peak_resident_bytes() -> Option<usize> {
+    let status = std::fs::read_to_string("/proc/self/status").ok()?;
+    let line = status.lines().find(|line| line.starts_with("VmHWM:"))?;
+    let kib = line.split_whitespace().nth(1)?.parse::<usize>().ok()?;
+    Some(kib * 1024)
+}
+
+#[test]
+fn interpolation_is_refused_before_it_builds_a_string_past_the_value_budget() {
+    let template = json!({
+        "compose_version": 1,
+        "template": {"id": "acme/repeat", "version": 1, "kind": "video"},
+        "params": [{"name": "p", "type": "text"}],
+        "duration": 1,
+        "body": {"type": "text", "text": "{{p}}".repeat(1_000)},
+    });
+    let data = json!({"p": "x".repeat(400_000)});
+    let before = peak_resident_bytes();
+    let error = bind(&template, &data, &BindOptions::default()).expect_err("over the budget");
+    assert!(error.message.contains("more than 100000 values"), "{error}");
+    if let (Some(before), Some(after)) = (before, peak_resident_bytes()) {
+        let grown = after.saturating_sub(before);
+        assert!(
+            grown < 100_000_000,
+            "peak resident memory grew by {grown} bytes for a 400 MB result"
+        );
+    }
+}
+
+#[test]
+fn lint_reports_an_unknown_name_once_under_nested_loops() {
+    let mut node = json!({"type": "text", "text": {"$param": "missing"}});
+    for _ in 0..10 {
+        node = json!({"type": "stack", "children": [{"$each": "rows", "as": "r", "node": node}]});
+    }
+    let template = json!({
+        "compose_version": 1,
+        "template": {"id": "acme/nested", "version": 1, "kind": "video"},
+        "params": [{"name": "rows", "type": "list", "item": [{"name": "label", "type": "text"}]}],
+        "duration": 1,
+        "body": node,
+    });
+    let unknown = lint(&template, None, &[])
+        .into_iter()
+        .filter(|issue| issue.code == "template.unknown_param" && issue.message.contains("missing"))
+        .count();
+    assert_eq!(unknown, 1);
+}
+
+fn repeated_text(repeats: usize, value_bytes: usize) -> Result<Value, ComposeError> {
+    let template = json!({
+        "compose_version": 1,
+        "template": {"id": "acme/repeat", "version": 1, "kind": "video"},
+        "params": [{"name": "p", "type": "text"}],
+        "duration": 1,
+        "body": {"type": "text", "text": "{{p}}".repeat(repeats)},
+    });
+    bind(
+        &template,
+        &json!({"p": "x".repeat(value_bytes)}),
+        &BindOptions::default(),
+    )
+}
+
+#[test]
+fn interpolation_binds_up_to_the_value_budget_and_refuses_one_byte_more() {
+    let (mut bound, mut refused) = (0, MAX_BOUND_VALUES * STRING_BYTES_PER_VALUE);
+    while refused - bound > 1 {
+        let middle = usize::midpoint(bound, refused);
+        if repeated_text(1, middle).is_ok() {
+            bound = middle;
+        } else {
+            refused = middle;
+        }
+    }
+    assert_eq!(bound % STRING_BYTES_PER_VALUE, STRING_BYTES_PER_VALUE - 1);
+    assert!(bound > (MAX_BOUND_VALUES - 100) * STRING_BYTES_PER_VALUE);
+    let error = repeated_text(1, refused).expect_err("one byte past the budget");
+    assert!(error.message.contains("more than 100000 values"), "{error}");
+}
+
+#[test]
+fn lint_reports_a_typo_in_an_aliased_loop_node_once() {
+    let template = json!({
+        "compose_version": 1,
+        "template": {"id": "acme/loop", "version": 1, "kind": "video"},
+        "params": [{"name": "rows", "type": "list", "item": [{"name": "label", "type": "text"}]}],
+        "duration": 1,
+        "body": {"type": "stack", "children": [
+            {"$each": "rows", "as": "r", "node": {"type": "text", "text": {"$param": "lable"}}}
+        ]},
+    });
+    let issues = lint(&template, None, &[]);
+    let typo = issues
+        .iter()
+        .filter(|issue| issue.code == "template.unknown_param" && issue.message.contains("lable"))
+        .count();
+    assert_eq!(typo, 1, "{issues:?}");
+}
+
+#[test]
+fn a_list_default_takes_its_item_defaults_as_given_data_does() {
+    let template = json!({
+        "compose_version": 1,
+        "template": {"id": "acme/rows", "version": 1, "kind": "video", "title": "Rows"},
+        "params": [{"name": "rows", "type": "list", "default": [{"label": "A"}], "item": [
+            {"name": "label", "type": "text"},
+            {"name": "tint", "type": "color", "default": "#ff0000"},
+        ]}],
+        "duration": 1,
+        "body": {"type": "stack", "children": [{"$each": "rows", "as": "row",
+            "node": {"type": "text", "text": "{{row.label}}", "color": {"$param": "row.tint"}}}]},
+    });
+    let defaulted = bind(&template, &json!({}), &BindOptions::default()).expect("binds");
+    let given = bind(
+        &template,
+        &json!({"rows": [{"label": "A"}]}),
+        &BindOptions::default(),
+    )
+    .expect("binds");
+    assert_eq!(defaulted["body"], given["body"]);
+}
+
+#[test]
+fn a_list_default_binds_the_item_defaults_of_a_nested_list() {
+    let template = json!({
+        "compose_version": 1,
+        "template": {"id": "acme/rows", "version": 1, "kind": "video", "title": "Rows"},
+        "params": [{"name": "rows", "type": "list", "default": [{"cells": [{}]}], "item": [
+            {"name": "cells", "type": "list", "item": [
+                {"name": "tint", "type": "color", "default": "#00ff00"},
+            ]},
+        ]}],
+        "duration": 1,
+        "body": {"type": "stack", "children": [{"$each": "rows", "as": "row", "node":
+            {"type": "stack", "children": [{"$each": "row.cells", "as": "cell",
+                "node": {"type": "color", "color": {"$param": "cell.tint"}}}]}}]},
+    });
+    let defaulted = bind(&template, &json!({}), &BindOptions::default()).expect("binds");
+    assert_eq!(
+        defaulted["body"]["children"][0]["children"][0]["color"],
+        "#00ff00"
+    );
+}
+
+#[test]
+fn a_list_default_without_item_defaults_binds_as_written() {
+    let template = json!({
+        "compose_version": 1,
+        "template": {"id": "acme/rows", "version": 1, "kind": "video", "title": "Rows"},
+        "params": [{"name": "rows", "type": "list", "default": [{"label": "A"}, {"label": "B"}],
+            "item": [{"name": "label", "type": "text"}]}],
+        "duration": 1,
+        "body": {"type": "stack", "children": [{"$each": "rows", "as": "row",
+            "node": {"type": "text", "text": "{{row.label}}"}}]},
+    });
+    let defaulted = bind(&template, &json!({}), &BindOptions::default()).expect("binds");
+    assert_eq!(defaulted["body"]["children"][0]["text"], "A");
+    assert_eq!(defaulted["body"]["children"][1]["text"], "B");
+}

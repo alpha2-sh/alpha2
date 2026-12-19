@@ -45,3 +45,38 @@ test("a restart replaces the instance asynchronously, only once loaded and built
   await fixed.load();
   await assert.rejects(fixed.restart(), /not built to restart/);
 });
+
+test("a module given a compiler compiles a URL itself and keeps the module it instantiated", async () => {
+  const glue = fakeGlue();
+  const compiled = new WebAssembly.Module(
+    Uint8Array.of(0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00),
+  );
+  const asked = [];
+  const module = new WasmModule(async () => glue, {
+    compile: async (url) => {
+      asked.push(String(url));
+      return compiled;
+    },
+  });
+  assert.equal(module.module, null);
+  await module.load(new URL("https://example.test/engine.wasm"));
+  assert.deepEqual(asked, ["https://example.test/engine.wasm"]);
+  assert.deepEqual(glue.inits, [compiled]);
+  assert.equal(module.module, compiled);
+});
+
+test("a module handed a compiled module instantiates it without compiling", async () => {
+  const glue = fakeGlue();
+  const compiled = new WebAssembly.Module(
+    Uint8Array.of(0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00),
+  );
+  const module = new WasmModule(async () => glue, {
+    compile: async () => assert.fail("nothing to compile"),
+  });
+  await module.load(compiled);
+  assert.deepEqual(glue.inits, [compiled]);
+  assert.equal(module.module, compiled);
+  const plain = new WasmModule(async () => fakeGlue());
+  await plain.load("engine.wasm");
+  assert.equal(plain.module, null);
+});

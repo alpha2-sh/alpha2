@@ -530,3 +530,76 @@ fn true_peak_finds_the_peak_between_samples_at_96_khz() {
         "{peak} against {expected}"
     );
 }
+
+#[test]
+fn a_plan_with_a_non_finite_target_or_ceiling_is_refused() {
+    let report = super::LoudnessReport {
+        integrated_lufs: Some(-30.0),
+        true_peak_dbtp: Some(-20.0),
+        sample_peak_dbfs: Some(-20.0),
+        ..super::LoudnessReport::default()
+    };
+    let plans = [
+        (f64::NAN, -1.0),
+        (-14.0, f64::NAN),
+        (f64::INFINITY, -1.0),
+        (f64::NAN, f64::NAN),
+    ]
+    .map(|(target, ceiling)| {
+        LoudnessNormalization::plan(&report, target, ceiling, None).map(|plan| plan.gain_db)
+    });
+    assert_eq!(plans, [None; 4]);
+}
+
+#[test]
+fn a_tone_shorter_than_one_gating_block_is_measured_and_planned() {
+    let rate = 48_000;
+    let tone = sine(rate, -20.0, 0.35, 0);
+    let mut meter = LoudnessMeter::new(rate, 1).expect("meter");
+    meter.push(&[&tone]).expect("block");
+    let report = meter.report();
+    let plan = LoudnessNormalization::plan(&report, -23.0, -1.0, None);
+    assert!(
+        report.sample_peak_dbfs.is_some_and(|peak| peak > -21.0),
+        "{report:?}"
+    );
+    assert!(
+        report.integrated_lufs.is_some() && plan.is_some(),
+        "a 0.35 s tone at -20 dBFS: {report:?}, plan {plan:?}"
+    );
+}
+
+fn mono_report(samples: &[f32]) -> super::LoudnessReport {
+    let mut meter = LoudnessMeter::new(48_000, 1).expect("meter");
+    meter.push(&[samples]).expect("block");
+    meter.report()
+}
+
+#[test]
+fn a_program_shorter_than_one_gating_block_is_its_mean_power() {
+    let short = mono_report(&sine(48_000, -20.0, 0.35, 0))
+        .integrated_lufs
+        .expect("integrated");
+    let block = mono_report(&sine(48_000, -20.0, 0.4, 0))
+        .integrated_lufs
+        .expect("integrated");
+    assert!((short - block).abs() < 0.01, "{short} against {block}");
+    let quiet = sine(48_000, -80.0, 0.35, 0);
+    assert_eq!(mono_report(&quiet).integrated_lufs, None);
+}
+
+#[test]
+fn a_program_of_one_gating_block_keeps_its_bs1770_value() {
+    let tone = sine(48_000, -20.0, 0.4, 0);
+    let mut meter = LoudnessMeter::new(48_000, 1).expect("meter");
+    meter.push(&[&tone]).expect("block");
+    assert_eq!(meter.report().integrated_lufs, meter.momentary_lufs());
+}
+
+#[test]
+fn a_program_past_one_gating_block_with_no_block_over_the_gate_has_no_loudness() {
+    let mut program = vec![0.0; 19_200];
+    program.extend(sine(48_000, -10.0, 0.05, 0));
+    let report = mono_report(&program);
+    assert_eq!(report.integrated_lufs, None, "{report:?}");
+}

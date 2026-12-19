@@ -353,3 +353,45 @@ test("a layout length with a long inner run of spaces gets the problem one space
   assert.deepEqual(problems, validateProject(withGap("1 px")));
   assert.equal(problems.length, 1);
 });
+
+test("text fit, clamp and height bounds the engine refuses are reported", () => {
+  const textOf = (style) => projectOf({ type: "text", text: "Fit", style });
+  const captioned = (style) => {
+    const project = textOf({});
+    project.timeline.tracks.push({
+      id: "subs",
+      name: "Subs",
+      kind: "caption",
+      captions: {
+        style,
+        cues: [{ timeline_range: { start: 0, end: 60000 }, text: "cut" }],
+      },
+    });
+    return project;
+  };
+  const boxed = (fields) => {
+    const generator = layout(box({}));
+    Object.assign(generator.root, fields);
+    return projectOf(generator);
+  };
+  const cases = {
+    "no lines": textOf({ line_clamp: { max_lines: 0 } }),
+    "taller than the canvas": textOf({ max_height: 2 }),
+    "fit above the largest font size": textOf({ font_size_fit: { min: 3 } }),
+    "empty caption ellipsis": captioned({
+      line_clamp: { block_ellipsis: { string: "" } },
+    }),
+    "box fit bounds out of order": boxed({
+      font_size_fit: { min: 0.1, max: 0.05 },
+    }),
+    "box clamp of no lines": boxed({ line_clamp: { max_lines: 0 } }),
+  };
+  const passed = Object.entries(cases).filter(
+    ([, project]) => validateProject(project).length === 0,
+  );
+  assert.deepEqual(
+    passed.map(([name]) => name),
+    [],
+    "documents the engine refuses pass validation",
+  );
+});

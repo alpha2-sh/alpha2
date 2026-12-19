@@ -1,0 +1,7 @@
+[
+  {
+    "name": "landmarks.tflite",
+    "lazy": true,
+    "when": { "contours": [true] }
+  }
+]

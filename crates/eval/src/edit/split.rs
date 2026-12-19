@@ -6,6 +6,8 @@ use alpha2_model::{
 use alpha2_time::{MediaTime, TimeRange};
 use std::collections::HashSet;
 
+const SHUTTER_SAMPLED_VALUES: &str = "VisualProperties.";
+
 /// Fresh clip ids, unique in the project: `<id>.<n>`.
 pub(super) struct IdPool {
     taken: HashSet<String>,
@@ -78,9 +80,8 @@ pub(super) fn pieces(clip: &Clip, window: (i64, i64)) -> Vec<Clip> {
                 .collect()
         }
         TimeMap::Reverse => {
-            // A reversed clip shows the source end first; each part keeps its mirror.
-            let from = s1 - scale(b - t0, span, length);
-            let to = s1 - scale(a - t0, span, length);
+            let from = s0 + scale(t1 - b, span, length);
+            let to = s0 + scale(t1 - a, span, length);
             piece(clip, window, (from, to), TimeMap::Reverse)
                 .into_iter()
                 .collect()
@@ -123,6 +124,7 @@ pub(super) fn pieces(clip: &Clip, window: (i64, i64)) -> Vec<Clip> {
 pub(super) fn parts(
     clip: &Clip,
     keep: &[(i64, i64)],
+    reach: (i64, i64),
     ids: &mut IdPool,
     created: &mut Vec<super::Created>,
 ) -> Vec<Clip> {
@@ -160,8 +162,16 @@ pub(super) fn parts(
             }
             fades(&mut part, whole, window);
             let new_id = part.id.clone();
-            part.for_each_timeline_value_mut(&mut |_, value| {
-                value.keep_window(window);
+            let sampled = (
+                window.0.saturating_add(reach.0),
+                window.1.saturating_add(reach.1),
+            );
+            part.for_each_timeline_value_mut(&mut |at, value| {
+                value.keep_window(if at.starts_with(SHUTTER_SAMPLED_VALUES) {
+                    sampled
+                } else {
+                    window
+                });
                 value.via_clips_mut(&mut |via| {
                     if *via == clip.id {
                         via.clone_from(&new_id);

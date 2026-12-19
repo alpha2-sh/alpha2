@@ -152,6 +152,7 @@ def _export(arguments: argparse.Namespace) -> int:
                 assets=_pairs(arguments.asset, "--asset"),
                 end_ticks=arguments.end_ticks,
                 start_ticks=arguments.start_ticks,
+                overwrite=arguments.overwrite,
                 on_progress=progress,
             )
         else:
@@ -165,6 +166,7 @@ def _export(arguments: argparse.Namespace) -> int:
                 include_audio=not arguments.no_audio,
                 video_codec=arguments.video_codec,
                 video_quality=arguments.video_quality,
+                overwrite=arguments.overwrite,
                 on_progress=progress,
             )
     except Alpha2HostError as error:
@@ -345,6 +347,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     export.add_argument(
         "--video-quality", choices=["very-low", "low", "medium", "high", "very-high"]
     )
+    export.add_argument(
+        "--overwrite", action="store_true", help="replace a file already at the output"
+    )
     export.add_argument("--json", action="store_true", help="print the host's export result")
     export.add_argument("--host", help="the alpha2-host binary to run")
     export.set_defaults(run=_export)
@@ -383,7 +388,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     diagnose.add_argument(
         "--kind",
         choices=["project", "spec", "template", "plugin_manifest"],
-        help="default: a project when it has schema_version and timeline, a template when it "
+        help="default: a project when it has schema_version or timeline, a template when it "
         "has a template header, a plugin_manifest when it has abi or artifacts, else a spec",
     )
     diagnose.add_argument(

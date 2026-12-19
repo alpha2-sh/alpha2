@@ -363,7 +363,7 @@ fn a_record_past_the_limits_is_refused() {
         max_mask_pixels: 16,
     };
     assert_eq!(DEFAULT_MAX_AUDIO_FRAMES, 65_536);
-    assert_eq!(DEFAULT_MAX_AUDIO_CHANNELS, 8);
+    assert_eq!(DEFAULT_MAX_AUDIO_CHANNELS, 24);
     assert_eq!(DEFAULT_MAX_MASK_PIXELS, 2048 * 2048);
     let sample = |count: usize| Record::Sample {
         output: 0,

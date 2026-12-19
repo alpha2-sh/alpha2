@@ -30,6 +30,8 @@ use std::fmt;
 pub const MAX_LAYOUT_NODES: usize = 256;
 /// Deepest nesting of one layout tree; the root is depth 1.
 pub const MAX_LAYOUT_DEPTH: usize = 16;
+/// The fields of a [`LayoutNode`] that hold its content: at most one of them is set.
+pub const LAYOUT_CONTENT_FIELDS: [&str; 4] = ["children", "text", "shape", "image"];
 /// Most nodes with text in one layout tree.
 pub const MAX_LAYOUT_TEXTS: usize = 256;
 /// Most isolated nodes (with a visual field, blend mode, clip path, or hidden overflow) in one
@@ -104,7 +106,7 @@ pub struct LayoutTextStyle {
 pub struct LayoutNode {
     /// Boxes laid out in this one, in document (and paint) order. Not with `text` or `shape`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    #[serde(deserialize_with = "crate::bounded::seq::<_, _, { crate::MAX_LAYOUT_NODES }>")]
+    #[serde(deserialize_with = "crate::bounded::layout_children")]
     #[cfg_attr(feature = "schema", schemars(length(max = crate::MAX_LAYOUT_NODES)))]
     pub children: Vec<LayoutNode>,
     /// The box's text, a string or runs, wrapped at its content width in the inherited style;
@@ -120,7 +122,7 @@ pub struct LayoutNode {
     /// A picture drawn in the box's content box, as CSS draws a replaced element such as an
     /// `<img>`. Not with `children`, `text` or `shape`, and no container field.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub image: Option<LayoutImage>,
+    pub image: Option<Box<LayoutImage>>,
 
     /// How the box lays its children out. Default `flex`. Like every container field, not on a
     /// box with text or shape content.
@@ -182,7 +184,7 @@ pub struct LayoutNode {
     pub background: Option<Animated<Paint>>,
     /// A border inside the border box.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub border: Option<LayoutBorder>,
+    pub border: Option<Box<LayoutBorder>>,
     /// The corner radius of the border box. At least 0; default 0. Capped at half the box's
     /// shorter side.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -246,7 +248,7 @@ pub struct LayoutNode {
     pub position: Option<Position>,
     /// Where an `absolute` box lies in its parent's padding box.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub inset: Option<LayoutInset>,
+    pub inset: Option<Box<LayoutInset>>,
 
     /// The family the box's text draws in, as a text style's `font_family`. Inherited; the
     /// root's is the host's first font.
@@ -340,7 +342,7 @@ pub struct LayoutNode {
     /// The outline outside which the box and everything in it are not drawn, as CSS
     /// `clip-path: <shape> padding-box`; it moves with the box's translate, scale and rotation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub clip_path: Option<LayoutClipPath>,
+    pub clip_path: Option<Box<LayoutClipPath>>,
 }
 
 /// A box's clip path: a mask outline in the box's padding box, so x is a fraction of its width,

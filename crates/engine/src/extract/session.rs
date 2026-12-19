@@ -6,7 +6,7 @@ use super::descriptor::{
     MAX_OUTPUT_DESCRIPTION_CHARS, MAX_OUTPUT_LABEL_CHARS, OutputSpec, Pass, RequestInput,
     VideoFormat, plain_text,
 };
-use super::manifest::PluginKind;
+use super::manifest::{PlaceStep, PluginKind, Refusal};
 use super::pixels::{luma8_from_rgba8, luma8_into};
 use crate::AudioTap;
 use alpha2_media::SourceId;
@@ -614,85 +614,39 @@ pub(crate) fn validate_descriptor(
     descriptor: &Descriptor,
     kind: PluginKind,
 ) -> Result<(), RequestError> {
-    let invalid = |why: &str| Err(RequestError::InvalidDescriptor(why.to_owned()));
+    descriptor_refusal(descriptor, kind)
+        .map_err(|refusal| RequestError::InvalidDescriptor(refusal.message))
+}
+
+pub(crate) fn descriptor_refusal(descriptor: &Descriptor, kind: PluginKind) -> Result<(), Refusal> {
     if descriptor.id.is_empty() {
-        return invalid("empty id");
+        return Err(Refusal::at(&["id"], "empty id"));
     }
     if descriptor.outputs.is_empty() || descriptor.outputs.len() > MAX_EXTRACTOR_OUTPUTS {
-        return invalid("needs 1 to 32 outputs");
+        return Err(Refusal::at(&["outputs"], "needs 1 to 32 outputs"));
     }
     let mut names = HashSet::new();
-    for output in &descriptor.outputs {
-        let name = output.name();
-        if name.is_empty() || !names.insert(name) {
-            return invalid("an output name is empty or repeated");
-        }
-        if output
-            .label()
-            .is_some_and(|label| !plain_text(label, 1, MAX_OUTPUT_LABEL_CHARS))
-            || output.description().is_some_and(|description| {
-                !plain_text(description, 0, MAX_OUTPUT_DESCRIPTION_CHARS)
-            })
-        {
-            return Err(RequestError::InvalidDescriptor(format!(
-                "output {name}: label is not 1 to {MAX_OUTPUT_LABEL_CHARS} characters, \
-                 description is longer than {MAX_OUTPUT_DESCRIPTION_CHARS}, or either has a \
-                 control character"
-            )));
-        }
-        match (kind, output) {
-            (PluginKind::Extractor, OutputSpec::Data(data)) => {
-                let sampled = matches!(data.kind, DataKind::Points | DataKind::Scalars);
-                if sampled == data.channels.is_empty() {
-                    return invalid("points and scalars outputs need channels; others take none");
-                }
-                if data.channels.len() > alpha2_model::MAX_DATA_CHANNELS {
-                    return invalid("an output has too many channels");
-                }
-                let mut channels = HashSet::new();
-                if data.channels.iter().any(|channel| {
-                    channel.is_empty()
-                        || channel.len() > alpha2_model::MAX_DATA_LABEL_BYTES
-                        || !channels.insert(channel)
-                }) {
-                    return invalid("a channel name is empty, too long or repeated");
-                }
-                if data.interpolation.is_some() && data.kind.arity().is_none() {
-                    return invalid("only sampled outputs take an interpolation");
-                }
-            }
-            (PluginKind::Extractor, OutputSpec::Audio { .. } | OutputSpec::VideoMatte { .. }) => {
-                return Err(RequestError::InvalidDescriptor(format!(
-                    "output {name}: extractor plugins cannot declare media outputs"
-                )));
-            }
-            (PluginKind::Processor, OutputSpec::Data(_)) => {
-                return Err(RequestError::InvalidDescriptor(format!(
-                    "output {name}: processor plugins cannot declare data outputs"
-                )));
-            }
-            (PluginKind::Processor, OutputSpec::Audio { sample_rate, .. }) => {
-                if sample_rate.is_some_and(|rate| !alpha2_model::SAMPLE_RATE_RANGE.contains(&rate))
-                {
-                    return Err(RequestError::InvalidDescriptor(format!(
-                        "output {name}: sample_rate out of range"
-                    )));
-                }
-            }
-            (PluginKind::Processor, OutputSpec::VideoMatte { max_size, .. }) => {
-                if *max_size == Some(0) {
-                    return Err(RequestError::InvalidDescriptor(format!(
-                        "output {name}: max_size is zero"
-                    )));
-                }
-            }
-        }
+    for (index, output) in descriptor.outputs.iter().enumerate() {
+        let at = |field: Option<&str>, message: String| match field {
+            Some(field) => Refusal::at(
+                &[
+                    PlaceStep::from("outputs"),
+                    index.into(),
+                    PlaceStep::from(field),
+                ],
+                message,
+            ),
+            None => Refusal::at(&[PlaceStep::from("outputs"), index.into()], message),
+        };
+        output_refusal(output, kind, &mut names).map_err(|(field, message)| at(field, message))?;
     }
     if descriptor.input.from().is_empty() {
-        return invalid("reads no input");
+        return Err(Refusal::at(&["input", "from"], "reads no input"));
     }
     match &descriptor.input {
-        InputSpec::Video { max_size, .. } if *max_size == 0 => invalid("max_size is zero"),
+        InputSpec::Video { max_size, .. } if *max_size == 0 => {
+            Err(Refusal::at(&["input", "max_size"], "max_size is zero"))
+        }
         InputSpec::Audio {
             block_frames,
             sample_rate,
@@ -700,10 +654,98 @@ pub(crate) fn validate_descriptor(
         } if !BLOCK_FRAMES_RANGE.contains(block_frames)
             || sample_rate.is_some_and(|rate| !alpha2_model::SAMPLE_RATE_RANGE.contains(&rate)) =>
         {
-            invalid("block_frames or sample_rate out of range")
+            Err(Refusal::at(
+                &["input"],
+                "block_frames or sample_rate out of range",
+            ))
         }
         _ => Ok(()),
     }
+}
+
+fn output_refusal<'a>(
+    output: &'a OutputSpec,
+    kind: PluginKind,
+    names: &mut HashSet<&'a str>,
+) -> Result<(), (Option<&'static str>, String)> {
+    let refused = |field: Option<&'static str>, message: &str| Err((field, message.to_owned()));
+    let name = output.name();
+    if name.is_empty() || !names.insert(name) {
+        return refused(Some("name"), "an output name is empty or repeated");
+    }
+    if output
+        .label()
+        .is_some_and(|label| !plain_text(label, 1, MAX_OUTPUT_LABEL_CHARS))
+        || output
+            .description()
+            .is_some_and(|description| !plain_text(description, 0, MAX_OUTPUT_DESCRIPTION_CHARS))
+    {
+        return Err((
+            None,
+            format!(
+                "output {name}: label is not 1 to {MAX_OUTPUT_LABEL_CHARS} characters, \
+                 description is longer than {MAX_OUTPUT_DESCRIPTION_CHARS}, or either has a \
+                 control character"
+            ),
+        ));
+    }
+    match (kind, output) {
+        (PluginKind::Extractor, OutputSpec::Data(data)) => {
+            let sampled = matches!(data.kind, DataKind::Points | DataKind::Scalars);
+            if sampled == data.channels.is_empty() {
+                return refused(
+                    Some("channels"),
+                    "points and scalars outputs need channels; others take none",
+                );
+            }
+            if data.channels.len() > alpha2_model::MAX_DATA_CHANNELS {
+                return refused(Some("channels"), "an output has too many channels");
+            }
+            let mut channels = HashSet::new();
+            if data.channels.iter().any(|channel| {
+                channel.is_empty()
+                    || channel.len() > alpha2_model::MAX_DATA_LABEL_BYTES
+                    || !channels.insert(channel)
+            }) {
+                return refused(
+                    Some("channels"),
+                    "a channel name is empty, too long or repeated",
+                );
+            }
+            if data.interpolation.is_some() && data.kind.arity().is_none() {
+                return refused(
+                    Some("interpolation"),
+                    "only sampled outputs take an interpolation",
+                );
+            }
+        }
+        (PluginKind::Extractor, OutputSpec::Audio { .. } | OutputSpec::VideoMatte { .. }) => {
+            return Err((
+                Some("kind"),
+                format!("output {name}: extractor plugins cannot declare media outputs"),
+            ));
+        }
+        (PluginKind::Processor, OutputSpec::Data(_)) => {
+            return Err((
+                Some("kind"),
+                format!("output {name}: processor plugins cannot declare data outputs"),
+            ));
+        }
+        (PluginKind::Processor, OutputSpec::Audio { sample_rate, .. }) => {
+            if sample_rate.is_some_and(|rate| !alpha2_model::SAMPLE_RATE_RANGE.contains(&rate)) {
+                return Err((
+                    Some("sample_rate"),
+                    format!("output {name}: sample_rate out of range"),
+                ));
+            }
+        }
+        (PluginKind::Processor, OutputSpec::VideoMatte { max_size, .. }) => {
+            if *max_size == Some(0) {
+                return Err((Some("max_size"), format!("output {name}: max_size is zero")));
+            }
+        }
+    }
+    Ok(())
 }
 
 impl InputStepper {
@@ -753,9 +795,9 @@ impl InputStepper {
                     .as_ref()
                     .and_then(|fingerprint| fingerprint.duration_ticks);
                 if let Some(duration) = duration
-                    && range.end().ticks() > duration
+                    && range.end() > duration
                 {
-                    return Err(RequestError::RangePastSource(duration));
+                    return Err(RequestError::RangePastSource(duration.ticks()));
                 }
                 Some(id.clone())
             }
@@ -1712,7 +1754,8 @@ impl ExtractSession {
                 }
                 if !alpha2_model::valid_word(word) {
                     return Err(
-                        "the word is empty, too long, or does not end after it starts".to_owned(),
+                        "the word is empty, too long, names an invalid speaker, or does not end after it starts"
+                            .to_owned(),
                     );
                 }
                 if word.start < range.start() || word.end > range.end() {

@@ -39,6 +39,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
       - name: Check main tree CI and observe status
         id: check
         env:
@@ -67,26 +70,9 @@ jobs:
             echo "skip_validate=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          workflow_green() {
-            local workflow="$1"
-            local sha runs run total unfinished
-            for sha in $commits; do
-              runs="$(gh api "repos/$REPO/actions/workflows/$workflow/runs?head_sha=$sha&branch=main&status=success&per_page=100" \
-                --jq '.workflow_runs[] | select(.head_branch == "main") | .id')"
-              for run in $runs; do
-                total="$(gh api --paginate "repos/$REPO/actions/runs/$run/jobs?per_page=100" \
-                  --jq '.jobs | length' | awk '{ s += $1 } END { print s + 0 }')"
-                unfinished="$(gh api --paginate "repos/$REPO/actions/runs/$run/jobs?per_page=100" \
-                  --jq '[.jobs[] | select(.conclusion != "success" and .conclusion != "skipped")] | length' | awk '{ s += $1 } END { print s + 0 }')"
-                if [ "$total" -gt 0 ] && [ "$unfinished" -eq 0 ]; then
-                  echo "$workflow passed every job ($total) on main at $sha in run $run"
-                  return 0
-                fi
-              done
-            done
-            return 1
-          }
-          if workflow_green ci.yml && workflow_green observe.yml; then
+          mapfile -t shas <<< "$commits"
+          if node scripts/lib/validated-run.mjs --repo "$REPO" --workflow ci.yml "${shas[@]}" &&
+            node scripts/lib/validated-run.mjs --repo "$REPO" --workflow observe.yml "${shas[@]}"; then
             echo "skip_validate=true" >> "$GITHUB_OUTPUT"
           else
             echo "skip_validate=false" >> "$GITHUB_OUTPUT"
@@ -295,7 +281,9 @@ jobs:
           ls -la "$out"
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
-          subject-path: target/alpha2-mobile/alpha2-android-*.aar
+          subject-path: |
+            target/alpha2-mobile/alpha2-android-*.aar
+            target/alpha2-mobile/alpha2-android-*-symbols.zip
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: alpha2-android
@@ -502,6 +490,42 @@ jobs:
           mv "$RUNNER_TEMP"/journeys/wheels/*.whl "$RUNNER_TEMP/journeys/"
           scripts/packaging/install-journeys.sh "$RUNNER_TEMP/journeys"
 
+  package-crates:
+    name: Package and verify crates
+    needs: [version, check-validated, build-release-wasm, validate, observe]
+    if: >-
+      ${{ !cancelled() && needs.version.result == 'success' &&
+      needs.check-validated.result == 'success' &&
+      needs.build-release-wasm.result == 'success' &&
+      ((needs.validate.result == 'success' && needs.observe.result == 'success') ||
+      (needs.check-validated.outputs.skip_validate == 'true' &&
+      needs.validate.result == 'skipped' && needs.observe.result == 'skipped')) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install native media build dependencies
+        timeout-minutes: 15
+        run: >-
+          sudo apt-get -o Acquire::Retries=3 update &&
+          sudo apt-get -o Acquire::Retries=3 install --yes
+          libasound2-dev pkg-config clang
+      - name: Install the pinned Rust toolchain (rust-toolchain.toml)
+        run: rustup toolchain install
+      - name: Pin FFmpeg SDK for hardware decode shim
+        run: |
+          sdk_root="$(scripts/fetch-ffmpeg-sdk.sh linux-x64)"
+          {
+            echo "PKG_CONFIG_PATH=$sdk_root/lib/pkgconfig"
+            echo "FFMPEG_PKG_CONFIG_PATH=$sdk_root/lib/pkgconfig"
+            echo "FFMPEG_LINK_MODE=dynamic"
+            echo "LD_LIBRARY_PATH=$sdk_root/lib"
+          } >> "$GITHUB_ENV"
+      - name: Package and build every published crate
+        run: cargo publish --workspace --dry-run --locked
+
   publish-crates:
     name: Publish crates
     if: >-
@@ -661,8 +685,9 @@ jobs:
       ${{ !cancelled() && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') &&
       needs.version.result == 'success' && needs.distribute.result == 'success' &&
       needs.pin-node.result == 'success' && needs.journeys-pinned.result == 'success' &&
-      needs.android.result == 'success' && needs.swift.result == 'success' }}
-    needs: [version, distribute, pin-node, journeys-pinned, android, swift]
+      needs.android.result == 'success' && needs.swift.result == 'success' &&
+      needs.package-crates.result == 'success' }}
+    needs: [version, distribute, pin-node, journeys-pinned, android, swift, package-crates]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -673,7 +698,12 @@ jobs:
           sparse-checkout: |
             release/ffmpeg-lgpl/manifest.toml
             schema/
+            scripts/release/
           sparse-checkout-cone-mode: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
 
       - name: Read FFmpeg source URL from manifest
         id: ffmpeg
@@ -715,8 +745,9 @@ jobs:
           VERSION: ${{ needs.version.outputs.version }}
         run: |
           for suffix in "" -plugins; do
-            for name in "alpha2-android-$VERSION$suffix.aar" "Alpha2FFI-$VERSION$suffix.xcframework.zip" \
-              "Alpha2FFI-$VERSION$suffix.xcframework.zip.checksum" "alpha2-swift-$VERSION$suffix.zip"; do
+            for name in "alpha2-android-$VERSION$suffix.aar" "alpha2-android-$VERSION$suffix-symbols.zip" \
+              "Alpha2FFI-$VERSION$suffix.xcframework.zip" "Alpha2FFI-$VERSION$suffix.xcframework.zip.checksum" \
+              "alpha2-swift-$VERSION$suffix.zip"; do
               mv "mobile/$name" artifacts/
             done
           done
@@ -724,49 +755,15 @@ jobs:
       - name: Generate checksums
         working-directory: artifacts
         run: |
-          sha256sum -- *.zip *.tar.gz *.aar > checksums.sha256
+          sha256sum -- *.zip *.tar.gz *.aar *.xcframework.zip.checksum > checksums.sha256
           echo "$GITHUB_SHA" > commit.txt
 
       - name: Compare with a release of this tag that exists
         id: identity
-        working-directory: artifacts
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
-        run: |
-          remedy="re-run the failed jobs of the first run, or bump the version"
-          if ! assets="$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' 2> "$RUNNER_TEMP/view")"; then
-            grep -q 'release not found' "$RUNNER_TEMP/view" || { cat "$RUNNER_TEMP/view"; exit 1; }
-            echo "publish=true" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          mkdir "$RUNNER_TEMP/existing"
-          for name in commit.txt checksums.sha256; do
-            if grep -qxF "$name" <<< "$assets"; then
-              gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern "$name" --dir "$RUNNER_TEMP/existing"
-            fi
-          done
-          if [[ -n "$assets" && ! -f "$RUNNER_TEMP/existing/commit.txt" ]]; then
-            echo "::error::release $TAG has assets but no commit.txt, so this workflow did not make it: $remedy"
-            exit 1
-          fi
-          for name in commit.txt checksums.sha256; do
-            if [[ -f "$RUNNER_TEMP/existing/$name" ]] && ! cmp -s "$RUNNER_TEMP/existing/$name" "$name"; then
-              echo "::error::release $TAG has another $name than this run: $remedy"
-              diff "$RUNNER_TEMP/existing/$name" "$name" || true
-              exit 1
-            fi
-          done
-          missing=0
-          for name in commit.txt checksums.sha256 $(awk '{ print $2 }' checksums.sha256); do
-            grep -qxF "$name" <<< "$assets" || missing=1
-          done
-          if [[ -f "$RUNNER_TEMP/existing/checksums.sha256" && "$missing" == 0 ]]; then
-            echo "release $TAG is published from this build; skipped"
-            echo "publish=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "publish=true" >> "$GITHUB_OUTPUT"
-          fi
+        run: node scripts/release/release-identity.mjs decide --tag "$TAG" --dir artifacts
 
       - name: Publish release assets
         if: steps.identity.outputs.publish == 'true'
@@ -777,15 +774,22 @@ jobs:
           prerelease: ${{ contains(needs.version.outputs.version, '-') }}
           generate_release_notes: true
           fail_on_unmatched_files: true
+          preserve_order: true
           body: |
             Corresponding FFmpeg source: ${{ steps.ffmpeg.outputs.source_url }}
 
             Platform requirements, installation and verification:
             https://github.com/${{ github.repository }}/blob/${{ github.ref_name }}/docs/native.md
           files: |
+            artifacts/commit.txt
             artifacts/*.zip
             artifacts/*.tar.gz
             artifacts/*.aar
             artifacts/*.xcframework.zip.checksum
-            artifacts/commit.txt
             artifacts/checksums.sha256
+
+      - name: Check the published release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: node scripts/release/release-identity.mjs verify --tag "$TAG" --dir artifacts

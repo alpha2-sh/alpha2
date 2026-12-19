@@ -24,7 +24,7 @@ A piece of a text with its own style, that animators' Class and Timing selectors
 | `class` | `string[]` | optional | items <= 8 | Names Class selectors match, each 1 to 64 bytes of `A-Z`, `a-z`, `0-9`, `_` and `-`; at most `MAX_RUN_CLASSES` (8). |
 | `style` | [`TextRunStyle`](#textrunstyle)` \| null` | optional |  | Changes to the holder's style for this run's characters. |
 | `text` | `string` | required |  | Non-empty; `\n` starts a line. A grapheme cluster spanning two runs belongs to the run holding its first byte. |
-| `time` | [`RunTime`](#runtime)` \| null` | optional |  | When the run is said, from the holder's start (a caption cue's start, or a text generator's picture time zero). |
+| `time` | [`RunTime`](#runtime)` \| null` | optional |  | When the run is said, from the holder's start (a caption cue's start, or a text generator's picture time zero). A cut that removes the time a run is said keeps its text without a time; a split gives each part the runs said in it and every untimed run. |
 
 ## TextRunStyle
 
@@ -85,7 +85,7 @@ strokes (outermost lowest), fill, then color glyphs.
 | `max_width` | `number` | default `0.9` |  | Width text wraps at, as a fraction of the canvas width, in `(0, 1]`. |
 | `position` | [`Vec2`](animation.md#vec2) | default `{"x":0.5,"y":0.92}` |  | Where on the canvas the text's anchor lies, `(0, 0)` top-left to `(1, 1)` bottom-right; each coordinate within `MAX_TEXT_POSITION` (1024). |
 | `shadows` | [`TextShadow`](#textshadow)`[]` | optional | items <= 4 | Shadows of the glyphs and strokes, the first on top, as CSS `text-shadow` lists them. At most `MAX_TEXT_SHADOWS` (4). |
-| `strokes` | [`TextStroke`](#textstroke)`[]` | optional | items <= 8 | Bands around the glyphs, innermost first, each outside the one before. At most `MAX_TEXT_STROKES` (8), widths summing to at most `MAX_TEXT_STROKE_EXTENT` (0.5). |
+| `strokes` | [`TextStroke`](#textstroke)`[]` | optional | items <= 8 | Bands around the glyphs, innermost first, each outside the one before. At most `MAX_TEXT_STROKES` (8), widths summing to at most `MAX_TEXT_STROKE_EXTENT` (0.5). A band whose outer edge lies `r` pixels out takes `2 * ceil(r + 0.5) + 1` taps per pixel of the text's raster (of each character's, in an animated text); a frame whose bands take more than 2^29 taps fails. |
 | `underline` | `boolean` | optional |  | A line under the glyphs, as CSS `text-decoration-line: underline`, placed by the font. |
 
 ## TextStylePatch
@@ -176,7 +176,7 @@ for the ellipsis, which moves with the character before it.
 | Field | Type | Required | Limits | Text |
 |---|---|---|---|---|
 | `block_ellipsis` | [`BlockEllipsis`](#blockellipsis) | default `"ellipsis"` |  | What ends the last kept line of cut text. Default `ellipsis`, as CSS `line-clamp` sets it. |
-| `max_lines` | `integer \| null` | optional | format uint32 | Most lines, at least 1, as CSS `max-lines`. `None` cuts at the box's height alone. |
+| `max_lines` | `integer \| null` | optional | format uint32, >= 1 | Most lines, at least 1, as CSS `max-lines`. `None` cuts at the box's height alone. |
 
 ## BlockEllipsis
 
@@ -186,7 +186,7 @@ What ends a line that a clamp cuts, as CSS `block-ellipsis`.
 |---|---|---|
 | `"no_ellipsis"` |  | No mark. The cut line keeps its own end. |
 | `"ellipsis"` |  | U+2026 HORIZONTAL ELLIPSIS. |
-| `{ string }` |  | This text, 1 to `MAX_BLOCK_ELLIPSIS_BYTES` bytes with no control characters or line and paragraph separators. |
+| `{ string }` |  | This text, 1 to `MAX_BLOCK_ELLIPSIS_BYTES` (64) bytes with no control characters or line and paragraph separators. |
 
 ### Form { string }
 
@@ -340,7 +340,7 @@ advances by its em boxes, outset by its strokes) in the direction `angle_degrees
 | Field | Type | Required | Limits | Text |
 |---|---|---|---|---|
 | `angle_degrees` | [`Animated`](animation.md#animated)`<number>` | default `{"mode":"constant","value":0}` |  | The direction the edge travels, clockwise degrees with y down: 0 reveals left to right, 90 top to bottom. Default 0. |
-| `feather` | [`Animated`](animation.md#animated)`<number>` | default `{"mode":"constant","value":0}` |  | The edge's softness in font sizes, in `[0, MAX_REVEAL_FEATHER]`; 0 is a one-pixel antialiased step. Default 0. |
+| `feather` | [`Animated`](animation.md#animated)`<number>` | default `{"mode":"constant","value":0}` |  | The edge's softness in font sizes, in `[0, 1]`; 0 is a one-pixel antialiased step. Default 0. |
 | `progress` | [`Animated`](animation.md#animated)`<number>` | default `{"mode":"constant","value":0}` |  | How much of a fully selected unit shows, in `[0, 1]`: 0 hides it, 1 shows it whole. A unit selected by `w` shows `1 + w (progress - 1)`. Default 0. |
 
 ## TextUnit
@@ -384,7 +384,7 @@ out does nothing.
 |---|---|---|---|---|
 | `advance_follows_scale` | `boolean` | optional |  | Whether the character's advance follows this animator's horizontal scale, pushing the characters after it along its line, which is re-aligned; lines are not re-broken, and the text wraps with room for the largest scale this can reach. Needs `scale`. |
 | `fill` | [`Keyframed`](animation.md#keyframed)`<`[`Rgba`](animation.md#rgba)`> \| null` | optional |  | The fill color a fully selected character takes; a gradient fill is mixed toward it. |
-| `offset` | [`Animated`](animation.md#animated)`<`[`Vec2`](animation.md#vec2)`> \| null` | optional |  | Moves the character, in font sizes, +y down. |
+| `offset` | [`Animated`](animation.md#animated)`<`[`Vec2`](animation.md#vec2)`> \| null` | optional |  | Moves the character, in font sizes, +y down. An animated text is drawn on one raster of its box plus, on each side, the reach of a moved character's ink past the box; a frame whose raster is over 16,384 pixels on a side or 2^25 pixels fails. |
 | `opacity` | [`Animated`](animation.md#animated)`<number> \| null` | optional |  | The opacity a fully selected character takes, in `[0, 1]`. |
 | `reveal` | [`TextReveal`](#textreveal)` \| null` | optional |  | Wipes the character's unit (its group, as `animator_grouping` gives) in along a straight edge, cutting its fill, strokes and color glyphs alike; a fully selected unit shows `progress` of itself. |
 | `rotation_degrees` | [`Animated`](animation.md#animated)`<number> \| null` | optional |  | Turns the character about its center, clockwise degrees. |

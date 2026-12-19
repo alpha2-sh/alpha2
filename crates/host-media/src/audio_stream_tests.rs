@@ -4,10 +4,11 @@ use bytes::Bytes;
 use super::*;
 
 /// Stereo s16 PCM packets at 48 kHz: `(pts, samples, discard)`; sample `n` of the file is
-/// `n % 1000` in both channels.
+/// `n % 1000` in both channels, and `(n + 500) % 1000` in the packets at the `hidden` indices.
 struct Pcm {
     tracks: Vec<TrackInfo>,
     packets: Vec<(i64, usize, (u32, u32))>,
+    hidden: Vec<usize>,
     next: usize,
 }
 
@@ -17,6 +18,14 @@ fn pcm(packets: &[(i64, usize, (u32, u32))]) -> Box<dyn ContainerReader> {
 
 /// [`pcm`] of a track that declares `priming` samples of priming.
 fn pcm_primed(packets: &[(i64, usize, (u32, u32))], priming: u32) -> Box<dyn ContainerReader> {
+    pcm_with(packets, priming, &[])
+}
+
+fn pcm_with(
+    packets: &[(i64, usize, (u32, u32))],
+    priming: u32,
+    hidden: &[usize],
+) -> Box<dyn ContainerReader> {
     Box::new(Pcm {
         tracks: vec![TrackInfo {
             id: TrackId(1),
@@ -45,6 +54,7 @@ fn pcm_primed(packets: &[(i64, usize, (u32, u32))], priming: u32) -> Box<dyn Con
             }),
         }],
         packets: packets.to_vec(),
+        hidden: hidden.to_vec(),
         next: 0,
     })
 }
@@ -74,11 +84,13 @@ impl ContainerReader for Pcm {
         let Some(&(pts, samples, discard)) = self.packets.get(self.next) else {
             return Ok(None);
         };
+        let hidden = self.hidden.contains(&self.next);
         self.next += 1;
         let mut data = Vec::with_capacity(samples * 4);
         for index in 0..samples {
             let value = i16::try_from(
                 pts.wrapping_add(i64::try_from(index).expect("small"))
+                    .wrapping_add(if hidden { 500 } else { 0 })
                     .rem_euclid(1000),
             )
             .expect("small");
@@ -93,6 +105,7 @@ impl ContainerReader for Pcm {
             keyframe: true,
             data: Bytes::from(data),
             discard,
+            hidden,
         }))
     }
 }
@@ -159,6 +172,59 @@ fn samples_sit_at_their_packets_time_and_skip_samples_are_dropped() {
     assert_eq!(samples[0], value(0));
 }
 
+fn open_hidden(packets: &[(i64, usize, (u32, u32))], hidden: &[usize]) -> AudioStream {
+    AudioStream::open(
+        pcm_with(packets, 0, hidden),
+        0,
+        &WithPcm(PcmOnly),
+        48_000,
+        DecodePolicy::Strict,
+    )
+    .expect("open")
+}
+
+#[test]
+fn a_hidden_chunk_sharing_the_time_of_a_shown_one_is_dropped() {
+    let shared = [
+        (0, 1_024, (0, 0)),
+        (1_024, 1_024, (0, 0)),
+        (1_024, 1_024, (0, 0)),
+        (2_048, 1_024, (0, 0)),
+    ];
+    for hidden in [2, 1] {
+        let mut stream = open_hidden(&shared, &[hidden]);
+        let (start, samples) = linear(&mut stream);
+        let diagnostics = &stream.recovery().diagnostics;
+        assert_eq!(
+            (
+                start,
+                samples.len(),
+                diagnostics.audio_gaps.len(),
+                diagnostics.audio_overlaps.len()
+            ),
+            (0, 3_072, 0, 0),
+            "hidden packet {hidden}: start, samples, gaps, overlaps"
+        );
+        assert!(
+            (0..3_072_i64)
+                .zip(&samples)
+                .all(|(at, sample)| sample.to_bits() == value(at).to_bits()),
+            "hidden packet {hidden}"
+        );
+    }
+}
+
+#[test]
+fn hidden_priming_chunks_carry_their_skip_samples_into_the_first_shown_one() {
+    let mut primed = packets(2_688, 6);
+    primed[0].2 = (2_112, 0);
+    let mut stream = open_hidden(&primed, &[0, 1]);
+    let (start, samples) = linear(&mut stream);
+    assert_eq!(start, 4_800);
+    assert_eq!(samples.len(), 6 * 1_024 - 2_112);
+    assert_eq!(samples[0], value(4_800));
+}
+
 #[test]
 fn skip_samples_longer_than_their_packet_continue_into_the_next() {
     // 2112 samples of priming over 1024-sample packets, all on the first one.
@@ -175,16 +241,41 @@ fn a_timestamp_gap_is_silence_and_an_overlap_is_dropped() {
     let mut gapped = packets(0, 2);
     gapped.extend(packets(4_096, 2));
     gapped.push((6_000, 1_024, (0, 0)));
+    gapped.push((5_120, 1_024, (0, 0)));
     let mut stream = open(&gapped, 48_000);
     let (start, samples) = linear(&mut stream);
     assert_eq!(start, 0);
     assert!(samples[2_048..4_096].iter().all(|sample| *sample == 0.0));
     assert_eq!(samples[4_096], value(4_096));
-    assert_eq!(samples.len(), 6_000 + 1_024);
-    assert_eq!(samples[6_500], value(6_500));
+    assert_eq!(samples[6_144], value(6_000));
+    assert_eq!(samples[6_644], value(6_500));
+    assert_eq!(samples.len(), 7_168);
     let diagnostics = &stream.recovery().diagnostics;
     assert_eq!(diagnostics.audio_gaps.len(), 1);
     assert_eq!(diagnostics.audio_overlaps.len(), 1);
+}
+
+#[test]
+fn a_chunk_a_sample_off_its_expected_start_continues_without_a_gap() {
+    let jittered = [
+        (0, 1_024, (0, 0)),
+        (1_025, 1_024, (0, 0)),
+        (2_048, 1_024, (0, 0)),
+    ];
+    let mut stream = open(&jittered, 48_000);
+    let (start, samples) = linear(&mut stream);
+    let diagnostics = &stream.recovery().diagnostics;
+    assert_eq!(
+        (
+            start,
+            samples.len(),
+            samples[1_024].to_bits() == value(1_025).to_bits(),
+            diagnostics.audio_gaps.len(),
+            diagnostics.audio_overlaps.len()
+        ),
+        (0, 3_072, true, 0, 0),
+        "start, samples, second chunk continuing at 1024, gaps, overlaps"
+    );
 }
 
 #[test]
@@ -412,4 +503,414 @@ fn matroska_audio_timestamps_no_sample_index_holds_are_corruption() {
     let (start, samples) = linear(&mut tolerant);
     assert_eq!((start, samples.len()), (0, 20 * 1_024));
     assert_eq!(tolerant.recovery().diagnostics.corrupt_packets.len(), 10);
+}
+
+#[test]
+fn a_flushed_stream_continues_after_the_last_block_returned() {
+    let cancel = CancelToken::default();
+    let mut stream = open(&packets(0, 8), 48_000);
+    let mut end = 0;
+    for _ in 0..2 {
+        let block = stream.next_block(&cancel).expect("block").expect("audio");
+        end = block.start_sample + i64::try_from(block.channels[0].len()).expect("small");
+    }
+    Decoder::flush(&mut stream).expect("flush");
+    let next = match Decoder::decode_next(&mut stream, &cancel).expect("decode") {
+        DecodeEvent::Audio(block) => Some(block.start_sample),
+        _ => None,
+    };
+    assert_eq!(next, Some(end), "first block after a flush");
+}
+
+#[test]
+fn flushing_twice_continues_at_the_same_sample() {
+    let cancel = CancelToken::default();
+    let mut stream = open(&packets(0, 8), 48_000);
+    let block = stream.next_block(&cancel).expect("block").expect("audio");
+    let end = block.start_sample + i64::try_from(block.channels[0].len()).expect("small");
+    Decoder::flush(&mut stream).expect("flush");
+    Decoder::flush(&mut stream).expect("second flush");
+    let block = stream.next_block(&cancel).expect("block").expect("audio");
+    assert_eq!(block.start_sample, end);
+    assert_eq!(block.channels[0][0], value(end));
+}
+
+#[test]
+fn a_flush_before_any_block_starts_from_the_first_sample() {
+    let mut stream = open(&packets(0, 4), 48_000);
+    Decoder::flush(&mut stream).expect("flush");
+    let (start, samples) = linear(&mut stream);
+    assert_eq!((start, samples.len()), (0, 4_096));
+}
+
+fn flac_track(codec_private: Vec<u8>, channels: u32) -> AudioTrack {
+    AudioTrack {
+        codec: AudioCodec::Flac,
+        codec_private: Bytes::from(codec_private),
+        sample_rate: 48_000,
+        channels,
+        speakers: None,
+        bits_per_sample: Some(16),
+        priming: 0,
+        seek_preroll: None,
+    }
+}
+
+fn speaker_names(layout: Option<SpeakerLayout>) -> Vec<&'static str> {
+    layout.map_or_else(Vec::new, |layout| {
+        layout
+            .speakers()
+            .iter()
+            .map(|speaker| speaker.name())
+            .collect()
+    })
+}
+
+#[test]
+fn flac_without_a_mask_names_side_speakers_for_five_and_six_channels() {
+    assert_eq!(
+        [5, 6].map(|channels| speaker_names(decoded_speakers(
+            &flac_track(Vec::new(), channels),
+            channels as usize
+        ))),
+        [
+            vec!["FL", "FR", "FC", "SL", "SR"],
+            vec!["FL", "FR", "FC", "LFE", "SL", "SR"]
+        ]
+    );
+}
+
+#[test]
+fn flac_takes_the_speakers_of_its_channel_mask_comment() {
+    let comment = b"WAVEFORMATEXTENSIBLE_CHANNEL_MASK=0x37";
+    let mut body = 0_u32.to_le_bytes().to_vec();
+    body.extend(1_u32.to_le_bytes());
+    body.extend(u32::try_from(comment.len()).expect("short").to_le_bytes());
+    body.extend(comment);
+    let mut private = b"fLaC".to_vec();
+    private.extend([0x00, 0, 0, 34]);
+    private.extend([0; 34]);
+    private.extend([0x84, 0, 0, u8::try_from(body.len()).expect("short")]);
+    private.extend(body);
+    assert_eq!(
+        speaker_names(decoded_speakers(&flac_track(private, 5), 5)),
+        ["FL", "FR", "FC", "BL", "BR"]
+    );
+}
+
+struct MonoCoreAac {
+    tracks: Vec<TrackInfo>,
+    next: i64,
+}
+
+impl ContainerReader for MonoCoreAac {
+    fn tracks(&self) -> &[TrackInfo] {
+        &self.tracks
+    }
+
+    fn seek(&mut self, _track: TrackId, pts: i64) -> Result<Option<i64>, DemuxError> {
+        self.next = (pts.clamp(0, 8 * 2048) / 2048) * 2048;
+        Ok(Some(self.next))
+    }
+
+    fn next_packet(&mut self, track: TrackId) -> Result<Option<Packet>, DemuxError> {
+        if self.next >= 8 * 2048 {
+            return Ok(None);
+        }
+        let pts = self.next;
+        self.next += 2048;
+        Ok(Some(Packet {
+            track,
+            pts,
+            dts: pts,
+            duration: 2048,
+            keyframe: true,
+            data: Bytes::from_static(&[0x21, 0x10]),
+            discard: (0, 0),
+            hidden: false,
+        }))
+    }
+}
+
+struct ParametricStereo;
+
+struct ParametricStereoSession(std::collections::VecDeque<PcmChunk>, bool);
+
+impl AudioBackends for ParametricStereo {
+    fn open(&self, _track: &TrackInfo) -> Result<Box<dyn AudioDecodeBackend>, BackendError> {
+        Ok(Box::new(ParametricStereoSession(
+            std::collections::VecDeque::new(),
+            false,
+        )))
+    }
+}
+
+impl AudioDecodeBackend for ParametricStereoSession {
+    fn submit(&mut self, packet: &Packet) -> Result<Submit, BackendError> {
+        self.0.push_back(PcmChunk {
+            pts: packet.pts,
+            sample_rate: 48_000,
+            planes: vec![vec![0.25; 2048], vec![-0.25; 2048]],
+            speakers: Some(SpeakerLayout::STEREO),
+        });
+        Ok(Submit::Accepted)
+    }
+
+    fn receive(&mut self, _wait: bool) -> Result<AudioPoll, BackendError> {
+        Ok(match self.0.pop_front() {
+            Some(chunk) => AudioPoll::Chunk(chunk),
+            None if self.1 => AudioPoll::Drained,
+            None => AudioPoll::Pending,
+        })
+    }
+
+    fn finish_input(&mut self) -> Result<(), BackendError> {
+        self.1 = true;
+        Ok(())
+    }
+
+    fn flush(&mut self) -> Result<(), BackendError> {
+        self.0.clear();
+        self.1 = false;
+        Ok(())
+    }
+}
+
+#[test]
+fn parametric_stereo_from_a_mono_core_track_decodes() {
+    let config = [0xeb, 0x09, 0x88, 0x00];
+    assert_eq!(
+        alpha2_container::aac_channel_configuration(&config),
+        Some(1)
+    );
+    let reader = MonoCoreAac {
+        tracks: vec![TrackInfo {
+            id: TrackId(1),
+            kind: TrackKind::Audio,
+            timescale: 48_000,
+            duration: None,
+            language: None,
+            title: None,
+            default: true,
+            enabled: true,
+            video: None,
+            audio: Some(AudioTrack {
+                codec: AudioCodec::Aac,
+                codec_private: Bytes::from_static(&[0xeb, 0x09, 0x88, 0x00]),
+                sample_rate: 48_000,
+                channels: 1,
+                speakers: None,
+                bits_per_sample: None,
+                priming: 0,
+                seek_preroll: None,
+            }),
+        }],
+        next: 0,
+    };
+    let mut stream = AudioStream::open(
+        Box::new(reader),
+        0,
+        &ParametricStereo,
+        48_000,
+        DecodePolicy::Strict,
+    )
+    .expect("open");
+    let cancel = CancelToken::default();
+    let mut frames = 0;
+    let outcome = loop {
+        match stream.next_block(&cancel) {
+            Ok(Some(block)) => frames += block.frames(),
+            Ok(None) => break Ok(frames),
+            Err(error) => break Err(error.to_string()),
+        }
+    };
+    assert_eq!(outcome, Ok(8 * 2048));
+}
+
+fn aac_track(config: &'static [u8], channels: u32) -> MonoCoreAac {
+    MonoCoreAac {
+        tracks: vec![TrackInfo {
+            id: TrackId(1),
+            kind: TrackKind::Audio,
+            timescale: 48_000,
+            duration: None,
+            language: None,
+            title: None,
+            default: true,
+            enabled: true,
+            video: None,
+            audio: Some(AudioTrack {
+                codec: AudioCodec::Aac,
+                codec_private: Bytes::from_static(config),
+                sample_rate: 48_000,
+                channels,
+                speakers: None,
+                bits_per_sample: None,
+                priming: 0,
+                seek_preroll: None,
+            }),
+        }],
+        next: 0,
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct TrialDecoder {
+    planes: usize,
+    busy: bool,
+    after_finish: bool,
+}
+
+struct TrialSession {
+    decoder: TrialDecoder,
+    out: std::collections::VecDeque<PcmChunk>,
+    finished: bool,
+    refused: bool,
+}
+
+impl AudioBackends for TrialDecoder {
+    fn open(&self, _track: &TrackInfo) -> Result<Box<dyn AudioDecodeBackend>, BackendError> {
+        Ok(Box::new(TrialSession {
+            decoder: *self,
+            out: std::collections::VecDeque::new(),
+            finished: false,
+            refused: false,
+        }))
+    }
+}
+
+impl AudioDecodeBackend for TrialSession {
+    fn submit(&mut self, packet: &Packet) -> Result<Submit, BackendError> {
+        if self.decoder.busy {
+            self.refused = !self.refused;
+            if self.refused {
+                return Ok(Submit::Busy);
+            }
+        }
+        self.out.push_back(PcmChunk {
+            pts: packet.pts,
+            sample_rate: 48_000,
+            planes: vec![vec![0.25; 2048]; self.decoder.planes],
+            speakers: None,
+        });
+        Ok(Submit::Accepted)
+    }
+
+    fn receive(&mut self, wait: bool) -> Result<AudioPoll, BackendError> {
+        if (self.decoder.busy && !wait) || (self.decoder.after_finish && !self.finished) {
+            return Ok(AudioPoll::Pending);
+        }
+        Ok(match self.out.pop_front() {
+            Some(chunk) => AudioPoll::Chunk(chunk),
+            None if self.finished => AudioPoll::Drained,
+            None => AudioPoll::Pending,
+        })
+    }
+
+    fn finish_input(&mut self) -> Result<(), BackendError> {
+        self.finished = true;
+        Ok(())
+    }
+
+    fn flush(&mut self) -> Result<(), BackendError> {
+        self.out.clear();
+        self.finished = false;
+        Ok(())
+    }
+}
+
+fn decode_trial(
+    config: &'static [u8],
+    channels: u32,
+    decoder: TrialDecoder,
+) -> Result<(usize, Option<u32>, Option<i64>, usize), String> {
+    let mut stream = AudioStream::open(
+        Box::new(aac_track(config, channels)),
+        0,
+        &decoder,
+        48_000,
+        DecodePolicy::Strict,
+    )
+    .map_err(|error| error.to_string())?;
+    let speakers = stream.speakers().channels();
+    let listed = stream.streams()[0].channels;
+    let cancel = CancelToken::default();
+    let mut first = None;
+    let mut frames = 0;
+    loop {
+        match stream.next_block(&cancel) {
+            Ok(Some(block)) => {
+                first.get_or_insert(block.start_sample);
+                frames += block.frames();
+            }
+            Ok(None) => break,
+            Err(error) => return Err(error.to_string()),
+        }
+    }
+    Ok((speakers, listed, first, frames))
+}
+
+#[test]
+fn a_mono_lc_track_whose_decoder_gives_a_pair_opens_as_stereo_from_its_first_packet() {
+    let pair = TrialDecoder {
+        planes: 2,
+        ..TrialDecoder::default()
+    };
+    assert_eq!(
+        decode_trial(&[0x11, 0x88], 1, pair),
+        Ok((2, Some(2), Some(0), 8 * 2048))
+    );
+}
+
+#[test]
+fn a_mono_lc_track_whose_decoder_gives_one_plane_stays_mono() {
+    let mono = TrialDecoder {
+        planes: 1,
+        ..TrialDecoder::default()
+    };
+    assert_eq!(
+        decode_trial(&[0x11, 0x88], 1, mono),
+        Ok((1, Some(1), Some(0), 8 * 2048))
+    );
+}
+
+#[test]
+fn a_busy_decoder_that_answers_only_when_waited_on_still_reveals_its_pair() {
+    let busy = TrialDecoder {
+        planes: 2,
+        busy: true,
+        ..TrialDecoder::default()
+    };
+    assert_eq!(
+        decode_trial(&[0x11, 0x88], 1, busy),
+        Ok((2, Some(2), Some(0), 8 * 2048))
+    );
+}
+
+#[test]
+fn a_decoder_that_answers_only_after_the_input_ends_still_reveals_its_pair() {
+    let late = TrialDecoder {
+        planes: 2,
+        after_finish: true,
+        ..TrialDecoder::default()
+    };
+    assert_eq!(
+        decode_trial(&[0x11, 0x88], 1, late),
+        Ok((2, Some(2), Some(0), 8 * 2048))
+    );
+}
+
+#[test]
+fn a_stereo_track_decoded_to_six_planes_is_still_refused() {
+    let six = TrialDecoder {
+        planes: 6,
+        ..TrialDecoder::default()
+    };
+    let outcome = decode_trial(&[0x11, 0x90], 2, six);
+    assert!(
+        outcome
+            .as_ref()
+            .is_err_and(|error| error.contains("the decoder gave 6 channels of a 2-channel track")),
+        "{outcome:?}"
+    );
 }

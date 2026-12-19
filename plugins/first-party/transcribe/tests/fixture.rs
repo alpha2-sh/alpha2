@@ -1,6 +1,7 @@
 //! The plugin over the speech fixture of `alpha2.silence`, with silences inserted at known places,
 //! and over files that are not whisper models. Tests that transcribe read the model from
-//! `ALPHA2_TEST_WHISPER_MODEL` (`ggml-tiny.en.bin`) and print a note and pass when it is unset.
+//! `ALPHA2_TEST_WHISPER_MODEL` (`ggml-tiny.en.bin`) and print a note and pass when it is unset,
+//! unless `ALPHA2_TEST_WHISPER_REQUIRED` is set.
 
 #![expect(
     clippy::cast_possible_wrap,
@@ -11,6 +12,7 @@
 )]
 
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use alpha2_plugin_abi::records::Record;
@@ -31,9 +33,16 @@ const SPOKEN: [&str; 6] = [
 ];
 const NEAR_SECONDS: f64 = 0.15;
 
+/// Held by every transcription, so one model runs at a time.
+static ONE_MODEL_AT_A_TIME: Mutex<()> = Mutex::new(());
+
 fn model_from(variable: &str) -> Option<PathBuf> {
     let path = std::env::var_os(variable).map(PathBuf::from);
     if path.is_none() {
+        assert!(
+            std::env::var_os("ALPHA2_TEST_WHISPER_REQUIRED").is_none(),
+            "ALPHA2_TEST_WHISPER_REQUIRED is set but {variable} is not"
+        );
         eprintln!("{variable} is not set; skipped");
     }
     path
@@ -194,6 +203,9 @@ fn pass_json((way, blocks): &Pass) -> Value {
 }
 
 fn run(model: &Path, samples: &[f32], params: &Value, passes: &[Pass]) -> Run {
+    let _alone = ONE_MODEL_AT_A_TIME
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
     let mut plugin = instance(model);
     let end = samples.len() as i64 * 120_000 / RATE;
     let described: Vec<Value> = passes.iter().map(pass_json).collect();
@@ -464,4 +476,27 @@ fn params_outside_the_schema_fail_begin_naming_the_key() {
         let failure = refusal(None, &params);
         assert!(failure.contains(&format!("params.{key}")), "{failure}");
     }
+}
+
+#[test]
+fn a_pass_from_inside_the_range_hears_nothing_before_it() {
+    let Some(model) = model() else { return };
+    let (speech, _) = fixture();
+    let skipped = 40 * RATE as usize / BLOCK;
+    let mut samples = vec![0.0; skipped * BLOCK];
+    samples.extend_from_slice(&speech);
+    let blocks = samples.len().div_ceil(BLOCK);
+    let run = run(
+        &model,
+        &samples,
+        &json!({}),
+        &[(direction::FORWARD, (skipped..blocks).collect())],
+    );
+    let before = seconds(skipped * BLOCK);
+    let early: Vec<&Heard> = run
+        .words
+        .iter()
+        .filter(|word| word.start < before)
+        .collect();
+    assert!(early.is_empty(), "words before the pass start: {early:?}");
 }

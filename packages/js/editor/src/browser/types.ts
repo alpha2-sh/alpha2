@@ -11,6 +11,7 @@ import type {
   ConformReport,
   MediaPurpose,
 } from "alpha2/assets";
+import type { TextBreaksBinding } from "alpha2/text";
 import type { BuiltinEffectCatalog, EffectDefinition } from "alpha2/effects";
 import type { TrackDecodeFacts } from "alpha2/hdr-frames";
 import type { EditorSession } from "../core/session.js";
@@ -190,6 +191,13 @@ export interface BrowserMediaAdapter {
     options?: {
       /** Pass `false` to skip computing the fingerprint. Default `true`. */
       readonly fingerprint?: boolean;
+      /**
+       * Pass `false` to record the fingerprint without `content_sha256`, so the file is not read
+       * whole. Default `true`.
+       */
+      readonly contentHash?: boolean;
+      /** Pass `false` to stage a video without decoding a thumbnail. Default `true`. */
+      readonly thumbnail?: boolean;
     },
   ): Promise<StagedAsset>;
   /** Stages numbered PNGs or OpenEXR images as one image sequence. */
@@ -226,6 +234,11 @@ export interface BrowserBridgeOptions {
   /** `false` renders picture only: no AudioContext opens and playback runs on the wall clock. */
   readonly audio?: boolean;
   /**
+   * `false` derives no waveform peaks after an import, which reads each audio file, and each video
+   * file with sound, whole; assets keep `peaks: null`. Default `true`.
+   */
+  readonly waveforms?: boolean;
+  /**
    * Overrides the preview worker's request deadlines (`WorkerPreviewOptions.requestTimeoutMs`).
    * A request past it gives the worker up: the main-thread renderer takes over the surface and
    * `onError` receives one `preview_worker_failed`.
@@ -237,10 +250,10 @@ export interface BrowserBridgeOptions {
    */
   readonly onError?: (error: unknown) => void;
   /**
-   * The engine's asset decisions (fingerprint comparison, conform). Defaults to the packaged wasm
-   * module, loaded on first use.
+   * The engine's asset decisions (fingerprint comparison, conform) and the line breaks text is
+   * drawn with. Defaults to the packaged wasm module, loaded on first use.
    */
-  readonly assetDecisions?: AssetBinding;
+  readonly assetDecisions?: AssetBinding & TextBreaksBinding;
   /**
    * Preview resolution scale relative to the document's size, above 0 and at most 8, default 0.5.
    * At 1, text and effects match export pixel for pixel. See `BrowserBridge.setPreviewScale`.
@@ -350,6 +363,18 @@ export interface BrowserExportOptions {
    */
   readonly includeAudio?: boolean;
   /**
+   * Normalizes the mix to `targetLufs` (-60 to 0 LUFS) under `truePeakCeilingDbtp` (-20 to 0
+   * dBTP, default -1), as on every host: the export's audio is mixed once to measure it, then
+   * written with the planned gain. Refused before any output opens, as an `ExportFailureError`
+   * `INVALID_INPUT`, for a value out of range, with `includeAudio: false`, or when no source the
+   * project uses is audible. The artifact's `report.loudness` holds the target, `measured` (before
+   * the gain), `applied` (`null` for a silent mix) and `output` (as written).
+   */
+  readonly loudness?: {
+    readonly targetLufs: number;
+    readonly truePeakCeilingDbtp?: number;
+  };
+  /**
    * Exact export frame rate as `num / den` (`{ num: 30000, den: 1001 }` for 29.97), instead of the
    * project's. `num` and `den` must be positive 32-bit integers giving a frame at least one tick
    * long, else the export is refused when it starts with an `EditorError` `invalid_frame_rate`.
@@ -357,7 +382,9 @@ export interface BrowserExportOptions {
   readonly frameRate?: { readonly num: number; readonly den: number };
   /**
    * `original` (the default) reads originals and refuses without them; `proxies` reads fresh
-   * proxies where there are some.
+   * proxies where there are some. `startExport` reads the proxies the bridge has found: kept
+   * proxies of online sources are found by `conform("export_proxy")` or `nativeAssets` with
+   * `media: "proxies"`, so call one of them first.
    */
   readonly media?: "original" | "proxies";
   /**
@@ -630,14 +657,26 @@ export interface BrowserBridge {
   }>;
   /**
    * Stage `files` and add them to the document in one undoable transaction (all-or-none).
-   * - `relinkId`: replaces that single asset's media while keeping its ID and clips.
+   * - `relinkId`: replaces that single asset's media while keeping its ID, name and clips and the
+   *   project source's own fields (a declared `color_metadata`, `made_by`); the locator, audio
+   *   and fingerprint come from the new file, whose provider keeps the project's choices.
    * - {@link MediaReference} URLs must support range requests (`unreadable_media` otherwise).
+   * - `contentHash: false`: fingerprints record no `content_sha256`, so a file is not read whole
+   *   (a long original over the network). A relink then compares the probed evidence only, and
+   *   `generateProxy` refuses the asset with `missing_asset`.
+   * - `thumbnail: false`: videos import with `thumbnail: null` and none of their pictures is
+   *   decoded.
    * - Rejects on staging failure, `signal` abort, `stale_import`, `missing_asset`, or
    *   `relink_conflict`.
    */
   importFiles(
     files: readonly (File | MediaReference)[],
-    options?: { signal?: AbortSignal; relinkId?: string },
+    options?: {
+      signal?: AbortSignal;
+      relinkId?: string;
+      contentHash?: boolean;
+      thumbnail?: boolean;
+    },
   ): Promise<{ assetIds: string[] }>;
   /** `importFiles([file], { relinkId: id })`. */
   relink(
@@ -658,9 +697,9 @@ export interface BrowserBridge {
     },
   ): Promise<{ assetIds: string[] }>;
   /**
-   * Relinks an image sequence to its frames at the recorded frame rate and gap rule, keeping its ID
-   * and clips; the engine decides whether the frames match the recorded sequence. Refused for an
-   * asset that is not an image sequence.
+   * Relinks an image sequence to its frames at the recorded frame rate and gap rule, keeping what a
+   * `relinkId` import keeps; the engine decides whether the frames match the recorded sequence.
+   * Refused for an asset that is not an image sequence.
    */
   relinkSequence(
     id: string,
@@ -820,7 +859,8 @@ export interface BrowserBridge {
   /**
    * Which video codecs this browser encodes for an export of the current document (its size and
    * frame rate) at `videoQuality` (default `high`). An export with a codec answered `false` is
-   * refused before it renders (`INVALID_INPUT`).
+   * refused before it renders (`INVALID_INPUT`). Each answer is the codec's whatever the parity of
+   * the size: an odd size is probed at the even size the engine's own refusal names.
    */
   videoEncoders(options?: {
     readonly videoQuality?: string;
@@ -924,6 +964,11 @@ export interface WorkerPreviewOptions {
   /** Tags every message; replies for another session are dropped. A random UUID by default. */
   readonly sessionId?: string;
   readonly runtimeAssets?: RuntimeAssets;
+  /**
+   * The engine's wasm compiled already (`runtimeAssets.wasmUrl`'s file), which the worker loads
+   * instead of fetching and compiling the file again.
+   */
+  readonly wasmModule?: WebAssembly.Module;
   /** A canvas to render into, transferred to the worker. */
   readonly canvas?: OffscreenCanvas;
   /** `engine` (the default) or `browser`; see `BrowserBridgeOptions.videoConversion`. */

@@ -850,8 +850,7 @@ struct Conformance;
 impl crate::conformance::Backend for Conformance {
     type Context = SharedMetalContext;
     type Surface = VideoToolboxFrameLease;
-    const BACKEND: alpha2_ffmpeg_bridge::NativeGpuBackend =
-        alpha2_ffmpeg_bridge::NativeGpuBackend::Metal;
+    const BACKEND: &'static str = alpha2_ffmpeg_bridge::NativeGpuBackend::Metal.as_str();
     // `CVMetalTextureCacheCreateTextureFromImage` can return kCVReturnAllocationFailed, or
     // kCVReturnPixelBufferNotMetalCompatible, which names no fault.
     const STATUSES: &'static [(i32, Option<alpha2_ffmpeg_bridge::GpuFault>)] = &[
@@ -877,7 +876,7 @@ impl crate::conformance::Backend for Conformance {
     fn import(
         context: &SharedMetalContext,
         surface: Arc<VideoToolboxFrameLease>,
-    ) -> Result<(), BridgeError> {
+    ) -> Result<(), crate::conformance::ImportFailure> {
         let imported = context.import_surface(surface)?;
         validated(context, || {
             sample(context, &imported.y, (64, 32));

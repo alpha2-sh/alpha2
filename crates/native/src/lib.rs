@@ -25,7 +25,7 @@ mod matte_encode;
 mod mux;
 mod partial;
 pub use alpha2_host_media::partial::{
-    ExistingOutput, OutputTarget, PARTIAL_OUTPUT_IN_USE, PublishReport,
+    ExistingOutput, OutputTarget, PARTIAL_OUTPUT_IN_USE, PartialOutput, PublishReport, SeekNeed,
     remove_stale_partial_output, write_png, write_whole,
 };
 pub use alpha2_os::PublishMethod;
@@ -93,9 +93,10 @@ pub use convert::{
 };
 pub use convert::{native_gpu_fault_of, packed_frame};
 pub use decode::{
-    DecodeStageTimings, DroppedLayer, NativeAudioDecoder, NativeDecoder, ProbeResult,
-    SOURCE_DECODERS, SOURCE_SAMPLE_RATES, allow_every_decoder, alpha_dropped_reason,
-    every_decoder_allowed, probe, software_decode_unsupported, source_decoders, visit_packet_times,
+    ALPHA_DECODERS, DecodeStageTimings, DroppedLayer, NativeAudioDecoder, NativeDecoder,
+    ProbeResult, SOURCE_DECODERS, SOURCE_SAMPLE_RATES, allow_every_decoder, alpha_decode_codecs,
+    alpha_dropped_reason, every_decoder_allowed, probe, software_decode_unsupported,
+    source_decoders, visit_packet_times,
 };
 pub use encode::{EncodeStageTimings, NativeAvEncodeSink, NativeWavEncodeSink};
 #[cfg(all(target_os = "linux", feature = "hwdecode"))]

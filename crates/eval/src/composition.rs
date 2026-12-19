@@ -40,8 +40,7 @@ pub struct CompositionPlan {
     pub media: Vec<(String, MediaTime)>,
     /// The time maps of the nodes in `media` that have one, by the same path.
     pub media_time_maps: Vec<(String, Arc<NodeTimeMap>)>,
-    /// The runs of steps a time-mapped media node draws a composition source as, each before
-    /// the runs inside it.
+    /// The runs of steps media nodes draw composition sources as, each before the runs inside it.
     pub mapped: Vec<MappedSteps>,
     /// Every `clip` node of the compositions the steps come from, drawn or not, by inlined path.
     pub clip_nodes: Vec<String>,
@@ -53,7 +52,7 @@ pub(crate) enum Reader<'a> {
     Clip { shown: bool },
 }
 
-/// Steps drawn through a media node that shows a composition source through a time map.
+/// Steps drawn through a media node that shows a composition source.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MappedSteps {
     /// The steps.
@@ -61,10 +60,30 @@ pub struct MappedSteps {
     /// The innermost run around this one, by index in [`CompositionPlan::mapped`].
     pub outer: Option<usize>,
     /// Added to the time the outer run names (the plan's time without one) to give the time
-    /// the map reads.
+    /// the clock reads.
     pub shift: MediaTime,
-    /// The node's time map.
-    pub time_map: Arc<NodeTimeMap>,
+    /// How the media node's composition time follows that time.
+    pub clock: RunClock,
+}
+
+/// The clock of a [`MappedSteps`] run: the media node's own, as [`MediaClock`] follows it.
+#[derive(Clone, Debug, PartialEq)]
+pub enum RunClock {
+    /// The node's start plus the time ([`MediaClock::Start`]).
+    Start(MediaTime),
+    /// What the node's time map names at the time ([`MediaClock::Map`]).
+    Map(Arc<NodeTimeMap>),
+}
+
+impl RunClock {
+    /// The [`MediaClock`] this run's steps follow.
+    #[must_use]
+    pub fn media_clock(&self) -> MediaClock<'_> {
+        match self {
+            Self::Start(start) => MediaClock::Start(*start),
+            Self::Map(map) => MediaClock::Map(map),
+        }
+    }
 }
 
 impl CompositionPlan {
@@ -154,7 +173,7 @@ impl CompositionPlan {
     }
 
     /// The time step `step`'s settings are sampled at when the plan is drawn at `time`: through
-    /// the time maps of the runs it lies in, outermost first, then plus its offset.
+    /// the clocks of the runs it lies in, outermost first, then plus its offset.
     #[must_use]
     pub fn step_time(&self, step: usize, time: MediaTime) -> MediaTime {
         let Some(offset) = self.steps.get(step).map(|step| step.offset) else {
@@ -177,7 +196,8 @@ impl CompositionPlan {
     fn run_time(&self, run: usize, time: MediaTime) -> MediaTime {
         let run = &self.mapped[run];
         let outer = run.outer.map_or(time, |outer| self.run_time(outer, time));
-        MediaClock::Map(&run.time_map)
+        run.clock
+            .media_clock()
             .source_time(MediaTime(outer.ticks().saturating_add(run.shift.ticks())))
     }
 
@@ -218,9 +238,9 @@ pub struct Step {
     pub node: NodeId,
     /// What it draws.
     pub op: StepOp,
-    /// Added to the plan's time to sample this step: the starts of the media nodes inlined
-    /// through and the offsets of the time offset nodes it is read through. In a run of
-    /// [`CompositionPlan::mapped`], added to the time the innermost run's map names instead.
+    /// Added to the plan's time to sample this step: the offsets of the time offset nodes it is
+    /// read through. In a run of [`CompositionPlan::mapped`], added to the time the innermost
+    /// run's clock names instead.
     pub offset: MediaTime,
 }
 
@@ -236,7 +256,7 @@ impl Step {
 /// How the source time a `media` node shows follows the composition time it is drawn at.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum MediaClock<'a> {
-    /// The node's start plus the time.
+    /// The node's start plus the time, holding the start before time zero.
     Start(MediaTime),
     /// What the node's time map names at the time.
     Map(&'a NodeTimeMap),
@@ -247,7 +267,7 @@ impl MediaClock<'_> {
     #[must_use]
     pub fn source_time(self, time: MediaTime) -> MediaTime {
         match self {
-            Self::Start(start) => MediaTime(start.ticks().saturating_add(time.ticks())),
+            Self::Start(start) => MediaTime(start.ticks().saturating_add(time.ticks().max(0))),
             Self::Map(map) => {
                 let curve = crate::TimeCurve {
                     keys: &map.keyframes,
@@ -789,10 +809,11 @@ impl<'a> Planner<'a, '_> {
             } => {
                 let source = self.lookup.sources.get(source_id).copied();
                 if let Some(composition) = source.and_then(|source| source.composition.as_ref()) {
-                    return match time_map {
-                        Some(map) => self.mapped_composition_source(scope, &id(), composition, map),
-                        None => self.composition_source(scope, &id(), composition, *start),
+                    let clock = match time_map {
+                        Some(map) => RunClock::Map(Arc::new(map.clone())),
+                        None => RunClock::Start(*start),
                     };
+                    return self.composition_source(scope, &id(), composition, clock);
                 }
                 let generator = source
                     .filter(|source| source.kind == MediaKind::Generated)
@@ -976,52 +997,34 @@ impl<'a> Planner<'a, '_> {
         })
     }
 
-    /// Inlines a media node's composition source, shifted by `start`.
+    /// Inlines a media node's composition source as a run of [`CompositionPlan::mapped`] that
+    /// follows the node's clock.
     fn composition_source(
         &mut self,
         scope: &Scope<'a>,
         node: &NodeId,
         composition: &CompositionId,
-        start: MediaTime,
+        clock: RunClock,
     ) -> Result<usize, PlanError> {
         let depth = nested(scope, node)?;
-        self.output(&Scope {
-            composition: self.composition(composition),
-            inputs: Vec::new(),
-            controls: HashMap::new(),
-            offset: MediaTime(scope.offset.ticks().saturating_add(start.ticks())),
-            prefix: format!("{node}/"),
-            clip_allowed: false,
-            group_inputs_bound: false,
-            depth,
-            shift: scope.shift,
-            run: scope.run,
-        })
-    }
-
-    fn mapped_composition_source(
-        &mut self,
-        scope: &Scope<'a>,
-        node: &NodeId,
-        composition: &CompositionId,
-        map: &NodeTimeMap,
-    ) -> Result<usize, PlanError> {
-        let depth = nested(scope, node)?;
-        let run = MappedSteps {
-            steps: self.steps.len()..self.steps.len(),
-            outer: scope.run,
-            shift: scope.offset,
-            time_map: Arc::new(map.clone()),
+        let map = match &clock {
+            RunClock::Map(map) => Some(&**map),
+            RunClock::Start(_) => None,
         };
         let bytes =
-            u64::try_from(size_of::<MappedSteps>() + time_map_bytes(Some(map))).unwrap_or(u64::MAX);
+            u64::try_from(size_of::<MappedSteps>() + time_map_bytes(map)).unwrap_or(u64::MAX);
         if bytes > self.budget.left {
             self.budget.exceeded = true;
             return Err(PlanError::TooLarge);
         }
         self.budget.left -= bytes;
         let index = self.mapped.len();
-        self.mapped.push(run);
+        self.mapped.push(MappedSteps {
+            steps: self.steps.len()..self.steps.len(),
+            outer: scope.run,
+            shift: scope.offset,
+            clock,
+        });
         let output = self.output(&Scope {
             composition: self.composition(composition),
             inputs: Vec::new(),

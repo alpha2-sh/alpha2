@@ -34,6 +34,25 @@ fn text_box_padding_reads_a_number_the_shorthand_or_the_sides() {
 }
 
 #[test]
+fn text_box_padding_shorthand_reads_only_the_numbers_its_pattern_allows() {
+    let accepted: Vec<_> = ["5e-2 1e-1", "+0.1", "1E-1", "0.1 +0.2"]
+        .into_iter()
+        .filter(|padding| background(json!({ "color": "#000000", "padding": padding })).is_ok())
+        .collect();
+    assert_eq!(accepted, Vec::<&str>::new());
+}
+
+#[test]
+fn text_box_padding_shorthand_reads_plain_and_leading_point_numbers() {
+    for padding in ["0.1 0.3", ".5", "0 1.25 0.5 2"] {
+        assert!(
+            background(json!({ "color": "#000000", "padding": padding })).is_ok(),
+            "{padding}"
+        );
+    }
+}
+
+#[test]
 fn a_text_box_writes_its_padding_as_one_number_when_every_side_is_the_same() {
     let uniform = background(json!({ "color": "#000000", "padding": "0.25" })).expect("a box");
     assert_eq!(

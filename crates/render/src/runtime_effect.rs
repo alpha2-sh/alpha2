@@ -383,25 +383,25 @@ fn encode_value(
 ) -> Result<(), RenderError> {
     match (spec.param_type, value) {
         (ParamType::Float, ParamValue::Float(value)) if valid_scalar(spec, *value) => {
-            output[..4].copy_from_slice(&value.to_ne_bytes());
+            output[..4].copy_from_slice(&flush_subnormal(*value).to_ne_bytes());
         }
         (ParamType::Vec2, ParamValue::Vec2(values))
             if values.iter().all(|value| valid_scalar(spec, *value)) =>
         {
-            output[..4].copy_from_slice(&values[0].to_ne_bytes());
-            output[4..8].copy_from_slice(&values[1].to_ne_bytes());
+            output[..4].copy_from_slice(&flush_subnormal(values[0]).to_ne_bytes());
+            output[4..8].copy_from_slice(&flush_subnormal(values[1]).to_ne_bytes());
         }
         (ParamType::Vec4, ParamValue::Vec4(values))
             if values.iter().all(|value| valid_scalar(spec, *value)) =>
         {
-            output.copy_from_slice(bytemuck::cast_slice(values));
+            output.copy_from_slice(bytemuck::cast_slice(&values.map(flush_subnormal)));
         }
         (ParamType::Color, ParamValue::Color(values))
             if values
                 .iter()
                 .all(|value| value.is_finite() && (0.0..=1.0).contains(value)) =>
         {
-            output.copy_from_slice(bytemuck::cast_slice(values));
+            output.copy_from_slice(bytemuck::cast_slice(&values.map(flush_subnormal)));
         }
         (ParamType::Enum, ParamValue::Enum(value))
             if usize::try_from(*value).is_ok_and(|index| index < spec.enum_values.len()) =>
@@ -414,6 +414,11 @@ fn encode_value(
         _ => return Err(RenderError::InvalidEffectParams),
     }
     Ok(())
+}
+
+/// `value`, or zero when it is subnormal, as GPUs may flush it.
+pub(crate) const fn flush_subnormal(value: f32) -> f32 {
+    if value.is_subnormal() { 0.0 } else { value }
 }
 
 fn valid_scalar(spec: &ParamSpec, value: f32) -> bool {
@@ -453,7 +458,7 @@ fn runtime_words(
         size.height as f32,
         seconds,
         runtime.scale,
-        runtime.progress,
+        flush_subnormal(runtime.progress),
         runtime.ratio,
         max_filter_samples as f32,
         0.0,

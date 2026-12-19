@@ -274,12 +274,14 @@ export class EditorSession {
   /**
    * Commits an edit operation's result (`AppliedEdit`) as one undo step, with `then` run on the
    * edited document in the same step, cancelling an active gesture first. Returns the document and
-   * the operation's report.
+   * the operation's report. An edit whose result serializes like the committed document leaves the
+   * session unchanged (history, redo and `revision` included) and returns the committed document,
+   * as {@link dispatch} does.
    *
    * Refusals leave the session unchanged. They are `invalid_command` without `read`, `stale_edit`
    * when the committed document is no longer the one `read` pinned (compute again from a new
-   * `editProject()`), and those of `executeEditResult` (`locked`, `invalid_result`, a refused
-   * `then` command).
+   * `editProject()`), and those of `executeEditResult` (`locked`, `sync_conflict` for a marker in
+   * a range a timeline ripple removes, `invalid_result`, a refused `then` command).
    */
   applyEdit(
     applied: AppliedEdit,
@@ -300,8 +302,16 @@ export class EditorSession {
         "stale_edit",
         "The document changed after the edit was computed; compute it again",
       );
-    const result = executeEditResult(this.#document, applied, options.then);
+    const result = executeEditResult(this.#document, applied, {
+      request: options.request,
+      ...(options.then === undefined ? {} : { then: options.then }),
+    });
     if (!result.ok) return result;
+    if (sameJson(result.value, this.#document))
+      return {
+        ok: true,
+        value: { document: this.#document, report: applied.report },
+      };
     this.#commit(result.value, options.label ?? options.request.op);
     return {
       ok: true,

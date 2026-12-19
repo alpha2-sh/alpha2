@@ -126,6 +126,8 @@ fn run(
                 made_from_json: None,
                 effects_json: None,
                 effect_assets: HashMap::new(),
+                frames: HashMap::new(),
+                resources: HashMap::new(),
             },
             plugin,
         )
@@ -635,6 +637,8 @@ mod derived_media_fixture_tests {
                         made_from_json: None,
                         effects_json: None,
                         effect_assets: HashMap::new(),
+                        frames: HashMap::new(),
+                        resources: HashMap::new(),
                     },
                     plugin,
                 )
@@ -689,6 +693,8 @@ mod derived_media_fixture_tests {
             made_from_json: None,
             effects_json: None,
             effect_assets: HashMap::new(),
+            frames: HashMap::new(),
+            resources: HashMap::new(),
             overwrite: false,
         }
     }
@@ -942,6 +948,8 @@ mod derived_media_fixture_tests {
             made_from_json: None,
             effects_json: None,
             effect_assets: HashMap::new(),
+            frames: HashMap::new(),
+            resources: HashMap::new(),
             overwrite: false,
         };
 
@@ -995,6 +1003,85 @@ mod derived_media_fixture_tests {
         assert_eq!(result["madeBy"]["plugin"]["manifest_sha256"], manifest_sha);
 
         verify_matte_mp4(&matte_mp4, &state);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_processor_over_the_timeline_draws_an_image_sequence_source() {
+        let dir = fixture_dir("matte-sequence");
+        let pack_dir = dir.join("pack");
+        let (manifest, manifest_sha) = alpha2_test_support::extract::pack_plugin(
+            &tests_dir().join(".."),
+            &pack_dir,
+            "plugins/fixtures/matte-box",
+        );
+        let plugin = Plugin::load(
+            manifest.to_string_lossy().into_owned(),
+            manifest_sha,
+            HashMap::new(),
+        )
+        .expect("matte processor loads");
+        let proj = project(
+            json!([{ "id": "seq", "locator": "sequence://frames", "kind": "video", "provider": {
+                "format": "image_sequence", "frames": ["f1", "f2"],
+                "frame_rate": { "num": 10, "den": 1 } } }]),
+            json!([{ "id": "t", "kind": "video", "name": "V",
+                     "clips": [clip("c", "seq", (0.0, 0.2))] }]),
+        );
+        let frame = |name: &str| {
+            tests_dir()
+                .join("corpus/extensions")
+                .join(name)
+                .to_string_lossy()
+                .into_owned()
+        };
+        let matte_mp4 = dir.join("matte.mp4");
+        let request = |frames: HashMap<String, Vec<String>>| ProcessRequest {
+            project_json: proj.to_string(),
+            request_json: json!({
+                "input": {
+                    "from": "timeline",
+                    "range": { "start": 0, "end": 12_000 },
+                    "frame_rate": { "num": 30, "den": 1 },
+                    "size": 128,
+                },
+                "params": {},
+            })
+            .to_string(),
+            outputs: HashMap::from([(
+                "matte".to_owned(),
+                matte_mp4.to_string_lossy().into_owned(),
+            )]),
+            frames,
+            overwrite: true,
+            ..ProcessRequest::default()
+        };
+        let (encoders, _state) = RecordingVideoEncoders::new();
+        let engine = Alpha2::with_platform(
+            EngineConfig {
+                renderer: RendererMode::Cpu,
+                ..EngineConfig::default()
+            },
+            Arc::new(MockVideoEncoderPlatform {
+                encoders: Arc::new(encoders),
+            }),
+        );
+
+        let without = Arc::clone(&engine)
+            .process_plugin(request(HashMap::new()), Arc::clone(&plugin), None)
+            .and_then(|handle| settled_process(handle, 120));
+        assert!(without.is_err(), "{without:?}");
+
+        let frames = HashMap::from([(
+            "seq".to_owned(),
+            vec![frame("sequence_0007.png"), frame("sequence_0008.png")],
+        )]);
+        let handle = engine
+            .process_plugin(request(frames), plugin, None)
+            .expect("starts");
+        let result: Value =
+            serde_json::from_str(&settled_process(handle, 120).expect("finishes")).expect("json");
+        assert_eq!(result["outputs"]["matte"]["frames"], 3);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
