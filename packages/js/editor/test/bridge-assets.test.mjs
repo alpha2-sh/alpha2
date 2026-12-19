@@ -125,6 +125,58 @@ test(
   },
 );
 
+test(
+  "a bridge without waveforms derives no peaks of what it imports",
+  { skip },
+  async () => {
+    const editor = createEditor();
+    const bridge = createBrowserBridge({
+      editor,
+      audio: false,
+      waveforms: false,
+      assetDecisions: await engineWasm(),
+      mediaAdapter: audioAdapter,
+    });
+    const { assetIds } = await bridge.importFiles([toneWav(2)]);
+    await settle(200);
+    assert.equal(bridge.getAsset(assetIds[0])?.peaks ?? null, null);
+    await bridge.dispose();
+    editor.dispose();
+  },
+);
+
+test(
+  "importFiles hands its hash and thumbnail choices to the media adapter",
+  { skip },
+  async () => {
+    const asked = [];
+    const editor = createEditor();
+    const bridge = createBrowserBridge({
+      editor,
+      audio: false,
+      waveforms: false,
+      assetDecisions: await engineWasm(),
+      mediaAdapter: {
+        async stage(file, signal, options) {
+          asked.push(options);
+          return audioAdapter.stage(file, signal);
+        },
+      },
+    });
+    await bridge.importFiles([toneWav(1, 48000, "a.wav")]);
+    await bridge.importFiles([toneWav(1, 48000, "b.wav")], {
+      contentHash: false,
+      thumbnail: false,
+    });
+    assert.deepEqual(asked, [
+      { contentHash: true, thumbnail: true },
+      { contentHash: false, thumbnail: false },
+    ]);
+    await bridge.dispose();
+    editor.dispose();
+  },
+);
+
 function hugeFile(name, head, size) {
   const file = {
     name,

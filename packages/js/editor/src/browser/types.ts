@@ -191,6 +191,13 @@ export interface BrowserMediaAdapter {
     options?: {
       /** Pass `false` to skip computing the fingerprint. Default `true`. */
       readonly fingerprint?: boolean;
+      /**
+       * Pass `false` to record the fingerprint without `content_sha256`, so the file is not read
+       * whole. Default `true`.
+       */
+      readonly contentHash?: boolean;
+      /** Pass `false` to stage a video without decoding a thumbnail. Default `true`. */
+      readonly thumbnail?: boolean;
     },
   ): Promise<StagedAsset>;
   /** Stages numbered PNGs or OpenEXR images as one image sequence. */
@@ -226,6 +233,11 @@ export interface BrowserBridgeOptions {
   readonly resourceLimit?: number;
   /** `false` renders picture only: no AudioContext opens and playback runs on the wall clock. */
   readonly audio?: boolean;
+  /**
+   * `false` derives no waveform peaks after an import, which reads each audio file, and each video
+   * file with sound, whole; assets keep `peaks: null`. Default `true`.
+   */
+  readonly waveforms?: boolean;
   /**
    * Overrides the preview worker's request deadlines (`WorkerPreviewOptions.requestTimeoutMs`).
    * A request past it gives the worker up: the main-thread renderer takes over the surface and
@@ -649,12 +661,22 @@ export interface BrowserBridge {
    *   project source's own fields (a declared `color_metadata`, `made_by`); the locator, audio
    *   and fingerprint come from the new file, whose provider keeps the project's choices.
    * - {@link MediaReference} URLs must support range requests (`unreadable_media` otherwise).
+   * - `contentHash: false`: fingerprints record no `content_sha256`, so a file is not read whole
+   *   (a long original over the network). A relink then compares the probed evidence only, and
+   *   `generateProxy` refuses the asset with `missing_asset`.
+   * - `thumbnail: false`: videos import with `thumbnail: null` and none of their pictures is
+   *   decoded.
    * - Rejects on staging failure, `signal` abort, `stale_import`, `missing_asset`, or
    *   `relink_conflict`.
    */
   importFiles(
     files: readonly (File | MediaReference)[],
-    options?: { signal?: AbortSignal; relinkId?: string },
+    options?: {
+      signal?: AbortSignal;
+      relinkId?: string;
+      contentHash?: boolean;
+      thumbnail?: boolean;
+    },
   ): Promise<{ assetIds: string[] }>;
   /** `importFiles([file], { relinkId: id })`. */
   relink(
