@@ -11,6 +11,9 @@ use alpha2_host_media::audio_stream::{AudioBackends, AudioDecodeBackend, AudioSt
 use alpha2_host_media::recovery::DecodePolicy;
 use alpha2_host_media::video_stream::BackendError;
 
+#[path = "preview_audio_warmup_tests.rs"]
+mod warmup;
+
 const RATE: u32 = 48_000;
 const HOUR_TICKS: i64 = 3_600 * alpha2_time::TICKS_PER_SECOND;
 
@@ -26,6 +29,12 @@ impl AudioBackends for NoDecoders {
 /// `seconds` of a 16-bit mono 8 kHz WAV whose samples follow their index, so any two reads of
 /// the same span agree and a misplaced one does not.
 fn write_wav(path: &Path, seconds: u32) {
+    write_wav_of(path, seconds, |index| {
+        i16::try_from(i64::from(index * 37 % 20_000) - 10_000).expect("in range")
+    });
+}
+
+fn write_wav_of(path: &Path, seconds: u32, sample: impl Fn(u32) -> i16) {
     let frames = 8_000 * seconds;
     let mut wav = Vec::with_capacity(44 + frames as usize * 2);
     wav.extend(b"RIFF");
@@ -39,8 +48,7 @@ fn write_wav(path: &Path, seconds: u32) {
     wav.extend(b"data");
     wav.extend((frames * 2).to_le_bytes());
     for index in 0..frames {
-        let sample = i16::try_from(i64::from(index * 37 % 20_000) - 10_000).expect("in range");
-        wav.extend(sample.to_le_bytes());
+        wav.extend(sample(index).to_le_bytes());
     }
     std::fs::write(path, wav).expect("wav");
 }
@@ -105,7 +113,7 @@ fn windowed(path: &Path, budget: u64) -> WindowedAudioSources<AudioStream> {
 fn opener(path: &Path, opened: &Arc<AtomicU64>) -> OpenAudio<AudioStream> {
     let path = path.to_path_buf();
     let opened = Arc::clone(opened);
-    Box::new(move |_, stream| {
+    Arc::new(move |_, stream| {
         opened.fetch_add(1, Ordering::Relaxed);
         AudioStream::open_file(
             &path,
@@ -207,7 +215,7 @@ fn scratch_wav(name: &str, seconds: u32) -> std::path::PathBuf {
     path
 }
 
-fn wait_for(what: &str, done: impl Fn() -> bool) {
+fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
     let until = Instant::now() + Duration::from_secs(20);
     while !done() {
         assert!(Instant::now() < until, "{what}");

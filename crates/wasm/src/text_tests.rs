@@ -140,6 +140,7 @@ fn wire_runs_become_spans_over_the_request() {
     )
     .expect("request JSON");
     let request = wire.into_request(9).expect("a request");
+    assert_eq!(request.embolden.to_bits(), 0.0_f32.to_bits());
     assert_eq!(request.text, "Big wordé");
     assert_eq!(
         request.spans.len(),
@@ -165,17 +166,12 @@ fn wire_runs_become_spans_over_the_request() {
         })
     );
     let plain: TextRequestWire = serde_json::from_str(
-        r#"{"text":"x","fontSize":20,"fill":[0,0,0,255],"clamp":{"maxHeight":30,"ellipsis":null}}"#,
+        r#"{"text":"x","fontSize":20,"embolden":0.05,"fill":[0,0,0,255],"clamp":{"maxHeight":30,"ellipsis":null}}"#,
     )
     .expect("request JSON");
-    assert_eq!(
-        plain
-            .into_request(10)
-            .expect("a request")
-            .clamp
-            .and_then(|clamp| clamp.ellipsis),
-        None
-    );
+    let plain = plain.into_request(10).expect("a request");
+    assert_eq!(plain.embolden.to_bits(), 0.05_f32.to_bits());
+    assert_eq!(plain.clamp.and_then(|clamp| clamp.ellipsis), None);
     for both_or_neither in [
         r#"{"text":"x","runs":[{"text":"x"}],"fontSize":20,"fill":[0,0,0,255]}"#,
         r#"{"fontSize":20,"fill":[0,0,0,255]}"#,

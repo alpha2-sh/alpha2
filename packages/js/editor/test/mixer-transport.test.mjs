@@ -23,6 +23,7 @@ const test = testUnless(skip);
 const { EngineAudioMixer } = skip
   ? {}
   : await import("../dist/browser/runtime/audio.js");
+const { AudioRingBuffer } = skip ? {} : await import("alpha2/audio-timeline");
 
 test("a stop while the first block is still decoding ends Play's start without an error", async () => {
   const mixer = new EngineAudioMixer({}, { enabled: true });
@@ -263,5 +264,125 @@ test("levels stop with the listener and with the transport", async () => {
   await new Promise((resolve) => setTimeout(resolve, 50));
   assert.equal(heard, unsubscribed);
   assert.deepEqual(engine.levelsOn, [true, false]);
+  await mixer.close();
+});
+
+async function recordedMixer() {
+  const mixer = new EngineAudioMixer({}, { enabled: true });
+  const calls = [];
+  let missing = [];
+  const engine = {
+    resetAudio: () => calls.push("reset"),
+    setAudioContinuity: () => calls.push("continuity"),
+    renderAudio(start, frames) {
+      calls.push("mix");
+      return new Float32Array(2 * frames);
+    },
+    audioChannels: () => 2,
+    audioMissingSources: () => JSON.stringify(missing),
+  };
+  const supplier = {
+    replaced: [],
+    duringSupply: null,
+    silent: [],
+    async supply(start, frames, { silentSources }) {
+      calls.push("supply");
+      supplier.silent = [...silentSources];
+      missing = missing.filter((id) => !silentSources.has(id));
+      const during = supplier.duringSupply;
+      supplier.duringSupply = null;
+      during?.();
+    },
+    update(engine, project) {
+      calls.push("update");
+      supplier.project = project;
+      return supplier.replaced;
+    },
+  };
+  const project = { settings: { sample_rate: 48_000 }, sources: [] };
+  const errors = [];
+  await mixer.attach(engine, project, supplier, null, (error) =>
+    errors.push(error),
+  );
+  return {
+    mixer,
+    engine,
+    supplier,
+    project,
+    calls,
+    errors,
+    lose: (...ids) => (missing = ids),
+    async hear(frames) {
+      const ring = AudioRingBuffer.attach(globalThis.stubWorklet.ring);
+      const before = ring.available;
+      const planes = [new Float32Array(frames), new Float32Array(frames)];
+      assert.equal(ring.read(planes, frames), frames);
+      await until(() => ring.available >= before);
+    },
+  };
+}
+
+test("an update plays on from what is buffered, and is refused where it cannot", async () => {
+  const { mixer, engine, supplier, project, calls, hear } =
+    await recordedMixer();
+  assert.equal(mixer.update(engine, project, supplier), false, "not started");
+  await mixer.start(0);
+  await hear(4096);
+  const before = mixer.tick;
+  assert.ok(before > 0);
+  calls.length = 0;
+  const edited = { ...project, name: "edited" };
+  assert.equal(mixer.update(engine, edited, supplier), true);
+  assert.equal(supplier.project, edited);
+  assert.equal(mixer.tick, before);
+  await hear(1024);
+  assert.ok(mixer.tick > before);
+  assert.deepEqual(calls, ["update", "supply", "mix"]);
+
+  calls.length = 0;
+  const other = { settings: { sample_rate: 44_100 }, sources: [] };
+  assert.equal(mixer.update(engine, other, supplier), false);
+  assert.equal(mixer.update({ ...engine }, project, supplier), false);
+  mixer.stop();
+  assert.equal(mixer.update(engine, project, supplier), false, "stopped");
+  assert.deepEqual(calls, []);
+  await mixer.close();
+});
+
+test("a block an update overtakes is supplied again before it is mixed", async () => {
+  const { mixer, engine, supplier, project, calls, hear } =
+    await recordedMixer();
+  await mixer.start(0);
+  calls.length = 0;
+  supplier.duringSupply = () => mixer.update(engine, project, supplier);
+  await hear(1024);
+  await hear(1024);
+  assert.deepEqual(calls, [
+    "supply",
+    "update",
+    "supply",
+    "mix",
+    "supply",
+    "mix",
+  ]);
+  await mixer.close();
+});
+
+test("a silenced source is heard again once an update gives it another file", async () => {
+  const { mixer, engine, supplier, project, errors, lose, hear } =
+    await recordedMixer();
+  await mixer.start(0);
+  lose("gone");
+  await hear(1024);
+  assert.deepEqual(supplier.silent, ["gone"]);
+  assert.equal(errors.length, 1);
+  assert.equal(mixer.update(engine, project, supplier), true);
+  await hear(1024);
+  assert.deepEqual(supplier.silent, ["gone"], "an edit elsewhere");
+  supplier.replaced = ["gone"];
+  assert.equal(mixer.update(engine, project, supplier), true);
+  await hear(1024);
+  assert.deepEqual(supplier.silent, []);
+  assert.equal(errors.length, 1);
   await mixer.close();
 });

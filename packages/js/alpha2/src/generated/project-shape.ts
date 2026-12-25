@@ -2242,6 +2242,7 @@ export const PROJECT_SHAPE: unknown = {
           anyOf: [{ $ref: "#/$defs/Keyframed_LayoutSize" }, { type: "null" }],
         },
         display: { anyOf: [{ $ref: "#/$defs/Display" }, { type: "null" }] },
+        embolden: { format: "float", type: ["number", "null"] },
         fill: { anyOf: [{ $ref: "#/$defs/Styled_Paint" }, { type: "null" }] },
         flex_basis: {
           anyOf: [{ $ref: "#/$defs/Keyframed_LayoutLength" }, { type: "null" }],
@@ -3984,6 +3985,7 @@ export const PROJECT_SHAPE: unknown = {
           anyOf: [{ $ref: "#/$defs/TextBackground" }, { type: "null" }],
           default: null,
         },
+        embolden: { format: "float", type: "number" },
         fill: {
           $ref: "#/$defs/Styled_Paint",
           default: {
@@ -4048,6 +4050,7 @@ export const PROJECT_SHAPE: unknown = {
         background: {
           anyOf: [{ $ref: "#/$defs/TextBackground" }, { type: "null" }],
         },
+        embolden: { format: "float", type: ["number", "null"] },
         fill: { anyOf: [{ $ref: "#/$defs/Styled_Paint" }, { type: "null" }] },
         font_family: { type: ["string", "null"] },
         font_size: { format: "float", type: ["number", "null"] },

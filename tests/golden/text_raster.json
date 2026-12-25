@@ -1421,6 +1421,86 @@
         "maxWidth": 260,
         "text": "Typed out\nslowly"
       }
+    },
+    {
+      "contentVersion": 70,
+      "expected": {
+        "ascent": 25.912500381469727,
+        "descent": 8.256250381469727,
+        "firstBaseline": 28.80000114440918,
+        "height": 122,
+        "layoutHeight": 115.20000457763672,
+        "layoutWidth": 180.0,
+        "layoutX": 3.0,
+        "layoutY": 3.0,
+        "lineCount": 3,
+        "pixelsFnv1a": "286664ebf6de0624",
+        "width": 186
+      },
+      "name": "embolden-outlined-wrapped",
+      "request": {
+        "align": "center",
+        "embolden": 0.05,
+        "fill": [
+          255,
+          255,
+          255,
+          255
+        ],
+        "fontSize": 32,
+        "lineHeight": 1.2,
+        "maxWidth": 180,
+        "strokes": [
+          {
+            "color": [
+              0,
+              0,
+              0,
+              255
+            ],
+            "width": 2
+          }
+        ],
+        "text": "Heavier text wraps alike"
+      }
+    },
+    {
+      "contentVersion": 71,
+      "expected": {
+        "ascent": 28.80000114440918,
+        "descent": 8.568281173706055,
+        "firstBaseline": 32.400001525878906,
+        "height": 49,
+        "layoutHeight": 43.20000076293945,
+        "layoutWidth": 300.0,
+        "layoutX": 3.0,
+        "layoutY": 1.0,
+        "lineCount": 1,
+        "pixelsFnv1a": "bbd8c8a4f9436852",
+        "width": 303
+      },
+      "name": "embolden-animated",
+      "request": {
+        "align": "start",
+        "clusterState": {
+          "rotation": 0.2,
+          "scale": [
+            1.2,
+            1.2
+          ]
+        },
+        "embolden": 0.03,
+        "fill": [
+          255,
+          220,
+          120,
+          255
+        ],
+        "fontSize": 36,
+        "lineHeight": 1.2,
+        "maxWidth": 300,
+        "text": "Heavy moves"
+      }
     }
   ],
   "fonts": [

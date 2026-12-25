@@ -237,6 +237,12 @@ export interface WasmCanvasRenderer extends WasmEffectRegistry {
   readonly uploadedFrameCount: number;
   readonly uploadedFrameBytes: bigint;
   readonly supportsExternalVideoFrame: boolean;
+  /**
+   * Loads a project document and ends a running export. Uploaded frames and audio stay for sources
+   * that did not change. The audio mix starts fresh, except under `"continue-small-gaps"`
+   * ({@link setAudioContinuity}), where an unchanged audio graph (tracks, buses, routing, effects,
+   * clips, which faders are animated) keeps its effects' state; call {@link resetAudio} to clear it.
+   */
   loadProject(projectJson: string): void;
   /**
    * Supplies the frame of a source the loaded project declares at `mediaTimeTicks`, as
@@ -444,8 +450,9 @@ export interface WasmCanvasRenderer extends WasmEffectRegistry {
    * How `renderAudio` handles a block that does not continue the previous one, outside an export.
    * `"exact"` (default) replays up to 30 s of settling history, matching a fresh renderer.
    * `"continue-small-gaps"` (live preview) continues across steps of up to {@link audioMaxBlock}
-   * samples and replays only on larger jumps or after {@link resetAudio}. Exports are always
-   * exact. Changing the policy resets the audio; an unknown name throws `INVALID_INPUT`.
+   * samples and replays only on larger jumps or after {@link resetAudio}, and {@link loadProject}
+   * keeps the state of an unchanged audio graph. Exports are always exact. Changing the policy
+   * resets the audio; an unknown name throws `INVALID_INPUT`.
    */
   setAudioContinuity(policy: AudioContinuity): void;
   /**

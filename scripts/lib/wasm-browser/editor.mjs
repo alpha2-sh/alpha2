@@ -372,6 +372,114 @@ await bridge.dispose();
 `;
 }
 
+export function editorLiveAudioEdit() {
+  return `
+const { WebEffectRegistry } = await import("/packages/js/alpha2/wasm/alpha2_wasm.js");
+let underruns = 0;
+const NativeNode = globalThis.AudioWorkletNode;
+globalThis.AudioWorkletNode = class extends NativeNode {
+  constructor(context, name, options) {
+    super(context, name, options);
+    this.port.addEventListener("message", ({ data }) => {
+      if (data?.type === "alpha2-underrun") underruns += 1;
+    });
+  }
+};
+const seen = { resets: 0, loads: 0, mixes: 0, longestReplay: 0 };
+const { audioNeeds, loadProject, renderAudio, resetAudio } = WebEffectRegistry.prototype;
+Object.assign(WebEffectRegistry.prototype, {
+  audioNeeds(start, frames) {
+    const needs = audioNeeds.call(this, start, frames);
+    for (const { startTicks } of JSON.parse(needs))
+      seen.longestReplay = Math.max(seen.longestReplay, Number(start) - (Number(startTicks) * 48000) / 120000);
+    return needs;
+  },
+  loadProject(json) {
+    seen.loads += 1;
+    return loadProject.call(this, json);
+  },
+  renderAudio(...args) {
+    seen.mixes += 1;
+    return renderAudio.apply(this, args);
+  },
+  resetAudio() {
+    seen.resets += 1;
+    return resetAudio.call(this);
+  },
+});
+${prelude}
+const { createEmptyDocument } = await import("/packages/js/editor/dist/index.js");
+const SECONDS = 20;
+const tone = new AudioBuffer({ numberOfChannels: 2, length: SECONDS * 48000, sampleRate: 48000 });
+for (const channel of [0, 1])
+  tone.getChannelData(channel).forEach((_, index, samples) => { samples[index] = 0.2 * Math.sin((2 * Math.PI * 440 * index) / 48000); });
+const mediaAdapter = {
+  async stage() {
+    return { runtime: { id: "tone", kind: "audio", name: "tone", audioBuffer: tone, hasAudio: true, duration: SECONDS }, description: {}, dispose() {} };
+  },
+};
+const errors = [];
+const editor = createEditor({ document: createEmptyDocument({ width: 64, height: 36 }) });
+const bridge = createBrowserBridge({ editor, runtimeAssets, mediaAdapter, onError: (error) => errors.push(error) });
+await bridge.importFiles([new File([""], "tone")]);
+/** @type {(value: number) => { mode: "constant", value: number }} */
+const constant = (value) => ({ mode: "constant", value });
+const span = { start: 0, end: SECONDS * 120000 };
+/** @type {(gain: number) => import("/packages/js/alpha2/dist/project.js").TrackAudio} */
+const audio = (gain) => ({ gain: constant(gain), effects: [{ type: "reverb", room_size: 0.9, damping: 0.2, mix: constant(0.4) }] });
+const dispatch = (command) => {
+  const result = editor.dispatch(command);
+  if (result.ok === false) throw result.error;
+};
+dispatch({ type: "transaction", commands: [
+  { type: "project.update", patch: { audio: { limiter: { threshold: 0.9, release_ms: 100 } } } },
+  { type: "asset.put", asset: { id: "color", kind: "generated", name: "Color", contentRevision: 0 },
+    source: { id: "color", kind: "generated", generator: { type: "fill",
+      paint: { type: "solid", color: { red: 0.2, green: 0.4, blue: 0.8, alpha: 1 } } } } },
+  { type: "track.add", track: { id: "v", kind: "video", name: "V", clips: [
+    { id: "picture", source_id: "color", timeline_range: span, source_range: span }] } },
+  { type: "track.add", track: { id: "a", kind: "audio", name: "A", audio: audio(0.8), clips: [
+    { id: "tone-clip", source_id: "tone", timeline_range: span, source_range: span }] } },
+] });
+const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+await bridge.bindPreview(document.createElement("canvas"));
+await bridge.play();
+await wait(1500);
+const latencySource = () =>
+  /** @type {{ host: { audioLatencySource?: string } } | null} */ (bridge.diagnostics)?.host.audioLatencySource ?? null;
+if (/did not start|could not start/.test(errors[0]?.message ?? "") || latencySource() === null)
+  skip("audio-autostart", "audio output did not start in this browser: " + (errors[0]?.message ?? "no audio clock"));
+Object.assign(seen, { resets: 0, loads: 0, mixes: 0, longestReplay: 0 });
+const before = { tick: bridge.tick, underruns };
+for (let round = 0; round < 4; round += 1) {
+  const gesture = editor.beginGesture();
+  for (let step = 0; step < 12; step += 1) {
+    /** @type {import("/packages/js/editor/dist/index.js").Command} */
+    const command = round % 2 === 0
+      ? { type: "track.update", id: "a", patch: { audio: audio(0.8 - 0.05 * step) } }
+      : { type: "clip.trim", id: "tone-clip", edge: "end", at: span.end - (step + 1) * 40000 };
+    const updated = gesture.update(command);
+    if (updated.ok === false) throw updated.error;
+    await wait(16);
+  }
+  gesture.commit();
+  dispatch({ type: "track.update", id: "a", patch: { audio: audio(0.5 + 0.1 * round) } });
+  await wait(100);
+}
+await wait(800);
+const after = { tick: bridge.tick, underruns, playing: bridge.playing, latencySource: latencySource() };
+const edited = { ...seen };
+bridge.pause();
+await bridge.dispose();
+const advanced = after.tick - before.tick;
+report({
+  ok: after.playing && after.latencySource !== null && errors.length === 0 && after.underruns === before.underruns
+    && edited.resets === 0 && edited.loads >= 12 && edited.mixes > 48 && edited.longestReplay < 4800 && advanced > 120000,
+  advanced, before, after, edited, errors: errors.map((error) => String(error?.message ?? error)),
+});
+`;
+}
+
 // An export holding audio this browser cannot decode is refused naming it; with undecodableAudio
 // "silence" it runs, keeps the other clip's sound and lists the source as written silent.
 export function editorExportUndecodableAudio() {
