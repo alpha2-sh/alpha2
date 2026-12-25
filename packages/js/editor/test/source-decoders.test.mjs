@@ -678,6 +678,161 @@ test("a preparation that fails is left for the read, which opens the container a
   await pixels.dispose();
 });
 
+const settle = () => new Promise((resolve) => setTimeout(resolve));
+
+test("a prepared decoder closed as it reads leaves the container to the clip that shows it", async (t) => {
+  let fail;
+  const opened = fakeDecoders(t, (decoder) =>
+    decoder === opened[1] && !fail
+      ? new Promise((_resolve, reject) => (fail = reject))
+      : {},
+  );
+  const disposals = t.mock.method(MediabunnyVideoInput.prototype, "dispose");
+  const pixels = new SourcePixels(null);
+  const asset = video("s");
+  const options = { sourceId: "s" };
+  await frame(pixels, asset, 0, options);
+  const preparing = pixels.prepare(asset, 2, {
+    consumerId: "next",
+    sourceId: "s",
+  });
+  while (!fail) await settle();
+  for (let i = 0; !opened[1].closed && i < 1_000; i += 1)
+    await frame(pixels, asset, i / 30, options);
+  assert.equal(opened[1].closed, true);
+  fail(new Error("closed"));
+  await preparing;
+  assert.equal(disposals.mock.callCount(), 0);
+  await pixels.prepare(asset, 2, { consumerId: "later", sourceId: "s" });
+  assert.equal(opened[2].file, opened[0].file);
+  await pixels.dispose();
+});
+
+test("a decoder that fails leaves the read-ahead of the clips beside it", async (t) => {
+  const opened = fakeDecoders(t, (decoder) => {
+    if (decoder === opened[1]) throw new Error("stalled");
+  });
+  const pixels = new SourcePixels(null);
+  const asset = {
+    id: "s",
+    kind: "video",
+    file: rangeFile("https://media.test/s.mp4"),
+  };
+  await frame(pixels, asset, 0, { sourceId: "s" });
+  const reader = opened[0].file.resource;
+  const stop = t.mock.method(reader, "stop");
+  await pixels.prepare(asset, 2, { consumerId: "next", sourceId: "s" });
+  assert.equal(opened[1].closed, true);
+  assert.equal(stop.mock.callCount(), 0);
+  await pixels.dispose();
+  assert.ok(stop.mock.callCount() > 0);
+});
+
+test("containers no decoder reads are kept within the idle limit, and not at all without one", async (t) => {
+  const opened = fakeDecoders(t);
+  for (const maxIdleCursors of [0, 2]) {
+    opened.length = 0;
+    const pixels = new SourcePixels(null, { maxIdleCursors, decoderLimit: 8 });
+    const ids = ["a", "b", "c", "d", "e"];
+    for (const id of ids) {
+      await pixels.release(new Set(ids));
+      await pixels.retainConsumers(new Set([id]));
+      await pixels.pixelsFor(video(id), 0, {
+        preferVideoFrame: true,
+        consumerId: id,
+        sourceId: id,
+      });
+    }
+    await pixels.retainConsumers(new Set());
+    const open = [];
+    for (const { id, file } of opened)
+      await file.open().catch((error) => {
+        if (!/disposed/.test(error.message)) open.push(id);
+      });
+    const idle = opened.filter(({ closed }) => !closed).length;
+    assert.equal(idle, maxIdleCursors);
+    assert.equal(open.length, maxIdleCursors * 2);
+    await pixels.dispose();
+  }
+});
+
+test("media a source no longer reads closes with its idle and prepared decoders", async (t) => {
+  const opened = fakeDecoders(t);
+  const pixels = new SourcePixels(null);
+  const [before, after] = [video("s"), video("s")];
+  await frame(pixels, before, 0, { sourceId: "s" });
+  const next = { consumerId: "next", sourceId: "s" };
+  await pixels.prepare(before, 1, next);
+  await pixels.retainConsumers(new Set());
+  assert.equal(pixels.diagnostics.idleDecoders, 1);
+  assert.equal(pixels.diagnostics.preparedDecoders, 1);
+  await pixels.prepare(after, 1, next);
+  assert.deepEqual(
+    opened.map(({ closed, file }) => [closed, file.resource]),
+    [
+      [true, before.file],
+      [true, before.file],
+      [false, after.file],
+    ],
+  );
+  await pixels.dispose();
+});
+
+test("a decoder closed as its opening ends is closed", async (t) => {
+  const opened = fakeDecoders(t);
+  const open = MediabunnyVideoDecoder.open;
+  const pixels = new SourcePixels(null);
+  let closing;
+  MediabunnyVideoDecoder.open = (...args) => {
+    const opening = open(...args);
+    void opening
+      .then(() => {})
+      .then(() => (closing = pixels.release(new Set())));
+    return opening;
+  };
+  await assert.rejects(
+    frame(pixels, video("s"), 0, { sourceId: "s" }),
+    /was closed/,
+  );
+  await closing;
+  assert.equal(opened[0].closed, true);
+  assert.equal(opened[0].refills, 0);
+  await assert.rejects(opened[0].file.open(), /disposed/);
+});
+
+test("media whose element was never fetched and does not load is refused once and for all", async (t) => {
+  const open = MediabunnyVideoDecoder.open;
+  MediabunnyVideoDecoder.open = async () => {
+    throw new Error("no decoder");
+  };
+  t.after(() => (MediabunnyVideoDecoder.open = open));
+  let loads = 0;
+  const asset = {
+    ...video("s"),
+    video: {
+      preload: "none",
+      cloneNode: () =>
+        Object.assign(new EventTarget(), {
+          error: { code: 4, message: "refused" },
+          removeAttribute() {},
+          load() {
+            loads += 1;
+            if (loads === 1)
+              setTimeout(() => this.dispatchEvent(new Event("error")));
+          },
+        }),
+    },
+  };
+  const pixels = new SourcePixels(null);
+  for (const consumerId of ["a", "a", "b"])
+    await assert.rejects(
+      frame(pixels, asset, 0, { sourceId: "s", consumerId }),
+      { code: "unsupported_codec" },
+    );
+  assert.ok(loads <= 2, "one element, unloaded");
+  await pixels.dispose();
+});
+
 const rangeFile = (url, size = 1_000) => ({
   format: "alpha2.range-file",
   url,
