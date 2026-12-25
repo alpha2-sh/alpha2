@@ -33,7 +33,7 @@ pub struct VideoSpec {
     /// The project's name. Default `video`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
-    /// Size, rate and background. Default `youtube-1080p`.
+    /// Size, rate and background. Default `1080p`.
     #[serde(default)]
     pub canvas: Canvas,
     /// Fonts, colors, sizes and default timings. Default `clean-dark`.
@@ -71,8 +71,8 @@ const fn compose_version() -> u32 {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(untagged)]
 pub enum Canvas {
-    /// A preset at 30 fps: `youtube-1080p` (1920x1080), `youtube-4k` (3840x2160), `youtube-720p`
-    /// (1280x720), `shorts` (1080x1920), `square` (1080x1080) or `portrait` (1080x1350).
+    /// A preset at 30 fps: `1080p` (1920x1080), `4k` (3840x2160), `720p` (1280x720), `vertical`
+    /// (1080x1920), `square` (1080x1080) or `portrait` (1080x1350).
     Preset(String),
     /// A preset with some parts replaced, or every part given.
     Custom(CustomCanvas),
@@ -80,7 +80,7 @@ pub enum Canvas {
 
 impl Default for Canvas {
     fn default() -> Self {
-        Self::Preset("youtube-1080p".to_owned())
+        Self::Preset("1080p".to_owned())
     }
 }
 
@@ -89,7 +89,7 @@ impl Default for Canvas {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct CustomCanvas {
-    /// The preset the other parts replace parts of. Default `youtube-1080p`.
+    /// The preset the other parts replace parts of. Default `1080p`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preset: Option<String>,
     /// Width in pixels.

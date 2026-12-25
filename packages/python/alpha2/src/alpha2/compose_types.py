@@ -381,7 +381,7 @@ class CustomCanvas(TypedDict):
     height: NotRequired[int | None]
     """Height in pixels."""
     preset: NotRequired[str | None]
-    """The preset the other parts replace parts of. Default `youtube-1080p`."""
+    """The preset the other parts replace parts of. Default `1080p`."""
     width: NotRequired[int | None]
     """Width in pixels."""
 
