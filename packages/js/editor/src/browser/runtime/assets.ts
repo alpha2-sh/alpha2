@@ -30,15 +30,18 @@ import {
   unloadVideo,
 } from "./preview-utils.js";
 import { decodeStill } from "./still.js";
+import {
+  DEFAULT_THUMBNAIL_WIDTH,
+  resolveThumbnailWidth,
+  thumbnailSize,
+} from "./thumbnail.js";
 import { readUserText } from "./text.js";
 import { EditorError } from "../../core/document.js";
 import { TEXT_DEFAULTS } from "../../core/text.js";
 import { displaySize } from "./fingerprint.js";
-import type { RangeFile } from "../types.js";
+import type { RangeFile, ThumbnailOption } from "../types.js";
 
 const uid = (prefix: string): string => `${prefix}-${crypto.randomUUID()}`;
-
-const THUMBNAIL_WIDTH = 168;
 
 /** A title's style where its authoring leaves a field out (`TEXT_DEFAULTS`, exported from core). */
 export const DEFAULT_TEXT = TEXT_DEFAULTS;
@@ -88,7 +91,7 @@ export interface ImageAsset {
   height: number;
   duration: number;
   fit: "contain";
-  thumbnail: ThumbnailCanvas;
+  thumbnail: ThumbnailCanvas | null;
 }
 
 export interface VideoAsset {
@@ -299,17 +302,19 @@ export class AssetLibrary {
    * `unsupported_media` for a file that is none of those or a video this browser decodes none of
    * (its `cause` a `DecodeUnavailableError` with the track's `facts`), `unreadable_media` when this
    * browser cannot read it (with the decoder's or demuxer's reason as message and `cause`), or with
-   * `signal`'s reason once it aborts a decode. `thumbnail: false` imports a video with
-   * `thumbnail: null` and decodes none of its pictures, so a file the media element cannot open is
-   * then taken on the probe's word that this browser decodes it.
+   * `signal`'s reason once it aborts a decode. `thumbnail: false` imports with `thumbnail: null`
+   * and decodes none of a video's pictures, so a file the media element cannot open is then taken
+   * on the probe's word that this browser decodes it. Another `thumbnail` than a `ThumbnailOption`
+   * rejects with `invalid_thumbnail`.
    */
   async importFile(
     file: MediaFile,
     {
       signal,
-      thumbnail = true,
-    }: { signal?: AbortSignal; thumbnail?: boolean } = {},
+      thumbnail,
+    }: { signal?: AbortSignal; thumbnail?: ThumbnailOption } = {},
   ): Promise<ImageAsset | VideoAsset | AudioAsset> {
+    const thumbnailWidth = resolveThumbnailWidth(thumbnail);
     const kind = mediaKindForFile(file);
     if (!kind)
       throw new EditorError(
@@ -323,9 +328,9 @@ export class AssetLibrary {
       // Probe the container first: browsers type by extension, so an audio-only .webm is `video/*`.
       probe = kind === "video" ? await probeVideo(file, this.#wasmUrl) : null;
       if (probe && !probe.video && probe.hasAudio) as = "audio";
-      if (as === "image") return await this.#importImage(file);
+      if (as === "image") return await this.#importImage(file, thumbnailWidth);
       if (as === "video")
-        return await this.#importVideo(file, probe, signal, thumbnail);
+        return await this.#importVideo(file, probe, signal, thumbnailWidth);
       return await this.#importAudio(file);
     } catch (error) {
       if (signal?.aborted) throw signal.reason;
@@ -355,14 +360,18 @@ export class AssetLibrary {
   }
 
   /** A still keeps its file, size and thumbnail; `SourcePixels` decodes it again per frame. */
-  async #importImage(file: MediaFile): Promise<ImageAsset> {
+  async #importImage(
+    file: MediaFile,
+    thumbnailWidth: number | null,
+  ): Promise<ImageAsset> {
     const bitmap = await decodeStill(file);
     let width: number;
     let height: number;
-    let thumbnail: ThumbnailCanvas;
+    let thumbnail: ThumbnailCanvas | null = null;
     try {
       ({ width, height } = bitmap);
-      thumbnail = thumbnailFrom(bitmap, width, height);
+      if (thumbnailWidth !== null)
+        thumbnail = thumbnailFrom(bitmap, width, height, thumbnailWidth);
     } finally {
       bitmap.close();
     }
@@ -428,9 +437,9 @@ export class AssetLibrary {
    */
   async #importVideo(
     file: MediaFile,
-    probe: VideoProbe | null = null,
-    signal?: AbortSignal,
-    thumbnail = true,
+    probe: VideoProbe | null,
+    signal: AbortSignal | undefined,
+    thumbnailWidth: number | null,
   ): Promise<VideoAsset> {
     if (probe && !probe.video)
       throw new Error("the file has neither a picture nor sound");
@@ -505,11 +514,16 @@ export class AssetLibrary {
       thumbnail: null,
       peaks: null,
     };
-    if (thumbnail && element)
-      asset.thumbnail = await videoThumbnail(element, read.width, read.height);
-    else if (thumbnail) {
+    if (thumbnailWidth !== null && element)
+      asset.thumbnail = await videoThumbnail(
+        element,
+        read.width,
+        read.height,
+        thumbnailWidth,
+      );
+    else if (thumbnailWidth !== null) {
       try {
-        asset.thumbnail = await decodedThumbnail(asset, signal);
+        asset.thumbnail = await decodedThumbnail(asset, thumbnailWidth, signal);
       } catch (error) {
         throw new Error(
           "the media element could not open it, and decoding it with WebCodecs failed too",
@@ -863,7 +877,7 @@ function require2d(canvas: HTMLCanvasElement): CanvasRenderingContext2D {
 }
 
 /**
- * A thumbnail of `image` shown at `width` x `height`. With `orientation`, `image` is a decoded
+ * A thumbnail at most `maxWidth` wide of `image` shown at `width` x `height`. With `orientation`, `image` is a decoded
  * frame that is mirrored left to right when `mirror` is set, then rotated `rotation` degrees
  * clockwise to show upright.
  */
@@ -871,13 +885,14 @@ function thumbnailFrom(
   image: CanvasImageSource,
   width: number,
   height: number,
+  maxWidth: number,
   orientation: ThumbnailOrientation | null = null,
 ): ThumbnailCanvas {
   // Rendered once at import; the timeline re-reads `dataUrl` on every redraw.
-  const scale = THUMBNAIL_WIDTH / Math.max(1, width);
-  const canvas = document.createElement("canvas");
-  canvas.width = THUMBNAIL_WIDTH;
-  canvas.height = Math.max(1, Math.round(height * scale));
+  const canvas = Object.assign(
+    document.createElement("canvas"),
+    thumbnailSize(width, height, maxWidth),
+  );
   const context = require2d(canvas);
   if (orientation) {
     const turned = orientation.rotation % 180 !== 0;
@@ -904,13 +919,14 @@ async function videoThumbnail(
   video: HTMLVideoElement,
   width: number,
   height: number,
+  maxWidth: number,
 ): Promise<ThumbnailCanvas | null> {
   const clone = video.cloneNode(true) as HTMLVideoElement;
   clone.muted = true;
   try {
     await loadedOrFailed(clone);
     await seekVideoFrame(clone, Math.min(0.25 * (clone.duration || 1), 1));
-    return thumbnailFrom(clone, width, height);
+    return thumbnailFrom(clone, width, height, maxWidth);
   } catch {
     return null;
   } finally {
@@ -925,6 +941,7 @@ async function videoThumbnail(
  */
 async function decodedThumbnail(
   asset: VideoAsset,
+  maxWidth: number,
   signal?: AbortSignal,
 ): Promise<ThumbnailCanvas> {
   const decoder = await MediabunnyVideoDecoder.open(asset.id, asset.file);
@@ -941,7 +958,7 @@ async function decodedThumbnail(
       signal,
     );
     try {
-      return thumbnailFrom(frame, asset.width, asset.height, {
+      return thumbnailFrom(frame, asset.width, asset.height, maxWidth, {
         rotation: rotationDegrees ?? 0,
         mirror: mirror ?? false,
       });
@@ -954,12 +971,12 @@ async function decodedThumbnail(
 }
 
 function textThumbnail(raster: BrowserTextTexture): ThumbnailCanvas {
-  const canvas = document.createElement("canvas");
-  canvas.width = THUMBNAIL_WIDTH;
-  canvas.height = Math.max(
-    1,
-    Math.round(
-      (raster.texture.height / raster.texture.width) * THUMBNAIL_WIDTH,
+  const canvas = Object.assign(
+    document.createElement("canvas"),
+    thumbnailSize(
+      raster.texture.width,
+      raster.texture.height,
+      DEFAULT_THUMBNAIL_WIDTH,
     ),
   );
   const context = require2d(canvas);

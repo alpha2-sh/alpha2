@@ -9,6 +9,11 @@ import {
 } from "alpha2/project";
 import { EditorError } from "../../core/document.js";
 import { blobOf } from "./range-file.js";
+import {
+  DEFAULT_THUMBNAIL_WIDTH,
+  resolveThumbnailWidth,
+  thumbnailSize,
+} from "./thumbnail.js";
 
 const TICKS_PER_SECOND = 120_000;
 
@@ -108,19 +113,12 @@ function srgbCode(linear) {
   return Math.round(encoded * 255);
 }
 
-/** A thumbnail's width, as an image sequence's PNG thumbnail has it. */
-const THUMBNAIL_WIDTH = 160;
-
 /**
  * A small preview of a rendered frame (premultiplied sRGB RGBA8 or linear half floats) as an image
- * URL at most {@link THUMBNAIL_WIDTH} wide. Only sampled pixels are converted.
+ * URL at most `maxWidth` wide. Only sampled pixels are converted.
  */
-export async function thumbnailOf(frame) {
-  const width = Math.min(THUMBNAIL_WIDTH, frame.width);
-  const height = Math.max(
-    1,
-    Math.min(frame.height, Math.round((width * frame.height) / frame.width)),
-  );
+export async function thumbnailOf(frame, maxWidth = DEFAULT_THUMBNAIL_WIDTH) {
+  const { width, height } = thumbnailSize(frame.width, frame.height, maxWidth);
   const straight = new Uint8ClampedArray(width * height * 4);
   for (let y = 0; y < height; y += 1) {
     const sourceY = Math.floor(((y + 0.5) * frame.height) / height);
@@ -215,39 +213,58 @@ function providerOf(report) {
  * report and a first-frame thumbnail; `null` when no provider claims them. The source is opened as
  * import records it, so a file that probes but does not open is refused here.
  *
+ * @param {any} extensions
+ * @param {Uint8Array} bytes
+ * @param {{ thumbnail?: import("../types.js").ThumbnailOption }} [options]
  * @throws When a provider claims the bytes and cannot read them.
  */
-export async function readProviderFile(extensions, bytes) {
+export async function readProviderFile(extensions, bytes, { thumbnail } = {}) {
   const found = await extensions.probe(bytes);
   if (!found) return null;
   const read = await readProviderSource(
     extensions,
     providerOf(found.report),
     bytes,
+    { thumbnail },
   );
   return { ...read, report: found.report };
 }
 
 /**
- * What a provider source shows: its report and a first-frame thumbnail. `bytes` are its file,
- * absent for a provider that reads none.
+ * What a provider source shows: its report and a first-frame thumbnail (`null`, and nothing
+ * rendered, with `thumbnail: false`). `bytes` are its file, absent for a provider that reads none.
  *
+ * @param {any} extensions
+ * @param {any} provider
+ * @param {Uint8Array | undefined} bytes
+ * @param {{ thumbnail?: import("../types.js").ThumbnailOption }} [options]
  * @throws When the source does not open.
  */
-export async function readProviderSource(extensions, provider, bytes) {
+export async function readProviderSource(
+  extensions,
+  provider,
+  bytes,
+  { thumbnail } = {},
+) {
+  const maxWidth = resolveThumbnailWidth(thumbnail);
   await extensions.prepare(provider);
   const source = extensions.open(provider, bytes);
   try {
     return {
       report: source.report,
       provider,
-      thumbnail: await thumbnailOf(
-        source.render(0n, { width: 160, height: 90 }),
-      ),
+      thumbnail: await sourceThumbnail(source, maxWidth),
     };
   } finally {
     source.release();
   }
+}
+
+async function sourceThumbnail(source, maxWidth) {
+  if (maxWidth === null) return null;
+  const { width, height } = source.report;
+  const frame = source.render(0n, thumbnailSize(width, height, maxWidth));
+  return thumbnailOf(frame, maxWidth);
 }
 
 /**
@@ -473,14 +490,21 @@ async function frameShape(file) {
  * order and first frame; a gap is refused unless `missing` holds or blanks it, and every frame must
  * match the first one's format and size. `openExr(file)` returns the provider module's thumbnail
  * and report for an OpenEXR first frame (see {@link exrFirstFrame}). `id` names the source (a
- * relink uses the asset's own), new by default.
+ * relink uses the asset's own), new by default. `thumbnail` applies to a PNG first frame.
  * @param {readonly any[]} files
- * @param {{ frameRate: { readonly num: number, readonly den: number }, missing?: "reject" | "hold" | "blank", openExr?: any, id?: string }} options
+ * @param {{ frameRate: { readonly num: number, readonly den: number }, missing?: "reject" | "hold" | "blank", openExr?: any, id?: string, thumbnail?: import("../types.js").ThumbnailOption }} options
  */
 export async function stageSequence(
   files,
-  { frameRate, missing = "reject", openExr, id = crypto.randomUUID() },
+  {
+    frameRate,
+    missing = "reject",
+    openExr,
+    id = crypto.randomUUID(),
+    thumbnail: wanted,
+  },
 ) {
+  const maxWidth = resolveThumbnailWidth(wanted);
   const numbering = sequenceNumbering(files.map((file) => file.name));
   if (!numbering.ok)
     throw new EditorError(numbering.code, numbering.message, "import");
@@ -537,7 +561,10 @@ export async function stageSequence(
   const opened =
     size.format === "exr"
       ? await openExr(numbered[0].file)
-      : { thumbnail: await pngThumbnail(numbered[0].file, size), report: null };
+      : {
+          thumbnail: await pngThumbnail(numbered[0].file, size, maxWidth),
+          report: null,
+        };
   const { thumbnail } = opened;
   // An OpenEXR sequence's color and report are its first frame's.
   const report = opened.report && {
@@ -587,13 +614,11 @@ export async function stageSequence(
   };
 }
 
-/** A PNG frame's thumbnail, {@link THUMBNAIL_WIDTH} pixels wide. */
-async function pngThumbnail(file, size) {
+async function pngThumbnail(file, size, maxWidth) {
+  if (maxWidth === null) return null;
   const bitmap = await createImageBitmap(await blobOf(file));
-  const canvas = new OffscreenCanvas(
-    THUMBNAIL_WIDTH,
-    Math.max(1, Math.round((THUMBNAIL_WIDTH * size.height) / size.width)),
-  );
+  const { width, height } = thumbnailSize(size.width, size.height, maxWidth);
+  const canvas = new OffscreenCanvas(width, height);
   canvas.getContext("2d").drawImage(bitmap, 0, 0, canvas.width, canvas.height);
   bitmap.close();
   const blob = await canvas.convertToBlob({ type: "image/png" });
@@ -608,15 +633,19 @@ async function pngThumbnail(file, size) {
 
 /**
  * An OpenEXR frame's thumbnail, sampled from the frame provider module `extensions` renders from
- * `bytes` at its own size, with the provider's report.
+ * `bytes` at its own size (`null`, and nothing rendered, with `thumbnail: false`), with the
+ * provider's report.
+ *
+ * @param {any} extensions
+ * @param {Uint8Array} bytes
+ * @param {{ thumbnail?: import("../types.js").ThumbnailOption }} [options]
  */
-export async function exrFirstFrame(extensions, bytes) {
+export async function exrFirstFrame(extensions, bytes, { thumbnail } = {}) {
+  const maxWidth = resolveThumbnailWidth(thumbnail);
   const source = extensions.open({ format: "exr" }, bytes);
   try {
     return {
-      thumbnail: await thumbnailOf(
-        source.render(0n, { width: 160, height: 90 }),
-      ),
+      thumbnail: await sourceThumbnail(source, maxWidth),
       report: source.report,
     };
   } finally {

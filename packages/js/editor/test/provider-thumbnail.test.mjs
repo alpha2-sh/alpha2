@@ -31,7 +31,7 @@ globalThis.FileReader = class {
   }
 };
 
-const { thumbnailOf } =
+const { exrFirstFrame, readProviderSource, thumbnailOf } =
   await import("../dist/browser/runtime/extension-import.js");
 
 /** A half float's bits for `value` in [0, 1]: exact for 0, 0.5 and 1. */
@@ -77,4 +77,84 @@ test("a frame smaller than a thumbnail keeps its size", async () => {
   const thumbnail = await thumbnailOf(frame(64, 36, "rgba8"));
   assert.deepEqual([thumbnail.width, thumbnail.height], [64, 36]);
   assert.deepEqual([drawn[0].width, drawn[0].height], [64, 36]);
+});
+
+function providerOf(width, height, { raster = false } = {}) {
+  const fits = [];
+  const source = {
+    report: { width, height },
+    render(_time, fit) {
+      fits.push([fit.width, fit.height]);
+      return raster
+        ? frame(width, height, "rgba8")
+        : frame(fit.width, fit.height, "rgba8");
+    },
+    release() {},
+  };
+  return {
+    fits,
+    extensions: { prepare: async () => {}, open: () => source },
+  };
+}
+
+test("a vector source is rendered at its thumbnail's size, in its own shape and never enlarged", async () => {
+  const thumbnail = async (width, height, option) => {
+    const { extensions, fits } = providerOf(width, height);
+    const read = await readProviderSource(
+      extensions,
+      { format: "svg" },
+      undefined,
+      { thumbnail: option },
+    );
+    assert.deepEqual(
+      [[read.thumbnail.width, read.thumbnail.height]],
+      fits,
+      "the frame is not scaled again",
+    );
+    return fits[0];
+  };
+  assert.deepEqual(await thumbnail(1280, 720), [160, 90]);
+  assert.deepEqual(await thumbnail(1280, 720, { width: 320 }), [320, 180]);
+  assert.deepEqual(await thumbnail(720, 1280), [160, 284]);
+  assert.deepEqual(await thumbnail(24, 24, { width: 320 }), [24, 24]);
+});
+
+test("a provider source without a thumbnail is opened and not rendered", async () => {
+  const { extensions, fits } = providerOf(1280, 720);
+  const read = await readProviderSource(
+    extensions,
+    { format: "svg" },
+    undefined,
+    { thumbnail: false },
+  );
+  assert.equal(read.thumbnail, null);
+  assert.deepEqual(read.report, { width: 1280, height: 720 });
+  assert.deepEqual(fits, []);
+  const refusing = {
+    prepare: async () => {},
+    open() {
+      throw new Error("not a document");
+    },
+  };
+  await assert.rejects(
+    readProviderSource(refusing, { format: "svg" }, undefined, {
+      thumbnail: false,
+    }),
+    /not a document/,
+  );
+});
+
+test("an OpenEXR first frame is sampled down to the width asked for", async () => {
+  const { extensions } = providerOf(640, 360, { raster: true });
+  const { thumbnail } = await exrFirstFrame(extensions, new Uint8Array(), {
+    thumbnail: { width: 240 },
+  });
+  assert.deepEqual([thumbnail.width, thumbnail.height], [240, 135]);
+  const none = providerOf(640, 360, { raster: true });
+  const read = await exrFirstFrame(none.extensions, new Uint8Array(), {
+    thumbnail: false,
+  });
+  assert.equal(read.thumbnail, null);
+  assert.deepEqual(read.report, { width: 640, height: 360 });
+  assert.deepEqual(none.fits, []);
 });

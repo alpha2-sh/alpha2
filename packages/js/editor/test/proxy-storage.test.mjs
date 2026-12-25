@@ -39,6 +39,7 @@ import {
   VideoSample,
   registerDecoder,
   registerEncoder,
+  registerVideoSampleTransformer,
 } from "mediabunny";
 import { wasmDirectory, wasmSkip } from "./support/wasm.mjs";
 
@@ -107,7 +108,15 @@ class LargeEncoder extends CustomVideoEncoder {
         sample.timestamp,
         sample.duration,
       ),
-      this.first ? { decoderConfig: VP9 } : undefined,
+      this.first
+        ? {
+            decoderConfig: {
+              ...VP9,
+              codedWidth: this.config.width,
+              codedHeight: this.config.height,
+            },
+          }
+        : undefined,
     );
     this.first = false;
   }
@@ -116,6 +125,16 @@ class LargeEncoder extends CustomVideoEncoder {
 }
 registerDecoder(BlankDecoder);
 registerEncoder(LargeEncoder);
+registerVideoSampleTransformer(
+  (sample, { width, height }) =>
+    new VideoSample(new Uint8Array(width * height * 4), {
+      format: "RGBX",
+      codedWidth: width,
+      codedHeight: height,
+      timestamp: sample.timestamp,
+      duration: sample.duration,
+    }),
+);
 
 /**
  * A small MP4 of `frames` tiny VP9 packets at 30 fps from `start` seconds; with `opus`, an Opus
@@ -539,7 +558,314 @@ test("a proxy is written under a name of its own and what a stopped page left is
   }
 });
 
+const sizeOf = ({ record }) => [record.width, record.height];
+const bytesOf = (opfs, hash) =>
+  [`${hash}.json`, `${hash}.mp4`].map((name) =>
+    readFileSync(join(opfs.proxies, name)),
+  );
+
+test("a proxy's size keeps its original's shape, is even, and is never past the original's", async () => {
+  const { proxyTargetSize, resolveProxyLongEdge } = await storeModule();
+  const size = (width, height, longEdge) =>
+    Object.values(proxyTargetSize({ width, height }, longEdge));
+  assert.deepEqual(size(3840, 2160), [960, 540]);
+  assert.deepEqual(size(3840, 2160, 1920), [1920, 1080]);
+  assert.deepEqual(size(1080, 1920, 1280), [720, 1280]);
+  assert.deepEqual(size(640, 360, 1920), [640, 360]);
+  assert.deepEqual(size(4000, 10, 2), [2, 2]);
+  assert.equal(resolveProxyLongEdge(), 960);
+  assert.equal(resolveProxyLongEdge(16_384), 16_384);
+});
+
+test("a kept proxy is used for every long edge that gives its size", async () => {
+  const opfs = origin();
+  try {
+    const { ProxyStore } = await storeModule();
+    const input = await original(30);
+    const store = new ProxyStore();
+    const made = await store.generate(input, made_from(hashA));
+    assert.deepEqual(sizeOf(made), [WIDTH, HEIGHT]);
+    encoder.encoded = 0;
+    for (const longEdge of [undefined, 960, WIDTH, 1920]) {
+      const again = await store.generate(input, made_from(hashA), { longEdge });
+      assert.deepEqual(again.record, made.record);
+    }
+    assert.equal(encoder.encoded, 0, "nothing was encoded again");
+  } finally {
+    opfs.close();
+  }
+});
+
+test("a proxy asked for in another size replaces the kept one", async () => {
+  for (const options of [{}, { move: false }, { writable: false }]) {
+    const opfs = origin(options);
+    try {
+      const { ProxyStore } = await storeModule();
+      const input = await original(30);
+      const store = new ProxyStore();
+      await store.generate(input, made_from(hashA));
+      const smaller = await store.generate(input, made_from(hashA), {
+        longEdge: 32,
+      });
+      assert.deepEqual(sizeOf(smaller), [32, 18]);
+      const found = await store.find(hashA);
+      assert.deepEqual(found.record, smaller.record);
+      assert.equal(found.file.size, smaller.file.size);
+      assert.equal((await store.list()).length, 1);
+      assert.deepEqual(
+        opfs.files(),
+        options.writable === false ? [] : [`${hashA}.json`, `${hashA}.mp4`],
+      );
+    } finally {
+      opfs.close();
+    }
+  }
+});
+
+test("a proxy handed out held is held at once, replaced or not", async () => {
+  const opfs = origin();
+  try {
+    const { ProxyStore } = await storeModule();
+    const { removeKeptProxies } = await storageModule();
+    const input = await original(30);
+    const store = new ProxyStore();
+    for (const longEdge of [64, 64, 32]) {
+      const found = await store.generate(input, made_from(hashA), {
+        longEdge,
+        hold: true,
+      });
+      assert.deepEqual(await removeKeptProxies([hashA]), {
+        removed: [],
+        inUse: [hashA],
+      });
+      await found.hold.release();
+    }
+    assert.deepEqual((await removeKeptProxies([hashA])).removed, [hashA]);
+  } finally {
+    opfs.close();
+  }
+});
+
+test("a proxy another page reads is not replaced, and nothing is encoded for it", async () => {
+  const opfs = origin();
+  try {
+    const { ProxyStore } = await storeModule();
+    const { holdProxy } = await storageModule();
+    const input = await original(30);
+    const store = new ProxyStore();
+    await store.generate(input, made_from(hashA));
+    const before = bytesOf(opfs, hashA);
+    const reading = await holdProxy(hashA);
+    encoder.encoded = 0;
+    await assert.rejects(
+      store.generate(input, made_from(hashA), { longEdge: 32 }),
+      { code: "proxy_in_use" },
+    );
+    assert.equal(encoder.encoded, 0);
+    assert.deepEqual(bytesOf(opfs, hashA), before);
+    await reading.release();
+    const replaced = await store.generate(input, made_from(hashA), {
+      longEdge: 32,
+    });
+    assert.deepEqual(sizeOf(replaced), [32, 18]);
+  } finally {
+    opfs.close();
+  }
+});
+
+test("a proxy another page starts to read while its replacement is made stays as it was", async () => {
+  const opfs = origin();
+  try {
+    const { ProxyStore } = await storeModule();
+    const { holdProxy } = await storageModule();
+    const input = await original(30);
+    const store = new ProxyStore();
+    await store.generate(input, made_from(hashA));
+    const before = bytesOf(opfs, hashA);
+    let reading = null;
+    encoder.encoded = 0;
+    encoder.onEncode = () => {
+      if (encoder.encoded === 10) reading = holdProxy(hashA);
+    };
+    await assert.rejects(
+      store.generate(input, made_from(hashA), { longEdge: 32 }),
+      { code: "proxy_in_use" },
+    );
+    assert.ok(encoder.encoded >= 30, "the replacement had been made");
+    assert.deepEqual(opfs.files(), [`${hashA}.json`, `${hashA}.mp4`]);
+    assert.deepEqual(bytesOf(opfs, hashA), before);
+    await (await reading).release();
+  } finally {
+    encoder.onEncode = () => {};
+    opfs.close();
+  }
+});
+
+test("a cancelled replacement leaves the kept proxy as it was", async () => {
+  const opfs = origin();
+  try {
+    const { ProxyStore } = await storeModule();
+    const input = await original(30);
+    const store = new ProxyStore();
+    await store.generate(input, made_from(hashA));
+    const before = bytesOf(opfs, hashA);
+    const controller = new AbortController();
+    encoder.encoded = 0;
+    encoder.onEncode = () => {
+      if (encoder.encoded === 10) controller.abort(new Error("panel closed"));
+    };
+    await assert.rejects(
+      store.generate(input, made_from(hashA), {
+        longEdge: 32,
+        signal: controller.signal,
+      }),
+      { message: "panel closed" },
+    );
+    assert.deepEqual(opfs.files(), [`${hashA}.json`, `${hashA}.mp4`]);
+    assert.deepEqual(bytesOf(opfs, hashA), before);
+  } finally {
+    encoder.onEncode = () => {};
+    opfs.close();
+  }
+});
+
 const skip = wasmSkip(import.meta.url);
+
+async function clipSession() {
+  const wasm = await import(
+    pathToFileURL(join(wasmDirectory, "alpha2_wasm.js")).href
+  );
+  wasm.initSync({
+    module: readFileSync(join(wasmDirectory, "alpha2_wasm_bg.wasm")),
+  });
+  const { createEditor } = await import("../dist/index.js");
+  const { createBrowserBridge } = await import("../dist/browser/index.js");
+  const editor = createEditor();
+  const staged = [];
+  const bridge = createBrowserBridge({
+    editor,
+    audio: false,
+    assetDecisions: wasm,
+    mediaAdapter: {
+      async stage(file) {
+        const entry = { file, disposed: false };
+        staged.push(entry);
+        return {
+          runtime: {
+            id: file.name,
+            kind: "video",
+            file,
+            width: WIDTH,
+            height: HEIGHT,
+          },
+          description: {},
+          fingerprint: file.fingerprint ?? {},
+          dispose() {
+            entry.disposed = true;
+          },
+        };
+      },
+    },
+  });
+  const clip = await original(30);
+  clip.fingerprint = made_from(hashA);
+  const {
+    assetIds: [id],
+  } = await bridge.importFiles([clip]);
+  return {
+    id,
+    editor,
+    bridge,
+    staged,
+    async close() {
+      await bridge.dispose();
+      editor.dispose();
+    },
+  };
+}
+
+test(
+  "the bridge replaces the proxy it reads itself when asked for another size",
+  { skip },
+  async () => {
+    const opfs = origin();
+    try {
+      const { bridge, id, staged, close } = await clipSession();
+      await bridge.generateProxy(id);
+      const [, first] = staged;
+      encoder.encoded = 0;
+      await bridge.generateProxy(id, { longEdge: 1920 });
+      assert.equal(encoder.encoded, 0, "the adopted proxy has that size");
+      assert.equal(first.disposed, false);
+
+      await bridge.generateProxy(id, { longEdge: 32 });
+      assert.equal(first.disposed, true);
+      assert.equal(bridge.proxyStatus(id).available, true);
+      assert.equal(staged.length, 3);
+      const { ProxyStore } = await storeModule();
+      assert.deepEqual(sizeOf(await new ProxyStore().find(hashA)), [32, 18]);
+      assert.equal((await bridge.listProxies()).length, 1);
+      const { removeKeptProxies } = await storageModule();
+      assert.deepEqual((await removeKeptProxies([hashA])).inUse, [hashA]);
+      await close();
+      assert.deepEqual((await removeKeptProxies([hashA])).removed, [hashA]);
+    } finally {
+      opfs.close();
+    }
+  },
+);
+
+test(
+  "a proxy another page reads keeps serving the bridge that failed to replace it",
+  { skip },
+  async () => {
+    const opfs = origin();
+    try {
+      const { holdProxy } = await storageModule();
+      const { bridge, id, close } = await clipSession();
+      await bridge.generateProxy(id);
+      const before = bytesOf(opfs, hashA);
+      const reading = await holdProxy(hashA);
+      await assert.rejects(bridge.generateProxy(id, { longEdge: 32 }), {
+        code: "proxy_in_use",
+      });
+      assert.deepEqual(bridge.proxyStatus(id), {
+        available: true,
+        generating: null,
+        reading: "original",
+      });
+      assert.deepEqual(bytesOf(opfs, hashA), before);
+      await reading.release();
+      await bridge.generateProxy(id, { longEdge: 32 });
+      await close();
+    } finally {
+      opfs.close();
+    }
+  },
+);
+
+test(
+  "a long edge no proxy can have is refused before anything is made",
+  { skip },
+  async () => {
+    const opfs = origin();
+    try {
+      const { bridge, id, close } = await clipSession();
+      encoder.encoded = 0;
+      for (const longEdge of [0, 1, -4, 1.5, Number.NaN, 16_385, null, "960"])
+        await assert.rejects(
+          bridge.generateProxy(id, { longEdge }),
+          { code: "invalid_proxy_long_edge", entityId: id },
+          String(longEdge),
+        );
+      assert.equal(encoder.encoded, 0);
+      assert.equal(bridge.proxyStatus(id).generating, null);
+      await close();
+    } finally {
+      opfs.close();
+    }
+  },
+);
 
 test(
   "the bridge holds the proxies it reads, lists them, and lets them go to remove them",

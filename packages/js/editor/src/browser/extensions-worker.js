@@ -26,12 +26,14 @@ async function loadModule(wasmUrl) {
 }
 
 const CALLS = {
-  read: (extensions, bytes) => readProviderFile(extensions, bytes),
+  read: (extensions, bytes, { thumbnail }) =>
+    readProviderFile(extensions, bytes, { thumbnail }),
   /** An SVG's diagnostics with the font stack `fonts` (bytes, in fallback order). */
   "svg-diagnostics": (extensions, bytes, { provider, fonts }) =>
     svgDiagnostics(extensions, provider, bytes, fonts),
   /** An OpenEXR sequence's first frame: its thumbnail and report. */
-  "exr-first-frame": (extensions, bytes) => exrFirstFrame(extensions, bytes),
+  "exr-first-frame": (extensions, bytes, { thumbnail }) =>
+    exrFirstFrame(extensions, bytes, { thumbnail }),
   /** A provider source's report and thumbnail; no file for one that reads none. */
   describe: (extensions, bytes, { provider }) =>
     readProviderSource(extensions, provider, bytes),

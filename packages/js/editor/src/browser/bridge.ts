@@ -99,7 +99,12 @@ import {
   stageSequence,
   extensionWasmUrls,
 } from "./runtime/extension-import.js";
-import { ProxyStore } from "./runtime/proxies.js";
+import {
+  ProxyStore,
+  proxyTargetSize,
+  resolveProxyLongEdge,
+} from "./runtime/proxies.js";
+import { resolveThumbnailWidth } from "./runtime/thumbnail.js";
 import {
   blockingIssues,
   compareFingerprints,
@@ -136,6 +141,7 @@ import type {
   RuntimeFont,
   StagedAsset,
   TextBounds,
+  ThumbnailOption,
   WorkerPreview,
 } from "./types.js";
 
@@ -445,11 +451,12 @@ export function createMediaAdapter({
     call: string,
     file: MediaFile,
     signal: AbortSignal,
+    thumbnail?: ThumbnailOption,
   ): Promise<unknown> => {
     try {
       return await callExtensions(
         module,
-        { call, file: file as Blob & { name?: string } },
+        { call, file: file as Blob & { name?: string }, thumbnail },
         { signal },
       );
     } catch (error) {
@@ -467,9 +474,11 @@ export function createMediaAdapter({
   return {
     async stageSequence(files, options, signal) {
       signal.throwIfAborted();
+      resolveThumbnailWidth(options.thumbnail);
       const item = (await stageSequence(files, {
         ...options,
-        openExr: (file: MediaFile) => read("exr-first-frame", file, signal),
+        openExr: (file: MediaFile) =>
+          read("exr-first-frame", file, signal, options.thumbnail),
       })) as StagedAsset & { readonly name?: string };
       signal.throwIfAborted();
       return item;
@@ -480,6 +489,7 @@ export function createMediaAdapter({
       { fingerprint: wanted = true, contentHash = true, thumbnail = true } = {},
     ) {
       signal.throwIfAborted();
+      resolveThumbnailWidth(thumbnail);
       // Start hashing now so it overlaps probing.
       const hashing = new AbortController();
       const stop = () => hashing.abort(signal.reason);
@@ -517,7 +527,7 @@ export function createMediaAdapter({
       kind: string,
       options?: { size?: { width: number; height: number } },
     ) => Promise<MediaFingerprint> | undefined,
-    thumbnail: boolean,
+    thumbnail: ThumbnailOption,
   ): Promise<StagedAsset> {
     // Sniff the bytes first; the provider module loads only for bytes that could match.
     const head = new Uint8Array(await file.slice(0, 4096).arrayBuffer());
@@ -530,7 +540,7 @@ export function createMediaAdapter({
           `${file.name} is ${file.size} bytes; a ${document.what} is read up to ${document.limit}`,
           "import",
         );
-      const found = (await read("read", file, signal)) as {
+      const found = (await read("read", file, signal, thumbnail)) as {
         readonly report: ExtensionReport;
         readonly provider: ProviderSource;
         readonly thumbnail: RuntimeAsset["thumbnail"];
@@ -882,7 +892,7 @@ export function createBrowserBridge(
           fingerprint: false,
         });
       } catch (error) {
-        void hold.release();
+        await hold.release();
         throw error;
       }
       const proxy: ProxyEntry = {
@@ -911,17 +921,56 @@ export function createBrowserBridge(
         proxies.set(hash, proxy);
       } catch (error) {
         staged.dispose();
-        void hold.release();
+        await hold.release();
         throw error;
       }
     })().finally(() => adopting.delete(hash));
     adopting.set(hash, pending);
     return pending;
   }
+  async function adoptKeptProxy(hash: string): Promise<boolean> {
+    // Hold before reading so no other page removes it in between.
+    const hold = await proxyStore.hold(hash);
+    const found = await proxyStore.find(hash).catch(() => null);
+    if (!found) {
+      await hold.release();
+      return false;
+    }
+    await adoptProxy(hash, found, hold);
+    return true;
+  }
   /** Hashes with no stored proxy, not asked again this session. */
   let absentProxies = new Set<string>();
   /** Kept proxies that failed to adopt, by hash, not tried again in this project. */
   let failedProxies = new Map<string, unknown>();
+  const discovering = new Map<string, Promise<void>>();
+  const replacingProxies = new Set<string>();
+  function discoverProxy(id: string, hash: string): Promise<void> {
+    const discovery = adoptKeptProxy(hash)
+      .then(
+        (kept) => {
+          if (!kept) absentProxies.add(hash);
+        },
+        (error: unknown) => {
+          if (failedProxies.has(hash)) return;
+          failedProxies.set(hash, error);
+          if (!disposed)
+            onError(
+              new EditorError(
+                "proxy_unavailable",
+                `The kept proxy of ${id} cannot be used (${error instanceof Error ? error.message : String(error)})`,
+                "proxy",
+                id,
+                true,
+                { cause: error },
+              ),
+            );
+        },
+      )
+      .finally(() => discovering.delete(hash));
+    discovering.set(hash, discovery);
+    return discovery;
+  }
   /**
    * Finds kept proxies for offline sources, and for every source when the caller `wanted` proxies
    * (a proxy conform or export, or preview while it prefers proxies). A proxy that fails to adopt
@@ -939,35 +988,38 @@ export function createBrowserBridge(
         proxies.has(hash) ||
         absentProxies.has(hash) ||
         failedProxies.has(hash) ||
+        replacingProxies.has(hash) ||
         (!wanted && originalOf(document, source.id))
       )
         continue;
-      // Hold before reading so no other page removes it in between.
-      const hold = await proxyStore.hold(hash);
-      const found = await proxyStore.find(hash).catch(() => null);
-      if (!found) {
-        absentProxies.add(hash);
-        void hold.release();
-        continue;
-      }
-      try {
-        await adoptProxy(hash, found, hold);
-      } catch (error) {
-        if (failedProxies.has(hash)) continue;
-        failedProxies.set(hash, error);
-        if (!disposed)
-          onError(
-            new EditorError(
-              "proxy_unavailable",
-              `The kept proxy of ${source.id} cannot be used (${error instanceof Error ? error.message : String(error)})`,
-              "proxy",
-              source.id,
-              true,
-              { cause: error },
-            ),
-          );
-      }
+      await (discovering.get(hash) ?? discoverProxy(source.id, hash));
     }
+  }
+  function previewReadsProxy(hash: string): boolean {
+    return Object.values(editor.draft.assets).some(
+      (asset) =>
+        hashOf(asset) === hash &&
+        previewSelection.get(asset.id)?.media === "proxy",
+    );
+  }
+  function proxyInUse(hash: string, { revision }: ProxyEntry): boolean {
+    return (
+      registry.refs(`proxy:${hash}`, revision) > 1 ||
+      (playing && previewReadsProxy(hash))
+    );
+  }
+  async function letGoOfProxy(hash: string): Promise<boolean> {
+    const proxy = proxies.get(hash);
+    if (!proxy) return false;
+    const shown = previewReadsProxy(hash);
+    proxies.delete(hash);
+    proxy.lease?.release();
+    await proxy.unlocked;
+    if (shown) {
+      renderKey = null;
+      if (engine && !playing) await seek(tick).catch(onError);
+    }
+    return true;
   }
   async function conform(
     purpose: MediaPurpose,
@@ -2709,7 +2761,7 @@ export function createBrowserBridge(
       ? { blob: await range.blob() }
       : { path: range.path };
   }
-  function importFiles(
+  async function importFiles(
     files: readonly (File | MediaReference)[],
     {
       contentHash = true,
@@ -2719,9 +2771,10 @@ export function createBrowserBridge(
       signal?: AbortSignal;
       relinkId?: string;
       contentHash?: boolean;
-      thumbnail?: boolean;
+      thumbnail?: ThumbnailOption;
     } = {},
   ): Promise<{ assetIds: string[] }> {
+    resolveThumbnailWidth(thumbnail);
     return importUnits(
       files.map((file) => ({
         name: file.name,
@@ -2734,45 +2787,52 @@ export function createBrowserBridge(
       options,
     );
   }
-  function importSequence(
+  async function importSequence(
     files: readonly (File | MediaReference)[],
     {
       frameRate,
       missing = "reject",
       signal,
+      thumbnail = true,
     }: {
       frameRate?: { readonly num: number; readonly den: number };
       missing?: "reject" | "hold" | "blank";
       signal?: AbortSignal;
+      thumbnail?: ThumbnailOption;
     } = {},
   ): Promise<{ assetIds: string[] }> {
+    resolveThumbnailWidth(thumbnail);
     const rate = frameRate ?? editor.document.project.settings.frame_rate;
-    return importUnits([sequenceUnit(files, { frameRate: rate, missing })], {
-      signal,
-    });
+    return importUnits(
+      [sequenceUnit(files, { frameRate: rate, missing, thumbnail })],
+      { signal },
+    );
   }
-  function relinkSequence(
+  async function relinkSequence(
     id: string,
     files: readonly (File | MediaReference)[],
-    { signal }: { signal?: AbortSignal } = {},
+    {
+      signal,
+      thumbnail = true,
+    }: { signal?: AbortSignal; thumbnail?: ThumbnailOption } = {},
   ): Promise<{ assetIds: string[] }> {
+    resolveThumbnailWidth(thumbnail);
     const provider = providerOfSource(
       editor.document.project.sources.find((source) => source.id === id),
     );
     if (provider?.format !== "image_sequence")
-      return Promise.reject(
-        new EditorError(
-          "relink_conflict",
-          "Only an image sequence relinks to frames",
-          "relink",
-          id,
-        ),
+      throw new EditorError(
+        "relink_conflict",
+        "Only an image sequence relinks to frames",
+        "relink",
+        id,
       );
     return importUnits(
       [
         sequenceUnit(files, {
           frameRate: provider.frame_rate,
           missing: provider.missing ?? "reject",
+          thumbnail,
           id,
         }),
       ],
@@ -2784,6 +2844,7 @@ export function createBrowserBridge(
     options: {
       readonly frameRate: { readonly num: number; readonly den: number };
       readonly missing: "reject" | "hold" | "blank";
+      readonly thumbnail: ThumbnailOption;
       readonly id?: string;
     },
   ): StageUnit {
@@ -4175,9 +4236,10 @@ export function createBrowserBridge(
       extractions.add(job);
       return job.result;
     },
-    async generateProxy(id, { signal } = {}) {
+    async generateProxy(id, { signal, longEdge } = {}) {
       if (disposed)
         throw new EditorError("disposed", "Bridge is disposed", "proxy", id);
+      const edge = resolveProxyLongEdge(longEdge, id);
       const descriptor = editor.document.assets[id];
       // No single video file for the proxy maker to read.
       const provider = providerOfSource(
@@ -4206,6 +4268,29 @@ export function createBrowserBridge(
           "proxy",
           id,
         );
+      const recorded = descriptor.fingerprint.streams?.video;
+      const target = proxyTargetSize(
+        {
+          width: runtime.width ?? recorded?.width ?? Number.NaN,
+          height: runtime.height ?? recorded?.height ?? Number.NaN,
+        },
+        edge,
+      );
+      const adoptedFits = (): boolean => {
+        const adopted = proxies.get(hash);
+        if (!adopted) return false;
+        const { width, height } = adopted.record;
+        if (width === target.width && height === target.height) return true;
+        if (proxyInUse(hash, adopted))
+          throw new EditorError(
+            "proxy_in_use",
+            `The proxy of ${descriptor.name} has another size and is in use, so it cannot be replaced now`,
+            "proxy",
+            id,
+          );
+        return false;
+      };
+      if (adoptedFits()) return;
       proxyJobs.set(id, 0);
       notifyAssets();
       // A conversion lives as long as the bridge, not the project: a proxy serves every project
@@ -4218,16 +4303,21 @@ export function createBrowserBridge(
         for (;;) {
           // One proxy at a time and none during an export; a starting export preempts it.
           const turn = await proxyTurn(stop);
+          let replaced = false;
+          replacingProxies.add(hash);
           try {
-            // Held until its runtime is released so no page removes it meanwhile.
-            hold = await proxyStore.hold(hash);
+            await discovering.get(hash);
+            if (adoptedFits()) break;
+            replaced = await letGoOfProxy(hash);
             // Notify listeners once per whole percent.
             let percent = 0;
-            const found = (await proxyStore.generate(
+            const found = await proxyStore.generate(
               runtime.file,
               descriptor.fingerprint,
               {
                 signal: AbortSignal.any([stop, turn.signal]),
+                longEdge: edge,
+                hold: true,
                 onProgress: (fraction: number) => {
                   proxyJobs.set(id, fraction);
                   const next = Math.floor(fraction * 100);
@@ -4236,7 +4326,9 @@ export function createBrowserBridge(
                   notifyAssets();
                 },
               },
-            )) as { readonly record: ProxyRecord; readonly file: File };
+            );
+            // Held until its runtime is released so no page removes it meanwhile.
+            hold = found.hold ?? (await proxyStore.hold(hash));
             if (disposed)
               throw new EditorError(
                 "disposed",
@@ -4253,12 +4345,17 @@ export function createBrowserBridge(
             failedProxies.delete(hash);
             break;
           } catch (error) {
-            if (!turn.signal.aborted || stop.aborted) throw error;
-            void hold?.release();
+            await hold?.release();
             hold = null;
+            if (replaced && !disposed && readsMedia(hash)) {
+              await adoptKeptProxy(hash).catch(() => {});
+              if (engine && !playing) refreshPreview();
+            }
+            if (!turn.signal.aborted || stop.aborted) throw error;
             proxyJobs.set(id, 0);
             notifyAssets();
           } finally {
+            replacingProxies.delete(hash);
             turn.end();
           }
         }
