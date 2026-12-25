@@ -86,7 +86,15 @@ import {
 } from "./runtime/sources.js";
 import type { SourceLayerInput } from "./runtime/sources.js";
 import { fingerprintFile } from "./runtime/fingerprint.js";
-import { isRangeFile, withoutSignal } from "./runtime/range-file.js";
+import {
+  DEFAULT_RANGE_CACHE_BYTES,
+  dropRangeBlocks,
+  isRangeFile,
+  rangeBlocksOf,
+  setRangeCacheBytes,
+  takeRangeBlocksOf,
+  withoutSignal,
+} from "./runtime/range-file.js";
 import { openMediaReference } from "./runtime/media-reference.js";
 import { hashInWorker } from "./hash-worker.js";
 import { extractInWorker } from "./extract-worker.js";
@@ -403,6 +411,7 @@ const PLAYBACK_POLICIES: readonly PlaybackPolicy[] = Object.freeze([
  * below a local SSD's read rate and leave one core for the page.
  */
 const IMPORT_STAGE_CONCURRENCY = 4;
+const RANGE_CACHE_BYTES_BESIDE_WORKER = 64 * 1024 * 1024;
 /** `previewIssue` while the frame shows an HDR source this browser hands over only degraded. */
 const DEGRADED_PREVIEW_ISSUE =
   "HDR shown with the browser's tone mapping; the browser cannot export it: export with the native host";
@@ -2139,7 +2148,7 @@ export function createBrowserBridge(
   ): Promise<void> {
     const failed = workerPreview;
     if (!failed && !starting) return;
-    workerPreview = null;
+    leaveWorker();
     workerSent = new Map();
     workerFonts = null;
     copySurface = true;
@@ -2403,7 +2412,7 @@ export function createBrowserBridge(
     boundCanvas = canvas;
     copySurface = false;
     await workerPreview?.dispose();
-    workerPreview = null;
+    leaveWorker();
     workerDiagnostics = null;
     // The main renderer draws on its own canvas and each frame is copied to the bound one, so a
     // renderer rebuilt after GPU loss (or the CPU renderer) needs nothing from the page.
@@ -2475,6 +2484,11 @@ export function createBrowserBridge(
           if (!starting.preview) throw starting.failure;
           workerPreview = starting.preview;
           await workerPreview.ready;
+          setRangeCacheBytes(
+            audio
+              ? RANGE_CACHE_BYTES_BESIDE_WORKER
+              : RANGE_CACHE_BYTES_BESIDE_WORKER / 2,
+          );
           await workerPreview.setPreviewScale(previewScale);
           await workerPreview.setPreviewShutterSamples(previewShutterSamples);
           if (effectDefinitions.size)
@@ -2496,12 +2510,16 @@ export function createBrowserBridge(
       loadedFonts = null;
     } catch (error) {
       void starting?.preview?.dispose();
-      workerPreview = null;
+      leaveWorker();
       await createdEngine.dispose();
       engine = null;
       throw error;
     }
     return true;
+  }
+  function leaveWorker(): void {
+    workerPreview = null;
+    setRangeCacheBytes(DEFAULT_RANGE_CACHE_BYTES);
   }
   function startWorker(
     workerFactory: () => Worker,
@@ -2795,7 +2813,7 @@ export function createBrowserBridge(
           await mixer?.close();
           await supplier?.close();
           await workerPreview?.dispose();
-          workerPreview = null;
+          leaveWorker();
           await engine?.dispose();
           await sources?.dispose();
           engine = null;
@@ -2848,10 +2866,16 @@ export function createBrowserBridge(
         name: file.name,
         stage: async (signal) => {
           const opened = await openMedia(file, signal);
-          const staged = await mediaAdapter.stage(opened, signal, {
-            contentHash,
-            thumbnail,
-          });
+          let staged;
+          try {
+            staged = await mediaAdapter.stage(opened, signal, {
+              contentHash,
+              thumbnail,
+            });
+          } catch (error) {
+            if (isRangeFile(opened)) dropRangeBlocks(opened);
+            throw error;
+          }
           if ((staged.runtime as BridgeRuntime).kind === "video")
             warmPreview(withoutSignal(opened) as MediaFile);
           return staged;
@@ -2862,8 +2886,11 @@ export function createBrowserBridge(
   }
   function warmPreview(file: File | RangeFile): void {
     if (!isRangeFile(file)) return;
-    if (workerPreview) void workerPreview.warmFile(file).catch(() => {});
-    else if (engine) sources?.warmFile(file);
+    if (workerPreview) {
+      const transfer = !audio && !waveforms;
+      const blocks = transfer ? takeRangeBlocksOf(file) : rangeBlocksOf(file);
+      void workerPreview.warmFile(file, { blocks, transfer }).catch(() => {});
+    } else if (engine) sources?.warmFile(file);
   }
   async function importSequence(
     files: readonly (File | MediaReference)[],
@@ -3140,9 +3167,10 @@ export function createBrowserBridge(
         let lease: Lease<BridgeRuntime>;
         try {
           // Call as a method, since a staged asset may be a class instance.
-          lease = registry.put(id, contentRevision, runtime, () =>
-            item.dispose(),
-          );
+          lease = registry.put(id, contentRevision, runtime, () => {
+            if (isRangeFile(runtime.file)) dropRangeBlocks(runtime.file);
+            item.dispose();
+          });
         } catch (error) {
           if (errorCodeOf(error) !== "resource_budget") throw error;
           throw new EditorError(
@@ -3291,6 +3319,7 @@ export function createBrowserBridge(
         extensionWasmUrls: extensionWasmUrls(runtimeAssets),
         videoDecode: "software",
         maxIdleCursors: 0,
+        readAhead: false,
       });
       const { width, height } = project.settings;
       const renderer = new Engine(
@@ -3626,6 +3655,7 @@ export function createBrowserBridge(
           extensionWasmUrls: extensionWasmUrls(runtimeAssets),
           videoDecode,
           maxIdleCursors: 0,
+          readAhead: false,
         });
         // The retry policy picks the renderer: CPU after a self-caused loss or a second page loss.
         const renderer = new Engine(
@@ -3896,7 +3926,7 @@ export function createBrowserBridge(
       await mixer?.close();
       await supplier?.close();
       await (workerPreview as WorkerPreview | null)?.dispose();
-      workerPreview = null;
+      leaveWorker();
       await engine?.dispose();
       await sources?.dispose();
       owners.forEach((owner) => owner.lease.release());

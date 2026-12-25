@@ -709,6 +709,95 @@ report({
 `;
 }
 
+export function editorRangeCacheAndCancel() {
+  return `${prelude}${workerPreview}
+const { EncodedPacketSink, EncodedVideoPacketSource, EncodedPacket, Output, BufferTarget, Mp4OutputFormat } = await import("mediabunny");
+const { rangeCacheBytes } = await import("/packages/js/editor/dist/browser/runtime/range-file.js");
+const LOOPS = 260;
+const LOOP_SECONDS = 2;
+const BLOCK = 256 * 1024;
+const clipBytes = await (await fetch("/tests/corpus/h264-bt709-copy.mp4")).blob();
+const input = new Input({ source: new BlobSource(clipBytes), formats: ALL_FORMATS });
+const track = await input.getPrimaryVideoTrack();
+if (!track) throw new Error("the corpus file has no video");
+const packets = [];
+for await (const packet of new EncodedPacketSink(track).packets()) packets.push(packet);
+const decoderConfig = await track.getDecoderConfig();
+const output = new Output({ format: new Mp4OutputFormat({ fastStart: "in-memory" }), target: new BufferTarget() });
+const source = new EncodedVideoPacketSource("avc");
+output.addVideoTrack(source, { frameRate: 30 });
+await output.start();
+let sequence = 0;
+for (let loop = 0; loop < LOOPS; loop += 1)
+  for (const packet of packets) {
+    const copy = new EncodedPacket(packet.data, packet.type, packet.timestamp + loop * LOOP_SECONDS, packet.duration, sequence);
+    await source.add(copy, sequence === 0 && decoderConfig ? { decoderConfig } : undefined);
+    sequence += 1;
+  }
+await output.finalize();
+input.dispose();
+const long = /** @type {ArrayBuffer} */ (output.target.buffer);
+const url = "/__held/" + crypto.randomUUID() + ".mp4";
+await fetch(url, { method: "PUT", body: long });
+const lastBlock = Math.floor((long.byteLength - 1) / BLOCK);
+const blocksAsked = async () => /** @type {[number, number][]} */ (await (await fetch(url + "?ranges")).json())
+  .filter(([first, last]) => last > first)
+  .map(([first, last]) => [Math.floor(first / BLOCK), Math.floor(last / BLOCK)]);
+
+const editor = createEditor();
+/** @type {string[]} */
+const reported = [];
+const bridge = createBrowserBridge({
+  editor, runtimeAssets: { ...runtimeAssets, workerFactory: recordedWorker }, audio: false,
+  onError: (/** @type {any} */ error) => reported.push(String(error?.code) + ": " + error?.message),
+});
+const canvas = document.createElement("canvas");
+document.body.append(canvas);
+await bridge.bindPreview(canvas);
+const { assetIds: [id] } = await bridge.importFiles([{ url: url + "?delay=25", name: "long.mp4" }], { contentHash: false, thumbnail: false });
+const kept = rangeCacheBytes();
+const handed = requests.filter(({ type }) => type === "warm-file").map(({ blocks }) => blocks.length);
+const span = { start: 0, end: LOOPS * LOOP_SECONDS * 120000 };
+const placed = editor.dispatch({ type: "track.add", track: { id: "v", kind: "video", name: "V",
+  clips: [{ id: "c", source_id: id, timeline_range: span, source_range: span }] } });
+if (placed.ok === false) throw placed.error;
+const at = (/** @type {number} */ loop) => (loop * LOOP_SECONDS + 0.5) * 120000;
+await bridge.seek(at(0));
+const picture = await pictureOf(canvas);
+await bridge.seek(at(0) + 4000);
+const other = await pictureOf(canvas);
+await new Promise((resolve) => setTimeout(resolve, 200));
+const ahead = (await blocksAsked()).some(([first, last]) => first > 0 && last > first);
+/** @type {boolean[]} */
+const shown = [];
+for (const loop of [LOOPS - 20, 30, 140, 32, 8]) {
+  await bridge.seek(at(loop));
+  shown.push((await pictureOf(canvas)) === picture);
+}
+const scrubbed = [];
+for (const loop of [60, 200, 62, 100, 201, 64, 202]) {
+  scrubbed.push(bridge.seek(at(loop)));
+  await new Promise((resolve) => setTimeout(resolve, 10));
+}
+await Promise.all(scrubbed);
+shown.push((await pictureOf(canvas)) === picture);
+const asked = await blocksAsked();
+const header = asked.filter(([first]) => first === 0).length;
+const { liveDecoders, idleDecoders, preparedDecoders, decodeFallbackFrames } = decoders();
+const backend = bridge.previewBackend;
+await bridge.dispose();
+const left = rangeCacheBytes();
+report({
+  ok: backend === "worker" && lastBlock > 16 && kept > 0 && left === 0 && handed.length === 1 && handed[0] > 0
+    && picture !== other && shown.every(Boolean) && ahead && header === 1
+    && liveDecoders === 1 && idleDecoders === 0 && preparedDecoders === 0 && decodeFallbackFrames === 0
+    && reported.length === 0,
+  backend, bytes: long.byteLength, lastBlock, kept, handed, shown, ahead, header, requests: asked.length, left,
+  liveDecoders, idleDecoders, preparedDecoders, decodeFallbackFrames, reported,
+});
+`;
+}
+
 // ALPHA2_CASE_QUERY='?project=<perf project>&assets=<id>:<path>,...&decode=software' \
 //   node scripts/test-wasm-browser.mjs --case editor-export-perf
 export function editorExportPerf() {

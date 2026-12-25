@@ -28,7 +28,13 @@ import {
   seekVideoFrame,
   unloadVideo,
 } from "./preview-utils.js";
-import { isRangeFile } from "./range-file.js";
+import {
+  isRangeFile,
+  type PlaybackReader,
+  type RangeFile,
+  rangeKeyOf,
+  reviveRangeFile,
+} from "./range-file.js";
 import { decodeStill, stillRaster } from "./still.js";
 import type { MediaFile } from "./assets.js";
 
@@ -81,6 +87,8 @@ export interface SourcePixelsOptions {
    * source; 4 by default.
    */
   readonly maxIdleCursors?: number;
+  /** Whether files read by HTTP ranges are read ahead of the frames asked for; true by default. */
+  readonly readAhead?: boolean;
 }
 
 export interface PixelsForOptions {
@@ -156,9 +164,35 @@ export interface SourcePixelsDiagnostics {
   warmedFiles: number;
 }
 
-interface SharedVideoInput {
-  readonly file: MediaFile;
+class SharedVideoInput {
   readonly input: MediabunnyVideoInput;
+  readonly #reader: PlaybackReader | undefined;
+  #cursors = 0;
+
+  constructor(
+    public file: MediaFile,
+    readAhead: boolean,
+  ) {
+    if (readAhead && isRangeFile(file))
+      this.#reader = (reviveRangeFile(file) as RangeFile).playbackReader();
+    this.input = new MediabunnyVideoInput(this.#reader ?? file);
+  }
+
+  join(): void {
+    this.#cursors += 1;
+    this.#reader?.setActiveStreams(this.#cursors);
+    this.#reader?.play();
+  }
+
+  leave(): void {
+    this.#cursors -= 1;
+    this.#reader?.setActiveStreams(this.#cursors);
+  }
+
+  dispose(): void {
+    this.#reader?.stop();
+    this.input.dispose();
+  }
 }
 
 interface DecoderCursor {
@@ -296,6 +330,7 @@ export class SourcePixels {
    */
   readonly videoDecode: VideoDecodeMode;
   readonly maxIdleCursors: number;
+  readonly readAhead: boolean;
 
   constructor(
     library?: unknown,
@@ -306,6 +341,7 @@ export class SourcePixels {
       extensionWasmUrls,
       videoDecode = "auto",
       maxIdleCursors = DEFAULT_MAX_IDLE_CURSORS,
+      readAhead = true,
     }: SourcePixelsOptions = {},
   ) {
     if (videoDecode !== "auto" && videoDecode !== "software")
@@ -323,6 +359,7 @@ export class SourcePixels {
     this.extensionWasmUrls = extensionWasmUrls;
     this.videoDecode = videoDecode;
     this.maxIdleCursors = maxIdleCursors;
+    this.readAhead = readAhead;
   }
 
   get diagnostics(): SourcePixelsDiagnostics {
@@ -1065,26 +1102,28 @@ export class SourcePixels {
       video.close();
       throw new Error(`the decoder of ${decoder.sourceId} was closed`);
     }
+    decoder.shared.join();
     return video;
   }
 
   #inputOf(sourceId: string, file: MediaFile): SharedVideoInput {
     const known = this.#inputs.get(sourceId);
     if (known?.file === file) return known;
-    known?.input.dispose();
-    const shared = this.#takeWarmed(file) ?? sharedVideoInput(file);
+    known?.dispose();
+    const shared =
+      this.#takeWarmed(file) ?? new SharedVideoInput(file, this.readAhead);
     this.#inputs.set(sourceId, shared);
     return shared;
   }
 
   #takeWarmed(file: MediaFile): SharedVideoInput | undefined {
     if (!isRangeFile(file)) return undefined;
-    const warmed = this.#warmed.get(file.url);
+    const key = rangeKeyOf(file);
+    const warmed = this.#warmed.get(key);
     if (!warmed) return undefined;
-    this.#warmed.delete(file.url);
-    if (warmed.file.size === file.size) return { file, input: warmed.input };
-    warmed.input.dispose();
-    return undefined;
+    this.#warmed.delete(key);
+    warmed.file = file;
+    return warmed;
   }
 
   #discardOpened(decoder: DecoderCursor): void {
@@ -1092,24 +1131,25 @@ export class SourcePixels {
     const { shared } = decoder;
     if (!shared || this.#inputs.get(decoder.sourceId) !== shared) return;
     this.#inputs.delete(decoder.sourceId);
-    shared.input.dispose();
+    shared.dispose();
   }
 
   /** Opens the container of a file read by HTTP ranges before a source shows it. */
   warmFile(file: MediaFile): void {
-    if (!isRangeFile(file) || this.#warmed.has(file.url)) return;
-    const { url } = file;
-    const warmed = sharedVideoInput(file);
-    this.#warmed.set(url, warmed);
-    for (const [oldest, { input }] of this.#warmed) {
+    if (!isRangeFile(file)) return;
+    const key = rangeKeyOf(file);
+    if (this.#warmed.has(key)) return;
+    const warmed = new SharedVideoInput(file, this.readAhead);
+    this.#warmed.set(key, warmed);
+    for (const [oldest, shared] of this.#warmed) {
       if (this.#warmed.size <= WARM_FILES) break;
       this.#warmed.delete(oldest);
-      input.dispose();
+      shared.dispose();
     }
     warmed.input.open().catch(() => {
-      if (this.#warmed.get(url) !== warmed) return;
-      this.#warmed.delete(url);
-      warmed.input.dispose();
+      if (this.#warmed.get(key) !== warmed) return;
+      this.#warmed.delete(key);
+      warmed.dispose();
     });
   }
 
@@ -1463,10 +1503,10 @@ export class SourcePixels {
         this.#frame - preparedFrame > PREPARED_FRAMES
       )
         this.#closePrepared(cursor);
-    for (const [sourceId, { input }] of this.#inputs) {
+    for (const [sourceId, shared] of this.#inputs) {
       if (liveIds.has(sourceId)) continue;
       this.#inputs.delete(sourceId);
-      input.dispose();
+      shared.dispose();
     }
     for (const [cursor, fallback] of this.#seekVideos) {
       if (liveIds.has(fallback.sourceId)) continue;
@@ -1481,7 +1521,7 @@ export class SourcePixels {
 
   async dispose(): Promise<void> {
     await this.release(new Set());
-    for (const { input } of this.#warmed.values()) input.dispose();
+    for (const shared of this.#warmed.values()) shared.dispose();
     this.#warmed.clear();
   }
 }
@@ -1534,20 +1574,16 @@ function closeDecoder(decoder: DecoderCursor): void {
   closeOpened(decoder);
 }
 
-function sharedVideoInput(file: MediaFile): SharedVideoInput {
-  return {
-    file,
-    input: new MediabunnyVideoInput(file),
-  };
-}
-
 function ticksOf(seconds: number): bigint {
   return BigInt(Math.round(seconds * TICKS_PER_SECOND));
 }
 
 /** Closes a cursor's opened decoder so its next read opens another. */
 function closeOpened(decoder: DecoderCursor): void {
-  decoder.video?.close();
+  if (decoder.video) {
+    decoder.video.close();
+    decoder.shared?.leave();
+  }
   decoder.video = null;
   decoder.opening = null;
 }

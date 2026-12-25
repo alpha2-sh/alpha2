@@ -843,7 +843,7 @@ export async function streamPeaks(
   }: StreamPeaksOptions = {},
 ): Promise<Float32Array | null> {
   const input = new Input({
-    source: mediaSource(file),
+    source: mediaSource(file, { cache: false }),
     formats: ALL_FORMATS,
   });
   try {

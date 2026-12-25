@@ -1,7 +1,12 @@
 import { Alpha2WasmError, serializeError } from "alpha2/worker-error";
 import { withinActiveTime } from "alpha2/active-clock";
 import { SourcePixels } from "./runtime/sources.js";
-import { reviveAssetFiles, reviveRangeFile } from "./runtime/range-file.js";
+import {
+  isRangeFile,
+  keepRangeBlocks,
+  reviveAssetFiles,
+  reviveRangeFile,
+} from "./runtime/range-file.js";
 import { extensionWasmUrls } from "./runtime/extension-import.js";
 import { AudioWindowSupplier, mixBlock } from "./runtime/audio.js";
 import { hasContent } from "./runtime/content.js";
@@ -179,7 +184,9 @@ function serveEditorWorker(scope) {
           } else if (type === "set-preview-shutter-samples") {
             engine.setPreviewShutterSamples(request.samples);
           } else if (type === "warm-file") {
-            pixels.warmFile(reviveRangeFile(request.file));
+            const file = reviveRangeFile(request.file);
+            if (isRangeFile(file)) keepRangeBlocks(file, request.blocks ?? []);
+            pixels.warmFile(file);
           } else if (type === "set-tracing") {
             if (request.passTiming !== undefined)
               engine.setPassTiming(request.passTiming);
@@ -418,9 +425,13 @@ export function createWorkerPreview(
       await ready;
       return call("register-effects", { effects });
     },
-    async warmFile(file) {
+    async warmFile(file, { blocks = [], transfer = false } = {}) {
       await ready;
-      return call("warm-file", { file });
+      return call(
+        "warm-file",
+        { file, blocks },
+        transfer ? blocks.map(({ bytes }) => bytes.buffer) : [],
+      );
     },
     async mix(startSample, frames) {
       await ready;

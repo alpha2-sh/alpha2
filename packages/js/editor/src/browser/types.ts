@@ -118,6 +118,11 @@ export interface RangeFile {
   /** The whole file read into a `Blob`. */
   blob(): Promise<Blob>;
 }
+/** A cached part of a {@link RangeFile}: its number and bytes. */
+export interface RangeBlock {
+  readonly index: number;
+  readonly bytes: Uint8Array<ArrayBuffer>;
+}
 /**
  * A file an export outside this browser reads, as `BrowserBridge.nativeAssets` lists it: its bytes
  * (`blob`), or the `path` a {@link MediaReference} gave for it.
@@ -1115,7 +1120,15 @@ export interface WorkerPreview {
    * Opens a video the worker will soon show, so its first frame does not wait for the container.
    * Only a file read by HTTP ranges, as an imported media reference is, gains from it.
    */
-  warmFile(file: File | RangeFile): Promise<void>;
+  warmFile(
+    file: File | RangeFile,
+    options?: {
+      /** Parts of the file this page already read, which the worker then does not fetch again. */
+      readonly blocks?: readonly RangeBlock[];
+      /** Moves the bytes of `blocks` to the worker instead of copying them. */
+      readonly transfer?: boolean;
+    },
+  ): Promise<void>;
   /** Turns per-pass timing and upload logging of the worker's renderer on or off. */
   setTracing(options: {
     passTiming?: boolean;
