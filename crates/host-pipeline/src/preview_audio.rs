@@ -350,6 +350,10 @@ impl<S> Control<S> {
         }
     }
 
+    fn forget_replacement_error(&mut self) {
+        self.replacement_error = None;
+    }
+
     fn forget_taken_replacement_error(&mut self) {
         self.replacement_error.take_if(|error| error.taken);
     }

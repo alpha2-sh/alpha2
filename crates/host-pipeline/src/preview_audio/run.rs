@@ -180,6 +180,7 @@ impl<S: ProjectAudioSources + Send + 'static> MixRun<S> {
     fn replace(&mut self, replacement: Replacement<S>, plays_on: bool) {
         let Some(mut waiting) = self.waiting.take() else {
             if self.mixer.follow(&replacement) {
+                lock(&self.control.0).forget_replacement_error();
                 return;
             }
             if let Some(mut unopened) = plays_on.then(|| self.mixer.sources.fork()).flatten() {
@@ -190,13 +191,17 @@ impl<S: ProjectAudioSources + Send + 'static> MixRun<S> {
                     skipped_rebinds: Some(replacement.rebinds),
                 });
                 self.warm_up_waiting();
-            } else if let Err(error) =
-                self.mixer
-                    .replace_shared(Arc::clone(&replacement.snapshot), |sources| {
-                        replacement.rebind(sources);
-                    })
-            {
-                lock(&self.control.0).refuse_replacement(&error);
+            } else {
+                let replaced =
+                    self.mixer
+                        .replace_shared(Arc::clone(&replacement.snapshot), |sources| {
+                            replacement.rebind(sources);
+                        });
+                let mut state = lock(&self.control.0);
+                match replaced {
+                    Ok(()) => state.forget_replacement_error(),
+                    Err(error) => state.refuse_replacement(&error),
+                }
             }
             return;
         };
@@ -207,7 +212,7 @@ impl<S: ProjectAudioSources + Send + 'static> MixRun<S> {
             && self.mixer.follow(&skipped)
         {
             self.drop_second();
-            lock(&self.control.0).forget_taken_replacement_error();
+            lock(&self.control.0).forget_replacement_error();
             return;
         }
         self.waiting = Some(waiting);
@@ -305,7 +310,7 @@ impl<S: ProjectAudioSources + Send + 'static> MixRun<S> {
     fn take_over(&mut self, mut mixer: Mixer<S>) {
         mixer.set_levels(self.mixer.levels);
         let old = std::mem::replace(&mut self.mixer, mixer);
-        lock(&self.control.0).forget_taken_replacement_error();
+        lock(&self.control.0).forget_replacement_error();
         self.close(old);
     }
 

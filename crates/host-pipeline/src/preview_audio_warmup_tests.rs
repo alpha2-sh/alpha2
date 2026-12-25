@@ -713,6 +713,30 @@ fn a_replacement_that_keeps_failing_alike_is_reported_once() {
 }
 
 #[test]
+fn an_unread_failure_is_not_reported_once_a_newer_project_plays() {
+    let preview = Preview::start("unread-failure", 8 * i64::from(RATE), None, 0);
+    let unread = || {
+        lock(&preview.mix.control.0)
+            .replacement_error
+            .as_ref()
+            .is_some_and(|error| !error.taken)
+    };
+    preview.replace_unreadable(reverberant(0.5));
+    wait_for("the replacement fails", unread);
+    preview.replace(hour_project(), 0);
+    wait_for("a followed project clears it", || !unread());
+    preview.replace_unreadable(reverberant(0.5));
+    wait_for("the replacement fails again", unread);
+    preview.mix.pause();
+    preview.replace(reverberant(0.5), 0);
+    let origin = preview.mix.reposition(i64::from(RATE));
+    mixed(&preview.ring, origin, 2);
+    assert!(!unread());
+    assert_eq!(preview.failure(), None);
+    preview.end();
+}
+
+#[test]
 fn an_update_the_playing_mix_can_follow_is_heard_after_a_replacement_failed() {
     let start = 8 * i64::from(RATE);
     let preview = Preview::start("back-again", start, None, 0);
