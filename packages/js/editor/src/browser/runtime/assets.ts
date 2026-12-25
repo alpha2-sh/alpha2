@@ -877,9 +877,9 @@ function require2d(canvas: HTMLCanvasElement): CanvasRenderingContext2D {
 }
 
 /**
- * A thumbnail at most `maxWidth` wide of `image` shown at `width` x `height`. With `orientation`, `image` is a decoded
- * frame that is mirrored left to right when `mirror` is set, then rotated `rotation` degrees
- * clockwise to show upright.
+ * A thumbnail at most `maxWidth` wide of `image` shown at `width` x `height`. With `orientation`,
+ * `image` is a decoded frame that is mirrored left to right when `mirror` is set, then rotated
+ * `rotation` degrees clockwise to show upright.
  */
 function thumbnailFrom(
   image: CanvasImageSource,

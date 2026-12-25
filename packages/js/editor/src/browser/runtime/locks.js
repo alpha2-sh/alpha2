@@ -37,7 +37,7 @@ export async function holdShared(name) {
 
 /**
  * Runs `remove` holding the lock `name` exclusively, only if no page holds it, and resolves to
- * whether it ran. Without Web Locks it runs.
+ * whether it ran. Without Web Locks, or if refused, it runs.
  * @param {string} name
  * @param {() => Promise<void>} remove
  * @returns {Promise<boolean>}
@@ -48,15 +48,23 @@ export async function whenUnheld(name, remove) {
     await remove();
     return true;
   }
-  return manager.request(
-    name,
-    { mode: "exclusive", ifAvailable: true },
-    async (lock) => {
-      if (!lock) return false;
-      await remove();
-      return true;
-    },
-  );
+  let answered = false;
+  try {
+    return await manager.request(
+      name,
+      { mode: "exclusive", ifAvailable: true },
+      async (lock) => {
+        answered = true;
+        if (!lock) return false;
+        await remove();
+        return true;
+      },
+    );
+  } catch (error) {
+    if (answered) throw error;
+    await remove();
+    return true;
+  }
 }
 
 /**
