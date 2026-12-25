@@ -988,8 +988,8 @@ export function createBrowserBridge(
         proxies.has(hash) ||
         absentProxies.has(hash) ||
         failedProxies.has(hash) ||
-        replacingProxies.has(hash) ||
-        (!wanted && originalOf(document, source.id))
+        ((!wanted || replacingProxies.has(hash)) &&
+          originalOf(document, source.id))
       )
         continue;
       await (discovering.get(hash) ?? discoverProxy(source.id, hash));
@@ -1002,24 +1002,41 @@ export function createBrowserBridge(
         previewSelection.get(asset.id)?.media === "proxy",
     );
   }
+  function standsInForOffline(hash: string): boolean {
+    const document = editor.document;
+    return Object.values(document.assets).some(
+      (asset) => hashOf(asset) === hash && !originalOf(document, asset.id),
+    );
+  }
+  function playingOrStarting(): boolean {
+    return playing || startingPlay === playGeneration;
+  }
   function proxyInUse(hash: string, { revision }: ProxyEntry): boolean {
     return (
       registry.refs(`proxy:${hash}`, revision) > 1 ||
-      (playing && previewReadsProxy(hash))
+      (playingOrStarting() && previewReadsProxy(hash)) ||
+      standsInForOffline(hash)
     );
   }
-  async function letGoOfProxy(hash: string): Promise<boolean> {
-    const proxy = proxies.get(hash);
-    if (!proxy) return false;
+  async function letGoOfProxy(
+    hash: string,
+    proxy: ProxyEntry,
+    signal: AbortSignal,
+  ): Promise<void> {
     const shown = previewReadsProxy(hash);
     proxies.delete(hash);
     proxy.lease?.release();
     await proxy.unlocked;
     if (shown) {
       renderKey = null;
-      if (engine && !playing) await seek(tick).catch(onError);
+      if (engine && !playingOrStarting()) {
+        refreshPreview();
+        await settledOrAborted(
+          queue.then(() => {}),
+          signal,
+        );
+      }
     }
-    return true;
   }
   async function conform(
     purpose: MediaPurpose,
@@ -1180,6 +1197,7 @@ export function createBrowserBridge(
     skippedRequests = 0,
     bitmapTransfers = 0,
     playGeneration = 0,
+    startingPlay: number | null = null,
     sessionGeneration = editor.generation;
   /**
    * Preview's media for a source: what the engine selected (the original unless offline), opened
@@ -2224,12 +2242,24 @@ export function createBrowserBridge(
     );
     return false;
   }
+  async function play(
+    rate?: number,
+    options?: { loop?: boolean; policy?: PlaybackPolicy },
+  ): Promise<void> {
+    const started = startPlayback(rate, options);
+    const generation = (startingPlay = playGeneration);
+    try {
+      await started;
+    } finally {
+      if (startingPlay === generation) startingPlay = null;
+    }
+  }
   /**
    * Plays from the current time at `rate` (negative plays backwards) under playback `policy`; the
    * engine's clock decides which frame shows when and whether sound plays. Sound that cannot start
    * in time is dropped rather than holding the picture.
    */
-  async function play(
+  async function startPlayback(
     rate = 1,
     {
       loop = false,
@@ -4311,19 +4341,23 @@ export function createBrowserBridge(
         for (;;) {
           // One proxy at a time and none during an export; a starting export preempts it.
           const turn = await proxyTurn(stop);
-          let replaced = false;
+          const during = AbortSignal.any([stop, turn.signal]);
+          let replaced: ProxyEntry | undefined;
           replacingProxies.add(hash);
           try {
             await discovering.get(hash);
+            if (!proxies.has(hash) && standsInForOffline(hash))
+              await adoptKeptProxy(hash).catch(() => {});
             if (adoptedFits()) break;
-            replaced = await letGoOfProxy(hash);
+            replaced = proxies.get(hash);
+            if (replaced) await letGoOfProxy(hash, replaced, during);
             // Notify listeners once per whole percent.
             let percent = 0;
             const found = await proxyStore.generate(
               runtime.file,
               descriptor.fingerprint,
               {
-                signal: AbortSignal.any([stop, turn.signal]),
+                signal: during,
                 longEdge: edge,
                 hold: true,
                 onProgress: (fraction: number) => {
@@ -4357,7 +4391,7 @@ export function createBrowserBridge(
             hold = null;
             if (replaced && !disposed && readsMedia(hash)) {
               await adoptKeptProxy(hash).catch(() => {});
-              if (engine && !playing) refreshPreview();
+              if (engine && !playingOrStarting()) refreshPreview();
             }
             if (!turn.signal.aborted || stop.aborted) throw error;
             proxyJobs.set(id, 0);

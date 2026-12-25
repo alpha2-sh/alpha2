@@ -1,4 +1,4 @@
-import { FakeCanvas } from "./support/preview-stubs.mjs";
+import { FakeCanvas, workingWorker } from "./support/preview-stubs.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -87,6 +87,7 @@ async function session({
   kept = {},
   stageProxy,
   resourceLimit,
+  workerFactory,
 } = {}) {
   const reported = [];
   const engine = await engineWasm();
@@ -107,6 +108,7 @@ async function session({
     audio: false,
     assetDecisions,
     resourceLimit,
+    ...(workerFactory ? { runtimeAssets: { workerFactory } } : {}),
     onError: (error) => reported.push(error),
     mediaAdapter: {
       async stage(file, signal, options) {
@@ -706,9 +708,10 @@ test(
   },
 );
 
-const watchingProxy = async () => {
+const watchingProxy = async (options) => {
   const opened = await session({
     kept: { [hash("a")]: keptProxy(hash("a")) },
+    ...options,
   });
   const { bridge, editor } = opened;
   await importClip(bridge, "clip", "a");
@@ -804,6 +807,133 @@ test(
     assert.equal(bridge.proxyStatus("clip").available, true);
     assert.deepEqual(reported, []);
     await bridge.dispose();
+    editor.dispose();
+  },
+);
+
+const addOffline = (editor, id) => {
+  ok(
+    editor.dispatch({
+      type: "asset.put",
+      asset: { ...editor.document.assets[id], missing: true },
+    }),
+  );
+};
+
+test(
+  "a proxy an offline source with the same media is shown through is not replaced",
+  { skip },
+  async () => {
+    for (const adopted of [true, false]) {
+      const { editor, bridge, conversions, reported } = await session({
+        kept: { [hash("a")]: keptProxy(hash("a")) },
+      });
+      await importClip(bridge, "clip", "a");
+      await importClip(bridge, "twin", "a");
+      place(editor, "clip");
+      place(editor, "twin");
+      addOffline(editor, "twin");
+      await bridge.bindPreview(new FakeCanvas(64, 36));
+      if (adopted) assert.equal(await bridge.seek(0), true);
+      const refused = assert.rejects(
+        bridge.generateProxy("clip", { longEdge: 48 }),
+        { code: "proxy_in_use", entityId: "clip" },
+      );
+      assert.equal(await bridge.seek(4000), true);
+      await refused;
+      assert.equal(conversions.length, 0);
+      assert.equal(bridge.proxyStatus("twin").reading, "proxy");
+      assert.deepEqual(reported, []);
+      await bridge.dispose();
+      editor.dispose();
+    }
+  },
+);
+
+test(
+  "a source that goes offline while its proxy is made again is shown through the kept one",
+  { skip },
+  async () => {
+    const { editor, bridge, conversions, reported } = await watchingProxy();
+    await importClip(bridge, "twin", "a");
+    place(editor, "twin");
+    assert.equal(await bridge.seek(0), true);
+    const making = bridge.generateProxy("clip", { longEdge: 48 });
+    await until(() => conversions.length === 1, "the conversion starts");
+    addOffline(editor, "twin");
+    assert.equal(await bridge.seek(4000), true);
+    assert.equal(bridge.proxyStatus("twin").reading, "proxy");
+    conversions[0].fail(new Error("still held"));
+    await assert.rejects(making, /still held/);
+    assert.equal(await bridge.seek(0), true);
+    assert.deepEqual(reported, []);
+    await bridge.dispose();
+    editor.dispose();
+  },
+);
+
+test(
+  "a play that is still starting counts as playback of the proxy it shows, and starts",
+  { skip },
+  async (t) => {
+    const { editor, bridge, conversions, reported } = await watchingProxy();
+    globalThis.stubEngine.audible = () => true;
+    t.after(() => delete globalThis.stubEngine.audible);
+    const mixer = globalThis.stubEngine.mixers.at(-1);
+    let sound;
+    mixer.resume = () => new Promise((resolve) => (sound = resolve));
+    mixer.start = async () => {};
+    const starting = bridge.play();
+    await assert.rejects(bridge.generateProxy("clip", { longEdge: 48 }), {
+      code: "proxy_in_use",
+    });
+    sound();
+    await starting;
+    assert.equal(bridge.playing, true);
+    assert.equal(conversions.length, 0);
+    bridge.pause();
+
+    const abandoned = bridge.play();
+    bridge.pause();
+    const making = bridge.generateProxy("clip", { longEdge: 48 });
+    await until(() => conversions.length === 1, "a paused play is not in use");
+    sound();
+    await abandoned;
+    conversions[0].finish({ width: 48, height: 28 });
+    await making;
+    assert.deepEqual(reported, []);
+    await bridge.dispose();
+    editor.dispose();
+  },
+);
+
+test(
+  "disposal does not wait for a preview worker that stops answering while a proxy is replaced",
+  { skip },
+  async () => {
+    let mute = false;
+    let muted = 0;
+    const { editor, bridge } = await watchingProxy({
+      workerFactory: () => {
+        const worker = workingWorker();
+        const answer = worker.postMessage;
+        worker.postMessage = (message, transfer) => {
+          if (mute) muted += 1;
+          else answer(message, transfer);
+        };
+        return worker;
+      },
+    });
+    mute = true;
+    const making = bridge.generateProxy("clip", { longEdge: 48 });
+    making.catch(() => {});
+    await until(() => muted > 0, "the worker is asked for the original");
+    const outcome = await Promise.race([
+      bridge.dispose().then(() => "disposed"),
+      settle(2000).then(() => "waiting"),
+    ]);
+    assert.equal(outcome, "disposed");
+    await assert.rejects(making);
     editor.dispose();
   },
 );
