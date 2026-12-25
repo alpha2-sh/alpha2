@@ -84,10 +84,8 @@ impl From<u64> for ByteBudget {
 
 /// Opens a source's audio stream (`None` is its default one) for the windows. Forked windows
 /// call it from their own threads.
-pub type OpenAudio<D> = Box<OpenAudioStream<D>>;
-
-type OpenAudioStream<D> =
-    dyn Fn(&SourceId, Option<u32>) -> Result<D, AudioWindowError> + Send + Sync;
+pub type OpenAudio<D> =
+    Arc<dyn Fn(&SourceId, Option<u32>) -> Result<D, AudioWindowError> + Send + Sync>;
 
 /// One window of a source stream and the decoder that fills it.
 pub struct WindowedAudioSource<D> {
@@ -268,7 +266,7 @@ pub type AudioStreamKey = (SourceId, Option<u32>);
 pub struct WindowedAudioSources<D> {
     /// The rate the mix reads at.
     pub sample_rate: u32,
-    open: Arc<OpenAudioStream<D>>,
+    open: OpenAudio<D>,
     /// One window per disjoint range of a source stream: two clips of one media may read
     /// unrelated ranges, and one window over both would decode and retain everything between.
     pub sources: HashMap<AudioStreamKey, Vec<WindowedAudioSource<D>>>,
@@ -288,7 +286,7 @@ impl<D: WindowedAudioDecoder> WindowedAudioSources<D> {
     pub fn new(sample_rate: u32, byte_budget: impl Into<ByteBudget>, open: OpenAudio<D>) -> Self {
         Self {
             sample_rate,
-            open: Arc::from(open),
+            open,
             sources: HashMap::new(),
             byte_budget: byte_budget.into(),
             retained_bytes: 0,
@@ -431,7 +429,7 @@ impl<D: WindowedAudioDecoder> WindowedAudioSources<D> {
     /// Opens source streams with `open` from now on and keeps the windows and decoders of the
     /// sources `keep` names; the others are dropped and open again when the mix reads them.
     pub fn rebind(&mut self, open: OpenAudio<D>, keep: impl Fn(&SourceId) -> bool) {
-        self.open = Arc::from(open);
+        self.open = open;
         self.sources.retain(|(source, _), _| keep(source));
         self.retained_bytes = window_bytes(self.sources.values().flatten());
     }

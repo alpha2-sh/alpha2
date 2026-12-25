@@ -1,5 +1,4 @@
-//! A project with another audio graph settles in a second mix, on its own thread, while the
-//! playing one goes on; the mix thread takes over the second mix at a block both would mix.
+//! Settles a project with another audio graph in a second mix beside the playing one.
 
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Condvar, Mutex};
@@ -8,7 +7,7 @@ use std::thread::JoinHandle;
 use alpha2_engine::EngineProject;
 use alpha2_media::CancelToken;
 
-use super::{Control, MIX_BLOCK, MixFailure, Mixer, Ring, lock};
+use super::{Control, MIX_BLOCK, Mixer, Replacement, Ring, lock};
 use crate::project_audio::ProjectAudioSources;
 
 const MAX_STALLED_BLOCKS: u32 = 64;
@@ -76,6 +75,28 @@ pub(super) struct ReadyMix<S> {
     pub(super) mixer: Mixer<S>,
 }
 
+pub(super) enum SecondMix<S> {
+    Absent,
+    Settling {
+        cancel: CancelToken,
+        update: Option<Replacement<S>>,
+    },
+    FailedBeforeItsUpdate,
+    Ready(Box<ReadyMix<S>>),
+}
+
+impl<S> SecondMix<S> {
+    pub(super) fn cancel(&self) {
+        if let Self::Settling { cancel, .. } = self {
+            cancel.cancel();
+        }
+    }
+
+    pub(super) fn take(&mut self) -> Self {
+        std::mem::replace(self, Self::Absent)
+    }
+}
+
 pub(super) struct WarmupJob<S> {
     pub(super) snapshot: Arc<EngineProject>,
     pub(super) sources: S,
@@ -97,13 +118,12 @@ impl<S: ProjectAudioSources + Send + 'static> Warmer<S> {
     pub(super) fn spawn(
         ring: &Arc<Ring>,
         control: &Arc<(Mutex<Control<S>>, Condvar)>,
-        failure: &Arc<Mutex<Option<MixFailure>>>,
     ) -> std::io::Result<Self> {
         let (orders, received) = channel();
-        let (ring, control, failure) = (Arc::clone(ring), Arc::clone(control), Arc::clone(failure));
+        let (ring, control) = (Arc::clone(ring), Arc::clone(control));
         let thread = std::thread::Builder::new()
             .name("alpha2-preview-warmup".into())
-            .spawn(move || run(&received, &ring, &control.0, &failure))?;
+            .spawn(move || run(&received, &ring, &control.0))?;
         Ok(Self {
             orders: Some(orders),
             current: CancelToken::default(),
@@ -141,7 +161,6 @@ fn run<S: ProjectAudioSources>(
     orders: &Receiver<Order<S>>,
     ring: &Ring,
     control: &Mutex<Control<S>>,
-    failure: &Mutex<Option<MixFailure>>,
 ) {
     for order in orders {
         let job = match order {
@@ -161,9 +180,18 @@ fn run<S: ProjectAudioSources>(
                     ))
                 });
         if let Err(message) = warmed {
-            let _state = lock(control);
-            if !cancel.is_cancelled() {
-                *lock(failure) = Some(MixFailure::of_replacement(&message));
+            let mut state = lock(control);
+            if cancel.is_cancelled() {
+                continue;
+            }
+            if let SecondMix::Settling {
+                update: Some(_), ..
+            } = state.second
+            {
+                state.second = SecondMix::FailedBeforeItsUpdate;
+            } else {
+                state.second = SecondMix::Absent;
+                state.refuse_replacement(&message);
             }
         }
     }
@@ -196,6 +224,15 @@ fn warm<S: ProjectAudioSources>(
             if cancel.is_cancelled() {
                 return Ok(());
             }
+            if let SecondMix::Settling { update, .. } = &mut state.second
+                && let Some(update) = update.take()
+            {
+                drop(state);
+                if mixer.follow(&update) {
+                    continue;
+                }
+                return Err("an update has another audio graph".to_owned());
+            }
             let live = state.place(ring);
             if live.looped != at.looped {
                 at = live;
@@ -208,7 +245,7 @@ fn warm<S: ProjectAudioSources>(
                 at = at.in_the_round_of(live);
             }
             if at.ring_frame > live.ring_frame {
-                state.ready = Some(ReadyMix { at, mixer });
+                state.second = SecondMix::Ready(Box::new(ReadyMix { at, mixer }));
                 return Ok(());
             }
             live.ring_frame - at.ring_frame

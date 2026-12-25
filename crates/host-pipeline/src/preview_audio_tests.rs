@@ -113,7 +113,7 @@ fn windowed(path: &Path, budget: u64) -> WindowedAudioSources<AudioStream> {
 fn opener(path: &Path, opened: &Arc<AtomicU64>) -> OpenAudio<AudioStream> {
     let path = path.to_path_buf();
     let opened = Arc::clone(opened);
-    Box::new(move |_, stream| {
+    Arc::new(move |_, stream| {
         opened.fetch_add(1, Ordering::Relaxed);
         AudioStream::open_file(
             &path,
@@ -215,7 +215,7 @@ fn scratch_wav(name: &str, seconds: u32) -> std::path::PathBuf {
     path
 }
 
-fn wait_for(what: &str, done: impl Fn() -> bool) {
+fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
     let until = Instant::now() + Duration::from_secs(20);
     while !done() {
         assert!(Instant::now() < until, "{what}");

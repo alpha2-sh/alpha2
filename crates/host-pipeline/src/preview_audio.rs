@@ -23,7 +23,7 @@ mod run;
 mod warmup;
 
 use run::MixRun;
-use warmup::{Place, ReadyMix};
+use warmup::{Place, SecondMix};
 
 /// Stereo frames the ring holds: a fifth of a second at 48 kHz, enough to ride out a busy mix
 /// thread without delaying a seek much.
@@ -52,16 +52,6 @@ pub struct MixFailure {
     pub consecutive: u32,
     /// Whether the mix gave up after 10 failures in a row.
     pub stopped: bool,
-}
-
-impl MixFailure {
-    fn of_replacement(message: &str) -> Self {
-        Self {
-            message: format!("the new project's audio does not mix: {message}"),
-            consecutive: 0,
-            stopped: false,
-        }
-    }
 }
 
 /// The ring between the mix thread and the output callback: interleaved stereo samples as bits,
@@ -195,6 +185,15 @@ impl<S: ProjectAudioSources> Mixer<S> {
         self.replace_shared(Arc::new(snapshot), rebind)
     }
 
+    fn follow(&mut self, replacement: &Replacement<S>) -> bool {
+        let follows = self.renderer.follow(&replacement.snapshot);
+        if follows {
+            self.snapshot = Arc::clone(&replacement.snapshot);
+            replacement.rebind(&mut self.sources);
+        }
+        follows
+    }
+
     fn replace_shared(
         &mut self,
         snapshot: Arc<EngineProject>,
@@ -271,11 +270,43 @@ impl<S: ProjectAudioSources> Mixer<S> {
     }
 }
 
-type Rebind<S> = Box<dyn FnOnce(&mut S) + Send>;
+type Rebind<S> = Arc<dyn Fn(&mut S) + Send + Sync>;
 
 struct Replacement<S> {
     snapshot: Arc<EngineProject>,
     rebinds: Vec<Rebind<S>>,
+}
+
+impl<S> Clone for Replacement<S> {
+    fn clone(&self) -> Self {
+        Self {
+            snapshot: Arc::clone(&self.snapshot),
+            rebinds: self.rebinds.clone(),
+        }
+    }
+}
+
+impl<S> Replacement<S> {
+    fn queue(self, untaken: &mut Option<Self>) {
+        match untaken {
+            Some(untaken) => {
+                untaken.snapshot = self.snapshot;
+                untaken.rebinds.extend(self.rebinds);
+            }
+            None => *untaken = Some(self),
+        }
+    }
+
+    fn rebind(&self, sources: &mut S) {
+        for rebind in &self.rebinds {
+            rebind(sources);
+        }
+    }
+}
+
+struct ReplacementError {
+    message: String,
+    taken: bool,
 }
 
 /// Where the mix thread mixes, set by the player's thread.
@@ -289,8 +320,8 @@ struct Control<S> {
     cancel: CancelToken,
     ended: bool,
     replacement: Option<Replacement<S>>,
-    warmup: CancelToken,
-    ready: Option<ReadyMix<S>>,
+    second: SecondMix<S>,
+    replacement_error: Option<ReplacementError>,
     looped: Option<(i64, i64)>,
     levels: Option<bool>,
     measured: VecDeque<(u64, BlockLevels)>,
@@ -303,6 +334,33 @@ impl<S> Control<S> {
             sample: self.next,
             looped: self.looped,
         }
+    }
+
+    fn refuse_replacement(&mut self, error: &str) {
+        let message = format!("the new project's audio does not mix: {error}");
+        if self
+            .replacement_error
+            .as_ref()
+            .is_none_or(|last| last.message != message)
+        {
+            self.replacement_error = Some(ReplacementError {
+                message,
+                taken: false,
+            });
+        }
+    }
+
+    fn forget_taken_replacement_error(&mut self) {
+        self.replacement_error.take_if(|error| error.taken);
+    }
+
+    fn take_replacement_error(&mut self) -> Option<String> {
+        let error = self
+            .replacement_error
+            .as_mut()
+            .filter(|error| !error.taken)?;
+        error.taken = true;
+        Some(error.message.clone())
     }
 }
 
@@ -328,8 +386,8 @@ impl<S: ProjectAudioSources + Send + 'static> MixThread<S> {
                 cancel: CancelToken::default(),
                 ended: false,
                 replacement: None,
-                warmup: CancelToken::default(),
-                ready: None,
+                second: SecondMix::Absent,
+                replacement_error: None,
                 looped,
                 levels: None,
                 measured: VecDeque::new(),
@@ -371,7 +429,7 @@ impl<S: ProjectAudioSources + Send + 'static> MixThread<S> {
         let mut control = lock(control);
         control.running = false;
         control.cancel.cancel();
-        control.warmup.cancel();
+        control.second.cancel();
         changed.notify_all();
     }
 
@@ -380,7 +438,7 @@ impl<S: ProjectAudioSources + Send + 'static> MixThread<S> {
         let mut control = lock(control);
         control.cancel.cancel();
         control.cancel = CancelToken::default();
-        control.warmup.cancel();
+        control.second.cancel();
         control.generation += 1;
         control.next = sample;
         control.running = true;
@@ -391,16 +449,13 @@ impl<S: ProjectAudioSources + Send + 'static> MixThread<S> {
         written
     }
 
-    fn replace(&self, snapshot: EngineProject, rebind: impl FnOnce(&mut S) + Send + 'static) {
-        let snapshot = Arc::new(snapshot);
+    fn replace(&self, snapshot: EngineProject, rebind: impl Fn(&mut S) + Send + Sync + 'static) {
+        let replacement = Replacement {
+            snapshot: Arc::new(snapshot),
+            rebinds: vec![Arc::new(rebind) as Rebind<S>],
+        };
         let (control, changed) = &*self.control;
-        let mut control = lock(control);
-        let mut rebinds = control
-            .replacement
-            .take()
-            .map_or_else(Vec::new, |untaken| untaken.rebinds);
-        rebinds.push(Box::new(rebind));
-        control.replacement = Some(Replacement { snapshot, rebinds });
+        replacement.queue(&mut lock(control).replacement);
         changed.notify_all();
     }
 
@@ -438,7 +493,7 @@ impl<S> Drop for MixThread<S> {
             let mut control = lock(control);
             control.ended = true;
             control.cancel.cancel();
-            control.warmup.cancel();
+            control.second.cancel();
             changed.notify_all();
         }
         if let Some(thread) = self.thread.take() {
@@ -539,9 +594,13 @@ impl<S: ProjectAudioSources + Send + 'static> PreviewAudio<S> {
     /// While playing, a project with another audio graph ([`AudioRenderer::follow`]) is heard once
     /// a second mix, over sources [`ProjectAudioSources::fork`] opens again, has settled its
     /// effects; the current project plays on until then and stays when that mix fails
-    /// ([`Self::last_error`]). A pause or [`Self::reposition`] takes the newest project over at
-    /// once.
-    pub fn replace(&self, snapshot: EngineProject, rebind: impl FnOnce(&mut S) + Send + 'static) {
+    /// ([`Self::take_replacement_error`]). `rebind` runs on the sources of each mix. A pause or
+    /// [`Self::reposition`] takes the newest project over at once.
+    pub fn replace(
+        &self,
+        snapshot: EngineProject,
+        rebind: impl Fn(&mut S) + Send + Sync + 'static,
+    ) {
         self.mix.replace(snapshot, rebind);
     }
 
@@ -591,7 +650,15 @@ impl<S: ProjectAudioSources + Send + 'static> PreviewAudio<S> {
         self.host.stream_error()
     }
 
-    /// The mix's last failure, `None` while every block mixed.
+    /// Why the newest project handed over does not mix, while the one before it plays on. Each
+    /// failure is returned once, and not again when an update with the same audio graph fails
+    /// alike.
+    #[must_use]
+    pub fn take_replacement_error(&self) -> Option<String> {
+        lock(&self.mix.control.0).take_replacement_error()
+    }
+
+    /// The playing mix's last failure, `None` while every block mixed.
     #[must_use]
     pub fn last_error(&self) -> Option<MixFailure> {
         lock(&self.mix.failure).clone()

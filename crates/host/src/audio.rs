@@ -60,7 +60,7 @@ pub fn native_opener(
     sample_rate: u32,
     decoding: std::sync::Arc<crate::recovery::ExportDecoding>,
 ) -> OpenAudio<NativeAudioDecoder> {
-    Box::new(move |source, stream| {
+    std::sync::Arc::new(move |source, stream| {
         let path = paths.get(source).ok_or_else(|| {
             AudioWindowError::MissingInput(format!("missing audio source {}", source.as_str()))
         })?;

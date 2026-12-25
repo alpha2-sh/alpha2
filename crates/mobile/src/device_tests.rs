@@ -3479,6 +3479,75 @@ fn a_preview_of_a_long_recording_ends_at_once_and_plays_from_windows() {
 }
 
 #[cfg(any(target_os = "android", target_os = "ios"))]
+fn silent_wav_request(
+    wav: &std::path::Path,
+    end_seconds: i64,
+    effects: &Value,
+) -> crate::PlayerRequest {
+    let tests = tests_dir();
+    let mut project: Value = serde_json::from_str(
+        &std::fs::read_to_string(tests.join("cases/host-audio-export-project.json"))
+            .expect("project"),
+    )
+    .expect("JSON");
+    for track in project["timeline"]["tracks"]
+        .as_array_mut()
+        .expect("tracks")
+    {
+        for clip in track["clips"].as_array_mut().expect("clips") {
+            clip["timeline_range"]["end"] = (end_seconds * alpha2_time::TICKS_PER_SECOND).into();
+            clip["source_range"]["end"] = (end_seconds * alpha2_time::TICKS_PER_SECOND).into();
+        }
+    }
+    project["timeline"]["tracks"][1]["audio"] = serde_json::json!({ "effects": effects });
+    crate::PlayerRequest {
+        project_json: project.to_string(),
+        assets: HashMap::from([
+            (
+                "image-source".to_owned(),
+                tests
+                    .join("corpus/cross_topology_parity.png")
+                    .to_string_lossy()
+                    .into_owned(),
+            ),
+            (
+                "audio-source".to_owned(),
+                wav.to_string_lossy().into_owned(),
+            ),
+        ]),
+        ..crate::PlayerRequest::default()
+    }
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+fn sounding_player(wav: &std::path::Path) -> Option<Arc<crate::Player>> {
+    use std::time::{Duration, Instant};
+
+    use alpha2_test_support::{Capability, skip};
+
+    let player = crate::Player::new(
+        Alpha2::new(EngineConfig::default()),
+        silent_wav_request(wav, 20, &serde_json::json!([])),
+    )
+    .expect("player");
+    player.play();
+    let until = Instant::now() + Duration::from_secs(3);
+    while !player.is_sounding() && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    if player.is_sounding() {
+        return Some(player);
+    }
+    let error = player.last_error();
+    player.end();
+    skip!(
+        Capability::AudioOutput,
+        "the preview did not sound: {error:?}"
+    );
+    None
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
 struct AudioUpdate {
     clip_end_seconds: i64,
     track_effects: Value,
@@ -3491,66 +3560,14 @@ fn assert_updates_cause_no_shortfall(name: &str, updates: impl Iterator<Item = A
     use std::time::{Duration, Instant};
 
     use alpha2_host_media::audio_stream::INJECT_DECODE_DELAY_MS_PER_SECOND;
-    use alpha2_test_support::{Capability, skip};
-    use serde_json::json;
-
-    use crate::{Player, PlayerRequest};
 
     const DECODE_DELAY_MS_PER_SECOND: u64 = 20;
 
-    let tests = tests_dir();
     let wav = std::env::temp_dir().join(format!("alpha2-{name}.wav"));
     write_silence(&wav, 48_000, 30);
-    let request = |end: i64, effects: Value| {
-        let mut project: Value = serde_json::from_str(
-            &std::fs::read_to_string(tests.join("cases/host-audio-export-project.json"))
-                .expect("project"),
-        )
-        .expect("JSON");
-        for track in project["timeline"]["tracks"]
-            .as_array_mut()
-            .expect("tracks")
-        {
-            for clip in track["clips"].as_array_mut().expect("clips") {
-                clip["timeline_range"]["end"] = (end * alpha2_time::TICKS_PER_SECOND).into();
-                clip["source_range"]["end"] = (end * alpha2_time::TICKS_PER_SECOND).into();
-            }
-        }
-        project["timeline"]["tracks"][1]["audio"] = json!({ "effects": effects });
-        PlayerRequest {
-            project_json: project.to_string(),
-            assets: HashMap::from([
-                (
-                    "image-source".to_owned(),
-                    tests
-                        .join("corpus/cross_topology_parity.png")
-                        .to_string_lossy()
-                        .into_owned(),
-                ),
-                (
-                    "audio-source".to_owned(),
-                    wav.to_string_lossy().into_owned(),
-                ),
-            ]),
-            ..PlayerRequest::default()
-        }
-    };
-    let player =
-        Player::new(Alpha2::new(EngineConfig::default()), request(20, json!([]))).expect("player");
-    player.play();
-    let until = Instant::now() + Duration::from_secs(3);
-    while !player.is_sounding() && Instant::now() < until {
-        std::thread::sleep(Duration::from_millis(1));
-    }
-    if !player.is_sounding() {
-        let error = player.last_error();
-        player.end();
-        skip!(
-            Capability::AudioOutput,
-            "the preview did not sound: {error:?}"
-        );
+    let Some(player) = sounding_player(&wav) else {
         return;
-    }
+    };
     INJECT_DECODE_DELAY_MS_PER_SECOND.store(DECODE_DELAY_MS_PER_SECOND, Ordering::Relaxed);
     std::thread::sleep(Duration::from_millis(300));
     let before = player.audio_shortfall();
@@ -3559,7 +3576,11 @@ fn assert_updates_cause_no_shortfall(name: &str, updates: impl Iterator<Item = A
     let mut count = 0;
     for update in updates {
         player
-            .update(request(update.clip_end_seconds, update.track_effects))
+            .update(silent_wav_request(
+                &wav,
+                update.clip_end_seconds,
+                &update.track_effects,
+            ))
             .expect("update");
         count += 1;
         next += update.until_next;
@@ -3625,6 +3646,56 @@ fn graph_changing_updates_while_playing_cause_no_shortfall() {
         }
     });
     assert_updates_cause_no_shortfall("graph-update-sound", updates);
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+#[test]
+fn an_update_whose_audio_does_not_open_is_reported_once_while_the_preview_sounds() {
+    use std::time::{Duration, Instant};
+
+    use serde_json::json;
+
+    let wav = std::env::temp_dir().join("alpha2-unopened-update-sound.wav");
+    write_silence(&wav, 48_000, 30);
+    let Some(player) = sounding_player(&wav) else {
+        return;
+    };
+    let heard = Arc::new(Heard::default());
+    player.set_listener(Some(Arc::clone(&heard) as Arc<dyn crate::PlayerListener>));
+    std::fs::remove_file(&wav).expect("remove");
+    for end in [20, 19, 18] {
+        let effects = json!([
+            { "type": "reverb", "room_size": 0.9, "damping": 0.1, "mix": { "mode": "constant", "value": 0.4 } }
+        ]);
+        player
+            .update(silent_wav_request(&wav, end, &effects))
+            .expect("update");
+        let until = Instant::now() + Duration::from_secs(5);
+        while player.last_error().is_none() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        std::thread::sleep(Duration::from_millis(300));
+    }
+    let error = player.last_error();
+    let sounding = player.is_sounding();
+    player.set_listener(None);
+    let failures = heard
+        .0
+        .lock()
+        .expect("events")
+        .iter()
+        .filter(|event| matches!(event, crate::PlayerEvent::Failed { .. }))
+        .count();
+    player.end();
+    eprintln!("{failures} failures, the last {error:?}, sounding {sounding}");
+    assert!(
+        error
+            .as_ref()
+            .is_some_and(|error| error.contains("audio does not mix")),
+        "{error:?}"
+    );
+    assert!(sounding);
+    assert_eq!(failures, 1);
 }
 
 /// Previews into an image reader's window, which only Android has.

@@ -87,7 +87,7 @@ impl WindowedAudioDecoder for LoggedConstant {
 
 fn opener(name: &'static str, value: f32, log: &Log) -> OpenAudio<LoggedConstant> {
     let log = Arc::clone(log);
-    Box::new(move |_, _| {
+    Arc::new(move |_, _| {
         let stream = LoggedConstant {
             name,
             value,

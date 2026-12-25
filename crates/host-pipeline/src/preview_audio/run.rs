@@ -8,13 +8,13 @@ use std::time::Duration;
 use alpha2_engine::{EngineProject, NodeLevels};
 use alpha2_media::{AudioBlock, CancelToken};
 
-use super::warmup::{Place, Warmer, WarmupJob};
-use super::{BlockLevels, Control, MIX_BLOCK, MixFailure, Mixer, Replacement, Ring, lock};
+use super::warmup::{Place, SecondMix, Warmer, WarmupJob};
+use super::{BlockLevels, Control, MIX_BLOCK, MixFailure, Mixer, Rebind, Replacement, Ring, lock};
 use crate::project_audio::ProjectAudioSources;
 
-/// Failures of one block in a row, 5 ms apart, after which the mix stops and the output plays
-/// silence.
-const MAX_CONSECUTIVE_MIX_FAILURES: u32 = 10;
+const BLOCK_FAILURES_IN_A_ROW_THAT_STOP_THE_MIX: u32 = 10;
+
+const MAX_SKIPPED_REBINDS: usize = 256;
 
 const MOST_WAITING_LEVELS: usize = 64;
 
@@ -60,6 +60,26 @@ fn crossfade(from: &AudioBlock, into: &mut AudioBlock) {
 struct WaitingProject<S> {
     snapshot: Arc<EngineProject>,
     unopened: S,
+    skipped_rebinds: Option<Vec<Rebind<S>>>,
+}
+
+impl<S> WaitingProject<S> {
+    fn update(&mut self, replacement: &Replacement<S>) {
+        self.snapshot = Arc::clone(&replacement.snapshot);
+        replacement.rebind(&mut self.unopened);
+        if let Some(skipped) = self.skipped_rebinds.as_mut() {
+            skipped.extend(replacement.rebinds.iter().cloned());
+        }
+        self.skipped_rebinds
+            .take_if(|skipped| skipped.len() > MAX_SKIPPED_REBINDS);
+    }
+
+    fn skipped(&self) -> Option<Replacement<S>> {
+        Some(Replacement {
+            snapshot: Arc::clone(&self.snapshot),
+            rebinds: self.skipped_rebinds.clone()?,
+        })
+    }
 }
 
 struct Turn<S> {
@@ -125,6 +145,9 @@ impl<S: ProjectAudioSources + Send + 'static> MixRun<S> {
             if !turn.running {
                 continue;
             }
+            if self.second_failed_before_its_update() {
+                self.warm_up_waiting();
+            }
             if self.ring.free() < MIX_BLOCK as u64 {
                 std::thread::sleep(Duration::from_millis(5));
                 continue;
@@ -155,29 +178,66 @@ impl<S: ProjectAudioSources + Send + 'static> MixRun<S> {
     }
 
     fn replace(&mut self, replacement: Replacement<S>, plays_on: bool) {
-        let Replacement { snapshot, rebinds } = replacement;
-        let rebind = |sources: &mut S| rebinds.into_iter().for_each(|rebind| rebind(sources));
-        if let Some(waiting) = self.waiting.as_mut() {
-            waiting.snapshot = snapshot;
-            rebind(&mut waiting.unopened);
-        } else {
-            let forked = if plays_on && !self.mixer.renderer.follow(&snapshot) {
-                self.mixer.sources.fork()
-            } else {
-                None
-            };
-            let Some(mut unopened) = forked else {
-                if let Err(message) = self.mixer.replace_shared(snapshot, rebind) {
-                    *lock(&self.failure) = Some(MixFailure::of_replacement(&message));
-                }
+        let Some(mut waiting) = self.waiting.take() else {
+            if self.mixer.follow(&replacement) {
                 return;
-            };
-            rebind(&mut unopened);
-            self.waiting = Some(WaitingProject { snapshot, unopened });
+            }
+            if let Some(mut unopened) = plays_on.then(|| self.mixer.sources.fork()).flatten() {
+                replacement.rebind(&mut unopened);
+                self.waiting = Some(WaitingProject {
+                    snapshot: replacement.snapshot,
+                    unopened,
+                    skipped_rebinds: Some(replacement.rebinds),
+                });
+                self.warm_up_waiting();
+            } else if let Err(error) =
+                self.mixer
+                    .replace_shared(Arc::clone(&replacement.snapshot), |sources| {
+                        replacement.rebind(sources);
+                    })
+            {
+                lock(&self.control.0).refuse_replacement(&error);
+            }
+            return;
+        };
+        let same_graph = replacement.snapshot.has_audio_graph_of(&waiting.snapshot);
+        waiting.update(&replacement);
+        if plays_on
+            && let Some(skipped) = waiting.skipped()
+            && self.mixer.follow(&skipped)
+        {
+            self.drop_second();
+            lock(&self.control.0).forget_taken_replacement_error();
+            return;
         }
-        if plays_on {
+        self.waiting = Some(waiting);
+        if !same_graph {
+            lock(&self.control.0).forget_taken_replacement_error();
+        }
+        if plays_on && !(same_graph && self.update_second(replacement)) {
             self.warm_up_waiting();
         }
+    }
+
+    fn update_second(&self, replacement: Replacement<S>) -> bool {
+        let mut ready = {
+            let mut state = lock(&self.control.0);
+            match state.second.take() {
+                SecondMix::Settling { cancel, mut update } if !cancel.is_cancelled() => {
+                    replacement.queue(&mut update);
+                    state.second = SecondMix::Settling { cancel, update };
+                    return true;
+                }
+                SecondMix::Ready(ready) => ready,
+                _ => return false,
+            }
+        };
+        if ready.mixer.follow(&replacement) {
+            lock(&self.control.0).second = SecondMix::Ready(ready);
+            return true;
+        }
+        self.close(ready.mixer);
+        false
     }
 
     fn warm_up_waiting(&mut self) {
@@ -191,19 +251,22 @@ impl<S: ProjectAudioSources + Send + 'static> MixRun<S> {
             cancel: cancel.clone(),
         });
         if self.warmer.is_none() {
-            self.warmer = Warmer::spawn(&self.ring, &self.control, &self.failure).ok();
+            self.warmer = Warmer::spawn(&self.ring, &self.control).ok();
         }
         let (Some(job), true) = (job, self.warmer.is_some()) else {
             self.install_waiting();
             return;
         };
-        self.drop_ready();
+        self.drop_second();
         {
             let mut state = lock(&self.control.0);
             if state.ended || !state.running {
                 return;
             }
-            state.warmup = cancel;
+            state.second = SecondMix::Settling {
+                cancel,
+                update: None,
+            };
         }
         if let Some(warmer) = self.warmer.as_mut() {
             warmer.warm(job);
@@ -214,29 +277,35 @@ impl<S: ProjectAudioSources + Send + 'static> MixRun<S> {
         let Some(waiting) = self.waiting.take() else {
             return;
         };
-        self.drop_ready();
+        self.drop_second();
         match Mixer::over(waiting.snapshot, waiting.unopened) {
             Ok(mixer) => self.take_over(mixer),
-            Err(message) => {
-                *lock(&self.failure) = Some(MixFailure::of_replacement(&message));
-            }
+            Err(error) => lock(&self.control.0).refuse_replacement(&error),
         }
     }
 
-    fn drop_ready(&self) {
-        let ready = {
+    fn drop_second(&self) {
+        let second = {
             let mut state = lock(&self.control.0);
-            state.warmup.cancel();
-            state.ready.take()
+            state.second.cancel();
+            state.second.take()
         };
-        if let Some(ready) = ready {
+        if let SecondMix::Ready(ready) = second {
             self.close(ready.mixer);
         }
+    }
+
+    fn second_failed_before_its_update(&self) -> bool {
+        matches!(
+            lock(&self.control.0).second,
+            SecondMix::FailedBeforeItsUpdate
+        )
     }
 
     fn take_over(&mut self, mut mixer: Mixer<S>) {
         mixer.set_levels(self.mixer.levels);
         let old = std::mem::replace(&mut self.mixer, mixer);
+        lock(&self.control.0).forget_taken_replacement_error();
         self.close(old);
     }
 
@@ -247,20 +316,24 @@ impl<S: ProjectAudioSources + Send + 'static> MixRun<S> {
     }
 
     fn mix_block(&mut self, generation: u64, cancel: &CancelToken) -> bool {
-        let (at, ready) = {
+        let (at, second) = {
             let mut state = lock(&self.control.0);
             if state.generation != generation {
                 return true;
             }
             let at = state.place(&self.ring);
-            let ready = state.ready.take_if(|ready| {
-                ready.at.ring_frame <= at.ring_frame || ready.at.looped != at.looped
-            });
-            (at, ready)
+            let due = matches!(&state.second, SecondMix::Ready(ready)
+                if ready.at.ring_frame <= at.ring_frame || ready.at.looped != at.looped);
+            let second = if due {
+                state.second.take()
+            } else {
+                SecondMix::Absent
+            };
+            (at, second)
         };
         let mut faded = None;
-        match ready {
-            Some(ready) if ready.at == at => {
+        match second {
+            SecondMix::Ready(ready) if ready.at == at => {
                 let here = BlockEnd {
                     generation,
                     sample: at.sample,
@@ -273,11 +346,11 @@ impl<S: ProjectAudioSources + Send + 'static> MixRun<S> {
                 self.waiting = None;
                 self.take_over(ready.mixer);
             }
-            Some(ready) => {
+            SecondMix::Ready(ready) => {
                 self.close(ready.mixer);
                 self.warm_up_waiting();
             }
-            None => {}
+            _ => {}
         }
         let mixed = self
             .mixer
@@ -301,7 +374,7 @@ impl<S: ProjectAudioSources + Send + 'static> MixRun<S> {
             Err(message) => {
                 drop(state);
                 self.failures_in_a_row += 1;
-                let stopped = self.failures_in_a_row >= MAX_CONSECUTIVE_MIX_FAILURES;
+                let stopped = self.failures_in_a_row >= BLOCK_FAILURES_IN_A_ROW_THAT_STOP_THE_MIX;
                 *lock(&self.failure) = Some(MixFailure {
                     message,
                     consecutive: self.failures_in_a_row,

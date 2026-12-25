@@ -4,7 +4,7 @@ use alpha2_media::{DecodeError, DecodeRequest, DecodeResult, SpeakerLayout, Stre
 use alpha2_model::{AudioEffect, Detector, Limiter};
 use alpha2_time::MediaTime;
 
-use super::super::warmup::Place;
+use super::super::warmup::{Place, SecondMix};
 use super::*;
 use crate::audio_windows::{AudioWindowError, WindowedAudioDecoder};
 
@@ -15,6 +15,7 @@ struct Probe {
     opened: AtomicU64,
     closed: AtomicU64,
     decoded: AtomicU64,
+    stops_at: Mutex<Option<u64>>,
 }
 
 impl Probe {
@@ -25,6 +26,10 @@ impl Probe {
     fn decoded(&self) -> u64 {
         self.decoded.load(Ordering::SeqCst)
     }
+
+    fn is_stopped(&self) -> bool {
+        lock(&self.stops_at).is_some_and(|stop| self.decoded() >= stop)
+    }
 }
 
 struct SlowStream {
@@ -34,13 +39,16 @@ struct SlowStream {
 }
 
 impl SlowStream {
-    fn wait_for(&self, event: &DecodeEvent) {
+    fn wait_for(&self, event: &DecodeEvent, cancel: &CancelToken) {
         if let DecodeEvent::Audio(block) = event {
             let frames = u32::try_from(block.channels[0].len()).expect("small");
             self.probe
                 .decoded
                 .fetch_add(u64::from(frames), Ordering::SeqCst);
             std::thread::sleep(self.per_second * frames / RATE);
+            while self.probe.is_stopped() && !cancel.is_cancelled() {
+                std::thread::sleep(Duration::from_millis(1));
+            }
         }
     }
 }
@@ -66,13 +74,13 @@ impl Decoder for SlowStream {
         cancel: &CancelToken,
     ) -> Result<DecodeResult, DecodeError> {
         let result = Decoder::seek(&mut self.stream, request, cancel)?;
-        self.wait_for(&result.event);
+        self.wait_for(&result.event, cancel);
         Ok(result)
     }
 
     fn decode_next(&mut self, cancel: &CancelToken) -> Result<DecodeEvent, DecodeError> {
         let event = Decoder::decode_next(&mut self.stream, cancel)?;
-        self.wait_for(&event);
+        self.wait_for(&event, cancel);
         Ok(event)
     }
 }
@@ -96,7 +104,7 @@ type SlowSources = WindowedAudioSources<SlowStream>;
 fn slow_opener(path: &Path, ms_per_second: u64, probe: &Arc<Probe>) -> OpenAudio<SlowStream> {
     let open = opener(path, &Arc::default());
     let probe = Arc::clone(probe);
-    Box::new(move |source, stream| {
+    Arc::new(move |source, stream| {
         let stream = open(source, stream)?;
         probe.opened.fetch_add(1, Ordering::SeqCst);
         Ok(SlowStream {
@@ -143,8 +151,9 @@ impl Preview {
     fn replace(&self, project: EngineProject, ms_per_second: u64) -> Arc<Probe> {
         let probe = Arc::default();
         let open = slow_opener(&self.wav, ms_per_second, &probe);
-        self.mix
-            .replace(project, move |sources| sources.rebind(open, |_| true));
+        self.mix.replace(project, move |sources| {
+            sources.rebind(Arc::clone(&open), |_| true);
+        });
         probe
     }
 
@@ -165,6 +174,31 @@ impl Preview {
 
     fn failure(&self) -> Option<MixFailure> {
         lock(&self.mix.failure).clone()
+    }
+
+    fn replacement_error(&self) -> String {
+        let mut error = None;
+        wait_for("the replacement's failure is reported", || {
+            error = lock(&self.mix.control.0).take_replacement_error();
+            error.is_some()
+        });
+        assert_eq!(self.failure(), None);
+        error.expect("reported")
+    }
+
+    fn replace_unreadable(&self, project: EngineProject) -> Arc<AtomicU64> {
+        let refused = Arc::new(AtomicU64::new(0));
+        let count = Arc::clone(&refused);
+        let open: OpenAudio<SlowStream> = Arc::new(move |source, _| {
+            count.fetch_add(1, Ordering::SeqCst);
+            Err(AudioWindowError::MissingInput(format!(
+                "{source} has no file"
+            )))
+        });
+        self.mix.replace(project, move |sources| {
+            sources.rebind(Arc::clone(&open), |_| true);
+        });
+        refused
     }
 
     fn reference(&self, project: EngineProject, start: i64, frames: usize) -> Vec<f32> {
@@ -420,23 +454,9 @@ fn a_replacement_that_cannot_mix_is_reported_and_the_old_mix_plays_on() {
     let start = i64::from(RATE);
     let preview = Preview::start("missing", start, None, 0);
     let listener = Listener::start(&preview.ring);
-    preview.mix.replace(reverberant(0.5), |sources| {
-        sources.rebind(
-            Box::new(|source, _| {
-                Err(AudioWindowError::MissingInput(format!(
-                    "{source} has no file"
-                )))
-            }),
-            |_| true,
-        );
-    });
-    wait_for("the failure is reported", || preview.failure().is_some());
-    let failure = preview.failure().expect("reported");
-    assert!(
-        failure.message.contains("audio-source has no file"),
-        "{failure:?}"
-    );
-    assert_eq!((failure.consecutive, failure.stopped), (0, false));
+    preview.replace_unreadable(reverberant(0.5));
+    let error = preview.replacement_error();
+    assert!(error.contains("audio-source has no file"), "{error}");
     preview.plays_on(RATE as usize / 4);
     preview.replace(reverberant(0.25), 0);
     preview.old_mix_closes();
@@ -456,12 +476,8 @@ fn a_mix_slower_than_it_plays_is_given_up_and_the_old_mix_plays_on() {
     let preview = Preview::start("too-slow", 0, None, 0);
     let listener = Listener::start(&preview.ring);
     let opened = preview.replace(reverberant(0.5), 1_500);
-    wait_for("the failure is reported", || preview.failure().is_some());
-    let failure = preview.failure().expect("reported");
-    assert!(
-        failure.message.contains("slower than it plays"),
-        "{failure:?}"
-    );
+    let error = preview.replacement_error();
+    assert!(error.contains("slower than it plays"), "{error}");
     wait_for("the warmup closes", || opened.open_now() == 0);
     let heard = listener.stop();
     assert_eq!(preview.short(), 0);
@@ -527,13 +543,13 @@ fn a_relink_that_came_with_a_skipped_project_is_kept_by_the_next_one() {
     let slow = Arc::default();
     let open = slow_opener(&relinked, 1_000, &slow);
     preview.mix.replace(reverberant(0.5), move |sources| {
-        sources.rebind(open, |_| false);
+        sources.rebind(Arc::clone(&open), |_| false);
     });
     wait_for("the warmup decodes", || slow.decoded() > 0);
     let listener = Listener::start(&preview.ring);
     let open = slow_opener(&relinked, 0, &Arc::default());
     preview.mix.replace(hour_project(), move |sources| {
-        sources.rebind(open, |_| true);
+        sources.rebind(Arc::clone(&open), |_| true);
     });
     preview.old_mix_closes();
     preview.plays_on(RING_FRAMES + 6 * MIX_BLOCK);
@@ -574,4 +590,153 @@ fn places_follow_the_blocks_of_a_loop() {
         looped,
     };
     assert_eq!(first.in_the_round_of(live).ring_frame, 11_476 + 2 * 2_500);
+}
+
+fn quieter(project: &EngineProject, step: u16) -> EngineProject {
+    let mut project = project.project().clone();
+    project.timeline.tracks[1].audio.gain = (0.9 - f32::from(step % 8) * 0.05).into();
+    EngineProject::new(project).expect("snapshot")
+}
+
+fn update_until_taken_over(preview: &Preview, probe: &Probe, update: impl Fn(u16)) -> u16 {
+    let taken_over = || preview.probe.open_now() == 0;
+    *lock(&probe.stops_at) = Some(1);
+    update(0);
+    for step in 1..200 {
+        wait_for("the second mix goes on", || {
+            taken_over()
+                || probe.is_stopped()
+                || matches!(lock(&preview.mix.control.0).second, SecondMix::Ready(_))
+        });
+        if taken_over() {
+            *lock(&probe.stops_at) = None;
+            return step - 1;
+        }
+        update(step);
+        *lock(&probe.stops_at) = Some(probe.decoded() + 4 * MIX_BLOCK as u64);
+        preview
+            .ring
+            .read
+            .fetch_add(MIX_BLOCK as u64, Ordering::AcqRel);
+        wait_for("a block is mixed", || {
+            taken_over() || preview.ring.free() < MIX_BLOCK as u64
+        });
+    }
+    panic!("no takeover after 200 updates");
+}
+
+fn latest_blocks(preview: &Preview) -> (i64, Vec<f32>) {
+    let mut from = 0;
+    for _ in 0..2 {
+        from = preview.ring.written.load(Ordering::Acquire);
+        preview.ring.read.store(from, Ordering::Release);
+        mixed(&preview.ring, from, RING_BLOCKS as u64);
+    }
+    let samples = ring_left(&preview.ring, from..from + RING_FRAMES as u64);
+    (i64::try_from(from).expect("small"), samples)
+}
+
+#[test]
+fn updates_with_the_waiting_audio_graph_do_not_hold_up_its_takeover() {
+    let start = 8 * i64::from(RATE);
+    let preview = Preview::start("stream", start, None, 0);
+    let probe = Arc::new(Probe::default());
+    let last = update_until_taken_over(&preview, &probe, |step| {
+        let open = slow_opener(&preview.wav, 0, &probe);
+        preview
+            .mix
+            .replace(quieter(&reverberant(0.5), step), move |sources| {
+                sources.rebind(Arc::clone(&open), |_| true);
+            });
+    });
+    assert_eq!(probe.opened.load(Ordering::SeqCst), 1, "it started over");
+    let (from, heard) = latest_blocks(&preview);
+    let project = quieter(&reverberant(0.5), last);
+    let new = preview.reference(
+        project,
+        start,
+        usize::try_from(from).expect("ahead") + RING_FRAMES,
+    );
+    assert_eq!(heard, new[new.len() - RING_FRAMES..]);
+    assert_eq!(preview.failure(), None);
+    preview.end();
+}
+
+#[test]
+fn a_relink_among_updates_with_the_waiting_audio_graph_is_heard_after_the_takeover() {
+    const RELINKED_AT: u16 = 12;
+    let start = 8 * i64::from(RATE);
+    let preview = Preview::start("stream-relink", start, None, 0);
+    let relinked = scratch_tone("stream-relinked", 14, 330.0);
+    let probe = Arc::new(Probe::default());
+    let last = update_until_taken_over(&preview, &probe, |step| {
+        let path = if step < RELINKED_AT {
+            &preview.wav
+        } else {
+            &relinked
+        };
+        let open = slow_opener(path, 0, &probe);
+        preview
+            .mix
+            .replace(quieter(&reverberant(0.0), step), move |sources| {
+                sources.rebind(Arc::clone(&open), |_| step != RELINKED_AT);
+            });
+    });
+    assert!(last > RELINKED_AT, "taken over before the relink");
+    let (from, heard) = latest_blocks(&preview);
+    let project = quieter(&reverberant(0.0), last);
+    let mut mixer = Mixer::new(project, windowed(&relinked, 4 << 20)).expect("mix");
+    let new = mix_range(&mut mixer, start + from, RING_BLOCKS);
+    let gap = widest_gap(&heard, &new);
+    assert!(gap < 1e-5, "{gap} off the relinked source");
+    preview.end();
+    let _ = std::fs::remove_file(relinked);
+}
+
+#[test]
+fn a_replacement_that_keeps_failing_alike_is_reported_once() {
+    let preview = Preview::start("failing-alike", i64::from(RATE), None, 0);
+    preview.replace_unreadable(quieter(&reverberant(0.5), 0));
+    preview.replacement_error();
+    let error = || lock(&preview.mix.control.0).take_replacement_error();
+    for step in 1..4 {
+        let refused = preview.replace_unreadable(quieter(&reverberant(0.5), step));
+        wait_for("the update fails too", || {
+            refused.load(Ordering::SeqCst) > 0
+                && matches!(lock(&preview.mix.control.0).second, SecondMix::Absent)
+        });
+        assert_eq!(error(), None);
+    }
+    preview.replace_unreadable(reverberant(0.25));
+    preview.replacement_error();
+    preview.end();
+}
+
+#[test]
+fn an_update_the_playing_mix_can_follow_is_heard_after_a_replacement_failed() {
+    let start = 8 * i64::from(RATE);
+    let preview = Preview::start("back-again", start, None, 0);
+    let relinked = scratch_tone("back-again-relinked", 14, 330.0);
+    preview.mix.replace(reverberant(0.5), |sources| {
+        let open: OpenAudio<SlowStream> =
+            Arc::new(|source, _| Err(AudioWindowError::MissingInput(source.to_string())));
+        sources.rebind(open, |_| false);
+    });
+    preview.replacement_error();
+    assert_eq!(preview.probe.closed.load(Ordering::SeqCst), 0);
+    let probe = Arc::new(Probe::default());
+    let open = slow_opener(&relinked, 0, &probe);
+    let project = quieter(&hour_project(), 3);
+    preview.mix.replace(project.clone(), move |sources| {
+        sources.rebind(Arc::clone(&open), |_| true);
+    });
+    preview.old_mix_closes();
+    let (from, heard) = latest_blocks(&preview);
+    let mut mixer = Mixer::new(project, windowed(&relinked, 4 << 20)).expect("mix");
+    let new = mix_range(&mut mixer, start + from, RING_BLOCKS);
+    let gap = widest_gap(&heard, &new);
+    assert!(gap < 1e-5, "{gap} off the relinked source");
+    assert_eq!(probe.opened.load(Ordering::SeqCst), 1);
+    preview.end();
+    let _ = std::fs::remove_file(relinked);
 }
