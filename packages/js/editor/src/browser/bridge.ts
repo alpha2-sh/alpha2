@@ -951,7 +951,6 @@ export function createBrowserBridge(
     return pending;
   }
   async function adoptKeptProxy(hash: string): Promise<boolean> {
-    // Hold before reading so no other page removes it in between.
     const hold = await proxyStore.hold(hash);
     const found = await proxyStore.find(hash).catch(() => null);
     if (!found) {
@@ -4549,7 +4548,6 @@ export function createBrowserBridge(
                 },
               },
             );
-            // Held until its runtime is released so no page removes it meanwhile.
             hold = found.hold ?? (await proxyStore.hold(hash));
             if (disposed)
               throw new EditorError(
