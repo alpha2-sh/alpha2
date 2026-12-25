@@ -3,7 +3,8 @@
 //!
 //! The callback only copies from the ring, so it never allocates or waits; when the mix falls
 //! behind it plays silence and counts the shortfall. Before rendering a block the mix thread makes
-//! ready the audio it reads, so sources are decoded in windows as the mix reaches them.
+//! ready the audio it reads, so sources are decoded in windows as the mix reaches them. A new
+//! project whose effects must settle first settles on another thread while the old one plays on.
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
@@ -13,10 +14,16 @@ use std::time::{Duration, Instant};
 
 use alpha2_audio::{ProcessCtx, TransportState};
 use alpha2_engine::{AudioRenderer, EngineProject, NodeLevels};
-use alpha2_media::{AudioBlock, CancelToken};
+use alpha2_media::{AudioBlock, CancelToken, DecodeError};
 
 use crate::project_audio::ProjectAudioSources;
 use alpha2_host_media::{CpalHostError, CpalOutputHost, RealtimeAudioSource};
+
+mod run;
+mod warmup;
+
+use run::MixRun;
+use warmup::{Place, ReadyMix};
 
 /// Stereo frames the ring holds: a fifth of a second at 48 kHz, enough to ride out a busy mix
 /// thread without delaying a seek much.
@@ -24,12 +31,6 @@ const RING_FRAMES: usize = 1 << 13;
 
 /// Frames mixed at a time.
 const MIX_BLOCK: usize = 1024;
-
-/// Failures of one block in a row, 5 ms apart, after which the mix stops and the output plays
-/// silence.
-const MAX_CONSECUTIVE_MIX_FAILURES: u32 = 10;
-
-const MOST_WAITING_LEVELS: usize = 64;
 
 /// The levels of one mixed block.
 #[derive(Clone, Debug, PartialEq)]
@@ -51,6 +52,16 @@ pub struct MixFailure {
     pub consecutive: u32,
     /// Whether the mix gave up after 10 failures in a row.
     pub stopped: bool,
+}
+
+impl MixFailure {
+    fn of_replacement(message: &str) -> Self {
+        Self {
+            message: format!("the new project's audio does not mix: {message}"),
+            consecutive: 0,
+            stopped: false,
+        }
+    }
 }
 
 /// The ring between the mix thread and the output callback: interleaved stereo samples as bits,
@@ -82,6 +93,14 @@ impl Ring {
         let at = usize::try_from(frame % RING_FRAMES as u64).unwrap_or(0) * 2;
         self.samples[at].store(left.to_bits(), Ordering::Relaxed);
         self.samples[at + 1].store(right.to_bits(), Ordering::Relaxed);
+    }
+
+    fn free(&self) -> u64 {
+        let read = self
+            .read
+            .load(Ordering::Acquire)
+            .max(self.discard.load(Ordering::Acquire));
+        RING_FRAMES as u64 - (self.written.load(Ordering::Acquire) - read)
     }
 
     fn get(&self, frame: u64) -> [f32; 2] {
@@ -125,7 +144,7 @@ impl RealtimeAudioSource for RingSource {
 
 /// A project's mix ahead of the output: each block makes ready what it reads, then renders.
 pub struct Mixer<S> {
-    snapshot: EngineProject,
+    snapshot: Arc<EngineProject>,
     renderer: AudioRenderer,
     sources: S,
     levels: bool,
@@ -137,6 +156,10 @@ impl<S: ProjectAudioSources> Mixer<S> {
     /// # Errors
     /// The renderer's refusal of the project.
     pub fn new(snapshot: EngineProject, sources: S) -> Result<Self, String> {
+        Self::over(Arc::new(snapshot), sources)
+    }
+
+    fn over(snapshot: Arc<EngineProject>, sources: S) -> Result<Self, String> {
         let renderer =
             AudioRenderer::new(&snapshot, 2, MIX_BLOCK).map_err(|error| error.to_string())?;
         Ok(Self {
@@ -169,6 +192,14 @@ impl<S: ProjectAudioSources> Mixer<S> {
         snapshot: EngineProject,
         rebind: impl FnOnce(&mut S),
     ) -> Result<(), String> {
+        self.replace_shared(Arc::new(snapshot), rebind)
+    }
+
+    fn replace_shared(
+        &mut self,
+        snapshot: Arc<EngineProject>,
+        rebind: impl FnOnce(&mut S),
+    ) -> Result<(), String> {
         if !self.renderer.follow(&snapshot) {
             let mut renderer =
                 AudioRenderer::new(&snapshot, 2, MIX_BLOCK).map_err(|error| error.to_string())?;
@@ -177,6 +208,34 @@ impl<S: ProjectAudioSources> Mixer<S> {
         }
         self.snapshot = snapshot;
         rebind(&mut self.sources);
+        Ok(())
+    }
+
+    fn settle(&mut self, at: i64, cancel: &CancelToken) -> Result<(), String> {
+        let mut settling = self
+            .renderer
+            .begin_settling(at)
+            .map_err(|error| error.to_string())?;
+        while !settling.is_done() {
+            if cancel.is_cancelled() {
+                return Err(DecodeError::Cancelled.to_string());
+            }
+            let needs = self
+                .renderer
+                .settling_needs(&self.snapshot, &settling)
+                .map_err(|error| error.to_string())?;
+            self.sources
+                .prepare(&needs, cancel)
+                .map_err(|error| error.to_string())?;
+            self.renderer
+                .step_settling(
+                    &self.snapshot,
+                    &mut settling,
+                    &self.sources,
+                    TransportState::Playing,
+                )
+                .map_err(|error| error.to_string())?;
+        }
         Ok(())
     }
 
@@ -214,6 +273,11 @@ impl<S: ProjectAudioSources> Mixer<S> {
 
 type Rebind<S> = Box<dyn FnOnce(&mut S) + Send>;
 
+struct Replacement<S> {
+    snapshot: Arc<EngineProject>,
+    rebinds: Vec<Rebind<S>>,
+}
+
 /// Where the mix thread mixes, set by the player's thread.
 struct Control<S> {
     /// The project sample the next block starts at.
@@ -224,10 +288,22 @@ struct Control<S> {
     /// Stops the current reposition's source preparation.
     cancel: CancelToken,
     ended: bool,
-    replacement: Option<(EngineProject, Rebind<S>)>,
+    replacement: Option<Replacement<S>>,
+    warmup: CancelToken,
+    ready: Option<ReadyMix<S>>,
     looped: Option<(i64, i64)>,
     levels: Option<bool>,
     measured: VecDeque<(u64, BlockLevels)>,
+}
+
+impl<S> Control<S> {
+    fn place(&self, ring: &Ring) -> Place {
+        Place {
+            ring_frame: ring.written.load(Ordering::Acquire),
+            sample: self.next,
+            looped: self.looped,
+        }
+    }
 }
 
 struct MixThread<S> {
@@ -252,6 +328,8 @@ impl<S: ProjectAudioSources + Send + 'static> MixThread<S> {
                 cancel: CancelToken::default(),
                 ended: false,
                 replacement: None,
+                warmup: CancelToken::default(),
+                ready: None,
                 looped,
                 levels: None,
                 measured: VecDeque::new(),
@@ -267,10 +345,8 @@ impl<S: ProjectAudioSources + Send + 'static> MixThread<S> {
         let thread = std::thread::Builder::new()
             .name("alpha2-preview-audio".into())
             .spawn(move || {
-                let mut mixer = mixer;
-                let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    mix(&mut mixer, &mixer_ring, &mixer_control, &mixer_failure);
-                }));
+                let run = MixRun::new(mixer, mixer_ring, mixer_control, Arc::clone(&mixer_failure));
+                let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run.run()));
                 if let Err(payload) = ran {
                     *lock(&mixer_failure) = Some(MixFailure {
                         message: format!(
@@ -291,9 +367,12 @@ impl<S: ProjectAudioSources + Send + 'static> MixThread<S> {
     }
 
     fn pause(&self) {
-        let mut control = lock(&self.control.0);
+        let (control, changed) = &*self.control;
+        let mut control = lock(control);
         control.running = false;
         control.cancel.cancel();
+        control.warmup.cancel();
+        changed.notify_all();
     }
 
     fn reposition(&self, sample: i64) -> u64 {
@@ -301,6 +380,7 @@ impl<S: ProjectAudioSources + Send + 'static> MixThread<S> {
         let mut control = lock(control);
         control.cancel.cancel();
         control.cancel = CancelToken::default();
+        control.warmup.cancel();
         control.generation += 1;
         control.next = sample;
         control.running = true;
@@ -312,8 +392,16 @@ impl<S: ProjectAudioSources + Send + 'static> MixThread<S> {
     }
 
     fn replace(&self, snapshot: EngineProject, rebind: impl FnOnce(&mut S) + Send + 'static) {
-        let mut control = lock(&self.control.0);
-        control.replacement = Some((snapshot, Box::new(rebind)));
+        let snapshot = Arc::new(snapshot);
+        let (control, changed) = &*self.control;
+        let mut control = lock(control);
+        let mut rebinds = control
+            .replacement
+            .take()
+            .map_or_else(Vec::new, |untaken| untaken.rebinds);
+        rebinds.push(Box::new(rebind));
+        control.replacement = Some(Replacement { snapshot, rebinds });
+        changed.notify_all();
     }
 
     fn set_loop(&self, looped: Option<(i64, i64)>) {
@@ -350,6 +438,7 @@ impl<S> Drop for MixThread<S> {
             let mut control = lock(control);
             control.ended = true;
             control.cancel.cancel();
+            control.warmup.cancel();
             changed.notify_all();
         }
         if let Some(thread) = self.thread.take() {
@@ -446,6 +535,12 @@ impl<S: ProjectAudioSources + Send + 'static> PreviewAudio<S> {
 
     /// Mixes `snapshot` from the next block on, with the sources `rebind` leaves of the current
     /// ones; `snapshot` must have the sample rate the output opened at.
+    ///
+    /// While playing, a project with another audio graph ([`AudioRenderer::follow`]) is heard once
+    /// a second mix, over sources [`ProjectAudioSources::fork`] opens again, has settled its
+    /// effects; the current project plays on until then and stays when that mix fails
+    /// ([`Self::last_error`]). A pause or [`Self::reposition`] takes the newest project over at
+    /// once.
     pub fn replace(&self, snapshot: EngineProject, rebind: impl FnOnce(&mut S) + Send + 'static) {
         self.mix.replace(snapshot, rebind);
     }
@@ -550,133 +645,6 @@ fn open_output(source: RingSource, rate: u32) -> Result<CpalOutputHost, CpalHost
             alpha2_host_media::panic_text(&*payload)
         )))
     })
-}
-
-fn keep_levels(
-    measured: &mut VecDeque<(u64, BlockLevels)>,
-    nodes: &[NodeLevels],
-    written: u64,
-    start_sample: i64,
-    frames: usize,
-) {
-    if nodes.is_empty() {
-        return;
-    }
-    if measured.len() >= MOST_WAITING_LEVELS {
-        measured.pop_front();
-    }
-    measured.push_back((
-        written,
-        BlockLevels {
-            start_sample,
-            frames,
-            nodes: nodes.to_vec(),
-        },
-    ));
-}
-
-/// Mixes ahead of the callback until the audio drops, or until one block fails
-/// [`MAX_CONSECUTIVE_MIX_FAILURES`] times in a row.
-fn mix<S: ProjectAudioSources>(
-    mixer: &mut Mixer<S>,
-    ring: &Ring,
-    control: &(Mutex<Control<S>>, Condvar),
-    failure: &Mutex<Option<MixFailure>>,
-) {
-    let (control, changed) = control;
-    let mut consecutive = 0_u32;
-    loop {
-        let (at, generation, cancel, replacement, looped, levels) = {
-            let mut state = lock(control);
-            while !state.running && !state.ended {
-                state = changed.wait(state).unwrap_or_else(PoisonError::into_inner);
-            }
-            if state.ended {
-                return;
-            }
-            (
-                state.next,
-                state.generation,
-                state.cancel.clone(),
-                state.replacement.take(),
-                state.looped,
-                state.levels.take(),
-            )
-        };
-        if let Some(enabled) = levels {
-            mixer.set_levels(enabled);
-        }
-        let wanted = looped
-            .filter(|&(_, end)| at < end)
-            .map_or(MIX_BLOCK, |(_, end)| {
-                usize::try_from(end - at).map_or(MIX_BLOCK, |left| left.min(MIX_BLOCK))
-            });
-        if let Some((snapshot, rebind)) = replacement
-            && let Err(message) = mixer.replace(snapshot, rebind)
-        {
-            *lock(failure) = Some(MixFailure {
-                message: format!("the new project's audio does not mix: {message}"),
-                consecutive: 0,
-                stopped: false,
-            });
-        }
-        let free = RING_FRAMES as u64
-            - (ring.written.load(Ordering::Acquire)
-                - ring
-                    .read
-                    .load(Ordering::Acquire)
-                    .max(ring.discard.load(Ordering::Acquire)));
-        if free < MIX_BLOCK as u64 {
-            std::thread::sleep(Duration::from_millis(5));
-            continue;
-        }
-        let block = mixer.block(at, wanted, &cancel);
-        let state = lock(control);
-        if state.generation != generation || !state.running || state.ended {
-            continue;
-        }
-        let block = match block {
-            Ok(block) => block,
-            Err(message) => {
-                drop(state);
-                consecutive += 1;
-                let stopped = consecutive >= MAX_CONSECUTIVE_MIX_FAILURES;
-                *lock(failure) = Some(MixFailure {
-                    message,
-                    consecutive,
-                    stopped,
-                });
-                if stopped {
-                    return;
-                }
-                std::thread::sleep(Duration::from_millis(5));
-                continue;
-            }
-        };
-        if std::mem::take(&mut consecutive) > 0
-            && let Some(last) = lock(failure).as_mut()
-        {
-            last.consecutive = 0;
-        }
-        let written = ring.written.load(Ordering::Acquire);
-        let frames = block.channels.first().map_or(0, Vec::len);
-        let mut state = state;
-        if state.levels != Some(false) {
-            keep_levels(&mut state.measured, mixer.levels(), written, at, frames);
-        }
-        for index in 0..frames {
-            let left = block.channels[0][index];
-            let right = block.channels.get(1).map_or(left, |plane| plane[index]);
-            ring.put(written + index as u64, left, right);
-        }
-        ring.written
-            .store(written + frames as u64, Ordering::Release);
-        let next = at + i64::try_from(frames).unwrap_or(0);
-        state.next = match looped {
-            Some((start, end)) if next >= end => start,
-            _ => next,
-        };
-    }
 }
 
 #[cfg(test)]

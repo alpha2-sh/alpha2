@@ -3479,23 +3479,29 @@ fn a_preview_of_a_long_recording_ends_at_once_and_plays_from_windows() {
 }
 
 #[cfg(any(target_os = "android", target_os = "ios"))]
-#[test]
-fn updates_while_playing_cause_no_shortfall() {
+struct AudioUpdate {
+    clip_end_seconds: i64,
+    track_effects: Value,
+    until_next: std::time::Duration,
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+fn assert_updates_cause_no_shortfall(name: &str, updates: impl Iterator<Item = AudioUpdate>) {
     use std::sync::atomic::Ordering;
     use std::time::{Duration, Instant};
 
     use alpha2_host_media::audio_stream::INJECT_DECODE_DELAY_MS_PER_SECOND;
     use alpha2_test_support::{Capability, skip};
+    use serde_json::json;
 
     use crate::{Player, PlayerRequest};
 
     const DECODE_DELAY_MS_PER_SECOND: u64 = 20;
-    const UPDATES: u32 = 300;
 
     let tests = tests_dir();
-    let wav = std::env::temp_dir().join("alpha2-update-sound.wav");
+    let wav = std::env::temp_dir().join(format!("alpha2-{name}.wav"));
     write_silence(&wav, 48_000, 30);
-    let request = |end: i64| {
+    let request = |end: i64, effects: Value| {
         let mut project: Value = serde_json::from_str(
             &std::fs::read_to_string(tests.join("cases/host-audio-export-project.json"))
                 .expect("project"),
@@ -3506,10 +3512,11 @@ fn updates_while_playing_cause_no_shortfall() {
             .expect("tracks")
         {
             for clip in track["clips"].as_array_mut().expect("clips") {
-                clip["timeline_range"]["end"] = end.into();
-                clip["source_range"]["end"] = end.into();
+                clip["timeline_range"]["end"] = (end * alpha2_time::TICKS_PER_SECOND).into();
+                clip["source_range"]["end"] = (end * alpha2_time::TICKS_PER_SECOND).into();
             }
         }
+        project["timeline"]["tracks"][1]["audio"] = json!({ "effects": effects });
         PlayerRequest {
             project_json: project.to_string(),
             assets: HashMap::from([
@@ -3528,9 +3535,8 @@ fn updates_while_playing_cause_no_shortfall() {
             ..PlayerRequest::default()
         }
     };
-    let second = alpha2_time::TICKS_PER_SECOND;
     let player =
-        Player::new(Alpha2::new(EngineConfig::default()), request(20 * second)).expect("player");
+        Player::new(Alpha2::new(EngineConfig::default()), request(20, json!([]))).expect("player");
     player.play();
     let until = Instant::now() + Duration::from_secs(3);
     while !player.is_sounding() && Instant::now() < until {
@@ -3549,17 +3555,21 @@ fn updates_while_playing_cause_no_shortfall() {
     std::thread::sleep(Duration::from_millis(300));
     let before = player.audio_shortfall();
     let started = Instant::now();
-    for index in 0..UPDATES {
-        let end = if index % 2 == 0 { 19 } else { 20 } * second;
-        player.update(request(end)).expect("update");
-        let next = started + Duration::from_secs(1) * (index + 1) / 60;
+    let mut next = started;
+    let mut count = 0;
+    for update in updates {
+        player
+            .update(request(update.clip_end_seconds, update.track_effects))
+            .expect("update");
+        count += 1;
+        next += update.until_next;
         std::thread::sleep(next.saturating_duration_since(Instant::now()));
     }
     std::thread::sleep(Duration::from_millis(200));
     let shortfall = player.audio_shortfall() - before;
     INJECT_DECODE_DELAY_MS_PER_SECOND.store(0, Ordering::Relaxed);
     eprintln!(
-        "{UPDATES} updates in {:?}: shortfall {shortfall} frames, at {} ticks, sounding {}",
+        "{count} updates in {:?}: shortfall {shortfall} frames, at {} ticks, sounding {}",
         started.elapsed(),
         player.position_ticks(),
         player.is_sounding()
@@ -3569,6 +3579,52 @@ fn updates_while_playing_cause_no_shortfall() {
     assert_eq!(shortfall, 0);
     player.end();
     let _ = std::fs::remove_file(wav);
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+#[test]
+fn updates_while_playing_cause_no_shortfall() {
+    let updates = (0..300).map(|index| AudioUpdate {
+        clip_end_seconds: if index % 2 == 0 { 19 } else { 20 },
+        track_effects: serde_json::json!([]),
+        until_next: std::time::Duration::from_secs(1) / 60,
+    });
+    assert_updates_cause_no_shortfall("update-sound", updates);
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+#[test]
+fn graph_changing_updates_while_playing_cause_no_shortfall() {
+    use std::time::Duration;
+
+    use serde_json::json;
+
+    const BURST: u32 = 20;
+    const TIME_TO_SETTLE: Duration = Duration::from_millis(700);
+
+    let updates = (0..6 * BURST).map(|index| {
+        let track_effects = match index % 3 {
+            0 => json!([]),
+            1 => json!([{ "type": "reverb", "room_size": 0.9, "damping": 0.1, "mix": { "mode": "constant", "value": 0.4 } }]),
+            _ => json!([
+                { "type": "reverb", "room_size": 0.6, "damping": 0.1, "mix": { "mode": "constant", "value": 0.4 } },
+                { "type": "eq", "bands": [
+                    { "kind": "peaking", "frequency_hz": { "mode": "constant", "value": 700.0 }, "q": { "mode": "constant", "value": 1.0 }, "gain_db": { "mode": "constant", "value": 6.0 } }
+                ] },
+            ]),
+        };
+        let burst_ends = index % BURST == BURST - 1;
+        AudioUpdate {
+            clip_end_seconds: 20,
+            track_effects,
+            until_next: if burst_ends {
+                TIME_TO_SETTLE
+            } else {
+                Duration::from_secs(1) / 60
+            },
+        }
+    });
+    assert_updates_cause_no_shortfall("graph-update-sound", updates);
 }
 
 /// Previews into an image reader's window, which only Android has.

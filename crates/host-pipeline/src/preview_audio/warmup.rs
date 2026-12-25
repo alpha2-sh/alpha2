@@ -1,0 +1,251 @@
+//! A project with another audio graph settles in a second mix, on its own thread, while the
+//! playing one goes on; the mix thread takes over the second mix at a block both would mix.
+
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread::JoinHandle;
+
+use alpha2_engine::EngineProject;
+use alpha2_media::CancelToken;
+
+use super::{Control, MIX_BLOCK, MixFailure, Mixer, Ring, lock};
+use crate::project_audio::ProjectAudioSources;
+
+const MAX_STALLED_BLOCKS: u32 = 64;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Place {
+    pub(super) ring_frame: u64,
+    pub(super) sample: i64,
+    pub(super) looped: Option<(i64, i64)>,
+}
+
+impl Place {
+    pub(super) fn block_frames(&self) -> usize {
+        self.looped
+            .filter(|&(_, end)| self.sample < end)
+            .map_or(MIX_BLOCK, |(_, end)| {
+                usize::try_from(end - self.sample).map_or(MIX_BLOCK, |left| left.min(MIX_BLOCK))
+            })
+    }
+
+    pub(super) fn after(self, frames: usize) -> (Self, bool) {
+        let next = self.sample + i64::try_from(frames).unwrap_or(0);
+        let wrap = self.looped.filter(|&(_, end)| next >= end);
+        let place = Self {
+            ring_frame: self.ring_frame + frames as u64,
+            sample: wrap.map_or(next, |(start, _)| start),
+            looped: self.looped,
+        };
+        (place, wrap.is_some())
+    }
+
+    pub(super) fn next_loop_start(self) -> Self {
+        let Some((start, end)) = self.looped else {
+            return self;
+        };
+        let left = u64::try_from(end - self.sample)
+            .ok()
+            .filter(|left| *left > 0)
+            .unwrap_or(MIX_BLOCK as u64);
+        Self {
+            ring_frame: self.ring_frame + left,
+            sample: start,
+            looped: self.looped,
+        }
+    }
+
+    pub(super) fn in_the_round_of(self, live: Self) -> Self {
+        let Some(round) = self
+            .looped
+            .and_then(|(start, end)| u64::try_from(end - start).ok())
+            .filter(|round| *round > 0)
+        else {
+            return self;
+        };
+        let rounds = live.ring_frame.saturating_sub(self.ring_frame) / round;
+        Self {
+            ring_frame: self.ring_frame + rounds * round,
+            ..self
+        }
+    }
+}
+
+pub(super) struct ReadyMix<S> {
+    pub(super) at: Place,
+    pub(super) mixer: Mixer<S>,
+}
+
+pub(super) struct WarmupJob<S> {
+    pub(super) snapshot: Arc<EngineProject>,
+    pub(super) sources: S,
+    pub(super) cancel: CancelToken,
+}
+
+enum Order<S> {
+    Warm(WarmupJob<S>),
+    Close(Box<Mixer<S>>),
+}
+
+pub(super) struct Warmer<S> {
+    orders: Option<Sender<Order<S>>>,
+    current: CancelToken,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl<S: ProjectAudioSources + Send + 'static> Warmer<S> {
+    pub(super) fn spawn(
+        ring: &Arc<Ring>,
+        control: &Arc<(Mutex<Control<S>>, Condvar)>,
+        failure: &Arc<Mutex<Option<MixFailure>>>,
+    ) -> std::io::Result<Self> {
+        let (orders, received) = channel();
+        let (ring, control, failure) = (Arc::clone(ring), Arc::clone(control), Arc::clone(failure));
+        let thread = std::thread::Builder::new()
+            .name("alpha2-preview-warmup".into())
+            .spawn(move || run(&received, &ring, &control.0, &failure))?;
+        Ok(Self {
+            orders: Some(orders),
+            current: CancelToken::default(),
+            thread: Some(thread),
+        })
+    }
+
+    pub(super) fn warm(&mut self, job: WarmupJob<S>) {
+        self.current = job.cancel.clone();
+        self.send(Order::Warm(job));
+    }
+
+    pub(super) fn close(&self, mixer: Mixer<S>) {
+        self.send(Order::Close(Box::new(mixer)));
+    }
+
+    fn send(&self, order: Order<S>) {
+        if let Some(orders) = self.orders.as_ref() {
+            let _ = orders.send(order);
+        }
+    }
+}
+
+impl<S> Drop for Warmer<S> {
+    fn drop(&mut self) {
+        self.current.cancel();
+        self.orders = None;
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+fn run<S: ProjectAudioSources>(
+    orders: &Receiver<Order<S>>,
+    ring: &Ring,
+    control: &Mutex<Control<S>>,
+    failure: &Mutex<Option<MixFailure>>,
+) {
+    for order in orders {
+        let job = match order {
+            Order::Warm(job) => job,
+            Order::Close(mixer) => {
+                drop(mixer);
+                continue;
+            }
+        };
+        let cancel = job.cancel.clone();
+        let warmed =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| warm(job, ring, control)))
+                .unwrap_or_else(|payload| {
+                    Err(format!(
+                        "the mix panicked: {}",
+                        alpha2_host_media::panic_text(&*payload)
+                    ))
+                });
+        if let Err(message) = warmed {
+            let _state = lock(control);
+            if !cancel.is_cancelled() {
+                *lock(failure) = Some(MixFailure::of_replacement(&message));
+            }
+        }
+    }
+}
+
+fn warm<S: ProjectAudioSources>(
+    job: WarmupJob<S>,
+    ring: &Ring,
+    control: &Mutex<Control<S>>,
+) -> Result<(), String> {
+    let WarmupJob {
+        snapshot,
+        sources,
+        cancel,
+    } = job;
+    if cancel.is_cancelled() {
+        return Ok(());
+    }
+    let mut mixer = Mixer::over(snapshot, sources)?;
+    let mut at = lock(control).place(ring);
+    let mut pace = Pace::default();
+    let mut continues_at = None;
+    loop {
+        if continues_at != Some(at.sample) {
+            mixer.settle(at.sample, &cancel)?;
+            continues_at = Some(at.sample);
+        }
+        let behind = {
+            let mut state = lock(control);
+            if cancel.is_cancelled() {
+                return Ok(());
+            }
+            let live = state.place(ring);
+            if live.looped != at.looped {
+                at = live;
+                pace = Pace::default();
+                continue;
+            }
+            if pace.waits_for_loop_start {
+                at = live.next_loop_start();
+            } else if pace.rounds > 0 {
+                at = at.in_the_round_of(live);
+            }
+            if at.ring_frame > live.ring_frame {
+                state.ready = Some(ReadyMix { at, mixer });
+                return Ok(());
+            }
+            live.ring_frame - at.ring_frame
+        };
+        if pace.falls_behind(behind) {
+            let Some((start, _)) = at.looped else {
+                return Err("it mixes slower than it plays".to_owned());
+            };
+            at.sample = start;
+            pace.waits_for_loop_start = true;
+            continue;
+        }
+        let frames = at.block_frames();
+        mixer.block(at.sample, frames, &cancel)?;
+        continues_at = Some(at.sample + i64::try_from(frames).unwrap_or(0));
+        let (next, wrapped) = at.after(frames);
+        at = next;
+        pace.rounds += u32::from(wrapped);
+    }
+}
+
+#[derive(Default)]
+struct Pace {
+    least_behind: Option<u64>,
+    stalled: u32,
+    rounds: u32,
+    waits_for_loop_start: bool,
+}
+
+impl Pace {
+    fn falls_behind(&mut self, behind: u64) -> bool {
+        if self.least_behind.is_none_or(|least| behind < least) {
+            self.least_behind = Some(behind);
+            self.stalled = 0;
+        } else {
+            self.stalled += 1;
+        }
+        self.rounds > 1 || self.stalled >= MAX_STALLED_BLOCKS
+    }
+}
