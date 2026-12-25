@@ -754,12 +754,13 @@ const recordedWorker = () => {
   worker.addEventListener("message", ({ data }) => replies.push(data));
   return worker;
 };
-const pictureOf = async (canvas) => {
+const copyOf = (/** @type {HTMLCanvasElement} */ canvas) => {
   const copy = new OffscreenCanvas(canvas.width, canvas.height);
   const context = /** @type {OffscreenCanvasRenderingContext2D} */ (copy.getContext("2d"));
   context.drawImage(canvas, 0, 0);
-  return sha256(context.getImageData(0, 0, copy.width, copy.height).data);
+  return () => sha256(context.getImageData(0, 0, copy.width, copy.height).data);
 };
+const pictureOf = async (/** @type {HTMLCanvasElement} */ canvas) => copyOf(canvas)();
 const decoders = () => replies.findLast((reply) => reply.value?.diagnostics)?.value.diagnostics ?? {};
 `;
 
@@ -919,7 +920,7 @@ const editor = createEditor();
 const reported = [];
 const canvas = document.createElement("canvas");
 document.body.append(canvas);
-/** @type {Promise<string>[]} */
+/** @type {Promise<() => Promise<string>>[]} */
 const nearest = [];
 const bridge = createBrowserBridge({
   editor, audio: false, previewScale: 0.25,
@@ -927,7 +928,7 @@ const bridge = createBrowserBridge({
     const worker = recordedWorker();
     worker.addEventListener("message", ({ data }) => {
       if (data.type === "provisional-frame")
-        nearest.push(new Promise((resolve) => setTimeout(resolve, 0)).then(() => pictureOf(canvas)));
+        nearest.push(new Promise((resolve) => setTimeout(resolve, 0)).then(() => copyOf(canvas)));
     });
     return worker;
   } },
@@ -950,7 +951,7 @@ const started = performance.now();
 const far = bridge.seek(290 * FRAME);
 while (nearest.length === early) await new Promise((resolve) => setTimeout(resolve, 1));
 const nearestMs = performance.now() - started;
-const shownFirst = (await nearest[early]) === keyframes[150];
+const shownFirst = (await (await nearest[early])()) === keyframes[150];
 const drawn = await far;
 const exactMs = performance.now() - started;
 const exact = await pictureOf(canvas);
@@ -968,7 +969,7 @@ for (const frame of [100, 280, 60, 295, target]) {
 const results = await Promise.all(scrubbed);
 const stopped = cancels() - before;
 const last = await pictureOf(canvas);
-const given = await Promise.all(nearest.slice(early));
+const given = await Promise.all(nearest.slice(early).map(async (copy) => (await copy)()));
 await bridge.seek((target - 1) * FRAME);
 await bridge.seek(target * FRAME);
 const again = await pictureOf(canvas);
