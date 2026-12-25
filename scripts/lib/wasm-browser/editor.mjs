@@ -952,9 +952,9 @@ const exact = await pictureOf(canvas);
 
 const cancels = () => requests.filter(({ type }) => type === "cancel").length;
 const before = cancels();
-const target = 130;
+const target = 40;
 const scrubbed = [];
-for (const frame of [100, 280, 120, 295, target]) {
+for (const frame of [100, 280, 60, 295, target]) {
   const count = nearest.length;
   let ended = false;
   scrubbed.push(bridge.seek(frame * FRAME).finally(() => (ended = true)));

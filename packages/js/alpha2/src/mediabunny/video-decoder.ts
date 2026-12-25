@@ -187,6 +187,7 @@ export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
   #cursorTicks?: bigint;
   #leadTicks?: bigint;
   #nearestTicks?: bigint;
+  #givenTicks?: bigint;
   #headSinceSeek = false;
   #backwardSteps = 0;
   #closed = false;
@@ -335,7 +336,8 @@ export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
    *
    * `onNearest` is called before the answer when decoding starts at a keyframe more than four
    * frames before the request's time, with that keyframe, whose `frame` the callback must close. A
-   * keyframe is given once until decoding starts at another one.
+   * keyframe is given once until decoding starts at another one, and only when it is nearer to the
+   * request's time than the last frame the decoder gave.
    */
   async refill(
     request: DecoderRefillRequest,
@@ -421,6 +423,11 @@ export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
   ): Promise<VideoFrame | null> {
     const reversed = this.#reverse.after(shown);
     if (reversed !== undefined) return reversed;
+    if (this.#cache.startsAfter(shown)) {
+      await this.#iterator?.return?.();
+      this.#iterator = undefined;
+      this.#cache.clear();
+    }
     for (;;) {
       const kept = this.#cache.after(shown);
       if (kept !== undefined) return kept;
@@ -454,11 +461,11 @@ export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
       const sample = next.value;
       try {
         this.#requireOpen();
-        throwIfAborted(signal);
         const frame = sample.toVideoFrame();
         this.#cache.add(frame);
         frame.close();
         this.#headSinceSeek = false;
+        throwIfAborted(signal);
       } finally {
         sample.close();
       }
@@ -496,16 +503,20 @@ export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
         backward && last - target <= MAX_SEQUENTIAL_DECODE_GAP_TICKS
           ? this.#backwardSteps + 1
           : 0;
-    const answer = (presented: PresentedFrame): BrowserDecodedFrame => ({
-      sourceId: this.#sourceId,
-      requestedTimeTicks: request.mediaTimeTicks,
-      decodedTimeTicks: ticksFromVideoFrame(presented.frame),
-      generation: request.generation,
-      frame: presented.frame,
-      rotationDegrees: this.#orientation.rotationDegrees,
-      mirror: this.#orientation.mirror,
-      chromaSiting: this.#chromaSiting,
-    });
+    const answer = (presented: PresentedFrame): BrowserDecodedFrame => {
+      const decodedTimeTicks = ticksFromVideoFrame(presented.frame);
+      this.#givenTicks = decodedTimeTicks;
+      return {
+        sourceId: this.#sourceId,
+        requestedTimeTicks: request.mediaTimeTicks,
+        decodedTimeTicks,
+        generation: request.generation,
+        frame: presented.frame,
+        rotationDegrees: this.#orientation.rotationDegrees,
+        mirror: this.#orientation.mirror,
+        chromaSiting: this.#chromaSiting,
+      };
+    };
     const windowed =
       this.#reverse.presentedAt(target) ?? this.#cache.presentedAt(target);
     if (windowed !== undefined) {
@@ -529,6 +540,7 @@ export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
       this.#generation !== request.generation ||
       this.#cursorTicks === undefined ||
       target <= this.#cursorTicks ||
+      this.#cache.startsAfter(target) ||
       target - this.#cursorTicks > MAX_SEQUENTIAL_DECODE_GAP_TICKS;
     if (mustSeek) {
       await this.#resetIterator();
@@ -575,18 +587,22 @@ export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
       const sample = next.value;
       try {
         this.#requireOpen();
-        throwIfAborted(signal);
         const frame = sample.toVideoFrame();
         const ticks = ticksFromVideoFrame(frame);
         this.#cache.add(frame);
         frame.close();
         const head = this.#headSinceSeek;
         this.#headSinceSeek = false;
+        throwIfAborted(signal);
         const presented = this.#cache.presentedAt(target);
         if (presented !== undefined) return answer(presented);
         if (atKeyframe && ticks !== this.#nearestTicks) {
           this.#nearestTicks = undefined;
-          if (onNearest !== undefined && target - ticks > farFrom(sample)) {
+          if (
+            onNearest !== undefined &&
+            target - ticks > farFrom(sample) &&
+            this.#nearerThanGiven(ticks, target)
+          ) {
             this.#nearestTicks = ticks;
             onNearest(answer({ frame: sample.toVideoFrame() }));
           }
@@ -603,6 +619,13 @@ export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
         sample.close();
       }
     }
+  }
+
+  #nearerThanGiven(ticks: bigint, target: bigint): boolean {
+    const given = this.#givenTicks;
+    if (given === undefined) return true;
+    const distance = given < target ? target - given : given - target;
+    return target - ticks < distance;
   }
 
   async flush(): Promise<void> {
@@ -790,6 +813,11 @@ class MediabunnyFrameWindow {
 
   after(ticks: bigint): VideoFrame | undefined {
     return this.#entries.find((entry) => entry.ticks > ticks)?.frame.clone();
+  }
+
+  startsAfter(ticks: bigint): boolean {
+    const first = this.#entries[0];
+    return first !== undefined && first.ticks > ticks + this.#slack;
   }
 
   endsAt(ticks: bigint): boolean {
