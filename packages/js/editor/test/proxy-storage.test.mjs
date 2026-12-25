@@ -190,9 +190,10 @@ let swaps = 0;
 
 /**
  * OPFS on disk; `createWritable` writes aside and swaps the file in on close, as browsers do. With
- * `move`, file handles can move within the directory, as in Chrome and Firefox.
+ * `move`, file handles can move within the directory, as in Chrome and Firefox. `refuse(name, step)`
+ * may throw to refuse a file's `"write"` or `"close"`.
  */
-function diskDirectory(path, { writable = true, move = true } = {}) {
+function diskDirectory(path, { writable = true, move = true, refuse } = {}) {
   const fileHandle = (name) => {
     let file = join(path, name);
     const handle = {
@@ -215,6 +216,7 @@ function diskDirectory(path, { writable = true, move = true } = {}) {
         };
         return {
           async write(chunk) {
+            refuse?.(name, "write");
             let data;
             let position = null;
             if (typeof chunk === "string") data = Buffer.from(chunk);
@@ -232,6 +234,7 @@ function diskDirectory(path, { writable = true, move = true } = {}) {
             writeSync(fd, data, 0, data.byteLength, position);
           },
           async close() {
+            refuse?.(name, "close");
             finish();
             renameSync(aside, file);
           },
@@ -241,7 +244,8 @@ function diskDirectory(path, { writable = true, move = true } = {}) {
           },
         };
       };
-    if (move)
+    if (typeof move === "function") handle.move = move;
+    else if (move)
       handle.move = async (_directory, to) => {
         renameSync(file, join(path, to));
         file = join(path, to);
@@ -725,6 +729,122 @@ test("a cancelled replacement leaves the kept proxy as it was", async () => {
     assert.deepEqual(bytesOf(opfs, hashA), before);
   } finally {
     encoder.onEncode = () => {};
+    opfs.close();
+  }
+});
+
+test("a proxy kept in this page's memory is replaced whatever another page keeps in its own", async () => {
+  const opfs = origin({ writable: false });
+  try {
+    const { ProxyStore } = await storeModule();
+    const input = await original(30);
+    const pageA = new ProxyStore();
+    const pageB = new ProxyStore();
+    const reading = await pageA.generate(input, made_from(hashA), {
+      hold: true,
+    });
+    await pageB.generate(input, made_from(hashA));
+    const replaced = await pageB.generate(input, made_from(hashA), {
+      longEdge: 32,
+    });
+    assert.deepEqual(sizeOf(replaced), [32, 18]);
+    assert.deepEqual(sizeOf(await pageA.find(hashA)), [WIDTH, HEIGHT]);
+    await reading.hold.release();
+  } finally {
+    opfs.close();
+  }
+});
+
+test("a browser that refuses Web Locks replaces proxies as one without them", async () => {
+  const opfs = origin();
+  try {
+    globalThis.navigator.locks.request = async () => {
+      throw new DOMException("opaque origin", "SecurityError");
+    };
+    const { ProxyStore } = await storeModule();
+    const { whenProxyUnheld } = await storageModule();
+    const input = await original(30);
+    const store = new ProxyStore();
+    await store.generate(input, made_from(hashA));
+    const replaced = await store.generate(input, made_from(hashA), {
+      longEdge: 32,
+    });
+    assert.deepEqual(sizeOf(replaced), [32, 18]);
+
+    for (const manager of [globalThis.navigator.locks, new FakeLocks()]) {
+      globalThis.navigator.locks = manager;
+      let runs = 0;
+      await assert.rejects(
+        whenProxyUnheld(hashA, async () => {
+          runs += 1;
+          throw new Error("the body failed");
+        }),
+        /the body failed/,
+      );
+      assert.equal(runs, 1);
+    }
+  } finally {
+    opfs.close();
+  }
+});
+
+test("a replacement that does not fit in storage leaves the kept proxy, whether or not files move", async () => {
+  const refusedMove = async () => {
+    throw new DOMException("not here", "InvalidModificationError");
+  };
+  for (const [move, step] of [
+    [false, "write"],
+    [false, "close"],
+    [refusedMove, "write"],
+    [refusedMove, "close"],
+  ]) {
+    let full = false;
+    const opfs = origin({
+      move,
+      refuse(name, at) {
+        if (full && name === `${hashA}.mp4` && at === step)
+          throw new DOMException("no space left", "QuotaExceededError");
+      },
+    });
+    try {
+      const { ProxyStore } = await storeModule();
+      const input = await original(30);
+      const store = new ProxyStore();
+      await store.generate(input, made_from(hashA));
+      const before = bytesOf(opfs, hashA);
+      full = true;
+      await assert.rejects(
+        store.generate(input, made_from(hashA), { longEdge: 32 }),
+        { code: "storage_quota_exceeded", operation: "proxy" },
+      );
+      assert.deepEqual(bytesOf(opfs, hashA), before);
+      assert.deepEqual(opfs.files(), [`${hashA}.json`, `${hashA}.mp4`]);
+      full = false;
+      const replaced = await store.generate(input, made_from(hashA), {
+        longEdge: 32,
+      });
+      assert.deepEqual(sizeOf(replaced), [32, 18]);
+    } finally {
+      opfs.close();
+    }
+  }
+});
+
+test("a proxy whose record does not fit in storage is not kept", async () => {
+  const opfs = origin({
+    refuse(name) {
+      if (name === `${hashA}.json`)
+        throw new DOMException("no space left", "QuotaExceededError");
+    },
+  });
+  try {
+    const { ProxyStore } = await storeModule();
+    await assert.rejects(
+      new ProxyStore().generate(await original(30), made_from(hashA)),
+      { code: "storage_quota_exceeded" },
+    );
+    assert.deepEqual(opfs.files(), []);
+  } finally {
     opfs.close();
   }
 });
