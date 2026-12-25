@@ -59,7 +59,7 @@ fn compile_error(spec: &Value) -> String {
 
 fn slideshow() -> Value {
     json!({
-        "canvas": "youtube-1080p",
+        "canvas": "1080p",
         "body": {
             "type": "slideshow",
             "items": (1..=12).map(|index| format!("slides/{index:02}.jpg")).collect::<Vec<_>>(),
@@ -144,7 +144,7 @@ fn compiling_twice_gives_the_same_bytes() {
 #[test]
 fn captions_on_a_bar_with_a_logo_and_loudness() {
     let compiled = compile(&json!({
-        "canvas": "shorts",
+        "canvas": "vertical",
         "body": {"type": "media", "path": "talk.mp4"},
         "overlays": [
             {"type": "captions", "file": "talk.srt", "style": "bar-bottom"},
@@ -255,7 +255,7 @@ fn cover_in_a_cell_is_masked_to_it() {
 #[test]
 fn reframe_blurs_a_muted_cover_copy_under_the_video() {
     let compiled = compile(&json!({
-        "canvas": "shorts",
+        "canvas": "vertical",
         "body": {"type": "reframe", "video": "wide.mp4"},
     }));
     let tracks = tracks(&compiled);
@@ -270,7 +270,7 @@ fn reframe_blurs_a_muted_cover_copy_under_the_video() {
 #[test]
 fn a_portrait_blur_is_a_fraction_of_the_width() {
     let compiled = compile(&json!({
-        "canvas": "shorts",
+        "canvas": "vertical",
         "body": {"type": "reframe", "video": "wide.mp4", "blur": 0.05},
     }));
     let effect = &compiled["project"]["compositions"][0]["nodes"][1]["op"]["effect"];
@@ -980,7 +980,7 @@ fn a_text_fits_and_clamps_in_its_area_as_the_engine_draws_it() {
         node.as_object_mut()
             .expect("object")
             .extend(fields.as_object().expect("object").clone());
-        text_style(&json!({"canvas": "youtube-1080p", "duration": 2, "body": node}))
+        text_style(&json!({"canvas": "1080p", "duration": 2, "body": node}))
     };
     // 1080 px is the shorter side.
     let style = text(json!({"max_lines": 2}));
@@ -1030,7 +1030,7 @@ fn a_text_fit_and_line_count_are_checked() {
 
 fn media_scale(zoom: &Value) -> Value {
     let compiled = compile(&json!({
-        "canvas": "youtube-1080p",
+        "canvas": "1080p",
         "body": {"type": "media", "path": "logo.png", "duration": 4, "zoom": zoom},
     }));
     tracks(&compiled)[0]["clips"][0]["visual"]["scale"].clone()
@@ -1265,7 +1265,7 @@ fn ops(composition: &Value) -> Vec<String> {
 #[test]
 fn a_group_composites_its_children_into_one_layer_with_effects_and_a_transform() {
     let compiled = compile(&json!({
-        "canvas": "youtube-1080p",
+        "canvas": "1080p",
         "duration": 4,
         "body": {
             "type": "group",
@@ -1314,7 +1314,7 @@ fn a_group_composites_its_children_into_one_layer_with_effects_and_a_transform()
 
 fn group_child_opacity(child: &Value) -> Value {
     let compiled = compile(&json!({
-        "canvas": "youtube-1080p",
+        "canvas": "1080p",
         "duration": 5,
         "body": {"type": "group", "duration": 5, "children": [child]},
     }));
@@ -1398,7 +1398,7 @@ fn a_box_leaf_that_ends_before_the_box_keeps_its_fade_out() {
 fn a_group_marked_for_motion_blur_lowers_to_a_marked_transform() {
     let spec = |marked: bool| {
         json!({
-            "canvas": "youtube-1080p",
+            "canvas": "1080p",
             "duration": 4,
             "shutter": {"angle_degrees": 360, "samples": 32},
             "body": {
@@ -1452,7 +1452,7 @@ fn a_group_marked_for_motion_blur_lowers_to_a_marked_transform() {
 #[test]
 fn a_generator_in_a_group_marked_for_motion_blur_is_read_under_the_marked_transform() {
     let compiled = compile(&json!({
-        "canvas": "youtube-1080p",
+        "canvas": "1080p",
         "duration": 4,
         "body": {
             "type": "group",
@@ -1605,7 +1605,7 @@ fn a_group_refuses_what_one_picture_over_one_time_cannot_hold() {
 #[test]
 fn a_generator_node_is_a_generated_clip() {
     let compiled = compile(&json!({
-        "canvas": "youtube-1080p",
+        "canvas": "1080p",
         "duration": 4,
         "body": {"type": "stack", "children": [
             {"type": "generator", "generator": {
@@ -2615,6 +2615,58 @@ fn times_past_what_a_project_holds_are_refused_with_a_path() {
 }
 
 #[test]
+fn canvas_presets_give_their_size_at_30_fps() {
+    let settings = |canvas: Option<Value>| {
+        let mut spec = json!({"duration": 1, "body": {"type": "color"}});
+        if let Some(canvas) = canvas {
+            spec["canvas"] = canvas;
+        }
+        let compiled = compile(&spec);
+        let settings = &compiled["project"]["settings"];
+        json!([
+            settings["width"],
+            settings["height"],
+            settings["frame_rate"]["num"],
+            settings["frame_rate"]["den"]
+        ])
+    };
+    for (name, width, height) in [
+        ("1080p", 1920, 1080),
+        ("4k", 3840, 2160),
+        ("720p", 1280, 720),
+        ("vertical", 1080, 1920),
+        ("square", 1080, 1080),
+        ("portrait", 1080, 1350),
+    ] {
+        let expected = json!([width, height, 30, 1]);
+        assert_eq!(settings(Some(json!(name))), expected, "{name}");
+        assert_eq!(settings(Some(json!({"preset": name}))), expected, "{name}");
+    }
+    assert_eq!(settings(None), json!([1920, 1080, 30, 1]));
+    assert_eq!(settings(Some(json!({}))), json!([1920, 1080, 30, 1]));
+}
+
+#[test]
+fn an_unknown_canvas_preset_is_refused_with_the_known_ones() {
+    for name in [
+        "youtube-1080p",
+        "youtube-4k",
+        "youtube-720p",
+        "shorts",
+        "reels",
+        "tiktok",
+        "landscape",
+    ] {
+        let error =
+            compile_error(&json!({"canvas": name, "duration": 1, "body": {"type": "color"}}));
+        let expected = format!(
+            "unknown canvas preset \"{name}\"; the presets are 1080p, 4k, 720p, vertical, square, portrait"
+        );
+        assert!(error.contains(&expected), "{error}");
+    }
+}
+
+#[test]
 fn a_zero_canvas_is_refused_before_anything_is_lowered() {
     for counter in [
         json!({"type": "counter", "start": 0, "end": 5, "duration": 1}),
@@ -2647,7 +2699,7 @@ fn old_specs_compile_to_projects_that_load() {
 #[test]
 fn a_counter_counts_over_at_most_its_frame_budget() {
     let counter = |duration: f64, rate: u32| {
-        json!({"canvas": {"preset": "youtube-1080p", "frame_rate": rate},
+        json!({"canvas": {"preset": "1080p", "frame_rate": rate},
             "body": {"type": "counter", "start": 0, "end": 1_000_000, "duration": duration}})
     };
     let started = std::time::Instant::now();
@@ -3161,7 +3213,7 @@ fn source_of<'a>(project: &'a Value, clip: &Value) -> &'a Value {
 #[test]
 fn a_top_level_adjustment_is_an_adjustment_clip() {
     let compiled = compile(&json!({
-        "canvas": "youtube-1080p",
+        "canvas": "1080p",
         "duration": 4,
         "body": {"type": "media", "path": "wide.mp4"},
         "overlays": [
@@ -3642,7 +3694,7 @@ fn a_box_whose_layout_changes_over_too_many_frames_beside_a_picture_is_refused()
     ] {
         let started = std::time::Instant::now();
         let error = compile_error(
-            &json!({"duration": 600, "canvas": {"preset": "youtube-1080p", "frame_rate": 60},
+            &json!({"duration": 600, "canvas": {"preset": "1080p", "frame_rate": 60},
             "body": {"type": "box", "children": [
                 {"type": "box", "width": width, "height": "10px"},
                 picture,
@@ -3667,7 +3719,7 @@ fn a_box_change_repeating_between_frames_is_measured_over_the_whole_box() {
 fn a_long_box_with_a_short_held_change_in_a_fixed_size_container_compiles() {
     let grow = keyed(&[(0, "100px"), (SECOND, "200px")], "hold");
     compile(
-        &json!({"duration": 600, "canvas": {"preset": "youtube-1080p", "frame_rate": 60}, "body": {"type": "box", "children": [
+        &json!({"duration": 600, "canvas": {"preset": "1080p", "frame_rate": 60}, "body": {"type": "box", "children": [
             {"type": "box", "width": "300px", "height": "300px",
                 "children": [{"type": "box", "width": grow, "height": "10px"}]},
             {"type": "media", "path": "logo.png"},

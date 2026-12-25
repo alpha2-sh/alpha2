@@ -141,16 +141,24 @@ async function session({
         counts.find += 1;
         return kept[hash] ?? null;
       },
-      generate(file, made_from, { signal }) {
+      generate(file, made_from, { signal, longEdge }) {
         return new Promise((resolve, reject) => {
           const conversion = {
             file,
             signal,
-            finish: () =>
-              resolve({
-                record: { made_from, width: 32, height: 18 },
-                file: { name: `${file.name}.proxy`, fingerprint: {} },
-              }),
+            longEdge,
+            fail: reject,
+            finish: ({ width = 32, height = 18 } = {}) => {
+              const found = {
+                record: { made_from, width, height },
+                file: {
+                  name: `${file.name}.proxy-${width}`,
+                  fingerprint: {},
+                },
+              };
+              if (made_from) kept[made_from.content_sha256] = found;
+              resolve(found);
+            },
           };
           conversions.push(conversion);
           signal?.addEventListener("abort", () => reject(signal.reason), {
@@ -693,6 +701,108 @@ test(
     const drawn = await bridge.seek(0);
     assert.equal(canvas.style.visibility, "visible");
     assert.equal(drawn, true);
+    await bridge.dispose();
+    editor.dispose();
+  },
+);
+
+const watchingProxy = async () => {
+  const opened = await session({
+    kept: { [hash("a")]: keptProxy(hash("a")) },
+  });
+  const { bridge, editor } = opened;
+  await importClip(bridge, "clip", "a");
+  place(editor, "clip");
+  await bridge.bindPreview(new FakeCanvas(64, 36));
+  bridge.setPreviewMedia("proxies");
+  assert.equal(await bridge.seek(0), true);
+  assert.equal(bridge.proxyStatus("clip").reading, "proxy");
+  return opened;
+};
+const drawnFile = () => latestEngine().library.get("clip").file.name;
+
+test(
+  "a proxy playback reads is not replaced, and playback goes on",
+  { skip },
+  async () => {
+    const { editor, bridge, conversions, reported } = await watchingProxy();
+    await bridge.play();
+    assert.equal(bridge.playing, true);
+    await assert.rejects(bridge.generateProxy("clip", { longEdge: 48 }), {
+      code: "proxy_in_use",
+      entityId: "clip",
+    });
+    assert.equal(bridge.playing, true);
+    assert.equal(conversions.length, 0);
+    assert.equal(bridge.proxyStatus("clip").available, true);
+    bridge.pause();
+    assert.deepEqual(reported, []);
+    await bridge.dispose();
+    editor.dispose();
+  },
+);
+
+test(
+  "preview reads the original while the proxy it showed is made in another size",
+  { skip },
+  async () => {
+    const { editor, bridge, conversions, reported, counts } =
+      await watchingProxy();
+    const shown = drawnFile();
+    const making = bridge.generateProxy("clip", { longEdge: 48 });
+    await until(() => conversions.length === 1, "the conversion starts");
+    assert.equal(conversions[0].longEdge, 48);
+    assert.equal(bridge.proxyStatus("clip").available, false);
+    assert.equal(bridge.proxyStatus("clip").reading, "original");
+    assert.equal(drawnFile(), "clip");
+    assert.equal(await bridge.seek(4000), true);
+    assert.equal(
+      bridge.proxyStatus("clip").available,
+      false,
+      "the proxy being replaced is not adopted again",
+    );
+    conversions[0].finish({ width: 48, height: 28 });
+    await making;
+    assert.equal(await bridge.seek(0), true);
+    assert.equal(bridge.proxyStatus("clip").reading, "proxy");
+    assert.notEqual(drawnFile(), shown);
+    assert.equal(drawnFile(), "clip.proxy-48");
+    assert.deepEqual(reported, []);
+    await bridge.dispose();
+    assert.equal(counts.released, counts.holds);
+    editor.dispose();
+  },
+);
+
+test(
+  "a replacement that fails or gives way to an export leaves the kept proxy in use",
+  { skip },
+  async () => {
+    const { editor, bridge, conversions, reported } = await watchingProxy();
+    const failing = bridge.generateProxy("clip", { longEdge: 48 });
+    await until(() => conversions.length === 1, "the conversion starts");
+    conversions[0].fail(new Error("the encoder stopped"));
+    await assert.rejects(failing, /the encoder stopped/);
+    assert.equal(bridge.proxyStatus("clip").available, true);
+    assert.equal(await bridge.seek(0), true);
+    assert.equal(bridge.proxyStatus("clip").reading, "proxy");
+
+    const making = bridge.generateProxy("clip", { longEdge: 48 });
+    await until(() => conversions.length === 2, "the conversion starts");
+    await bridge.conform("export_original");
+    const job = bridge.startExport();
+    const availableDuring = [];
+    job.subscribe(() =>
+      availableDuring.push(bridge.proxyStatus("clip").available),
+    );
+    await job.result.catch(() => {});
+    assert.equal(conversions[1].signal.aborted, true);
+    assert.ok(availableDuring.includes(true), "kept while the export runs");
+    await until(() => conversions.length === 3, "a conversion starts again");
+    conversions[2].finish({ width: 48, height: 28 });
+    await making;
+    assert.equal(bridge.proxyStatus("clip").available, true);
+    assert.deepEqual(reported, []);
     await bridge.dispose();
     editor.dispose();
   },

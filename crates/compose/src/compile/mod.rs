@@ -280,17 +280,17 @@ const MAX_COUNTER_FRAMES: i64 = 100_000;
 /// A canvas preset: width, height.
 fn preset(name: &str) -> Option<(u32, u32)> {
     Some(match name {
-        "youtube-1080p" | "landscape" => (1920, 1080),
-        "youtube-4k" => (3840, 2160),
-        "youtube-720p" => (1280, 720),
-        "shorts" | "vertical" | "reels" | "tiktok" => (1080, 1920),
+        "1080p" => (1920, 1080),
+        "4k" => (3840, 2160),
+        "720p" => (1280, 720),
+        "vertical" => (1080, 1920),
         "square" => (1080, 1080),
         "portrait" => (1080, 1350),
         _ => return None,
     })
 }
 
-const PRESETS: &str = "youtube-1080p, youtube-4k, youtube-720p, shorts, square, portrait";
+const PRESETS: &str = "1080p, 4k, 720p, vertical, square, portrait";
 
 fn frame_rate(choice: FrameRateChoice) -> Result<FrameRate, String> {
     let exact = |num, den| FrameRate::new(num, den).map_err(|error| error.to_string());
@@ -341,7 +341,7 @@ impl<'a> Context<'a> {
             },
             Canvas::Custom(custom) => custom.clone(),
         };
-        let name = custom.preset.as_deref().unwrap_or("youtube-1080p");
+        let name = custom.preset.as_deref().unwrap_or("1080p");
         let (width, height) = preset(name).ok_or_else(|| {
             ComposeError::new(
                 "spec.canvas",

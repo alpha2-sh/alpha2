@@ -13,7 +13,7 @@ A whole video: a body, what is drawn over it, and what plays under it.
 | `$schema` | `string \| null` | optional |  | The schema the spec follows (`https://alpha2.sh/schema/compose.v1.json`), for editors and validators. The compiler does not read it. |
 | `audio` | [`Node`](#node)`[]` | optional |  | Sound beside the body's: `audio` and `music_bed` nodes, placed as overlays are. |
 | `body` | [`Node`](#node) | required |  | The main picture, from time zero. Its length is the video's unless `duration` says otherwise. |
-| `canvas` | [`Canvas`](#canvas) | default `"youtube-1080p"` |  | Size, rate and background. Default `youtube-1080p`. |
+| `canvas` | [`Canvas`](#canvas) | default `"1080p"` |  | Size, rate and background. Default `1080p`. |
 | `compose_version` | `1` | default `1` | format uint32 | Spec version. This build reads only `COMPOSE_VERSION`. |
 | `duration` | `number \| null` | optional |  | The video's length in seconds. Default: the body's. |
 | `loudness` | [`Loudness`](#loudness)` \| null` | optional |  | The loudness an export normalizes the mix to. Returned as an export option, not stored in the project. |
@@ -66,7 +66,7 @@ The canvas: a preset name, or its parts.
 
 | Form | Limits | Text |
 |---|---|---|
-| `string` |  | A preset at 30 fps: `youtube-1080p` (1920x1080), `youtube-4k` (3840x2160), `youtube-720p` (1280x720), `shorts` (1080x1920), `square` (1080x1080) or `portrait` (1080x1350). |
+| `string` |  | A preset at 30 fps: `1080p` (1920x1080), `4k` (3840x2160), `720p` (1280x720), `vertical` (1080x1920), `square` (1080x1080) or `portrait` (1080x1350). |
 | [`CustomCanvas`](#customcanvas) |  | A preset with some parts replaced, or every part given. |
 
 ## CustomCanvas
@@ -78,7 +78,7 @@ A canvas by its parts.
 | `background` | [`Rgba`](../project/animation.md#rgba)` \| null` | optional |  | The opaque color under everything. Default: the theme's. |
 | `frame_rate` | [`FrameRateChoice`](#frameratechoice)` \| null` | optional |  | Frames per second: an integer, 23.976, 29.97 or 59.94, or the project's exact `{num, den}`. |
 | `height` | `integer \| null` | optional | format uint32 | Height in pixels. |
-| `preset` | `string \| null` | optional |  | The preset the other parts replace parts of. Default `youtube-1080p`. |
+| `preset` | `string \| null` | optional |  | The preset the other parts replace parts of. Default `1080p`. |
 | `width` | `integer \| null` | optional | format uint32 | Width in pixels. |
 
 ## FrameRateChoice

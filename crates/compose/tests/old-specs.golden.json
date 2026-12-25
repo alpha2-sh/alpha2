@@ -34,7 +34,7 @@
           },
           "type": "slideshow"
         },
-        "canvas": "youtube-1080p",
+        "canvas": "1080p",
         "overlays": [
           {
             "at": 0.5,
@@ -53,7 +53,7 @@
           "path": "talk.mp4",
           "type": "media"
         },
-        "canvas": "shorts",
+        "canvas": "vertical",
         "loudness": -14,
         "overlays": [
           {
@@ -117,7 +117,7 @@
           "type": "reframe",
           "video": "wide.mp4"
         },
-        "canvas": "shorts"
+        "canvas": "vertical"
       }
     },
     {
@@ -891,7 +891,7 @@
           "type": "captioned_video",
           "video": "talk.mp4"
         },
-        "canvas": "shorts"
+        "canvas": "vertical"
       }
     },
     {

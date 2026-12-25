@@ -93,6 +93,10 @@ export class ResourceRegistry<T> {
       },
     };
   }
+  /** Leases out on `id` at `revision`; 0 when it is not stored. */
+  refs(id: string, revision: number): number {
+    return this.#entries.get(JSON.stringify([id, revision]))?.refs ?? 0;
+  }
   /** Entries currently held. */
   get size() {
     return this.#entries.size;

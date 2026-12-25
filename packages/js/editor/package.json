@@ -55,10 +55,6 @@
     "./react": {
       "types": "./dist/react/index.d.ts",
       "import": "./dist/react/index.js"
-    },
-    "./native-client": {
-      "types": "./dist/native-client/index.d.ts",
-      "import": "./dist/native-client/index.js"
     }
   },
   "scripts": {

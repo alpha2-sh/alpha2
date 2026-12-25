@@ -16,6 +16,7 @@ import {
   MEMORY_OUTPUT_COPIES,
   WritableFileDestination,
 } from "alpha2/export-destination";
+import { MAX_CANVAS_DIMENSION } from "alpha2/project";
 import { EditorError } from "../../core/document.js";
 import { mediaSource } from "./range-file.js";
 import { displaySize, probeEvidence } from "./fingerprint.js";
@@ -27,11 +28,48 @@ import {
   removeKeptProxies,
   removeUnfinishedProxies,
   unfinishedProxyName,
+  whenProxyUnheld,
   whileMakingProxy,
 } from "./proxy-storage.js";
 
-/** A proxy's longer displayed edge, in pixels. */
+/** A proxy's longer displayed edge, in pixels, unless its maker asks for another. */
 export const PROXY_LONG_EDGE = 960;
+
+/**
+ * `longEdge`, or {@link PROXY_LONG_EDGE} when left out. Throws `EditorError`
+ * `invalid_proxy_long_edge` unless it is a whole number a proxy can have.
+ * @param {unknown} [longEdge]
+ * @param {string} [id] The source the proxy is for, for the error.
+ * @returns {number}
+ */
+export function resolveProxyLongEdge(longEdge = PROXY_LONG_EDGE, id) {
+  if (
+    typeof longEdge === "number" &&
+    Number.isInteger(longEdge) &&
+    longEdge >= 2 &&
+    longEdge <= MAX_CANVAS_DIMENSION
+  )
+    return longEdge;
+  throw new EditorError(
+    "invalid_proxy_long_edge",
+    `A proxy's longEdge must be a whole number from 2 to ${MAX_CANVAS_DIMENSION}`,
+    "proxy",
+    id,
+  );
+}
+
+/**
+ * The size of a proxy whose original is displayed at `shown`: its longer edge at most `longEdge`,
+ * never enlarged, each edge rounded to an even number.
+ * @param {{ readonly width: number, readonly height: number }} shown
+ * @param {number} [longEdge]
+ * @returns {{ width: number, height: number }}
+ */
+export function proxyTargetSize(shown, longEdge = PROXY_LONG_EDGE) {
+  const scale = Math.min(1, longEdge / Math.max(shown.width, shown.height));
+  const even = (value) => Math.max(2, 2 * Math.round((value * scale) / 2));
+  return { width: even(shown.width), height: even(shown.height) };
+}
 
 /**
  * How long a proxy conversion may go without progress before it fails as `proxy_stalled`. Some
@@ -116,16 +154,29 @@ export class ProxyStore {
   }
 
   /**
-   * Makes and keeps a proxy of `file` (with `fingerprint`): video scaled to fit
-   * {@link PROXY_LONG_EDGE} with a key frame every second, original timestamps and audio sample
-   * rate. Returns an existing proxy for the same bytes instead. Pages of the origin take turns per
-   * hash (`whileMakingProxy`).
+   * Makes and keeps a proxy of `file` (with `fingerprint`): video scaled to `longEdge` (see
+   * {@link proxyTargetSize}) with a key frame every second, original timestamps and audio sample
+   * rate. Returns a kept proxy of that size for the same bytes instead. Pages of the origin take
+   * turns per hash (`whileMakingProxy`). With `hold`, the answer's `hold` keeps the proxy in use
+   * until released.
+   *
+   * A kept proxy of another size is replaced once the new one is made. While anyone holds it, this
+   * page included, that is refused with `proxy_in_use` and the kept proxy stays.
    *
    * Refuses before encoding when the conversion would drop a track the fingerprint records. Rejects
    * with `signal.reason` if `signal` aborts before the proxy is kept, and with `proxy_stalled` when
    * the conversion makes no progress for {@link PROXY_STALL_MS}; neither keeps a file.
+   * @param {File | import("../types.js").RangeFile} file
+   * @param {import("alpha2/project").MediaFingerprint} fingerprint
+   * @param {{ signal?: AbortSignal, onProgress?: (fraction: number) => void, longEdge?: number, hold?: boolean }} [options]
+   * @returns {Promise<{ record: ProxyRecord, file: File, hold?: { release(): Promise<void> } }>}
    */
-  async generate(file, fingerprint, { signal, onProgress } = {}) {
+  async generate(
+    file,
+    fingerprint,
+    { signal, onProgress, longEdge, hold = false } = {},
+  ) {
+    const edge = resolveProxyLongEdge(longEdge);
     signal?.throwIfAborted();
     const hash = fingerprint.content_sha256;
     if (!hash)
@@ -134,28 +185,70 @@ export class ProxyStore {
         "A proxy needs the original's hash",
         "proxy",
       );
-    const kept = await this.find(hash);
+    /** @type {Promise<{ width: number, height: number }> | null} */
+    let target = null;
+    const fits = async (record) => {
+      const { width, height } = await (target ??= targetSizeOf(file, edge));
+      return record.width === width && record.height === height;
+    };
+    const kept = await this.#findFitting(hash, fits, hold);
     if (kept) return kept;
-    return whileMakingProxy(hash, { signal }, async (held) => {
-      const made = await this.find(hash);
+    return whileMakingProxy(hash, { signal }, async (turn) => {
+      const made = await this.#findFitting(hash, fits, hold);
       if (made) return made;
-      const directory = held ? await proxyDirectory() : null;
+      const directory = turn ? await proxyDirectory() : null;
       if (directory) await removeUnfinishedProxies(directory, hash);
-      // Held while made so no page removes it before it is returned.
-      const hold = await holdProxy(hash);
+      const replaces = (await this.find(hash)) !== null;
+      if (replaces && !(await whenProxyUnheld(hash, async () => {})))
+        throw proxyInUse(file);
+      let held = replaces ? null : await holdProxy(hash);
+      const swap = async (keep) => {
+        let proxy;
+        let next;
+        const swapped = await whenProxyUnheld(hash, async () => {
+          proxy = await keep();
+          // Web Locks grants queued requests in order, so no removal comes before this hold.
+          next = holdProxy(hash);
+        });
+        if (!swapped) throw proxyInUse(file);
+        held = await next;
+        return proxy;
+      };
       try {
-        return await this.#make(file, fingerprint, hash, {
+        const found = await this.#make(file, fingerprint, hash, {
           signal,
           onProgress,
+          longEdge: edge,
+          commit: replaces ? swap : (keep) => keep(),
         });
+        if (!hold || !held) return found;
+        const handed = { ...found, hold: held };
+        held = null;
+        return handed;
       } finally {
-        void hold.release();
+        void held?.release();
       }
     });
   }
 
+  async #findFitting(hash, fits, hold) {
+    const kept = await this.find(hash);
+    if (!kept || !(await fits(kept.record))) return null;
+    if (!hold) return kept;
+    const held = await holdProxy(hash);
+    const read = await this.find(hash);
+    if (read && (await fits(read.record))) return { ...read, hold: held };
+    await held.release();
+    return null;
+  }
+
   /** Makes the proxy of `file` while holding the turn (see {@link generate}). */
-  async #make(file, fingerprint, hash, { signal, onProgress }) {
+  async #make(
+    file,
+    fingerprint,
+    hash,
+    { signal, onProgress, longEdge, commit },
+  ) {
     signal?.throwIfAborted();
     const input = new Input({
       source: mediaSource(file),
@@ -167,12 +260,7 @@ export class ProxyStore {
     signal?.addEventListener("abort", onAbort, { once: true });
     try {
       const video = await input.getPrimaryVideoTrack();
-      if (!video)
-        throw new EditorError(
-          "unsupported_media",
-          `${file.name} has no video to proxy`,
-          "proxy",
-        );
+      if (!video) throw withoutVideo(file);
       const space = await video.getColorSpace().catch(() => null);
       // The browser's scaler tone-maps HDR its own way, so the proxy would not match the original.
       if (space?.transfer === "pq" || space?.transfer === "hlg")
@@ -182,12 +270,7 @@ export class ProxyStore {
           "proxy",
         );
       // Proxies have square pixels, so use the original's displayed size.
-      const shown = await displaySize(video);
-      const scale = Math.min(
-        1,
-        PROXY_LONG_EDGE / Math.max(shown.width, shown.height),
-      );
-      const even = (value) => Math.max(2, 2 * Math.round((value * scale) / 2));
+      const target = proxyTargetSize(await displaySize(video), longEdge);
       const audio = await input.getPrimaryAudioTrack();
       // AAC keeps any sample rate, else PCM; Opus would resample and the engine would refuse the
       // proxy.
@@ -215,8 +298,8 @@ export class ProxyStore {
           // one.
           trim: { start: 0 },
           video: {
-            width: even(shown.width),
-            height: even(shown.height),
+            width: target.width,
+            height: target.height,
             fit: "fill",
             keyFrameInterval: 1,
           },
@@ -314,7 +397,7 @@ export class ProxyStore {
             `Cannot make a proxy of ${file.name}: the converted file lacks its ${record.width && record.height ? "audio" : "video"}`,
             "proxy",
           );
-        return { record, file: await sink.keep(record) };
+        return { record, file: await commit(() => sink.keep(record)) };
       } catch (error) {
         await sink.discard().catch(() => {});
         throw error;
@@ -328,7 +411,8 @@ export class ProxyStore {
   /**
    * Where the proxy of `hash` is written: `target` takes the muxer's writes, `keep(record)` keeps
    * it, `discard()` leaves nothing. The file is written under its own name and moved to
-   * `<hash>.mp4` by `keep`, so `discard` removes only what this sink wrote.
+   * `<hash>.mp4` by `keep`, which removes the proxy in place first, its record before its video. So
+   * `discard` leaves that proxy alone until `keep` has begun.
    */
   async #open(hash) {
     const directory = await proxyDirectory();
@@ -350,7 +434,6 @@ export class ProxyStore {
       /** @type {Promise<void> | null} */
       let discarding = null;
       let moved = false;
-      let recorded = false;
       return {
         target: new StreamTarget(destination.writable, { chunked: false }),
         get failure() {
@@ -368,26 +451,23 @@ export class ProxyStore {
         onOverflow: () => {},
         file: () => handle.getFile(),
         keep: async (record) => {
-          // A video without a record is a stopped page's leftover, and this page holds the turn.
-          await directory.removeEntry(kept).catch(() => {});
+          await removeIfPresent(directory, `${hash}.json`);
           moved = true;
+          await removeIfPresent(directory, kept);
           await moveFile(directory, handle, name, kept);
           const json = await (
             await directory.getFileHandle(`${hash}.json`, { create: true })
           ).createWritable();
-          recorded = true;
           await json.write(JSON.stringify(record));
           await json.close();
           return (await directory.getFileHandle(kept)).getFile();
         },
         discard: () =>
           (discarding ??= (async () => {
-            await destination.abort();
-            // An unrecorded file is this sink's own; no other page's proxy is in place while this
-            // page holds the turn.
-            if (recorded)
-              await directory.removeEntry(`${hash}.json`).catch(() => {});
-            if (moved) await directory.removeEntry(kept).catch(() => {});
+            await destination.abort().catch(() => {});
+            if (moved)
+              for (const left of [`${hash}.json`, kept])
+                await directory.removeEntry(left).catch(() => {});
             await directory.removeEntry(name).catch(() => {});
           })()),
       };
@@ -422,6 +502,39 @@ export class ProxyStore {
     };
     return sink;
   }
+}
+
+async function targetSizeOf(file, longEdge) {
+  const input = new Input({ source: mediaSource(file), formats: ALL_FORMATS });
+  try {
+    const video = await input.getPrimaryVideoTrack();
+    if (!video) throw withoutVideo(file);
+    return proxyTargetSize(await displaySize(video), longEdge);
+  } finally {
+    input.dispose();
+  }
+}
+
+function withoutVideo(file) {
+  return new EditorError(
+    "unsupported_media",
+    `${file.name} has no video to proxy`,
+    "proxy",
+  );
+}
+
+function proxyInUse(file) {
+  return new EditorError(
+    "proxy_in_use",
+    `The kept proxy of ${file.name} has another size and is in use, so it cannot be replaced now`,
+    "proxy",
+  );
+}
+
+async function removeIfPresent(directory, name) {
+  await directory.removeEntry(name).catch((error) => {
+    if (error?.name !== "NotFoundError") throw error;
+  });
 }
 
 function uniqueId() {

@@ -467,3 +467,31 @@ audioTest(
     library.dispose();
   },
 );
+
+audioTest(
+  "a video's thumbnail is at most 160 pixels wide or the width asked for, and none is decoded when none is wanted",
+  async () => {
+    element = {
+      duration: NaN,
+      videoWidth: 0,
+      videoHeight: 0,
+      error: pipelineError,
+    };
+    const library = new AssetLibrary();
+    const imported = await file("h264-1080p.mp4", "clip.mp4", "video/mp4");
+    const thumbnail = async (option) => {
+      drawn.length = 0;
+      const asset = await withVideoDecoder("decodes", () =>
+        library.importFile(imported, { thumbnail: option }),
+      );
+      assert.deepEqual([asset.width, asset.height], [1920, 1080]);
+      return asset.thumbnail && [asset.thumbnail.width, asset.thumbnail.height];
+    };
+    assert.deepEqual(await thumbnail(undefined), [160, 90]);
+    assert.deepEqual(await thumbnail({ width: 320 }), [320, 180]);
+    assert.deepEqual(await thumbnail({ width: 4000 }), [1920, 1080]);
+    assert.equal(await thumbnail(false), null);
+    assert.equal(drawn.length, 0, "no picture is drawn");
+    library.dispose();
+  },
+);

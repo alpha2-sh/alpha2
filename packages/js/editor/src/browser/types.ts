@@ -117,6 +117,30 @@ export interface RangeFile {
   /** The whole file read into a `Blob`. */
   blob(): Promise<Blob>;
 }
+/**
+ * A file an export outside this browser reads, as `BrowserBridge.nativeAssets` lists it: its bytes
+ * (`blob`), or the `path` a {@link MediaReference} gave for it.
+ */
+export type NativeAsset = {
+  /** The source, resource or font id the file belongs to (for `frames`, an id of its own). */
+  readonly id: string;
+  /**
+   * - `assets`: source `id`'s original.
+   * - `effect-assets`: a LUT effect resource.
+   * - `caption-fonts`: a font file, in fallback order.
+   * - `proxies`: a proxy for source `id`, made from `madeFrom`.
+   * - `frames`: one image sequence frame, the file at `locator`.
+   */
+  readonly kind:
+    "assets" | "effect-assets" | "caption-fonts" | "proxies" | "frames";
+  /** The original file name. */
+  readonly name: string;
+  readonly madeFrom?: MediaFingerprint;
+  readonly locator?: string;
+} & (
+  | { readonly blob: Blob; readonly path?: undefined }
+  | { readonly path: string; readonly blob?: undefined }
+);
 /** A source's media as this browser session holds it; never part of the document or its history. */
 export interface RuntimeAsset {
   readonly id: string;
@@ -177,6 +201,12 @@ export interface StagedAsset {
   /** Releases what staging opened. Called once the bridge no longer holds the runtime. */
   dispose(): void;
 }
+/**
+ * Whether an import makes a thumbnail: `true` for one at most 160 pixels wide, `{ width }` for one
+ * at most `width` wide (a whole number from 1 to 16384), `false` for none. A smaller picture is not
+ * enlarged. Another value is refused with `EditorError` `invalid_thumbnail`.
+ */
+export type ThumbnailOption = boolean | { readonly width: number };
 /** Decodes and probes files for import. `createMediaAdapter` makes the default one. */
 export interface BrowserMediaAdapter {
   /**
@@ -196,8 +226,8 @@ export interface BrowserMediaAdapter {
        * whole. Default `true`.
        */
       readonly contentHash?: boolean;
-      /** Pass `false` to stage a video without decoding a thumbnail. Default `true`. */
-      readonly thumbnail?: boolean;
+      /** Default `true`. With `false` none of a video's pictures is decoded. */
+      readonly thumbnail?: ThumbnailOption;
     },
   ): Promise<StagedAsset>;
   /** Stages numbered PNGs or OpenEXR images as one image sequence. */
@@ -208,6 +238,8 @@ export interface BrowserMediaAdapter {
       readonly missing: "reject" | "hold" | "blank";
       /** Source ID to stage the frames under: the asset's own for a relink, else a new one. */
       readonly id?: string;
+      /** The first frame's thumbnail. Default `true`. */
+      readonly thumbnail?: ThumbnailOption;
     },
     signal: AbortSignal,
   ): Promise<StagedAsset & { readonly name?: string }>;
@@ -288,7 +320,7 @@ export interface BrowserBridgeOptions {
    * software decoder for (10-bit HEVC HDR in Chrome). `preview-degraded` (the default) imports it,
    * previews it through the browser's tone mapping with `previewIssue` set, and makes `startExport`
    * refuse exports that show it (`unsupported_media`, its cause a `PlanarDecodeUnavailableError`).
-   * The native host (`@alpha2-sh/editor/native-client`) can export such a project. `refuse`
+   * A native host (`@alpha2-sh/node`, Python, or the CLI) can export such a project. `refuse`
    * refuses the import (`unsupported_media`). Another value is refused when the bridge is made
    * (`RangeError`).
    */
@@ -664,10 +696,10 @@ export interface BrowserBridge {
    * - `contentHash: false`: fingerprints record no `content_sha256`, so a file is not read whole
    *   (a long original over the network). A relink then compares the probed evidence only, and
    *   `generateProxy` refuses the asset with `missing_asset`.
-   * - `thumbnail: false`: videos import with `thumbnail: null` and none of their pictures is
-   *   decoded.
-   * - Rejects on staging failure, `signal` abort, `stale_import`, `missing_asset`, or
-   *   `relink_conflict`.
+   * - `thumbnail` (default `true`): the size of each picture's thumbnail. With `false` it is
+   *   `null` and none of a video's pictures is decoded.
+   * - Rejects on staging failure, `signal` abort, `invalid_thumbnail`, `stale_import`,
+   *   `missing_asset`, or `relink_conflict`.
    */
   importFiles(
     files: readonly (File | MediaReference)[],
@@ -675,14 +707,14 @@ export interface BrowserBridge {
       signal?: AbortSignal;
       relinkId?: string;
       contentHash?: boolean;
-      thumbnail?: boolean;
+      thumbnail?: ThumbnailOption;
     },
   ): Promise<{ assetIds: string[] }>;
   /** `importFiles([file], { relinkId: id })`. */
   relink(
     id: string,
     file: File | MediaReference,
-    options?: { signal?: AbortSignal },
+    options?: { signal?: AbortSignal; thumbnail?: ThumbnailOption },
   ): Promise<{ assetIds: string[] }>;
   /**
    * Imports numbered PNGs as one image sequence at `frameRate` (the project's by default). A gap in
@@ -694,6 +726,7 @@ export interface BrowserBridge {
       frameRate?: { readonly num: number; readonly den: number };
       missing?: "reject" | "hold" | "blank";
       signal?: AbortSignal;
+      thumbnail?: ThumbnailOption;
     },
   ): Promise<{ assetIds: string[] }>;
   /**
@@ -704,7 +737,7 @@ export interface BrowserBridge {
   relinkSequence(
     id: string,
     files: readonly (File | MediaReference)[],
-    options?: { signal?: AbortSignal },
+    options?: { signal?: AbortSignal; thumbnail?: ThumbnailOption },
   ): Promise<{ assetIds: string[] }>;
   /**
    * Moves the playhead to `tick`, pausing playback, and renders that frame. Resolves `true` when
@@ -772,7 +805,7 @@ export interface BrowserBridge {
   nativeAssets(
     document?: import("../core/document.js").EditorDocument,
     options?: Pick<BrowserExportOptions, "media">,
-  ): Promise<import("../native-client/index.js").NativeAsset[]>;
+  ): Promise<NativeAsset[]>;
   /**
    * Run an engine edit (`remove_ranges`, `split_at`, `bake`) and commit it with `then` as one undo
    * step (`EditorSession.applyEdit`), waiting for engine load if needed.
@@ -850,10 +883,19 @@ export interface BrowserBridge {
   /**
    * Generate and store a proxy in origin storage for a single-file SDR video source (serialized
    * behind active exports/proxies; restarts if preempted by an export; survives project switches).
-   * - Rejects with `unsupported_media`, `missing_asset`, `proxy_busy`, `proxy_stalled` (30 s
-   *   without progress), `signal` abort, or `disposed`.
+   * - `longEdge`: the proxy's longer displayed edge in pixels, a whole number from 2 to 16384,
+   *   default 960. Edges are rounded to even numbers and an original is never enlarged.
+   * - One proxy is kept per original. A kept proxy of the size asked for is used as it is; one of
+   *   another size is made again and replaced, and is not read meanwhile.
+   * - Rejects with `unsupported_media`, `missing_asset`, `invalid_proxy_long_edge`, `proxy_busy`,
+   *   `proxy_in_use` (a proxy of another size is held by another page, an export, a
+   *   `nativeAssets` call or playback; it stays as it was), `proxy_stalled` (30 s without
+   *   progress), `signal` abort, or `disposed`.
    */
-  generateProxy(id: string, options?: { signal?: AbortSignal }): Promise<void>;
+  generateProxy(
+    id: string,
+    options?: { readonly signal?: AbortSignal; readonly longEdge?: number },
+  ): Promise<void>;
   /** Whether a source has a kept proxy, the progress of one being made, and what preview reads. */
   proxyStatus(id: string): ProxyStatus;
   /**

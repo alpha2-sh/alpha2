@@ -50,27 +50,27 @@ globalThis.document = {
 
 const { AssetLibrary } = await import("../dist/browser/runtime/assets.js");
 const { SourcePixels } = await import("../dist/browser/runtime/sources.js");
+const { EditorError } = await import("../dist/index.js");
 
 const photo = (width, height) =>
   new File([`${width}x${height}`], "photo.jpg", { type: "image/jpeg" });
 
 test("a still decodes upright and without colour management, at its own size", async () => {
   const library = new AssetLibrary();
-  const { imported } = await library.importFiles([photo(48, 64)]);
-  assert.equal(imported.length, 1);
+  const asset = await library.importFile(photo(48, 64));
   assert.deepEqual(decoded.at(-1), {
     imageOrientation: "from-image",
     colorSpaceConversion: "none",
   });
   const pixels = new SourcePixels(library);
   pixels.setOutputSize(1920, 1080);
-  const raster = await pixels.pixelsFor(imported[0], 0);
+  const raster = await pixels.pixelsFor(asset, 0);
   assert.equal(raster.kind, "raster-frame");
   assert.deepEqual([raster.width, raster.height], [48, 64]);
   assert.equal(raster.alpha, "straight");
   assert.equal(raster.pixels.length, 48 * 64 * 4);
   pixels.setOutputSize(1280, 720);
-  assert.equal(await pixels.pixelsFor(imported[0], 0), raster);
+  assert.equal(await pixels.pixelsFor(asset, 0), raster);
 });
 
 test("a still larger than the engine decodes is refused at import, as natively", async () => {
@@ -79,12 +79,49 @@ test("a still larger than the engine decodes is refused at import, as natively",
     [16_385, 2],
     [8_193, 8_192],
   ]) {
-    const { imported, rejected } = await library.importFiles([
-      photo(width, height),
-    ]);
-    assert.deepEqual(
-      [imported.length, rejected.map((r) => [r.name, r.error.code])],
-      [0, [["photo.jpg", "unreadable_media"]]],
-    );
+    await assert.rejects(library.importFile(photo(width, height)), {
+      code: "unreadable_media",
+    });
   }
+});
+
+test("a still's thumbnail is at most 160 pixels wide or the width asked for, and never enlarged", async () => {
+  const library = new AssetLibrary();
+  const size = async (width, height, thumbnail) => {
+    const asset = await library.importFile(photo(width, height), { thumbnail });
+    return asset.thumbnail && [asset.thumbnail.width, asset.thumbnail.height];
+  };
+  assert.deepEqual(await size(48, 64), [48, 64]);
+  assert.deepEqual(await size(48, 64, { width: 320 }), [48, 64]);
+  assert.deepEqual(await size(4000, 2000), [160, 80]);
+  assert.deepEqual(await size(4000, 2000, true), [160, 80]);
+  assert.deepEqual(await size(4000, 2000, { width: 320 }), [320, 160]);
+  assert.deepEqual(await size(4000, 1), [160, 1]);
+  assert.equal(await size(4000, 2000, false), null);
+  library.dispose();
+});
+
+test("a thumbnail option of another form is refused before the file is read", async () => {
+  const library = new AssetLibrary();
+  const before = decoded.length;
+  for (const thumbnail of [
+    { width: 0 },
+    { width: -1 },
+    { width: 1.5 },
+    { width: Number.NaN },
+    { width: 20_000 },
+    { width: "160" },
+    {},
+    null,
+    "160",
+    160,
+  ])
+    await assert.rejects(
+      library.importFile(photo(48, 64), { thumbnail }),
+      (error) =>
+        error instanceof EditorError && error.code === "invalid_thumbnail",
+      JSON.stringify(thumbnail),
+    );
+  assert.equal(decoded.length, before);
+  library.dispose();
 });
