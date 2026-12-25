@@ -21,6 +21,7 @@ export class Engine {
     this.passTiming = false;
     globalThis.stubEngine.engines.push(this);
   }
+  async loadWasm() {}
   async start() {
     await globalThis.stubEngine.start?.(this);
     const renderer =

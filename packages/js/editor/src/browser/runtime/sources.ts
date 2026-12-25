@@ -15,8 +15,11 @@ import type {
   ExtensionWasmUrls,
   ResourceReader,
 } from "alpha2/extensions";
-import { MediabunnyVideoDecoder } from "alpha2/mediabunny";
-import type { MediabunnyInput } from "alpha2/mediabunny";
+import {
+  MediabunnyVideoDecoder,
+  MediabunnyVideoInput,
+} from "alpha2/mediabunny";
+import type { MediabunnyVideoDecoderOptions } from "alpha2/mediabunny";
 import type { ProviderSource } from "alpha2/project";
 import type { BrowserTextTexture } from "alpha2/text";
 import {
@@ -25,12 +28,18 @@ import {
   seekVideoFrame,
   unloadVideo,
 } from "./preview-utils.js";
+import { isRangeFile } from "./range-file.js";
 import { decodeStill, stillRaster } from "./still.js";
 import type { MediaFile } from "./assets.js";
 
 const TICKS_PER_SECOND = 120_000;
 /** Failed frames in a row, each retried with a reopened decoder, before element seeks take over. */
 const MAX_DECODE_FAILURES = 3;
+const DEFAULT_MAX_IDLE_CURSORS = 4;
+const MAX_IDLE_CURSORS_PER_SOURCE = 2;
+const PREPARED_CURSORS = 4;
+const PREPARED_FRAMES = 240;
+const WARM_FILES = 4;
 /** Default byte budget of still and text rasters, matching the frame supply's image cache. */
 export const DEFAULT_RASTER_BUDGET_BYTES = 256 * 1024 * 1024;
 /**
@@ -67,6 +76,11 @@ export interface SourcePixelsOptions {
   readonly providerSourceBytes?: number;
   readonly extensionWasmUrls?: string | URL | ExtensionWasmUrls;
   readonly videoDecode?: VideoDecodeMode;
+  /**
+   * Decoders kept open after the clip reading them left the frame, for the next clip of the same
+   * source; 4 by default.
+   */
+  readonly maxIdleCursors?: number;
 }
 
 export interface PixelsForOptions {
@@ -134,15 +148,31 @@ export interface SourcePixelsDiagnostics {
   openProviderSources: number;
   providerSourceBytes: number;
   providerReopens: number;
+  /** Decoders open for no clip of the frame, beside `liveDecoders`. */
+  idleDecoders: number;
+  /** Decoders open for clips about to be shown, beside `liveDecoders`. */
+  preparedDecoders: number;
+  /** Files opened ahead of the source that reads them. */
+  warmedFiles: number;
+}
+
+interface SharedVideoInput {
+  readonly file: MediaFile;
+  readonly input: MediabunnyVideoInput;
 }
 
 interface DecoderCursor {
   readonly sourceId: string;
   readonly asset: SourceAssetLike;
-  readonly consumerId: string;
+  consumerId: string;
   readonly software?: boolean;
   opening: Promise<MediabunnyVideoDecoder> | null;
   video: MediabunnyVideoDecoder | null;
+  shared?: SharedVideoInput;
+  seconds?: number;
+  preparing?: Promise<void>;
+  preparedFrame?: number;
+  closed?: boolean;
   failed?: boolean;
   failures?: number;
   reportedSoftware?: boolean;
@@ -218,6 +248,11 @@ export class SourcePixels {
   #width = 1920;
   #height = 1080;
   #decoders = new Map<string, DecoderCursor>();
+  #idle = new Set<DecoderCursor>();
+  #prepared = new Map<string, DecoderCursor>();
+  #prepareTurn: Promise<void> = Promise.resolve();
+  #inputs = new Map<string, SharedVideoInput>();
+  #warmed = new Map<string, SharedVideoInput>();
   #seekVideos = new Map<string, SeekFallbackEntry>();
   /**
    * Rasters by asset ID in LRU order: `{ key, raster, bytes, frame }`, where `key` is what the
@@ -260,6 +295,7 @@ export class SourcePixels {
    * reported in `decodeFallbacks`.
    */
   readonly videoDecode: VideoDecodeMode;
+  readonly maxIdleCursors: number;
 
   constructor(
     library?: unknown,
@@ -269,6 +305,7 @@ export class SourcePixels {
       providerSourceBytes = DEFAULT_PROVIDER_SOURCE_BYTES,
       extensionWasmUrls,
       videoDecode = "auto",
+      maxIdleCursors = DEFAULT_MAX_IDLE_CURSORS,
     }: SourcePixelsOptions = {},
   ) {
     if (videoDecode !== "auto" && videoDecode !== "software")
@@ -277,16 +314,23 @@ export class SourcePixels {
       throw new RangeError("rasterBudgetBytes must be a positive integer");
     if (!Number.isSafeInteger(providerSourceBytes) || providerSourceBytes <= 0)
       throw new RangeError("providerSourceBytes must be a positive integer");
+    if (!Number.isSafeInteger(maxIdleCursors) || maxIdleCursors < 0)
+      throw new RangeError("maxIdleCursors must be a non-negative integer");
     this.decoderLimit = decoderLimit;
     this.rasterBudgetBytes = rasterBudgetBytes;
     this.providerSourceBytes = providerSourceBytes;
     this.library = library;
     this.extensionWasmUrls = extensionWasmUrls;
     this.videoDecode = videoDecode;
+    this.maxIdleCursors = maxIdleCursors;
   }
 
   get diagnostics(): SourcePixelsDiagnostics {
-    const decoders = [...this.#decoders.values()]
+    const decoders = [
+      ...this.#decoders.values(),
+      ...this.#idle,
+      ...this.#prepared.values(),
+    ]
       .map((decoder) => decoder.video)
       .filter((video): video is MediabunnyVideoDecoder => video !== null);
     return {
@@ -313,6 +357,9 @@ export class SourcePixels {
       openProviderSources: this.#providers.size,
       providerSourceBytes: this.#providerBytes(),
       providerReopens: this.#providerReopens,
+      idleDecoders: this.#idle.size,
+      preparedDecoders: this.#prepared.size,
+      warmedFiles: this.#warmed.size,
     };
   }
 
@@ -460,7 +507,7 @@ export class SourcePixels {
     this.#providers.set(key, opened);
     const { source, extensions, read } = await opened.source;
     opened.open = source;
-    const ticks = BigInt(Math.round(seconds * TICKS_PER_SECOND));
+    const ticks = ticksOf(seconds);
     const fit = { width: this.#width, height: this.#height };
     // The last frame answers every time it covers as the same object, so a still is not uploaded
     // again each frame.
@@ -882,7 +929,7 @@ export class SourcePixels {
     let decoder = this.#decoders.get(cursor);
     // The source now reads other media (proxy or original), so the cursor starts over.
     if (decoder && decoder.asset !== asset) {
-      await closeDecoder(decoder);
+      closeDecoder(decoder);
       this.#decoders.delete(cursor);
       decoder = undefined;
     }
@@ -891,17 +938,17 @@ export class SourcePixels {
         throw Object.assign(new Error("Video decoder budget reached"), {
           code: "resource_budget",
         });
-      decoder = {
+      decoder = this.#takeCursor(asset, seconds, consumerId, sourceId) ?? {
         sourceId,
         asset,
         consumerId,
         opening: null,
         video: null,
-        failed: false,
-        failures: 0,
       };
       this.#decoders.set(cursor, decoder);
+      this.#trimSpare();
     }
+    await decoder.preparing;
     if (decoder.failed) {
       const known = this.#fallbacks.get(sourceId);
       if (known) known.frames += 1;
@@ -911,12 +958,14 @@ export class SourcePixels {
     try {
       decoder.video ??= await (decoder.opening ??= this.#openVideo(decoder));
     } catch (error) {
+      if (decoder.closed) throw error;
       decoder.opening = null;
       return this.#fallBack(decoder, error, true);
     }
+    decoder.seconds = seconds;
     const request = {
       sourceId: asset.id,
-      mediaTimeTicks: BigInt(Math.round(seconds * TICKS_PER_SECOND)),
+      mediaTimeTicks: ticksOf(seconds),
       reason: "prefetch" as const,
       generation: 0,
       ...(following ? { following: true as const } : {}),
@@ -924,16 +973,18 @@ export class SourcePixels {
     let decoded;
     try {
       decoded = await decoder.video.refill(request);
-    } catch {
+    } catch (failure) {
+      if (decoder.closed) throw failure;
       // Retry a failed read (stall, decoder error) once with a new decoder, which a stalled
       // decoder's surfaces do not hold up.
-      closeOpened(decoder);
+      this.#discardOpened(decoder);
       try {
         decoder.opening = this.#openVideo(decoder);
         decoder.video = await decoder.opening;
         decoded = await decoder.video.refill(request);
       } catch (error) {
-        closeOpened(decoder);
+        if (decoder.closed) throw error;
+        this.#discardOpened(decoder);
         decoder.failures = (decoder.failures ?? 0) + 1;
         return this.#fallBack(
           decoder,
@@ -966,17 +1017,19 @@ export class SourcePixels {
     return consumers.size;
   }
 
+  #openCount(): number {
+    return this.#cursorCount() + this.#idle.size + this.#prepared.size;
+  }
+
   /**
    * Opens `decoder`'s source per `videoDecode`. A source with no software decoder opens as
    * `"auto"` for good and is reported once in `decodeFallbacks`.
    */
   async #openVideo(decoder: DecoderCursor): Promise<MediabunnyVideoDecoder> {
-    const { asset } = decoder;
-    const file = asset.file as MediabunnyInput;
     if (this.videoDecode !== "software" || decoder.softwareUnavailable)
-      return MediabunnyVideoDecoder.open(asset.id, file);
+      return this.#openDecoder(decoder);
     try {
-      return await MediabunnyVideoDecoder.open(asset.id, file, {
+      return await this.#openDecoder(decoder, {
         hardwareAcceleration: "prefer-software",
       });
     } catch (error) {
@@ -991,8 +1044,220 @@ export class SourcePixels {
           frames: 0,
           permanent: false,
         });
-      return MediabunnyVideoDecoder.open(asset.id, file);
+      return this.#openDecoder(decoder);
     }
+  }
+
+  async #openDecoder(
+    decoder: DecoderCursor,
+    options?: MediabunnyVideoDecoderOptions,
+  ): Promise<MediabunnyVideoDecoder> {
+    decoder.shared = this.#inputOf(
+      decoder.sourceId,
+      decoder.asset.file as MediaFile,
+    );
+    const video = await MediabunnyVideoDecoder.open(
+      decoder.asset.id,
+      decoder.shared.input,
+      options,
+    );
+    if (decoder.closed) {
+      video.close();
+      throw new Error(`the decoder of ${decoder.sourceId} was closed`);
+    }
+    return video;
+  }
+
+  #inputOf(sourceId: string, file: MediaFile): SharedVideoInput {
+    const known = this.#inputs.get(sourceId);
+    if (known?.file === file) return known;
+    known?.input.dispose();
+    const shared = this.#takeWarmed(file) ?? sharedVideoInput(file);
+    this.#inputs.set(sourceId, shared);
+    return shared;
+  }
+
+  #takeWarmed(file: MediaFile): SharedVideoInput | undefined {
+    if (!isRangeFile(file)) return undefined;
+    const warmed = this.#warmed.get(file.url);
+    if (!warmed) return undefined;
+    this.#warmed.delete(file.url);
+    if (warmed.file.size === file.size) return { file, input: warmed.input };
+    warmed.input.dispose();
+    return undefined;
+  }
+
+  #discardOpened(decoder: DecoderCursor): void {
+    closeOpened(decoder);
+    const { shared } = decoder;
+    if (!shared || this.#inputs.get(decoder.sourceId) !== shared) return;
+    this.#inputs.delete(decoder.sourceId);
+    shared.input.dispose();
+  }
+
+  /** Opens the container of a file read by HTTP ranges before a source shows it. */
+  warmFile(file: MediaFile): void {
+    if (!isRangeFile(file) || this.#warmed.has(file.url)) return;
+    const { url } = file;
+    const warmed = sharedVideoInput(file);
+    this.#warmed.set(url, warmed);
+    for (const [oldest, { input }] of this.#warmed) {
+      if (this.#warmed.size <= WARM_FILES) break;
+      this.#warmed.delete(oldest);
+      input.dispose();
+    }
+    warmed.input.open().catch(() => {
+      if (this.#warmed.get(url) !== warmed) return;
+      this.#warmed.delete(url);
+      warmed.input.dispose();
+    });
+  }
+
+  /**
+   * Opens and seeks a decoder for a consumer about to read `layer` from `seconds`, within the
+   * decoder budget. Never rejects; the read reports a failure.
+   */
+  prepare(
+    layer: SourceLayerInput,
+    seconds: number,
+    {
+      consumerId,
+      sourceId,
+    }: { readonly consumerId: string; readonly sourceId: string },
+  ): Promise<void> {
+    const asset: SourceAssetLike = "asset" in layer ? layer.asset : layer;
+    const cursor = decoderCursorKey(sourceId, consumerId);
+    if (
+      asset.kind !== "video" ||
+      asset.provider ||
+      !asset.file ||
+      this.#decoders.has(cursor) ||
+      this.#prepared.has(cursor) ||
+      this.#cursorCount() >= this.decoderLimit
+    )
+      return Promise.resolve();
+    const decoder: DecoderCursor = this.#takeIdle(asset, seconds, sourceId) ?? {
+      sourceId,
+      asset,
+      consumerId,
+      opening: null,
+      video: null,
+    };
+    decoder.consumerId = consumerId;
+    decoder.preparedFrame = this.#frame;
+    this.#prepared.set(cursor, decoder);
+    this.#trimSpare();
+    this.#prepareTurn = this.#prepareTurn.then(async () => {
+      if (this.#prepared.get(cursor) !== decoder) return;
+      decoder.preparing = this.#decodeAhead(cursor, decoder, seconds);
+      await decoder.preparing;
+      decoder.preparing = undefined;
+    });
+    return this.#prepareTurn;
+  }
+
+  async #decodeAhead(
+    cursor: string,
+    decoder: DecoderCursor,
+    seconds: number,
+  ): Promise<void> {
+    try {
+      decoder.video ??= await (decoder.opening ??= this.#openVideo(decoder));
+      decoder.seconds = seconds;
+      const { frame } = await decoder.video.refill({
+        sourceId: decoder.asset.id,
+        mediaTimeTicks: ticksOf(seconds),
+        reason: "prefetch",
+        generation: 0,
+      });
+      frame.close();
+    } catch {
+      this.#discardOpened(decoder);
+      if (this.#prepared.get(cursor) !== decoder) return;
+      this.#prepared.delete(cursor);
+      closeDecoder(decoder);
+    }
+  }
+
+  #takeCursor(
+    asset: SourceAssetLike,
+    seconds: number,
+    consumerId: string,
+    sourceId: string,
+  ): DecoderCursor | undefined {
+    const cursor = decoderCursorKey(sourceId, consumerId);
+    const prepared = this.#prepared.get(cursor);
+    this.#prepared.delete(cursor);
+    if (prepared?.asset === asset) return prepared;
+    if (prepared) closeDecoder(prepared);
+    const idle = this.#takeIdle(asset, seconds, sourceId);
+    if (idle) idle.consumerId = consumerId;
+    return idle;
+  }
+
+  #takeIdle(
+    asset: SourceAssetLike,
+    seconds: number,
+    sourceId: string,
+  ): DecoderCursor | undefined {
+    let best: DecoderCursor | undefined;
+    const lead = (decoder: DecoderCursor) => {
+      const ahead = seconds - (decoder.seconds ?? Infinity);
+      return ahead >= 0 ? ahead : Infinity;
+    };
+    for (const decoder of this.#idle)
+      if (
+        decoder.sourceId === sourceId &&
+        decoder.asset === asset &&
+        (!best || lead(decoder) <= lead(best))
+      )
+        best = decoder;
+    if (best) this.#idle.delete(best);
+    return best;
+  }
+
+  #park(decoder: DecoderCursor): void {
+    if (decoder.software || decoder.failed || !decoder.video) {
+      closeDecoder(decoder);
+      return;
+    }
+    this.#idle.add(decoder);
+    const siblings = [...this.#idle].filter(
+      ({ sourceId }) => sourceId === decoder.sourceId,
+    );
+    for (const oldest of siblings.slice(0, -MAX_IDLE_CURSORS_PER_SOURCE))
+      this.#closeIdle(oldest);
+    this.#trimSpare();
+  }
+
+  #trimSpare(): void {
+    for (const decoder of this.#idle) {
+      if (
+        this.#idle.size <= this.maxIdleCursors &&
+        this.#openCount() <= this.decoderLimit
+      )
+        break;
+      this.#closeIdle(decoder);
+    }
+    for (const cursor of this.#prepared.keys()) {
+      if (
+        this.#prepared.size <= PREPARED_CURSORS &&
+        this.#openCount() <= this.decoderLimit
+      )
+        break;
+      this.#closePrepared(cursor);
+    }
+  }
+
+  #closeIdle(decoder: DecoderCursor): void {
+    this.#idle.delete(decoder);
+    closeDecoder(decoder);
+  }
+
+  #closePrepared(cursor: string): void {
+    const decoder = this.#prepared.get(cursor);
+    this.#prepared.delete(cursor);
+    if (decoder) closeDecoder(decoder);
   }
 
   /**
@@ -1017,7 +1282,7 @@ export class SourcePixels {
     const cursor = `${primary}\u0000software`;
     let decoder = this.#decoders.get(cursor);
     if (decoder && decoder.asset !== asset) {
-      await closeDecoder(decoder);
+      closeDecoder(decoder);
       this.#decoders.delete(cursor);
       decoder = undefined;
     }
@@ -1038,16 +1303,15 @@ export class SourcePixels {
         video: null,
       };
       this.#decoders.set(cursor, decoder);
+      this.#trimSpare();
     }
     try {
-      decoder.video ??= await (decoder.opening ??= MediabunnyVideoDecoder.open(
-        asset.id,
-        asset.file,
-        { hardwareAcceleration: "prefer-software" },
-      ));
+      decoder.video ??= await (decoder.opening ??= this.#openDecoder(decoder, {
+        hardwareAcceleration: "prefer-software",
+      }));
       const decoded = await decoder.video.refill({
         sourceId: asset.id,
-        mediaTimeTicks: BigInt(Math.round(seconds * TICKS_PER_SECOND)),
+        mediaTimeTicks: ticksOf(seconds),
         reason: "prefetch",
         generation: 0,
         ...(following ? { following: true } : {}),
@@ -1067,7 +1331,7 @@ export class SourcePixels {
         following: after === null ? null : source(after.frame),
       };
     } catch (error) {
-      closeOpened(decoder);
+      this.#discardOpened(decoder);
       throw error;
     }
   }
@@ -1157,27 +1421,26 @@ export class SourcePixels {
     return video;
   }
 
-  /** Keeps decoder sessions to the consumers the current frame needs. */
-  retainConsumers = async (
-    liveConsumerIds: ReadonlySet<string>,
-  ): Promise<void> => {
+  /** Keeps decoder sessions to the consumers the current frame needs, and a few idle ones. */
+  retainConsumers = (liveConsumerIds: ReadonlySet<string>): Promise<void> => {
     for (const [cursor, decoder] of this.#decoders) {
       if (liveConsumerIds.has(decoder.consumerId)) continue;
-      await closeDecoder(decoder);
       this.#decoders.delete(cursor);
+      this.#park(decoder);
     }
     for (const [cursor, fallback] of this.#seekVideos) {
       if (liveConsumerIds.has(fallback.consumerId)) continue;
       unloadVideo(fallback.video);
       this.#seekVideos.delete(cursor);
     }
+    return Promise.resolve();
   };
 
   /**
    * Drops decoders, extension sources and rasters for source IDs not in `liveIds`. The engine calls
    * it before each frame reads its sources.
    */
-  async release(liveIds: ReadonlySet<string>): Promise<void> {
+  release(liveIds: ReadonlySet<string>): Promise<void> {
     this.#frame += 1;
     for (const [key, opened] of this.#providers) {
       if (liveIds.has(opened.assetId)) continue;
@@ -1189,8 +1452,21 @@ export class SourcePixels {
     this.#dropUnreadMakers();
     for (const [cursor, decoder] of this.#decoders) {
       if (liveIds.has(decoder.sourceId)) continue;
-      await closeDecoder(decoder);
+      closeDecoder(decoder);
       this.#decoders.delete(cursor);
+    }
+    for (const decoder of this.#idle)
+      if (!liveIds.has(decoder.sourceId)) this.#closeIdle(decoder);
+    for (const [cursor, { sourceId, preparedFrame = 0 }] of this.#prepared)
+      if (
+        !liveIds.has(sourceId) ||
+        this.#frame - preparedFrame > PREPARED_FRAMES
+      )
+        this.#closePrepared(cursor);
+    for (const [sourceId, { input }] of this.#inputs) {
+      if (liveIds.has(sourceId)) continue;
+      this.#inputs.delete(sourceId);
+      input.dispose();
     }
     for (const [cursor, fallback] of this.#seekVideos) {
       if (liveIds.has(fallback.sourceId)) continue;
@@ -1200,10 +1476,13 @@ export class SourcePixels {
     for (const [id, entry] of this.#rasters)
       if (!liveIds.has(id)) this.#dropRaster(id, entry);
     this.#evictRasters();
+    return Promise.resolve();
   }
 
   async dispose(): Promise<void> {
     await this.release(new Set());
+    for (const { input } of this.#warmed.values()) input.dispose();
+    this.#warmed.clear();
   }
 }
 
@@ -1249,13 +1528,21 @@ function rasterBytes(raster: RasterValue): number {
     .byteLength;
 }
 
-/** Closes a cursor's decoder, including one still opening. */
-async function closeDecoder(decoder: DecoderCursor): Promise<void> {
-  const video =
-    decoder.video ?? (await decoder.opening?.catch(() => null)) ?? null;
-  video?.close();
-  decoder.video = null;
-  decoder.opening = null;
+/** Closes a cursor for good; a decoder still opening closes once it has. */
+function closeDecoder(decoder: DecoderCursor): void {
+  decoder.closed = true;
+  closeOpened(decoder);
+}
+
+function sharedVideoInput(file: MediaFile): SharedVideoInput {
+  return {
+    file,
+    input: new MediabunnyVideoInput(file),
+  };
+}
+
+function ticksOf(seconds: number): bigint {
+  return BigInt(Math.round(seconds * TICKS_PER_SECOND));
 }
 
 /** Closes a cursor's opened decoder so its next read opens another. */

@@ -1084,3 +1084,91 @@ test(
     editor.dispose();
   },
 );
+
+test(
+  "the preview worker starts while the main renderer does",
+  { skip },
+  async () => {
+    const order = [];
+    globalThis.stubEngine.start = async () => {
+      await settle(5);
+      order.push("main renderer started");
+    };
+    const { editor, bridge } = await session({
+      workerFactory: () => {
+        order.push("worker made");
+        return workingWorker();
+      },
+    });
+    try {
+      addColor(editor);
+      await bridge.bindPreview(new FakeCanvas(64, 36));
+      assert.deepEqual(order, ["worker made", "main renderer started"]);
+      assert.equal(bridge.previewBackend, "worker");
+    } finally {
+      globalThis.stubEngine.start = null;
+    }
+    await bridge.dispose();
+    editor.dispose();
+  },
+);
+
+test(
+  "a preview worker made before the main renderer fell back to the CPU is made again for it",
+  { skip },
+  async () => {
+    const workers = [];
+    globalThis.stubEngine.renderer = () => "cpu";
+    const { editor, bridge, reported } = await session({
+      workerFactory: () => {
+        workers.push(workingWorker());
+        return workers.at(-1);
+      },
+    });
+    try {
+      addColor(editor);
+      await bridge.bindPreview(new FakeCanvas(64, 36));
+      assert.deepEqual(
+        workers.map(({ requests }) => requests[0].renderer),
+        ["auto", "cpu"],
+      );
+      await settle();
+      assert.deepEqual(
+        workers.map(({ terminated }) => terminated),
+        [true, false],
+      );
+      assert.equal(bridge.previewBackend, "worker");
+      assert.deepEqual(reported, []);
+    } finally {
+      globalThis.stubEngine.renderer = null;
+    }
+    await bridge.dispose();
+    editor.dispose();
+  },
+);
+
+test(
+  "a preview worker is let go when the main renderer cannot start",
+  { skip },
+  async () => {
+    let worker;
+    globalThis.stubEngine.start = async () => {
+      throw new Error("no renderer");
+    };
+    const { editor, bridge } = await session({
+      workerFactory: () => (worker = workingWorker()),
+    });
+    try {
+      await assert.rejects(
+        bridge.bindPreview(new FakeCanvas(64, 36)),
+        /no renderer/,
+      );
+      await settle();
+      assert.equal(worker.terminated, true);
+    } finally {
+      globalThis.stubEngine.start = null;
+    }
+    await bridge.dispose();
+    editor.dispose();
+  },
+);

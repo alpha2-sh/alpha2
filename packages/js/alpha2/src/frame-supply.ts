@@ -57,6 +57,17 @@ export interface FrameNeed {
   readonly following?: true;
 }
 
+/** A source read that starts later on the timeline; see {@link FrameSupply.upcomingNeeds}. */
+export interface UpcomingNeed {
+  /** The first timeline tick that reads it. */
+  readonly timeTicks: bigint;
+  /** What the engine needs at that tick. */
+  readonly need: FrameNeed;
+  /** The decoder cursor that will read it, and the consumer half of its key. */
+  readonly cursor: string;
+  readonly consumerId: string;
+}
+
 /** A timeline source as the host knows it. */
 export interface FrameSupplyLayer {
   readonly id: string;
@@ -619,6 +630,48 @@ export class FrameSupply {
       checksum = (checksum * 31 + (pixels[index] ?? 0)) >>> 0;
     }
     this.onUpload({ sourceId, mediaTimeTicks, checksum });
+  }
+
+  /**
+   * The reads that `untilTicks` needs and `timeTicks` does not, each at the tick it starts, so a
+   * host can open and seek their decoders before playback arrives. A read whose cursor (see
+   * {@link decoderCursorKey}) `known` accepts is left out. One that starts and ends between the two
+   * ticks is not found.
+   */
+  upcomingNeeds(
+    timeTicks: bigint,
+    untilTicks: bigint,
+    known: (cursor: string) => boolean = () => false,
+  ): UpcomingNeed[] {
+    if (untilTicks <= timeTicks) return [];
+    const sampled = new Map<bigint, Map<string, FrameNeed>>();
+    const needsAt = (ticks: bigint): Map<string, FrameNeed> => {
+      let needs = sampled.get(ticks);
+      if (needs === undefined) {
+        needs = new Map(
+          (JSON.parse(this.#engine.frameNeeds(ticks)) as FrameNeed[]).map(
+            (need) => [decoderCursorKey(need.sourceId, consumerOf(need)), need],
+          ),
+        );
+        sampled.set(ticks, needs);
+      }
+      return needs;
+    };
+    const shown = needsAt(timeTicks);
+    const upcoming: UpcomingNeed[] = [];
+    for (const [cursor, last] of needsAt(untilTicks)) {
+      if (shown.has(cursor) || known(cursor)) continue;
+      let before = timeTicks;
+      let entry = { timeTicks: untilTicks, need: last };
+      while (entry.timeTicks - before > 1n) {
+        const middle = before + (entry.timeTicks - before) / 2n;
+        const need = needsAt(middle).get(cursor);
+        if (need === undefined) before = middle;
+        else entry = { timeTicks: middle, need };
+      }
+      upcoming.push({ ...entry, cursor, consumerId: consumerOf(last) });
+    }
+    return upcoming;
   }
 
   /**

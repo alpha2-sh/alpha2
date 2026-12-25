@@ -109,6 +109,10 @@ export class RangeFile {
   }
 }
 
+/**
+ * @param {unknown} value
+ * @returns {value is import("../types.js").RangeFile}
+ */
 export function isRangeFile(value) {
   return (
     typeof value === "object" && value !== null && value.format === RANGE_FILE

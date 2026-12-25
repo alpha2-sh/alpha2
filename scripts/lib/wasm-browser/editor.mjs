@@ -626,6 +626,89 @@ await bridge.dispose();
 `;
 }
 
+const workerPreview = `
+const previewWorker = "/worker-modules/packages/js/editor/dist/browser/worker-entry.js";
+/** @type {any[]} */
+const replies = [];
+/** @type {any[]} */
+const requests = [];
+const recordedWorker = () => {
+  const worker = new Worker(previewWorker, { type: "module" });
+  const post = worker.postMessage.bind(worker);
+  worker.postMessage = (/** @type {any} */ message, /** @type {any} */ transfer) => {
+    requests.push(message);
+    post(message, transfer ?? []);
+  };
+  worker.addEventListener("message", ({ data }) => replies.push(data));
+  return worker;
+};
+const pictureOf = async (canvas) => {
+  const copy = new OffscreenCanvas(canvas.width, canvas.height);
+  const context = /** @type {OffscreenCanvasRenderingContext2D} */ (copy.getContext("2d"));
+  context.drawImage(canvas, 0, 0);
+  return sha256(context.getImageData(0, 0, copy.width, copy.height).data);
+};
+const decoders = () => replies.findLast((reply) => reply.value?.diagnostics)?.value.diagnostics ?? {};
+`;
+
+export function editorCutPrepareAhead() {
+  return `${prelude}${workerPreview}
+const url = "/tests/corpus/h264-bt709-copy.mp4";
+const editor = createEditor();
+/** @type {string[]} */
+const reported = [];
+const bridge = createBrowserBridge({
+  editor, runtimeAssets: { ...runtimeAssets, workerFactory: recordedWorker }, audio: false,
+  onError: (/** @type {any} */ error) => reported.push(String(error?.code) + ": " + error?.message),
+});
+const canvas = document.createElement("canvas");
+document.body.append(canvas);
+await bridge.bindPreview(canvas);
+await importVideo(bridge, await (await fetch(url)).blob());
+const { assetIds: [a, b] } = await bridge.importFiles([{ url, name: "a.mp4" }, { url: url + "?b", name: "b.mp4" }]);
+const warmed = requests.filter(({ type }) => type === "warm-file").map(({ file }) => file.name).sort();
+const clip = (id, source, start, from, length) => ({
+  id, source_id: source, timeline_range: { start, end: start + length }, source_range: { start: from, end: from + length },
+});
+const FRAME = 4000;
+const placed = editor.dispatch({ type: "track.add", track: { id: "v", kind: "video", name: "V", clips: [
+  clip("c1", a, 0, 0, 18 * FRAME),
+  clip("c2", a, 18 * FRAME, 30 * FRAME, 12 * FRAME),
+  clip("c3", b, 30 * FRAME, 15 * FRAME, 12 * FRAME),
+] } });
+if (placed.ok === false) throw placed.error;
+const cuts = [17, 18, 19, 29, 30, 31];
+/** @type {any} */
+const played = {};
+let prepared = 0;
+let open = 0;
+for (let frame = 0; frame < 40; frame += 1) {
+  await bridge.seek(frame * FRAME);
+  if (cuts.includes(frame)) played[frame] = await pictureOf(canvas);
+  const { liveDecoders, idleDecoders, preparedDecoders } = decoders();
+  prepared = Math.max(prepared, preparedDecoders);
+  open = Math.max(open, liveDecoders + idleDecoders + preparedDecoders);
+}
+const last = decoders();
+/** @type {any} */
+const sought = {};
+for (const frame of cuts.toReversed()) {
+  await bridge.seek(frame * FRAME);
+  sought[frame] = await pictureOf(canvas);
+}
+const same = cuts.every((frame) => played[frame] === sought[frame]);
+const different = new Set(Object.values(played)).size;
+const backend = bridge.previewBackend;
+await bridge.dispose();
+report({
+  ok: backend === "worker" && JSON.stringify(warmed) === '["a.mp4","b.mp4"]' && prepared > 0 && open <= 5
+    && last.liveDecoders === 1 && last.idleDecoders > 0 && last.warmedFiles === 0
+    && same && different === cuts.length && reported.length === 0,
+  backend, warmed, prepared, open, last, same, different, reported,
+});
+`;
+}
+
 // ALPHA2_CASE_QUERY='?project=<perf project>&assets=<id>:<path>,...&decode=software' \
 //   node scripts/test-wasm-browser.mjs --case editor-export-perf
 export function editorExportPerf() {

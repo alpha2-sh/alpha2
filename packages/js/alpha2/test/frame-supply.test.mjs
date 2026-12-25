@@ -330,6 +330,51 @@ test("decoder cursor keys distinguish clips that share one asset", () => {
   );
 });
 
+test("upcoming needs give each read that starts ahead at its first tick, except the known ones", () => {
+  const reads = [
+    { clipId: "shown", start: 0n, end: 200_000n },
+    { clipId: "next", start: 90_001n, end: 240_000n, trim: 6_000n },
+    { clipId: "overlay", start: 60_000n, end: 240_000n, trim: 0n },
+    { clipId: "later", start: 160_000n, end: 240_000n, trim: 0n },
+  ];
+  let calls = 0;
+  const supply = new FrameSupply({
+    frameNeeds(ticks) {
+      calls += 1;
+      return JSON.stringify(
+        reads
+          .filter(({ start, end }) => start <= ticks && ticks < end)
+          .map(({ clipId, start, trim = 0n }) => ({
+            clipId,
+            sourceId: "video",
+            mediaTimeTicks: String(ticks - start + trim),
+          })),
+      );
+    },
+  });
+  const upcoming = supply.upcomingNeeds(30_000n, 150_000n);
+  assert.deepEqual(
+    upcoming.map(({ timeTicks, consumerId, need }) => [
+      consumerId,
+      timeTicks,
+      need.mediaTimeTicks,
+    ]),
+    [
+      ["next", 90_001n, "6000"],
+      ["overlay", 60_000n, "0"],
+    ],
+  );
+  assert.equal(upcoming[0].cursor, decoderCursorKey("video", "next"));
+  calls = 0;
+  const known = new Set(upcoming.map(({ cursor }) => cursor));
+  assert.deepEqual(
+    supply.upcomingNeeds(30_000n, 150_000n, (cursor) => known.has(cursor)),
+    [],
+  );
+  assert.equal(calls, 2);
+  assert.deepEqual(supply.upcomingNeeds(30_000n, 30_000n), []);
+});
+
 test("retired upload generations are bounded by physical texture bytes", () => {
   const released = [];
   const engine = {

@@ -1111,6 +1111,11 @@ export interface WorkerPreview {
   }>;
   /** Caps the worker's preview shutter samples (see `BrowserBridgeOptions.previewShutterSamples`). */
   setPreviewShutterSamples(samples: number | null): Promise<void>;
+  /**
+   * Opens a video the worker will soon show, so its first frame does not wait for the container.
+   * Only a file read by HTTP ranges, as an imported media reference is, gains from it.
+   */
+  warmFile(file: File | RangeFile): Promise<void>;
   /** Turns per-pass timing and upload logging of the worker's renderer on or off. */
   setTracing(options: {
     passTiming?: boolean;

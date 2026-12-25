@@ -598,7 +598,7 @@ export class AssetLibrary {
 }
 
 function asRangeFile(file: MediaFile): RangeFile | null {
-  return isRangeFile(file) ? (file as RangeFile) : null;
+  return isRangeFile(file) ? file : null;
 }
 
 function webkitPathOf(file: MediaFile | undefined): string {
