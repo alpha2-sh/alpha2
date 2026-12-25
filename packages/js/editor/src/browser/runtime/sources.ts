@@ -1131,7 +1131,11 @@ export class SourcePixels {
         hardwareAcceleration: "prefer-software",
       });
     } catch (error) {
-      if (errorCodeOf(error) !== "software_decode_unavailable") throw error;
+      if (
+        decoder.closed ||
+        errorCodeOf(error) !== "software_decode_unavailable"
+      )
+        throw error;
       decoder.softwareUnavailable = true;
       const key = `software-unavailable\u0000${decoder.sourceId}`;
       if (!this.#fallbacks.has(key))
