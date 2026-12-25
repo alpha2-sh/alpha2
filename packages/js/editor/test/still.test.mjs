@@ -56,21 +56,20 @@ const photo = (width, height) =>
 
 test("a still decodes upright and without colour management, at its own size", async () => {
   const library = new AssetLibrary();
-  const { imported } = await library.importFiles([photo(48, 64)]);
-  assert.equal(imported.length, 1);
+  const asset = await library.importFile(photo(48, 64));
   assert.deepEqual(decoded.at(-1), {
     imageOrientation: "from-image",
     colorSpaceConversion: "none",
   });
   const pixels = new SourcePixels(library);
   pixels.setOutputSize(1920, 1080);
-  const raster = await pixels.pixelsFor(imported[0], 0);
+  const raster = await pixels.pixelsFor(asset, 0);
   assert.equal(raster.kind, "raster-frame");
   assert.deepEqual([raster.width, raster.height], [48, 64]);
   assert.equal(raster.alpha, "straight");
   assert.equal(raster.pixels.length, 48 * 64 * 4);
   pixels.setOutputSize(1280, 720);
-  assert.equal(await pixels.pixelsFor(imported[0], 0), raster);
+  assert.equal(await pixels.pixelsFor(asset, 0), raster);
 });
 
 test("a still larger than the engine decodes is refused at import, as natively", async () => {
@@ -79,12 +78,8 @@ test("a still larger than the engine decodes is refused at import, as natively",
     [16_385, 2],
     [8_193, 8_192],
   ]) {
-    const { imported, rejected } = await library.importFiles([
-      photo(width, height),
-    ]);
-    assert.deepEqual(
-      [imported.length, rejected.map((r) => [r.name, r.error.code])],
-      [0, [["photo.jpg", "unreadable_media"]]],
-    );
+    await assert.rejects(library.importFile(photo(width, height)), {
+      code: "unreadable_media",
+    });
   }
 });
