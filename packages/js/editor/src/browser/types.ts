@@ -14,6 +14,7 @@ import type {
 import type { TextBreaksBinding } from "alpha2/text";
 import type { BuiltinEffectCatalog, EffectDefinition } from "alpha2/effects";
 import type { TrackDecodeFacts } from "alpha2/hdr-frames";
+import type { VideoQualityRequest } from "alpha2/rate-control";
 import type { EditorSession } from "../core/session.js";
 import type { CapabilityReport, PlaybackPolicy } from "alpha2";
 import type { Capability } from "../ports/index.js";
@@ -345,6 +346,32 @@ export interface BrowserExportStem {
    */
   readonly output?: ExportOutputTarget;
 }
+/** One attempt's read of an {@link ExportHostAudio}. */
+export interface ExportHostAudioReader {
+  /**
+   * The next `frames` samples: exactly that many finite samples for the left and the right channel.
+   * Reads follow each other without a gap, one at a time, and the arrays may be reused by the next.
+   * `signal` aborts when the export is cancelled.
+   */
+  read(
+    frames: number,
+    signal?: AbortSignal,
+  ):
+    | readonly [Float32Array, Float32Array]
+    | Promise<readonly [Float32Array, Float32Array]>;
+  /** Called once, after the last read or when the export fails or is cancelled. */
+  close(): void;
+}
+/** Stereo sound a host mixes itself, read in blocks while the export writes its frames. */
+export interface ExportHostAudio {
+  /** Samples per second, which must be the project's. */
+  readonly sampleRate: number;
+  /**
+   * Starts reading at `startSample`, counted from the project's start at `sampleRate`. A retried
+   * export opens it again.
+   */
+  open(startSample: number): ExportHostAudioReader;
+}
 /** Options of `BrowserBridge.startExport`. */
 export interface BrowserExportOptions {
   /**
@@ -384,9 +411,10 @@ export interface BrowserExportOptions {
   readonly audioCodec?: "aac" | "opus" | "pcm-f32" | "pcm-s24" | "pcm-s16";
   /**
    * Engine quality level (`very-low`, `low`, `medium`, `high`, `very-high`), default `high`. The
-   * engine resolves it to a bitrate for the codec, size and frame rate, as for a native export.
+   * engine resolves it to a bitrate for the codec, size and frame rate, as for a native export. An
+   * object asks for that rate instead.
    */
-  readonly videoQuality?: string;
+  readonly videoQuality?: VideoQualityRequest;
   /** An engine quality level for the audio, default `high`. */
   readonly audioQuality?: string;
   /**
@@ -394,6 +422,14 @@ export interface BrowserExportOptions {
    * refused before it renders if this browser encodes none of the container's audio codecs.
    */
   readonly includeAudio?: boolean;
+  /**
+   * The export's sound, instead of the project's: no sound of the project is decoded or mixed.
+   * Refused before any output opens, as an `ExportFailureError` `INVALID_INPUT`, with `loudness` or
+   * `stems`, which the engine's own mix gives, or at another sample rate than the project's; and
+   * with `video: false` when the export starts, as an `EditorError` `invalid_export_video`. Not
+   * read with `includeAudio: false`.
+   */
+  readonly hostAudio?: ExportHostAudio;
   /**
    * Normalizes the mix to `targetLufs` (-60 to 0 LUFS) under `truePeakCeilingDbtp` (-20 to 0
    * dBTP, default -1), as on every host: the export's audio is mixed once to measure it, then
@@ -905,7 +941,7 @@ export interface BrowserBridge {
    * the size: an odd size is probed at the even size the engine's own refusal names.
    */
   videoEncoders(options?: {
-    readonly videoQuality?: string;
+    readonly videoQuality?: VideoQualityRequest;
   }): Promise<
     Readonly<Record<NonNullable<BrowserExportOptions["videoCodec"]>, boolean>>
   >;

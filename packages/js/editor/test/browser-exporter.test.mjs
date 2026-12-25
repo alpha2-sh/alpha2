@@ -98,11 +98,13 @@ function scripted({
   onWrite = () => {},
   holdWrites = false,
   diagnostics,
+  audioStart = "0",
   audioFrames = 0,
 } = {}) {
   const log = {
     order: [],
     written: [],
+    audio: [],
     supplied: [],
     released: 0,
     submitted: 0,
@@ -115,7 +117,7 @@ function scripted({
     exportProgress: () =>
       JSON.stringify({
         total: frames,
-        audioWindow: { startSample: "0", frames: audioFrames },
+        audioWindow: { startSample: audioStart, frames: audioFrames },
       }),
     endExport() {
       log.order.push("endExport");
@@ -176,7 +178,9 @@ function scripted({
       output.frame.close();
       onWrite(log);
     },
-    async writeAudio() {},
+    async writeAudio(block) {
+      log.audio.push(block);
+    },
     async finish() {
       this.bytesWritten = 1_000;
       this.output = { kind: "stream", bytes: 1_000 };
@@ -860,4 +864,193 @@ test(
       else globalThis.AudioEncoder = encoder;
     }
   },
+);
+
+const withAudioEncoder = async (body) => {
+  const encoder = globalThis.AudioEncoder;
+  globalThis.AudioEncoder = class {
+    static async isConfigSupported(config) {
+      return { supported: true, config };
+    }
+  };
+  try {
+    return await body();
+  } finally {
+    if (encoder === undefined) delete globalThis.AudioEncoder;
+    else globalThis.AudioEncoder = encoder;
+  }
+};
+
+function hostMix({ sampleRate = 48_000, answer = (block) => block } = {}) {
+  const calls = { opened: [], reads: [], closed: 0 };
+  const hostAudio = {
+    sampleRate,
+    open(startSample) {
+      calls.opened.push(startSample);
+      let at = startSample;
+      return {
+        async read(frames, signal) {
+          calls.reads.push(frames);
+          const left = Float32Array.from({ length: frames }, (_, i) => at + i);
+          at += frames;
+          return answer([left, left.map((v) => -v)], frames, signal);
+        },
+        close() {
+          calls.closed += 1;
+        },
+      };
+    },
+  };
+  return { hostAudio, calls };
+}
+
+test(
+  "an export with the host's own mix writes it over the export's window and mixes nothing",
+  { skip },
+  () =>
+    withAudioEncoder(async () => {
+      const { log, run } = scripted({
+        frames: 6,
+        audioStart: "24000",
+        audioFrames: 9_600,
+      });
+      const { hostAudio, calls } = hostMix();
+      const { result } = await quiet(() =>
+        run({ options: { includeAudio: true, hostAudio } }),
+      );
+      assert.equal(result.audio, true);
+      assert.deepEqual(calls.opened, [24_000]);
+      assert.deepEqual(calls.reads, [4_096, 4_096, 1_408]);
+      assert.equal(calls.closed, 1);
+      assert.deepEqual(
+        log.audio.map((block) => Number(block.startSample)),
+        [0, 4_096, 8_192],
+      );
+      const left = log.audio.flatMap((block) => [...block.channels[0]]);
+      assert.equal(left.length, 9_600);
+      assert.ok(left.every((value, index) => value === 24_000 + index));
+      assert.equal(log.audio[2].channels[1][0], -(24_000 + 8_192));
+      assert.equal(log.order.includes("renderAudio"), false);
+      assert.equal(result.performance.audioBlocksInterleaved, 3);
+    }),
+);
+
+test(
+  "a host mix that fails or answers a block of another shape fails the export and is closed once",
+  { skip },
+  () =>
+    withAudioEncoder(async () => {
+      const cases = {
+        "the mixer stopped": () => {
+          throw new Error("the mixer stopped");
+        },
+        short: ([left, right], frames) => [
+          left.subarray(0, frames - 1),
+          right.subarray(0, frames - 1),
+        ],
+        long: (_block, frames) => [
+          new Float32Array(frames + 1),
+          new Float32Array(frames + 1),
+        ],
+        mono: ([left]) => [left],
+        surround: ([left, right]) => [left, right, left],
+        "another sample type": ([left, right]) => [
+          Float64Array.from(left),
+          Float64Array.from(right),
+        ],
+        nothing: () => undefined,
+        NaN: ([left, right]) => [left, right.fill(Number.NaN, 7, 8)],
+        Infinity: ([left, right]) => [left.fill(Infinity, 7, 8), right],
+      };
+      for (const [name, broken] of Object.entries(cases)) {
+        const { log, run } = scripted({ frames: 6, audioFrames: 9_600 });
+        let reads = 0;
+        const { hostAudio, calls } = hostMix({
+          answer: (block, frames) =>
+            ++reads === 2 ? broken(block, frames) : block,
+        });
+        await assert.rejects(
+          quiet(() => run({ options: { includeAudio: true, hostAudio } })),
+          (error) =>
+            (name === "the mixer stopped"
+              ? /the mixer stopped/
+              : /hostAudio (must answer|answered)/
+            ).test(error.message),
+          name,
+        );
+        assert.equal(calls.closed, 1, name);
+        assert.equal(log.audio.length, 1, name);
+        assert.ok(log.order.includes("output.abort"), name);
+      }
+    }),
+);
+
+test(
+  "a host mix an export cannot take is refused before its output opens",
+  { skip },
+  () =>
+    withAudioEncoder(async () => {
+      const loudness = { targetLufs: -14 };
+      const stems = [{ node: { track: "dialogue" }, container: "wav" }];
+      for (const [options, audio, message] of [
+        [{ hostAudio: hostMix({ sampleRate: 44_100 }).hostAudio }, {}, /48000/],
+        [{ hostAudio: { sampleRate: 48_000 } }, {}, /open\(startSample\)/],
+        [{ hostAudio: null }, {}, /open\(startSample\)/],
+        [{ hostAudio: hostMix().hostAudio, loudness }, {}, /^loudness /],
+        [{ hostAudio: hostMix().hostAudio, loudness }, voice, /^loudness /],
+        [{ hostAudio: hostMix().hostAudio, stems }, voice, /^stems /],
+      ]) {
+        const { log, run } = scripted();
+        await assert.rejects(
+          run({ options: { includeAudio: true, ...options }, audio }),
+          (error) =>
+            error.failure?.code === "INVALID_INPUT" &&
+            error.failure.phase === "prepare" &&
+            !isRetryableFailure(error.failure) &&
+            message.test(error.message),
+        );
+        assert.equal(log.outputRequest, undefined);
+        assert.deepEqual(log.order, []);
+      }
+    }),
+);
+
+test("an export without sound does not open the host's mix", { skip }, () =>
+  withAudioEncoder(async () => {
+    const { log, run } = scripted({ frames: 3, audioFrames: 4_800 });
+    const { hostAudio, calls } = hostMix();
+    const { result } = await quiet(() =>
+      run({ options: { includeAudio: false, hostAudio } }),
+    );
+    assert.equal(result.audio, false);
+    assert.deepEqual(calls, { opened: [], reads: [], closed: 0 });
+    assert.deepEqual(log.audio, []);
+  }),
+);
+
+test(
+  "a cancel ends an export at once while the host's mix does not answer",
+  { skip },
+  () =>
+    withAudioEncoder(async () => {
+      const { run } = scripted({ frames: 3, audioFrames: 4_800 });
+      const controller = new AbortController();
+      const reason = new DOMException("cancelled", "AbortError");
+      const { hostAudio, calls } = hostMix({
+        answer: () => {
+          setTimeout(() => controller.abort(reason));
+          return new Promise(() => {});
+        },
+      });
+      await assert.rejects(
+        quiet(() =>
+          run({
+            signal: controller.signal,
+            options: { includeAudio: true, hostAudio },
+          }),
+        ),
+        (error) => error === reason,
+      );
+      assert.equal(calls.closed, 1);
+    }),
 );

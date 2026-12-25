@@ -3373,7 +3373,8 @@ export function createBrowserBridge(
     map: ReadonlyMap<string, BridgeRuntime | null>,
     options: BrowserExportOptions,
   ): UndecodableAudioSource[] {
-    if (options.includeAudio === false) return [];
+    if (options.includeAudio === false || options.hostAudio !== undefined)
+      return [];
     return project.sources
       .filter(
         (source) =>
@@ -3462,6 +3463,12 @@ export function createBrowserBridge(
         "export",
       );
     const withVideo = options.video !== false;
+    if (!withVideo && options.hostAudio !== undefined)
+      throw new EditorError(
+        "invalid_export_video",
+        "An export of the mix alone (video: false) writes the project's own sound and takes no hostAudio",
+        "export",
+      );
     if (!decisionBinding)
       throw new EditorError(
         "conform_pending",
@@ -3568,7 +3575,8 @@ export function createBrowserBridge(
           if (!fontsReported) reportRefusedFonts(refused, "export");
           fontsReported = true;
           pixels.setOutputSize(project.settings.width, project.settings.height);
-          audio.configure(renderer.audioEngine, project);
+          if (options.hostAudio === undefined)
+            audio.configure(renderer.audioEngine, project);
           const range = document.metadata.exportRange ?? {
             start: 0,
             end: projectEnd(project),
