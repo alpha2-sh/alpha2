@@ -57,7 +57,10 @@ import {
 } from "./audio-files.js";
 import type { ExportLoudness, LoudnessBinding } from "alpha2/loudness";
 import {
+  exportAudioWindow,
   exportAudioWriter,
+  exportHostAudio,
+  openHostAudio,
   exportLoudnessTarget,
   finishExportLoudness,
   startExportLoudness,
@@ -74,7 +77,11 @@ import type {
   EncodeLatency,
   VideoLatencyProbe,
 } from "alpha2/export-metrics";
-import type { BrowserExportOptions, BrowserExportStem } from "../types.js";
+import type {
+  BrowserExportOptions,
+  BrowserExportStem,
+  ExportHostAudioReader,
+} from "../types.js";
 
 // Upper bounds on frames per stage; within them the byte budget decides.
 const MAX_IN_FLIGHT_READBACKS = 3;
@@ -464,9 +471,15 @@ export async function exportTimeline({
   const end = Math.max(start + 1 / fps, range.end);
   let frameCount = Math.max(1, Math.round((end - start) * fps));
   const audio = project ? audibleSources(project, library) : [];
-  const loudnessTarget = exportLoudnessTarget(options, audio.length);
+  const hostAudio = exportHostAudio(options, settings.sampleRate);
+  const loudnessTarget =
+    hostAudio === undefined
+      ? exportLoudnessTarget(options, audio.length)
+      : undefined;
   const wantsAudio =
-    options.includeAudio !== false && audio.length > 0 && engine != null;
+    options.includeAudio !== false &&
+    (hostAudio !== undefined || audio.length > 0) &&
+    engine != null;
   // Container defaults fill what the options omit; the audio codec depends on what this browser
   // encodes.
   const format = exportFormat(options);
@@ -547,6 +560,12 @@ export async function exportTimeline({
   let writeAudioThrough: (seconds: number) => Promise<void> = async () => {};
   let stems: OpenedStem[] = [];
   let loudness: ExportLoudness | undefined;
+  let hostReader: ExportHostAudioReader | null = null;
+  const closeHostReader = (): void => {
+    const reader = hostReader;
+    hostReader = null;
+    reader?.close();
+  };
 
   // Staged readbacks and queued encoder frames share one byte budget that must fit one of each.
   const budget = options.memory?.inFlightBytes ?? DEFAULT_IN_FLIGHT_BYTES;
@@ -611,11 +630,17 @@ export async function exportTimeline({
     frameCount = (
       JSON.parse(engine.exportProgress()) as { readonly total: number }
     ).total;
+    if (wantsAudio && hostAudio !== undefined)
+      hostReader = openHostAudio(
+        hostAudio,
+        exportAudioWindow(engine).startSample,
+      );
     if (wantsAudio)
       writeAudioThrough = exportAudioWriter({
         engine,
         audioSupplier,
         sink,
+        hostReader,
         stems: stems.map((stem) => stem.sink),
         sampleRate: settings.sampleRate,
         signal,
@@ -850,6 +875,7 @@ export async function exportTimeline({
     }
 
     await writeAudioThrough(Infinity);
+    closeHostReader();
     const loudnessResult =
       loudness === undefined ? null : finishExportLoudness(engine, loudness);
 
@@ -949,6 +975,11 @@ export async function exportTimeline({
     throwIfAborted(signal);
     return { written, output, stems: stemArtifacts, result };
   } catch (error) {
+    try {
+      closeHostReader();
+    } catch {
+      // The export's own failure is the one reported.
+    }
     await abortStems(stems, error);
     // Discard first so a muxer that closes its stream on cancel cannot commit a partial file.
     const discarded = output.abort(error).then(

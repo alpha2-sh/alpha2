@@ -1,6 +1,7 @@
 // Export audio covers the export's effective range (widened to the frame grid) as the engine
 // decides it on every host; its first sample aligns with the first frame at the output's zero.
 
+import { raceAbort } from "alpha2/abort";
 import { ExportFailureError } from "alpha2/export-failure";
 import {
   finishExportLoudness,
@@ -71,16 +72,55 @@ export function exportAudioSupply({
 }
 
 /**
+ * @param {{
+ *   reader: import("../types.js").ExportHostAudioReader,
+ *   signal?: AbortSignal,
+ *   metrics: any,
+ *   enter: any,
+ * }} params
+ * @returns {(startSample: number, frames: number) => Promise<readonly [Float32Array, Float32Array]>}
+ */
+function hostAudioSupply({ reader, signal, metrics, enter }) {
+  return async function supply(startSample, frames) {
+    const readStarted = performance.now();
+    enter("decode", undefined);
+    const channels = await raceAbort(
+      (async () => reader.read(frames, signal))(),
+      signal,
+    );
+    metrics.audioDecodeMs += performance.now() - readStarted;
+    const [left, right] = Array.isArray(channels) ? channels : [];
+    if (
+      channels?.length !== 2 ||
+      ![left, right].every(
+        (channel) =>
+          channel instanceof Float32Array && channel.length === frames,
+      )
+    )
+      throw new Error(
+        `hostAudio must answer a read with two Float32Arrays of the ${frames} samples asked for`,
+      );
+    if (![left, right].every((channel) => channel.every(Number.isFinite)))
+      throw new Error(
+        `hostAudio answered a sample that is not finite within ${frames} samples of ${startSample}`,
+      );
+    return [left, right];
+  };
+}
+
+/**
  * Writes the running export's audio into `sink` as the video advances: `writeThrough(seconds)`
  * mixes and encodes every block up to `seconds` past the output's zero (`Infinity` for the rest).
  * Each block's tap `i` of the engine (`setAudioTaps`) goes to `stems[i]`, and `onBlock` hears the
- * samples written after each block. Create it after `beginExport`.
+ * samples written after each block. With `hostReader` the blocks are the host's instead of the
+ * engine's mix. Create it after `beginExport`.
  *
  * @param {{
  *   engine: any,
  *   audioSupplier: any,
  *   sink: any,
  *   stems?: readonly any[],
+ *   hostReader?: import("../types.js").ExportHostAudioReader | null,
  *   sampleRate: number,
  *   signal?: AbortSignal,
  *   metrics: any,
@@ -94,6 +134,7 @@ export function exportAudioWriter({
   audioSupplier,
   sink,
   stems = [],
+  hostReader = null,
   sampleRate,
   signal,
   metrics,
@@ -102,13 +143,9 @@ export function exportAudioWriter({
 }) {
   const window = exportAudioWindow(engine);
   const blockFrames = Math.min(AUDIO_BLOCK_FRAMES, engine.audioMaxBlock);
-  const supply = exportAudioSupply({
-    engine,
-    audioSupplier,
-    signal,
-    metrics,
-    enter,
-  });
+  const supply = hostReader
+    ? hostAudioSupply({ reader: hostReader, signal, metrics, enter })
+    : exportAudioSupply({ engine, audioSupplier, signal, metrics, enter });
   let written = 0;
   return async function writeThrough(seconds) {
     const until = Math.min(window.frames, Math.ceil(seconds * sampleRate));
@@ -149,7 +186,7 @@ export function exportAudioWriter({
   };
 }
 
-function loudnessRefusal(message) {
+function audioRefusal(message) {
   return new ExportFailureError({
     code: "INVALID_INPUT",
     message,
@@ -159,6 +196,50 @@ function loudnessRefusal(message) {
     phase: "prepare",
     resource: "unknown",
   });
+}
+
+/**
+ * @param {import("../types.js").BrowserExportOptions} options
+ * @param {number} sampleRate
+ * @returns {import("../types.js").ExportHostAudio | undefined}
+ * @throws {ExportFailureError} `INVALID_INPUT` in the prepare phase.
+ */
+export function exportHostAudio(options, sampleRate) {
+  const { hostAudio } = options;
+  if (hostAudio === undefined || options.includeAudio === false)
+    return undefined;
+  if (typeof hostAudio?.open !== "function")
+    throw audioRefusal(
+      "hostAudio must be an object { sampleRate, open(startSample) }",
+    );
+  if (options.loudness !== undefined)
+    throw audioRefusal(
+      "loudness normalizes the engine's mix, which an export with hostAudio does not write",
+    );
+  if ((options.stems?.length ?? 0) > 0)
+    throw audioRefusal(
+      "stems are read from the engine's mix, which an export with hostAudio does not make",
+    );
+  if (hostAudio.sampleRate !== sampleRate)
+    throw audioRefusal(
+      `hostAudio must be at the project's ${sampleRate} Hz; it is at ${hostAudio.sampleRate} Hz`,
+    );
+  return hostAudio;
+}
+
+/**
+ * @param {import("../types.js").ExportHostAudio} hostAudio
+ * @param {number} startSample
+ * @returns {import("../types.js").ExportHostAudioReader}
+ * @throws {ExportFailureError} `INVALID_INPUT` when it answers no reader.
+ */
+export function openHostAudio(hostAudio, startSample) {
+  const reader = hostAudio.open(startSample);
+  if (typeof reader?.read !== "function" || typeof reader.close !== "function")
+    throw audioRefusal(
+      "hostAudio.open(startSample) must return an object { read(frames, signal), close() }",
+    );
+  return reader;
 }
 
 /**
@@ -176,16 +257,14 @@ export function exportLoudnessTarget(options, audible) {
   try {
     target = validateLoudnessTarget(options.loudness);
   } catch (error) {
-    throw loudnessRefusal(
-      error instanceof Error ? error.message : String(error),
-    );
+    throw audioRefusal(error instanceof Error ? error.message : String(error));
   }
   if (options.includeAudio === false)
-    throw loudnessRefusal(
+    throw audioRefusal(
       "loudness normalizes the export's audio and needs includeAudio: true",
     );
   if (audible === 0)
-    throw loudnessRefusal(
+    throw audioRefusal(
       "loudness normalization needs the export's audio, and no source the project uses is audible",
     );
   return target;

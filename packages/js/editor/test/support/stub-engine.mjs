@@ -21,6 +21,7 @@ export class Engine {
     this.passTiming = false;
     globalThis.stubEngine.engines.push(this);
   }
+  async loadWasm() {}
   async start() {
     await globalThis.stubEngine.start?.(this);
     const renderer =
@@ -94,8 +95,8 @@ export class Engine {
     this.fonts = fonts;
     return globalThis.stubEngine.setCaptionFonts?.(fonts) ?? [];
   }
-  async render(seconds) {
-    await globalThis.stubEngine.render?.(this, seconds);
+  async render(seconds, options) {
+    await globalThis.stubEngine.render?.(this, seconds, options);
     const unchanged = globalThis.stubEngine.unchanged?.(this, seconds) === true;
     this.renders.push({ seconds, project: this.project, unchanged });
     if (!unchanged && this.canvas.drawn !== undefined) this.canvas.drawn += 1;

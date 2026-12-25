@@ -4,11 +4,30 @@ import { createServer } from "node:http";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
+import {
+  ALL_FORMATS,
+  BufferTarget,
+  EncodedPacket,
+  EncodedPacketSink,
+  EncodedVideoPacketSource,
+  Input,
+  Mp4OutputFormat,
+  Output,
+} from "mediabunny";
 import { sha256Blob } from "alpha2/assets";
 import { createEditor } from "../dist/index.js";
 import {
+  DEFAULT_RANGE_CACHE_BYTES,
+  dropRangeBlocks,
+  keepRangeBlocks,
+  mediaSource,
   RangeFile,
+  rangeBlocksOf,
+  rangeKeyOf,
+  rangeCacheBytes,
   reviveRangeFile,
+  setRangeCacheBytes,
+  takeRangeBlocksOf,
 } from "../dist/browser/runtime/range-file.js";
 import { openMediaReference } from "../dist/browser/runtime/media-reference.js";
 import {
@@ -562,3 +581,364 @@ test(
     }
   },
 );
+
+const BLOCK = 256 * 1024;
+const settle = () => new Promise((resolve) => setTimeout(resolve, 5));
+
+function fakeRanges(t, { blocks, held = false, lateAborts = false }) {
+  const size = blocks * BLOCK;
+  const requests = [];
+  t.mock.method(globalThis, "fetch", (url, { headers, signal }) => {
+    const [first, last] = /(\d+)-(\d+)/
+      .exec(headers.range)
+      .slice(1)
+      .map(Number);
+    return new Promise((resolve, reject) => {
+      const fail = () => reject(signal.reason);
+      const request = {
+        url,
+        blocks: [Math.floor(first / BLOCK), Math.floor(last / BLOCK)],
+        bytes: last - first + 1,
+        aborted: false,
+        fail,
+        reject,
+        answer() {
+          const bytes = new Uint8Array(last - first + 1);
+          for (let at = 0; at < bytes.length; at += 1)
+            bytes[at] = Math.floor((first + at) / BLOCK);
+          resolve(
+            new Response(bytes, {
+              status: 206,
+              headers: { "content-range": `bytes ${first}-${last}/${size}` },
+            }),
+          );
+        },
+      };
+      signal?.addEventListener("abort", () => {
+        request.aborted = true;
+        if (!lateAborts) fail();
+      });
+      requests.push(request);
+      if (!held) request.answer();
+    });
+  });
+  const file = new RangeFile({
+    url: `https://media.test/${crypto.randomUUID()}.mp4`,
+    name: "long.mp4",
+    size,
+    lastModified: 1,
+  });
+  t.after(() => {
+    dropRangeBlocks(file);
+    setRangeCacheBytes(DEFAULT_RANGE_CACHE_BYTES);
+  });
+  return { file, requests, read: () => requests.map(({ blocks }) => blocks) };
+}
+
+test("a range file keeps the blocks it read, up to the cache's limit, and drops them when told", async (t) => {
+  const { file, read } = fakeRanges(t, { blocks: 8 });
+  const across = await file.read(BLOCK - 2, BLOCK + 2);
+  assert.deepEqual([...across], [0, 0, 1, 1]);
+  assert.deepEqual(read(), [[0, 1]]);
+  await file.read(10, 20);
+  await file
+    .withSignal(undefined)
+    .slice(BLOCK, 3 * BLOCK)
+    .read(0, 10);
+  assert.deepEqual(read(), [[0, 1]]);
+  setRangeCacheBytes(2 * BLOCK);
+  await file.read(0, 1);
+  await file.read(5 * BLOCK, 5 * BLOCK + 1);
+  assert.equal(rangeCacheBytes(), 2 * BLOCK);
+  assert.deepEqual(
+    rangeBlocksOf(file).map(({ index }) => index),
+    [0, 5],
+  );
+  await file.read(0, 2 * BLOCK);
+  assert.deepEqual(read(), [
+    [0, 1],
+    [5, 5],
+    [1, 1],
+  ]);
+  dropRangeBlocks(file);
+  assert.equal(rangeCacheBytes(), 0);
+});
+
+test("a source without the cache reads what it is asked for and keeps nothing", async (t) => {
+  const { file, requests } = fakeRanges(t, { blocks: 4 });
+  const source = mediaSource(file, { cache: false });
+  await source._read(100, 200, 0, file.size);
+  assert.equal(rangeCacheBytes(), 0);
+  assert.ok(requests.length > 0);
+  await mediaSource(file)._read(100, 200, 0, file.size);
+  assert.ok(rangeCacheBytes() > 0);
+});
+
+test("a file changed at its URL shares no blocks with the one before", async (t) => {
+  const { file, read } = fakeRanges(t, { blocks: 2 });
+  await file.read(0, 10);
+  const changed = new RangeFile({ ...file, version: '"2"' });
+  t.after(() => dropRangeBlocks(changed));
+  await changed.read(0, 10);
+  assert.equal(read().length, 2);
+});
+
+test("blocks handed to another realm are read there without a request", async (t) => {
+  const { file, read } = fakeRanges(t, { blocks: 2 });
+  await file.read(0, 2 * BLOCK);
+  const blocks = takeRangeBlocksOf(file);
+  assert.equal(rangeCacheBytes(), 0);
+  const sent = structuredClone({ file, blocks });
+  const received = reviveRangeFile(sent.file);
+  keepRangeBlocks(received, sent.blocks);
+  assert.equal((await received.read(BLOCK, 2 * BLOCK))[0], 1);
+  assert.equal(read().length, 1);
+});
+
+test("each import of a URL reads its bytes anew, unless a strong ETag names the same version", async (t) => {
+  const imported = async (etag) => {
+    t.mock.method(
+      globalThis,
+      "fetch",
+      async () =>
+        new Response(new Uint8Array(1), {
+          status: 206,
+          headers: { "content-range": "bytes 0-0/9", ...(etag && { etag }) },
+        }),
+    );
+    const url = "https://media.test/clip.mp4";
+    const file = await openMediaReference({ url, lastModified: 1 });
+    assert.equal(rangeKeyOf(file.withSignal(undefined)), rangeKeyOf(file));
+    assert.equal(
+      rangeKeyOf(reviveRangeFile(structuredClone(file.slice(2, 4)))),
+      rangeKeyOf(file),
+    );
+    return rangeKeyOf(file);
+  };
+  for (const etag of [undefined, 'W/"1"'])
+    assert.notEqual(await imported(etag), await imported(etag));
+  assert.equal(await imported('"1"'), await imported('"1"'));
+  assert.notEqual(await imported('"1"'), await imported('"2"'));
+});
+
+test("media read in order off a URL takes as few requests with the block cache as without", async (t) => {
+  const { mediaSource: sourceOf } = await import(
+    new URL("./media-source.js", import.meta.resolve("alpha2"))
+  );
+  const output = new Output({
+    format: new Mp4OutputFormat({ fastStart: "in-memory" }),
+    target: new BufferTarget(),
+  });
+  const packets = new EncodedVideoPacketSource("vp8");
+  output.addVideoTrack(packets, { frameRate: 30 });
+  await output.start();
+  for (let i = 0; i < 120; i += 1)
+    await packets.add(
+      new EncodedPacket(
+        new Uint8Array(170_000),
+        i % 30 === 0 ? "key" : "delta",
+        i / 30,
+        1 / 30,
+      ),
+      i === 0
+        ? { decoderConfig: { codec: "vp8", codedWidth: 16, codedHeight: 16 } }
+        : undefined,
+    );
+  await output.finalize();
+  const media = new Uint8Array(output.target.buffer);
+  let requests = 0;
+  t.mock.method(globalThis, "fetch", async (_url, { headers }) => {
+    requests += 1;
+    const [first, last] = /(\d+)-(\d+)/
+      .exec(headers.range)
+      .slice(1)
+      .map(Number);
+    await settle();
+    return new Response(media.subarray(first, last + 1), {
+      status: 206,
+      headers: { "content-range": `bytes ${first}-${last}/${media.length}` },
+    });
+  });
+  const readAll = async (make) => {
+    const file = new RangeFile({
+      url: "https://media.test/long.mp4",
+      name: "long.mp4",
+      size: media.length,
+    });
+    requests = 0;
+    const input = new Input({ source: make(file), formats: ALL_FORMATS });
+    const track = await input.getPrimaryVideoTrack();
+    let read = 0;
+    for await (const _packet of new EncodedPacketSink(track).packets())
+      read += 1;
+    input.dispose();
+    dropRangeBlocks(file);
+    assert.equal(read, 120);
+    return requests;
+  };
+  const uncached = await readAll((file) => mediaSource(file, { cache: false }));
+  for (const make of [mediaSource, sourceOf]) {
+    const cached = await readAll((file) => make(file));
+    assert.ok(cached <= uncached, `${cached} requests, ${uncached} uncached`);
+  }
+});
+
+test("a read that is given up leaves the request to the others waiting for it, and cancels it as the last", async (t) => {
+  const { file, requests } = fakeRanges(t, { blocks: 4, held: true });
+  const [a, b] = [new AbortController(), new AbortController()];
+  const first = file.withSignal(a.signal).read(0, 10);
+  const second = file.withSignal(b.signal).read(20, 30);
+  a.abort(new Error("a gave up"));
+  await assert.rejects(first, /a gave up/);
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].aborted, false);
+  requests[0].answer();
+  assert.equal((await second).length, 10);
+
+  const alone = file.withSignal(b.signal).read(BLOCK, BLOCK + 1);
+  b.abort(new Error("b gave up"));
+  await assert.rejects(alone, /b gave up/);
+  assert.equal(requests[1].aborted, true);
+  await assert.rejects(
+    file.withSignal(b.signal).read(0, 1),
+    /b gave up/,
+    "cached bytes are not read past an abort either",
+  );
+});
+
+test("a request dropped with its file keeps nothing when it answers", async (t) => {
+  const { file, requests } = fakeRanges(t, { blocks: 4, held: true });
+  const reading = file.read(0, 10);
+  dropRangeBlocks(file);
+  requests[0].answer();
+  assert.equal((await reading).length, 10);
+  assert.equal(rangeCacheBytes(), 0);
+});
+
+test("a playback reader reads ahead only once it plays, further the longer it reads in order", async (t) => {
+  const { file, read } = fakeRanges(t, { blocks: 64 });
+  const reader = file.playbackReader();
+  await reader.read(0, 10);
+  await settle();
+  assert.deepEqual(read(), [[0, 0]]);
+  reader.play();
+  for (let block = 0; block < 5; block += 1) {
+    await reader.read(block * BLOCK, block * BLOCK + 10);
+    await settle();
+  }
+  assert.deepEqual(read(), [
+    [0, 0],
+    [1, 4],
+    [5, 9],
+    [10, 18],
+    [19, 35],
+  ]);
+});
+
+test("two playback readers of one file read ahead without giving up each other's requests", async (t) => {
+  const { file, requests } = fakeRanges(t, { blocks: 256, held: true });
+  const readers = [file.playbackReader(), file.playbackReader()];
+  for (const [index, reader] of readers.entries()) {
+    reader.play();
+    void reader.read(index * 100 * BLOCK, index * 100 * BLOCK + 1);
+  }
+  assert.deepEqual(
+    requests.map(({ blocks }) => blocks),
+    [
+      [0, 0],
+      [1, 4],
+      [100, 100],
+      [101, 104],
+    ],
+  );
+  readers[0].stop();
+  assert.deepEqual(
+    requests.map(({ aborted }) => aborted),
+    [false, true, false, false],
+  );
+  for (const { answer } of requests) answer();
+});
+
+test("a playback reader keeps one place read ahead per active stream, three at most", async (t) => {
+  const { file, requests } = fakeRanges(t, { blocks: 256, held: true });
+  const reader = file.playbackReader();
+  reader.play();
+  const ahead = () =>
+    requests
+      .filter(({ blocks: [first, last] }) => last > first)
+      .map(({ blocks, aborted }) => [blocks[0], aborted]);
+  const readAt = (block) =>
+    void reader.read(block * BLOCK, block * BLOCK + 1).catch(() => {});
+  reader.setActiveStreams(2);
+  for (const block of [0, 100, 0, 100]) readAt(block);
+  assert.deepEqual(ahead(), [
+    [1, false],
+    [101, false],
+  ]);
+  readAt(200);
+  assert.deepEqual(ahead(), [
+    [1, true],
+    [101, false],
+    [201, false],
+  ]);
+  reader.setActiveStreams(9);
+  readAt(20);
+  readAt(40);
+  assert.equal(ahead().filter(([, aborted]) => !aborted).length, 3);
+  reader.setActiveStreams(1);
+  assert.deepEqual(
+    ahead().filter(([, aborted]) => !aborted),
+    [[41, false]],
+  );
+  reader.stop();
+  assert.ok(ahead().every(([, aborted]) => aborted));
+  for (const { answer } of requests) answer();
+});
+
+test("blocks of a read-ahead given up are fetched again at once, however late its request fails", async (t) => {
+  const { file, requests } = fakeRanges(t, {
+    blocks: 256,
+    held: true,
+    lateAborts: true,
+  });
+  const reader = file.playbackReader();
+  reader.play();
+  void reader.read(0, 1);
+  void reader.read(100 * BLOCK, 100 * BLOCK + 1);
+  assert.equal(requests[1].aborted, true);
+  void reader.read(BLOCK / 2, BLOCK / 2 + 1);
+  const demanded = file.read(2 * BLOCK, 2 * BLOCK + 1);
+  assert.deepEqual(requests.at(-1).blocks, [1, 4]);
+  assert.equal(requests.at(-1).aborted, false);
+  requests[1].fail();
+  await settle();
+  requests.at(-1).answer();
+  assert.equal((await demanded)[0], 2);
+  reader.stop();
+  for (const { answer } of requests) answer();
+});
+
+test("a read waiting for read-ahead that is given up or fails still gets its bytes", async (t) => {
+  const { file, requests } = fakeRanges(t, { blocks: 256, held: true });
+  const reader = file.playbackReader();
+  reader.play();
+  void reader.read(0, 1);
+  const waiting = file.read(BLOCK, BLOCK + 1);
+  reader.stop();
+  assert.equal(requests[1].aborted, false);
+  requests[1].answer();
+  assert.equal((await waiting)[0], 1);
+
+  reader.play();
+  void reader.read(100 * BLOCK, 100 * BLOCK + 1);
+  const retried = file.read(101 * BLOCK, 101 * BLOCK + 1);
+  const ahead = requests.at(-1);
+  assert.deepEqual(ahead.blocks, [101, 104]);
+  ahead.reject(new TypeError("network changed"));
+  await settle();
+  assert.deepEqual(requests.at(-1).blocks, [101, 101]);
+  requests.at(-1).answer();
+  assert.equal((await retried)[0], 101);
+  reader.stop();
+  for (const { answer } of requests) answer();
+});

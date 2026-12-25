@@ -44,9 +44,11 @@ class FakeVideo extends EventTarget {
     Object.assign(this, rest);
     this.cloneBehaviour = clone;
     this.loads = 0;
+    this.fetches = 0;
     made.push(this);
   }
   #fire() {
+    this.fetches += 1;
     setTimeout(() => {
       if (this.silent) return;
       const type = this.error ? "error" : "loadeddata";
@@ -56,7 +58,7 @@ class FakeVideo extends EventTarget {
   }
   set src(value) {
     this._src = value;
-    this.#fire();
+    if (this.preload !== "none") this.#fire();
   }
   get src() {
     return this._src;
@@ -69,6 +71,7 @@ class FakeVideo extends EventTarget {
       silent: behaviour === "silent",
       error: behaviour === "error" ? { code: 4, message: "refused" } : null,
     });
+    clone._src = this._src;
     return clone;
   }
   removeAttribute(name) {
@@ -77,7 +80,7 @@ class FakeVideo extends EventTarget {
   pause() {}
   load() {
     this.loads += 1;
-    this.#fire();
+    if (this._src !== undefined) this.#fire();
   }
 }
 const made = [];
@@ -168,12 +171,15 @@ globalThis.VideoFrame = TestVideoFrame;
  */
 const webCodecs = { mode: "unsupported" };
 
+const decodes = { count: 0 };
+
 class StandInDecoder extends CustomVideoDecoder {
   static supports(codec) {
     return webCodecs.mode !== "unsupported" && codec === "avc";
   }
   init() {}
   decode(packet) {
+    decodes.count += 1;
     if (webCodecs.mode === "fails") {
       this.onError(new DOMException("Decoding error.", "EncodingError"));
       return;
@@ -215,7 +221,7 @@ const pipelineError = {
 };
 
 audioTest(
-  "a video the media element refuses imports when WebCodecs decodes it",
+  "a video WebCodecs decodes imports without its media element fetching it",
   async () => {
     element = {
       duration: NaN,
@@ -237,13 +243,17 @@ audioTest(
     input.dispose();
     const library = new AssetLibrary();
     drawn.length = 0;
+    made.length = 0;
     const asset = await withVideoDecoder("decodes", async () =>
       library.importFile(
         new File([bytes], "trimmed.mp4", { type: "video/mp4" }),
       ),
     );
     assert.equal(asset.kind, "video");
-    assert.equal(asset.video, null, "no media element to fall back on");
+    assert.equal(made.length, 1);
+    assert.equal(asset.video, made[0], "kept for a later element seek");
+    assert.equal(asset.video.preload, "none");
+    assert.equal(asset.video.fetches, 0);
     assert.equal(drawn.length, 1, "a thumbnail of the decoded picture");
     assert.ok(drawn[0] instanceof TestVideoFrame && drawn[0].closed);
     assert.deepEqual(
@@ -411,7 +421,7 @@ audioTest(
     );
     const controller = new AbortController();
     const reason = new Error("import cancelled");
-    const importing = withVideoDecoder("decodes", () =>
+    const importing = withVideoDecoder("unsupported", () =>
       library.importFile(imported, { signal: controller.signal }),
     );
     await new Promise((resolve) => setTimeout(resolve, 50));
@@ -424,7 +434,7 @@ audioTest(
 );
 
 audioTest(
-  "an import whose media element never loads goes on through the decoder after the load deadline",
+  "a video WebCodecs decodes does not wait for a media element that never loads",
   async () => {
     element = { duration: 1, videoWidth: 64, videoHeight: 36, silent: true };
     made.length = 0;
@@ -436,13 +446,144 @@ audioTest(
     );
     const outcome = await within(
       withVideoDecoder("decodes", () => library.importFile(imported)),
-      15_000,
+      1000,
     );
     assert.equal(outcome.state, "resolved");
     assert.equal(outcome.value.kind, "video");
-    assert.equal(outcome.value.video, null);
-    assert.equal(made[0].src, undefined, "the element was unloaded");
+    assert.equal(outcome.value.video, made[0]);
+    assert.deepEqual([made[0].preload, made[0].fetches], ["none", 0]);
     library.dispose();
+  },
+);
+
+audioTest(
+  "a video WebCodecs decodes imports without a thumbnail from its probe alone",
+  async () => {
+    element = { duration: 1, videoWidth: 64, videoHeight: 36, silent: true };
+    made.length = 0;
+    drawn.length = 0;
+    const library = new AssetLibrary();
+    const imported = await file("h264-bt709-copy.mp4", "clip.mp4", "video/mp4");
+    decodes.count = 0;
+    const asset = await withVideoDecoder("decodes", () =>
+      library.importFile(imported, { thumbnail: false }),
+    );
+    assert.equal(asset.thumbnail, null);
+    assert.equal(decodes.count, 0);
+    assert.equal(drawn.length, 0);
+    assert.deepEqual([made.length, made[0].fetches], [1, 0]);
+    library.dispose();
+  },
+);
+
+audioTest(
+  "a thumbnail WebCodecs fails to decode comes from the media element, loaded for it",
+  async () => {
+    element = {
+      duration: 1,
+      videoWidth: 64,
+      videoHeight: 36,
+      readyState: 4,
+      currentTime: 0.25,
+      clone: "loads",
+    };
+    made.length = 0;
+    drawn.length = 0;
+    const library = new AssetLibrary();
+    const imported = await file("h264-bt709-copy.mp4", "clip.mp4", "video/mp4");
+    const asset = await withVideoDecoder("fails", () =>
+      library.importFile(imported),
+    );
+    assert.equal(asset.video, made[0]);
+    assert.deepEqual([made[0].preload, made[0].fetches], ["auto", 1]);
+    assert.ok(asset.thumbnail);
+    assert.ok(drawn[0] instanceof FakeVideo);
+    library.dispose();
+  },
+);
+
+audioTest(
+  "an import cancelled while its thumbnail's media element loads unloads the element",
+  async () => {
+    element = { duration: 1, videoWidth: 64, videoHeight: 36, silent: true };
+    made.length = 0;
+    const library = new AssetLibrary();
+    const imported = await file("h264-bt709-copy.mp4", "clip.mp4", "video/mp4");
+    const controller = new AbortController();
+    const reason = new Error("import cancelled");
+    const importing = withVideoDecoder("fails", () =>
+      library.importFile(imported, { signal: controller.signal }),
+    );
+    importing.catch(() => {});
+    while (!made[0]?.fetches)
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    controller.abort(reason);
+    const outcome = await within(importing, 1000);
+    assert.equal(outcome.state, "rejected");
+    assert.equal(outcome.error, reason);
+    assert.equal(made[0].src, undefined);
+    library.dispose();
+  },
+);
+
+audioTest(
+  "an import cancelled while its container is probed rejects at once and loads no media element",
+  async () => {
+    element = { duration: 1, videoWidth: 64, videoHeight: 36 };
+    made.length = 0;
+    const library = new AssetLibrary();
+    const imported = await file("h264-bt709-copy.mp4", "clip.mp4", "video/mp4");
+    const controller = new AbortController();
+    const reason = new Error("import cancelled");
+    let release;
+    const answered = new Promise((resolve) => (release = resolve));
+    let asked;
+    const asking = new Promise((resolve) => (asked = resolve));
+    const dispose = Input.prototype.dispose;
+    let disposed = 0;
+    let disposedWhileReading = 0;
+    let reading = false;
+    Input.prototype.dispose = function () {
+      disposed += 1;
+      if (reading) disposedWhileReading += 1;
+      return dispose.call(this);
+    };
+    const warn = console.warn;
+    const warnings = [];
+    console.warn = (...args) => warnings.push(args);
+    globalThis.VideoDecoder = {
+      isConfigSupported: async (config) => {
+        reading = true;
+        asked();
+        await answered;
+        reading = false;
+        return { supported: false, config };
+      },
+    };
+    try {
+      const importing = library.importFile(imported, {
+        signal: controller.signal,
+      });
+      importing.catch(() => {});
+      await asking;
+      controller.abort(reason);
+      const outcome = await within(importing, 1000);
+      assert.equal(outcome.state, "rejected");
+      assert.equal(outcome.error, reason);
+      assert.equal(made.length, 0);
+      assert.deepEqual(warnings, []);
+      assert.equal(disposedWhileReading, 0);
+      const before = disposed;
+      release();
+      while (disposed === before)
+        await new Promise((resolve) => setTimeout(resolve, 5));
+    } finally {
+      release();
+      Input.prototype.dispose = dispose;
+      console.warn = warn;
+      delete globalThis.VideoDecoder;
+      library.dispose();
+    }
   },
 );
 
@@ -458,7 +599,7 @@ audioTest(
     const library = new AssetLibrary();
     const imported = await file("h264-bt709-copy.mp4", "clip.mp4", "video/mp4");
     const outcome = await within(
-      withVideoDecoder("decodes", () => library.importFile(imported)),
+      withVideoDecoder("unsupported", () => library.importFile(imported)),
       15_000,
     );
     assert.equal(outcome.state, "resolved");

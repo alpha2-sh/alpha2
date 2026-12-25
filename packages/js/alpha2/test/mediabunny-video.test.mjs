@@ -842,3 +842,78 @@ test("a software decoder asked for is checked when the track opens", async (t) =
   (await open()).close();
   assert.equal(asked.length, 2);
 });
+
+function sought(video, frame, onNearest, signal) {
+  return video.refill(
+    {
+      sourceId: "clip",
+      mediaTimeTicks: BigInt(frame) * TICKS_PER_FRAME,
+      reason: "prefetch",
+      generation: 0,
+    },
+    signal,
+    onNearest,
+  );
+}
+
+test("a seek far past a keyframe gives that keyframe before its answer, and each keyframe once in a row", async () => {
+  const video = await open();
+  const given = [];
+  const seek = async (frame) => {
+    const answer = await sought(video, frame, (nearest) => {
+      assert.equal(
+        nearest.decodedTimeTicks,
+        BigInt(nearest.frame.index) * TICKS_PER_FRAME,
+      );
+      given.push(nearest.frame.index);
+      nearest.frame.close();
+    });
+    assert.equal(answer.frame.index, frame);
+    answer.frame.close();
+    return given.splice(0);
+  };
+  try {
+    assert.deepEqual(await seek(29), [0]);
+    assert.deepEqual(await seek(10), [], "the same keyframe");
+    assert.deepEqual(await seek(12), [], "decoded on from the last frame");
+    assert.deepEqual(await seek(88), [60]);
+    assert.deepEqual(await seek(20), [0]);
+    assert.deepEqual(await seek(89), [60]);
+    assert.deepEqual(await seek(34), [], "four frames from its keyframe");
+    assert.deepEqual(await seek(89), [60]);
+  } finally {
+    video.close();
+  }
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(decoder.surfacesHeld, 0);
+});
+
+test("a seek given up at its keyframe decodes no further, and the next one answers", async () => {
+  const video = await open();
+  const stop = new AbortController();
+  const reason = new Error("superseded");
+  pool.size = 4;
+  try {
+    let decodedThen;
+    await assert.rejects(
+      sought(
+        video,
+        29,
+        ({ frame }) => {
+          frame.close();
+          decodedThen = decoder.decoded;
+          stop.abort(reason);
+        },
+        stop.signal,
+      ),
+      reason,
+    );
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    assert.ok(decodedThen < 15, `${decodedThen} frames by the keyframe`);
+    assert.ok(decoder.decoded < 20, `${decoder.decoded} frames decoded`);
+    assert.equal(await presented(video, 70), 70);
+  } finally {
+    pool.size = undefined;
+    video.close();
+  }
+});

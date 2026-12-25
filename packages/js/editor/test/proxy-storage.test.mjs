@@ -32,6 +32,7 @@ import {
   CustomVideoEncoder,
   EncodedAudioPacketSource,
   EncodedPacket,
+  EncodedPacketSink,
   EncodedVideoPacketSource,
   Input,
   Mp4OutputFormat,
@@ -144,7 +145,7 @@ async function original(
   frames = FRAMES,
   name = "clip.mp4",
   start = 0,
-  { opus = false } = {},
+  { opus = false, packetBytes = 16 } = {},
 ) {
   const target = new BufferTarget();
   const output = new Output({
@@ -172,7 +173,7 @@ async function original(
   for (let i = 0; i < frames; i++)
     await source.add(
       new EncodedPacket(
-        new Uint8Array(16).fill(i & 255),
+        new Uint8Array(packetBytes).fill(i & 255),
         i % 30 === 0 ? "key" : "delta",
         start + i / 30,
         1 / 30,
@@ -380,6 +381,58 @@ test("a proxy is written to its file as it is encoded, and read from that file",
   } finally {
     opfs.close();
   }
+});
+
+test("a proxy of media read by URL reads ahead, and leaves the page's cached bytes", async (t) => {
+  const opfs = origin();
+  t.after(opfs.close);
+  const { ProxyStore } = await storeModule();
+  const { RangeFile, dropRangeBlocks, mediaSource, rangeBlocksOf } =
+    await import("../dist/browser/runtime/range-file.js");
+  const media = new Uint8Array(
+    await (
+      await original(60, "clip.mp4", 0, { packetBytes: 100_000 })
+    ).arrayBuffer(),
+  );
+  let requests = 0;
+  t.mock.method(globalThis, "fetch", async (_url, { headers }) => {
+    requests += 1;
+    const [first, last] = /(\d+)-(\d+)/
+      .exec(headers.range)
+      .slice(1)
+      .map(Number);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    return new Response(media.subarray(first, last + 1), {
+      status: 206,
+      headers: { "content-range": `bytes ${first}-${last}/${media.length}` },
+    });
+  });
+  const file = new RangeFile({
+    url: "https://media.test/clip.mp4",
+    name: "clip.mp4",
+    size: media.length,
+  });
+  t.after(() => dropRangeBlocks(file));
+  const input = new Input({
+    source: mediaSource(file, { cache: false }),
+    formats: ALL_FORMATS,
+  });
+  const track = await input.getPrimaryVideoTrack();
+  for await (const _packet of new EncodedPacketSink(track).packets());
+  input.dispose();
+  const uncached = requests;
+  await file.read(0, 1);
+  const kept = rangeBlocksOf(file).map(({ index }) => index);
+  requests = 0;
+  await new ProxyStore().generate(file, made_from(hashA));
+  assert.ok(
+    requests <= uncached + 3,
+    `${requests} requests, ${uncached} to read the packets`,
+  );
+  assert.deepEqual(
+    rangeBlocksOf(file).map(({ index }) => index),
+    kept,
+  );
 });
 
 test("a cancelled proxy leaves nothing behind", async () => {

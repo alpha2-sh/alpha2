@@ -14,6 +14,7 @@ import type {
 import type { TextBreaksBinding } from "alpha2/text";
 import type { BuiltinEffectCatalog, EffectDefinition } from "alpha2/effects";
 import type { TrackDecodeFacts } from "alpha2/hdr-frames";
+import type { VideoQualityRequest } from "alpha2/rate-control";
 import type { EditorSession } from "../core/session.js";
 import type { CapabilityReport, PlaybackPolicy } from "alpha2";
 import type { Capability } from "../ports/index.js";
@@ -116,6 +117,11 @@ export interface RangeFile {
   stream(): ReadableStream<Uint8Array>;
   /** The whole file read into a `Blob`. */
   blob(): Promise<Blob>;
+}
+/** A cached part of a {@link RangeFile}: its number and bytes. */
+export interface RangeBlock {
+  readonly index: number;
+  readonly bytes: Uint8Array<ArrayBuffer>;
 }
 /**
  * A file an export outside this browser reads, as `BrowserBridge.nativeAssets` lists it: its bytes
@@ -345,6 +351,32 @@ export interface BrowserExportStem {
    */
   readonly output?: ExportOutputTarget;
 }
+/** One attempt's read of an {@link ExportHostAudio}. */
+export interface ExportHostAudioReader {
+  /**
+   * The next `frames` samples: exactly that many finite samples for the left and the right channel.
+   * Reads follow each other without a gap, one at a time, and the arrays may be reused by the next.
+   * `signal` aborts when the export is cancelled.
+   */
+  read(
+    frames: number,
+    signal?: AbortSignal,
+  ):
+    | readonly [Float32Array, Float32Array]
+    | Promise<readonly [Float32Array, Float32Array]>;
+  /** Called once, after the last read or when the export fails or is cancelled. */
+  close(): void;
+}
+/** Stereo sound a host mixes itself, read in blocks while the export writes its frames. */
+export interface ExportHostAudio {
+  /** Samples per second, which must be the project's. */
+  readonly sampleRate: number;
+  /**
+   * Starts reading at `startSample`, counted from the project's start at `sampleRate`. A retried
+   * export opens it again.
+   */
+  open(startSample: number): ExportHostAudioReader;
+}
 /** Options of `BrowserBridge.startExport`. */
 export interface BrowserExportOptions {
   /**
@@ -384,9 +416,10 @@ export interface BrowserExportOptions {
   readonly audioCodec?: "aac" | "opus" | "pcm-f32" | "pcm-s24" | "pcm-s16";
   /**
    * Engine quality level (`very-low`, `low`, `medium`, `high`, `very-high`), default `high`. The
-   * engine resolves it to a bitrate for the codec, size and frame rate, as for a native export.
+   * engine resolves it to a bitrate for the codec, size and frame rate, as for a native export. An
+   * object asks for that rate instead.
    */
-  readonly videoQuality?: string;
+  readonly videoQuality?: VideoQualityRequest;
   /** An engine quality level for the audio, default `high`. */
   readonly audioQuality?: string;
   /**
@@ -394,6 +427,14 @@ export interface BrowserExportOptions {
    * refused before it renders if this browser encodes none of the container's audio codecs.
    */
   readonly includeAudio?: boolean;
+  /**
+   * The export's sound, instead of the project's: no sound of the project is decoded or mixed.
+   * Refused before any output opens, as an `ExportFailureError` `INVALID_INPUT`, with `loudness` or
+   * `stems`, which the engine's own mix gives, or at another sample rate than the project's; and
+   * with `video: false` when the export starts, as an `EditorError` `invalid_export_video`. Not
+   * read with `includeAudio: false`.
+   */
+  readonly hostAudio?: ExportHostAudio;
   /**
    * Normalizes the mix to `targetLufs` (-60 to 0 LUFS) under `truePeakCeilingDbtp` (-20 to 0
    * dBTP, default -1), as on every host: the export's audio is mixed once to measure it, then
@@ -742,6 +783,7 @@ export interface BrowserBridge {
   /**
    * Moves the playhead to `tick`, pausing playback, and renders that frame. Resolves `true` when
    * the frame was drawn and `false` when a later seek or edit superseded it or nothing is bound.
+   * A frame that takes long to decode shows as the keyframe before it until then.
    * Rejects for a tick that is not a non-negative safe integer (`invalid_time`) and when the
    * frame fails to render.
    */
@@ -910,7 +952,7 @@ export interface BrowserBridge {
    * the size: an odd size is probed at the even size the engine's own refusal names.
    */
   videoEncoders(options?: {
-    readonly videoQuality?: string;
+    readonly videoQuality?: VideoQualityRequest;
   }): Promise<
     Readonly<Record<NonNullable<BrowserExportOptions["videoCodec"]>, boolean>>
   >;
@@ -1059,8 +1101,15 @@ export interface WorkerPreview {
    * no `bitmap` comes. `bitmap` is present only with `bitmapOutput`, and the caller owns it.
    * `diagnostics` are the source decoders'; `engineDiagnostics` is the renderer's sample, present
    * when newer than the one the last reply carried.
+   *
+   * With `onProvisional`, a frame a decoder needs a while for is drawn first as the keyframe before
+   * it. `onProvisional` is then called once before the reply, unless a later seek was asked for;
+   * its `bitmap` is as the reply's. A `cancel` from then on stops the decode at once.
    */
-  seek(tick: number): Promise<{
+  seek(
+    tick: number,
+    options?: { readonly onProvisional?: (bitmap?: ImageBitmap) => void },
+  ): Promise<{
     rendered: boolean;
     unchanged: boolean;
     /** Sources the frame showed through the browser's own conversion. */
@@ -1078,6 +1127,19 @@ export interface WorkerPreview {
   }>;
   /** Caps the worker's preview shutter samples (see `BrowserBridgeOptions.previewShutterSamples`). */
   setPreviewShutterSamples(samples: number | null): Promise<void>;
+  /**
+   * Opens a video the worker will soon show, so its first frame does not wait for the container.
+   * Only a file read by HTTP ranges, as an imported media reference is, gains from it.
+   */
+  warmFile(
+    file: File | RangeFile,
+    options?: {
+      /** Parts of the file this page already read, which the worker then does not fetch again. */
+      readonly blocks?: readonly RangeBlock[];
+    },
+  ): Promise<void>;
+  /** Gives up the bytes and container the worker keeps of a file that was removed. */
+  dropFile(file: RangeFile): Promise<void>;
   /** Turns per-pass timing and upload logging of the worker's renderer on or off. */
   setTracing(options: {
     passTiming?: boolean;

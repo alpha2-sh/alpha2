@@ -7,6 +7,7 @@ import { existsSync, readdirSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { join, resolve } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 
 import {
   browserForRun,
@@ -157,6 +158,49 @@ if (names.some((name) => name.startsWith("plugin-"))) {
   }
 }
 
+const HELD_FILES = "/__held/";
+const HELD_FILE_BYTES = 64 * 1024 * 1024;
+/** @type {Map<string, { bytes: Buffer, ranges: [number, number][] }>} */
+const heldFiles = new Map();
+
+/**
+ * @param {import("node:http").IncomingMessage} request
+ * @param {import("node:http").ServerResponse} response
+ * @param {URL} url
+ * @returns {Promise<Buffer | null>}
+ */
+async function heldFile(request, response, url) {
+  if (request.method === "PUT") {
+    const parts = [];
+    let length = 0;
+    for await (const part of request) {
+      length += part.length;
+      if (length > HELD_FILE_BYTES) {
+        response.writeHead(413).end();
+        return null;
+      }
+      parts.push(part);
+    }
+    heldFiles.set(url.pathname, { bytes: Buffer.concat(parts), ranges: [] });
+    response.writeHead(204).end();
+    return null;
+  }
+  const held = heldFiles.get(url.pathname);
+  if (held === undefined) {
+    response.writeHead(404).end();
+    return null;
+  }
+  if (url.searchParams.has("ranges")) {
+    response.setHeader("content-type", "application/json");
+    response.end(JSON.stringify(held.ranges));
+    return null;
+  }
+  const range = /^bytes=(\d+)-(\d+)$/.exec(request.headers.range ?? "");
+  if (range) held.ranges.push([Number(range[1]), Number(range[2])]);
+  await delay(Number(url.searchParams.get("delay") ?? 0));
+  return held.bytes;
+}
+
 const server = createServer(async (request, response) => {
   if (
     !fromThisMachine(
@@ -207,7 +251,11 @@ const server = createServer(async (request, response) => {
     return;
   }
   try {
-    let bytes = await readFile(path);
+    const held = url.pathname.startsWith(HELD_FILES)
+      ? await heldFile(request, response, url)
+      : undefined;
+    if (held === null) return;
+    let bytes = held ?? (await readFile(path));
     if (workerModule && /\.m?js$/.test(path))
       bytes = Buffer.from(
         bytes

@@ -269,3 +269,111 @@ test("the renderer leaves SDR frames to the browser when told to", async () => {
     "uploadYuvFrame",
   ]);
 });
+
+test("frames played forward prepare the clips that start within a second, once each until a seek", async () => {
+  const prepared = [];
+  const sources = {
+    release: async () => {},
+    prepare: async (_layer, seconds, { consumerId, sourceId }) => {
+      prepared.push([consumerId, sourceId, seconds]);
+    },
+  };
+  const engine = new Engine(new globalThis.OffscreenCanvas(4, 2), sources, {
+    get: () => null,
+  });
+  await engine.start();
+  const registry = globalThis.fakeRegistry.registries.at(-1);
+  registry.renderAt = () => JSON.stringify({ missingSources: [] });
+  registry.frameNeeds = (ticks) => {
+    const needs = [
+      { clipId: "next", from: 180_000n, sourceId: "v" },
+      { clipId: "sound", from: 180_000n, sourceId: "gone" },
+    ];
+    return JSON.stringify(
+      needs
+        .filter(({ from }) => ticks >= from)
+        .map(({ clipId, sourceId, from }) => ({
+          clipId,
+          sourceId,
+          mediaTimeTicks: String(ticks - from + 60_000n),
+        })),
+    );
+  };
+  const context = {
+    width: 4,
+    height: 2,
+    liveSourceIds: new Set(["v", "gone"]),
+    getLayer: (id) => (id === "v" ? { id, kind: "audio" } : null),
+  };
+  const render = (seconds) => engine.render(seconds, { context });
+  await render(1);
+  await render(1);
+  assert.deepEqual(prepared, [], "a still preview prepares nothing");
+  for (let frame = 1; frame < 15; frame += 1) await render(1 + frame / 30);
+  assert.deepEqual(prepared, [["next", "v", 0.5]]);
+  await render(0);
+  await render(1);
+  assert.equal(prepared.length, 1);
+  await render(1 + 1 / 30);
+  assert.equal(prepared.length, 2, "a seek back prepares the clip again");
+  engine.free();
+});
+
+test("a sought frame superseded after its keyframe stops decoding and is not rendered", async () => {
+  const reads = [];
+  const sources = {
+    release: async () => {},
+    pixelsFor: (_layer, _seconds, options) =>
+      new Promise((resolve, reject) => {
+        reads.push({ ...options, resolve });
+        options.signal?.addEventListener("abort", () =>
+          reject(options.signal.reason),
+        );
+      }),
+  };
+  const engine = new Engine(new globalThis.OffscreenCanvas(4, 2), sources, {
+    get: () => null,
+  });
+  await engine.start();
+  const registry = globalThis.fakeRegistry.registries.at(-1);
+  registry.needs = [{ clipId: "a", sourceId: "v", mediaTimeTicks: "0" }];
+  registry.renderAt = () => JSON.stringify({ missingSources: [] });
+  registry.uploadRgbaFrame = () => ({ generation: 1n, retainedBytes: 32 });
+  registry.releaseFrameGeneration = () => {};
+  const context = {
+    width: 4,
+    height: 2,
+    liveSourceIds: new Set(["v"]),
+    getLayer: (id) => ({ id, kind: "video" }),
+  };
+  const render = (options) =>
+    engine.render(0, { context, generation: engine.generation, ...options });
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+  let shown = 0;
+  const superseded = render({ onProvisional: () => (shown += 1) });
+  await settle();
+  reads[0].onNearest({
+    kind: "rgba-frame",
+    pixels: new Uint8Array(32),
+    physicalTimeMicroseconds: 0,
+    sourceWidth: 4,
+    sourceHeight: 2,
+  });
+  await settle();
+  assert.equal(shown, 1);
+  engine.invalidate();
+  assert.deepEqual(await superseded, { rendered: false, unchanged: false });
+
+  const played = render();
+  await settle();
+  assert.equal(reads[1].onNearest, undefined);
+  reads[1].resolve({
+    kind: "rgba-frame",
+    pixels: new Uint8Array(32),
+    physicalTimeMicroseconds: 0,
+    sourceWidth: 4,
+    sourceHeight: 2,
+  });
+  assert.equal((await played).rendered, true);
+  engine.free();
+});

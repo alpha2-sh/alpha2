@@ -152,6 +152,7 @@ await editor.dispose();
   - `container` (`mp4` default, `mov`, `mkv`, `webm`) determines default codecs (H.264/AAC, or VP9/Opus for WebM; Opus fallback when AAC encoding is unavailable). Query `bridge.videoEncoders()` ahead of time; unsupported codecs are refused before rendering.
   - Output goes to temporary OPFS storage by default (`release()` deletes it), a user-picked file (`output: { kind: "file", handle }`), or memory (`output: { kind: "memory", maxBytes }`).
   - `video: false` writes audio only (including `container: "wav"` with `pcm-f32`, `pcm-s24`, or `pcm-s16`) without opening a GPU device.
+  - `hostAudio: { sampleRate, open(startSample) }` writes a mix the host makes itself instead of the project's: `open` returns a reader whose `read(frames, signal)` gives the next stereo block and whose `close()` ends it. The blocks are read while frames encode, so no file is mixed first. It takes no `loudness`, `stems` or `video: false`.
   - `loudness: { targetLufs, truePeakCeilingDbtp? }` normalizes the mix to a target, as on the native host: the audio is mixed once to measure it, then written with the planned gain. `artifact.report.loudness` holds what was measured, applied and written.
   - `stems` (up to 32 entries: `{ node: { track } | { bus }, tap?, container?, audioCodec?, output? }`) writes pre-master stem files alongside either export kind, listed in `artifact.stems`.
 

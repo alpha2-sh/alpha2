@@ -294,6 +294,8 @@ export const UPRIGHT: VideoOrientation = Object.freeze({
 export interface RangeReader {
   readonly size: number;
   readonly name?: string;
+  /** Set by a reader that caches what it read and reads ahead itself, so callers do not. */
+  readonly keepsBytes?: boolean;
   read(start: number, end: number): Promise<Uint8Array>;
 }
 

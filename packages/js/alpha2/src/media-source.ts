@@ -13,7 +13,7 @@ export function mediaSource(resource: MediabunnyInput): Source {
     return new CustomSource({
       getSize: () => resource.size,
       read: (start, end) => resource.read(start, end),
-      prefetchProfile: "network",
+      prefetchProfile: resource.keepsBytes === true ? "fileSystem" : "network",
     });
   return new BufferSource(resource);
 }

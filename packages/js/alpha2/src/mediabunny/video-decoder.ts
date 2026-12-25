@@ -36,6 +36,8 @@ import {
 
 // Up to 2 s ahead decodes forward instead of seeking; also the longest step of a backward run.
 const MAX_SEQUENTIAL_DECODE_GAP_TICKS = 240_000n;
+const NEAREST_FRAME_DISTANCE = 4;
+const UNKNOWN_FRAME_MICROSECONDS = 33_333;
 const DEFAULT_MAX_DECODED_FRAME_BYTES = 64 * 1024 * 1024;
 // See the same limit in media.ts: each frame holds a decoder surface from a small fixed pool.
 const DEFAULT_MAX_CACHED_FRAMES = 2;
@@ -53,6 +55,115 @@ export interface MediabunnyVideoDecoderOptions extends BrowserVideoDecoderOption
   readonly hardwareAcceleration?: HardwareAcceleration;
 }
 
+interface OpenedVideoTrack {
+  readonly input: Input;
+  readonly track: InputVideoTrack;
+  readonly decoding?: VideoTrackDecoding;
+}
+
+interface VideoTrackDecoding {
+  readonly packets: EncodedPacketSink;
+  readonly chromaSiting: ChromaSiting;
+  readonly orientation: VideoOrientation;
+  readonly slack: bigint;
+}
+
+interface VideoInputLease {
+  readonly opened: OpenedVideoTrack;
+  release(): void;
+}
+
+let leaseVideoInput: (input: MediabunnyVideoInput) => Promise<VideoInputLease>;
+
+/**
+ * One container whose primary video track several {@link MediabunnyVideoDecoder}s read, so its
+ * header is read once. The container is read by {@link MediabunnyVideoInput.open} or the first
+ * decoder; a read that fails is tried again by the next.
+ */
+export class MediabunnyVideoInput {
+  readonly resource: MediabunnyInput;
+  #opening?: Promise<OpenedVideoTrack>;
+  #input?: Input;
+  #leases = 0;
+  #disposed = false;
+
+  static {
+    leaseVideoInput = (input) => input.#lease();
+  }
+
+  constructor(resource: MediabunnyInput) {
+    this.resource = resource;
+  }
+
+  /** Reads the container's header. Rejects when it has no video track or cannot be read. */
+  async open(): Promise<void> {
+    (await this.#lease()).release();
+  }
+
+  /** Closes the container now, or when the last decoder reading it closes. Nothing opens it again. */
+  dispose(): void {
+    this.#disposed = true;
+    this.#closeUnread();
+  }
+
+  async #lease(): Promise<VideoInputLease> {
+    if (this.#disposed) throw new Error("mediabunny video input is disposed");
+    this.#leases += 1;
+    let released = false;
+    const release = (): void => {
+      if (released) return;
+      released = true;
+      this.#leases -= 1;
+      this.#closeUnread();
+    };
+    const opening = (this.#opening ??= openVideoTrack(this.resource));
+    try {
+      const opened = await opening;
+      this.#input = opened.input;
+      return { opened, release };
+    } catch (error) {
+      if (this.#opening === opening) this.#opening = undefined;
+      release();
+      throw error;
+    }
+  }
+
+  #closeUnread(): void {
+    if (!this.#disposed || this.#leases > 0) return;
+    this.#input?.dispose();
+    this.#input = undefined;
+    this.#opening = undefined;
+  }
+}
+
+async function openVideoTrack(
+  resource: MediabunnyInput,
+): Promise<OpenedVideoTrack> {
+  const source: Source = mediaSource(resource);
+  const input = new Input({ source, formats: ALL_FORMATS });
+  try {
+    const track = await input.getPrimaryVideoTrack();
+    if (track === null) throw new Error("mediabunny input has no video track");
+    if (!(await track.canDecode())) return { input, track };
+    // mediabunny reports no mirroring and reads mirrored matrices differently from `FFmpeg`.
+    const orientation = (await readVideoOrientation(resource, track.id)) ?? {
+      rotationDegrees: track.rotation,
+      mirror: false,
+    };
+    const packets = new EncodedPacketSink(track);
+    const decoding = {
+      packets,
+      chromaSiting: await streamChromaSiting(track, packets),
+      orientation,
+      slack: await trackPresentationSlack(track, packets),
+    };
+    return { input, track, decoding };
+  } catch (error) {
+    input.dispose();
+    throw error;
+  }
+}
+
 /**
  * Optional mediabunny demux/decode adapter for alpha2's decoder contract. Forward requests share
  * one sequential decode; a backward run (reversed clip, ping-pong loop) decodes windows of frames
@@ -60,7 +171,7 @@ export interface MediabunnyVideoDecoderOptions extends BrowserVideoDecoderOption
  */
 export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
   readonly #sourceId: string;
-  readonly #input: Input;
+  readonly #releaseInput: () => void;
   readonly #track: InputVideoTrack;
   #sink: VideoSampleSink;
   readonly #openedAcceleration: HardwareAcceleration;
@@ -75,6 +186,7 @@ export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
   #lastTargetTicks?: bigint;
   #cursorTicks?: bigint;
   #leadTicks?: bigint;
+  #nearestTicks?: bigint;
   #headSinceSeek = false;
   #backwardSteps = 0;
   #closed = false;
@@ -87,13 +199,10 @@ export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
 
   private constructor(
     sourceId: string,
-    input: Input,
     track: InputVideoTrack,
+    { packets, chromaSiting, orientation, slack }: VideoTrackDecoding,
+    releaseInput: () => void,
     hardwareAcceleration: HardwareAcceleration,
-    packets: EncodedPacketSink,
-    chromaSiting: ChromaSiting,
-    orientation: VideoOrientation,
-    slack: bigint,
     limits: Required<
       Pick<
         MediabunnyVideoDecoderOptions,
@@ -105,7 +214,7 @@ export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
     >,
   ) {
     this.#sourceId = sourceId;
-    this.#input = input;
+    this.#releaseInput = releaseInput;
     this.#track = track;
     this.#openedAcceleration = hardwareAcceleration;
     this.#hardwareAcceleration = hardwareAcceleration;
@@ -124,13 +233,14 @@ export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
   }
 
   /**
-   * Opens `resource`'s primary video track. Rejects when it has none or this browser cannot decode
-   * it; with `"prefer-software"` and no software decoder, with `code:
+   * Opens `resource`'s primary video track; of a {@link MediabunnyVideoInput}, the container it
+   * shares, which stays the caller's to dispose. Rejects when there is no video track or this
+   * browser cannot decode it; with `"prefer-software"` and no software decoder, with `code:
    * "software_decode_unavailable"`.
    */
   static async open(
     sourceId: string,
-    resource: MediabunnyInput,
+    resource: MediabunnyInput | MediabunnyVideoInput,
     options: MediabunnyVideoDecoderOptions = {},
   ): Promise<MediabunnyVideoDecoder> {
     const limits = {
@@ -150,13 +260,13 @@ export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
         `maxCachedFrames must be at least ${MIN_CACHED_FRAMES}`,
       );
     validateStallTimeout(limits.stallTimeoutMs);
-    const source: Source = mediaSource(resource);
-    const input = new Input({ source, formats: ALL_FORMATS });
+    const shared = resource instanceof MediabunnyVideoInput;
+    const input = shared ? resource : new MediabunnyVideoInput(resource);
+    const lease = await leaseVideoInput(input);
+    if (!shared) input.dispose();
     try {
-      const track = await input.getPrimaryVideoTrack();
-      if (track === null)
-        throw new Error("mediabunny input has no video track");
-      if (!(await track.canDecode())) {
+      const { track, decoding } = lease.opened;
+      if (decoding === undefined) {
         const facts = await videoTrackFacts(track);
         throw new DecodeUnavailableError(
           decodeRefusalMessage(sourceId, facts),
@@ -185,25 +295,16 @@ export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
             { code: "software_decode_unavailable" },
           );
       }
-      // mediabunny reports no mirroring and reads mirrored matrices differently from `FFmpeg`.
-      const orientation = (await readVideoOrientation(resource, track.id)) ?? {
-        rotationDegrees: track.rotation,
-        mirror: false,
-      };
-      const packets = new EncodedPacketSink(track);
       return new MediabunnyVideoDecoder(
         sourceId,
-        input,
         track,
+        decoding,
+        () => lease.release(),
         options.hardwareAcceleration ?? "no-preference",
-        packets,
-        await streamChromaSiting(track, packets),
-        orientation,
-        await trackPresentationSlack(track, packets),
         limits,
       );
     } catch (error) {
-      input.dispose();
+      lease.release();
       throw error;
     }
   }
@@ -231,10 +332,15 @@ export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
    * {@link DecodeUnavailableError} when no frame was ever decoded, else with the failure, and the
    * next request decodes with the acceleration the decoder was opened with. A `device-recovery`
    * request also returns a decoder that fell back to that acceleration.
+   *
+   * `onNearest` is called before the answer when decoding starts at a keyframe more than four
+   * frames before the request's time, with that keyframe, whose `frame` the callback must close. A
+   * keyframe is given once until decoding starts at another one.
    */
   async refill(
     request: DecoderRefillRequest,
     signal?: AbortSignal,
+    onNearest?: (nearest: BrowserDecodedFrame) => void,
   ): Promise<BrowserDecodedFrame> {
     if (
       request.reason === "device-recovery" &&
@@ -244,7 +350,7 @@ export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
       await this.#useAcceleration(this.#openedAcceleration);
     try {
       const frame = await withDecoderFallback(
-        () => this.#refill(request, signal),
+        () => this.#refill(request, signal, onNearest),
         this.#closed ||
           this.#hardwareAcceleration === "prefer-software" ||
           signal?.aborted === true
@@ -285,8 +391,9 @@ export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
   async #refill(
     request: DecoderRefillRequest,
     signal?: AbortSignal,
+    onNearest?: (nearest: BrowserDecodedFrame) => void,
   ): Promise<BrowserDecodedFrame> {
-    const shown = await this.#refillShown(request, signal);
+    const shown = await this.#refillShown(request, signal, onNearest);
     if (request.following !== true) return shown;
     try {
       const frame = await this.#frameAfter(
@@ -321,6 +428,7 @@ export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
       if (this.#iterator === undefined) {
         this.#cache.clear();
         const start = await this.#keyframeStart(shown + this.#slack);
+        this.#requireOpen();
         this.#iterator = this.#sink
           .samples(start.seconds)
           [Symbol.asyncIterator]();
@@ -345,6 +453,7 @@ export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
       }
       const sample = next.value;
       try {
+        this.#requireOpen();
         throwIfAborted(signal);
         const frame = sample.toVideoFrame();
         this.#cache.add(frame);
@@ -359,8 +468,9 @@ export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
   async #refillShown(
     request: DecoderRefillRequest,
     signal?: AbortSignal,
+    onNearest?: (nearest: BrowserDecodedFrame) => void,
   ): Promise<BrowserDecodedFrame> {
-    if (this.#closed) throw new Error("mediabunny decoder is closed");
+    this.#requireOpen();
     if (request.sourceId !== this.#sourceId) {
       throw new Error(`decoder source mismatch: ${request.sourceId}`);
     }
@@ -425,6 +535,7 @@ export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
       this.#cache.clear();
       // Starting at the keyframe makes the stall timeout measure the decoder, not the GOP length.
       const start = await this.#keyframeStart(target + this.#slack);
+      this.#requireOpen();
       this.#iterator = this.#sink
         .samples(start.seconds)
         [Symbol.asyncIterator]();
@@ -433,6 +544,7 @@ export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
     }
     this.#lastTargetTicks = target;
     this.#cursorTicks = target;
+    let atKeyframe = mustSeek;
     for (;;) {
       const iterator = this.#iterator;
       if (iterator === undefined) {
@@ -462,6 +574,7 @@ export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
       }
       const sample = next.value;
       try {
+        this.#requireOpen();
         throwIfAborted(signal);
         const frame = sample.toVideoFrame();
         const ticks = ticksFromVideoFrame(frame);
@@ -471,6 +584,14 @@ export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
         this.#headSinceSeek = false;
         const presented = this.#cache.presentedAt(target);
         if (presented !== undefined) return answer(presented);
+        if (atKeyframe && ticks !== this.#nearestTicks) {
+          this.#nearestTicks = undefined;
+          if (onNearest !== undefined && target - ticks > farFrom(sample)) {
+            this.#nearestTicks = ticks;
+            onNearest(answer({ frame: sample.toVideoFrame() }));
+          }
+        }
+        atKeyframe = false;
         if (ticks > target + this.#slack) {
           // From the first keyframe, a late first frame means the stream starts there; from any
           // other keyframe it is a bad key index and answers this request only.
@@ -491,6 +612,10 @@ export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
     this.#backwardSteps = 0;
   }
 
+  #requireOpen(): void {
+    if (this.#closed) throw new Error("mediabunny decoder is closed");
+  }
+
   close(): void {
     if (this.#closed) return;
     this.#closed = true;
@@ -499,7 +624,7 @@ export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
     this.#iterator = undefined;
     this.#cache.clear();
     this.#reverse.clear();
-    this.#input.dispose();
+    this.#releaseInput();
   }
 
   /** Drops the previous window and the forward cursor, then decodes and copies a new window. */
@@ -511,12 +636,13 @@ export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
     await this.#resetIterator();
     this.#cache.clear();
     this.#reverse.clear();
-    const iterator = this.#sink
-      .samples(await this.#keyframeSeconds(target))
-      [Symbol.asyncIterator]();
+    const seconds = await this.#keyframeSeconds(target);
+    this.#requireOpen();
+    const iterator = this.#sink.samples(seconds)[Symbol.asyncIterator]();
     let floor: bigint | undefined;
     try {
       for (;;) {
+        this.#requireOpen();
         throwIfAborted(signal);
         const next = await this.#nextSample(iterator, signal);
         if (next.done) {
@@ -592,6 +718,14 @@ export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
     this.#cursorTicks = undefined;
     this.#headSinceSeek = false;
   }
+}
+
+function farFrom(sample: VideoSample): bigint {
+  const duration =
+    sample.microsecondDuration > 0
+      ? sample.microsecondDuration
+      : UNKNOWN_FRAME_MICROSECONDS;
+  return microsecondsToTicks(NEAREST_FRAME_DISTANCE * duration);
 }
 
 interface PresentedFrame {
@@ -716,7 +850,9 @@ class ReverseFrameWindow {
     const frames = Math.max(1, Math.floor(this.#limit / bytes));
     // Unknown durations count as 30 fps; a wrong guess costs copies, never a wrong frame.
     const duration =
-      sample.microsecondDuration > 0 ? sample.microsecondDuration : 33_333;
+      sample.microsecondDuration > 0
+        ? sample.microsecondDuration
+        : UNKNOWN_FRAME_MICROSECONDS;
     return microsecondsToTicks(frames * duration);
   }
 

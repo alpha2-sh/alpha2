@@ -1615,3 +1615,204 @@ test(
     editor.dispose();
   },
 );
+
+test(
+  "the preview worker starts while the main renderer does",
+  { skip },
+  async () => {
+    const order = [];
+    globalThis.stubEngine.start = async () => {
+      await settle(5);
+      order.push("main renderer started");
+    };
+    const { editor, bridge } = await session({
+      workerFactory: () => {
+        order.push("worker made");
+        return workingWorker();
+      },
+    });
+    try {
+      addColor(editor);
+      await bridge.bindPreview(new FakeCanvas(64, 36));
+      assert.deepEqual(order, ["worker made", "main renderer started"]);
+      assert.equal(bridge.previewBackend, "worker");
+    } finally {
+      globalThis.stubEngine.start = null;
+    }
+    await bridge.dispose();
+    editor.dispose();
+  },
+);
+
+test(
+  "a preview worker made before the main renderer fell back to the CPU is made again for it",
+  { skip },
+  async () => {
+    const workers = [];
+    globalThis.stubEngine.renderer = () => "cpu";
+    const { editor, bridge, reported } = await session({
+      workerFactory: () => {
+        workers.push(workingWorker());
+        return workers.at(-1);
+      },
+    });
+    try {
+      addColor(editor);
+      await bridge.bindPreview(new FakeCanvas(64, 36));
+      assert.deepEqual(
+        workers.map(({ requests }) => requests[0].renderer),
+        ["auto", "cpu"],
+      );
+      await settle();
+      assert.deepEqual(
+        workers.map(({ terminated }) => terminated),
+        [true, false],
+      );
+      assert.equal(bridge.previewBackend, "worker");
+      assert.deepEqual(reported, []);
+    } finally {
+      globalThis.stubEngine.renderer = null;
+    }
+    await bridge.dispose();
+    editor.dispose();
+  },
+);
+
+test(
+  "a preview worker is let go when the main renderer cannot start",
+  { skip },
+  async () => {
+    let worker;
+    globalThis.stubEngine.start = async () => {
+      throw new Error("no renderer");
+    };
+    const { editor, bridge } = await session({
+      workerFactory: () => (worker = workingWorker()),
+    });
+    try {
+      await assert.rejects(
+        bridge.bindPreview(new FakeCanvas(64, 36)),
+        /no renderer/,
+      );
+      await settle();
+      assert.equal(worker.terminated, true);
+    } finally {
+      globalThis.stubEngine.start = null;
+    }
+    await bridge.dispose();
+    editor.dispose();
+  },
+);
+
+function scrubbedWorker() {
+  const worker = workingWorker();
+  const answer = worker.postMessage;
+  worker.seeks = [];
+  worker.holds = false;
+  const reply = (message, data) =>
+    worker.onmessage({
+      data: {
+        sessionId: message.sessionId,
+        requestId: message.requestId,
+        ...data,
+      },
+    });
+  worker.postMessage = (message) => {
+    if (message.type === "cancel")
+      worker.seeks.at(-1)?.end({ rendered: false });
+    if (message.type !== "seek" || !worker.holds) return answer(message);
+    worker.requests.push(message);
+    worker.seeks.push({
+      tick: message.tick,
+      provisional: message.provisional,
+      nearest: () =>
+        reply(message, {
+          type: "provisional-frame",
+          bitmap: { of: `nearest ${message.tick}`, close() {} },
+        }),
+      end: (value = {}) =>
+        reply(message, {
+          ok: true,
+          value: {
+            rendered: true,
+            ...(value.rendered === false
+              ? {}
+              : { bitmap: { of: `exact ${message.tick}`, close() {} } }),
+            ...value,
+          },
+        }),
+    });
+  };
+  return worker;
+}
+
+test(
+  "a scrub shows the nearest frame of each seek it gets to, stops those superseded, and ends on the last",
+  { skip },
+  async () => {
+    let worker;
+    const { editor, bridge, reported } = await session({
+      workerFactory: () => (worker = scrubbedWorker()),
+    });
+    addColor(editor);
+    const canvas = new FakeCanvas(64, 36);
+    const shown = [];
+    canvas.getContext = () => ({
+      transferFromImageBitmap: (bitmap) => shown.push(bitmap.of),
+    });
+    await bridge.bindPreview(canvas);
+    shown.length = 0;
+    worker.holds = true;
+    const cancels = () =>
+      worker.requests.filter(({ type }) => type === "cancel").length;
+    const before = cancels();
+    const reached = async (count) => {
+      for (let i = 0; i < 200 && worker.seeks.length < count; i += 1)
+        await settle(1);
+      return worker.seeks[count - 1];
+    };
+
+    const first = bridge.seek(4000);
+    const firstSeek = await reached(1);
+    assert.equal(firstSeek.provisional, true);
+    firstSeek.nearest();
+    assert.equal(cancels(), before, "the sought frame is still wanted");
+    const skipped = bridge.seek(8000);
+    assert.equal(cancels(), before + 1);
+    const second = bridge.seek(12000);
+    assert.equal(await first, false);
+    assert.equal(await skipped, false);
+
+    const secondSeek = await reached(2);
+    const third = bridge.seek(16000);
+    await settle(5);
+    assert.equal(cancels(), before + 1, "it has shown nothing yet");
+    secondSeek.nearest();
+    assert.equal(cancels(), before + 2);
+    assert.equal(await second, false);
+
+    const thirdSeek = await reached(3);
+    const fourth = bridge.seek(20000);
+    thirdSeek.end();
+    assert.equal(await third, true);
+    const fourthSeek = await reached(4);
+    thirdSeek.nearest();
+    fourthSeek.nearest();
+    fourthSeek.end();
+    assert.equal(await fourth, true);
+    assert.deepEqual(
+      worker.seeks.map(({ tick }) => tick),
+      [4000, 12000, 16000, 20000],
+    );
+    assert.deepEqual(shown, [
+      "nearest 4000",
+      "nearest 12000",
+      "exact 16000",
+      "nearest 20000",
+      "exact 20000",
+    ]);
+    assert.deepEqual(reported, []);
+    await bridge.dispose();
+    editor.dispose();
+  },
+);

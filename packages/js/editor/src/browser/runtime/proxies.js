@@ -253,7 +253,7 @@ export class ProxyStore {
   ) {
     signal?.throwIfAborted();
     const input = new Input({
-      source: mediaSource(file),
+      source: mediaSource(file, { cache: false }),
       formats: ALL_FORMATS,
     });
     // Installed before setup awaits, so an earlier abort cancels the conversion once it exists.
