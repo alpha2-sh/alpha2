@@ -18,6 +18,8 @@ pub const LINE_HEIGHT_RANGE: std::ops::RangeInclusive<f32> = 0.5..=3.0;
 
 /// The letter spacings text takes, as fractions of the font size.
 pub const LETTER_SPACING_RANGE: std::ops::RangeInclusive<f32> = -0.5..=1.0;
+/// The range of a text style's `embolden`.
+pub const EMBOLDEN_RANGE: std::ops::RangeInclusive<f32> = 0.0..=0.1;
 
 /// The font weights text takes, as CSS `font-weight` numbers.
 pub const FONT_WEIGHT_RANGE: std::ops::RangeInclusive<u16> = 1..=1000;
@@ -123,6 +125,11 @@ pub struct TextStyle {
     /// (CSS defaults to `auto`).
     #[serde(default, skip_serializing_if = "FontSynthesis::is_none")]
     pub font_synthesis_weight: FontSynthesis,
+    /// How far each glyph's outline is grown on every side, as a fraction of its font size, in
+    /// `[0, 0.1]`, on top of a synthesized bold. Advances and line breaks do not change; color
+    /// and bitmap glyphs are drawn as they are. Not animated. Default 0.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub embolden: f32,
     /// The face style matched before weight, as CSS Fonts 4 matches `font-style`. A face that is
     /// neither italic nor oblique is sheared by 14 degrees when one is asked; bitmap glyphs stay
     /// upright. Default `normal`.
@@ -236,6 +243,7 @@ impl Default for TextStyle {
             letter_spacing: 0.0,
             font_weight: default_font_weight(),
             font_synthesis_weight: FontSynthesis::None,
+            embolden: 0.0,
             font_style: FontStyle::Normal,
             underline: false,
             line_through: false,
@@ -1002,6 +1010,7 @@ impl TextStyle {
             && LINE_HEIGHT_RANGE.contains(&self.line_height)
             && LETTER_SPACING_RANGE.contains(&self.letter_spacing)
             && FONT_WEIGHT_RANGE.contains(&self.font_weight)
+            && EMBOLDEN_RANGE.contains(&self.embolden)
             && self.max_width > 0.0
             && self.max_width <= 1.0
             && self

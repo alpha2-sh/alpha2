@@ -177,7 +177,7 @@ impl AudioRenderer {
     /// `start + master_latency`, each bus and clip chain adding its own), so stage outputs line
     /// up. A replay before a seek to `replay_target` runs only stages whose settling has begun.
     #[allow(clippy::too_many_arguments)]
-    fn mix_block(
+    pub(super) fn mix_block(
         &mut self,
         snapshot: &EngineProject,
         start: i64,

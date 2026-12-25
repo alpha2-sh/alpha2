@@ -921,7 +921,7 @@ pub(crate) fn audio_opener(
         })?;
         paths.insert(source.id.clone(), path.clone());
     }
-    Ok(Box::new(move |source, stream| {
+    Ok(Arc::new(move |source, stream| {
         let path = paths.get(source).ok_or_else(|| {
             AudioWindowError::MissingInput(format!("audio source {source} has no asset path"))
         })?;
