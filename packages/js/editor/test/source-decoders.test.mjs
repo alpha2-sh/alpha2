@@ -406,3 +406,48 @@ test("a fallback element that fails to load is dropped, so the next frame makes 
   }
   await pixels.dispose();
 });
+
+test("an element seek loads a media element its import never fetched", async (t) => {
+  const open = MediabunnyVideoDecoder.open;
+  MediabunnyVideoDecoder.open = async () => {
+    throw new Error("the decoder no longer opens");
+  };
+  const { VideoFrame } = globalThis;
+  globalThis.VideoFrame = class {
+    timestamp = 0;
+    close() {}
+  };
+  t.after(() => {
+    MediabunnyVideoDecoder.open = open;
+    globalThis.VideoFrame = VideoFrame;
+  });
+  const loaded = [];
+  const element = () =>
+    Object.assign(new EventTarget(), {
+      preload: "none",
+      readyState: 0,
+      currentTime: 0,
+      duration: 1,
+      cloneNode: element,
+      removeAttribute() {},
+      load() {
+        loaded.push(this.preload);
+        this.readyState = 4;
+        setTimeout(() => this.dispatchEvent(new Event("loadeddata")), 0);
+      },
+    });
+  const asset = {
+    id: "s",
+    kind: "video",
+    file: { name: "s.mp4" },
+    duration: 1,
+    video: element(),
+  };
+  const pixels = new SourcePixels(null);
+  const shown = await frame(pixels, asset, 0, { sourceId: "s" });
+  assert.equal(shown.kind, "video-frame");
+  assert.deepEqual(loaded, ["auto"]);
+  assert.equal(asset.video.preload, "none");
+  assert.equal(pixels.diagnostics.fallbackVideos, 1);
+  await pixels.dispose();
+});
