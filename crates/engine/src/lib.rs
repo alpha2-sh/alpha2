@@ -40,8 +40,8 @@ pub use alpha2_layout::{
     PictureSizeError, TextBounds, measure_layout, measure_text, text_key,
 };
 pub use audio::{
-    AudioContinuity, AudioNeed, AudioRenderStatus, AudioRenderer, AudioTap, MAX_AUDIO_BLOCK,
-    MAX_AUDIO_TAPS, MAX_SETTLING_SECONDS, NodeLevels, TapPoint,
+    AudioContinuity, AudioNeed, AudioRenderStatus, AudioRenderer, AudioSettling, AudioTap,
+    MAX_AUDIO_BLOCK, MAX_AUDIO_TAPS, MAX_SETTLING_SECONDS, NodeLevels, TapPoint,
 };
 pub use bleed::TextBleed;
 pub use capabilities::{
