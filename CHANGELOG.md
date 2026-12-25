@@ -91,6 +91,10 @@ All notable changes to this project are documented in this file.
   picture again.
 - `@alpha2-sh/editor`: a frame rate or sample rate edit followed at once by `setPreviewScale` or
   `setPreviewShutterSamples` no longer leaves playback silent.
+- `@alpha2-sh/editor`: pausing right after a seek, before its frame was drawn, no longer leaves
+  another frame on screen; that seek now draws its frame and resolves to `true`.
+- `alpha2/mediabunny`: after jumps back and forth, `MediabunnyVideoDecoder` could answer a request
+  with another frame, or give the wrong `following` frame.
 - `@alpha2-sh/editor`: `videoQuality` of `startExport` and `videoEncoders` is typed as what it
   takes, `{ bitrate, mode?, quantizer? }` included.
 
