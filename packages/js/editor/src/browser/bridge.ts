@@ -1166,6 +1166,7 @@ export function createBrowserBridge(
     binding = 0,
     queue: Promise<unknown> = Promise.resolve(),
     renderKey: string | null = null,
+    loadingDocument: EditorDocument | null = null,
     tick = 0,
     playing = false,
     // How playback was requested, so a recovered preview resumes it the same way.
@@ -1174,6 +1175,8 @@ export function createBrowserBridge(
       readonly loop: boolean;
       readonly policy: PlaybackPolicy;
     } | null = null,
+    loadedProject: Project = editor.document.project,
+    playbackRequestedTick: number | null = null,
     renderScheduled = false,
     raf = 0,
     playClock: PlaybackClockHandle | null = null,
@@ -1565,13 +1568,20 @@ export function createBrowserBridge(
     JSON.stringify(
       Object.values(document.assets).map((a) => ownerKey(document, a)),
     );
-  const loaded = async (): Promise<Project> => {
-    let document = editor.draft;
+  async function loaded(): Promise<Project> {
+    try {
+      return await loadDraft();
+    } finally {
+      loadingDocument = null;
+    }
+  }
+  async function loadDraft(): Promise<Project> {
+    let document = (loadingDocument = editor.draft);
     if (textPending(document)) {
       const binding = await decisions();
       if (disposed)
         throw new EditorError("disposed", "Bridge is disposed", "preview");
-      document = editor.draft;
+      document = loadingDocument = editor.draft;
       materializeText(document, binding);
     }
     const checked = compileEditorDocument(document);
@@ -1580,7 +1590,12 @@ export function createBrowserBridge(
       ...checked,
       project: withPreviewOutput(checked.project),
     };
-    if (!engine || !hasContent(compiled.project)) return compiled.project;
+    if (!engine) return compiled.project;
+    if (!hasContent(compiled.project)) {
+      if (playing) pause();
+      renderKey = null;
+      return compiled.project;
+    }
     // The engine selects original or proxy. The answer depends only on the projection, the shown
     // node and the catalog, so a scrub over an unchanged document asks once.
     await discoverProxies(document, preferredPreviewMedia === "proxies");
@@ -1638,8 +1653,15 @@ export function createBrowserBridge(
     const key = renderKeyOf(document);
     // Configure audio once the edit settles; sound only plays after a gesture anyway.
     const settled = document === editor.document;
-    if (renderKey !== key || loadedSelection !== selectionKey) {
-      mixer?.stop();
+    const reloads = renderKey !== key || loadedSelection !== selectionKey;
+    const restarts = reloads && playing && !canPlayOn(compiled.project);
+    if (restarts) pause();
+    const live = playing;
+    const stopped = playGeneration;
+    if (reloads) {
+      const firstLoad = renderKey === null;
+      renderKey = null;
+      if (!live) mixer?.stop();
       engine.invalidate();
       // Keep decoders warm by reopening only sources whose runtime changed.
       const reads = new Map<string, BridgeRuntime | null>(
@@ -1670,9 +1692,15 @@ export function createBrowserBridge(
         reportRefusedFonts(refused, "preview");
       }
       engine.loadProject(compiled.project);
+      audioKey =
+        live &&
+        supplier &&
+        mixer?.update(engine.audioEngine, compiled.project, supplier)
+          ? key
+          : null;
       if (onCpu()) reportCpuEffects(engine.projectRuntimeEffects());
       // A worker given up for one project is tried again for the next.
-      if (renderKey !== null && !workerPreview) workerGivenUp = false;
+      if (!firstLoad && !workerPreview) workerGivenUp = false;
       // Frames and surfaces are the document size times the preview scale, rounded by the engine.
       let renderSize = engine.previewSize;
       if (renderSize) engine.resize(renderSize[0], renderSize[1]);
@@ -1681,7 +1709,6 @@ export function createBrowserBridge(
         compiled.project.settings.width,
         compiled.project.settings.height,
       );
-      audioKey = null;
       if (workerPreview) {
         const usedAssets = [
           ...compiled.project.sources,
@@ -1747,6 +1774,7 @@ export function createBrowserBridge(
       sizeBoundCanvas(renderSize);
       renderKey = key;
     }
+    loadedProject = compiled.project;
     if (settled && audioKey !== key && supplier && mixer) {
       supplier.configure(engine.audioEngine, compiled.project);
       await mixer.attach(
@@ -1758,8 +1786,9 @@ export function createBrowserBridge(
       );
       audioKey = key;
     }
+    if (restarts) resumePlayback(stopped);
     return compiled.project;
-  };
+  }
   const off = editor.subscribe(() => {
     if (editor.generation !== sessionGeneration) {
       sessionGeneration = editor.generation;
@@ -1924,18 +1953,31 @@ export function createBrowserBridge(
   function refresh(): void {
     refreshFrame = 0;
     if ((!engine && !recoveryPending) || disposed) return;
-    if (engine && renderKeyOf(editor.draft) === renderKey) return;
-    if (!playing) {
-      refreshPreview();
-      return;
-    }
-    // Playback reads the project it started with, so an edit restarts it from the same point, rate,
-    // loop and policy, unless a seek, pause or Play comes first.
+    const current = loadingDocument
+      ? loadingDocument === editor.draft
+      : engine && renderKeyOf(editor.draft) === renderKey;
+    if (!current) refreshPreview();
+  }
+  function canPlayOn(project: Project): boolean {
+    if (!engine || !playRequest || !hasContent(project)) return false;
+    const soundStopped =
+      mixer !== null &&
+      mixer.supported &&
+      mixer.tick === null &&
+      stalledAudio === null &&
+      engine.audible(playRequest.policy, playRequest.rate);
+    const { sample_rate, frame_rate } = project.settings;
+    const { settings } = loadedProject;
+    return (
+      !soundStopped &&
+      sample_rate === settings.sample_rate &&
+      frame_rate.num === settings.frame_rate.num &&
+      frame_rate.den === settings.frame_rate.den
+    );
+  }
+  function resumePlayback(stopped: number): void {
     const resume = playRequest;
-    pause();
-    refreshPreview();
     if (!resume) return;
-    const stopped = playGeneration;
     void Promise.resolve()
       .then(() =>
         disposed || playing || playGeneration !== stopped
@@ -1950,13 +1992,27 @@ export function createBrowserBridge(
   function refreshPreview(): void {
     if (refreshQueued) return;
     refreshQueued = true;
-    const requested = tick;
+    const requested = playing ? null : tick;
     void enqueue(async () => {
       refreshQueued = false;
-      if (requested !== tick || !(await previewReady())) return false;
+      if (playing) return refreshPlayback();
+      const at = tick;
+      if ((requested ?? at) !== at || !(await previewReady())) return false;
       const project = await loaded();
-      return requested === tick ? renderAt(requested, project) : false;
+      return at === tick ? renderAt(at, project) : false;
     }).catch(onError);
+  }
+  async function refreshPlayback(): Promise<boolean> {
+    const generation = playGeneration;
+    let project: Project;
+    try {
+      project = await loaded();
+    } catch (error) {
+      if (generation === playGeneration) pause();
+      throw error;
+    }
+    playbackRequestedTick = null;
+    return playing ? false : renderAt(tick, project);
   }
   let previewIssue: string | null = null;
   /** Sources the last frame showed through the browser's own tone mapping. */
@@ -2299,19 +2355,17 @@ export function createBrowserBridge(
       pause();
       return;
     }
-    const activeProject: Project = project;
     playing = true;
     playRequest = { rate, loop, policy };
     const clock = (playClock = engine.playbackClock(
       policy,
-      activeProject.settings.frame_rate,
+      loadedProject.settings.frame_rate,
       rate,
       tick,
       performance.now(),
     ));
-    // The last requested tick and, for a policy that waits for frames, whether it was shown.
-    let requested: number | null = null,
-      presented = false;
+    playbackRequestedTick = null;
+    let presented = false;
     const step = (now: number): void => {
       if (!playing || disposed || generation !== playGeneration) return;
       // At 1x under the default policy the audio clock leads while output consumes samples; the
@@ -2322,17 +2376,17 @@ export function createBrowserBridge(
       const waits = wanted.waitForFrame;
       wanted.free();
       const end =
-        editor.draft.metadata.exportRange?.end ?? projectEnd(activeProject);
+        editor.draft.metadata.exportRange?.end ?? projectEnd(loadedProject);
       const lower = editor.draft.metadata.exportRange?.start ?? 0;
       if ((rate > 0 && tick >= end) || (rate < 0 && tick <= lower)) {
         pause();
         const last = frameStart(
-          frameAt(Math.max(0, end - 1), activeProject.settings.frame_rate),
-          activeProject.settings.frame_rate,
+          frameAt(Math.max(0, end - 1), loadedProject.settings.frame_rate),
+          loadedProject.settings.frame_rate,
         );
         tick = rate > 0 ? last : lower;
         const stoppedGeneration = playGeneration;
-        void enqueue(() => renderAt(tick, activeProject))
+        void enqueue(() => renderAt(tick, loadedProject))
           .then(() => {
             if (loop && !disposed && playGeneration === stoppedGeneration) {
               tick = rate > 0 ? lower : last;
@@ -2344,18 +2398,18 @@ export function createBrowserBridge(
       }
       // The clock requests frame starts, so each frame is asked for once at any refresh rate. A
       // waiting policy moves on only after the frame is shown; the others drop late frames.
-      const due = requested !== tick;
+      const due = playbackRequestedTick !== tick;
       if (!due) skippedRequests += 1;
       else if (!renderScheduled) {
         renderScheduled = true;
-        requested = tick;
+        playbackRequestedTick = tick;
         if (waits) presented = false;
         const at = tick;
         void enqueue(() =>
-          generation !== playGeneration ? false : renderAt(at, activeProject),
+          generation !== playGeneration ? false : renderAt(at, loadedProject),
         )
           .then(() => {
-            if (requested === at) presented = true;
+            if (playbackRequestedTick === at) presented = true;
           })
           .catch((error: unknown) => {
             pause();

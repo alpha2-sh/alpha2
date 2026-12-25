@@ -8,6 +8,10 @@ const { AudioWindowSupplier } = skip
   ? {}
   : await import("../dist/browser/runtime/audio.js");
 
+const { MediabunnyAudioDecoder } = skip
+  ? {}
+  : await import("alpha2/mediabunny");
+
 const RATE = 48_000;
 const BLOCK = 4_096;
 const TICKS_PER_SECOND = 120_000n;
@@ -232,5 +236,145 @@ test("each audio stream a clip names is supplied and uploaded apart", async () =
       { sourceId: "s", stream: 1, layout: 24, ends: false },
     ],
   );
+  await supplier.close();
+});
+
+function recordedDecoders(t, ...ids) {
+  const files = new Map(ids.map((id) => [id, new File([id], id)]));
+  const opened = [];
+  const open = MediabunnyAudioDecoder.open;
+  t.after(() => {
+    MediabunnyAudioDecoder.open = open;
+  });
+  MediabunnyAudioDecoder.open = async (sourceId, file) => {
+    const decoder = {
+      name: file.name,
+      closed: false,
+      refills: 0,
+      gate: null,
+      async refill({ startMediaTimeTicks, endMediaTimeTicks }, rate) {
+        decoder.refills += 1;
+        await decoder.gate;
+        if (decoder.closed) throw new Error("the decoder is closed");
+        const start = sampleAt(startMediaTimeTicks);
+        const frames = sampleAt(endMediaTimeTicks) + 4 - start;
+        return {
+          sourceId,
+          startSample: BigInt(Math.max(0, start - 2)),
+          sampleRate: rate,
+          channels: [new Float32Array(frames)],
+        };
+      },
+      close() {
+        decoder.closed = true;
+      },
+    };
+    opened.push(decoder);
+    return decoder;
+  };
+  return {
+    files,
+    opened,
+    get: (id) => {
+      const file = files.get(id);
+      return file && { id, kind: "audio", hasAudio: true, file };
+    },
+    project: () => ({
+      settings: { sample_rate: RATE },
+      sources: [...files.keys()].map((id) => ({ id, kind: "audio" })),
+    }),
+  };
+}
+
+const readingAll = (assets) =>
+  storeEngine((start, frames) =>
+    assets
+      .project()
+      .sources.map(({ id }) => ({ sourceId: id, start, end: start + frames })),
+  );
+
+test("an update keeps the decoders and trims of unchanged files and reopens the others", async (t) => {
+  const assets = recordedDecoders(t, "kept", "relinked", "removed");
+  const engine = readingAll(assets);
+  const supplier = new AudioWindowSupplier(assets);
+  supplier.configure(engine, assets.project());
+  for (let start = 0; start < 5 * RATE; start += BLOCK)
+    await supplier.supply(start, BLOCK);
+  const trimmed = engine.trims.filter(({ sourceId }) => sourceId === "kept");
+  assert.ok(trimmed.length > 0);
+
+  assets.files.set("relinked", new File(["other"], "other"));
+  assets.files.delete("removed");
+  assert.deepEqual(supplier.update(engine, assets.project()), ["relinked"]);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(
+    assets.opened.map(({ name, closed }) => [name, closed]),
+    [
+      ["kept", false],
+      ["relinked", true],
+      ["removed", true],
+    ],
+  );
+  engine.windows.delete("relinked");
+  await supplier.supply(5 * RATE, BLOCK);
+  assert.deepEqual(
+    engine.trims.filter(({ sourceId }) => sourceId === "kept"),
+    trimmed,
+    "the trimming goes on from where it was",
+  );
+  await supplier.supply(8 * RATE, BLOCK);
+  assert.deepEqual(
+    assets.opened.map(({ name }) => name),
+    ["kept", "relinked", "removed", "other"],
+  );
+  await supplier.close();
+});
+
+test("a decode an update overtakes ends without an error and uploads nothing of the old file", async (t) => {
+  const assets = recordedDecoders(t, "s");
+  const engine = readingAll(assets);
+  const supplier = new AudioWindowSupplier(assets);
+  supplier.configure(engine, assets.project());
+  await supplier.supply(0, BLOCK);
+  const [decoder] = assets.opened;
+  for (const settle of ["after the update", "before the update"]) {
+    let release;
+    const current = assets.opened.at(-1);
+    current.gate = new Promise((resolve) => (release = resolve));
+    const refills = current.refills;
+    const running = supplier.supply(10 * RATE, BLOCK);
+    while (current.refills === refills)
+      await new Promise((resolve) => setTimeout(resolve, 1));
+    assets.files.set("s", new File([settle], settle));
+    engine.windows.clear();
+    if (settle === "before the update") {
+      release();
+      await running;
+    }
+    supplier.update(engine, assets.project());
+    release();
+    await running;
+    assert.equal(engine.windows.size, 0, settle);
+    await supplier.supply(10 * RATE, BLOCK);
+    assert.equal(assets.opened.at(-1).name, settle);
+    assert.equal(engine.windows.size, 1);
+    engine.windows.clear();
+  }
+  assert.equal(decoder.closed, true);
+  await supplier.close();
+});
+
+test("a source the document has dropped is read until the engine loads the document", async (t) => {
+  const assets = recordedDecoders(t, "s");
+  const engine = storeEngine((start, frames) => [
+    { sourceId: "s", start, end: start + frames },
+  ]);
+  const supplier = new AudioWindowSupplier(assets);
+  supplier.configure(engine, assets.project());
+  assets.files.delete("s");
+  await supplier.supply(0, BLOCK);
+  assert.equal(engine.windows.size, 1);
+  supplier.update(engine, assets.project());
+  await assert.rejects(supplier.supply(10 * RATE, BLOCK), /unavailable/);
   await supplier.close();
 });
