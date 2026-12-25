@@ -986,6 +986,26 @@ test(
 );
 
 test(
+  "a host mix that opens no reader fails the export instead of writing the engine's mix",
+  { skip },
+  () =>
+    withAudioEncoder(async () => {
+      for (const reader of [undefined, null, {}, { read() {} }]) {
+        const { log, run } = scripted({ frames: 6, audioFrames: 9_600 });
+        const hostAudio = { sampleRate: 48_000, open: () => reader };
+        await assert.rejects(
+          quiet(() => run({ options: { includeAudio: true, hostAudio } })),
+          (error) =>
+            error.code === "INVALID_INPUT" &&
+            /open\(startSample\) must return/.test(error.message),
+        );
+        assert.equal(log.audio.length, 0);
+        assert.equal(log.order.includes("renderAudio"), false);
+      }
+    }),
+);
+
+test(
   "a host mix an export cannot take is refused before its output opens",
   { skip },
   () =>

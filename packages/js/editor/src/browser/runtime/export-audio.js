@@ -228,6 +228,21 @@ export function exportHostAudio(options, sampleRate) {
 }
 
 /**
+ * @param {import("../types.js").ExportHostAudio} hostAudio
+ * @param {number} startSample
+ * @returns {import("../types.js").ExportHostAudioReader}
+ * @throws {ExportFailureError} `INVALID_INPUT` when it answers no reader.
+ */
+export function openHostAudio(hostAudio, startSample) {
+  const reader = hostAudio.open(startSample);
+  if (typeof reader?.read !== "function" || typeof reader.close !== "function")
+    throw audioRefusal(
+      "hostAudio.open(startSample) must return an object { read(frames, signal), close() }",
+    );
+  return reader;
+}
+
+/**
  * The export's loudness target, checked as every host checks it before any output opens:
  * `undefined` without `options.loudness`. `audible` counts the sources of the project that sound.
  *

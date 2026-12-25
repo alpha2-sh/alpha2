@@ -60,6 +60,7 @@ import {
   exportAudioWindow,
   exportAudioWriter,
   exportHostAudio,
+  openHostAudio,
   exportLoudnessTarget,
   finishExportLoudness,
   startExportLoudness,
@@ -630,7 +631,10 @@ export async function exportTimeline({
       JSON.parse(engine.exportProgress()) as { readonly total: number }
     ).total;
     if (wantsAudio && hostAudio !== undefined)
-      hostReader = hostAudio.open(exportAudioWindow(engine).startSample);
+      hostReader = openHostAudio(
+        hostAudio,
+        exportAudioWindow(engine).startSample,
+      );
     if (wantsAudio)
       writeAudioThrough = exportAudioWriter({
         engine,
