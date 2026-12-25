@@ -185,6 +185,13 @@ export interface FrameSupplyDecodeOptions {
    * Set when the clip mixes frames: answer the frame with the one after it in its `following`.
    */
   readonly following?: true;
+  /** Aborted once nobody waits for the frame; reject then. */
+  readonly signal?: AbortSignal;
+  /**
+   * Set when {@link FrameRenderOptions.onProvisional} is. Takes an earlier frame of the source that
+   * is ready well before the answer, at most once. The supply takes ownership of it.
+   */
+  readonly onNearest?: (nearest: FrameSupplyFrame) => void;
 }
 
 /** Host callbacks and frame geometry for one `supply` call. */
@@ -220,6 +227,21 @@ export interface FrameSupplyOptions {
   readonly isCurrent: () => boolean;
 }
 
+/** {@link FrameSupplyOptions} of one {@link FrameSupply.render} call. */
+export interface FrameRenderOptions extends FrameSupplyOptions {
+  /**
+   * Called at most once, before `render` resolves, after the engine presented the timestamp with
+   * the nearest frames its decoders gave first ({@link FrameSupplyDecodeOptions.onNearest}). Not
+   * called when more sources are read than decode at once.
+   */
+  readonly onProvisional?: (playback: PlaybackResult) => void;
+  /**
+   * Aborted when `isCurrent` turns false, so that a read which already gave its nearest frame stops
+   * decoding. Other reads end on their own, and keep their place in the source.
+   */
+  readonly signal?: AbortSignal;
+}
+
 /** Memory envelope for source textures whose render submission has completed. */
 export interface FrameRetentionOptions {
   /**
@@ -252,6 +274,92 @@ export interface FrameSupplyConfig extends FrameRetentionOptions {
    * `"refuse"`.
    */
   readonly opaqueEngineFrames?: "refuse" | "present-degraded";
+}
+
+interface NearestPass {
+  readonly signal: AbortSignal | undefined;
+  readonly mostReads: number;
+  readonly present: (
+    entries: readonly DecodedNeed[],
+    wanted: () => boolean,
+  ) => Promise<void>;
+}
+
+class NearestReads {
+  readonly #pass: NearestPass;
+  readonly #reads: readonly number[];
+  readonly #answers: readonly (DecodedNeed | undefined)[];
+  readonly #nearest = new Map<number, DecodedNeed>();
+  #presenting: Promise<void> | undefined;
+  #taking: boolean;
+  #ended = false;
+
+  constructor(
+    pass: NearestPass,
+    reads: readonly number[],
+    answers: readonly (DecodedNeed | undefined)[],
+  ) {
+    this.#pass = pass;
+    this.#reads = reads;
+    this.#answers = answers;
+    this.#taking = reads.length <= pass.mostReads;
+  }
+
+  optionsFor(
+    read: number,
+    route: (nearest: FrameSupplyFrame) => DecodedNeed,
+  ): Required<Pick<FrameSupplyDecodeOptions, "signal" | "onNearest">> {
+    const { signal } = this.#pass;
+    const stop = new AbortController();
+    return {
+      signal: stop.signal,
+      onNearest: (nearest) => {
+        const supersede = (): void => stop.abort(signal?.reason);
+        signal?.addEventListener("abort", supersede, { once: true });
+        if (signal?.aborted === true) supersede();
+        const entry = route(nearest);
+        if (!this.#taking || stop.signal.aborted || this.#nearest.has(read)) {
+          closeDecodedNeeds([entry]);
+          return;
+        }
+        this.#nearest.set(read, entry);
+        this.#presentOnceComplete();
+      },
+    };
+  }
+
+  answered(read: number): void {
+    const nearest = this.#nearest.get(read);
+    if (nearest !== undefined) {
+      this.#nearest.delete(read);
+      closeDecodedNeeds([nearest]);
+    }
+    this.#presentOnceComplete();
+  }
+
+  async end(): Promise<void> {
+    this.#taking = false;
+    this.#ended = true;
+    closeDecodedNeeds([...this.#nearest.values()]);
+    this.#nearest.clear();
+    await this.#presenting;
+  }
+
+  #presentOnceComplete(): void {
+    if (!this.#taking || this.#nearest.size === 0) return;
+    const complete = this.#reads.every(
+      (read) => this.#answers[read] !== undefined || this.#nearest.has(read),
+    );
+    if (!complete) return;
+    this.#taking = false;
+    const entries = this.#reads.flatMap((read) => {
+      const answer = this.#answers[read];
+      if (answer !== undefined) return [sharedNeed(answer)];
+      return this.#nearest.get(read) ?? [];
+    });
+    this.#nearest.clear();
+    this.#presenting = this.#pass.present(entries, () => !this.#ended);
+  }
 }
 
 interface DecodedNeed {
@@ -681,7 +789,14 @@ export class FrameSupply {
    * - Rejects with fatal `GPU_DEVICE_LOST` on device loss, or `Error` on decode/upload failure
    *   (retiring earlier uploads and closing remaining frames).
    */
-  async supply(
+  supply(
+    timeTicks: bigint,
+    options: FrameSupplyOptions,
+  ): Promise<SuppliedFrame | null> {
+    return this.#supplyNeeds(timeTicks, options);
+  }
+
+  async #supplyNeeds(
     timeTicks: bigint,
     {
       width,
@@ -693,6 +808,7 @@ export class FrameSupply {
       retainVideoConsumers,
       isCurrent,
     }: FrameSupplyOptions,
+    nearest?: NearestPass,
   ): Promise<SuppliedFrame | null> {
     if (!isCurrent()) return null;
     if (this.#engine.deviceLost) {
@@ -726,6 +842,7 @@ export class FrameSupply {
       getLayer,
       pixelsFor,
       isCurrent,
+      nearest,
     );
     if (!isCurrent()) {
       closeDecodedNeeds(decoded);
@@ -962,6 +1079,7 @@ export class FrameSupply {
     getLayer: FrameSupplyOptions["getLayer"],
     pixelsFor: FrameSupplyOptions["pixelsFor"],
     isCurrent: FrameSupplyOptions["isCurrent"],
+    nearest?: NearestPass,
   ): Promise<DecodedNeed[]> {
     const groups = new Map<
       string,
@@ -980,6 +1098,13 @@ export class FrameSupply {
       groups.set(key, group);
     }
     const pending = [...groups.values()];
+    const reads =
+      nearest &&
+      new NearestReads(
+        nearest,
+        pending.flatMap((group) => group.map(({ index }) => index)),
+        results,
+      );
     let next = 0;
     let failure: unknown;
     let failed = false;
@@ -1014,21 +1139,6 @@ export class FrameSupply {
               !degraded &&
               layer.kind === "video" &&
               this.#contents.get(need.sourceId)?.softwareDecode === true;
-            const decoded = await this.#decodeCursor(
-              software
-                ? `${keyForNeed(need, layer)}\u0000software`
-                : keyForNeed(need, layer),
-              () =>
-                pixelsFor(layer, Number(sourceTicks) / TICKS_PER_SECOND, {
-                  preferVideoFrame: directVideo || enginesColor,
-                  consumerId: consumerOf(need),
-                  sourceId: need.sourceId,
-                  ...(software ? { decode: "software" as const } : {}),
-                  ...(need.following === true
-                    ? { following: true as const }
-                    : {}),
-                }),
-            );
             const route = (
               routed: FrameNeed,
               source: FrameSupplySource | null,
@@ -1046,6 +1156,24 @@ export class FrameSupply {
                     declared,
                     planar,
                   );
+            const decoded = await this.#decodeCursor(
+              software
+                ? `${keyForNeed(need, layer)}\u0000software`
+                : keyForNeed(need, layer),
+              () =>
+                pixelsFor(layer, Number(sourceTicks) / TICKS_PER_SECOND, {
+                  preferVideoFrame: directVideo || enginesColor,
+                  consumerId: consumerOf(need),
+                  sourceId: need.sourceId,
+                  ...(software ? { decode: "software" as const } : {}),
+                  ...(need.following === true
+                    ? { following: true as const }
+                    : {}),
+                  ...(layer.kind === "video"
+                    ? reads?.optionsFor(index, (frame) => route(need, frame))
+                    : undefined),
+                }),
+            );
             const following =
               need.following === true &&
               layer.kind === "video" &&
@@ -1055,6 +1183,7 @@ export class FrameSupply {
                 : undefined;
             if (following === undefined || decoded === null) {
               results[index] = route(need, decoded);
+              reads?.answered(index);
               continue;
             }
             const shown = decoded as FrameSupplyFrame;
@@ -1064,6 +1193,7 @@ export class FrameSupply {
               ...route(need, shown),
               follow: { presentedAt: frameTicks(timeOf(shown)), at },
             };
+            reads?.answered(index);
             if (following === null || at === null) continue;
             if (at <= sourceTicks) {
               if (following.kind === "video-frame") following.frame.close();
@@ -1089,6 +1219,7 @@ export class FrameSupply {
         worker,
       ),
     );
+    await reads?.end();
     const following = after;
     const decoded =
       following === undefined
@@ -1562,6 +1693,108 @@ export class FrameSupply {
     }
   }
 
+  async #presentNearest(
+    timeTicks: bigint,
+    entries: readonly DecodedNeed[],
+    { width, height }: FrameRenderOptions,
+    onProvisional: (playback: PlaybackResult) => void,
+    wanted: () => boolean,
+  ): Promise<void> {
+    const engine = this.#engine;
+    const generations: bigint[] = [];
+    try {
+      for (const entry of entries) {
+        const upload = await this.#uploadNearest(entry, width, height);
+        if (upload === null) return;
+        if (upload !== undefined) generations.push(upload.generation);
+        if (!wanted()) return;
+        if (entry.need.following === true)
+          engine.holdVideoFrame?.(
+            entry.need.sourceId,
+            BigInt(entry.need.mediaTimeTicks),
+          );
+      }
+      const playback = JSON.parse(engine.renderAt(timeTicks)) as PlaybackResult;
+      if (playback.missingSources.length === 0 && !playback.unchanged)
+        onProvisional(playback);
+    } catch {
+      // The exact frame reports what fails.
+    } finally {
+      closeDecodedNeeds(entries);
+      for (const generation of generations)
+        engine.releaseFrameGeneration(generation);
+    }
+  }
+
+  async #uploadNearest(
+    { need, layer, source, planar, degraded }: DecodedNeed,
+    width: number,
+    height: number,
+  ): Promise<FrameUploadReceipt | null | undefined> {
+    const engine = this.#engine;
+    const { sourceId } = need;
+    const ticks = BigInt(need.mediaTimeTicks);
+    if (source === null) return null;
+    if (layer.kind === "image") {
+      const still =
+        "kind" in source && source.kind === "rgba-frame"
+          ? source.pixels
+          : source;
+      if ("kind" in still && still.kind !== "raster-frame") return null;
+      this.#supplyImage(sourceId, still, width, height);
+      return undefined;
+    }
+    if (!("kind" in source)) return null;
+    if (source.kind === "raster-frame")
+      return this.#presenter().frame(sourceId, ticks, source, width, height);
+    if (source.kind === "rgba-frame")
+      return engine.uploadRgbaFrame(
+        sourceId,
+        ticks,
+        width,
+        height,
+        source.pixels,
+      );
+    const shown = [
+      sourceId,
+      ticks,
+      source.frame,
+      width,
+      height,
+      source.rotation ?? 0,
+      source.mirror ?? false,
+    ] as const;
+    if (degraded === true)
+      return engine.uploadDegradedVideoFrame?.(...shown) ?? null;
+    if (planar !== undefined) {
+      const intake = await intakeVideoFrame(source.frame, {
+        required: planar.required,
+        declared: parseDeclared(planar.declared),
+        identity: planarIdentity(source),
+        pool: this.#planarCopies,
+        counters: readbackCounters(),
+        unreadable: this.#unreadableFrames,
+        takesPresented: takesPresentedFrames(engine),
+      });
+      if (intake.kind === "redecode") return null;
+      if (intake.kind === "planar") {
+        try {
+          return uploadPlanarYuvFrame(
+            this.#planarEngine(),
+            sourceId,
+            ticks,
+            intake.planar,
+            width,
+            height,
+          );
+        } finally {
+          this.#planarCopies.release(intake.planar.data);
+        }
+      }
+    }
+    return this.#presentedEngine().uploadPresentedVideoFrame(...shown);
+  }
+
   /**
    * Supplies one timestamp, presents it, and retires the uploads.
    *
@@ -1570,9 +1803,33 @@ export class FrameSupply {
    */
   async render(
     timeTicks: bigint,
-    options: FrameSupplyOptions,
+    options: FrameRenderOptions,
   ): Promise<PlaybackResult | null> {
-    const supplied = await this.supply(timeTicks, options);
+    const { onProvisional, signal } = options;
+    let supplied: SuppliedFrame | null;
+    try {
+      supplied = await this.#supplyNeeds(
+        timeTicks,
+        options,
+        onProvisional === undefined
+          ? undefined
+          : {
+              signal,
+              mostReads: this.#maxDecodeConcurrency,
+              present: (entries, wanted) =>
+                this.#presentNearest(
+                  timeTicks,
+                  entries,
+                  options,
+                  onProvisional,
+                  () => wanted() && options.isCurrent(),
+                ),
+            },
+      );
+    } catch (error) {
+      if (signal?.aborted === true) return null;
+      throw error;
+    }
     if (!supplied) return null;
     const { needs, uploaded } = supplied;
     try {
@@ -1775,6 +2032,13 @@ function takesPresentedFrames(
   engine: FrameSupplyEngine,
 ): engine is FrameSupplyEngine & PresentedFrameEngine {
   return typeof engine.uploadPresentedVideoFrame === "function";
+}
+
+function sharedNeed(entry: DecodedNeed): DecodedNeed {
+  const { source } = entry;
+  return source !== null && "kind" in source && source.kind === "video-frame"
+    ? { ...entry, source: { ...source, frame: source.frame.clone() } }
+    : entry;
 }
 
 function closeDecodedNeeds(decoded: readonly DecodedNeed[]): void {

@@ -149,6 +149,24 @@ function serveEditorWorker(scope) {
               : await engine.render(request.tick / 120000, {
                   generation,
                   context: context(),
+                  ...(request.provisional === true
+                    ? {
+                        onProvisional: () => {
+                          const nearest = bitmapOutput
+                            ? engine.canvas.transferToImageBitmap()
+                            : null;
+                          scope.postMessage(
+                            {
+                              type: "provisional-frame",
+                              sessionId: request.sessionId,
+                              requestId,
+                              ...(nearest ? { bitmap: nearest } : {}),
+                            },
+                            nearest ? [nearest] : [],
+                          );
+                        },
+                      }
+                    : {}),
                 });
             // An unchanged frame was not presented; the surface it was copied to still shows it.
             const bitmap =
@@ -303,6 +321,7 @@ export function createWorkerPreview(
   } = {},
 ) {
   let nextId = 0,
+    latestSeek = 0,
     revision = 0,
     disposed = false,
     // Set once the worker failed as a whole; every later call rejects with it at once.
@@ -313,6 +332,15 @@ export function createWorkerPreview(
     pending.clear();
   };
   worker.onmessage = ({ data }) => {
+    if (data.type === "provisional-frame") {
+      const waiting =
+        data.sessionId === sessionId && data.requestId === latestSeek
+          ? pending.get(data.requestId)
+          : undefined;
+      if (waiting?.onProvisional) waiting.onProvisional(data.bitmap);
+      else data.bitmap?.close();
+      return;
+    }
     if (data.sessionId !== sessionId) {
       data.value?.bitmap?.close();
       return;
@@ -348,10 +376,11 @@ export function createWorkerPreview(
     fail(event?.message || "The preview worker failed");
   worker.onmessageerror = () =>
     fail("A preview worker reply could not be read");
-  const send = (type, body = {}, transfer = []) => {
+  const send = (type, body = {}, transfer = [], onProvisional = undefined) => {
     const requestId = ++nextId;
+    if (type === "seek") latestSeek = requestId;
     return new Promise((resolve, reject) => {
-      pending.set(requestId, { resolve, reject });
+      pending.set(requestId, { resolve, reject, onProvisional });
       try {
         worker.postMessage(
           { type, sessionId, revision, requestId, ...body },
@@ -363,18 +392,21 @@ export function createWorkerPreview(
       }
     });
   };
-  const call = (type, body, transfer) => {
+  const call = (type, body, transfer, onProvisional) => {
     if (disposed) return Promise.reject(new Error("Worker preview disposed"));
     if (failure) return Promise.reject(failure);
     const limit =
       requestTimeoutMs ??
       REQUEST_TIMEOUT_MS[type] ??
       DEFAULT_REQUEST_TIMEOUT_MS;
-    return withinActiveTime(send(type, body, transfer), limit, () =>
-      fail(
-        `The preview worker did not answer ${type} within ${limit / 1000} s of active time`,
-        "worker_timeout",
-      ),
+    return withinActiveTime(
+      send(type, body, transfer, onProvisional),
+      limit,
+      () =>
+        fail(
+          `The preview worker did not answer ${type} within ${limit / 1000} s of active time`,
+          "worker_timeout",
+        ),
     );
   };
   const ready = call(
@@ -405,9 +437,14 @@ export function createWorkerPreview(
       revision = nextRevision;
       return call("replace-project", { project, assets, fonts, keep });
     },
-    async seek(tick) {
+    async seek(tick, { onProvisional } = {}) {
       await ready;
-      return call("seek", { tick });
+      return call(
+        "seek",
+        { tick, provisional: onProvisional !== undefined },
+        [],
+        onProvisional,
+      );
     },
     async setPreviewScale(scale) {
       await ready;

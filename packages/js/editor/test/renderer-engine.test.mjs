@@ -318,3 +318,62 @@ test("frames played forward prepare the clips that start within a second, once e
   assert.equal(prepared.length, 2, "a seek back prepares the clip again");
   engine.free();
 });
+
+test("a sought frame superseded after its keyframe stops decoding and is not rendered", async () => {
+  const reads = [];
+  const sources = {
+    release: async () => {},
+    pixelsFor: (_layer, _seconds, options) =>
+      new Promise((resolve, reject) => {
+        reads.push({ ...options, resolve });
+        options.signal?.addEventListener("abort", () =>
+          reject(options.signal.reason),
+        );
+      }),
+  };
+  const engine = new Engine(new globalThis.OffscreenCanvas(4, 2), sources, {
+    get: () => null,
+  });
+  await engine.start();
+  const registry = globalThis.fakeRegistry.registries.at(-1);
+  registry.needs = [{ clipId: "a", sourceId: "v", mediaTimeTicks: "0" }];
+  registry.renderAt = () => JSON.stringify({ missingSources: [] });
+  registry.uploadRgbaFrame = () => ({ generation: 1n, retainedBytes: 32 });
+  registry.releaseFrameGeneration = () => {};
+  const context = {
+    width: 4,
+    height: 2,
+    liveSourceIds: new Set(["v"]),
+    getLayer: (id) => ({ id, kind: "video" }),
+  };
+  const render = (options) =>
+    engine.render(0, { context, generation: engine.generation, ...options });
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+  let shown = 0;
+  const superseded = render({ onProvisional: () => (shown += 1) });
+  await settle();
+  reads[0].onNearest({
+    kind: "rgba-frame",
+    pixels: new Uint8Array(32),
+    physicalTimeMicroseconds: 0,
+    sourceWidth: 4,
+    sourceHeight: 2,
+  });
+  await settle();
+  assert.equal(shown, 1);
+  engine.invalidate();
+  assert.deepEqual(await superseded, { rendered: false, unchanged: false });
+
+  const played = render();
+  await settle();
+  assert.equal(reads[1].onNearest, undefined);
+  reads[1].resolve({
+    kind: "rgba-frame",
+    pixels: new Uint8Array(32),
+    physicalTimeMicroseconds: 0,
+    sourceWidth: 4,
+    sourceHeight: 2,
+  });
+  assert.equal((await played).rendered, true);
+  engine.free();
+});

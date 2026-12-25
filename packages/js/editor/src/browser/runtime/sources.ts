@@ -20,6 +20,7 @@ import {
   MediabunnyVideoInput,
 } from "alpha2/mediabunny";
 import type { MediabunnyVideoDecoderOptions } from "alpha2/mediabunny";
+import type { BrowserDecodedFrame } from "alpha2/media";
 import type { ProviderSource } from "alpha2/project";
 import type { BrowserTextTexture } from "alpha2/text";
 import {
@@ -97,7 +98,13 @@ export interface PixelsForOptions {
   readonly sourceId?: string;
   readonly decode?: "software";
   readonly following?: boolean;
+  readonly signal?: AbortSignal;
+  readonly onNearest?: (
+    nearest: SourceVideoFrameResult | SourceRgbaFrameResult,
+  ) => void;
 }
+
+type NearestOptions = Pick<PixelsForOptions, "signal" | "onNearest">;
 
 export interface SourceVideoFrameResult {
   readonly kind: "video-frame";
@@ -453,6 +460,8 @@ export class SourcePixels {
       sourceId,
       decode,
       following = false,
+      signal,
+      onNearest,
     }: PixelsForOptions = {},
   ): Promise<SourcePixelsResult> => {
     const asset: SourceAssetLike = "asset" in layer ? layer.asset : layer;
@@ -463,6 +472,7 @@ export class SourcePixels {
         consumerId,
         sourceId ?? asset.id,
         following,
+        { signal, onNearest },
       );
     if (asset.provider) {
       const pixels = await this.#providerPixels(
@@ -492,6 +502,7 @@ export class SourcePixels {
       consumerId,
       sourceId ?? asset.id,
       following,
+      { signal, onNearest },
     );
   };
 
@@ -835,6 +846,7 @@ export class SourcePixels {
     consumerId: string,
     sourceId: string,
     following: boolean,
+    { signal, onNearest }: NearestOptions,
   ): Promise<SourceVideoFrameResult | SourceRgbaFrameResult> {
     const decoded = await this.#decodeFrame(
       asset,
@@ -842,6 +854,22 @@ export class SourcePixels {
       consumerId,
       sourceId,
       following,
+      signal,
+      onNearest &&
+        ((nearest) => {
+          const { frame, rotationDegrees, mirror, chromaSiting } = nearest;
+          const imported = {
+            frame,
+            rotation: rotationDegrees ?? 0,
+            mirror: mirror ?? false,
+            chromaSiting,
+          };
+          onNearest(
+            preferVideoFrame
+              ? this.#videoFrameSource(imported, frame, frame.timestamp)
+              : this.#rgbaFrameSource(imported, frame, frame.timestamp),
+          );
+        }),
     );
     const fallback = decoded
       ? null
@@ -960,6 +988,8 @@ export class SourcePixels {
     consumerId: string,
     sourceId: string,
     following: boolean,
+    signal?: AbortSignal,
+    onNearest?: (nearest: BrowserDecodedFrame) => void,
   ): Promise<DecodedVideoFrame | null> {
     if (!asset.file) return null;
     const cursor = decoderCursorKey(sourceId, consumerId);
@@ -1007,20 +1037,21 @@ export class SourcePixels {
       generation: 0,
       ...(following ? { following: true as const } : {}),
     };
+    const superseded = (): boolean => signal?.aborted === true;
     let decoded;
     try {
-      decoded = await decoder.video.refill(request);
+      decoded = await decoder.video.refill(request, signal, onNearest);
     } catch (failure) {
-      if (decoder.closed) throw failure;
+      if (decoder.closed || superseded()) throw failure;
       // Retry a failed read (stall, decoder error) once with a new decoder, which a stalled
       // decoder's surfaces do not hold up.
       this.#discardOpened(decoder);
       try {
         decoder.opening = this.#openVideo(decoder);
         decoder.video = await decoder.opening;
-        decoded = await decoder.video.refill(request);
+        decoded = await decoder.video.refill(request, signal);
       } catch (error) {
-        if (decoder.closed) throw error;
+        if (decoder.closed || superseded()) throw error;
         this.#discardOpened(decoder);
         decoder.failures = (decoder.failures ?? 0) + 1;
         return this.#fallBack(
@@ -1315,6 +1346,7 @@ export class SourcePixels {
     consumerId: string,
     sourceId: string,
     following: boolean,
+    { signal, onNearest }: NearestOptions,
   ): Promise<SourceVideoFrameResult> {
     if (!asset.file)
       throw new Error(`${asset.id} has no file to decode in software`);
@@ -1349,29 +1381,36 @@ export class SourcePixels {
       decoder.video ??= await (decoder.opening ??= this.#openDecoder(decoder, {
         hardwareAcceleration: "prefer-software",
       }));
-      const decoded = await decoder.video.refill({
-        sourceId: asset.id,
-        mediaTimeTicks: ticksOf(seconds),
-        reason: "prefetch",
-        generation: 0,
-        ...(following ? { following: true } : {}),
-      });
-      const source = (frame: VideoFrame): SourceVideoFrameResult => ({
+      const source = (
+        frame: VideoFrame,
+        { rotationDegrees, mirror, chromaSiting }: BrowserDecodedFrame,
+      ): SourceVideoFrameResult => ({
         kind: "video-frame",
         frame,
-        rotation: decoded.rotationDegrees ?? 0,
-        mirror: decoded.mirror ?? false,
-        chromaSiting: decoded.chromaSiting,
+        rotation: rotationDegrees ?? 0,
+        mirror: mirror ?? false,
+        chromaSiting,
         physicalTimeMicroseconds: frame.timestamp,
       });
-      if (!following) return source(decoded.frame);
+      const decoded = await decoder.video.refill(
+        {
+          sourceId: asset.id,
+          mediaTimeTicks: ticksOf(seconds),
+          reason: "prefetch",
+          generation: 0,
+          ...(following ? { following: true } : {}),
+        },
+        signal,
+        onNearest && ((nearest) => onNearest(source(nearest.frame, nearest))),
+      );
+      if (!following) return source(decoded.frame, decoded);
       const after = decoded.following ?? null;
       return {
-        ...source(decoded.frame),
-        following: after === null ? null : source(after.frame),
+        ...source(decoded.frame, decoded),
+        following: after === null ? null : source(after.frame, decoded),
       };
     } catch (error) {
-      this.#discardOpened(decoder);
+      if (signal?.aborted !== true) this.#discardOpened(decoder);
       throw error;
     }
   }

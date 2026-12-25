@@ -783,6 +783,7 @@ export interface BrowserBridge {
   /**
    * Moves the playhead to `tick`, pausing playback, and renders that frame. Resolves `true` when
    * the frame was drawn and `false` when a later seek or edit superseded it or nothing is bound.
+   * A frame that takes long to decode shows as the keyframe before it until then.
    * Rejects for a tick that is not a non-negative safe integer (`invalid_time`) and when the
    * frame fails to render.
    */
@@ -1097,8 +1098,15 @@ export interface WorkerPreview {
    * no `bitmap` comes. `bitmap` is present only with `bitmapOutput`, and the caller owns it.
    * `diagnostics` are the source decoders'; `engineDiagnostics` is the renderer's sample, present
    * when newer than the one the last reply carried.
+   *
+   * With `onProvisional`, a frame a decoder needs a while for is drawn first as the keyframe before
+   * it. `onProvisional` is then called once before the reply, unless a later seek was asked for;
+   * its `bitmap` is as the reply's. A `cancel` from then on stops the decode at once.
    */
-  seek(tick: number): Promise<{
+  seek(
+    tick: number,
+    options?: { readonly onProvisional?: (bitmap?: ImageBitmap) => void },
+  ): Promise<{
     rendered: boolean;
     unchanged: boolean;
     /** Sources the frame showed through the browser's own conversion. */

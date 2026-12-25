@@ -36,6 +36,8 @@ import {
 
 // Up to 2 s ahead decodes forward instead of seeking; also the longest step of a backward run.
 const MAX_SEQUENTIAL_DECODE_GAP_TICKS = 240_000n;
+const NEAREST_FRAME_DISTANCE = 4;
+const UNKNOWN_FRAME_MICROSECONDS = 33_333;
 const DEFAULT_MAX_DECODED_FRAME_BYTES = 64 * 1024 * 1024;
 // See the same limit in media.ts: each frame holds a decoder surface from a small fixed pool.
 const DEFAULT_MAX_CACHED_FRAMES = 2;
@@ -184,6 +186,7 @@ export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
   #lastTargetTicks?: bigint;
   #cursorTicks?: bigint;
   #leadTicks?: bigint;
+  #nearestTicks?: bigint;
   #headSinceSeek = false;
   #backwardSteps = 0;
   #closed = false;
@@ -329,10 +332,15 @@ export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
    * {@link DecodeUnavailableError} when no frame was ever decoded, else with the failure, and the
    * next request decodes with the acceleration the decoder was opened with. A `device-recovery`
    * request also returns a decoder that fell back to that acceleration.
+   *
+   * `onNearest` is called before the answer when decoding starts at a keyframe more than four
+   * frames before the request's time, with that keyframe, whose `frame` the callback must close. A
+   * keyframe is given once until decoding starts at another one.
    */
   async refill(
     request: DecoderRefillRequest,
     signal?: AbortSignal,
+    onNearest?: (nearest: BrowserDecodedFrame) => void,
   ): Promise<BrowserDecodedFrame> {
     if (
       request.reason === "device-recovery" &&
@@ -342,7 +350,7 @@ export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
       await this.#useAcceleration(this.#openedAcceleration);
     try {
       const frame = await withDecoderFallback(
-        () => this.#refill(request, signal),
+        () => this.#refill(request, signal, onNearest),
         this.#closed ||
           this.#hardwareAcceleration === "prefer-software" ||
           signal?.aborted === true
@@ -383,8 +391,9 @@ export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
   async #refill(
     request: DecoderRefillRequest,
     signal?: AbortSignal,
+    onNearest?: (nearest: BrowserDecodedFrame) => void,
   ): Promise<BrowserDecodedFrame> {
-    const shown = await this.#refillShown(request, signal);
+    const shown = await this.#refillShown(request, signal, onNearest);
     if (request.following !== true) return shown;
     try {
       const frame = await this.#frameAfter(
@@ -459,6 +468,7 @@ export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
   async #refillShown(
     request: DecoderRefillRequest,
     signal?: AbortSignal,
+    onNearest?: (nearest: BrowserDecodedFrame) => void,
   ): Promise<BrowserDecodedFrame> {
     this.#requireOpen();
     if (request.sourceId !== this.#sourceId) {
@@ -534,6 +544,7 @@ export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
     }
     this.#lastTargetTicks = target;
     this.#cursorTicks = target;
+    let atKeyframe = mustSeek;
     for (;;) {
       const iterator = this.#iterator;
       if (iterator === undefined) {
@@ -573,6 +584,14 @@ export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
         this.#headSinceSeek = false;
         const presented = this.#cache.presentedAt(target);
         if (presented !== undefined) return answer(presented);
+        if (atKeyframe && ticks !== this.#nearestTicks) {
+          this.#nearestTicks = undefined;
+          if (onNearest !== undefined && target - ticks > farFrom(sample)) {
+            this.#nearestTicks = ticks;
+            onNearest(answer({ frame: sample.toVideoFrame() }));
+          }
+        }
+        atKeyframe = false;
         if (ticks > target + this.#slack) {
           // From the first keyframe, a late first frame means the stream starts there; from any
           // other keyframe it is a bad key index and answers this request only.
@@ -701,6 +720,14 @@ export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
   }
 }
 
+function farFrom(sample: VideoSample): bigint {
+  const duration =
+    sample.microsecondDuration > 0
+      ? sample.microsecondDuration
+      : UNKNOWN_FRAME_MICROSECONDS;
+  return microsecondsToTicks(NEAREST_FRAME_DISTANCE * duration);
+}
+
 interface PresentedFrame {
   readonly frame: VideoFrame;
 }
@@ -823,7 +850,9 @@ class ReverseFrameWindow {
     const frames = Math.max(1, Math.floor(this.#limit / bytes));
     // Unknown durations count as 30 fps; a wrong guess costs copies, never a wrong frame.
     const duration =
-      sample.microsecondDuration > 0 ? sample.microsecondDuration : 33_333;
+      sample.microsecondDuration > 0
+        ? sample.microsecondDuration
+        : UNKNOWN_FRAME_MICROSECONDS;
     return microsecondsToTicks(frames * duration);
   }
 

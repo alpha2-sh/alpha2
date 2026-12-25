@@ -798,6 +798,82 @@ report({
 `;
 }
 
+export function editorScrubNearestFirst() {
+  return `${prelude}${workerPreview}
+const FRAME = 4000;
+const editor = createEditor();
+/** @type {string[]} */
+const reported = [];
+const canvas = document.createElement("canvas");
+document.body.append(canvas);
+/** @type {Promise<string>[]} */
+const nearest = [];
+const bridge = createBrowserBridge({
+  editor, audio: false, previewScale: 0.25,
+  runtimeAssets: { ...runtimeAssets, workerFactory: () => {
+    const worker = recordedWorker();
+    worker.addEventListener("message", ({ data }) => {
+      if (data.type === "provisional-frame")
+        nearest.push(new Promise((resolve) => setTimeout(resolve, 0)).then(() => pictureOf(canvas)));
+    });
+    return worker;
+  } },
+  onError: (/** @type {any} */ error) => reported.push(String(error?.code) + ": " + error?.message),
+});
+await bridge.bindPreview(canvas);
+const id = await importVideo(bridge, await (await fetch("/tests/corpus/h264-4k-long-gop.mp4")).blob());
+const span = { start: 0, end: 300 * FRAME };
+const placed = editor.dispatch({ type: "track.add", track: { id: "v", kind: "video", name: "V",
+  clips: [{ id: "c", source_id: id, timeline_range: span, source_range: span }] } });
+if (placed.ok === false) throw placed.error;
+/** @type {Record<number, string>} */
+const keyframes = {};
+for (const frame of [150, 0]) {
+  await bridge.seek(frame * FRAME);
+  keyframes[frame] = await pictureOf(canvas);
+}
+const early = nearest.length;
+const started = performance.now();
+const far = bridge.seek(290 * FRAME);
+while (nearest.length === early) await new Promise((resolve) => setTimeout(resolve, 1));
+const nearestMs = performance.now() - started;
+const shownFirst = (await nearest[early]) === keyframes[150];
+const drawn = await far;
+const exactMs = performance.now() - started;
+const exact = await pictureOf(canvas);
+
+const cancels = () => requests.filter(({ type }) => type === "cancel").length;
+const before = cancels();
+const target = 130;
+const scrubbed = [];
+for (const frame of [100, 280, 120, 295, target]) {
+  const count = nearest.length;
+  let ended = false;
+  scrubbed.push(bridge.seek(frame * FRAME).finally(() => (ended = true)));
+  while (nearest.length === count && !ended) await new Promise((resolve) => setTimeout(resolve, 1));
+}
+const results = await Promise.all(scrubbed);
+const stopped = cancels() - before;
+const last = await pictureOf(canvas);
+const given = await Promise.all(nearest.slice(early));
+await bridge.seek((target - 1) * FRAME);
+await bridge.seek(target * FRAME);
+const again = await pictureOf(canvas);
+const { decodeFallbackFrames, liveDecoders } = decoders();
+const backend = bridge.previewBackend;
+await bridge.dispose();
+report({
+  ok: backend === "worker" && early === 0 && shownFirst && drawn && exact !== keyframes[150] && nearestMs < exactMs
+    && results.at(-1) === true && results.slice(0, -1).every((shown) => shown === false) && stopped === 4
+    && given.length === 6 && given.every((picture) => Object.values(keyframes).includes(picture))
+    && last === again && last !== keyframes[0]
+    && decodeFallbackFrames === 0 && liveDecoders === 1 && reported.length === 0,
+  backend, early, shownFirst, drawn, nearestMs, exactMs, results, stopped, given: given.length, same: last === again,
+  decodeFallbackFrames, liveDecoders, reported,
+});
+`;
+}
+
 // ALPHA2_CASE_QUERY='?project=<perf project>&assets=<id>:<path>,...&decode=software' \
 //   node scripts/test-wasm-browser.mjs --case editor-export-perf
 export function editorExportPerf() {

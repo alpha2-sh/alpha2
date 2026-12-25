@@ -20,9 +20,9 @@ function fakeDecoders(t, answer = () => ({})) {
       cachedFrameBytes: 0,
       reverseCacheHits: 0,
       reverseWindowsBuilt: 0,
-      async refill(request) {
+      async refill(request, signal, onNearest) {
         decoder.refills += 1;
-        const extra = await answer(decoder, request);
+        const extra = await answer(decoder, request, { signal, onNearest });
         return {
           frame: {
             timestamp: Number(request.mediaTimeTicks) / 0.12,
@@ -727,4 +727,45 @@ test("a source opens the container its file was warmed with, and only a few file
   assert.equal(opened[1].file.resource.size, 2_000);
   await pixels.dispose();
   assert.equal(pixels.diagnostics.warmedFiles, 0);
+});
+
+test("a read passes on the keyframe its decoder starts from, and one given up keeps its decoder", async (t) => {
+  const opened = fakeDecoders(t, (_decoder, { mediaTimeTicks }, seek) => {
+    seek.onNearest?.({ frame: { timestamp: 0, close() {} }, mirror: true });
+    if (seek.signal?.aborted) throw seek.signal.reason;
+    return { decodedTimeTicks: mediaTimeTicks };
+  });
+  const pixels = new SourcePixels(null);
+  const asset = { id: "s", kind: "video", file: { name: "s.mp4" } };
+  for (const decode of [undefined, "software"]) {
+    const stop = new AbortController();
+    const nearest = [];
+    const read = (onNearest) =>
+      pixels.pixelsFor(asset, 1, {
+        preferVideoFrame: true,
+        consumerId: "clip",
+        sourceId: "s",
+        signal: stop.signal,
+        onNearest,
+        ...(decode ? { decode } : {}),
+      });
+    await read((frame) => nearest.push(frame));
+    assert.deepEqual(
+      nearest.map(({ kind, mirror, rotation, physicalTimeMicroseconds }) => [
+        kind,
+        mirror,
+        rotation,
+        physicalTimeMicroseconds,
+      ]),
+      [["video-frame", true, 0, 0]],
+    );
+    const opens = opened.length;
+    await assert.rejects(
+      read(() => stop.abort(new Error("superseded"))),
+      /superseded/,
+    );
+    assert.equal(opened.length, opens);
+    assert.equal(opened.at(-1).closed, false);
+  }
+  assert.deepEqual(pixels.decodeFallbacks, []);
 });

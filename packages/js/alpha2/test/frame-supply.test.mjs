@@ -2398,3 +2398,247 @@ test("a released decode slot goes to a waiting supply, so a supply arriving then
     peaks.map(() => 1),
   );
 });
+
+function soughtScene(needs, { image = false } = {}) {
+  const log = [];
+  const held = new Map();
+  let generation = 0n;
+  const engine = {
+    deviceLost: false,
+    supportsExternalVideoFrame: true,
+    frameNeeds: () => JSON.stringify(needs),
+    uploadPresentedVideoFrame(_sourceId, ticks, frame) {
+      generation += 1n;
+      log.push(["upload", ticks, frame.timestamp]);
+      held.set(ticks, generation);
+      frame.close();
+      return { generation, retainedBytes: 16 };
+    },
+    aliasVideoFrame(_sourceId, existing, requested) {
+      if (!held.has(existing)) return false;
+      log.push(["alias", existing, requested]);
+      held.set(requested, held.get(existing));
+      return true;
+    },
+    holdVideoFrame(_sourceId, ticks) {
+      log.push(["hold", ticks]);
+      return held.has(ticks);
+    },
+    uploadRgbaImage: () => ({
+      generation: (generation += 1n),
+      retainedBytes: 4,
+    }),
+    holdsImage: () => image,
+    releaseFrameGeneration(released) {
+      log.push(["release", released]);
+      for (const [ticks, kept] of held)
+        if (kept === released) held.delete(ticks);
+    },
+    renderAt() {
+      log.push(["render"]);
+      return JSON.stringify({ missingSources: [], unchanged: false });
+    },
+  };
+  const frames = [];
+  const picture = (timestamp) => {
+    const frame = {
+      timestamp,
+      duration: 40_000,
+      displayWidth: 2,
+      displayHeight: 2,
+      closed: false,
+      clone: () => picture(timestamp).frame,
+      close() {
+        frame.closed = true;
+      },
+    };
+    frames.push(frame);
+    return { kind: "video-frame", frame };
+  };
+  const asked = new Map();
+  const options = {
+    width: 2,
+    height: 2,
+    liveSourceIds: new Set(["video", "still"]),
+    getLayer: (id) => ({ id, kind: id === "still" ? "image" : "video" }),
+    pixelsFor: (layer, _seconds, decode) =>
+      layer.kind === "image"
+        ? Promise.resolve(new Uint8Array(16))
+        : new Promise((resolve, reject) => {
+            asked.set(decode.consumerId, { ...decode, resolve, reject });
+          }),
+    isCurrent: () => true,
+  };
+  return { engine, log, frames, picture, asked, options };
+}
+
+const turn = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+test("a sought frame presents the nearest one first and keeps nothing of it", async () => {
+  const needs = [
+    { clipId: "a", sourceId: "video", mediaTimeTicks: "48000" },
+    { clipId: "s", sourceId: "still", mediaTimeTicks: "0" },
+  ];
+  const { engine, log, frames, picture, asked, options } = soughtScene(needs, {
+    image: true,
+  });
+  const supply = new FrameSupply(engine);
+  const provisional = [];
+  const seek = () =>
+    supply.render(0n, {
+      ...options,
+      onProvisional: (playback) => {
+        provisional.push(playback);
+        log.push(["shown"]);
+      },
+    });
+  const rendered = seek();
+  await turn();
+  asked.get("a").onNearest(picture(0));
+  await turn();
+  assert.deepEqual(log.splice(0), [
+    ["upload", 48_000n, 0],
+    ["render"],
+    ["shown"],
+    ["release", 1n],
+  ]);
+  asked.get("a").resolve(picture(400_000));
+  assert.equal((await rendered).unchanged, false);
+  assert.deepEqual(log.splice(0), [["upload", 48_000n, 400_000], ["render"]]);
+  assert.equal(provisional.length, 1);
+
+  needs[0].mediaTimeTicks = "0";
+  const keyframe = seek();
+  await turn();
+  asked.get("a").resolve(picture(0));
+  await keyframe;
+  assert.deepEqual(
+    log.splice(0),
+    [["upload", 0n, 0], ["render"]],
+    "the keyframe itself is uploaded, not found under the sought time",
+  );
+  assert.equal(provisional.length, 1);
+  assert.ok(frames.every(({ closed }) => closed));
+});
+
+test("nearest frames are presented once every read gave one or its answer, without mixing", async () => {
+  const { engine, log, frames, picture, asked, options } = soughtScene([
+    { clipId: "a", sourceId: "video", mediaTimeTicks: "48000" },
+    {
+      clipId: "b",
+      sourceId: "video",
+      mediaTimeTicks: "60000",
+      following: true,
+    },
+  ]);
+  const supply = new FrameSupply(engine);
+  let shown = 0;
+  const rendered = supply.render(0n, {
+    ...options,
+    onProvisional: () => (shown += 1),
+  });
+  await turn();
+  asked.get("b").onNearest(picture(100_000));
+  await turn();
+  assert.deepEqual(log, []);
+  asked.get("a").resolve(picture(400_000));
+  await turn();
+  assert.equal(shown, 1);
+  assert.deepEqual(log.splice(0), [
+    ["upload", 48_000n, 400_000],
+    ["upload", 60_000n, 100_000],
+    ["hold", 60_000n],
+    ["render"],
+    ["release", 1n],
+    ["release", 2n],
+  ]);
+  asked.get("b").resolve({ ...picture(500_000), following: null });
+  await rendered;
+  assert.deepEqual(log, [
+    ["upload", 48_000n, 400_000],
+    ["upload", 60_000n, 500_000],
+    ["hold", 60_000n],
+    ["render"],
+  ]);
+  assert.ok(frames.every(({ closed }) => closed));
+});
+
+test("a frame that reads more sources than decode at once is not presented early", async () => {
+  const { engine, log, frames, picture, asked, options } = soughtScene(
+    ["a", "b"].map((clipId) => ({
+      clipId,
+      sourceId: "video",
+      mediaTimeTicks: "48000",
+    })),
+  );
+  const supply = new FrameSupply(engine, { maxDecodeConcurrency: 1 });
+  const rendered = supply.render(0n, {
+    ...options,
+    onProvisional: () => assert.fail("presented early"),
+  });
+  await turn();
+  asked.get("a").onNearest(picture(0));
+  assert.equal(frames[0].closed, true);
+  asked.get("a").resolve(picture(400_000));
+  await turn();
+  asked.get("b").onNearest(picture(0));
+  asked.get("b").resolve(picture(400_000));
+  await rendered;
+  assert.deepEqual(log, [
+    ["upload", 48_000n, 400_000],
+    ["alias", 48_000n, 48_000n],
+    ["render"],
+  ]);
+  assert.ok(frames.every(({ closed }) => closed));
+});
+
+test("a superseded seek stops the read that gave its nearest frame and lets others end", async () => {
+  for (const early of [true, false]) {
+    const { engine, log, frames, picture, asked, options } = soughtScene([
+      { clipId: "a", sourceId: "video", mediaTimeTicks: "48000" },
+    ]);
+    const supply = new FrameSupply(engine);
+    const superseded = new AbortController();
+    const rendered = supply.render(0n, {
+      ...options,
+      isCurrent: () => !superseded.signal.aborted,
+      signal: superseded.signal,
+      onProvisional: () => {},
+    });
+    await turn();
+    const read = asked.get("a");
+    if (early) read.onNearest(picture(0));
+    await turn();
+    log.length = 0;
+    superseded.abort();
+    assert.equal(read.signal.aborted, early);
+    if (!early) {
+      read.onNearest(picture(0));
+      assert.equal(read.signal.aborted, true, "stale by the time it gave it");
+    }
+    read.reject(read.signal.reason);
+    assert.equal(await rendered, null);
+    assert.deepEqual(log, []);
+    assert.ok(frames.every(({ closed }) => closed));
+  }
+});
+
+test("supply, and a render that does not ask, take no nearest frames", async () => {
+  const { engine, picture, asked, options } = soughtScene([
+    { clipId: "a", sourceId: "video", mediaTimeTicks: "48000" },
+  ]);
+  const supply = new FrameSupply(engine);
+  const signal = new AbortController().signal;
+  for (const start of [
+    () => supply.supply(0n, { ...options, onProvisional: assert.fail, signal }),
+    () => supply.render(0n, options),
+  ]) {
+    const done = start();
+    await turn();
+    const read = asked.get("a");
+    assert.equal(read.onNearest, undefined);
+    assert.equal(read.signal, undefined);
+    read.resolve(picture(400_000));
+    await done;
+  }
+});

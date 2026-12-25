@@ -30,6 +30,7 @@ export class Engine {
   #supply = null;
   #revision = 0;
   #generation = 0;
+  #superseded = null;
   #pending = null;
   #loop = null;
   #lastFrameAt = 0;
@@ -467,6 +468,7 @@ export class Engine {
   /** Invalidates outstanding playback renders, for example on seek or pause. */
   invalidate() {
     this.#generation += 1;
+    this.#superseded?.abort();
     return this.#generation;
   }
 
@@ -479,7 +481,7 @@ export class Engine {
    * frames. Resolves `{ rendered, unchanged }`: `rendered` is false when superseded, and
    * `unchanged` means the frame equals the one shown, so nothing was drawn or presented.
    */
-  render(seconds, { generation = null, context } = {}) {
+  render(seconds, { generation = null, context, onProvisional } = {}) {
     if (!this.#registry)
       return Promise.reject(new Error("the renderer is not initialized"));
     return new Promise((resolve, reject) => {
@@ -487,12 +489,14 @@ export class Engine {
         this.#pending.seconds = seconds;
         this.#pending.generation = generation;
         this.#pending.context = context;
+        this.#pending.onProvisional = onProvisional;
         this.#pending.waiters.push({ resolve, reject });
       } else {
         this.#pending = {
           seconds,
           generation,
           context,
+          onProvisional,
           waiters: [{ resolve, reject }],
         };
       }
@@ -518,7 +522,7 @@ export class Engine {
     }
   }
 
-  async #renderOnce({ seconds, generation, context }) {
+  async #renderOnce({ seconds, generation, context, onProvisional }) {
     const revision = this.#revision;
     const isCurrent = () =>
       revision === this.#revision &&
@@ -526,9 +530,11 @@ export class Engine {
     if (!isCurrent()) return { rendered: false, unchanged: false };
     await this.sources.release(context.liveSourceIds);
     const started = performance.now();
-    const playback = await this.#supply.render(
-      BigInt(secondsToTicks(seconds)),
-      {
+    const superseded = onProvisional ? new AbortController() : null;
+    if (!isCurrent()) superseded?.abort();
+    this.#superseded = superseded;
+    const playback = await this.#supply
+      .render(BigInt(secondsToTicks(seconds)), {
         width: context.width,
         height: context.height,
         contentOf: this.#contentOf,
@@ -537,8 +543,11 @@ export class Engine {
         pixelsFor: this.sources.pixelsFor,
         retainVideoConsumers: this.sources.retainConsumers,
         isCurrent,
-      },
-    );
+        ...(superseded ? { signal: superseded.signal, onProvisional } : {}),
+      })
+      .finally(() => {
+        this.#superseded = null;
+      });
     if (!playback) return { rendered: false, unchanged: false };
     const unchanged = playback.unchanged === true;
     if (unchanged) this.#unchanged += 1;

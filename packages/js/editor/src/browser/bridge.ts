@@ -313,6 +313,7 @@ interface PreviewEngine {
     options: {
       readonly generation: number;
       readonly context: PreviewRenderContext;
+      readonly onProvisional?: () => void;
     },
   ): Promise<{
     readonly rendered: boolean;
@@ -337,6 +338,11 @@ interface StartingWorker {
   readonly renderer: "auto" | "gpu" | "cpu";
   readonly preview: WorkerPreview | null;
   readonly failure?: unknown;
+}
+
+interface WorkerSeek {
+  readonly at: number;
+  showsNearest: boolean;
 }
 
 interface StageUnit {
@@ -1999,9 +2005,10 @@ export function createBrowserBridge(
     at: number,
     project: Project,
     recovered = false,
+    sought = false,
   ): Promise<boolean> {
     try {
-      const rendered = await renderFrame(at, project, recovered);
+      const rendered = await renderFrame(at, project, recovered, sought);
       setPreviewIssue(degradedShown.length > 0 ? DEGRADED_PREVIEW_ISSUE : null);
       return rendered;
     } catch (error) {
@@ -2037,27 +2044,54 @@ export function createBrowserBridge(
       return renderAt(at, await loaded(), true);
     }
   }
+  let workerSeek: WorkerSeek | null = null;
+  function supersedeWorkerSeek(): void {
+    if (!workerSeek?.showsNearest || workerSeek.at === tick) return;
+    workerSeek = null;
+    void workerPreview?.cancel().catch(onError);
+  }
+  function showBitmap(bitmap: ImageBitmap | undefined): void {
+    if (!bitmap || !boundCanvas) return;
+    boundCanvas.getContext("bitmaprenderer")?.transferFromImageBitmap(bitmap);
+    bitmapTransfers += 1;
+  }
+  async function seekWorker(
+    preview: WorkerPreview,
+    at: number,
+    sought: boolean,
+  ): ReturnType<WorkerPreview["seek"]> {
+    if (!sought) return preview.seek(at);
+    const seeking: WorkerSeek = { at, showsNearest: false };
+    workerSeek = seeking;
+    try {
+      return await preview.seek(at, {
+        onProvisional: (bitmap) => {
+          showBitmap(bitmap);
+          seeking.showsNearest = true;
+          supersedeWorkerSeek();
+        },
+      });
+    } finally {
+      if (workerSeek === seeking) workerSeek = null;
+    }
+  }
   async function renderFrame(
     at: number,
     project: Project,
     recovered = false,
+    sought = false,
   ): Promise<boolean> {
     if (boundCanvas && "style" in boundCanvas && boundCanvas.style)
       boundCanvas.style.visibility = hasContent(project) ? "visible" : "hidden";
     if (!hasContent(project)) return false;
     if (workerPreview) {
       try {
-        const result = await workerPreview.seek(at);
+        const result = await seekWorker(workerPreview, at, sought);
         if (result.engineDiagnostics)
           workerDiagnostics = result.engineDiagnostics;
-        degradedShown = result.degradedSources ?? [];
+        if (result.rendered) degradedShown = result.degradedSources ?? [];
         // Unchanged frames come without a bitmap; the canvas still shows them.
-        if (result.bitmap && boundCanvas) {
-          boundCanvas
-            .getContext("bitmaprenderer")
-            ?.transferFromImageBitmap(result.bitmap);
-          bitmapTransfers += 1;
-        }
+        showBitmap(result.bitmap);
         return result.rendered;
       } catch (error) {
         // Give up the worker only for its own faults; source errors would hit the main renderer
@@ -2070,6 +2104,14 @@ export function createBrowserBridge(
       }
     }
     if (!engine) return false;
+    const { canvas } = engine;
+    let exact = false;
+    const showNearest = (): void => {
+      if (!copySurface) return;
+      void createImageBitmap(canvas)
+        .then((bitmap) => (exact ? bitmap.close() : showBitmap(bitmap)))
+        .catch(onError);
+    };
     const {
       rendered,
       unchanged,
@@ -2077,17 +2119,15 @@ export function createBrowserBridge(
     } = await engine.render(at / 120000, {
       generation: engine.generation,
       context: context(project, library),
+      ...(sought ? { onProvisional: showNearest } : {}),
     });
+    exact = true;
     degradedShown = degradedSources;
     // Unchanged frames were not presented. Copy the frame instead of transferring the canvas:
     // Chrome on macOS crashes the page when an engine WebGL2 canvas gives up its buffer with
     // `transferToImageBitmap`.
-    if (rendered && !unchanged && copySurface && boundCanvas) {
-      boundCanvas
-        .getContext("bitmaprenderer")
-        ?.transferFromImageBitmap(await createImageBitmap(engine.canvas));
-      bitmapTransfers += 1;
-    }
+    if (rendered && !unchanged && copySurface && boundCanvas)
+      showBitmap(await createImageBitmap(engine.canvas));
     return rendered;
   }
   /** Resizes the bound canvas to the render size if needed. */
@@ -2182,6 +2222,7 @@ export function createBrowserBridge(
     if (playing) pause();
     else playGeneration++;
     tick = nextTick;
+    supersedeWorkerSeek();
     engine?.invalidate();
     mixer?.stop();
     const requested = tick;
@@ -2191,7 +2232,7 @@ export function createBrowserBridge(
       if (!(await previewReady())) return false;
       const project = await loaded();
       if (requested !== tick) return false;
-      return renderAt(requested, project);
+      return renderAt(requested, project, false, true);
     });
   }
   function pause(): void {
