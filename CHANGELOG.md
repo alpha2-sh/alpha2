@@ -2,7 +2,99 @@
 
 All notable changes to this project are documented in this file.
 
-## [0.12.0] - Unreleased
+## [0.13.0] - 2026-12-26
+
+### Breaking
+
+- `@alpha2-sh/editor`: the `./native-client` entry (`createNativeClient`) is removed. Export through
+  a server of your own with `ExportJob` and an `ExportBackend` over `bridge.nativeAssets()`;
+  `NativeAsset` is exported from `./browser`.
+- `alpha2`: `failureClassOfHttpStatus` is removed.
+- Compose: the canvas presets are `1080p` (the default), `4k`, `720p`, `vertical`, `square` and
+  `portrait`. `youtube-1080p`, `youtube-4k`, `youtube-720p`, `shorts`, `reels`, `tiktok` and
+  `landscape` are refused.
+- `@alpha2-sh/editor`: import thumbnails are at most 160 pixels wide (still images and videos were
+  168) and never larger than the picture. `BrowserMediaAdapter.stage` and `stageSequence` receive a
+  `ThumbnailOption` (`boolean | { width }`).
+- Rust: `alpha2_text::TextRasterRequest`, `alpha2_model::{TextStyle, TextStylePatch,
+  LayoutTextStyle, LayoutNode}` and `alpha2_eval::EvaluatedText` have a new public field,
+  `embolden`.
+- Rust: `OpenAudio` in `alpha2-host-pipeline` is an `Arc<dyn Fn + Send + Sync>` instead of a
+  `Box<dyn FnMut + Send>`, and `PreviewAudio::replace` takes a `Fn + Send + Sync` rebind, which runs
+  on the sources of each mix.
+
+### Added
+
+- Text styles, caption style patches, layout text styles and `WasmTextRasterizer` requests take
+  `embolden`, from 0 (the default) to 0.1 (`MAX_EMBOLDEN`): how far each glyph's outline is grown on
+  every side, as a fraction of the font size, on top of a synthesized bold. Advances and line breaks
+  do not change, and color and bitmap glyphs are drawn as they are.
+- `@alpha2-sh/editor`: the browser `startExport` takes `hostAudio` (`ExportHostAudio`,
+  `ExportHostAudioReader`): the host mixes the sound and the export reads it in blocks. It cannot be
+  combined with `loudness`, `stems` or `video: false`.
+- `@alpha2-sh/editor`: `importFiles`, `relink`, `importSequence` and `relinkSequence` take
+  `thumbnail: true | false | { width }` (1 to 16384). Another value rejects with
+  `invalid_thumbnail`.
+- `@alpha2-sh/editor`: `generateProxy(id, { longEdge })` sets the proxy's longer edge (2 to 16384,
+  default 960); another value rejects with `invalid_proxy_long_edge`. One proxy is kept per
+  original: another size replaces it, or rejects with `proxy_in_use` while another page, an export,
+  a running `nativeAssets` call or playback reads it, or while it stands in for an offline source
+  with the same media.
+- `@alpha2-sh/editor/browser` exports `requireExportFrameRate`.
+- `alpha2/mediabunny`: `MediabunnyVideoInput` lets the decoders of one file share its container, and
+  `MediabunnyVideoDecoder.refill` takes `onNearest`.
+- `alpha2`: `FrameSupply.upcomingNeeds` (`UpcomingNeed`) lists the reads that start before a later
+  tick; `FrameSupply.render` takes `onProvisional` and `signal` (`FrameRenderOptions`), and its
+  decoders receive `onNearest` and `signal` (`FrameSupplyDecodeOptions`). `RangeReader.keepsBytes`
+  marks a reader that keeps what it read.
+- `@alpha2-sh/editor`: `WorkerPreview` has `warmFile` (`RangeBlock`) and `dropFile`, and its `seek`
+  takes `onProvisional`.
+- Rust: `AudioRenderer::begin_settling`, `settling_needs` and `step_settling` (`AudioSettling`) in
+  `alpha2-engine` replay the settling history before a sample one block at a time, with the samples
+  `render` gives; `EngineProject::has_audio_graph_of` compares audio graphs. `alpha2-host-pipeline`
+  has `WindowedAudioSources::fork`, `ProjectAudioSources::fork` and
+  `PreviewAudio::take_replacement_error`.
+
+### Changed
+
+- `alpha2`: under `setAudioContinuity("continue-small-gaps")`, `loadProject` keeps the state of the
+  audio effects when the audio graph is unchanged, instead of replaying up to 30 s of history. Call
+  `resetAudio` to clear it. `"exact"` and exports are unchanged.
+- `@alpha2-sh/editor`: an edit during playback plays on instead of restarting the sound; it is heard
+  after what is already buffered (under 0.5 s). An edit of the sample rate or frame rate still
+  restarts playback from the playhead.
+- `@alpha2-sh/editor`: a seek far past a keyframe shows the keyframe first, then the exact frame,
+  and a newer seek stops the decode it left behind.
+- `@alpha2-sh/editor`: playback opens and seeks the decoder of a clip before its cut, and the clips
+  of one source share its container. The preview worker starts together with the main renderer.
+- `@alpha2-sh/editor`: media imported by URL is kept in memory in bounded blocks and read ahead
+  during playback.
+- `@alpha2-sh/editor`: thumbnails of vector files (SVG, Lottie, PDF) are rendered in the picture's
+  own shape instead of fitted into 160x90, and `thumbnail: false` also applies to still images,
+  vector files and sequences.
+
+### Fixed
+
+- Mobile preview: an update that changes the audio graph while playing (an effect, a clip, routing,
+  mute or solo) no longer drops the sound out. The new mix settles beside the playing one and fades
+  in over 5 ms, also while further updates keep arriving. When the new audio does not mix, the old
+  one plays on and the player reports it once (`last_error`, `Failed` event).
+- Mobile preview: a source relinked by an update that another update follows at once is no longer
+  played from its old file.
+- `@alpha2-sh/editor`: importing a video that WebCodecs decodes no longer loads it in a media
+  element, which could wait 10 s. Its thumbnail comes from the decoder and its duration from the
+  container. A cancelled import rejects while it probes.
+- `@alpha2-sh/editor`: dragging a control while playing no longer drops the sound, and an edit made
+  while Play was starting no longer leaves playback silent.
+- `@alpha2-sh/editor`: undoing or cancelling an edit while the preview is still loading it no longer
+  leaves the edit on screen and in the sound, and undoing the removal of all content shows the
+  picture again.
+- `@alpha2-sh/editor`: a frame rate or sample rate edit followed at once by `setPreviewScale` or
+  `setPreviewShutterSamples` no longer leaves playback silent.
+- `@alpha2-sh/editor`: `videoQuality` of `startExport` and `videoEncoders` is typed as what it
+  takes, `{ bitrate, mode?, quantizer? }` included.
+
+## [0.12.0] - 2026-12-20
 
 ### Breaking
 
