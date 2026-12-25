@@ -6,7 +6,6 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { sha256Blob } from "alpha2/assets";
 import { createEditor } from "../dist/index.js";
-import { createNativeClient } from "../dist/native-client/index.js";
 import {
   RangeFile,
   reviveRangeFile,
@@ -563,34 +562,3 @@ test(
     }
   },
 );
-
-test("a native export sends a file by its path instead of uploading it", async () => {
-  const calls = [];
-  let sent;
-  const client = createNativeClient({
-    baseUrl: "http://host",
-    fetch: async (url, init) => {
-      const method = init?.method ?? "GET";
-      calls.push(`${method} ${new URL(url).pathname}`);
-      if (method === "POST") sent = JSON.parse(init.body);
-      return Response.json({
-        phase: "completed",
-        fraction: 1,
-        artifact: { name: "a.mp4", bytes: 1, sha256: "", createdAt: 0 },
-      });
-    },
-  });
-  const editor = createEditor();
-  const job = client.startExport(editor.getSnapshot(), [
-    { id: "a", kind: "assets", path: "/media/a.mp4", name: "a.mp4" },
-    { id: "b", kind: "assets", blob: new Blob(["b"]), name: "b.mp4" },
-  ]);
-  await job.result;
-  assert.deepEqual(
-    calls.filter((call) => call.startsWith("PUT")),
-    [`PUT /jobs/${job.id}`, `PUT /jobs/${job.id}/assets/b`],
-  );
-  assert.deepEqual(sent.paths, { assets: { a: "/media/a.mp4" } });
-  await client.dispose();
-  editor.dispose();
-});

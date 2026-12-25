@@ -169,11 +169,36 @@ The application owns the session: unmounting the provider does not dispose it.
 
 ## Native export
 
-`@alpha2-sh/editor/native-client` (`createNativeClient({ baseUrl })`) exports a document through an HTTP export service (for example, one built on [`@alpha2-sh/node`](https://github.com/alpha2-sh/alpha2/blob/main/packages/js/node/README.md)).
+An application renders on its own backend by giving an `ExportJob` an `ExportBackend`. `bridge.nativeAssets(document)` lists the files the export reads, for example to pass to a service built on [`@alpha2-sh/node`](https://github.com/alpha2-sh/alpha2/blob/main/packages/js/node/README.md):
 
-- Uploads media via `bridge.nativeAssets` and polls the job until the output is downloadable.
-- Media imported from a reference with a `path` is sent in `paths` (`{ [kind]: { [id]: path } }`) instead of being uploaded, for a local service to read directly. Services accepting `paths` should restrict them to trusted callers and allowlisted directories.
-- Expired or restarted jobs are reallocated and re-uploaded on retry. HTTP errors are classified via `failureClassOfHttpStatus` (`alpha2/export-failure`): `413` fails immediately as `RESOURCE_LIMIT`; `429` and `503` retry as `RESOURCE_BUSY` after `Retry-After`.
+```js
+import { compileEditorDocument } from "@alpha2-sh/editor";
+import { ExportJob } from "@alpha2-sh/editor/browser";
+
+const { document, revision } = editor.getSnapshot();
+const assets = await bridge.nativeAssets(document);
+const { project } = compileEditorDocument(document);
+
+const job = new ExportJob(revision, document, {
+  async run(_document, signal, progress, attempt) {
+    // renderOnServer is the application's own request.
+    const { url } = await renderOnServer({
+      project,
+      assets,
+      memoryScale: attempt.profile.memoryScale,
+      signal,
+      onProgress: (fraction) => progress({ phase: "rendering", fraction }),
+    });
+    return { kind: "url", url, name: "export.mp4" };
+  },
+});
+const artifact = await job.result;
+```
+
+- Each asset has an `id`, a `kind` (`assets`, `effect-assets`, `caption-fonts`, `proxies`, `frames`), a `name`, and either its bytes (`blob`) or, for media imported from a reference with a `path`, that `path`. A service accepting paths should restrict them to trusted callers and allowlisted directories.
+- `run` is called once per attempt. A failed attempt is retried by the policy in `alpha2/export-retry`, which reads an `ExportFailureError` (`alpha2/export-failure`) by its `failure`; any other error goes through `classifyBrowserFailure`.
+- `dispose({ ok, cancelled })` runs once, when the job settles, and releases what the attempts shared.
+- `requireExportFrameRate(frameRate)` throws `invalid_frame_rate` for a rate the engine cannot read.
 
 ## Releases
 

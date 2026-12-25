@@ -117,6 +117,30 @@ export interface RangeFile {
   /** The whole file read into a `Blob`. */
   blob(): Promise<Blob>;
 }
+/**
+ * A file an export outside this browser reads, as `BrowserBridge.nativeAssets` lists it: its bytes
+ * (`blob`), or the `path` a {@link MediaReference} gave for it.
+ */
+export type NativeAsset = {
+  /** The source, resource or font id the file belongs to (for `frames`, an id of its own). */
+  readonly id: string;
+  /**
+   * - `assets`: source `id`'s original.
+   * - `effect-assets`: a LUT effect resource.
+   * - `caption-fonts`: a font file, in fallback order.
+   * - `proxies`: a proxy for source `id`, made from `madeFrom`.
+   * - `frames`: one image sequence frame, the file at `locator`.
+   */
+  readonly kind:
+    "assets" | "effect-assets" | "caption-fonts" | "proxies" | "frames";
+  /** The original file name. */
+  readonly name: string;
+  readonly madeFrom?: MediaFingerprint;
+  readonly locator?: string;
+} & (
+  | { readonly blob: Blob; readonly path?: undefined }
+  | { readonly path: string; readonly blob?: undefined }
+);
 /** A source's media as this browser session holds it; never part of the document or its history. */
 export interface RuntimeAsset {
   readonly id: string;
@@ -288,7 +312,7 @@ export interface BrowserBridgeOptions {
    * software decoder for (10-bit HEVC HDR in Chrome). `preview-degraded` (the default) imports it,
    * previews it through the browser's tone mapping with `previewIssue` set, and makes `startExport`
    * refuse exports that show it (`unsupported_media`, its cause a `PlanarDecodeUnavailableError`).
-   * The native host (`@alpha2-sh/editor/native-client`) can export such a project. `refuse`
+   * A native host (`@alpha2-sh/node`, Python, or the CLI) can export such a project. `refuse`
    * refuses the import (`unsupported_media`). Another value is refused when the bridge is made
    * (`RangeError`).
    */
@@ -772,7 +796,7 @@ export interface BrowserBridge {
   nativeAssets(
     document?: import("../core/document.js").EditorDocument,
     options?: Pick<BrowserExportOptions, "media">,
-  ): Promise<import("../native-client/index.js").NativeAsset[]>;
+  ): Promise<NativeAsset[]>;
   /**
    * Run an engine edit (`remove_ranges`, `split_at`, `bake`) and commit it with `then` as one undo
    * step (`EditorSession.applyEdit`), waiting for engine load if needed.

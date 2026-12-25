@@ -116,7 +116,6 @@ import type {
 import type { BrowserTextTexture } from "alpha2/text";
 import type { LayoutBounds } from "alpha2/layout";
 import type { ExportArtifact, ExportBackend } from "../ports/index.js";
-import type { NativeAsset } from "../native-client/index.js";
 import { EngineAudioMixer, AudioWindowSupplier } from "./runtime/audio.js";
 import type { AudioMixEngine } from "./runtime/audio.js";
 import type {
@@ -130,6 +129,7 @@ import type {
   BrowserExportOptions,
   BrowserMediaAdapter,
   MediaReference,
+  NativeAsset,
   PreviewRenderer,
   RangeFile,
   RuntimeAsset,
