@@ -2979,12 +2979,17 @@ export function createBrowserBridge(
       options,
     );
   }
+  function dropFile(file: RangeFile): void {
+    dropRangeBlocks(file);
+    sources?.dropFile(file);
+    void workerPreview?.dropFile(file).catch(() => {});
+  }
   function warmPreview(file: File | RangeFile): void {
     if (!isRangeFile(file)) return;
     if (workerPreview) {
-      const transfer = !audio && !waveforms;
-      const blocks = transfer ? takeRangeBlocksOf(file) : rangeBlocksOf(file);
-      void workerPreview.warmFile(file, { blocks, transfer }).catch(() => {});
+      const blocks =
+        audio || waveforms ? rangeBlocksOf(file) : takeRangeBlocksOf(file);
+      void workerPreview.warmFile(file, { blocks }).catch(() => {});
     } else if (engine) sources?.warmFile(file);
   }
   async function importSequence(
@@ -3263,7 +3268,7 @@ export function createBrowserBridge(
         try {
           // Call as a method, since a staged asset may be a class instance.
           lease = registry.put(id, contentRevision, runtime, () => {
-            if (isRangeFile(runtime.file)) dropRangeBlocks(runtime.file);
+            if (isRangeFile(runtime.file)) dropFile(runtime.file);
             item.dispose();
           });
         } catch (error) {

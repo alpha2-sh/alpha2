@@ -2,6 +2,7 @@ import { Alpha2WasmError, serializeError } from "alpha2/worker-error";
 import { withinActiveTime } from "alpha2/active-clock";
 import { SourcePixels } from "./runtime/sources.js";
 import {
+  dropRangeBlocks,
   isRangeFile,
   keepRangeBlocks,
   reviveAssetFiles,
@@ -205,6 +206,9 @@ function serveEditorWorker(scope) {
             const file = reviveRangeFile(request.file);
             if (isRangeFile(file)) keepRangeBlocks(file, request.blocks ?? []);
             pixels.warmFile(file);
+          } else if (type === "drop-file") {
+            dropRangeBlocks(request.file);
+            pixels.dropFile(request.file);
           } else if (type === "set-tracing") {
             if (request.passTiming !== undefined)
               engine.setPassTiming(request.passTiming);
@@ -462,13 +466,13 @@ export function createWorkerPreview(
       await ready;
       return call("register-effects", { effects });
     },
-    async warmFile(file, { blocks = [], transfer = false } = {}) {
+    async warmFile(file, { blocks = [] } = {}) {
       await ready;
-      return call(
-        "warm-file",
-        { file, blocks },
-        transfer ? blocks.map(({ bytes }) => bytes.buffer) : [],
-      );
+      return call("warm-file", { file, blocks });
+    },
+    async dropFile(file) {
+      await ready;
+      return call("drop-file", { file });
     },
     async mix(startSample, frames) {
       await ready;

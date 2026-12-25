@@ -2,6 +2,11 @@ import assert from "node:assert/strict";
 import "./support/preview-stubs.mjs";
 import { testUnless, wasmSkip } from "./support/wasm.mjs";
 
+import {
+  RangeFile,
+  rangeBlocksOf,
+} from "../dist/browser/runtime/range-file.js";
+
 const skip = wasmSkip(import.meta.url);
 const test = testUnless(skip);
 const { createWorkerPreview, installEditorWorker } = skip
@@ -296,6 +301,35 @@ test(
     await installed.dispose();
   },
 );
+
+test("a file's blocks stay readable in the page that warms the worker with them, and go in both once it is removed", async () => {
+  const { scope, worker } = channel();
+  const post = worker.postMessage;
+  const sent = [];
+  worker.postMessage = (data, transfer = []) => {
+    sent.push(transfer);
+    post(structuredClone(data, { transfer }));
+  };
+  const installed = installEditorWorker(scope);
+  const preview = createWorkerPreview(worker);
+  await preview.ready;
+  const file = new RangeFile({
+    url: "https://media.test/clip.mp4",
+    name: "clip.mp4",
+    size: 1_000,
+  });
+  const bytes = new Uint8Array(1_000);
+  await preview.warmFile(file, { blocks: [{ index: 0, bytes }] });
+  assert.equal(bytes.length, 1_000);
+  assert.deepEqual(
+    rangeBlocksOf(file).map(({ index }) => index),
+    [0],
+  );
+  await preview.dropFile(file);
+  assert.deepEqual(rangeBlocksOf(file), []);
+  await preview.dispose();
+  await installed.dispose();
+});
 
 test("a seek that asks for it hears of the frame drawn before its own, unless a later seek was sent", async () => {
   const { scope, worker } = channel();

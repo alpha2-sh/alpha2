@@ -105,7 +105,6 @@ async function clip() {
 
 const bytes = await clip();
 
-/** A reader of the clip that counts reads of its first byte, fails while `failing`. */
 function countingReader() {
   const reader = {
     size: bytes.length,

@@ -1136,10 +1136,10 @@ export interface WorkerPreview {
     options?: {
       /** Parts of the file this page already read, which the worker then does not fetch again. */
       readonly blocks?: readonly RangeBlock[];
-      /** Moves the bytes of `blocks` to the worker instead of copying them. */
-      readonly transfer?: boolean;
     },
   ): Promise<void>;
+  /** Gives up the bytes and container the worker keeps of a file that was removed. */
+  dropFile(file: RangeFile): Promise<void>;
   /** Turns per-pass timing and upload logging of the worker's renderer on or off. */
   setTracing(options: {
     passTiming?: boolean;

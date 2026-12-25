@@ -59,13 +59,13 @@ function cachedBlock(key, index) {
 }
 
 /**
- * Names the bytes a file reads: its URL, whole size and modification time. Files with one key share
- * their cached blocks.
- * @param {{ url: string, size: number, lastModified: number, offset?: number, total?: number }} file
+ * Names the bytes a file reads: its URL, whole size and version. Files with one key share their
+ * cached blocks.
+ * @param {{ url: string, size: number, version?: string, offset?: number, total?: number }} file
  */
 export function rangeKeyOf(file) {
   const total = file.total ?? (file.offset ?? 0) + file.size;
-  return `${file.url}\n${total}\n${file.lastModified}`;
+  return `${file.url}\n${total}\n${file.version}`;
 }
 
 /**
@@ -79,7 +79,7 @@ export function rangeBlocksOf(file) {
     .map(({ index, bytes }) => ({ index, bytes }));
 }
 
-/** As `rangeBlocksOf`, dropping them here, so that their buffers can be transferred. */
+/** As `rangeBlocksOf`, dropping them here. */
 export function takeRangeBlocksOf(file) {
   const blocks = rangeBlocksOf(file);
   dropRangeBlocks(file);
@@ -385,7 +385,7 @@ export class RangeFile {
   #signal;
 
   /**
-   * @param {{ url: string, name: string, size: number, type?: string, lastModified?: number, path?: string, offset?: number, total?: number }} fields
+   * @param {{ url: string, name: string, size: number, type?: string, lastModified?: number, path?: string, version?: string, offset?: number, total?: number }} fields
    */
   constructor({
     url,
@@ -394,6 +394,7 @@ export class RangeFile {
     type = "",
     lastModified,
     path,
+    version = crypto.randomUUID(),
     offset = 0,
     total = offset + size,
   }) {
@@ -406,7 +407,7 @@ export class RangeFile {
     if (path !== undefined) this.path = path;
     this.offset = offset;
     this.total = total;
-    this.keepsBytes = true;
+    this.version = version;
   }
 
   /** @param {AbortSignal | undefined} signal */
@@ -555,7 +556,7 @@ export function mediaSource(file, { cache = true } = {}) {
   return new CustomSource({
     getSize: () => reader.size,
     read: (start, end) => reader.read(start, end),
-    prefetchProfile: cache ? "fileSystem" : "network",
+    prefetchProfile: "network",
   });
 }
 

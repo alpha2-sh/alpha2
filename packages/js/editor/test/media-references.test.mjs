@@ -4,6 +4,16 @@ import { createServer } from "node:http";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
+import {
+  ALL_FORMATS,
+  BufferTarget,
+  EncodedPacket,
+  EncodedPacketSink,
+  EncodedVideoPacketSource,
+  Input,
+  Mp4OutputFormat,
+  Output,
+} from "mediabunny";
 import { sha256Blob } from "alpha2/assets";
 import { createEditor } from "../dist/index.js";
 import {
@@ -13,6 +23,7 @@ import {
   mediaSource,
   RangeFile,
   rangeBlocksOf,
+  rangeKeyOf,
   rangeCacheBytes,
   reviveRangeFile,
   setRangeCacheBytes,
@@ -574,11 +585,6 @@ test(
 const BLOCK = 256 * 1024;
 const settle = () => new Promise((resolve) => setTimeout(resolve, 5));
 
-/**
- * Serves a file of `blocks` blocks, each filled with its number, to this test's `fetch`. A held
- * request answers when its `answer` is called, and one that is aborted rejects only when its
- * `fail` is, or at once without `lateAborts`.
- */
 function fakeRanges(t, { blocks, held = false, lateAborts = false }) {
   const size = blocks * BLOCK;
   const requests = [];
@@ -671,7 +677,7 @@ test("a source without the cache reads what it is asked for and keeps nothing", 
 test("a file changed at its URL shares no blocks with the one before", async (t) => {
   const { file, read } = fakeRanges(t, { blocks: 2 });
   await file.read(0, 10);
-  const changed = new RangeFile({ ...file, lastModified: 2 });
+  const changed = new RangeFile({ ...file, version: '"2"' });
   t.after(() => dropRangeBlocks(changed));
   await changed.read(0, 10);
   assert.equal(read().length, 2);
@@ -682,14 +688,99 @@ test("blocks handed to another realm are read there without a request", async (t
   await file.read(0, 2 * BLOCK);
   const blocks = takeRangeBlocksOf(file);
   assert.equal(rangeCacheBytes(), 0);
-  const sent = structuredClone(
-    { file, blocks },
-    { transfer: blocks.map(({ bytes }) => bytes.buffer) },
-  );
+  const sent = structuredClone({ file, blocks });
   const received = reviveRangeFile(sent.file);
   keepRangeBlocks(received, sent.blocks);
   assert.equal((await received.read(BLOCK, 2 * BLOCK))[0], 1);
   assert.equal(read().length, 1);
+});
+
+test("each import of a URL reads its bytes anew, unless a strong ETag names the same version", async (t) => {
+  const imported = async (etag) => {
+    t.mock.method(
+      globalThis,
+      "fetch",
+      async () =>
+        new Response(new Uint8Array(1), {
+          status: 206,
+          headers: { "content-range": "bytes 0-0/9", ...(etag && { etag }) },
+        }),
+    );
+    const url = "https://media.test/clip.mp4";
+    const file = await openMediaReference({ url, lastModified: 1 });
+    assert.equal(rangeKeyOf(file.withSignal(undefined)), rangeKeyOf(file));
+    assert.equal(
+      rangeKeyOf(reviveRangeFile(structuredClone(file.slice(2, 4)))),
+      rangeKeyOf(file),
+    );
+    return rangeKeyOf(file);
+  };
+  for (const etag of [undefined, 'W/"1"'])
+    assert.notEqual(await imported(etag), await imported(etag));
+  assert.equal(await imported('"1"'), await imported('"1"'));
+  assert.notEqual(await imported('"1"'), await imported('"2"'));
+});
+
+test("media read in order off a URL takes as few requests with the block cache as without", async (t) => {
+  const { mediaSource: sourceOf } = await import(
+    new URL("./media-source.js", import.meta.resolve("alpha2"))
+  );
+  const output = new Output({
+    format: new Mp4OutputFormat({ fastStart: "in-memory" }),
+    target: new BufferTarget(),
+  });
+  const packets = new EncodedVideoPacketSource("vp8");
+  output.addVideoTrack(packets, { frameRate: 30 });
+  await output.start();
+  for (let i = 0; i < 120; i += 1)
+    await packets.add(
+      new EncodedPacket(
+        new Uint8Array(170_000),
+        i % 30 === 0 ? "key" : "delta",
+        i / 30,
+        1 / 30,
+      ),
+      i === 0
+        ? { decoderConfig: { codec: "vp8", codedWidth: 16, codedHeight: 16 } }
+        : undefined,
+    );
+  await output.finalize();
+  const media = new Uint8Array(output.target.buffer);
+  let requests = 0;
+  t.mock.method(globalThis, "fetch", async (_url, { headers }) => {
+    requests += 1;
+    const [first, last] = /(\d+)-(\d+)/
+      .exec(headers.range)
+      .slice(1)
+      .map(Number);
+    await settle();
+    return new Response(media.subarray(first, last + 1), {
+      status: 206,
+      headers: { "content-range": `bytes ${first}-${last}/${media.length}` },
+    });
+  });
+  const readAll = async (make) => {
+    const file = new RangeFile({
+      url: "https://media.test/long.mp4",
+      name: "long.mp4",
+      size: media.length,
+    });
+    requests = 0;
+    const input = new Input({ source: make(file), formats: ALL_FORMATS });
+    const track = await input.getPrimaryVideoTrack();
+    let read = 0;
+    for await (const _packet of new EncodedPacketSink(track).packets())
+      read += 1;
+    input.dispose();
+    dropRangeBlocks(file);
+    assert.equal(read, 120);
+    return requests;
+  };
+  const uncached = await readAll((file) => mediaSource(file, { cache: false }));
+  for (const make of [mediaSource, sourceOf]) {
+    const cached = await readAll((file) => make(file));
+    assert.ok(cached <= uncached, `${cached} requests, ${uncached} uncached`);
+  }
 });
 
 test("a read that is given up leaves the request to the others waiting for it, and cancels it as the last", async (t) => {
