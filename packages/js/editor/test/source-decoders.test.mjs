@@ -800,6 +800,23 @@ test("a decoder closed as its opening ends is closed", async (t) => {
   await assert.rejects(opened[0].file.open(), /disposed/);
 });
 
+test("a decoder closed as its software decoder is refused opens nothing else", async (t) => {
+  const open = MediabunnyVideoDecoder.open;
+  t.after(() => (MediabunnyVideoDecoder.open = open));
+  const pixels = new SourcePixels(null, { videoDecode: "software" });
+  const inputs = [];
+  MediabunnyVideoDecoder.open = async (_id, input) => {
+    inputs.push(input);
+    await pixels.dispose();
+    throw Object.assign(new Error("no software decoder"), {
+      code: "software_decode_unavailable",
+    });
+  };
+  await assert.rejects(frame(pixels, video("s"), 0, { sourceId: "s" }));
+  for (const input of inputs) await assert.rejects(input.open(), /disposed/);
+  assert.equal(inputs.length, 1);
+});
+
 test("media whose element was never fetched and does not load is refused once and for all", async (t) => {
   const open = MediabunnyVideoDecoder.open;
   MediabunnyVideoDecoder.open = async () => {

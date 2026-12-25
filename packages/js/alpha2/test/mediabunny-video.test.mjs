@@ -888,6 +888,100 @@ test("a seek far past a keyframe gives that keyframe before its answer, and each
   assert.equal(decoder.surfacesHeld, 0);
 });
 
+test("a seek gives its keyframe only when that is nearer than the frame last given", async () => {
+  const video = await open();
+  const given = [];
+  const seek = async (frame) => {
+    const answer = await sought(video, frame, (nearest) => {
+      given.push(nearest.frame.index);
+      nearest.frame.close();
+    });
+    assert.equal(answer.frame.index, frame);
+    answer.frame.close();
+    return given.splice(0);
+  };
+  try {
+    for (let frame = 60; frame < 86; frame += 1) await presented(video, frame);
+    assert.deepEqual(await seek(75), []);
+    assert.deepEqual(await seek(85), []);
+    assert.deepEqual(await seek(66), [60]);
+    assert.deepEqual(await seek(85), []);
+    assert.deepEqual(await seek(55), [30]);
+  } finally {
+    video.close();
+  }
+});
+
+test("requests in any order are answered with their own frame and the one after it", async () => {
+  const askFor = async (video, frame, following, reason = "prefetch") => {
+    const answer = await video.refill({
+      sourceId: "clip",
+      mediaTimeTicks: BigInt(frame) * TICKS_PER_FRAME,
+      reason,
+      generation: 0,
+      ...(following ? { following } : {}),
+    });
+    const indexes = [answer.frame.index];
+    if (following) indexes.push(answer.following?.frame.index ?? null);
+    answer.frame.close();
+    answer.following?.frame.close();
+    return indexes;
+  };
+  const expected = (frame, following) => [
+    Math.min(frame, FRAMES - 1),
+    ...(following ? [frame < FRAMES - 1 ? frame + 1 : null] : []),
+  ];
+  const video = await open();
+  for (const [frame, following] of [
+    [73],
+    [60, true],
+    [59],
+    [6],
+    [59, true],
+    [11],
+  ])
+    assert.deepEqual(
+      await askFor(video, frame, following),
+      expected(frame, following),
+      `frame ${frame}`,
+    );
+  video.close();
+
+  let state = 20_261;
+  const random = (below) => {
+    state = (Math.imul(state, 1_103_515_245) + 12_345) & 0x7fffffff;
+    return (state >>> 8) % below;
+  };
+  for (let run = 0; run < 120; run += 1) {
+    const options = [
+      {},
+      { maxCachedFrames: 2 },
+      { maxCachedFrames: 3, maxReverseFrameBytes: 4 * FRAME_BYTES },
+    ][run % 3];
+    const video = await open(options);
+    const asked = [];
+    let frame = random(FRAMES);
+    for (let step = 0; step < 40; step += 1) {
+      const near = random(3) > 0;
+      frame = near
+        ? Math.max(0, Math.min(FRAMES + 1, frame + random(7) - 4))
+        : random(FRAMES + 2);
+      const following = random(2) === 0;
+      const reason = random(8) === 0 ? "seek" : "prefetch";
+      asked.push(
+        `${frame}${following ? "+" : ""}${reason === "seek" ? "s" : ""}`,
+      );
+      assert.deepEqual(
+        await askFor(video, frame, following, reason),
+        expected(frame, following),
+        `run ${run}: ${asked.join(", ")}`,
+      );
+    }
+    video.close();
+  }
+  assert.equal(decoder.surfacesHeld, 0);
+});
+
 test("a seek given up at its keyframe decodes no further, and the next one answers", async () => {
   const video = await open();
   const stop = new AbortController();
