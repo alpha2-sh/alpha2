@@ -113,8 +113,10 @@ export class ProxyStore {
 
   /** The proxy made from the media with `hash`, if one is kept. */
   async find(hash) {
-    const kept = this.#memory.get(hash);
-    if (kept) return kept;
+    return this.#memory.get(hash) ?? this.#findOnDisk(hash);
+  }
+
+  async #findOnDisk(hash) {
     const directory = await proxyDirectory();
     if (!directory) return null;
     try {
@@ -198,7 +200,7 @@ export class ProxyStore {
       if (made) return made;
       const directory = turn ? await proxyDirectory() : null;
       if (directory) await removeUnfinishedProxies(directory, hash);
-      const replaces = (await this.find(hash)) !== null;
+      const replaces = (await this.#findOnDisk(hash)) !== null;
       if (replaces && !(await whenProxyUnheld(hash, async () => {})))
         throw proxyInUse(file);
       let held = replaces ? null : await holdProxy(hash);
@@ -411,8 +413,7 @@ export class ProxyStore {
   /**
    * Where the proxy of `hash` is written: `target` takes the muxer's writes, `keep(record)` keeps
    * it, `discard()` leaves nothing. The file is written under its own name and moved to
-   * `<hash>.mp4` by `keep`, which removes the proxy in place first, its record before its video. So
-   * `discard` leaves that proxy alone until `keep` has begun.
+   * `<hash>.mp4` by `keep`, so `discard` removes only what this sink wrote.
    */
   async #open(hash) {
     const directory = await proxyDirectory();
@@ -433,39 +434,38 @@ export class ProxyStore {
       const destination = new WritableFileDestination(writable);
       /** @type {Promise<void> | null} */
       let discarding = null;
-      let moved = false;
+      let ownsKept = false;
       return {
         target: new StreamTarget(destination.writable, { chunked: false }),
         get failure() {
           const failure = destination.failure;
           return failure
-            ? new EditorError(
-                failure.code === "STORAGE_QUOTA_EXCEEDED"
-                  ? "storage_quota_exceeded"
-                  : "proxy_write_failed",
-                `The proxy could not be kept: ${failure.message}`,
-                "proxy",
-              )
+            ? notKept(failure.code === "STORAGE_QUOTA_EXCEEDED", failure)
             : null;
         },
         onOverflow: () => {},
         file: () => handle.getFile(),
         keep: async (record) => {
-          await removeIfPresent(directory, `${hash}.json`);
-          moved = true;
-          await removeIfPresent(directory, kept);
-          await moveFile(directory, handle, name, kept);
-          const json = await (
-            await directory.getFileHandle(`${hash}.json`, { create: true })
-          ).createWritable();
-          await json.write(JSON.stringify(record));
-          await json.close();
+          const old = await this.#findOnDisk(hash);
+          try {
+            await replaceFile(directory, handle, name, kept, () =>
+              removeIfPresent(directory, `${hash}.json`),
+            );
+            ownsKept = true;
+            await writeRecord(directory, hash, record);
+          } catch (error) {
+            if (old && !ownsKept)
+              await writeRecord(directory, hash, old.record).catch(() => {});
+            else ownsKept = true;
+            throw notKept(error?.name === "QuotaExceededError", error);
+          }
+          this.#memory.delete(hash);
           return (await directory.getFileHandle(kept)).getFile();
         },
         discard: () =>
           (discarding ??= (async () => {
             await destination.abort().catch(() => {});
-            if (moved)
+            if (ownsKept)
               for (const left of [`${hash}.json`, kept])
                 await directory.removeEntry(left).catch(() => {});
             await directory.removeEntry(name).catch(() => {});
@@ -531,6 +531,27 @@ function proxyInUse(file) {
   );
 }
 
+function notKept(outOfSpace, cause) {
+  return new EditorError(
+    outOfSpace ? "storage_quota_exceeded" : "proxy_write_failed",
+    `The proxy could not be kept: ${cause.message}`,
+    "proxy",
+  );
+}
+
+async function writeRecord(directory, hash, record) {
+  const json = await (
+    await directory.getFileHandle(`${hash}.json`, { create: true })
+  ).createWritable();
+  try {
+    await json.write(JSON.stringify(record));
+    await json.close();
+  } catch (error) {
+    await json.abort().catch(() => {});
+    throw error;
+  }
+}
+
 async function removeIfPresent(directory, name) {
   await directory.removeEntry(name).catch((error) => {
     if (error?.name !== "NotFoundError") throw error;
@@ -545,25 +566,29 @@ function uniqueId() {
 }
 
 /**
- * Moves finished file `handle` (named `from`) to `to`, with `move` where available, else by copy
- * and remove.
+ * Moves finished file `handle` (named `from`) over `to`, with `move` where available, else by copy
+ * and remove. A failure leaves what `to` held. `beforeReplacing` runs right before `to` changes,
+ * again if a refused `move` is followed by a copy.
  * @param {FileSystemDirectoryHandle} directory
  * @param {FileSystemFileHandle} handle
  * @param {string} from
  * @param {string} to
+ * @param {() => Promise<void>} beforeReplacing
  */
-async function moveFile(directory, handle, from, to) {
+async function replaceFile(directory, handle, from, to, beforeReplacing) {
   const move =
     /** @type {{ move?: (into: FileSystemDirectoryHandle, name: string) => Promise<void> }} */ (
       handle
     ).move;
-  if (typeof move === "function")
+  if (typeof move === "function") {
+    await beforeReplacing();
     try {
       await move.call(handle, directory, to);
       return;
     } catch {
       // This browser's move refuses here, so copy instead.
     }
+  }
   const writable = await (
     await directory.getFileHandle(to, { create: true })
   ).createWritable();
@@ -574,6 +599,7 @@ async function moveFile(directory, handle, from, to) {
       if (done) break;
       await writable.write(value);
     }
+    await beforeReplacing();
     await writable.close();
   } catch (error) {
     await writable.abort().catch(() => {});

@@ -800,7 +800,9 @@ export interface BrowserBridge {
    * shown media (or their proxies with `media: "proxies"`), an image sequence's frames, font
    * files, LUTs, and text rendered to PNG. Media imported from a {@link MediaReference} with a
    * `path` is sent as that path, and without one as its bytes read whole. Rejects as `startExport`
-   * does when the media is not ready (`ConformError`) or the document does not compile.
+   * does when the media is not ready (`ConformError`) or the document does not compile. Read a
+   * proxy's `blob` before `generateProxy` replaces that proxy or `removeProxies` removes it; after
+   * that its bytes may be unreadable.
    */
   nativeAssets(
     document?: import("../core/document.js").EditorDocument,
@@ -888,9 +890,9 @@ export interface BrowserBridge {
    * - One proxy is kept per original. A kept proxy of the size asked for is used as it is; one of
    *   another size is made again and replaced, and is not read meanwhile.
    * - Rejects with `unsupported_media`, `missing_asset`, `invalid_proxy_long_edge`, `proxy_busy`,
-   *   `proxy_in_use` (a proxy of another size is held by another page, an export, a
-   *   `nativeAssets` call or playback; it stays as it was), `proxy_stalled` (30 s without
-   *   progress), `signal` abort, or `disposed`.
+   *   `proxy_in_use` (a proxy of another size is held by another page, an export, a running
+   *   `nativeAssets` call or playback, or stands in for an offline source with the same media; it
+   *   stays as it was), `proxy_stalled` (30 s without progress), `signal` abort, or `disposed`.
    */
   generateProxy(
     id: string,
