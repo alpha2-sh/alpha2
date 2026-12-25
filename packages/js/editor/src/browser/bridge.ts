@@ -340,8 +340,9 @@ interface StartingWorker {
   readonly failure?: unknown;
 }
 
-interface WorkerSeek {
+interface SeekInFlight {
   readonly at: number;
+  readonly stop: () => void;
   showsNearest: boolean;
 }
 
@@ -1821,7 +1822,7 @@ export function createBrowserBridge(
             "import",
           ),
         );
-      pause();
+      stopPreview();
       renderKey = null;
       workerSent = new Map();
       workerFonts = null;
@@ -2099,36 +2100,59 @@ export function createBrowserBridge(
       return renderAt(at, await loaded(), true);
     }
   }
-  let workerSeek: WorkerSeek | null = null;
-  function supersedeWorkerSeek(): void {
-    if (!workerSeek?.showsNearest || workerSeek.at === tick) return;
-    workerSeek = null;
-    void workerPreview?.cancel().catch(onError);
+  let seekInFlight: SeekInFlight | null = null;
+  let seekUnfinished = false;
+  function supersedeSeek(): void {
+    if (!seekInFlight?.showsNearest || seekInFlight.at === tick) return;
+    const { stop } = seekInFlight;
+    seekInFlight = null;
+    stop();
+  }
+  function stopRendering(): void {
+    seekInFlight = null;
+    engine?.invalidate();
+    if (workerPreview) void workerPreview.cancel().catch(onError);
   }
   function showBitmap(bitmap: ImageBitmap | undefined): void {
     if (!bitmap || !boundCanvas) return;
     boundCanvas.getContext("bitmaprenderer")?.transferFromImageBitmap(bitmap);
     bitmapTransfers += 1;
   }
-  async function seekWorker(
+  async function renderSought<T>(
+    at: number,
+    stop: () => void,
+    render: (nearestShown: () => void) => Promise<T>,
+  ): Promise<T> {
+    const seeking: SeekInFlight = { at, stop, showsNearest: false };
+    seekInFlight = seeking;
+    seekUnfinished = true;
+    try {
+      return await render(() => {
+        seeking.showsNearest = true;
+        if (seekInFlight === seeking) supersedeSeek();
+      });
+    } catch (error) {
+      if (seekInFlight === seeking) seekUnfinished = false;
+      throw error;
+    } finally {
+      if (seekInFlight === seeking) seekInFlight = null;
+    }
+  }
+  function seekWorker(
     preview: WorkerPreview,
     at: number,
     sought: boolean,
   ): ReturnType<WorkerPreview["seek"]> {
     if (!sought) return preview.seek(at);
-    const seeking: WorkerSeek = { at, showsNearest: false };
-    workerSeek = seeking;
-    try {
-      return await preview.seek(at, {
+    const stop = (): void => void preview.cancel().catch(onError);
+    return renderSought(at, stop, (nearestShown) =>
+      preview.seek(at, {
         onProvisional: (bitmap) => {
           showBitmap(bitmap);
-          seeking.showsNearest = true;
-          supersedeWorkerSeek();
+          nearestShown();
         },
-      });
-    } finally {
-      if (workerSeek === seeking) workerSeek = null;
-    }
+      }),
+    );
   }
   async function renderFrame(
     at: number,
@@ -2144,7 +2168,10 @@ export function createBrowserBridge(
         const result = await seekWorker(workerPreview, at, sought);
         if (result.engineDiagnostics)
           workerDiagnostics = result.engineDiagnostics;
-        if (result.rendered) degradedShown = result.degradedSources ?? [];
+        if (result.rendered) {
+          seekUnfinished = false;
+          degradedShown = result.degradedSources ?? [];
+        }
         // Unchanged frames come without a bitmap; the canvas still shows them.
         showBitmap(result.bitmap);
         return result.rendered;
@@ -2159,25 +2186,43 @@ export function createBrowserBridge(
       }
     }
     if (!engine) return false;
-    const { canvas } = engine;
+    const renderer = engine;
     let exact = false;
-    const showNearest = (): void => {
+    let nearestCopied: Promise<void> | undefined;
+    const copyNearest = (): void => {
       if (!copySurface) return;
-      void createImageBitmap(canvas)
+      nearestCopied = createImageBitmap(renderer.canvas)
         .then((bitmap) => (exact ? bitmap.close() : showBitmap(bitmap)))
         .catch(onError);
     };
+    const draw = (
+      onProvisional?: () => void,
+    ): ReturnType<PreviewEngine["render"]> =>
+      renderer.render(at / 120000, {
+        generation: renderer.generation,
+        context: context(project, library),
+        ...(onProvisional ? { onProvisional } : {}),
+      });
     const {
       rendered,
       unchanged,
       degradedSources = [],
-    } = await engine.render(at / 120000, {
-      generation: engine.generation,
-      context: context(project, library),
-      ...(sought ? { onProvisional: showNearest } : {}),
-    });
-    exact = true;
-    degradedShown = degradedSources;
+    } = await (sought
+      ? renderSought(
+          at,
+          () => renderer.invalidate(),
+          (nearestShown) =>
+            draw(() => {
+              copyNearest();
+              nearestShown();
+            }),
+        )
+      : draw());
+    exact = rendered;
+    if (rendered) {
+      seekUnfinished = false;
+      degradedShown = degradedSources;
+    } else await nearestCopied;
     // Unchanged frames were not presented. Copy the frame instead of transferring the canvas:
     // Chrome on macOS crashes the page when an engine WebGL2 canvas gives up its buffer with
     // `transferToImageBitmap`.
@@ -2277,8 +2322,7 @@ export function createBrowserBridge(
     if (playing) pause();
     else playGeneration++;
     tick = nextTick;
-    supersedeWorkerSeek();
-    engine?.invalidate();
+    supersedeSeek();
     mixer?.stop();
     const requested = tick;
     // Only a newer seek supersedes this; `loaded` reads the draft when the task runs.
@@ -2291,6 +2335,17 @@ export function createBrowserBridge(
     });
   }
   function pause(): void {
+    haltPlayback();
+    if (seekInFlight?.at === tick) return;
+    stopRendering();
+    if (seekUnfinished) refreshPreview();
+  }
+  function stopPreview(): void {
+    haltPlayback();
+    stopRendering();
+    seekUnfinished = false;
+  }
+  function haltPlayback(): void {
     playing = false;
     playGeneration++;
     if (raf) cancelAnimationFrame(raf);
@@ -2298,8 +2353,6 @@ export function createBrowserBridge(
     playClock?.free();
     playClock = null;
     mixer?.stop();
-    engine?.invalidate();
-    if (workerPreview) void workerPreview.cancel().catch(onError);
   }
   // An audio start that missed its deadline and has not settled. A context that never resumes
   // (Firefox without usable output) or a stuck worklet would block Play, so video plays silent.
@@ -2390,7 +2443,8 @@ export function createBrowserBridge(
         `Unknown playback policy ${policy}`,
         "play",
       );
-    pause();
+    haltPlayback();
+    stopRendering();
     const generation = playGeneration;
     let audible =
       (engine?.audible(policy, rate) ?? false) && stalledAudio === null;
@@ -2490,7 +2544,7 @@ export function createBrowserBridge(
     canvas: HTMLCanvasElement | OffscreenCanvas,
     token: number,
   ): Promise<boolean> {
-    pause();
+    stopPreview();
     await mixer?.close();
     await supplier?.close();
     await engine?.dispose();
@@ -2898,7 +2952,7 @@ export function createBrowserBridge(
         released = true;
         if (token !== binding) return;
         ++binding;
-        pause();
+        stopPreview();
         globalThis.document?.removeEventListener(
           "visibilitychange",
           visibility,
@@ -3999,7 +4053,7 @@ export function createBrowserBridge(
     disposed = true;
     lifetime.abort();
     disposal = (async () => {
-      pause();
+      stopPreview();
       off();
       if (refreshFrame) {
         if (typeof cancelAnimationFrame === "function")

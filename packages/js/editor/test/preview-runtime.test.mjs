@@ -1816,3 +1816,137 @@ test(
     editor.dispose();
   },
 );
+
+function heldRenders(t) {
+  const renders = [];
+  globalThis.stubEngine.render = (engine, seconds, options) =>
+    new Promise((resolve, reject) => {
+      const stopped = setInterval(() => {
+        if (options.generation !== engine.generation)
+          end({ rendered: false, unchanged: false });
+      });
+      const end = (result) => {
+        clearInterval(stopped);
+        render.ended = true;
+        resolve(result);
+      };
+      const render = {
+        ended: false,
+        tick: Math.round(seconds * 120000),
+        nearest: options.onProvisional,
+        end,
+        fail(error) {
+          clearInterval(stopped);
+          reject(error);
+        },
+      };
+      renders.push(render);
+    });
+  t.after(() => (globalThis.stubEngine.render = null));
+  return async (count) => {
+    for (let i = 0; i < 200 && renders.length < count; i += 1) await settle(1);
+    assert.equal(renders.length, count);
+    return renders[count - 1];
+  };
+}
+
+for (const copied of [false, true])
+  test(
+    `a drag on the main renderer shows a picture of each seek it gets to${copied ? ", copied to the surface a worker left" : ""}`,
+    { skip },
+    async (t) => {
+      const { editor, bridge } = await session(
+        copied ? { workerFactory: () => failingWorker("init") } : {},
+      );
+      addColor(editor);
+      const canvas = new FakeCanvas(64, 36);
+      await bridge.bindPreview(canvas);
+      await bridge.seek(0);
+      const reached = heldRenders(t);
+      const before = canvas.transferred;
+
+      const first = bridge.seek(4000);
+      const firstRender = await reached(1);
+      const second = bridge.seek(8000);
+      await settle(5);
+      assert.equal(firstRender.ended, false, "it has shown nothing yet");
+      firstRender.nearest();
+      assert.equal(await first, false);
+      const secondRender = await reached(2);
+      assert.equal(secondRender.tick, 8000);
+      if (copied) assert.equal(canvas.transferred, before + 1);
+      const third = bridge.seek(12000);
+      secondRender.end();
+      assert.equal(await second, true);
+      (await reached(3)).end();
+      assert.equal(await third, true);
+      if (copied) assert.equal(canvas.transferred, before + 3);
+      await bridge.dispose();
+      editor.dispose();
+    },
+  );
+
+test(
+  "a pause after a seek showed its nearest frame leaves the sought frame on screen, whatever stopped the seek",
+  { skip },
+  async (t) => {
+    const { editor, bridge, reported } = await session();
+    addColor(editor);
+    await bridge.bindPreview(new FakeCanvas(64, 36));
+    const reached = heldRenders(t);
+
+    const sought = bridge.seek(4000);
+    const render = await reached(1);
+    render.nearest();
+    bridge.pause();
+    await settle(5);
+    render.end();
+    assert.equal(await sought, true);
+
+    const stopped = bridge.seek(8000);
+    (await reached(2)).nearest();
+    const playing = bridge.play();
+    assert.equal(await stopped, false);
+    await playing;
+    bridge.pause();
+    const again = await reached(3);
+    assert.ok(again.tick >= 8000);
+    assert.equal(again.nearest, undefined);
+    again.end();
+    await settle(5);
+    bridge.pause();
+    await settle(10);
+    await reached(3);
+    assert.deepEqual(reported, []);
+    await bridge.dispose();
+    editor.dispose();
+  },
+);
+
+test(
+  "a seek that fails after its nearest frame reports it, and the next seek draws",
+  { skip },
+  async (t) => {
+    const { editor, bridge } = await session();
+    addColor(editor);
+    await bridge.bindPreview(new FakeCanvas(64, 36));
+    const reached = heldRenders(t);
+    const failing = bridge.seek(4000);
+    const render = await reached(1);
+    render.nearest();
+    render.fail(
+      Object.assign(new Error("the source stopped"), { code: "DECODE_FAILED" }),
+    );
+    await assert.rejects(failing, { code: "DECODE_FAILED" });
+    assert.equal(bridge.previewIssue, "the source stopped");
+    bridge.pause();
+    const next = bridge.seek(0);
+    const drawn = await reached(2);
+    assert.equal(drawn.tick, 0);
+    drawn.end();
+    assert.equal(await next, true);
+    assert.equal(bridge.previewIssue, null);
+    await bridge.dispose();
+    editor.dispose();
+  },
+);
