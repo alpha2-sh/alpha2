@@ -30,6 +30,7 @@ import {
 import {
   aacLayoutRefusal,
   audioContinuity,
+  audioLoadProjectFollow,
   audioMatroskaCodecDelay,
   audioOnlyMp4AndWebmHoldOneAudioTrack,
   audioOnlyWavIsTheMix,
@@ -215,6 +216,7 @@ export const cases = {
   "export-working-set": exportWorkingSet,
   "audio-seek-state": audioSeekState,
   "audio-continuity": audioContinuity,
+  "audio-load-project-follow": audioLoadProjectFollow,
   "audio-window-preroll": audioWindowPreroll,
   "audio-matroska-codec-delay": audioMatroskaCodecDelay,
   "audio-speaker-layout": audioSpeakerLayout,
