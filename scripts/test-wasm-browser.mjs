@@ -164,13 +164,10 @@ const HELD_FILE_BYTES = 64 * 1024 * 1024;
 const heldFiles = new Map();
 
 /**
- * Keeps the body a page `PUT`s at `/__held/<name>`, serves it like any file after `?delay=<ms>`,
- * and lists the byte ranges it was asked for at `?ranges`.
- *
  * @param {import("node:http").IncomingMessage} request
  * @param {import("node:http").ServerResponse} response
  * @param {URL} url
- * @returns {Promise<Buffer | null>} The bytes to serve, or null once answered.
+ * @returns {Promise<Buffer | null>}
  */
 async function heldFile(request, response, url) {
   if (request.method === "PUT") {

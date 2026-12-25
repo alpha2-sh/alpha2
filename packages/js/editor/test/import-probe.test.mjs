@@ -35,8 +35,7 @@ let element = { duration: Infinity, videoWidth: 0, videoHeight: 0 };
 /**
  * Fires what Chrome fires once loading starts: `loadeddata` for playable media, sound alone
  * included, `error` for media its pipeline refuses, and nothing for an element that never loads
- * (`silent`). `clone` is what `cloneNode` gives, `"error"` by default. A `preload: "none"` element
- * starts loading only in `load`.
+ * (`silent`). `clone` is what `cloneNode` gives, `"error"` by default.
  */
 class FakeVideo extends EventTarget {
   constructor(props = element) {
