@@ -1166,6 +1166,7 @@ export function createBrowserBridge(
     binding = 0,
     queue: Promise<unknown> = Promise.resolve(),
     renderKey: string | null = null,
+    loadingDocument: EditorDocument | null = null,
     tick = 0,
     playing = false,
     // How playback was requested, so a recovered preview resumes it the same way.
@@ -1567,13 +1568,20 @@ export function createBrowserBridge(
     JSON.stringify(
       Object.values(document.assets).map((a) => ownerKey(document, a)),
     );
-  const loaded = async (): Promise<Project> => {
-    let document = editor.draft;
+  async function loaded(): Promise<Project> {
+    try {
+      return await loadDraft();
+    } finally {
+      loadingDocument = null;
+    }
+  }
+  async function loadDraft(): Promise<Project> {
+    let document = (loadingDocument = editor.draft);
     if (textPending(document)) {
       const binding = await decisions();
       if (disposed)
         throw new EditorError("disposed", "Bridge is disposed", "preview");
-      document = editor.draft;
+      document = loadingDocument = editor.draft;
       materializeText(document, binding);
     }
     const checked = compileEditorDocument(document);
@@ -1582,7 +1590,12 @@ export function createBrowserBridge(
       ...checked,
       project: withPreviewOutput(checked.project),
     };
-    if (!engine || !hasContent(compiled.project)) return compiled.project;
+    if (!engine) return compiled.project;
+    if (!hasContent(compiled.project)) {
+      if (playing) pause();
+      renderKey = null;
+      return compiled.project;
+    }
     // The engine selects original or proxy. The answer depends only on the projection, the shown
     // node and the catalog, so a scrub over an unchanged document asks once.
     await discoverProxies(document, preferredPreviewMedia === "proxies");
@@ -1640,8 +1653,14 @@ export function createBrowserBridge(
     const key = renderKeyOf(document);
     // Configure audio once the edit settles; sound only plays after a gesture anyway.
     const settled = document === editor.document;
-    const live = playing && canPlayOn(compiled.project);
-    if (renderKey !== key || loadedSelection !== selectionKey) {
+    const reloads = renderKey !== key || loadedSelection !== selectionKey;
+    const restarts = reloads && playing && !canPlayOn(compiled.project);
+    if (restarts) pause();
+    const live = playing;
+    const stopped = playGeneration;
+    if (reloads) {
+      const firstLoad = renderKey === null;
+      renderKey = null;
       if (!live) mixer?.stop();
       engine.invalidate();
       // Keep decoders warm by reopening only sources whose runtime changed.
@@ -1681,7 +1700,7 @@ export function createBrowserBridge(
           : null;
       if (onCpu()) reportCpuEffects(engine.projectRuntimeEffects());
       // A worker given up for one project is tried again for the next.
-      if (renderKey !== null && !workerPreview) workerGivenUp = false;
+      if (!firstLoad && !workerPreview) workerGivenUp = false;
       // Frames and surfaces are the document size times the preview scale, rounded by the engine.
       let renderSize = engine.previewSize;
       if (renderSize) engine.resize(renderSize[0], renderSize[1]);
@@ -1767,8 +1786,9 @@ export function createBrowserBridge(
       );
       audioKey = key;
     }
+    if (restarts) resumePlayback(stopped);
     return compiled.project;
-  };
+  }
   const off = editor.subscribe(() => {
     if (editor.generation !== sessionGeneration) {
       sessionGeneration = editor.generation;
@@ -1933,8 +1953,10 @@ export function createBrowserBridge(
   function refresh(): void {
     refreshFrame = 0;
     if ((!engine && !recoveryPending) || disposed) return;
-    if (engine && renderKeyOf(editor.draft) === renderKey) return;
-    refreshPreview();
+    const current = loadingDocument
+      ? loadingDocument === editor.draft
+      : engine && renderKeyOf(editor.draft) === renderKey;
+    if (!current) refreshPreview();
   }
   function canPlayOn(project: Project): boolean {
     if (!engine || !playRequest || !hasContent(project)) return false;
@@ -1953,12 +1975,9 @@ export function createBrowserBridge(
       frame_rate.den === settings.frame_rate.den
     );
   }
-  function restartPlayback(): void {
+  function resumePlayback(stopped: number): void {
     const resume = playRequest;
-    pause();
-    refreshPreview();
     if (!resume) return;
-    const stopped = playGeneration;
     void Promise.resolve()
       .then(() =>
         disposed || playing || playGeneration !== stopped
@@ -1984,20 +2003,16 @@ export function createBrowserBridge(
     }).catch(onError);
   }
   async function refreshPlayback(): Promise<boolean> {
-    const { project, diagnostics } = compileEditorDocument(editor.draft);
-    if (diagnostics.length > 0 || !canPlayOn(project)) {
-      restartPlayback();
-      return false;
-    }
     const generation = playGeneration;
+    let project: Project;
     try {
-      await loaded();
+      project = await loaded();
     } catch (error) {
       if (generation === playGeneration) pause();
       throw error;
     }
     playbackRequestedTick = null;
-    return playing ? false : renderAt(tick, loadedProject);
+    return playing ? false : renderAt(tick, project);
   }
   let previewIssue: string | null = null;
   /** Sources the last frame showed through the browser's own tone mapping. */
