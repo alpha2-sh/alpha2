@@ -369,6 +369,7 @@ def test_text_accepts_the_own_text_fields_under_strict_type_checking() -> None:
             'fitted = text("A long headline", font_size_fit={"min": 0.04})',
             'animated = text("Wave", text_animators=[])',
             'grouped = text("Wave", text_animator_grouping="word")',
+            'heavier = text("Heavy", embolden=0.05)',
             'pivoted = text("Wave", text_animator_pivot={"x": 0.5, "y": 0.8})',
         ]
     )
@@ -376,6 +377,26 @@ def test_text_accepts_the_own_text_fields_under_strict_type_checking() -> None:
         ["--config-file", os.devnull, "--strict", "--no-incremental", "-c", source]
     )
     assert status == 0, stdout
+
+
+def emboldened(embolden: float) -> list[Any]:
+    return [
+        project_of(layout(text("Heavy", embolden=embolden))),
+        project_of({"type": "text", "text": "Heavy", "style": {"embolden": embolden}}),
+    ]
+
+
+@pytest.mark.parametrize("embolden", [0, 0.1])
+def test_an_embolden_in_range_validates(embolden: float) -> None:
+    for project in emboldened(embolden):
+        assert alpha2.validate_project(project.build()) == []
+
+
+@pytest.mark.parametrize("embolden", [-0.01, 0.11, float("nan"), float("inf")])
+def test_an_embolden_out_of_range_is_refused(embolden: float) -> None:
+    for project in emboldened(embolden):
+        with pytest.raises(ValueError, match=r"embolden|generator|JSON"):
+            project.build()
 
 
 def test_text_writes_the_own_text_fields_and_the_project_validates() -> None:

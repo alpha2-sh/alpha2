@@ -24,7 +24,7 @@ Every node of the tree is one kind of box. A box is a container when it has `chi
 | Item | `width`, `height`, `min_width`, `min_height`, `max_width`, `max_height`, `aspect_ratio`, `margin`, `align_self`, `position` (`relative`, `absolute`), `inset` | Not on the root. Absent sizes are `auto`; `min_*` auto is the CSS automatic minimum size. No `auto` margins. |
 | Flex item | `flex_grow`, `flex_shrink`, `flex_basis` | In a flex container only. |
 | Grid item | `grid_column`, `grid_row`, `justify_self` | In a grid only. |
-| Text style | `font_family`, `font_size`, `font_weight`, `font_synthesis_weight`, `fill`, `line_height`, `letter_spacing`, `text_align`, `strokes`, `shadows` | On any box; inherited. See [Text](#text). |
+| Text style | `font_family`, `font_size`, `font_weight`, `font_synthesis_weight`, `embolden`, `fill`, `line_height`, `letter_spacing`, `text_align`, `strokes`, `shadows` | On any box; inherited. See [Text](#text). |
 | Own text | `font_size_fit`, `line_clamp`, `text_animators`, `text_animator_grouping`, `text_animator_pivot` | The box's own text only; not inherited. See [Line clamping](#line-clamping), [Font size fitting](#font-size-fitting), and [Text animators](#text-animators). |
 | Drawn after layout | `opacity`, `translate`, `scale`, `rotation_degrees`, `blend_mode`, `clip_path` | About the border box's center; they never move other boxes. A box with any of them, or with hidden overflow, is drawn as one group: its opacity is group opacity. `blend_mode` takes a clip's `blend_mode` values; see below. |
 
@@ -62,7 +62,7 @@ Field names are CSS property names in snake_case, and keyword values CSS keyword
 
 A box's `text` is its content: one paragraph, wrapped at the box's content width, drawn in the style the box sets or inherits. `\n` starts a line. Lines are aligned in the content width; there is no vertical alignment inside a text box, so align it from its parent. In a row a text box is as wide as its text, up to the room it has; in a column it takes the column's width.
 
-The text style is inherited, as CSS inherits it: `font_family`, `font_size`, `font_weight`, `font_synthesis_weight`, `fill`, `line_height`, `letter_spacing`, `text_align`, `strokes` and `shadows` may be set on any box and apply to every text in it that does not set its own (`strokes` and `shadows` as whole lists, as CSS inherits `text-shadow`). The root's are the initial values: the host's first font, `0.05`, `400`, `none`, white, `1.2`, `0`, `start` (as in CSS), no strokes and no shadows. A `fill` is a color or a gradient over the text's layout box. `fill`, `strokes` and `shadows` may be keyframed (see [Keyframes and curves](animation.md#modes)). An animated `font_size` on a container animates every text that inherits it. A `font_size` is at most the picture's shorter side; in pixels, it is held to that on the project canvas.
+The text style is inherited, as CSS inherits it: `font_family`, `font_size`, `font_weight`, `font_synthesis_weight`, `embolden`, `fill`, `line_height`, `letter_spacing`, `text_align`, `strokes` and `shadows` may be set on any box and apply to every text in it that does not set its own (`strokes` and `shadows` as whole lists, as CSS inherits `text-shadow`). The root's are the initial values: the host's first font, `0.05`, `400`, `none`, `0`, white, `1.2`, `0`, `start` (as in CSS), no strokes and no shadows. A `fill` is a color or a gradient over the text's layout box. `fill`, `strokes` and `shadows` may be keyframed (see [Keyframes and curves](animation.md#modes)). An animated `font_size` on a container animates every text that inherits it. A `font_size` is at most the picture's shorter side; in pixels, it is held to that on the project canvas.
 
 Lines are `line_height` font sizes apart, baseline to baseline. Each line's em box, 0.8 of a font size above its baseline and 0.2 below, is centered in its line when the line is taller than an em, as CSS splits the leading in half above and below. Unlike CSS, the em box is these nominal metrics, not the font's own ascent and descent, so a line's place does not depend on which font in the stack draws it. When lines are closer than an em, the first line's em box is flush with the box's top and the box grows to hold the last one's.
 
@@ -75,6 +75,8 @@ Lines are `line_height` font sizes apart, baseline to baseline. Each line's em b
 - A host registers every face of a font collection (`.ttc`) so each weight can be matched; missing glyphs fall back to other faces of the same family before other families.
 - `font_synthesis_weight` defaults to `none` (CSS defaults to `auto`). With `none`, missing weights draw the nearest available face without emboldening.
 - With `font_synthesis_weight: "auto"`, weights of `600` or more drawn from a face whose weight (or `wght` axis) stays below `600` embolden outlines by 1/48 em on each side (as FreeType does). Advances do not change, so line breaks and measured boxes stay identical; color and bitmap emoji draw unchanged.
+
+`embolden` grows every glyph's outline on each side by a fraction of its font size, from `0` (the default) to `0.1`, at any weight and on top of a synthesized bold. It does not animate. As with a synthesized bold, advances, line breaks, and measured boxes do not change, and color and bitmap emoji draw unchanged.
 
 ```json
 {

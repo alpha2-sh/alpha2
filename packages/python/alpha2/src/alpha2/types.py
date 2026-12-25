@@ -154,6 +154,9 @@ MAX_EFFECT_INPUTS = 8
 MAX_EFFECT_RESOURCES = 10000
 """Mirrors `alpha2_model::MAX_EFFECT_RESOURCES`."""
 
+MAX_EMBOLDEN = 0.1
+"""Mirrors `alpha2_model::MAX_EMBOLDEN`."""
+
 MAX_ENVELOPE_MS = 10000
 """Mirrors `alpha2_model::MAX_ENVELOPE_MS`."""
 
@@ -2415,6 +2418,10 @@ class LayoutNode(TypedDict):
     """How the box lays its children out. Default `flex`. Like every container field, not on a
     box with text or shape content.
     """
+    embolden: NotRequired[float | None]
+    """How far each glyph's outline is grown on every side, as a fraction of its font size, in
+    `[0, 0.1]`, as a text style's `embolden`. Not animated. Inherited; the root's is 0.
+    """
     fill: NotRequired[Styled[Paint] | None]
     """What paints the text's glyphs, as a text style's `fill`, bare or keyframed. Inherited; the
     root's is white.
@@ -4455,6 +4462,11 @@ class TextStyle(TypedDict):
 
     Default: `null`.
     """
+    embolden: NotRequired[float]
+    """How far each glyph's outline is grown on every side, as a fraction of its font size, in
+    `[0, 0.1]`, on top of a synthesized bold. Advances and line breaks do not change; color
+    and bitmap glyphs are drawn as they are. Not animated. Default 0.
+    """
     fill: NotRequired[Styled[Paint]]
     """What paints the glyphs; a color reads as a solid paint. Gradient positions are in the
     text's layout box, `(0, 0)` top-left to `(1, 1)` bottom-right, and a radial radius is a
@@ -4565,6 +4577,8 @@ class TextStylePatch(TypedDict):
     """See `TextStyle::animators`."""
     background: NotRequired[TextBackground | None]
     """The box behind each line; `null` removes the base's."""
+    embolden: NotRequired[float | None]
+    """See `TextStyle::embolden`."""
     fill: NotRequired[Styled[Paint] | None]
     """See `TextStyle::fill`."""
     font_family: NotRequired[str | None]

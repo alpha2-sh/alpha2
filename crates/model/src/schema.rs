@@ -375,6 +375,7 @@ pub fn project_limits_json() -> Value {
             "MAX_LETTER_SPACING",
             json!(crate::LETTER_SPACING_RANGE.end()),
         ),
+        ("MAX_EMBOLDEN", json!(crate::EMBOLDEN_RANGE.end())),
         ("MIN_FONT_WEIGHT", json!(crate::FONT_WEIGHT_RANGE.start())),
         ("MAX_FONT_WEIGHT", json!(crate::FONT_WEIGHT_RANGE.end())),
         ("MAX_TEXT_STROKES", json!(crate::MAX_TEXT_STROKES)),

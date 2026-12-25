@@ -250,6 +250,9 @@ pub struct TextStylePatch {
     /// See [`TextStyle::font_synthesis_weight`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub font_synthesis_weight: Option<crate::FontSynthesis>,
+    /// See [`TextStyle::embolden`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub embolden: Option<f32>,
     /// See [`TextStyle::font_style`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub font_style: Option<crate::FontStyle>,
@@ -361,6 +364,9 @@ impl TextStylePatch {
         }
         if let Some(synthesis) = self.font_synthesis_weight {
             style.font_synthesis_weight = synthesis;
+        }
+        if let Some(embolden) = self.embolden {
+            style.embolden = embolden;
         }
         if let Some(font_style) = self.font_style {
             style.font_style = font_style;

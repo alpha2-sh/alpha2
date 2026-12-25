@@ -79,6 +79,7 @@ class ItemProps(TypedDict, total=False):
     font_size: Size | Keyframed[Size]
     font_weight: int
     font_synthesis_weight: FontSynthesis
+    embolden: float
     fill: Paint | Keyframed[Paint]
     line_height: float
     letter_spacing: float
