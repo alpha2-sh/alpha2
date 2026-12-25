@@ -47,6 +47,7 @@ export const fitted = text("A long headline", { font_size_fit: { min: 0.04 } });
 export const animated = text("Wave", { text_animators: [] });
 export const grouped = text("Wave", { text_animator_grouping: "word" });
 export const pivoted = text("Wave", { text_animator_pivot: { x: 0.5, y: 0.8 } });
+export const heavier = text("Heavy", { embolden: 0.05 });
 export const inBox = box({ line_clamp: { max_lines: 3 } });
 `),
     [],

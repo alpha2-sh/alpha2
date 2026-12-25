@@ -7,6 +7,7 @@ import {
   MAX_CAPTION_STYLES,
   MAX_CLASS_NAME_BYTES,
   MAX_DASH_ENTRIES,
+  MAX_EMBOLDEN,
   MAX_FONT_FAMILY_BYTES,
   MAX_FONT_SCALE,
   MAX_FONT_WEIGHT,
@@ -208,6 +209,7 @@ export function validTextStyle(style: unknown, maxFontSize: number): boolean {
     within(style.line_height ?? 1.2, MIN_LINE_HEIGHT, MAX_LINE_HEIGHT) &&
     within(style.letter_spacing ?? 0, MIN_LETTER_SPACING, MAX_LETTER_SPACING) &&
     validFontWeight(style.font_weight ?? 400) &&
+    validEmbolden(style.embolden ?? 0) &&
     within(style.max_width ?? 0.9, 0, 1, true) &&
     (style.max_height == null || within(style.max_height, 0, 1, true)) &&
     (style.font_size_fit == null ||
@@ -741,6 +743,14 @@ export function validTextShadows(shadows: unknown): boolean {
       )
     );
   });
+}
+
+export function validEmbolden(embolden: unknown): boolean {
+  return (
+    finiteNumber(embolden) &&
+    Math.fround(embolden) >= 0 &&
+    Math.fround(embolden) <= Math.fround(MAX_EMBOLDEN)
+  );
 }
 
 export function validFontWeight(weight: unknown): boolean {
