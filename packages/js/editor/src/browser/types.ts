@@ -751,6 +751,9 @@ export interface BrowserBridge {
    * `drop_video_keep_audio`), stopping at export/content end or looping with `loop`.
    * - Audio plays only at `rate === 1` when allowed; audio startup failures (>3 s) or undecodable
    *   streams fall back to silence and report `audio_unavailable` via `onError`.
+   * - An edit is shown and heard while playback goes on, its sound after what is already buffered
+   *   (under 0.5 s). An edit of the sample rate or frame rate starts playback again from the
+   *   playhead.
    * - Rejects with `invalid_rate` (zero/non-finite) or `invalid_policy`.
    */
   play(

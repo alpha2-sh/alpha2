@@ -208,6 +208,7 @@ export class AudioWindowSupplier {
   #lastStarts = new Map<string, bigint>();
   /** Per source, the tick the engine's audio was last trimmed below (or would have been). */
   #trimmed = new Map<string, bigint>();
+  #assetsAtLoad = new Map<string, AudioAssetLike>();
   /** The earliest tick each running `supply` needs, per source. */
   #inFlight = new Set<Map<string, bigint>>();
 
@@ -222,11 +223,39 @@ export class AudioWindowSupplier {
   configure(engine: AudioSupplyEngine, project: AudioProjectLike): void {
     this.#controller.abort(new DOMException("Project reloaded", "AbortError"));
     this.#controller = new AbortController();
-    this.#engine = engine;
-    this.#sampleRate = project.settings.sample_rate;
     this.#generation += 1;
     this.#lastStarts.clear();
     this.#trimmed.clear();
+    this.#load(engine, project);
+  }
+
+  /**
+   * Goes on with `project`, another version of the configured one, which `engine` has just loaded.
+   * Running supplies continue and decoders stay open, except for sources that are gone or read
+   * another file. Returns the sources that read something else than before.
+   */
+  update(engine: AudioSupplyEngine, project: AudioProjectLike): string[] {
+    const before = this.#assetsAtLoad;
+    this.#load(engine, project);
+    return [...this.#assetsAtLoad]
+      .filter(([id, asset]) => {
+        const previous = before.get(id);
+        return (
+          previous?.file !== asset.file ||
+          previous?.audioBuffer !== asset.audioBuffer
+        );
+      })
+      .map(([id]) => id);
+  }
+
+  #load(engine: AudioSupplyEngine, project: AudioProjectLike): void {
+    this.#engine = engine;
+    this.#sampleRate = project.settings.sample_rate;
+    this.#assetsAtLoad = new Map();
+    for (const { id } of project.sources) {
+      const asset = this.#library.get(id);
+      if (asset) this.#assetsAtLoad.set(id, asset);
+    }
 
     const audible = new Set(
       audibleSources(project, this.#library).map(({ id }) => id),
@@ -237,6 +266,10 @@ export class AudioWindowSupplier {
       closeDecoder(entry.promise);
       this.#decoders.delete(lane);
     }
+  }
+
+  #assetOf(sourceId: string): AudioAssetLike | undefined {
+    return this.#library.get(sourceId) ?? this.#assetsAtLoad.get(sourceId);
   }
 
   /**
@@ -418,7 +451,7 @@ export class AudioWindowSupplier {
     )
       return;
 
-    const asset = this.#library.get(sourceId);
+    const asset = this.#assetOf(sourceId);
     if (!asset) throw new Error(`audio source ${sourceId} is unavailable`);
     // A page-made `AudioBuffer` is a single stream; another stream of it is covering silence.
     if (asset.audioBuffer && (stream ?? 0) > 0) {
@@ -436,6 +469,10 @@ export class AudioWindowSupplier {
       uploadSilence(silenced.planes);
       return;
     }
+    const replaced = (): boolean => {
+      const current = this.#assetOf(sourceId);
+      return !current || current.file !== asset.file;
+    };
     let block: BrowserAudioBlock;
     try {
       block = asset.audioBuffer
@@ -457,13 +494,14 @@ export class AudioWindowSupplier {
             signal,
           );
     } catch (error) {
+      if (!signal.aborted && replaced()) return;
       const planes = this.#silence(lane, sourceId, stream, asset, error);
       if (planes === null) throw error;
       uploadSilence(planes);
       return;
     }
     throwIfAborted(signal);
-    if (generation !== this.#generation) return;
+    if (generation !== this.#generation || replaced()) return;
     engine.uploadAudioBlock(
       sourceId,
       block.startSample,
@@ -627,6 +665,8 @@ export class EngineAudioMixer {
   #onUnderrun: (() => void) | null = null;
   #onError: ((error: unknown) => void) | null = null;
   #priming = false;
+  #projectVersion = 0;
+  #silentSources = new Set<string>();
   #onLevels: ((levels: AudioLevels) => void) | null = null;
   #levelQueue: AudioLevels[] = [];
   #levelTimer: ReturnType<typeof setTimeout> | null = null;
@@ -694,6 +734,30 @@ export class EngineAudioMixer {
     this.#sampleRate = sampleRate;
     if (this.#onLevels) engine.setAudioLevels(true);
     if (this.#node) await configureEngineMixedAudio(this.#node);
+    return true;
+  }
+
+  /**
+   * Plays on with `project`, another version of the playing one, which `engine` has just loaded.
+   * What is already buffered is heard first. Returns `false`, changing nothing, unless sound is
+   * playing from `engine` and `supplier` at the project's sample rate.
+   */
+  update(
+    engine: AudioMixEngine,
+    project: AudioProjectLike,
+    supplier: AudioWindowSupplier,
+  ): boolean {
+    if (
+      this.#pump === null ||
+      this.#clock === null ||
+      this.#engine !== engine ||
+      this.#supplier !== supplier ||
+      this.#sampleRate !== project.settings.sample_rate
+    )
+      return false;
+    for (const id of supplier.update(engine, project))
+      this.#silentSources.delete(id);
+    this.#projectVersion += 1;
     return true;
   }
 
@@ -952,19 +1016,21 @@ export class EngineAudioMixer {
   ): TimelineAudioSource {
     const onError = this.#onError;
     const volume = (): number => this.volume;
-    // Sources still missing after a forced supply, mixes in a row they held up, and the sources
-    // that play silent for the rest of this start.
     let waitingFor = "",
       waits = 0;
-    const silent = new Set<string>();
+    const silent = (this.#silentSources = new Set<string>());
     return {
       sampleRate: this.#sampleRate,
       channels: 2,
       mix: async (startSample, frames) => {
-        await supplier.supply(startSample, frames, {
-          signal,
-          silentSources: silent,
-        });
+        const version = this.#projectVersion;
+        const supply = (): Promise<void> =>
+          supplier.supply(startSample, frames, {
+            signal,
+            silentSources: silent,
+          });
+        await supply();
+        if (version !== this.#projectVersion) await supply();
         let planes = mixBlock(engine, startSample, frames, true);
         let missing = missingAudioSources(engine);
         if (missing.length > 0) {
