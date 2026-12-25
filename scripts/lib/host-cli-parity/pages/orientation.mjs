@@ -1,11 +1,12 @@
 import { basename } from "node:path";
 
+import { IMPORTS } from "../../wasm-browser/page.mjs";
 import { orientationAssets } from "../fixtures.mjs";
 
 export function orientationPage() {
   return `<!doctype html>
 <html><head><title>pending</title>
-<script type="importmap">{"imports":{"mediabunny":"/node_modules/mediabunny/dist/bundles/mediabunny.mjs"}}</script>
+<script type="importmap">${JSON.stringify({ imports: IMPORTS })}</script>
 </head><body><script type="module">
 import init, { WebEffectRegistry } from "/packages/js/alpha2/wasm/alpha2_wasm.js";
 import { chromaSitingForCodec, copyPlanarYuvFrame, uploadPlanarYuvFrame } from "/packages/js/alpha2/dist/hdr-frames.js";

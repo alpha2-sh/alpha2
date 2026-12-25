@@ -18,7 +18,11 @@ const sha256 = async (bytes) => [...new Uint8Array(await crypto.subtle.digest("S
   .map((byte) => byte.toString(16).padStart(2, "0")).join("");
 const codeOf = (promise) => promise.then(() => "resolved", (error) => error?.code ?? String(error));
 const { ALL_FORMATS, BlobSource, Input } = await import("mediabunny");
-const importVideo = async (bridge, bytes) => {
+const importVideo = async (
+  bridge, bytes,
+  /** @type {any} */ file = new File([bytes], "clip.mp4", { type: "video/mp4" }),
+  /** @type {any} */ options = undefined,
+) => {
   const input = new Input({ source: new BlobSource(bytes), formats: ALL_FORMATS });
   let codec = "no video track";
   let decodes = false;
@@ -33,7 +37,7 @@ const importVideo = async (bridge, bytes) => {
     input.dispose();
   }
   try {
-    const { assetIds } = await bridge.importFiles([new File([bytes], "clip.mp4", { type: "video/mp4" })]);
+    const { assetIds } = await bridge.importFiles([file], options);
     return assetIds[0];
   } catch (error) {
     if (!decodes && error?.cause?.code === "DECODE_UNAVAILABLE")
@@ -862,7 +866,8 @@ const bridge = createBrowserBridge({
 const canvas = document.createElement("canvas");
 document.body.append(canvas);
 await bridge.bindPreview(canvas);
-const { assetIds: [id] } = await bridge.importFiles([{ url: url + "?delay=25", name: "long.mp4" }], { contentHash: false, thumbnail: false });
+const id = await importVideo(bridge, new Blob([long]), { url: url + "?delay=25", name: "long.mp4" },
+  { contentHash: false, thumbnail: false });
 const kept = rangeCacheBytes();
 const handed = requests.filter(({ type }) => type === "warm-file").map(({ blocks }) => blocks.length);
 const span = { start: 0, end: LOOPS * LOOP_SECONDS * 120000 };
