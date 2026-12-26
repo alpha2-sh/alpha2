@@ -41,6 +41,17 @@ export async function holdProxy(hash) {
 }
 
 /**
+ * Runs `body` with the proxy of `hash` kept from every reader, only if no page holds it in use
+ * ({@link holdProxy}), and resolves to whether it ran. Without Web Locks it runs.
+ * @param {string} hash
+ * @param {() => Promise<void>} body
+ * @returns {Promise<boolean>}
+ */
+export function whenProxyUnheld(hash, body) {
+  return whenUnheld(lockName(hash), body);
+}
+
+/**
  * Runs `make` as the only page of the origin making the proxy of `hash`, waiting for a page already
  * making it so the caller can find that proxy instead. `make` is told whether it holds the turn;
  * without Web Locks it runs at once, holding nothing. Rejects with `signal.reason` if `signal`
@@ -109,7 +120,7 @@ export async function removeKeptProxies(hashes) {
           if (error?.name !== "NotFoundError") throw error;
         });
     };
-    const done = await whenUnheld(lockName(hash), erase);
+    const done = await whenProxyUnheld(hash, erase);
     (done ? removed : inUse).push(hash);
   }
   return { removed, inUse };

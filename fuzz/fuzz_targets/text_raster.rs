@@ -111,6 +111,7 @@ fuzz_target!(|data: &[u8]| {
         });
     }
     let synthesize_bold = bytes.byte() % 2 == 0;
+    let embolden = bytes.unit() * alpha2_text::MAX_EMBOLDEN;
     let Ok(text) = std::str::from_utf8(bytes.0) else {
         return;
     };
@@ -130,6 +131,7 @@ fuzz_target!(|data: &[u8]| {
         letter_spacing: spacing,
         font_weight: if synthesize_bold { 700 } else { 400 },
         synthesize_bold,
+        embolden,
         clamp: None,
         spans: Vec::new(),
         advance_headroom,

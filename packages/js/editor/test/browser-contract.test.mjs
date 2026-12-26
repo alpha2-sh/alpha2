@@ -331,3 +331,14 @@ test("a browser export rate the engine cannot read is refused before the export 
   await bridge.dispose();
   await editor.dispose();
 });
+test("an export of the mix alone takes no host mix", async () => {
+  const editor = createEditor();
+  const bridge = createBrowserBridge({ editor });
+  const hostAudio = { sampleRate: 48_000, open: () => assert.fail("opened") };
+  assert.throws(() => bridge.startExport({ video: false, hostAudio }), {
+    name: "EditorError",
+    code: "invalid_export_video",
+  });
+  await bridge.dispose();
+  await editor.dispose();
+});

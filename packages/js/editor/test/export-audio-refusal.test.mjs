@@ -139,9 +139,14 @@ test(
       () => bridge.startExport({ undecodableAudio: "drop" }),
       (error) => error.code === "invalid_undecodable_audio",
     );
+    const hostAudio = {
+      sampleRate: 48_000,
+      open: () => assert.fail("a cancelled export opens no mix"),
+    };
     for (const options of [
       { undecodableAudio: "silence" },
       { includeAudio: false },
+      { hostAudio },
     ])
       await bridge
         .startExport({ output: { kind: "memory" }, ...options })

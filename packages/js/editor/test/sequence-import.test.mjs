@@ -235,3 +235,67 @@ test("each provider module's wasm URL is sent by name, the core one from extensi
   );
   assert.deepEqual(extensionWasmUrls(undefined), {});
 });
+
+function pngHeader(name, width, height) {
+  const bytes = new Uint8Array(24);
+  bytes.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  const view = new DataView(bytes.buffer);
+  view.setUint32(16, width);
+  view.setUint32(20, height);
+  return new File([bytes], name, { type: "image/png" });
+}
+
+test("a PNG sequence's thumbnail is its first frame, at most as wide as asked and never enlarged", async () => {
+  const opened = [];
+  const stubs = {
+    createImageBitmap: async () => {
+      opened.push(1);
+      return { close() {} };
+    },
+    OffscreenCanvas: class {
+      constructor(width, height) {
+        Object.assign(this, { width, height });
+      }
+      getContext() {
+        return { drawImage() {} };
+      }
+      async convertToBlob() {
+        return new Blob(["png"]);
+      }
+    },
+    FileReader: class {
+      readAsDataURL() {
+        queueMicrotask(() => {
+          this.result = "data:image/png;,";
+          this.onload();
+        });
+      }
+    },
+  };
+  const before = Object.fromEntries(
+    Object.keys(stubs).map((name) => [name, globalThis[name]]),
+  );
+  Object.assign(globalThis, stubs);
+  try {
+    const thumbnail = async (width, height, option) => {
+      const { runtime: staged } = await runtime.stageSequence(
+        [pngHeader("a_1.png", width, height)],
+        { frameRate: { num: 10, den: 1 }, thumbnail: option },
+      );
+      return (
+        staged.thumbnail && [staged.thumbnail.width, staged.thumbnail.height]
+      );
+    };
+    assert.deepEqual(await thumbnail(48, 32), [48, 32]);
+    assert.deepEqual(await thumbnail(1920, 1080), [160, 90]);
+    assert.deepEqual(await thumbnail(1920, 1080, { width: 240 }), [240, 135]);
+    opened.length = 0;
+    assert.equal(await thumbnail(1920, 1080, false), null);
+    assert.deepEqual(opened, [], "no frame is decoded");
+    await assert.rejects(thumbnail(48, 32, { width: 0 }), {
+      code: "invalid_thumbnail",
+    });
+  } finally {
+    Object.assign(globalThis, before);
+  }
+});

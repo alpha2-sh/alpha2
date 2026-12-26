@@ -12,7 +12,7 @@ fn promo() -> Value {
             {"name": "layout", "type": "enum", "values": ["wide", "tall"], "default": "wide"},
             {"name": "tags", "type": "list", "max_items": 3, "item": [{"name": "label", "type": "text"}]},
         ],
-        "canvas": {"$switch": "layout", "cases": {"wide": "youtube-1080p", "tall": "story"}},
+        "canvas": {"$switch": "layout", "cases": {"wide": "1080p", "tall": "story"}},
         "duration": 3,
         "body": {
             "type": "stack",
@@ -56,7 +56,7 @@ fn defaults_fill_in_and_absent_optional_values_drop_out() {
     // No badge, no tags, and the missing price is empty text.
     assert_eq!(children.len(), 2);
     assert_eq!(children[1]["text"], "Hi only ");
-    assert_eq!(spec["canvas"], "youtube-1080p");
+    assert_eq!(spec["canvas"], "1080p");
 }
 
 #[test]

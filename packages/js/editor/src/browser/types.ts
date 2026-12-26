@@ -14,6 +14,7 @@ import type {
 import type { TextBreaksBinding } from "alpha2/text";
 import type { BuiltinEffectCatalog, EffectDefinition } from "alpha2/effects";
 import type { TrackDecodeFacts } from "alpha2/hdr-frames";
+import type { VideoQualityRequest } from "alpha2/rate-control";
 import type { EditorSession } from "../core/session.js";
 import type { CapabilityReport, PlaybackPolicy } from "alpha2";
 import type { Capability } from "../ports/index.js";
@@ -117,6 +118,35 @@ export interface RangeFile {
   /** The whole file read into a `Blob`. */
   blob(): Promise<Blob>;
 }
+/** A cached part of a {@link RangeFile}: its number and bytes. */
+export interface RangeBlock {
+  readonly index: number;
+  readonly bytes: Uint8Array<ArrayBuffer>;
+}
+/**
+ * A file an export outside this browser reads, as `BrowserBridge.nativeAssets` lists it: its bytes
+ * (`blob`), or the `path` a {@link MediaReference} gave for it.
+ */
+export type NativeAsset = {
+  /** The source, resource or font id the file belongs to (for `frames`, an id of its own). */
+  readonly id: string;
+  /**
+   * - `assets`: source `id`'s original.
+   * - `effect-assets`: a LUT effect resource.
+   * - `caption-fonts`: a font file, in fallback order.
+   * - `proxies`: a proxy for source `id`, made from `madeFrom`.
+   * - `frames`: one image sequence frame, the file at `locator`.
+   */
+  readonly kind:
+    "assets" | "effect-assets" | "caption-fonts" | "proxies" | "frames";
+  /** The original file name. */
+  readonly name: string;
+  readonly madeFrom?: MediaFingerprint;
+  readonly locator?: string;
+} & (
+  | { readonly blob: Blob; readonly path?: undefined }
+  | { readonly path: string; readonly blob?: undefined }
+);
 /** A source's media as this browser session holds it; never part of the document or its history. */
 export interface RuntimeAsset {
   readonly id: string;
@@ -177,6 +207,12 @@ export interface StagedAsset {
   /** Releases what staging opened. Called once the bridge no longer holds the runtime. */
   dispose(): void;
 }
+/**
+ * Whether an import makes a thumbnail: `true` for one at most 160 pixels wide, `{ width }` for one
+ * at most `width` wide (a whole number from 1 to 16384), `false` for none. A smaller picture is not
+ * enlarged. Another value is refused with `EditorError` `invalid_thumbnail`.
+ */
+export type ThumbnailOption = boolean | { readonly width: number };
 /** Decodes and probes files for import. `createMediaAdapter` makes the default one. */
 export interface BrowserMediaAdapter {
   /**
@@ -196,8 +232,8 @@ export interface BrowserMediaAdapter {
        * whole. Default `true`.
        */
       readonly contentHash?: boolean;
-      /** Pass `false` to stage a video without decoding a thumbnail. Default `true`. */
-      readonly thumbnail?: boolean;
+      /** Default `true`. With `false` none of a video's pictures is decoded. */
+      readonly thumbnail?: ThumbnailOption;
     },
   ): Promise<StagedAsset>;
   /** Stages numbered PNGs or OpenEXR images as one image sequence. */
@@ -208,6 +244,8 @@ export interface BrowserMediaAdapter {
       readonly missing: "reject" | "hold" | "blank";
       /** Source ID to stage the frames under: the asset's own for a relink, else a new one. */
       readonly id?: string;
+      /** The first frame's thumbnail. Default `true`. */
+      readonly thumbnail?: ThumbnailOption;
     },
     signal: AbortSignal,
   ): Promise<StagedAsset & { readonly name?: string }>;
@@ -288,7 +326,7 @@ export interface BrowserBridgeOptions {
    * software decoder for (10-bit HEVC HDR in Chrome). `preview-degraded` (the default) imports it,
    * previews it through the browser's tone mapping with `previewIssue` set, and makes `startExport`
    * refuse exports that show it (`unsupported_media`, its cause a `PlanarDecodeUnavailableError`).
-   * The native host (`@alpha2-sh/editor/native-client`) can export such a project. `refuse`
+   * A native host (`@alpha2-sh/node`, Python, or the CLI) can export such a project. `refuse`
    * refuses the import (`unsupported_media`). Another value is refused when the bridge is made
    * (`RangeError`).
    */
@@ -312,6 +350,32 @@ export interface BrowserExportStem {
    * extension.
    */
   readonly output?: ExportOutputTarget;
+}
+/** One attempt's read of an {@link ExportHostAudio}. */
+export interface ExportHostAudioReader {
+  /**
+   * The next `frames` samples: exactly that many finite samples for the left and the right channel.
+   * Reads follow each other without a gap, one at a time, and the arrays may be reused by the next.
+   * `signal` aborts when the export is cancelled.
+   */
+  read(
+    frames: number,
+    signal?: AbortSignal,
+  ):
+    | readonly [Float32Array, Float32Array]
+    | Promise<readonly [Float32Array, Float32Array]>;
+  /** Called once, after the last read or when the export fails or is cancelled. */
+  close(): void;
+}
+/** Stereo sound a host mixes itself, read in blocks while the export writes its frames. */
+export interface ExportHostAudio {
+  /** Samples per second, which must be the project's. */
+  readonly sampleRate: number;
+  /**
+   * Starts reading at `startSample`, counted from the project's start at `sampleRate`. A retried
+   * export opens it again.
+   */
+  open(startSample: number): ExportHostAudioReader;
 }
 /** Options of `BrowserBridge.startExport`. */
 export interface BrowserExportOptions {
@@ -352,9 +416,10 @@ export interface BrowserExportOptions {
   readonly audioCodec?: "aac" | "opus" | "pcm-f32" | "pcm-s24" | "pcm-s16";
   /**
    * Engine quality level (`very-low`, `low`, `medium`, `high`, `very-high`), default `high`. The
-   * engine resolves it to a bitrate for the codec, size and frame rate, as for a native export.
+   * engine resolves it to a bitrate for the codec, size and frame rate, as for a native export. An
+   * object asks for that rate instead.
    */
-  readonly videoQuality?: string;
+  readonly videoQuality?: VideoQualityRequest;
   /** An engine quality level for the audio, default `high`. */
   readonly audioQuality?: string;
   /**
@@ -362,6 +427,14 @@ export interface BrowserExportOptions {
    * refused before it renders if this browser encodes none of the container's audio codecs.
    */
   readonly includeAudio?: boolean;
+  /**
+   * The export's sound, instead of the project's: no sound of the project is decoded or mixed.
+   * Refused before any output opens, as an `ExportFailureError` `INVALID_INPUT`, with `loudness` or
+   * `stems`, which the engine's own mix gives, or at another sample rate than the project's; and
+   * with `video: false` when the export starts, as an `EditorError` `invalid_export_video`. Not
+   * read with `includeAudio: false`.
+   */
+  readonly hostAudio?: ExportHostAudio;
   /**
    * Normalizes the mix to `targetLufs` (-60 to 0 LUFS) under `truePeakCeilingDbtp` (-20 to 0
    * dBTP, default -1), as on every host: the export's audio is mixed once to measure it, then
@@ -664,10 +737,10 @@ export interface BrowserBridge {
    * - `contentHash: false`: fingerprints record no `content_sha256`, so a file is not read whole
    *   (a long original over the network). A relink then compares the probed evidence only, and
    *   `generateProxy` refuses the asset with `missing_asset`.
-   * - `thumbnail: false`: videos import with `thumbnail: null` and none of their pictures is
-   *   decoded.
-   * - Rejects on staging failure, `signal` abort, `stale_import`, `missing_asset`, or
-   *   `relink_conflict`.
+   * - `thumbnail` (default `true`): the size of each picture's thumbnail. With `false` it is
+   *   `null` and none of a video's pictures is decoded.
+   * - Rejects on staging failure, `signal` abort, `invalid_thumbnail`, `stale_import`,
+   *   `missing_asset`, or `relink_conflict`.
    */
   importFiles(
     files: readonly (File | MediaReference)[],
@@ -675,14 +748,14 @@ export interface BrowserBridge {
       signal?: AbortSignal;
       relinkId?: string;
       contentHash?: boolean;
-      thumbnail?: boolean;
+      thumbnail?: ThumbnailOption;
     },
   ): Promise<{ assetIds: string[] }>;
   /** `importFiles([file], { relinkId: id })`. */
   relink(
     id: string,
     file: File | MediaReference,
-    options?: { signal?: AbortSignal },
+    options?: { signal?: AbortSignal; thumbnail?: ThumbnailOption },
   ): Promise<{ assetIds: string[] }>;
   /**
    * Imports numbered PNGs as one image sequence at `frameRate` (the project's by default). A gap in
@@ -694,6 +767,7 @@ export interface BrowserBridge {
       frameRate?: { readonly num: number; readonly den: number };
       missing?: "reject" | "hold" | "blank";
       signal?: AbortSignal;
+      thumbnail?: ThumbnailOption;
     },
   ): Promise<{ assetIds: string[] }>;
   /**
@@ -704,11 +778,12 @@ export interface BrowserBridge {
   relinkSequence(
     id: string,
     files: readonly (File | MediaReference)[],
-    options?: { signal?: AbortSignal },
+    options?: { signal?: AbortSignal; thumbnail?: ThumbnailOption },
   ): Promise<{ assetIds: string[] }>;
   /**
    * Moves the playhead to `tick`, pausing playback, and renders that frame. Resolves `true` when
    * the frame was drawn and `false` when a later seek or edit superseded it or nothing is bound.
+   * A frame that takes long to decode shows as the keyframe before it until then.
    * Rejects for a tick that is not a non-negative safe integer (`invalid_time`) and when the
    * frame fails to render.
    */
@@ -718,6 +793,9 @@ export interface BrowserBridge {
    * `drop_video_keep_audio`), stopping at export/content end or looping with `loop`.
    * - Audio plays only at `rate === 1` when allowed; audio startup failures (>3 s) or undecodable
    *   streams fall back to silence and report `audio_unavailable` via `onError`.
+   * - An edit is shown and heard while playback goes on, its sound after what is already buffered
+   *   (under 0.5 s). An edit of the sample rate or frame rate starts playback again from the
+   *   playhead.
    * - Rejects with `invalid_rate` (zero/non-finite) or `invalid_policy`.
    */
   play(
@@ -767,12 +845,14 @@ export interface BrowserBridge {
    * shown media (or their proxies with `media: "proxies"`), an image sequence's frames, font
    * files, LUTs, and text rendered to PNG. Media imported from a {@link MediaReference} with a
    * `path` is sent as that path, and without one as its bytes read whole. Rejects as `startExport`
-   * does when the media is not ready (`ConformError`) or the document does not compile.
+   * does when the media is not ready (`ConformError`) or the document does not compile. Read a
+   * proxy's `blob` before `generateProxy` replaces that proxy or `removeProxies` removes it; after
+   * that its bytes may be unreadable.
    */
   nativeAssets(
     document?: import("../core/document.js").EditorDocument,
     options?: Pick<BrowserExportOptions, "media">,
-  ): Promise<import("../native-client/index.js").NativeAsset[]>;
+  ): Promise<NativeAsset[]>;
   /**
    * Run an engine edit (`remove_ranges`, `split_at`, `bake`) and commit it with `then` as one undo
    * step (`EditorSession.applyEdit`), waiting for engine load if needed.
@@ -850,10 +930,19 @@ export interface BrowserBridge {
   /**
    * Generate and store a proxy in origin storage for a single-file SDR video source (serialized
    * behind active exports/proxies; restarts if preempted by an export; survives project switches).
-   * - Rejects with `unsupported_media`, `missing_asset`, `proxy_busy`, `proxy_stalled` (30 s
-   *   without progress), `signal` abort, or `disposed`.
+   * - `longEdge`: the proxy's longer displayed edge in pixels, a whole number from 2 to 16384,
+   *   default 960. Edges are rounded to even numbers and an original is never enlarged.
+   * - One proxy is kept per original. A kept proxy of the size asked for is used as it is; one of
+   *   another size is made again and replaced, and is not read meanwhile.
+   * - Rejects with `unsupported_media`, `missing_asset`, `invalid_proxy_long_edge`, `proxy_busy`,
+   *   `proxy_in_use` (a proxy of another size is held by another page, an export, a running
+   *   `nativeAssets` call or playback, or stands in for an offline source with the same media; it
+   *   stays as it was), `proxy_stalled` (30 s without progress), `signal` abort, or `disposed`.
    */
-  generateProxy(id: string, options?: { signal?: AbortSignal }): Promise<void>;
+  generateProxy(
+    id: string,
+    options?: { readonly signal?: AbortSignal; readonly longEdge?: number },
+  ): Promise<void>;
   /** Whether a source has a kept proxy, the progress of one being made, and what preview reads. */
   proxyStatus(id: string): ProxyStatus;
   /**
@@ -863,7 +952,7 @@ export interface BrowserBridge {
    * the size: an odd size is probed at the even size the engine's own refusal names.
    */
   videoEncoders(options?: {
-    readonly videoQuality?: string;
+    readonly videoQuality?: VideoQualityRequest;
   }): Promise<
     Readonly<Record<NonNullable<BrowserExportOptions["videoCodec"]>, boolean>>
   >;
@@ -1012,8 +1101,15 @@ export interface WorkerPreview {
    * no `bitmap` comes. `bitmap` is present only with `bitmapOutput`, and the caller owns it.
    * `diagnostics` are the source decoders'; `engineDiagnostics` is the renderer's sample, present
    * when newer than the one the last reply carried.
+   *
+   * With `onProvisional`, a frame a decoder needs a while for is drawn first as the keyframe before
+   * it. `onProvisional` is then called once before the reply, unless a later seek was asked for;
+   * its `bitmap` is as the reply's. A `cancel` from then on stops the decode at once.
    */
-  seek(tick: number): Promise<{
+  seek(
+    tick: number,
+    options?: { readonly onProvisional?: (bitmap?: ImageBitmap) => void },
+  ): Promise<{
     rendered: boolean;
     unchanged: boolean;
     /** Sources the frame showed through the browser's own conversion. */
@@ -1031,6 +1127,19 @@ export interface WorkerPreview {
   }>;
   /** Caps the worker's preview shutter samples (see `BrowserBridgeOptions.previewShutterSamples`). */
   setPreviewShutterSamples(samples: number | null): Promise<void>;
+  /**
+   * Opens a video the worker will soon show, so its first frame does not wait for the container.
+   * Only a file read by HTTP ranges, as an imported media reference is, gains from it.
+   */
+  warmFile(
+    file: File | RangeFile,
+    options?: {
+      /** Parts of the file this page already read, which the worker then does not fetch again. */
+      readonly blocks?: readonly RangeBlock[];
+    },
+  ): Promise<void>;
+  /** Gives up the bytes and container the worker keeps of a file that was removed. */
+  dropFile(file: RangeFile): Promise<void>;
   /** Turns per-pass timing and upload logging of the worker's renderer on or off. */
   setTracing(options: {
     passTiming?: boolean;

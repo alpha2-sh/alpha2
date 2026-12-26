@@ -2098,3 +2098,94 @@ test("clip.replace copies a composition another clip draws and drops one nothing
   assert.equal(ids.includes("solo"), false);
   assert.deepEqual(validateProject(project), []);
 });
+
+test("a compiled document is a project the engine accepts, whatever the graphs leave unread", async () => {
+  const span = { start: 0, end: 120000 };
+  const document = createDocument({
+    schema_version: 1,
+    id: "p",
+    name: "Unread",
+    settings: {
+      width: 64,
+      height: 48,
+      frame_rate: { num: 30, den: 1 },
+      sample_rate: 48000,
+    },
+    sources: [
+      { id: "s", kind: "video", locator: "test://s" },
+      { id: "loose", kind: "image", locator: "test://loose.png" },
+      { id: "unplaced", kind: "image", locator: "test://unplaced.png" },
+      { id: "hidden", kind: "image", locator: "test://hidden.png" },
+    ],
+    timeline: {
+      tracks: [
+        {
+          id: "t",
+          name: "Video",
+          kind: "video",
+          clips: [
+            {
+              id: "c",
+              source_id: "s",
+              timeline_range: span,
+              source_range: span,
+            },
+          ],
+        },
+        {
+          id: "t2",
+          name: "Hidden",
+          kind: "video",
+          clips: [
+            {
+              id: "c2",
+              source_id: "s",
+              timeline_range: span,
+              source_range: span,
+            },
+          ],
+        },
+      ],
+    },
+  });
+  const editor = createEditor({ document });
+  const ok = (command) => {
+    const result = editor.dispatch(command);
+    assert.equal(result.ok, true, result.error?.message);
+  };
+  const media = (id, source) => ({
+    id,
+    op: { type: "media", source_id: source },
+  });
+  ok({ type: "graph.create", clipId: "c" });
+  ok({
+    type: "graph.node.add",
+    compositionId: "c-fx",
+    node: media("loose-node", "loose"),
+  });
+  ok({
+    type: "composition.create",
+    compositionId: "lower-third",
+    sourceId: "lower-third-source",
+    name: "Lower third",
+  });
+  ok({
+    type: "graph.node.add",
+    compositionId: "lower-third",
+    node: media("logo", "unplaced"),
+  });
+  ok({ type: "graph.output", compositionId: "lower-third", nodeId: "logo" });
+  ok({ type: "graph.create", clipId: "c2" });
+  ok({
+    type: "graph.node.add",
+    compositionId: "c2-fx",
+    node: media("inset", "hidden"),
+  });
+  ok({ type: "graph.output", compositionId: "c2-fx", nodeId: "inset" });
+  ok({ type: "track.metadata", id: "t2", patch: { enabled: false } });
+
+  const { project, diagnostics } = compileEditorDocument(editor.document);
+  assert.deepEqual(diagnostics, []);
+  assert.deepEqual(validateProject(project), []);
+  await editor.dispose();
+});

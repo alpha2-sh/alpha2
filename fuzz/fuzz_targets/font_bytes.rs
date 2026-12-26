@@ -42,6 +42,7 @@ fuzz_target!(|data: &[u8]| {
             letter_spacing: 0.0,
             font_weight: 400,
             synthesize_bold: false,
+            embolden: 0.0,
             clamp: None,
             spans: Vec::new(),
             advance_headroom: 1.0,
@@ -53,6 +54,7 @@ fuzz_target!(|data: &[u8]| {
         let _ = rasterizer.rasterize(&TextRasterRequest {
             font_weight: 700,
             synthesize_bold: true,
+            embolden: alpha2_text::MAX_EMBOLDEN,
             content_version: 2,
             ..request
         });

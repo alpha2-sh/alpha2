@@ -631,6 +631,537 @@ test(
   },
 );
 
+function slowClock(policy, frameRate, rate, tick) {
+  let at = tick;
+  return {
+    step: () => ({ tick: (at += 100), waitForFrame: false, free() {} }),
+    free() {},
+  };
+}
+
+async function soundingSession(t, options) {
+  const { editor, bridge, reported } = await session(options);
+  const trackId = addColor(editor);
+  await bridge.bindPreview(new FakeCanvas(64, 36));
+  const mixer = globalThis.stubEngine.mixers.at(-1);
+  const sound = { calls: [], tick: null, updated: null, starting: null };
+  Object.defineProperties(mixer, {
+    supported: { get: () => true },
+    tick: { get: () => sound.tick },
+  });
+  mixer.resume = async () => {};
+  mixer.attach = async () => {
+    mixer.stop();
+    sound.calls.push("attach");
+    return true;
+  };
+  mixer.start = async (from) => {
+    await sound.starting;
+    sound.calls.push("start");
+    sound.tick = from;
+  };
+  mixer.stop = () => {
+    if (sound.tick !== null) sound.calls.push("stop");
+    sound.tick = null;
+  };
+  mixer.update = (engine, project) => {
+    if (sound.tick === null) return false;
+    sound.calls.push("update");
+    sound.updated = project;
+    return true;
+  };
+  globalThis.stubEngine.audible = () => true;
+  globalThis.stubEngine.clock = slowClock;
+  t.after(async () => {
+    delete globalThis.stubEngine.audible;
+    globalThis.stubEngine.clock = null;
+    await bridge.dispose();
+    editor.dispose();
+  });
+  await bridge.seek(0);
+  const clipId = editor.document.project.timeline.tracks[0].clips[0].id;
+  return { editor, bridge, reported, sound, trackId, clipId };
+}
+
+const fader = (id, value) => ({
+  type: "track.update",
+  id,
+  patch: { audio: { gain: { mode: "constant", value } } },
+});
+
+test(
+  "a draft and a committed edit play on without stopping the sound",
+  { skip },
+  async (t) => {
+    const { editor, bridge, reported, sound, trackId, clipId } =
+      await soundingSession(t);
+    await bridge.play(1, { loop: true });
+    await settle(20);
+    sound.calls.length = 0;
+    const engine = latestEngine();
+
+    const gesture = editor.beginGesture();
+    ok(gesture.update(fader(trackId, 0.5)));
+    await settle(40);
+    assert.equal(bridge.playing, true);
+    assert.deepEqual(sound.calls, ["update"]);
+    assert.equal(
+      sound.updated.timeline.tracks[0].audio.gain.value,
+      0.5,
+      "the draft's fader",
+    );
+    assert.equal(engine.renders.at(-1).project, sound.updated);
+
+    for (const value of [0.4, 0.3, 0.2])
+      ok(gesture.update(fader(trackId, value)));
+    assert.equal(gesture.commit(), true);
+    await settle(40);
+    ok(
+      editor.dispatch({
+        type: "clip.trim",
+        id: clipId,
+        edge: "end",
+        at: 100000,
+      }),
+    );
+    await settle(40);
+    assert.equal(bridge.playing, true);
+    assert.ok(
+      sound.calls.every((call) => call === "update"),
+      `${sound.calls}`,
+    );
+    assert.equal(sound.updated.timeline.tracks[0].audio.gain.value, 0.2);
+    assert.equal(engine.renders.at(-1).project, sound.updated);
+    assert.equal(
+      sound.updated.timeline.tracks[0].clips[0].timeline_range.end,
+      100000,
+    );
+    assert.deepEqual(reported, []);
+  },
+);
+
+test(
+  "a pause or seek right after an edit stops playback and shows the edit",
+  { skip },
+  async (t) => {
+    const { editor, bridge, reported, sound, trackId } =
+      await soundingSession(t);
+    const engine = latestEngine();
+    for (const [value, stop] of [
+      [0.5, () => bridge.pause()],
+      [0.4, () => bridge.seek(4000)],
+    ]) {
+      await bridge.play(1, { loop: true });
+      await settle(20);
+      ok(editor.dispatch(fader(trackId, value)));
+      await stop();
+      await settle(40);
+      assert.equal(bridge.playing, false);
+      assert.equal(sound.tick, null);
+      const last = engine.renders.at(-1);
+      assert.equal(last.project.timeline.tracks[0].audio.gain.value, value);
+      assert.equal(Math.round(last.seconds * 120000), bridge.tick);
+    }
+    assert.deepEqual(reported, []);
+  },
+);
+
+test(
+  "a pause while an edit is loading still shows the edit",
+  { skip },
+  async (t) => {
+    const worker = workingWorker();
+    const { editor, bridge, reported, sound, trackId } = await soundingSession(
+      t,
+      { workerFactory: () => worker },
+    );
+    await bridge.play(1, { loop: true });
+    await settle(20);
+    const post = worker.postMessage;
+    worker.postMessage = (message) => {
+      if (message.type === "replace-project") {
+        worker.postMessage = post;
+        bridge.pause();
+      }
+      post(message);
+    };
+    ok(editor.dispatch(fader(trackId, 0.5)));
+    await settle(60);
+    assert.equal(worker.postMessage, post);
+    assert.equal(bridge.playing, false);
+    assert.equal(sound.tick, null);
+    const types = worker.requests.map(({ type }) => type);
+    assert.ok(
+      types.lastIndexOf("seek") > types.lastIndexOf("replace-project"),
+      "the paused frame is drawn again",
+    );
+    assert.deepEqual(reported, []);
+  },
+);
+
+test(
+  "an edit that arrives while Play starts keeps the sound it started",
+  { skip },
+  async (t) => {
+    const { editor, bridge, reported, sound, trackId } =
+      await soundingSession(t);
+    let release;
+    sound.starting = new Promise((resolve) => (release = resolve));
+    const playing = bridge.play(1, { loop: true });
+    await settle(10);
+    ok(editor.dispatch(fader(trackId, 0.5)));
+    await settle(20);
+    release();
+    await playing;
+    await settle(40);
+    assert.equal(bridge.playing, true);
+    assert.equal(sound.updated?.timeline.tracks[0].audio.gain.value, 0.5);
+    assert.deepEqual(sound.calls.slice(sound.calls.indexOf("start")), [
+      "start",
+      "update",
+    ]);
+    assert.deepEqual(reported, []);
+  },
+);
+
+test(
+  "an edit playback cannot take over starts it again, and one that empties the project stops it",
+  { skip },
+  async (t) => {
+    const { editor, bridge, reported, sound, trackId } =
+      await soundingSession(t);
+    const { settings } = editor.document.project;
+    for (const changed of [
+      { ...settings, sample_rate: 44_100 },
+      { ...settings, frame_rate: { num: 25, den: 1 } },
+    ]) {
+      ok(editor.dispatch({ type: "project.update", patch: { settings } }));
+      await settle(40);
+      await bridge.play(1, { loop: true });
+      await settle(20);
+      sound.calls.length = 0;
+      ok(
+        editor.dispatch({
+          type: "project.update",
+          patch: { settings: changed },
+        }),
+      );
+      await settle(60);
+      assert.equal(bridge.playing, true);
+      assert.deepEqual(sound.calls, ["stop", "attach", "start"]);
+      bridge.pause();
+    }
+
+    await bridge.play(1, { loop: true });
+    await settle(20);
+    ok(editor.dispatch({ type: "track.remove", id: trackId }));
+    await settle(60);
+    assert.equal(bridge.playing, false);
+    assert.equal(sound.tick, null);
+    assert.deepEqual(reported, []);
+  },
+);
+
+test(
+  "an edit after the sound stopped by itself starts it again",
+  { skip },
+  async (t) => {
+    const { editor, bridge, reported, sound, trackId } =
+      await soundingSession(t);
+    await bridge.play(1, { loop: true });
+    await settle(20);
+    sound.tick = null;
+    sound.calls.length = 0;
+    ok(editor.dispatch(fader(trackId, 0.5)));
+    await settle(60);
+    assert.equal(bridge.playing, true);
+    assert.deepEqual(sound.calls, ["attach", "start"]);
+    assert.deepEqual(reported, []);
+  },
+);
+
+test(
+  "an edit that ends the project before the playhead ends playback on the new last frame",
+  { skip },
+  async (t) => {
+    const { editor, bridge, reported, clipId } = await soundingSession(t);
+    globalThis.stubEngine.clock = (policy, frameRate, rate, tick) => ({
+      step: () => ({ tick, waitForFrame: false, free() {} }),
+      free() {},
+    });
+    await bridge.seek(80000);
+    await bridge.play(1);
+    await settle(20);
+    ok(
+      editor.dispatch({
+        type: "clip.trim",
+        id: clipId,
+        edge: "end",
+        at: 40000,
+      }),
+    );
+    await settle(60);
+    assert.equal(bridge.playing, false);
+    assert.equal(bridge.tick, 36000);
+    assert.deepEqual(reported, []);
+  },
+);
+
+test(
+  "an edit is drawn while playback stays on one frame",
+  { skip },
+  async (t) => {
+    const { editor, bridge, trackId } = await soundingSession(t);
+    globalThis.stubEngine.clock = (policy, frameRate, rate, tick) => ({
+      step: () => ({ tick, waitForFrame: false, free() {} }),
+      free() {},
+    });
+    await bridge.play(1);
+    await settle(20);
+    const engine = latestEngine();
+    const drawn = engine.renders.length;
+    ok(editor.dispatch(fader(trackId, 0.5)));
+    await settle(40);
+    assert.equal(engine.renders.length, drawn + 1);
+    assert.equal(
+      engine.renders.at(-1).project.timeline.tracks[0].audio.gain.value,
+      0.5,
+    );
+  },
+);
+
+test(
+  "an edit whose project fails to load pauses playback and is reported once",
+  { skip },
+  async (t) => {
+    const { editor, bridge, reported, sound, trackId } =
+      await soundingSession(t);
+    await bridge.play(1, { loop: true });
+    await settle(20);
+    latestEngine().loadProject = () => {
+      throw new Error("injected load failure");
+    };
+    ok(editor.dispatch(fader(trackId, 0.5)));
+    await settle(60);
+    assert.equal(bridge.playing, false);
+    assert.equal(sound.tick, null);
+    assert.deepEqual(
+      reported.map((e) => e.message),
+      ["injected load failure"],
+    );
+  },
+);
+
+const gainOf = (project) => project?.timeline.tracks[0]?.audio?.gain?.value;
+
+function slowLoadingWorker(ms) {
+  const worker = workingWorker();
+  const post = worker.postMessage;
+  worker.postMessage = (message) => {
+    if (message.type === "replace-project") setTimeout(() => post(message), ms);
+    else post(message);
+  };
+  return worker;
+}
+
+for (const [name, edit, revert] of [
+  [
+    "an undo",
+    (editor, trackId) => ok(editor.dispatch(fader(trackId, 0.5))),
+    (editor) => assert.ok(editor.undo()),
+  ],
+  [
+    "a cancelled gesture",
+    (editor, trackId) => ok(editor.beginGesture().update(fader(trackId, 0.5))),
+    (editor) => assert.equal(editor.cancelGesture(), true),
+  ],
+])
+  for (const state of ["playing", "paused"])
+    test(
+      `${name} while the edit is loading brings back the document, ${state}`,
+      { skip },
+      async (t) => {
+        const worker = slowLoadingWorker(40);
+        const { editor, bridge, reported, sound, trackId } =
+          await soundingSession(t, { workerFactory: () => worker });
+        ok(editor.dispatch(fader(trackId, 0.8)));
+        await settle(80);
+        if (state === "playing") {
+          await bridge.play(1, { loop: true });
+          await settle(20);
+        }
+        const engine = latestEngine();
+        assert.equal(gainOf(engine.project), 0.8);
+        edit(editor, trackId);
+        for (let i = 0; i < 100 && gainOf(engine.project) !== 0.5; i++)
+          await settle(1);
+        assert.equal(gainOf(engine.project), 0.5, "the edit is loading");
+        revert(editor);
+        await settle(200);
+        assert.equal(gainOf(engine.project), 0.8);
+        const loads = worker.requests.filter(
+          ({ type }) => type === "replace-project",
+        );
+        assert.equal(gainOf(loads.at(-1).project), 0.8);
+        const types = worker.requests.map(({ type }) => type);
+        assert.ok(
+          types.lastIndexOf("seek") > types.lastIndexOf("replace-project"),
+        );
+        assert.equal(bridge.playing, state === "playing");
+        if (state === "playing") assert.equal(gainOf(sound.updated), 0.8);
+        assert.deepEqual(reported, []);
+      },
+    );
+
+test(
+  "an undo while the edit's media selection is still being made brings back the document",
+  { skip },
+  async (t) => {
+    const { editor, bridge, reported, trackId } = await soundingSession(t);
+    ok(editor.dispatch(fader(trackId, 0.8)));
+    await settle(40);
+    const engine = latestEngine();
+    const release = engine.sources.release.bind(engine.sources);
+    engine.sources.release = async (unchanged) => {
+      engine.sources.release = release;
+      editor.undo();
+      await settle(20);
+      return release(unchanged);
+    };
+    ok(editor.dispatch(fader(trackId, 0.5)));
+    await settle(100);
+    assert.equal(gainOf(engine.project), 0.8);
+    assert.equal(engine.renders.at(-1).project, engine.project);
+    assert.equal(bridge.playing, false);
+    assert.deepEqual(reported, []);
+  },
+);
+
+test(
+  "undoing the removal of all content shows the picture again",
+  { skip },
+  async () => {
+    const { editor, bridge, reported } = await session();
+    const trackId = addColor(editor);
+    const canvas = new FakeCanvas(64, 36);
+    canvas.style = {};
+    await bridge.bindPreview(canvas);
+    assert.equal(canvas.style.visibility, "visible");
+    ok(editor.dispatch({ type: "track.remove", id: trackId }));
+    await settle(40);
+    assert.equal(canvas.style.visibility, "hidden");
+    assert.ok(editor.undo());
+    await settle(40);
+    assert.equal(canvas.style.visibility, "visible");
+    assert.deepEqual(reported, []);
+    await bridge.dispose();
+    editor.dispose();
+  },
+);
+
+test(
+  "a load that fails is retried only by the next change",
+  { skip },
+  async (t) => {
+    for (const playing of [false, true]) {
+      const { editor, bridge, reported, trackId } = await soundingSession(t);
+      const engine = latestEngine();
+      if (playing) await bridge.play(1, { loop: true });
+      await settle(20);
+      const load = engine.loadProject.bind(engine);
+      let failures = 0;
+      engine.loadProject = () => {
+        failures += 1;
+        throw new Error("injected load failure");
+      };
+      ok(editor.dispatch(fader(trackId, 0.5)));
+      await settle(100);
+      assert.equal(failures, 1);
+      assert.equal(reported.length, 1);
+      assert.equal(bridge.playing, false);
+      engine.loadProject = load;
+      assert.ok(editor.undo());
+      await settle(60);
+      assert.notEqual(gainOf(engine.project), 0.5);
+      assert.equal(engine.renders.at(-1).project, engine.project);
+      assert.equal(reported.length, 1);
+    }
+  },
+);
+
+for (const [setting, changed] of [
+  ["frame rate", { frame_rate: { num: 25, den: 1 } }],
+  ["sample rate", { sample_rate: 44_100 }],
+])
+  for (const [call, redraw] of [
+    ["setPreviewScale", (bridge) => bridge.setPreviewScale(0.25)],
+    [
+      "setPreviewShutterSamples",
+      (bridge) => bridge.setPreviewShutterSamples(2),
+    ],
+  ])
+    test(
+      `a ${setting} edit just before ${call} starts playback again`,
+      { skip },
+      async (t) => {
+        const { editor, bridge, reported, sound } = await soundingSession(t);
+        const rates = [];
+        globalThis.stubEngine.clock = (policy, frameRate, ...rest) => {
+          rates.push(frameRate.num);
+          return slowClock(policy, frameRate, ...rest);
+        };
+        await bridge.play(1, { loop: true });
+        await settle(20);
+        sound.calls.length = 0;
+        const { settings } = editor.document.project;
+        ok(
+          editor.dispatch({
+            type: "project.update",
+            patch: { settings: { ...settings, ...changed } },
+          }),
+        );
+        await redraw(bridge);
+        await settle(60);
+        assert.equal(bridge.playing, true);
+        assert.deepEqual(sound.calls, ["stop", "attach", "start"]);
+        assert.deepEqual(rates, [
+          settings.frame_rate.num,
+          (changed.frame_rate ?? settings.frame_rate).num,
+        ]);
+        assert.deepEqual(reported, []);
+      },
+    );
+
+test(
+  "a pause while a frame rate edit is loading keeps playback paused",
+  { skip },
+  async (t) => {
+    const worker = slowLoadingWorker(40);
+    const { editor, bridge, reported, sound } = await soundingSession(t, {
+      workerFactory: () => worker,
+    });
+    await bridge.play(1, { loop: true });
+    await settle(20);
+    sound.calls.length = 0;
+    const engine = latestEngine();
+    const { settings } = editor.document.project;
+    ok(
+      editor.dispatch({
+        type: "project.update",
+        patch: { settings: { ...settings, frame_rate: { num: 25, den: 1 } } },
+      }),
+    );
+    const loading = () => engine.project.settings.frame_rate.num === 25;
+    for (let i = 0; i < 100 && !loading(); i++) await settle(1);
+    assert.ok(loading(), "the edit is loading");
+    bridge.pause();
+    await settle(120);
+    assert.equal(bridge.playing, false);
+    assert.equal(sound.calls.includes("start"), false);
+    assert.deepEqual(reported, []);
+  },
+);
+
 test(
   "a non-waiting policy asks for each frame once however often the display refreshes",
   { skip },
@@ -1080,6 +1611,341 @@ test(
     } finally {
       globalThis.stubEngine.registerEffects = null;
     }
+    await bridge.dispose();
+    editor.dispose();
+  },
+);
+
+test(
+  "the preview worker starts while the main renderer does",
+  { skip },
+  async () => {
+    const order = [];
+    globalThis.stubEngine.start = async () => {
+      await settle(5);
+      order.push("main renderer started");
+    };
+    const { editor, bridge } = await session({
+      workerFactory: () => {
+        order.push("worker made");
+        return workingWorker();
+      },
+    });
+    try {
+      addColor(editor);
+      await bridge.bindPreview(new FakeCanvas(64, 36));
+      assert.deepEqual(order, ["worker made", "main renderer started"]);
+      assert.equal(bridge.previewBackend, "worker");
+    } finally {
+      globalThis.stubEngine.start = null;
+    }
+    await bridge.dispose();
+    editor.dispose();
+  },
+);
+
+test(
+  "a preview worker made before the main renderer fell back to the CPU is made again for it",
+  { skip },
+  async () => {
+    const workers = [];
+    globalThis.stubEngine.renderer = () => "cpu";
+    const { editor, bridge, reported } = await session({
+      workerFactory: () => {
+        workers.push(workingWorker());
+        return workers.at(-1);
+      },
+    });
+    try {
+      addColor(editor);
+      await bridge.bindPreview(new FakeCanvas(64, 36));
+      assert.deepEqual(
+        workers.map(({ requests }) => requests[0].renderer),
+        ["auto", "cpu"],
+      );
+      await settle();
+      assert.deepEqual(
+        workers.map(({ terminated }) => terminated),
+        [true, false],
+      );
+      assert.equal(bridge.previewBackend, "worker");
+      assert.deepEqual(reported, []);
+    } finally {
+      globalThis.stubEngine.renderer = null;
+    }
+    await bridge.dispose();
+    editor.dispose();
+  },
+);
+
+test(
+  "a preview worker is let go when the main renderer cannot start",
+  { skip },
+  async () => {
+    let worker;
+    globalThis.stubEngine.start = async () => {
+      throw new Error("no renderer");
+    };
+    const { editor, bridge } = await session({
+      workerFactory: () => (worker = workingWorker()),
+    });
+    try {
+      await assert.rejects(
+        bridge.bindPreview(new FakeCanvas(64, 36)),
+        /no renderer/,
+      );
+      await settle();
+      assert.equal(worker.terminated, true);
+    } finally {
+      globalThis.stubEngine.start = null;
+    }
+    await bridge.dispose();
+    editor.dispose();
+  },
+);
+
+function scrubbedWorker() {
+  const worker = workingWorker();
+  const answer = worker.postMessage;
+  worker.seeks = [];
+  worker.holds = false;
+  const reply = (message, data) =>
+    worker.onmessage({
+      data: {
+        sessionId: message.sessionId,
+        requestId: message.requestId,
+        ...data,
+      },
+    });
+  worker.postMessage = (message) => {
+    if (message.type === "cancel")
+      worker.seeks.at(-1)?.end({ rendered: false });
+    if (message.type !== "seek" || !worker.holds) return answer(message);
+    worker.requests.push(message);
+    worker.seeks.push({
+      tick: message.tick,
+      provisional: message.provisional,
+      nearest: () =>
+        reply(message, {
+          type: "provisional-frame",
+          bitmap: { of: `nearest ${message.tick}`, close() {} },
+        }),
+      end: (value = {}) =>
+        reply(message, {
+          ok: true,
+          value: {
+            rendered: true,
+            ...(value.rendered === false
+              ? {}
+              : { bitmap: { of: `exact ${message.tick}`, close() {} } }),
+            ...value,
+          },
+        }),
+    });
+  };
+  return worker;
+}
+
+test(
+  "a scrub shows the nearest frame of each seek it gets to, stops those superseded, and ends on the last",
+  { skip },
+  async () => {
+    let worker;
+    const { editor, bridge, reported } = await session({
+      workerFactory: () => (worker = scrubbedWorker()),
+    });
+    addColor(editor);
+    const canvas = new FakeCanvas(64, 36);
+    const shown = [];
+    canvas.getContext = () => ({
+      transferFromImageBitmap: (bitmap) => shown.push(bitmap.of),
+    });
+    await bridge.bindPreview(canvas);
+    shown.length = 0;
+    worker.holds = true;
+    const cancels = () =>
+      worker.requests.filter(({ type }) => type === "cancel").length;
+    const before = cancels();
+    const reached = async (count) => {
+      for (let i = 0; i < 200 && worker.seeks.length < count; i += 1)
+        await settle(1);
+      return worker.seeks[count - 1];
+    };
+
+    const first = bridge.seek(4000);
+    const firstSeek = await reached(1);
+    assert.equal(firstSeek.provisional, true);
+    firstSeek.nearest();
+    assert.equal(cancels(), before, "the sought frame is still wanted");
+    const skipped = bridge.seek(8000);
+    assert.equal(cancels(), before + 1);
+    const second = bridge.seek(12000);
+    assert.equal(await first, false);
+    assert.equal(await skipped, false);
+
+    const secondSeek = await reached(2);
+    const third = bridge.seek(16000);
+    await settle(5);
+    assert.equal(cancels(), before + 1, "it has shown nothing yet");
+    secondSeek.nearest();
+    assert.equal(cancels(), before + 2);
+    assert.equal(await second, false);
+
+    const thirdSeek = await reached(3);
+    const fourth = bridge.seek(20000);
+    thirdSeek.end();
+    assert.equal(await third, true);
+    const fourthSeek = await reached(4);
+    thirdSeek.nearest();
+    fourthSeek.nearest();
+    fourthSeek.end();
+    assert.equal(await fourth, true);
+    assert.deepEqual(
+      worker.seeks.map(({ tick }) => tick),
+      [4000, 12000, 16000, 20000],
+    );
+    assert.deepEqual(shown, [
+      "nearest 4000",
+      "nearest 12000",
+      "exact 16000",
+      "nearest 20000",
+      "exact 20000",
+    ]);
+    assert.deepEqual(reported, []);
+    await bridge.dispose();
+    editor.dispose();
+  },
+);
+
+function heldRenders(t) {
+  const renders = [];
+  globalThis.stubEngine.render = (engine, seconds, options) =>
+    new Promise((resolve, reject) => {
+      const stopped = setInterval(() => {
+        if (options.generation !== engine.generation)
+          end({ rendered: false, unchanged: false });
+      });
+      const end = (result) => {
+        clearInterval(stopped);
+        render.ended = true;
+        resolve(result);
+      };
+      const render = {
+        ended: false,
+        tick: Math.round(seconds * 120000),
+        nearest: options.onProvisional,
+        end,
+        fail(error) {
+          clearInterval(stopped);
+          reject(error);
+        },
+      };
+      renders.push(render);
+    });
+  t.after(() => (globalThis.stubEngine.render = null));
+  return async (count) => {
+    for (let i = 0; i < 200 && renders.length < count; i += 1) await settle(1);
+    assert.equal(renders.length, count);
+    return renders[count - 1];
+  };
+}
+
+for (const copied of [false, true])
+  test(
+    `a drag on the main renderer shows a picture of each seek it gets to${copied ? ", copied to the surface a worker left" : ""}`,
+    { skip },
+    async (t) => {
+      const { editor, bridge } = await session(
+        copied ? { workerFactory: () => failingWorker("init") } : {},
+      );
+      addColor(editor);
+      const canvas = new FakeCanvas(64, 36);
+      await bridge.bindPreview(canvas);
+      await bridge.seek(0);
+      const reached = heldRenders(t);
+      const before = canvas.transferred;
+
+      const first = bridge.seek(4000);
+      const firstRender = await reached(1);
+      const second = bridge.seek(8000);
+      await settle(5);
+      assert.equal(firstRender.ended, false, "it has shown nothing yet");
+      firstRender.nearest();
+      assert.equal(await first, false);
+      const secondRender = await reached(2);
+      assert.equal(secondRender.tick, 8000);
+      if (copied) assert.equal(canvas.transferred, before + 1);
+      const third = bridge.seek(12000);
+      secondRender.end();
+      assert.equal(await second, true);
+      (await reached(3)).end();
+      assert.equal(await third, true);
+      if (copied) assert.equal(canvas.transferred, before + 3);
+      await bridge.dispose();
+      editor.dispose();
+    },
+  );
+
+test(
+  "a pause after a seek showed its nearest frame leaves the sought frame on screen, whatever stopped the seek",
+  { skip },
+  async (t) => {
+    const { editor, bridge, reported } = await session();
+    addColor(editor);
+    await bridge.bindPreview(new FakeCanvas(64, 36));
+    const reached = heldRenders(t);
+
+    const sought = bridge.seek(4000);
+    const render = await reached(1);
+    render.nearest();
+    bridge.pause();
+    await settle(5);
+    render.end();
+    assert.equal(await sought, true);
+
+    const stopped = bridge.seek(8000);
+    (await reached(2)).nearest();
+    const playing = bridge.play();
+    assert.equal(await stopped, false);
+    await playing;
+    bridge.pause();
+    const again = await reached(3);
+    assert.ok(again.tick >= 8000);
+    assert.equal(again.nearest, undefined);
+    again.end();
+    await settle(5);
+    bridge.pause();
+    await settle(10);
+    await reached(3);
+    assert.deepEqual(reported, []);
+    await bridge.dispose();
+    editor.dispose();
+  },
+);
+
+test(
+  "a seek that fails after its nearest frame reports it, and the next seek draws",
+  { skip },
+  async (t) => {
+    const { editor, bridge } = await session();
+    addColor(editor);
+    await bridge.bindPreview(new FakeCanvas(64, 36));
+    const reached = heldRenders(t);
+    const failing = bridge.seek(4000);
+    const render = await reached(1);
+    render.nearest();
+    render.fail(
+      Object.assign(new Error("the source stopped"), { code: "DECODE_FAILED" }),
+    );
+    await assert.rejects(failing, { code: "DECODE_FAILED" });
+    assert.equal(bridge.previewIssue, "the source stopped");
+    bridge.pause();
+    const next = bridge.seek(0);
+    const drawn = await reached(2);
+    assert.equal(drawn.tick, 0);
+    drawn.end();
+    assert.equal(await next, true);
+    assert.equal(bridge.previewIssue, null);
     await bridge.dispose();
     editor.dispose();
   },

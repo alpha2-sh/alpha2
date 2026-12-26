@@ -182,6 +182,29 @@ fn font_synthesis_inherits_and_a_box_turns_it_off() {
 }
 
 #[test]
+fn embolden_inherits_and_keys_a_layout_only_when_set() {
+    let layout = plan(
+        r#"{"embolden":0.05,"children":[
+              {"text":{"mode":"constant","value":"inherits"}},
+              {"text":{"mode":"constant","value":"overrides"},"embolden":0}]}"#,
+    )
+    .evaluate(MediaTime::ZERO);
+    assert_eq!(text(child(&layout, 0)).embolden, 0.05);
+    assert_eq!(text(child(&layout, 1)).embolden, 0.0);
+    let key = |root: &str| {
+        plan(&format!(
+            r#"{{{root}"children":[{{"text":{{"mode":"constant","value":"a"}}}}]}}"#
+        ))
+        .evaluate(MediaTime::ZERO)
+        .key
+    };
+    assert_eq!(key(r#""embolden":0,"#), key(""));
+    assert_eq!(key(r#""embolden":-0.0,"#), key(""));
+    assert_ne!(key(r#""embolden":0.05,"#), key(""));
+    assert_ne!(key(r#""embolden":0.05,"#), key(r#""embolden":0.06,"#));
+}
+
+#[test]
 fn a_text_without_style_draws_in_the_initial_style() {
     let layout = plan(r#"{"children":[{"text":{"mode":"constant","value":"a"}}]}"#)
         .evaluate(MediaTime::ZERO);

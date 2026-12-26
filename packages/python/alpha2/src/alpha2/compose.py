@@ -1482,8 +1482,8 @@ def compile(  # noqa: A001 - the module's verb, as `re.compile`
 class Video:
     """Compose spec holding ``body``, ``overlays``, and ``audio`` (plain dict in :attr:`spec`).
 
-    - ``canvas``: preset (``youtube-1080p`` default, ``youtube-4k``, ``youtube-720p``, ``shorts``,
-      ``square``, ``portrait``) or ``{"preset", "width", "height", "frame_rate", "background"}``.
+    - ``canvas``: preset (``1080p`` default, ``4k``, ``720p``, ``vertical``, ``square``,
+      ``portrait``) or ``{"preset", "width", "height", "frame_rate", "background"}``.
     - ``theme``: built-in name (:data:`THEMES`) or theme dict.
     - ``loudness``: target LUFS (at -1 dBTP) or ``{"target_lufs", "true_peak_ceiling_dbtp"}``.
     - ``shutter``: ``{"angle_degrees", "phase_degrees", "samples"}`` for ``motion_blur`` nodes

@@ -152,6 +152,7 @@ await editor.dispose();
   - `container` (`mp4` default, `mov`, `mkv`, `webm`) determines default codecs (H.264/AAC, or VP9/Opus for WebM; Opus fallback when AAC encoding is unavailable). Query `bridge.videoEncoders()` ahead of time; unsupported codecs are refused before rendering.
   - Output goes to temporary OPFS storage by default (`release()` deletes it), a user-picked file (`output: { kind: "file", handle }`), or memory (`output: { kind: "memory", maxBytes }`).
   - `video: false` writes audio only (including `container: "wav"` with `pcm-f32`, `pcm-s24`, or `pcm-s16`) without opening a GPU device.
+  - `hostAudio: { sampleRate, open(startSample) }` writes a mix the host makes itself instead of the project's: `open` returns a reader whose `read(frames, signal)` gives the next stereo block and whose `close()` ends it. The blocks are read while frames encode, so no file is mixed first. It takes no `loudness`, `stems` or `video: false`.
   - `loudness: { targetLufs, truePeakCeilingDbtp? }` normalizes the mix to a target, as on the native host: the audio is mixed once to measure it, then written with the planned gain. `artifact.report.loudness` holds what was measured, applied and written.
   - `stems` (up to 32 entries: `{ node: { track } | { bus }, tap?, container?, audioCodec?, output? }`) writes pre-master stem files alongside either export kind, listed in `artifact.stems`.
 
@@ -169,11 +170,36 @@ The application owns the session: unmounting the provider does not dispose it.
 
 ## Native export
 
-`@alpha2-sh/editor/native-client` (`createNativeClient({ baseUrl })`) exports a document through an HTTP export service (for example, one built on [`@alpha2-sh/node`](https://github.com/alpha2-sh/alpha2/blob/main/packages/js/node/README.md)).
+An application renders on its own backend by giving an `ExportJob` an `ExportBackend`. `bridge.nativeAssets(document)` lists the files the export reads, for example to pass to a service built on [`@alpha2-sh/node`](https://github.com/alpha2-sh/alpha2/blob/main/packages/js/node/README.md):
 
-- Uploads media via `bridge.nativeAssets` and polls the job until the output is downloadable.
-- Media imported from a reference with a `path` is sent in `paths` (`{ [kind]: { [id]: path } }`) instead of being uploaded, for a local service to read directly. Services accepting `paths` should restrict them to trusted callers and allowlisted directories.
-- Expired or restarted jobs are reallocated and re-uploaded on retry. HTTP errors are classified via `failureClassOfHttpStatus` (`alpha2/export-failure`): `413` fails immediately as `RESOURCE_LIMIT`; `429` and `503` retry as `RESOURCE_BUSY` after `Retry-After`.
+```js
+import { compileEditorDocument } from "@alpha2-sh/editor";
+import { ExportJob } from "@alpha2-sh/editor/browser";
+
+const { document, revision } = editor.getSnapshot();
+const assets = await bridge.nativeAssets(document);
+const { project } = compileEditorDocument(document);
+
+const job = new ExportJob(revision, document, {
+  async run(_document, signal, progress, attempt) {
+    // renderOnServer is the application's own request.
+    const { url } = await renderOnServer({
+      project,
+      assets,
+      memoryScale: attempt.profile.memoryScale,
+      signal,
+      onProgress: (fraction) => progress({ phase: "rendering", fraction }),
+    });
+    return { kind: "url", url, name: "export.mp4" };
+  },
+});
+const artifact = await job.result;
+```
+
+- Each asset has an `id`, a `kind` (`assets`, `effect-assets`, `caption-fonts`, `proxies`, `frames`), a `name`, and either its bytes (`blob`) or, for media imported from a reference with a `path`, that `path`. A service accepting paths should restrict them to trusted callers and allowlisted directories.
+- `run` is called once per attempt. A failed attempt is retried by the policy in `alpha2/export-retry`, which reads an `ExportFailureError` (`alpha2/export-failure`) by its `failure`; any other error goes through `classifyBrowserFailure`.
+- `dispose({ ok, cancelled })` runs once, when the job settles, and releases what the attempts shared.
+- `requireExportFrameRate(frameRate)` throws `invalid_frame_rate` for a rate the engine cannot read.
 
 ## Releases
 

@@ -590,6 +590,23 @@ fn font_synthesis_reaches_the_request_and_its_spans_and_keys_the_text() {
     );
 }
 
+#[test]
+fn embolden_reaches_the_request_and_keys_the_text_only_when_set() {
+    let size = PictureSize::new(1920, 1080).expect("size");
+    let emboldened = |embolden| TextStyle {
+        embolden,
+        ..TextStyle::default()
+    };
+    let hello = TextAt::from("Hello");
+    let request = text_request(&hello, &emboldened(0.05), size, 1);
+    assert_eq!(request.embolden.to_bits(), 0.05_f32.to_bits());
+    let key = |embolden| text_key(&hello, &emboldened(embolden), size);
+    assert_eq!(key(0.0), text_key(&hello, &TextStyle::default(), size));
+    assert_eq!(key(-0.0), key(0.0));
+    assert_ne!(key(0.05), key(0.0));
+    assert_ne!(key(0.05), key(0.06));
+}
+
 fn growing() -> alpha2_model::TextContent {
     runs(serde_json::json!([
         { "text": "small " },
@@ -1086,6 +1103,7 @@ fn shaped_keys_ignore_what_shaping_does_not_read() {
     painted.max_width = 120.0;
     painted.fill = alpha2_text::TextFill::Solid([10, 20, 30, 255]);
     painted.spans[0].fill = alpha2_text::TextFill::Solid([200, 0, 0, 255]);
+    painted.embolden = 0.05;
     painted.content_version += 1;
     assert_eq!(shaped_key(&painted), shaped_key(&request));
     let mut bolder = request.clone();

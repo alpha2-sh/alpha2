@@ -160,9 +160,9 @@ export interface ComposeSpec {
    */
   readonly body: Node;
   /**
-   * Size, rate and background. Default `youtube-1080p`.
+   * Size, rate and background. Default `1080p`.
    *
-   * @defaultValue `"youtube-1080p"`
+   * @defaultValue `"1080p"`
    */
   readonly canvas?: Canvas;
   /**
@@ -430,7 +430,7 @@ export interface CustomCanvas {
    */
   readonly height?: number | null;
   /**
-   * The preset the other parts replace parts of. Default `youtube-1080p`.
+   * The preset the other parts replace parts of. Default `1080p`.
    */
   readonly preset?: string | null;
   /**

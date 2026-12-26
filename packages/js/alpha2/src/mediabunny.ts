@@ -15,6 +15,7 @@ export type {
 export {
   MediabunnyVideoDecoder,
   type MediabunnyVideoDecoderOptions,
+  MediabunnyVideoInput,
 } from "./mediabunny/video-decoder.js";
 export {
   type AudioTrialDecode,

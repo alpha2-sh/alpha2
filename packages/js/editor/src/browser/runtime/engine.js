@@ -14,6 +14,10 @@ const RESULT_CACHE_FRAMES = 6;
 /** The diagnostics panel refreshes at this rate, not at the render rate. */
 const DIAGNOSTICS_INTERVAL_MS = 250;
 
+const PREPARE_AHEAD_SECONDS = 1;
+const PREPARE_CHECK_SECONDS = 0.25;
+const LONGEST_PLAYBACK_STEP_SECONDS = 0.25;
+
 const effectKey = (definition) => `${definition.id}@${definition.version}`;
 
 /**
@@ -26,6 +30,7 @@ export class Engine {
   #supply = null;
   #revision = 0;
   #generation = 0;
+  #superseded = null;
   #pending = null;
   #loop = null;
   #lastFrameAt = 0;
@@ -38,6 +43,9 @@ export class Engine {
   #unchanged = 0;
   /** What `supply` uploaded for the export frame not rendered yet. */
   #exportUploads = [];
+  #lastRendered = Infinity;
+  #prepareCheckedAt = -Infinity;
+  #prepareAsked = new Set();
 
   /**
    * @param {HTMLCanvasElement | OffscreenCanvas} canvas
@@ -79,13 +87,17 @@ export class Engine {
     this.onDiagnostics = null;
   }
 
+  async loadWasm() {
+    await loadEngineWasm(this.wasmModule ?? this.runtimeAssets.wasmUrl);
+  }
+
   async start() {
     if (!("VideoFrame" in globalThis) || !("OffscreenCanvas" in globalThis)) {
       throw new Error(
         "WebCodecs and OffscreenCanvas are required by this demo",
       );
     }
-    await loadEngineWasm(this.wasmModule ?? this.runtimeAssets.wasmUrl);
+    await this.loadWasm();
     const { wasm, choice } = await createRenderer(
       WebEffectRegistry,
       this.canvas,
@@ -300,6 +312,7 @@ export class Engine {
     this.#project = project;
     this.#revision += 1;
     this.#registry.resetPlayer();
+    this.#forgetPrepared();
   }
 
   /**
@@ -455,6 +468,7 @@ export class Engine {
   /** Invalidates outstanding playback renders, for example on seek or pause. */
   invalidate() {
     this.#generation += 1;
+    this.#superseded?.abort();
     return this.#generation;
   }
 
@@ -467,7 +481,7 @@ export class Engine {
    * frames. Resolves `{ rendered, unchanged }`: `rendered` is false when superseded, and
    * `unchanged` means the frame equals the one shown, so nothing was drawn or presented.
    */
-  render(seconds, { generation = null, context } = {}) {
+  render(seconds, { generation = null, context, onProvisional } = {}) {
     if (!this.#registry)
       return Promise.reject(new Error("the renderer is not initialized"));
     return new Promise((resolve, reject) => {
@@ -475,12 +489,14 @@ export class Engine {
         this.#pending.seconds = seconds;
         this.#pending.generation = generation;
         this.#pending.context = context;
+        this.#pending.onProvisional = onProvisional;
         this.#pending.waiters.push({ resolve, reject });
       } else {
         this.#pending = {
           seconds,
           generation,
           context,
+          onProvisional,
           waiters: [{ resolve, reject }],
         };
       }
@@ -506,7 +522,7 @@ export class Engine {
     }
   }
 
-  async #renderOnce({ seconds, generation, context }) {
+  async #renderOnce({ seconds, generation, context, onProvisional }) {
     const revision = this.#revision;
     const isCurrent = () =>
       revision === this.#revision &&
@@ -514,9 +530,11 @@ export class Engine {
     if (!isCurrent()) return { rendered: false, unchanged: false };
     await this.sources.release(context.liveSourceIds);
     const started = performance.now();
-    const playback = await this.#supply.render(
-      BigInt(secondsToTicks(seconds)),
-      {
+    const superseded = onProvisional ? new AbortController() : null;
+    if (!isCurrent()) superseded?.abort();
+    this.#superseded = superseded;
+    const playback = await this.#supply
+      .render(BigInt(secondsToTicks(seconds)), {
         width: context.width,
         height: context.height,
         contentOf: this.#contentOf,
@@ -525,19 +543,60 @@ export class Engine {
         pixelsFor: this.sources.pixelsFor,
         retainVideoConsumers: this.sources.retainConsumers,
         isCurrent,
-      },
-    );
+        ...(superseded ? { signal: superseded.signal, onProvisional } : {}),
+      })
+      .finally(() => {
+        this.#superseded = null;
+      });
     if (!playback) return { rendered: false, unchanged: false };
     const unchanged = playback.unchanged === true;
     if (unchanged) this.#unchanged += 1;
     else this.#renders += 1;
     this.lastRenderMs = performance.now() - started;
     this.#sampleDiagnostics();
+    this.#prepareAhead(seconds, context);
     return {
       rendered: true,
       unchanged,
       degradedSources: playback.degradedSources ?? [],
     };
+  }
+
+  #forgetPrepared() {
+    this.#prepareCheckedAt = -Infinity;
+    this.#prepareAsked.clear();
+  }
+
+  #prepareAhead(seconds, context) {
+    const step = seconds - this.#lastRendered;
+    this.#lastRendered = seconds;
+    if (step === 0) return;
+    if (step < 0 || step > LONGEST_PLAYBACK_STEP_SECONDS) {
+      this.#forgetPrepared();
+      return;
+    }
+    if (seconds - this.#prepareCheckedAt < PREPARE_CHECK_SECONDS) return;
+    this.#prepareCheckedAt = seconds;
+    let upcoming;
+    try {
+      upcoming = this.#supply.upcomingNeeds(
+        BigInt(secondsToTicks(seconds)),
+        BigInt(secondsToTicks(seconds + PREPARE_AHEAD_SECONDS)),
+        (cursor) => this.#prepareAsked.has(cursor),
+      );
+    } catch {
+      // The frame that needs them reports it.
+      return;
+    }
+    for (const { need, cursor, consumerId } of upcoming) {
+      this.#prepareAsked.add(cursor);
+      const layer = context.getLayer(need.sourceId);
+      if (layer)
+        void this.sources.prepare(layer, Number(need.mediaTimeTicks) / 120000, {
+          consumerId,
+          sourceId: need.sourceId,
+        });
+    }
   }
 
   #sampleDiagnostics() {

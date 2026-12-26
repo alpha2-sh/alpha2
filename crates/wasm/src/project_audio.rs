@@ -41,6 +41,7 @@ pub(crate) struct ProjectAudio {
     missing: Vec<String>,
     taps: Vec<AudioTap>,
     levels: bool,
+    loudness_configured: bool,
     mixed_frames: usize,
 }
 
@@ -53,15 +54,33 @@ impl Default for ProjectAudio {
             missing: Vec::new(),
             taps: Vec::new(),
             levels: false,
+            loudness_configured: false,
             mixed_frames: 0,
         }
     }
 }
 
 impl ProjectAudio {
-    /// A fresh mixer for `snapshot`, refused before anything changes.
-    pub(crate) fn mixer_for(&self, snapshot: &EngineProject) -> Result<AudioRenderer, JsValue> {
-        // DSP state from the old snapshot would not match the new graph.
+    pub(crate) fn prepare_for(
+        &mut self,
+        snapshot: &EngineProject,
+        exporting: bool,
+    ) -> Result<Option<AudioRenderer>, JsValue> {
+        let live = !exporting
+            && self.continuity == AudioContinuity::ContinueSmallGaps
+            && !self.loudness_configured;
+        if live
+            && self
+                .audio
+                .as_mut()
+                .is_some_and(|audio| audio.follow(snapshot))
+        {
+            return Ok(None);
+        }
+        self.mixer_for(snapshot).map(Some)
+    }
+
+    fn mixer_for(&self, snapshot: &EngineProject) -> Result<AudioRenderer, JsValue> {
         let mut audio = AudioRenderer::with_taps(snapshot, 2, crate::AUDIO_BLOCK, &self.taps)
             .or_else(|_| AudioRenderer::new(snapshot, 2, crate::AUDIO_BLOCK))
             .map_err(|error| typed_error(&error))?;
@@ -71,14 +90,14 @@ impl ProjectAudio {
         Ok(audio)
     }
 
-    /// Installs `audio` (from [`Self::mixer_for`]) for `snapshot`, replacing `previous`.
+    /// Installs what [`Self::prepare_for`] readied for `snapshot`, replacing `previous`.
     /// Uploaded audio is kept for sources whose identity is unchanged and dropped for the rest,
     /// or for all when the project sample rate changes.
     pub(crate) fn install(
         &mut self,
         previous: Option<&EngineProject>,
         snapshot: &EngineProject,
-        audio: AudioRenderer,
+        rebuilt: Option<AudioRenderer>,
     ) {
         let sample_rate = snapshot.project().settings.sample_rate;
         match previous {
@@ -90,11 +109,14 @@ impl ProjectAudio {
             }
             _ => self.sources = AudioStore::new(sample_rate),
         }
-        if audio.taps() != self.taps.len() {
-            self.taps.clear();
-        }
         self.mixed_frames = 0;
-        self.audio = Some(audio);
+        if let Some(audio) = rebuilt {
+            if audio.taps() != self.taps.len() {
+                self.taps.clear();
+            }
+            self.loudness_configured = false;
+            self.audio = Some(audio);
+        }
     }
 
     /// `uploadAudioBlock`.
@@ -331,6 +353,7 @@ impl ProjectAudio {
     }
 
     pub(crate) fn set_loudness_metering(&mut self, enabled: bool) -> Result<(), JsValue> {
+        self.loudness_configured = true;
         self.renderer_mut()?
             .set_loudness_metering(enabled)
             .map_err(|error| typed_error(&error))
@@ -354,6 +377,7 @@ impl ProjectAudio {
     }
 
     pub(crate) fn set_output_loudness_metering(&mut self, enabled: bool) -> Result<(), JsValue> {
+        self.loudness_configured = true;
         self.renderer_mut()?
             .set_output_loudness_metering(enabled)
             .map_err(|error| typed_error(&error))
@@ -370,6 +394,7 @@ impl ProjectAudio {
     }
 
     pub(crate) fn set_normalization_gain_db(&mut self, gain_db: f64) -> Result<(), JsValue> {
+        self.loudness_configured = true;
         self.renderer_mut()?
             .set_normalization_gain_db(gain_db)
             .map_err(|error| typed_error(&error))

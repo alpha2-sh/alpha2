@@ -168,10 +168,90 @@ test(
       contentHash: false,
       thumbnail: false,
     });
+    const { assetIds } = await bridge.importFiles(
+      [toneWav(1, 48000, "c.wav")],
+      { thumbnail: { width: 320 } },
+    );
+    await bridge.relink(assetIds[0], toneWav(1, 48000, "c.wav"), {
+      thumbnail: { width: 240 },
+    });
     assert.deepEqual(asked, [
       { contentHash: true, thumbnail: true },
       { contentHash: false, thumbnail: false },
+      { contentHash: true, thumbnail: { width: 320 } },
+      { contentHash: true, thumbnail: { width: 240 } },
     ]);
+    await bridge.dispose();
+    editor.dispose();
+  },
+);
+
+test(
+  "sequences hand their thumbnail choice to the media adapter, and another form is refused before staging",
+  { skip },
+  async () => {
+    const asked = [];
+    const editor = createEditor();
+    const bridge = createBrowserBridge({
+      editor,
+      audio: false,
+      waveforms: false,
+      assetDecisions: await engineWasm(),
+      mediaAdapter: {
+        async stage() {
+          asked.push("stage");
+          throw new Error("not staged");
+        },
+        async stageSequence(files, { frameRate, missing, thumbnail, id }) {
+          asked.push(thumbnail);
+          const provider = {
+            format: "image_sequence",
+            frames: files.map((file) => `browser://${file.name}`),
+            frame_rate: frameRate,
+            start_number: 1,
+            missing,
+          };
+          return {
+            runtime: {
+              id: id ?? "seq",
+              kind: "video",
+              name: "seq",
+              provider,
+              frameFiles: new Map(),
+            },
+            description: { id: id ?? "seq", kind: "video", provider },
+            dispose() {},
+          };
+        },
+      },
+    });
+    const frames = [new File(["1"], "f_1.png")];
+    const { assetIds } = await bridge.importSequence(frames);
+    await bridge.relinkSequence(assetIds[0], frames, {
+      thumbnail: { width: 240 },
+    });
+    assert.deepEqual(asked, [true, { width: 240 }]);
+
+    const refused = { code: "invalid_thumbnail" };
+    for (const thumbnail of [null, "160", { width: 0 }, { width: 20_000 }]) {
+      await assert.rejects(
+        bridge.importFiles([toneWav(1)], { thumbnail }),
+        refused,
+      );
+      await assert.rejects(
+        bridge.relink(assetIds[0], toneWav(1), { thumbnail }),
+        refused,
+      );
+      await assert.rejects(
+        bridge.importSequence(frames, { thumbnail }),
+        refused,
+      );
+      await assert.rejects(
+        bridge.relinkSequence(assetIds[0], frames, { thumbnail }),
+        refused,
+      );
+    }
+    assert.equal(asked.length, 2);
     await bridge.dispose();
     editor.dispose();
   },

@@ -74,12 +74,11 @@ const title = (id, seed) => ({
 
 async function sources({ stills = 0, titles = 0, width = 512, height = 512 }) {
   const library = new AssetLibrary();
-  const { imported } = await library.importFiles(
-    Array.from({ length: stills }, (_, index) =>
-      photo(width, height, (index % 250) + 1),
-    ),
-  );
-  assert.equal(imported.length, stills);
+  const imported = [];
+  for (let index = 0; index < stills; index += 1)
+    imported.push(
+      await library.importFile(photo(width, height, (index % 250) + 1)),
+    );
   // Count only the decodes `SourcePixels` makes, not the import's.
   for (const asset of imported) decodes.delete(asset.file);
   const texts = Array.from({ length: titles }, (_, index) =>
@@ -105,8 +104,7 @@ test("an imported still keeps its file and thumbnail, not its decoded picture", 
   const before = bitmaps.length;
   const library = new AssetLibrary();
   const file = photo(6000, 4000, 7);
-  const { imported } = await library.importFiles([file]);
-  const [asset] = imported;
+  const asset = await library.importFile(file);
   assert.equal(asset.file, file);
   assert.deepEqual([asset.width, asset.height], [6000, 4000]);
   assert.ok(asset.thumbnail);

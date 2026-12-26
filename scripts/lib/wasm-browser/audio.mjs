@@ -665,6 +665,53 @@ report({
 `;
 }
 
+export function audioLoadProjectFollow() {
+  return `
+const { default: init, WebEffectRegistry } = await import("/packages/js/alpha2/wasm/alpha2_wasm.js");
+await init();
+const constant = (value) => ({ mode: "constant", value });
+const reverb = { type: "reverb", room_size: 0.9, damping: 0.2, mix: constant(0.5) };
+const compressor = { type: "compressor", threshold_db: constant(-18), ratio: constant(4), attack_ms: 50, release_ms: 100, lookahead_ms: 10 };
+const project = ({ seconds = 6, gain = 1, effects = [reverb, compressor] } = {}) => {
+  const span = { start: 0, end: seconds * 120000 };
+  return JSON.stringify({
+    schema_version: 1, id: "follow", name: "Follow",
+    settings: { width: 16, height: 16, frame_rate: { num: 30, den: 1 }, sample_rate: 48000 },
+    sources: [{ id: "tone", locator: "fixture://tone", kind: "audio" }],
+    timeline: { tracks: [{ id: "t", name: "t", kind: "audio", audio: { gain: constant(gain), effects },
+      clips: [{ id: "c", source_id: "tone", timeline_range: span, source_range: span }] }] },
+  });
+};
+const tone = Float32Array.from({ length: 2 * 6 * 48000 }, (_, index) => 0.4 * Math.sin((2 * Math.PI * 440 * (index % (6 * 48000))) / 48000));
+const FRAMES = 1024;
+const NEXT = 128 * FRAMES;
+const peak = (samples) => samples.reduce((most, sample) => Math.max(most, Math.abs(sample)), 0);
+const afterEdit = (engine, continuity, edit) => {
+  engine.setAudioContinuity(continuity);
+  engine.loadProject(project());
+  engine.uploadAudioBlock("tone", 0n, 48000, 2, tone, true);
+  let played;
+  for (let start = 0; start < NEXT; start += FRAMES) played = engine.renderAudio(BigInt(start), FRAMES, true);
+  engine.loadProject(project(edit));
+  const readsFrom = (Number(JSON.parse(engine.audioNeeds(BigInt(NEXT), FRAMES))[0]?.startTicks) * 48000) / 120000;
+  const before = peak(played);
+  return { readsFrom, before, after: peak(engine.renderAudio(BigInt(NEXT), FRAMES, true)) };
+};
+const results = {};
+for (const [name, engine] of [["gpu", await gpuEngine(WebEffectRegistry)], ["cpu", WebEffectRegistry.createCpu()]]) {
+  const edit = { seconds: 5, gain: 0.25 };
+  const live = afterEdit(engine, "continue-small-gaps", edit);
+  const graph = afterEdit(engine, "continue-small-gaps", { effects: [reverb] });
+  const exact = afterEdit(engine, "exact", edit);
+  const replays = ({ readsFrom }) => readsFrom < NEXT - 24000;
+  results[name] = { live, graph, exact,
+    ok: live.readsFrom >= NEXT - 16 && live.before > 0.01 && Math.abs(live.after / live.before - 0.25) < 0.05
+      && replays(graph) && replays(exact) };
+}
+report({ ok: Object.values(results).every((result) => result.ok), results });
+`;
+}
+
 export function audioStoreCapacity() {
   return `
 const { default: init, WebEffectRegistry } = await import("/packages/js/alpha2/wasm/alpha2_wasm.js");

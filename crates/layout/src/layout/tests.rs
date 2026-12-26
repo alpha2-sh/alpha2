@@ -70,6 +70,7 @@ fn shaped(rasterizer: &TextRasterizer, content: &str, pixels: f32) -> ShapedText
             letter_spacing: 0.0,
             font_weight: 400,
             synthesize_bold: false,
+            embolden: 0.0,
             clamp: None,
             spans: Vec::new(),
             advance_headroom: 1.0,
@@ -172,6 +173,37 @@ fn a_spaced_text_measures_as_wide_as_its_raster_lines() {
     assert!(((content.right - content.left) * 1000.0 - line).abs() <= 1.0);
     let unspaced = shaped(&rasterizer, "Spaced", 40.0).max_content_width();
     assert!((line - unspaced - 50.0).abs() < 1e-3, "five gaps of 10 px");
+}
+
+#[test]
+fn an_inherited_embolden_reaches_the_request_and_moves_no_box() {
+    let rasterizer = fixture();
+    let root = |embolden: f32| {
+        node(json!({
+            "flex_direction": "row",
+            "align_items": "start",
+            "embolden": embolden,
+            "children": [text("Heavy", 0.04)],
+        }))
+    };
+    let picture = size(1000, 1000);
+    let (plain, heavy) = (root(0.0), root(0.05));
+    let request = |root: &LayoutNode| {
+        let evaluated = LayoutPlan::new(root, (1000, 1000)).evaluate(MediaTime::ZERO);
+        let resolved = resolved(&rasterizer, root, picture);
+        let (_, mut requests) = layout_texts(&evaluated, &resolved, picture);
+        requests.remove(0).1
+    };
+    let (plain_text, heavy_text) = (request(&plain), request(&heavy));
+    assert_eq!(heavy_text.request.embolden.to_bits(), 0.05_f32.to_bits());
+    assert_ne!(
+        heavy_text.request.content_version,
+        plain_text.request.content_version
+    );
+    let bounds = |root: &LayoutNode| {
+        measure_layout(&rasterizer, root, MediaTime::ZERO, picture, (1000, 1000)).expect("measures")
+    };
+    assert_eq!(bounds(&heavy).nodes, bounds(&plain).nodes);
 }
 
 #[test]

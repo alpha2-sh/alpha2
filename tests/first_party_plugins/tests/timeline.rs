@@ -53,7 +53,7 @@ fn windows_over(path: &Path) -> WindowedAudioSources<AudioStream> {
     WindowedAudioSources::new(
         PROJECT_RATE,
         ByteBudget::exact(64 << 20),
-        Box::new(move |_, stream| {
+        std::sync::Arc::new(move |_, stream| {
             AudioStream::open_file(
                 &path,
                 &WithPcm(PcmOnly),

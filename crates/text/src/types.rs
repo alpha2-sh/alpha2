@@ -28,6 +28,8 @@ pub const MAX_TEXT_BOX: u32 = 16_384;
 const MAX_TEXT_BOX_PIXELS: f32 = MAX_TEXT_BOX as f32;
 /// In font sizes.
 pub(crate) const LETTER_SPACING_RANGE: std::ops::RangeInclusive<f32> = -0.5..=1.0;
+/// Largest [`TextRasterRequest::embolden`], in font sizes.
+pub const MAX_EMBOLDEN: f32 = 0.1;
 /// Bytes the planes of one raster may take together.
 pub(crate) const MAX_RASTER_BYTES: u64 = 1 << 30;
 pub(crate) const MAX_DILATION_TAPS: u64 = 1 << 29;
@@ -140,6 +142,10 @@ pub struct TextRasterRequest {
     /// [`crate::SYNTHETIC_BOLD_OFFSET`] on each side. Advances do not change, so neither do lines
     /// nor the layout. Color and bitmap glyphs are drawn as they are.
     pub synthesize_bold: bool,
+    /// How far every glyph's outline is grown on each side, in `[0, MAX_EMBOLDEN]` font sizes of
+    /// the glyph, on top of a synthetic bold's offset. Advances do not change, so neither do lines
+    /// nor the layout. Color and bitmap glyphs are drawn as they are.
+    pub embolden: f32,
     /// Where lines are cut, as CSS `line-clamp` cuts them; `None` keeps every line.
     pub clamp: Option<TextClamp>,
     /// Byte ranges of `text` drawn with their own values, as CSS inline boxes: in order, without
@@ -772,6 +778,7 @@ pub(crate) fn validate_request(request: &TextRasterRequest) -> Result<(), TextRa
         && request.letter_spacing >= LETTER_SPACING_RANGE.start() * request.font_size
         && request.letter_spacing <= LETTER_SPACING_RANGE.end() * request.font_size
         && (1..=1000).contains(&request.font_weight)
+        && (0.0..=MAX_EMBOLDEN).contains(&request.embolden)
         && request.content_version > 0
         && request.fill.is_valid()
         && valid_strokes(&request.strokes)

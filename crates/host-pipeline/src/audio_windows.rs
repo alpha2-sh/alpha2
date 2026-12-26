@@ -2,6 +2,7 @@
 //! decoder moves forward with a clip playing through, and seeks for other reads.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use alpha2_media::{
     AudioBlock, AudioBlockProvider, AudioSpan, CancelToken, DecodeError, DecodeEvent,
@@ -81,9 +82,10 @@ impl From<u64> for ByteBudget {
     }
 }
 
-/// Opens a source's audio stream (`None` is its default one) for the windows.
+/// Opens a source's audio stream (`None` is its default one) for the windows. Forked windows
+/// call it from their own threads.
 pub type OpenAudio<D> =
-    Box<dyn FnMut(&SourceId, Option<u32>) -> Result<D, AudioWindowError> + Send>;
+    Arc<dyn Fn(&SourceId, Option<u32>) -> Result<D, AudioWindowError> + Send + Sync>;
 
 /// One window of a source stream and the decoder that fills it.
 pub struct WindowedAudioSource<D> {
@@ -410,6 +412,20 @@ impl<D: WindowedAudioDecoder> WindowedAudioSources<D> {
         })
     }
 
+    /// Windows over the same source streams with none open, within the same budget. They decode on
+    /// their own and leave these windows as they are.
+    #[must_use]
+    pub fn fork(&self) -> Self {
+        Self {
+            sample_rate: self.sample_rate,
+            open: Arc::clone(&self.open),
+            sources: HashMap::new(),
+            byte_budget: self.byte_budget,
+            retained_bytes: 0,
+            peak_bytes: 0,
+        }
+    }
+
     /// Opens source streams with `open` from now on and keeps the windows and decoders of the
     /// sources `keep` names; the others are dropped and open again when the mix reads them.
     pub fn rebind(&mut self, open: OpenAudio<D>, keep: impl Fn(&SourceId) -> bool) {
@@ -613,6 +629,10 @@ impl<D: WindowedAudioDecoder> crate::project_audio::ProjectAudioSources
     ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         Self::prepare(self, needs, cancel).map_err(Into::into)
     }
+
+    fn fork(&self) -> Option<Self> {
+        Some(Self::fork(self))
+    }
 }
 
 /// A stream behind a mix's audio windows.
@@ -629,3 +649,7 @@ impl WindowedAudioDecoder for alpha2_host_media::audio_stream::AudioStream {
         Self::audio_duration(self)
     }
 }
+
+#[cfg(test)]
+#[path = "audio_windows_tests.rs"]
+mod tests;

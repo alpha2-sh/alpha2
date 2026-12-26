@@ -196,7 +196,7 @@
     "Canvas": {
       "anyOf": [
         {
-          "description": "A preset at 30 fps: `youtube-1080p` (1920x1080), `youtube-4k` (3840x2160), `youtube-720p`\n(1280x720), `shorts` (1080x1920), `square` (1080x1080) or `portrait` (1080x1350).",
+          "description": "A preset at 30 fps: `1080p` (1920x1080), `4k` (3840x2160), `720p` (1280x720), `vertical`\n(1080x1920), `square` (1080x1080) or `portrait` (1080x1350).",
           "type": "string"
         },
         {
@@ -458,7 +458,7 @@
           ]
         },
         "preset": {
-          "description": "The preset the other parts replace parts of. Default `youtube-1080p`.",
+          "description": "The preset the other parts replace parts of. Default `1080p`.",
           "type": [
             "string",
             "null"
@@ -12686,8 +12686,8 @@
     },
     "canvas": {
       "$ref": "#/$defs/Canvas",
-      "default": "youtube-1080p",
-      "description": "Size, rate and background. Default `youtube-1080p`."
+      "default": "1080p",
+      "description": "Size, rate and background. Default `1080p`."
     },
     "compose_version": {
       "const": 1,

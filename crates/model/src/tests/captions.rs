@@ -171,13 +171,16 @@ fn a_caption_look_is_held_to_its_limits() {
         )
     };
     let style = TextStyle::default();
-    let looks: [fn(&mut TextStyle); 6] = [
+    let looks: [fn(&mut TextStyle); 9] = [
         |style| style.strokes = vec![stroke(0.0)],
         |style| style.strokes = vec![stroke(0.05); crate::MAX_TEXT_STROKES + 1],
         |style| style.strokes = vec![stroke(0.3), stroke(0.25)],
         |style| style.shadows = vec![shadow(crate::Vec2::default(), 0.1); 5],
         |style| style.shadows = vec![shadow(crate::Vec2::new(0.0, 1.5), 0.1)],
         |style| style.shadows = vec![shadow(crate::Vec2::default(), -0.1)],
+        |style| style.embolden = -0.01,
+        |style| style.embolden = 0.11,
+        |style| style.embolden = f32::NAN,
     ];
     for look in looks {
         let mut invalid_style = style.clone();
@@ -192,6 +195,7 @@ fn a_caption_look_is_held_to_its_limits() {
     let mut look = style.clone();
     look.strokes = vec![stroke(0.0625); crate::MAX_TEXT_STROKES];
     look.shadows = vec![shadow(crate::Vec2::new(-1.0, 1.0), 1.0); crate::MAX_TEXT_SHADOWS];
+    look.embolden = 0.1;
     project.timeline.tracks[caption_track]
         .captions
         .as_mut()
@@ -299,6 +303,29 @@ fn a_patch_replaces_whole_lists() {
     );
     let written = serde_json::to_value(read(r#"{"font_family":null}"#)).expect("writes");
     assert_eq!(written, serde_json::json!({ "font_family": null }));
+}
+
+#[test]
+fn an_embolden_is_written_only_when_set_and_a_patch_replaces_it() {
+    let written = |style: &crate::TextStyle| {
+        serde_json::to_value(style)
+            .expect("writes")
+            .get("embolden")
+            .cloned()
+    };
+    let base = crate::TextStyle::default();
+    assert_eq!(written(&base), None);
+    let style: crate::TextStyle =
+        serde_json::from_value(serde_json::json!({ "embolden": 0.0625 })).expect("reads");
+    assert_eq!(written(&style), Some(serde_json::json!(0.0625)));
+    let kept = crate::TextStylePatch::default().apply(&style);
+    assert_eq!(kept.embolden.to_bits(), 0.0625_f32.to_bits());
+    let cleared = crate::TextStylePatch {
+        embolden: Some(0.0),
+        ..crate::TextStylePatch::default()
+    }
+    .apply(&style);
+    assert_eq!(written(&cleared), None);
 }
 
 #[test]

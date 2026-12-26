@@ -15,19 +15,26 @@ pub(crate) struct DrawingKey {
     pub(crate) glyph: u16,
     pub(crate) shear: bool,
     pub(crate) bold: bool,
+    pub(crate) embolden: u32,
     pub(crate) size: u32,
     pub(crate) foreground: [u8; 4],
 }
 
 pub(crate) fn drawing_key(shaping: &runs::Shaping, glyph: &PositionedGlyph) -> DrawingKey {
+    let look = &shaping.looks[usize::from(glyph.look)];
     DrawingKey {
         face: glyph.font,
         glyph: glyph.glyph_index,
         shear: glyph.shear,
         bold: glyph.bold,
+        embolden: unsigned_zero(look.embolden).to_bits(),
         size: glyph.size.to_bits(),
-        foreground: shaping.looks[usize::from(glyph.look)].fill.foreground(),
+        foreground: look.fill.foreground(),
     }
+}
+
+fn unsigned_zero(value: f32) -> f32 {
+    if value == 0.0 { 0.0 } else { value }
 }
 
 /// How far a synthetic bold outline reaches past the face's own on each side, in ems: half of
@@ -63,8 +70,10 @@ impl Drawing {
             }
         }
         let mut outline = Outline::of(face, key.glyph);
-        if key.bold {
-            outline = outline.emboldened(f32::from(face.units_per_em()) * SYNTHETIC_BOLD_OFFSET);
+        let synthetic = if key.bold { SYNTHETIC_BOLD_OFFSET } else { 0.0 };
+        let offset = synthetic + f32::from_bits(key.embolden);
+        if offset > 0.0 {
+            outline = outline.emboldened(f32::from(face.units_per_em()) * offset);
         }
         Self::Outline(if key.shear {
             outline.sheared(OBLIQUE_SHEAR)

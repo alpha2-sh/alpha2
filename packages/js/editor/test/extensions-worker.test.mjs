@@ -262,3 +262,76 @@ test(
     assert.match(staged.runtime.thumbnail.dataUrl, /^data:image\/png/);
   },
 );
+
+test(
+  "the thumbnail an import asks for is made in the worker, and a corrupt file is refused without one",
+  { skip },
+  async () => {
+    await providerModule();
+    const { factory } = fakeWorkers();
+    const adapter = createMediaAdapter({ extensionsWorkerFactory: factory });
+    const { signal } = new AbortController();
+    const svg = (text) => new File([text], "wide.svg");
+    const wide = svg(
+      '<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="720"><rect width="1280" height="720" fill="red"/></svg>',
+    );
+    const staged = async (file, thumbnail) => {
+      const { runtime } = await adapter.stage(file, signal, {
+        fingerprint: false,
+        thumbnail,
+      });
+      return (
+        runtime.thumbnail && [runtime.thumbnail.width, runtime.thumbnail.height]
+      );
+    };
+    assert.deepEqual(await staged(wide, true), [160, 90]);
+    assert.deepEqual(await staged(wide, { width: 320 }), [320, 180]);
+    assert.equal(await staged(wide, false), null);
+    await assert.rejects(
+      staged(
+        svg('<svg xmlns="http://www.w3.org/2000/svg" width="8"><g></svg>'),
+        false,
+      ),
+      { code: "unreadable_media" },
+    );
+
+    const frames = ["sequence_0001.exr", "sequence_0002.exr"].map(
+      (name) => new File([readFileSync(join(corpus, name))], name),
+    );
+    const sequence = await adapter.stageSequence(
+      frames,
+      {
+        frameRate: { num: 24, den: 1 },
+        missing: "reject",
+        thumbnail: false,
+      },
+      signal,
+    );
+    assert.equal(sequence.runtime.thumbnail, null);
+    assert.equal(sequence.runtime.report.format, "exr_sequence");
+  },
+);
+
+test(
+  "an adapter refuses a thumbnail option of another form before it reads the file",
+  { skip },
+  async () => {
+    const { factory, made } = fakeWorkers();
+    const adapter = createMediaAdapter({ extensionsWorkerFactory: factory });
+    const { signal } = new AbortController();
+    const thumbnail = { width: 0 };
+    await assert.rejects(
+      adapter.stage(fileOf("animation.gif"), signal, { thumbnail }),
+      { code: "invalid_thumbnail" },
+    );
+    await assert.rejects(
+      adapter.stageSequence(
+        [fileOf("sequence_0007.png")],
+        { frameRate: { num: 24, den: 1 }, missing: "reject", thumbnail },
+        signal,
+      ),
+      { code: "invalid_thumbnail" },
+    );
+    assert.equal(made.length, 0);
+  },
+);

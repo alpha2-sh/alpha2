@@ -924,6 +924,35 @@ function nonCanonical(value, path, found) {
   return found;
 }
 
+test("embolden is held to its range in single precision", () => {
+  const titled = (embolden) => {
+    const document = project();
+    document.sources[0] = {
+      id: "video",
+      kind: "generated",
+      generator: { type: "text", text: "Heavy", style: { embolden } },
+    };
+    return document;
+  };
+  const boxed = (embolden) => {
+    const document = project();
+    document.sources[0] = {
+      id: "video",
+      kind: "generated",
+      generator: { type: "layout", root: { embolden } },
+    };
+    return document;
+  };
+  for (const embolden of [0, -0, 0.05, 0.1, 0.1000000001]) {
+    assert.deepEqual(validateProject(titled(embolden)), [], String(embolden));
+    assert.deepEqual(validateProject(boxed(embolden)), [], String(embolden));
+  }
+  for (const embolden of [-0.01, 0.11, NaN, Infinity, "0.05"]) {
+    assert.notDeepEqual(validateProject(titled(embolden)), []);
+    assert.notDeepEqual(validateProject(boxed(embolden)), []);
+  }
+});
+
 test("canonicalProject writes every valid corpus document in the forms the engine writes", async () => {
   for (const fixture of await readValidationCorpus()) {
     if (!fixture.valid || fixture.json !== undefined) continue;

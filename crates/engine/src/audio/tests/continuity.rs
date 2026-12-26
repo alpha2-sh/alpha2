@@ -470,3 +470,145 @@ fn a_project_with_another_audio_graph_is_not_followed_and_the_mix_goes_on() {
         );
     }
 }
+
+fn settle_on_exact_windows(
+    renderer: &mut AudioRenderer,
+    snapshot: &EngineProject,
+    sources: &[(&str, Vec<f32>)],
+    target: i64,
+) -> usize {
+    let mut settling = renderer.begin_settling(target).expect("begins");
+    assert_eq!(settling.target(), target);
+    let mut widest = 0;
+    while !settling.is_done() {
+        let position = settling.position();
+        let needs = renderer.settling_needs(snapshot, &settling).expect("needs");
+        let window = if needs.is_empty() {
+            low_rate_window(sources, 0, 0)
+        } else {
+            let (first, end) = needed_samples(&needs, RATE_LOW);
+            widest = widest.max(end - first);
+            low_rate_window(sources, first, end)
+        };
+        let missing = renderer
+            .step_settling(snapshot, &mut settling, &window, TransportState::Playing)
+            .expect("steps");
+        assert_eq!(missing, []);
+        assert!(settling.position() > position);
+        assert!(settling.position() <= target);
+    }
+    assert_eq!(
+        renderer.settling_needs(snapshot, &settling).expect("needs"),
+        []
+    );
+    widest
+}
+
+fn next_block(renderer: &mut AudioRenderer, snapshot: &EngineProject, start: i64) -> [Vec<u32>; 2] {
+    let total = RATE_LOW as usize * 14;
+    let whole = low_rate_window(&settling_sources(total), 0, total);
+    renderer
+        .render(snapshot, start, 512, &whole, TransportState::Playing)
+        .expect("render");
+    [bits(renderer.channel(0)), bits(renderer.channel(1))]
+}
+
+#[test]
+fn a_replay_in_steps_settles_to_the_bits_of_a_replay_in_one_render() {
+    let sources = settling_sources(RATE_LOW as usize * 14);
+    let snapshot = settling_project();
+    let rate = i64::from(RATE_LOW);
+    for target in [0, 1, 700, 4 * rate + 111, 12 * rate] {
+        let mut whole = AudioRenderer::new(&snapshot, 2, 512).expect("renderer");
+        let mut stepped = AudioRenderer::new(&snapshot, 2, 512).expect("renderer");
+        next_block(&mut stepped, &snapshot, 13 * rate);
+        let lookahead = usize::try_from(stepped.required_lookahead_samples()).expect("small");
+        let widest = settle_on_exact_windows(&mut stepped, &snapshot, &sources, target);
+        assert!(
+            widest <= 512 + 2 * lookahead,
+            "a step read {widest} samples"
+        );
+        let before = stepped.blocks_mixed;
+        for block in 0..4 {
+            let start = target + block * 512;
+            assert_eq!(
+                next_block(&mut stepped, &snapshot, start),
+                next_block(&mut whole, &snapshot, start),
+                "target {target}, block {block}"
+            );
+        }
+        assert_eq!(stepped.blocks_mixed - before, 4, "target {target} replays");
+    }
+}
+
+#[test]
+fn a_settled_renderer_needs_only_its_next_block() {
+    let sources = settling_sources(RATE_LOW as usize * 14);
+    let snapshot = settling_project();
+    let target = 12 * i64::from(RATE_LOW);
+    let mut renderer = AudioRenderer::new(&snapshot, 2, 512).expect("renderer");
+    settle_on_exact_windows(&mut renderer, &snapshot, &sources, target);
+    let needs = renderer.audio_needs(&snapshot, target, 512).expect("needs");
+    let (first, _) = needed_samples(&needs, RATE_LOW);
+    assert!(
+        i64::try_from(first).expect("small") >= target - 2,
+        "{first}"
+    );
+}
+
+#[test]
+fn a_graph_without_history_or_lookahead_is_settled_at_once() {
+    let seconds = MediaTime::from_seconds(1).ticks();
+    let snapshot = rate_project(RATE, vec![audio_clip("c1", "tone", 0, seconds)]);
+    let mut renderer = AudioRenderer::new(&snapshot, 2, 512).expect("renderer");
+    let settling = renderer.begin_settling(4_096).expect("begins");
+    assert!(settling.is_done());
+    assert_eq!(renderer.continues_at(4_096), Some(0));
+    assert!(renderer.begin_settling(-1).is_err());
+}
+
+#[test]
+fn a_replay_left_unfinished_settles_again_in_the_next_render() {
+    let sources = settling_sources(RATE_LOW as usize * 14);
+    let whole = low_rate_window(&sources, 0, RATE_LOW as usize * 14);
+    let snapshot = settling_project();
+    let target = 12 * i64::from(RATE_LOW);
+    let mut renderer = AudioRenderer::new(&snapshot, 2, 512).expect("renderer");
+    let mut settling = renderer.begin_settling(target).expect("begins");
+    for _ in 0..20 {
+        renderer
+            .step_settling(&snapshot, &mut settling, &whole, TransportState::Playing)
+            .expect("steps");
+    }
+    let mut fresh = AudioRenderer::new(&snapshot, 2, 512).expect("renderer");
+    assert_eq!(
+        next_block(&mut renderer, &snapshot, target),
+        next_block(&mut fresh, &snapshot, target)
+    );
+    assert_eq!(
+        renderer.step_settling(&snapshot, &mut settling, &whole, TransportState::Playing),
+        Err(EngineError::InvalidAudioConfiguration)
+    );
+}
+
+#[test]
+fn a_replay_goes_on_with_the_faders_of_a_followed_project() {
+    let sources = settling_sources(RATE_LOW as usize * 14);
+    let whole = low_rate_window(&sources, 0, RATE_LOW as usize * 14);
+    let snapshot = settling_project();
+    let quieter = edited(|project| project.audio.gain = 0.25.into());
+    let target = 6 * i64::from(RATE_LOW);
+    let mut followed = AudioRenderer::new(&snapshot, 2, 512).expect("renderer");
+    let mut settling = followed.begin_settling(target).expect("begins");
+    assert!(followed.follow(&quieter));
+    while !settling.is_done() {
+        followed
+            .step_settling(&quieter, &mut settling, &whole, TransportState::Playing)
+            .expect("steps");
+    }
+    let mut fresh = AudioRenderer::new(&quieter, 2, 512).expect("renderer");
+    assert_eq!(
+        next_block(&mut followed, &quieter, target),
+        next_block(&mut fresh, &quieter, target)
+    );
+}

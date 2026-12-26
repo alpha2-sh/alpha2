@@ -2146,6 +2146,10 @@ fn cluster_key(look: u64, faces: &Faces<'_>, glyphs: &[Placed], affine: Affine) 
         if glyph.key.bold {
             hash.feed(&[0xb0]);
         }
+        if glyph.key.embolden != 0 {
+            hash.feed(&[0xe6]);
+            hash.feed(&glyph.key.embolden.to_le_bytes());
+        }
         hash.feed(&glyph.key.size.to_le_bytes());
         hash.feed(&glyph.key.foreground);
         hash.feed(&glyph.key.glyph.to_le_bytes());

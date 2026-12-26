@@ -3,8 +3,11 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { ExportFailureError } from "alpha2/export-failure";
 import { createEditor, EditorError } from "../dist/index.js";
-import { ExportJob, releaseArtifact } from "../dist/browser/jobs.js";
-import { createNativeClient } from "../dist/native-client/index.js";
+import {
+  ExportJob,
+  releaseArtifact,
+  requireExportFrameRate,
+} from "../dist/browser/jobs.js";
 
 const failure = (code, extra = {}) =>
   new ExportFailureError({
@@ -298,79 +301,104 @@ test("cancelling during the backoff starts no new attempt", async () => {
   assert.deepEqual(disposed, [{ ok: false, cancelled: true }]);
 });
 
-test("a native retry renders again from the same uploads, asking the host for less", async () => {
-  const calls = [];
-  let posts = 0;
-  const client = createNativeClient({
-    baseUrl: "http://host/api/native",
-    fetch: async (url, init) => {
-      const method = init?.method ?? "GET";
-      const path = new URL(url).pathname;
-      calls.push(`${method} ${path.replace(/[\w-]{36}/, "id")}`);
-      if (method === "POST") {
-        posts += 1;
-        calls.push(JSON.parse(init.body));
-        return Response.json({});
+test("a backend keeps what its attempts share, and each attempt says how much to keep in flight", async () => {
+  const uploads = [];
+  const requests = [];
+  const disposed = [];
+  let uploaded = null;
+  const exported = job({
+    async run(_doc, _signal, _progress, attempt) {
+      if (!uploaded) {
+        uploaded = { id: "upload" };
+        uploads.push(attempt.id);
       }
-      if (method === "GET")
-        return posts === 1
-          ? Response.json({
-              phase: "failed",
-              fraction: 0.3,
-              error: "out of memory",
-              failure: {
-                code: "OUT_OF_MEMORY",
-                origin: "native-host",
-                operation: "export",
-                backend: "native",
-                phase: "readback",
-                resource: "gpu",
-              },
-            })
-          : Response.json({
-              phase: "completed",
-              fraction: 1,
-              artifact: {
-                name: "a.mp4",
-                bytes: 3,
-                sha256: "x",
-                createdAt: 1,
-                expiresAt: 2,
-              },
-            });
-      return Response.json({});
+      requests.push({
+        attempt: attempt.id,
+        media: uploaded.id,
+        memoryScale: attempt.profile.memoryScale,
+      });
+      assert.deepEqual(disposed, [], "nothing is released between attempts");
+      if (attempt.number === 1)
+        throw failure("OUT_OF_MEMORY", { origin: "native-host" });
+      return artifact;
+    },
+    async dispose(outcome) {
+      disposed.push(outcome);
     },
   });
-  const editor = createEditor();
-  const exported = client.startExport(editor.getSnapshot(), [
-    {
-      id: "clip",
-      kind: "assets",
-      blob: new Blob(["media"]),
-      name: "clip.mp4",
-    },
+  assert.equal(await exported.result, artifact);
+  assert.deepEqual(uploads, [`${exported.id}/1`]);
+  assert.deepEqual(requests, [
+    { attempt: `${exported.id}/1`, media: "upload", memoryScale: 1 },
+    { attempt: `${exported.id}/2`, media: "upload", memoryScale: 0.5 },
   ]);
-  // The reference backoff is a second; only the retry is checked, not the wait.
-  const result = await exported.result;
-  assert.equal(result.kind, "url");
-  const methods = calls.filter((call) => typeof call === "string");
-  assert.equal(
-    methods.filter((call) => call === "PUT /api/native/jobs/id").length,
-    1,
+  assert.deepEqual(disposed, [{ ok: true, cancelled: false }]);
+});
+
+test("a cancel whose cleanup cannot be confirmed rejects and leaves the job failed", async () => {
+  const exported = job({
+    run: (_doc, signal) =>
+      new Promise((_resolve, reject) => {
+        signal.addEventListener("abort", () => reject(signal.reason), {
+          once: true,
+        });
+      }),
+    async dispose() {
+      throw new EditorError(
+        "cancel_failed",
+        "The cleanup could not be confirmed",
+        "cancel",
+      );
+    },
+  });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  await assert.rejects(exported.cancel(), { code: "cancel_failed" });
+  await assert.rejects(exported.result, { code: "cancel_failed" });
+  assert.equal(exported.progress.phase, "failed");
+});
+
+test("a failure survives a cleanup that also fails, as its secondary", async () => {
+  const exported = job(
+    {
+      async run() {
+        throw failure("READBACK_FAILED", { stderr: "readback stopped" });
+      },
+      async dispose() {
+        throw new EditorError("cancel_failed", "host disconnected", "cancel");
+      },
+    },
+    { retry: false },
   );
-  assert.equal(
-    methods.filter((call) => call.startsWith("PUT /api/native/jobs/id/assets"))
-      .length,
-    1,
+  await assert.rejects(exported.result, /READBACK_FAILED happened/);
+  assert.equal(exported.progress.phase, "failed");
+  assert.equal(exported.failure.code, "READBACK_FAILED");
+  assert.equal(exported.failure.frameIndex, 5);
+  assert.equal(exported.failure.stderr, "readback stopped");
+  assert.equal(exported.failure.jobId, exported.id);
+  assert.deepEqual(
+    exported.failure.secondary.map(({ phase, message }) => [phase, message]),
+    [["cleanup", "host disconnected"]],
   );
-  assert.equal(methods.filter((call) => call.startsWith("DELETE")).length, 0);
-  const [first, second] = calls.filter((call) => typeof call === "object");
-  assert.equal(first.memory, undefined);
-  assert.equal(second.memory.scale, 0.5);
-  assert.equal(first.attempt, `${exported.id}/1`);
-  assert.equal(second.attempt, `${exported.id}/2`);
-  await client.dispose();
-  await editor.dispose();
+});
+
+test("an export rate the engine cannot read is refused before a backend starts", () => {
+  requireExportFrameRate(undefined);
+  requireExportFrameRate({ num: 30_000, den: 1_001 });
+  for (const frameRate of [
+    29.97,
+    0,
+    Number.NaN,
+    { num: 30_000, den: 0 },
+    { num: 2.5, den: 1 },
+    { num: 120_001, den: 1 },
+    { num: 2 ** 32, den: 1 },
+  ])
+    assert.throws(
+      () => requireExportFrameRate(frameRate),
+      (error) =>
+        error instanceof EditorError && error.code === "invalid_frame_rate",
+      JSON.stringify(frameRate),
+    );
 });
 
 test("every editor error code is classified as the shared table says", async () => {

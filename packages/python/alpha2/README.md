@@ -373,7 +373,7 @@ import alpha2
 from alpha2 import compose as c
 
 video = c.Video(
-    canvas="youtube-1080p",
+    canvas="1080p",
     body=c.Slideshow(
         sorted(Path("photos").glob("*.jpg")), seconds=6, transition=c.Crossfade(1), ken_burns=1.15
     ),

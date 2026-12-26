@@ -4,7 +4,7 @@ export {
   createMediaAdapter,
 } from "./bridge.js";
 export { ResourceRegistry } from "./resources.js";
-export { ExportJob } from "./jobs.js";
+export { ExportJob, requireExportFrameRate } from "./jobs.js";
 export type { ExportAttemptRecord, ExportJobOptions } from "./jobs.js";
 export { keptProxies, removeKeptProxies } from "./runtime/proxy-storage.js";
 export {

@@ -3,6 +3,7 @@
 use alpha2_model::{Animated, AudioEffect, ClipId, MasterAudio, Project, TrackAudio, TrackId};
 
 use super::constant_value;
+use crate::EngineProject;
 
 #[derive(PartialEq)]
 pub(super) struct GraphKey {
@@ -54,6 +55,15 @@ impl GraphKey {
             tracks,
             moving,
         }
+    }
+}
+
+impl EngineProject {
+    /// Whether [`AudioRenderer::follow`](super::AudioRenderer::follow) takes a renderer built for
+    /// one of the two projects over to the other.
+    #[must_use]
+    pub fn has_audio_graph_of(&self, other: &Self) -> bool {
+        GraphKey::of(self.project()) == GraphKey::of(other.project())
     }
 }
 

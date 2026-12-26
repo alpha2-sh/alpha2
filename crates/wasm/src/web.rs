@@ -2038,17 +2038,23 @@ impl WebEffectRegistry {
     /// new declared color (`color_metadata`). All audio is dropped when the project sample rate
     /// changes. Media that changes in a way the document does not show needs a new source ID.
     ///
+    /// The audio mix starts fresh, as after `resetAudio`, except under `"continue-small-gaps"`
+    /// (`setAudioContinuity`): there a project with the same audio graph (tracks, buses, routing,
+    /// effects, clips and which faders are animated) keeps every processor's state, unless an
+    /// export runs or loudness was metered or normalized.
+    ///
     /// Loading ends a running export (`endExport`), so its next step is refused.
     #[wasm_bindgen(js_name = loadProject)]
     pub fn load_project(&mut self, json: &str) -> Result<(), JsValue> {
         let project = Project::from_json(json).map_err(|error| typed_error(&error))?;
         let snapshot = EngineProject::new(project).map_err(|error| typed_error(&error))?;
-        let audio = self.audio.mixer_for(&snapshot)?;
+        let rebuilt = self.audio.prepare_for(&snapshot, self.exporter.is_some())?;
         match &mut self.backend {
             Backend::Gpu(gpu) => gpu.retain_frames_for_project(self.project.as_ref(), &snapshot),
             Backend::Cpu(cpu) => cpu.retain_frames_for_project(self.project.as_ref(), &snapshot),
         }
-        self.audio.install(self.project.as_ref(), &snapshot, audio);
+        self.audio
+            .install(self.project.as_ref(), &snapshot, rebuilt);
         self.project = Some(snapshot);
         self.reset_player();
         self.exporter = None;
@@ -2136,8 +2142,9 @@ impl WebEffectRegistry {
     /// `"exact"` (default) resets and replays the settling history, mixing what a fresh
     /// renderer would. `"continue-small-gaps"` is for live preview: a jump of at most
     /// `audioMaxBlock` samples continues from the previous state instead of replaying up to
-    /// 30 s, so its output is not reproducible. Exports are always exact. Changing the policy
-    /// resets the audio, as `resetAudio` does.
+    /// 30 s, and `loadProject` keeps the state of an unchanged audio graph, so its output is not
+    /// reproducible. Exports are always exact. Changing the policy resets the audio, as
+    /// `resetAudio` does.
     ///
     /// # Errors
     /// Rejects any other policy name (`INVALID_INPUT`, not fatal).

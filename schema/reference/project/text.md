@@ -69,6 +69,7 @@ strokes (outermost lowest), fill, then color glyphs.
 | `animator_pivot` | [`Vec2`](animation.md#vec2) | optional |  | Where in each group's box (the union of its characters' advances by their em boxes) the pivot lies, fractions from its left and top in `[0, 1]`, as CSS `transform-origin` percentages: `(0.5, 0.5)`, the default, is its center, `(0.5, 0.8)` its baseline's center on one line. Not animated. |
 | `animators` | [`TextAnimator`](#textanimator)`[]` | optional | items <= 16 | Per-character motion and color, applied in order, at most `MAX_TEXT_ANIMATORS` (16). Keyframes are in the holder's time (since a caption cue's start, or a text generator's picture time). They never re-break lines while they play; an animator whose advance follows its scale makes the text wrap with room for its largest scale. |
 | `background` | [`TextBackground`](#textbackground)` \| null` | default `null` |  | A box behind each line. |
+| `embolden` | `number` | optional |  | How far each glyph's outline is grown on every side, as a fraction of its font size, in `[0, 0.1]`, on top of a synthesized bold. Advances and line breaks do not change; color and bitmap glyphs are drawn as they are. Not animated. Default 0. |
 | `fill` | [`Styled`](animation.md#styled)`<`[`Paint`](generators.md#paint)`>` | default `{"color":{"alpha":1,"blue":1,"green":1,"red":1},"type":"solid"}` |  | What paints the glyphs; a color reads as a solid paint. Gradient positions are in the text's layout box, `(0, 0)` top-left to `(1, 1)` bottom-right, and a radial radius is a fraction of the box's shorter side. Default solid white. Keyframes interpolate as an animated paint does. |
 | `font_family` | `string \| null` | optional |  | The family, as the font's name table gives it (typographic family, else family), matched ASCII case-insensitively. Missing glyphs and unknown families fall back to the other fonts in order; `None` uses the fallback order alone. Non-empty, at most `MAX_FONT_FAMILY_BYTES` (256) bytes. |
 | `font_size` | `number` | default `0.05` |  | Font size as a fraction of the canvas's shorter side: positive, at most `MAX_CAPTION_FONT_SIZE` (0.25) on a caption track and `MAX_TEXT_GENERATOR_FONT_SIZE` (1) in a text generator. |
@@ -101,6 +102,7 @@ merged); a field left out keeps the base's.
 | `animator_pivot` | [`Vec2`](animation.md#vec2)` \| null` | optional |  | See `TextStyle::animator_pivot`. |
 | `animators` | [`TextAnimator`](#textanimator)`[] \| null` | optional | items <= 16 | See `TextStyle::animators`. |
 | `background` | [`TextBackground`](#textbackground)` \| null` | optional |  | The box behind each line; `null` removes the base's. |
+| `embolden` | `number \| null` | optional |  | See `TextStyle::embolden`. |
 | `fill` | [`Styled`](animation.md#styled)`<`[`Paint`](generators.md#paint)`> \| null` | optional |  | See `TextStyle::fill`. |
 | `font_family` | `string \| null` | optional |  | The family; `null` draws from the fallback order alone. |
 | `font_size` | `number \| null` | optional |  | See `TextStyle::font_size`. |

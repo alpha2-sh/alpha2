@@ -334,6 +334,13 @@ fn text_style_is_checked_where_it_is_written_and_pixels_against_the_canvas() {
         )),
         refused(LayoutProblem::OutOfRange, "root.line_height")
     );
+    for embolden in ["-0.01", "0.11"] {
+        assert_eq!(
+            problem(&format!(r#"{{"embolden":{embolden}}}"#)),
+            refused(LayoutProblem::OutOfRange, "root.embolden")
+        );
+    }
+    assert_eq!(layout(r#"{"embolden":0.1}"#).validate(), Ok(()));
     assert_eq!(
         problem(&format!(
             r#"{{"children":[{{"font_family":"","children":[{{"text":{text}}}]}}]}}"#

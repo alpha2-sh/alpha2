@@ -10,6 +10,7 @@ import {
   PlanarDecodeUnavailableError,
 } from "alpha2/hdr-frames";
 import type { TrackDecodeFacts } from "alpha2/hdr-frames";
+import { raceAbort } from "alpha2/abort";
 import type { AudioStreamFacts } from "alpha2/assets";
 import {
   MediabunnyVideoDecoder,
@@ -23,51 +24,26 @@ import type { ColorMetadata } from "alpha2/project";
 import { OffscreenTextRasterizer, type TextBreaksBinding } from "alpha2/text";
 import type { BrowserTextTexture } from "alpha2/text";
 import { ALL_FORMATS, AudioSampleSink, Input } from "mediabunny";
+import type { InputVideoTrack } from "mediabunny";
 import { isRangeFile, mediaSource } from "./range-file.js";
-import { drawGenerator, generatorLabel } from "./generators.js";
 import {
   loadedOrFailed,
   seekVideoFrame,
   unloadVideo,
 } from "./preview-utils.js";
 import { decodeStill } from "./still.js";
+import {
+  DEFAULT_THUMBNAIL_WIDTH,
+  resolveThumbnailWidth,
+  thumbnailSize,
+} from "./thumbnail.js";
 import { readUserText } from "./text.js";
 import { EditorError } from "../../core/document.js";
 import { TEXT_DEFAULTS } from "../../core/text.js";
 import { displaySize } from "./fingerprint.js";
-import type { RangeFile } from "../types.js";
+import type { RangeFile, ThumbnailOption } from "../types.js";
 
 const uid = (prefix: string): string => `${prefix}-${crypto.randomUUID()}`;
-
-const THUMBNAIL_WIDTH = 168;
-
-export const IMAGE_TYPES = [
-  "image/png",
-  "image/jpeg",
-  "image/webp",
-  "image/gif",
-  "image/avif",
-];
-export const VIDEO_TYPES = [
-  "video/mp4",
-  "video/webm",
-  "video/quicktime",
-  "video/x-matroska",
-];
-export const AUDIO_TYPES = [
-  "audio/mpeg",
-  "audio/mp4",
-  "audio/wav",
-  "audio/x-wav",
-  "audio/ogg",
-  "audio/flac",
-  "audio/aac",
-];
-export const ACCEPTED_TYPES = [
-  ...VIDEO_TYPES,
-  ...IMAGE_TYPES,
-  ...AUDIO_TYPES,
-].join(",");
 
 /** A title's style where its authoring leaves a field out (`TEXT_DEFAULTS`, exported from core). */
 export const DEFAULT_TEXT = TEXT_DEFAULTS;
@@ -88,18 +64,6 @@ export interface TextStyle {
   align: CanvasTextAlign;
   maxWidth: number;
   lineHeight: number;
-}
-
-export interface GeneratorSpec {
-  kind: string;
-  colors: [string, string];
-  angle: number;
-  radius: number;
-  size: { x: number; y: number };
-  cornerRadius: number;
-  rotation: number;
-  fill: boolean;
-  stroke: { enabled: boolean; color: string; width: number };
 }
 
 export interface VideoTrackProbe {
@@ -129,8 +93,7 @@ export interface ImageAsset {
   height: number;
   duration: number;
   fit: "contain";
-  thumbnail: ThumbnailCanvas;
-  missing?: false;
+  thumbnail: ThumbnailCanvas | null;
 }
 
 export interface VideoAsset {
@@ -154,7 +117,6 @@ export interface VideoAsset {
   fit: "contain";
   thumbnail: ThumbnailCanvas | null;
   peaks: Float32Array | null;
-  missing?: false;
 }
 
 export interface AudioAsset {
@@ -163,7 +125,6 @@ export interface AudioAsset {
   name: string;
   locator?: string;
   file?: MediaFile;
-  generated?: boolean;
   duration: number;
   hasAudio: boolean;
   audioDecodable?: boolean;
@@ -172,7 +133,6 @@ export interface AudioAsset {
   audioBuffer?: AudioBuffer;
   peaks: Float32Array | null;
   thumbnail: ThumbnailCanvas | null;
-  missing?: false;
 }
 
 export interface TextAsset {
@@ -186,17 +146,6 @@ export interface TextAsset {
   width?: number;
   height?: number;
   thumbnail: ThumbnailCanvas | null;
-  missing?: false;
-}
-
-export interface GeneratedAsset {
-  id: string;
-  kind: "generated";
-  name: string;
-  generator: GeneratorSpec;
-  duration: number;
-  thumbnail: ThumbnailCanvas | null;
-  missing?: false;
 }
 
 export interface Lut3dAsset {
@@ -206,7 +155,6 @@ export interface Lut3dAsset {
   locator: string;
   file: MediaFile;
   text: string;
-  missing?: false;
 }
 
 export interface ProjectManifestEntry {
@@ -225,36 +173,16 @@ export interface ProjectManifestEntry {
   fit: "native" | "contain" | null;
   colorMetadata: ColorMetadata | null;
   text: TextStyle | null;
-  generator: GeneratorSpec | null;
-}
-
-export interface MissingAsset extends ProjectManifestEntry {
-  missing: true;
-  thumbnail: null;
-  peaks: null;
-  audioBuffer: null;
 }
 
 export type LibraryAsset =
-  | ImageAsset
-  | VideoAsset
-  | AudioAsset
-  | TextAsset
-  | GeneratedAsset
-  | Lut3dAsset
-  | MissingAsset;
+  ImageAsset | VideoAsset | AudioAsset | TextAsset | Lut3dAsset;
 
 export interface AssetLibraryOptions {
   hdrWithoutPlanes?: HdrWithoutPlanesPolicy;
   wasmUrl?: string | URL;
   /** The engine's line breaks (`alpha2/wasm`), which text needs; other assets do not. */
   textBreaks?: TextBreaksBinding;
-}
-
-export interface ImportFilesResult {
-  imported: (ImageAsset | VideoAsset | AudioAsset)[];
-  rejected: { name: string; error: unknown }[];
-  relinked: string[];
 }
 
 export interface StreamPeaksOptions {
@@ -316,14 +244,6 @@ export class AssetLibrary {
   projectManifest(): ProjectManifestEntry[] {
     return this.all.map((asset) => {
       const file = "file" in asset ? asset.file : undefined;
-      const type =
-        file?.type ?? ("type" in asset ? asset.type : undefined) ?? "";
-      const size =
-        file?.size ?? ("size" in asset ? asset.size : undefined) ?? null;
-      const lastModified =
-        file?.lastModified ??
-        ("lastModified" in asset ? asset.lastModified : undefined) ??
-        null;
       const locator =
         ("locator" in asset ? asset.locator : undefined) ??
         localLocator(file, asset.name);
@@ -338,25 +258,15 @@ export class AssetLibrary {
       const fit = "fit" in asset ? (asset.fit ?? null) : null;
       const colorMetadata =
         "colorMetadata" in asset ? (asset.colorMetadata ?? null) : null;
-      const text =
-        asset.kind === "text" &&
-        "text" in asset &&
-        asset.text &&
-        typeof asset.text === "object"
-          ? structuredClone(asset.text)
-          : null;
-      const generator =
-        asset.kind === "generated" && "generator" in asset && asset.generator
-          ? structuredClone(asset.generator)
-          : null;
+      const text = asset.kind === "text" ? structuredClone(asset.text) : null;
       return {
         id: asset.id,
         kind: asset.kind,
         name: asset.name,
         locator,
-        type,
-        size,
-        lastModified,
+        type: file?.type ?? "",
+        size: file?.size ?? null,
+        lastModified: file?.lastModified ?? null,
         width,
         height,
         frameRate,
@@ -365,43 +275,8 @@ export class AssetLibrary {
         fit,
         colorMetadata,
         text,
-        generator,
       };
     });
-  }
-
-  /** Replaces the library with embedded text assets and missing local-file references. */
-  restoreProjectManifest(
-    manifest: readonly ProjectManifestEntry[],
-  ): MissingAsset[] {
-    this.clear();
-    for (const reference of manifest) {
-      if (reference.kind === "text" && reference.text) {
-        this.createText(reference.text, { id: reference.id });
-        continue;
-      }
-      if (reference.kind === "generated" && reference.generator) {
-        this.createGenerated(reference.generator, {
-          id: reference.id,
-          name: reference.name,
-        });
-        continue;
-      }
-      this.#assets.set(reference.id, {
-        ...reference,
-        missing: true,
-        thumbnail: null,
-        peaks: null,
-        audioBuffer: null,
-      });
-    }
-    return this.missing;
-  }
-
-  get missing(): MissingAsset[] {
-    return this.all.filter((asset): asset is MissingAsset =>
-      Boolean(asset.missing),
-    );
   }
 
   /** Imports a non-media resource consumed by an engine effect. */
@@ -412,12 +287,11 @@ export class AssetLibrary {
     if (kind !== "lut3d" || !file.name.toLowerCase().endsWith(".cube")) {
       throw new Error("this effect slot requires a .cube 3D LUT file");
     }
-    const reference = this.#matchingReference(file, kind);
     const asset: Lut3dAsset = {
-      id: reference?.id ?? uid("fxr"),
+      id: uid("fxr"),
       kind,
-      name: reference?.name ?? file.name,
-      locator: reference?.locator ?? localLocator(file, file.name),
+      name: file.name,
+      locator: localLocator(file, file.name),
       file,
       text: await readUserText(file as Blob & { name?: string }),
     };
@@ -425,69 +299,24 @@ export class AssetLibrary {
     return asset;
   }
 
-  usedBy(doc: { clips: readonly { assetId: string }[] }): Set<string> {
-    return new Set(doc.clips.map((clip) => clip.assetId));
-  }
-
-  remove(id: string): void {
-    const asset = this.#assets.get(id);
-    if (!asset) return;
-    if ("video" in asset) asset.video?.removeAttribute("src");
-    this.#assets.delete(id);
-  }
-
-  /**
-   * Imports browser files; each failure is reported with its name and reason (see {@link
-   * importFile}).
-   */
-  async importFiles(
-    files: Iterable<MediaFile>,
-    onProgress?: (index: number, total: number, name: string) => void,
-  ): Promise<ImportFilesResult> {
-    const imported: (ImageAsset | VideoAsset | AudioAsset)[] = [];
-    const rejected: { name: string; error: unknown }[] = [];
-    const relinked: string[] = [];
-    const list = [...files];
-    for (const [index, file] of list.entries()) {
-      onProgress?.(index, list.length, file.name);
-      try {
-        const { asset, relinked: reference } = await this.#import(file);
-        imported.push(asset);
-        if (reference) relinked.push(asset.id);
-      } catch (error) {
-        rejected.push({ name: file.name, error });
-      }
-    }
-    return { imported, rejected, relinked };
-  }
-
   /**
    * Imports one browser file as an image, video or audio asset. Rejects with an `EditorError`:
    * `unsupported_media` for a file that is none of those or a video this browser decodes none of
    * (its `cause` a `DecodeUnavailableError` with the track's `facts`), `unreadable_media` when this
    * browser cannot read it (with the decoder's or demuxer's reason as message and `cause`), or with
-   * `signal`'s reason once it aborts a decode. `thumbnail: false` imports a video with
-   * `thumbnail: null` and decodes none of its pictures, so a file the media element cannot open is
-   * then taken on the probe's word that this browser decodes it.
+   * `signal`'s reason once it aborts a decode. `thumbnail: false` imports with `thumbnail: null`
+   * and decodes none of a video's pictures, so a video is then taken on the probe's word that this
+   * browser decodes it. Another `thumbnail` than a `ThumbnailOption`
+   * rejects with `invalid_thumbnail`.
    */
   async importFile(
     file: MediaFile,
     {
       signal,
-      thumbnail = true,
-    }: { signal?: AbortSignal; thumbnail?: boolean } = {},
+      thumbnail,
+    }: { signal?: AbortSignal; thumbnail?: ThumbnailOption } = {},
   ): Promise<ImageAsset | VideoAsset | AudioAsset> {
-    return (await this.#import(file, signal, thumbnail)).asset;
-  }
-
-  async #import(
-    file: MediaFile,
-    signal?: AbortSignal,
-    thumbnail = true,
-  ): Promise<{
-    asset: ImageAsset | VideoAsset | AudioAsset;
-    relinked: boolean;
-  }> {
+    const thumbnailWidth = resolveThumbnailWidth(thumbnail);
     const kind = mediaKindForFile(file);
     if (!kind)
       throw new EditorError(
@@ -499,16 +328,14 @@ export class AssetLibrary {
     let probe: VideoProbe | null = null;
     try {
       // Probe the container first: browsers type by extension, so an audio-only .webm is `video/*`.
-      probe = kind === "video" ? await probeVideo(file, this.#wasmUrl) : null;
+      if (kind === "video")
+        probe = await probeVideo(file, this.#wasmUrl, signal);
+      signal?.throwIfAborted();
       if (probe && !probe.video && probe.hasAudio) as = "audio";
-      const reference = this.#matchingReference(file, as);
-      const asset =
-        as === "image"
-          ? await this.#importImage(file, reference)
-          : as === "video"
-            ? await this.#importVideo(file, reference, probe, signal, thumbnail)
-            : await this.#importAudio(file, reference);
-      return { asset, relinked: !!reference };
+      if (as === "image") return await this.#importImage(file, thumbnailWidth);
+      if (as === "video")
+        return await this.#importVideo(file, probe, signal, thumbnailWidth);
+      return await this.#importAudio(file);
     } catch (error) {
       if (signal?.aborted) throw signal.reason;
       if (error instanceof EditorError) throw error;
@@ -539,23 +366,24 @@ export class AssetLibrary {
   /** A still keeps its file, size and thumbnail; `SourcePixels` decodes it again per frame. */
   async #importImage(
     file: MediaFile,
-    reference: MissingAsset | undefined = undefined,
+    thumbnailWidth: number | null,
   ): Promise<ImageAsset> {
     const bitmap = await decodeStill(file);
     let width: number;
     let height: number;
-    let thumbnail: ThumbnailCanvas;
+    let thumbnail: ThumbnailCanvas | null = null;
     try {
       ({ width, height } = bitmap);
-      thumbnail = thumbnailFrom(bitmap, width, height);
+      if (thumbnailWidth !== null)
+        thumbnail = thumbnailFrom(bitmap, width, height, thumbnailWidth);
     } finally {
       bitmap.close();
     }
     const asset: ImageAsset = {
-      id: reference?.id ?? uid("src"),
+      id: uid("src"),
       kind: "image",
-      name: reference?.name ?? file.name,
-      locator: reference?.locator ?? localLocator(file, file.name),
+      name: file.name,
+      locator: localLocator(file, file.name),
       file,
       width,
       height,
@@ -607,16 +435,14 @@ export class AssetLibrary {
   }
 
   /**
-   * `probe` is null when the container was unreadable; a file with no picture is refused. A file
-   * the media element cannot open still imports, with `video: null`, when the decoder can decode
-   * its picture.
+   * `probe` is null when the container was unreadable; a file with no picture is refused. The media
+   * element of a video WebCodecs decodes fetches nothing until a fallback loads it.
    */
   async #importVideo(
     file: MediaFile,
-    reference: MissingAsset | undefined = undefined,
-    probe: VideoProbe | null = null,
-    signal?: AbortSignal,
-    thumbnail = true,
+    probe: VideoProbe | null,
+    signal: AbortSignal | undefined,
+    thumbnailWidth: number | null,
   ): Promise<VideoAsset> {
     if (probe && !probe.video)
       throw new Error("the file has neither a picture nor sound");
@@ -627,30 +453,17 @@ export class AssetLibrary {
     const rangeFile = asRangeFile(file);
     const url = rangeFile ? rangeFile.url : URL.createObjectURL(file as Blob);
     if (!rangeFile) this.#urls.push(url);
+    const decodable = probe?.video?.decodable === true;
     const video = document.createElement("video");
     if (rangeFile) video.crossOrigin = "anonymous";
     Object.assign(video, {
-      src: url,
       muted: true,
       playsInline: true,
-      preload: "auto",
+      preload: decodable ? "none" : "auto",
       loop: false,
     });
-    let failed: unknown = null;
-    try {
-      await loadedOrFailed(video, { signal });
-    } catch (error) {
-      unloadVideo(video);
-      if (signal?.aborted) throw signal.reason;
-      failed = error;
-    }
-    // The element is a fallback reader, not the gate: Chrome's media pipeline refuses some files
-    // WebCodecs decodes (a stream copy cut inside an open GOP), and some never finish loading.
-    if (failed && !probe?.video?.decodable) {
-      // eslint-disable-next-line @typescript-eslint/only-throw-error -- DOM MediaError is not an Error
-      throw failed;
-    }
-    const element = failed ? null : video;
+    video.src = url;
+    if (!decodable) await loadElement(video, signal);
     if (!probe && !video.videoWidth)
       throw new Error("the browser found no picture in it");
     const read = probe?.video ?? {
@@ -661,17 +474,17 @@ export class AssetLibrary {
     };
     // A chunked WebM (MediaRecorder timeslice) has no Duration and the element reports +Infinity.
     const duration =
-      element && Number.isFinite(element.duration)
-        ? element.duration
+      !decodable && Number.isFinite(video.duration)
+        ? video.duration
         : ((await containerDuration(file)) ?? 0);
     const asset: VideoAsset = {
-      id: reference?.id ?? uid("src"),
+      id: uid("src"),
       kind: "video",
-      name: reference?.name ?? file.name,
-      locator: reference?.locator ?? localLocator(file, file.name),
+      name: file.name,
+      locator: localLocator(file, file.name),
       file,
       url,
-      video: element,
+      video,
       width: read.width,
       height: read.height,
       frameRate: read.frameRate,
@@ -691,36 +504,25 @@ export class AssetLibrary {
       thumbnail: null,
       peaks: null,
     };
-    if (thumbnail && element)
-      asset.thumbnail = await videoThumbnail(element, read.width, read.height);
-    else if (thumbnail) {
-      try {
-        asset.thumbnail = await decodedThumbnail(asset, signal);
-      } catch (error) {
-        throw new Error(
-          "the media element could not open it, and decoding it with WebCodecs failed too",
-          { cause: error },
-        );
-      }
-    }
+    if (thumbnailWidth !== null)
+      asset.thumbnail = decodable
+        ? await decodedOrElementThumbnail(asset, video, thumbnailWidth, signal)
+        : await videoThumbnail(video, read.width, read.height, thumbnailWidth);
     this.#assets.set(asset.id, asset);
     return asset;
   }
 
-  async #importAudio(
-    file: MediaFile,
-    reference: MissingAsset | undefined = undefined,
-  ): Promise<AudioAsset> {
+  async #importAudio(file: MediaFile): Promise<AudioAsset> {
     const { duration, decodable, facts } = await probeAudio(
       file,
       this.#wasmUrl,
     );
     const audioStreams = await probeAudioStreams(file).catch(() => null);
     const asset: AudioAsset = {
-      id: reference?.id ?? uid("src"),
+      id: uid("src"),
       kind: "audio",
-      name: reference?.name ?? file.name,
-      locator: reference?.locator ?? localLocator(file, file.name),
+      name: file.name,
+      locator: localLocator(file, file.name),
       file,
       duration,
       hasAudio: true,
@@ -728,23 +530,6 @@ export class AssetLibrary {
       ...(facts ? { audioDecodeFacts: facts } : {}),
       ...(audioStreams ? { audioStreams } : {}),
       peaks: null,
-      thumbnail: null,
-    };
-    this.#assets.set(asset.id, asset);
-    return asset;
-  }
-
-  /** Registers a project-rate audio buffer synthesized in the page rather than read from a file. */
-  addGeneratedAudio(name: string, audioBuffer: AudioBuffer): AudioAsset {
-    const asset: AudioAsset = {
-      id: uid("src"),
-      kind: "audio",
-      name,
-      generated: true,
-      duration: audioBuffer.duration,
-      hasAudio: true,
-      audioBuffer,
-      peaks: computePeaks(audioBuffer),
       thumbnail: null,
     };
     this.#assets.set(asset.id, asset);
@@ -770,37 +555,6 @@ export class AssetLibrary {
     this.#assets.set(asset.id, asset);
     this.rasterizeText(asset, text);
     return asset;
-  }
-
-  /**
-   * Creates a source the engine draws from `generator` (see `generators.js`), with no file or
-   * duration.
-   */
-  createGenerated(
-    generator: GeneratorSpec,
-    {
-      id = uid("gen"),
-      name = null,
-    }: { id?: string; name?: string | null } = {},
-  ): GeneratedAsset {
-    const asset: GeneratedAsset = {
-      id,
-      kind: "generated",
-      name: name ?? generatorLabel(generator.kind),
-      generator: structuredClone(generator),
-      duration: 0,
-      thumbnail: null,
-    };
-    asset.thumbnail = generatedThumbnail(asset.generator);
-    this.#assets.set(asset.id, asset);
-    return asset;
-  }
-
-  updateGenerated(asset: GeneratedAsset, generator: GeneratorSpec): void {
-    const renamed = asset.name === generatorLabel(asset.generator.kind);
-    asset.generator = structuredClone(generator);
-    if (renamed) asset.name = generatorLabel(generator.kind);
-    asset.thumbnail = generatedThumbnail(asset.generator);
   }
 
   rasterizeText(asset: TextAsset, text: Partial<TextStyle>): TextAsset {
@@ -841,22 +595,10 @@ export class AssetLibrary {
     this.#urls = [];
     this.#assets.clear();
   }
-
-  #matchingReference(file: MediaFile, kind: string): MissingAsset | undefined {
-    const candidates = this.missing.filter((asset) => asset.kind === kind);
-    const path = webkitPathOf(file) || file.name;
-    return (
-      candidates.find((asset) => asset.locator === path) ??
-      candidates.find(
-        (asset) => asset.name === file.name && matchesFileIdentity(asset, file),
-      ) ??
-      candidates.find((asset) => basename(asset.locator) === file.name)
-    );
-  }
 }
 
 function asRangeFile(file: MediaFile): RangeFile | null {
-  return isRangeFile(file) ? (file as RangeFile) : null;
+  return isRangeFile(file) ? file : null;
 }
 
 function webkitPathOf(file: MediaFile | undefined): string {
@@ -865,28 +607,6 @@ function webkitPathOf(file: MediaFile | undefined): string {
 
 function localLocator(file: MediaFile | undefined, fallback: string): string {
   return webkitPathOf(file) || file?.name || fallback || "";
-}
-
-function basename(locator: string | undefined): string | undefined {
-  return String(locator ?? "")
-    .replaceAll("\\", "/")
-    .split("/")
-    .at(-1);
-}
-
-function matchesFileIdentity(
-  reference: MissingAsset,
-  file: MediaFile,
-): boolean {
-  const sizeMatches =
-    reference.size === null ||
-    reference.size === undefined ||
-    reference.size === file.size;
-  const modifiedMatches =
-    reference.lastModified === null ||
-    reference.lastModified === undefined ||
-    reference.lastModified === file.lastModified;
-  return sizeMatches && modifiedMatches;
 }
 
 function mediaKindForFile(file: MediaFile): "image" | "video" | "audio" | null {
@@ -902,15 +622,49 @@ function mediaKindForFile(file: MediaFile): "image" | "video" | "audio" | null {
   return null;
 }
 
+async function loadElement(
+  video: HTMLVideoElement,
+  signal: AbortSignal | undefined,
+): Promise<void> {
+  try {
+    await loadedOrFailed(video, { signal });
+  } catch (error) {
+    unloadVideo(video);
+    throw error;
+  }
+}
+
+async function allRead<T extends readonly Promise<unknown>[] | []>(
+  reads: T,
+): Promise<{ -readonly [K in keyof T]: Awaited<T[K]> }> {
+  await Promise.allSettled(reads);
+  return Promise.all(reads);
+}
+
 /**
  * What a video container holds, read by the demuxer: its picture (`video`: size, frame rate, HDR
  * declaration, and whether WebCodecs decodes it, or null without a video track) and whether it
- * has audio. Null when the demuxer cannot read the container.
+ * has audio. Null when the demuxer cannot read the container. Rejects with `signal`'s reason once
+ * it aborts.
  */
 export async function probeVideo(
   file: MediaFile,
   wasmUrl?: string | URL,
+  signal?: AbortSignal,
 ): Promise<VideoProbe | null> {
+  try {
+    return await raceAbort(readVideoProbe(file, wasmUrl), signal);
+  } catch (error) {
+    if (signal?.aborted) throw signal.reason;
+    console.warn("probe fell back to HTMLVideoElement metadata", error);
+    return null;
+  }
+}
+
+async function readVideoProbe(
+  file: MediaFile,
+  wasmUrl: string | URL | undefined,
+): Promise<VideoProbe> {
   const input = new Input({
     source: mediaSource(file),
     formats: ALL_FORMATS,
@@ -918,29 +672,13 @@ export async function probeVideo(
   try {
     const track = await input.getPrimaryVideoTrack();
     const audio = await input.getPrimaryAudioTrack();
-    let video: VideoTrackProbe | null = null;
-    if (track) {
-      const stats = await track.computePacketStats(120).catch(() => null);
-      const space = await track.getColorSpace().catch(() => null);
-      const transfer = space?.transfer as string | null | undefined;
-      const shown = await displaySize(track);
-      video = {
-        // Only an HDR declaration is recorded, so the project knows the source needs tone mapping.
-        colorMetadata:
-          transfer === "pq" || transfer === "hlg"
-            ? colorMetadataFromVideoColorSpace(space)
-            : null,
-        width: shown.width,
-        height: shown.height,
-        frameRate: stats?.averagePacketRate ?? 30,
-        decodable: await track.canDecode().catch(() => false),
-        facts: await videoTrackFacts(track),
-      };
-    }
-    const audioDecode = audio ? await audioDecoding(file, wasmUrl) : null;
-    const audioStreams = audio
-      ? await probeAudioStreams(file).catch(() => null)
-      : [];
+    const [video, audioDecode, audioStreams] = await allRead([
+      track ? readVideoTrack(track) : Promise.resolve(null),
+      audio ? audioDecoding(file, wasmUrl) : Promise.resolve(null),
+      audio
+        ? probeAudioStreams(file).catch(() => null)
+        : Promise.resolve<AudioStreamFacts[]>([]),
+    ]);
     return {
       video,
       hasAudio: audio !== null,
@@ -948,12 +686,33 @@ export async function probeVideo(
       ...(audioDecode?.facts ? { audioDecodeFacts: audioDecode.facts } : {}),
       ...(audioStreams ? { audioStreams } : {}),
     };
-  } catch (error) {
-    console.warn("probe fell back to HTMLVideoElement metadata", error);
-    return null;
   } finally {
     input.dispose();
   }
+}
+
+async function readVideoTrack(
+  track: InputVideoTrack,
+): Promise<VideoTrackProbe> {
+  const [stats, space, shown, decodable, facts] = await allRead([
+    track.computePacketStats(120).catch(() => null),
+    track.getColorSpace().catch(() => null),
+    displaySize(track),
+    track.canDecode().catch(() => false),
+    videoTrackFacts(track),
+  ]);
+  const transfer = space?.transfer as string | null | undefined;
+  return {
+    colorMetadata:
+      transfer === "pq" || transfer === "hlg"
+        ? colorMetadataFromVideoColorSpace(space)
+        : null,
+    width: shown.width,
+    height: shown.height,
+    frameRate: stats?.averagePacketRate ?? 30,
+    decodable,
+    facts,
+  };
 }
 
 /** `MediaError` codes: the source is in a format the element does not read, or did not decode. */
@@ -1084,7 +843,7 @@ export async function streamPeaks(
   }: StreamPeaksOptions = {},
 ): Promise<Float32Array | null> {
   const input = new Input({
-    source: mediaSource(file),
+    source: mediaSource(file, { cache: false }),
     formats: ALL_FORMATS,
   });
   try {
@@ -1127,31 +886,6 @@ export async function streamPeaks(
   }
 }
 
-/** Per-bucket peak magnitudes used to draw clip waveforms. */
-export function computePeaks(
-  buffer: AudioBuffer,
-  buckets = 1_200,
-): Float32Array {
-  const channel = buffer.getChannelData(0);
-  const second =
-    buffer.numberOfChannels > 1 ? buffer.getChannelData(1) : channel;
-  const peaks = new Float32Array(buckets);
-  const span = Math.max(1, Math.floor(channel.length / buckets));
-  for (let bucket = 0; bucket < buckets; bucket += 1) {
-    const start = bucket * span;
-    let peak = 0;
-    for (
-      let index = start;
-      index < Math.min(start + span, channel.length);
-      index += 1
-    ) {
-      peak = Math.max(peak, Math.abs(channel[index]), Math.abs(second[index]));
-    }
-    peaks[bucket] = peak;
-  }
-  return peaks;
-}
-
 function require2d(canvas: HTMLCanvasElement): CanvasRenderingContext2D {
   const context = canvas.getContext("2d");
   if (!context) throw new Error("2D canvas context unavailable");
@@ -1159,21 +893,22 @@ function require2d(canvas: HTMLCanvasElement): CanvasRenderingContext2D {
 }
 
 /**
- * A thumbnail of `image` shown at `width` x `height`. With `orientation`, `image` is a decoded
- * frame that is mirrored left to right when `mirror` is set, then rotated `rotation` degrees
- * clockwise to show upright.
+ * A thumbnail at most `maxWidth` wide of `image` shown at `width` x `height`. With `orientation`,
+ * `image` is a decoded frame that is mirrored left to right when `mirror` is set, then rotated
+ * `rotation` degrees clockwise to show upright.
  */
 function thumbnailFrom(
   image: CanvasImageSource,
   width: number,
   height: number,
+  maxWidth: number,
   orientation: ThumbnailOrientation | null = null,
 ): ThumbnailCanvas {
   // Rendered once at import; the timeline re-reads `dataUrl` on every redraw.
-  const scale = THUMBNAIL_WIDTH / Math.max(1, width);
-  const canvas = document.createElement("canvas");
-  canvas.width = THUMBNAIL_WIDTH;
-  canvas.height = Math.max(1, Math.round(height * scale));
+  const canvas = Object.assign(
+    document.createElement("canvas"),
+    thumbnailSize(width, height, maxWidth),
+  );
   const context = require2d(canvas);
   if (orientation) {
     const turned = orientation.rotation % 180 !== 0;
@@ -1200,13 +935,14 @@ async function videoThumbnail(
   video: HTMLVideoElement,
   width: number,
   height: number,
+  maxWidth: number,
 ): Promise<ThumbnailCanvas | null> {
   const clone = video.cloneNode(true) as HTMLVideoElement;
   clone.muted = true;
   try {
     await loadedOrFailed(clone);
     await seekVideoFrame(clone, Math.min(0.25 * (clone.duration || 1), 1));
-    return thumbnailFrom(clone, width, height);
+    return thumbnailFrom(clone, width, height, maxWidth);
   } catch {
     return null;
   } finally {
@@ -1214,13 +950,38 @@ async function videoThumbnail(
   }
 }
 
+async function decodedOrElementThumbnail(
+  asset: VideoAsset,
+  video: HTMLVideoElement,
+  maxWidth: number,
+  signal: AbortSignal | undefined,
+): Promise<ThumbnailCanvas | null> {
+  try {
+    return await decodedThumbnail(asset, maxWidth, signal);
+  } catch (error) {
+    if (signal?.aborted) throw signal.reason;
+    video.preload = "auto";
+    try {
+      await loadElement(video, signal);
+    } catch {
+      if (signal?.aborted) throw signal.reason;
+      throw new Error(
+        "the media element could not open it, and decoding it with WebCodecs failed too",
+        { cause: error },
+      );
+    }
+    return videoThumbnail(video, asset.width, asset.height, maxWidth);
+  }
+}
+
 /**
- * A thumbnail of `asset` (a file the media element cannot open) from the preview decoder, whose
- * stall limit bounds a decoder that never answers. Rejects when it decodes no picture, or with
- * `signal`'s reason once it aborts.
+ * A thumbnail of a video WebCodecs decodes, from the preview decoder, whose stall limit bounds a
+ * decoder that never answers. Rejects when it decodes no picture, or with `signal`'s reason once it
+ * aborts.
  */
 async function decodedThumbnail(
   asset: VideoAsset,
+  maxWidth: number,
   signal?: AbortSignal,
 ): Promise<ThumbnailCanvas> {
   const decoder = await MediabunnyVideoDecoder.open(asset.id, asset.file);
@@ -1237,7 +998,7 @@ async function decodedThumbnail(
       signal,
     );
     try {
-      return thumbnailFrom(frame, asset.width, asset.height, {
+      return thumbnailFrom(frame, asset.width, asset.height, maxWidth, {
         rotation: rotationDegrees ?? 0,
         mirror: mirror ?? false,
       });
@@ -1249,21 +1010,13 @@ async function decodedThumbnail(
   }
 }
 
-function generatedThumbnail(generator: GeneratorSpec): ThumbnailCanvas {
-  const canvas = document.createElement("canvas");
-  canvas.width = THUMBNAIL_WIDTH;
-  canvas.height = Math.round((THUMBNAIL_WIDTH * 9) / 16);
-  drawGenerator(require2d(canvas), generator, canvas.width, canvas.height);
-  return Object.assign(canvas, { dataUrl: canvas.toDataURL("image/png") });
-}
-
 function textThumbnail(raster: BrowserTextTexture): ThumbnailCanvas {
-  const canvas = document.createElement("canvas");
-  canvas.width = THUMBNAIL_WIDTH;
-  canvas.height = Math.max(
-    1,
-    Math.round(
-      (raster.texture.height / raster.texture.width) * THUMBNAIL_WIDTH,
+  const canvas = Object.assign(
+    document.createElement("canvas"),
+    thumbnailSize(
+      raster.texture.width,
+      raster.texture.height,
+      DEFAULT_THUMBNAIL_WIDTH,
     ),
   );
   const context = require2d(canvas);

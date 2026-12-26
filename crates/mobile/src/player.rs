@@ -1461,6 +1461,9 @@ impl State {
         };
         let at = run.epoch;
         let heard = audio.heard_sample();
+        if let Some(error) = audio.take_replacement_error() {
+            record(shared, error);
+        }
         #[cfg(all(test, any(target_os = "android", target_os = "ios")))]
         shared.shortfall.store(audio.shortfall(), Ordering::Release);
         if let Some(failure) = audio.last_error().filter(|failure| failure.stopped) {
@@ -2198,7 +2201,7 @@ impl State {
         .map_err(|error| error.to_string())?;
         let stale = stale.clone();
         audio.replace((*self.showing.snapshot).clone(), move |sources| {
-            sources.rebind(open, |source| !stale.contains(source));
+            sources.rebind(Arc::clone(&open), |source| !stale.contains(source));
         });
         Ok(())
     }

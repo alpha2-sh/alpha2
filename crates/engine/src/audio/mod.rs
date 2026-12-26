@@ -33,6 +33,7 @@ mod graph;
 mod graph_key;
 mod mix;
 mod resample;
+mod settling;
 mod stretch_read;
 
 pub(in crate::audio) use chain::{
@@ -54,6 +55,7 @@ pub(in crate::audio) use resample::{
     SourceMap, checked_ticks_at, filtered, filtered_sample, merge_need, mixed_sample,
     sample_at_or_after, source_requests, ticks_at, ticks_at_or_after, wrap_fade,
 };
+pub use settling::AudioSettling;
 use stretch_read::StretchSlot;
 
 /// Cap on cached interpolation weights for a retimed read (256 KiB).

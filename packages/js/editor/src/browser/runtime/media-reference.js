@@ -39,6 +39,7 @@ export async function openMediaReference(reference, signal) {
         : `${url} answered ${response.status}`,
     );
   const modified = Date.parse(response.headers.get("last-modified") ?? "");
+  const etag = response.headers.get("etag");
   const file = new RangeFile({
     url,
     name,
@@ -51,6 +52,7 @@ export async function openMediaReference(reference, signal) {
       reference.lastModified ??
       (Number.isFinite(modified) ? modified : undefined),
     ...(reference.path === undefined ? {} : { path: reference.path }),
+    ...(etag?.startsWith('"') ? { version: etag } : {}),
   });
   return signal === undefined ? file : file.withSignal(signal);
 }

@@ -52,6 +52,7 @@ import {
   invalidRunStyle,
   textFillSharesStructure,
   validAnimatorPivot,
+  validEmbolden,
   validFontWeight,
   validLineClamp,
   validTextAnimators,
@@ -771,6 +772,9 @@ function layoutStyleIssue(
     )
   ) {
     return outOfRange("letter_spacing");
+  }
+  if (present(node.embolden) && !validEmbolden(node.embolden)) {
+    return outOfRange("embolden");
   }
   if (present(node.font_weight) && !validFontWeight(node.font_weight)) {
     return outOfRange("font_weight");

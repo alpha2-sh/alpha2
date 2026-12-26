@@ -65,6 +65,15 @@ pub trait ProjectAudioSources: AudioBlockProvider {
     ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         Ok(())
     }
+
+    /// Sources that read the same audio on their own, for a second mix beside this one's; `None`
+    /// when they cannot be read twice.
+    fn fork(&self) -> Option<Self>
+    where
+        Self: Sized,
+    {
+        None
+    }
 }
 
 impl ProjectAudioSources for DecodedAudioSources {}

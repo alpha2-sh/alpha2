@@ -50,6 +50,7 @@ fn request(text: &str, size: f32) -> TextRasterRequest {
         letter_spacing: 0.0,
         font_weight: 400,
         synthesize_bold: false,
+        embolden: 0.0,
         clamp: None,
         spans: Vec::new(),
         advance_headroom: 1.0,
@@ -1058,6 +1059,165 @@ fn synthetic_bold_leaves_color_and_bitmap_glyphs_alone() {
         assert!(alpha_sum(&plain) > 0, "{face}");
         assert_eq!(bold.pixels.rgba8, plain.pixels.rgba8, "{face}");
     }
+}
+
+fn emboldened(request: &TextRasterRequest, embolden: f32) -> TextRasterRequest {
+    TextRasterRequest {
+        embolden,
+        content_version: request.content_version + 1 + u64::from(embolden.to_bits()),
+        ..request.clone()
+    }
+}
+
+#[test]
+fn embolden_grows_ink_by_its_reach_and_keeps_advances_and_lines() {
+    let mut rasterizer = rasterizer(&["Alpha2FixtureStyles.ttf"]);
+    let size = 96.0;
+    let text = TextRasterRequest {
+        font_family: Some(STYLES.into()),
+        max_width: 260.0,
+        ..request("HI TEL HI TEL", size)
+    };
+    let thick = emboldened(&text, 0.03);
+    let plain = rasterizer.rasterize(&text).expect("draws");
+    let grown = rasterizer.rasterize(&thick).expect("draws");
+    assert!(alpha_sum(&grown) > alpha_sum(&plain) * 11 / 10);
+    let layout = rasterizer.layout(&text).expect("lays out");
+    assert!(layout.lines.len() > 1);
+    assert_eq!(rasterizer.layout(&thick).expect("lays out"), layout);
+    let ink = |request: &TextRasterRequest| {
+        rasterizer
+            .layout_with_ink(request)
+            .expect("lays out")
+            .clusters[1]
+            .ink
+            .expect("inked")
+    };
+    let (before, after) = (ink(&text), ink(&thick));
+    let reach = size * 0.03;
+    for (edge, moved) in [-reach, -reach, reach, reach].into_iter().enumerate() {
+        assert!(
+            (after[edge] - before[edge] - moved).abs() < 1e-3,
+            "{before:?} {after:?}"
+        );
+    }
+}
+
+#[test]
+fn embolden_adds_to_synthetic_bold() {
+    let rasterizer = rasterizer(&["Alpha2FixtureStyles.ttf"]);
+    let size = 96.0;
+    let text = TextRasterRequest {
+        font_family: Some(STYLES.into()),
+        ..request("I", size)
+    };
+    let width = |request: &TextRasterRequest| {
+        let layout = rasterizer.layout_with_ink(request).expect("lays out");
+        let ink = layout.clusters[0].ink.expect("inked");
+        ink[2] - ink[0]
+    };
+    let plain = width(&text);
+    let both = width(&emboldened(&bolded(&text, 700, true), 0.03));
+    let reach = size * (SYNTHETIC_BOLD_OFFSET + 0.03);
+    assert!((both - plain - 2.0 * reach).abs() < 1e-3, "{plain} {both}");
+}
+
+#[test]
+fn a_negative_zero_embolden_draws_and_keys_as_zero() {
+    let mut rasterizer = rasterizer(&["Alpha2FixtureStyles.ttf"]);
+    let text = TextRasterRequest {
+        font_family: Some(STYLES.into()),
+        ..request("HI", 64.0)
+    };
+    let negative = emboldened(&text, -0.0);
+    let key = |request: &TextRasterRequest| {
+        let (faces, shaping) = rasterizer.prepare(request).expect("shapes");
+        let layout = TextRasterizer::lay_out(&faces, &shaping, request).expect("lays out");
+        layout
+            .lines
+            .iter()
+            .flat_map(|line| &line.glyphs)
+            .map(|glyph| drawing_key(&shaping, glyph))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(key(&negative), key(&text));
+    assert_ne!(key(&emboldened(&text, 0.01)), key(&text));
+    assert_eq!(
+        rasterizer.rasterize(&negative).expect("draws").pixels.rgba8,
+        rasterizer.rasterize(&text).expect("draws").pixels.rgba8
+    );
+}
+
+#[test]
+fn embolden_out_of_range_is_refused() {
+    let mut rasterizer = rasterizer(&["Alpha2FixtureStyles.ttf"]);
+    let text = request("HI", 32.0);
+    for embolden in [-0.01, 0.11, f32::NAN, f32::INFINITY] {
+        let refused = emboldened(&text, embolden);
+        assert_eq!(
+            rasterizer.rasterize(&refused).map(|_| ()),
+            Err(TextRasterError::InvalidRequest),
+            "{embolden}"
+        );
+        assert_eq!(
+            rasterizer.shape(&refused).map(|_| ()),
+            Err(TextRasterError::InvalidRequest),
+            "{embolden}"
+        );
+    }
+    for embolden in [0.0, MAX_EMBOLDEN] {
+        rasterizer
+            .rasterize(&emboldened(&text, embolden))
+            .expect("in range");
+    }
+}
+
+#[test]
+fn embolden_reaches_every_span_and_leaves_color_glyphs_alone() {
+    let mut rasterizer = rasterizer(&["Alpha2Fixture.ttf", "Alpha2FixtureEmojiColr.ttf"]);
+    let text = request("HI HI", 64.0);
+    let spanned = with(&text, vec![sized(&text, 3..5, 32.0)]);
+    let width = |request: &TextRasterRequest, cluster: usize| {
+        let layout = rasterizer.layout_with_ink(request).expect("lays out");
+        let ink = layout.clusters[cluster].ink.expect("inked");
+        ink[2] - ink[0]
+    };
+    let thick = emboldened(&spanned, 0.05);
+    for (cluster, size) in [(0, 64.0), (3, 32.0)] {
+        let grown = width(&thick, cluster) - width(&spanned, cluster);
+        assert!((grown - 0.1 * size).abs() < 1e-3, "{cluster}: {grown}");
+    }
+    let emoji = request("\u{2764}\u{fe0f}", 48.0);
+    let plain = rasterizer.rasterize(&emoji).expect("draws");
+    let grown = rasterizer
+        .rasterize(&emboldened(&emoji, 0.1))
+        .expect("draws");
+    assert!(alpha_sum(&plain) > 0);
+    assert_eq!(grown.pixels.rgba8, plain.pixels.rgba8);
+}
+
+#[test]
+fn animated_texts_differing_only_in_embolden_do_not_share_tiles() {
+    let text = TextRasterRequest {
+        font_family: Some(STYLES.into()),
+        ..request("HI", 64.0)
+    };
+    let states = vec![
+        ClusterState {
+            scale: [1.2, 1.2],
+            ..ClusterState::IDENTITY
+        };
+        2
+    ];
+    let mut shared = rasterizer(&["Alpha2FixtureStyles.ttf"]);
+    let plain = shared.rasterize_animated(&text, &states).expect("draws");
+    let thick = emboldened(&text, 0.05);
+    let grown = shared.rasterize_animated(&thick, &states).expect("draws");
+    assert!(alpha_sum(&grown) > alpha_sum(&plain) * 11 / 10);
+    let fresh = rasterizer(&["Alpha2FixtureStyles.ttf"])
+        .rasterize_animated(&thick, &states)
+        .expect("draws");
+    assert_eq!(grown.pixels.rgba8, fresh.pixels.rgba8);
 }
 
 #[test]
