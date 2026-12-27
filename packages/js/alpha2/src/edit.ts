@@ -13,6 +13,7 @@ import type {
   Clip,
   Extrapolation,
   ClipComposition,
+  ClipEffect,
   ClipTransition,
   Composition,
   Project,
@@ -48,6 +49,8 @@ export type EditErrorCode =
   | "invalid_time"
   /** The edit would change a transition's overlap. */
   | "in_transition"
+  /** No transition joins the two clips. */
+  | "unknown_transition"
   /** A split would start or end a half part way through a fade. */
   | "in_fade"
   /** Another clip uses this one as its matte. */
@@ -492,6 +495,180 @@ export function rollTrim(
             : candidate,
       ),
     }),
+  );
+}
+
+/**
+ * Joins clips `fromId` and `toId`, which meet at a cut of a video track, with a transition over the
+ * last `duration` ticks of `fromId`. `toId` starts that much earlier, showing its trimmed head as
+ * {@link trim} would, and nothing else moves. Refused as `trim` refuses (`outside_source` when the
+ * head is too short, `unsupported_time_map` for a loop), for a matte, and when either edge already
+ * has a transition or the overlap would reach the one before it.
+ */
+export function addTransition(
+  project: Project,
+  fromId: string,
+  toId: string,
+  duration: number,
+  effect: ClipEffect,
+): EditResult {
+  const from = locate(project, fromId);
+  if (!from.ok) return from;
+  const to = locate(project, toId);
+  if (!to.ok) return to;
+  const { track } = from;
+  const cut = from.clip.timeline_range.end;
+  if (
+    track.id !== to.track.id ||
+    fromId === toId ||
+    to.clip.timeline_range.start !== cut
+  )
+    return failure(
+      "not_adjacent",
+      `clips ${fromId} and ${toId} do not meet at a cut`,
+    );
+  if (track.kind !== "video")
+    return failure(
+      "incompatible_track",
+      `${track.kind} track ${track.id} takes no transition`,
+    );
+  if (
+    track.transitions?.some((t) => t.from_clip === fromId || t.to_clip === toId)
+  )
+    return failure(
+      "in_transition",
+      `the cut between clips ${fromId} and ${toId} already has a transition`,
+    );
+  const transition: ClipTransition = {
+    from_clip: fromId,
+    to_clip: toId,
+    timeline_range: { start: cut, end: cut },
+    effect,
+    easing: { type: "linear" },
+  };
+  return overlapped(project, track, from.clip, to.clip, transition, duration);
+}
+
+/**
+ * Gives the transition from `fromId` to `toId` a new `duration`. It keeps its end, at the end of
+ * `fromId`; the start of `toId` moves with its start, and nothing else moves. Refused as
+ * {@link addTransition} refuses.
+ */
+export function resizeTransition(
+  project: Project,
+  fromId: string,
+  toId: string,
+  duration: number,
+): EditResult {
+  const found = joined(project, fromId, toId);
+  if (!found.ok) return found;
+  const { track, from, to, transition } = found;
+  return overlapped(project, track, from, to, transition, duration);
+}
+
+/**
+ * Removes the transition from `fromId` to `toId`. `toId` starts at the end of `fromId`, its head
+ * trimmed by the overlap, and nothing else moves.
+ */
+export function removeTransition(
+  project: Project,
+  fromId: string,
+  toId: string,
+): EditResult {
+  const found = joined(project, fromId, toId);
+  if (!found.ok) return found;
+  const { track, from, to, transition } = found;
+  const started = withEdge(
+    project,
+    track,
+    to,
+    "start",
+    from.timeline_range.end,
+  );
+  if (!started.ok) return started;
+  return finish(
+    replaceClip(
+      project,
+      {
+        ...track,
+        transitions: track.transitions?.filter((t) => t !== transition),
+      },
+      started.clip,
+    ),
+  );
+}
+
+type Joined =
+  | {
+      readonly ok: true;
+      readonly track: Track;
+      readonly from: Clip;
+      readonly to: Clip;
+      readonly transition: ClipTransition;
+    }
+  | { readonly ok: false; readonly error: EditError };
+
+function joined(project: Project, fromId: string, toId: string): Joined {
+  const from = locate(project, fromId);
+  if (!from.ok) return from;
+  const to = locate(project, toId);
+  if (!to.ok) return to;
+  const { track } = from;
+  const transition = track.transitions?.find(
+    (t) => t.from_clip === fromId && t.to_clip === toId,
+  );
+  if (!transition)
+    return failure(
+      "unknown_transition",
+      `no transition from clip ${fromId} to clip ${toId}`,
+    );
+  return { ok: true, track, from: from.clip, to: to.clip, transition };
+}
+
+function overlapped(
+  project: Project,
+  track: Track,
+  from: Clip,
+  to: Clip,
+  transition: ClipTransition,
+  duration: number,
+): EditResult {
+  const { start: earliest, end } = from.timeline_range;
+  const start = end - duration;
+  if (
+    track.transitions?.some(
+      (t) => t.to_clip === from.id && start < t.timeline_range.end,
+    )
+  )
+    return failure(
+      "in_transition",
+      `a transition of ${duration} ticks reaches the one before clip ${from.id}`,
+    );
+  const time = notTicks(duration, "the transition's duration");
+  if (time) return time;
+  if (!(duration > 0 && start > earliest))
+    return failure(
+      "outside_clip",
+      `a transition of ${duration} ticks does not fit inside clip ${from.id}`,
+    );
+  const matte = [from, to].find((clip) => isMatteSource(project, clip.id));
+  if (matte)
+    return failure("matte_source", `clip ${matte.id} is another clip's matte`);
+  const started = withEdge(project, track, to, "start", start);
+  if (!started.ok) return started;
+  const placed = { ...transition, timeline_range: { start, end } };
+  const others = track.transitions ?? [];
+  return finish(
+    replaceClip(
+      project,
+      {
+        ...track,
+        transitions: others.includes(transition)
+          ? others.map((t) => (t === transition ? placed : t))
+          : [...others, placed],
+      },
+      started.clip,
+    ),
   );
 }
 
@@ -1969,7 +2146,7 @@ function withEdge(
   clip: Clip,
   edge: ClipEdge,
   to: number,
-  ripple: boolean,
+  ripple = false,
 ): Trimmed {
   const range = clip.timeline_range;
   const start = edge === "start" ? to : range.start;

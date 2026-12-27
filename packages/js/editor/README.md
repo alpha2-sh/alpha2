@@ -32,6 +32,7 @@ editor.dispose();
 
 - An editor document holds an engine project (`document.project`), the editor's metadata, and a descriptor of each asset. `serializeDocument` and `parseDocument` write and read it as JSON; `parseDocument` also reads a plain engine project.
 - `dispatch` applies one `Command` (the typed union covers the project, tracks, clips, effects, transitions, caption cues, composition graphs, assets, data sets and markers); a `transaction` applies several and is checked once, by the document it ends with. A command the document's rules refuse returns `{ ok: false, error }` and changes nothing; a result that breaks a rule of the project model is `invalid_result`. `canExecute` asks without applying.
+- `transition.add`, `transition.resize` and `transition.remove` move only the start of the incoming clip, which shows its trimmed head over the end of the clip before it. A head that is too short is refused with `outside_source`; a still, a title without animation or an adjustment always has enough.
 - Every change that commits is one undo step. The history keeps up to 120 steps and 64 MiB by default (`createEditor({ historyLimit, historyByteLimit })`).
 - `beginGesture()` previews a drag: each `update(command)` shows a candidate in `editor.draft` without touching the document or the history, and `commit()` adds one undo step (`cancel()` adds none).
 - `subscribe`, `getSnapshot` and `subscribeSelector` notify views of changes. A refusal is an `EditorError`, whose `code` says which check failed.

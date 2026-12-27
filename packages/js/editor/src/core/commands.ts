@@ -1,8 +1,3 @@
-import {
-  addTransition,
-  resizeTransition,
-  removeTransition,
-} from "./transitions.js";
 import { splitCue, trimCue } from "alpha2/captions";
 import * as edit from "alpha2/edit";
 import {
@@ -90,8 +85,9 @@ export interface TransitionToInsert {
  */
 export type Command =
   /**
-   * Adds a transition of `duration` ticks between two clips of a track; the incoming clip and
-   * those chained after it move earlier to overlap the outgoing one.
+   * Adds a transition over the last `duration` ticks of clip `fromId` into the clip that starts
+   * where it ends. The incoming clip shows its trimmed head earlier by as much and nothing else
+   * moves; one with less head than that is refused (`outside_source`).
    */
   | {
       readonly type: "transition.add";
@@ -101,14 +97,17 @@ export type Command =
       readonly duration: number;
       readonly effect: ClipEffect;
     }
-  /** Gives a transition, by instance id, a new duration; the incoming clips move to match. */
+  /**
+   * Gives a transition, by instance id, a new duration. Its end stays; the incoming clip's start
+   * moves with its start, as for `transition.add`.
+   */
   | {
       readonly type: "transition.resize";
       readonly trackId: string;
       readonly instanceId: string;
       readonly duration: number;
     }
-  /** Removes a transition; the incoming clip and its chain move to the outgoing clip's end. */
+  /** Removes a transition and trims the incoming clip's head to the outgoing clip's end. */
   | {
       readonly type: "transition.remove";
       readonly trackId: string;
@@ -946,35 +945,33 @@ function reduce(
     : undefined;
   if (trackId && !track) fail("Unknown track", trackId);
   switch (command.type) {
-    case "transition.add":
-      return {
-        ...document,
-        project: replaceTrack(
-          project,
-          addTransition(
-            track!,
-            command.fromId,
-            command.toId,
-            command.duration,
-            command.effect,
-          ),
-        ),
-      };
+    case "transition.add": {
+      const { fromId, toId, duration, effect } = command;
+      for (const id of [fromId, toId])
+        if (!track!.clips?.some((c) => c.id === id))
+          fail(`Track ${track!.id} has no such clip`, id);
+      const result = edit.addTransition(
+        project,
+        fromId,
+        toId,
+        duration,
+        effect,
+      );
+      return { ...document, project: edited(result, command, toId) };
+    }
     case "transition.resize":
     case "transition.remove": {
-      const index = (track!.transitions ?? []).findIndex(
-        (t) => transitionInstanceId(track!.id, t) === command.instanceId,
+      const { instanceId } = command;
+      const transition = track!.transitions?.find(
+        (t) => transitionInstanceId(track!.id, t) === instanceId,
       );
-      if (index < 0) fail("Unknown transition", command.instanceId);
-      return {
-        ...document,
-        project: replaceTrack(
-          project,
-          command.type === "transition.resize"
-            ? resizeTransition(track!, index, command.duration)
-            : removeTransition(track!, index),
-        ),
-      };
+      if (!transition) fail("Unknown transition", instanceId);
+      const { from_clip: from, to_clip: to } = transition;
+      const result =
+        command.type === "transition.resize"
+          ? edit.resizeTransition(project, from, to, command.duration)
+          : edit.removeTransition(project, from, to);
+      return { ...document, project: edited(result, command, instanceId) };
     }
 
     case "project.update":

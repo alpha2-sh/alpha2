@@ -170,7 +170,6 @@ const EDITOR_FAILURE_CODES: Readonly<Record<string, ExportFailureCode>> =
     invalid_text: "INVALID_INPUT",
     invalid_thumbnail: "INVALID_INPUT",
     invalid_time: "INVALID_INPUT",
-    invalid_transition: "INVALID_INPUT",
     invalid_undecodable_audio: "INVALID_INPUT",
     invalid_video_conversion: "INVALID_INPUT",
     invalid_video_decode: "INVALID_INPUT",

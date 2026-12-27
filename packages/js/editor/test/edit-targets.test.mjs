@@ -18,6 +18,10 @@ const clip = (id, start, end) => ({
   timeline_range: { start, end },
   source_range: { start: 0, end: end - start },
 });
+const withHead = (id, start, end) => ({
+  ...clip(id, start, end),
+  source_range: { start: S, end: S + end - start },
+});
 const project = (clips) => ({
   schema_version: 1,
   id: "p",
@@ -59,10 +63,10 @@ const pairs = (e) =>
 
 test("a transition's id stays its own: a command reaches the transition it names", () => {
   const { e, ok } = editor([
-    clip("a", 0, 2 * S),
-    clip("b", 2 * S, 4 * S),
-    clip("c", 4 * S, 6 * S),
-    clip("d", 6 * S, 8 * S),
+    withHead("a", 0, 2 * S),
+    withHead("b", 2 * S, 4 * S),
+    withHead("c", 4 * S, 6 * S),
+    withHead("d", 6 * S, 8 * S),
   ]);
   const add = (from, to) =>
     ok({
@@ -114,7 +118,7 @@ test("a transition's id stays its own: a command reaches the transition it names
     ],
   });
   assert.deepEqual(pairs(e), ["c>d"]);
-  assert.equal(at(e, "d"), 4.5 * S);
+  assert.equal(at(e, "d"), 5.5 * S);
   const stale = e.dispatch({
     type: "transition.remove",
     trackId: "t",
@@ -126,10 +130,10 @@ test("a transition's id stays its own: a command reaches the transition it names
 
 test("a document whose transition ids repeat or drift opens with each transition's own", () => {
   const { e, ok } = editor([
-    clip("a", 0, 2 * S),
-    clip("b", 2 * S, 4 * S),
-    clip("c", 4 * S, 6 * S),
-    clip("d", 6 * S, 8 * S),
+    withHead("a", 0, 2 * S),
+    withHead("b", 2 * S, 4 * S),
+    withHead("c", 4 * S, 6 * S),
+    withHead("d", 6 * S, 8 * S),
   ]);
   for (const [from, to] of [
     ["a", "b"],
@@ -171,12 +175,12 @@ test("a document whose transition ids repeat or drift opens with each transition
   ]);
 });
 
-test("a transition before another moves the clips the chain holds together", () => {
+test("a transition before another moves no other clip", () => {
   const { e, ok } = editor([
-    clip("a", 0, 3 * S),
-    clip("b", 3 * S, 6 * S),
-    clip("c", 6 * S, 9 * S),
-    clip("d", 9 * S, 12 * S),
+    withHead("a", 0, 3 * S),
+    withHead("b", 3 * S, 6 * S),
+    withHead("c", 6 * S, 9 * S),
+    withHead("d", 9 * S, 12 * S),
   ]);
   const add = (from, to) =>
     ok({
@@ -191,7 +195,7 @@ test("a transition before another moves the clips the chain holds together", () 
   add("b", "c");
   add("a", "b");
   const starts = () => ["a", "b", "c", "d"].map((id) => at(e, id) / S);
-  assert.deepEqual(starts(), [0, 2, 4, 6]);
+  assert.deepEqual(starts(), [0, 2, 5, 8]);
   const ab = transitionId(e, "a", "b");
   ok({
     type: "transition.resize",
@@ -199,14 +203,15 @@ test("a transition before another moves the clips the chain holds together", () 
     instanceId: ab,
     duration: S / 2,
   });
-  assert.deepEqual(starts(), [0, 2.5, 4.5, 6.5]);
-  ok({
+  assert.deepEqual(starts(), [0, 2.5, 5, 8]);
+  const resized = e.dispatch({
     type: "transition.resize",
     trackId: "t",
     instanceId: ab,
-    duration: 2 * S,
+    duration: S + 1,
   });
-  assert.deepEqual(starts(), [0, 1, 3, 5]);
+  assert.equal(resized.error?.code, "outside_source");
+  assert.deepEqual(starts(), [0, 2.5, 5, 8]);
   for (const t of track(e).transitions) {
     const to = track(e).clips.find((c) => c.id === t.to_clip);
     const from = track(e).clips.find((c) => c.id === t.from_clip);
@@ -214,7 +219,7 @@ test("a transition before another moves the clips the chain holds together", () 
     assert.equal(t.timeline_range.end, from.timeline_range.end);
   }
   ok({ type: "transition.remove", trackId: "t", instanceId: ab });
-  assert.deepEqual(starts(), [0, 3, 5, 7]);
+  assert.deepEqual(starts(), [0, 3, 5, 8]);
   assert.deepEqual(pairs(e), ["c>d", "b>c"]);
 });
 
@@ -465,10 +470,6 @@ test("clips move together whatever order the selection lists them in", () => {
   assert.equal(twice.ok, false, "a clip moves once");
 });
 
-const withHead = (id, start, end) => ({
-  ...clip(id, start, end),
-  source_range: { start: S, end: S + end - start },
-});
 function dissolved() {
   const made = editor([
     withHead("a", 0, 2 * S),
