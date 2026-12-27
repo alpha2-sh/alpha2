@@ -1919,8 +1919,9 @@ function apply(document: DraftDocument, command: Command): DraftDocument {
  * matte, graph or asset edit. That covers the track, its `enabled` flag, its clips and their
  * metadata, the compositions its clips reach, the sources it draws, and the effect resources its
  * nodes and transitions read, with their bin assets. The track's `locked`, `color` and `syncLock`
- * may change. Fonts are a project-wide fallback stack no clip names, so they are excluded. Parts
- * the edit left as the same object are skipped.
+ * may change. A change of a clip on another track that a locked one reads, as a matte, through a
+ * binding or for the words of its captions, is not refused. Fonts are a project-wide fallback stack
+ * no clip names, so they are excluded. Parts the edit left as the same object are skipped.
  */
 function assertLocksKept(
   document: DraftDocument,

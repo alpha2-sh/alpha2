@@ -59,8 +59,9 @@ export interface AssetDescriptor {
 /**
  * A track's editor metadata. A `locked` track refuses every edit that changes what it renders,
  * `enabled` and its clips' metadata included, and takes changes of `locked`, `color` and
- * `syncLock`; a track with `enabled: false` draws and plays nothing (see
- * {@link compileEditorDocument}).
+ * `syncLock`. It does not refuse a change of a clip on another track that it reads, as a matte,
+ * through a data binding or for the words of its captions. A track with `enabled: false` draws and
+ * plays nothing (see {@link compileEditorDocument}).
  */
 export interface TrackMetadata {
   readonly locked?: boolean;

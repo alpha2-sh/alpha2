@@ -919,3 +919,89 @@ test("a hidden track whose words are shown as captions lasts as long as its clip
   hide(session, "spoken");
   assert.equal(programEnd(session.document), 0);
 });
+
+test("a lock does not refuse a change of a clip on another track that the locked track reads", () => {
+  const F = 8000;
+  const cut = (id, extra = {}) => ({
+    id,
+    source_id: "s",
+    timeline_range: { start: 0, end: 60 * F },
+    source_range: { start: 0, end: 60 * F },
+    ...extra,
+  });
+  const reading = (extra, fromWords) =>
+    createEditor({
+      document: createDocument({
+        schema_version: 1,
+        id: "p",
+        name: "Locks",
+        settings: {
+          width: 64,
+          height: 48,
+          frame_rate: { num: 30, den: 1 },
+          sample_rate: 48000,
+        },
+        sources: [{ id: "s", kind: "video", locator: "test://s" }],
+        data: [
+          {
+            id: "path",
+            kind: "points",
+            anchor: { type: "source", source_id: "s" },
+            interpolation: "linear",
+            channels: ["a"],
+            times: [0, 200 * F],
+            values: [0.2, 0.2, 0.8, 0.8],
+          },
+          {
+            id: "speech",
+            kind: "words",
+            anchor: { type: "source", source_id: "s" },
+            words: [{ start: 5 * F, end: 10 * F, text: "first" }],
+          },
+        ],
+        timeline: {
+          tracks: [
+            { id: "v1", name: "V1", kind: "video", clips: [cut("c")] },
+            fromWords
+              ? {
+                  id: "reader",
+                  name: "Subtitles",
+                  kind: "caption",
+                  captions: {
+                    cues: [],
+                    from_words: { data: "speech", track: "v1", max_chars: 32 },
+                  },
+                }
+              : {
+                  id: "reader",
+                  name: "V2",
+                  kind: "video",
+                  clips: [cut("z", extra)],
+                },
+          ],
+        },
+      }),
+    });
+  const read = { data: "path", channel: "a", via: { clip: "c" } };
+  for (const [name, e] of Object.entries({
+    matte: reading({ matte: { source: "c", mode: "alpha" } }),
+    binding: reading({
+      visual: { position: { mode: "data", ...read, space: "picture" } },
+    }),
+    captions: reading({}, true),
+  })) {
+    const lock = { type: "track.metadata", id: "reader" };
+    assert.equal(e.dispatch({ ...lock, patch: { locked: true } }).ok, true);
+    const own =
+      name === "captions"
+        ? {
+            type: "track.update",
+            id: "reader",
+            patch: { captions: { cues: [] } },
+          }
+        : { type: "clip.move", id: "z", at: 10 * F };
+    assert.equal(e.dispatch(own).ok, false, name);
+    const other = e.dispatch({ type: "clip.move", id: "c", at: 10 * F });
+    assert.equal(other.ok, true, `${name}: ${other.error?.message}`);
+  }
+});
