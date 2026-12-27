@@ -23,7 +23,8 @@ use alpha2_host_media::video_stream::{DecodePreference, VideoBackends};
 use alpha2_host_pipeline::audio_windows::WindowedAudioSources;
 use alpha2_host_pipeline::cursor::DecodeCursorKey;
 use alpha2_host_pipeline::export::{
-    ExportError, ExportRenderer, FrameBudget, SourceFrameCache, SourceStream, StreamSources,
+    ExportError, ExportRenderer, FrameBudget, SourceError, SourceFrameCache, SourceStream,
+    StreamSources,
 };
 use alpha2_host_pipeline::preview_audio::{PreviewAudio, looped_sample};
 use alpha2_host_pipeline::providers::ProviderMedia;
@@ -1233,7 +1234,7 @@ fn contained(shared: &Shared, body: impl FnOnce()) {
 type AudioWindows = WindowedAudioSources<AudioStream>;
 
 /// Opens a source's stream for the preview.
-type OpenSource = Box<dyn FnMut(&SourceId) -> Result<SourceStream, String> + Send>;
+type OpenSource = Box<dyn FnMut(&SourceId) -> Result<SourceStream, SourceError> + Send>;
 
 /// The preview thread's state.
 struct State {

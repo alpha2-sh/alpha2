@@ -320,7 +320,7 @@ fn export_of(
             StreamOptions::default(),
         )
         .map(|stream| SourceStream::Video(Box::new(stream)))
-        .map_err(|error| error.to_string())
+        .map_err(SourceError::from)
     });
     let mut sink = Collect::default();
     let mut reports = Vec::new();
@@ -451,7 +451,7 @@ fn a_cancelled_export_stops() {
             StreamOptions::default(),
         )
         .map(|stream| SourceStream::Video(Box::new(stream)))
-        .map_err(|error| error.to_string())
+        .map_err(SourceError::from)
     });
     let cancel = CancelToken::default();
     cancel.cancel();
@@ -488,7 +488,7 @@ fn the_frame_hook_runs_before_every_turn_and_its_failure_stops_the_export() {
                 StreamOptions::default(),
             )
             .map(|stream| SourceStream::Video(Box::new(stream)))
-            .map_err(|error| error.to_string())
+            .map_err(SourceError::from)
         });
         let mut sink = Collect::default();
         let mut calls = 0;
@@ -539,7 +539,7 @@ fn export_surfaces(import: Option<Arc<dyn SurfaceImport>>) -> Result<(), ExportE
             StreamOptions::default(),
         )
         .map(|stream| SourceStream::Video(Box::new(stream)))
-        .map_err(|error| error.to_string())
+        .map_err(SourceError::from)
     });
     if let Some(import) = import {
         sources = sources.with_surface_import(import);
@@ -561,7 +561,7 @@ fn export_surfaces(import: Option<Arc<dyn SurfaceImport>>) -> Result<(), ExportE
 fn a_surface_frame_nothing_imports_fails_its_source() {
     let result = export_surfaces(None);
     assert!(
-        matches!(&result, Err(ExportError::Source { reason, .. }) if reason.contains("nothing here imports")),
+        matches!(&result, Err(ExportError::Source { error, .. }) if error.to_string().contains("nothing here imports")),
         "{result:?}"
     );
 }
@@ -570,7 +570,7 @@ fn a_surface_frame_nothing_imports_fails_its_source() {
 fn the_cpu_renderer_refuses_surface_frames() {
     let result = export_surfaces(Some(Arc::new(NoImport)));
     assert!(
-        matches!(&result, Err(ExportError::Source { reason, .. }) if reason.contains("CPU renderer cannot draw")),
+        matches!(&result, Err(ExportError::Source { error, .. }) if error.to_string().contains("CPU renderer cannot draw")),
         "{result:?}"
     );
 }
@@ -1032,7 +1032,7 @@ fn export_counted_limited(
             StreamOptions::default(),
         )
         .map(|stream| SourceStream::Video(Box::new(stream)))
-        .map_err(|error| error.to_string())
+        .map_err(SourceError::from)
     });
     if managed {
         let range = exporter.effective_range();
@@ -1217,7 +1217,7 @@ fn random_reads_over_more_cursors_than_the_limit_show_the_same_frames() {
                 StreamOptions::default(),
             )
             .map(|stream| SourceStream::Video(Box::new(stream)))
-            .map_err(|error| error.to_string())
+            .map_err(SourceError::from)
         });
         match limit {
             Some(limit) => sources.with_session_limit(limit),
@@ -1312,7 +1312,7 @@ fn the_frames_a_cursor_holds_count_against_the_budget() {
             StreamOptions::default(),
         )
         .map(|stream| SourceStream::Video(Box::new(stream)))
-        .map_err(|error| error.to_string())
+        .map_err(SourceError::from)
     });
     assert_eq!(sources.held_bytes(), 0);
     let need = FrameNeed {
@@ -1343,7 +1343,7 @@ fn a_track_that_declares_alpha_is_reported_as_dropped_once_per_source() {
             Arc::new(Counted::default()),
             StreamOptions::default(),
         )
-        .map_err(|error| error.to_string())
+        .map_err(SourceError::from)
     };
     let stream = open(&SourceId::new("v").expect("id")).expect("stream");
     assert_eq!(stream.streams()[0].alpha, Some(SourceAlpha::Vp9SideData));
@@ -1614,7 +1614,7 @@ impl SourceFrames for MissingOnce<'_> {
         need: &FrameNeed,
         index: u64,
         cancel: &CancelToken,
-    ) -> Result<Option<SourceFrame>, String> {
+    ) -> Result<Option<SourceFrame>, SourceError> {
         if self.missing == Some(index) {
             self.missing = None;
             return Ok(None);
@@ -1627,7 +1627,7 @@ impl SourceFrames for MissingOnce<'_> {
         need: &FrameNeed,
         index: u64,
         cancel: &CancelToken,
-    ) -> Result<Option<SourceFrame>, String> {
+    ) -> Result<Option<SourceFrame>, SourceError> {
         self.sources.following(need, index, cancel)
     }
 
@@ -1659,7 +1659,7 @@ fn export_lending(
             StreamOptions::default(),
         )
         .map(|stream| SourceStream::Video(Box::new(stream)))
-        .map_err(|error| error.to_string())
+        .map_err(SourceError::from)
     });
     let mut missing = MissingOnce {
         sources: &mut sources,
@@ -1805,7 +1805,8 @@ fn a_slowed_mixing_clip_exports_the_weighted_sum_of_its_frames() {
     }
 }
 
-fn vfr_cursor() -> StreamSources<impl FnMut(&SourceId) -> Result<SourceStream, String> + use<>> {
+fn vfr_cursor() -> StreamSources<impl FnMut(&SourceId) -> Result<SourceStream, SourceError> + use<>>
+{
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/corpus/vfr.mp4");
     StreamSources::new(move |_: &SourceId| Ok(SourceStream::Video(Box::new(corpus_stream(&path)))))
 }
@@ -1888,7 +1889,7 @@ impl ContainerReader for SeekCounted {
     }
 }
 
-type BoxedOpener = Box<dyn FnMut(&SourceId) -> Result<SourceStream, String>>;
+type BoxedOpener = Box<dyn FnMut(&SourceId) -> Result<SourceStream, SourceError>>;
 
 fn noting_opener(
     name: &'static str,
@@ -1905,7 +1906,7 @@ fn noting_opener(
             StreamOptions::default(),
         )
         .map(|stream| SourceStream::Video(Box::new(stream)))
-        .map_err(|error| error.to_string())
+        .map_err(SourceError::from)
     })
 }
 
@@ -2127,7 +2128,7 @@ impl Watched {
         count: i64,
         gop: i64,
         b_frames: bool,
-    ) -> StreamSources<impl FnMut(&SourceId) -> Result<SourceStream, String> + use<>> {
+    ) -> StreamSources<impl FnMut(&SourceId) -> Result<SourceStream, SourceError> + use<>> {
         let backends = self.clone();
         StreamSources::new(move |_: &SourceId| {
             VideoStream::open(
@@ -2137,7 +2138,7 @@ impl Watched {
                 StreamOptions::default(),
             )
             .map(|stream| SourceStream::Video(Box::new(stream)))
-            .map_err(|error| error.to_string())
+            .map_err(SourceError::from)
         })
     }
 }
@@ -2204,9 +2205,9 @@ fn answered<F>(
     sources: &mut StreamSources<F>,
     time: MediaTime,
     cancel: &CancelToken,
-) -> Result<i64, String>
+) -> Result<i64, SourceError>
 where
-    F: FnMut(&SourceId) -> Result<SourceStream, String>,
+    F: FnMut(&SourceId) -> Result<SourceStream, SourceError>,
 {
     let need = FrameNeed {
         reader: None,
@@ -2363,9 +2364,9 @@ fn answered_passing<F>(
     sources: &mut StreamSources<F>,
     time: MediaTime,
     cancel: &CancelToken,
-) -> (Result<i64, String>, Vec<Shown>)
+) -> (Result<i64, SourceError>, Vec<Shown>)
 where
-    F: FnMut(&SourceId) -> Result<SourceStream, String>,
+    F: FnMut(&SourceId) -> Result<SourceStream, SourceError>,
 {
     let mut passed = Vec::new();
     let answer = sources
@@ -2428,7 +2429,7 @@ fn fill_at<F>(
     sources: &mut StreamSources<F>,
     time: MediaTime,
 ) where
-    F: FnMut(&SourceId) -> Result<SourceStream, String>,
+    F: FnMut(&SourceId) -> Result<SourceStream, SourceError>,
 {
     cache
         .fill(
@@ -2700,7 +2701,7 @@ fn refusing_sources(
             StreamOptions::default(),
         )
         .map(|stream| SourceStream::Video(Box::new(stream)))
-        .map_err(|error| error.to_string())
+        .map_err(SourceError::from)
     });
     StreamSources::new(open).with_surface_import(Arc::clone(import) as Arc<dyn SurfaceImport>)
 }
@@ -2744,7 +2745,7 @@ fn a_refused_surface_switches_its_stream_to_memory_and_counts_every_frame_after(
             StreamOptions::default(),
         )
         .map(|stream| SourceStream::Video(Box::new(stream)))
-        .map_err(|error| error.to_string())
+        .map_err(SourceError::from)
     });
     let (expected, frames) = export_on_gpu(&renderer, &mut in_memory);
     expected.expect("the export from memory");
