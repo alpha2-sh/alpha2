@@ -11,7 +11,10 @@
 
 use crate::scene::{IRect, PaintKind, ScenePaint, SceneStop, VectorOp, VectorScene};
 use crate::trim::{Measured, TrimSpan};
-use crate::{CanvasSize, StrokeStyle, affine, project_far, shapes, stroke_outline, trim};
+use crate::{
+    CanvasSize, DashBudget, StrokeOutline, StrokeStyle, affine, project_far, shapes,
+    stroke_outline, trim,
+};
 use alpha2_model::{FillRule, LineCap, LineJoin, Paint, PolystarKind, TrimMode};
 use kurbo::{Affine, BezPath, Point, Vec2};
 use std::sync::Arc;
@@ -291,12 +294,13 @@ pub struct ItemPath {
     pub bounds: kurbo::Rect,
 }
 
-struct Builder {
+struct Builder<'a> {
     size: CanvasSize,
     canvas: IRect,
     /// Whether to format item names, which only queries read.
     named: bool,
     records: Option<Vec<ItemPath>>,
+    dashes: &'a mut DashBudget,
 }
 
 /// A group's drawing in item order; the scene emits it back to front.
@@ -305,21 +309,29 @@ type Chunks = Vec<Vec<(VectorOp, String)>>;
 /// The scene `items` draw on a picture of `size`.
 #[must_use]
 pub fn build_scene(items: &[EvaluatedItem], size: CanvasSize) -> VectorScene {
-    let ops = build_scene_in(items, size, kurbo::Vec2::ZERO, size);
+    let ops = build_scene_in(
+        items,
+        size,
+        kurbo::Vec2::ZERO,
+        size,
+        &mut DashBudget::default(),
+    );
     VectorScene::new(ops, size.width, size.height)
 }
 
 /// The operations `items` draw in a `space`-sized box placed at `origin` on `canvas`, like an
 /// SVG viewBox. Positions and paints are normalized to `space`, and output is clipped to
-/// `canvas`. [`build_scene`] is the case `space == canvas` at the origin.
+/// `canvas`, and dashes come out of `dashes`, which the boxes of one picture share.
+/// [`build_scene`] is the case `space == canvas` at the origin.
 #[must_use]
 pub fn build_scene_in(
     items: &[EvaluatedItem],
     space: CanvasSize,
     origin: kurbo::Vec2,
     canvas: CanvasSize,
+    dashes: &mut DashBudget,
 ) -> Vec<VectorOp> {
-    let mut builder = Builder::new(space, false, false);
+    let mut builder = Builder::new(space, false, false, dashes);
     builder.canvas = canvas_rect(canvas);
     let (_, chunks) = builder.group(items, Affine::translate(origin), "");
     back_to_front(chunks)
@@ -343,7 +355,8 @@ pub fn build_scene_with_items(
     items: &[EvaluatedItem],
     size: CanvasSize,
 ) -> (VectorScene, Vec<String>) {
-    let mut builder = Builder::new(size, true, false);
+    let mut dashes = DashBudget::default();
+    let mut builder = Builder::new(size, true, false, &mut dashes);
     let (_, chunks) = builder.group(items, Affine::IDENTITY, "items");
     let (ops, owners): (Vec<_>, Vec<_>) = back_to_front(chunks).into_iter().unzip();
     (VectorScene::new(ops, size.width, size.height), owners)
@@ -352,7 +365,8 @@ pub fn build_scene_with_items(
 /// Every item's outline or painted area in document order, for queries.
 #[must_use]
 pub fn item_paths(items: &[EvaluatedItem], size: CanvasSize) -> Vec<ItemPath> {
-    let mut builder = Builder::new(size, true, true);
+    let mut dashes = DashBudget::default();
+    let mut builder = Builder::new(size, true, true, &mut dashes);
     builder.group(items, Affine::IDENTITY, "items");
     builder.records.unwrap_or_default()
 }
@@ -361,19 +375,20 @@ fn back_to_front(chunks: Chunks) -> Vec<(VectorOp, String)> {
     chunks.into_iter().rev().flatten().collect()
 }
 
-impl Builder {
-    fn new(size: CanvasSize, named: bool, records: bool) -> Self {
+impl<'a> Builder<'a> {
+    fn new(size: CanvasSize, named: bool, records: bool, dashes: &'a mut DashBudget) -> Self {
         Self {
             size,
             canvas: canvas_rect(size),
             named,
             records: records.then(Vec::new),
+            dashes,
         }
     }
 
     /// `path` projected near the canvas output is clipped to, which a box placed on it may not
     /// share an origin or size with.
-    fn project_far(&self, path: &BezPath) -> BezPath {
+    fn project_far(&self, path: BezPath) -> BezPath {
         let side = |edge: i32| u32::try_from(edge).unwrap_or(0);
         project_far(path, side(self.canvas.x1), side(self.canvas.y1))
     }
@@ -384,16 +399,16 @@ impl Builder {
         [self.size.width as f32, self.size.height as f32]
     }
 
-    fn record(&mut self, at: &str, path: BezPath, rule: FillRule, paint: bool) {
+    fn record(&mut self, at: &str, path: &BezPath, rule: FillRule, paint: bool) {
         if let Some(records) = &mut self.records {
             let bounds = if path.elements().is_empty() {
                 kurbo::Rect::ZERO
             } else {
-                kurbo::Shape::bounding_box(&path)
+                kurbo::Shape::bounding_box(path)
             };
             records.push(ItemPath {
                 at: at.to_owned(),
-                path,
+                path: path.clone(),
                 rule,
                 paint,
                 bounds,
@@ -479,7 +494,7 @@ impl Builder {
                     let path = geometry.to_path(self.size);
                     if self.records.is_some() {
                         let device = to_device * path.clone();
-                        self.record(&at, device, FillRule::Nonzero, false);
+                        self.record(&at, &device, FillRule::Nonzero, false);
                     }
                     entries.push(Entry {
                         path,
@@ -500,8 +515,8 @@ impl Builder {
                                 .copied(),
                         );
                     }
-                    let device = self.project_far(&device);
-                    self.record(&at, device.clone(), *rule, true);
+                    let device = self.project_far(device);
+                    self.record(&at, &device, *rule, true);
                     if let Some(op) = self.fill_op(device, *rule, paint, *opacity, to_device) {
                         chunks.push(vec![(op, at)]);
                     }
@@ -534,11 +549,13 @@ impl Builder {
                                 .copied(),
                         );
                     }
-                    let outline = stroke_outline(&local, &style, to_device);
-                    let outline = self.project_far(&outline);
-                    self.record(&at, outline.clone(), FillRule::Nonzero, true);
+                    let StrokeOutline { path, coverage } =
+                        stroke_outline(&local, &style, to_device, self.dashes);
+                    let outline = self.project_far(path);
+                    self.record(&at, &outline, FillRule::Nonzero, true);
+                    let opacity = opacity.clamp(0.0, 1.0) * coverage;
                     if let Some(op) =
-                        self.fill_op(outline, FillRule::Nonzero, paint, *opacity, to_device)
+                        self.fill_op(outline, FillRule::Nonzero, paint, opacity, to_device)
                     {
                         chunks.push(vec![(op, at)]);
                     }

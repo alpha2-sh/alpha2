@@ -4,7 +4,9 @@
 use super::unit_of;
 use alpha2_eval::{EvaluatedImage, EvaluatedLayout, EvaluatedNode, NodeContent, ShapesPlan};
 use alpha2_geometry::kurbo::{Affine, BezPath, Point, Vec2};
-use alpha2_geometry::{CanvasSize, IRect, VectorOp, VectorScene, build_scene_in, scene_paint};
+use alpha2_geometry::{
+    CanvasSize, DashBudget, IRect, VectorOp, VectorScene, build_scene_in, scene_paint,
+};
 use alpha2_layout::{NodeRects, ResolvedLayout};
 use alpha2_model::{FillRule, ObjectFit, Paint, Rgba};
 use alpha2_render::{BlendMode, RenderSize};
@@ -125,6 +127,7 @@ struct Builder<'a> {
     node: usize,
     text: usize,
     time: alpha2_time::MediaTime,
+    dashes: DashBudget,
 }
 
 /// The paint list of `layout` on a picture of `size`. `texts` gives each text node's texture in
@@ -143,6 +146,7 @@ pub(crate) fn paint_list(
         node: 0,
         text: 0,
         time: layout.time,
+        dashes: DashBudget::default(),
     };
     let mut items = Vec::new();
     builder.node(&layout.root, &mut items);
@@ -279,6 +283,7 @@ impl Builder<'_> {
                     space,
                     Vec2::new(f64::from(left), f64::from(top)),
                     self.canvas,
+                    &mut self.dashes,
                 );
                 let bounds = ops
                     .iter()
@@ -297,7 +302,7 @@ impl Builder<'_> {
         }
     }
 
-    fn clip_path(&self, plan: &ShapesPlan, padding: [f32; 4]) -> Vec<VectorOp> {
+    fn clip_path(&mut self, plan: &ShapesPlan, padding: [f32; 4]) -> Vec<VectorOp> {
         let [left, top, right, bottom] = padding;
         let (width, height) = (right - left, bottom - top);
         if width < 1.0 || height < 1.0 {
@@ -315,6 +320,7 @@ impl Builder<'_> {
             space,
             Vec2::new(f64::from(left), f64::from(top)),
             self.canvas,
+            &mut self.dashes,
         )
     }
 

@@ -12,6 +12,7 @@ pub mod edit;
 mod error;
 mod evaluate;
 mod frame;
+mod held_bytes;
 mod index;
 mod interval_tree;
 mod keyed;
