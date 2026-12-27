@@ -2,6 +2,8 @@ import http, { type IncomingMessage } from "node:http";
 import https from "node:https";
 import tls from "node:tls";
 
+import { shownUrl } from "./shown-url.js";
+
 /** Idle download timeout; tests shorten it. */
 export const HTTP_SETTINGS = { idleTimeoutMs: 60_000 };
 
@@ -52,7 +54,7 @@ export async function get(
   url: string,
   signal?: AbortSignal,
 ): Promise<IncomingMessage> {
-  let current = new URL(url);
+  let current = parsedUrl(url, undefined, "it is not a valid URL");
   for (let hop = 0; ; hop += 1) {
     const response = await request(current, signal);
     const status = response.statusCode ?? 0;
@@ -62,11 +64,24 @@ export async function get(
     response.resume();
     if (hop === MAX_REDIRECTS)
       throw new Error(`more than ${MAX_REDIRECTS} redirects`);
-    const next = new URL(location, current);
+    const next = parsedUrl(
+      location,
+      current,
+      "redirected to an address that is not a valid URL",
+    );
     if (current.protocol === "https:" && next.protocol !== "https:")
-      throw new Error(`redirected to an insecure URL ${next.href}`);
+      throw new Error(
+        `redirected to an insecure URL ${shownUrl(next.href, next.protocol)}`,
+      );
     current = next;
   }
+}
+
+/** Node's own parse error keeps the address, which may hold a password, in its `input`. */
+function parsedUrl(url: string, base: URL | undefined, problem: string): URL {
+  const parsed = URL.parse(url, base?.href);
+  if (parsed === null) throw new Error(problem);
+  return parsed;
 }
 
 function request(url: URL, signal?: AbortSignal): Promise<IncomingMessage> {

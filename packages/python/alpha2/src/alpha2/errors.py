@@ -261,8 +261,8 @@ class Alpha2AbortError(Alpha2HostError):
 class Alpha2HostInstallError(Exception):
     """An :func:`alpha2.install_host` failure. Nothing it was installing is left in the cache.
 
-    ``code`` is ``UNSUPPORTED_PLATFORM``, ``DOWNLOAD_FAILED``, ``CHECKSUM_MISMATCH``,
-    ``EXTRACT_FAILED`` or ``ABORTED``.
+    ``code`` is ``UNSUPPORTED_PLATFORM``, ``CACHE_NOT_WRITABLE``, ``DOWNLOAD_FAILED``,
+    ``CHECKSUM_MISMATCH``, ``EXTRACT_FAILED`` or ``ABORTED``.
     """
 
     code: str
