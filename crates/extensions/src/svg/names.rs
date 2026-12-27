@@ -117,8 +117,8 @@ impl Element {
     }
 }
 
-fn in_text(link: Node<'_, '_>) -> bool {
-    let mut outside = link.ancestors().skip(1);
+pub(super) fn in_text(node: Node<'_, '_>) -> bool {
+    let mut outside = node.ancestors().skip(1);
     outside
         .find(|node| node.tag_name().name() != "a")
         .is_some_and(|node| matches!(node.tag_name().name(), "text" | "textPath" | "tspan"))

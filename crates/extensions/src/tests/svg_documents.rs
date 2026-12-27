@@ -1492,3 +1492,50 @@ fn an_svg_reports_the_tree_it_holds() {
         "{reported} KiB reported, {grew} KiB held"
     );
 }
+
+#[cfg(feature = "svg")]
+#[test]
+fn a_tref_is_charged_for_the_characters_it_copies() {
+    let copied = |chars: usize, text: &str| {
+        svg_document(
+            100,
+            20,
+            &format!(
+                r#"<defs><g id="t">{}<title>b</title></g></defs>{text}"#,
+                "a".repeat(chars)
+            ),
+        )
+    };
+    let copy = r##"<text y="10" font-family="DejaVu Sans"><tref xlink:href="#t"/></text>"##;
+    refused_as(
+        svg_opened(&copied(100_000, copy)),
+        "reading the SVG takes more than",
+    );
+    svg_opened(&copied(100_000, r##"<g><tref xlink:href="#t"/></g>"##))
+        .expect("usvg leaves a tref outside a text out");
+    let font: Arc<[u8]> = std::fs::read(corpus("../../fonts/Alpha2Fixture.ttf"))
+        .expect("font")
+        .into();
+    let drawn = |document: &str| {
+        let resolver = Files {
+            files: HashMap::new(),
+            fonts: vec![Arc::clone(&font)],
+        };
+        let mut source = Registry::with_defaults()
+            .open(
+                &ProviderSource::Svg,
+                Some(Arc::from(document.as_bytes())),
+                Arc::new(resolver),
+            )
+            .expect("opens");
+        let frame = source.render(ms(0), (0, 0)).expect("draws");
+        frame.pixels.rgba8().expect("rgba8").to_vec()
+    };
+    let copy = drawn(&copied(1_000, copy));
+    assert!(copy.iter().any(|&channel| channel > 0));
+    let text = format!(
+        r#"<text y="10" font-family="DejaVu Sans">{}b</text>"#,
+        "a".repeat(1_000)
+    );
+    assert_eq!(copy, drawn(&copied(0, &text)));
+}

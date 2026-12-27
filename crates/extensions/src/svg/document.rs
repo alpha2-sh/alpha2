@@ -14,7 +14,7 @@ use resvg::usvg::roxmltree::{Document, Node, NodeId};
 
 use super::names::{
     Element, Property, attributes, copied, dashes, declaration, decorates, families,
-    filter_functions, ids, links, may_hide, may_shrink_to_nothing, numbers, outer_paint,
+    filter_functions, ids, in_text, links, may_hide, may_shrink_to_nothing, numbers, outer_paint,
     uses_inside, values, variations,
 };
 use super::path_data::{PathData, path_data, points};
@@ -454,6 +454,8 @@ struct Count<'a> {
     descendants: HashMap<NodeId, u64>,
     used_inside: HashMap<NodeId, HashSet<NodeId>>,
     paths: HashMap<NodeId, PathData>,
+    characters: HashMap<NodeId, u64>,
+    nodes: u64,
     stops: HashMap<NodeId, Stops>,
     shareable: HashMap<NodeId, bool>,
 }
@@ -491,6 +493,8 @@ impl<'a> Count<'a> {
             descendants: HashMap::new(),
             used_inside: HashMap::new(),
             paths: HashMap::new(),
+            characters: HashMap::new(),
+            nodes: 0,
             stops: HashMap::new(),
             shareable: HashMap::new(),
         }
@@ -499,6 +503,7 @@ impl<'a> Count<'a> {
     fn index(&mut self, doc: &'a Document<'_>) -> Result<(), ExtensionError> {
         let mut read = 0_u64;
         for node in doc.descendants() {
+            self.nodes += 1;
             if let Some(id) = node.attribute("id") {
                 // As in usvg, a `<use>` links to the first element carrying it.
                 self.ids.entry(id).or_insert(node.id());
@@ -758,7 +763,12 @@ impl<'a> Count<'a> {
             }
         }
         self.charge_own(node, element, &mut subtree);
-        let runs = Runs::of(node, element, &self.contexts[here]);
+        let copied = if element == Element::TextReference && in_text(node) {
+            self.characters_copied(node)
+        } else {
+            0
+        };
+        let runs = Runs::of(node, element, &self.contexts[here], copied);
         self.charge_lists(element, here, runs, &mut subtree);
         self.within_budget(&subtree)?;
         if let Some(vertices) = self.vertices(node, element) {
@@ -999,11 +1009,13 @@ impl<'a> Count<'a> {
             }
             Element::Text => {
                 // Every glyph becomes an outline, whether or not a font is registered here.
-                let chars: u64 = node
-                    .descendants()
-                    .filter(Node::is_text)
-                    .map(|text| text.text().map_or(0, |text| text.chars().count() as u64))
-                    .sum();
+                let mut chars = characters(node);
+                for inner in node.descendants() {
+                    if Element::of(inner) == Some(Element::TextReference) {
+                        subtree.charge_work(self.passed_to_copy(inner));
+                        chars = chars.saturating_add(self.characters_copied(inner));
+                    }
+                }
                 let pairs = chars.saturating_mul(chars) / 2;
                 subtree.elements = subtree.elements.saturating_add(chars);
                 subtree.hold(chars, TEXT_CHAR_BYTES);
@@ -1314,13 +1326,35 @@ impl<'a> Count<'a> {
         }
     }
 
-    fn chunks(&self, node: Node<'_, '_>, splits: bool, chunks: &mut Chunks) {
+    fn characters_copied(&mut self, node: Node<'_, '_>) -> u64 {
+        let target = copied(node).and_then(|id| self.ids.get(id).copied());
+        let Some(target) = target else {
+            return 0;
+        };
+        *self.characters.entry(target).or_insert_with(|| {
+            let target = node.document().get_node(target);
+            target.map_or(0, characters)
+        })
+    }
+
+    fn passed_to_copy(&self, node: Node<'_, '_>) -> u64 {
+        let Some(id) = copied(node) else {
+            return 0;
+        };
+        self.ids
+            .get(id)
+            .map_or(self.nodes, |target| target.get_usize() as u64)
+    }
+
+    fn chunks(&mut self, node: Node<'_, '_>, splits: bool, chunks: &mut Chunks) {
         if splits && self.starts_chunk(node) {
             chunks.close();
         }
         for child in node.children() {
             if child.is_text() {
-                chunks.add(child.text().unwrap_or_default());
+                chunks.add(count_characters(child));
+            } else if Element::of(child) == Some(Element::TextReference) {
+                chunks.add(self.characters_copied(child));
             } else if matches!(
                 Element::of(child),
                 Some(Element::TextPath | Element::TextSpan)
@@ -1587,7 +1621,7 @@ enum Runs {
 }
 
 impl Runs {
-    fn of(node: Node<'_, '_>, element: Element, context: &Context) -> Self {
+    fn of(node: Node<'_, '_>, element: Element, context: &Context, copied: u64) -> Self {
         if !matches!(
             element,
             Element::Text | Element::TextPath | Element::TextReference | Element::TextSpan
@@ -1595,13 +1629,12 @@ impl Runs {
             return Self::Shape;
         }
         let (mut chars, mut texts) = (0_u64, 0_u64);
-        for text in node
-            .children()
-            .filter(|&child| child.is_text())
-            .map(|child| child.text().unwrap_or_default())
-        {
-            chars = chars.saturating_add(text.chars().count() as u64);
+        for text in node.children().filter(Node::is_text) {
+            chars = chars.saturating_add(count_characters(text));
             texts += 1;
+        }
+        if element == Element::TextReference {
+            (chars, texts) = (copied, 1);
         }
         Self::Text {
             chars,
@@ -1633,6 +1666,15 @@ fn draws_in_place(node: Node<'_, '_>) -> bool {
     !names_only && Element::of(node).and_then(Server::of).is_none()
 }
 
+fn count_characters(text: Node<'_, '_>) -> u64 {
+    text.text().map_or(0, |text| text.chars().count() as u64)
+}
+
+fn characters(node: Node<'_, '_>) -> u64 {
+    let texts = node.descendants().filter(Node::is_text);
+    texts.map(count_characters).sum()
+}
+
 #[derive(Default)]
 struct Chunks {
     chars: u64,
@@ -1641,8 +1683,8 @@ struct Chunks {
 }
 
 impl Chunks {
-    fn add(&mut self, text: &str) {
-        self.chars = self.chars.saturating_add(text.chars().count() as u64);
+    fn add(&mut self, chars: u64) {
+        self.chars = self.chars.saturating_add(chars);
         self.spans += 1;
     }
 
@@ -2959,5 +3001,23 @@ mod tests {
         assert!(spans(r#"<tspan x="1">abcdefghij</tspan>"#, 1_000).is_ok());
         assert!(spans("<tspan>a</tspan>", 1_000).is_ok());
         assert!(spans("<tspan>a</tspan>", 2_000).is_err());
+    }
+
+    #[test]
+    fn a_tref_is_charged_for_what_it_copies_and_passes() {
+        let steps = |inner: &str| {
+            let text = format!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg">{}<g id="last">ab<title>cd</title></g><text>{inner}</text></svg>"#,
+                "<g/>".repeat(100_000)
+            );
+            conversion(&parse(&text), Allowance::UNBOUNDED)
+                .expect("counted")
+                .steps
+        };
+        let copies = r##"<tref href="#last"/>"##.repeat(200);
+        let passed = steps(&copies) - steps(&"<tspan>abcd</tspan>".repeat(200));
+        assert!((20_000_000..20_100_000).contains(&passed), "{passed}");
+        let missing = steps(r##"<tref href="#none"/>"##) - steps("<tref/>");
+        assert_eq!(missing, 100_000 + 8);
     }
 }
