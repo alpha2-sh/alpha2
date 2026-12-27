@@ -10,6 +10,7 @@ import {
   readFile,
   rename,
   rm,
+  stat,
   symlink,
   writeFile,
 } from "node:fs/promises";
@@ -718,6 +719,24 @@ test(
     assert.match(failed.message, /EFBIG/);
     assert.doesNotMatch(failed.message, /proxy/i);
     assert.deepEqual(await readdir(cacheDirectory), []);
+  },
+);
+
+test(
+  "an install whose last file is cut is refused and leaves nothing installed",
+  { skip: (!supported || process.platform === "win32") && "needs ulimit" },
+  async () => {
+    const { base, downloadUrl } = await serveRelease({
+      library: "x".repeat(5000),
+    });
+    const cacheDirectory = await scratch("alpha2-node-cache-");
+    const failed = await installWithRoom({ cacheDirectory, downloadUrl }, 4);
+    assert.equal(failed.code, "EXTRACT_FAILED", JSON.stringify(failed));
+    assert.deepEqual(await readdir(cacheDirectory), []);
+    const whole = await installWithRoom({ cacheDirectory, downloadUrl }, 8);
+    assert.equal(whole.downloaded, true, whole.message);
+    const library = join(cacheDirectory, base, "lib", "libavutil.so.60");
+    assert.equal((await stat(library)).size, 5000);
   },
 );
 
