@@ -40,6 +40,8 @@ static NEXT_FONT_SET: AtomicU64 = AtomicU64::new(1);
 /// Rasterized texts kept between frames, beyond those of the current frame.
 const RETAINED_TEXTS: usize = 16;
 
+const RETAINED_TEXT_BYTES: usize = 64 << 20;
+
 /// Resolved layouts kept between frames, beyond those of the current frame.
 const RETAINED_LAYOUTS: usize = 8;
 
@@ -241,6 +243,18 @@ struct LayoutEntry {
     last_used: u64,
 }
 
+impl TextEntry {
+    fn planes(&self) -> impl Iterator<Item = &Arc<TextPixels>> {
+        std::iter::once(&self.texture)
+            .chain(&self.background)
+            .chain(&self.casters)
+    }
+
+    const fn bytes_of_one_plane(&self) -> usize {
+        self.width as usize * self.height as usize * 4
+    }
+}
+
 struct ShapedEntry {
     shaped: Arc<ShapedText>,
     last_used: u64,
@@ -393,7 +407,7 @@ impl TextTextures {
             };
             self.layouts.remove(&oldest);
         }
-        while self.entries.len() > RETAINED_TEXTS {
+        while self.entries.len() > RETAINED_TEXTS || self.held_text_bytes() > RETAINED_TEXT_BYTES {
             let Some(oldest) = self
                 .entries
                 .iter()
@@ -406,6 +420,24 @@ impl TextTextures {
             self.entries.remove(&oldest);
         }
         Ok(())
+    }
+
+    pub(crate) fn held_text_bytes(&self) -> usize {
+        self.entries
+            .values()
+            .flat_map(|entry| {
+                entry
+                    .planes()
+                    .map(|plane| (Arc::as_ptr(plane), entry.bytes_of_one_plane()))
+            })
+            .collect::<HashMap<_, _>>()
+            .into_values()
+            .sum()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn held_texts(&self) -> usize {
+        self.entries.len()
     }
 
     fn rasterize(
