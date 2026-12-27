@@ -622,3 +622,58 @@ fn effects_at_a_unit_exponent_store_every_level_unchanged() {
         }
     }
 }
+
+fn assert_stores(effect: &str, pixel: [u8; 4], stored: [u16; 4]) {
+    let _lock = gpu_test_lock();
+    let mut renderer = Renderer::new(adapter_gpu());
+    renderer.register_builtins().expect("built-ins register");
+    let cpu = CpuRenderer::new(1);
+    let size = RenderSize::new(8, 8).expect("size");
+    let picture = pixel.repeat(64);
+    let texture = rgba_image_texture(&renderer, size, &picture);
+    let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+    let source = CpuSource::image(Arc::new(
+        CpuImage::from_premultiplied_rgba8(size, &picture).expect("picture"),
+    ));
+    for gamma in [0.1_f32, 1.0, 2.0, 4.0, 5.0, 10.0] {
+        let build = |graph: &mut RenderGraph<'_>, source: RenderNodeId| {
+            graph
+                .add_effect(
+                    EffectId::new(effect.into(), 1),
+                    source,
+                    EffectParams::new().with("gamma", ParamValue::Float(gamma)),
+                    EffectRuntime::default(),
+                )
+                .expect("effect")
+        };
+        for (name, drawn) in [
+            ("GPU", gpu_graph_halves(&renderer, size, &view, build)),
+            ("CPU", cpu_graph_halves(&cpu, size, &source, build)),
+        ] {
+            for texel in drawn.as_chunks::<4>().0 {
+                assert_eq!(
+                    texel.map(half::load),
+                    stored.map(half::load),
+                    "{effect} at gamma {gamma} on the {name}"
+                );
+            }
+        }
+    }
+}
+
+const HALF_ONE: u16 = 0x3c00;
+
+#[test]
+fn levels_draw_black_as_black_at_every_gamma() {
+    assert_stores("alpha2.effect.levels", [0, 0, 0, 255], [0, 0, 0, HALF_ONE]);
+}
+
+#[test]
+fn levels_draw_white_as_white_at_every_gamma() {
+    assert_stores("alpha2.effect.levels", [255; 4], [HALF_ONE; 4]);
+}
+
+#[test]
+fn alpha_adjust_keeps_transparent_at_every_gamma() {
+    assert_stores("alpha2.effect.alpha-adjust", [0; 4], [0; 4]);
+}
