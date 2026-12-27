@@ -1485,7 +1485,15 @@ fn serve(host: &mut Option<Host>, options: ServeOptions) -> Result<(), HostError
     if let Err(reason) = crate::host::host_binary_digest() {
         alpha2_os::diagnostic!("alpha2-host render cache unavailable: {reason}");
     }
-    let requests = serve_io::start_reader(Arc::clone(&out), Arc::clone(&lifecycle))?;
+    let requests = match serve_io::start_reader(Arc::clone(&out), Arc::clone(&lifecycle)) {
+        Ok(requests) => requests,
+        Err(error) => {
+            return Err(write_fatal(
+                thread_not_started("the request reader", &error),
+                &out,
+            )?);
+        }
+    };
     let mut serving = Serving::with_lifecycle(policy, lifecycle, options.max_running);
     serving.extract = options.extract;
     let served = serve_requests(&mut serving, &requests, &out, &unusable_reason);
@@ -1496,6 +1504,13 @@ fn serve(host: &mut Option<Host>, options: ServeOptions) -> Result<(), HostError
     // Released by `main` once the outcome is out.
     *host = serving.device.take().map(Host::for_request);
     served.map(|_| ())
+}
+
+fn thread_not_started(purpose: &str, error: &std::io::Error) -> HostError {
+    HostError::new(
+        "RESOURCE_LIMIT",
+        format!("the host could not start a thread for {purpose}: {error}"),
+    )
 }
 
 fn write_fatal(error: HostError, out: &Responder) -> Result<HostError, HostError> {
@@ -1529,6 +1544,13 @@ struct Serving {
     pause_between_reads: bool,
     #[cfg(test)]
     device_init_limit: Option<Duration>,
+    #[cfg(test)]
+    refuse_threads: usize,
+}
+
+enum DeviceError {
+    NotStarted(HostError),
+    Failed(HostError),
 }
 
 impl Serving {
@@ -1548,6 +1570,8 @@ impl Serving {
             pause_between_reads: false,
             #[cfg(test)]
             device_init_limit: None,
+            #[cfg(test)]
+            refuse_threads: 0,
         }
     }
 
@@ -1568,40 +1592,41 @@ impl Serving {
         serving
     }
 
-    fn device(&mut self) -> Result<Arc<HostDevice>, HostError> {
+    #[cfg(not(test))]
+    #[expect(
+        clippy::unused_self,
+        clippy::unnecessary_wraps,
+        reason = "tests refuse threads"
+    )]
+    const fn may_start_a_thread(&self) -> std::io::Result<()> {
+        Ok(())
+    }
+
+    #[cfg(test)]
+    fn may_start_a_thread(&mut self) -> std::io::Result<()> {
+        if self.refuse_threads == 0 {
+            return Ok(());
+        }
+        self.refuse_threads -= 1;
+        Err(std::io::Error::other("no thread in this test"))
+    }
+
+    fn device(&mut self) -> Result<Arc<HostDevice>, DeviceError> {
         if let Some(device) = &self.device {
             return Ok(Arc::clone(device));
         }
         let (create, policy) = (self.create, self.policy);
         let probe_plugin_gpu = self.extract.plugins.allows_gpu();
-        let made = std::thread::Builder::new()
-            .name("alpha2-device".to_owned())
-            .stack_size(COMMAND_STACK_BYTES)
-            .spawn(move || {
-                std::panic::catch_unwind(move || {
-                    let host = create(policy)?;
-                    let facts = renderer_facts(&host);
-                    let device = Arc::clone(host.device());
-                    if probe_plugin_gpu && host.adapter_choice.is_some() {
-                        let _ = device.plugin_gpu();
-                    }
-                    Ok((device, facts))
-                })
-                .unwrap_or_else(|payload| {
-                    Err(HostError::new(
-                        "INTERNAL",
-                        format!(
-                            "making the GPU device panicked: {}",
-                            crate::failure::panic_message(&*payload)
-                        ),
-                    ))
-                })
+        let made = self
+            .may_start_a_thread()
+            .and_then(|()| {
+                std::thread::Builder::new()
+                    .name("alpha2-device".to_owned())
+                    .stack_size(COMMAND_STACK_BYTES)
+                    .spawn(move || made_device(create, policy, probe_plugin_gpu))
             })
             .map_err(|error| {
-                HostError::new(
-                    "INTERNAL",
-                    format!("starting the thread that makes the GPU device failed: {error}"),
-                )
+                DeviceError::NotStarted(thread_not_started("the GPU device", &error))
             })?;
         #[cfg(test)]
         let limit = self
@@ -1615,22 +1640,50 @@ impl Serving {
                 self.device = Some(Arc::clone(&device));
                 Ok(device)
             }
-            heartbeat::Joined::Finished(Err(error)) => Err(error),
-            heartbeat::Joined::Panicked => {
-                Err(HostError::new("INTERNAL", "making the GPU device panicked"))
-            }
+            heartbeat::Joined::Finished(Err(error)) => Err(DeviceError::Failed(error)),
+            heartbeat::Joined::Panicked => Err(DeviceError::Failed(HostError::new(
+                "INTERNAL",
+                "making the GPU device panicked",
+            ))),
             heartbeat::Joined::Left => {
                 heartbeat::mark_threads_abandoned();
-                Err(HostError::new(
+                Err(DeviceError::Failed(HostError::new(
                     "GPU_INIT_FAILED",
                     format!(
                         "making the GPU device did not finish within {} s",
                         limit.as_secs()
                     ),
-                ))
+                )))
             }
         }
     }
+}
+
+type MadeDevice = (Arc<HostDevice>, lifecycle::RendererFacts);
+
+fn made_device(
+    create: fn(VideoDecodePolicy) -> Result<Host, HostError>,
+    policy: VideoDecodePolicy,
+    probe_plugin_gpu: bool,
+) -> Result<MadeDevice, HostError> {
+    std::panic::catch_unwind(move || {
+        let host = create(policy)?;
+        let facts = renderer_facts(&host);
+        let device = Arc::clone(host.device());
+        if probe_plugin_gpu && host.adapter_choice.is_some() {
+            let _ = device.plugin_gpu();
+        }
+        Ok((device, facts))
+    })
+    .unwrap_or_else(|payload| {
+        Err(HostError::new(
+            "INTERNAL",
+            format!(
+                "making the GPU device panicked: {}",
+                crate::failure::panic_message(&*payload)
+            ),
+        ))
+    })
 }
 
 fn renderer_facts(device: &HostDevice) -> lifecycle::RendererFacts {
@@ -1759,17 +1812,9 @@ fn dispatch<'scope>(
         };
         // Cancelled while queued: answered without making a GPU device for it.
         if envelope.is_ok() && termination::terminations().take_pending_cancel(&request_id) {
-            lifecycle.begin_request();
-            let response = Err(cancelled_before_start(is_export));
-            answer(
-                &lifecycle,
-                serving.device.as_deref(),
-                out,
-                &request_id,
-                response,
-                Vec::new(),
-                unusable,
-            )?;
+            let error = cancelled_before_start(is_export);
+            let device = serving.device.as_deref();
+            answer_unstarted(&lifecycle, device, out, &request_id, error, unusable)?;
             continue;
         }
         let needs_host = match &envelope {
@@ -1792,10 +1837,28 @@ fn dispatch<'scope>(
             refuse_retiring(out, &request_id, is_export, reason, &lifecycle)?;
             continue;
         }
+        if let Some((reason, _)) = lifecycle.draining_since() {
+            slots.release();
+            refuse_retiring(out, &request_id, is_export, reason, &lifecycle)?;
+            continue;
+        }
+        if envelope.is_ok() && termination::terminations().take_pending_cancel(&request_id) {
+            slots.release();
+            let error = cancelled_before_start(is_export);
+            let device = serving.device.as_deref();
+            answer_unstarted(&lifecycle, device, out, &request_id, error, unusable)?;
+            continue;
+        }
         let device = if needs_host {
             match serving.device() {
                 Ok(device) => Some(device),
-                Err(error) => {
+                Err(DeviceError::NotStarted(error)) => {
+                    slots.release();
+                    let error = refusal(error, is_export);
+                    answer_unstarted(&lifecycle, None, out, &request_id, error, unusable)?;
+                    continue;
+                }
+                Err(DeviceError::Failed(error)) => {
                     slots.release();
                     return Err(write_fatal(error, out)?);
                 }
@@ -1803,15 +1866,13 @@ fn dispatch<'scope>(
         } else {
             serving.device.clone()
         };
-        if lifecycle.state() == lifecycle::HostState::Draining {
+        if let Some((reason, _)) = lifecycle.draining_since() {
             slots.release();
-            let reason = lifecycle
-                .draining_since()
-                .map_or(DrainReason::InputClosed, |(reason, _)| reason);
             refuse_retiring(out, &request_id, is_export, reason, &lifecycle)?;
             continue;
         }
         lifecycle.begin_request();
+        let unstarted_id = request_id.clone();
         let work = RequestWork {
             request_id,
             envelope,
@@ -1823,35 +1884,48 @@ fn dispatch<'scope>(
             extract: serving.extract,
         };
         let request_lifecycle = Arc::clone(&lifecycle);
-        let spawned = std::thread::Builder::new()
-            .name("alpha2-request".to_owned())
-            .stack_size(COMMAND_STACK_BYTES)
-            .spawn_scoped(scope, move || {
-                let slot = SlotGuard(slots);
-                let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    work.run(out, unusable)
-                }))
-                .unwrap_or_else(|payload| {
-                    request_lifecycle.record_defect();
-                    Err(HostError::new(
-                        "INTERNAL",
-                        format!(
-                            "the host panicked answering a request: {}",
-                            crate::failure::panic_message(&*payload)
-                        ),
-                    ))
-                });
-                if let Err(error) = ran {
-                    failed
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .get_or_insert(error);
-                }
-                drop(slot);
-            });
+        let run = move || {
+            let slot = SlotGuard(slots);
+            let ran =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work.run(out, unusable)))
+                    .unwrap_or_else(|payload| {
+                        request_lifecycle.record_defect();
+                        Err(HostError::new(
+                            "INTERNAL",
+                            format!(
+                                "the host panicked answering a request: {}",
+                                crate::failure::panic_message(&*payload)
+                            ),
+                        ))
+                    });
+            if let Err(error) = ran {
+                failed
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .get_or_insert(error);
+            }
+            drop(slot);
+        };
+        let spawned = serving.may_start_a_thread().and_then(|()| {
+            std::thread::Builder::new()
+                .name("alpha2-request".to_owned())
+                .stack_size(COMMAND_STACK_BYTES)
+                .spawn_scoped(scope, run)
+        });
         if let Err(error) = spawned {
+            let error = refusal(thread_not_started("the request", &error), is_export);
+            let device = serving.device.as_deref();
+            let answered = answer(
+                &lifecycle,
+                device,
+                out,
+                &unstarted_id,
+                Err(error),
+                Vec::new(),
+                unusable,
+            );
             slots.release();
-            return Err(HostError::io(error));
+            answered?;
         }
     }
 }
@@ -2358,6 +2432,26 @@ fn attachment_count(count: usize) -> String {
     }
 }
 
+fn answer_unstarted(
+    lifecycle: &Lifecycle,
+    device: Option<&HostDevice>,
+    out: &Responder,
+    request_id: &str,
+    error: HostError,
+    unusable: &Unusable<'_>,
+) -> Result<(), HostError> {
+    lifecycle.begin_request();
+    answer(
+        lifecycle,
+        device,
+        out,
+        request_id,
+        Err(error),
+        Vec::new(),
+        unusable,
+    )
+}
+
 /// Ends the request: drains first when the host should not take another, so the answer carries
 /// the state.
 fn answer(
@@ -2479,12 +2573,7 @@ fn refuse_retiring(
             reason.as_str()
         ),
     );
-    let error = if export {
-        let failure = crate::failure::startup_failure_json(error.code, &error.message, None);
-        error.with_failure(failure)
-    } else {
-        error
-    };
+    let error = refusal(error, export);
     write_answer(out, request_id, Err(error), Vec::new(), lifecycle)
 }
 
@@ -2525,9 +2614,15 @@ fn write_answer(
     }
 }
 
-/// An export's answer carries the failure report every failed export has.
 fn cancelled_before_start(is_export: bool) -> HostError {
-    let error = HostError::new("CANCELLED", "the request was cancelled before it started");
+    refusal(
+        HostError::new("CANCELLED", "the request was cancelled before it started"),
+        is_export,
+    )
+}
+
+/// An export's answer carries the failure report every failed export has.
+fn refusal(error: HostError, is_export: bool) -> HostError {
     if is_export {
         with_startup_failure(error)
     } else {

@@ -4,6 +4,76 @@ use super::requests::{
 };
 use super::*;
 
+#[cfg(target_os = "linux")]
+fn messages_and_exit_of_a_still_behind_a_slow_conform(
+    args: &str,
+    cancel: bool,
+) -> (Vec<Value>, Option<i32>) {
+    let directory = scratch_directory("slot-order");
+    let tone = write_tone(&directory);
+    let mut project = image_and_tone_project(alpha2_time::TICKS_PER_SECOND, 48_000);
+    let still = json!({
+        "protocolVersion": 2, "requestId": "still", "operation": "still", "project": project,
+        "assets": {"image": Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/corpus/cross_topology_parity.png"), "tone": tone},
+        "stills": [{"time": 0}],
+    });
+    project["sources"][1]["fingerprint"] = json!({"content_sha256": "0".repeat(64)});
+    let conform = json!({
+        "protocolVersion": 2, "requestId": "conform", "operation": "conform",
+        "project": project, "assets": {"tone": tone},
+    });
+    let mut serving = ServeChild::start(
+        SERVE_CHILD,
+        &[
+            ("ALPHA2_TEST_HASH_CHUNK_DELAY_MS", "1000"),
+            ("ALPHA2_TEST_SERVE_ARGS", args),
+            ("ALPHA2_RENDERER", "gpu"),
+            ("VK_ICD_FILENAMES", "/nonexistent.json"),
+            ("VK_DRIVER_FILES", "/nonexistent.json"),
+            ("WGPU_BACKEND", "vulkan"),
+        ],
+    );
+    assert_eq!(serving.message(Duration::from_secs(30))["state"], "ready");
+    serving.write(&conform.to_string());
+    serving.write(&still.to_string());
+    if cancel {
+        std::thread::sleep(Duration::from_millis(400));
+        serving.write(
+            &json!({"protocolVersion": 2, "requestId": "stop", "operation": "cancel", "target": "still"})
+                .to_string(),
+        );
+    }
+    let mut messages = Vec::new();
+    loop {
+        let message = serving.message(Duration::from_secs(60));
+        let last = message["requestId"] == "still" || message["type"] == "fatal";
+        messages.push(message);
+        if last {
+            return (messages, serving.finish());
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_request_cancelled_while_it_waits_for_a_slot_makes_no_device() {
+    let (messages, exit) = messages_and_exit_of_a_still_behind_a_slow_conform("", true);
+    let last = messages.last().expect("messages");
+    assert_eq!(last["error"]["code"], "CANCELLED", "{messages:?}");
+    assert_eq!(exit, Some(0));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_request_waiting_when_the_host_drains_makes_no_device() {
+    let (messages, exit) =
+        messages_and_exit_of_a_still_behind_a_slow_conform("--max-requests 1", false);
+    let last = messages.last().expect("messages");
+    assert_eq!(last["error"]["code"], "HOST_RETIRING", "{messages:?}");
+    assert_eq!(exit, Some(0));
+}
+
 /// An image over a 6 s tone, with its audio, optionally normalized.
 fn tone_export(id: &str, directory: &Path, loudness: bool) -> String {
     let end = 6 * alpha2_time::TICKS_PER_SECOND;

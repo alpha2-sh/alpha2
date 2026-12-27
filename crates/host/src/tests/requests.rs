@@ -3390,6 +3390,67 @@ fn a_device_made_within_the_limit_serves_the_request() {
 }
 
 #[test]
+fn a_device_whose_thread_cannot_start_does_not_end_the_host() {
+    let _gpu = gpu_test_lock();
+    let input = ["first", "second"]
+        .map(|id| json!({"protocolVersion": 2, "requestId": id, "operation": "capabilities"}))
+        .map(|request| format!("{request}\n"))
+        .concat();
+    let mut serving = Serving::new(VideoDecodePolicy::Software);
+    serving.refuse_threads = 1;
+    let (served, output) = serve_input(&mut serving, input.as_bytes(), &|_| None);
+    served.expect("the host serves on");
+    let answers = answers_of(&output);
+    assert_eq!(answers.len(), 2, "{answers:?}");
+    assert_eq!(answers[0]["requestId"], "first");
+    assert_eq!(answers[0]["error"]["code"], "RESOURCE_LIMIT");
+    assert_eq!(answers[0]["hostState"], "ready");
+    assert_eq!(answers[1]["requestId"], "second");
+    assert_eq!(answers[1]["ok"], true, "{}", answers[1]);
+}
+
+#[test]
+fn a_request_whose_thread_cannot_start_is_answered_and_the_host_serves_the_next() {
+    let directory = scratch_directory("no-request-thread");
+    let mut export: Value =
+        serde_json::from_str(&slow_export("export", &directory.join("out.m4a"), 1)).expect("JSON");
+    export["includeVideo"] = json!(false);
+    export["includeAudio"] = json!(true);
+    export.as_object_mut().expect("object").remove("videoCodec");
+    let input = format!(
+        "{}\n{export}\n{}\n",
+        templates("compose"),
+        templates("next")
+    );
+    let mut serving = Serving::new(VideoDecodePolicy::Software);
+    serving.create = no_gpu;
+    serving.refuse_threads = 2;
+    let (served, output) = serve_input(&mut serving, input.as_bytes(), &|_| None);
+    served.expect("the host serves on");
+    let answers = answers_of(&output);
+    assert_eq!(answers.len(), 3, "{answers:?}");
+    for (answer, id) in answers.iter().zip(["compose", "export"]) {
+        assert_eq!(answer["requestId"], id, "{answer}");
+        assert_eq!(answer["error"]["code"], "RESOURCE_LIMIT", "{answer}");
+        assert_eq!(answer["hostState"], "ready", "{answer}");
+        assert!(
+            answer["error"]["message"]
+                .as_str()
+                .is_some_and(|message| message.contains("could not start a thread")),
+            "{answer}"
+        );
+    }
+    assert!(answers[0]["error"].get("failure").is_none());
+    assert_eq!(
+        answers[1]["error"]["failure"]["hostCode"], "RESOURCE_LIMIT",
+        "{}",
+        answers[1]
+    );
+    assert_eq!(answers[2]["requestId"], "next");
+    assert_eq!(answers[2]["ok"], true, "{}", answers[2]);
+}
+
+#[test]
 fn export_and_conform_refuse_the_flags_of_the_other_command() {
     let project = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../tests/cases/host-video-export-project.json")

@@ -529,14 +529,13 @@ fn status_answer(header: &str, lifecycle: &Lifecycle) -> Value {
 pub(crate) fn start_reader(
     out: Arc<Responder>,
     lifecycle: Arc<Lifecycle>,
-) -> Result<Requests, HostError> {
+) -> std::io::Result<Requests> {
     let (sender, requests) = request_queue();
     std::thread::Builder::new()
         .name("alpha2-requests".to_owned())
         .spawn(move || {
             read_requests_guarded(&mut std::io::stdin().lock(), &sender, &out, &lifecycle);
-        })
-        .map_err(HostError::io)?;
+        })?;
     Ok(requests)
 }
 
