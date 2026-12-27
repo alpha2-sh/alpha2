@@ -14,7 +14,6 @@ use std::sync::Arc;
 
 use alpha2_geometry::raster::{RasterScratch, TILE, TILE_BYTES, TileCoverage, TileState};
 use alpha2_geometry::{IRect, PaintKind, ScenePaint, VectorOp, VectorScene};
-use wgpu::util::DeviceExt;
 
 use crate::composite::PixelRect;
 use crate::uniform::UniformArenaLease;
@@ -673,12 +672,11 @@ impl Renderer {
                     wgpu::TextureFormat::R8Unorm,
                     "alpha2 vector atlas page",
                 );
-                let staging = transient.keep(device.create_buffer_init(
-                    &wgpu::util::BufferInitDescriptor {
-                        label: Some("alpha2 vector atlas upload"),
-                        contents: bytes,
-                        usage: wgpu::BufferUsages::COPY_SRC,
-                    },
+                let staging = transient.keep(crate::pool::buffer_with_contents(
+                    device,
+                    "alpha2 vector atlas upload",
+                    bytes,
+                    wgpu::BufferUsages::COPY_SRC,
                 ));
                 encoder.copy_buffer_to_texture(
                     wgpu::TexelCopyBufferInfo {
@@ -704,16 +702,15 @@ impl Renderer {
                 texture
             })
             .collect();
-        let instance_buffer = transient.keep(device.create_buffer_init(
-            &wgpu::util::BufferInitDescriptor {
-                label: Some("alpha2 vector tiles"),
-                contents: if prepared.instances.is_empty() {
-                    &[0; 8]
-                } else {
-                    &prepared.instances
-                },
-                usage: wgpu::BufferUsages::VERTEX,
+        let instance_buffer = transient.keep(crate::pool::buffer_with_contents(
+            device,
+            "alpha2 vector tiles",
+            if prepared.instances.is_empty() {
+                &[0; 8]
+            } else {
+                &prepared.instances
             },
+            wgpu::BufferUsages::VERTEX,
         ));
         let binding =
             uniforms.dynamic_binding(NonZeroU64::new(VECTOR_UNIFORM_BYTES).expect("non-zero"));

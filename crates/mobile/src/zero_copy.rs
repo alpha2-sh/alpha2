@@ -547,7 +547,7 @@ mod apple {
             let gpu = self.context.gpu();
             let submitted = gpu.submit(std::iter::empty());
             let timeout = alpha2_native_gpu::metal_wait_timeout();
-            match gpu.device().poll(wgpu::PollType::Wait {
+            match gpu.poll(wgpu::PollType::Wait {
                 submission_index: Some(submitted),
                 timeout: Some(timeout),
             }) {
@@ -555,7 +555,7 @@ mod apple {
                     self.in_place.fetch_add(1, Ordering::Relaxed);
                     Ok(())
                 }
-                Ok(wgpu::PollStatus::Poll) | Err(wgpu::PollError::Timeout) => Err((
+                Ok(wgpu::PollStatus::Poll) | Err(alpha2_gpu::GpuPollError::Timeout) => Err((
                     alpha2_engine::ErrorCode::GpuTimeout,
                     format!(
                         "the render into an encoder buffer: {} (after {timeout:?})",
@@ -563,7 +563,11 @@ mod apple {
                     ),
                 )),
                 Err(error) => Err((
-                    alpha2_engine::ErrorCode::Alpha2Error,
+                    if error == alpha2_gpu::GpuPollError::DeviceLost {
+                        alpha2_engine::ErrorCode::GpuDeviceLost
+                    } else {
+                        alpha2_engine::ErrorCode::Alpha2Error
+                    },
                     format!("waiting for the render into an encoder buffer failed: {error}"),
                 )),
             }

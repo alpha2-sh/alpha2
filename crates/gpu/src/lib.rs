@@ -56,9 +56,9 @@ pub use context::{
 };
 pub use diagnostic::{
     GpuDiagnostic, GpuDiagnosticHandler, GpuDiagnosticLog, GpuDiagnosticSnapshot, GpuErrorKind,
-    MAX_DIAGNOSTIC_MESSAGE_BYTES,
+    LossFlag, MAX_DIAGNOSTIC_MESSAGE_BYTES,
 };
-pub use error::{GpuAcquisitionStep, GpuError};
+pub use error::{GpuAcquisitionStep, GpuError, GpuPollError};
 pub use instance::{
     Dx12Compiler, InstanceSettings, InstanceSettingsError, ShaderCompiler, configure_instances,
     dx12_shader_compiler, instance_descriptor, instance_settings, new_instance, shader_compiler_of,

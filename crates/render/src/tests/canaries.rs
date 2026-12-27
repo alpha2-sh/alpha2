@@ -53,11 +53,11 @@ fn a_canary_that_reports_on_another_thread_is_waited_for_not_read_as_a_timeout()
     // Another thread polls throughout, as the encode worker does.
     let stop = Arc::new(AtomicBool::new(false));
     let poller = {
-        let device = renderer.gpu.device().clone();
+        let gpu = renderer.gpu.clone();
         let stop = Arc::clone(&stop);
         std::thread::spawn(move || {
             while !stop.load(Ordering::Acquire) {
-                let _ = device.poll(wgpu::PollType::Wait {
+                let _ = gpu.poll(wgpu::PollType::Wait {
                     submission_index: None,
                     timeout: Some(std::time::Duration::from_millis(10)),
                 });

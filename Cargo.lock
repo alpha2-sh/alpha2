@@ -678,6 +678,7 @@ dependencies = [
  "alpha2-ffmpeg-bridge",
  "alpha2-gpu",
  "alpha2-media",
+ "alpha2-native-gpu",
  "alpha2-render",
  "alpha2-test-support",
  "ash",

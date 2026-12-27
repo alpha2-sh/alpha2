@@ -1666,8 +1666,42 @@ impl SharedVulkanContext {
     /// # Errors
     /// Returns why the adapter cannot carry the shared device, or the failing initialization
     /// step.
-    #[allow(clippy::too_many_lines)]
     pub fn create_on(index: usize) -> Result<Self, SharedVulkanError> {
+        Self::create_adopting(index, |_, open, _, _| Ok(open))
+    }
+
+    /// [`Self::create_on`] for tests, with the switch that loses the device as `wgpu` sees it.
+    ///
+    /// # Errors
+    /// As [`Self::create_on`].
+    #[cfg(feature = "lossy-device")]
+    #[doc(hidden)]
+    pub fn create_lossy_on(
+        index: usize,
+    ) -> Result<(Self, alpha2_gpu::lossy::LossSwitch), SharedVulkanError> {
+        let mut switch = None;
+        let context = Self::create_adopting(index, |adapter, open, features, limits| {
+            // SAFETY: `create_adopting` opens the device from this adapter with these features and
+            // limits, and wgpu's queue is queue 0 of family 0.
+            let (open, made) =
+                unsafe { alpha2_gpu::lossy::make_lossy(adapter, open, features, limits) }?;
+            switch = Some(made);
+            Ok(open)
+        })?;
+        Ok((context, switch.expect("the device was adopted")))
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn create_adopting(
+        index: usize,
+        adopt: impl FnOnce(
+            &wgpu_hal::vulkan::Adapter,
+            wgpu_hal::OpenDevice<wgpu_hal::api::Vulkan>,
+            wgpu::Features,
+            &wgpu::Limits,
+        )
+            -> Result<wgpu_hal::OpenDevice<wgpu_hal::api::Vulkan>, wgpu_hal::DeviceError>,
+    ) -> Result<Self, SharedVulkanError> {
         let _turn = alpha2_gpu::serialize_acquisition();
         let hal_instance = hal_instance()?;
         // SAFETY: adapter enumeration does not require a surface.
@@ -1772,6 +1806,7 @@ impl SharedVulkanContext {
                 })),
             )
         }
+        .and_then(|open| adopt(&exposed.adapter, open, required_features, &required_limits))
         .map_err(|error| SharedVulkanError(format!("shared Vulkan device: {error}")))?;
         let raw_device = open.device.raw_device().handle();
         let device_extensions = open

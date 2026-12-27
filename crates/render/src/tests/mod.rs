@@ -672,7 +672,6 @@ fn unpad_rows(
 ) -> Vec<u8> {
     buffer.slice(..).map_async(wgpu::MapMode::Read, |_| {});
     context
-        .device()
         .poll(wgpu::PollType::wait_indefinitely())
         .expect("readback poll");
     let view = buffer

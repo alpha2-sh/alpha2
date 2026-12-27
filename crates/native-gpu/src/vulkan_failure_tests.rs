@@ -319,12 +319,11 @@ fn rejected_render_copy_child() {
     let signal = Arc::clone(&done);
     gpu.submit([]);
     gpu.on_submitted_work_done(move || signal.store(true, Ordering::Release));
-    gpu.device()
-        .poll(wgpu::PollType::Wait {
-            submission_index: None,
-            timeout: Some(Duration::from_secs(5)),
-        })
-        .expect("the queue drains");
+    gpu.poll(wgpu::PollType::Wait {
+        submission_index: None,
+        timeout: Some(Duration::from_secs(5)),
+    })
+    .expect("the queue drains");
     assert!(done.load(Ordering::Acquire));
     copier.finish().expect("no copy is left waiting");
 }
@@ -641,12 +640,11 @@ fn raised_signal_child() {
         Duration::from_secs(5)
     ));
     gpu.submit([]);
-    gpu.device()
-        .poll(wgpu::PollType::Wait {
-            submission_index: None,
-            timeout: Some(Duration::from_secs(5)),
-        })
-        .expect("the queue drains");
+    gpu.poll(wgpu::PollType::Wait {
+        submission_index: None,
+        timeout: Some(Duration::from_secs(5)),
+    })
+    .expect("the queue drains");
     let stats = context.import_ticket_stats();
     assert_eq!((stats.created, stats.abandoned), (1, 0), "{stats:?}");
     drop(frame);
@@ -1103,12 +1101,11 @@ impl crate::conformance::Backend for Conformance {
         let gpu = context.gpu();
         let submitted = gpu.submit([]);
         imported.lease.submitted()?;
-        gpu.device()
-            .poll(wgpu::PollType::Wait {
-                submission_index: Some(submitted),
-                timeout: Some(Duration::from_secs(5)),
-            })
-            .expect("the sampling submission finishes");
+        gpu.poll(wgpu::PollType::Wait {
+            submission_index: Some(submitted),
+            timeout: Some(Duration::from_secs(5)),
+        })
+        .expect("the sampling submission finishes");
         Ok(())
     }
 

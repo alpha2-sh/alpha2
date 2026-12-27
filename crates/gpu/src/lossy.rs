@@ -301,7 +301,7 @@ mod tests {
     use alpha2_test_support::{Capability, available};
 
     use super::{LossSwitch, lossy_vulkan};
-    use crate::GpuContext;
+    use crate::{GpuContext, GpuPollError};
 
     fn devices() -> Option<((GpuContext, LossSwitch), GpuContext)> {
         let adapters = pollster::block_on(GpuContext::adapters_by_preference_on(
@@ -324,6 +324,7 @@ mod tests {
 
     fn wait(gpu: &GpuContext) -> std::thread::Result<Result<wgpu::PollStatus, wgpu::PollError>> {
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            #[expect(clippy::disallowed_methods, reason = "its panic is what the test pins")]
             gpu.device().poll(wgpu::PollType::wait_indefinitely())
         }))
     }
@@ -342,6 +343,31 @@ mod tests {
         assert_eq!(switch.submissions(), 1);
         submit(&healthy);
         assert!(matches!(wait(&healthy), Ok(Ok(_))), "another device works");
+    }
+
+    #[test]
+    fn a_poll_of_a_lost_device_is_an_error_and_not_a_panic() {
+        let Some(((gpu, switch), healthy)) = devices() else {
+            return;
+        };
+        submit(&gpu);
+        let poll = wgpu::PollType::wait_indefinitely;
+        assert!(gpu.poll(poll()).is_ok());
+        assert!(!gpu.is_lost());
+        switch.lose_now();
+        for _ in 0..3 {
+            assert_eq!(gpu.poll(poll()), Err(GpuPollError::DeviceLost));
+            assert_eq!(
+                gpu.poll(wgpu::PollType::Poll),
+                Err(GpuPollError::DeviceLost)
+            );
+        }
+        assert!(gpu.is_lost() && gpu.loss_flag().is_lost());
+        submit(&gpu);
+        assert_eq!(gpu.poll(poll()), Err(GpuPollError::DeviceLost));
+        submit(&healthy);
+        assert!(healthy.poll(poll()).is_ok());
+        assert!(!healthy.is_lost());
     }
 
     #[test]

@@ -59,8 +59,7 @@ fn check_errors_and_loss_reach_the_log(gpu: &GpuContext) {
         .device()
         .create_command_encoder(&wgpu::CommandEncoderDescriptor::default())
         .finish()]);
-    gpu.device()
-        .poll(wgpu::PollType::wait_indefinitely())
+    gpu.poll(wgpu::PollType::wait_indefinitely())
         .expect("the device drains");
     let snapshot = log.snapshot();
     assert_eq!(snapshot.entries.len(), 1, "{snapshot:?}");
@@ -69,7 +68,7 @@ fn check_errors_and_loss_reach_the_log(gpu: &GpuContext) {
     assert!(!snapshot.device_lost);
 
     gpu.device().destroy();
-    let _ = gpu.device().poll(wgpu::PollType::wait_indefinitely());
+    let _ = gpu.poll(wgpu::PollType::wait_indefinitely());
     let snapshot = log.snapshot();
     assert!(snapshot.device_lost, "{snapshot:?}");
     assert!(
@@ -94,4 +93,23 @@ fn a_device_adopted_with_a_shared_queue_reports_its_errors_and_its_loss() {
     let gpu = shared_queue_context(Arc::clone(&lock));
     check_errors_and_loss_reach_the_log(&gpu);
     assert!(lock.taken.load(Ordering::Acquire) >= 1);
+}
+
+#[test]
+fn a_panic_of_a_callback_on_a_healthy_device_leaves_the_poll() {
+    let gpu = pollster::block_on(GpuContext::request()).expect("a GPU adapter");
+    gpu.submit([gpu
+        .device()
+        .create_command_encoder(&wgpu::CommandEncoderDescriptor::default())
+        .finish()]);
+    gpu.on_submitted_work_done(|| panic!("from the callback"));
+    let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        gpu.poll(wgpu::PollType::wait_indefinitely())
+    }))
+    .expect_err("the callback's panic goes on");
+    assert_eq!(
+        panic.downcast_ref::<&str>().copied(),
+        Some("from the callback")
+    );
+    assert!(!gpu.is_lost());
 }

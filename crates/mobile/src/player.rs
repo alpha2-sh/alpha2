@@ -997,7 +997,7 @@ impl Output {
     }
 
     fn is_lost(&self) -> bool {
-        let _ = self.gpu.device().poll(wgpu::PollType::Poll);
+        let _ = self.gpu.poll(wgpu::PollType::Poll);
         self.device_lost.load(Ordering::Acquire) || self.renderer.gpu_lost().is_some()
     }
 
@@ -1910,9 +1910,8 @@ impl State {
         if shared.lose_device.swap(false, Ordering::AcqRel)
             && let Some(output) = self.output.as_ref()
         {
-            let device = output.gpu.device();
-            device.destroy();
-            let _ = device.poll(wgpu::PollType::wait_indefinitely());
+            output.gpu.device().destroy();
+            let _ = output.gpu.poll(wgpu::PollType::wait_indefinitely());
         }
         let lost = |state: &Self| state.output.as_ref().is_some_and(Output::is_lost);
         let reopened = lost(self) && self.reopen_output(session, shared);

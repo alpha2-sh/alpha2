@@ -54,6 +54,8 @@ mod decode_handover;
 mod decode_plan;
 mod decoder_sessions;
 mod device_hung;
+#[cfg(all(target_os = "linux", feature = "hwencode"))]
+mod device_lost;
 mod diagnose;
 mod edit;
 mod encoder_refusal;

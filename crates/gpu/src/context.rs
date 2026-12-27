@@ -5,8 +5,8 @@ use web_time::Instant;
 
 use crate::diagnostic::DiagnosticHook;
 use crate::{
-    Capabilities, CapabilityTier, GpuDiagnostic, GpuDiagnosticHandler, GpuError,
-    IntermediateFormat, PluginGpuInfo,
+    Capabilities, CapabilityTier, GpuDiagnostic, GpuDiagnosticHandler, GpuError, GpuPollError,
+    IntermediateFormat, LossFlag, PluginGpuInfo,
 };
 
 /// A GPU device and queue owned by one render host.
@@ -195,6 +195,55 @@ impl GpuContext {
     ) {
         #[expect(clippy::disallowed_methods, reason = "this is the locked wrapper")]
         self.queue.locked(|_| slice.map_async(mode, callback));
+    }
+
+    /// Polls the device, or waits as `poll` asks, and runs the callbacks of finished work.
+    ///
+    /// `wgpu` panics when the driver reports a lost device in its poll, so every poll goes through
+    /// here.
+    ///
+    /// # Errors
+    /// [`GpuPollError::DeviceLost`] once the device is lost; callbacks that have not run by then may
+    /// run only when the last [`GpuContext`] drops.
+    #[cfg_attr(not(feature = "wgpu-interop"), doc(hidden))]
+    pub fn poll(&self, poll: wgpu::PollType) -> Result<wgpu::PollStatus, GpuPollError> {
+        if self.is_lost() {
+            return Err(GpuPollError::DeviceLost);
+        }
+        let polled = self.poll_device(poll);
+        if self.is_lost() {
+            return Err(GpuPollError::DeviceLost);
+        }
+        match polled {
+            Ok(Ok(status)) => Ok(status),
+            Ok(Err(wgpu::PollError::Timeout)) => Err(GpuPollError::Timeout),
+            Ok(Err(wgpu::PollError::WrongSubmissionIndex(..))) => {
+                Err(GpuPollError::SubmissionMismatch)
+            }
+            Err(panic) => std::panic::resume_unwind(panic),
+        }
+    }
+
+    fn poll_device(
+        &self,
+        poll: wgpu::PollType,
+    ) -> std::thread::Result<Result<wgpu::PollStatus, wgpu::PollError>> {
+        #[expect(clippy::disallowed_methods, reason = "this is the guarded wrapper")]
+        let call = || self.device.poll(poll);
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(call))
+    }
+
+    /// Whether the device is lost and runs no more work. Always `false` in a browser, where the
+    /// page watches the device.
+    #[must_use]
+    pub fn is_lost(&self) -> bool {
+        self.diagnostics.loss_flag().is_lost()
+    }
+
+    /// [`Self::is_lost`] for callbacks the device owns, which must not hold the context.
+    #[must_use]
+    pub fn loss_flag(&self) -> LossFlag {
+        self.diagnostics.loss_flag().clone()
     }
 
     /// Presents `texture`, holding the shared-queue lock when one is set.

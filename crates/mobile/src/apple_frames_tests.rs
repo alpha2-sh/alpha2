@@ -263,12 +263,11 @@ fn a_dropped_plane_lease_lets_its_pixel_buffer_go() {
                 lease,
             )
             .unwrap_or_else(|error| panic!("frame {index}: {error}"));
-        gpu.device()
-            .poll(wgpu::PollType::Wait {
-                submission_index: None,
-                timeout: Some(std::time::Duration::from_secs(10)),
-            })
-            .expect("the renderer's work finishes");
+        gpu.poll(wgpu::PollType::Wait {
+            submission_index: None,
+            timeout: Some(std::time::Duration::from_secs(10)),
+        })
+        .expect("the renderer's work finishes");
         drop(prepared);
     }
     drop(stream);
