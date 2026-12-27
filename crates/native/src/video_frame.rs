@@ -802,20 +802,6 @@ impl NativeExportDecoder {
         self.decoder().decodes_alpha_stream()
     }
 
-    /// Effective end of the selected video source.
-    #[must_use]
-    pub fn video_duration(&self) -> Option<MediaTime> {
-        match &self.backend {
-            ExportDecoderBackend::Software(decoder) => decoder.video_duration(),
-            #[cfg(all(target_os = "linux", feature = "hwdecode"))]
-            ExportDecoderBackend::Vulkan { decoder, .. } => decoder.video_duration(),
-            #[cfg(all(target_os = "macos", feature = "hwdecode"))]
-            ExportDecoderBackend::VideoToolbox { decoder, .. } => decoder.video_duration(),
-            #[cfg(all(target_os = "windows", feature = "hwdecode"))]
-            ExportDecoderBackend::D3D12 { decoder, .. } => decoder.video_duration(),
-        }
-    }
-
     /// Drops queued packets and frames; the next frame is the one after the last returned, or the
     /// first when none was.
     ///

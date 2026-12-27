@@ -25,7 +25,7 @@ use crate::convert::{
     orientation_from_display, reject_unused_decode_options, rotation_from_display, timestamp,
     unused_option_names, video_decoder_options, video_encoder_options,
 };
-use crate::decode::{effective_media_duration, normalize_audio_frame_layout};
+use crate::decode::normalize_audio_frame_layout;
 use alpha2_ffmpeg_bridge::DisplayRotation;
 
 pub(crate) fn float_wav_header(

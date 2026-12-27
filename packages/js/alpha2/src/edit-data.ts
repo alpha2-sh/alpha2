@@ -1,27 +1,16 @@
 // Timeline-anchored data and `via` under timeline edits, mirroring `alpha2_eval::edit`.
 
+import { isRemoved, rangeAfter, shiftOf, type Removal } from "./edit-ranges.js";
 import { shortestFloat32 } from "./float32.js";
-import type { DataSet, Project } from "./generated/project-schema.js";
-
-/** Sorted, disjoint, non-empty `[start, end)` tick ranges. */
-type Removal = readonly (readonly [number, number])[];
+import type { DataSet, DataVia, Project } from "./generated/project-schema.js";
 
 type SampleSet = Extract<DataSet, { readonly times: readonly number[] }>;
 
 const F32_MAX = 3.4028234663852886e38;
 
-/** The removed length before `tick` (mirrors `shift_of`). */
-function shiftOf(tick: number, removal: Removal): number {
-  let shift = 0;
-  for (const [from, to] of removal)
-    shift += to <= tick ? to - from : from < tick ? tick - from : 0;
-  return shift;
-}
-
 /** A kept tick's new position, `undefined` for a removed one (mirrors `new_time`). */
 function newTime(tick: number, removal: Removal): number | undefined {
-  if (removal.some(([from, to]) => from <= tick && tick < to)) return undefined;
-  return tick - shiftOf(tick, removal);
+  return isRemoved(tick, removal) ? undefined : tick - shiftOf(tick, removal);
 }
 
 /** Mirrors `kept_windows_ticks`. */
@@ -32,8 +21,9 @@ function keptWindows(
 ): [number, number][] {
   const windows: [number, number][] = [];
   let cursor = start;
-  for (const [from, to] of removal) {
-    if (to <= cursor || from >= end) continue;
+  for (let next = rangeAfter(start, removal); next < removal.length; next++) {
+    const [from, to] = removal[next];
+    if (from >= end) break;
     if (from > cursor) windows.push([cursor, from]);
     cursor = Math.max(cursor, to);
   }
@@ -280,46 +270,53 @@ export function openData(set: DataSet, pivot: number, delta: number): DataSet {
   return withSamples(set, entries);
 }
 
-/**
- * Edits `project`'s timeline-anchored data sets as a ripple of `delta` at `pivot` edits the
- * timeline. A negative `delta` removes `[pivot + delta, pivot)` and a positive one opens that much
- * time at `pivot`. Source-anchored sets never change.
- */
-export function rippleTimelineData(
+/** `project` with `edit` applied to its timeline-anchored data sets; source-anchored ones stay. */
+export function withTimelineData(
   project: Project,
-  pivot: number,
-  delta: number,
+  edit: (set: DataSet) => DataSet,
 ): Project {
-  if (!delta || !project.data?.some((set) => set.anchor.type === "timeline"))
+  if (!project.data?.some((set) => set.anchor.type === "timeline"))
     return project;
-  const removal: Removal = [[pivot + delta, pivot]];
   return {
     ...project,
     data: project.data.map((set) =>
-      set.anchor.type !== "timeline"
-        ? set
-        : delta < 0
-          ? cutData(set, removal)
-          : openData(set, pivot, delta),
+      set.anchor.type === "timeline" ? edit(set) : set,
     ),
   };
 }
 
-/** `value` with every data binding that reads through clip `from` reading through `to`. */
-export function renameVia<T>(value: T, from: string, to: string): T {
+/**
+ * `value` with what `edit` gives for the clip or node each of its data bindings reads through; one
+ * it gives nothing for stays.
+ */
+export function mapVia<T>(
+  value: T,
+  edit: (via: DataVia) => DataVia | undefined,
+): T {
   if (Array.isArray(value))
-    return value.map((item: unknown) => renameVia(item, from, to)) as T;
+    return value.map((item: unknown) => mapVia(item, edit)) as T;
   if (typeof value !== "object" || value === null) return value;
   const record = value as Record<string, unknown>;
   if (record.mode === "data") {
-    const via = record.via as { clip?: unknown } | null | undefined;
-    return via?.clip === from ? ({ ...record, via: { clip: to } } as T) : value;
+    const via = record.via as DataVia | null | undefined;
+    const to = via ? edit(via) : undefined;
+    return to === undefined ? value : ({ ...record, via: to } as T);
   }
   let changed = false;
   const next: Record<string, unknown> = {};
   for (const [key, field] of Object.entries(record)) {
-    next[key] = renameVia(field, from, to);
+    next[key] = mapVia(field, edit);
     changed ||= next[key] !== field;
   }
   return changed ? (next as T) : value;
+}
+
+export function renameVia<T>(
+  value: T,
+  renamed: (clip: string) => string | undefined,
+): T {
+  return mapVia(value, (via) => {
+    const clip = "clip" in via ? renamed(via.clip) : undefined;
+    return clip === undefined ? undefined : { clip };
+  });
 }

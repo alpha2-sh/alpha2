@@ -586,6 +586,8 @@ impl OggFramer {
 impl Framer for OggFramer {
     type State = OggState;
 
+    const TRIMMED_DURATIONS: bool = true;
+
     fn state(&self) -> OggState {
         self.state.clone()
     }
@@ -619,6 +621,25 @@ impl Framer for OggFramer {
         };
         let time = self.granule_time(last.granule);
         Ok(self.state_after(input, &last)?.map(|state| (time, state)))
+    }
+
+    fn resume_near(
+        &mut self,
+        input: &mut Input,
+        from: u64,
+    ) -> Result<Option<OggState>, DemuxError> {
+        let mut from = from.max(self.data_page);
+        while let Some(page) = self.granule_page(input, from, input.len())? {
+            let closed = page.segments.last().is_some_and(|segment| *segment < 255);
+            if closed
+                && page.flags & FLAG_EOS == 0
+                && let Some(state) = self.state_after(input, &page)?
+            {
+                return Ok(Some(state));
+            }
+            from = page.next;
+        }
+        Ok(None)
     }
 
     fn next(&mut self, input: &mut Input, _data: bool) -> Result<Option<Frame>, DemuxError> {

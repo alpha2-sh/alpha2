@@ -31,7 +31,9 @@ editor.dispose();
 ```
 
 - An editor document holds an engine project (`document.project`), the editor's metadata, and a descriptor of each asset. `serializeDocument` and `parseDocument` write and read it as JSON; `parseDocument` also reads a plain engine project.
-- `dispatch` applies one `Command` (the typed union covers the project, tracks, clips, effects, transitions, caption cues, composition graphs, assets, data sets and markers); a `transaction` applies several and is checked once, by the document it ends with. A command the document's rules refuse returns `{ ok: false, error }` and changes nothing. `canExecute` asks without applying.
+- `dispatch` applies one `Command` (the typed union covers the project, tracks, clips, effects, transitions, caption cues, composition graphs, assets, data sets and markers); a `transaction` applies several and is checked once, by the document it ends with. A command the document's rules refuse returns `{ ok: false, error }` and changes nothing; a result that breaks a rule of the project model is `invalid_result`. `canExecute` asks without applying.
+- `transition.add`, `transition.resize` and `transition.remove` move only the start of the incoming clip, which shows its trimmed head over the end of the clip before it. A head that is too short is refused with `outside_source`; a still, a title without animation or an adjustment always has enough.
+- `clips.delete` removes a selection in one command, and with `ripple` closes the time its clips leave on their tracks and on sync-locked ones, so picture and sound cut at the same times go together.
 - Every change that commits is one undo step. The history keeps up to 120 steps and 64 MiB by default (`createEditor({ historyLimit, historyByteLimit })`).
 - `beginGesture()` previews a drag: each `update(command)` shows a candidate in `editor.draft` without touching the document or the history, and `commit()` adds one undo step (`cancel()` adds none).
 - `subscribe`, `getSnapshot` and `subscribeSelector` notify views of changes. A refusal is an `EditorError`, whose `code` says which check failed.
@@ -56,8 +58,9 @@ editor.dispatch({
 });
 ```
 
-- `data.remove` is refused with `data_referenced` while anything reads the set; `error.details.references` lists the places (`dataReferences` from `alpha2/project` lists them for any project). `asset.remove`, `clip.delete` and `track.remove` are refused the same way while a data set is anchored to the source or a binding reads through the clip.
-- Timeline commands keep data consistent as the engine's edit operations do: a ripple that reaches every track (every other track sync-locked) cuts or opens timeline-anchored sets with the timeline, a split points the right part's bindings that read through the clip at the new part, and a pasted clip's bindings through itself read through its new id. Source-anchored sets never change.
+- `copy` and `paste` keep what lies between the copied clips: transitions, mattes, node positions and group names. The pasted clips get new ids, and a pasted clip is matted by the pasted copy of its matte when that was copied too. `clips.insert` puts such a set of clips and transitions down in one command.
+- `data.remove` is refused with `data_referenced` when anything in the resulting document still reads the set (in a transaction, the document it ends with); `error.details.references` lists the places (`dataReferences` from `alpha2/project` lists them for any project). `asset.remove`, `clip.delete` and `track.remove` are refused the same way while a data set is anchored to the source or a binding reads through the clip.
+- Timeline commands keep data consistent as the engine's edit operations do: a ripple that reaches every track (every other track sync-locked) cuts or opens timeline-anchored sets with the timeline, a split points the right part's bindings that read through the clip at the new part, and in a paste the bindings that read through a clip pasted with them read through the new clip. Source-anchored sets never change.
 - Keyframe helpers throw `data_bound` on a value that follows data (`isDataBound`). `setHandles` takes any time handles the engine does and throws `invalid_curve` for ones that run the curve backwards; it does not clamp. `handlesOf(interpolation, from, to)` gives a `cubic_bezier`'s handles and, between two different values, a `value_bezier`'s in the same fractions; for control points in the value's own unit, and for value curves between equal keyframes, use `curveSegments` from `alpha2/curves`.
 - A clip's `time_map` may be a `curve`, source time keyed over timeline time ([Keyframes and curves](https://github.com/alpha2-sh/alpha2/blob/main/docs/animation.md#time-curves)). `clipSourceTime` gives the source tick the engine shows for it. `clipTimelineTime` answers `undefined` for one, since a curve may show a source time several times or never; `clipTimelineTimes` in `alpha2/curves` gives every answer. `clip.retime` scales the curve's keyframe times with the clip (`collapsed_time_map` when two would share a tick) and `clip.slip` moves its source times inside the source range.
 - `clip.update` takes `frame_interpolation` (`hold` or `mix`: the weighted sum of the two frames around the source time). The preview mixes sources its decoders read; a source read by seeking a media element or through an extension provider holds in the preview, while an export mixes it.
@@ -178,13 +181,15 @@ import { ExportJob } from "@alpha2-sh/editor/browser";
 
 const { document, revision } = editor.getSnapshot();
 const assets = await bridge.nativeAssets(document);
-const { project } = compileEditorDocument(document);
+const { project, end } = compileEditorDocument(document);
+const range = document.metadata.exportRange ?? { start: 0, end };
 
 const job = new ExportJob(revision, document, {
   async run(_document, signal, progress, attempt) {
     // renderOnServer is the application's own request.
     const { url } = await renderOnServer({
       project,
+      range,
       assets,
       memoryScale: attempt.profile.memoryScale,
       signal,
@@ -196,6 +201,7 @@ const job = new ExportJob(revision, document, {
 const artifact = await job.result;
 ```
 
+- `compileEditorDocument` keeps the clips of a hidden track that something shown reads (a matte, a clip a binding reads through, a track captions take their words from). They draw and play nothing but may lie after `end`, so pass the range: without one a renderer goes on to the last clip.
 - Each asset has an `id`, a `kind` (`assets`, `effect-assets`, `caption-fonts`, `proxies`, `frames`), a `name`, and either its bytes (`blob`) or, for media imported from a reference with a `path`, that `path`. A service accepting paths should restrict them to trusted callers and allowlisted directories.
 - `run` is called once per attempt. A failed attempt is retried by the policy in `alpha2/export-retry`, which reads an `ExportFailureError` (`alpha2/export-failure`) by its `failure`; any other error goes through `classifyBrowserFailure`.
 - `dispose({ ok, cancelled })` runs once, when the job settles, and releases what the attempts shared.

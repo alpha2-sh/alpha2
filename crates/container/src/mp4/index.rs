@@ -40,6 +40,8 @@ pub(crate) struct Index {
     pub skip_samples: i64,
     /// Audio priming (`FFmpeg`'s `start_pad`).
     pub start_pad: i64,
+    /// Where the last edit ends in presentation time, when an edit list was applied.
+    pub edit_end: Option<i64>,
     pub time_offset: i64,
     /// The decode time after the last sample, where an untimed fragment continues.
     pub track_end: i64,
@@ -611,6 +613,7 @@ fn fix_index(
     let most = old.len().saturating_mul(8).min(budget);
     let mut entry_end = -dts_shift;
     let start_dts = entry_end;
+    let mut presented_end = None;
     let mut min_corrected_pts: i64 = -1;
     let mut empty_edits: i64 = 0;
     let mut found_non_empty = false;
@@ -707,6 +710,12 @@ fn fix_index(
                     let packet_skip = media_time.saturating_sub(cts);
                     skip_samples = skip_samples.saturating_add(packet_skip);
                     counter = counter.saturating_sub(packet_skip);
+                    presented_end = Some(
+                        counter
+                            .saturating_add(composition)
+                            .saturating_add(dts_shift)
+                            .saturating_add(edit_end.saturating_sub(cts)),
+                    );
                     if !started {
                         started = true;
                         rewrite_discarded(&mut entries, counter, &discarded_begin);
@@ -725,6 +734,7 @@ fn fix_index(
                 let corrected = counter
                     .saturating_add(composition)
                     .saturating_add(dts_shift);
+                presented_end = Some(corrected.saturating_add(edit_end.saturating_sub(cts)));
                 min_corrected_pts = if min_corrected_pts < 0 {
                     corrected
                 } else {
@@ -759,10 +769,12 @@ fn fix_index(
     }
     min_corrected_pts = min_corrected_pts.saturating_sub(empty_edits);
     if layout.kind == TrackKind::Video && min_corrected_pts > 0 {
+        presented_end = presented_end.map(|end| end.saturating_sub(min_corrected_pts));
         for entry in &mut entries {
             entry.dts = entry.dts.saturating_sub(min_corrected_pts);
         }
     }
+    index.edit_end = presented_end;
     index.duration = index.duration.min(entry_end.saturating_sub(start_dts));
     index.skip_samples = skip_samples;
     index.start_pad = skip_samples;

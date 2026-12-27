@@ -754,6 +754,32 @@ const plainScalars = new Map<
   ((item: unknown, texts?: readonly string[]) => unknown) | undefined
 >();
 
+const FIELDS_NULL_CLEARS = new Map<ShapeNode, readonly string[]>([
+  [SHAPE_DEFS.TextRunStyle, ["font_family"]],
+  [
+    SHAPE_DEFS.TextStylePatch,
+    [
+      "font_family",
+      "max_height",
+      "font_size_fit",
+      "line_clamp",
+      "background",
+      "highlight",
+    ],
+  ],
+]);
+
+function nullIsAbsent(
+  schema: ShapeNode,
+  name: string,
+  property: ShapeNode,
+): boolean {
+  return (
+    (property.default ?? null) === null &&
+    !FIELDS_NULL_CLEARS.get(schema)?.includes(name)
+  );
+}
+
 function checkObjectShape(
   schema: ShapeNode,
   value: Readonly<Record<string, unknown>>,
@@ -802,7 +828,6 @@ function checkObjectShape(
       changed = true;
       continue;
     }
-    keep(name, item);
     const property = Object.hasOwn(properties, name)
       ? properties[name]
       : undefined;
@@ -816,6 +841,10 @@ function checkObjectShape(
         spelling,
         texts,
       );
+      if (itemRead === null && nullIsAbsent(schema, name, property)) {
+        changed = true;
+        continue;
+      }
       if (itemRead !== item) changed = true;
       keep(name, itemRead);
     } else if (extra === false) {
@@ -834,6 +863,8 @@ function checkObjectShape(
       );
       if (itemRead !== item) changed = true;
       keep(name, itemRead);
+    } else {
+      keep(name, item);
     }
   }
   return !changed && reusingShapes && sealed(value) ? value : read;

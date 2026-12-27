@@ -644,4 +644,18 @@ impl Framer for FlacFramer {
             )
         }))
     }
+
+    fn resume_near(
+        &mut self,
+        input: &mut Input,
+        from: u64,
+    ) -> Result<Option<FlacState>, DemuxError> {
+        let from = from.max(self.first);
+        let found = self.verified_frame(input, from, input.len())?;
+        Ok(found.map(|(pos, header)| FlacState {
+            pos,
+            next_pts: self.start_sample(&header),
+            last: None,
+        }))
+    }
 }

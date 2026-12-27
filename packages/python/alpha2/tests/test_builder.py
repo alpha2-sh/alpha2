@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from itertools import pairwise
 from typing import Any
 
 import pytest
@@ -328,3 +329,31 @@ def test_frame_starts_are_where_the_engine_puts_them() -> None:
             assert frames.start_ticks(case["frame"]) == case["frameStart"], label
             assert frames.start_ticks(case["frame"]) <= case["tick"], label
             assert case["tick"] < frames.start_ticks(case["frame"] + 1), label
+
+
+def test_equal_parts_of_a_length_in_seconds_meet() -> None:
+    for total, count in ((10, 7), (60, 7)):
+        builder = ProjectBuilder(name="Slideshow", width=640, height=360, frame_rate=30)
+        image = builder.source("image", "slide.png")
+        track = builder.video_track()
+        captions = builder.caption_track()
+        each = total / count
+        for index in range(count):
+            track.clip(image, at=index * each, duration=each)
+            captions.cue(f"Part {index}", at=index * each, duration=each)
+        pictures, words = builder.build()["timeline"]["tracks"]
+        for parts in (pictures["clips"], words["captions"]["cues"]):
+            for before, after in pairwise(parts):
+                assert before["timeline_range"]["end"] == after["timeline_range"]["start"]
+
+
+@pytest.mark.parametrize("source_duration", [None, 10 / 7])
+def test_a_clip_at_normal_speed_has_equally_long_ranges(source_duration: float | None) -> None:
+    builder = ProjectBuilder(name="P", width=640, height=360, frame_rate=30)
+    video = builder.source("video", "a.mp4")
+    builder.video_track().clip(
+        video, at=10 / 7, duration=10 / 7, source_in=0.1, source_duration=source_duration
+    )
+    clip = builder.build()["timeline"]["tracks"][0]["clips"][0]
+    shown, read = clip["timeline_range"], clip["source_range"]
+    assert shown["end"] - shown["start"] == read["end"] - read["start"]

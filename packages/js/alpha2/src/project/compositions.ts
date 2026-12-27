@@ -10,8 +10,11 @@ import {
   MAX_ID_BYTES,
 } from "../generated/project-schema.js";
 import {
+  immutable,
   isRecord,
   safeInteger,
+  sameReads,
+  sourceKind,
   text,
   validCurve,
   validRange,
@@ -185,14 +188,45 @@ function nodeGraph(composition: Record<string, unknown>): NodeGraph {
   return { ops, ids, positions, inputs, order };
 }
 
+function nodeResources(op: Record<string, unknown>): Record<string, unknown> {
+  const effect =
+    op.type === "generator" ? generatorEffect(op.generator) : op.effect;
+  return isRecord(effect) && isRecord(effect.resources) ? effect.resources : {};
+}
+
+interface CompositionOutline {
+  readonly timeOffsets: boolean;
+  readonly drawsByNode: readonly (
+    { readonly group: string } | { readonly source: string } | undefined
+  )[];
+  readonly resources: readonly string[];
+}
+
+const outlines = new WeakMap<object, CompositionOutline>();
+
+function outlineOf(composition: Record<string, unknown>): CompositionOutline {
+  const known = outlines.get(composition);
+  if (known !== undefined) return known;
+  let timeOffsets = false;
+  const resources: string[] = [];
+  const drawsByNode = (
+    Array.isArray(composition.nodes) ? composition.nodes : []
+  ).map((node: unknown) => {
+    if (!isRecord(node) || !isRecord(node.op)) return undefined;
+    const { op } = node;
+    for (const id of Object.values(nodeResources(op))) resources.push(text(id));
+    if (op.type === "time_offset") timeOffsets = true;
+    if (op.type === "group") return { group: text(op.composition) };
+    if (op.type === "media") return { source: text(op.source_id) };
+    return undefined;
+  });
+  const outline = { timeOffsets, drawsByNode, resources };
+  if (immutable.has(composition)) outlines.set(composition, outline);
+  return outline;
+}
+
 function hasTimeOffsets(composition: Record<string, unknown>): boolean {
-  return (
-    Array.isArray(composition.nodes) &&
-    composition.nodes.some(
-      (node: unknown) =>
-        isRecord(node) && isRecord(node.op) && node.op.type === "time_offset",
-    )
-  );
+  return outlineOf(composition).timeOffsets;
 }
 
 // Mirrors the model's `Graph::reaching`.
@@ -334,22 +368,19 @@ function drawnCompositions(
   compositions: ReadonlyMap<string, Record<string, unknown>>,
   sources: ReadonlyMap<string, unknown>,
 ): (string | undefined)[] {
-  return (Array.isArray(composition.nodes) ? composition.nodes : []).map(
-    (node: unknown) => {
-      let target: string | undefined;
-      if (isRecord(node) && isRecord(node.op)) {
-        if (node.op.type === "group") target = text(node.op.composition);
-        else if (node.op.type === "media") {
-          const source = sources.get(text(node.op.source_id));
-          if (isRecord(source) && source.composition != null)
-            target = text(source.composition);
-        }
-      }
-      return target !== undefined && compositions.has(target)
-        ? target
-        : undefined;
-    },
-  );
+  return outlineOf(composition).drawsByNode.map((draw) => {
+    if (draw === undefined) return undefined;
+    let target: string | undefined;
+    if ("group" in draw) target = draw.group;
+    else {
+      const source = sources.get(draw.source);
+      if (isRecord(source) && source.composition != null)
+        target = text(source.composition);
+    }
+    return target !== undefined && compositions.has(target)
+      ? target
+      : undefined;
+  });
 }
 
 // Mirrors the model's self-use check. An explicit stack keeps long chains off the call stack.
@@ -507,16 +538,67 @@ export function frameNodesOver(
   return undefined;
 }
 
-export function compositionProblems(
-  composition: unknown,
-  sources: ReadonlyMap<string, unknown>,
-  effectResources: ReadonlySet<string>,
-  compositions: ReadonlyMap<string, Record<string, unknown>>,
-  controlNamesOf: (target: Record<string, unknown>) => ReadonlySet<string>,
-  builtinControlsOf: (
+const checkedCompositions = new WeakMap<object, readonly unknown[]>();
+
+function compositionReads(
+  composition: Record<string, unknown>,
+  { sources, effectResources, compositions, canvas }: CompositionContext,
+): readonly unknown[] | undefined {
+  const { drawsByNode, resources } = outlineOf(composition);
+  const reads: unknown[] = [...canvas];
+  for (const draw of drawsByNode) {
+    if (draw === undefined) continue;
+    if ("source" in draw) reads.push(sourceKind(sources, draw.source));
+    else {
+      const target = compositions.get(draw.group);
+      if (target !== undefined && !immutable.has(target)) return undefined;
+      reads.push(target);
+    }
+  }
+  for (const id of resources) reads.push(effectResources.has(id));
+  return reads;
+}
+
+export interface CompositionContext {
+  readonly sources: ReadonlyMap<string, unknown>;
+  readonly effectResources: ReadonlySet<string>;
+  readonly compositions: ReadonlyMap<string, Record<string, unknown>>;
+  readonly controlNamesOf: (
     target: Record<string, unknown>,
-  ) => ReadonlyMap<string, BuiltinControl>,
-  canvas: Canvas,
+  ) => ReadonlySet<string>;
+  readonly builtinControlsOf: (
+    target: Record<string, unknown>,
+  ) => ReadonlyMap<string, BuiltinControl>;
+  readonly canvas: Canvas;
+}
+
+export function checkComposition(
+  composition: unknown,
+  context: CompositionContext,
+): string[] {
+  const reads =
+    isRecord(composition) && immutable.has(composition)
+      ? compositionReads(composition, context)
+      : undefined;
+  if (!isRecord(composition) || reads === undefined)
+    return compositionProblems(composition, context);
+  const known = checkedCompositions.get(composition);
+  if (known !== undefined && sameReads(known, reads)) return [];
+  const problems = compositionProblems(composition, context);
+  if (problems.length === 0) checkedCompositions.set(composition, reads);
+  return problems;
+}
+
+function compositionProblems(
+  composition: unknown,
+  {
+    sources,
+    effectResources,
+    compositions,
+    controlNamesOf,
+    builtinControlsOf,
+    canvas,
+  }: CompositionContext,
 ): string[] {
   if (!isRecord(composition)) return ["each composition must be an object"];
   const id = text(composition.id);
@@ -754,19 +836,11 @@ export function compositionProblems(
           invalid();
         break;
     }
-    const effect =
-      op.type === "generator"
-        ? generatorEffect(op.generator)
-        : isRecord(op.effect)
-          ? op.effect
-          : undefined;
-    if (effect && isRecord(effect.resources)) {
-      for (const resource of Object.values(effect.resources)) {
-        if (!effectResources.has(text(resource))) {
-          problems.push(
-            `node ${nodeId} of composition ${id} refers to unknown effect resource ${text(resource)}`,
-          );
-        }
+    for (const resource of Object.values(nodeResources(op))) {
+      if (!effectResources.has(text(resource))) {
+        problems.push(
+          `node ${nodeId} of composition ${id} refers to unknown effect resource ${text(resource)}`,
+        );
       }
     }
     for (const [name, target] of inputs) {

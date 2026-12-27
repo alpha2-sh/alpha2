@@ -1,7 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { bindableProperties, validateProject } from "../dist/project.js";
+import {
+  bindableProperties,
+  dataReferences,
+  validateProject,
+} from "../dist/project.js";
 
 const range = (start, end) => ({ start, end });
 const constant = (value) => ({ mode: "constant", value });
@@ -383,4 +387,87 @@ test("a composition node's bindable properties are its effect's data parameters"
     bindableProperties(doc, { kind: "node", composition: "k", node: "media" }),
     [],
   );
+});
+
+test("a group control held as split lists its channels, as the parameter it sets does", () => {
+  const one = () => ({ mode: "constant", value: 0.5 });
+  const split = () => ({ mode: "split", channels: [one(), one()] });
+  const burst = (center) => ({
+    id: "alpha2.effect.radial-blur",
+    version: 1,
+    params: { center },
+  });
+  const doc = project();
+  doc.data.push({
+    id: "followed",
+    anchor: { type: "source", source_id: "v1" },
+    kind: "scalars",
+    interpolation: "hold",
+    channels: ["a"],
+    times: [0],
+    values: [0.5],
+  });
+  doc.compositions = [
+    {
+      id: "look",
+      inputs: ["Picture"],
+      controls: [{ name: "at", node: "burst", param: "center" }],
+      nodes: [
+        { id: "in", op: { type: "group_input", index: 0 } },
+        { id: "burst", op: { type: "effect", input: "in", effect: burst() } },
+      ],
+      output: "burst",
+    },
+    {
+      id: "k",
+      nodes: [
+        { id: "clip", op: { type: "clip" } },
+        { id: "shot", op: { type: "media", source_id: "v1" } },
+        {
+          id: "plain",
+          op: { type: "effect", input: "clip", effect: burst(split()) },
+        },
+        {
+          id: "grouped",
+          op: {
+            type: "group",
+            composition: "look",
+            inputs: ["plain"],
+            controls: { at: split() },
+          },
+        },
+      ],
+      output: "grouped",
+    },
+  ];
+  delete doc.compositions[0].nodes[1].op.effect.params;
+  ownerObject(doc, { kind: "clip", clip: "c1" }).composition = { id: "k" };
+  assert.deepEqual(validateProject(doc), []);
+  const node = (id) => ({ kind: "node", composition: "k", node: id });
+  const under = (id, prefix) =>
+    bindableProperties(doc, node(id))
+      .filter(({ property }) => property.startsWith(prefix))
+      .map(({ property, accepts }) => [
+        property.slice(prefix.length),
+        ...accepts,
+      ]);
+  const channels = [
+    ["", "points", "scalars"],
+    [".channels[0]", "scalars"],
+    [".channels[1]", "scalars"],
+  ];
+  assert.deepEqual(under("plain", "effect.params.center"), channels);
+  const bound = structuredClone(doc);
+  bound.compositions[1].nodes[3].op.controls.at.channels[0] = {
+    mode: "data",
+    data: "followed",
+    channel: "a",
+    via: { node: "shot" },
+  };
+  assert.deepEqual(validateProject(bound), []);
+  assert.deepEqual(
+    dataReferences(bound).map((reference) => reference.property),
+    ["controls.at.channels[0]"],
+  );
+  assert.deepEqual(under("grouped", "controls.at"), channels);
 });

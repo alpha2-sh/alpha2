@@ -8,9 +8,7 @@ use crate::error::HostPipelineError;
 use alpha2_host_pipeline::audio_windows::{AudioWindowError, OpenAudio};
 pub use alpha2_host_pipeline::audio_windows::{ByteBudget, audio_block_bytes};
 #[cfg(test)]
-pub use alpha2_host_pipeline::audio_windows::{
-    append_audio_block, merge_sample_ranges, pad_audio_window_to_declared_end,
-};
+pub use alpha2_host_pipeline::audio_windows::{append_audio_block, merge_sample_ranges};
 use alpha2_model::Project;
 use alpha2_native::NativeAudioDecoder;
 

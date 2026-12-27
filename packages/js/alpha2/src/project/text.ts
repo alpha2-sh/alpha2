@@ -180,7 +180,7 @@ function runTimesLieIn(text: unknown, duration: number): boolean {
   });
 }
 
-/** Mirrors `TextStylePatch::apply`; `null` clears a field. */
+/** Mirrors `TextStylePatch::apply`; `null` clears the fields that can be cleared. */
 function patchedStyle(base: unknown, patch: unknown): Record<string, unknown> {
   const merged: Record<string, unknown> = isRecord(base) ? { ...base } : {};
   if (!isRecord(patch)) return merged;
