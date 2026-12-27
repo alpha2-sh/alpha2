@@ -165,10 +165,7 @@ fn a_presented_end_is_where_the_last_packet_ends() {
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
-    assert!(
-        cut_by_edits.contains(&"audio-ac3-5.1.mp4"),
-        "{cut_by_edits:?}"
-    );
+    assert_eq!(cut_by_edits, ["audio-ac3-5.1.mp4", "audio-eac3-5.0.mp4"]);
 }
 
 #[test]
@@ -180,6 +177,9 @@ fn presented_ends_of_known_files() {
         ("audio-quad.wav", 12_000),
         ("audio-mp3-lame.mp3", 63_007),
         ("h264-bt709-copy.mp4", 240_000),
+        ("cfr-bt709-limited.mp4", 48_048),
+        ("h264-two-edits.mp4", 124_000),
+        ("audio-ac3-5.1.mp4", 59_280),
     ] {
         let mut reader = open(&corpus.join(name)).expect(name);
         let end = reader

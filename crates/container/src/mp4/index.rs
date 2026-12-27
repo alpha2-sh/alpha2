@@ -613,6 +613,7 @@ fn fix_index(
     let most = old.len().saturating_mul(8).min(budget);
     let mut entry_end = -dts_shift;
     let start_dts = entry_end;
+    let mut presented_end = None;
     let mut min_corrected_pts: i64 = -1;
     let mut empty_edits: i64 = 0;
     let mut found_non_empty = false;
@@ -709,6 +710,12 @@ fn fix_index(
                     let packet_skip = media_time.saturating_sub(cts);
                     skip_samples = skip_samples.saturating_add(packet_skip);
                     counter = counter.saturating_sub(packet_skip);
+                    presented_end = Some(
+                        counter
+                            .saturating_add(composition)
+                            .saturating_add(dts_shift)
+                            .saturating_add(edit_end.saturating_sub(cts)),
+                    );
                     if !started {
                         started = true;
                         rewrite_discarded(&mut entries, counter, &discarded_begin);
@@ -727,6 +734,7 @@ fn fix_index(
                 let corrected = counter
                     .saturating_add(composition)
                     .saturating_add(dts_shift);
+                presented_end = Some(corrected.saturating_add(edit_end.saturating_sub(cts)));
                 min_corrected_pts = if min_corrected_pts < 0 {
                     corrected
                 } else {
@@ -760,14 +768,13 @@ fn fix_index(
         }
     }
     min_corrected_pts = min_corrected_pts.saturating_sub(empty_edits);
-    let mut edit_end = entry_end.saturating_add(dts_shift);
     if layout.kind == TrackKind::Video && min_corrected_pts > 0 {
-        edit_end = edit_end.saturating_sub(min_corrected_pts);
+        presented_end = presented_end.map(|end| end.saturating_sub(min_corrected_pts));
         for entry in &mut entries {
             entry.dts = entry.dts.saturating_sub(min_corrected_pts);
         }
     }
-    index.edit_end = found_non_empty.then_some(edit_end);
+    index.edit_end = presented_end;
     index.duration = index.duration.min(entry_end.saturating_sub(start_dts));
     index.skip_samples = skip_samples;
     index.start_pad = skip_samples;
