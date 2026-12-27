@@ -915,7 +915,7 @@ fn fill(
             failed(format!(
                 "the frame's sources need {} bytes, over the {} byte budget",
                 over.needed(),
-                over.budget
+                over.limit
             ))
         };
         let keeps_passed = store.passed.share > 0 && !need.following;

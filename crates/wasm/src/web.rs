@@ -65,7 +65,7 @@ pub(crate) fn working_set_refusal(refusal: WorkingSetOverBudget, source_id: &str
             refusal.needed(),
             refusal.held,
             refusal.requested,
-            refusal.budget,
+            refusal.limit,
         ),
     );
     let failure = web_sys::js_sys::Object::new();
