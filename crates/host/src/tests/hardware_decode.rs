@@ -1407,7 +1407,10 @@ fn a_hardware_frame_reports_whether_its_color_is_the_declaration() {
         return;
     };
     if decodes_in_hardware(&context, "h264", false) != Some(true) {
-        eprintln!("this device does not decode H.264 in hardware");
+        alpha2_test_support::skip!(
+            alpha2_test_support::Capability::HardwareDecodeImport,
+            "this device does not decode H.264 in hardware"
+        );
         return;
     }
     let declared = alpha2_media::ColorMetadata {
