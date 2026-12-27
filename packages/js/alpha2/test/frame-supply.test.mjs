@@ -393,6 +393,59 @@ test("upcoming needs give each read that starts ahead at its first tick, except 
   assert.deepEqual(supply.upcomingNeeds(30_000n, 30_000n), []);
 });
 
+test("an upcoming need names the read it goes on from, only where nothing is cut out and that one ends", () => {
+  const TICKS = 120_000n;
+  const clip = (clipId, start, end, from, sourceId = "video") => ({
+    clipId,
+    sourceId,
+    start,
+    end,
+    from,
+  });
+  const first = clip("first", 0n, TICKS, 0n);
+  const next = (from, sourceId) =>
+    clip("next", TICKS, 2n * TICKS, from, sourceId);
+  const continued = (...clips) =>
+    new FrameSupply({
+      frameNeeds: (ticks) =>
+        JSON.stringify(
+          clips
+            .filter(({ start, end }) => start <= ticks && ticks < end)
+            .map(({ clipId, sourceId, start, from }) => ({
+              clipId,
+              sourceId,
+              mediaTimeTicks: String(ticks - start + from),
+            })),
+        ),
+    })
+      .upcomingNeeds(60_000n, 150_000n)
+      .map(({ consumerId, continues }) => [consumerId, continues]);
+  const goesOn = decoderCursorKey("video", "first");
+  assert.deepEqual(continued(first, next(TICKS)), [["next", goesOn]]);
+  assert.deepEqual(continued(first, next(TICKS + 2_000n)), [["next", goesOn]]);
+  assert.deepEqual(continued(first, next(TICKS + 8_000n)), [
+    ["next", undefined],
+  ]);
+  assert.deepEqual(continued(first, next(TICKS - 8_000n)), [
+    ["next", undefined],
+  ]);
+  assert.deepEqual(continued(first, next(TICKS, "other")), [
+    ["next", undefined],
+  ]);
+  assert.deepEqual(
+    continued(clip("first", 0n, 2n * TICKS, 0n), next(TICKS)),
+    [["next", undefined]],
+    "a clip that is still read keeps its decoder",
+  );
+  assert.deepEqual(
+    continued(first, next(TICKS), clip("copy", TICKS, 2n * TICKS, TICKS)),
+    [
+      ["next", goesOn],
+      ["copy", undefined],
+    ],
+  );
+});
+
 test("retired upload generations are bounded by physical texture bytes", () => {
   const released = [];
   const engine = {

@@ -5,6 +5,7 @@ import {
   MediabunnyVideoDecoder,
   MediabunnyVideoInput,
 } from "alpha2/mediabunny";
+import { decoderCursorKey } from "alpha2/frame-supply";
 import { SourcePixels } from "../dist/browser/runtime/sources.js";
 
 const stoppedClock = { now: () => 0, every: () => () => {} };
@@ -771,6 +772,53 @@ test("a prepared clip's first frame comes from the decoder that already sought t
     sourceId: "a",
   });
   assert.equal(pixels.diagnostics.preparedDecoders, 0);
+  await pixels.dispose();
+});
+
+test("a clip that goes on where the last one stopped takes over its decoder, prepared or not", async (t) => {
+  for (const ahead of [false, true]) {
+    const asked = [];
+    const opened = fakeDecoders(t, (decoder, request) => {
+      asked.push([opened.indexOf(decoder), Number(request.mediaTimeTicks)]);
+    });
+    const pixels = sourcePixels(null);
+    const asset = video("s");
+    const live = new Set(["s"]);
+    const show = async (consumerId, index) => {
+      await pixels.release(live);
+      await pixels.retainConsumers(new Set([consumerId]));
+      await pixels.pixelsFor(asset, index / 30, {
+        consumerId,
+        sourceId: "s",
+        preferVideoFrame: true,
+      });
+    };
+    for (let index = 0; index < 30; index += 1) {
+      await show("first", index);
+      if (ahead && index === 15)
+        await pixels.prepare(asset, 1, {
+          consumerId: "second",
+          sourceId: "s",
+          continues: decoderCursorKey("s", "first"),
+        });
+    }
+    await show("second", 30);
+    assert.equal(opened.length, 1, `decoders opened, prepared: ${ahead}`);
+    assert.deepEqual(asked.at(-1), [0, 120_000]);
+    await pixels.dispose();
+  }
+});
+
+test("a clip that goes on from a decoder which is not open gets one of its own", async (t) => {
+  const opened = fakeDecoders(t);
+  const pixels = sourcePixels(null);
+  await pixels.prepare(video("s"), 1, {
+    consumerId: "second",
+    sourceId: "s",
+    continues: decoderCursorKey("s", "first"),
+  });
+  assert.equal(opened.length, 1);
+  assert.equal(pixels.diagnostics.preparedDecoders, 1);
   await pixels.dispose();
 });
 

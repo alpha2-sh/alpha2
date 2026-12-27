@@ -1369,7 +1369,8 @@ export class SourcePixels {
 
   /**
    * Opens and seeks a decoder for a consumer about to read `layer` from `seconds`, within the
-   * decoder budget. Never rejects; the read reports a failure.
+   * decoder budget. Never rejects; the read reports a failure. Opens nothing when the cursor
+   * `continues` names has a decoder: it is free, and at the right place, once `consumerId` reads.
    */
   prepare(
     layer: SourceLayerInput,
@@ -1377,7 +1378,12 @@ export class SourcePixels {
     {
       consumerId,
       sourceId,
-    }: { readonly consumerId: string; readonly sourceId: string },
+      continues,
+    }: {
+      readonly consumerId: string;
+      readonly sourceId: string;
+      readonly continues?: string;
+    },
   ): Promise<void> {
     const asset: SourceAssetLike = "asset" in layer ? layer.asset : layer;
     const cursor = decoderCursorKey(sourceId, consumerId);
@@ -1388,6 +1394,8 @@ export class SourcePixels {
       !asset.file ||
       this.#decoders.has(cursor) ||
       this.#prepared.has(cursor) ||
+      (continues !== undefined &&
+        this.#decoders.get(continues)?.asset === asset) ||
       this.#cursorCount() >= this.decoderLimit
     )
       return Promise.resolve();

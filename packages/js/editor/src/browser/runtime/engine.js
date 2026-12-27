@@ -588,13 +588,14 @@ export class Engine {
       // The frame that needs them reports it.
       return;
     }
-    for (const { need, cursor, consumerId } of upcoming) {
+    for (const { need, cursor, consumerId, continues } of upcoming) {
       this.#prepareAsked.add(cursor);
       const layer = context.getLayer(need.sourceId);
       if (layer)
         void this.sources.prepare(layer, Number(need.mediaTimeTicks) / 120000, {
           consumerId,
           sourceId: need.sourceId,
+          continues,
         });
     }
   }

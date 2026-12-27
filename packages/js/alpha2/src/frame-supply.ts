@@ -18,11 +18,17 @@ import {
   type VideoConversion,
 } from "./hdr-frames.js";
 import { DecodeSlots } from "./decode-slots.js";
-import { decoderConsumerId, microsecondsToTicks } from "./media.js";
+import { microsecondsToTicks } from "./media.js";
 import {
   PhysicalFrameAliases,
   type PhysicalFrameIdentity,
 } from "./physical-frames.js";
+import {
+  consumerOf,
+  decoderCursorKey,
+  type UpcomingNeed,
+  upcomingNeeds,
+} from "./upcoming-needs.js";
 import {
   intakeVideoFrame,
   readbackCounters,
@@ -31,6 +37,7 @@ import {
 } from "./frame-intake.js";
 
 export type { ReadbackRecoveryStats } from "./frame-intake.js";
+export { decoderCursorKey, type UpcomingNeed } from "./upcoming-needs.js";
 
 const TICKS_PER_SECOND = 120_000;
 
@@ -60,17 +67,6 @@ export interface FrameNeed {
    * Absent means 1. The same for every need of a source.
    */
   readonly reduction?: number;
-}
-
-/** A source read that starts later on the timeline; see {@link FrameSupply.upcomingNeeds}. */
-export interface UpcomingNeed {
-  /** The first timeline tick that reads it. */
-  readonly timeTicks: bigint;
-  /** What the engine needs at that tick. */
-  readonly need: FrameNeed;
-  /** The decoder cursor that will read it, and the consumer half of its key. */
-  readonly cursor: string;
-  readonly consumerId: string;
 }
 
 /** A timeline source as the host knows it. */
@@ -636,14 +632,6 @@ interface CachedImage {
   lastUsed: bigint;
 }
 
-/**
- * Keys the decoder cursor of one clip reading one asset. Clips sharing a source need separate
- * cursors, or one decoder would seek back and forth every frame.
- */
-export function decoderCursorKey(assetId: string, consumerId: string): string {
-  return `${assetId}\u0000${consumerId}`;
-}
-
 /** Cumulative raw source video a {@link FrameSupply} copied through script memory. */
 export interface SourceTransferStats {
   readonly planarCopyFrames: number;
@@ -763,42 +751,20 @@ export class FrameSupply {
    * The reads that `untilTicks` needs and `timeTicks` does not, each at the tick it starts, so a
    * host can open and seek their decoders before playback arrives. A read whose cursor (see
    * {@link decoderCursorKey}) `known` accepts is left out. One that starts and ends between the two
-   * ticks is not found.
+   * ticks is not found. A read that goes on where one that ends stops names that one's cursor in
+   * `continues`.
    */
   upcomingNeeds(
     timeTicks: bigint,
     untilTicks: bigint,
     known: (cursor: string) => boolean = () => false,
   ): UpcomingNeed[] {
-    if (untilTicks <= timeTicks) return [];
-    const sampled = new Map<bigint, Map<string, FrameNeed>>();
-    const needsAt = (ticks: bigint): Map<string, FrameNeed> => {
-      let needs = sampled.get(ticks);
-      if (needs === undefined) {
-        needs = new Map(
-          (JSON.parse(this.#engine.frameNeeds(ticks)) as FrameNeed[]).map(
-            (need) => [decoderCursorKey(need.sourceId, consumerOf(need)), need],
-          ),
-        );
-        sampled.set(ticks, needs);
-      }
-      return needs;
-    };
-    const shown = needsAt(timeTicks);
-    const upcoming: UpcomingNeed[] = [];
-    for (const [cursor, last] of needsAt(untilTicks)) {
-      if (shown.has(cursor) || known(cursor)) continue;
-      let before = timeTicks;
-      let entry = { timeTicks: untilTicks, need: last };
-      while (entry.timeTicks - before > 1n) {
-        const middle = before + (entry.timeTicks - before) / 2n;
-        const need = needsAt(middle).get(cursor);
-        if (need === undefined) before = middle;
-        else entry = { timeTicks: middle, need };
-      }
-      upcoming.push({ ...entry, cursor, consumerId: consumerOf(last) });
-    }
-    return upcoming;
+    return upcomingNeeds(
+      (ticks) => JSON.parse(this.#engine.frameNeeds(ticks)) as FrameNeed[],
+      timeTicks,
+      untilTicks,
+      known,
+    );
   }
 
   /**
@@ -2113,12 +2079,4 @@ function keyForNeed(need: FrameNeed, layer: FrameSupplyLayer): string {
   return layer.kind === "image"
     ? need.sourceId
     : decoderCursorKey(need.sourceId, consumerOf(need));
-}
-
-/**
- * The sequential reader of a source: the clip or a composition step. Readers at different times
- * need separate cursors to avoid constant seeking.
- */
-function consumerOf(need: FrameNeed): string {
-  return decoderConsumerId(need.clipId ?? need.sourceId, need.readerId);
 }

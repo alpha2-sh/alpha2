@@ -1100,6 +1100,97 @@ report({
 `;
 }
 
+const countedChunks = `
+let chunks = 0;
+let decoders = 0;
+const NativeVideoDecoder = globalThis.VideoDecoder;
+globalThis.VideoDecoder = class extends NativeVideoDecoder {
+  constructor(init) {
+    super(init);
+    decoders += 1;
+  }
+  decode(chunk) {
+    chunks += 1;
+    return super.decode(chunk);
+  }
+};
+const answers = new BroadcastChannel("chunks");
+new BroadcastChannel("ask-chunks").onmessage = () => answers.postMessage({ chunks, decoders });
+`;
+
+export function editorSplitDecodesOn() {
+  return `${prelude}${workerPreview}
+const query = new URL(location.href).searchParams;
+const FRAME = 4000;
+const CUT = 60;
+const from = Number(query.get("from") ?? 220);
+const file = query.get("file") ?? "/tests/corpus/h264-4k-long-gop.mp4";
+const asking = new BroadcastChannel("ask-chunks");
+const answers = new BroadcastChannel("chunks");
+const counted = () => new Promise((resolve) => {
+  answers.onmessage = ({ data }) => resolve(data);
+  asking.postMessage(0);
+});
+const wrap = URL.createObjectURL(new Blob([${JSON.stringify(countedChunks)}], { type: "text/javascript" }));
+const play = async (split) => {
+  const entry = URL.createObjectURL(new Blob([
+    "import " + JSON.stringify(wrap) + "; import "
+      + JSON.stringify(new URL(previewWorker, location.href).href) + ";",
+  ], { type: "text/javascript" }));
+  const editor = createEditor();
+  /** @type {string[]} */
+  const reported = [];
+  const bridge = createBrowserBridge({
+    editor, audio: false,
+    runtimeAssets: { ...runtimeAssets, workerFactory: () => {
+      const worker = new Worker(entry, { type: "module" });
+      worker.addEventListener("message", ({ data }) => replies.push(data));
+      return worker;
+    } },
+    onError: (/** @type {any} */ error) => reported.push(String(error?.code) + ": " + error?.message),
+  });
+  const canvas = document.createElement("canvas");
+  document.body.append(canvas);
+  await bridge.bindPreview(canvas);
+  const { assetIds: [id] } = await bridge.importFiles([{ url: file, name: "a.mp4" }], { thumbnail: false });
+  const clip = (name, start, length) => ({ id: name, source_id: id,
+    timeline_range: { start: start * FRAME, end: (start + length) * FRAME },
+    source_range: { start: (from + start) * FRAME, end: (from + start + length) * FRAME } });
+  const clips = split ? [clip("c1", 0, CUT), clip("c2", CUT, 20)] : [clip("c1", 0, CUT + 20)];
+  const placed = editor.dispatch({ type: "track.add", track: { id: "v", kind: "video", name: "V", clips } });
+  if (placed.ok === false) throw placed.error;
+  const times = [];
+  let before;
+  let ahead = 0;
+  // At the file's own rate, so that what is decoded ahead has the time a playing preview gives it.
+  let due = performance.now();
+  for (let frame = 0; frame <= CUT + 5; frame += 1) {
+    if (frame === CUT - 32) before = await counted();
+    const wait = due - performance.now();
+    if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
+    due = Math.max(due + 1000 / 30, performance.now());
+    const started = performance.now();
+    await bridge.seek(frame * FRAME);
+    times.push(performance.now() - started);
+    ahead = Math.max(ahead, decoders().preparedDecoders);
+  }
+  const after = await counted();
+  const { liveDecoders, idleDecoders, preparedDecoders } = decoders();
+  const backend = bridge.previewBackend;
+  await bridge.dispose();
+  canvas.remove();
+  const running = times.slice(CUT - 30, CUT).sort((x, y) => x - y);
+  return { split, backend, chunks: after.chunks - before.chunks, opened: after.decoders - before.decoders,
+    prepared: ahead, liveDecoders, idleDecoders, preparedDecoders,
+    cutMs: Math.round(times[CUT]), usualMs: Math.round(running[15]), reported };
+};
+const whole = await play(false);
+const split = await play(true);
+report({ ok: split.opened === 0 && split.prepared === 0 && split.chunks <= whole.chunks + 40 && whole.reported.length + split.reported.length === 0,
+  whole, split });
+`;
+}
+
 export function editorRangeCacheAndCancel() {
   return `${prelude}${workerPreview}
 const { EncodedPacketSink, EncodedVideoPacketSource, EncodedPacket, Output, BufferTarget, Mp4OutputFormat } = await import("mediabunny");
