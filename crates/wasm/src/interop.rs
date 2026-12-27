@@ -141,17 +141,17 @@ const canvases = new Map();
 export function alpha2FrameCanvas(frame, width, height) {
   const key = `${width}x${height}`;
   let entry = canvases.get(key);
-  if (entry === undefined) {
+  canvases.delete(key);
+  if (entry === undefined || entry.context.isContextLost?.()) {
     const canvas = new OffscreenCanvas(width, height);
     const context = canvas.getContext("2d");
     if (context === null) throw new Error("the VideoFrame import could not create a 2D canvas");
-    context.globalCompositeOperation = "copy";
     entry = { canvas, context };
     if (canvases.size >= 4) canvases.delete(canvases.keys().next().value);
-  } else {
-    canvases.delete(key);
   }
   canvases.set(key, entry);
+  // HTML: a restored 2D context has its default state.
+  entry.context.globalCompositeOperation = "copy";
   entry.context.drawImage(frame, 0, 0, width, height);
   return entry.canvas;
 }

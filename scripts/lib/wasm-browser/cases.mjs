@@ -91,7 +91,11 @@ import {
   textRasterParity,
   wasmFeatureProbe,
 } from "./binding.mjs";
-import { crashGpuOnSignal, gpuResetLadder } from "./recovery.mjs";
+import {
+  crashGpuOnSignal,
+  gpuResetLadder,
+  transparentFramesAfterGpuLoss,
+} from "./recovery.mjs";
 import {
   cpuGrid,
   cpuHdrFrameRefused,
@@ -316,6 +320,7 @@ export const cases = {
   "renderer-auto-worker": () => rendererWorker("auto"),
   "renderer-auto-fallback-adapter": rendererFallbackAdapter,
   "gpu-reset-ladder": gpuResetLadder,
+  "transparent-frames-after-gpu-loss": transparentFramesAfterGpuLoss,
   "cpu-worker": () => rendererWorker("cpu"),
   "cpu-grid-1080p": cpuGrid,
   "cpu-runtime-effect-refused-when-drawn": cpuRuntimeEffectRefusedWhenDrawn,
@@ -363,6 +368,7 @@ export const cases = {
 export const pageDrivers = {
   "export-survives-frozen-page": freezeMidExport,
   "gpu-reset-ladder": crashGpuOnSignal,
+  "transparent-frames-after-gpu-loss": crashGpuOnSignal,
 };
 
 // `domainBlocking3d` keeps Chrome's GPU-reset policy; `gpuProcessExits` is how many GPU process
@@ -372,6 +378,10 @@ export const caseLaunch = {
     domainBlocking3d: true,
     gpuProcessExits: 2,
     timeoutMs: 120_000,
+  },
+  "transparent-frames-after-gpu-loss": {
+    timeoutMs: 90_000,
+    gpuProcessExits: 1,
   },
   // A 1080p export on the CPU renderer takes about a minute on a two-core machine.
   "cpu-worker-host-1080p": { timeoutMs: 180_000 },
@@ -406,6 +416,7 @@ export const videoImportCases = new Set([
 
 export const isolatedCases = new Set([
   "gpu-reset-ladder",
+  "transparent-frames-after-gpu-loss",
   "export-survives-frozen-page",
   "webgl-context-loss",
   "webgl-worker-recovery",

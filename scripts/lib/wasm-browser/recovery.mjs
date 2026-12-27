@@ -181,3 +181,89 @@ report({
 });
 `;
 }
+
+/**
+ * An overlay on a transparent ground that moves, drawn by the registry a page makes after a GPU
+ * process loss: each frame shows it in one place.
+ */
+export function transparentFramesAfterGpuLoss() {
+  return `
+if (!navigator.gpu) skip("webgpu", "this browser offers no WebGPU");
+const { default: init, WebEffectRegistry } = await import("/packages/js/alpha2/wasm/alpha2_wasm.js");
+await init();
+const settle = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const project = JSON.stringify({
+  schema_version: 1, id: "overlay", name: "Overlay",
+  settings: { width: 64, height: 48, frame_rate: { num: 30, den: 1 }, sample_rate: 48000 },
+  sources: [{ id: "video", locator: "fixture://video", kind: "video" }],
+  timeline: { tracks: [{ id: "v", name: "V", kind: "video", clips: [{
+    id: "clip", source_id: "video",
+    timeline_range: { start: 0, end: 120000 }, source_range: { start: 0, end: 120000 },
+  }] }] },
+});
+const made = async () => {
+  const deadline = performance.now() + 20000;
+  for (;;) {
+    try {
+      const engine = await WebEffectRegistry.createForCanvas(new OffscreenCanvas(64, 48));
+      engine.loadProject(project);
+      return engine;
+    } catch (error) {
+      if (performance.now() > deadline) throw error;
+      await settle(200);
+    }
+  }
+};
+// A white square over an eighth of the width, its left edge at \`left\` eighths.
+const frame = (width, height, left) => {
+  const pixels = new Uint8Array(width * height * 4);
+  const row = new Uint8Array(width * 4);
+  row.fill(255, (left * width) / 2, ((left + 1) * width) / 2);
+  for (let y = height / 4; y < (height * 3) / 4; y += 1) pixels.set(row, y * width * 4);
+  return new VideoFrame(pixels, { format: "RGBA", codedWidth: width, codedHeight: height, timestamp: 0 });
+};
+// The luma at each of the two places after the overlay moved from the first to the second.
+const moved = async (engine, width, height) => {
+  const lumas = [];
+  for (const [ticks, left] of [[0n, 1], [4000n, 5]]) {
+    engine.uploadPresentedVideoFrame("video", ticks, frame(width, height, left), width, height, 0, false);
+    const ticket = engine.beginExportAt(ticks, "h264");
+    const rendered = ticket.kind === "rendered" ? await ticket.readback : ticket;
+    if (rendered.kind !== "rendered") throw new Error("the frame did not render: " + rendered.kind);
+    const { offset, stride } = rendered.layout[0];
+    const at = (eighths) => rendered.pixels[offset + 24 * stride + eighths * 8 + 4];
+    lumas.push([at(1), at(5)]);
+  }
+  return lumas;
+};
+// The luma of a white frame that covers the picture.
+const covered = async (engine, ticks) => {
+  const white = new VideoFrame(new Uint8Array(1920 * 1080 * 4).fill(255),
+    { format: "RGBA", codedWidth: 1920, codedHeight: 1080, timestamp: 0 });
+  engine.uploadPresentedVideoFrame("video", ticks, white, 1920, 1080, 0, false);
+  const { pixels, layout: [{ offset, stride }] } = await engine.beginExportAt(ticks, "h264").readback;
+  return pixels[offset + 24 * stride + 32];
+};
+const first = await made();
+const adapter = webgpuAdapter(first);
+const before = await moved(first, 1920, 1080);
+if ((await covered(first, 40000n)) !== 235) throw new Error("a white frame is not white before the loss");
+document.title = "crash-1";
+const deadline = performance.now() + 20000;
+while (!first.deviceLost && performance.now() < deadline) await settle(20);
+const lost = first.deviceLost;
+first.free();
+const second = await made();
+const recovered = performance.now();
+const opaque = [];
+for (let ticks = 40000n; ticks < 100000n && opaque.at(-1)?.luma !== 235; ticks += 4000n) {
+  opaque.push({ ms: Math.round(performance.now() - recovered), luma: await covered(second, ticks) });
+  await settle(20);
+}
+await settle(1500);
+const later = await moved(second, 1920, 1080);
+const newCanvas = await moved(second, 1280, 720);
+report({ ok: lost && opaque[0].luma === 235 && [later, newCanvas].every((lumas) => JSON.stringify(lumas) === JSON.stringify(before)),
+  adapter, lost, before, opaque, later, newCanvas });
+`;
+}
