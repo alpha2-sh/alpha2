@@ -220,8 +220,15 @@ const MAX_STILL_DIMENSION = 16_384;
  * itself is validated, since its JSON text cannot repeat a key or spell an integer as a float.
  */
 export function projectProblems(project: Project): string[] {
-  // `undefined` does not serialize; let the object validator report it.
-  const json = JSON.stringify(project) as string | undefined;
+  let json: string | undefined;
+  try {
+    // `undefined` does not serialize; let the object validator report it.
+    json = JSON.stringify(project) as string | undefined;
+  } catch (cause) {
+    return [
+      `project cannot be written as JSON: ${cause instanceof Error ? cause.message : String(cause)}`,
+    ];
+  }
   if (json !== undefined) {
     const bytes = Buffer.byteLength(json);
     if (bytes > MAX_PROJECT_JSON_BYTES)

@@ -3827,3 +3827,43 @@ def test_malformed_plugin_limits_are_refused(field: str, value: object, tmp_path
         HostClient(host_path=tmp_path / "unused", plugins={field: value})  # type: ignore[misc]
     assert caught.value.code == "INVALID_INPUT"
     assert caught.value.message.startswith(f"plugins.{field}")
+
+
+def nested_past_the_recursion_limit() -> list[Any]:
+    value: list[Any] = []
+    for _ in range(sys.getrecursionlimit() * 2):
+        value = [value]
+    return value
+
+
+@pytest.mark.parametrize(
+    "value",
+    [Decimal(16), Path("clip.mp4"), {16}, nested_past_the_recursion_limit()],
+    ids=["decimal", "path", "set", "too-deep"],
+)
+@pytest.mark.parametrize(
+    "call",
+    [
+        lambda client, project, out: client.export(**export_args(out, project=project)),
+        lambda client, project, out: client.export_audio(project, out.with_suffix(".wav")),
+        lambda client, project, out: client.still(project, 0),
+        lambda client, project, out: client.conform(project),
+    ],
+    ids=["export", "export_audio", "still", "conform"],
+)
+def test_a_project_value_json_cannot_write_is_refused_before_a_host_starts(
+    call: Callable[[HostClient, Any, Path], Any],
+    value: object,
+    tmp_path: Path,
+    fake_host: FakeHost,
+) -> None:
+    starts = tmp_path / "starts"
+    client = HostClient(host_path=fake_host(tmp_path, started_host(starts)))
+    project = project_document()
+    project["settings"]["width"] = value
+    with pytest.raises(Alpha2ProjectValidationError) as caught:
+        call(client, project, tmp_path / "out.mp4")
+    assert caught.value.code == "INVALID_INPUT"
+    [problem] = caught.value.problems
+    assert problem.startswith("project cannot be written as JSON: ")
+    assert lines_in(starts) == []

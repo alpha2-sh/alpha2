@@ -545,9 +545,7 @@ class _Probe:
 def _project_problems(project: Mapping[str, Any]) -> list[str]:
     try:
         text = _project_json(project)
-    except UnicodeError as error:
-        return [f"project text is not valid Unicode: {error}"]
-    except ValueError as error:
+    except (TypeError, ValueError, RecursionError) as error:
         return [f"project cannot be written as JSON: {error}"]
     try:
         return list(_native.validate_project_json(text))

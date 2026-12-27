@@ -2623,6 +2623,32 @@ test("a request that cannot be written as JSON is refused before a host starts",
   assert.equal(outcome.hostAlive, false);
 });
 
+test("a project that cannot be written as JSON is refused as INVALID_INPUT before a host starts", async () => {
+  const root = await scratch("alpha2-node-project-bigint-");
+  const starts = join(root, "starts");
+  const client = new Alpha2NodeClient({
+    hostPath: await fakeHost(root, STARTED_HOST(starts)),
+  });
+  const bigint = exportRequest("out.mp4").project;
+  bigint.settings.width = 16n;
+  const cycle = exportRequest("out.mp4").project;
+  cycle.settings.self = cycle;
+  for (const project of [bigint, cycle])
+    for (const call of [
+      () => client.exportProject(exportRequest("out.mp4", { project })),
+      () => client.still({ project, assets: {}, time: 0 }),
+      () => client.conform({ project, assets: {} }),
+    ])
+      await assert.rejects(call(), (error) => {
+        assert.ok(error instanceof Alpha2ProjectValidationError);
+        assert.equal(error.code, "INVALID_INPUT");
+        assert.equal(error.problems.length, 1);
+        assert.match(error.problems[0], /^project cannot be written as JSON: /);
+        return true;
+      });
+  assert.deepEqual(await startsIn(starts), []);
+});
+
 test("an async onProgress that rejects fails the export as PROGRESS_CALLBACK_FAILED", async () => {
   const root = await scratch("alpha2-node-async-progress-");
   const outcome = await runEmbedded(
