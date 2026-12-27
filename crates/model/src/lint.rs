@@ -230,6 +230,22 @@ pub enum LintEdge {
     End,
 }
 
+struct Issues {
+    kept: Vec<LintIssue>,
+    dropped: usize,
+    room: usize,
+}
+
+impl Issues {
+    fn push(&mut self, make: impl FnOnce() -> LintIssue) {
+        if self.kept.len() < self.room {
+            self.kept.push(make());
+        } else {
+            self.dropped += 1;
+        }
+    }
+}
+
 impl Project {
     /// [`LintIssue::StaleData`] for each source-anchored data set with a `made_from` that
     /// `is_stale` judges different from its source's current fingerprint, in data order.
@@ -258,7 +274,15 @@ impl Project {
     /// generated sources' trees.
     #[must_use]
     pub fn lint(&self) -> Vec<LintIssue> {
-        let mut issues = Vec::new();
+        self.lint_within(usize::MAX).0
+    }
+
+    pub(crate) fn lint_within(&self, room: usize) -> (Vec<LintIssue>, usize) {
+        let mut issues = Issues {
+            kept: Vec::new(),
+            dropped: 0,
+            room,
+        };
         let used = self
             .used_sources()
             .into_iter()
@@ -266,7 +290,7 @@ impl Project {
             .collect::<std::collections::HashSet<_>>();
         for source in &self.sources {
             if !used.contains(&source.id) {
-                issues.push(LintIssue::UnusedSource {
+                issues.push(|| LintIssue::UnusedSource {
                     source: source.id.clone(),
                 });
             }
@@ -274,7 +298,7 @@ impl Project {
         self.lint_shapes(&mut issues);
         let refused = self.settings.color.hdr == crate::HdrSources::Reject;
         for source in self.hdr_sources().into_iter().filter(|_| refused) {
-            issues.push(LintIssue::HdrSource {
+            issues.push(|| LintIssue::HdrSource {
                 source: source.clone(),
             });
         }
@@ -296,7 +320,7 @@ impl Project {
                 };
                 grid.check(&owner, clip.timeline_range, &mut issues);
                 if grid.shorter_than_a_frame(clip.timeline_range) {
-                    issues.push(LintIssue::SubFrameClip {
+                    issues.push(|| LintIssue::SubFrameClip {
                         clip: clip.id.clone(),
                     });
                 }
@@ -312,13 +336,13 @@ impl Project {
                     && !mattes.contains(&clip.id)
                     && let Some(by) = covering_clip(&covers, order, clip.timeline_range)
                 {
-                    issues.push(LintIssue::HiddenClip {
+                    issues.push(|| LintIssue::HiddenClip {
                         clip: clip.id.clone(),
                         by: by.clone(),
                     });
                 }
                 if clip.motion_blur && never_moves(&clip.visual) {
-                    issues.push(LintIssue::MotionBlurWithoutMotion { owner });
+                    issues.push(|| LintIssue::MotionBlurWithoutMotion { owner });
                 }
             }
             for transition in &track.transitions {
@@ -328,7 +352,7 @@ impl Project {
                     to_clip: transition.to_clip.clone(),
                 };
                 if !grid.shows_mixed(transition.timeline_range) {
-                    issues.push(LintIssue::ShortTransition {
+                    issues.push(|| LintIssue::ShortTransition {
                         track: track.id.clone(),
                         from_clip: transition.from_clip.clone(),
                         to_clip: transition.to_clip.clone(),
@@ -353,10 +377,10 @@ impl Project {
         self.lint_keyframes_in_other_times(&mut issues);
         self.lint_text_animators(&mut issues);
         self.lint_data_past_its_source(&mut issues);
-        issues
+        (issues.kept, issues.dropped)
     }
 
-    fn lint_marked_nodes_without_motion(&self, issues: &mut Vec<LintIssue>) {
+    fn lint_marked_nodes_without_motion(&self, issues: &mut Issues) {
         for composition in &self.compositions {
             for node in &composition.nodes {
                 if let crate::NodeOp::Transform {
@@ -366,7 +390,7 @@ impl Project {
                 } = &node.op
                     && never_moves(transform)
                 {
-                    issues.push(LintIssue::MotionBlurWithoutMotion {
+                    issues.push(|| LintIssue::MotionBlurWithoutMotion {
                         owner: LintOwner::CompositionNode {
                             composition: composition.id.clone(),
                             node: node.id.clone(),
@@ -378,7 +402,7 @@ impl Project {
     }
 
     /// Every source-anchored data set with a time past its source's recorded duration.
-    fn lint_data_past_its_source(&self, issues: &mut Vec<LintIssue>) {
+    fn lint_data_past_its_source(&self, issues: &mut Issues) {
         for set in &self.data {
             let Some(source) = set.anchor.source() else {
                 continue;
@@ -391,7 +415,7 @@ impl Project {
             if let (Some(duration), Some(last)) = (duration, set.last_time())
                 && last > duration
             {
-                issues.push(LintIssue::StaleData {
+                issues.push(|| LintIssue::StaleData {
                     data: set.id.clone(),
                     source: source.clone(),
                 });
@@ -400,11 +424,8 @@ impl Project {
     }
 
     /// Every text animator that sets nothing, in text generators and layout text nodes.
-    fn lint_text_animators(&self, issues: &mut Vec<LintIssue>) {
-        let lint = |owner: &LintOwner,
-                    generator: &Generator,
-                    at: &str,
-                    issues: &mut Vec<LintIssue>| {
+    fn lint_text_animators(&self, issues: &mut Issues) {
+        let lint = |owner: &LintOwner, generator: &Generator, at: &str, issues: &mut Issues| {
             match generator {
                 Generator::Text { text, style } => {
                     empty_animators(
@@ -415,7 +436,7 @@ impl Project {
                     );
                     if style.highlight.is_some() && text.runs().iter().all(|run| run.time.is_none())
                     {
-                        issues.push(LintIssue::HighlightWithoutTimedRuns {
+                        issues.push(|| LintIssue::HighlightWithoutTimedRuns {
                             owner: owner.clone(),
                             at: format!("{at}style.highlight"),
                         });
@@ -457,7 +478,7 @@ impl Project {
         &self,
         clip: &crate::Clip,
         shifted_reads: &crate::time_offset::ShiftedReads<'_>,
-        issues: &mut Vec<LintIssue>,
+        issues: &mut Issues,
     ) {
         use crate::time_offset::Read;
         let Some(reads) = clip
@@ -484,7 +505,7 @@ impl Project {
                 .unwrap_or(0)
                 .saturating_add(own);
             if count > UNREPORTED_SHIFTED_READS {
-                issues.push(LintIssue::ManyShiftedReads {
+                issues.push(|| LintIssue::ManyShiftedReads {
                     clip: clip.id.clone(),
                     source: source.id.clone(),
                     count,
@@ -496,7 +517,7 @@ impl Project {
     /// Unreached keyframes in the other two time bases: composition nodes' settings in
     /// composition time and generated sources' trees in picture time. Compositions or sources
     /// that no clip shows, or whose shown times cannot be bounded, are skipped.
-    fn lint_keyframes_in_other_times(&self, issues: &mut Vec<LintIssue>) {
+    fn lint_keyframes_in_other_times(&self, issues: &mut Issues) {
         let shown = Shown::of(self);
         for composition in &self.compositions {
             let Some(spans) = shown.compositions.get(&composition.id) else {
@@ -579,9 +600,9 @@ impl Project {
 
     /// Empty subpaths and paints without geometry in every shapes generator and layout shape
     /// node: sources' first, then composition nodes'.
-    fn lint_shapes(&self, issues: &mut Vec<LintIssue>) {
-        let lint = |owner: &ShapeLintOwner, generator: &Generator, issues: &mut Vec<LintIssue>| {
-            match generator {
+    fn lint_shapes(&self, issues: &mut Issues) {
+        let lint =
+            |owner: &ShapeLintOwner, generator: &Generator, issues: &mut Issues| match generator {
                 Generator::Shapes { items } => {
                     lint_shape_items(owner, items, "items", issues);
                 }
@@ -591,8 +612,7 @@ impl Project {
                     }
                 }),
                 Generator::Fill { .. } | Generator::Text { .. } | Generator::Effect { .. } => {}
-            }
-        };
+            };
         for source in &self.sources {
             if let Some(generator) = &source.generator {
                 let owner = ShapeLintOwner::Source {
@@ -752,13 +772,13 @@ impl FrameGrid {
             < i128::from(TICKS_PER_SECOND) * i128::from(self.rate.denominator())
     }
 
-    fn check(&self, owner: &LintOwner, range: TimeRange, issues: &mut Vec<LintIssue>) {
+    fn check(&self, owner: &LintOwner, range: TimeRange, issues: &mut Issues) {
         for (edge, time) in [
             (LintEdge::Start, range.start()),
             (LintEdge::End, range.end()),
         ] {
             if !self.on_grid(time) {
-                issues.push(LintIssue::OffFrameBoundary {
+                issues.push(|| LintIssue::OffFrameBoundary {
                     owner: owner.clone(),
                     edge,
                     time,
@@ -773,7 +793,7 @@ impl FrameGrid {
 struct Keyframes<'a> {
     owner: &'a LintOwner,
     shown: &'a [(i64, i64)],
-    issues: &'a mut Vec<LintIssue>,
+    issues: &'a mut Issues,
 }
 
 /// The first and last ticks of `range`.
@@ -903,7 +923,7 @@ impl Keyframes<'_> {
                     .iter()
                     .any(|&(first, last)| after.max(first) <= before.min(last));
             if !reached {
-                self.issues.push(LintIssue::UnreachedKeyframe {
+                self.issues.push(|| LintIssue::UnreachedKeyframe {
                     owner: self.owner.clone(),
                     property: property.to_owned(),
                     time: *time,
@@ -1215,7 +1235,7 @@ fn lint_shape_items(
     owner: &ShapeLintOwner,
     items: &[ShapeItem],
     at: &str,
-    issues: &mut Vec<LintIssue>,
+    issues: &mut Issues,
 ) -> bool {
     let mut geometry = false;
     for (index, item) in items.iter().enumerate() {
@@ -1240,7 +1260,7 @@ fn lint_shape_items(
                 if let Some(first) = paths.first() {
                     for (subpath, entry) in first.subpaths.iter().enumerate() {
                         if entry.vertices.is_empty() {
-                            issues.push(LintIssue::EmptySubpath {
+                            issues.push(|| LintIssue::EmptySubpath {
                                 owner: owner.clone(),
                                 at: format!("{at}.path.subpaths[{subpath}]"),
                             });
@@ -1250,7 +1270,7 @@ fn lint_shape_items(
             }
             ShapeItem::Fill { .. } | ShapeItem::Stroke(_) => {
                 if !geometry {
-                    issues.push(LintIssue::PaintWithoutGeometry {
+                    issues.push(|| LintIssue::PaintWithoutGeometry {
                         owner: owner.clone(),
                         at,
                     });
@@ -1267,11 +1287,11 @@ fn empty_animators(
     owner: &LintOwner,
     animators: &[crate::TextAnimator],
     at: &str,
-    issues: &mut Vec<LintIssue>,
+    issues: &mut Issues,
 ) {
     for (index, animator) in animators.iter().enumerate() {
         if animator.properties.is_empty() {
-            issues.push(LintIssue::EmptyTextAnimator {
+            issues.push(|| LintIssue::EmptyTextAnimator {
                 owner: owner.clone(),
                 at: format!("{at}[{index}]"),
             });
@@ -1280,7 +1300,7 @@ fn empty_animators(
 }
 
 /// Each cue's timeline range, and each timed run's, against the frame grid.
-fn lint_cues(grid: &FrameGrid, track: &crate::Track, issues: &mut Vec<LintIssue>) {
+fn lint_cues(grid: &FrameGrid, track: &crate::Track, issues: &mut Issues) {
     for (index, cue) in track
         .captions
         .iter()
@@ -1350,7 +1370,7 @@ fn lint_caption_animators(
     project: &crate::Project,
     track: &TrackId,
     captions: &crate::Captions,
-    issues: &mut Vec<LintIssue>,
+    issues: &mut Issues,
 ) {
     let owner = LintOwner::CaptionTrack {
         track: track.clone(),
@@ -1401,7 +1421,7 @@ fn lint_caption_animators(
                     .map(|(name, _)| format!("styles.{name}.highlight")),
             );
         for at in highlights {
-            issues.push(LintIssue::HighlightWithoutTimedRuns {
+            issues.push(|| LintIssue::HighlightWithoutTimedRuns {
                 owner: owner.clone(),
                 at,
             });
@@ -1416,7 +1436,7 @@ fn lint_caption_animators(
             ShownCues::Speakers(speakers) => speakers.contains(&name.as_str()),
         };
         if !used {
-            issues.push(LintIssue::UnusedCaptionStyle {
+            issues.push(|| LintIssue::UnusedCaptionStyle {
                 track: track.clone(),
                 style: name.clone(),
             });

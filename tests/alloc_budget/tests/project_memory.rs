@@ -7,8 +7,8 @@ use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 
 use alpha2_model::{
-    MAX_CAPTION_FILE_BYTES, MAX_PROJECT_JSON_BYTES, Project, ProjectLoadError, parse_srt,
-    parse_webvtt,
+    DiagnoseOptions, MAX_CAPTION_FILE_BYTES, MAX_PROJECT_JSON_BYTES, Project, ProjectLoadError,
+    diagnose_project, parse_srt, parse_webvtt,
 };
 
 struct Counting;
@@ -134,4 +134,78 @@ fn a_subtitle_file_of_line_feeds_is_read_within_a_fixed_budget() {
     assert!(srt.cues.is_empty() && vtt.cues.is_empty());
     assert!(held_srt < 1 << 20, "held {held_srt} bytes for SRT");
     assert!(held_vtt < 1 << 20, "held {held_vtt} bytes for WebVTT");
+}
+
+fn keyed_from_second_two(id: &str, keys: i64, seconds: i64) -> String {
+    let keyframes = (0..keys)
+        .map(|at| {
+            format!(
+                r#"{{"time":{},"value":1.0,"interpolation":{{"type":"hold"}}}}"#,
+                240_000 + at
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(",");
+    let range = format!(r#"{{"start":0,"end":{}}}"#, seconds * 120_000);
+    format!(
+        r#"{HEAD},"timeline":{{"tracks":[{{"id":"t","name":"t","kind":"video","clips":[{{"id":"{id}","source_id":"v","timeline_range":{range},"source_range":{range},"visual":{{"opacity":{{"mode":"keyframes","keyframes":[{keyframes}]}}}}}}]}}]}}}}"#
+    )
+}
+
+struct Costs {
+    issues: usize,
+    lint: usize,
+    diagnose: usize,
+}
+
+fn costs(name: &str, json: &str) -> Costs {
+    let project = Project::from_json(json).expect("a valid project");
+    let (issues, lint) = peak(|| project.lint().len());
+    drop(project);
+    let (report, diagnose) = peak(|| diagnose_project(json, &DiagnoseOptions::default()));
+    assert!(report.valid);
+    let (warnings, omitted) = (report.diagnostics.len(), report.omitted);
+    assert_eq!(warnings + omitted, issues);
+    println!(
+        "{name}: document {} bytes, {issues} issues, peak heap: lint {lint}, diagnose {diagnose}",
+        json.len()
+    );
+    Costs {
+        issues,
+        lint,
+        diagnose,
+    }
+}
+
+#[test]
+fn checking_a_project_holds_memory_linear_in_the_document_whatever_its_ids() {
+    let long = "c".repeat(256);
+    let shown = keyed_from_second_two(&long, 20_000, 60);
+    let control = costs("control, keyframes shown", &shown);
+    assert_eq!(control.issues, 0);
+    let hidden = keyed_from_second_two(&long, 20_000, 1);
+    let unreached = costs("keyframes unreached", &hidden);
+    assert_eq!(unreached.issues, 19_999);
+    assert!(
+        unreached.lint < 12 * hidden.len() && unreached.diagnose < control.diagnose + hidden.len(),
+        "lint {} and diagnose {} bytes, {} without an issue, for a document of {} bytes",
+        unreached.lint,
+        unreached.diagnose,
+        control.diagnose,
+        hidden.len()
+    );
+}
+
+#[test]
+fn a_long_id_is_refused_within_a_fixed_budget() {
+    let json = keyed_from_second_two(&"c".repeat(16_384), 5_000, 1);
+    let (refused, _) = peak(|| Project::from_json(&json).is_err());
+    assert!(refused);
+    let (report, held) = peak(|| diagnose_project(&json, &DiagnoseOptions::default()));
+    assert!(!report.valid);
+    assert!(
+        held < 40 * json.len(),
+        "held {held} bytes for a document of {} bytes",
+        json.len()
+    );
 }

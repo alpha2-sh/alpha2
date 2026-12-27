@@ -15,7 +15,7 @@ use alpha2_diagnose::advise::{self, Advisor};
 use alpha2_diagnose::run::{self, Judged, Pack};
 use alpha2_diagnose::schema::Schema;
 use alpha2_diagnose::shape::Finding;
-use alpha2_diagnose::{Diagnostic, Findings, Node, Path, read};
+use alpha2_diagnose::{Collector, Diagnostic, Findings, Node, Path, read};
 
 pub use alpha2_diagnose::{Options as DiagnoseOptions, Report};
 
@@ -116,7 +116,9 @@ impl Pack for ProjectPack {
             Verdict::Accepted(project) => {
                 let index = IdIndex::build(judged.tree, judged.root);
                 let locator = Locator::new(judged.tree, judged.root, &index);
-                for issue in &project.lint() {
+                let (issues, dropped) = project.lint_within(Collector::DEFAULT_CAPACITY);
+                out.add_dropped(dropped);
+                for issue in &issues {
                     let locus = locator.lint(issue);
                     out.add(&locus.path, || {
                         Finding::bare(lint_at(&locator, issue, &locus))
@@ -164,7 +166,7 @@ enum Verdict {
 fn verdict(text: &str) -> Verdict {
     match Project::from_json_unvalidated(text) {
         Ok(project) => {
-            let errors = project.problems(alpha2_diagnose::Collector::DEFAULT_CAPACITY);
+            let errors = project.problems(Collector::DEFAULT_CAPACITY);
             if errors.is_empty() {
                 Verdict::Accepted(Box::new(project))
             } else {
