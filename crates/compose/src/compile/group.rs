@@ -689,7 +689,11 @@ impl Context<'_> {
             lane.clips.iter_mut().for_each(shift);
             out.audio.push(lane);
         }
-        for clip in lanes.visual.iter().flat_map(|lane| &lane.clips) {
+        for (owners, clip) in lanes
+            .visual
+            .iter()
+            .flat_map(|lane| lane.clips.iter().map(move |clip| (&lane.owners, clip)))
+        {
             let Some(file) = self
                 .sources
                 .get(&clip.source_id)
@@ -711,7 +715,7 @@ impl Context<'_> {
             sound.audio = clip.audio.clone();
             sound.time_map = clip.time_map.clone();
             shift(&mut sound);
-            let mut lane = Lane::new(TrackKind::Audio, &BTreeSet::new(), self.here());
+            let mut lane = Lane::new(TrackKind::Audio, owners, self.here());
             lane.clips.push(sound);
             out.audio.push(lane);
         }

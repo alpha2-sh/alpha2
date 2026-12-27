@@ -2035,7 +2035,9 @@ class NodeAudio(TypedDict):
     duck_depth_db: NotRequired[float | None]
     """How far ducking lowers it, in dB (negative). Default -12."""
     duck_under: NotRequired[str | None]
-    """The `id` of a node (or `body`) whose sound this ducks under."""
+    """The `id` of a node (or `body`) whose sound this ducks under, wherever the node stands, a
+    group included.
+    """
     duration: NotRequired[float | None]
     """Length in seconds. Default: the node's own length, else what its parent gives it."""
     fade_in: NotRequired[float | None]
@@ -2125,7 +2127,9 @@ class NodeMusicBed(TypedDict):
     duck_depth_db: NotRequired[float | None]
     """How far ducking lowers it, in dB (negative). Default -12."""
     duck_under: NotRequired[str | None]
-    """The `id` of a node (or `body`) whose sound it ducks under."""
+    """The `id` of a node (or `body`) whose sound it ducks under, wherever the node stands, a
+    group included.
+    """
     duration: NotRequired[float | None]
     """Length in seconds. Default: the node's own length, else what its parent gives it."""
     fade_in: NotRequired[float | None]

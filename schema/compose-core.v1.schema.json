@@ -10636,7 +10636,7 @@
               ]
             },
             "duck_under": {
-              "description": "The `id` of a node (or `body`) whose sound this ducks under.",
+              "description": "The `id` of a node (or `body`) whose sound this ducks under, wherever the node stands, a\ngroup included.",
               "type": [
                 "string",
                 "null"
@@ -10869,7 +10869,7 @@
               ]
             },
             "duck_under": {
-              "description": "The `id` of a node (or `body`) whose sound it ducks under.",
+              "description": "The `id` of a node (or `body`) whose sound it ducks under, wherever the node stands, a\ngroup included.",
               "type": [
                 "string",
                 "null"

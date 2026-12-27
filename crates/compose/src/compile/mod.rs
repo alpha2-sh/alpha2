@@ -200,7 +200,7 @@ impl Lane {
         let style = |lane: &Self| {
             lane.captions
                 .as_ref()
-                .map(|captions| captions.style.clone())
+                .map(|captions| (captions.style.clone(), captions.styles.clone()))
         };
         self.kind == other.kind
             && self.raw.is_none()

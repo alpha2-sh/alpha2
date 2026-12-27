@@ -4721,3 +4721,123 @@ fn a_zoom_that_cannot_be_cropped_or_falls_to_zero_is_refused_at_the_zoom() {
     assert!(dense.starts_with("spec.body.zoom:"), "{dense}");
     assert!(dense.contains("keyframes"), "{dense}");
 }
+
+#[test]
+fn every_captions_node_of_a_sequence_keeps_its_speaker_looks() {
+    let node = |name: &str, color: &str| {
+        json!({"type": "captions", "duration": 2, "speakers": {name: {"color": color}},
+               "cues": [{"text": "Hi", "start": 0, "end": 1, "speaker": name}]})
+    };
+    let look = |compiled: &Value, name: &str, second: i64| {
+        let captions = tracks(compiled)
+            .iter()
+            .map(|track| &track["captions"])
+            .find(|captions| {
+                captions["cues"].as_array().is_some_and(|cues| {
+                    cues.iter()
+                        .any(|cue| cue["timeline_range"]["start"] == second * SECOND)
+                })
+            })
+            .expect("the cue's track");
+        let fill = &captions["styles"][name]["fill"]["color"];
+        [fill["red"].as_f64(), fill["blue"].as_f64()]
+            .map(|channel| channel.map(|value| (value * 255.0).round()))
+    };
+    let (red, blue) = ([Some(255.0), Some(128.0)], [Some(128.0), Some(255.0)]);
+    let both = compile(&json!({"body": {"type": "captions", "duration": 4,
+        "speakers": {"Ann": {"color": "#ff8080"}, "Bob": {"color": "#8080ff"}},
+        "cues": [{"text": "Hi", "start": 0, "end": 1, "speaker": "Ann"},
+                 {"text": "Hi", "start": 2, "end": 3, "speaker": "Bob"}]}}));
+    assert_eq!(look(&both, "Ann", 0), red, "control: one node");
+    assert_eq!(look(&both, "Bob", 2), blue, "control: one node");
+    for second in ["Bob", "Ann"] {
+        let compiled = compile(&json!({"body": {"type": "sequence",
+            "children": [node("Ann", "#ff8080"), node(second, "#8080ff")]}}));
+        assert_eq!(
+            look(&compiled, "Ann", 0),
+            red,
+            "the first node, then {second}"
+        );
+        assert_eq!(
+            look(&compiled, second, 2),
+            blue,
+            "the second node's {second}"
+        );
+    }
+}
+
+#[test]
+fn a_music_bed_ducks_under_a_video_wherever_it_stands() {
+    let video = json!({"type": "media", "path": "talk.mp4", "id": "talk"});
+    let compiles = |body: &Value| {
+        ["body", "talk"].map(|under| {
+            compile_json(
+                &json!({"duration": 3, "body": body, "audio": [
+                    {"type": "music_bed", "path": "music.m4a", "duck_under": under}]})
+                .to_string(),
+                &facts().to_string(),
+                &[],
+            )
+            .map(|_| ())
+            .map_err(|error| error.to_string())
+        })
+    };
+    for (name, body) in [
+        ("control: itself", video.clone()),
+        (
+            "control: a stack",
+            json!({"type": "stack", "children": [video]}),
+        ),
+        (
+            "control: a box",
+            json!({"type": "box", "children": [video]}),
+        ),
+        (
+            "control: a mask",
+            json!({"type": "mask", "shapes": [{"shape": "ellipse"}], "content": video}),
+        ),
+        ("a group", json!({"type": "group", "children": [video]})),
+    ] {
+        assert_eq!(compiles(&body), [Ok(()), Ok(())], "{name}");
+    }
+}
+
+#[test]
+fn a_music_bed_ducks_under_all_it_names_or_is_refused() {
+    let spec = json!({"body": {"type": "sequence", "children": [
+            {"type": "media", "path": "talk.mp4", "duration": 3},
+            {"type": "group", "duration": 3, "children": [{"type": "media", "path": "wide.mp4"}]},
+        ]},
+        "audio": [{"type": "music_bed", "path": "music.m4a", "duck_under": "body"}]});
+    let Ok(text) = compile_json(&spec.to_string(), &facts().to_string(), &[]) else {
+        return;
+    };
+    let compiled: Value = serde_json::from_str(&text).expect("JSON");
+    let body_plays = |clip: &Value| {
+        let file = &compiled["assets"][clip["source_id"].as_str().expect("a source")];
+        clip["audio"]["muted"] == false && (file == "talk.mp4" || file == "wide.mp4")
+    };
+    let heard = tracks(&compiled)
+        .iter()
+        .filter(|track| {
+            track["clips"]
+                .as_array()
+                .is_some_and(|clips| clips.iter().any(body_plays))
+        })
+        .map(|track| track["id"].clone())
+        .collect::<Vec<_>>();
+    let ducked_under = tracks(&compiled)
+        .iter()
+        .flat_map(|track| {
+            track["audio"]["effects"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default()
+        })
+        .map(|effect| effect["sidechain"]["track"].clone())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        ducked_under, heard,
+        "the tracks ducked under, and those the body sounds on"
+    );
+}

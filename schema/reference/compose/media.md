@@ -49,7 +49,7 @@ A sound file.
 |---|---|---|---|---|
 | `at` | `number \| null` | optional |  | Seconds from the parent's start (an overlay's: the video's). Ignored in a sequence. |
 | `duck_depth_db` | `number \| null` | optional |  | How far ducking lowers it, in dB (negative). Default -12. |
-| `duck_under` | `string \| null` | optional |  | The `id` of a node (or `body`) whose sound this ducks under. |
+| `duck_under` | `string \| null` | optional |  | The `id` of a node (or `body`) whose sound this ducks under, wherever the node stands, a group included. |
 | `duration` | `number \| null` | optional |  | Length in seconds. Default: the node's own length, else what its parent gives it. |
 | `fade_in` | `number \| null` | optional |  | Seconds of fade in. |
 | `fade_out` | `number \| null` | optional |  | Seconds of fade out. |
@@ -68,7 +68,7 @@ Music under the video, faded in and out and ducked under speech.
 |---|---|---|---|---|
 | `at` | `number \| null` | optional |  | Seconds from the parent's start (an overlay's: the video's). Ignored in a sequence. |
 | `duck_depth_db` | `number \| null` | optional |  | How far ducking lowers it, in dB (negative). Default -12. |
-| `duck_under` | `string \| null` | optional |  | The `id` of a node (or `body`) whose sound it ducks under. |
+| `duck_under` | `string \| null` | optional |  | The `id` of a node (or `body`) whose sound it ducks under, wherever the node stands, a group included. |
 | `duration` | `number \| null` | optional |  | Length in seconds. Default: the node's own length, else what its parent gives it. |
 | `fade_in` | `number \| null` | optional |  | Seconds of fade in. Default 1. |
 | `fade_out` | `number \| null` | optional |  | Seconds of fade out at the end. Default 2. |

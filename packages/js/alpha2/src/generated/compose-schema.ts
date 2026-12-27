@@ -2890,7 +2890,8 @@ export type Node =
        */
       readonly duck_depth_db?: number | null;
       /**
-       * The `id` of a node (or `body`) whose sound this ducks under.
+       * The `id` of a node (or `body`) whose sound this ducks under, wherever the node stands, a
+       * group included.
        */
       readonly duck_under?: string | null;
       /**
@@ -3034,7 +3035,8 @@ export type Node =
        */
       readonly duck_depth_db?: number | null;
       /**
-       * The `id` of a node (or `body`) whose sound it ducks under.
+       * The `id` of a node (or `body`) whose sound it ducks under, wherever the node stands, a
+       * group included.
        */
       readonly duck_under?: string | null;
       /**

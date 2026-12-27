@@ -1695,7 +1695,8 @@ pub struct Audio {
     /// Seconds of fade out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fade_out: Option<f64>,
-    /// The `id` of a node (or `body`) whose sound this ducks under.
+    /// The `id` of a node (or `body`) whose sound this ducks under, wherever the node stands, a
+    /// group included.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duck_under: Option<String>,
     /// How far ducking lowers it, in dB (negative). Default -12.
@@ -1801,7 +1802,8 @@ pub struct MusicBed {
     /// Seconds of fade out at the end. Default 2.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fade_out: Option<f64>,
-    /// The `id` of a node (or `body`) whose sound it ducks under.
+    /// The `id` of a node (or `body`) whose sound it ducks under, wherever the node stands, a
+    /// group included.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duck_under: Option<String>,
     /// How far ducking lowers it, in dB (negative). Default -12.
