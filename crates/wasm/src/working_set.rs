@@ -2,7 +2,7 @@ use alpha2_engine::EngineProject;
 use alpha2_engine::frame_store::{FrameStore, WorkingSetOverBudget};
 use alpha2_eval::FrameNeed;
 use alpha2_model::MediaKind;
-use alpha2_render::{RenderSize, SourcePresentation};
+use alpha2_render::{RenderSize, SourceFit};
 use alpha2_time::MediaTime;
 use std::collections::HashSet;
 use wasm_bindgen::prelude::*;
@@ -14,46 +14,29 @@ use crate::web::{coded_error, invalid_input, typed_error};
 pub(crate) const GPU_WORKING_SET_BYTES: u64 = 4 << 30;
 pub(crate) const CPU_WORKING_SET_BYTES: u64 = 2 << 30;
 
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct Fit {
-    pub(crate) canvas: RenderSize,
-    pub(crate) reduction: u32,
-}
-
-impl Fit {
-    pub(crate) fn new(
-        project: Option<&EngineProject>,
-        source_id: &str,
-        canvas: RenderSize,
-        reduction: Option<u32>,
-    ) -> Result<Self, JsValue> {
-        let asked = reduction.unwrap_or(1);
-        if !(asked.is_power_of_two() && asked <= 16) {
-            return Err(invalid_input(format!(
-                "a stored picture is reduced by 1, 2, 4, 8 or 16, not {asked}"
-            )));
-        }
-        let allowed = project
-            .filter(|_| asked > 1)
-            .and_then(|project| {
-                let source = alpha2_media::SourceId::new(source_id).ok()?;
-                Some(project.source_reductions().of(&source))
-            })
-            .unwrap_or(asked);
-        Ok(Self {
-            canvas,
-            reduction: asked.min(allowed),
+pub(crate) fn source_fit(
+    project: Option<&EngineProject>,
+    source_id: &str,
+    canvas: RenderSize,
+    reduction: Option<u32>,
+) -> Result<SourceFit, JsValue> {
+    let asked = reduction.unwrap_or(1);
+    if !(asked.is_power_of_two() && asked <= 16) {
+        return Err(invalid_input(format!(
+            "a stored picture is reduced by 1, 2, 4, 8 or 16, not {asked}"
+        )));
+    }
+    let allowed = project
+        .filter(|_| asked > 1)
+        .and_then(|project| {
+            let source = alpha2_media::SourceId::new(source_id).ok()?;
+            Some(project.source_reductions().of(&source))
         })
-    }
-
-    pub(crate) fn stored(self, shown: SourcePresentation) -> SourcePresentation {
-        SourcePresentation {
-            output_size: self.canvas,
-            canvas: self.canvas,
-            ..shown
-        }
-        .reduced(self.reduction)
-    }
+        .unwrap_or(asked);
+    Ok(SourceFit {
+        canvas,
+        reduction: asked.min(allowed),
+    })
 }
 
 pub(crate) fn working_set_refusal(refusal: WorkingSetOverBudget) -> JsValue {

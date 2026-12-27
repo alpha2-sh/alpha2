@@ -83,7 +83,7 @@ impl SurfaceImport for Collecting {
     fn prepare(
         &self,
         _renderer: &Renderer,
-        _size: RenderSize,
+        _fit: SourceFit,
         _color: ColorPolicy,
         _facts: &FrameFacts,
         _lease: &Arc<dyn SurfaceLease>,
@@ -103,7 +103,7 @@ impl SurfaceImport for NoImport {
     fn prepare(
         &self,
         _renderer: &Renderer,
-        _size: RenderSize,
+        _fit: SourceFit,
         _color: ColorPolicy,
         _facts: &FrameFacts,
         _lease: &Arc<dyn SurfaceLease>,
@@ -1898,6 +1898,44 @@ fn releasing_sources_drops_their_frames_and_keeps_the_others() {
     assert!(!cache.holds("b", 0));
 }
 
+#[test]
+fn a_layer_scaled_up_by_an_edit_is_prepared_again() {
+    let renderer = CpuRenderer::new(1);
+    let opened = std::rc::Rc::default();
+    let seeks = Arc::default();
+    let mut sources = StreamSources::new(noting_opener("first", &opened, &seeks));
+    let mut cache = SourceFrameCache::for_renderer(ExportRenderer::Cpu(&renderer), 1 << 24);
+    let mut stored = |reduction| {
+        let need = FrameNeed {
+            reduction,
+            ..need_of("a", 0)
+        };
+        cache
+            .fill(
+                ExportRenderer::Cpu(&renderer),
+                RenderSize::new(SIZE, SIZE).expect("size"),
+                alpha2_engine::color_policy(&alpha2_model::ColorPipeline::default()),
+                (0, &[need]),
+                &mut sources,
+                &CancelToken::default(),
+            )
+            .expect("fill");
+        cache.unpin();
+        cache
+            .provider()
+            .texture_for(&SourceId::new("a").expect("id"), MediaTime::ZERO)
+            .and_then(alpha2_render::SourceView::cpu_source)
+            .expect("a CPU picture")
+            .settled(&renderer)
+            .retained_bytes()
+    };
+    let full = u64::from(SIZE * SIZE) * 8;
+    assert_eq!(stored(4), full / 16);
+    assert_eq!(stored(8), full / 16, "a picture larger than needed is kept");
+    assert_eq!(stored(2), full / 4);
+    assert_eq!(stored(1), full);
+}
+
 struct Gops {
     tracks: Vec<TrackInfo>,
     decode_order: Vec<i64>,
@@ -2523,7 +2561,7 @@ impl SurfaceImport for Refusing {
     fn prepare(
         &self,
         renderer: &Renderer,
-        size: RenderSize,
+        fit: SourceFit,
         color: ColorPolicy,
         _facts: &FrameFacts,
         _lease: &Arc<dyn SurfaceLease>,
@@ -2533,7 +2571,7 @@ impl SurfaceImport for Refusing {
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         match &self.imports_first {
             Some(frame) if asked == 0 => {
-                prepare_gpu(renderer, size, color, frame).map_err(|message| {
+                prepare_gpu(renderer, fit, color, frame).map_err(|message| {
                     SurfaceImportError::Failed {
                         fault: None,
                         message,

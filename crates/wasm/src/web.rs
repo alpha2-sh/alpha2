@@ -13,7 +13,7 @@ use alpha2_media::{
 };
 use alpha2_model::Project;
 use alpha2_render::{
-    EffectId, Lut3dData, RenderSize, Renderer, SourcePresentation, builtin_catalog_json,
+    EffectId, Lut3dData, RenderSize, Renderer, SourceFit, SourcePresentation, builtin_catalog_json,
 };
 use alpha2_time::{FrameRate, MediaTime, TimeRange};
 use std::sync::Arc;
@@ -32,7 +32,9 @@ use crate::present::{
 };
 use crate::project_audio::ProjectAudio;
 use crate::project_cache::StalePresentations;
-use crate::working_set::{Fit, GPU_WORKING_SET_BYTES, hold_needs, pin_frame, working_set_refusal};
+use crate::working_set::{
+    GPU_WORKING_SET_BYTES, hold_needs, pin_frame, source_fit, working_set_refusal,
+};
 
 /// An `Alpha2Error` with the `code` chosen by the caller, never parsed from the message.
 pub(crate) fn coded_error(code: Code, message: impl std::fmt::Display) -> JsValue {
@@ -1086,7 +1088,7 @@ impl WebEffectRegistry {
                 },
             )
             .map_err(|error| typed_error(&error))
-            .and_then(|canvas| Fit::new(self.project.as_ref(), &source_id, canvas, reduction));
+            .and_then(|canvas| source_fit(self.project.as_ref(), &source_id, canvas, reduction));
         let fit = match fit {
             Ok(fit) => fit,
             Err(error) => {
@@ -1154,7 +1156,7 @@ impl WebEffectRegistry {
     ) -> Result<JsValue, JsValue> {
         let placement = presented_placement(output_width, output_height, rotation_degrees, mirror)
             .and_then(|(canvas, orientation)| {
-                let fit = Fit::new(self.project.as_ref(), &source_id, canvas, reduction)?;
+                let fit = source_fit(self.project.as_ref(), &source_id, canvas, reduction)?;
                 Ok((fit, orientation))
             });
         let (fit, orientation) = match placement {
@@ -1212,7 +1214,7 @@ impl WebEffectRegistry {
     ) -> Result<JsValue, JsValue> {
         let placement = presented_placement(output_width, output_height, rotation_degrees, mirror)
             .and_then(|(canvas, orientation)| {
-                let fit = Fit::new(self.project.as_ref(), &source_id, canvas, reduction)?;
+                let fit = source_fit(self.project.as_ref(), &source_id, canvas, reduction)?;
                 Ok((fit, orientation))
             });
         let (fit, orientation) = match placement {
@@ -1284,7 +1286,7 @@ impl WebEffectRegistry {
         let image = PresentedImage::Frame(frame);
         let placement = presented_placement(output_width, output_height, rotation_degrees, mirror)
             .and_then(|(canvas, orientation)| {
-                let fit = Fit::new(self.project.as_ref(), &source_id, canvas, reduction)?;
+                let fit = source_fit(self.project.as_ref(), &source_id, canvas, reduction)?;
                 Ok((fit, orientation))
             });
         let (fit, orientation) = match placement {
@@ -1365,7 +1367,7 @@ impl WebEffectRegistry {
             RenderSize::new(coded_width, coded_height).map_err(|error| typed_error(&error))?;
         let canvas =
             RenderSize::new(output_width, output_height).map_err(|error| typed_error(&error))?;
-        let fit = Fit::new(self.project.as_ref(), &source_id, canvas, reduction)?;
+        let fit = source_fit(self.project.as_ref(), &source_id, canvas, reduction)?;
         let sample_aspect_ratio = alpha2_media::SampleAspectRatio::of_display(
             (visible[2], visible[3]),
             (display_width, display_height),
@@ -1449,7 +1451,7 @@ impl WebEffectRegistry {
     ) -> Result<JsValue, JsValue> {
         let canvas =
             RenderSize::new(output_width, output_height).map_err(|error| typed_error(&error))?;
-        let fit = Fit::new(self.project.as_ref(), source_id, canvas, reduction)?;
+        let fit = source_fit(self.project.as_ref(), source_id, canvas, reduction)?;
         match &mut self.backend {
             Backend::Gpu(gpu) => gpu.upload_presented_pixels(
                 source_id,
@@ -1494,7 +1496,7 @@ impl WebEffectRegistry {
     ) -> Result<JsValue, JsValue> {
         let canvas =
             RenderSize::new(output_width, output_height).map_err(|error| typed_error(&error))?;
-        let fit = Fit::new(self.project.as_ref(), source_id, canvas, reduction)?;
+        let fit = source_fit(self.project.as_ref(), source_id, canvas, reduction)?;
         match &mut self.backend {
             Backend::Gpu(gpu) => gpu.upload_presented_pixels(
                 source_id,
@@ -1532,7 +1534,7 @@ impl WebEffectRegistry {
     ) -> Result<JsValue, JsValue> {
         let canvas =
             RenderSize::new(output_width, output_height).map_err(|error| typed_error(&error))?;
-        let fit = Fit::new(self.project.as_ref(), source_id, canvas, reduction)?;
+        let fit = source_fit(self.project.as_ref(), source_id, canvas, reduction)?;
         match &mut self.backend {
             Backend::Gpu(gpu) => gpu.upload_presented_pixels(
                 source_id,
@@ -1571,7 +1573,7 @@ impl WebEffectRegistry {
     ) -> Result<JsValue, JsValue> {
         let canvas =
             RenderSize::new(output_width, output_height).map_err(|error| typed_error(&error))?;
-        let fit = Fit::new(self.project.as_ref(), source_id, canvas, reduction)?;
+        let fit = source_fit(self.project.as_ref(), source_id, canvas, reduction)?;
         match &mut self.backend {
             Backend::Gpu(gpu) => gpu.upload_presented_pixels(
                 source_id,
@@ -2864,7 +2866,7 @@ impl GpuState {
         media_time_ticks: i64,
         image: PresentedImage,
         declared: Option<ColorMetadata>,
-        fit: Fit,
+        fit: SourceFit,
         orientation: Orientation,
         degraded: bool,
         source_uploads: &mut u64,
@@ -2984,7 +2986,7 @@ impl GpuState {
         width: u32,
         height: u32,
         pixels: PresentedPixels<'_>,
-        fit: Fit,
+        fit: SourceFit,
         source_uploads: &mut u64,
     ) -> Result<JsValue, JsValue> {
         self.ensure_device()?;
@@ -3029,7 +3031,7 @@ impl GpuState {
         width: u32,
         height: u32,
         pixels: PresentedPixels<'_>,
-        fit: Fit,
+        fit: SourceFit,
     ) -> Result<UploadedTexture, JsValue> {
         validate_texture_extent(
             self.renderer.limits().max_texture_dimension_2d,

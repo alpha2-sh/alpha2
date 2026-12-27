@@ -6,8 +6,8 @@ use alpha2_engine::{
 use alpha2_media::{ColorMetadata, Orientation, VideoCodec, YuvEncoding};
 use alpha2_render::{
     CpuImage, CpuRenderer, CpuSource, EffectId, Lut3dData, PlaneTarget, RenderControls, RenderSize,
-    RgbaPixels, SourceAlpha, SourcePlane, SourcePresentation, SourceView, Yuv420pTargets, YuvFrame,
-    YuvPlanes,
+    RgbaPixels, SourceAlpha, SourceFit, SourcePlane, SourcePresentation, SourceView,
+    Yuv420pTargets, YuvFrame, YuvPlanes,
 };
 use alpha2_time::MediaTime;
 use std::collections::HashSet;
@@ -24,7 +24,7 @@ use crate::web::{
     CompiledKind, WebCompiledEffect, coded_error, export_waiting, internal_error, invalid_input,
     invalid_state, missing_frames, result_cache_json, typed_error,
 };
-use crate::working_set::{CPU_WORKING_SET_BYTES, Fit, pin_frame, working_set_refusal};
+use crate::working_set::{CPU_WORKING_SET_BYTES, pin_frame, working_set_refusal};
 
 const DEFAULT_CPU_FRAME_BYTES: u64 = 256 << 20;
 
@@ -291,7 +291,7 @@ impl CpuState {
         size: RenderSize,
         pixels: Vec<u8>,
         alpha: SourceAlpha,
-        fit: Fit,
+        fit: SourceFit,
         orientation: Orientation,
     ) -> Result<CpuFrame, JsValue> {
         let source = self
@@ -318,7 +318,7 @@ impl CpuState {
         image: &JsValue,
         size: (u32, u32),
         declared: Option<ColorMetadata>,
-        fit: Fit,
+        fit: SourceFit,
         orientation: Orientation,
         source_uploads: &mut u64,
     ) -> Result<JsValue, JsValue> {
@@ -382,7 +382,7 @@ impl CpuState {
         height: u32,
         pixels: Vec<u8>,
         premultiplied: bool,
-        fit: Fit,
+        fit: SourceFit,
         source_uploads: &mut u64,
     ) -> Result<JsValue, JsValue> {
         let size = RenderSize::new(width, height).map_err(|error| typed_error(&error))?;
@@ -408,7 +408,7 @@ impl CpuState {
         width: u32,
         height: u32,
         pixels: &[u16],
-        fit: Fit,
+        fit: SourceFit,
         source_uploads: &mut u64,
     ) -> Result<JsValue, JsValue> {
         let size = RenderSize::new(width, height).map_err(|error| typed_error(&error))?;

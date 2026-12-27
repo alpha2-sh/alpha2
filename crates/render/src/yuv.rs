@@ -445,6 +445,37 @@ impl SourcePresentation {
     }
 }
 
+/// The canvas a source is contained in, and how many times smaller than it, per axis, the picture
+/// is stored ([`SourcePresentation::reduced`]).
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub struct SourceFit {
+    /// The canvas.
+    pub canvas: RenderSize,
+    /// 1, 2, 4, 8 or 16.
+    pub reduction: u32,
+}
+
+impl From<RenderSize> for SourceFit {
+    fn from(canvas: RenderSize) -> Self {
+        Self {
+            canvas,
+            reduction: 1,
+        }
+    }
+}
+
+impl SourceFit {
+    /// `shown` contained in this canvas and stored at this reduction.
+    #[must_use]
+    pub fn stored(self, shown: SourcePresentation) -> SourcePresentation {
+        SourcePresentation {
+            canvas: self.canvas,
+            ..shown
+        }
+        .reduced(self.reduction)
+    }
+}
+
 /// Mirrors the largest `filter_grid` axis in yuv-to-linear.wesl and rgba-present.wesl.
 const MAX_FILTER_TAPS: f64 = 8.0;
 

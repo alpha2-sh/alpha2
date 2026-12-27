@@ -123,7 +123,7 @@ fn present(
     let pts = frame.pts;
     let source = alpha2_render::decoded::present_decoded(
         renderer,
-        target,
+        target.into(),
         ColorPolicy::ToneMapHdr(alpha2_render::hdr::HdrToneMap::default()),
         frame,
     )?;

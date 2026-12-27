@@ -386,7 +386,7 @@ impl Host {
                 "encodeChannelDepth": pipeline_limits.encode_channel_depth,
             }),
         );
-        let mut gpu_frames = self.export_gpu_frames(size, project);
+        let mut gpu_frames = self.export_gpu_frames(size, snapshot);
         let mut decode_worker = DecodeWorker::spawn(
             project,
             assets,

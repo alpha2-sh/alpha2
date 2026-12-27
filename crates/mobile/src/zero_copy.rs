@@ -94,7 +94,9 @@ mod android {
     };
     use alpha2_media::YuvFormat;
     use alpha2_native_gpu::{AhbImportError, AhbImporter, AhbPlanes, NativePlaneLayout};
-    use alpha2_render::{ColorPolicy, ExternalTextureLease, GpuVideoPlanes, RenderSize, Renderer};
+    use alpha2_render::{
+        ColorPolicy, ExternalTextureLease, GpuVideoPlanes, RenderSize, Renderer, SourceFit,
+    };
 
     use super::GpuFrames;
 
@@ -163,7 +165,7 @@ mod android {
         fn prepare(
             &self,
             renderer: &Renderer,
-            size: RenderSize,
+            fit: SourceFit,
             color: ColorPolicy,
             facts: &FrameFacts,
             lease: &Arc<dyn SurfaceLease>,
@@ -221,7 +223,7 @@ mod android {
             };
             let prepared = prepare_gpu_planes(
                 renderer,
-                size,
+                fit,
                 color,
                 facts,
                 GpuVideoPlanes {
@@ -287,7 +289,9 @@ mod apple {
         MetalEncoderPlanes, MetalImportLease, NativePlaneLayout, SharedMetalContext,
         pixel_buffer_surface_id,
     };
-    use alpha2_render::{ColorPolicy, ExternalTextureLease, GpuVideoPlanes, RenderSize, Renderer};
+    use alpha2_render::{
+        ColorPolicy, ExternalTextureLease, GpuVideoPlanes, RenderSize, Renderer, SourceFit,
+    };
 
     use super::GpuFrames;
 
@@ -352,7 +356,7 @@ mod apple {
         fn copy(
             &self,
             renderer: &Renderer,
-            size: RenderSize,
+            fit: SourceFit,
             color: ColorPolicy,
             facts: &FrameFacts,
             surface: &AppleSurface,
@@ -371,7 +375,7 @@ mod apple {
             }
             .to_cpu()
             .ok_or_else(|| "the copy is not a frame in memory".to_owned())?;
-            let prepared = prepare_gpu(renderer, size, color, &frame)?;
+            let prepared = prepare_gpu(renderer, fit, color, &frame)?;
             self.fallbacks.fetch_add(1, Ordering::Relaxed);
             Ok(prepared)
         }
@@ -381,7 +385,7 @@ mod apple {
         fn prepare(
             &self,
             renderer: &Renderer,
-            size: RenderSize,
+            fit: SourceFit,
             color: ColorPolicy,
             facts: &FrameFacts,
             lease: &Arc<dyn SurfaceLease>,
@@ -423,7 +427,7 @@ mod apple {
                         });
                     }
                     return self
-                        .copy(renderer, size, color, facts, surface, &error.to_string())
+                        .copy(renderer, fit, color, facts, surface, &error.to_string())
                         .map_err(failed);
                 }
             };
@@ -440,7 +444,7 @@ mod apple {
             };
             let prepared = prepare_gpu_planes(
                 renderer,
-                size,
+                fit,
                 color,
                 facts,
                 GpuVideoPlanes {

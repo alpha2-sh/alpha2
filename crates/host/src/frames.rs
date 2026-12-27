@@ -7,6 +7,7 @@ use crate::decode::{
 };
 use crate::error::HostPipelineError;
 use alpha2_engine::{Following, FollowingFrame, FrameProvider};
+use alpha2_eval::SourceReductions;
 use alpha2_media::{
     CancelToken, DecodeEvent, DecodeRequest, DecodeRequestKind, DecodedVideoFrame, Decoder,
     PixelFormat, SourceId,
@@ -29,7 +30,7 @@ use alpha2_native_gpu::{
 };
 use alpha2_render::{
     ColorPolicy, PendingSourceWork, RenderCacheKey, RenderSize, RenderedTexture, Renderer,
-    SourcePlane, SourcePresentation, SourceView, YuvFrame,
+    SourceFit, SourcePlane, SourcePresentation, SourceView, YuvFrame,
 };
 #[cfg(all(
     any(target_os = "linux", target_os = "macos", target_os = "windows"),
@@ -146,6 +147,10 @@ pub(crate) struct PhysicalFrameKey {
 }
 
 impl PhysicalFrameKey {
+    pub(crate) const fn source(&self) -> &SourceId {
+        &self.source
+    }
+
     pub(crate) const fn pts(&self) -> MediaTime {
         self.pts
     }
@@ -297,6 +302,7 @@ impl FrameInstallMetrics {
 /// place where the platform allows, within the surface budget.
 pub struct NativeGpuFrames {
     pub size: RenderSize,
+    pub reductions: SourceReductions,
     cache_scope: u64,
     pub color: ColorPolicy,
     generation: Option<u64>,
@@ -330,6 +336,7 @@ impl NativeGpuFrames {
     pub fn new(size: RenderSize, cache_scope: u64) -> Self {
         Self {
             size,
+            reductions: SourceReductions::default(),
             cache_scope,
             color: alpha2_engine::color_policy(&alpha2_model::ColorPipeline::default()),
             generation: None,
@@ -420,9 +427,17 @@ impl NativeGpuFrames {
         Ok(())
     }
 
+    fn fit(&self, source: &SourceId) -> SourceFit {
+        SourceFit {
+            canvas: self.size,
+            reduction: self.reductions.of(source),
+        }
+    }
+
     fn upload_native(
         &self,
         renderer: &Renderer,
+        fit: SourceFit,
         frame: &NativeVideoFrame,
     ) -> Result<NativeUpload, SurfaceError> {
         #[cfg(test)]
@@ -431,7 +446,7 @@ impl NativeGpuFrames {
         {
             upload_native_frame(
                 renderer,
-                self.size,
+                fit,
                 self.color,
                 frame,
                 self.vulkan.as_ref(),
@@ -442,13 +457,13 @@ impl NativeGpuFrames {
         #[cfg(not(all(target_os = "macos", feature = "hwdecode")))]
         #[cfg(not(all(target_os = "windows", feature = "hwdecode")))]
         {
-            upload_native_frame(renderer, self.size, self.color, frame)
+            upload_native_frame(renderer, fit, self.color, frame)
         }
         #[cfg(all(target_os = "macos", feature = "hwdecode"))]
         {
             upload_native_frame(
                 renderer,
-                self.size,
+                fit,
                 self.color,
                 frame,
                 self.metal.as_ref(),
@@ -459,7 +474,7 @@ impl NativeGpuFrames {
         {
             upload_native_frame(
                 renderer,
-                self.size,
+                fit,
                 self.color,
                 frame,
                 self.d3d12.as_ref(),
@@ -474,10 +489,11 @@ impl NativeGpuFrames {
     pub(crate) fn upload_or_download(
         &self,
         renderer: &Renderer,
+        fit: SourceFit,
         frame: &NativeVideoFrame,
         metrics: &mut FrameInstallMetrics,
     ) -> Result<(NativeUpload, bool), HostPipelineError> {
-        match self.upload_native(renderer, frame) {
+        match self.upload_native(renderer, fit, frame) {
             Ok(upload) => Ok((upload, true)),
             Err(SurfaceError::Import(error)) if frame.is_hardware() && self.import_fallback => {
                 let download = Instant::now();
@@ -493,7 +509,7 @@ impl NativeGpuFrames {
                     .saturating_add(plane_bytes(&cpu));
                 metrics.import_fallbacks = metrics.import_fallbacks.saturating_add(1);
                 let upload = self
-                    .upload_native(renderer, &NativeVideoFrame::Cpu(cpu))
+                    .upload_native(renderer, fit, &NativeVideoFrame::Cpu(cpu))
                     .map_err(SurfaceError::into_error)?;
                 Ok((upload, false))
             }
@@ -567,8 +583,9 @@ impl NativeGpuFrames {
                 if self.images.contains_key(&decoded.source) {
                     continue;
                 }
+                let fit = self.fit(&decoded.source);
                 let (upload, imported) =
-                    self.upload_or_download(renderer, &decoded.frame, &mut metrics)?;
+                    self.upload_or_download(renderer, fit, &decoded.frame, &mut metrics)?;
                 let uploaded = metrics.record_upload(upload, &decoded.frame, imported);
                 self.images.insert(decoded.source, uploaded);
             } else {
@@ -585,7 +602,8 @@ impl NativeGpuFrames {
             }
         }
         for (source, frame) in std::mem::take(&mut self.waiting_images) {
-            let (upload, imported) = self.upload_or_download(renderer, &frame, &mut metrics)?;
+            let (upload, imported) =
+                self.upload_or_download(renderer, self.fit(&source), &frame, &mut metrics)?;
             let uploaded = metrics.record_upload(upload, &frame, imported);
             self.images.insert(source, uploaded);
         }
@@ -644,7 +662,8 @@ impl NativeGpuFrames {
             metrics.physical_reuses = metrics.physical_reuses.saturating_add(1);
             return Ok(Arc::clone(uploaded));
         }
-        let (upload, imported) = self.upload_or_download(renderer, frame, metrics)?;
+        let (upload, imported) =
+            self.upload_or_download(renderer, self.fit(&picture.source), frame, metrics)?;
         let uploaded = Arc::new(metrics.record_upload(upload, frame, imported));
         self.physical_frames
             .insert(picture.clone(), Arc::clone(&uploaded));
@@ -772,6 +791,7 @@ pub struct SourceSupplyMetrics {
 /// The comparison path's frame supply, decoded synchronously with software decoders.
 pub struct NativeFrames {
     pub size: RenderSize,
+    pub reductions: SourceReductions,
     cache_scope: u64,
     pub providers: std::sync::Arc<alpha2_host_pipeline::providers::ProviderMedia>,
     pub color: ColorPolicy,
@@ -828,6 +848,7 @@ impl NativeFrames {
         }
         Ok(Self {
             size,
+            reductions: SourceReductions::default(),
             cache_scope,
             providers: alpha2_host_pipeline::providers::ProviderMedia::none(),
             color: alpha2_engine::color_policy(&project.settings.color),
@@ -843,6 +864,13 @@ impl NativeFrames {
             supplied: 0,
             decoding,
         })
+    }
+
+    fn fit(&self, source: &SourceId) -> SourceFit {
+        SourceFit {
+            canvas: self.size,
+            reduction: self.reductions.of(source),
+        }
     }
 
     /// `needs` comes from [`alpha2_eval::frame_needs`], so generators and composition sources ask
@@ -955,7 +983,8 @@ impl NativeFrames {
                     metrics.physical_reuses = metrics.physical_reuses.saturating_add(1);
                     Arc::clone(uploaded)
                 } else {
-                    let upload = upload_frame(renderer, self.size, self.color, &frame)?;
+                    let upload =
+                        upload_frame(renderer, self.fit(&need.source_id), self.color, &frame)?;
                     metrics.direct_yuv_frames = metrics
                         .direct_yuv_frames
                         .saturating_add(u64::from(upload.direct_yuv));
@@ -1033,7 +1062,7 @@ impl NativeFrames {
         metrics.decode = metrics.decode.saturating_add(decode_started.elapsed());
         let mut upload = |frames: &Self| {
             let upload_started = Instant::now();
-            let upload = upload_frame(renderer, frames.size, frames.color, &frame)?;
+            let upload = upload_frame(renderer, frames.fit(&source), frames.color, &frame)?;
             metrics.convert_upload = metrics
                 .convert_upload
                 .saturating_add(upload_started.elapsed());
@@ -1089,7 +1118,7 @@ impl NativeFrames {
         };
         metrics.decode = metrics.decode.saturating_add(decode_started.elapsed());
         let upload_started = Instant::now();
-        let upload = upload_frame(renderer, self.size, self.color, &frame)?;
+        let upload = upload_frame(renderer, self.fit(&source), self.color, &frame)?;
         let (uploaded, direct_yuv) = (upload.texture, upload.direct_yuv);
         metrics.direct_yuv_frames = metrics
             .direct_yuv_frames
@@ -1184,7 +1213,7 @@ impl NativeFrames {
             Arc::clone(uploaded)
         } else {
             let upload_started = Instant::now();
-            let upload = upload_frame(renderer, self.size, self.color, &position.frame)?;
+            let upload = upload_frame(renderer, self.fit(&source), self.color, &position.frame)?;
             let (uploaded, direct_yuv) = (upload.texture, upload.direct_yuv);
             metrics.convert_upload = metrics
                 .convert_upload
@@ -1309,7 +1338,7 @@ fn reserve_surface(
 #[allow(clippy::too_many_lines)]
 pub fn upload_native_frame(
     renderer: &Renderer,
-    size: RenderSize,
+    fit: SourceFit,
     color: ColorPolicy,
     frame: &NativeVideoFrame,
     #[cfg(all(target_os = "linux", feature = "hwdecode"))] vulkan: Option<&SharedVulkanContext>,
@@ -1325,7 +1354,7 @@ pub fn upload_native_frame(
     };
     refuse_hdr(color, frame_color)?;
     match frame {
-        NativeVideoFrame::Cpu(frame) => Ok(upload_frame(renderer, size, color, frame)?),
+        NativeVideoFrame::Cpu(frame) => Ok(upload_frame(renderer, fit, color, frame)?),
         NativeVideoFrame::Hardware {
             metadata,
             surface,
@@ -1350,9 +1379,9 @@ pub fn upload_native_frame(
                 // with the texture it samples.
                 let coded = RenderSize::new(imported.coded_size[0], imported.coded_size[1])
                     .map_err(HostPipelineError::from_error)?;
-                let presentation = SourcePresentation {
-                    output_size: size,
-                    canvas: size,
+                let presentation = fit.stored(SourcePresentation {
+                    output_size: fit.canvas,
+                    canvas: fit.canvas,
                     visible_rect: metadata.visible_rect,
                     orientation: metadata.orientation,
                     sample_aspect_ratio: (
@@ -1360,7 +1389,7 @@ pub fn upload_native_frame(
                         metadata.sample_aspect_ratio.den,
                     ),
                     chroma_siting: metadata.chroma_location,
-                };
+                });
                 let external: Arc<dyn ExternalTextureLease> = Arc::new(HostVulkanLease {
                     import: Arc::clone(&imported.lease),
                     _reservation: reservation,
@@ -1434,7 +1463,7 @@ pub fn upload_native_frame(
                 // with the texture it samples.
                 let coded = RenderSize::new(imported.coded_size[0], imported.coded_size[1])
                     .map_err(HostPipelineError::from_error)?;
-                let presentation = native_presentation(size, metadata, imported.visible_rect);
+                let presentation = native_presentation(fit, metadata, imported.visible_rect);
                 let external: Arc<dyn ExternalTextureLease> = Arc::new(HostMetalLease {
                     import: Arc::clone(&imported.lease),
                     _reservation: reservation,
@@ -1501,7 +1530,7 @@ pub fn upload_native_frame(
                 let coded = RenderSize::new(imported.width, imported.height)
                     .map_err(HostPipelineError::from_error)?;
                 let presentation = native_presentation(
-                    size,
+                    fit,
                     metadata,
                     [
                         metadata.visible_rect.x,
@@ -1560,13 +1589,13 @@ pub fn upload_native_frame(
 
 #[cfg(all(any(target_os = "macos", target_os = "windows"), feature = "hwdecode"))]
 fn native_presentation(
-    size: RenderSize,
+    fit: SourceFit,
     metadata: &alpha2_native::NativeVideoFrameMetadata,
     visible_rect: [u32; 4],
 ) -> SourcePresentation {
-    SourcePresentation {
-        output_size: size,
-        canvas: size,
+    fit.stored(SourcePresentation {
+        output_size: fit.canvas,
+        canvas: fit.canvas,
         visible_rect: alpha2_media::Rect {
             x: visible_rect[0],
             y: visible_rect[1],
@@ -1579,7 +1608,7 @@ fn native_presentation(
             metadata.sample_aspect_ratio.den,
         ),
         chroma_siting: metadata.chroma_location,
-    }
+    })
 }
 
 #[cfg(all(target_os = "linux", feature = "hwdecode"))]
@@ -1712,7 +1741,7 @@ pub(crate) fn yuv_source(
 /// unsupported format, or a renderer failure.
 pub fn upload_frame(
     renderer: &Renderer,
-    size: RenderSize,
+    fit: SourceFit,
     color: ColorPolicy,
     frame: &DecodedVideoFrame,
 ) -> Result<NativeUpload, HostPipelineError> {
@@ -1723,14 +1752,14 @@ pub fn upload_frame(
         .ok_or_else(|| HostPipelineError::new("native decoder frame has no planes"))?;
     let coded_size =
         RenderSize::new(coded.width, coded.height).map_err(HostPipelineError::from_error)?;
-    let presentation = SourcePresentation {
-        output_size: size,
-        canvas: size,
+    let presentation = fit.stored(SourcePresentation {
+        output_size: fit.canvas,
+        canvas: fit.canvas,
         visible_rect: frame.visible_rect,
         orientation: frame.orientation,
         sample_aspect_ratio: (frame.sample_aspect_ratio.num, frame.sample_aspect_ratio.den),
         chroma_siting: frame.chroma_location,
-    };
+    });
     let plane = |index: usize| {
         frame.planes.get(index).map_or(
             SourcePlane {

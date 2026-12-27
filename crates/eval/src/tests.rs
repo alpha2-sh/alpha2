@@ -1620,8 +1620,8 @@ const CORPUS_PROJECTS: [(&str, u64, u64); 17] = [
     ("host-parity-layout-project.json", 0, 0xcbf2_9ce4_8422_2325),
     (
         "host-parity-orientation-project.json",
-        16,
-        0x9466_6050_6ac5_b103,
+        18,
+        0x549f_cde5_22f8_11b7,
     ),
     ("host-parity-project.json", 1, 0xfe44_b05c_d48e_cc70),
     ("host-parity-shapes-project.json", 36, 0xe42e_cb4f_dabc_21dd),

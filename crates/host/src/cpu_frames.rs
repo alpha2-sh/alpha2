@@ -5,12 +5,13 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use alpha2_engine::{Following, FollowingFrame, FrameProvider};
+use alpha2_eval::SourceReductions;
 use alpha2_media::{DecodedVideoFrame, PixelFormat, SourceId};
 use alpha2_model::MediaKind;
 use alpha2_native::NativeVideoFrame;
 use alpha2_render::{
     ColorPolicy, CpuRenderer, CpuSource, RenderCacheKey, RenderSize, RgbaPixels, SourceAlpha,
-    SourcePlane, SourcePresentation, SourceView, YuvFrame, YuvPlanes,
+    SourceFit, SourcePlane, SourcePresentation, SourceView, YuvFrame, YuvPlanes,
 };
 use alpha2_time::MediaTime;
 
@@ -74,7 +75,7 @@ impl RgbaPixels for DecodedRgba {
 /// pixel format, or an unsupported format.
 pub fn present_frame(
     renderer: &CpuRenderer,
-    size: RenderSize,
+    fit: SourceFit,
     color: ColorPolicy,
     frame: &Arc<NativeVideoFrame>,
 ) -> Result<CpuSource, HostPipelineError> {
@@ -90,9 +91,9 @@ pub fn present_frame(
         .ok_or_else(|| HostPipelineError::new("native decoder frame has no planes"))?;
     let coded_size =
         RenderSize::new(coded.width, coded.height).map_err(HostPipelineError::from_error)?;
-    let presentation = SourcePresentation {
-        output_size: size,
-        canvas: size,
+    let presentation = fit.stored(SourcePresentation {
+        output_size: fit.canvas,
+        canvas: fit.canvas,
         visible_rect: decoded.visible_rect,
         orientation: decoded.orientation,
         sample_aspect_ratio: (
@@ -100,7 +101,7 @@ pub fn present_frame(
             decoded.sample_aspect_ratio.den,
         ),
         chroma_siting: decoded.chroma_location,
-    };
+    });
     match decoded.pixel_format {
         PixelFormat::Yuv(format) => {
             if decoded.planes.len() != format.plane_count() {
@@ -168,6 +169,7 @@ pub struct CpuInstalledFrame {
 
 pub struct NativeCpuFrames {
     pub size: RenderSize,
+    pub reductions: SourceReductions,
     cache_scope: u64,
     pub color: ColorPolicy,
     generation: Option<u64>,
@@ -185,6 +187,7 @@ impl NativeCpuFrames {
     pub fn new(size: RenderSize, cache_scope: u64) -> Self {
         Self {
             size,
+            reductions: SourceReductions::default(),
             cache_scope,
             color: alpha2_engine::color_policy(&alpha2_model::ColorPipeline::default()),
             generation: None,
@@ -193,6 +196,13 @@ impl NativeCpuFrames {
             physical_frames: HashMap::new(),
             images: HashMap::new(),
             waiting_images: HashMap::new(),
+        }
+    }
+
+    fn fit(&self, source: &SourceId) -> SourceFit {
+        SourceFit {
+            canvas: self.size,
+            reduction: self.reductions.of(source),
         }
     }
 
@@ -258,7 +268,12 @@ impl NativeCpuFrames {
                 if self.images.contains_key(&decoded.source) {
                     continue;
                 }
-                let source = present_frame(renderer, self.size, self.color, &decoded.frame)?;
+                let source = present_frame(
+                    renderer,
+                    self.fit(&decoded.source),
+                    self.color,
+                    &decoded.frame,
+                )?;
                 metrics.rgba_fallback_frames = metrics.rgba_fallback_frames.saturating_add(1);
                 self.images.insert(decoded.source, source);
             } else {
@@ -275,7 +290,7 @@ impl NativeCpuFrames {
             }
         }
         for (source, frame) in std::mem::take(&mut self.waiting_images) {
-            let presented = present_frame(renderer, self.size, self.color, &frame)?;
+            let presented = present_frame(renderer, self.fit(&source), self.color, &frame)?;
             self.images.insert(source, presented);
         }
         if let Some(missing) = stills
@@ -323,7 +338,12 @@ impl NativeCpuFrames {
             metrics.physical_reuses = metrics.physical_reuses.saturating_add(1);
             return Ok(Arc::clone(source));
         }
-        let source = Arc::new(present_frame(renderer, self.size, self.color, frame)?);
+        let source = Arc::new(present_frame(
+            renderer,
+            self.fit(picture.source()),
+            self.color,
+            frame,
+        )?);
         metrics.direct_yuv_frames = metrics.direct_yuv_frames.saturating_add(1);
         self.physical_frames
             .insert(picture.clone(), Arc::clone(&source));

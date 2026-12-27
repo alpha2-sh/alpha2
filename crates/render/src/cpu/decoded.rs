@@ -6,7 +6,7 @@ use alpha2_media::{ColorMetadata, DecodedVideoFrame, PixelFormat};
 
 use crate::{
     ColorDiagnostic, ColorPolicy, CpuRenderer, CpuSource, RenderSize, RgbaPixels, SourceAlpha,
-    SourcePlane, SourcePresentation, YuvFrame, YuvPlanes,
+    SourceFit, SourcePlane, SourcePresentation, YuvFrame, YuvPlanes,
 };
 
 /// Refuses an HDR frame a project whose color pipeline rejects HDR would show.
@@ -22,17 +22,17 @@ pub fn refuse_hdr(color: ColorPolicy, frame_color: Option<ColorMetadata>) -> Res
     Ok(())
 }
 
-/// How `frame` is shown at `size`, from its visible rectangle, orientation, aspect and siting.
+/// How `frame` is shown in `fit`, from its visible rectangle, orientation, aspect and siting.
 #[must_use]
-pub fn presentation(frame: &DecodedVideoFrame, size: RenderSize) -> SourcePresentation {
-    SourcePresentation {
-        output_size: size,
-        canvas: size,
+pub fn presentation(frame: &DecodedVideoFrame, fit: SourceFit) -> SourcePresentation {
+    fit.stored(SourcePresentation {
+        output_size: fit.canvas,
+        canvas: fit.canvas,
         visible_rect: frame.visible_rect,
         orientation: frame.orientation,
         sample_aspect_ratio: (frame.sample_aspect_ratio.num, frame.sample_aspect_ratio.den),
         chroma_siting: frame.chroma_location,
-    }
+    })
 }
 
 /// The size of `frame`'s first plane.
@@ -119,20 +119,20 @@ impl RgbaPixels for LentRgba {
     }
 }
 
-/// Lends a decoded frame's planes to the CPU renderer, drawn at `size`.
+/// Lends a decoded frame's planes to the CPU renderer, stored as `fit` says.
 ///
 /// # Errors
 /// An HDR frame the color policy refuses, a plane count that does not match the pixel format, or
 /// a renderer failure.
 pub fn present_decoded(
     renderer: &CpuRenderer,
-    size: RenderSize,
+    fit: SourceFit,
     color: ColorPolicy,
     frame: Arc<DecodedVideoFrame>,
 ) -> Result<CpuSource, String> {
     refuse_hdr(color, frame.color)?;
     let coded = coded_size(&frame)?;
-    let presentation = presentation(&frame, size);
+    let presentation = presentation(&frame, fit);
     match frame.pixel_format {
         PixelFormat::Yuv(format) => {
             if frame.planes.len() != format.plane_count() {

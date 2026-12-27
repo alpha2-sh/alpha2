@@ -734,10 +734,12 @@ impl Host {
             .transpose()?;
         if let Some(frames) = synchronous_frames.as_mut() {
             frames.providers = std::sync::Arc::clone(&providers);
+            frames.reductions = snapshot.source_reductions().clone();
         }
-        let mut gpu_frames = self.export_gpu_frames(size, &project);
+        let mut gpu_frames = self.export_gpu_frames(size, &snapshot);
         let mut cpu_frames = crate::cpu_frames::NativeCpuFrames::new(size, self.cache_scope);
         cpu_frames.color = gpu_frames.color;
+        cpu_frames.reductions = gpu_frames.reductions.clone();
         let packed_bytes_per_frame = pixels.frame_bytes(size.width, size.height);
         let mut decode_scheduler = DecodeScheduler::new(decode_lookahead, &project);
         let mut audio_sources = has_audio
