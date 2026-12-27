@@ -381,10 +381,21 @@ fn picture(pts: i64) -> BackendFrame {
 struct FakeBackends {
     behavior: Behavior,
     opened: Mutex<Vec<BackendKind>>,
+    opened_in_memory: Mutex<Vec<BackendKind>>,
     sessions: Arc<()>,
 }
 
 impl VideoBackends for FakeBackends {
+    fn open_memory(
+        &self,
+        track: &TrackInfo,
+        kind: BackendKind,
+    ) -> Result<Box<dyn VideoDecodeBackend>, BackendError> {
+        let session = self.open(track, kind)?;
+        self.opened_in_memory.lock().expect("lock").push(kind);
+        Ok(session)
+    }
+
     fn open(
         &self,
         track: &TrackInfo,
@@ -457,8 +468,7 @@ fn open_reader(
 ) -> (VideoStream, Arc<FakeBackends>) {
     let backends = Arc::new(FakeBackends {
         behavior,
-        opened: Mutex::default(),
-        sessions: Arc::default(),
+        ..FakeBackends::default()
     });
     let stream =
         VideoStream::open(reader, 0, backends.clone(), StreamOptions::default()).expect("open");
@@ -849,8 +859,7 @@ fn a_damaged_packet_fails_a_strict_decode_and_is_skipped_by_a_tolerant_one() {
 
     let backends = Arc::new(FakeBackends {
         behavior,
-        opened: Mutex::default(),
-        sessions: Arc::default(),
+        ..FakeBackends::default()
     });
     let mut tolerant = VideoStream::open(
         FakeReader::boxed(&packets, false),
@@ -1135,8 +1144,7 @@ fn a_seek_after_a_failed_resume_answers_the_frame_at_its_time() {
                 fail_once: true,
                 ..Behavior::default()
             },
-            opened: Mutex::default(),
-            sessions: Arc::default(),
+            ..FakeBackends::default()
         }),
         StreamOptions {
             preference: DecodePreference::Software,
@@ -1162,8 +1170,7 @@ fn a_hardware_picture_failure_is_concealed_under_the_tolerant_policy_and_replace
     };
     let backends = Arc::new(FakeBackends {
         behavior: behavior.clone(),
-        opened: Mutex::default(),
-        sessions: Arc::default(),
+        ..FakeBackends::default()
     });
     let mut tolerant = VideoStream::open(
         FakeReader::boxed(&intra(8), false),
@@ -1394,4 +1401,88 @@ fn a_part_that_cannot_be_read_fails_after_the_frames_before_it() {
         ));
     }
     assert_eq!(seek_to(&mut stream, 1), (1, 16));
+}
+
+fn software_first(
+    packets: &[Script],
+    behavior: Behavior,
+) -> (Result<VideoStream, DecodeError>, Arc<FakeBackends>) {
+    let backends = Arc::new(FakeBackends {
+        behavior,
+        ..FakeBackends::default()
+    });
+    let options = StreamOptions {
+        preference: DecodePreference::SoftwareFirst,
+        in_memory: true,
+        ..StreamOptions::default()
+    };
+    let stream = VideoStream::open(
+        FakeReader::boxed(packets, false),
+        0,
+        backends.clone(),
+        options,
+    );
+    (stream, backends)
+}
+
+#[test]
+fn a_stream_that_software_cannot_go_on_with_continues_in_hardware_from_the_same_picture() {
+    let (stream, backends) = software_first(
+        &B_FRAMES,
+        Behavior {
+            fail_after: Some((4, BackendError::Failed("not this profile".into()))),
+            ..Behavior::default()
+        },
+    );
+    let mut stream = stream.expect("open");
+    assert_eq!(frames(&mut stream), (0..7).collect::<Vec<_>>());
+    let tried = [BackendKind::Software, BackendKind::Hardware];
+    assert_eq!(*backends.opened.lock().expect("lock"), tried);
+    assert_eq!(*backends.opened_in_memory.lock().expect("lock"), tried);
+}
+
+#[test]
+fn a_stream_neither_kind_reads_names_both_refusals() {
+    let failing = |reason: &str| Some((0, BackendError::Failed(reason.into())));
+    let (stream, _) = software_first(
+        &B_FRAMES,
+        Behavior {
+            sessions: vec![failing("no Main 10"), failing("no codec left")],
+            ..Behavior::default()
+        },
+    );
+    let error = stream
+        .expect("open")
+        .next(&CancelToken::default())
+        .expect_err("neither decodes")
+        .to_string();
+    assert!(
+        error.contains("software: no Main 10") && error.contains("hardware: no codec left"),
+        "{error}"
+    );
+}
+
+#[test]
+fn damage_a_software_decoder_finds_is_not_given_to_hardware() {
+    let (stream, backends) = software_first(
+        &B_FRAMES,
+        Behavior {
+            fail_after: Some((2, BackendError::Corrupt("a broken slice".into()))),
+            ..Behavior::default()
+        },
+    );
+    let mut stream = stream.expect("open");
+    let cancel = CancelToken::default();
+    let error = loop {
+        match stream.next(&cancel) {
+            Ok(Some(_)) => {}
+            Ok(None) => panic!("the damage was not told"),
+            Err(error) => break error,
+        }
+    };
+    assert!(error.to_string().contains("video send"), "{error}");
+    assert_eq!(
+        *backends.opened.lock().expect("lock"),
+        [BackendKind::Software]
+    );
 }

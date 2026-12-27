@@ -4,9 +4,10 @@
 //! at or before the time plus the stream's presentation slack, found by decoding from the keyframe
 //! before it (stepping back a keyframe at a time when every frame from that keyframe comes later);
 //! sequential reads keep one frame of lookahead; frames a session emits in decode order are put
-//! back in presentation order; a failing hardware session is replaced by a software one once, and
-//! a session the system takes away is reopened where the stream was. Where the packets change to
-//! another sample description, the session is drained and one for that description goes on.
+//! back in presentation order; a failing session is replaced by one of the next kind its
+//! [`DecodePreference`] names, and a session the system takes away is reopened where the stream
+//! was. Where the packets change to another sample description, the session is drained and one for
+//! that description goes on.
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
@@ -32,6 +33,17 @@ pub enum BackendKind {
     Hardware,
     /// A software decoder.
     Software,
+}
+
+impl BackendKind {
+    /// `hardware` or `software`.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Hardware => "hardware",
+            Self::Software => "software",
+        }
+    }
 }
 
 /// Why a decoder session failed.
@@ -224,6 +236,22 @@ pub enum DecodePreference {
     Hardware,
     /// Software only.
     Software,
+    /// Software, whose pixels are the same on every device, then hardware once when software
+    /// cannot decode the stream.
+    SoftwareFirst,
+}
+
+impl DecodePreference {
+    /// The kinds of session a stream tries, in this order, each at most once.
+    #[must_use]
+    pub const fn kinds(self) -> &'static [BackendKind] {
+        match self {
+            Self::Auto => &[BackendKind::Hardware, BackendKind::Software],
+            Self::Hardware => &[BackendKind::Hardware],
+            Self::Software => &[BackendKind::Software],
+            Self::SoftwareFirst => &[BackendKind::Software, BackendKind::Hardware],
+        }
+    }
 }
 
 /// How a [`VideoStream`] is opened.
@@ -231,6 +259,8 @@ pub enum DecodePreference {
 pub struct StreamOptions {
     /// Which sessions it may use.
     pub preference: DecodePreference,
+    /// Whether pictures come in memory from the start, never as surfaces.
+    pub in_memory: bool,
     /// How damaged input is handled.
     pub policy: DecodePolicy,
     /// The color the project declares for the source, which every frame then carries.
@@ -480,6 +510,11 @@ impl Coding {
     }
 }
 
+struct Refusal {
+    kind: BackendKind,
+    reason: String,
+}
+
 struct NoSession(BackendKind);
 
 impl NoSession {
@@ -519,7 +554,8 @@ pub struct VideoStream {
     backends: Arc<dyn VideoBackends>,
     backend: Box<dyn VideoDecodeBackend>,
     options: StreamOptions,
-    software_fallback_used: bool,
+    kind_index: usize,
+    refusals: Vec<Refusal>,
     memory_only: bool,
     reopens: u32,
     recovery: Recovery,
@@ -622,8 +658,7 @@ impl VideoStream {
             )));
         };
         let (crop, bitstream) = (coding.crop, coding.bitstream);
-        let (backend, software_fallback_used) =
-            open_backend(backends.as_ref(), &track, options.preference)?;
+        let (backend, refusals) = open_first(backends.as_ref(), &track, options)?;
         let first_keyframe = reader.seek(track.id, i64::MIN)?;
         let timescale = i64::from(track.timescale.max(1));
         let slack = scan_slack(reader.as_mut(), &track)?;
@@ -669,8 +704,9 @@ impl VideoStream {
             backends,
             backend,
             options,
-            software_fallback_used,
-            memory_only: false,
+            kind_index: refusals.len(),
+            refusals,
+            memory_only: options.in_memory,
             reopens: 0,
             recovery,
             reorder,
@@ -1075,38 +1111,57 @@ impl VideoStream {
 
     /// Opens the session that continues after `error`, or fails with it.
     fn replace_session(&mut self, error: BackendError) -> Result<(), DecodeError> {
-        let kind = match &error {
+        let kind = self.backend.kind();
+        match &error {
             BackendError::SessionLost(_) if self.reopens < MAX_SESSION_REOPENS => {
                 self.reopens += 1;
-                self.backend.kind()
+                self.open_session(kind).map_err(|reopen| {
+                    DecodeError::Adapter(format!("{error}; no session replaces it: {reopen}"))
+                })
             }
+            BackendError::Corrupt(_) if kind == BackendKind::Software => {
+                Err(self.last_refused(error))
+            }
+            BackendError::SessionLost(_) => Err(self.last_refused(error)),
             BackendError::Unsupported(_)
             | BackendError::Failed(_)
             | BackendError::Corrupt(_)
-            | BackendError::HardwarePicture(_)
-                if self.backend.kind() == BackendKind::Hardware
-                    && self.options.preference == DecodePreference::Auto
-                    && !self.software_fallback_used =>
-            {
-                self.software_fallback_used = true;
-                BackendKind::Software
+            | BackendError::HardwarePicture(_) => self.open_next_kind(error),
+        }
+    }
+
+    fn open_next_kind(&mut self, mut error: BackendError) -> Result<(), DecodeError> {
+        loop {
+            let Some(next) = self.options.preference.kinds().get(self.kind_index + 1) else {
+                return Err(self.last_refused(error));
+            };
+            self.refusals.push(Refusal {
+                kind: self.backend.kind(),
+                reason: error.to_string(),
+            });
+            self.kind_index += 1;
+            match self.open_session(*next) {
+                Ok(()) => return Ok(()),
+                Err(refused) => error = refused,
             }
-            _ => return Err(error.into()),
-        };
-        self.open_session(kind).map_err(|reopen| {
-            DecodeError::Adapter(format!("{error}; no session replaces it: {reopen}"))
-        })
+        }
+    }
+
+    fn last_refused(&self, error: BackendError) -> DecodeError {
+        if self.refusals.is_empty() {
+            return error.into();
+        }
+        DecodeError::Adapter(refused_by_all(
+            &self.refusals,
+            (self.backend.kind(), &error),
+        ))
     }
 
     fn open_session(&mut self, kind: BackendKind) -> Result<(), BackendError> {
         self.backend = Box::new(NoSession(kind));
         self.fed = false;
         let track = &self.coding.track;
-        self.backend = if self.memory_only {
-            self.backends.open_memory(track, kind)?
-        } else {
-            self.backends.open(track, kind)?
-        };
+        self.backend = open_kind(self.backends.as_ref(), track, kind, self.memory_only)?;
         self.reorder = ReorderBuffer::new(reorder_depth(self.backend.as_ref(), track));
         self.recovery
             .set_hardware(self.backend.kind() == BackendKind::Hardware);
@@ -1215,27 +1270,55 @@ impl VideoStream {
     }
 }
 
-fn open_backend(
+fn open_kind(
     backends: &dyn VideoBackends,
     track: &TrackInfo,
-    preference: DecodePreference,
-) -> Result<(Box<dyn VideoDecodeBackend>, bool), DecodeError> {
-    let first = match preference {
-        DecodePreference::Software => BackendKind::Software,
-        DecodePreference::Auto | DecodePreference::Hardware => BackendKind::Hardware,
-    };
-    match backends.open(track, first) {
-        Ok(backend) => Ok((backend, false)),
-        Err(hardware) if preference == DecodePreference::Auto => {
-            let software = backends.open(track, BackendKind::Software).map_err(|software| {
-                DecodeError::Unsupported(format!(
-                    "no decoder here reads this stream (hardware: {hardware}; software: {software})"
-                ))
-            })?;
-            Ok((software, true))
-        }
-        Err(error) => Err(error.into()),
+    kind: BackendKind,
+    in_memory: bool,
+) -> Result<Box<dyn VideoDecodeBackend>, BackendError> {
+    if in_memory {
+        backends.open_memory(track, kind)
+    } else {
+        backends.open(track, kind)
     }
+}
+
+fn open_first(
+    backends: &dyn VideoBackends,
+    track: &TrackInfo,
+    options: StreamOptions,
+) -> Result<(Box<dyn VideoDecodeBackend>, Vec<Refusal>), DecodeError> {
+    let mut refusals = Vec::new();
+    let kinds = options.preference.kinds();
+    for (index, kind) in kinds.iter().enumerate() {
+        match open_kind(backends, track, *kind, options.in_memory) {
+            Ok(backend) => return Ok((backend, refusals)),
+            Err(error) if index + 1 < kinds.len() => refusals.push(Refusal {
+                kind: *kind,
+                reason: error.to_string(),
+            }),
+            Err(error) if refusals.is_empty() => return Err(error.into()),
+            Err(error) => {
+                return Err(DecodeError::Unsupported(refused_by_all(
+                    &refusals,
+                    (*kind, &error),
+                )));
+            }
+        }
+    }
+    Err(DecodeError::Unsupported(
+        "no kind of decoder was asked for".into(),
+    ))
+}
+
+fn refused_by_all(refusals: &[Refusal], last: (BackendKind, &BackendError)) -> String {
+    let reasons = refusals
+        .iter()
+        .map(|refusal| format!("{}: {}", refusal.kind.name(), refusal.reason))
+        .chain([format!("{}: {}", last.0.name(), last.1)])
+        .collect::<Vec<_>>()
+        .join("; ");
+    format!("no decoder here reads this stream ({reasons})")
 }
 
 /// How deep `track`'s pictures arrive out of presentation order from `backend`.
