@@ -325,4 +325,24 @@ impl Framer for WavFramer {
             },
         )))
     }
+
+    fn resume_near(
+        &mut self,
+        input: &mut Input,
+        from: u64,
+    ) -> Result<Option<WavState>, DemuxError> {
+        let end = self.first.end.min(input.len());
+        if from >= end {
+            return Ok(None);
+        }
+        let index = from.saturating_sub(self.first.start) / self.packet;
+        let full = i64::try_from(self.packet).unwrap_or(i64::MAX) * 8 / self.frame_bits;
+        Ok(Some(WavState {
+            pos: self.first.start + index * self.packet,
+            end: self.first.end,
+            pts: i64::try_from(index)
+                .unwrap_or(i64::MAX)
+                .saturating_mul(full),
+        }))
+    }
 }

@@ -1,9 +1,9 @@
 use std::fmt::Write as _;
-use std::io::{Cursor, Read, Seek, SeekFrom};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::io::Cursor;
+use std::sync::atomic::Ordering;
 
 use crate::mp4::tests::{corpus_dir, packets};
+use crate::tests::CountedReads;
 use crate::{ContainerReader, DemuxError, MatroskaReader, Packet, TrackInfo};
 
 /// Opens `data` and reads and seeks every track; damaged data may fail but must not panic.
@@ -300,25 +300,6 @@ fn explicit_sbr_and_synthesized_mono_sbr_stay_one_channel() {
     );
 }
 
-struct CountedReads {
-    inner: Cursor<Vec<u8>>,
-    read: Arc<AtomicU64>,
-}
-
-impl Read for CountedReads {
-    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        let read = self.inner.read(buf)?;
-        self.read.fetch_add(read as u64, Ordering::Relaxed);
-        Ok(read)
-    }
-}
-
-impl Seek for CountedReads {
-    fn seek(&mut self, pos: SeekFrom) -> std::io::Result<u64> {
-        self.inner.seek(pos)
-    }
-}
-
 fn bytes_read_seeking_past_the_last_block(clusters: usize) -> (u64, u64) {
     let padding = 1 << 18;
     let mut empty = from_hex(&format!(
@@ -331,11 +312,7 @@ fn bytes_read_seeking_past_the_last_block(clusters: usize) -> (u64, u64) {
         data.extend_from_slice(&empty);
     }
     let length = data.len() as u64;
-    let read = Arc::new(AtomicU64::new(0));
-    let source = CountedReads {
-        inner: Cursor::new(data),
-        read: Arc::clone(&read),
-    };
+    let (source, read) = CountedReads::of(data);
     let mut reader = MatroskaReader::new(source).expect("opens");
     let track = reader.tracks()[0].id;
     read.store(0, Ordering::Relaxed);

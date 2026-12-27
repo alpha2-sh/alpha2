@@ -273,6 +273,53 @@ pub trait ContainerReader: Send {
     /// # Errors
     /// An unknown track, damaged data, or a read failure.
     fn next_packet(&mut self, track: TrackId) -> Result<Option<Packet>, DemuxError>;
+
+    /// Where the last shown packet of `track` ends, in its timescale: the latest presentation time
+    /// plus duration less end discard, cut where the container's last edit ends. `None` for a
+    /// track that shows no packet.
+    ///
+    /// Moves the read position of `track`. A reader that answers from an index or from the end of
+    /// the file gives the time a walk over every packet gives.
+    ///
+    /// # Errors
+    /// An unknown track, damaged data, or a read failure.
+    fn presented_end(&mut self, track: TrackId) -> Result<Option<i64>, DemuxError> {
+        walked_end(self, track)
+    }
+}
+
+/// [`ContainerReader::presented_end`] from every packet of `track`.
+fn walked_end<R: ContainerReader + ?Sized>(
+    reader: &mut R,
+    track: TrackId,
+) -> Result<Option<i64>, DemuxError> {
+    reader.seek(track, i64::MIN)?;
+    let (timescale, sample_rate) =
+        reader
+            .tracks()
+            .iter()
+            .find(|info| info.id == track)
+            .map_or((1, 1), |info| {
+                let rate = info.audio.as_ref().map_or(0, |audio| audio.sample_rate);
+                (info.timescale, rate)
+            });
+    let mut latest = None;
+    while let Some(packet) = reader.next_packet(track)? {
+        if packet.hidden {
+            continue;
+        }
+        let discard = audio::rescale(
+            i64::from(packet.discard.1),
+            i64::from(timescale),
+            i64::from(sample_rate),
+        );
+        let end = packet
+            .pts
+            .saturating_add(packet.duration)
+            .saturating_sub(discard);
+        latest = latest.max(Some(end));
+    }
+    Ok(latest)
 }
 
 /// A muxer: writes tracks' packets into one file.

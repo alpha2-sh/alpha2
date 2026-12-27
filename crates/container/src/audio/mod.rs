@@ -87,6 +87,12 @@ impl Input {
         self.len
     }
 
+    /// Reads the last window of the file in one piece.
+    fn load_tail(&mut self) -> Result<(), DemuxError> {
+        let start = self.len.saturating_sub(WINDOW as u64);
+        self.peek(start + BEHIND, 1).map(|_| ())
+    }
+
     /// Up to `count` bytes at `pos`; fewer at the end of the file.
     pub(crate) fn peek(&mut self, pos: u64, count: usize) -> Result<&[u8], DemuxError> {
         if pos >= self.len {
@@ -282,6 +288,9 @@ pub(crate) trait Framer: Send + 'static {
 
     fn restore(&mut self, state: Self::State);
 
+    /// Whether packet durations already leave out the end discard, as `FFmpeg` times Ogg.
+    const TRIMMED_DURATIONS: bool = false;
+
     /// The next packet in decode order. Its data may be left empty when `data` is false.
     fn next(&mut self, input: &mut Input, data: bool) -> Result<Option<Frame>, DemuxError>;
 
@@ -293,7 +302,20 @@ pub(crate) trait Framer: Send + 'static {
     ) -> Result<Option<(i64, Self::State)>, DemuxError> {
         Ok(None)
     }
+
+    /// A state at a packet around byte `from`, from which packets get the times a walk from the
+    /// start gives them; `None` when the format has none there.
+    fn resume_near(
+        &mut self,
+        _input: &mut Input,
+        _from: u64,
+    ) -> Result<Option<Self::State>, DemuxError> {
+        Ok(None)
+    }
 }
+
+/// Bytes before the end of a file where the search for its last packets starts.
+const TAIL: u64 = 1 << 12;
 
 /// Packets between two entries of a reader's seek index.
 const INDEX_STRIDE: u32 = 32;
@@ -339,6 +361,42 @@ impl<F: Framer> ScanReader<F> {
             }
         }
         Ok(frame)
+    }
+}
+
+impl<F: Framer> ScanReader<F> {
+    /// Where `frame` ends once its end discard is off.
+    fn end_of(&self, frame: &Frame) -> i64 {
+        let end = frame.pts.saturating_add(frame.duration);
+        if F::TRIMMED_DURATIONS {
+            return end;
+        }
+        let [track] = &self.tracks;
+        let rate = track.audio.as_ref().map_or(0, |audio| audio.sample_rate);
+        end.saturating_sub(rescale(
+            i64::from(frame.discard.1),
+            i64::from(track.timescale),
+            i64::from(rate),
+        ))
+    }
+
+    /// The end of the packets after the framer's state, read without indexing them.
+    fn end_from_here(&mut self) -> Result<Option<i64>, DemuxError> {
+        let mut latest = None;
+        while let Some(frame) = self.framer.next(&mut self.input, false)? {
+            latest = latest.max(Some(self.end_of(&frame)));
+        }
+        Ok(latest)
+    }
+
+    fn walked_end(&mut self) -> Result<Option<i64>, DemuxError> {
+        self.framer.restore(self.start.clone());
+        self.since_index = 0;
+        let mut latest = None;
+        while let Some(frame) = self.next_frame(false)? {
+            latest = latest.max(Some(self.end_of(&frame)));
+        }
+        Ok(latest)
     }
 }
 
@@ -402,6 +460,25 @@ impl<F: Framer> ContainerReader for ScanReader<F> {
             discard: frame.discard,
             hidden: false,
         }))
+    }
+
+    fn presented_end(&mut self, track: TrackId) -> Result<Option<i64>, DemuxError> {
+        if track != TRACK {
+            return Err(DemuxError::NoSuchTrack(track.0));
+        }
+        self.input.load_tail()?;
+        let len = self.input.len();
+        let mut span = TAIL;
+        while span < len {
+            if let Some(state) = self.framer.resume_near(&mut self.input, len - span)? {
+                self.framer.restore(state);
+                if let Some(end) = self.end_from_here()? {
+                    return Ok(Some(end));
+                }
+            }
+            span = span.saturating_mul(4);
+        }
+        self.walked_end()
     }
 }
 

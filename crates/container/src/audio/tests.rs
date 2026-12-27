@@ -1,11 +1,13 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
 
 use alpha2_media::{Speaker, SpeakerLayout};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use super::*;
+use crate::tests::{CountedReads, end_of_packets};
 use crate::{AudioCodec, AudioTrack, CodecLayout, PcmFormat, codec_layout};
 
 const AUDIO_EXTENSIONS: [&str; 5] = ["wav", "aac", "flac", "ogg", "mp3"];
@@ -420,6 +422,40 @@ fn wave(bits: u16, valid: u16, mask: u32, channels: u16, data: &[u8]) -> Vec<u8>
     file.extend(u32::try_from(body.len()).expect("size").to_le_bytes());
     file.extend(body);
     file
+}
+
+#[test]
+fn a_long_file_ends_where_its_last_packet_does_without_being_read() {
+    let mut data = wave(16, 16, 3, 2, &vec![0; 32 << 20]);
+    let frames = (32 << 20) / 4;
+    let (source, read) = CountedReads::of(data.clone());
+    let mut reader = crate::open_source(Box::new(source)).expect("open");
+    assert_eq!(reader.presented_end(TRACK).expect("end"), Some(frames));
+    let read = read.load(Ordering::Relaxed);
+    assert!(read < 2 << 20, "{read} bytes read");
+    data.truncate(data.len() - 4 * 1_000);
+    let mut cut = open_bytes(data).expect("open");
+    assert_eq!(cut.presented_end(TRACK).expect("end"), Some(frames - 1_000));
+}
+
+#[test]
+fn the_end_of_a_cut_file_is_the_end_of_the_packets_it_still_has() {
+    for name in audio_corpus_files() {
+        let whole = std::fs::read(corpus().join(&name)).expect("read");
+        for part in 2..8 {
+            let data = whole[..whole.len() * part / 8].to_vec();
+            let (Ok(mut walked), Ok(mut reader)) = (open_bytes(data.clone()), open_bytes(data))
+            else {
+                continue;
+            };
+            let track = reader.tracks()[0].clone();
+            assert_eq!(
+                reader.presented_end(TRACK).expect(&name),
+                end_of_packets(&name, walked.as_mut(), &track),
+                "{name} cut to {part}/8"
+            );
+        }
+    }
 }
 
 #[test]

@@ -40,6 +40,8 @@ pub(crate) struct Index {
     pub skip_samples: i64,
     /// Audio priming (`FFmpeg`'s `start_pad`).
     pub start_pad: i64,
+    /// Where the last edit ends in presentation time, when an edit list was applied.
+    pub edit_end: Option<i64>,
     pub time_offset: i64,
     /// The decode time after the last sample, where an untimed fragment continues.
     pub track_end: i64,
@@ -758,11 +760,14 @@ fn fix_index(
         }
     }
     min_corrected_pts = min_corrected_pts.saturating_sub(empty_edits);
+    let mut edit_end = entry_end.saturating_add(dts_shift);
     if layout.kind == TrackKind::Video && min_corrected_pts > 0 {
+        edit_end = edit_end.saturating_sub(min_corrected_pts);
         for entry in &mut entries {
             entry.dts = entry.dts.saturating_sub(min_corrected_pts);
         }
     }
+    index.edit_end = found_non_empty.then_some(edit_end);
     index.duration = index.duration.min(entry_end.saturating_sub(start_dts));
     index.skip_samples = skip_samples;
     index.start_pad = skip_samples;
