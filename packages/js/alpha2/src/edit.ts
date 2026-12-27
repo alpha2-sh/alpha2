@@ -1512,22 +1512,27 @@ function sourceLength(project: Project, sourceId: string): number | undefined {
   return source?.fingerprint?.duration_ticks ?? undefined;
 }
 
-function holdsTime(value: unknown): boolean {
-  if (Array.isArray(value)) return value.some(holdsTime);
-  if (typeof value !== "object" || value === null) return false;
-  const { mode, time, animators, text_animators } = value as Record<
-    string,
-    unknown
-  >;
-  return (
-    mode === "keyframes" ||
-    mode === "data" ||
-    time != null ||
-    [animators, text_animators].some(
-      (list) => Array.isArray(list) && list.length > 0,
-    ) ||
-    Object.values(value).some(holdsTime)
-  );
+function holdsTime(generator: object): boolean {
+  const pending: unknown[] = [generator];
+  while (pending.length > 0) {
+    const value = pending.pop();
+    if (typeof value !== "object" || value === null) continue;
+    const { mode, time, animators, text_animators } = value as Record<
+      string,
+      unknown
+    >;
+    if (
+      mode === "keyframes" ||
+      mode === "data" ||
+      time != null ||
+      [animators, text_animators].some(
+        (list) => Array.isArray(list) && list.length > 0,
+      )
+    )
+      return true;
+    for (const item of Object.values(value)) pending.push(item);
+  }
+  return false;
 }
 
 function readsSourceTime(project: Project, sourceId: string): boolean {
