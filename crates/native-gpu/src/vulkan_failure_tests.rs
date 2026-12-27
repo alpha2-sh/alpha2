@@ -1054,6 +1054,72 @@ fn pool_drop_deadline_child() {
     unblock(&device, blocked);
 }
 
+#[test]
+fn a_decoded_picture_dropped_first_leaves_a_clean_context() {
+    run_child("picture_first_child");
+}
+
+#[test]
+#[ignore = "run by a_decoded_picture_dropped_first_leaves_a_clean_context"]
+fn picture_first_child() {
+    let Some(context) = shared_context() else {
+        return;
+    };
+    let frame = frames(&context, 1, None).remove(0);
+    drop(frame);
+    drop(context);
+}
+
+#[test]
+fn a_decoded_picture_may_outlive_the_shared_context() {
+    run_child("picture_last_child");
+}
+
+#[test]
+#[ignore = "run by a_decoded_picture_may_outlive_the_shared_context"]
+fn picture_last_child() {
+    let Some(context) = shared_context() else {
+        return;
+    };
+    let frame = frames(&context, 1, None).remove(0);
+    drop(context);
+    drop(frame);
+}
+
+#[test]
+fn an_import_dropped_first_leaves_a_clean_context() {
+    run_child("import_first_child");
+}
+
+#[test]
+#[ignore = "run by an_import_dropped_first_leaves_a_clean_context"]
+fn import_first_child() {
+    let Some(context) = shared_context() else {
+        return;
+    };
+    let Import { imported, frame } = imports(&context, 1).remove(0);
+    drop(imported);
+    drop(frame);
+    drop(context);
+}
+
+#[test]
+fn an_import_may_outlive_the_shared_context() {
+    run_child("import_last_child");
+}
+
+#[test]
+#[ignore = "run by an_import_may_outlive_the_shared_context"]
+fn import_last_child() {
+    let Some(context) = shared_context() else {
+        return;
+    };
+    let Import { imported, frame } = imports(&context, 1).remove(0);
+    drop(frame);
+    drop(context);
+    drop(imported);
+}
+
 struct Conformance;
 
 impl crate::conformance::Backend for Conformance {

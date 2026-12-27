@@ -271,14 +271,26 @@ unsafe extern "C" {
     pub(crate) fn alpha2_vulkan_device_init(
         context: *mut ffi::AVHWDeviceContext,
         info: *const VulkanDeviceDescriptor,
+        owner: *mut std::ffi::c_void,
+        release_owner: unsafe extern "C" fn(*mut std::ffi::c_void),
     ) -> i32;
+}
+
+#[cfg(all(target_os = "linux", feature = "hwdevice"))]
+unsafe extern "C" fn release_vulkan_owner(owner: *mut std::ffi::c_void) {
+    // SAFETY: `create_vulkan_device_context` leaked this box, and it is released once.
+    drop(unsafe { Box::from_raw(owner.cast::<Box<dyn std::any::Any + Send + Sync>>()) });
 }
 
 /// Initializes an `FFmpeg` Vulkan device context over an application-owned device.
 ///
+/// The context keeps `owner` until its last reference is gone, whether that is a decoder, an
+/// encoder or a decoded picture, and drops it after its last use of the device. An `owner` that
+/// holds a reference to the context itself is never dropped.
+///
 /// # Safety
 /// The handles in `info` must be live, belong together, have been created with the queues,
-/// features and extensions `info` names, and outlive the returned context.
+/// features and extensions `info` names, and stay valid until `owner` drops.
 ///
 /// # Errors
 /// Returns an input error for invalid extension names or an `FFmpeg` error when the context cannot
@@ -287,6 +299,7 @@ unsafe extern "C" {
 #[allow(clippy::cast_ptr_alignment)]
 pub unsafe fn create_vulkan_device_context(
     info: &VulkanDeviceInfo,
+    owner: Box<dyn std::any::Any + Send + Sync>,
 ) -> Result<AVHWDeviceContext, BridgeError> {
     let instance = info
         .instance_extensions
@@ -332,10 +345,15 @@ pub unsafe fn create_vulkan_device_context(
     };
     let mut context = alloc_hwdevice(ffi::AV_HWDEVICE_TYPE_VULKAN, "Vulkan")?;
     let device_context = context.data.cast::<ffi::AVHWDeviceContext>();
+    let owner = Box::into_raw(Box::new(owner)).cast::<std::ffi::c_void>();
     // SAFETY: the context is freshly allocated and writable, the shim copies the extension names,
-    // and the caller guarantees the handles.
-    let result = unsafe { alpha2_vulkan_device_init(device_context, &raw const raw) };
+    // the caller guarantees the handles, and `owner` is what `release_vulkan_owner` takes.
+    let result = unsafe {
+        alpha2_vulkan_device_init(device_context, &raw const raw, owner, release_vulkan_owner)
+    };
     if result < 0 {
+        // SAFETY: a failed initialization does not take the owner.
+        unsafe { release_vulkan_owner(owner) };
         return Err(BridgeError::FfmpegCode(result));
     }
     context.init().map_err(BridgeError::Ffmpeg)?;

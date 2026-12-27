@@ -646,6 +646,8 @@ impl NativeExportDecoder {
 
     /// Opens a Vulkan hardware decoder on the renderer's logical device.
     ///
+    /// The decoder and its pictures keep that device, so they and `context` may drop in any order.
+    ///
     /// # Errors
     /// Returns a native decode error if the stream lacks a compatible Vulkan configuration or the
     /// decoder cannot use the shared device.

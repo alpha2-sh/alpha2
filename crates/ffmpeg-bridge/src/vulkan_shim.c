@@ -53,6 +53,8 @@ typedef struct Alpha2VulkanDeviceState {
     pthread_mutex_t queue_mutex[ALPHA2_MAX_QUEUE_FAMILIES];
     uint32_t initialized;
     uint32_t unlockable_reported;
+    void *owner;
+    void (*release_owner)(void *owner);
 } Alpha2VulkanDeviceState;
 
 static void alpha2_free_vulkan_device(AVHWDeviceContext *context);
@@ -145,7 +147,11 @@ static void alpha2_unlock_frame(AVHWFramesContext *frames, AVVkFrame *frame) {
 
 static void alpha2_free_vulkan_device(AVHWDeviceContext *context) {
     Alpha2VulkanDeviceState *state = alpha2_device_state(context);
+    void *owner = NULL;
+    void (*release_owner)(void *owner) = NULL;
     if (state != NULL) {
+        owner = state->owner;
+        release_owner = state->release_owner;
         state->initialized = 0;
         pthread_mutex_destroy(&state->frame_gate);
         for (size_t index = 0; index < ALPHA2_MAX_QUEUE_FAMILIES; ++index)
@@ -160,6 +166,7 @@ static void alpha2_free_vulkan_device(AVHWDeviceContext *context) {
     vulkan->enabled_inst_extensions = NULL;
     vulkan->enabled_dev_extensions = NULL;
     av_freep(&context->user_opaque);
+    if (release_owner != NULL) release_owner(owner);
 }
 
 /*
@@ -168,7 +175,8 @@ static void alpha2_free_vulkan_device(AVHWDeviceContext *context) {
  * semaphores, AVERROR(ENOSYS) without a Vulkan loader, and AVERROR(ENOMEM) when allocation fails.
  */
 int alpha2_vulkan_device_init(AVHWDeviceContext *context,
-                              const Alpha2VulkanDeviceInfo *info) {
+                              const Alpha2VulkanDeviceInfo *info,
+                              void *owner, void (*release_owner)(void *owner)) {
     if (context == NULL || context->hwctx == NULL || info == NULL ||
         info->instance == 0 || info->physical_device == 0 || info->device == 0 ||
         info->graphics_queue_count == 0 || info->decode_queue_count == 0) return AVERROR(EINVAL);
@@ -311,6 +319,8 @@ int alpha2_vulkan_device_init(AVHWDeviceContext *context,
             };
         }
     }
+    state->owner = owner;
+    state->release_owner = release_owner;
     return 0;
 }
 
