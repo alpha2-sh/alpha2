@@ -7,6 +7,7 @@ mod large_outline;
 mod nested_subroutines;
 mod painted_layers;
 mod repeated_points;
+mod variable_gradient;
 
 /// An f32 is read through an f64, as `Math.fround` reads a JSON number: at an exact f32 midpoint
 /// the f64 rounds to the midpoint and the f32 then to even.

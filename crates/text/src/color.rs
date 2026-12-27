@@ -8,7 +8,9 @@ use std::io::Cursor;
 use std::ops::Range;
 
 use rustybuzz::ttf_parser::colr::{ClipBox, CompositeMode, GradientExtend, Paint, Painter};
-use rustybuzz::ttf_parser::{self, GlyphId, RasterImageFormat, RgbaColor, Transform};
+use rustybuzz::ttf_parser::{
+    self, GlyphId, NormalizedCoordinate, RasterImageFormat, RgbaColor, Transform,
+};
 
 use super::{MAX_GLYPH_SEGMENTS, Outline, PixelBox, Segment, TextRasterError};
 use crate::coverage::{CoverageRaster, Window};
@@ -597,7 +599,7 @@ impl<'a> Painter<'a> for Recorder<'_, 'a> {
     }
 
     fn paint(&mut self, paint: Paint<'a>) {
-        let fill = Fill::of(&paint);
+        let fill = Fill::of(&paint, self.face.variation_coordinates());
         let shape = self.pending.take();
         self.push(Command::Fill {
             shape,
@@ -666,7 +668,7 @@ impl<'a> Painter<'a> for Recorder<'_, 'a> {
 }
 
 impl Fill {
-    fn of(paint: &Paint<'_>) -> Self {
+    fn of<'a>(paint: &Paint<'a>, variation: &'a [NormalizedCoordinate]) -> Self {
         match paint {
             Paint::Solid(color) => Self::Solid(premultiply(*color)),
             Paint::LinearGradient(gradient) => {
@@ -685,7 +687,7 @@ impl Fill {
                 Self::Linear {
                     start,
                     end,
-                    line: ColorLine::of(gradient.stops(0, &[]), gradient.extend),
+                    line: ColorLine::of(gradient.stops(0, variation), gradient.extend),
                 }
             }
             Paint::RadialGradient(gradient) => Self::Radial {
@@ -693,14 +695,14 @@ impl Fill {
                 start_radius: gradient.r0,
                 end: [gradient.x1, gradient.y1],
                 end_radius: gradient.r1,
-                line: ColorLine::of(gradient.stops(0, &[]), gradient.extend),
+                line: ColorLine::of(gradient.stops(0, variation), gradient.extend),
             },
             // The table gives angles in half turns.
             Paint::SweepGradient(gradient) => Self::Sweep {
                 center: [gradient.center_x, gradient.center_y],
                 start_angle: gradient.start_angle * 180.0,
                 end_angle: gradient.end_angle * 180.0,
-                line: ColorLine::of(gradient.stops(0, &[]), gradient.extend),
+                line: ColorLine::of(gradient.stops(0, variation), gradient.extend),
             },
         }
     }

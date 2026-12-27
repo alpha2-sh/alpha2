@@ -154,7 +154,7 @@ fn a_two_point_radial_takes_the_larger_circle_through_a_point() {
 
 #[test]
 fn a_solid_paint_is_premultiplied_and_a_transform_undoes() {
-    let fill = Fill::of(&Paint::Solid(RgbaColor::new(255, 0, 0, 255)));
+    let fill = Fill::of(&Paint::Solid(RgbaColor::new(255, 0, 0, 255)), &[]);
     assert!(matches!(fill, Fill::Solid(color) if color == RED));
     let transform = Transform {
         a: 2.0,
