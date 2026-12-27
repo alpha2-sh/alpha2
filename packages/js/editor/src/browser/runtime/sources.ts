@@ -6,6 +6,7 @@
 // uses of one source cannot seek each other. An `HTMLVideoElement` seek is the fallback for codecs
 // WebCodecs cannot open or frames that keep failing.
 
+import { ActiveStopwatch, type ActiveClock } from "alpha2/active-clock";
 import { decoderCursorKey } from "alpha2/frame-supply";
 import type { FrameSupplyRasterFrame } from "alpha2/frame-supply";
 import type { ChromaSiting } from "alpha2/hdr-frames";
@@ -47,6 +48,8 @@ const MAX_IDLE_CURSORS_PER_SOURCE = 2;
 const PREPARED_CURSORS = 4;
 const PREPARED_FRAMES = 240;
 const WARM_FILES = 4;
+const IDLE_FLUSH_MS = 2_000;
+const IDLE_CLOSE_MS = 10_000;
 /** Default byte budget of still and text rasters, matching the frame supply's image cache. */
 export const DEFAULT_RASTER_BUDGET_BYTES = 256 * 1024 * 1024;
 /**
@@ -90,6 +93,8 @@ export interface SourcePixelsOptions {
   readonly maxIdleCursors?: number;
   /** Whether files read by HTTP ranges are read ahead of the frames asked for; true by default. */
   readonly readAhead?: boolean;
+  /** Times how long decoders stay unread; the page's active time by default. */
+  readonly clock?: ActiveClock;
 }
 
 export interface PixelsForOptions {
@@ -222,6 +227,10 @@ interface DecoderCursor {
   seconds?: number;
   preparing?: Promise<void>;
   preparedFrame?: number;
+  reads?: number;
+  readAt?: number;
+  flushed?: boolean;
+  flushing?: Promise<void>;
   closed?: boolean;
   failed?: boolean;
   failures?: number;
@@ -302,6 +311,8 @@ export class SourcePixels {
   #idle = new Set<DecoderCursor>();
   #prepared = new Map<string, DecoderCursor>();
   #prepareTurn: Promise<void> = Promise.resolve();
+  readonly #clock: ActiveClock | undefined;
+  #idleWatch: ActiveStopwatch | undefined;
   #inputs = new Map<string, SharedVideoInput>();
   #refusedElements = new WeakMap<
     SourceAssetLike,
@@ -363,6 +374,7 @@ export class SourcePixels {
       videoDecode = "auto",
       maxIdleCursors = DEFAULT_MAX_IDLE_CURSORS,
       readAhead = true,
+      clock,
     }: SourcePixelsOptions = {},
   ) {
     if (videoDecode !== "auto" && videoDecode !== "software")
@@ -381,6 +393,7 @@ export class SourcePixels {
     this.videoDecode = videoDecode;
     this.maxIdleCursors = maxIdleCursors;
     this.readAhead = readAhead;
+    this.#clock = clock;
   }
 
   get diagnostics(): SourcePixelsDiagnostics {
@@ -1032,6 +1045,20 @@ export class SourcePixels {
       this.#decoders.set(cursor, decoder);
       this.#trimSpare();
     }
+    const read = decoder;
+    return this.#reading(read, () =>
+      this.#readFrame(read, seconds, following, signal, onNearest),
+    );
+  }
+
+  async #readFrame(
+    decoder: DecoderCursor,
+    seconds: number,
+    following: boolean,
+    signal?: AbortSignal,
+    onNearest?: (nearest: BrowserDecodedFrame) => void,
+  ): Promise<DecodedVideoFrame | null> {
+    const { sourceId, asset } = decoder;
     await decoder.preparing;
     if (decoder.failed) {
       const known = this.#fallbacks.get(sourceId);
@@ -1119,9 +1146,64 @@ export class SourcePixels {
         throw error;
       }
     }
+    await decoder.flushing;
     if (!decoder.video)
       throw new Error(`the decoder of ${decoder.sourceId} was closed`);
     return decoder.video;
+  }
+
+  async #reading<T>(
+    decoder: DecoderCursor,
+    read: () => Promise<T>,
+  ): Promise<T> {
+    decoder.reads = (decoder.reads ?? 0) + 1;
+    decoder.flushed = false;
+    try {
+      return await read();
+    } finally {
+      decoder.reads -= 1;
+      this.#markRead(decoder);
+    }
+  }
+
+  #markRead(decoder: DecoderCursor): void {
+    if (decoder.closed) return;
+    if (!this.#idleWatch) {
+      const watch = new ActiveStopwatch(this.#clock);
+      watch.onTick(() => this.#releaseIdle(watch));
+      this.#idleWatch = watch;
+    }
+    decoder.readAt = this.#idleWatch.elapsed();
+  }
+
+  #stopIdleWatch(): void {
+    this.#idleWatch?.dispose();
+    this.#idleWatch = undefined;
+  }
+
+  #releaseIdle(watch: ActiveStopwatch): void {
+    const now = watch.elapsed();
+    const unread = ({ reads = 0, readAt = now }: DecoderCursor): number =>
+      reads > 0 ? 0 : now - readAt;
+    for (const decoder of this.#idle)
+      if (unread(decoder) >= IDLE_CLOSE_MS) this.#closeIdle(decoder);
+    for (const [cursor, decoder] of this.#prepared)
+      if (unread(decoder) >= IDLE_CLOSE_MS) this.#closePrepared(cursor);
+    const spare = [...this.#idle, ...this.#prepared.values()];
+    for (const decoder of spare)
+      if (unread(decoder) >= IDLE_FLUSH_MS) this.#flush(decoder);
+    const shown = [...this.#decoders.values()];
+    for (const decoder of shown)
+      if (unread(decoder) >= IDLE_CLOSE_MS) this.#flush(decoder);
+    if (spare.length === 0 && shown.every(({ flushed }) => flushed))
+      this.#stopIdleWatch();
+  }
+
+  #flush(decoder: DecoderCursor): void {
+    if (decoder.flushed) return;
+    decoder.flushed = true;
+    decoder.seconds = undefined;
+    decoder.flushing = decoder.video?.flush().catch(() => {});
   }
 
   /**
@@ -1306,10 +1388,13 @@ export class SourcePixels {
     decoder.consumerId = consumerId;
     decoder.preparedFrame = this.#frame;
     this.#prepared.set(cursor, decoder);
+    this.#markRead(decoder);
     this.#trimSpare();
     this.#prepareTurn = this.#prepareTurn.then(async () => {
       if (this.#prepared.get(cursor) !== decoder) return;
-      decoder.preparing = this.#decodeAhead(cursor, decoder, seconds);
+      decoder.preparing = this.#reading(decoder, () =>
+        this.#decodeAhead(cursor, decoder, seconds),
+      );
       await decoder.preparing;
       decoder.preparing = undefined;
     });
@@ -1383,6 +1468,7 @@ export class SourcePixels {
       return;
     }
     this.#idle.add(decoder);
+    this.#markRead(decoder);
     const siblings = [...this.#idle].filter(
       ({ sourceId }) => sourceId === decoder.sourceId,
     );
@@ -1468,6 +1554,18 @@ export class SourcePixels {
       this.#decoders.set(cursor, decoder);
       this.#trimSpare();
     }
+    const read = decoder;
+    return this.#reading(read, () =>
+      this.#readSoftwareFrame(read, seconds, following, { signal, onNearest }),
+    );
+  }
+
+  async #readSoftwareFrame(
+    decoder: DecoderCursor,
+    seconds: number,
+    following: boolean,
+    { signal, onNearest }: NearestOptions,
+  ): Promise<SourceVideoFrameResult> {
     try {
       const video = await this.#opened(decoder, () =>
         this.#openDecoder(decoder, { hardwareAcceleration: "prefer-software" }),
@@ -1491,7 +1589,7 @@ export class SourcePixels {
       });
       const decoded = await video.refill(
         {
-          sourceId: asset.id,
+          sourceId: decoder.asset.id,
           mediaTimeTicks: ticksOf(seconds),
           reason: "prefetch",
           generation: 0,
@@ -1662,6 +1760,7 @@ export class SourcePixels {
 
   async dispose(): Promise<void> {
     await this.release(new Set());
+    this.#stopIdleWatch();
     for (const shared of this.#warmed.values()) shared.dispose();
     this.#warmed.clear();
   }

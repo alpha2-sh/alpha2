@@ -823,6 +823,201 @@ report({
 `;
 }
 
+const countedDecoders = `
+const counts = { configured: 0, held: 0, heldBytes: 0, peakConfigured: 0, peakHeld: 0, chunks: 0 };
+const NativeVideoDecoder = globalThis.VideoDecoder;
+globalThis.VideoDecoder = class extends NativeVideoDecoder {
+  #counted = false;
+  constructor(init) {
+    super({
+      ...init,
+      output: (frame) => {
+        const bytes = frame.codedWidth * frame.codedHeight * 1.5;
+        counts.held += 1;
+        counts.heldBytes += bytes;
+        counts.peakHeld = Math.max(counts.peakHeld, counts.held);
+        const close = frame.close.bind(frame);
+        let closed = false;
+        frame.close = () => {
+          if (!closed) {
+            counts.held -= 1;
+            counts.heldBytes -= bytes;
+          }
+          closed = true;
+          close();
+        };
+        init.output(frame);
+      },
+      error: (error) => {
+        this.#release();
+        init.error(error);
+      },
+    });
+  }
+  #release() {
+    if (this.#counted) counts.configured -= 1;
+    this.#counted = false;
+  }
+  configure(config) {
+    if (!this.#counted) {
+      this.#counted = true;
+      counts.configured += 1;
+      counts.peakConfigured = Math.max(counts.peakConfigured, counts.configured);
+    }
+    return super.configure(config);
+  }
+  decode(chunk) {
+    counts.chunks += 1;
+    return super.decode(chunk);
+  }
+  close() {
+    this.#release();
+    return super.close();
+  }
+};
+`;
+
+const tinyFile = `
+const makeFile = async (seconds) => {
+  const { canEncodeVideoTrack, MediabunnySink } = await import("/packages/js/alpha2/dist/mediabunny.js");
+  const frameRate = { num: 30, den: 1 };
+  /** @type {import("alpha2/rate-control").VideoRateControl} */
+  const rate = { bitrate: 4_000_000, bitrateMode: "variable" };
+  const encoding = await canEncodeVideoTrack("avc", { width: 1920, height: 1080, frameRate, rate });
+  if (encoding === null) skip("webcodecs-video", "this browser has no H.264 encoder");
+  const sink = new MediabunnySink({ container: "mp4", videoCodec: "avc", videoRateControl: rate, frameRate,
+    ...(encoding.codecString === undefined ? {} : { videoCodecString: encoding.codecString }),
+    destination: { kind: "memory", maxBytes: 1 << 26 } });
+  const pixels = new Uint8Array(1920 * 1080 * 3 / 2);
+  for (let index = 0; index < seconds * 30; index += 1) {
+    pixels.fill(16 + index, 0, 1920 * 1080);
+    pixels.fill(128, 1920 * 1080);
+    const frame = new VideoFrame(pixels, { format: "I420", codedWidth: 1920, codedHeight: 1080,
+      timestamp: Math.round((index * 1e6) / 30), duration: Math.round(1e6 / 30) });
+    await sink.writeVideo({ index: BigInt(index), timeTicks: BigInt(index * 4000), frame });
+  }
+  await sink.finish();
+  return new Uint8Array(/** @type {{ readonly buffer: ArrayBuffer }} */ (sink.output).buffer);
+};
+`;
+
+export function editorIdleDecoderFrames() {
+  return `
+if (globalThis.VideoDecoder === undefined) skip("webcodecs-video", "this browser has no WebCodecs VideoDecoder");
+${countedDecoders}${tinyFile}
+const { SourcePixels } = await import("/packages/js/editor/dist/browser/runtime/sources.js");
+const query = new URL(location.href).searchParams;
+const waits = (query.get("idle") ?? "2500,10500").split(",").map(Number);
+const bytes = query.has("file") ? await (await fetch(query.get("file"))).arrayBuffer() : await makeFile(4);
+const settle = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const play = async (options) => {
+  Object.assign(counts, { configured: 0, held: 0, heldBytes: 0, peakConfigured: 0, peakHeld: 0, chunks: 0 });
+  const pixels = new SourcePixels(null, options);
+  const ids = ["a", "b", "c", "d", "e"];
+  const assets = ids.map((id) => ({ id, kind: "video", file: new File([bytes], id + ".mp4", { type: "video/mp4" }) }));
+  const started = performance.now();
+  try {
+    for (const asset of assets)
+      for (let frame = 0; frame < 10; frame += 1) {
+        await pixels.release(new Set(ids));
+        await pixels.retainConsumers(new Set(["clip-" + asset.id]));
+        const source = /** @type {any} */ (await pixels.pixelsFor(asset, frame / 30, {
+          preferVideoFrame: true, consumerId: "clip-" + asset.id, sourceId: asset.id }));
+        if (source.kind !== "video-frame") throw new Error("not decoded: " + source.kind);
+        source.frame.close();
+      }
+    const played = { ...counts, ms: Math.round(performance.now() - started) };
+    const idle = [];
+    for (const wait of waits) {
+      await settle(wait);
+      const { liveDecoders, idleDecoders, preparedDecoders } = pixels.diagnostics;
+      idle.push({ afterMs: wait, configured: counts.configured, held: counts.held, heldMB: Math.round(counts.heldBytes / 1e6),
+        liveDecoders, idleDecoders, preparedDecoders });
+    }
+    return { played, idle, fallbacks: pixels.decodeFallbacks };
+  } finally {
+    await pixels.dispose();
+    await settle(100);
+  }
+};
+const kept = await play({});
+const none = await play({ maxIdleCursors: 0 });
+const perDecoder = none.idle[0].held;
+report({ ok: kept.idle[0].held <= perDecoder && kept.idle.at(-1).held === 0 && kept.idle.at(-1).liveDecoders === 1
+  && kept.idle.at(-1).idleDecoders === 0 && none.idle.at(-1).held === 0, kept, none, after: { ...counts } });
+`;
+}
+
+export function editorPausedPreviewFrames() {
+  return `${prelude}${workerPreview}${tinyFile}
+const query = new URL(location.href).searchParams;
+const waits = (query.get("idle") ?? "2500,10500").split(",").map(Number);
+const clips = Number(query.get("clips") ?? 6);
+const length = Number(query.get("length") ?? 30);
+const stop = Number(query.get("stop") ?? clips * length - 10);
+const asking = new BroadcastChannel("ask-decoders");
+const answers = new BroadcastChannel("decoders");
+const wrap = URL.createObjectURL(new Blob([${JSON.stringify(countedDecoders)} + \`
+const answers = new BroadcastChannel("decoders");
+const asking = new BroadcastChannel("ask-decoders");
+asking.onmessage = () => answers.postMessage(counts);
+\`], { type: "text/javascript" }));
+const entry = URL.createObjectURL(new Blob([
+  "import " + JSON.stringify(wrap) + "; import " + JSON.stringify(new URL(previewWorker, location.href).href) + ";",
+], { type: "text/javascript" }));
+const countedWorker = () => {
+  const worker = new Worker(entry, { type: "module" });
+  worker.addEventListener("message", ({ data }) => replies.push(data));
+  return worker;
+};
+const countsOf = () => new Promise((resolve) => {
+  answers.onmessage = ({ data }) => resolve(data);
+  asking.postMessage(0);
+});
+const settle = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const bytes = query.has("file") ? await (await fetch(query.get("file"))).arrayBuffer() : await makeFile(4);
+const editor = createEditor();
+/** @type {string[]} */
+const reported = [];
+const bridge = createBrowserBridge({
+  editor, runtimeAssets: { ...runtimeAssets, workerFactory: countedWorker }, audio: false,
+  onError: (/** @type {any} */ error) => reported.push(String(error?.code) + ": " + error?.message),
+});
+const canvas = document.createElement("canvas");
+document.body.append(canvas);
+await bridge.bindPreview(canvas);
+const FRAME = 4000;
+const placed = [];
+for (let index = 0; index < clips; index += 1) {
+  // Each file has bytes of its own, so that each is a source of its own.
+  const file = new File([bytes, new Uint8Array([0, 0, 0, 9, 102, 114, 101, 101, index])], "clip" + index + ".mp4", { type: "video/mp4" });
+  const { assetIds: [id] } = await bridge.importFiles([file], { thumbnail: false });
+  placed.push({ id: "c" + index, source_id: id,
+    timeline_range: { start: index * length * FRAME, end: (index + 1) * length * FRAME },
+    source_range: { start: 0, end: length * FRAME } });
+}
+const added = editor.dispatch({ type: "track.add", track: { id: "v", kind: "video", name: "V", clips: placed } });
+if (added.ok === false) throw added.error;
+if (query.has("scrub"))
+  for (let index = 0; index < clips; index += 1) await bridge.seek((index * length + 5) * FRAME);
+else for (let frame = 0; frame < stop; frame += 1) await bridge.seek(frame * FRAME);
+const played = await countsOf();
+const idle = [];
+for (const wait of waits) {
+  await settle(wait);
+  const { configured, held, heldBytes } = await countsOf();
+  idle.push({ afterMs: wait, configured, held, heldMB: Math.round(heldBytes / 1e6) });
+}
+await bridge.seek(stop * FRAME);
+const resumed = await countsOf();
+const backend = bridge.previewBackend;
+await bridge.dispose();
+await settle(200);
+report({ ok: backend === "worker" && idle[0].held <= 45 && idle.at(-1).held === 0 && resumed.configured === 1 && reported.length === 0,
+  backend, played, idle, resumed, reported });
+`;
+}
+
 export function editorRangeCacheAndCancel() {
   return `${prelude}${workerPreview}
 const { EncodedPacketSink, EncodedVideoPacketSource, EncodedPacket, Output, BufferTarget, Mp4OutputFormat } = await import("mediabunny");
