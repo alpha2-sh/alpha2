@@ -10,7 +10,8 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 
 use crate::PROTOCOL_VERSION;
-use crate::serve_io::{Responder, unsent_attachment_bytes};
+use crate::frame_output::unsent_attachment_bytes;
+use crate::serve_io::Responder;
 
 /// How long a draining host keeps answering `HOST_RETIRING` for a client that has not closed its
 /// input yet.
@@ -875,7 +876,7 @@ mod tests {
             ..SoftLimits::OFF
         });
         lifecycle.lock().baseline_footprint = Some(200 * MIB);
-        let reply = crate::serve_io::UnsentAttachment::from(
+        let reply = crate::frame_output::UnsentAttachment::from(
             alpha2_host_protocol::host_frames::Attachment {
                 kind: "image/png".to_owned(),
                 bytes: vec![0; 600 << 20],

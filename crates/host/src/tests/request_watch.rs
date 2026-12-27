@@ -1,4 +1,7 @@
-use super::requests::{SERVE_CHILD, ServeChild, answer_and_states, slow_export};
+use super::requests::{
+    MORE_STATUSES_THAN_A_PIPE_HOLDS, SERVE_CHILD, ServeChild, answer_and_states, exit_code_within,
+    host_with_unread_output, slow_export, statuses_no_pipe_holds, write_requests,
+};
 use super::*;
 
 /// An image over a 6 s tone, with its audio, optionally normalized.
@@ -188,4 +191,89 @@ fn a_retiring_host_still_waits_for_its_running_request() {
     let answered = Instant::now();
     assert_eq!(serving.finish(), Some(1));
     assert!(answered.elapsed() < Duration::from_secs(10));
+}
+
+#[test]
+fn a_host_whose_client_stops_reading_ends_at_the_stall_limit() {
+    let mut child = host_with_unread_output(&[("ALPHA2_TEST_REQUEST_STALL_MS", "1000")]);
+    let mut stdin = child.stdin.take().expect("stdin");
+    let client = std::thread::spawn(move || {
+        write_requests(&mut stdin, &statuses_no_pipe_holds());
+        stdin
+    });
+    let code = exit_code_within(&mut child, Duration::from_secs(20));
+    drop(client.join().expect("client"));
+    assert_eq!(code, Some(1));
+}
+
+#[test]
+fn a_client_that_stops_reading_leaves_no_partial_file() {
+    let _gpu = gpu_test_lock();
+    let directory = scratch_directory("unread-export");
+    let files = || std::fs::read_dir(&directory).expect("directory").count();
+    let mut child = host_with_unread_output(&[
+        ("ALPHA2_TEST_REQUEST_STALL_MS", "2000"),
+        ("ALPHA2_TEST_SLOW_ENCODE_MS", "100"),
+    ]);
+    let mut stdin = child.stdin.take().expect("stdin");
+    write_requests(
+        &mut stdin,
+        &[slow_export("export", &directory.join("out.mp4"), 60)],
+    );
+    let started = Instant::now();
+    while files() == 0 {
+        assert!(
+            started.elapsed() < Duration::from_secs(60),
+            "the export wrote nothing"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let client = std::thread::spawn(move || {
+        write_requests(&mut stdin, &statuses_no_pipe_holds());
+        stdin
+    });
+    let code = exit_code_within(&mut child, Duration::from_secs(30));
+    drop(client.join().expect("client"));
+    assert_eq!(code, Some(1));
+    assert_eq!(files(), 0, "the stopped export left a file");
+}
+
+#[test]
+fn a_slow_client_keeps_its_host() {
+    use alpha2_host_protocol::host_frames::{FrameLimits, ReadFrame, read_frame, skip_to_magic};
+    use std::io::Read as _;
+    let mut child = host_with_unread_output(&[("ALPHA2_TEST_REQUEST_STALL_MS", "2000")]);
+    let mut stdin = child.stdin.take().expect("stdin");
+    let client = std::thread::spawn(move || write_requests(&mut stdin, &statuses_no_pipe_holds()));
+    let mut stdout = child.stdout.take().expect("stdout");
+    let started = Instant::now();
+    let mut output = Vec::new();
+    while (&mut stdout)
+        .take(1 << 16)
+        .read_to_end(&mut output)
+        .expect("read")
+        > 0
+    {
+        std::thread::sleep(Duration::from_millis(700));
+    }
+    assert!(started.elapsed() > Duration::from_secs(4));
+    client.join().expect("client");
+    assert_eq!(
+        exit_code_within(&mut child, Duration::from_secs(30)),
+        Some(0)
+    );
+    let mut output = output.as_slice();
+    skip_to_magic(&mut output, 1 << 20)
+        .expect("read")
+        .expect("magic");
+    let limits = FrameLimits {
+        header_bytes: u32::MAX,
+        attachment_bytes: u32::MAX,
+    };
+    let mut answers = 0;
+    while let ReadFrame::Frame(frame) = read_frame(&mut output, limits).expect("read") {
+        let message: Value = serde_json::from_slice(&frame.header).expect("JSON");
+        answers += usize::from(message["requestId"] == "st" && message["ok"] == true);
+    }
+    assert_eq!(answers, MORE_STATUSES_THAN_A_PIPE_HOLDS);
 }

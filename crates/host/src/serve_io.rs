@@ -3,10 +3,10 @@
 //! The `alpha2-requests` thread owns stdin: it answers each `cancel` and `status` request at once
 //! and queues every other frame for the request thread, so a cancel reaches a running export
 //! without waiting. Every frame `serve` writes goes through one [`Responder`], which writes it
-//! whole, its header as UTF-8 JSON and each attachment from its own buffer.
+//! whole, its header as UTF-8 JSON and each attachment from its own buffer
+//! ([`crate::frame_output`]).
 
 use std::io::{Read, Write};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::Duration;
@@ -18,6 +18,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::PROTOCOL_VERSION;
+use crate::frame_output::{Frame, FrameOutput, Output, UnsentAttachment};
 use crate::lifecycle::Lifecycle;
 use crate::protocol::{
     HostError, MAX_CONTROL_HEADER_BYTES, MAX_REQUEST_ATTACHMENT_BYTES, MAX_REQUEST_HEADER_BYTES,
@@ -67,62 +68,9 @@ impl serde_json::ser::Formatter for AsciiFormatter {
     }
 }
 
-static UNSENT_BYTES: AtomicU64 = AtomicU64::new(0);
-
-pub(crate) fn unsent_attachment_bytes() -> u64 {
-    UNSENT_BYTES.load(Ordering::Acquire)
-}
-
-pub(crate) struct UnsentAttachment(Attachment);
-
-impl UnsentAttachment {
-    fn length(&self) -> u64 {
-        self.0.bytes.len() as u64
-    }
-}
-
-impl From<Attachment> for UnsentAttachment {
-    fn from(attachment: Attachment) -> Self {
-        let unsent = Self(attachment);
-        UNSENT_BYTES.fetch_add(unsent.length(), Ordering::AcqRel);
-        unsent
-    }
-}
-
-impl Drop for UnsentAttachment {
-    fn drop(&mut self) {
-        UNSENT_BYTES.fetch_sub(self.length(), Ordering::AcqRel);
-    }
-}
-
-type Output = Box<dyn Write + Send>;
-
-const WRITE_PIECE_BYTES: usize = 64 * 1024;
-
-fn write_pieces(output: &mut Output, bytes: &[u8]) -> std::io::Result<()> {
-    for piece in bytes.chunks(WRITE_PIECE_BYTES) {
-        output.write_all(piece)?;
-    }
-    Ok(())
-}
-
-fn write_parts(
-    output: &mut Output,
-    head: &[u8],
-    attachments: Vec<UnsentAttachment>,
-) -> Result<(), HostError> {
-    let written = write_pieces(output, head).and_then(|()| {
-        for attachment in attachments {
-            write_pieces(output, &attachment.0.bytes)?;
-        }
-        output.flush()
-    });
-    written.map_err(HostError::io)
-}
-
 /// The protocol stream, or a test's stand-in, shared by every thread that writes a frame.
 pub(crate) struct Responder {
-    output: Mutex<Output>,
+    output: FrameOutput,
     header_limit: usize,
 }
 
@@ -131,9 +79,9 @@ impl Responder {
         Self::with_header_limit(output, MAX_RESPONSE_HEADER_BYTES as usize)
     }
 
-    pub(crate) const fn with_header_limit(output: Output, header_limit: usize) -> Self {
+    pub(crate) fn with_header_limit(output: Output, header_limit: usize) -> Self {
         Self {
-            output: Mutex::new(output),
+            output: FrameOutput::new(output),
             header_limit,
         }
     }
@@ -174,7 +122,10 @@ impl Responder {
     /// # Errors
     /// When the output refuses it.
     pub(crate) fn start(&self) -> Result<(), HostError> {
-        self.write(&MAGIC, Vec::new())
+        self.write(Frame {
+            head: MAGIC.to_vec(),
+            attachments: Vec::new(),
+        })
     }
 
     /// # Errors
@@ -200,35 +151,41 @@ impl Responder {
             let mut header = header.clone();
             header["attachments"] = attachments
                 .iter()
-                .map(|attachment| json!({"type": attachment.0.kind, "bytes": attachment.length()}))
+                .map(|attachment| json!({"type": attachment.kind(), "bytes": attachment.length()}))
                 .collect();
             self.header_bytes(&header)?
         };
-        let lengths = attachments
-            .iter()
-            .map(|attachment| attachment.0.bytes.len());
-        let head = frame_head(&header, lengths).map_err(HostError::io)?;
-        drop(header);
-        self.write(&head, attachments)
+        self.write(framed(&header, attachments)?)
     }
 
-    /// [`Self::send`], or `None` without writing when another thread holds the output.
+    /// [`Self::send`], or `None` without writing when another frame is on its way.
     pub(crate) fn try_send(&self, header: &Value) -> Option<Result<(), HostError>> {
-        let mut output = match self.output.try_lock() {
-            Ok(output) => output,
-            Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
-            Err(std::sync::TryLockError::WouldBlock) => return None,
-        };
-        let head = self
+        let frame = self
             .header_bytes(header)
-            .and_then(|header| frame_head(&header, []).map_err(HostError::io));
-        Some(head.and_then(|head| write_parts(&mut output, &head, Vec::new())))
+            .and_then(|header| framed(&header, Vec::new()));
+        match frame {
+            Ok(frame) => Some(self.output.try_write(frame)?.map_err(HostError::io)),
+            Err(error) => Some(Err(error)),
+        }
     }
 
-    fn write(&self, head: &[u8], attachments: Vec<UnsentAttachment>) -> Result<(), HostError> {
-        let mut output = self.output.lock().unwrap_or_else(PoisonError::into_inner);
-        write_parts(&mut output, head, attachments)
+    fn write(&self, frame: Frame) -> Result<(), HostError> {
+        self.output.write(frame).map_err(HostError::io)
     }
+
+    pub(crate) fn stuck_past(&self, limit: Duration) -> Option<Duration> {
+        self.output.stuck_past(limit)
+    }
+
+    pub(crate) fn abandon(&self) {
+        self.output.abandon();
+    }
+}
+
+fn framed(header: &[u8], attachments: Vec<UnsentAttachment>) -> Result<Frame, HostError> {
+    let head = frame_head(header, attachments.iter().map(UnsentAttachment::length))
+        .map_err(HostError::io)?;
+    Ok(Frame { head, attachments })
 }
 
 /// What `serve` writes first, [`MAGIC`] and its `ready` state, before anything that can take long.
@@ -722,30 +679,8 @@ mod tests {
         }
     }
 
-    #[derive(Default)]
-    struct Writes {
-        lengths: Vec<usize>,
-        bytes: Vec<u8>,
-    }
-
-    #[derive(Clone, Default)]
-    struct Recorded(Arc<Mutex<Writes>>);
-
-    impl Write for Recorded {
-        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            let mut recorded = self.0.lock().expect("recorded");
-            recorded.lengths.push(bytes.len());
-            recorded.bytes.extend_from_slice(bytes);
-            Ok(bytes.len())
-        }
-
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-
     #[test]
-    fn an_attachment_is_written_from_its_own_buffer() {
+    fn an_answer_lists_its_attachments_and_carries_their_bytes() {
         let parts = [vec![7_u8; 1 << 20], vec![9_u8; 100_000]];
         let attachments = parts
             .iter()
@@ -756,28 +691,17 @@ mod tests {
                 })
             })
             .collect();
-        let recorded = Recorded::default();
-        Responder::new(Box::new(recorded.clone()))
+        let captured = Captured::default();
+        captured
+            .responder()
             .send_with(&json!({"requestId": "1"}), attachments)
             .expect("send");
-        let Writes { lengths, bytes } = std::mem::take(&mut *recorded.0.lock().expect("recorded"));
-        assert!(
-            lengths.iter().all(|length| *length <= WRITE_PIECE_BYTES),
-            "{lengths:?}"
-        );
-        let messages = messages_of(&bytes);
+        let written = captured.bytes();
+        let messages = messages_of(&written);
         assert_eq!(messages.len(), 1);
-        let (header, read) = &messages[0];
-        assert_eq!(read.len(), 2);
-        for (read, sent) in read.iter().zip(&parts) {
-            assert!(
-                read.bytes.iter().eq(sent),
-                "an attachment changed on its way"
-            );
-        }
-        let header = serde_json::to_vec(header).expect("header");
+        let header = serde_json::to_vec(&messages[0].0).expect("header");
         let frame = frame_bytes(&header, &[&parts[0], &parts[1]]).expect("frame");
-        assert!(bytes.iter().eq(&frame));
+        assert!(written.iter().eq(&frame), "the frame changed on its way");
     }
 
     #[test]

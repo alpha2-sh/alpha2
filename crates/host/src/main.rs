@@ -31,6 +31,7 @@ mod error;
 mod export_decode;
 mod extract_request;
 mod failure;
+mod frame_output;
 mod frames;
 #[cfg(all(target_os = "windows", feature = "hwencode"))]
 mod gpu_encode_probe;
@@ -81,12 +82,13 @@ use std::time::Duration;
 
 use crate::cli::{conform_cli, export_cli, usage};
 use crate::config::VideoDecodePolicy;
+use crate::frame_output::UnsentAttachment;
 use crate::host::{Host, HostDevice};
 #[cfg(test)]
 use crate::lifecycle::SoftLimits;
 use crate::lifecycle::{DrainReason, Lifecycle, ServeOptions};
 use crate::protocol::{HostError, operation_from_header, parse_request, request_id_from_header};
-use crate::serve_io::{InputFrame, Requests, Responder, UnsentAttachment};
+use crate::serve_io::{InputFrame, Requests, Responder};
 use alpha2_gpu::GpuDiagnostic;
 use alpha2_native::ffmpeg_runtime_identity;
 use alpha2_render::Renderer;
@@ -1465,7 +1467,7 @@ fn serve(host: &mut Option<Host>, options: ServeOptions) -> Result<(), HostError
     let out = Arc::new(Responder::claimed_stdout());
     let lifecycle = Arc::new(Lifecycle::new(options.limits));
     lifecycle::install(&lifecycle, &out);
-    heartbeat::supervise_requests(request_stalled);
+    heartbeat::supervise_requests(watch_output, request_stalled);
     install_termination();
     if let Err(error) = alpha2_os::watch_parent() {
         alpha2_os::diagnostic!(
@@ -2000,7 +2002,6 @@ impl RequestWork {
             // The supervisor answered it as stuck; the host retires.
             return Ok(());
         }
-        heartbeat::request_step(heartbeat::RequestSide::Output, "answer");
         ended.ended = true;
         answer(
             &lifecycle,
@@ -2047,6 +2048,49 @@ fn request_start(
     }
 }
 
+const OUTPUT_STALL_GRACE: Duration = Duration::from_secs(5);
+const LAST_LINE_WAIT: Duration = Duration::from_millis(250);
+
+fn watch_output(limit: Duration) {
+    let Some((_, out)) = lifecycle::served() else {
+        return;
+    };
+    let Some(stalled_for) = out.stuck_past(limit) else {
+        return;
+    };
+    let code = retired_exit_code();
+    exit_after(OUTPUT_STALL_GRACE, code);
+    termination::terminations().retire("output-stalled");
+    out.abandon();
+    let abandoned = std::time::Instant::now();
+    while !heartbeat::all_requests_answered() && abandoned.elapsed() < OUTPUT_STALL_GRACE {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let (reported, line) = std::sync::mpsc::channel();
+    let _ = std::thread::Builder::new()
+        .name("alpha2-last-line".to_owned())
+        .spawn(move || {
+            alpha2_os::diagnostic!(
+                "alpha2-host: the client did not read an answer for {} ms, past the {} ms limit; \
+                 the host ends",
+                stalled_for.as_millis(),
+                limit.as_millis()
+            );
+            let _ = reported.send(());
+        });
+    let _ = line.recv_timeout(LAST_LINE_WAIT);
+    alpha2_os::exit_without_handlers(code);
+}
+
+fn exit_after(deadline: Duration, code: u8) {
+    let _ = std::thread::Builder::new()
+        .name("alpha2-watch-deadline".to_owned())
+        .spawn(move || {
+            std::thread::sleep(deadline);
+            alpha2_os::exit_without_handlers(code);
+        });
+}
+
 /// Answers a request the supervisor found stuck in one step, stops what it runs, and retires
 /// the host: the stuck thread never returns, so [`retire`] ends the process. On the command line
 /// it reports the error and exits.
@@ -2068,12 +2112,7 @@ fn request_stalled(watch: &heartbeat::RequestWatch, stalled_for: Duration) {
     };
     // Also bounds a write that blocks: the answer, or the dispatcher's.
     let deadline = termination::retire_grace().saturating_add(heartbeat::STALL_POLL);
-    let _ = std::thread::Builder::new()
-        .name("alpha2-watch-deadline".to_owned())
-        .spawn(move || {
-            std::thread::sleep(deadline);
-            alpha2_os::exit_without_handlers(code);
-        });
+    exit_after(deadline, code);
     let side = watch.side();
     let mut error = HostError::new(side.code(), message);
     if watch.export {

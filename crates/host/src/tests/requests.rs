@@ -3112,12 +3112,8 @@ fn a_terminated_host_whose_request_never_returns_exits_at_its_deadline() {
     assert_eq!(status.code(), Some(143));
 }
 
-/// A client that stops reading cannot hold the exit: the deadline writes nothing.
-#[cfg(unix)]
-#[test]
-fn a_terminated_host_whose_output_nobody_reads_exits_at_its_deadline() {
-    use std::io::Write as _;
-    let mut child = std::process::Command::new(std::env::current_exe().expect("test binary"))
+pub(super) fn host_with_unread_output(env: &[(&str, &str)]) -> std::process::Child {
+    std::process::Command::new(std::env::current_exe().expect("test binary"))
         .args([
             "--exact",
             SERVE_CHILD,
@@ -3125,25 +3121,56 @@ fn a_terminated_host_whose_output_nobody_reads_exits_at_its_deadline() {
             "--nocapture",
             "--test-threads=1",
         ])
-        .env("ALPHA2_TEST_TERMINATION_GRACE_MS", "1000")
+        .envs(env.iter().copied())
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())
         .spawn()
-        .expect("child");
-    let mut stdin = child.stdin.take().expect("stdin");
-    let frame = alpha2_host_protocol::host_frames::frame_bytes(
-        br#"{"protocolVersion":2,"requestId":"st","operation":"status"}"#,
-        &[],
-    )
-    .expect("frame");
-    // Under a pipe's worth of requests, whose answers are far more than a pipe holds.
-    for _ in 0..800 {
-        if stdin.write_all(&frame).is_err() {
+        .expect("child")
+}
+
+pub(super) const MORE_STATUSES_THAN_A_PIPE_HOLDS: usize = 800;
+
+pub(super) fn write_requests(input: &mut impl std::io::Write, requests: &[String]) {
+    for request in requests {
+        let frame =
+            alpha2_host_protocol::host_frames::frame_bytes(request.as_bytes(), &[]).expect("frame");
+        if input.write_all(&frame).is_err() {
             break;
         }
     }
-    let _ = stdin.flush();
+    let _ = input.flush();
+}
+
+pub(super) fn statuses_no_pipe_holds() -> Vec<String> {
+    vec![
+        r#"{"protocolVersion":2,"requestId":"st","operation":"status"}"#.to_owned();
+        MORE_STATUSES_THAN_A_PIPE_HOLDS
+    ]
+}
+
+pub(super) fn exit_code_within(child: &mut std::process::Child, limit: Duration) -> Option<i32> {
+    let started = Instant::now();
+    loop {
+        if let Some(status) = child.try_wait().expect("child status") {
+            return status.code();
+        }
+        if started.elapsed() > limit {
+            let _ = child.kill();
+            let _ = child.wait();
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// A client that stops reading cannot hold the exit: the deadline writes nothing.
+#[cfg(unix)]
+#[test]
+fn a_terminated_host_whose_output_nobody_reads_exits_at_its_deadline() {
+    let mut child = host_with_unread_output(&[("ALPHA2_TEST_TERMINATION_GRACE_MS", "1000")]);
+    let mut stdin = child.stdin.take().expect("stdin");
+    write_requests(&mut stdin, &statuses_no_pipe_holds());
     std::thread::sleep(Duration::from_millis(500));
     assert!(
         std::process::Command::new("kill")
@@ -3152,20 +3179,9 @@ fn a_terminated_host_whose_output_nobody_reads_exits_at_its_deadline() {
             .expect("kill")
             .success()
     );
-    let started = Instant::now();
-    let status = loop {
-        if let Some(status) = child.try_wait().expect("child status") {
-            break Some(status);
-        }
-        if started.elapsed() > Duration::from_secs(10) {
-            let _ = child.kill();
-            let _ = child.wait();
-            break None;
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    };
+    let code = exit_code_within(&mut child, Duration::from_secs(10));
     drop(stdin);
-    assert_eq!(status.and_then(|status| status.code()), Some(143));
+    assert_eq!(code, Some(143));
 }
 
 fn conform_media_line(asset: &str) -> Result<Value, HostError> {
