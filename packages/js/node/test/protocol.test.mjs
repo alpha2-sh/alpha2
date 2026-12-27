@@ -691,6 +691,32 @@ test("an abort seen only once the host is ready is refused before the request is
   assert.equal(lines[1], "request next.mp4");
 });
 
+test("a host whose first request is aborted while it starts serves the next one", async () => {
+  const root = await scratch("alpha2-node-aborts-at-start-");
+  const log = join(root, "log");
+  const hostPath = await fakeHost(
+    root,
+    `await new Promise((resolve) => setTimeout(resolve, 500));
+await import("./queue.mjs");
+`,
+  );
+  await writeFile(join(root, "queue.mjs"), QUEUE_HOST(log));
+  const client = new Alpha2NodeClient({ hostPath, concurrency: 1 });
+  for (const name of ["0.mp4", "1.mp4"])
+    await assert.rejects(
+      client.exportProject(
+        exportRequest(name, { signal: AbortSignal.timeout(150) }),
+      ),
+      (error) => error instanceof Alpha2AbortError,
+    );
+  assert.equal(
+    await client.exportProject(exportRequest("kept.mp4")),
+    "kept.mp4",
+  );
+  const lines = await startsIn(log);
+  assert.equal(lines.filter((line) => line.startsWith("start")).length, 1);
+});
+
 test("module calls with the same host path and concurrency share one pool, whatever decode mode each asks for", async () => {
   const root = await scratch("alpha2-node-concurrency-");
   const lock = join(root, "host.lock");
@@ -3437,6 +3463,34 @@ process.stdout.write(JSON.stringify(result) + "\\n");
   // The host's stdin ends with its client.
   await waitUntil(() => !alive(pid), "the host to exit after its client");
 });
+
+for (const [name, onEnd] of [
+  [
+    "draining first",
+    `drain("input-closed"); setTimeout(() => process.exit(0), 300);`,
+  ],
+  ["slowly", "setTimeout(() => process.exit(0), 300);"],
+  ["at once", "process.exit(0);"],
+])
+  test(`a request of other modes ends one idle host however long that takes: ${name}`, async () => {
+    const root = await scratch("alpha2-node-one-leaves-");
+    const log = join(root, "log");
+    const hostPath = await fakeHost(
+      root,
+      `import { appendFileSync } from "node:fs";
+import { drain, respond, serve } from ${IO};
+appendFileSync(${JSON.stringify(log)}, "start " + process.pid + "\\n");
+serve((request) => setTimeout(() => respond(request, { ok: true, result: { pid: process.pid } }), 300), { onEnd: () => { ${onEnd} } });
+`,
+    );
+    const client = new Alpha2NodeClient({ hostPath, concurrency: 3 });
+    const warm = await Promise.all([1, 2, 3].map(() => exported(client)));
+    assert.equal(new Set(warm.map(({ pid }) => pid)).size, 3);
+    await exported(client, { videoDecode: "software" });
+    await new Promise((resolve) => setTimeout(resolve, 1_000));
+    assert.equal(warm.filter(({ pid }) => !alive(pid)).length, 1);
+    await client.close();
+  });
 
 async function withEnv(name, value, body) {
   const saved = process.env[name];

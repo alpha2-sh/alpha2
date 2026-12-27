@@ -1804,12 +1804,14 @@ class _Host:
         self,
         pool: _Pool,
         binary: Path,
-        environment: dict[str, str],
+        modes: _HostModes,
         key: _HostKey,
         holder: list[_Host],
     ) -> None:
         self.pool = pool
         self.key = key
+        self.start_timeout = modes.start_timeout
+        self.start_timed_out = False
         self.oom_kills_at_spawn = _host_start.oom_kill_count()
         self.owner: queue.Queue[tuple[str, Any]] | None = None
         self.ready = False
@@ -1830,28 +1832,46 @@ class _Host:
             threading.Thread(target=self._read_stderr, daemon=True),
         ]
         self._writer = threading.Thread(target=self._write, daemon=True)
-        self._waiter = threading.Thread(target=self._wait, daemon=True)
-        self.started_at = time.monotonic()
+        self._threads = [
+            *self._readers,
+            self._writer,
+            threading.Thread(target=self._wait, daemon=True),
+        ]
+        self._start_timer: threading.Timer | None = None
+        if modes.start_timeout is not None and modes.start_timeout <= threading.TIMEOUT_MAX:
+            self._start_timer = threading.Timer(
+                modes.start_timeout, pool.start_expired, args=(self,)
+            )
+            self._start_timer.daemon = True
+            self._threads.append(self._start_timer)
         self.process = subprocess.Popen(
             [str(binary), "serve", *pool.serve_flags],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
-            env=environment,
+            env=modes.environment(pool.environment),
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
         holder.append(self)
 
     def start(self) -> None:
-        for thread in (*self._readers, self._writer, self._waiter):
+        for thread in self._threads:
             thread.start()
 
     def threads_started(self) -> bool:
-        return all(
-            thread.ident is not None for thread in (*self._readers, self._writer, self._waiter)
-        )
+        return all(thread.ident is not None for thread in self._threads)
+
+    @property
+    def leaving(self) -> bool:
+        """Will exit without running another request."""
+        return self.alive and (self.input_closed or (not self.available and self.owner is None))
+
+    def cancel_start_timer(self) -> None:
+        if self._start_timer is not None:
+            self._start_timer.cancel()
 
     def abandon(self) -> None:
+        self.cancel_start_timer()
         self.kill()
         self.process.wait()
         self.close_input()
@@ -2063,6 +2083,8 @@ class _Pool:
         with self._condition:
             if kind == "message":
                 if value.get("type") == "state":
+                    if host.start_timed_out:
+                        return
                     if value["state"] != "ready":
                         host.available = False
                     elif (client := package_version()) is not None and (
@@ -2073,6 +2095,7 @@ class _Pool:
                         kind, value = "other-release", reported
                     else:
                         host.ready = True
+                        host.cancel_start_timer()
                 elif value.get("type") == "fatal" or value.get("hostState") == "draining":
                     host.available = False
             elif kind in ("invalid", "write-failed", "foreign"):
@@ -2083,8 +2106,18 @@ class _Pool:
                 self._retire(host)
             self._condition.notify_all()
 
+    def start_expired(self, host: _Host) -> None:
+        with self._condition:
+            if host.ready or not host.alive:
+                return
+            host.start_timed_out = True
+            host.available = False
+            host.kill()
+            self._condition.notify_all()
+
     def exited(self, host: _Host) -> None:
         with self._condition:
+            host.cancel_start_timer()
             host.alive = False
             host.available = False
             # The writer waits for this to end; nothing more will be written to a host that is gone.
@@ -2151,7 +2184,7 @@ class _Pool:
                                 self._starting += 1
                                 starting = True
                                 break
-                            if idle:
+                            if idle and not any(host.leaving for host in self._hosts):
                                 self._retire(idle[0])
                         self._condition.wait(_POLL_SECONDS)
                 finally:
@@ -2159,7 +2192,7 @@ class _Pool:
                     self._condition.notify_all()
             if host is None:
                 fresh = True
-                host = self._spawn(modes.environment(self.environment), key, spawned)
+                host = self._spawn(modes, key, spawned)
                 with self._condition:
                     self._starting -= 1
                     starting = False
@@ -2187,7 +2220,7 @@ class _Pool:
                 else:
                     self._release(host)
 
-    def _spawn(self, environment: dict[str, str], key: _HostKey, holder: list[_Host]) -> _Host:
+    def _spawn(self, modes: _HostModes, key: _HostKey, holder: list[_Host]) -> _Host:
         binary = self.binary
         # Windows starts a batch file only through a shell, which this never asks for.
         if sys.platform == "win32" and binary.suffix.lower() in (".bat", ".cmd"):
@@ -2199,11 +2232,11 @@ class _Pool:
             raise Alpha2HostError("HOST_NOT_EXECUTABLE", f"cannot execute alpha2-host: {binary}")
         # macOS would hold a quarantined host on an approval prompt nobody may answer.
         if sys.platform == "darwin":
-            refusal = _quarantine_check(binary, environment.get("ALPHA2_OPENH264_LIBRARY"))
+            refusal = _quarantine_check(binary, self.environment.get("ALPHA2_OPENH264_LIBRARY"))
             if refusal is not None:
                 raise Alpha2HostError("HOST_QUARANTINED", refusal)
         try:
-            return _Host(self, binary, environment, key, holder)
+            return _Host(self, binary, modes, key, holder)
         except OSError as cause:
             refused = _host_start.spawn_refusal(binary, cause)
             if refused is not None:
@@ -2296,7 +2329,6 @@ class _Pool:
                         events,
                         framed,
                         request_id,
-                        modes,
                         cancel,
                         on_progress,
                         extraction,
@@ -2318,7 +2350,6 @@ class _Pool:
         events: queue.Queue[tuple[str, Any]],
         framed: bytes,
         request_id: str,
-        modes: _HostModes,
         cancel: threading.Event | None,
         on_progress: ProgressCallback | None,
         extraction: _Extraction | None = None,
@@ -2354,7 +2385,6 @@ class _Pool:
         exit_status: tuple[int | None, str | None] | None = None
         write_failed_at: float | None = None
         write_error: BaseException | None = None
-        start_timed_out = False
         cancelled = False
         try:
             while outcome is None and exit_status is None:
@@ -2362,20 +2392,15 @@ class _Pool:
                     outcome = (False, Alpha2AbortError())
                     cancelled = True
                     break
-                if (
-                    not sent
-                    and modes.start_timeout is not None
-                    and time.monotonic() - host.started_at > modes.start_timeout
-                ):
-                    host.kill()
+                if host.start_timed_out:
+                    assert host.start_timeout is not None
                     host.process.wait()
-                    start_timed_out = True
                     host.settle_stderr()
                     outcome = (
                         False,
                         Alpha2HostError(
                             "HOST_START_TIMEOUT",
-                            _host_start.start_timeout_message(binary, modes.start_timeout),
+                            _host_start.start_timeout_message(binary, host.start_timeout),
                             stderr=host.stderr_since(stderr_mark),
                         ),
                     )
@@ -2399,6 +2424,8 @@ class _Pool:
                 except queue.Empty:
                     continue
                 if kind == "exit":
+                    if host.start_timed_out:
+                        continue
                     exit_status = value
                     host.running = False
                     break
@@ -2555,14 +2582,17 @@ class _Pool:
                     else (False, (message["error"], phase_now()))
                 )
                 host.running = False
-            if cancelled:
+            if cancelled and sent:
                 self._cancel(host, events, request_id, sent)
                 host.running = False
         except KeyboardInterrupt:
             # Ctrl-C cancels like an abort, so the partial file is removed; a second one kills.
             if not cancelled:
                 try:
-                    self._cancel(host, events, request_id, sent)
+                    if sent:
+                        self._cancel(host, events, request_id, sent)
+                    else:
+                        self._discard(host)
                 except KeyboardInterrupt:
                     self._end(host, kill=True)
                     host.running = False
@@ -2581,6 +2611,8 @@ class _Pool:
                 except BaseException:  # noqa: BLE001 - the original is re-raised
                     self._end(host, kill=True)
                 host.running = False
+            elif not sent:
+                self._discard(host)
             raise
 
         signal_name = exit_status[1] if exit_status is not None else None
@@ -2588,7 +2620,7 @@ class _Pool:
         if (
             sys.platform == "darwin"
             and not sent
-            and (start_timed_out or (outcome is None and signal_name == "SIGKILL"))
+            and (host.start_timed_out or (outcome is None and signal_name == "SIGKILL"))
         ):
             refusal = _quarantine_check(
                 binary, self.environment.get("ALPHA2_OPENH264_LIBRARY"), again=True
@@ -2612,6 +2644,10 @@ class _Pool:
             raise _Unsent(error)
         raise error
 
+    def _discard(self, host: _Host) -> None:
+        with self._condition:
+            self._retire(host)
+
     def _cancel(
         self,
         host: _Host,
@@ -2619,10 +2655,6 @@ class _Pool:
         request_id: str,
         sent: int,
     ) -> None:
-        if not sent:
-            with self._condition:
-                self._retire(host)
-            return
         if not host.wrote(sent):
             # The host cannot have started a request it has not read in full.
             self._end(host)

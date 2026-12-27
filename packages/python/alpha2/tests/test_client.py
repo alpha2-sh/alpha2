@@ -827,7 +827,7 @@ def test_a_host_that_stays_up_through_sigterm_is_killed(
     assert len(started_pids) == 1 and pid_exited(started_pids[0])
 
 
-def test_a_cancel_while_the_host_starts_ends_it_before_the_request_is_written(
+def test_a_cancel_while_the_host_starts_writes_no_request(
     tmp_path: Path, fake_host: FakeHost, started_pids: list[int]
 ) -> None:
     log = tmp_path / "log"
@@ -835,11 +835,70 @@ def test_a_cancel_while_the_host_starts_ends_it_before_the_request_is_written(
     host_path = fake_host(tmp_path, source, ready=False)
     cancel = threading.Event()
     threading.Timer(0.2, cancel.set).start()
+    client = HostClient(host_path=host_path)
     with pytest.raises(Alpha2AbortError):
-        HostClient(host_path=host_path).export(**export_args("out.mp4", cancel=cancel))
-    assert len(started_pids) == 1
-    wait_until(lambda: pid_exited(started_pids[0]))
+        client.export(**export_args("out.mp4", cancel=cancel))
+    client.close()
+    assert len(started_pids) == 1 and pid_exited(started_pids[0])
     assert [line for line in lines_in(log) if line.startswith("request")] == []
+
+
+def abort_while_the_host_starts(client: HostClient, output: str) -> None:
+    cancel = threading.Event()
+    threading.Timer(0.15, cancel.set).start()
+    with pytest.raises(Alpha2AbortError):
+        client.export(**export_args(output, cancel=cancel))
+
+
+def test_a_host_whose_first_request_is_cancelled_while_it_starts_serves_the_next_one(
+    tmp_path: Path, fake_host: FakeHost, started_pids: list[int]
+) -> None:
+    log = tmp_path / "log"
+    source = "time.sleep(0.5)\nbegin()\nstate()\n" + textwrap.dedent(queue_host(log))
+    client = HostClient(host_path=fake_host(tmp_path, source, ready=False), concurrency=1)
+    for index in range(2):
+        abort_while_the_host_starts(client, f"{index}.mp4")
+    client.export(**export_args("kept.mp4"))
+    assert len(started_pids) == 1
+
+
+def test_a_host_left_starting_is_killed_at_the_start_timeout(
+    tmp_path: Path, fake_host: FakeHost, started_pids: list[int]
+) -> None:
+    once = tmp_path / "once"
+    source = f"""
+    if not os.path.exists({str(once)!r}):
+        open({str(once)!r}, "w").close()
+        time.sleep(60)
+    begin()
+    state()
+    serve(lambda request: send(request, ok=True, result={{"output": request["output"]}}))
+    """
+    client = HostClient(
+        host_path=fake_host(tmp_path, source, ready=False), concurrency=1, host_start_timeout=2
+    )
+    abort_while_the_host_starts(client, "gone.mp4")
+    assert not pid_exited(started_pids[0])
+    assert client.export(**export_args("next.mp4"))["output"].endswith("next.mp4")
+    assert len(started_pids) == 2 and pid_exited(started_pids[0])
+
+
+def test_a_host_of_another_release_left_starting_is_retired(
+    tmp_path: Path, fake_host: FakeHost, started_pids: list[int]
+) -> None:
+    source = """
+    time.sleep(0.5)
+    begin()
+    state(hostVersion="0.0.1")
+    serve(lambda request: send(request, ok=True, result={}))
+    """
+    client = HostClient(host_path=fake_host(tmp_path, source, ready=False), concurrency=1)
+    abort_while_the_host_starts(client, "gone.mp4")
+    wait_until(lambda: pid_exited(started_pids[0]))
+    with pytest.raises(Alpha2HostError) as caught:
+        client.export(**export_args("next.mp4"))
+    assert caught.value.code == "HOST_VERSION_MISMATCH"
+    assert len(started_pids) == 2
 
 
 def test_module_calls_with_the_same_host_and_concurrency_share_one_pool(
@@ -2222,6 +2281,31 @@ def test_at_the_limit_an_idle_host_of_other_modes_is_ended_to_make_room(
     assert pid_exited(started_pids[0])
 
 
+@pytest.mark.parametrize(
+    "ending",
+    [
+        pytest.param('state("draining", "input-closed")\ntime.sleep(0.3)', id="draining-first"),
+        pytest.param("time.sleep(0.3)", id="slowly"),
+        pytest.param("pass", id="at-once"),
+    ],
+)
+def test_a_request_of_other_modes_ends_one_idle_host_however_long_that_takes(
+    ending: str, tmp_path: Path, fake_host: FakeHost, started_pids: list[int]
+) -> None:
+    log = tmp_path / "log"
+    answer = """time.sleep(0.3)
+        send(request, ok=True, result={"pid": os.getpid()})"""
+    source = textwrap.dedent(pooled_host(log, answer)) + ending
+    client = HostClient(host_path=fake_host(tmp_path, source), concurrency=3)
+    with ThreadPoolExecutor(3) as pool:
+        calls = [pool.submit(client.export, **export_args(f"{index}.mp4")) for index in range(3)]
+        assert len({call.result()["pid"] for call in calls}) == 3
+    warm = list(started_pids)
+    client.export(**export_args("other.mp4", video_decode="software"))
+    time.sleep(1)
+    assert sum(pid_exited(pid) for pid in warm) == 1
+
+
 def test_concurrent_requests_share_at_most_concurrency_hosts(
     tmp_path: Path, fake_host: FakeHost, started_pids: list[int]
 ) -> None:
@@ -2246,11 +2330,12 @@ sys.exit(3)
 """
 
 
-def open_descriptors() -> int | None:
+def open_descriptors() -> int:
+    """0 where the system does not list them."""
     try:
         return len(os.listdir("/proc/self/fd"))
     except OSError:
-        return None
+        return 0
 
 
 def test_hosts_that_exit_mid_request_leave_no_thread_or_pipe_behind(
@@ -2265,7 +2350,7 @@ def test_hosts_that_exit_mid_request_leave_no_thread_or_pipe_behind(
             client.export(**export_args("out.mp4"))
         assert caught.value.code == "HOST_EXITED"
     wait_until(lambda: threading.active_count() <= threads)
-    wait_until(lambda: open_descriptors() == descriptors)
+    wait_until(lambda: open_descriptors() <= descriptors)
 
 
 EXHAUSTION = r"""

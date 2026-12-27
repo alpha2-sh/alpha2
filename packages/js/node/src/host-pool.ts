@@ -103,8 +103,6 @@ interface HostWaiter {
   /** Runs the request on the host at once, so nothing the host writes comes in between. */
   readonly grant: (host: Host) => void;
   readonly refuse: (error: Error) => void;
-  /** The idle host of other modes ended to make room for this request. */
-  evicted?: Host;
 }
 
 export interface HostAnswer {
@@ -220,8 +218,8 @@ export class HostPool {
 
   /**
    * Serves waiting requests strictly in order. The oldest gets an idle host of its modes, else a
-   * new host while there is room, else one idle host of other modes is ended for it and nothing
-   * more happens until that host is gone.
+   * new host while there is room, else one idle host of other modes is ended for it, unless a
+   * host is leaving already.
    */
   dispatch(): void {
     for (;;) {
@@ -250,11 +248,7 @@ export class HostPool {
         void host.start();
         continue;
       }
-      if (waiter.evicted !== undefined && this.#hosts.has(waiter.evicted))
-        return;
-      if (idle === undefined) return;
-      waiter.evicted = idle;
-      idle.retire();
+      if (![...this.#hosts].some((host) => host.leaving)) idle?.retire();
       return;
     }
   }
@@ -360,6 +354,13 @@ class Host {
 
   get idle(): boolean {
     return this.#ready && !this.#leased && !this.#retired;
+  }
+
+  /** Will exit without running another request. */
+  get leaving(): boolean {
+    return (
+      !this.#gone && (this.#inputClosed || (this.#retired && !this.#leased))
+    );
   }
 
   lease(): void {
