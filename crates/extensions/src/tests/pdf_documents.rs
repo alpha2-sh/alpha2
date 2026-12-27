@@ -5,9 +5,9 @@ use std::io::Write as _;
 
 use super::hostile::{
     PDF_RECTANGLE, j2k_codestream, jbig2_page, jbig2_segment, pdf_coded_image, pdf_content_bomb,
-    pdf_far_path, pdf_forms, pdf_image_draws, pdf_named_forms, pdf_object_stream,
-    pdf_of_object_streams, pdf_one_page, pdf_page, pdf_self_invoking_form, pdf_stream as stream,
-    pdf_type3_glyphs,
+    pdf_far_path, pdf_forms, pdf_image_draws, pdf_named_forms, pdf_nested_flate_forms,
+    pdf_object_stream, pdf_of_object_streams, pdf_one_page, pdf_page, pdf_self_invoking_form,
+    pdf_stream as stream, pdf_type3_glyphs,
 };
 use super::*;
 
@@ -1326,4 +1326,186 @@ fn objects_that_overlap_are_refused_before_they_are_read_again_and_again() {
             start.elapsed()
         );
     }
+}
+
+const DECODES_TOO_MUCH: &str = "drawing the page decodes more than 268435456 bytes";
+const WRITES_TOO_MUCH: &str = "drawing the page writes more than 67108864 bytes";
+
+const FORM: &str = "/Type /XObject /Subtype /Form /BBox [0 0 60 30]";
+const TILE: &str = "/PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 10 10] /XStep 10 /YStep 10 /Resources << >>";
+
+fn joined(count: usize, text: impl FnMut(usize) -> String) -> String {
+    (0..count).map(text).collect()
+}
+
+#[test]
+fn a_form_counts_what_it_decodes_for_every_invocation() {
+    let form = |length: usize| {
+        stream(
+            &format!("{FORM} /Filter /FlateDecode"),
+            &flate(&vec![b' '; length]),
+        )
+    };
+    let page = |length: usize, times: usize| {
+        pdf_one_page(
+            "<< /XObject << /F1 5 0 R >> >>",
+            &b"/F1 Do\n".repeat(times),
+            &[form(length)],
+        )
+    };
+    open(page(10 << 10, 200).into(), &pdf_source(1, WHITE)).expect("200 forms of 10 KiB open");
+    refused_saying(page(1 << 20, 2000), DECODES_TOO_MUCH);
+    refused_saying(pdf_nested_flate_forms(2, 45), DECODES_TOO_MUCH);
+}
+
+#[test]
+fn everything_a_draw_decodes_or_parses_counts_for_every_draw() {
+    let mebibyte = flate(&vec![0; 1 << 20]);
+    let image = stream(
+        "/Type /XObject /Subtype /Image /Width 1 /Height 1 /BitsPerComponent 8 /ColorSpace /DeviceGray /Filter /FlateDecode",
+        &mebibyte,
+    );
+    refused_saying(page_of_image_draws(&[image], 2000), DECODES_TOO_MUCH);
+
+    let names = joined(40_000, |name| format!("/N{name} 0 "));
+    let form = stream(
+        &format!("{FORM} /Resources << /XObject << {names} >> >>"),
+        b" ",
+    );
+    refused_saying(page_of_image_draws(&[form], 2000), DECODES_TOO_MUCH);
+
+    let function = stream(
+        "/FunctionType 0 /Domain [0 1] /Range [0 1] /Size [1048576] /BitsPerSample 8 /Filter /FlateDecode",
+        &mebibyte,
+    );
+    let shading = "/ShadingType 2 /ColorSpace /DeviceGray /Coords [0 0 60 0] /Function 5 0 R";
+    for (resources, uses) in [
+        (format!("/Shading << /S << {shading} >> >>"), "/S sh "),
+        (
+            format!("/Pattern << /S << /PatternType 2 /Shading << {shading} >> >> >>"),
+            "/Pattern cs /S scn ",
+        ),
+        ("/ExtGState << /S << /TR 5 0 R >> >>".to_owned(), "/S gs "),
+    ] {
+        let page = |times: usize| {
+            pdf_one_page(
+                &format!("<< {resources} >>"),
+                uses.repeat(times).as_bytes(),
+                std::slice::from_ref(&function),
+            )
+        };
+        open(page(2).into(), &pdf_source(1, WHITE)).expect("two uses open");
+        refused_saying(page(300), DECODES_TOO_MUCH);
+    }
+}
+
+#[test]
+fn a_long_path_counts_for_every_paint() {
+    let page = |points: usize, paint: &str, times: usize| {
+        let path = "0 0 m ".to_owned() + &"11 12 l 9 8 l ".repeat(points / 2);
+        pdf_one_page(
+            "<< /XObject << /F1 5 0 R >> >>",
+            &b"/F1 Do ".repeat(times),
+            &[stream(FORM, (path + paint).as_bytes())],
+        )
+    };
+    open(page(1000, "f", 20).into(), &pdf_source(1, WHITE)).expect("20 long paths open");
+    refused_saying(page(100_000, "S", 5000), WRITES_TOO_MUCH);
+    refused_saying(page(100_000, "B", 60), WRITES_TOO_MUCH);
+    refused_saying(page(100_000, "W n", 60), WRITES_TOO_MUCH);
+}
+
+#[test]
+fn a_long_dash_array_counts_for_every_stroke() {
+    let dash = "[".to_owned() + &"3 ".repeat(2000) + "]";
+    let page = |set: &str, content: &str| {
+        let form = stream(FORM, &b"0 0 m 9 9 l S ".repeat(100));
+        pdf_one_page(
+            &format!("<< /XObject << /F1 5 0 R >> /ExtGState << /D << /D [{dash} 0] >> >> >>"),
+            format!("{set} {content}").as_bytes(),
+            &[form],
+        )
+    };
+    open(page("[3 2] 0 d", "/F1 Do ").into(), &pdf_source(1, WHITE)).expect("a short dash opens");
+    for set in [format!("{dash} 0 d"), "/D gs".to_owned()] {
+        refused_saying(page(&set, &"/F1 Do ".repeat(100)), WRITES_TOO_MUCH);
+        let text = format!("1 Tr BT /H 9 Tf ({}) Tj ET", "a".repeat(10_000));
+        refused_saying(page(&set, &text), WRITES_TOO_MUCH);
+    }
+}
+
+#[test]
+fn a_tiling_pattern_counts_for_each_transform() {
+    let moved = joined(100, |x| format!("q 1 0 0 1 {x} 0 cm 0 0 9 9 re f Q "));
+    let font = b"<< /Type /Font /Subtype /Type3 /FontBBox [0 0 1 1] /FontMatrix [1 0 0 1 0 0] /CharProcs << /a 8 0 R >> /Encoding << /Differences [97 /a] >> /FirstChar 97 /LastChar 97 /Widths [1] >>".to_vec();
+    let letters = "a".repeat(100);
+    let page = |tile_draws: usize, content: &str| {
+        pdf_one_page(
+            "<< /Pattern << /P 5 0 R /Q 5 0 R >> /XObject << /F 6 0 R /I 9 0 R >> /Font << /T 7 0 R >> >>",
+            format!("/Pattern cs /P scn {content}").as_bytes(),
+            &[
+                stream(TILE, &b"/E Do ".repeat(tile_draws)),
+                stream(FORM, moved.as_bytes()),
+                font.clone(),
+                stream("", b"1 0 0 0 1 1 d1 0 g 0 0 1 1 re f"),
+                stream(
+                    "/Type /XObject /Subtype /Image /Width 1 /Height 1 /BitsPerComponent 1 /ImageMask true",
+                    &[0],
+                ),
+            ],
+        )
+    };
+    let stencils = joined(100, |x| format!("q 1 0 0 1 {x} 0 cm /I Do Q "));
+    let in_turns = joined(100, |x| format!("{x} 0 0 RG /Q scn 0 0 9 9 re f "));
+    for content in [
+        moved.as_str(),
+        "/F Do",
+        "/F Do 0 g",
+        &format!("BT ({letters}) Tj ET"),
+        &format!("BT /T 9 Tf ({letters}) Tj ET"),
+        &stencils,
+        &in_turns,
+    ] {
+        open(page(1, content).into(), &pdf_source(1, WHITE)).expect("a small tile opens");
+        refused_saying(page(3000, content), TOO_MANY_DRAWS);
+    }
+    for content in [
+        "0 0 9 9 re f ".repeat(100),
+        "/P scn 0 0 9 9 re f ".repeat(100),
+        "q 1 0 0 1 3 0 cm 0 0 9 9 re f Q ".repeat(100),
+        format!("0 g {moved}"),
+        format!("/DeviceGray cs {moved}"),
+        "0 g /F Do".to_owned(),
+        "q 0 g /F Do Q 0 0 9 9 re f".to_owned(),
+    ] {
+        open(page(3000, &content).into(), &pdf_source(1, WHITE)).expect("one tile opens");
+    }
+}
+
+#[test]
+fn a_pattern_a_form_restores_counts_for_every_place() {
+    let moved = joined(100, |x| format!("q 1 0 0 1 {x} 0 cm 0 0 9 9 re f Q "));
+    let page = |form: &str| {
+        pdf_one_page(
+            "<< /Pattern << /P 5 0 R >> /XObject << /F 6 0 R >> >>",
+            format!("/Pattern cs /P scn q 0 g /F Do {moved}").as_bytes(),
+            &[
+                stream(TILE, &b"/E Do ".repeat(3000)),
+                stream(FORM, form.as_bytes()),
+            ],
+        )
+    };
+    open(page("").into(), &pdf_source(1, WHITE)).expect("gray rectangles open");
+    refused_saying(page("Q Q Q"), TOO_MANY_DRAWS);
+}
+
+#[test]
+fn a_page_with_one_q_too_many_is_not_priced_as_if_a_form_had_restored() {
+    let moved = joined(100, |x| format!("q 1 0 0 1 {x} 0 cm 0 0 9 9 re f Q "));
+    let page = pdf_one_page(
+        "<< /Pattern << /P 5 0 R >> >>",
+        format!("q /Pattern cs /P scn 0 0 9 9 re f Q Q Q {moved}").as_bytes(),
+        &[stream(TILE, &b"/E Do ".repeat(3000))],
+    );
+    open(page.into(), &pdf_source(1, WHITE)).expect("opens");
 }

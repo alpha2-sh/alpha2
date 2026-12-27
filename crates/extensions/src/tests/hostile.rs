@@ -569,6 +569,11 @@ pub(crate) fn pdf_named_forms(
     )
 }
 
+#[cfg(feature = "pdf")]
+pub(crate) fn pdf_nested_flate_forms(levels: usize, invocations: usize) -> Vec<u8> {
+    pdf_forms(invocations, levels, &vec![b' '; 1 << 20])
+}
+
 /// A page whose form invokes itself.
 #[cfg(feature = "pdf")]
 pub(crate) fn pdf_self_invoking_form() -> Vec<u8> {

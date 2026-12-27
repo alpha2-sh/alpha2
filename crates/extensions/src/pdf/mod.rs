@@ -1,5 +1,6 @@
 //! PDF pages, checked by [`scan`], converted to SVG by hayro-svg, and drawn by the SVG provider.
 
+mod content;
 mod load;
 mod scan;
 
