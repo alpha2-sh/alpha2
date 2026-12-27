@@ -100,6 +100,8 @@ pub(crate) struct BoxPrim {
 /// One layout box with its container fields as written, its paints and its children.
 #[derive(Clone, Debug)]
 pub(crate) struct BoxTree {
+    pub path: String,
+    pub id: Option<String>,
     pub css: BTreeMap<String, serde_json::Value>,
     pub background: Option<PaintPrim>,
     pub border: Option<(serde_json::Value, PaintPrim)>,
@@ -108,6 +110,7 @@ pub(crate) struct BoxTree {
 
 #[derive(Clone, Debug)]
 pub(crate) struct BoxKid {
+    pub path: String,
     /// Item fields as written.
     pub item: BTreeMap<String, serde_json::Value>,
     pub content: BoxContent,
@@ -119,13 +122,14 @@ pub(crate) enum BoxContent {
     Tree(BoxTree),
     /// Text, a shape or a color, drawn by the layout.
     Native(Box<Visual>),
-    /// Anything else, drawn in its place.
-    Foreign(Prim),
+    /// Anything else, drawn in its place, and the number of the coverage that cuts it.
+    Foreign(Prim, u32),
 }
 
 /// A node shown only where a matte's picture or mask outlines say.
 #[derive(Clone, Debug)]
 pub(crate) struct CoveragePrim {
+    pub number: u32,
     pub head: Head,
     pub inset: [f32; 4],
     pub content: Prim,

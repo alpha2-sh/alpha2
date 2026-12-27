@@ -9,18 +9,20 @@
  *   timeline-anchored data sets, reporting changes in `timeline`.
  */
 
-import type {
-  Clip,
-  Extrapolation,
-  ClipComposition,
-  ClipTransition,
-  Composition,
-  Project,
-  TimeRange,
-  Track,
+import {
+  MAX_ID_BYTES,
+  type Clip,
+  type Extrapolation,
+  type ClipComposition,
+  type ClipTransition,
+  type Composition,
+  type Project,
+  type TimeRange,
+  type Track,
 } from "./generated/project-schema.js";
 import { MAX_GAIN, MAX_KEYFRAMES, validateProject } from "./project.js";
 import { projectEnd } from "./project/extent.js";
+import { exceedsBytes, utf8Bytes } from "./project/primitives.js";
 import { withEffectParams } from "./project/audio.js";
 import {
   dataReferences,
@@ -1941,11 +1943,33 @@ function advance(reference: ClipComposition, delta: number): ClipComposition {
   return { ...reference, offset };
 }
 
+function cutToBytes(id: string, maximum: number): string {
+  if (!exceedsBytes(id, maximum)) return id;
+  let end = 0;
+  let bytes = 0;
+  for (const character of id) {
+    bytes += utf8Bytes(character);
+    if (bytes > maximum) break;
+    end += character.length;
+  }
+  return id.slice(0, end);
+}
+
+function copyId(root: string, clipId: string, copy: number): string {
+  const suffix = copy === 1 ? "" : `~${copy}`;
+  const room = MAX_ID_BYTES - 1 - suffix.length;
+  const clip = cutToBytes(
+    clipId,
+    Math.max(room - utf8Bytes(root), Math.ceil(room / 2)),
+  );
+  return `${cutToBytes(root, room - utf8Bytes(clip))}~${clip}${suffix}`;
+}
+
 /**
  * Copies composition `id` and every group definition it draws (recursively) so clip `clipId` can
  * be edited independently. Copies take the first free id of `<root>~<clipId>`, `<root>~<clipId>~2`
  * and so on, where `<root>` is the original's id up to its first `~` after the first character, so
- * repeated splits do not grow ids. Composition sources stay shared. `from` supplies the
+ * repeated splits do not grow ids; both parts are shortened where the copy's id would not fit. Composition sources stay shared. `from` supplies the
  * compositions to copy (default: the project's), for pasting a clip whose composition was removed.
  * Returns the copy's id and a map from original to copy ids.
  */
@@ -1971,8 +1995,8 @@ export function copyComposition(
     if (copies.has(original) || !originals.has(original)) continue;
     const cut = original.indexOf("~", 1);
     const root = cut < 0 ? original : original.slice(0, cut);
-    let copy = `${root}~${clipId}`;
-    for (let n = 2; taken.has(copy); n += 1) copy = `${root}~${clipId}~${n}`;
+    let copy = copyId(root, clipId, 1);
+    for (let n = 2; taken.has(copy); n += 1) copy = copyId(root, clipId, n);
     taken.add(copy);
     copies.set(original, copy);
     for (const node of originals.get(original)!.nodes ?? []) {

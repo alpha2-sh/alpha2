@@ -51,6 +51,13 @@ final class Alpha2Tests: XCTestCase {
         XCTAssertTrue(validateProject(projectJson: "{}").allSatisfy { $0.hasPrefix("project") })
     }
 
+    func testAnEffectTimePastWhatTicksHoldIsAnswered() {
+        let delay = #"{"type":"delay","time_ms":1e18,"feedback":{"mode":"constant","value":0.4},"mix":{"mode":"constant","value":0.25}}"#
+        let settings = #"{"width":64,"height":36,"frame_rate":{"num":30,"den":1},"sample_rate":48000}"#
+        let project = #"{"schema_version":1,"id":"p","name":"P","settings":\#(settings),"sources":[],"timeline":{"tracks":[]},"audio":{"effects":[\#(delay),\#(delay)]}}"#
+        XCTAssertFalse(validateProject(projectJson: project).isEmpty)
+    }
+
     private final class ThrowingProgress: ExportProgress {
         func onProgress(event: ExportProgressEvent) throws {
             throw ProgressFailure.Failed(reason: "the app broke")

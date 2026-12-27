@@ -537,7 +537,7 @@ fn a_ducking_cycle_is_reported_on_its_first_track_however_it_is_reached() {
 #[test]
 fn validating_a_ducking_chain_takes_work_in_proportion_to_its_tracks() {
     // Long IDs differing only at the end, so each comparison reads the whole length.
-    let name = |index: usize| format!("{}{index:010}", "t".repeat(1_000));
+    let name = |index: usize| format!("{}{index:010}", "t".repeat(crate::MAX_ID_BYTES - 10));
     let with_tracks = |count: usize| {
         let mut project = project();
         project.timeline.tracks = ducking_tracks(count, name, |index| {

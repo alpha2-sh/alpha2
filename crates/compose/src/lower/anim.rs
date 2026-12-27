@@ -150,7 +150,7 @@ impl Context<'_> {
         path: &str,
         field: &str,
         motion: &Motion,
-    ) -> Result<Preset, ComposeError> {
+    ) -> Result<Option<Preset>, ComposeError> {
         let path = format!("{path}.{field}");
         let refuse = |name: &str, what: &str| {
             Self::error(
@@ -164,12 +164,6 @@ impl Context<'_> {
             (None, Some(seconds)) => Self::time(&path, "easing", seconds)?,
             (None, None) => seconds_to_ticks(self.theme.fade_seconds),
         };
-        if duration == 0 {
-            return Err(Self::error(
-                &format!("{path}.duration"),
-                "a motion lasts longer than zero",
-            ));
-        }
         if motion.direction.is_some() && motion.kind != MotionKind::Slide {
             return Err(refuse("direction", "a slide"));
         }
@@ -209,13 +203,13 @@ impl Context<'_> {
             (MotionKind::Scale, size) => Some(size.unwrap_or(0.0)),
             _ => None,
         };
-        Ok(Preset {
+        Ok((duration > 0).then(|| Preset {
             duration,
             easing,
             fade: motion.kind == MotionKind::Fade || motion.fade.unwrap_or(true),
             travel,
             scale,
-        })
+        }))
     }
 }
 

@@ -668,6 +668,7 @@ Every code a diagnosis answers, with its severity, its level and what it means.
 - [`model.empty_identifier`](diagnostics/codes.md#modelempty_identifier): At least one ID was empty.
 - [`model.empty_locator`](diagnostics/codes.md#modelempty_locator): A source locator was empty.
 - [`model.frame_draws_too_many_nodes`](diagnostics/codes.md#modelframe_draws_too_many_nodes): The clips at one instant draw more than `MAX_FRAME_INLINED_NODES` composition nodes together.
+- [`model.identifier_too_long`](diagnostics/codes.md#modelidentifier_too_long): An ID is longer than an ID may be.
 - [`model.incompatible_clip_source`](diagnostics/codes.md#modelincompatible_clip_source): A source cannot be placed on the selected track kind.
 - [`model.invalid_adjustment_source`](diagnostics/codes.md#modelinvalid_adjustment_source): An adjustment source has more than an ID and its kind: a locator, generator, composition, color, fingerprint, provider, `made_by` or audio.
 - [`model.invalid_adjustment_transition`](diagnostics/codes.md#modelinvalid_adjustment_transition): A transition from or to an adjustment clip is not `alpha2.transition.fade`.
@@ -742,19 +743,21 @@ Every code a diagnosis answers, with its severity, its level and what it means.
 - [`lint.captions_without_word_times`](diagnostics/codes.md#lintcaptions_without_word_times): A caption style that highlights words was given captions without word times, so they draw as bold.
 - [`lint.empty_subpath`](diagnostics/codes.md#lintempty_subpath): A path's subpath without vertices, which draws nothing.
 - [`lint.empty_text_animator`](diagnostics/codes.md#lintempty_text_animator): A text animator that sets no property, which changes nothing.
+- [`lint.field_without_effect`](diagnostics/codes.md#lintfield_without_effect): A field of a video on a node that shows a still, where it changes nothing.
 - [`lint.hdr_source`](diagnostics/codes.md#linthdr_source): A high-dynamic-range source in a project whose color pipeline refuses HDR, so rendering it fails.
 - [`lint.hidden_clip`](diagnostics/codes.md#linthidden_clip): A clip wholly covered for its whole time by an opaque full-frame clip on a later track.
 - [`lint.highlight_without_timed_runs`](diagnostics/codes.md#linthighlight_without_timed_runs): A highlight over a text with no timed run, which draws nothing.
 - [`lint.many_shifted_reads`](diagnostics/codes.md#lintmany_shifted_reads): A clip whose composition reads one host-supplied video at more than four other times.
 - [`lint.motion_blur_without_motion`](diagnostics/codes.md#lintmotion_blur_without_motion): A clip or transform node marked for motion blur that does not move.
-- [`lint.off_frame_boundary`](diagnostics/codes.md#lintoff_frame_boundary): A boundary that is not where a project frame starts, so the change shows at the next frame.
+- [`lint.off_frame_boundary`](diagnostics/codes.md#lintoff_frame_boundary): A boundary of a picture, a caption or a transition that is not where a project frame starts, so the change shows at the next frame.
 - [`lint.overlapping_motions`](diagnostics/codes.md#lintoverlapping_motions): A node is shorter than its entrance and exit, so they overlap or are cut short.
 - [`lint.paint_without_geometry`](diagnostics/codes.md#lintpaint_without_geometry): A fill or stroke with no geometry before it in its group, which paints nothing.
 - [`lint.short_transition`](diagnostics/codes.md#lintshort_transition): A transition no project frame shows as a mix.
 - [`lint.skipped_caption_blocks`](diagnostics/codes.md#lintskipped_caption_blocks): Blocks of a caption file that are not cues were skipped.
 - [`lint.stale_data`](diagnostics/codes.md#lintstale_data): A source-anchored data set made from other media than its source holds now.
 - [`lint.starts_after_end`](diagnostics/codes.md#lintstarts_after_end): A node starts after its parent or the video ends, so it is not shown.
-- [`lint.sub_frame_clip`](diagnostics/codes.md#lintsub_frame_clip): A clip on the timeline for less than one project frame.
+- [`lint.sub_frame_clip`](diagnostics/codes.md#lintsub_frame_clip): A clip of a video track on the timeline for less than one project frame.
+- [`lint.trim_past_end`](diagnostics/codes.md#linttrim_past_end): A trim ends after the file does, so it ends with the file.
 - [`lint.unreached_keyframe`](diagnostics/codes.md#lintunreached_keyframe): A keyframe that no shown time depends on.
 - [`lint.unused_caption_style`](diagnostics/codes.md#lintunused_caption_style): A caption style no cue names and no cue's speaker matches.
 - [`lint.unused_source`](diagnostics/codes.md#lintunused_source): A source no render reads.

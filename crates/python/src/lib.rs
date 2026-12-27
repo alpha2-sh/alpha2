@@ -265,7 +265,8 @@ fn compose_media_facts(fingerprint: &str) -> PyResult<String> {
 #[pyfunction]
 fn compose(py: Python<'_>, spec: &str, facts: &str, fonts: Vec<Vec<u8>>) -> PyResult<String> {
     guarded(py, || {
-        let fonts = fonts.into_iter().map(Arc::from).collect::<Vec<Arc<[u8]>>>();
+        let fonts = alpha2_compose::font_faces(fonts.into_iter().map(Arc::from))
+            .map_err(|error| compose_error(&error))?;
         alpha2_compose::compile_json(spec, facts, &fonts).map_err(|error| compose_error(&error))
     })
 }
@@ -310,7 +311,8 @@ fn compose_diagnose(
     fonts: Vec<Vec<u8>>,
 ) -> PyResult<String> {
     guarded(py, || {
-        let fonts: Vec<Arc<[u8]>> = fonts.into_iter().map(Arc::from).collect();
+        let fonts = alpha2_compose::font_faces(fonts.into_iter().map(Arc::from))
+            .map_err(|error| compose_error(&error))?;
         alpha2_compose::diagnose_json_with_fonts(document, text, options, &fonts)
             .map_err(|error| compose_error(&error))
     })

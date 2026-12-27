@@ -47,7 +47,7 @@ import {
   validVec2,
   type Canvas,
 } from "./primitives.js";
-import { EFFECT_BINDING_NAME } from "./effects.js";
+import { validBindingName } from "./effects.js";
 import {
   invalidRunStyle,
   textFillSharesStructure,
@@ -371,7 +371,7 @@ function layoutNodeIssue(
   }
   if (isRecord(node.image)) {
     const input = node.image.input;
-    if (typeof input !== "string" || !EFFECT_BINDING_NAME.test(input)) {
+    if (typeof input !== "string" || !validBindingName(input)) {
       return { at: `${at}.image.input`, problem: LAYOUT_PROBLEM.outOfRange };
     }
     const position = layoutVec2Issue(

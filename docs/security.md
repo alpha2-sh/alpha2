@@ -121,7 +121,7 @@ Decoders, document parsers, font shaping, and the GPU driver run in the host pro
 Each boundary below fails with a typed error before or while performing work:
 
 - **Protocol frames**: 128 MiB request header, 64 MiB project, 256 MiB attachments ([Messages](host-protocol.md#messages)).
-- **Project documents**: list count limits (`maxItems` in [`schema/project.v1.schema.json`](../schema/project.v1.schema.json); constants in `schema/project-limits.v1.json`), bounded layout and text values, and a validator bounded by those counts.
+- **Project documents**: list count limits (`maxItems` in [`schema/project.v1.schema.json`](../schema/project.v1.schema.json); constants in `schema/project-limits.v1.json`), IDs and the names a document gives parameters, inputs and controls of at most 256 bytes, bounded layout and text values, and a validator bounded by those counts.
 - **Compiled compositions**: one project's compositions hold at most 256 MiB of settings once their groups are inlined. Past that no composition is drawn.
 - **Captions from words**: 65,536 cues and 200,000 mapped words a track, and 400,000 mapped words a project (`MAX_PROJECT_DERIVED_WORDS`), where tracks that ask for the same cues count once.
 - **Dashed strokes**: 100,000 dashes in one stroke and 200,000 in one picture; a stroke past either, or with a pattern shorter than half a pixel, is drawn as an even stroke.

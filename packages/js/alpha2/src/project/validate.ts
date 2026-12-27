@@ -37,6 +37,7 @@ import {
   validRange,
   validRgb,
   type Canvas,
+  utf8Bytes,
 } from "./primitives.js";
 import {
   isAdjustment,
@@ -291,12 +292,6 @@ function canvasOf(project: Project): Canvas {
     ? project.settings
     : {};
   return [Number(settings.width), Number(settings.height)];
-}
-
-const utf8Encoder = new TextEncoder();
-
-function utf8Bytes(value: string): number {
-  return utf8Encoder.encode(value).length;
 }
 
 /** Mirrors `SourceMadeBy::is_valid`. */

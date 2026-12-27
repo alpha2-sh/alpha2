@@ -1650,3 +1650,38 @@ fn a_split_without_motion_blur_keeps_only_the_keys_of_its_window() {
         (vec![0, 120_000, 240_000], vec![119_000, 240_000])
     );
 }
+
+#[test]
+fn the_parts_of_a_clip_with_an_id_at_the_limit_have_ids_a_document_takes() {
+    let limit = alpha2_model::MAX_ID_BYTES;
+    let long = format!("{}x", "\u{20ac}".repeat(limit / 3));
+    let mut document = corpus();
+    for track in document["timeline"]["tracks"]
+        .as_array_mut()
+        .expect("tracks")
+    {
+        if track["id"] == "t-fwd" {
+            track["clips"][0]["id"] = json!(long);
+        }
+    }
+    let project = load(&document);
+    let (edited, report) = apply(
+        &project,
+        &EditRequest::SplitAt {
+            times: Times::List(TimeList {
+                list: (1..14).map(|at| MediaTime(at * FRAME)).collect(),
+                anchor: Some(alpha2_model::DataAnchor::Timeline),
+            }),
+            target: Target::Track(alpha2_model::TrackId::new("t-fwd").expect("id")),
+        },
+    )
+    .expect("split");
+    let parts = report
+        .created
+        .iter()
+        .filter(|created| created.from.as_str() == long)
+        .count();
+    assert_eq!((long.len(), parts), (limit, 13));
+    let json = edited.to_json().expect("valid");
+    Project::from_json(&json).expect("the project loads");
+}

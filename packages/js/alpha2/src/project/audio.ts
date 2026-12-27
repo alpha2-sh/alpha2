@@ -373,12 +373,14 @@ function validEffects(effects: unknown): boolean {
 }
 
 const TICKS_PER_MS = TICKS_PER_SECOND / 1000;
+const OVER_THE_DELAY_LIMIT_TICKS = (MAX_AUDIO_DELAY_MS + 1) * TICKS_PER_MS;
 
 // Mirrors the model's `ms_ticks`.
 function msTicks(milliseconds: unknown): number {
   if (!finiteNumber(milliseconds)) return 0;
   const single = Math.fround(milliseconds);
-  return single > 0 ? Math.ceil(single * TICKS_PER_MS) : 0;
+  if (!(single > 0)) return 0;
+  return Math.min(Math.ceil(single * TICKS_PER_MS), OVER_THE_DELAY_LIMIT_TICKS);
 }
 
 function effectDelayTicks(effect: Record<string, unknown>): number {

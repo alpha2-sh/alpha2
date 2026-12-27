@@ -69,7 +69,7 @@ outputs through its fader to another bus or the master.
 
 A stable audio-bus identifier.
 
-Type: `string`; length >= 1.
+Type: `string`; length >= 1, length <= 256.
 
 ## AudioSend
 

@@ -1,5 +1,8 @@
 import { BUILTIN_EFFECT_RULES } from "../generated/builtin-effects.js";
-import { MAX_EFFECT_INPUTS } from "../generated/project-schema.js";
+import {
+  MAX_EFFECT_INPUTS,
+  MAX_ID_BYTES,
+} from "../generated/project-schema.js";
 import {
   animationValues,
   finiteNumber,
@@ -8,6 +11,7 @@ import {
   splitChannels,
   text,
   validScalarAnimation,
+  exceedsBytes,
 } from "./primitives.js";
 
 function validEffectValue(value: unknown): boolean {
@@ -79,7 +83,12 @@ export function validEffectParam(param: unknown): boolean {
   );
 }
 
-export const EFFECT_BINDING_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
+const EFFECT_BINDING_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+/** Mirrors `alpha2_model`'s rule for the name of a parameter, resource or named input. */
+export function validBindingName(name: string): boolean {
+  return name.length <= MAX_ID_BYTES && EFFECT_BINDING_NAME.test(name);
+}
 
 export function validClipEffect(effect: unknown): boolean {
   if (!isRecord(effect)) return false;
@@ -89,13 +98,13 @@ export function validClipEffect(effect: unknown): boolean {
   if (resources !== undefined && !isRecord(resources)) return false;
   return (
     text(effect.id).length > 0 &&
+    !exceedsBytes(text(effect.id), MAX_ID_BYTES) &&
     positiveInteger(effect.version) &&
     Object.entries(params ?? {}).every(
-      ([name, value]) =>
-        EFFECT_BINDING_NAME.test(name) && validEffectParam(value),
+      ([name, value]) => validBindingName(name) && validEffectParam(value),
     ) &&
     Object.entries(resources ?? {}).every(
-      ([name, id]) => EFFECT_BINDING_NAME.test(name) && text(id).length > 0,
+      ([name, id]) => validBindingName(name) && text(id).length > 0,
     )
   );
 }
@@ -278,8 +287,5 @@ export function validNamedInputs(inputs: unknown, most: number): boolean {
   if (inputs === undefined) return true;
   if (!isRecord(inputs)) return false;
   const names = Object.keys(inputs);
-  return (
-    names.length <= most &&
-    names.every((name) => EFFECT_BINDING_NAME.test(name))
-  );
+  return names.length <= most && names.every((name) => validBindingName(name));
 }

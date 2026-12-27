@@ -11,7 +11,8 @@ use crate::codes::{
     SYNTAX_SURROUNDING_TEXT, SYNTAX_TOO_DEEP, SYNTAX_TRAILING_COMMA, SYNTAX_UNQUOTED_KEY,
     SYNTAX_UNREADABLE,
 };
-use crate::diagnostic::{Collector, Diagnostic, Edit, Fix};
+use crate::diagnostic::{Diagnostic, Edit, Fix};
+use crate::findings::Budget;
 use crate::path::{Path, Segment};
 use crate::tree::{Entry, Node, Number, Span, Value};
 use crate::write::quote;
@@ -45,8 +46,7 @@ pub fn json(text: &str, root: &Path) -> Read {
         start: 0,
         end: text.len(),
         diagnostics: Vec::new(),
-        key_bytes: 0,
-        dropped: 0,
+        budget: Budget::for_text(text.len()),
         incomplete: None,
     };
     let tree = reader.document(root);
@@ -65,7 +65,7 @@ pub fn json(text: &str, root: &Path) -> Read {
     Read {
         tree,
         diagnostics,
-        dropped: reader.dropped,
+        dropped: reader.budget.dropped(),
         incomplete: reader.incomplete,
     }
 }
@@ -99,16 +99,6 @@ impl<'t> KeyIndex<'t> {
         }
         Some(node)
     }
-}
-
-fn key_bytes(path: &Path) -> usize {
-    path.segments()
-        .iter()
-        .map(|segment| match segment {
-            Segment::Key(key) => key.len(),
-            Segment::Index(_) => 0,
-        })
-        .sum()
 }
 
 #[derive(Default)]
@@ -145,8 +135,7 @@ struct Reader<'a> {
     start: usize,
     end: usize,
     diagnostics: Vec<Diagnostic>,
-    key_bytes: usize,
-    dropped: usize,
+    budget: Budget,
     incomplete: Option<Path>,
 }
 
@@ -226,13 +215,9 @@ impl Reader<'_> {
         }
     }
 
-    fn report(&mut self, diagnostic: Diagnostic) {
-        let key_bytes = self.key_bytes + key_bytes(&diagnostic.path);
-        if self.diagnostics.len() < Collector::DEFAULT_CAPACITY && key_bytes <= self.text.len() {
-            self.key_bytes = key_bytes;
-            self.diagnostics.push(diagnostic);
-        } else {
-            self.dropped += 1;
+    fn report(&mut self, path: &Path, build: impl FnOnce() -> Diagnostic) {
+        if self.budget.admits(path, None) {
+            self.diagnostics.push(build());
         }
     }
 
@@ -244,7 +229,7 @@ impl Reader<'_> {
                 line: 1,
                 column: 1,
             };
-            self.report(
+            self.report(root, || {
                 Diagnostic::new(
                     &SYNTAX_BYTE_ORDER_MARK,
                     root.clone(),
@@ -254,8 +239,8 @@ impl Reader<'_> {
                 .fix(Fix::certain(
                     "remove the byte-order mark",
                     vec![remove(0, 3)],
-                )),
-            );
+                ))
+            });
             self.bump_n(3);
             self.column = 1;
             self.start = 3;
@@ -267,15 +252,15 @@ impl Reader<'_> {
         self.skip_space_and_comments(root);
         if self.peek().is_none() {
             let span = self.here();
-            self.report(
+            self.report(root, || {
                 Diagnostic::new(
                     &SYNTAX_UNREADABLE,
                     root.clone(),
                     "The text holds no document.",
                 )
                 .at(Some(span))
-                .data(Node::map([("expected", Node::text("a value"))])),
-            );
+                .data(Node::map([("expected", Node::text("a value"))]))
+            });
             return None;
         }
         let parsed = self.value(&mut root.clone(), 0);
@@ -329,7 +314,8 @@ impl Reader<'_> {
                 .unwrap_or(self.end);
             self.bump_n(open - self.at);
             let fence_start = self.mark();
-            self.report(
+            let (start, end) = (self.start, self.text.len());
+            self.report(root, || {
                 Diagnostic::new(
                     &SYNTAX_CODE_FENCE,
                     root.clone(),
@@ -343,12 +329,9 @@ impl Reader<'_> {
                 }))
                 .fix(Fix::certain(
                     "remove the code fence and the text around it",
-                    vec![
-                        remove(close, self.text.len() - close),
-                        remove(self.start, content - self.start),
-                    ],
-                )),
-            );
+                    vec![remove(close, end - close), remove(start, content - start)],
+                ))
+            });
             self.bump_n(content - self.at);
             self.end = close;
             return;
@@ -356,8 +339,8 @@ impl Reader<'_> {
         let Some(start) = first_bracket else {
             return;
         };
-        let mark = self.mark();
-        self.report(
+        let (mark, first) = (self.mark(), self.start);
+        self.report(root, || {
             Diagnostic::new(
                 &SYNTAX_SURROUNDING_TEXT,
                 root.clone(),
@@ -371,16 +354,16 @@ impl Reader<'_> {
             }))
             .fix(Fix::certain(
                 "remove the text before the document",
-                vec![remove(self.start, start - self.start)],
-            )),
-        );
+                vec![remove(first, start - first)],
+            ))
+        });
         self.bump_n(start - self.at);
     }
 
     fn trailing_text(&mut self, root: &Path) {
         let mark = self.mark();
         let length = self.end - self.at;
-        self.report(
+        self.report(root, || {
             Diagnostic::new(
                 &SYNTAX_SURROUNDING_TEXT,
                 root.clone(),
@@ -395,8 +378,8 @@ impl Reader<'_> {
             .fix(Fix::certain(
                 "remove the text after the document",
                 vec![remove(mark.at, length)],
-            )),
-        );
+            ))
+        });
         self.at = self.end;
     }
 
@@ -442,7 +425,7 @@ impl Reader<'_> {
 
     fn comment(&mut self, path: &Path, mark: Mark) {
         let span = self.span_from(mark);
-        self.report(
+        self.report(path, || {
             Diagnostic::new(
                 &SYNTAX_COMMENT,
                 path.clone(),
@@ -452,26 +435,26 @@ impl Reader<'_> {
             .fix(Fix::certain(
                 "remove the comment",
                 vec![remove(span.offset, span.length)],
-            )),
-        );
+            ))
+        });
     }
 
     fn cut(&mut self, path: &Path, dropped: Option<&str>) {
         let span = self.here();
-        let mut message = format!("The text ends inside {path}");
-        if let Some(dropped) = dropped {
-            let _ = write!(message, ", in the middle of {dropped}");
-        }
-        message.push_str("; what was open is closed here to check the rest.");
-        let mut data = vec![("open", Node::text(path.to_string()))];
-        if let Some(dropped) = dropped {
-            data.push(("dropped", Node::text(dropped)));
-        }
-        self.report(
+        self.report(path, || {
+            let mut message = format!("The text ends inside {path}");
+            if let Some(dropped) = dropped {
+                let _ = write!(message, ", in the middle of {dropped}");
+            }
+            message.push_str("; what was open is closed here to check the rest.");
+            let mut data = vec![("open", Node::text(path.to_string()))];
+            if let Some(dropped) = dropped {
+                data.push(("dropped", Node::text(dropped)));
+            }
             Diagnostic::new(&SYNTAX_CUT, path.clone(), message)
                 .at(Some(span))
-                .data(Node::map(data)),
-        );
+                .data(Node::map(data))
+        });
     }
 
     fn unreadable(&mut self, path: &Path, expected: &str) {
@@ -483,7 +466,7 @@ impl Reader<'_> {
             }
             None => "the end of the text".to_owned(),
         };
-        self.report(
+        self.report(path, || {
             Diagnostic::new(
                 &SYNTAX_UNREADABLE,
                 path.clone(),
@@ -495,8 +478,8 @@ impl Reader<'_> {
             .data(Node::map([
                 ("expected", Node::text(expected)),
                 ("found", Node::text(found)),
-            ])),
-        );
+            ]))
+        });
     }
 
     fn value(&mut self, path: &mut Path, depth: usize) -> Parsed {
@@ -713,15 +696,15 @@ impl Reader<'_> {
     fn too_deep(&mut self, path: &Path) {
         let mut span = self.here();
         span.length = 1;
-        self.report(
+        self.report(path, || {
             Diagnostic::new(
                 &SYNTAX_TOO_DEEP,
                 path.clone(),
                 format!("Arrays and objects nest deeper than {MAX_DEPTH} levels here."),
             )
             .at(Some(span))
-            .data(Node::map([("maximum", Node::from(MAX_DEPTH))])),
-        );
+            .data(Node::map([("maximum", Node::from(MAX_DEPTH))]))
+        });
     }
 
     fn trailing_comma(&mut self, path: &Path, comma: Mark) {
@@ -731,20 +714,20 @@ impl Reader<'_> {
             line: comma.line,
             column: comma.column,
         };
-        self.report(
+        self.report(path, || {
             Diagnostic::new(
                 &SYNTAX_TRAILING_COMMA,
                 path.clone(),
                 "A comma follows the last entry; JSON allows none there.",
             )
             .at(Some(span))
-            .fix(Fix::certain("remove the comma", vec![remove(comma.at, 1)])),
-        );
+            .fix(Fix::certain("remove the comma", vec![remove(comma.at, 1)]))
+        });
     }
 
     fn missing_comma(&mut self, path: &Path, previous_end: usize) {
         let span = self.here();
-        self.report(
+        self.report(path, || {
             Diagnostic::new(
                 &SYNTAX_MISSING_COMMA,
                 path.clone(),
@@ -758,8 +741,8 @@ impl Reader<'_> {
                     length: 0,
                     replacement: ",".into(),
                 }],
-            )),
-        );
+            ))
+        });
     }
 
     fn key(&mut self, path: &Path) -> Option<String> {
@@ -773,7 +756,7 @@ impl Reader<'_> {
                 }
                 let key = self.text[mark.at..self.at].to_owned();
                 let span = self.span_from(mark);
-                self.report(
+                self.report(path, || {
                     Diagnostic::new(
                         &SYNTAX_UNQUOTED_KEY,
                         path.clone(),
@@ -783,8 +766,8 @@ impl Reader<'_> {
                     .fix(Fix::certain(
                         format!("write the key as {}", quote(&key)),
                         vec![replace_text(span, quote(&key))],
-                    )),
-                );
+                    ))
+                });
                 Some(key)
             }
         }
@@ -793,7 +776,7 @@ impl Reader<'_> {
     fn single_quoted(&mut self, path: &Path, mark: Mark) -> Option<String> {
         let text = self.string(path, b'\'')?;
         let span = self.span_from(mark);
-        self.report(
+        self.report(path, || {
             Diagnostic::new(
                 &SYNTAX_SINGLE_QUOTES,
                 path.clone(),
@@ -803,8 +786,8 @@ impl Reader<'_> {
             .fix(Fix::certain(
                 "use double quotes",
                 vec![replace_text(span, quote(&text))],
-            )),
-        );
+            ))
+        });
         Some(text)
     }
 
@@ -847,38 +830,46 @@ impl Reader<'_> {
             .then(|| vec![replace_text(span, quote(&text))]);
         let mut rewrite = rewritten.into_iter();
         if controls {
-            let diagnostic = Diagnostic::new(
-                &SYNTAX_CONTROL_CHARACTER,
-                path.clone(),
-                "A string holds a raw control character, such as a line break; JSON writes it escaped.",
-            )
-            .at(Some(span));
-            self.report(match rewrite.next() {
-                Some(edits) => diagnostic.fix(Fix::certain("escape the control characters", edits)),
-                None => diagnostic,
+            let edits = rewrite.next();
+            self.report(path, || {
+                let diagnostic = Diagnostic::new(
+                    &SYNTAX_CONTROL_CHARACTER,
+                    path.clone(),
+                    "A string holds a raw control character, such as a line break; JSON writes it escaped.",
+                )
+                .at(Some(span));
+                match edits {
+                    Some(edits) => {
+                        diagnostic.fix(Fix::certain("escape the control characters", edits))
+                    }
+                    None => diagnostic,
+                }
             });
         }
         if escapes.quotes || escapes.other {
-            let diagnostic = Diagnostic::new(
-                &SYNTAX_INVALID_ESCAPE,
-                path.clone(),
-                "A string holds an escape JSON does not define; the character after the backslash is kept.",
-            )
-            .at(Some(span));
-            self.report(match rewrite.next() {
-                Some(edits) => diagnostic.fix(Fix::certain("remove the backslashes", edits)),
-                None => diagnostic,
+            let edits = rewrite.next();
+            self.report(path, || {
+                let diagnostic = Diagnostic::new(
+                    &SYNTAX_INVALID_ESCAPE,
+                    path.clone(),
+                    "A string holds an escape JSON does not define; the character after the backslash is kept.",
+                )
+                .at(Some(span));
+                match edits {
+                    Some(edits) => diagnostic.fix(Fix::certain("remove the backslashes", edits)),
+                    None => diagnostic,
+                }
             });
         }
         if escapes.lone_surrogates {
-            self.report(
+            self.report(path, || {
                 Diagnostic::new(
                     &SYNTAX_LONE_SURROGATE,
                     path.clone(),
                     "A string escapes half of a UTF-16 surrogate pair, which is no character.",
                 )
-                .at(Some(span)),
-            );
+                .at(Some(span))
+            });
         }
         Some(text)
     }
@@ -1052,7 +1043,7 @@ impl Reader<'_> {
             number
         } else {
             let number = Number::parse(&spelling).unwrap_or_else(|| Number::integer(0));
-            self.report(
+            self.report(path, || {
                 Diagnostic::new(
                     &SYNTAX_NUMBER_SPELLING,
                     path.clone(),
@@ -1062,8 +1053,8 @@ impl Reader<'_> {
                 .fix(Fix::certain(
                     format!("write it as {spelling}"),
                     vec![replace_text(span, spelling.clone())],
-                )),
-            );
+                ))
+            });
             number
         };
         Parsed::Done(Node {
@@ -1074,15 +1065,15 @@ impl Reader<'_> {
 
     fn not_finite(&mut self, path: &Path, mark: Mark, word: &str) -> Node {
         let span = self.span_from(mark);
-        self.report(
+        self.report(path, || {
             Diagnostic::new(
                 &SYNTAX_NOT_FINITE,
                 path.clone(),
                 format!("{word} is not a number JSON can write."),
             )
             .at(Some(span))
-            .help("write a finite number, or leave the field out if it has a default"),
-        );
+            .help("write a finite number, or leave the field out if it has a default")
+        });
         Node {
             value: Value::Number(Number::not_finite(word.trim_start_matches('+'))),
             span: Some(span),
@@ -1126,20 +1117,21 @@ impl Reader<'_> {
                 return Parsed::Stopped(None);
             }
         };
-        let mut diagnostic = Diagnostic::new(
-            &SYNTAX_FOREIGN_LITERAL,
-            path.clone(),
-            format!("{word} is not a JSON literal."),
-        )
-        .at(Some(span));
-        diagnostic = match json {
-            Some(json) => diagnostic.fix(Fix::certain(
-                format!("write {json}"),
-                vec![replace_text(span, json.to_owned())],
-            )),
-            None => diagnostic.help("JSON has no undefined; leave the entry out or write null"),
-        };
-        self.report(diagnostic);
+        self.report(path, || {
+            let diagnostic = Diagnostic::new(
+                &SYNTAX_FOREIGN_LITERAL,
+                path.clone(),
+                format!("{word} is not a JSON literal."),
+            )
+            .at(Some(span));
+            match json {
+                Some(json) => diagnostic.fix(Fix::certain(
+                    format!("write {json}"),
+                    vec![replace_text(span, json.to_owned())],
+                )),
+                None => diagnostic.help("JSON has no undefined; leave the entry out or write null"),
+            }
+        });
         Parsed::Done(spanned(value, span))
     }
 }

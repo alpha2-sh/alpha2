@@ -230,6 +230,17 @@ export function text(value: unknown): string {
   return typeof value === "string" ? value : "";
 }
 
+const utf8Encoder = new TextEncoder();
+
+export function utf8Bytes(value: string): number {
+  return utf8Encoder.encode(value).length;
+}
+
+export function exceedsBytes(value: string, maximum: number): boolean {
+  if (value.length > maximum) return true;
+  return value.length * 3 > maximum && utf8Bytes(value) > maximum;
+}
+
 export function finiteNumber(value: unknown): value is number {
   return typeof value === "number" && Number.isFinite(value);
 }

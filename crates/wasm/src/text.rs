@@ -711,8 +711,6 @@ pub(crate) fn font(family: String, bytes: Vec<u8>, face_index: u32) -> TextFont 
     }
 }
 
-/// Every face of the font file `bytes`, sharing its bytes and all checked before any is
-/// registered, as a native host registers a file ([`alpha2_layout::fonts_from_files`]).
 pub(crate) fn file_faces(
     family: &str,
     bytes: Vec<u8>,

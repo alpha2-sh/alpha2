@@ -148,7 +148,7 @@ fn findings(schema: &Schema, text: &str) -> Vec<Finding> {
     let root = Path::root("project");
     let read = read::json(text, &root);
     let tree = read.tree.expect("tree");
-    shape::check(schema, &tree, &root, &CheckOptions::default())
+    shape::check(schema, &tree, &root, &CheckOptions::default()).into_kept()
 }
 
 #[test]

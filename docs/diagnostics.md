@@ -139,6 +139,6 @@ Diagnosing is linear in the document's size. A diagnosis costs about five times 
 | --- | --- |
 | The document | The loader's limits come first: 64 MiB of text, nesting depth 127. |
 | Diagnostics | At most 1000 are collected and `limit` are answered; the rest count in `omitted`. |
-| Syntax recoveries | The reader keeps at most 1000, and only while the keys of their paths together hold no more bytes than the text; the rest count in `omitted`. |
+| Each layer (syntax, shape and the loader's checks) | Keeps at most 1000, and only while the keys of their paths together hold no more bytes than the text, or 256 KiB for a shorter text; its first is always kept. The rest count in `omitted`, except that the shape check stops at its 1000th. |
 | Fixes | Fix mode applies at most 1000 over all its rounds. |
 | A string's fix | Raw control characters or `\'` escapes get one fix that rewrites the whole string, and none when the string also holds an escape or a half surrogate pair whose meaning is unknown. |

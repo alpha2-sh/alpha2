@@ -23,6 +23,7 @@ import {
   isRecord,
   sealed,
   validFrameRate,
+  exceedsBytes,
 } from "./primitives.js";
 
 const readShapes = new WeakMap<object, { node: ShapeNode; read: unknown }>();
@@ -432,6 +433,12 @@ function walkShape(
       value.length < schema.minLength
     ) {
       problems.push(`${path} must not be empty`);
+    }
+    if (
+      typeof schema.maxLength === "number" &&
+      exceedsBytes(value, schema.maxLength)
+    ) {
+      problems.push(`${path} must have at most ${schema.maxLength} bytes`);
     }
     if (
       typeof schema.pattern === "string" &&
