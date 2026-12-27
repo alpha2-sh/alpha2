@@ -1,7 +1,7 @@
 //! Diagnostics for compose specs and templates: every shape problem the walker sees, the
 //! compiler's refusal at its place, its warnings, and advice on names.
 
-use std::sync::{Arc, OnceLock};
+use std::sync::OnceLock;
 
 use alpha2_diagnose::advise::{self, Advisor, Context};
 use alpha2_diagnose::codes::SHAPE_UNKNOWN_TAG;
@@ -17,7 +17,7 @@ use serde::de::Error as _;
 use serde_json::{Map, Value};
 
 use crate::template::{self, BindOptions};
-use crate::{ComposeError, Facts, THEMES, VideoSpec};
+use crate::{ComposeError, Facts, THEMES, TextFont, VideoSpec};
 
 /// The compose compiler refuses the spec here.
 pub static COMPOSE_REFUSED: Code = Code {
@@ -194,8 +194,8 @@ pub struct SpecOptions {
     /// Facts about the files the spec names. With them the spec is compiled; without, it is
     /// compiled only when it names no files.
     pub facts: Option<Facts>,
-    /// Font files for text that must fit, in fallback order. Not read from JSON.
-    pub fonts: Vec<Arc<[u8]>>,
+    /// The faces text is measured with, in fallback order. Not read from JSON.
+    pub fonts: Vec<TextFont>,
     /// Node templates the spec may name, by their header ids.
     pub templates: Vec<Value>,
     /// A theme replacing the one the spec names.
@@ -285,7 +285,7 @@ pub fn diagnose_json(document: &str, text: &str, options: &str) -> Result<String
     diagnose_json_with_fonts(document, text, options, &[])
 }
 
-/// [`diagnose_json`] with font files a spec's text is measured with when it is compiled, in
+/// [`diagnose_json`] with the faces a spec's text is measured with when it is compiled, in
 /// fallback order, as [`crate::compile_json`] takes them. A template ignores them.
 ///
 /// # Errors
@@ -297,7 +297,7 @@ pub fn diagnose_json_with_fonts(
     document: &str,
     text: &str,
     options: &str,
-    fonts: &[Arc<[u8]>],
+    fonts: &[TextFont],
 ) -> Result<String, ComposeError> {
     let options = if options.trim().is_empty() {
         "{}"

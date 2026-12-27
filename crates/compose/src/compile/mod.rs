@@ -20,7 +20,6 @@ pub(crate) use motion::last_key;
 pub(crate) use timeline::transition_effect_id;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::sync::Arc;
 
 use alpha2_media::SourceId;
 use alpha2_model::{
@@ -402,7 +401,7 @@ fn project_settings(
 }
 
 impl<'a> Context<'a> {
-    fn new(spec: &VideoSpec, facts: &'a Facts, fonts: &[Arc<[u8]>]) -> Result<Self, ComposeError> {
+    fn new(spec: &VideoSpec, facts: &'a Facts, fonts: &[TextFont]) -> Result<Self, ComposeError> {
         let theme = crate::theme::resolve(&spec.theme)
             .map_err(|error| ComposeError::new("spec.theme", error))?;
         let custom = match &spec.canvas {
@@ -436,18 +435,8 @@ impl<'a> Context<'a> {
         let measurer = if fonts.is_empty() {
             None
         } else {
-            let fonts = fonts
-                .iter()
-                .enumerate()
-                .map(|(index, bytes)| TextFont {
-                    family: alpha2_text::font_family(bytes, 0)
-                        .unwrap_or_else(|| format!("font {index}")),
-                    bytes: Arc::clone(bytes),
-                    face_index: 0,
-                })
-                .collect();
             Some(
-                TextRasterizer::new(fonts)
+                TextRasterizer::new(fonts.to_vec())
                     .map_err(|error| ComposeError::new("fonts", error.to_string()))?,
             )
         };

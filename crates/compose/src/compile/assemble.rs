@@ -1,5 +1,4 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::sync::Arc;
 
 use alpha2_model::{
     AudioEffect, AudioNodeRef, Composition, ErrorSubject, MediaSource, ModelError, Project,
@@ -67,7 +66,7 @@ fn project_id(name: &str) -> ProjectId {
 pub(crate) fn compile(
     spec: &VideoSpec,
     facts: &Facts,
-    fonts: &[Arc<[u8]>],
+    fonts: &[crate::TextFont],
 ) -> Result<Compiled, ComposeError> {
     if spec.compose_version != crate::COMPOSE_VERSION {
         return Err(ComposeError::new(

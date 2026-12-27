@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use alpha2_compose::ComposeError;
+use alpha2_compose::{ComposeError, TextFont};
 use wasm_bindgen::prelude::*;
 
 fn refused(error: &ComposeError) -> JsValue {
@@ -52,11 +52,13 @@ pub fn compose_compile(
     facts: &str,
     fonts: Vec<js_sys::Uint8Array>,
 ) -> Result<String, JsValue> {
-    let fonts = fonts
-        .into_iter()
-        .map(|font| Arc::<[u8]>::from(font.to_vec()))
-        .collect::<Vec<_>>();
+    let fonts = faces(fonts)?;
     alpha2_compose::compile_json(spec, facts, &fonts).map_err(|error| refused(&error))
+}
+
+fn faces(files: Vec<js_sys::Uint8Array>) -> Result<Vec<TextFont>, JsValue> {
+    alpha2_compose::font_faces(files.into_iter().map(|file| Arc::from(file.to_vec())))
+        .map_err(|error| refused(&error))
 }
 
 /// A template bound to its data, or a spec with its template nodes expanded, as JSON.
@@ -103,10 +105,7 @@ pub fn compose_diagnose(
     options: &str,
     fonts: Vec<js_sys::Uint8Array>,
 ) -> Result<String, JsValue> {
-    let fonts = fonts
-        .into_iter()
-        .map(|font| Arc::<[u8]>::from(font.to_vec()))
-        .collect::<Vec<_>>();
+    let fonts = faces(fonts)?;
     alpha2_compose::diagnose_json_with_fonts(document, text, options, &fonts)
         .map_err(|error| refused(&error))
 }

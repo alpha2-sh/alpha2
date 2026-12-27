@@ -181,6 +181,47 @@ pub struct FontFiles {
     pub bytes: Vec<Arc<[u8]>>,
 }
 
+/// Why a face of a font file could not be registered ([`font_file_faces`]).
+#[derive(Clone, Debug)]
+pub struct FontFaceError {
+    /// The face, counted from 0 within a collection.
+    pub face_index: u32,
+    /// The text host's reason.
+    pub error: TextRasterError,
+}
+
+impl fmt::Display for FontFaceError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "face {}: {}", self.face_index, self.error)
+    }
+}
+
+impl std::error::Error for FontFaceError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.error)
+    }
+}
+
+/// Every face of a font file, sharing its bytes, as a host registers them.
+///
+/// A collection's faces come in its order, so its weights and families can be matched.
+///
+/// # Errors
+/// Returns [`FontFaceError`] for the first face the text host does not draw.
+pub fn font_file_faces(family: &str, bytes: &Arc<[u8]>) -> Result<Vec<TextFont>, FontFaceError> {
+    (0..alpha2_text::face_count(bytes))
+        .map(|face_index| {
+            alpha2_text::check_font(bytes, face_index)
+                .map_err(|error| FontFaceError { face_index, error })?;
+            Ok(TextFont {
+                family: family.to_owned(),
+                bytes: Arc::clone(bytes),
+                face_index,
+            })
+        })
+        .collect()
+}
+
 /// Loads the fonts at `paths` in fallback order, as a host registers them.
 ///
 /// Each file's family is its file stem. Every face of a collection is registered in order,
@@ -204,20 +245,13 @@ pub fn fonts_from_files(paths: &[impl AsRef<Path>]) -> Result<FontFiles, FontFil
         let family = path
             .file_stem()
             .map_or_else(String::new, |stem| stem.to_string_lossy().into_owned());
-        for face_index in 0..alpha2_text::face_count(&bytes) {
-            alpha2_text::check_font(&bytes, face_index).map_err(|error| {
-                FontFileError::Invalid {
-                    path: path.to_owned(),
-                    face_index,
-                    error,
-                }
-            })?;
-            fonts.push(TextFont {
-                family: family.clone(),
-                bytes: Arc::clone(&bytes),
+        fonts.extend(font_file_faces(&family, &bytes).map_err(
+            |FontFaceError { face_index, error }| FontFileError::Invalid {
+                path: path.to_owned(),
                 face_index,
-            });
-        }
+                error,
+            },
+        )?);
         files.push(bytes);
     }
     Ok(FontFiles {

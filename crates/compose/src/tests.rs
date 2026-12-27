@@ -1972,10 +1972,14 @@ fn a_matte_or_mask_isolates_layered_content_and_refuses_moving_transitions() {
     );
 }
 
+fn faces(files: &[std::sync::Arc<[u8]>]) -> Vec<crate::TextFont> {
+    crate::font_faces(files.iter().cloned()).expect("fonts")
+}
+
 fn compile_with_font(spec: &Value) -> Result<Value, String> {
     let font: std::sync::Arc<[u8]> =
         std::sync::Arc::from(&include_bytes!("../../../tests/fonts/Alpha2Fixture.ttf")[..]);
-    compile_json(&spec.to_string(), &facts().to_string(), &[font])
+    compile_json(&spec.to_string(), &facts().to_string(), &faces(&[font]))
         .map(|text| serde_json::from_str(&text).expect("JSON"))
         .map_err(|error| error.to_string())
 }
@@ -6256,4 +6260,98 @@ fn a_box_field_is_refused_with_its_problem_alone() {
         let error = compile_error(&json!({"duration": 1, "body": body}));
         assert!(error.starts_with(expected), "{error}");
     }
+}
+
+const REGULAR: &[u8] = include_bytes!("../../../tests/fonts/Alpha2FixtureStyles.ttf");
+const BOLD: &[u8] = include_bytes!("../../../tests/fonts/Alpha2FixtureStylesBold.ttf");
+const SANS: &[u8] = include_bytes!("../../../tests/fonts/Alpha2Fixture.ttf");
+
+fn collection(fonts: &[&[u8]]) -> std::sync::Arc<[u8]> {
+    let word = |value: usize| u32::try_from(value).expect("fits").to_be_bytes();
+    let mut file = [b"ttcf".as_slice(), &[0, 1, 0, 0], &word(fonts.len())].concat();
+    let mut start = file.len() + 4 * fonts.len();
+    let mut faces = Vec::new();
+    for font in fonts {
+        let mut font = font.to_vec();
+        font.resize(font.len().next_multiple_of(4), 0);
+        for table in 0..usize::from(u16::from_be_bytes([font[4], font[5]])) {
+            let at = 12 + 16 * table + 8;
+            let offset = u32::from_be_bytes(font[at..at + 4].try_into().expect("four bytes"));
+            font[at..at + 4].copy_from_slice(&word(offset as usize + start));
+        }
+        file.extend(word(start));
+        start += font.len();
+        faces.extend(font);
+    }
+    file.extend(faces);
+    file.into()
+}
+
+fn picture_left_of(text: &Value, weight: u16, fonts: &[std::sync::Arc<[u8]>]) -> f64 {
+    let spec = json!({
+        "canvas": {"width": 1920, "height": 1080},
+        "duration": 1,
+        "body": {"type": "box", "flex_direction": "row", "font_weight": weight, "children": [
+            text,
+            {"box": {"width": "200px", "height": "200px", "flex_shrink": 0},
+             "node": {"type": "media", "path": "logo.png"}},
+        ]},
+    });
+    let compiled =
+        compile_json(&spec.to_string(), &facts().to_string(), &faces(fonts)).expect("compiles");
+    let compiled: Value = serde_json::from_str(&compiled).expect("JSON");
+    let sources = compiled["project"]["sources"].as_array().expect("sources");
+    let logo = sources
+        .iter()
+        .find(|source| source["locator"] == "logo.png")
+        .expect("the picture's source");
+    let clips = visual_clips(&compiled);
+    let picture = clips
+        .iter()
+        .find(|clip| clip["source_id"] == logo["id"])
+        .expect("the picture");
+    let center = picture["visual"]["position"]["value"]["x"]
+        .as_f64()
+        .expect("a place");
+    center * 1920.0 - 100.0
+}
+
+fn files(fonts: &[&[u8]]) -> Vec<std::sync::Arc<[u8]>> {
+    fonts
+        .iter()
+        .map(|font| std::sync::Arc::from(*font))
+        .collect()
+}
+
+#[test]
+fn a_picture_beside_bold_text_is_placed_for_the_bold_face_of_a_collection() {
+    let text = json!({"type": "text", "text": "TITLE", "font_size": 100});
+    let expected = picture_left_of(&text, 700, &files(&[REGULAR, BOLD]));
+    let placed = picture_left_of(&text, 700, &[collection(&[REGULAR, BOLD])]);
+    assert!((placed - expected).abs() < 0.5, "{placed} for {expected}");
+}
+
+#[test]
+fn a_picture_beside_text_is_placed_for_the_family_of_a_collection_it_names() {
+    let text = json!({"type": "text", "text": "TITLE", "font_size": 100,
+        "font_family": "Alpha2 Fixture Styles"});
+    let expected = picture_left_of(&text, 400, &files(&[SANS, REGULAR]));
+    let placed = picture_left_of(&text, 400, &[collection(&[SANS, REGULAR])]);
+    assert!((placed - expected).abs() < 0.5, "{placed} for {expected}");
+}
+
+#[test]
+fn control_a_picture_beside_text_in_the_first_face_of_a_collection_is_placed_for_it() {
+    let text = json!({"type": "text", "text": "TITLE", "font_size": 100});
+    let regular = picture_left_of(&text, 400, &files(&[REGULAR, BOLD]));
+    let bold = picture_left_of(&text, 700, &files(&[REGULAR, BOLD]));
+    assert!(bold - regular > 10.0, "{bold} and {regular}");
+    let placed = picture_left_of(&text, 400, &[collection(&[REGULAR, BOLD])]);
+    assert!((placed - regular).abs() < 0.5, "{placed} for {regular}");
+}
+
+#[test]
+fn a_file_without_a_font_is_refused_at_the_fonts() {
+    let error = crate::font_faces([std::sync::Arc::from(&b"wOF2...."[..])]).expect_err("no font");
+    assert_eq!(error.path, "fonts");
 }

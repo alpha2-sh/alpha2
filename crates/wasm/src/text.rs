@@ -711,23 +711,11 @@ pub(crate) fn font(family: String, bytes: Vec<u8>, face_index: u32) -> TextFont 
     }
 }
 
-/// Every face of the font file `bytes`, sharing its bytes and all checked before any is
-/// registered, as a native host registers a file ([`alpha2_layout::fonts_from_files`]).
 pub(crate) fn file_faces(
     family: &str,
     bytes: Vec<u8>,
 ) -> Result<Vec<TextFont>, alpha2_text::TextRasterError> {
-    let bytes: std::sync::Arc<[u8]> = bytes.into();
-    (0..alpha2_text::face_count(&bytes))
-        .map(|face_index| {
-            alpha2_text::check_font(&bytes, face_index)?;
-            Ok(TextFont {
-                family: family.to_owned(),
-                bytes: std::sync::Arc::clone(&bytes),
-                face_index,
-            })
-        })
-        .collect()
+    alpha2_layout::font_file_faces(family, &bytes.into()).map_err(|error| error.error)
 }
 
 pub(crate) fn text_breaks_json(text: &str) -> String {
