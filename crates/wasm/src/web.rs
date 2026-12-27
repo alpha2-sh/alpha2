@@ -617,6 +617,12 @@ impl WebEffectRegistry {
         declared_color(self.project.as_ref(), source_id)
     }
 
+    fn forget_export(&mut self) {
+        self.exporter = None;
+        self.unpin_frames();
+        self.audio.end_export();
+    }
+
     fn unpin_frames(&mut self) {
         match &mut self.backend {
             Backend::Gpu(gpu) => gpu.frames.unpin(),
@@ -2057,7 +2063,7 @@ impl WebEffectRegistry {
             .install(self.project.as_ref(), &snapshot, rebuilt);
         self.project = Some(snapshot);
         self.reset_player();
-        self.exporter = None;
+        self.forget_export();
         Ok(())
     }
 
@@ -2356,9 +2362,7 @@ impl WebEffectRegistry {
     /// Ends the current export and releases its scheduler.
     #[wasm_bindgen(js_name = endExport)]
     pub fn end_export(&mut self) {
-        self.exporter = None;
-        self.unpin_frames();
-        self.audio.end_export();
+        self.forget_export();
     }
 
     /// Completed and total frame counts for the running export and the range it covers, as

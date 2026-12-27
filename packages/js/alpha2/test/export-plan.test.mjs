@@ -92,3 +92,76 @@ test("an export whose late composition cannot draw is refused before its first f
   assert.equal(JSON.parse(engine.exportProgress()).total, 270);
   engine.free();
 });
+
+const clipOf = (source) => ({
+  id: source,
+  name: source,
+  kind: "video",
+  clips: [
+    {
+      id: `clip-${source}`,
+      source_id: source,
+      timeline_range: { start: 0, end: SECOND },
+      source_range: { start: 0, end: SECOND },
+    },
+  ],
+});
+const layered = JSON.stringify({
+  schema_version: 1,
+  id: "layered",
+  name: "Layered",
+  settings: project.settings,
+  sources: ["a", "b"].map((id) => ({
+    id,
+    kind: "video",
+    locator: `${id}.mp4`,
+  })),
+  timeline: { tracks: [clipOf("a"), clipOf("b")] },
+});
+
+for (const [name, end] of [
+  ["never began", (engine) => engine.loadProject(layered)],
+  [
+    "ended with endExport",
+    (engine) => {
+      engine.beginExport(0n, BigInt(SECOND), 30, 1, "h264");
+      assert.equal(engine.beginExportFrame().kind, "waiting");
+      engine.endExport();
+      engine.loadProject(layered);
+    },
+  ],
+  [
+    "ended by loading a project",
+    (engine) => {
+      engine.beginExport(0n, BigInt(SECOND), 30, 1, "h264");
+      assert.equal(engine.beginExportFrame().kind, "waiting");
+      engine.loadProject(layered);
+      assert.throws(() => engine.beginExportFrame(), /no export is running/);
+    },
+  ],
+])
+  test(`the uploaded frame budget evicts the oldest frame after an export that ${name}`, async (t) => {
+    const wasm = await binding();
+    if (wasm === null) {
+      t.skip(
+        recordSkip({
+          suite: suiteOf(import.meta.url),
+          test: t.name,
+          capability: "wasm",
+          reason: "the packaged wasm is not built",
+        }),
+      );
+      return;
+    }
+    const engine = wasm.WebEffectRegistry.createCpu(undefined);
+    try {
+      engine.loadProject(layered);
+      const pixels = new Uint8Array(64 * 48 * 4);
+      engine.setUploadedFrameBudget(pixels.byteLength * 1.5);
+      end(engine);
+      engine.uploadRgbaFrame("a", 0n, 64, 48, pixels);
+      engine.uploadRgbaFrame("b", 0n, 64, 48, pixels);
+    } finally {
+      engine.free();
+    }
+  });
