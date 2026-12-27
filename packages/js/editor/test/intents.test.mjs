@@ -776,3 +776,72 @@ test("a ripple that leaves a track behind moves neither markers nor timeline dat
     [3 * S],
   );
 });
+
+test("linked picture and sound are deleted with one command under sync locks", () => {
+  const e = createEditor({ document: document() });
+  const linked = {
+    ...piece("sound", 2),
+    source_id: "a",
+  };
+  for (const command of [
+    { type: "clip.insert", trackId: "A1", clip: linked },
+    { type: "track.metadata", id: "A1", patch: { syncLock: true } },
+    { type: "track.metadata", id: "V1", patch: { syncLock: true } },
+    {
+      type: "metadata.update",
+      patch: { markers: [{ id: "m", time: 3 * S, name: "After" }] },
+    },
+  ])
+    assert.equal(e.dispatch(command).ok, true);
+  const before = e.document;
+  const deleted = e.dispatch({
+    type: "clips.delete",
+    ids: ["one", "sound"],
+    ripple: true,
+  });
+  assert.equal(deleted.ok, true, deleted.error?.message);
+  assert.deepEqual(range(e, "two"), { start: 0, end: 2 * S });
+  assert.deepEqual(range(e, "music"), { start: 2 * S, end: 3 * S });
+  assert.equal(e.document.metadata.markers[0].time, S);
+  e.undo();
+  assert.equal(e.document, before);
+  const unknown = e.canExecute({ type: "clips.delete", ids: ["one", "none"] });
+  assert.equal(unknown.error.code, "invalid_command");
+  assert.equal(unknown.error.entityId, "none");
+  assert.equal(e.dispatch({ type: "clips.delete", ids: [] }).ok, true);
+  assert.equal(e.document, before);
+});
+
+test("markers follow every range a deleted selection closes", () => {
+  const selection = (time) => {
+    const e = createEditor({ document: document() });
+    assert.equal(e.dispatch({ type: "track.remove", id: "A1" }).ok, true);
+    for (const [id, at] of [
+      ["three", 4 * S],
+      ["four", 5 * S],
+    ])
+      assert.equal(
+        e.dispatch({
+          type: "clip.insert",
+          trackId: "V1",
+          clip: { ...piece(id), timeline_range: { start: at, end: at + S } },
+        }).ok,
+        true,
+      );
+    e.dispatch({
+      type: "metadata.update",
+      patch: { markers: [{ id: "m", time, name: "M" }] },
+    });
+    const result = e.dispatch({
+      type: "clips.delete",
+      ids: ["three", "one"],
+      ripple: true,
+    });
+    return { result, markers: e.document.metadata.markers };
+  };
+  assert.equal(selection(5 * S).markers[0].time, 2 * S);
+  assert.equal(selection(3 * S).markers[0].time, S);
+  const inside = selection(4.5 * S);
+  assert.equal(inside.result.error?.code, "sync_conflict");
+  assert.equal(inside.markers[0].time, 4.5 * S);
+});

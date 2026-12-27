@@ -28,13 +28,20 @@ import {
   type DataOwner,
   type DataReference,
 } from "./project-data.js";
-import { renameVia, rippleTimelineData } from "./edit-data.js";
+import { cutData, openData, renameVia, withTimelineData } from "./edit-data.js";
 import {
   closeKeys,
   openKeys,
   TOO_MANY_KEYS,
   type MovedKeys,
 } from "./edit-keys.js";
+import {
+  closedBefore,
+  commonRanges,
+  joinedRanges,
+  rangeAfter,
+  type Removal,
+} from "./edit-ranges.js";
 
 /** Why an edit was refused. */
 export type EditErrorCode =
@@ -89,8 +96,11 @@ export interface EditError {
 
 /** What a ripple did to timeline time. Ticks are the old timeline's. */
 export interface TimelineChange {
-  /** The time the ripple closed. */
-  readonly removed?: TimeRange;
+  /**
+   * The ranges of time the ripple closed, sorted and apart: with `everyTrack` those closed on every
+   * track, otherwise those closed on the edited tracks.
+   */
+  readonly removed?: readonly TimeRange[];
   /** The time the ripple opened: `length` ticks at `at`. */
   readonly opened?: { readonly at: number; readonly length: number };
   /**
@@ -315,7 +325,8 @@ export function rippleTrim(
     pivot = before.start;
   }
   const ownPivot = edge === "end" ? before.end : delta < 0 ? to : before.start;
-  if (pullsOnto(track, ownPivot, delta, clipId)) return pulledOnto(track);
+  if (delta < 0 && pullsOnto(track, [[ownPivot + delta, ownPivot]], clipId))
+    return pulledOnto(track);
   if (edge === "start" && delta < 0) {
     const others = {
       ...track,
@@ -325,7 +336,7 @@ export function rippleTrim(
       others,
       ...syncTracksOf(project, options.syncTracks, track.id),
     ])
-      if (occupies(other, { start: before.start, end: to }))
+      if (occupies(other, [[before.start, to]]))
         return failure(
           "sync_conflict",
           `track ${other.id} has content in the time the trim closes`,
@@ -360,67 +371,80 @@ export function rippleTrim(
     track.id,
     options.syncTracks,
     delta < 0
-      ? {
-          removed: {
-            start: pivot + (edge === "start" ? 0 : delta),
-            end: edge === "start" ? to : pivot,
-          },
-        }
+      ? { removed: [ownPivot + delta, ownPivot] }
       : { opened: { at: pivot, length: delta } },
     projectEnd(project),
   );
 }
 
+/** Options for {@link deleteClips}. */
+export interface DeleteOptions extends RippleOptions {
+  /** Whether the time the clips leave closes. */
+  readonly ripple?: boolean;
+}
+
 /**
- * Removes a clip and its transitions and closes the gap ({@link rippleDeleteSpan}). Refused when a
- * sync track has content in that span and, outside {@link deferValidation}, for a matte source and
- * for a clip another clip's binding reads through.
+ * Removes clips and their transitions. With `ripple`, each of their tracks closes the spans they
+ * leave ({@link rippleDeleteSpan}, by the clips that stay), and `syncTracks`, those tracks among
+ * them or not, close the spans of all. Refused when content that stays lies in a span its track
+ * closes and, outside {@link deferValidation}, for a clip that is the matte of one that stays or
+ * that a binding of one reads through.
  */
+export function deleteClips(
+  project: Project,
+  clipIds: readonly string[],
+  options: DeleteOptions = {},
+): EditResult {
+  const unknown = unknownSyncTrack(project, options.syncTracks);
+  if (unknown) return unknown;
+  const deleted = new Set(clipIds);
+  if (!deleted.size) return { ok: true, project };
+  const missing = new Set(deleted);
+  const left = new Map<string, Removal>();
+  const tracks = project.timeline.tracks.map((track): Track => {
+    const gone = (track.clips ?? []).filter((c) => deleted.has(c.id));
+    if (!gone.length) return track;
+    for (const clip of gone) missing.delete(clip.id);
+    const clips = (track.clips ?? []).filter((c) => !deleted.has(c.id));
+    const spanOf = aloneSpans(clips);
+    left.set(track.id, joinedRanges(gone.map(spanOf)));
+    const transitions = (track.transitions ?? []).filter(
+      (t) => !deleted.has(t.from_clip) && !deleted.has(t.to_clip),
+    );
+    return { ...track, clips, transitions };
+  });
+  const [unfound] = missing;
+  if (unfound !== undefined)
+    return failure("unknown_clip", `no clip ${unfound}`);
+  const used = usedByOthers(project, deleted);
+  if (used) return used;
+  const kept = { ...project, timeline: { ...project.timeline, tracks } };
+  const everySpan = joinedRanges([...left.values()].flatMap(timeRanges));
+  if (!options.ripple || !everySpan.length) return finish(kept);
+  const synced = new Set(options.syncTracks);
+  const closed = new Map<string, Removal>();
+  for (const track of tracks) {
+    const removal = synced.has(track.id) ? everySpan : left.get(track.id);
+    if (!removal?.length) continue;
+    if (occupies(track, removal))
+      return failure(
+        "sync_conflict",
+        `track ${track.id} has content in the time the delete closes`,
+      );
+    closed.set(track.id, removal);
+  }
+  const moved = closeTracks(kept, closed);
+  if (!moved.ok) return moved;
+  return withMovedTime(moved.project, { closed }, projectEnd(project));
+}
+
+/** {@link deleteClips} with `ripple` for one clip. */
 export function rippleDelete(
   project: Project,
   clipId: string,
   options: RippleOptions = {},
 ): EditResult {
-  const unknown = unknownSyncTrack(project, options.syncTracks);
-  if (unknown) return unknown;
-  const found = locate(project, clipId);
-  if (!found.ok) return found;
-  const { track, clip } = found;
-  const used = usedByAnother(project, clipId);
-  if (used) return used;
-  const range = clip.timeline_range;
-  const gap = aloneSpan(track, clip);
-  const delta = gap.start - gap.end;
-  const clips = (track.clips ?? [])
-    .filter((candidate) => candidate.id !== clipId)
-    .map((candidate) =>
-      candidate.timeline_range.start >= range.start
-        ? shiftClip(candidate, delta)
-        : candidate,
-    );
-  const transitions = (track.transitions ?? [])
-    .filter(
-      (transition) =>
-        transition.from_clip !== clipId && transition.to_clip !== clipId,
-    )
-    .map((transition) =>
-      transition.timeline_range.start >= range.start
-        ? shiftTransition(transition, delta)
-        : transition,
-    );
-  for (const other of syncTracksOf(project, options.syncTracks, track.id))
-    if (occupies(other, gap))
-      return failure(
-        "sync_conflict",
-        `track ${other.id} has content in the time the delete closes`,
-      );
-  return rippled(
-    replaceTrack(project, { ...track, clips, transitions }),
-    track.id,
-    options.syncTracks,
-    { removed: gap },
-    projectEnd(project),
-  );
+  return deleteClips(project, [clipId], { ...options, ripple: true });
 }
 
 /**
@@ -433,22 +457,36 @@ export function rippleDeleteSpan(
   clipId: string,
 ): TimeRange | undefined {
   const found = locate(project, clipId);
-  return found.ok ? aloneSpan(found.track, found.clip) : undefined;
+  if (!found.ok) return undefined;
+  const { track, clip } = found;
+  return aloneSpans((track.clips ?? []).filter((c) => c !== clip))(clip);
 }
 
-function aloneSpan(track: Track, clip: Clip): TimeRange {
-  const range = clip.timeline_range;
-  let start = range.start;
-  let end = range.end;
-  for (const other of track.clips ?? []) {
-    if (other.id === clip.id) continue;
-    const span = other.timeline_range;
-    if (span.start < range.start)
-      start = Math.max(start, Math.min(span.end, range.end));
-    else end = Math.min(end, span.start);
-  }
-  return { start, end: Math.max(start, end) };
+function aloneSpans(others: readonly Clip[]): (clip: Clip) => TimeRange {
+  const spans = others
+    .map((other) => other.timeline_range)
+    .sort((a, b) => a.start - b.start);
+  let latest = 0;
+  const endBefore = [
+    0,
+    ...spans.map(({ end }) => (latest = Math.max(latest, end))),
+  ];
+  return (clip) => {
+    const range = clip.timeline_range;
+    let index = 0;
+    for (let high = spans.length; index < high;) {
+      const middle = (index + high) >> 1;
+      if (spans[middle].start < range.start) index = middle + 1;
+      else high = middle;
+    }
+    const start = Math.max(range.start, Math.min(endBefore[index], range.end));
+    const end = Math.min(range.end, spans[index]?.start ?? range.end);
+    return { start, end: Math.max(start, end) };
+  };
 }
+
+const timeRanges = (removal: Removal): readonly TimeRange[] =>
+  removal.map(([start, end]) => ({ start, end }));
 
 /**
  * Moves the cut between adjacent clips `leftId` and `rightId` to `at`, each keeping its speed.
@@ -955,7 +993,8 @@ export function retime(
   }
   if (!options.ripple || delta === 0)
     return finish(replaceClip(project, track, edited));
-  if (pullsOnto(track, range.end, delta, clipId)) return pulledOnto(track);
+  if (delta < 0 && pullsOnto(track, [[end, range.end]], clipId))
+    return pulledOnto(track);
   const clips = (track.clips ?? []).map((candidate) =>
     candidate.id === clipId
       ? edited
@@ -972,7 +1011,7 @@ export function retime(
     track.id,
     options.syncTracks,
     delta < 0
-      ? { removed: { start: range.end + delta, end: range.end } }
+      ? { removed: [end, range.end] }
       : { opened: { at: range.end, length: delta } },
     projectEnd(project),
   );
@@ -1086,7 +1125,7 @@ export function overwrite(
       continue;
     }
     if (start >= range.start && end <= range.end) {
-      const used = usedByAnother(edited, candidate.id);
+      const used = usedByOthers(edited, new Set([candidate.id]));
       if (used) return used;
       continue;
     }
@@ -1174,105 +1213,130 @@ function syncTracksOf(
   return project.timeline.tracks.filter((t) => wanted.has(t.id));
 }
 
-/** Whether `track` has a clip, transition, or cue inside `range`. */
-function occupies(track: Track, range: TimeRange): boolean {
-  if (range.end <= range.start) return false;
-  const meets = (r: TimeRange) => r.start < range.end && r.end > range.start;
-  return (
-    (track.clips ?? []).some((c) => meets(c.timeline_range)) ||
-    (track.transitions ?? []).some((t) => meets(t.timeline_range)) ||
-    (track.captions?.cues ?? []).some((c) => meets(c.timeline_range))
+function spansOf(track: Track, except?: string): TimeRange[] {
+  return [
+    ...(track.clips ?? []).filter((c) => c.id !== except),
+    ...(track.transitions ?? []),
+    ...(track.captions?.cues ?? []),
+  ].map((item) => item.timeline_range);
+}
+
+/** Whether `track` has a clip, transition, or cue in one of `ranges`. */
+function occupies(track: Track, ranges: Removal): boolean {
+  return spansOf(track).some(
+    (r) => ranges[rangeAfter(r.start, ranges)]?.[0] < r.end,
+  );
+}
+
+type MovedTracks =
+  | { readonly ok: true; readonly project: Project }
+  | { readonly ok: false; readonly error: EditError };
+
+function acrossFailure(track: Track, pivot: number) {
+  return failure(
+    "sync_conflict",
+    `track ${track.id} has content across ${pivot}`,
   );
 }
 
 /**
- * Shifts content from `pivot` on by `delta` on tracks `ids` other than `edited`; refuses when one
- * has content across `pivot`.
+ * Closes on each track of `closed` its ranges: content that starts at or after one moves left by
+ * its length. Refuses content across the end of a range, and a move onto content that stays.
  */
-function rippleSyncTracks(
+function closeTracks(
   project: Project,
-  ids: readonly string[] | undefined,
-  edited: string,
-  pivot: number,
-  delta: number,
-):
-  | { readonly ok: true; readonly project: Project }
-  | { readonly ok: false; readonly error: EditError } {
-  if (delta === 0) return { ok: true, project };
-  let result = project;
-  for (const track of syncTracksOf(project, ids, edited)) {
-    const across = (r: TimeRange) => r.start < pivot && r.end > pivot;
-    if (
-      (track.clips ?? []).some((c) => across(c.timeline_range)) ||
-      (track.transitions ?? []).some((t) => across(t.timeline_range)) ||
-      (track.captions?.cues ?? []).some((c) => across(c.timeline_range))
-    )
-      return failure(
-        "sync_conflict",
-        `track ${track.id} has content across ${pivot}`,
-      );
-    if (pullsOnto(track, pivot, delta)) return pulledOnto(track);
-    result = replaceTrack(result, {
-      ...track,
-      clips: (track.clips ?? []).map((c) =>
-        c.timeline_range.start >= pivot ? shiftClip(c, delta) : c,
-      ),
-      transitions: shiftTransitions(track, pivot, delta),
-      ...(track.captions
-        ? {
-            captions: {
-              ...track.captions,
-              cues: (track.captions.cues ?? []).map((cue) =>
-                cue.timeline_range.start >= pivot
-                  ? {
-                      ...cue,
-                      timeline_range: offset(cue.timeline_range, delta),
-                    }
-                  : cue,
-              ),
-            },
-          }
-        : {}),
-    });
+  closed: ReadonlyMap<string, Removal>,
+): MovedTracks {
+  const tracks: Track[] = [];
+  for (const track of project.timeline.tracks) {
+    const removal = closed.get(track.id);
+    if (!removal) {
+      tracks.push(track);
+      continue;
+    }
+    for (const span of spansOf(track)) {
+      const end = removal[rangeAfter(span.start, removal)]?.[1];
+      if (end < span.end) return acrossFailure(track, end);
+    }
+    if (pullsOnto(track, removal)) return pulledOnto(track);
+    tracks.push(shiftedTrack(track, (start) => -closedBefore(start, removal)));
   }
-  return { ok: true, project: result };
+  return {
+    ok: true,
+    project: { ...project, timeline: { ...project.timeline, tracks } },
+  };
+}
+
+/** Moves content from `at` on by `length` on tracks `ids`; refuses content across `at`. */
+function openTracks(
+  project: Project,
+  ids: ReadonlySet<string>,
+  at: number,
+  length: number,
+): MovedTracks {
+  const tracks: Track[] = [];
+  for (const track of project.timeline.tracks) {
+    if (!ids.has(track.id)) {
+      tracks.push(track);
+      continue;
+    }
+    if (spansOf(track).some((r) => r.start < at && r.end > at))
+      return acrossFailure(track, at);
+    tracks.push(shiftedTrack(track, (start) => (start >= at ? length : 0)));
+  }
+  return {
+    ok: true,
+    project: { ...project, timeline: { ...project.timeline, tracks } },
+  };
+}
+
+function shiftedTrack(track: Track, by: (start: number) => number): Track {
+  const moved =
+    <T extends { readonly timeline_range: TimeRange }>(
+      shift: (item: T, delta: number) => T,
+    ) =>
+    (item: T): T => {
+      const delta = by(item.timeline_range.start);
+      return delta === 0 ? item : shift(item, delta);
+    };
+  return {
+    ...track,
+    clips: (track.clips ?? []).map(moved(shiftClip)),
+    transitions: (track.transitions ?? []).map(moved(shiftTransition)),
+    ...(track.captions
+      ? {
+          captions: {
+            ...track.captions,
+            cues: (track.captions.cues ?? []).map(
+              moved((cue, delta) => ({
+                ...cue,
+                timeline_range: offset(cue.timeline_range, delta),
+              })),
+            ),
+          },
+        }
+      : {}),
+  };
 }
 
 /**
- * Whether shifting content from `pivot` on by `delta` would make previously separate content
- * overlap or reorder. Pre-existing overlaps are ignored; `except` is the edited clip.
+ * Whether closing `removal` would make previously separate content overlap or reorder. Pre-existing
+ * overlaps are ignored; `except` is the edited clip.
  */
-function pullsOnto(
-  track: Track,
-  pivot: number,
-  delta: number,
-  except?: string,
-): boolean {
-  if (delta >= 0) return false;
-  const spans = [
-    ...(track.clips ?? [])
-      .filter((c) => c.id !== except)
-      .map((c) => c.timeline_range),
-    ...(track.transitions ?? []).map((t) => t.timeline_range),
-    ...(track.captions?.cues ?? []).map((c) => c.timeline_range),
-  ];
-  const ends = spans
-    .filter((r) => r.start < pivot)
-    .map((r) => r.end)
-    .sort((a, b) => a - b);
-  if (ends.length === 0) return false;
-  return spans.some((r) => {
-    if (r.start < pivot) return false;
-    // Find the first end after the landing point; it collides if that end is not after `r.start`.
-    let low = 0;
-    let high = ends.length;
-    while (low < high) {
-      const middle = (low + high) >> 1;
-      if (ends[middle] <= r.start + delta) low = middle + 1;
-      else high = middle;
-    }
-    return low < ends.length && ends[low] <= r.start;
-  });
+function pullsOnto(track: Track, removal: Removal, except?: string): boolean {
+  const spans = spansOf(track, except);
+  const moved = (span: TimeRange, tick: number) =>
+    tick - closedBefore(span.start, removal);
+  const byEnd = [...spans].sort((a, b) => a.end - b.end);
+  let next = 0;
+  let latest = Number.NEGATIVE_INFINITY;
+  return spans
+    .sort((a, b) => a.start - b.start)
+    .some((span) => {
+      for (; byEnd[next]?.end <= span.start; next += 1)
+        latest = Math.max(latest, moved(byEnd[next], byEnd[next].end));
+      return latest > moved(span, span.start);
+    });
 }
 
 function pulledOnto(track: Track): {
@@ -1697,15 +1761,31 @@ function isMatteSource(project: Project, clipId: string): boolean {
   );
 }
 
-function usedByAnother(
+/** Refuses to remove clips `ids` while a clip or binding that stays needs one of them. */
+function usedByOthers(
   project: Project,
-  clipId: string,
+  ids: ReadonlySet<string>,
 ): { readonly ok: false; readonly error: EditError } | undefined {
   if (deferring > 0) return undefined;
-  if (isMatteSource(project, clipId))
-    return failure("matte_source", `clip ${clipId} is another clip's matte`);
-  const [reader] = readersThrough(project, clipId);
-  return reader && readThroughFailure(reader, clipId);
+  for (const track of project.timeline.tracks)
+    for (const { id, matte } of track.clips ?? [])
+      if (matte && ids.has(matte.source) && !ids.has(id))
+        return failure(
+          "matte_source",
+          `clip ${matte.source} is another clip's matte`,
+        );
+  if (!project.data?.length) return undefined;
+  for (const reader of dataReferences(project)) {
+    const { owner, via } = reader;
+    if (!via || !("clip" in via) || !ids.has(via.clip)) continue;
+    const goes =
+      owner.kind === "clip"
+        ? ids.has(owner.clip)
+        : owner.kind === "transition" &&
+          (ids.has(owner.from) || ids.has(owner.to));
+    if (!goes) return readThroughFailure(reader, via.clip);
+  }
+  return undefined;
 }
 
 function readersThrough(
@@ -1794,58 +1874,101 @@ export function withTransitionClipIds(
   };
 }
 
-/** A closing or opening of timeline time. */
+interface TimeOpening {
+  readonly at: number;
+  readonly length: number;
+}
+
+/** What a ripple does to the time of the tracks it reaches, by id. */
 type TimeShift =
-  | { readonly removed: TimeRange }
-  | { readonly opened: { readonly at: number; readonly length: number } };
+  | { readonly closed: ReadonlyMap<string, Removal> }
+  | { readonly opened: TimeOpening; readonly tracks: ReadonlySet<string> };
 
 /**
- * Finishes a ripple whose edited track `trackId` is already in `project`: sync tracks shift (or
- * refuse), the bus keys of every reached track move, and when the ripple reaches every track the
- * master bus keys and timeline data move too. The one place a ripple changes time beyond its track.
+ * Finishes a ripple at one place whose edited track `trackId` is already in `project`: sync tracks
+ * shift (or refuse), and keys and data follow ({@link withMovedTime}).
  */
 function rippled(
   project: Project,
   trackId: string,
   syncTracks: readonly string[] | undefined,
+  change:
+    { readonly removed: Removal[number] } | { readonly opened: TimeOpening },
+  end: number,
+): EditResult {
+  const synced = new Set(
+    syncTracksOf(project, syncTracks, trackId).map((track) => track.id),
+  );
+  if ("removed" in change) {
+    const removal = [change.removed];
+    const closed = new Map([...synced].map((id) => [id, removal]));
+    const moved = closeTracks(project, closed);
+    if (!moved.ok) return moved;
+    closed.set(trackId, removal);
+    return withMovedTime(moved.project, { closed }, end);
+  }
+  const { opened } = change;
+  if (opened.length === 0) return finish(project);
+  const moved = openTracks(project, synced, opened.at, opened.length);
+  if (!moved.ok) return moved;
+  const tracks = synced.add(trackId);
+  return withMovedTime(moved.project, { opened, tracks }, end);
+}
+
+/**
+ * Finishes a ripple whose tracks have moved: the bus keys of every track it reached move, and where
+ * it moved the same time on every track the master bus keys and timeline data move too. The one
+ * place a ripple changes time beyond a track's content.
+ */
+function withMovedTime(
+  project: Project,
   change: TimeShift,
   end: number,
 ): EditResult {
-  const removed = "removed" in change ? change.removed : undefined;
-  const opened = "opened" in change ? change.opened : undefined;
-  const pivot = removed ? removed.end : opened!.at;
-  const delta = removed ? removed.start - removed.end : opened!.length;
-  if (delta === 0) return finish(project);
-  const synced = rippleSyncTracks(project, syncTracks, trackId, pivot, delta);
-  if (!synced.ok) return synced;
-  const reached = new Set([
-    trackId,
-    ...syncTracksOf(project, syncTracks, trackId).map((track) => track.id),
-  ]);
-  const everyTrack = project.timeline.tracks.every((track) =>
-    reached.has(track.id),
-  );
+  type MoveKeys = (value: never, range: readonly [number, number]) => MovedKeys;
+  const closing =
+    (removal: Removal): MoveKeys =>
+    (value, range) =>
+      closeKeys(value, removal, end, range);
+  const opening: MoveKeys | undefined =
+    "opened" in change
+      ? (value, range) =>
+          openKeys(value, change.opened.at, change.opened.length, end, range)
+      : undefined;
+  const { tracks } = project.timeline;
+  let everywhere: Removal | undefined;
+  if ("closed" in change) {
+    const [first, ...others] = tracks.map((t) => change.closed.get(t.id) ?? []);
+    everywhere = others.reduce(commonRanges, first ?? []);
+  }
+  const everyTrack =
+    "opened" in change
+      ? tracks.every((track) => change.tracks.has(track.id))
+      : everywhere !== undefined && everywhere.length > 0;
   let tooMany: string | undefined;
   const gain = [0, MAX_GAIN] as const;
   const pan = [-1, 1] as const;
-  const keys = <T>(
-    value: T,
-    range: readonly [number, number],
-    of: string,
-  ): T => {
-    const moved: MovedKeys = removed
-      ? closeKeys(value as never, [[removed.start, removed.end]], end, range)
-      : openKeys(value as never, opened!.at, opened!.length, end, range);
-    if (moved !== TOO_MANY_KEYS) return moved as T;
-    tooMany ??= of;
-    return value;
-  };
   type Bus = Record<string, unknown>;
-  const busValues = (bus: Bus, prefix: string, owner: string): Bus => {
+  const busValues = (
+    bus: Bus,
+    prefix: string,
+    owner: string,
+    move: MoveKeys,
+  ): Bus => {
+    const keys = <T>(
+      value: T,
+      range: readonly [number, number],
+      place: string,
+    ): T => {
+      const moved = move(value as never, range);
+      if (moved !== TOO_MANY_KEYS) return moved as T;
+      tooMany ??= `${place} of ${owner}`;
+      return value;
+    };
     const next: Bus = { ...bus };
     const value = (name: string, range: readonly [number, number]) => {
       if (bus[name] !== undefined)
-        next[name] = keys(bus[name], range, `${prefix}.${name} of ${owner}`);
+        next[name] = keys(bus[name], range, `${prefix}.${name}`);
     };
     value("gain", gain);
     if (prefix !== "MasterAudio") value("pan", pan);
@@ -1853,51 +1976,49 @@ function rippled(
       next.sends = (bus.sends as Bus[]).map((send) =>
         send.gain === undefined
           ? send
-          : {
-              ...send,
-              gain: keys(send.gain, gain, `AudioSend.gain of ${owner}`),
-            },
+          : { ...send, gain: keys(send.gain, gain, "AudioSend.gain") },
       );
     if (Array.isArray(bus.effects))
       next.effects = (bus.effects as Bus[]).map((effect) =>
-        withEffectParams(effect, (param, range, place) =>
-          keys(param, range, `${place} of ${owner}`),
-        ),
+        withEffectParams(effect, keys),
       );
     return next;
   };
+  const moverOf = (trackId: string): MoveKeys | undefined => {
+    if ("opened" in change)
+      return change.tracks.has(trackId) ? opening : undefined;
+    const removal = change.closed.get(trackId);
+    return removal && closing(removal);
+  };
   let result: Project = {
-    ...synced.project,
+    ...project,
     timeline: {
-      ...synced.project.timeline,
-      tracks: synced.project.timeline.tracks.map((track) =>
-        reached.has(track.id) && track.audio
-          ? {
-              ...track,
-              audio: busValues(
-                track.audio as Bus,
-                "TrackAudio",
-                `track ${track.id}`,
-              ),
-            }
-          : track,
-      ),
+      ...project.timeline,
+      tracks: tracks.map((track) => {
+        const move = moverOf(track.id);
+        if (!move || !track.audio) return track;
+        const owner = `track ${track.id}`;
+        const audio = busValues(track.audio as Bus, "TrackAudio", owner, move);
+        return { ...track, audio };
+      }),
     },
   };
   if (everyTrack) {
+    const move = opening ?? closing(everywhere!);
     if (result.audio) {
-      const audio = busValues(
-        result.audio as Bus,
-        "MasterAudio",
-        "the master bus",
-      );
+      const master = "the master bus";
+      const audio = busValues(result.audio as Bus, "MasterAudio", master, move);
       if (Array.isArray(audio.buses))
         audio.buses = (audio.buses as Bus[]).map((bus) =>
-          busValues(bus, "AudioBus", `bus ${String(bus.id)}`),
+          busValues(bus, "AudioBus", `bus ${String(bus.id)}`, move),
         );
       result = { ...result, audio: audio };
     }
-    result = rippleTimelineData(result, pivot, delta);
+    result = withTimelineData(result, (set) =>
+      "opened" in change
+        ? openData(set, change.opened.at, change.opened.length)
+        : cutData(set, everywhere!),
+    );
   }
   if (tooMany !== undefined)
     return failure(
@@ -1905,12 +2026,15 @@ function rippled(
       `the edit writes the repetition of the ${tooMany} out as more than ${MAX_KEYFRAMES} keyframes`,
     );
   const finished = finish(result);
-  return finished.ok
-    ? {
-        ...finished,
-        timeline: { ...(removed ? { removed } : { opened }), everyTrack },
-      }
-    : finished;
+  if (!finished.ok) return finished;
+  if ("opened" in change)
+    return { ...finished, timeline: { opened: change.opened, everyTrack } };
+  const removed = timeRanges(
+    everyTrack
+      ? everywhere!
+      : joinedRanges([...change.closed.values()].flatMap(timeRanges)),
+  );
+  return { ...finished, timeline: { removed, everyTrack } };
 }
 
 function replaceTrack(project: Project, track: Track): Project {

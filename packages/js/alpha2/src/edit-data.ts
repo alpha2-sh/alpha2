@@ -1,27 +1,16 @@
 // Timeline-anchored data and `via` under timeline edits, mirroring `alpha2_eval::edit`.
 
+import { isRemoved, rangeAfter, shiftOf, type Removal } from "./edit-ranges.js";
 import { shortestFloat32 } from "./float32.js";
 import type { DataSet, Project } from "./generated/project-schema.js";
-
-/** Sorted, disjoint, non-empty `[start, end)` tick ranges. */
-type Removal = readonly (readonly [number, number])[];
 
 type SampleSet = Extract<DataSet, { readonly times: readonly number[] }>;
 
 const F32_MAX = 3.4028234663852886e38;
 
-/** The removed length before `tick` (mirrors `shift_of`). */
-function shiftOf(tick: number, removal: Removal): number {
-  let shift = 0;
-  for (const [from, to] of removal)
-    shift += to <= tick ? to - from : from < tick ? tick - from : 0;
-  return shift;
-}
-
 /** A kept tick's new position, `undefined` for a removed one (mirrors `new_time`). */
 function newTime(tick: number, removal: Removal): number | undefined {
-  if (removal.some(([from, to]) => from <= tick && tick < to)) return undefined;
-  return tick - shiftOf(tick, removal);
+  return isRemoved(tick, removal) ? undefined : tick - shiftOf(tick, removal);
 }
 
 /** Mirrors `kept_windows_ticks`. */
@@ -32,8 +21,9 @@ function keptWindows(
 ): [number, number][] {
   const windows: [number, number][] = [];
   let cursor = start;
-  for (const [from, to] of removal) {
-    if (to <= cursor || from >= end) continue;
+  for (let next = rangeAfter(start, removal); next < removal.length; next++) {
+    const [from, to] = removal[next];
+    if (from >= end) break;
     if (from > cursor) windows.push([cursor, from]);
     cursor = Math.max(cursor, to);
   }
@@ -280,27 +270,17 @@ export function openData(set: DataSet, pivot: number, delta: number): DataSet {
   return withSamples(set, entries);
 }
 
-/**
- * Edits `project`'s timeline-anchored data sets as a ripple of `delta` at `pivot` edits the
- * timeline. A negative `delta` removes `[pivot + delta, pivot)` and a positive one opens that much
- * time at `pivot`. Source-anchored sets never change.
- */
-export function rippleTimelineData(
+/** `project` with `edit` applied to its timeline-anchored data sets; source-anchored ones stay. */
+export function withTimelineData(
   project: Project,
-  pivot: number,
-  delta: number,
+  edit: (set: DataSet) => DataSet,
 ): Project {
-  if (!delta || !project.data?.some((set) => set.anchor.type === "timeline"))
+  if (!project.data?.some((set) => set.anchor.type === "timeline"))
     return project;
-  const removal: Removal = [[pivot + delta, pivot]];
   return {
     ...project,
     data: project.data.map((set) =>
-      set.anchor.type !== "timeline"
-        ? set
-        : delta < 0
-          ? cutData(set, removal)
-          : openData(set, pivot, delta),
+      set.anchor.type === "timeline" ? edit(set) : set,
     ),
   };
 }

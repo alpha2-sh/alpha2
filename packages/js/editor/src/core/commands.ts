@@ -258,6 +258,16 @@ export type Command =
       readonly ripple?: boolean;
     }
   /**
+   * Removes clips and their transitions, on any tracks. With `ripple` each of their tracks closes
+   * the time they leave, and sync-locked tracks close the time of all, so linked picture and sound
+   * go together. An empty list changes nothing.
+   */
+  | {
+      readonly type: "clips.delete";
+      readonly ids: readonly string[];
+      readonly ripple?: boolean;
+    }
+  /**
    * Replaces the clip's fields the patch has. A `cache` of `auto`, a `motion_blur` of `false` or a
    * `frame_interpolation` of `hold` removes the field.
    */
@@ -630,14 +640,17 @@ function nodeIn(composition: Composition, id: string): CompositionNode {
   if (!node) fail("Unknown node", id);
   return node;
 }
+function syncLockedIds(document: DraftDocument): string[] {
+  return document.project.timeline.tracks
+    .filter((t) => document.metadata.tracks[t.id]?.syncLock)
+    .map((t) => t.id);
+}
 /**
  * The other sync-locked tracks a ripple edit on `trackId` also moves. A locked one among them still
  * refuses the edit.
  */
 function syncTrackIds(document: DraftDocument, trackId: string): string[] {
-  return document.project.timeline.tracks
-    .filter((t) => t.id !== trackId && document.metadata.tracks[t.id]?.syncLock)
-    .map((t) => t.id);
+  return syncLockedIds(document).filter((id) => id !== trackId);
 }
 /** `marker` with `patch` applied; a field patched to `undefined` is removed. */
 function patchedMarker(
@@ -650,40 +663,48 @@ function patchedMarker(
   return next as unknown as Marker;
 }
 /**
- * `document` with every timeline marker (and range marker end) at or after `pivot` moved by
- * `delta`. A negative `delta` closes `[pivot + delta, pivot)`, and a marker in that span refuses
- * the edit (`sync_conflict`) as sync-locked content there does.
+ * `document` with its timeline markers moved as time did when an edit removed the ranges `removed`,
+ * which must be apart, or `opened` time. A marker at or after the change moves, and so does the end
+ * of a range marker. One in a removed range refuses the edit (`sync_conflict`) as sync-locked
+ * content there does.
  */
 function shiftMarkers(
   document: DraftDocument,
-  pivot: number,
-  delta: number,
+  { removed = [], opened }: Omit<edit.TimelineChange, "everyTrack">,
 ): DraftDocument {
-  if (!delta) return document;
-  if (delta < 0) {
-    const closed = { start: pivot + delta, end: pivot };
-    const inside = document.metadata.markers.find((m) =>
+  const { markers } = document.metadata;
+  if (!markers.length || (!removed.length && !opened?.length)) return document;
+  const inside = markers.find((m) =>
+    removed.some(({ start, end }) =>
       m.end === undefined
-        ? m.time >= closed.start && m.time < closed.end
-        : m.time < closed.end && m.end > closed.start,
+        ? m.time >= start && m.time < end
+        : m.time < end && m.end > start,
+    ),
+  );
+  if (inside)
+    throw new EditorError(
+      "sync_conflict",
+      `Marker ${inside.name || inside.id} is in the time the edit closes`,
+      "dispatch",
+      inside.id,
     );
-    if (inside)
-      throw new EditorError(
-        "sync_conflict",
-        `Marker ${inside.name || inside.id} is in the time the edit closes`,
-        "dispatch",
-        inside.id,
-      );
-  }
-  const markers = document.metadata.markers.map((m) => {
-    const time = m.time >= pivot ? m.time + delta : m.time;
+  const moved = (tick: number) =>
+    removed.reduce(
+      (at, { start, end }) => (tick >= end ? at - (end - start) : at),
+      opened && tick >= opened.at ? tick + opened.length : tick,
+    );
+  const shifted = markers.map((m) => {
+    const time = moved(m.time);
     if (m.end === undefined) return time === m.time ? m : { ...m, time };
-    const end = m.end >= pivot ? m.end + delta : m.end;
+    const end = moved(m.end);
     return time === m.time && end === m.end ? m : { ...m, time, end };
   });
-  if (markers.some((m) => m.time < 0))
+  if (shifted.some((m) => m.time < 0))
     fail("The edit would move a marker before the timeline start");
-  return { ...document, metadata: { ...document.metadata, markers } };
+  return {
+    ...document,
+    metadata: { ...document.metadata, markers: shifted },
+  };
 }
 /**
  * `document` with its markers moved as `result`'s ripple moved time. Like timeline-anchored data,
@@ -694,16 +715,7 @@ function followTimeline(
   result: edit.EditResult,
 ): DraftDocument {
   const change = result.ok ? result.timeline : undefined;
-  if (!change?.everyTrack) return document;
-  if (change.removed)
-    return shiftMarkers(
-      document,
-      change.removed.end,
-      change.removed.start - change.removed.end,
-    );
-  return change.opened
-    ? shiftMarkers(document, change.opened.at, change.opened.length)
-    : document;
+  return change?.everyTrack ? shiftMarkers(document, change) : document;
 }
 /** The metadata right part `newId` of split clip `leftId` inherits. */
 function afterSplit(
@@ -857,6 +869,21 @@ function ids(
       instanceIds: { ...document.metadata.instanceIds, [key]: values },
     },
   };
+}
+function deleteClips(
+  document: DraftDocument,
+  ids: readonly string[],
+  command: Extract<Command, { type: "clip.delete" | "clips.delete" }>,
+): DraftDocument {
+  const { clips } = indexDocument(document);
+  const unknown = ids.find((id) => !clips.has(id));
+  if (unknown !== undefined) fail("Unknown clip", unknown);
+  const result = edit.deleteClips(document.project, ids, {
+    ripple: command.ripple ?? false,
+    syncTracks: syncLockedIds(document),
+  });
+  const project = edited(result, command, ids[0]);
+  return followTimeline({ ...document, project }, result);
 }
 function insertClips(
   document: DraftDocument,
@@ -1197,8 +1224,7 @@ function reduce(
     }
     case "clip.move":
     case "clip.trim":
-    case "clip.split":
-    case "clip.delete": {
+    case "clip.split": {
       let result: edit.EditResult;
       const found = indexDocument(document).clips.get(command.id);
       const syncTracks =
@@ -1215,30 +1241,17 @@ function reduce(
               syncTracks,
             })
           : edit.trim(project, command.id, command.edge, command.at);
-      else if (command.type === "clip.split")
-        result = edit.split(project, command.id, command.at, command.newId);
-      else if (command.ripple)
-        result = edit.rippleDelete(project, command.id, { syncTracks });
-      else {
-        if (!found) fail("Unknown clip", command.id);
-        const old = indexDocument(document).tracks.get(found.trackId)!;
-        result = {
-          ok: true,
-          project: replaceTrack(project, {
-            ...old,
-            clips: (old.clips ?? []).filter((c) => c.id !== command.id),
-            transitions: (old.transitions ?? []).filter(
-              (t) => t.from_clip !== command.id && t.to_clip !== command.id,
-            ),
-          }),
-        };
-      }
+      else result = edit.split(project, command.id, command.at, command.newId);
       const made = edited(result, command, command.id);
       let next = followTimeline({ ...document, project: made }, result);
       if (command.type === "clip.split")
         next = afterSplit(next, command.newId, command.id);
       return next;
     }
+    case "clip.delete":
+      return deleteClips(document, [command.id], command);
+    case "clips.delete":
+      return deleteClips(document, command.ids, command);
     case "clip.update":
       return changeClip(document, command.id, (c) => {
         const next = { ...c, ...command.patch };
@@ -2120,10 +2133,7 @@ function editedDocument(
     request.op === "remove_ranges" &&
     (request.ripple ?? "timeline") === "timeline"
   )
-    for (const range of [...applied.report.removed].sort(
-      (a, b) => b.start - a.start,
-    ))
-      next = shiftMarkers(next, range.end, range.start - range.end);
+    next = shiftMarkers(next, { removed: applied.report.removed });
   assertLocksKept(document, next, { type: "edit" });
   const result = freeze(withInstanceIds(canonicalDocument(next)));
   try {

@@ -2415,3 +2415,21 @@ test("pasting a selection takes steps linear in its clips", () => {
     `250 clips take ${small} steps, 1000 take ${large}`,
   );
 });
+
+test("deleting a selection with one command takes steps linear in the clips", () => {
+  for (const ripple of [false, true])
+    for (const words of [false, true]) {
+      const remove = (count) =>
+        stepsOf(talkingHead(count, { words }), {
+          type: "clips.delete",
+          ids: Array.from({ length: count / 10 }, (_, k) => `c${10 * k}`),
+          ripple,
+        });
+      const small = remove(250);
+      const large = remove(1000);
+      assert.ok(
+        large < 6 * small,
+        `ripple ${ripple}, words ${words}: 250 clips take ${small} steps, 1000 take ${large}`,
+      );
+    }
+});

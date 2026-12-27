@@ -1665,3 +1665,140 @@ test("a transition keeps the graph's time at every moment of the incoming clip",
   assert.equal(composition.offset, 7 - 0.75 * second);
   assert.equal(timeline_range.start, 1.5 * second);
 });
+
+const spans = (project, id) =>
+  project.timeline.tracks
+    .find((t) => t.id === id)
+    .clips.map((c) => [
+      c.id,
+      c.timeline_range.start / second,
+      c.timeline_range.end / second,
+    ]);
+
+test("deleting several clips closes the time of each", () => {
+  const project = faded();
+  const both = accepted(
+    edit.deleteClips(project, ["a", "c"], { ripple: true }),
+  );
+  assert.deepEqual(spans(both, "main"), [["b", 0, 2]]);
+  assert.deepEqual(spans(both, "sound"), spans(project, "sound"));
+
+  const plain = accepted(edit.deleteClips(project, ["c", "a"]));
+  assert.deepEqual(spans(plain, "main"), [["b", 2, 4]]);
+
+  const joined = accepted(
+    edit.addTransition(project, "a", "b", second / 2, fade),
+  );
+  const pair = edit.deleteClips(joined, ["b", "a"], { ripple: true });
+  assert.deepEqual(spans(accepted(pair), "main"), [["c", 0, 2]]);
+  assert.deepEqual(pair.timeline, {
+    removed: [{ start: 0, end: 4 * second }],
+    everyTrack: false,
+  });
+  assert.deepEqual(pair.project.timeline.tracks[0].transitions, []);
+
+  assert.deepEqual(edit.deleteClips(project, []), { ok: true, project });
+  assert.equal(
+    edit.deleteClips(project, ["a", "none"]).error.code,
+    "unknown_clip",
+  );
+});
+
+test("linked picture and sound are deleted together under sync locks", () => {
+  const project = faded();
+  project.timeline.tracks.splice(1, 1);
+  const sync = { syncTracks: ["main", "sound"] };
+  for (const id of ["a", "m1"])
+    assert.equal(
+      rippleDelete(project, id, sync).error.code,
+      "sync_conflict",
+      id,
+    );
+  const deleted = edit.deleteClips(project, ["a", "m1"], {
+    ripple: true,
+    ...sync,
+  });
+  accepted(deleted);
+  assert.deepEqual(spans(deleted.project, "main"), [
+    ["b", 0, 2],
+    ["c", 2, 4],
+  ]);
+  assert.deepEqual(spans(deleted.project, "sound"), [["m2", 0, 2]]);
+  assert.deepEqual(deleted.timeline, {
+    removed: [{ start: 0, end: 2 * second }],
+    everyTrack: true,
+  });
+  const conflict = edit.deleteClips(project, ["a", "m2"], {
+    ripple: true,
+    ...sync,
+  });
+  assert.equal(conflict.error.code, "sync_conflict");
+});
+
+test("a deleted clip may be the matte of, or be read by, a clip deleted with it", () => {
+  const project = faded();
+  clipOf(project, "t").matte = { source: "a", mode: "luma" };
+  assert.equal(edit.deleteClips(project, ["a"]).error.code, "matte_source");
+  assert.equal(edit.deleteClips(project, ["a", "t"]).ok, true);
+});
+
+test("deleting a selection leaves what deleting its clips one by one from the end leaves", () => {
+  let seed = 7;
+  const random = (below) => {
+    seed = (seed * 1103515245 + 12345) % 2147483648;
+    return Math.floor((seed / 2147483648) * below);
+  };
+  for (let round = 0; round < 200; round += 1) {
+    const project = faded();
+    const clips = [];
+    const transitions = [];
+    let end = 0;
+    for (let i = 0; i < 12; i += 1) {
+      const previous = clips.at(-1);
+      const overlap = previous && random(3) === 0 ? 1000 * (1 + random(5)) : 0;
+      const start = end - overlap + (overlap ? 0 : 2000 * random(3));
+      const length = 20000 + 1000 * random(20);
+      const source = 30000 + 1000 * random(9);
+      clips.push({
+        id: `c${i}`,
+        source_id: "v",
+        timeline_range: { start, end: start + length },
+        source_range: { start: source, end: source + length },
+      });
+      if (overlap)
+        transitions.push({
+          from_clip: previous.id,
+          to_clip: `c${i}`,
+          timeline_range: { start, end },
+          easing: { type: "linear" },
+          effect: fade,
+        });
+      end = start + length;
+    }
+    project.timeline.tracks = [
+      { id: "main", name: "Main", kind: "video", clips, transitions },
+    ];
+    project.data = [
+      {
+        id: "said",
+        kind: "words",
+        anchor: { type: "timeline" },
+        words: clips.map(({ timeline_range }) => ({
+          ...timeline_range,
+          text: "word",
+        })),
+      },
+    ];
+    assert.deepEqual(validateProject(project), []);
+    const chosen = clips.filter(() => random(3) === 0).map((c) => c.id);
+    const together = accepted(
+      edit.deleteClips(project, chosen, { ripple: true }),
+    );
+    const inTurn = chosen.reduceRight(
+      (left, id) => accepted(rippleDelete(left, id)),
+      project,
+    );
+    assert.deepEqual(together.timeline, inTurn.timeline, chosen.join());
+    assert.deepEqual(together.data, inTurn.data, chosen.join());
+  }
+});
