@@ -729,7 +729,6 @@ pub(crate) struct SvgSource {
     background: Option<[u8; 4]>,
     /// Coverage the finished picture is scaled by, out of 255.
     opacity: u8,
-    /// Bytes of the tree, without its raster images.
     held: usize,
     /// Bytes of the distinct raster images the tree holds.
     images: usize,

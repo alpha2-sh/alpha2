@@ -376,8 +376,6 @@ impl Paint {
     }
 }
 
-/// What an element and its ancestors name that its content uses: markers, and the paints and
-/// lists it inherits.
 #[derive(Clone, Default, PartialEq, Eq, Hash)]
 struct Context {
     markers: Vec<NodeId>,
