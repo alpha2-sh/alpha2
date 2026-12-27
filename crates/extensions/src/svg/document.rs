@@ -17,6 +17,7 @@ use super::names::{
     filter_functions, ids, links, numbers, outer_paint, uses_inside, values, variations,
 };
 use super::path_data::{PathData, path_data, points};
+use super::styles::{reading_steps, rule_bytes};
 use crate::api::ExtensionError;
 
 /// Cost of one ancestry level per element for property inheritance (about 18 ns natively, three
@@ -43,9 +44,12 @@ const SHAPE_VERTICES: u64 = 16;
 /// 1.4 us a character natively.
 const TEXT_CHAR_STEPS: u64 = 190;
 
-/// Bytes of a `data:` URL per step. usvg decodes the URL again for every element that draws it,
-/// about 1 ns a byte natively.
-const DATA_URL_BYTES_PER_STEP: u64 = 8;
+/// Bytes per step of a `data:` URL, which usvg decodes again for every element that draws it, and
+/// of a value it copies or compares; about 1 ns a byte natively.
+const TEXT_BYTES_PER_STEP: u64 = 8;
+
+/// Bytes per step of a list of names that a selector looks through, about 3 ns a byte natively.
+const LISTED_BYTES_PER_STEP: u64 = 2;
 
 /// Character pairs of one `<text>` element per step. usvg's horizontal layout walks a chunk from
 /// its start for every cluster, about 0.5 ns per pair of characters natively.
@@ -123,6 +127,17 @@ pub(super) struct Conversion {
     pub(super) held_bytes: u64,
 }
 
+/// Bytes of an element in the document usvg reads into before it converts, in a vector that grows
+/// by doubling, and those of each attribute or style declaration on it.
+const READ_ELEMENT_BYTES: u64 = 96;
+const READ_ATTRIBUTE_BYTES: u64 = 64;
+
+/// Bytes of a style declaration's value besides its text: usvg copies each onto the element.
+const READ_VALUE_BYTES: u64 = 32;
+
+/// Steps to set one style declaration on an element, about 50 ns natively.
+const DECLARATION_STEPS: u64 = 8;
+
 /// Bytes usvg's tree takes for one element, measured with a million of each in it.
 fn tree_bytes(element: Element) -> u64 {
     match element {
@@ -151,7 +166,7 @@ pub(super) fn conversion(
 ) -> Result<Conversion, ExtensionError> {
     let mut count = Count::new(allowance);
     count.match_styles(doc)?;
-    count.index(doc);
+    count.index(doc)?;
     let root = count.subtree(doc.root(), 0, 0)?;
     let steps = root
         .cost()
@@ -183,7 +198,7 @@ fn too_many() -> ExtensionError {
 fn too_costly(budget: u64) -> ExtensionError {
     ExtensionError::Budget(format!(
         "reading the SVG takes more than {budget} steps (its elements, each as deep as it nests, \
-         its `use` copies, markers, and references, its paths' arcs, and its style rules matched \
+         its `use` copies, markers, and references, its paths' arcs, and its styles read and matched \
          against each element)"
     ))
 }
@@ -193,6 +208,13 @@ fn too_much_held(budget: u64) -> ExtensionError {
         "the SVG converts to more than {budget} bytes of elements, path points, gradient stops, and \
          dash and font lists with its `use` copies, markers, and references, and the paths that \
          hold each paint and list"
+    ))
+}
+
+fn too_much_read(budget: u64) -> ExtensionError {
+    ExtensionError::Budget(format!(
+        "the SVG's style rules, or its elements with the styles of each and its `use` copies, take \
+         more than {budget} bytes to read"
     ))
 }
 
@@ -215,6 +237,7 @@ struct Subtree {
     /// Selector matching, declarations, `<use>` loop checks, path points, and gradient stops.
     work: u64,
     held_bytes: u64,
+    read_bytes: u64,
     /// Levels reached, itself included.
     height: usize,
 }
@@ -225,6 +248,30 @@ struct Subtree {
 enum Counted {
     Counting(Enclosing),
     Done(Subtree),
+}
+
+#[derive(Clone, Copy, Default)]
+struct Styling {
+    steps: u64,
+    bytes: u64,
+}
+
+impl Styling {
+    fn declares(&mut self, declarations: &[simplecss::Declaration<'_>]) {
+        let count = declarations.len() as u64;
+        let text = declarations
+            .iter()
+            .map(|declared| declared.value.len() as u64)
+            .sum::<u64>();
+        self.steps = self
+            .steps
+            .saturating_add(count.saturating_mul(DECLARATION_STEPS))
+            .saturating_add(text / TEXT_BYTES_PER_STEP);
+        self.bytes = self
+            .bytes
+            .saturating_add(count.saturating_mul(READ_ATTRIBUTE_BYTES + READ_VALUE_BYTES))
+            .saturating_add(text);
+    }
 }
 
 #[derive(Clone, Copy, Default)]
@@ -304,8 +351,7 @@ struct Count<'a> {
     budget: u64,
     depth_limit: usize,
     held_budget: u64,
-    /// Style matching cost per element.
-    styles: HashMap<NodeId, u64>,
+    styles: HashMap<NodeId, Styling>,
     rules: Vec<Vec<(Property, &'a str)>>,
     styled: HashMap<NodeId, Vec<usize>>,
     declared: HashMap<NodeId, Vec<(Property, &'a str)>>,
@@ -371,7 +417,8 @@ impl<'a> Count<'a> {
         }
     }
 
-    fn index(&mut self, doc: &'a Document<'_>) {
+    fn index(&mut self, doc: &'a Document<'_>) -> Result<(), ExtensionError> {
+        let mut read = 0_u64;
         for node in doc.descendants() {
             if let Some(id) = node.attribute("id") {
                 // As in usvg, a `<use>` links to the first element carrying it.
@@ -384,8 +431,18 @@ impl<'a> Count<'a> {
                 .filter_map(|(name, value)| Some((Property::named(name)?, value)))
                 .collect();
             if let Some(style) = node.attribute("style") {
+                let steps = reading_steps(style);
+                read = read.saturating_add(steps);
+                if read > self.budget {
+                    return Err(too_costly(self.budget));
+                }
+                let declarations: Vec<_> = simplecss::DeclarationTokenizer::from(style).collect();
+                let styling = self.styles.entry(node.id()).or_default();
+                styling.steps = styling.steps.saturating_add(steps);
+                styling.declares(&declarations);
                 declared.extend(
-                    simplecss::DeclarationTokenizer::from(style)
+                    declarations
+                        .iter()
                         .filter_map(|declared| declaration(declared.name, declared.value)),
                 );
             }
@@ -393,24 +450,38 @@ impl<'a> Count<'a> {
                 self.declared.insert(node.id(), declared);
             }
         }
+        self.matching = self.matching.saturating_add(read);
         for &(property, value) in self.declared.values().chain(&self.rules).flatten() {
             self.inherits_wrapping |= wraps(property) && value == "inherit";
             self.names_outer_paint |= property.paints() && outer_paint(value).is_some();
         }
+        Ok(())
     }
 
     /// Matches every style rule against every element as usvg will, stopping once the budget is
     /// spent.
     fn match_styles(&mut self, doc: &'a Document<'_>) -> Result<(), ExtensionError> {
         let mut sheet = simplecss::StyleSheet::new();
+        let (mut read, mut bytes) = (0_u64, 0_u64);
         for node in doc.descendants().filter(|node| node.has_tag_name("style")) {
             if !matches!(node.attribute("type"), None | Some("text/css")) {
                 continue;
             }
             if let Some(text) = node.text() {
+                read = read.saturating_add(reading_steps(text));
+                bytes = bytes.saturating_add(rule_bytes(text));
+                if read > self.budget / 2 {
+                    return Err(too_costly(self.budget));
+                }
+                if bytes > self.held_budget {
+                    return Err(too_much_read(self.held_budget));
+                }
                 sheet.parse_more(text);
             }
         }
+        // usvg reads and matches the rules again, so this pass may spend half the budget and counts
+        // too.
+        self.matching = read.saturating_mul(2);
         if sheet.rules.is_empty() {
             return Ok(());
         }
@@ -424,13 +495,13 @@ impl<'a> Count<'a> {
                     .collect()
             })
             .collect();
-        // usvg matches the rules again, so this pass may spend half the budget and counts too.
         let meter = Meter {
-            left: std::cell::Cell::new(self.budget / 2),
+            left: std::cell::Cell::new(self.budget / 2 - read),
             deep: std::cell::Cell::new(false),
         };
         for node in doc.descendants().filter(Node::is_element) {
             let before = meter.left.get();
+            let mut styling = Styling::default();
             for (at, rule) in sheet.rules.iter().enumerate() {
                 if !meter.spend(1) {
                     return Err(too_costly(self.budget));
@@ -443,6 +514,10 @@ impl<'a> Count<'a> {
                 if rule.selector.matches(&element) {
                     if !meter.spend(u64::try_from(rule.declarations.len()).unwrap_or(u64::MAX)) {
                         return Err(too_costly(self.budget));
+                    }
+                    styling.declares(&rule.declarations);
+                    if bytes.saturating_add(styling.bytes) > self.held_budget {
+                        return Err(too_much_read(self.held_budget));
                     }
                     if !self.rules[at].is_empty() {
                         self.styled.entry(node.id()).or_default().push(at);
@@ -457,10 +532,14 @@ impl<'a> Count<'a> {
                     return Err(too_costly(self.budget));
                 }
             }
-            self.styles.insert(node.id(), before - meter.left.get());
+            bytes = bytes.saturating_add(styling.bytes);
+            styling.steps = styling.steps.saturating_add(before - meter.left.get());
+            self.styles.insert(node.id(), styling);
         }
         // usvg's matching is added per converted copy in the subtree walk.
-        self.matching = self.budget / 2 - meter.left.get();
+        self.matching = self
+            .matching
+            .saturating_add(self.budget / 2 - read - meter.left.get());
         Ok(())
     }
 
@@ -509,6 +588,7 @@ impl<'a> Count<'a> {
                 subtree.elements = subtree.elements.saturating_add(child.elements);
                 subtree.work = subtree.work.saturating_add(child.work);
                 subtree.held_bytes = subtree.held_bytes.saturating_add(child.held_bytes);
+                subtree.read_bytes = subtree.read_bytes.saturating_add(child.read_bytes);
                 subtree.height = subtree.height.max(child.height);
                 self.within_budget(&subtree)?;
             }
@@ -531,10 +611,14 @@ impl<'a> Count<'a> {
         if self.resolving > self.budget {
             return Err(too_costly(self.budget));
         }
+        let styling = self.styles.get(&node.id()).copied().unwrap_or_default();
+        let read = attributes(node).count() as u64;
         let mut subtree = Subtree {
             elements: 1,
-            work: self.styles.get(&node.id()).copied().unwrap_or(0),
+            work: styling.steps,
             held_bytes: tree_bytes(element),
+            read_bytes: (READ_ELEMENT_BYTES + read * READ_ATTRIBUTE_BYTES)
+                .saturating_add(styling.bytes),
             height: 1,
             ..Subtree::default()
         };
@@ -577,7 +661,7 @@ impl<'a> Count<'a> {
                 let instance = self.subtree(marker, level + 1, inside);
                 self.markers_entered.pop();
                 self.entered.markers -= 1;
-                subtree.add_copies(instance?, vertices);
+                subtree.add_copies(instance?.converted_again(), vertices);
                 let dashes = self.contexts[here].lists.dashes;
                 subtree.charge_work(dashes.saturating_mul(vertices) / LENGTHS_COPIED_PER_STEP);
                 self.within_budget(&subtree)?;
@@ -593,7 +677,7 @@ impl<'a> Count<'a> {
             self.entered.references += 1;
             let counted = self.subtree(target, level + REFERENCE_LEVELS, inside);
             self.entered.references -= 1;
-            let counted = counted?;
+            let counted = counted?.converted_again();
             match reference {
                 Reference::Copied(copies) => subtree.add_copies(counted, copies),
                 Reference::Shared | Reference::Gradient(_) => {
@@ -636,7 +720,7 @@ impl<'a> Count<'a> {
                     .filter(|href| href.trim_start().starts_with("data:"))
                     .map(|href| href.len() as u64)
                     .sum::<u64>();
-                subtree.charge_work(bytes / DATA_URL_BYTES_PER_STEP);
+                subtree.charge_work(bytes / TEXT_BYTES_PER_STEP);
             }
             Element::Text => {
                 // Every glyph becomes an outline, whether or not a font is registered here.
@@ -712,6 +796,9 @@ impl<'a> Count<'a> {
         }
         if subtree.held_bytes > self.held_budget {
             return Err(too_much_held(self.held_budget));
+        }
+        if subtree.read_bytes > self.held_budget {
+            return Err(too_much_read(self.held_budget));
         }
         Ok(())
     }
@@ -1272,6 +1359,13 @@ impl Subtree {
             .saturating_add(self.work)
     }
 
+    fn converted_again(self) -> Self {
+        Self {
+            read_bytes: 0,
+            ..self
+        }
+    }
+
     fn add(&mut self, child: Self) {
         self.add_copies(child, 1);
     }
@@ -1293,6 +1387,9 @@ impl Subtree {
         self.held_bytes = self
             .held_bytes
             .saturating_add(child.held_bytes.saturating_mul(copies));
+        self.read_bytes = self
+            .read_bytes
+            .saturating_add(child.read_bytes.saturating_mul(copies));
         self.height = self.height.max(child.height + 1);
     }
 
@@ -1385,10 +1482,19 @@ impl simplecss::Element for Styled<'_, '_, '_> {
 
     fn attribute_matches(&self, local_name: &str, operator: simplecss::AttributeOperator) -> bool {
         self.look()
-            && self
-                .node
-                .attribute(local_name)
-                .is_some_and(|value| operator.matches(value))
+            && self.node.attribute(local_name).is_some_and(|value| {
+                let steps = match operator {
+                    simplecss::AttributeOperator::Exists => 0,
+                    simplecss::AttributeOperator::Contains(_) => {
+                        value.len() as u64 / LISTED_BYTES_PER_STEP
+                    }
+                    simplecss::AttributeOperator::Matches(sought)
+                    | simplecss::AttributeOperator::StartsWith(sought) => {
+                        value.len().min(sought.len()) as u64 / TEXT_BYTES_PER_STEP
+                    }
+                };
+                self.meter.spend(steps) && operator.matches(value)
+            })
     }
 
     fn pseudo_class_matches(&self, class: simplecss::PseudoClass) -> bool {
@@ -1523,7 +1629,7 @@ mod tests {
             let doc = parse(text);
             let mut count = Count::new(Allowance::UNBOUNDED);
             count.match_styles(&doc).expect("matched");
-            count.index(&doc);
+            count.index(&doc).expect("indexed");
             count.subtree(doc.root(), 0, 0).expect("counted").elements
         };
         let svg = |body: &str| {
@@ -1640,7 +1746,7 @@ mod tests {
             ..Allowance::UNBOUNDED
         });
         count.match_styles(&doc).expect("matched");
-        count.index(&doc);
+        count.index(&doc).expect("indexed");
         let result = count.subtree(doc.root(), 0, 0);
         (
             result,
@@ -2344,6 +2450,87 @@ mod tests {
                 r#"<text fill="url(#g)" text-decoration="underline"><tspan fill="red">ab</tspan></text>"#
             ),
             (1 + DECORATED_PAINTS * (2 + 2)) * copies
+        );
+    }
+
+    fn refused(text: &str) -> String {
+        let error = conversion(&parse(text), FULL).err().expect("refused");
+        error.to_string()
+    }
+
+    fn styled(sheet: &str, body: &str) -> String {
+        format!(r#"<svg xmlns="http://www.w3.org/2000/svg"><style>{sheet}</style>{body}</svg>"#)
+    }
+
+    #[test]
+    fn styles_are_charged_for_the_text_read_again_at_each_declaration() {
+        let steps = "takes more than 134217728 steps";
+        let sheet = |rules: usize| styled(&"a{b:c}".repeat(rules), "");
+        assert!(conversion(&parse(&sheet(1_000)), FULL).is_ok());
+        let error = refused(&sheet(100_000));
+        assert!(error.contains(steps), "{error}");
+        let attribute = |declarations: usize, uses: usize| {
+            format!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg"><rect id="r" style="{}"/>{}</svg>"#,
+                "fill:red;".repeat(declarations),
+                r##"<use href="#r"/>"##.repeat(uses)
+            )
+        };
+        assert!(conversion(&parse(&attribute(100, 100)), FULL).is_ok());
+        for (declarations, uses) in [(100_000, 0), (1_000, 1_000)] {
+            let error = refused(&attribute(declarations, uses));
+            assert!(error.contains(steps), "{error}");
+        }
+    }
+
+    #[test]
+    fn styles_are_charged_for_the_copies_made_of_them() {
+        let bytes = "take more than 268435456 bytes to read";
+        let selectors = |selectors: usize, declarations: usize| {
+            styled(
+                &format!(
+                    "{}a{{{}}}",
+                    "a,".repeat(selectors),
+                    "b:c;\n".repeat(declarations)
+                ),
+                "",
+            )
+        };
+        assert!(conversion(&parse(&selectors(100, 100)), FULL).is_ok());
+        let error = refused(&selectors(5_000, 5_000));
+        assert!(error.contains(bytes), "{error}");
+        let values = |length: usize| {
+            styled(
+                &format!("rect{{fill:{}}}", "a".repeat(length)),
+                &"<rect/>".repeat(1_000),
+            )
+        };
+        assert!(conversion(&parse(&values(100)), FULL).is_ok());
+        let error = refused(&values(1 << 20));
+        assert!(error.contains(bytes), "{error}");
+        let class = |names: usize| {
+            styled(
+                &".a{fill:red}\n".repeat(1_000),
+                &format!(r#"<rect class="{}"/>"#, "b ".repeat(names)),
+            )
+        };
+        assert!(conversion(&parse(&class(10)), FULL).is_ok());
+        let error = refused(&class(1_000_000));
+        assert!(error.contains("steps"), "{error}");
+    }
+
+    #[test]
+    fn attributes_are_charged_for_every_use_copy() {
+        let read = |uses: usize| {
+            let text = format!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg"><rect id="r" x="1" y="1" fill="red"/>{}</svg>"#,
+                r##"<use href="#r"/>"##.repeat(uses)
+            );
+            counted(&text).0.expect("counted").read_bytes
+        };
+        assert_eq!(
+            read(10) - read(1),
+            9 * (2 * READ_ELEMENT_BYTES + (1 + 4) * READ_ATTRIBUTE_BYTES)
         );
     }
 }

@@ -14,6 +14,7 @@ mod markup;
 mod names;
 mod path_data;
 mod render_cost;
+mod styles;
 
 #[cfg(test)]
 pub(crate) use document::REFERENCE_LEVELS;
