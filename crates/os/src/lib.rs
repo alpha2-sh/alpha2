@@ -6,6 +6,7 @@
 //! In iOS and Android apps the system owns the process, so the termination, parent-exit and
 //! child-lifetime calls have no use there; files, clocks, memory and the version do.
 
+use std::borrow::Cow;
 use std::fs::File;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -745,19 +746,59 @@ pub fn set_diagnostic_sink(sink: Option<DiagnosticSink>) {
         .unwrap_or_else(std::sync::PoisonError::into_inner) = sink;
 }
 
-/// Writes one diagnostic line to the sink [`set_diagnostic_sink`] chose. The default output drops
-/// the line instead of panicking when standard error is closed, so a client closing the pipe
-/// cannot abort an export. Use [`diagnostic!`].
+/// `text` with the characters a terminal takes as commands (C0 but tab and line feed, DEL and C1)
+/// written as `\uXXXX`.
+#[must_use]
+pub fn escape_controls(text: &str) -> Cow<'_, str> {
+    escaped(text, |character| {
+        character.is_control() && !matches!(character, '\t' | '\n')
+    })
+}
+
+/// [`escape_controls`] for outside text inside a line: line breaks and the characters that change
+/// the direction of the text around them are written as `\uXXXX` too.
+#[must_use]
+pub fn one_line(text: &str) -> Cow<'_, str> {
+    escaped(text, |character| {
+        character.is_control() && character != '\t'
+            || matches!(character, '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+    })
+}
+
+fn escaped(text: &str, escapes: impl Fn(char) -> bool) -> Cow<'_, str> {
+    use std::fmt::Write;
+
+    if !text.contains(&escapes) {
+        return Cow::Borrowed(text);
+    }
+    let mut clean = String::with_capacity(text.len() + 16);
+    for character in text.chars() {
+        if escapes(character) {
+            let _ = write!(clean, "\\u{:04x}", u32::from(character));
+        } else {
+            clean.push(character);
+        }
+    }
+    Cow::Owned(clean)
+}
+
+/// Writes one diagnostic, its control characters escaped ([`escape_controls`]) and every line after
+/// its first indented, so that outside text in it cannot pose as another diagnostic, to the sink
+/// [`set_diagnostic_sink`] chose. The default output drops the line instead of panicking when
+/// standard error is closed, so a client closing the pipe cannot abort an export. Use
+/// [`diagnostic!`].
 pub fn write_diagnostic(line: std::fmt::Arguments<'_>) {
     // Called outside the lock, so a sink may write diagnostics or replace itself.
     let sink = DIAGNOSTIC_SINK
         .read()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .clone();
+    let line = line.to_string();
+    let line = escape_controls(&line).replace('\n', "\n  ");
     match sink {
-        Some(sink) => sink(&line.to_string()),
+        Some(sink) => sink(&line),
         #[cfg(target_os = "android")]
-        None => platform::android_log(&line.to_string()),
+        None => platform::android_log(&line),
         #[cfg(not(target_os = "android"))]
         None => {
             use std::io::Write;
@@ -779,8 +820,13 @@ mod tests {
     use super::*;
     use std::fs::{self, OpenOptions};
 
+    static SINK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[test]
     fn a_diagnostic_sink_receives_each_line_until_it_is_removed() {
+        let _turn = SINK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let lines = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let kept = std::sync::Arc::clone(&lines);
         // Other tests of this process may write while the sink is set; only marked lines count.
@@ -793,6 +839,46 @@ mod tests {
         set_diagnostic_sink(None);
         diagnostic!("sink-test 2");
         assert_eq!(*lines.lock().expect("lines"), ["sink-test 1"]);
+    }
+
+    #[test]
+    fn a_diagnostic_line_holds_no_terminal_command() {
+        assert_eq!(
+            escape_controls("a\u{1b}[31m\u{7}\r\u{7f}\u{9b}31m\tb\ncaf\u{e9}"),
+            "a\\u001b[31m\\u0007\\u000d\\u007f\\u009b31m\tb\ncaf\u{e9}"
+        );
+        assert!(matches!(
+            escape_controls("a\tb\ncaf\u{e9}"),
+            Cow::Borrowed(_)
+        ));
+        let lines = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let kept = std::sync::Arc::clone(&lines);
+        let _turn = SINK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        set_diagnostic_sink(Some(std::sync::Arc::new(move |line: &str| {
+            if line.contains("escape-test") {
+                kept.lock().expect("lines").push(line.to_owned());
+            }
+        })));
+        diagnostic!("escape-test {}", "\u{1b}]52;c;\u{7}\nalpha2-host: fake");
+        set_diagnostic_sink(None);
+        assert_eq!(
+            *lines.lock().expect("lines"),
+            ["escape-test \\u001b]52;c;\\u0007\n  alpha2-host: fake"]
+        );
+    }
+
+    #[test]
+    fn one_line_also_holds_no_break_and_no_direction_override() {
+        assert_eq!(
+            one_line("a\nb\u{2028}\u{2029}\u{202e}\u{2066}\u{1b}\tc"),
+            "a\\u000ab\\u2028\\u2029\\u202e\\u2066\\u001b\tc"
+        );
+        assert!(matches!(
+            one_line("\u{2027}caf\u{e9}\u{202f}\u{2065}\u{206a}"),
+            Cow::Borrowed(_)
+        ));
     }
 
     fn stamp_at(path: &Path) -> FileStamp {
