@@ -1959,6 +1959,31 @@ export function copyComposition(
   );
   if (!originals.has(id)) return { project, id, copies: new Map() };
   const taken = new Set((project.compositions ?? []).map((c) => c.id));
+  const { copies, copied } = copyCompositionTree(originals, taken, id, clipId);
+  return {
+    project: {
+      ...project,
+      compositions: [...(project.compositions ?? []), ...copied],
+    },
+    id: copies.get(id)!,
+    copies,
+  };
+}
+
+/**
+ * The compositions {@link copyComposition} adds for `id`, taken from `originals` by id, without the
+ * project around them, for many copies in one edit. Copies avoid the ids in `taken`, which gains
+ * theirs. Empty when `originals` has no `id`.
+ */
+export function copyCompositionTree(
+  originals: ReadonlyMap<string, Composition>,
+  taken: Set<string>,
+  id: string,
+  clipId: string,
+): {
+  readonly copies: ReadonlyMap<string, string>;
+  readonly copied: readonly Composition[];
+} {
   const copies = new Map<string, string>();
   const pending = [id];
   while (pending.length > 0) {
@@ -1990,14 +2015,7 @@ export function copyComposition(
       ),
     };
   });
-  return {
-    project: {
-      ...project,
-      compositions: [...(project.compositions ?? []), ...copied],
-    },
-    id: copies.get(id)!,
-    copies,
-  };
+  return { copies, copied };
 }
 
 /**

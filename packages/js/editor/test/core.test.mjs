@@ -2269,3 +2269,131 @@ test("a clip put where another lies is refused with one code, however it got the
   assert.deepEqual([...new Set(Object.values(drops))], ["invalid_result"]);
   assert.equal(unreadable, "invalid_project");
 });
+
+function visited(run) {
+  const names = [
+    "find",
+    "filter",
+    "map",
+    "some",
+    "every",
+    "flatMap",
+    "forEach",
+  ];
+  const kept = names.map((name) => Array.prototype[name]);
+  const iterate = Array.prototype[Symbol.iterator];
+  let steps = 0;
+  names.forEach((name, i) => {
+    Array.prototype[name] = function (callback, ...rest) {
+      return kept[i].call(
+        this,
+        function (...args) {
+          steps += 1;
+          return callback.apply(this, args);
+        },
+        ...rest,
+      );
+    };
+  });
+  Array.prototype[Symbol.iterator] = function () {
+    steps += this.length;
+    return iterate.call(this);
+  };
+  try {
+    run();
+  } finally {
+    for (let i = 0; i < names.length; i += 1)
+      Array.prototype[names[i]] = kept[i];
+    Array.prototype[Symbol.iterator] = iterate;
+  }
+  return steps;
+}
+function talkingHead(count, { words = false, effects = false }) {
+  const S = 120000;
+  const raw = structuredClone(simple().project);
+  if (effects)
+    raw.compositions = Array.from({ length: count }, (_, i) => ({
+      id: `grade${i}`,
+      output: "blur",
+      nodes: [
+        { id: "clip", op: { type: "clip" } },
+        {
+          id: "blur",
+          op: {
+            type: "effect",
+            input: "clip",
+            effect: { id: "alpha2.effect.gaussian-blur", version: 1 },
+          },
+        },
+      ],
+    }));
+  raw.timeline.tracks = [
+    {
+      id: "t",
+      name: "t",
+      kind: "video",
+      clips: Array.from({ length: count }, (_, i) => ({
+        id: `c${i}`,
+        source_id: "s",
+        timeline_range: { start: i * S, end: (i + 1) * S },
+        source_range: { start: 0, end: S },
+        ...(effects ? { composition: { id: `grade${i}` } } : {}),
+      })),
+    },
+  ];
+  if (words)
+    raw.data = [
+      {
+        id: "words",
+        kind: "words",
+        anchor: { type: "source", source_id: "s" },
+        words: [{ start: 0, end: S / 2, text: "word" }],
+      },
+    ];
+  return createEditor({ document: createDocument(raw) }).document;
+}
+const stepsOf = (document, command) =>
+  visited(() => {
+    const result = executeCommand(document, command);
+    assert.equal(result.ok, true, result.error?.message);
+  });
+
+test("a words set does not make each delete of a selection read the whole project", () => {
+  const remove = (words, selected) =>
+    stepsOf(talkingHead(1000, { words }), {
+      type: "transaction",
+      commands: Array.from({ length: selected }, (_, k) => ({
+        type: "clip.delete",
+        id: `c${10 * k}`,
+      })),
+    });
+  const one = remove(true, 1) - remove(false, 1);
+  assert.ok(one < 10 * 1000, `control: the set costs one delete ${one} steps`);
+  const hundred = remove(true, 100) - remove(false, 100);
+  assert.ok(
+    hundred < 20 * 1000,
+    `the set costs a hundred deletes ${hundred} steps, one delete ${one}`,
+  );
+});
+
+test("adding a copy of a track with an effect on each clip takes steps linear in its clips", () => {
+  const add = (count, effects) => {
+    const document = talkingHead(count, { effects });
+    const [track] = document.project.timeline.tracks;
+    return stepsOf(document, {
+      type: "track.add",
+      track: {
+        ...track,
+        id: "copy",
+        clips: track.clips.map((c) => ({ ...c, id: `${c.id}b` })),
+      },
+    });
+  };
+  const small = add(250, true);
+  const large = add(1000, true);
+  const plain = add(1000, false);
+  assert.ok(
+    large < 6 * small,
+    `250 clips take ${small} steps, 1000 take ${large}; without effects 1000 take ${plain}`,
+  );
+});

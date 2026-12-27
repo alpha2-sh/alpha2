@@ -16,6 +16,7 @@ import {
   acceptsInput,
   correspondingCompositions,
   ownComposition,
+  ownCompositions,
   detachComposition,
   withEffectStack,
   withoutUndrawn,
@@ -720,7 +721,7 @@ function afterSplit(
 /** `document` with each copy in `copies` (by original id) placed and named as its original. */
 function withCopiedGraphs(
   document: DraftDocument,
-  copies: ReadonlyMap<string, string>,
+  copies: Iterable<readonly [string, string]>,
 ): DraftDocument {
   const layout = graphLayout(document);
   const names = graphNames(document);
@@ -892,29 +893,25 @@ function reduce(
         metadata: { ...document.metadata, ...command.patch },
       };
     case "track.add": {
-      // Each clip gets its own copy of a shared composition, as with clip.insert.
-      const withTrack = (on: Project, track: Track): Project => ({
-        ...on,
-        timeline: {
-          ...on.timeline,
-          tracks: [...project.timeline.tracks, track],
+      const { clips } = command.track;
+      const owned = ownCompositions<Project>(
+        project,
+        (clips ?? []).map((clip) => ({ clip })),
+      );
+      const track = clips
+        ? { ...command.track, clips: [...owned.clips] }
+        : command.track;
+      const { timeline } = owned.project;
+      return withCopiedGraphs(
+        {
+          ...document,
+          project: {
+            ...owned.project,
+            timeline: { ...timeline, tracks: [...timeline.tracks, track] },
+          },
         },
-      });
-      let next = withTrack(project, command.track);
-      if (!command.track.clips?.length) return { ...document, project: next };
-      const copies = new Map<string, string>();
-      const clips: Clip[] = [];
-      for (const clip of command.track.clips) {
-        const owned = ownComposition(
-          withTrack(next, { ...command.track, clips: [...clips] }),
-          clip,
-        );
-        for (const [original, copy] of owned.copies) copies.set(original, copy);
-        clips.push(owned.clip);
-        next = owned.project;
-      }
-      next = withTrack(next, { ...command.track, clips });
-      return withCopiedGraphs({ ...document, project: next }, copies);
+        owned.copies,
+      );
     }
     case "track.remove":
       return {

@@ -1977,3 +1977,75 @@ test("a preset names everything its compositions read", async () => {
     },
   );
 });
+
+function sharedLook(clips) {
+  const S = 120000;
+  const node = (id, op) => ({ id, op });
+  const blur = { id: "alpha2.effect.gaussian-blur", version: 1 };
+  const raw = structuredClone(document().project);
+  raw.compositions = [
+    {
+      id: "glow",
+      output: "soft",
+      inputs: ["in"],
+      nodes: [
+        node("in", { type: "group_input", index: 0 }),
+        node("soft", { type: "effect", input: "in", effect: blur }),
+      ],
+    },
+    {
+      id: "look",
+      output: "g",
+      nodes: [
+        node("clip", { type: "clip" }),
+        node("g", { type: "group", composition: "glow", inputs: ["clip"] }),
+      ],
+    },
+  ];
+  raw.timeline.tracks[0].clips = clips.map((id, i) => ({
+    id,
+    source_id: "s",
+    timeline_range: { start: i * S, end: (i + 1) * S },
+    source_range: { start: 0, end: S },
+    composition: { id: "look" },
+  }));
+  const e = createEditor({ document: createDocument(raw) });
+  for (const [compositionId, positions] of [
+    ["look", { clip: { x: 1, y: 2 }, g: { x: 3, y: 4 } }],
+    ["glow", { in: { x: 5, y: 6 }, soft: { x: 7, y: 8 } }],
+  ]) {
+    const result = e.dispatch({
+      type: "graph.layout",
+      compositionId,
+      positions,
+    });
+    assert.equal(result.ok, true, result.error?.message);
+  }
+  return e;
+}
+function unplacedAfterDuplicate(e) {
+  const [track] = e.document.project.timeline.tracks;
+  const before = new Set(e.document.project.compositions.map((c) => c.id));
+  const result = e.dispatch({
+    type: "track.add",
+    track: {
+      ...track,
+      id: "copy",
+      clips: track.clips.map((c) => ({ ...c, id: `${c.id}2` })),
+    },
+  });
+  assert.equal(result.ok, true, result.error?.message);
+  const added = e.document.project.compositions
+    .map((c) => c.id)
+    .filter((id) => !before.has(id));
+  assert.equal(added.length, 2 * track.clips.length);
+  return added.filter((id) => !graphLayout(e.document)[id]);
+}
+
+test("a duplicated track of one clip keeps its graphs' node positions", () => {
+  assert.deepEqual(unplacedAfterDuplicate(sharedLook(["a"])), []);
+});
+
+test("a duplicated track whose clips share a composition keeps every copy's node positions", () => {
+  assert.deepEqual(unplacedAfterDuplicate(sharedLook(["a", "b"])), []);
+});
