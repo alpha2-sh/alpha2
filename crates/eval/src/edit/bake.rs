@@ -1,5 +1,6 @@
 //! Bakes data bindings into keyframes and caption words into cues.
 
+use super::read_window::{OneClip, read_window};
 use super::{BakeTarget, EditError, EditReport};
 use crate::SampleContext;
 use crate::time_curve::Motion;
@@ -8,6 +9,30 @@ use alpha2_model::{
     DataVia, Domain, Interpolation, Keyframe, PointKeyframe, Project, Vec2,
 };
 use alpha2_time::{MediaTime, TimeRange};
+
+#[derive(Clone, Copy)]
+struct Place<'a> {
+    composition: &'a alpha2_model::Composition,
+    node: &'a alpha2_model::CompositionNode,
+}
+
+impl<'a> Place<'a> {
+    fn of(
+        project: &'a Project,
+        composition: &alpha2_model::CompositionId,
+        node: &alpha2_model::NodeId,
+    ) -> Option<Self> {
+        let composition = project
+            .compositions
+            .iter()
+            .find(|candidate| &candidate.id == composition)?;
+        let node = composition
+            .nodes
+            .iter()
+            .find(|candidate| &candidate.id == node)?;
+        Some(Self { composition, node })
+    }
+}
 
 /// A value found at a bake target's path, with the domain its keyframe values must lie in.
 enum Slot<'a> {
@@ -102,11 +127,6 @@ pub(super) fn bake(
                     .ok_or_else(|| {
                         EditError::UnknownTarget(format!("composition {composition}"))
                     })?;
-                let original = project
-                    .compositions
-                    .iter()
-                    .find(|candidate| &candidate.id == composition)
-                    .expect("the same composition");
                 let entry = found
                     .nodes
                     .iter_mut()
@@ -121,7 +141,7 @@ pub(super) fn bake(
                     channel,
                     &at,
                     TimeRange::new(MediaTime::ZERO, MediaTime::ZERO).expect("range"),
-                    Some(original),
+                    Place::of(project, composition, node),
                 )?;
             }
         }
@@ -143,12 +163,12 @@ fn bake_value(
     channel: Option<usize>,
     at: &str,
     window: TimeRange,
-    composition: Option<&alpha2_model::Composition>,
+    place: Option<Place<'_>>,
 ) -> Result<(), EditError> {
     let (channels, domain) = match slot.into_channels() {
         Ok(split) => split,
         Err(slot) if channel.is_none() => {
-            return bake_slot(project, slot, at, window, composition);
+            return bake_slot(project, slot, at, window, place);
         }
         Err(_) => return Err(EditError::UnknownTarget(at.to_owned())),
     };
@@ -158,13 +178,7 @@ fn bake_value(
         if channel.is_some_and(|wanted| wanted != index) || value.data().is_none() {
             continue;
         }
-        bake_slot(
-            project,
-            Slot::Scalar(value, domain),
-            at,
-            window,
-            composition,
-        )?;
+        bake_slot(project, Slot::Scalar(value, domain), at, window, place)?;
         baked = true;
     }
     if baked {
@@ -312,7 +326,7 @@ fn binding_of(slot: &Slot<'_>) -> Option<DataBinding> {
 }
 
 /// The times a baked binding gets keyframes at: where its value can change inside `window`
-/// (timeline places) or at each sample (composition places), plus every frame start for canvas
+/// (timeline places) or while its composition is shown, plus every frame start for canvas
 /// space, which also follows the other clip's motion. A `linear` binding also keys the first
 /// change after the window, so its last line keeps its slope, where the clip it reads through
 /// stops showing source time along one line, past which no change is read, and under a time
@@ -323,7 +337,7 @@ fn key_times(
     binding: &DataBinding,
     context: &SampleContext<'_>,
     window: TimeRange,
-    composition: Option<&alpha2_model::Composition>,
+    place: Option<Place<'_>>,
     linear: bool,
     at: &str,
 ) -> Result<Vec<i64>, EditError> {
@@ -333,63 +347,8 @@ fn key_times(
     let Some(samples) = set.values.samples() else {
         return Ok(Vec::new());
     };
-    if let Some(composition) = composition {
-        match composition_reader(project, composition, binding) {
-            Ok(Reader::Mapped(map)) => {
-                let window = mapped_window(project, composition, map);
-                return mapped_key_times(project, map, &samples.times, window, linear, at);
-            }
-            Ok(Reader::Shown(clip)) => {
-                let through = DataBinding {
-                    via: Some(DataVia::Clip(clip.id.clone())),
-                    ..binding.clone()
-                };
-                let index = crate::DataIndex::new(project);
-                let timeline = SampleContext::timeline(project, &index);
-                let reference = clip.composition.as_ref().expect("a clip showing it");
-                let start = clip.timeline_range.start();
-                let mut times: Vec<i64> = key_times(
-                    project,
-                    &through,
-                    &timeline,
-                    clip.timeline_range,
-                    None,
-                    linear,
-                    at,
-                )?
-                .into_iter()
-                .filter_map(|time| Some(reference.local_time(start, MediaTime(time))?.ticks()))
-                .collect();
-                times.sort_unstable();
-                times.dedup();
-                return Ok(times);
-            }
-            Ok(Reader::Started | Reader::Other) | Err(()) => {}
-        }
-        let start = composition
-            .nodes
-            .iter()
-            .find_map(|node| match (&node.op, &binding.via) {
-                (
-                    alpha2_model::NodeOp::Media { start, .. },
-                    Some(alpha2_model::DataVia::Node(via)),
-                ) if &node.id == via => Some(start.ticks()),
-                _ => None,
-            });
-        let Some(start) = start else {
-            return Ok(Vec::new());
-        };
-        let mut times = Vec::new();
-        for time in &samples.times {
-            let time = time.ticks() - start;
-            if time >= 0 {
-                times.push(time);
-                if times.len() > alpha2_model::MAX_KEYFRAMES {
-                    return Err(too_many_keyframes(at));
-                }
-            }
-        }
-        return Ok(times);
+    if let Some(place) = place {
+        return composition_key_times(project, binding, place, &samples.times, linear, at);
     }
     let (start, end) = (window.start().ticks(), window.end().ticks());
     let mut times = vec![start];
@@ -422,6 +381,60 @@ fn key_times(
     Ok(times)
 }
 
+fn composition_key_times(
+    project: &Project,
+    binding: &DataBinding,
+    place: Place<'_>,
+    samples: &[MediaTime],
+    linear: bool,
+    at: &str,
+) -> Result<Vec<i64>, EditError> {
+    let window =
+        read_window(project, place.composition, place.node).map_err(|_| too_many_keyframes(at))?;
+    match composition_reader(project, place.composition, binding) {
+        Ok(Reader::Mapped(map)) => {
+            let keyed = map.keyframes.last().map_or(0, |key| key.time.ticks());
+            let (first, last) = window.unwrap_or((0, 0));
+            let window = (first.min(0), last.max(keyed).saturating_add(1));
+            mapped_key_times(project, map, samples, window, linear, at)
+        }
+        Ok(Reader::Started(start)) => {
+            let first = window.map_or(0, |(first, _)| first.min(0));
+            let mut times = vec![first];
+            if linear && first < 0 {
+                times.push(0);
+            }
+            times.extend(
+                samples
+                    .iter()
+                    .map(|sample| sample.ticks() - start.ticks())
+                    .filter(|time| *time > 0)
+                    .take(alpha2_model::MAX_KEYFRAMES + 1),
+            );
+            if times.len() > alpha2_model::MAX_KEYFRAMES {
+                return Err(too_many_keyframes(at));
+            }
+            Ok(times)
+        }
+        Ok(Reader::Shown(clip)) => {
+            let through = DataBinding {
+                via: Some(DataVia::Clip(clip.clip().id.clone())),
+                ..binding.clone()
+            };
+            let index = crate::DataIndex::new(project);
+            let timeline = SampleContext::timeline(project, &index);
+            let range = clip.clip().timeline_range;
+            let keys = key_times(project, &through, &timeline, range, None, linear, at)?;
+            let times = clip.key_times(&keys, window, linear);
+            if times.len() > alpha2_model::MAX_KEYFRAMES {
+                return Err(too_many_keyframes(at));
+            }
+            Ok(times)
+        }
+        Ok(Reader::Other) | Err(()) => Ok(Vec::new()),
+    }
+}
+
 fn frames_after_start(
     rate: alpha2_time::FrameRate,
     window: TimeRange,
@@ -451,11 +464,11 @@ fn frames_after_start(
 
 enum Reader<'a> {
     /// A media node with a `start`.
-    Started,
+    Started(MediaTime),
     /// A media node with a time map.
     Mapped(&'a alpha2_model::NodeTimeMap),
     /// The clip node, with the one timeline clip showing the composition.
-    Shown(&'a alpha2_model::Clip),
+    Shown(OneClip<'a>),
     /// No reader, or no node of the composition.
     Other,
 }
@@ -476,7 +489,7 @@ fn composition_reader<'a>(
             time_map: Some(map),
             ..
         } => Ok(Reader::Mapped(map)),
-        alpha2_model::NodeOp::Media { .. } => Ok(Reader::Started),
+        alpha2_model::NodeOp::Media { start, .. } => Ok(Reader::Started(*start)),
         alpha2_model::NodeOp::Clip {} => {
             let mut showing = project
                 .timeline
@@ -498,57 +511,14 @@ fn composition_reader<'a>(
                 .iter()
                 .any(|source| source.composition.as_ref() == Some(&composition.id));
             match (showing.next(), showing.next(), nested) {
-                (Some(clip), None, false) => Ok(Reader::Shown(clip)),
+                (Some(clip), None, false) => OneClip::new(clip, project.settings.frame_rate)
+                    .map(Reader::Shown)
+                    .ok_or(()),
                 _ => Err(()),
             }
         }
         _ => Ok(Reader::Other),
     }
-}
-
-fn showing<'a>(
-    project: &Project,
-    clip: &'a alpha2_model::Clip,
-) -> Option<(crate::composition::ShowingClip<'a>, MediaTime)> {
-    let reference = clip.composition.as_ref()?;
-    let start = clip.timeline_range.start();
-    Some((
-        crate::composition::ShowingClip {
-            timeline_range: clip.timeline_range,
-            source_range: clip.source_range,
-            time_map: &clip.time_map,
-            rate: project.settings.frame_rate,
-            scale: reference.scale,
-            timeline_time: start,
-        },
-        reference.local_time(start, start)?,
-    ))
-}
-
-fn mapped_window(
-    project: &Project,
-    composition: &alpha2_model::Composition,
-    map: &alpha2_model::NodeTimeMap,
-) -> (i64, i64) {
-    let keyed = map.keyframes.last().map_or(0, |key| key.time.ticks());
-    let shown = project
-        .timeline
-        .tracks
-        .iter()
-        .flat_map(|track| &track.clips)
-        .filter_map(|clip| {
-            let reference = clip.composition.as_ref()?;
-            (reference.id == composition.id).then_some(())?;
-            let last = MediaTime(clip.timeline_range.end().ticks() - 1);
-            Some(
-                reference
-                    .local_time(clip.timeline_range.start(), last)?
-                    .ticks(),
-            )
-        })
-        .max()
-        .unwrap_or(0);
-    (0, keyed.max(shown).saturating_add(1))
 }
 
 fn too_many_keyframes(at: &str) -> EditError {
@@ -627,6 +597,16 @@ fn mapped_key_times(
             }
         }
         times.extend(bent);
+        let held_at_zero = |tick: i64| curve.shown(tick).is_none_or(|source| source < 0);
+        for (position, &run_start) in cuts.iter().enumerate() {
+            let run_end = cuts.get(position + 1).copied().unwrap_or(end).min(end);
+            let held = held_at_zero(run_start);
+            let turn =
+                crate::retime::first_reached(run_start, run_end, |tick| held_at_zero(tick) != held);
+            if turn < run_end {
+                times.extend([turn - 1, turn]);
+            }
+        }
         let jumps: Vec<i64> = times
             .iter()
             .map(|change| change - 1)
@@ -715,21 +695,27 @@ fn bake_slot(
     slot: Slot<'_>,
     at: &str,
     window: TimeRange,
-    composition: Option<&alpha2_model::Composition>,
+    place: Option<Place<'_>>,
 ) -> Result<(), EditError> {
     let binding = binding_of(&slot).ok_or_else(|| EditError::NothingToBake(at.to_owned()))?;
     let index = crate::DataIndex::new(project);
-    let context = match composition {
-        Some(composition) => {
+    let (context, shown_by) = match place {
+        Some(Place { composition, .. }) => {
+            let reader = composition_reader(project, composition, &binding)
+                .map_err(|()| EditError::NoSingleReader(at.to_owned()))?;
+            let shown_by = match reader {
+                Reader::Shown(clip) => Some(clip),
+                Reader::Mapped(_) | Reader::Started(_) | Reader::Other => None,
+            };
             let context = SampleContext::composition(project, &index, composition);
-            match composition_reader(project, composition, &binding)
-                .map_err(|()| EditError::NoSingleReader(at.to_owned()))?
-            {
-                Reader::Shown(clip) => context.shown_by(showing(project, clip)),
-                Reader::Mapped(_) | Reader::Started | Reader::Other => context,
-            }
+            (context, shown_by)
         }
-        None => SampleContext::timeline(project, &index),
+        None => (SampleContext::timeline(project, &index), None),
+    };
+    let context_at = |at: i64| {
+        shown_by.map_or(context, |clip: OneClip<'_>| {
+            context.shown_by(clip.showing(at))
+        })
     };
     let linear = project
         .data
@@ -743,7 +729,7 @@ fn bake_slot(
     } else {
         Interpolation::Hold
     };
-    let mut times = key_times(project, &binding, &context, window, composition, linear, at)?;
+    let mut times = key_times(project, &binding, &context, window, place, linear, at)?;
     if times.is_empty() {
         times.push(window.start().ticks());
     }
@@ -755,8 +741,10 @@ fn bake_slot(
             .map(|set| &set.values),
         Some(DataValues::Points(_))
     );
-    let scalar = |at: i64| crate::bound_scalar(&binding, MediaTime(at), &context).unwrap_or(0.0);
-    let pair = |at: i64| crate::bound_vec2(&binding, MediaTime(at), &context).unwrap_or_default();
+    let scalar =
+        |at: i64| crate::bound_scalar(&binding, MediaTime(at), &context_at(at)).unwrap_or(0.0);
+    let pair =
+        |at: i64| crate::bound_vec2(&binding, MediaTime(at), &context_at(at)).unwrap_or_default();
     match slot {
         Slot::Scalar(value, domain) => {
             if linear {
@@ -857,7 +845,7 @@ fn bake_slot(
                             point: crate::bound_vec2(
                                 &path.vertex(channel),
                                 MediaTime(at),
-                                &context,
+                                &context_at(at),
                             )
                             .unwrap_or_default(),
                             in_tangent: Vec2::default(),

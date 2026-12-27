@@ -13,6 +13,7 @@ mod json;
 mod plan;
 #[cfg(test)]
 mod plan_tests;
+mod read_window;
 mod request;
 mod split;
 #[cfg(test)]
