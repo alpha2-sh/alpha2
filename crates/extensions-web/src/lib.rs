@@ -4,8 +4,8 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use alpha2_extensions::{
-    Diagnostic, ExtensionError, FramePixels, Registry, ResourceResolver, SharedResolver,
-    VisualSource,
+    DEFAULT_FRAME_BUDGET, Diagnostic, ExtensionError, FramePixels, FrameShare, Registry,
+    ResourceResolver, SharedResolver, VisualSource,
 };
 use alpha2_model::ProviderSource;
 use alpha2_time::MediaTime;
@@ -53,8 +53,21 @@ impl ResourceResolver for Resources {
 pub struct ExtensionRegistry {
     registry: Registry,
     resources: Resources,
-    sources: HashMap<u32, Box<dyn VisualSource>>,
+    sources: HashMap<u32, OpenSource>,
     next: u32,
+}
+
+struct OpenSource {
+    visual: Box<dyn VisualSource>,
+    share: FrameShare,
+}
+
+fn frame_share(bytes: Option<u32>) -> usize {
+    bytes
+        .and_then(|bytes| usize::try_from(bytes).ok())
+        .map_or(DEFAULT_FRAME_BUDGET, |bytes| {
+            bytes.min(DEFAULT_FRAME_BUDGET)
+        })
 }
 
 /// One frame a source rendered.
@@ -245,28 +258,54 @@ impl ExtensionRegistry {
             .sources
             .get(&handle)
             .ok_or_else(|| js_error("the source is not open"))?;
-        serde_json::to_string(&source.needs(MediaTime::from_ticks(time_ticks))).map_err(js_error)
+        serde_json::to_string(&source.visual.needs(MediaTime::from_ticks(time_ticks)))
+            .map_err(js_error)
     }
 
     /// Opens a provider source (JSON) with its bytes (none for an image sequence or LaTeX) and
-    /// returns a handle.
+    /// returns a handle. An animated image or image sequence keeps at most `frame_share_bytes` of
+    /// decoded frames (256 MiB, also the most, when not given).
     ///
     /// # Errors
     /// If the source cannot be opened.
-    pub fn open(&mut self, provider: &str, bytes: Option<Vec<u8>>) -> Result<u32, JsValue> {
+    pub fn open(
+        &mut self,
+        provider: &str,
+        bytes: Option<Vec<u8>>,
+        frame_share_bytes: Option<u32>,
+    ) -> Result<u32, JsValue> {
         let provider: ProviderSource = serde_json::from_str(provider).map_err(js_error)?;
-        let source = self
+        let share = FrameShare::new(frame_share(frame_share_bytes));
+        let visual = self
             .registry
-            .open(
+            .open_within(
                 &provider,
                 bytes.map(Arc::from),
                 Arc::new(self.resources.clone()) as SharedResolver,
+                &share,
             )
             .map_err(js_error)?;
+        Ok(self.keep(OpenSource { visual, share }))
+    }
+
+    fn keep(&mut self, source: OpenSource) -> u32 {
         let handle = self.next;
         self.next = self.next.wrapping_add(1).max(1);
         self.sources.insert(handle, source);
-        Ok(handle)
+        handle
+    }
+
+    /// Lets a source and its [`Self::reader`] readers keep at most `bytes` of decoded frames from
+    /// the next render on.
+    ///
+    /// # Errors
+    /// When the handle is not open.
+    #[wasm_bindgen(js_name = setFrameShare)]
+    pub fn set_frame_share(&self, handle: u32, bytes: u32) -> Result<(), JsValue> {
+        self.sources
+            .get(&handle)
+            .map(|source| source.share.set(frame_share(Some(bytes))))
+            .ok_or_else(|| js_error("the source is not open"))
     }
 
     /// What an opened source is, as JSON.
@@ -278,7 +317,7 @@ impl ExtensionRegistry {
             .sources
             .get(&handle)
             .ok_or_else(|| js_error("the source is not open"))?;
-        serde_json::to_string(source.report()).map_err(js_error)
+        serde_json::to_string(source.visual.report()).map_err(js_error)
     }
 
     /// The frame at a source tick. Vector sources rasterize to fit `fit_width` by `fit_height`
@@ -298,6 +337,7 @@ impl ExtensionRegistry {
             .get_mut(&handle)
             .ok_or_else(|| js_error("the source is not open"))?;
         let frame = source
+            .visual
             .render(MediaTime::from_ticks(time_ticks), (fit_width, fit_height))
             .map_err(js_error)?;
         Ok(RenderedFrame {
@@ -319,7 +359,7 @@ impl ExtensionRegistry {
     pub fn resident_bytes(&self, handle: u32) -> Result<usize, JsValue> {
         self.sources
             .get(&handle)
-            .map(|source| source.resident_bytes())
+            .map(|source| source.visual.resident_bytes())
             .ok_or_else(|| js_error("the source is not open"))
     }
 
@@ -334,13 +374,11 @@ impl ExtensionRegistry {
             .sources
             .get(&handle)
             .ok_or_else(|| js_error("the source is not open"))?;
-        let Some(reader) = source.reader() else {
+        let Some(visual) = source.visual.reader() else {
             return Ok(None);
         };
-        let handle = self.next;
-        self.next = self.next.wrapping_add(1).max(1);
-        self.sources.insert(handle, reader);
-        Ok(Some(handle))
+        let share = source.share.clone();
+        Ok(Some(self.keep(OpenSource { visual, share })))
     }
 
     /// The part of [`Self::resident_bytes`] shared with [`Self::reader`] readers, counted once.
@@ -351,7 +389,7 @@ impl ExtensionRegistry {
     pub fn shared_bytes(&self, handle: u32) -> Result<usize, JsValue> {
         self.sources
             .get(&handle)
-            .map(|source| source.shared_bytes())
+            .map(|source| source.visual.shared_bytes())
             .ok_or_else(|| js_error("the source is not open"))
     }
 
