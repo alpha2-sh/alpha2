@@ -677,11 +677,27 @@ export class Alpha2NodeClient {
   }
 }
 
+const PLUGIN_KEYS = [
+  "manifest",
+  "sha256",
+  "allowNative",
+  "forceWasm",
+  "supplied",
+];
+
 function pluginPayload(
   plugin: ExtractPlugin | undefined,
 ): Readonly<Record<string, unknown>> {
   if (!nonEmptyString(plugin?.manifest) || !nonEmptyString(plugin?.sha256))
     invalidShape("request.plugin needs its manifest and the manifest's sha256");
+  const unknown = Object.keys(plugin).filter(
+    (key) => !PLUGIN_KEYS.includes(key),
+  );
+  if (unknown.length > 0)
+    invalidShape(`request.plugin has unknown keys: ${unknown.join(", ")}`);
+  for (const key of ["allowNative", "forceWasm"] as const)
+    if (plugin[key] !== undefined && typeof plugin[key] !== "boolean")
+      invalidShape(`request.plugin.${key} must be true or false`);
   const supplied = plugin.supplied ?? {};
   if (
     typeof supplied !== "object" ||

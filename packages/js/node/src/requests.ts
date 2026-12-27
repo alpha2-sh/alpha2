@@ -98,10 +98,10 @@ export function pluginFlags(
     flags.push("--plugins", mode);
   }
   if (origins !== undefined) {
-    const list = originList(origins);
+    const list = origins === "manifest" ? "manifest" : originList(origins);
     if (list === undefined)
       throw invalid(
-        'origins must be "none" or a non-empty list of https:// origins',
+        'origins must be "none", "manifest" or a non-empty list of https:// origins',
       );
     flags.push("--plugin-origins", list);
   }

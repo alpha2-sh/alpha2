@@ -157,6 +157,10 @@ def test_the_plugins_option_becomes_the_serve_flags_and_a_malformed_one_starts_n
     assert flags({"origins": "none", "root": "none"}) == [
         ["--plugin-origins", "none", "--plugin-root", "none"]
     ]
+    assert flags({"origins": "manifest"}) == [["--plugin-origins", "manifest"]]
+    with pytest.raises(Alpha2HostError) as caught:
+        HostClient(host_path=sys.executable, remote_media={"origins": "manifest"})  # type: ignore[typeddict-item]
+    assert caught.value.code == "INVALID_INPUT"
     assert flags({"isolation": "in-process", "resource_root": "models"}) == [
         [
             "--plugin-isolation",

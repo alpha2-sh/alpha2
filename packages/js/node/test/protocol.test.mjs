@@ -1818,6 +1818,17 @@ serve((request) => respond(request, { ok: true, result: { status: "ready", capab
   assert.deepEqual(await flagsOf({ origins: "none", root: "none" }), [
     ["--plugin-origins", "none", "--plugin-root", "none"],
   ]);
+  assert.deepEqual(await flagsOf({ origins: "manifest" }), [
+    ["--plugin-origins", "manifest"],
+  ]);
+  assert.throws(
+    () =>
+      new Alpha2NodeClient({
+        hostPath: process.execPath,
+        remoteMedia: { origins: "manifest" },
+      }),
+    { code: "INVALID_INPUT" },
+  );
   assert.deepEqual(
     await flagsOf({ isolation: "in-process", resourceRoot: "models" }),
     [

@@ -290,14 +290,16 @@ with alpha2.HostClient() as client:
   `EXTRACTOR_TIMEOUT`. `cancel=` and `on_progress=` work as for `export`. An extraction's
   progress (`alpha2.extract.ExtractProgress`) has `stage` (`begin`, `pass` or `end`),
   `pass_index`, `completed`, `total` (`None` for source frames) and `covered` of `span` ticks.
-- A [plugin](https://github.com/alpha2-sh/alpha2/blob/main/docs/plugin-abi.md) runs inside the host instead: pass `plugin={"manifest": ..., "sha256": ...}` without an extractor. The host verifies every file against its pinned SHA-256 and runs the wasm artifact sandboxed; failures return `PLUGIN_*` codes with `error.details`.
+- A [plugin](https://github.com/alpha2-sh/alpha2/blob/main/docs/plugin-abi.md) runs inside the host instead: pass `plugin={"manifest": ..., "sha256": ...}` without an extractor. By default the host reads no manifest: a local one needs `HostClient(plugins={"root": "plugins"})`, one on the network `HostClient(plugins={"origins": ["https://plugins.example"]})`. The host verifies every file against its pinned SHA-256 and runs the wasm artifact sandboxed; failures return `PLUGIN_*` codes with `error.details`.
 - A plugin whose manifest declares resource slots takes the user's own files, such as a model
   already on disk: `"supplied"` in `plugin=` maps a slot to a path (relative paths resolve against
   the working directory). The data records the files the plugin read by name and SHA-256 in
   `made_by["plugin"]["supplied"]`.
 - `HostClient(plugins={...})` decides what the client's hosts allow: `"mode"` (`"off"`, `"wasm"`
-  by default, or `"native"`), `"origins"` (`"none"` or the `https:` origins manifests and files
-  may come from), `"root"` (the directory local manifests must lie under, or `"none"`),
+  by default, or `"native"`), `"origins"` (`"none"` by default, `"manifest"` for any `https:`
+  origin with a manifest's files on the same one, or a list of the `https:` origins manifests and
+  files may come from), `"root"` (`"none"` by default, `"any"`, or the directory local manifests
+  must lie under),
   `"isolation"` (`"process"` by default: a native artifact runs in a worker process per run, so a
   crash or a hang fails the request and not the host; or `"in-process"`), `"resource_root"`
   (where supplied files may lie: `"none"` by default, `"any"` or a directory), `"gpu"` (`"auto"`

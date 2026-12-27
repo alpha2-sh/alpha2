@@ -161,13 +161,13 @@ class PluginHostPolicy(TypedDict, total=False):
     mode: Literal["off", "wasm", "native"]
     """``off`` runs no plugin, ``wasm`` (the default) only wasm artifacts, ``native`` also a native
     artifact for a request that sets ``allow_native``."""
-    origins: Literal["none"] | Sequence[str]
-    """``"none"`` fetches nothing over the network; a list of ``https://host[:port]`` origins allows
-    manifests, files and redirects only there. Unset: a manifest from any ``https:`` origin, with
-    its files and redirects on that origin."""
+    origins: Literal["none", "manifest"] | Sequence[str]
+    """``"none"`` (the host's default) fetches nothing over the network; ``"manifest"`` allows a
+    manifest from any ``https:`` origin, with its files and redirects on that origin; a list of
+    ``https://host[:port]`` origins allows manifests, files and redirects only there."""
     root: str | os.PathLike[str]
-    """``"any"`` (the default), ``"none"`` for no local manifest, or the directory local manifests
-    must lie under, resolved against the working directory when relative."""
+    """``"none"`` (the host's default) reads no local manifest, ``"any"`` reads one anywhere, and a
+    directory, resolved against the working directory when relative, only those under it."""
     isolation: Literal["process", "in-process"]
     """Where a native artifact runs: ``process`` (the host's default), a worker process per run, so
     a crash or a hang fails the request and not the host; ``in-process``, inside the host."""
@@ -371,9 +371,11 @@ def _plugin_flags(policy: object) -> list[str]:
         flags += ["--plugins", mode]
     origins = policy.get("origins")
     if origins is not None:
-        listed = _origin_list(origins)
+        listed = "manifest" if origins == "manifest" else _origin_list(origins)
         if listed is None:
-            raise _invalid('plugins.origins must be "none" or a non-empty list of https:// origins')
+            raise _invalid(
+                'plugins.origins must be "none", "manifest" or a non-empty list of https:// origins'
+            )
         flags += ["--plugin-origins", listed]
     root = policy.get("root")
     if root is not None:
@@ -937,8 +939,8 @@ class HostClient:
     - Copies ``os.environ`` at construction and starts every host with that copy, so a later change
       reaches only new clients.
     - ``video_decode`` and ``renderer`` (:data:`RendererMode`) set per-client defaults.
-    - ``plugins`` (:class:`PluginHostPolicy`): defaults to wasm-only from local or ``https:``
-      manifests.
+    - ``plugins`` (:class:`PluginHostPolicy`): by default the host reads no manifest, so running a
+      plugin takes ``root`` or ``origins``.
     - ``remote_media`` (:class:`RemoteMediaPolicy`): defaults to no remote ``https:`` media.
     - ``host_start_timeout``: startup deadline in seconds (``None`` waits forever; timeout raises
       ``HOST_START_TIMEOUT``).
@@ -2687,6 +2689,9 @@ def _plugin_payload(plugin: ExtractPlugin | None) -> dict[str, Any]:
     manifest, sha256 = plugin.get("manifest"), plugin.get("sha256")
     if not isinstance(manifest, str) or not manifest or not isinstance(sha256, str) or not sha256:
         raise _invalid("plugin needs its manifest and the manifest's sha256")
+    unknown = set(plugin) - set(ExtractPlugin.__annotations__)
+    if unknown:
+        raise _invalid(f"plugin has unknown keys: {', '.join(sorted(map(str, unknown)))}")
     supplied = plugin.get("supplied", {})
     if not isinstance(supplied, Mapping) or not all(
         isinstance(slot, str) and isinstance(path, (str, os.PathLike)) and os.fspath(path) != ""
@@ -2696,8 +2701,8 @@ def _plugin_payload(plugin: ExtractPlugin | None) -> dict[str, Any]:
     return {
         "manifest": manifest if _URL_SCHEME.match(manifest) else _absolute(manifest),
         "sha256": sha256,
-        "allow_native": bool(plugin.get("allow_native", False)),
-        "force_wasm": bool(plugin.get("force_wasm", False)),
+        "allow_native": _flag("plugin.allow_native", plugin.get("allow_native", False)),
+        "force_wasm": _flag("plugin.force_wasm", plugin.get("force_wasm", False)),
         "supplied": {slot: _absolute(os.fspath(path)) for slot, path in supplied.items()},
     }
 

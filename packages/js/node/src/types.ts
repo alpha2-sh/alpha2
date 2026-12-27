@@ -63,7 +63,8 @@ export interface Alpha2NodeOptions extends ResolveHostBinaryOptions {
   readonly extractStepTimeoutMs?: number;
   /**
    * What this client's hosts allow plugins, passed to each as `serve` flags. Unset passes no flag:
-   * wasm plugins only, from a local manifest or one on any `https:` origin.
+   * the host then reads no manifest, neither a local one nor over the network, so running a plugin
+   * takes `root` or `origins`.
    */
   readonly plugins?: PluginHostPolicy;
   /**
@@ -98,14 +99,14 @@ export interface PluginHostPolicy {
    */
   readonly mode?: "off" | "wasm" | "native";
   /**
-   * `"none"` fetches nothing over the network; a list of `https://host[:port]` origins allows
-   * manifests, files and redirects only there. Unset: a manifest from any `https:` origin, with its
-   * files and redirects on that origin.
+   * `"none"` (the host's default) fetches nothing over the network; `"manifest"` allows a manifest
+   * from any `https:` origin, with its files and redirects on that origin; a list of
+   * `https://host[:port]` origins allows manifests, files and redirects only there.
    */
-  readonly origins?: "none" | readonly string[];
+  readonly origins?: "none" | "manifest" | readonly string[];
   /**
-   * `"any"` (the default), `"none"` for no local manifest, or the directory local manifests must
-   * lie under, resolved against `cwd` when relative.
+   * `"none"` (the host's default) reads no local manifest, `"any"` reads one anywhere, and a
+   * directory, resolved against `cwd` when relative, only those under it.
    */
   readonly root?: string;
   /**
