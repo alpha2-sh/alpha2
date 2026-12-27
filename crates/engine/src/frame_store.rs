@@ -137,16 +137,16 @@ const MAX_RETIRED: usize = 128;
 /// 1080p, 16 at 4K. The count limit alone would allow about 8.5 GB at 1080p.
 pub const DEFAULT_VIDEO_FRAME_BYTES: u64 = 1 << 30;
 
-/// An upload refused because the pinned working set would outgrow the byte budget
-/// ([`FrameStore::pin`]). The store is unchanged.
+/// An upload refused because the pinned working set would outgrow its limit
+/// ([`FrameStore::set_working_set_limit`]). The store is unchanged.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct WorkingSetOverBudget {
     /// Bytes of the other pinned frames the store holds.
     pub held: u64,
     /// Bytes of the refused frame.
     pub requested: u64,
-    /// The store's byte budget.
-    pub budget: u64,
+    /// The store's limit for a working set.
+    pub limit: u64,
 }
 
 impl WorkingSetOverBudget {
@@ -170,6 +170,7 @@ pub struct FrameStore<T> {
     next_generation: u64,
     size: fn(&T) -> u64,
     video_byte_budget: u64,
+    working_set_limit: Option<u64>,
 }
 
 impl<T> Default for FrameStore<T> {
@@ -185,7 +186,8 @@ impl<T> FrameStore<T> {
     /// Eviction releases only cache ownership; submitted work owns its GPU resources.
     ///
     /// A newly inserted frame may exceed the budget alone so it can be presented, in which case
-    /// no other unpinned generation is kept. A pinned working set may not ([`Self::pin`]).
+    /// no other unpinned generation is kept. A pinned working set is held to its own limit
+    /// ([`Self::set_working_set_limit`]).
     #[must_use]
     pub fn sized(size: fn(&T) -> u64, video_byte_budget: u64) -> Self {
         Self {
@@ -198,6 +200,7 @@ impl<T> FrameStore<T> {
             next_generation: 1,
             size,
             video_byte_budget,
+            working_set_limit: None,
         }
     }
 
@@ -205,6 +208,19 @@ impl<T> FrameStore<T> {
     pub fn set_video_byte_budget(&mut self, bytes: u64) {
         self.video_byte_budget = bytes;
         self.enforce_video_budget(None);
+    }
+
+    /// Lets one frame's pinned working set hold up to `bytes`, past the byte budget, which then
+    /// bounds only the generations the frame does not show. A store without its own limit holds
+    /// the working set to the budget.
+    pub fn set_working_set_limit(&mut self, bytes: u64) {
+        self.working_set_limit = Some(bytes);
+    }
+
+    /// The most bytes a pinned working set may hold.
+    #[must_use]
+    pub fn working_set_limit(&self) -> u64 {
+        self.working_set_limit.unwrap_or(self.video_byte_budget)
     }
 
     #[cfg(test)]
@@ -223,9 +239,10 @@ impl<T> FrameStore<T> {
     /// frames after them the keys hold, and each source's image, which answers a time with no
     /// exact frame. Replaces earlier pins.
     ///
-    /// Until [`Self::unpin`], the budget never evicts a pinned generation, and an upload or
-    /// alias that would push the pinned set over budget is refused. A one-frame working set may
-    /// exceed the budget, as any newest upload may.
+    /// Until [`Self::unpin`], neither the budget nor the count limits evict a pinned generation,
+    /// and an upload or alias that would push the pinned set over
+    /// [`Self::working_set_limit`] is refused. A one-frame working set may exceed it, as any
+    /// newest upload may.
     pub fn pin(&mut self, keys: impl IntoIterator<Item = (String, i64)>) {
         self.pinned_frames.clear();
         self.pinned_frames.extend(keys);
@@ -295,7 +312,7 @@ impl<T> FrameStore<T> {
     }
 
     /// Refuses `requested` bytes joining the pinned set when it and `others` would exceed the
-    /// budget, unless it is the working set's only frame or already one of `others`.
+    /// working-set limit, unless it is the working set's only frame or already one of `others`.
     fn admit_pinned(
         &self,
         others: &HashSet<u64>,
@@ -306,11 +323,12 @@ impl<T> FrameStore<T> {
             return Ok(());
         }
         let held = self.generation_bytes(others);
-        if held.saturating_add(requested) > self.video_byte_budget {
+        let limit = self.working_set_limit();
+        if held.saturating_add(requested) > limit {
             return Err(WorkingSetOverBudget {
                 held,
                 requested,
-                budget: self.video_byte_budget,
+                limit,
             });
         }
         Ok(())
@@ -349,7 +367,7 @@ impl<T> FrameStore<T> {
     /// to fit the budget.
     ///
     /// # Errors
-    /// Refuses a frame at a pinned key that would push the working set over budget, keeping the
+    /// Refuses a frame at a pinned key that would push the working set over its limit, keeping the
     /// store unchanged.
     pub fn insert(&mut self, key: (String, i64), value: T) -> Result<u64, WorkingSetOverBudget> {
         if self.pinned_frames.contains(&key) {
@@ -383,7 +401,7 @@ impl<T> FrameStore<T> {
     /// is pinned with its key and dropped when the key's frame is replaced or dropped.
     ///
     /// # Errors
-    /// Refuses a frame at a pinned key that would push the working set over budget, keeping the
+    /// Refuses a frame at a pinned key that would push the working set over its limit, keeping the
     /// store unchanged.
     pub fn insert_following(
         &mut self,
@@ -410,7 +428,7 @@ impl<T> FrameStore<T> {
     /// such frame.
     ///
     /// # Errors
-    /// Refuses a frame at a pinned key that would push the working set over budget, keeping the
+    /// Refuses a frame at a pinned key that would push the working set over its limit, keeping the
     /// store unchanged.
     pub fn alias_following(
         &mut self,
@@ -523,7 +541,7 @@ impl<T> FrameStore<T> {
     /// Returns `false` when `existing` holds no frame.
     ///
     /// # Errors
-    /// Refuses an alias into a pinned key that would push the working set over budget, keeping
+    /// Refuses an alias into a pinned key that would push the working set over its limit, keeping
     /// the store unchanged.
     pub fn alias(
         &mut self,
@@ -572,7 +590,7 @@ impl<T> FrameStore<T> {
     /// answers every time with no exact frame.
     ///
     /// # Errors
-    /// Refuses a pinned source's image that would push the working set over budget, keeping the
+    /// Refuses a pinned source's image that would push the working set over its limit, keeping the
     /// store unchanged.
     pub fn insert_image(&mut self, source: String, value: T) -> Result<u64, WorkingSetOverBudget> {
         if self.image_pinned(&source) {

@@ -2764,6 +2764,180 @@ fn a_refused_surface_switches_its_stream_to_memory_and_counts_every_frame_after(
     assert_eq!(memory_opens.load(std::sync::atomic::Ordering::Relaxed), 1);
 }
 
+struct FullHdSession(Session);
+
+impl VideoDecodeBackend for FullHdSession {
+    fn kind(&self) -> BackendKind {
+        self.0.kind()
+    }
+
+    fn submit(&mut self, packet: &Packet) -> Result<Submit, BackendError> {
+        self.0.submit(packet)
+    }
+
+    fn receive(&mut self, wait: bool) -> Result<Poll, BackendError> {
+        let mut poll = self.0.receive(wait)?;
+        if let Poll::Frame(frame) = &mut poll {
+            let plane = |width: u32, height: u32| Plane {
+                bytes: Bytes::from(vec![128; (width * height) as usize]),
+                stride: width,
+                width,
+                height,
+            };
+            frame.coded = (1920, 1080);
+            frame.image = BackendImage::Cpu {
+                format: YuvFormat::I420,
+                planes: vec![plane(1920, 1080), plane(960, 540), plane(960, 540)],
+            };
+        }
+        Ok(poll)
+    }
+
+    fn finish_input(&mut self) -> Result<(), BackendError> {
+        self.0.finish_input()
+    }
+
+    fn flush(&mut self) -> Result<(), BackendError> {
+        self.0.flush()
+    }
+}
+
+struct FullHd;
+
+impl VideoBackends for FullHd {
+    fn open(
+        &self,
+        _track: &TrackInfo,
+        _kind: BackendKind,
+    ) -> Result<Box<dyn VideoDecodeBackend>, BackendError> {
+        Ok(Box::new(FullHdSession(Session(
+            VecDeque::new(),
+            false,
+            false,
+        ))))
+    }
+}
+fn a_second_layer_from(second: i64, (width, height): (u32, u32)) -> EngineProject {
+    let frame = |count: i64| count * alpha2_time::TICKS_PER_SECOND / 30;
+    let clip = |id: &str, source: &str, first: i64| {
+        serde_json::json!({
+            "id": id, "source_id": source,
+            "timeline_range": { "start": frame(first), "end": frame(20) },
+            "source_range": { "start": frame(first), "end": frame(20) },
+            "visual": { "opacity": { "mode": "constant", "value": 0.5 } }
+        })
+    };
+    let document = serde_json::json!({
+        "schema_version": 1, "id": "p", "name": "P",
+        "settings": { "width": width, "height": height,
+                      "frame_rate": { "num": 30, "den": 1 }, "sample_rate": 48_000 },
+        "sources": [
+            { "id": "v", "kind": "video", "locator": "asset://v" },
+            { "id": "w", "kind": "video", "locator": "asset://w" }
+        ],
+        "timeline": { "tracks": [
+            { "id": "below", "name": "Below", "kind": "video", "clips": [clip("c", "v", 0)] },
+            { "id": "above", "name": "Above", "kind": "video", "clips": [clip("d", "w", second)] }
+        ] }
+    });
+    EngineProject::new(Project::from_json(&document.to_string()).expect("a project"))
+        .expect("project")
+}
+fn export_within(
+    renderer: &Renderer,
+    snapshot: &EngineProject,
+    budget: &FrameBudget,
+    after_frame: impl Fn(u64),
+) -> (Result<(), ExportError>, usize) {
+    let mut exporter = Exporter::for_project(
+        snapshot,
+        QualityProfile::export(),
+        alpha2_media::VideoCodec::H264,
+    )
+    .expect("exporter");
+    let mut sources = StreamSources::new(|_: &SourceId| {
+        VideoStream::open(reader(), 0, Arc::new(FullHd), StreamOptions::default())
+            .map(|stream| SourceStream::Video(Box::new(stream)))
+            .map_err(SourceError::from)
+    });
+    let mut sink = Collect::default();
+    let result = export_video(
+        snapshot,
+        &mut exporter,
+        (ExportRenderer::Gpu(renderer), None),
+        &mut TextTextures::new(),
+        &mut sources,
+        &mut sink,
+        (budget, &CancelToken::default()),
+        &mut |_| Ok(()),
+        &mut |done, _| after_frame(done),
+    );
+    (result, sink.0.len())
+}
+#[test]
+fn a_4k_export_goes_on_when_a_second_layer_starts_after_a_memory_warning() {
+    let Some((_turn, (_gpu, renderer))) = gpu_renderer() else {
+        return;
+    };
+    let snapshot = a_second_layer_from(10, (3840, 2160));
+    for warned in [false, true] {
+        let budget = FrameBudget::new(256 << 20);
+        let (result, frames) = export_within(&renderer, &snapshot, &budget, |done| {
+            if warned && done == 5 {
+                budget.halve();
+            }
+        });
+        assert!(
+            result.is_ok() && frames == 20,
+            "warned: {warned}, {frames} frames, then {result:?}"
+        );
+    }
+}
+#[test]
+fn a_1080p_export_goes_on_when_a_second_layer_starts_at_the_budgets_floor() {
+    let Some((_turn, (_gpu, renderer))) = gpu_renderer() else {
+        return;
+    };
+    let snapshot = a_second_layer_from(10, (1920, 1080));
+    let (result, frames) = export_within(&renderer, &snapshot, &FrameBudget::new(0), |_| {});
+    assert!(
+        result.is_ok() && frames == 20,
+        "{frames} frames, then {result:?}"
+    );
+}
+#[test]
+fn a_4k_export_of_two_layers_starts_with_500_mb_free() {
+    let Some((_turn, (_gpu, renderer))) = gpu_renderer() else {
+        return;
+    };
+    let snapshot = a_second_layer_from(0, (3840, 2160));
+    let (result, frames) =
+        export_within(&renderer, &snapshot, &FrameBudget::new(125_000_000), |_| {});
+    assert!(
+        result.is_ok() && frames == 20,
+        "{frames} frames, then {result:?}"
+    );
+}
+#[test]
+fn a_1080p_export_of_two_layers_goes_on_through_memory_warnings() {
+    let Some((_turn, (_gpu, renderer))) = gpu_renderer() else {
+        return;
+    };
+    let snapshot = a_second_layer_from(0, (1920, 1080));
+    for warnings in 0..=3 {
+        let budget = FrameBudget::new(256 << 20);
+        let (result, frames) = export_within(&renderer, &snapshot, &budget, |done| {
+            if done % 5 == 0 && done / 5 <= warnings {
+                budget.halve();
+            }
+        });
+        assert!(
+            result.is_ok() && frames == 20,
+            "{warnings} warnings, {frames} frames, then {result:?}"
+        );
+    }
+}
+
 #[test]
 fn a_surface_failure_that_loses_the_device_fails_the_export_with_its_fault() {
     let Some((_turn, (_gpu, renderer))) = gpu_renderer() else {

@@ -343,15 +343,20 @@ struct KeptPassed {
 }
 
 impl SourceFrameCache {
-    /// An empty cache for `renderer`, keeping up to `bytes` of frames.
+    /// An empty cache for `renderer`, keeping up to `bytes` of frames. The frames one output frame
+    /// shows are held whatever they take: a budget cannot make that frame smaller.
     #[must_use]
     pub fn for_renderer(renderer: ExportRenderer<'_>, bytes: u64) -> Self {
         let store = match renderer {
             ExportRenderer::Gpu(_) => {
-                Store::Gpu(FrameStore::sized(GpuSource::retained_bytes, bytes))
+                let mut store = FrameStore::sized(GpuSource::retained_bytes, bytes);
+                store.set_working_set_limit(u64::MAX);
+                Store::Gpu(store)
             }
             ExportRenderer::Cpu(_) => {
-                Store::Cpu(FrameStore::sized(CpuSource::retained_bytes, bytes))
+                let mut store = FrameStore::sized(CpuSource::retained_bytes, bytes);
+                store.set_working_set_limit(u64::MAX);
+                Store::Cpu(store)
             }
         };
         Self {
@@ -361,8 +366,8 @@ impl SourceFrameCache {
     }
 
     /// Sets the cache's budget to `budget` less the `held` bytes the sources keep, evicting at once
-    /// to fit. It never goes below the last output frame's working set, so a budget lowered under
-    /// memory pressure still lets the next frame of the same shape render.
+    /// to fit. It never goes below the last output frame's working set, so what the next frame
+    /// shows again stays when memory pressure lowers the budget.
     pub fn follow(&mut self, budget: &FrameBudget, held: u64) {
         let bytes = budget.bytes().saturating_sub(held);
         match &mut self.store {
@@ -401,7 +406,7 @@ impl SourceFrameCache {
     /// does not hold, and keeps them until [`Self::unpin`].
     ///
     /// # Errors
-    /// A source that cannot be decoded or prepared, or one past the budget.
+    /// A source that cannot be decoded or prepared.
     pub fn fill(
         &mut self,
         renderer: ExportRenderer<'_>,
@@ -977,7 +982,7 @@ fn fill(
             failed(SourceError::Unusable(format!(
                 "the frame's sources need {} bytes, over the {} byte budget",
                 over.needed(),
-                over.budget
+                over.limit
             )))
         };
         let keeps_passed = store.passed.share > 0 && !need.following;
