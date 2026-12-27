@@ -140,3 +140,29 @@ const openEditor = async (blob, name, { size: [width, height], frames, simulated
   }
 };
 `;
+
+export const EXTRACT_HOST = `
+const { runExtractor } = await import("/packages/js/alpha2/dist/extract.js");
+const extractFrame = async (file, color, [width, height]) => {
+  /** @type {any} */
+  let seen;
+  await runExtractor({
+    binding: await import("/packages/js/alpha2/wasm/alpha2_wasm.js"), media: { s: file },
+    project: /** @type {any} */ ({ schema_version: 1, id: "bars", name: "Bars", settings: settings(width, height),
+      sources: [{ id: "s", locator: "fixture://s", kind: "video", ...(color ? { color_metadata: color } : {}) }], timeline: { tracks: [] } }),
+    request: { extractor: "alpha2.test.frame", version: 1,
+      input: { from: "source", source_id: "s", range: { start: 0, end: STEP }, size: width }, outputs: { one: "frames" } },
+  }, {
+    describe: () => ({ id: "alpha2.test.frame", version: 1,
+      input: { media: "video", from: ["source"], format: "rgba8", max_size: 960 }, params_schema: { type: "object" },
+      outputs: [{ name: "one", kind: "scalars", channels: ["one"], interpolation: "hold" }] }),
+    video(frame, out) {
+      seen ??= { width: frame.width, height: frame.height, data: frame.data.slice() };
+      out.sample("one", frame.time, [0]);
+    },
+  });
+  if (seen.width !== width || seen.height !== height)
+    throw new Error("the extracted frame is " + seen.width + "x" + seen.height);
+  return (x, y) => Array.from(seen.data.subarray((y * width + x) * 4, (y * width + x) * 4 + 3));
+};
+`;

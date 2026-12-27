@@ -15,7 +15,12 @@ import {
   readAudioSpeakers,
   speakersWithLfe,
 } from "../audio-layout.js";
-import { type ChromaSiting, chromaSitingForStream } from "../chroma-siting.js";
+import {
+  type ChromaSiting,
+  chromaSitingForStream,
+  type SampleAspect,
+  sampleAspectForStream,
+} from "../chroma-siting.js";
 import type { ColorMetadata } from "../generated/project-schema.js";
 import {
   DecodeUnavailableError,
@@ -39,21 +44,41 @@ const AUDIO_TRIAL_DECODE_MS = 2_000;
 /** -80 dBFS. */
 const SILENT_PLANE_RMS = 1e-4;
 
-export async function streamChromaSiting(
+type StreamHeader = Parameters<typeof chromaSitingForStream>;
+
+/** The codec, its configuration and, where that has no parameter sets, the first packet. */
+async function streamHeader(
   track: InputVideoTrack,
   packets: EncodedPacketSink,
-): Promise<ChromaSiting> {
+): Promise<StreamHeader> {
   const config = await track.getDecoderConfig().catch(() => null);
   const description = config?.description ?? undefined;
   const first =
     description === undefined
       ? await packets.getFirstPacket().catch(() => null)
       : null;
-  return chromaSitingForStream(
-    config?.codec ?? track.codec,
-    description,
-    first?.data,
-  );
+  return [config?.codec ?? track.codec, description, first?.data];
+}
+
+export async function streamChromaSiting(
+  track: InputVideoTrack,
+  packets: EncodedPacketSink,
+): Promise<ChromaSiting> {
+  return chromaSitingForStream(...(await streamHeader(track, packets)));
+}
+
+/**
+ * The shape of `track`'s samples, `undefined` for square ones: the container's ratio when it
+ * declares a non-square one, else the H.264 or HEVC parameter sets' (FFmpeg's
+ * `av_guess_sample_aspect_ratio`), since mediabunny reads only the container's.
+ */
+export async function streamSampleAspect(
+  track: InputVideoTrack,
+  packets: EncodedPacketSink,
+): Promise<SampleAspect | undefined> {
+  const declared = await track.getPixelAspectRatio().catch(() => null);
+  if (declared && declared.num !== declared.den) return declared;
+  return sampleAspectForStream(...(await streamHeader(track, packets)));
 }
 
 function codecBitDepth(codec: string | null): number | undefined {

@@ -8,11 +8,15 @@ import {
   VideoSampleSink,
 } from "mediabunny";
 import { throwIfAborted } from "../abort.js";
-import type { ChromaSiting } from "../chroma-siting.js";
+import type { ChromaSiting, SampleAspect } from "../chroma-siting.js";
 import { decodeFailureOf, withDecoderFallback } from "../decoder-fallback.js";
 import { nextSampleOrStall } from "../decoder-stall.js";
 import { isUnreadableFrame, withReadbackRetries } from "../frame-intake.js";
-import { DecodeUnavailableError, decodeRefusalMessage } from "../hdr-frames.js";
+import {
+  DecodeUnavailableError,
+  decodeRefusalMessage,
+  shownAs,
+} from "../hdr-frames.js";
 import {
   type BrowserDecodedFrame,
   type BrowserVideoDecoder,
@@ -26,7 +30,11 @@ import {
   type VideoOrientation,
 } from "../media.js";
 import { mediaSource } from "../media-source.js";
-import { streamChromaSiting, videoTrackFacts } from "./probe.js";
+import {
+  streamChromaSiting,
+  streamSampleAspect,
+  videoTrackFacts,
+} from "./probe.js";
 import {
   DEFAULT_STALL_TIMEOUT_MS,
   firstPacketTimes,
@@ -65,6 +73,7 @@ interface VideoTrackDecoding {
   readonly packets: EncodedPacketSink;
   readonly chromaSiting: ChromaSiting;
   readonly streamColor: VideoColorSpaceInit;
+  readonly sampleAspect: SampleAspect | undefined;
   readonly orientation: VideoOrientation;
   readonly slack: bigint;
 }
@@ -156,6 +165,7 @@ async function openVideoTrack(
       packets,
       chromaSiting: await streamChromaSiting(track, packets),
       streamColor: await track.getColorSpace(),
+      sampleAspect: await streamSampleAspect(track, packets),
       orientation,
       slack: await trackPresentationSlack(track, packets),
     };
@@ -183,6 +193,7 @@ export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
   readonly #packets: EncodedPacketSink;
   readonly #chromaSiting: ChromaSiting;
   readonly #streamColor: VideoColorSpaceInit;
+  readonly #sampleAspect: SampleAspect | undefined;
   readonly #stallTimeoutMs: number;
   #iterator?: AsyncIterator<VideoSample>;
   #generation?: number;
@@ -208,6 +219,7 @@ export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
       packets,
       chromaSiting,
       streamColor,
+      sampleAspect,
       orientation,
       slack,
     }: VideoTrackDecoding,
@@ -232,6 +244,7 @@ export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
     this.#packets = packets;
     this.#chromaSiting = chromaSiting;
     this.#streamColor = streamColor;
+    this.#sampleAspect = sampleAspect;
     this.#orientation = orientation;
     this.#stallTimeoutMs = limits.stallTimeoutMs;
     this.#slack = slack;
@@ -471,7 +484,7 @@ export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
       const sample = next.value;
       try {
         this.#requireOpen();
-        const frame = sample.toVideoFrame();
+        const frame = this.#frameOf(sample);
         this.#cache.add(frame);
         frame.close();
         this.#headSinceSeek = false;
@@ -598,7 +611,7 @@ export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
       const sample = next.value;
       try {
         this.#requireOpen();
-        const frame = sample.toVideoFrame();
+        const frame = this.#frameOf(sample);
         const ticks = ticksFromVideoFrame(frame);
         this.#cache.add(frame);
         frame.close();
@@ -615,7 +628,7 @@ export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
             this.#nearerThanGiven(ticks, target)
           ) {
             this.#nearestTicks = ticks;
-            onNearest(answer({ frame: sample.toVideoFrame() }));
+            onNearest(answer({ frame: this.#frameOf(sample) }));
           }
         }
         atKeyframe = false;
@@ -644,6 +657,10 @@ export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
     this.#cache.clear();
     this.#reverse.clear();
     this.#backwardSteps = 0;
+  }
+
+  #frameOf(sample: VideoSample): VideoFrame {
+    return shownAs(sample.toVideoFrame(), this.#sampleAspect);
   }
 
   #requireOpen(): void {
@@ -688,11 +705,13 @@ export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
           const ticks = microsecondsToTicks(sample.microsecondTimestamp);
           if (ticks > target + this.#slack) {
             this.#reverse.end(ticks);
-            if (following) await this.#reverse.add(sample, ticks);
+            if (following)
+              await this.#reverse.add(this.#frameOf(sample), ticks);
             break;
           }
           floor ??= target - this.#reverse.span(sample);
-          if (ticks >= floor) await this.#reverse.add(sample, ticks);
+          if (ticks >= floor)
+            await this.#reverse.add(this.#frameOf(sample), ticks);
         } finally {
           sample.close();
         }
@@ -895,8 +914,7 @@ class ReverseFrameWindow {
     return microsecondsToTicks(frames * duration);
   }
 
-  async add(sample: VideoSample, ticks: bigint): Promise<void> {
-    const decoded = sample.toVideoFrame();
+  async add(decoded: VideoFrame, ticks: bigint): Promise<void> {
     let frame: VideoFrame;
     try {
       frame = await detachVideoFrame(decoded);
@@ -1014,6 +1032,8 @@ async function detachVideoFrame(frame: VideoFrame): Promise<VideoFrame> {
     return new VideoFrame(bitmap, {
       timestamp: frame.timestamp,
       duration: frame.duration ?? undefined,
+      displayWidth: frame.displayWidth,
+      displayHeight: frame.displayHeight,
     });
   } finally {
     bitmap.close();

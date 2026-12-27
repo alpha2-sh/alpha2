@@ -951,6 +951,17 @@ export class WebCodecsVideoDecoder implements BrowserVideoDecoder {
     return this.#reverseCacheHits;
   }
 
+  #sampleAspectOf(frame: VideoFrame): SampleAspect | undefined {
+    const { displayAspectWidth, displayAspectHeight } = this.#source.config;
+    const visible = frame.visibleRect;
+    if (!displayAspectWidth || !displayAspectHeight || !visible)
+      return undefined;
+    return {
+      num: displayAspectWidth * visible.height,
+      den: displayAspectHeight * visible.width,
+    };
+  }
+
   /**
    * A decoder failure retries once from the keyframe with `"prefer-software"`. If that fails too,
    * rejects with `DecodeUnavailableError` when no frame was ever decoded, else with the failure,
@@ -1218,7 +1229,7 @@ export class WebCodecsVideoDecoder implements BrowserVideoDecoder {
           frame.close();
           return;
         }
-        this.#arrive(frame);
+        this.#arrive(shownAs(frame, this.#sampleAspectOf(frame)));
         this.#notifyOutput();
       },
       error: (error) => {
@@ -1922,11 +1933,16 @@ import { MAX_BOXES_PER_LEVEL } from "./header-limits.js";
 import { ActiveStopwatch, activeTimeout } from "./active-clock.js";
 import { DecodeSlots } from "./decode-slots.js";
 import { decoderStalled } from "./decoder-stall.js";
-import { type ChromaSiting, chromaSitingForStream } from "./chroma-siting.js";
+import {
+  type ChromaSiting,
+  chromaSitingForStream,
+  type SampleAspect,
+} from "./chroma-siting.js";
 import {
   DecodeUnavailableError,
   decodeRefusalMessage,
   PlanarDecodeUnavailableError,
+  shownAs,
 } from "./hdr-frames.js";
 import {
   decodeFailureOf,

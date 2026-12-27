@@ -3,8 +3,9 @@
 import { sha256Blob } from "alpha2/assets";
 import {
   colorMetadataFromVideoColorSpace,
-  sampleAspectForStream,
+  squarePixelSize,
 } from "alpha2/hdr-frames";
+import { streamSampleAspect } from "alpha2/mediabunny";
 import { TICKS_PER_SECOND, validFrameRate } from "alpha2/project";
 import { ALL_FORMATS, EncodedPacketSink, Input } from "mediabunny";
 import { mediaSource } from "./range-file.js";
@@ -89,40 +90,17 @@ export async function probeEvidence(file) {
 }
 
 /**
- * A video track's displayed size in square pixels, rotated as shown, as every host computes it.
- * The sample aspect ratio is the container's when it declares a non-square one, else the H.264 or
- * HEVC parameter sets' (FFmpeg's `av_guess_sample_aspect_ratio`); mediabunny reads only the
- * container's. The longer sample side grows, rounded to the nearest pixel, as in the engine's
- * `SampleAspectRatio::square_pixel_size`.
+ * A video track's displayed size in square pixels, rotated as shown, as every host computes it
+ * ({@link streamSampleAspect}).
  * @param {import("mediabunny").InputVideoTrack} track
  * @returns {Promise<{ width: number, height: number }>}
  */
 export async function displaySize(track) {
-  const declared = await track.getPixelAspectRatio().catch(() => null);
-  let aspect = declared && declared.num !== declared.den ? declared : undefined;
-  if (!aspect) {
-    const config = await track.getDecoderConfig().catch(() => null);
-    const description = config?.description ?? undefined;
-    const first =
-      description === undefined
-        ? await new EncodedPacketSink(track).getFirstPacket().catch(() => null)
-        : null;
-    aspect = sampleAspectForStream(
-      config?.codec ?? track.codec,
-      description,
-      first?.data,
-    );
-  }
-  let width = track.codedWidth;
-  let height = track.codedHeight;
-  if (aspect && aspect.num > aspect.den)
-    width = Math.floor(
-      (width * aspect.num * 2 + aspect.den) / (2 * aspect.den),
-    );
-  else if (aspect && aspect.num < aspect.den)
-    height = Math.floor(
-      (height * aspect.den * 2 + aspect.num) / (2 * aspect.num),
-    );
+  const { width, height } = squarePixelSize(
+    track.codedWidth,
+    track.codedHeight,
+    await streamSampleAspect(track, new EncodedPacketSink(track)),
+  );
   return track.rotation % 180 === 0
     ? { width, height }
     : { width: height, height: width };

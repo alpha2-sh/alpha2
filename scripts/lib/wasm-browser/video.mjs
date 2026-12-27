@@ -1,4 +1,4 @@
-import { BARS, DRAW_HOST, EDITOR_HOST } from "./bars.mjs";
+import { BARS, DRAW_HOST, EDITOR_HOST, EXTRACT_HOST } from "./bars.mjs";
 
 // An anamorphic frame's planes fill its display size; square pixels would leave it half as wide.
 export function yuvAnamorphic() {
@@ -1119,31 +1119,10 @@ report({
 }
 
 export function videoStreamColor(simulations) {
-  return `${BARS}${DRAW_HOST}${EDITOR_HOST}
-const { runExtractor } = await import("/packages/js/alpha2/dist/extract.js");
-const wasm = await import("/packages/js/alpha2/wasm/alpha2_wasm.js");
+  return `${BARS}${DRAW_HOST}${EXTRACT_HOST}${EDITOR_HOST}
 const bands = (at) => BARS.map((_, band) => at(band * 32 + 16, 108));
 const bt601 = { primaries: "bt601", transfer: "bt709", matrix: "bt601", range: "limited", dynamic_range: "sdr" };
 const hlg = { primaries: "bt2020", transfer: "hlg", matrix: "bt2020_ncl", range: "limited", dynamic_range: "hdr" };
-const extracted = async (file, color) => {
-  let seen;
-  await runExtractor({
-    binding: wasm, media: { s: file },
-    project: /** @type {any} */ ({ schema_version: 1, id: "bars", name: "Bars", settings: settings(256, 144),
-      sources: [{ id: "s", locator: "fixture://s", kind: "video", ...(color ? { color_metadata: color } : {}) }], timeline: { tracks: [] } }),
-    request: { extractor: "alpha2.test.bands", version: 1,
-      input: { from: "source", source_id: "s", range: { start: 0, end: STEP }, size: 256 }, outputs: { one: "frames" } },
-  }, {
-    describe: () => ({ id: "alpha2.test.bands", version: 1,
-      input: { media: "video", from: ["source"], format: "rgba8", max_size: 960 }, params_schema: { type: "object" },
-      outputs: [{ name: "one", kind: "scalars", channels: ["one"], interpolation: "hold" }] }),
-    video(frame, out) {
-      seen ??= bands((x, y) => Array.from(frame.data.slice((y * frame.width + x) * 4, (y * frame.width + x) * 4 + 3)));
-      out.sample("one", frame.time, [0]);
-    },
-  });
-  return seen;
-};
 const edited = async (file, name, simulated) => {
   const opened = await openEditor(file, name, { size: [256, 144], frames: 4, simulated });
   try {
@@ -1164,12 +1143,43 @@ for (const [name, optional, limit, expected, declared] of [
   rows.push([name, optional, limit, {
     undeclared: judged(async () => bands(await drawFile(file, null, [256, 144]))),
     declared: judged(async () => bands(await drawFile(file, declared, [256, 144]))),
-    extracted: judged(() => extracted(file, null)),
-    "extracted, declared": judged(() => extracted(file, declared)),
+    extracted: judged(async () => bands(await extractFrame(file, null, [256, 144]))),
+    "extracted, declared": judged(async () => bands(await extractFrame(file, declared, [256, 144]))),
     ...(expected === BARS ? {
       "editor page": judged(() => edited(file, name)),
       "editor worker": judged(() => edited(file, name, ${JSON.stringify(simulations ?? [])})),
     } : {}),
+  }]);
+}
+report(await judgeRoutes(rows));
+`;
+}
+
+export function videoDisplayAspect(simulations) {
+  return `${BARS}${DRAW_HOST}${EXTRACT_HOST}${EDITOR_HOST}
+const parts = (at) => ({
+  gray: { got: GRAY.map((_, band) => at(band * 64 + 32, 36)), expected: GRAY.map((gray) => [gray, gray, gray]) },
+  bars: { got: BARS.map((_, band) => at(band * 64 + 32, 108)), expected: BARS },
+});
+const edited = async (file, name, options) => {
+  const opened = await openEditor(file, name, { size: [512, 144], frames: 4, ...options });
+  try {
+    for (const frame of [2, 1, 0]) await opened.seek(frame);
+    return parts(pixelsOf(opened.canvas, 512, 144));
+  } finally {
+    await opened.close();
+  }
+};
+const rows = [];
+for (const [name, optional] of [["h264-bars-sar.mp4", false], ["vp9-alpha-bars-bt601-full.webm", true]]) {
+  const file = await mediaFile(name);
+  // Firefox's own conversion of its BGRX frames is up to 12 codes off.
+  rows.push([name, optional, 16, {
+    drawn: async () => parts(await drawFile(file, null, [512, 144])),
+    extracted: async () => parts(await extractFrame(file, null, [512, 144])),
+    "editor page": () => edited(file, name, {}),
+    "editor worker": () => edited(file, name, { simulated: ${JSON.stringify(simulations ?? [])} }),
+    reversed: () => edited(file, name, { clip: { time_map: { type: "reverse" } } }),
   }]);
 }
 report(await judgeRoutes(rows));

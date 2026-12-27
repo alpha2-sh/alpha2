@@ -7,7 +7,7 @@ import {
   VideoSampleSink,
 } from "mediabunny";
 
-import type { ChromaSiting } from "./chroma-siting.js";
+import type { ChromaSiting, SampleAspect } from "./chroma-siting.js";
 import { decodeFailureOf, withDecoderFallback } from "./decoder-fallback.js";
 import type { AudioTap } from "./effects.js";
 import type { ExtractSourceDecode } from "./extractor.js";
@@ -21,6 +21,7 @@ import {
   PlanarDecodeUnavailableError,
   type PlanarYuvFrame,
   readPlanarYuvFrame,
+  shownAs,
   type TrackDecodeFacts,
 } from "./hdr-frames.js";
 import { microsecondsToTicks, readVideoOrientation } from "./media.js";
@@ -30,6 +31,7 @@ import {
   MediabunnyAudioDecoder,
   type MediabunnyInput,
   streamChromaSiting,
+  streamSampleAspect,
   videoTrackFacts,
 } from "./mediabunny.js";
 import type {
@@ -51,6 +53,7 @@ export class SourceFrames {
   readonly #orientation: { rotationDegrees: number; mirror: boolean };
   readonly #chromaSiting: ChromaSiting;
   readonly #streamColor: VideoColorSpaceInit;
+  readonly #sampleAspect: SampleAspect | undefined;
   #sink: VideoSampleSink;
   #acceleration: ExtractSourceDecode["hardwareAcceleration"];
   #softwareRefusal: string | undefined;
@@ -66,6 +69,7 @@ export class SourceFrames {
     orientation: { rotationDegrees: number; mirror: boolean },
     chromaSiting: ChromaSiting,
     streamColor: VideoColorSpaceInit,
+    sampleAspect: SampleAspect | undefined,
   ) {
     this.#id = id;
     this.#input = input;
@@ -79,6 +83,7 @@ export class SourceFrames {
     this.#orientation = orientation;
     this.#chromaSiting = chromaSiting;
     this.#streamColor = streamColor;
+    this.#sampleAspect = sampleAspect;
   }
 
   static async open(
@@ -115,10 +120,7 @@ export class SourceFrames {
         rotationDegrees: track.rotation,
         mirror: false,
       };
-      const chromaSiting = await streamChromaSiting(
-        track,
-        new EncodedPacketSink(track),
-      );
+      const packets = new EncodedPacketSink(track);
       return new SourceFrames(
         id,
         input,
@@ -127,8 +129,9 @@ export class SourceFrames {
           ? undefined
           : `no software decoder for ${codecName(config?.codec ?? track.codec ?? null)}`,
         orientation,
-        chromaSiting,
+        await streamChromaSiting(track, packets),
         await track.getColorSpace(),
+        await streamSampleAspect(track, packets),
       );
     } catch (error) {
       input.dispose();
@@ -212,7 +215,7 @@ export class SourceFrames {
   }
 
   async supply(session: WasmStepSession, sample: VideoSample): Promise<void> {
-    const frame = sample.toVideoFrame();
+    const frame = shownAs(sample.toVideoFrame(), this.#sampleAspect);
     sample.close();
     const declaration = session.sourceColorMetadata(this.#id);
     const declared =

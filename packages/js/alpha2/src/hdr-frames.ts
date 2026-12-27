@@ -1,7 +1,7 @@
 // Decoded frames reach the engine as planar YUV for its own shader to convert, because a canvas or
 // external texture would tone-map or clip HDR and misplace subsampled chroma.
 
-import type { ChromaSiting } from "./chroma-siting.js";
+import type { ChromaSiting, SampleAspect } from "./chroma-siting.js";
 import type { FrameUploadReceipt } from "./effects.js";
 import type { ColorMetadata } from "./generated/project-schema.js";
 
@@ -497,4 +497,52 @@ export function uploadPlanarYuvFrame(
     frame.rotation ?? 0,
     frame.mirror ?? false,
   );
+}
+
+/**
+ * The size a picture of `width` by `height` samples of `aspect` has in square pixels. The longer
+ * sample side grows, rounded to the nearest pixel, as in the engine's
+ * `SampleAspectRatio::square_pixel_size`.
+ */
+export function squarePixelSize(
+  width: number,
+  height: number,
+  aspect: SampleAspect | undefined,
+): { width: number; height: number } {
+  if (aspect === undefined || aspect.num === aspect.den)
+    return { width, height };
+  const { num, den } = aspect;
+  return num > den
+    ? { width: Math.floor((width * num * 2 + den) / (2 * den)), height }
+    : { width, height: Math.floor((height * den * 2 + num) / (2 * num)) };
+}
+
+/**
+ * `frame` with the display size its track's sample `aspect` gives its visible picture: itself when
+ * it has that size, else a new frame over the same picture, and `frame` is closed. Safari's
+ * decoders ignore the display aspect of their configuration, and a frame a demuxer merged from
+ * color and alpha planes has none.
+ */
+export function shownAs(
+  frame: VideoFrame,
+  aspect: SampleAspect | undefined,
+): VideoFrame {
+  const visible = frame.visibleRect;
+  if (aspect === undefined || !visible) return frame;
+  const shown = squarePixelSize(visible.width, visible.height, aspect);
+  if (
+    frame.displayWidth === shown.width &&
+    frame.displayHeight === shown.height
+  )
+    return frame;
+  try {
+    return new VideoFrame(frame, {
+      timestamp: frame.timestamp,
+      duration: frame.duration ?? undefined,
+      displayWidth: shown.width,
+      displayHeight: shown.height,
+    });
+  } finally {
+    frame.close();
+  }
 }
