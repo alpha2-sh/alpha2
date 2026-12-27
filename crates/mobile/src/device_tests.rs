@@ -4818,12 +4818,13 @@ mod gpu_frames {
     };
     use alpha2_host_pipeline::export::{ExportRenderer, StreamSources, VideoSink, export_video};
     use alpha2_media::{CancelToken, EncodeError, PixelLayout, SourceId};
-    use alpha2_native_gpu::{AhbImporter, reopen_for_ahb_import};
+    use alpha2_native_gpu::{AhbImporter, open_for_ahb_import};
     use alpha2_render::Renderer;
     use alpha2_test_support::{Capability, skip};
     use alpha2_time::MediaTime;
 
     use super::tests_dir;
+    use crate::zero_copy::{DeviceRequest, GpuFrames};
 
     const CONVERSION_DEADLINE: std::time::Duration = std::time::Duration::from_secs(2);
 
@@ -4871,20 +4872,41 @@ mod gpu_frames {
     }
 
     fn importer() -> Option<(GpuContext, AhbImporter)> {
-        let gpu = match pollster::block_on(GpuContext::request_product()) {
-            Ok(gpu) => gpu,
+        let request = alpha2_gpu::ProductRequest::default();
+        let request = GpuContext::request_product_opened(&request, open_for_ahb_import);
+        let opened = match pollster::block_on(request) {
+            Ok(opened) => opened,
             Err(error) => {
                 skip!(Capability::AhbImport, "no GPU device: {error}");
                 return None;
             }
         };
-        match reopen_for_ahb_import(gpu) {
-            Ok(opened) => Some(opened),
-            Err((_, reason)) => {
-                skip!(Capability::AhbImport, "{reason}");
-                None
+        let Some(device) = opened.accepted else {
+            skip!(Capability::AhbImport, "{}", opened.refusals);
+            return None;
+        };
+        let importer = device
+            .importer(opened.context.clone())
+            .expect("an importer");
+        Some((opened.context, importer))
+    }
+
+    fn importing() -> Option<(GpuContext, GpuFrames)> {
+        let (gpu, frames) = match crate::zero_copy::open(&DeviceRequest::Product, true) {
+            Ok(opened) => opened,
+            Err(error) => {
+                skip!(Capability::AhbImport, "no GPU device: {error}");
+                return None;
             }
-        }
+        };
+        let Some(frames) = frames else {
+            skip!(
+                Capability::AhbImport,
+                "the GPU device does not import decoder buffers"
+            );
+            return None;
+        };
+        Some((gpu, frames))
     }
 
     /// Whether `name` decodes on the emulator's host-backed decoder, recorded as a skip. Those
@@ -5263,18 +5285,7 @@ mod gpu_frames {
 
     #[test]
     fn a_dropped_plane_lease_lets_its_decoder_buffer_go_without_another_import() {
-        let gpu = match pollster::block_on(GpuContext::request_product()) {
-            Ok(gpu) => gpu,
-            Err(error) => {
-                skip!(Capability::AhbImport, "no GPU device: {error}");
-                return;
-            }
-        };
-        let (gpu, Some(frames)) = crate::zero_copy::open(gpu, true) else {
-            skip!(
-                Capability::AhbImport,
-                "the GPU device does not import decoder buffers"
-            );
+        let Some((gpu, frames)) = importing() else {
             return;
         };
         let name = "h264-padded.mp4";
@@ -5340,18 +5351,7 @@ mod gpu_frames {
 
     #[test]
     fn rendered_frames_match_between_the_memory_and_gpu_paths() {
-        let gpu = match pollster::block_on(GpuContext::request_product()) {
-            Ok(gpu) => gpu,
-            Err(error) => {
-                skip!(Capability::AhbImport, "no GPU device: {error}");
-                return;
-            }
-        };
-        let (gpu, Some(frames)) = crate::zero_copy::open(gpu, true) else {
-            skip!(
-                Capability::AhbImport,
-                "the GPU device does not import decoder buffers"
-            );
+        let Some((gpu, frames)) = importing() else {
             return;
         };
         let mut renderer = Renderer::new(gpu);

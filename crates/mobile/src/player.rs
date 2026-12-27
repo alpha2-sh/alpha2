@@ -37,7 +37,7 @@ use crate::error::Alpha2Error;
 use crate::player_events::{AudioLevels, Notifier, PlayerEvent, PlayerListener};
 use crate::session::{Alpha2, LoadedFont, PauseGate};
 use crate::surface::NativeWindow;
-use crate::zero_copy::GpuFrames;
+use crate::zero_copy::{DeviceRequest, GpuFrames};
 
 /// How [`Player::last_error`] begins when the GPU refuses the attached window.
 pub(crate) const PRESENT_REFUSED: &str = "the GPU cannot present to this window";
@@ -961,12 +961,9 @@ impl Output {
         };
         let instance = crate::surface::window_instance(backends);
         let surface = window.surface(&instance)?;
-        let gpu = pollster::block_on(alpha2_gpu::GpuContext::request_compatible(
-            &instance,
-            Some(&surface),
-        ))
-        .map_err(|error| error.to_string())?;
-        let (gpu, frames) = crate::zero_copy::open(gpu, gpu_frames);
+        let request = DeviceRequest::Window(&instance, &surface);
+        let (gpu, frames) =
+            crate::zero_copy::open(&request, gpu_frames).map_err(|error| error.to_string())?;
         let device_lost = Arc::new(AtomicBool::new(false));
         let lost = Arc::clone(&device_lost);
         // A window that goes away or a driver that refuses it reports here, not as a crash.

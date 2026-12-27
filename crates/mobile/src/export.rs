@@ -37,7 +37,7 @@ use crate::export_audio;
 use crate::export_options;
 use crate::platform::ExportJob;
 use crate::session::{ExportOutcome, ExportProgressEvent, RendererMode, VideoFrameMode};
-use crate::zero_copy::GpuFrames;
+use crate::zero_copy::{DeviceRequest, GpuFrames};
 
 /// A platform's codec factories.
 pub(crate) struct MediaBackends {
@@ -188,9 +188,9 @@ impl Drawing {
         if mode == RendererMode::Cpu {
             return Ok(cpu(None));
         }
-        match pollster::block_on(alpha2_gpu::GpuContext::request_product()) {
-            Ok(gpu) => {
-                let (gpu, frames) = crate::zero_copy::open(gpu, frames == VideoFrameMode::Auto);
+        let import = frames == VideoFrameMode::Auto;
+        match crate::zero_copy::open(&DeviceRequest::Product, import) {
+            Ok((gpu, frames)) => {
                 let log = log.cloned();
                 gpu.set_diagnostic_handler(move |diagnostic| {
                     alpha2_os::diagnostic!("alpha2 export: GPU: {diagnostic}");

@@ -17,7 +17,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::ThreadId;
 use std::time::Duration;
 
-use alpha2_gpu::{ExternalQueueLock, GpuContext};
+use alpha2_gpu::{ExternalQueueLock, GpuContext, OpenedDevice};
 use ash::vk;
 
 use crate::NativePlaneLayout;
@@ -289,48 +289,59 @@ fn open_device(
     Ok((open, ten_bit))
 }
 
-/// Reopens `gpu`'s device with what decoder buffer imports need, on the same adapter with the
-/// same features and limits, and makes its importer.
-///
-/// The new device opens before `gpu` is let go. A device that is not Vulkan 1.1, lacks
-/// `VK_ANDROID_external_memory_android_hardware_buffer` or `VK_EXT_queue_family_foreign`, or
-/// has no sampler YCbCr conversion gives `gpu` back with the reason.
+/// What a device [`open_for_ahb_import`] made imports decoder buffers with.
+#[derive(Debug)]
+pub struct AhbDevice {
+    handle: vk::Device,
+    queue_lock: Arc<QueueLock>,
+    ten_bit: bool,
+}
+
+impl AhbDevice {
+    /// The importer on `gpu`, the context of the device this came with.
+    ///
+    /// # Errors
+    /// Another context, or a failed Vulkan call.
+    pub fn importer(self, gpu: GpuContext) -> Result<AhbImporter, AhbImportError> {
+        AhbImporter::new(gpu, self)
+    }
+}
+
+/// Opens the device `descriptor` asks for on `adapter`, with what decoder buffer imports need
+/// besides, for [`GpuContext::request_product_opened`] and
+/// [`GpuContext::request_compatible_opened`].
 ///
 /// # Errors
-/// `gpu` unchanged, and why it cannot import.
-pub fn reopen_for_ahb_import(
-    gpu: GpuContext,
-) -> Result<(GpuContext, AhbImporter), (GpuContext, AhbImportError)> {
-    let adapter = gpu.adapter().clone();
-    let features = gpu.device().features();
-    let limits = gpu.device().limits();
-    let (open, ten_bit) = match open_device(&adapter, features, &limits) {
-        Ok(opened) => opened,
-        Err(error) => return Err((gpu, error)),
-    };
-    let descriptor = wgpu::DeviceDescriptor {
-        required_features: features,
-        required_limits: limits,
-        ..wgpu::DeviceDescriptor::default()
-    };
+/// An adapter that is not Vulkan 1.1, lacks
+/// `VK_ANDROID_external_memory_android_hardware_buffer` or `VK_EXT_queue_family_foreign`, or has
+/// no sampler YCbCr conversion, and a device that does not open.
+pub fn open_for_ahb_import(
+    adapter: &wgpu::Adapter,
+    descriptor: &wgpu::DeviceDescriptor<'_>,
+) -> Result<(OpenedDevice, AhbDevice), AhbImportError> {
+    let (open, ten_bit) = open_device(
+        adapter,
+        descriptor.required_features,
+        &descriptor.required_limits,
+    )?;
+    let handle = open.device.raw_device().handle();
     // SAFETY: `open` was made from this adapter with exactly the descriptor's features.
-    let (device, queue) = match unsafe { adapter.create_device_from_hal(open, &descriptor) } {
-        Ok(created) => created,
-        Err(error) => {
-            return Err((
-                gpu,
-                AhbImportError::Other(format!("wgpu adoption: {error}")),
-            ));
-        }
+    let (device, queue) = unsafe { adapter.create_device_from_hal(open, descriptor) }
+        .map_err(|error| AhbImportError::Other(format!("wgpu adoption: {error}")))?;
+    let queue_lock = Arc::new(QueueLock::default());
+    let opened = OpenedDevice {
+        device,
+        queue,
+        queue_lock: Some(Arc::new(SharedQueueLock(Arc::clone(&queue_lock)))),
     };
-    drop(gpu);
-    let lock = Arc::new(QueueLock::default());
-    let shared: Arc<dyn ExternalQueueLock> = Arc::new(SharedQueueLock(Arc::clone(&lock)));
-    let gpu = GpuContext::from_parts_with_queue_lock(adapter, device, queue, Some(shared));
-    match AhbImporter::new(gpu.clone(), lock, ten_bit) {
-        Ok(importer) => Ok((gpu, importer)),
-        Err(error) => Err((gpu, error)),
-    }
+    Ok((
+        opened,
+        AhbDevice {
+            handle,
+            queue_lock,
+            ten_bit,
+        },
+    ))
 }
 
 /// Raw handles of wgpu's device, valid while the importer holds its [`GpuContext`].
@@ -408,7 +419,7 @@ struct State {
     in_flight: VecDeque<InFlight>,
 }
 
-/// Imports decoder buffers on the device [`reopen_for_ahb_import`] opened.
+/// Imports decoder buffers on the device [`open_for_ahb_import`] opened.
 pub struct AhbImporter {
     state: Mutex<State>,
     raw: Raw,
@@ -529,16 +540,20 @@ fn whole_image() -> vk::ImageSubresourceRange {
 }
 
 impl AhbImporter {
-    fn new(
-        gpu: GpuContext,
-        queue_lock: Arc<QueueLock>,
-        ten_bit: bool,
-    ) -> Result<Self, AhbImportError> {
+    fn new(gpu: GpuContext, opened: AhbDevice) -> Result<Self, AhbImportError> {
+        let AhbDevice {
+            handle,
+            queue_lock,
+            ten_bit,
+        } = opened;
         let raw = {
-            // SAFETY: the context was just made on a Vulkan device; the handles copied out stay
-            // valid while `gpu`, which the importer keeps, keeps the device.
+            // SAFETY: the guard is only read; the handles copied out stay valid while `gpu`,
+            // which the importer keeps, keeps the device.
             let hal = unsafe { gpu.device().as_hal::<wgpu_hal::api::Vulkan>() }
-                .ok_or_else(|| AhbImportError::Other("the GPU device is not Vulkan".into()))?;
+                .filter(|hal| hal.raw_device().handle() == handle)
+                .ok_or_else(|| {
+                    AhbImportError::Other("the GPU context is not the opened device's".into())
+                })?;
             let instance = hal.shared_instance().raw_instance();
             let device = hal.raw_device().clone();
             // SAFETY: the physical device belongs to `instance`.
@@ -1558,6 +1573,7 @@ mod tests {
     use std::sync::Weak;
 
     use alpha2_media::GpuFault;
+    use alpha2_test_support::{Capability, skip};
 
     use super::*;
     use crate::conformance::{Backend, ImportFailure};
@@ -1596,20 +1612,20 @@ mod tests {
     }
 
     fn importer() -> Option<AhbImporter> {
-        let gpu = match pollster::block_on(GpuContext::request_product()) {
-            Ok(gpu) => gpu,
+        let request = alpha2_gpu::ProductRequest::default();
+        let request = GpuContext::request_product_opened(&request, open_for_ahb_import);
+        let opened = match pollster::block_on(request) {
+            Ok(opened) => opened,
             Err(error) => {
-                eprintln!("no GPU here: {error}");
+                skip!(Capability::AhbImport, "no GPU device: {error}");
                 return None;
             }
         };
-        match reopen_for_ahb_import(gpu) {
-            Ok((_, importer)) => Some(importer),
-            Err((_, error)) => {
-                eprintln!("no decoder buffer import here: {error}");
-                None
-            }
-        }
+        let Some(device) = opened.accepted else {
+            skip!(Capability::AhbImport, "{}", opened.refusals);
+            return None;
+        };
+        Some(device.importer(opened.context).expect("an importer"))
     }
 
     fn submit(
@@ -1682,6 +1698,27 @@ mod tests {
     #[test]
     fn ahb_import_conformance() {
         crate::conformance::check::<Conformance>();
+    }
+
+    #[test]
+    fn the_first_open_imports_decoder_buffers() {
+        let mut asked = 0;
+        let request = alpha2_gpu::ProductRequest::default();
+        let request = GpuContext::request_product_opened(&request, |adapter, descriptor| {
+            asked += 1;
+            open_for_ahb_import(adapter, descriptor)
+        });
+        let Ok(opened) = pollster::block_on(request) else {
+            skip!(Capability::AhbImport, "no GPU device");
+            return;
+        };
+        let Some(device) = opened.accepted else {
+            skip!(Capability::AhbImport, "{}", opened.refusals);
+            return;
+        };
+        assert_eq!((asked, opened.refusals.0.len()), (1, 0));
+        let importer = device.importer(opened.context).expect("an importer");
+        import_and_finish(&importer, buffer()).expect("an import");
     }
 
     #[test]

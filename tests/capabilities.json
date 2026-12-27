@@ -237,7 +237,7 @@
   },
   "ahb-import": {
     "description": "Android hardware decoder buffers imported into the renderer's Vulkan device.",
-    "probe": "reopen_for_ahb_import accepts the product GPU and a hardware decoder renders the fixture into a GPU-sampled image reader"
+    "probe": "open_for_ahb_import opens the product GPU's device and a hardware decoder renders the fixture into a GPU-sampled image reader"
   },
   "mediacodec-encode-hevc": {
     "description": "A MediaCodec HEVC encoder that takes 8-bit 3840x2160 and 10-bit input.",
