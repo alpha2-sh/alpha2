@@ -276,8 +276,8 @@ impl ProviderMedia {
             }
             alpha2_os::diagnostic!(
                 "alpha2 native export: extension source {}: {}",
-                source.as_str(),
-                diagnostic_json(source, diagnostic)
+                alpha2_os::one_line(source.as_str()),
+                alpha2_os::one_line(&diagnostic_json(source, diagnostic).to_string())
             );
             diagnostics.seen.push((source.clone(), diagnostic.clone()));
         }

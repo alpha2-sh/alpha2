@@ -440,6 +440,33 @@ def test_the_command_line_writes_audio_alone_and_refuses_video_flags_with_it(
     assert json.loads(lines_in(recorded)[0])["includeVideo"] is False
 
 
+def test_the_command_line_error_holds_no_terminal_command_and_no_forged_line(
+    tmp_path: Path,
+    fake_host: FakeHost,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from alpha2.__main__ import main
+
+    host = fake_host(
+        tmp_path,
+        """
+        request, _ = read_request()
+        send(request, ok=False, error={
+            "code": "INVALID_INPUT",
+            "message": "unknown field X\\x1b[31mY\\x9b1m\\npython -m alpha2 export: fake",
+        })
+        """,
+    )
+    project = tmp_path / "project.json"
+    project.write_text(json.dumps(project_document()), encoding="utf-8")
+    command = ["export", str(project), str(tmp_path / "out.mp4"), "--host", str(host)]
+    assert main([*command, "--end-ticks", "48000"]) == 1
+    printed = capsys.readouterr().err
+    assert "unknown field X\\u001b[31mY\\u009b1m\n" in printed
+    own = [line for line in printed.splitlines() if line.startswith("python -m alpha2")]
+    assert len(own) == 1, printed
+
+
 def test_media_resource_and_font_fields_not_shaped_as_the_host_reads_them_are_refused(
     tmp_path: Path, fake_host: FakeHost
 ) -> None:

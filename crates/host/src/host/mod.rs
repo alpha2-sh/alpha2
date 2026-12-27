@@ -426,8 +426,9 @@ impl Host {
         for family in &families {
             if reported.len() < MAX_REPORTED_FONT_FAMILIES && reported.insert(family.clone()) {
                 alpha2_os::diagnostic!(
-                    "alpha2-host: no supplied font has the family \"{family}\"; text uses the \
-                     fallback order"
+                    "alpha2-host: no supplied font has the family \"{}\"; text uses the \
+                     fallback order",
+                    alpha2_os::one_line(family)
                 );
             }
         }

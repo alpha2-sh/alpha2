@@ -195,7 +195,9 @@ impl Host {
                 };
                 if let Some(reason) = &refused {
                     alpha2_os::diagnostic!(
-                        "alpha2 native web host skipped runtime effect {id}@{version}: {reason}"
+                        "alpha2 native web host skipped runtime effect {}@{version}: {}",
+                        alpha2_os::one_line(id),
+                        alpha2_os::one_line(&reason.to_string())
                     );
                 }
                 refused

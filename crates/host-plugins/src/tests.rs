@@ -1405,6 +1405,21 @@ fn bounded_text_cuts_at_a_character_boundary() {
     );
 }
 
+#[test]
+fn a_log_line_holds_no_escape_sequence_and_no_line_break() {
+    let logged = "a\u{1b}[31m\u{9b}31m\u{7}\nalpha2-host: a line the host never wrote";
+    let line = LogBudget::default()
+        .line(logged.as_bytes())
+        .expect("within the budget");
+    assert!(!line.contains(char::is_control), "{line:?}");
+    assert_eq!(
+        LogBudget::default()
+            .line("caf\u{e9} 3 %".as_bytes())
+            .as_deref(),
+        Some("caf\u{e9} 3 %")
+    );
+}
+
 /// The words the supplied fixture emits for `params`, and what its data records.
 pub(super) fn supplied_words(
     policy: &Policy,
