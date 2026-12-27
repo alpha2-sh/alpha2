@@ -9,7 +9,7 @@
 use std::fs::File;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 #[cfg(unix)]
 mod descriptor_passing;
@@ -82,6 +82,60 @@ pub fn same_file(file: &File, path: &Path) -> io::Result<bool> {
 /// When either path's identity cannot be read for a reason other than it being missing.
 pub fn same_file_at(a: &Path, b: &Path) -> io::Result<bool> {
     platform::same_file_at(a, b)
+}
+
+/// What tells whether a file changed since it was last looked at: its identity, length and times.
+///
+/// Two stamps of an unchanged file are equal. A write in place, another file renamed over the
+/// name, and a modification time set back by a tool all give another stamp. File systems store
+/// times in steps, so a stamp of a file that is not [settled](Self::settled_at) can miss a change.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FileStamp {
+    identity: platform::FileIdentity,
+    length: u64,
+    modified: Option<SystemTime>,
+    changed: Option<SystemTime>,
+}
+
+/// Longer than the coarsest time step of a file system, the 2 seconds of FAT.
+const SETTLED: Duration = Duration::from_secs(3);
+
+impl FileStamp {
+    /// Bytes.
+    #[must_use]
+    pub const fn length(&self) -> u64 {
+        self.length
+    }
+
+    /// The modification time; `None` where the file system has none.
+    #[must_use]
+    pub const fn modified(&self) -> Option<SystemTime> {
+        self.modified
+    }
+
+    /// Whether the last change is at least 3 seconds before `now`, so that a later change shows
+    /// in another stamp. `false` for a time after `now` and for a file without times.
+    #[must_use]
+    pub fn settled_at(&self, now: SystemTime) -> bool {
+        self.changed
+            .or(self.modified)
+            .and_then(|last| now.duration_since(last).ok())
+            .is_some_and(|since| since >= SETTLED)
+    }
+}
+
+/// The stamp of the file `file` is open on.
+///
+/// # Errors
+/// When the file's identity, length or times cannot be read.
+pub fn file_stamp(file: &File) -> io::Result<FileStamp> {
+    let metadata = file.metadata()?;
+    Ok(FileStamp {
+        identity: platform::file_identity(file)?,
+        length: metadata.len(),
+        modified: metadata.modified().ok(),
+        changed: platform::change_time(file, &metadata)?,
+    })
 }
 
 /// How [`publish_no_replace`] or [`publish_replace`] moved a file into place.
@@ -739,6 +793,73 @@ mod tests {
         set_diagnostic_sink(None);
         diagnostic!("sink-test 2");
         assert_eq!(*lines.lock().expect("lines"), ["sink-test 1"]);
+    }
+
+    fn stamp_at(path: &Path) -> FileStamp {
+        file_stamp(&File::open(path).expect("open")).expect("stamp")
+    }
+
+    #[test]
+    fn a_stamp_of_an_untouched_file_is_equal() {
+        let path = scratch("stamp-untouched");
+        fs::write(&path, b"first").expect("write");
+        let stamp = stamp_at(&path);
+        fs::read(&path).expect("read");
+        assert_eq!(stamp_at(&path), stamp);
+        assert_eq!(stamp.length(), 5);
+        assert!(stamp.modified().is_some());
+        fs::remove_file(&path).ok();
+    }
+
+    #[test]
+    fn a_stamp_sees_a_rewrite_of_equal_length_whose_time_was_set_back() {
+        let path = scratch("stamp-set-back");
+        fs::write(&path, b"first").expect("write");
+        let stamp = stamp_at(&path);
+        std::thread::sleep(Duration::from_millis(20));
+        fs::write(&path, b"other").expect("write");
+        OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .and_then(|file| file.set_modified(stamp.modified().expect("time")))
+            .expect("set back");
+        let rewritten = stamp_at(&path);
+        assert_eq!(rewritten.length(), stamp.length());
+        assert_eq!(rewritten.modified(), stamp.modified());
+        assert_ne!(rewritten, stamp);
+        fs::remove_file(&path).ok();
+    }
+
+    #[test]
+    fn a_stamp_sees_a_rename_over_the_name() {
+        let (path, next) = (scratch("stamp-renamed-over"), scratch("stamp-rename"));
+        fs::write(&path, b"first").expect("write");
+        fs::write(&next, b"other").expect("write");
+        let stamp = stamp_at(&path);
+        fs::rename(&next, &path).expect("rename");
+        assert_ne!(stamp_at(&path), stamp);
+        fs::remove_file(&path).ok();
+    }
+
+    #[test]
+    fn a_file_is_settled_three_seconds_after_its_last_change() {
+        let written = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000);
+        let changed = written + Duration::from_secs(10);
+        let stamp = |modified, changed| FileStamp {
+            identity: platform::FileIdentity::default(),
+            length: 0,
+            modified,
+            changed,
+        };
+        for (stamp, last) in [
+            (stamp(Some(written), Some(changed)), changed),
+            (stamp(Some(written), None), written),
+        ] {
+            assert!(!stamp.settled_at(last - Duration::from_secs(60)));
+            assert!(!stamp.settled_at(last + Duration::from_millis(2_999)));
+            assert!(stamp.settled_at(last + Duration::from_secs(3)));
+        }
+        assert!(!stamp(None, None).settled_at(changed + Duration::from_secs(60)));
     }
 
     #[test]

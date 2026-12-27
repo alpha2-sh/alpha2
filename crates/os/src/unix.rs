@@ -7,6 +7,7 @@ use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicI32, Ordering};
+use std::time::{Duration, SystemTime};
 
 use crate::{ProcessMemory, Termination};
 
@@ -106,6 +107,19 @@ pub(crate) type FileIdentity = (u64, u64);
 pub(crate) fn file_identity(file: &File) -> io::Result<FileIdentity> {
     let metadata = file.metadata()?;
     Ok((metadata.dev(), metadata.ino()))
+}
+
+#[expect(clippy::unnecessary_wraps, reason = "Windows can refuse to tell")]
+pub(crate) fn change_time(_: &File, metadata: &fs::Metadata) -> io::Result<Option<SystemTime>> {
+    let nanoseconds = u32::try_from(metadata.ctime_nsec()).unwrap_or(0);
+    let within = Duration::new(0, nanoseconds);
+    let seconds = Duration::from_secs(metadata.ctime().unsigned_abs());
+    Ok(if metadata.ctime() < 0 {
+        SystemTime::UNIX_EPOCH.checked_sub(seconds)
+    } else {
+        SystemTime::UNIX_EPOCH.checked_add(seconds)
+    }
+    .and_then(|second| second.checked_add(within)))
 }
 
 pub(crate) fn path_identity(path: &Path) -> io::Result<Option<FileIdentity>> {
