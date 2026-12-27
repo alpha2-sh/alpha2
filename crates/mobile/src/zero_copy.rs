@@ -624,15 +624,19 @@ mod apple {
             wrapped
         }
 
+        fn drawn(&mut self) -> wgpu::SubmissionIndex {
+            self.context.gpu().submit(std::iter::empty())
+        }
+
         fn finished(
             &mut self,
             _buffer: &LentBuffer,
+            mark: wgpu::SubmissionIndex,
         ) -> Result<(), (alpha2_engine::ErrorCode, String)> {
             let gpu = self.context.gpu();
-            let submitted = gpu.submit(std::iter::empty());
             let timeout = alpha2_native_gpu::metal_wait_timeout();
             match gpu.poll(wgpu::PollType::Wait {
-                submission_index: Some(submitted),
+                submission_index: Some(mark),
                 timeout: Some(timeout),
             }) {
                 Ok(wgpu::PollStatus::WaitSucceeded | wgpu::PollStatus::QueueEmpty) => {

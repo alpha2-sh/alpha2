@@ -8,6 +8,7 @@ use alpha2_engine::extract::{
     RunContext, VideoInput,
 };
 use alpha2_engine::{EngineProject, Exporter, QualityProfile, TextTextures};
+use alpha2_host_media::encode::SinkLender;
 use alpha2_media::{Orientation, Plane, YuvFormat};
 use alpha2_model::{
     Clip, ClipId, MediaKind, MediaSource, Project, ProjectId, ProjectSettings, Timeline, Track,
@@ -274,6 +275,26 @@ fn project(offset: i64, frames: i64) -> EngineProject {
 #[derive(Default)]
 struct Collect(Vec<(u64, u8)>);
 
+struct Reports<F>(F);
+
+impl<F: FnMut(u64, u64)> ExportHost for Reports<F> {
+    fn report(&mut self, done: u64, total: u64) {
+        self.0(done, total);
+    }
+}
+
+struct Holds<F>(F);
+
+impl<F: FnMut()> ExportHost for Holds<F> {
+    fn held(&self) -> bool {
+        true
+    }
+
+    fn wait_while_held(&mut self) {
+        self.0();
+    }
+}
+
 impl VideoSink for Collect {
     fn write_video(
         &mut self,
@@ -335,11 +356,10 @@ fn export_of(
         &mut sources,
         &mut sink,
         (&budget, &CancelToken::default()),
-        &mut |_| Ok(()),
-        &mut |done, total| {
+        &mut Reports(|done, total| {
             budget.halve();
             reports.push((done, total));
-        },
+        }),
     )
     .expect("export");
     assert_eq!(
@@ -463,14 +483,39 @@ fn a_cancelled_export_stops() {
         &mut sources,
         &mut Collect::default(),
         (&FrameBudget::new(1 << 30), &cancel),
-        &mut |_| Ok(()),
-        &mut |_, _| {},
+        &mut (),
     );
     assert!(matches!(result, Err(ExportError::Cancelled)), "{result:?}");
 }
 
 #[test]
-fn the_frame_hook_runs_before_every_turn_and_its_failure_stops_the_export() {
+fn a_held_export_empties_its_sink_before_it_waits_and_a_failure_of_that_stops_it() {
+    struct Settling {
+        frames: Collect,
+        settled: usize,
+        fail_at: Option<usize>,
+    }
+
+    impl VideoSink for Settling {
+        fn write_video(
+            &mut self,
+            index: u64,
+            time: MediaTime,
+            layout: PixelLayout,
+            planes: &[PlaneBuffer],
+        ) -> Result<(), EncodeError> {
+            self.frames.write_video(index, time, layout, planes)
+        }
+
+        fn settle(&mut self) -> Result<(), EncodeError> {
+            if self.fail_at == Some(self.settled) {
+                return Err(EncodeError::Adapter("held".into()));
+            }
+            self.settled += 1;
+            Ok(())
+        }
+    }
+
     let snapshot = project(0, 5);
     let run = |fail_at: Option<usize>| {
         let mut exporter = Exporter::for_project(
@@ -490,7 +535,11 @@ fn the_frame_hook_runs_before_every_turn_and_its_failure_stops_the_export() {
             .map(|stream| SourceStream::Video(Box::new(stream)))
             .map_err(SourceError::from)
         });
-        let mut sink = Collect::default();
+        let mut sink = Settling {
+            frames: Collect::default(),
+            settled: 0,
+            fail_at,
+        };
         let mut calls = 0;
         let result = export_video(
             &snapshot,
@@ -500,17 +549,10 @@ fn the_frame_hook_runs_before_every_turn_and_its_failure_stops_the_export() {
             &mut sources,
             &mut sink,
             (&FrameBudget::new(1 << 30), &CancelToken::default()),
-            &mut |sink| {
-                sink.settle()?;
-                if fail_at == Some(calls) {
-                    return Err(EncodeError::Adapter("held".into()));
-                }
-                calls += 1;
-                Ok(())
-            },
-            &mut |_, _| {},
+            &mut Holds(|| calls += 1),
         );
-        (result, calls, sink.0.len())
+        assert_eq!(calls, sink.settled);
+        (result, calls, sink.frames.0.len())
     };
     let (result, calls, frames) = run(None);
     assert!(result.is_ok(), "{result:?}");
@@ -552,8 +594,7 @@ fn export_surfaces(import: Option<Arc<dyn SurfaceImport>>) -> Result<(), ExportE
         &mut sources,
         &mut Collect::default(),
         (&FrameBudget::new(1 << 30), &CancelToken::default()),
-        &mut |_| Ok(()),
-        &mut |_, _| {},
+        &mut (),
     )
 }
 
@@ -1057,8 +1098,7 @@ fn export_counted_limited(
         &mut sources,
         &mut sink,
         (&FrameBudget::new(1 << 30), &CancelToken::default()),
-        &mut |_| Ok(()),
-        &mut |_, _| {},
+        &mut (),
     )
     .expect("export");
     let handovers = sources.handovers();
@@ -1371,8 +1411,7 @@ fn a_track_that_declares_alpha_is_reported_as_dropped_once_per_source() {
         &mut sources,
         &mut Collect::default(),
         (&FrameBudget::new(1 << 30), &CancelToken::default()),
-        &mut |_| Ok(()),
-        &mut |_, _| {},
+        &mut (),
     )
     .expect("export");
     let dropped = sources.dropped_layers();
@@ -1477,6 +1516,7 @@ struct Targets {
     calls: usize,
     refuse_at: Option<usize>,
     finished: usize,
+    after_finish: Option<Box<dyn Fn(usize)>>,
     luma: Arc<std::sync::Mutex<Option<u8>>>,
 }
 
@@ -1522,7 +1562,15 @@ impl EncoderTargets for Targets {
         })
     }
 
-    fn finished(&mut self, buffer: &LentBuffer) -> Result<(), (ErrorCode, String)> {
+    fn drawn(&mut self) -> wgpu::SubmissionIndex {
+        self.gpu.submit(std::iter::empty())
+    }
+
+    fn finished(
+        &mut self,
+        buffer: &LentBuffer,
+        _mark: wgpu::SubmissionIndex,
+    ) -> Result<(), (ErrorCode, String)> {
         self.finished += 1;
         let (luma, _) = &self.planes[&buffer.surface().addr()];
         let row = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
@@ -1562,6 +1610,9 @@ impl EncoderTargets for Targets {
         let mapped = read.slice(..).get_mapped_range().expect("mapped");
         let middle = mapped[(SIZE / 2 * row + SIZE / 2) as usize];
         *self.luma.lock().expect("luma") = Some(middle);
+        if let Some(after) = &self.after_finish {
+            after(self.finished);
+        }
         Ok(())
     }
 }
@@ -1636,15 +1687,21 @@ impl SourceFrames for MissingOnce<'_> {
     }
 }
 
-fn export_lending(
-    (gpu, renderer): &(alpha2_gpu::GpuContext, Renderer),
+#[derive(Default)]
+struct LendingRun {
     frames: i64,
     lend: bool,
     refuse_at: Option<usize>,
     missing_once: Option<u64>,
-    before_frame: &mut dyn FnMut(usize) -> bool,
+    cancel_at_turn: Option<usize>,
+    after_finish: Option<Box<dyn Fn(usize)>>,
+}
+
+fn export_lending(
+    (gpu, renderer): &(alpha2_gpu::GpuContext, Renderer),
+    run: LendingRun,
 ) -> Lending {
-    let snapshot = project(0, frames);
+    let snapshot = project(0, run.frames);
     let mut exporter = Exporter::for_project(
         &snapshot,
         QualityProfile::export(),
@@ -1663,7 +1720,7 @@ fn export_lending(
     });
     let mut missing = MissingOnce {
         sources: &mut sources,
-        missing: missing_once,
+        missing: run.missing_once,
     };
     let luma = Arc::new(std::sync::Mutex::new(None));
     let mut sink = LendingSink {
@@ -1677,8 +1734,9 @@ fn export_lending(
         gpu: gpu.clone(),
         planes: HashMap::new(),
         calls: 0,
-        refuse_at,
+        refuse_at: run.refuse_at,
         finished: 0,
+        after_finish: run.after_finish,
         luma,
     };
     let cancel = CancelToken::default();
@@ -1688,20 +1746,18 @@ fn export_lending(
         &mut exporter,
         (
             ExportRenderer::Gpu(renderer),
-            lend.then_some(&mut targets as &mut dyn EncoderTargets),
+            run.lend.then_some(&mut targets as &mut dyn EncoderTargets),
         ),
         &mut TextTextures::new(),
         &mut missing,
         &mut sink,
         (&FrameBudget::new(1 << 30), &cancel),
-        &mut |_| {
+        &mut Holds(|| {
             turn += 1;
-            if before_frame(turn) {
+            if run.cancel_at_turn == Some(turn) {
                 cancel.cancel();
             }
-            Ok(())
-        },
-        &mut |_, _| {},
+        }),
     );
     Lending {
         frames: sink.frames.0,
@@ -1718,8 +1774,21 @@ fn frames_drawn_into_lent_buffers_match_the_readback_path() {
     let Some((_turn, gpu)) = gpu_renderer() else {
         return;
     };
-    let read = export_lending(&gpu, 8, false, None, None, &mut |_| false);
-    let lent = export_lending(&gpu, 8, true, None, None, &mut |_| false);
+    let read = export_lending(
+        &gpu,
+        LendingRun {
+            frames: 8,
+            ..LendingRun::default()
+        },
+    );
+    let lent = export_lending(
+        &gpu,
+        LendingRun {
+            frames: 8,
+            lend: true,
+            ..LendingRun::default()
+        },
+    );
     read.result.expect("readback export");
     lent.result.expect("lending export");
     assert_eq!(read.frames.len(), 8);
@@ -1739,8 +1808,22 @@ fn a_refused_buffer_turns_lending_off_and_its_frame_is_read_back() {
     let Some((_turn, gpu)) = gpu_renderer() else {
         return;
     };
-    let read = export_lending(&gpu, 8, false, None, None, &mut |_| false);
-    let lent = export_lending(&gpu, 8, true, Some(2), None, &mut |_| false);
+    let read = export_lending(
+        &gpu,
+        LendingRun {
+            frames: 8,
+            ..LendingRun::default()
+        },
+    );
+    let lent = export_lending(
+        &gpu,
+        LendingRun {
+            frames: 8,
+            lend: true,
+            refuse_at: Some(2),
+            ..LendingRun::default()
+        },
+    );
     lent.result.expect("export");
     assert_eq!(
         (lent.lends, lent.calls, lent.finished, lent.returned),
@@ -1758,18 +1841,83 @@ fn a_waiting_turn_keeps_its_buffer_and_a_cancel_gives_it_back() {
     let Some((_turn, gpu)) = gpu_renderer() else {
         return;
     };
-    let waited = export_lending(&gpu, 6, true, None, Some(3), &mut |_| false);
+    let waited = export_lending(
+        &gpu,
+        LendingRun {
+            frames: 6,
+            lend: true,
+            missing_once: Some(3),
+            ..LendingRun::default()
+        },
+    );
     waited.result.expect("export");
     assert_eq!(waited.frames.len(), 6);
     assert_eq!((waited.lends, waited.returned, waited.finished), (6, 0, 6));
     assert_eq!(waited.calls, 7, "the waiting turn and its retry both drew");
-    let cancelled = export_lending(&gpu, 6, true, None, Some(3), &mut |turn| turn == 5);
+    let cancelled = export_lending(
+        &gpu,
+        LendingRun {
+            frames: 6,
+            lend: true,
+            missing_once: Some(3),
+            cancel_at_turn: Some(5),
+            ..LendingRun::default()
+        },
+    );
     assert!(
         matches!(cancelled.result, Err(ExportError::Cancelled)),
         "{:?}",
         cancelled.result
     );
     assert_eq!((cancelled.lends, cancelled.returned), (4, 1));
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[test]
+fn a_device_lost_after_the_last_lent_frame_fails_the_export_at_its_end() {
+    let _turn = GPU_TEST_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let opened = pollster::block_on(alpha2_gpu::GpuContext::adapters_by_preference_on(
+        wgpu::Backends::VULKAN,
+    ))
+    .into_iter()
+    .find_map(|(_, adapter)| alpha2_gpu::lossy::lossy_vulkan(adapter));
+    let Some((gpu, switch)) = alpha2_test_support::available!(
+        alpha2_test_support::Capability::Vulkan,
+        opened.ok_or("no Vulkan 1.2 device")
+    ) else {
+        return;
+    };
+    let mut renderer = Renderer::new(gpu.clone());
+    renderer.register_builtins().expect("built-in effects");
+    let gpu = (gpu, renderer);
+    let run = |lost_after| {
+        let switch = switch.clone();
+        export_lending(
+            &gpu,
+            LendingRun {
+                frames: 4,
+                lend: true,
+                after_finish: Some(Box::new(move |finished| {
+                    if finished == lost_after {
+                        switch.lose_now();
+                    }
+                })),
+                ..LendingRun::default()
+            },
+        )
+    };
+    run(usize::MAX)
+        .result
+        .expect("control: a device that stays");
+    let lost = run(4);
+    assert_eq!(lost.frames.len(), 4);
+    assert!(
+        matches!(&lost.result, Err(ExportError::Engine(error)) if error.code() == ErrorCode::GpuDeviceLost),
+        "{:?}",
+        lost.result
+    );
 }
 
 fn slowed(interpolation: alpha2_model::FrameInterpolation) -> EngineProject {
@@ -2726,8 +2874,7 @@ fn export_on_gpu(
         sources,
         &mut sink,
         (&FrameBudget::new(1 << 30), &CancelToken::default()),
-        &mut |_| Ok(()),
-        &mut |_, _| {},
+        &mut (),
     );
     (result, sink.0)
 }
@@ -2869,8 +3016,7 @@ fn export_within(
         &mut sources,
         &mut sink,
         (budget, &CancelToken::default()),
-        &mut |_| Ok(()),
-        &mut |done, _| after_frame(done),
+        &mut Reports(|done, _| after_frame(done)),
     );
     (result, sink.0.len())
 }
@@ -3222,8 +3368,7 @@ fn exported_uploads(
         &mut sources,
         &mut sink,
         (&FrameBudget::new(1 << 30), &CancelToken::default()),
-        &mut |_| Ok(()),
-        &mut |_, _| {},
+        &mut (),
     )
     .expect("export");
     let after = uploads(renderer);
@@ -3310,8 +3455,7 @@ fn export_watched(document: Project, frames: i64, budget: u64) -> (Vec<(u64, u8)
         &mut sources,
         &mut sink,
         (&FrameBudget::new(budget), &CancelToken::default()),
-        &mut |_| Ok(()),
-        &mut |_, _| {},
+        &mut (),
     )
     .expect("export");
     (sink.0, submitted(&watched.take_seen()).len())
