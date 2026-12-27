@@ -160,6 +160,7 @@ jobs:
       contains(format(',{0},', inputs.jobs), ',rust-tests,') ||
       contains(format(',{0},', inputs.jobs), ',cpu-renderer,') ||
       contains(format(',{0},', inputs.jobs), ',platform-e2e,') ||
+      contains(format(',{0},', inputs.jobs), ',js,') ||
       contains(format(',{0},', inputs.jobs), ',browser,')) &&
       (needs.changes.outputs.core_rust == 'true' || needs.changes.outputs.host_native == 'true' ||
       needs.changes.outputs.wasm == 'true' || needs.changes.outputs.mobile == 'true' ||
@@ -420,14 +421,15 @@ jobs:
       ${{ !cancelled() && needs.changes.result == 'success' &&
       (needs.release-wasm.result == 'success' ||
       (inputs.wasm-artifact != '' && needs.release-wasm.result == 'skipped')) &&
+      needs.build-plugins-linux.result == 'success' &&
       (!inputs.jobs || contains(format(',{0},', inputs.jobs), ',js,')) &&
       (needs.changes.outputs.core_rust == 'true' || needs.changes.outputs.wasm == 'true' ||
       needs.changes.outputs.js == 'true') }}
-    needs: [changes, release-wasm]
+    needs: [changes, release-wasm, build-plugins-linux]
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
-      ALPHA2_REQUIRE: wasm
+      ALPHA2_REQUIRE: wasm,packed-plugins
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup-rust
@@ -443,8 +445,16 @@ jobs:
         with:
           name: ${{ inputs.wasm-artifact || 'alpha2-build' }}
           path: packages/js
-      - id: test-js
+      - id: plugins
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: alpha2-plugins-linux-x64
+          path: ${{ runner.temp }}/plugins
+      - id: test-js
+        if: ${{ !cancelled() && steps.plugins.outcome == 'success' }}
+        env:
+          ALPHA2_PLUGINS_DIR: ${{ runner.temp }}/plugins
         run: npm run test:js
       - id: typecheck
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
