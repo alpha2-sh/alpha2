@@ -1352,6 +1352,7 @@ pub fn upload_native_frame(
                     .map_err(HostPipelineError::from_error)?;
                 let presentation = SourcePresentation {
                     output_size: size,
+                    canvas: size,
                     visible_rect: metadata.visible_rect,
                     orientation: metadata.orientation,
                     sample_aspect_ratio: (
@@ -1565,6 +1566,7 @@ fn native_presentation(
 ) -> SourcePresentation {
     SourcePresentation {
         output_size: size,
+        canvas: size,
         visible_rect: alpha2_media::Rect {
             x: visible_rect[0],
             y: visible_rect[1],
@@ -1723,6 +1725,7 @@ pub fn upload_frame(
         RenderSize::new(coded.width, coded.height).map_err(HostPipelineError::from_error)?;
     let presentation = SourcePresentation {
         output_size: size,
+        canvas: size,
         visible_rect: frame.visible_rect,
         orientation: frame.orientation,
         sample_aspect_ratio: (frame.sample_aspect_ratio.num, frame.sample_aspect_ratio.den),

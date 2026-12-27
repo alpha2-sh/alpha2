@@ -1424,6 +1424,7 @@ fn render_matte_comp_cpu(
                 sample_aspect_ratio: (1, 1),
                 orientation: alpha2_media::Orientation::UPRIGHT,
                 output_size: size,
+                canvas: size,
                 chroma_siting: alpha2_media::ChromaLocation::Center,
             },
             alpha2_engine::color_policy(&engine_project.project().settings.color),

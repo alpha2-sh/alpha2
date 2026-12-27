@@ -1409,6 +1409,7 @@ impl WebEffectRegistry {
         }
         let presentation = SourcePresentation {
             output_size,
+            canvas: output_size,
             visible_rect: Rect {
                 x: visible[0],
                 y: visible[1],
@@ -2876,6 +2877,7 @@ impl GpuState {
                 source_size,
                 SourcePresentation {
                     output_size,
+                    canvas: output_size,
                     visible_rect: Rect {
                         x: 0,
                         y: 0,
@@ -3004,6 +3006,7 @@ impl GpuState {
             RenderSize::new(output_width, output_height).map_err(|error| typed_error(&error))?;
         let presentation = SourcePresentation {
             output_size,
+            canvas: output_size,
             visible_rect: Rect {
                 x: 0,
                 y: 0,

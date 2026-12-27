@@ -27,6 +27,7 @@ pub fn refuse_hdr(color: ColorPolicy, frame_color: Option<ColorMetadata>) -> Res
 pub fn presentation(frame: &DecodedVideoFrame, size: RenderSize) -> SourcePresentation {
     SourcePresentation {
         output_size: size,
+        canvas: size,
         visible_rect: frame.visible_rect,
         orientation: frame.orientation,
         sample_aspect_ratio: (frame.sample_aspect_ratio.num, frame.sample_aspect_ratio.den),

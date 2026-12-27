@@ -142,6 +142,7 @@ pub fn prepare_gpu_planes(
     refuse_hdr(color, planes.color)?;
     let presentation = SourcePresentation {
         output_size: size,
+        canvas: size,
         visible_rect: facts.visible_rect,
         orientation: facts.orientation,
         sample_aspect_ratio: (facts.sample_aspect_ratio.num, facts.sample_aspect_ratio.den),

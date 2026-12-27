@@ -959,6 +959,7 @@ fn presentation(
 ) -> SourcePresentation {
     SourcePresentation {
         output_size,
+        canvas: output_size,
         visible_rect: Rect {
             x: 0,
             y: 0,

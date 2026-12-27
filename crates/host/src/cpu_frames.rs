@@ -92,6 +92,7 @@ pub fn present_frame(
         RenderSize::new(coded.width, coded.height).map_err(HostPipelineError::from_error)?;
     let presentation = SourcePresentation {
         output_size: size,
+        canvas: size,
         visible_rect: decoded.visible_rect,
         orientation: decoded.orientation,
         sample_aspect_ratio: (
