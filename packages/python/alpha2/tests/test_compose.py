@@ -447,3 +447,42 @@ def test_a_comparison_grid_takes_paths_or_labeled_items_and_hears_one() -> None:
     assert alpha2.validate_project(compiled.project) == []
     with pytest.raises(ValueError, match="no item 2"):
         c.ComparisonGrid(["talk.mp4"], audio_from=2)
+
+
+COMPONENTS: dict[str, tuple[Any, ...]] = {
+    "Title": ("Hi",),
+    "TitleCard": ("Hi",),
+    "LowerThird": ("Hi",),
+    "EndCard": ("Bye",),
+    "Logo": ("photo.jpg",),
+    "Reframe": ("talk.mp4",),
+    "ComparisonGrid": (["talk.mp4", "photo.jpg"],),
+}
+PLACES: dict[str, Any] = {
+    "id": "x",
+    "at": 1,
+    "duration": 5,
+    "inset": 40,
+    "enter": {"type": "fade"},
+    "exit": {"type": "fade"},
+}
+
+
+@pytest.mark.parametrize("name", COMPONENTS)
+def test_a_component_takes_the_fields_that_place_it(name: str) -> None:
+    make = getattr(c, name)
+    node = make(*COMPONENTS[name], **PLACES)
+    assert {field: node.get(field) for field in PLACES} == PLACES
+
+
+@pytest.mark.parametrize("name", COMPONENTS)
+def test_control_the_compiler_takes_the_fields_that_place_a_component(name: str) -> None:
+    node = getattr(c, name)(*COMPONENTS[name])
+    placed = c.Stack([{**node, **PLACES}])
+    compiled = c.Video(placed).compile(facts=FACTS, fonts=[FONT])
+    ends = [
+        clip["timeline_range"]["end"]
+        for track in compiled.project["timeline"]["tracks"]
+        for clip in track["clips"]
+    ]
+    assert max(ends) == 6 * SECOND

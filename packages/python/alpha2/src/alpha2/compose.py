@@ -799,11 +799,7 @@ def _title(
     align: Align | None,
     fade: float | None,
     background: str | Rgba | None,
-    enter: Mapping[str, Any] | None,
-    exit: Mapping[str, Any] | None,
-    id: str | None,
-    at: float | None,
-    duration: float | None,
+    placement: Mapping[str, Any],
 ) -> Node:
     return _node(
         kind,
@@ -812,11 +808,7 @@ def _title(
         align=align,
         fade=fade,
         background=background,
-        enter=enter,
-        exit=exit,
-        id=id,
-        at=at,
-        duration=duration,
+        **placement,
     )
 
 
@@ -826,14 +818,31 @@ def Title(
     subtitle: str | None = None,
     align: Align | None = None,
     fade: float | None = None,
+    inset: float | abc.Sequence[float] | None = None,
     enter: Mapping[str, Any] | None = None,
     exit: Mapping[str, Any] | None = None,
     id: str | None = None,
     at: float | None = None,
     duration: float | None = None,
 ) -> Node:
-    """A title, and a subtitle under it, over what is under them."""
-    return _title("title", text, subtitle, align, fade, None, enter, exit, id, at, duration)
+    """A title, and a subtitle under it, over what is under them; ``inset`` keeps
+    pixels clear around them."""
+    return _title(
+        "title",
+        text,
+        subtitle,
+        align,
+        fade,
+        None,
+        {
+            "inset": inset,
+            "enter": enter,
+            "exit": exit,
+            "id": id,
+            "at": at,
+            "duration": duration,
+        },
+    )
 
 
 def TitleCard(
@@ -843,15 +852,30 @@ def TitleCard(
     align: Align | None = None,
     fade: float | None = None,
     background: str | Rgba | None = None,
+    inset: float | abc.Sequence[float] | None = None,
     enter: Mapping[str, Any] | None = None,
     exit: Mapping[str, Any] | None = None,
     id: str | None = None,
     at: float | None = None,
     duration: float | None = None,
 ) -> Node:
-    """A title on the theme's surface (or ``background``)."""
+    """A title on the theme's surface (or ``background``); ``inset`` keeps pixels clear
+    around the card."""
     return _title(
-        "title_card", text, subtitle, align, fade, background, enter, exit, id, at, duration
+        "title_card",
+        text,
+        subtitle,
+        align,
+        fade,
+        background,
+        {
+            "inset": inset,
+            "enter": enter,
+            "exit": exit,
+            "id": id,
+            "at": at,
+            "duration": duration,
+        },
     )
 
 
@@ -860,18 +884,20 @@ def LowerThird(
     *,
     subtitle: str | None = None,
     fade: float | None = None,
+    inset: float | abc.Sequence[float] | None = None,
     enter: Mapping[str, Any] | None = None,
     exit: Mapping[str, Any] | None = None,
     id: str | None = None,
     at: float | None = None,
     duration: float | None = None,
 ) -> Node:
-    """A name, and a role under it, in the lower left."""
+    """A name, and a role under it, in the lower left; ``inset`` keeps pixels clear around them."""
     return _node(
         "lower_third",
         text=text,
         subtitle=subtitle,
         fade=fade,
+        inset=inset,
         enter=enter,
         exit=exit,
         id=id,
@@ -887,13 +913,15 @@ def EndCard(
     logo: PathLike | None = None,
     background: str | Rgba | None = None,
     fade: float | None = None,
+    inset: float | abc.Sequence[float] | None = None,
     enter: Mapping[str, Any] | None = None,
     exit: Mapping[str, Any] | None = None,
     id: str | None = None,
     at: float | None = None,
     duration: float | None = None,
 ) -> Node:
-    """A closing card: a logo, a title and a subtitle on the theme's surface."""
+    """A closing card: a logo, a title and a subtitle on the theme's surface; ``inset``
+    keeps pixels clear around the card."""
     return _node(
         "end_card",
         text=text,
@@ -901,6 +929,7 @@ def EndCard(
         logo=logo,
         background=background,
         fade=fade,
+        inset=inset,
         enter=enter,
         exit=exit,
         id=id,
@@ -916,12 +945,16 @@ def ComparisonGrid(
     gap: float | None = None,
     length: GridLength | None = None,
     audio_from: int | None = None,
+    inset: float | abc.Sequence[float] | None = None,
+    enter: Mapping[str, Any] | None = None,
+    exit: Mapping[str, Any] | None = None,
     id: str | None = None,
     at: float | None = None,
     duration: float | None = None,
 ) -> Node:
     """Clips side by side: each a path, or ``{"path", "label", "audio"}`` to label its cell or
-    hear it. ``audio_from`` hears the item at that index."""
+    hear it. ``audio_from`` hears the item at that index; ``inset`` keeps pixels clear around the
+    grid."""
     cells: list[dict[str, Any]] = [
         dict(item) if isinstance(item, Mapping) else {"path": os.fspath(item)} for item in items
     ]
@@ -935,6 +968,9 @@ def ComparisonGrid(
         columns=columns,
         gap=gap,
         length=length,
+        inset=inset,
+        enter=enter,
+        exit=exit,
         id=id,
         at=at,
         duration=duration,
@@ -945,12 +981,27 @@ def Reframe(
     video: PathLike,
     *,
     blur: float | None = None,
+    inset: float | abc.Sequence[float] | None = None,
+    enter: Mapping[str, Any] | None = None,
+    exit: Mapping[str, Any] | None = None,
     id: str | None = None,
     at: float | None = None,
+    duration: float | None = None,
 ) -> Node:
     """A video whole in its area over a blurred copy of itself that covers it. ``blur`` is the
-    copy's blur radius as a fraction of its shorter side (default 0.05)."""
-    return _node("reframe", video=video, blur=blur, id=id, at=at)
+    copy's blur radius as a fraction of its shorter side (default 0.05); ``inset`` keeps
+    pixels clear around it."""
+    return _node(
+        "reframe",
+        video=video,
+        blur=blur,
+        inset=inset,
+        enter=enter,
+        exit=exit,
+        id=id,
+        at=at,
+        duration=duration,
+    )
 
 
 def Logo(
@@ -960,6 +1011,7 @@ def Logo(
     size: float | None = None,
     margin: float | None = None,
     opacity: float | None = None,
+    inset: float | abc.Sequence[float] | None = None,
     enter: Mapping[str, Any] | None = None,
     exit: Mapping[str, Any] | None = None,
     id: str | None = None,
@@ -967,7 +1019,8 @@ def Logo(
     duration: float | None = None,
 ) -> Node:
     """A picture in a corner (default ``top-right``), in a square box ``size`` (default 0.15) of
-    the canvas's shorter side, ``margin`` (default the theme's) from the edges."""
+    the canvas's shorter side, ``margin`` (default the theme's) from the edges
+    of its area, which ``inset`` makes smaller."""
     return _node(
         "logo",
         path=path,
@@ -975,6 +1028,7 @@ def Logo(
         size=size,
         margin=margin,
         opacity=opacity,
+        inset=inset,
         enter=enter,
         exit=exit,
         id=id,
