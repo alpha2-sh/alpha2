@@ -321,12 +321,14 @@ class CaptionsNode(TypedDict):
     font_size: NotRequired[Size | None]
     """Font size in pixels. Default: the theme's caption size."""
     highlight: NotRequired[SolidColor | None]
-    """The color `karaoke` and `pop` give the word being said. Default: the theme's accent."""
+    """The color `karaoke` and `pop` give the word being said; only with one of these styles.
+    Default: the theme's accent.
+    """
     id: NotRequired[str | None]
     """The node's name, for other nodes to refer to."""
     max_chars: NotRequired[int | None]
-    """The longest cue words are grouped into, in characters. Default 32 on a tall canvas, 42
-    on a wide one.
+    """The longest cue `words` are grouped into, in characters; only with `words`. Default 32 on
+    a tall canvas, 42 on a wide one.
     """
     position: NotRequired[float | None]
     """Where the text's middle lies, as a fraction of the canvas height. Default depends on the
@@ -1416,12 +1418,12 @@ class Gradient(TypedDict):
 
     angle: NotRequired[float | None]
     """A linear gradient's direction in degrees, as CSS: 0 upward, 90 rightward. A conic one's
-    start. Default 180 for linear (downward), 0 for conic.
+    start. Default 180 for linear (downward), 0 for conic. A radial one takes none.
     """
     center: NotRequired[list[float] | None]
-    """A radial or conic gradient's center. Default `[0.5, 0.5]`."""
+    """A radial or conic gradient's center. Default `[0.5, 0.5]`. A linear one takes none."""
     radius: NotRequired[float | None]
-    """A radial gradient's radius. Default 0.5."""
+    """A radial gradient's radius. Default 0.5. Only a radial one takes it."""
     stops: list[Stop]
     """Two or more colors, evenly spaced unless each says its `offset` in 0..=1."""
 
@@ -1710,7 +1712,7 @@ class NodeStack(TypedDict):
     stagger: NotRequired[float | None]
     """Seconds between the children's entrances. With it, the node's `enter` and `exit` move
     each child rather than the whole, and child `i`'s entrance (its own `enter` too) starts
-    `i * stagger` after the child does.
+    `i * stagger` after the child does. Only where one of them has a motion.
     """
     type: Literal["stack"]
 
@@ -1748,7 +1750,7 @@ class NodeGrid(TypedDict):
     stagger: NotRequired[float | None]
     """Seconds between the children's entrances. With it, the node's `enter` and `exit` move
     each child rather than the whole, and child `i`'s entrance (its own `enter` too) starts
-    `i * stagger` after the child does.
+    `i * stagger` after the child does. Only where one of them has a motion.
     """
     type: Literal["grid"]
 
@@ -1785,8 +1787,6 @@ class NodeMedia(TypedDict):
     """Pixels kept clear inside the parent's area: one number, or `[top, right, bottom, left]`."""
     kind: NotRequired[FileKind | None]
     """What the file holds. Default: by its extension."""
-    label: NotRequired[str | None]
-    """A label a comparison grid shows on the cell."""
     loop: NotRequired[bool]
     """Plays a video again from its start while the node lasts. Its `speed` must be 1."""
     motion_blur: NotRequired[bool]
@@ -1970,12 +1970,14 @@ class NodeCaptions(TypedDict):
     font_size: NotRequired[Size | None]
     """Font size in pixels. Default: the theme's caption size."""
     highlight: NotRequired[SolidColor | None]
-    """The color `karaoke` and `pop` give the word being said. Default: the theme's accent."""
+    """The color `karaoke` and `pop` give the word being said; only with one of these styles.
+    Default: the theme's accent.
+    """
     id: NotRequired[str | None]
     """The node's name, for other nodes to refer to."""
     max_chars: NotRequired[int | None]
-    """The longest cue words are grouped into, in characters. Default 32 on a tall canvas, 42
-    on a wide one.
+    """The longest cue `words` are grouped into, in characters; only with `words`. Default 32 on
+    a tall canvas, 42 on a wide one.
     """
     position: NotRequired[float | None]
     """Where the text's middle lies, as a fraction of the canvas height. Default depends on the
@@ -2035,7 +2037,7 @@ class NodeAudio(TypedDict):
     at: NotRequired[float | None]
     """Seconds from the parent's start (an overlay's: the video's). Ignored in a sequence."""
     duck_depth_db: NotRequired[float | None]
-    """How far ducking lowers it, in dB (negative). Default -12."""
+    """How far ducking lowers it, in dB (negative); only with `duck_under`. Default -12."""
     duck_under: NotRequired[str | None]
     """The `id` of a node (or `body`) whose sound this ducks under, wherever the node stands, a
     group included.
@@ -2097,8 +2099,8 @@ class NodeSlideshow(TypedDict):
     none.
     """
     seconds: NotRequired[float | None]
-    """How long each slide shows, transitions included, in seconds. Default: `fit_to`'s length
-    shared out, else the theme's still length.
+    """How long each slide shows, transitions included, in seconds; not with `fit_to`. Default:
+    `fit_to`'s length shared out, else the theme's still length.
     """
     transition: NotRequired[TransitionChoice | None]
     """What joins slides. Default `theme`."""
@@ -2129,7 +2131,7 @@ class NodeMusicBed(TypedDict):
     at: NotRequired[float | None]
     """Seconds from the parent's start (an overlay's: the video's). Ignored in a sequence."""
     duck_depth_db: NotRequired[float | None]
-    """How far ducking lowers it, in dB (negative). Default -12."""
+    """How far ducking lowers it, in dB (negative); only with `duck_under`. Default -12."""
     duck_under: NotRequired[str | None]
     """The `id` of a node (or `body`) whose sound it ducks under, wherever the node stands, a
     group included.

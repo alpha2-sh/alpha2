@@ -801,6 +801,12 @@ A text animator that sets no property, which changes nothing.
 
 Severity `warning`, level 2.
 
+## lint.field_without_effect
+
+A field of a video on a node that shows a still, where it changes nothing.
+
+Severity `warning`, level 2.
+
 ## lint.hdr_source
 
 A high-dynamic-range source in a project whose color pipeline refuses HDR, so rendering it fails.

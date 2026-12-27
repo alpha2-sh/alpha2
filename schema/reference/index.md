@@ -742,6 +742,7 @@ Every code a diagnosis answers, with its severity, its level and what it means.
 - [`lint.captions_without_word_times`](diagnostics/codes.md#lintcaptions_without_word_times): A caption style that highlights words was given captions without word times, so they draw as bold.
 - [`lint.empty_subpath`](diagnostics/codes.md#lintempty_subpath): A path's subpath without vertices, which draws nothing.
 - [`lint.empty_text_animator`](diagnostics/codes.md#lintempty_text_animator): A text animator that sets no property, which changes nothing.
+- [`lint.field_without_effect`](diagnostics/codes.md#lintfield_without_effect): A field of a video on a node that shows a still, where it changes nothing.
 - [`lint.hdr_source`](diagnostics/codes.md#linthdr_source): A high-dynamic-range source in a project whose color pipeline refuses HDR, so rendering it fails.
 - [`lint.hidden_clip`](diagnostics/codes.md#linthidden_clip): A clip wholly covered for its whole time by an opaque full-frame clip on a later track.
 - [`lint.highlight_without_timed_runs`](diagnostics/codes.md#linthighlight_without_timed_runs): A highlight over a text with no timed run, which draws nothing.

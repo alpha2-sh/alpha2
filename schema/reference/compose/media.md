@@ -23,7 +23,6 @@ A video or still file.
 | `id` | `string \| null` | optional |  | The node's name, for other nodes to refer to. |
 | `inset` | [`Inset`](motion.md#inset)` \| null` | optional |  | Pixels kept clear inside the parent's area: one number, or `[top, right, bottom, left]`. |
 | `kind` | [`FileKind`](#filekind)` \| null` | optional |  | What the file holds. Default: by its extension. |
-| `label` | `string \| null` | optional |  | A label a comparison grid shows on the cell. |
 | `loop` | `boolean` | optional |  | Plays a video again from its start while the node lasts. Its `speed` must be 1. |
 | `motion_blur` | `boolean` | optional |  | Draws its movement (entrance, exit, zoom) with motion blur, averaged over the video's `shutter`. What moves inside a video's own picture is not blurred. |
 | `muted` | `boolean` | optional |  | Silences a video's sound. |
@@ -48,7 +47,7 @@ A sound file.
 | Field | Type | Required | Limits | Text |
 |---|---|---|---|---|
 | `at` | `number \| null` | optional |  | Seconds from the parent's start (an overlay's: the video's). Ignored in a sequence. |
-| `duck_depth_db` | `number \| null` | optional |  | How far ducking lowers it, in dB (negative). Default -12. |
+| `duck_depth_db` | `number \| null` | optional |  | How far ducking lowers it, in dB (negative); only with `duck_under`. Default -12. |
 | `duck_under` | `string \| null` | optional |  | The `id` of a node (or `body`) whose sound this ducks under, wherever the node stands, a group included. |
 | `duration` | `number \| null` | optional |  | Length in seconds. Default: the node's own length, else what its parent gives it. |
 | `fade_in` | `number \| null` | optional |  | Seconds of fade in. |
@@ -67,7 +66,7 @@ Music under the video, faded in and out and ducked under speech.
 | Field | Type | Required | Limits | Text |
 |---|---|---|---|---|
 | `at` | `number \| null` | optional |  | Seconds from the parent's start (an overlay's: the video's). Ignored in a sequence. |
-| `duck_depth_db` | `number \| null` | optional |  | How far ducking lowers it, in dB (negative). Default -12. |
+| `duck_depth_db` | `number \| null` | optional |  | How far ducking lowers it, in dB (negative); only with `duck_under`. Default -12. |
 | `duck_under` | `string \| null` | optional |  | The `id` of a node (or `body`) whose sound it ducks under, wherever the node stands, a group included. |
 | `duration` | `number \| null` | optional |  | Length in seconds. Default: the node's own length, else what its parent gives it. |
 | `fade_in` | `number \| null` | optional |  | Seconds of fade in. Default 1. |
@@ -89,7 +88,7 @@ Stills or clips in turn, with transitions and slow zooms.
 | `id` | `string \| null` | optional |  | The node's name, for other nodes to refer to. |
 | `items` | [`MediaItem`](#mediaitem)`[]` | required |  | The slides. |
 | `ken_burns` | `number \| null` | optional |  | How far each slide zooms in over its time, as a multiple (1.15 ends 15% larger). Default none. |
-| `seconds` | `number \| null` | optional |  | How long each slide shows, transitions included, in seconds. Default: `fit_to`'s length shared out, else the theme's still length. |
+| `seconds` | `number \| null` | optional |  | How long each slide shows, transitions included, in seconds; not with `fit_to`. Default: `fit_to`'s length shared out, else the theme's still length. |
 | `transition` | [`TransitionChoice`](containers.md#transitionchoice)` \| null` | optional |  | What joins slides. Default `theme`. |
 
 ## captioned_video

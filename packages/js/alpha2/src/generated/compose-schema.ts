@@ -339,7 +339,8 @@ export interface CaptionsNode {
    */
   readonly font_size?: Size | null;
   /**
-   * The color `karaoke` and `pop` give the word being said. Default: the theme's accent.
+   * The color `karaoke` and `pop` give the word being said; only with one of these styles.
+   * Default: the theme's accent.
    */
   readonly highlight?: SolidColor | null;
   /**
@@ -347,8 +348,8 @@ export interface CaptionsNode {
    */
   readonly id?: string | null;
   /**
-   * The longest cue words are grouped into, in characters. Default 32 on a tall canvas, 42
-   * on a wide one.
+   * The longest cue `words` are grouped into, in characters; only with `words`. Default 32 on
+   * a tall canvas, 42 on a wide one.
    */
   readonly max_chars?: number | null;
   /**
@@ -1917,15 +1918,15 @@ export type Geometry =
 export interface Gradient {
   /**
    * A linear gradient's direction in degrees, as CSS: 0 upward, 90 rightward. A conic one's
-   * start. Default 180 for linear (downward), 0 for conic.
+   * start. Default 180 for linear (downward), 0 for conic. A radial one takes none.
    */
   readonly angle?: number | null;
   /**
-   * A radial or conic gradient's center. Default `[0.5, 0.5]`.
+   * A radial or conic gradient's center. Default `[0.5, 0.5]`. A linear one takes none.
    */
   readonly center?: readonly [number, number] | null;
   /**
-   * A radial gradient's radius. Default 0.5.
+   * A radial gradient's radius. Default 0.5. Only a radial one takes it.
    */
   readonly radius?: number | null;
   /**
@@ -2384,7 +2385,7 @@ export type Node =
       /**
        * Seconds between the children's entrances. With it, the node's `enter` and `exit` move
        * each child rather than the whole, and child `i`'s entrance (its own `enter` too) starts
-       * `i * stagger` after the child does.
+       * `i * stagger` after the child does. Only where one of them has a motion.
        */
       readonly stagger?: number | null;
       /**
@@ -2441,7 +2442,7 @@ export type Node =
       /**
        * Seconds between the children's entrances. With it, the node's `enter` and `exit` move
        * each child rather than the whole, and child `i`'s entrance (its own `enter` too) starts
-       * `i * stagger` after the child does.
+       * `i * stagger` after the child does. Only where one of them has a motion.
        */
       readonly stagger?: number | null;
       /**
@@ -2504,10 +2505,6 @@ export type Node =
        * What the file holds. Default: by its extension.
        */
       readonly kind?: FileKind | null;
-      /**
-       * A label a comparison grid shows on the cell.
-       */
-      readonly label?: string | null;
       /**
        * Plays a video again from its start while the node lasts. Its `speed` must be 1.
        */
@@ -2790,7 +2787,8 @@ export type Node =
        */
       readonly font_size?: Size | null;
       /**
-       * The color `karaoke` and `pop` give the word being said. Default: the theme's accent.
+       * The color `karaoke` and `pop` give the word being said; only with one of these styles.
+       * Default: the theme's accent.
        */
       readonly highlight?: SolidColor | null;
       /**
@@ -2798,8 +2796,8 @@ export type Node =
        */
       readonly id?: string | null;
       /**
-       * The longest cue words are grouped into, in characters. Default 32 on a tall canvas, 42
-       * on a wide one.
+       * The longest cue `words` are grouped into, in characters; only with `words`. Default 32 on
+       * a tall canvas, 42 on a wide one.
        */
       readonly max_chars?: number | null;
       /**
@@ -2887,7 +2885,7 @@ export type Node =
        */
       readonly at?: number | null;
       /**
-       * How far ducking lowers it, in dB (negative). Default -12.
+       * How far ducking lowers it, in dB (negative); only with `duck_under`. Default -12.
        */
       readonly duck_depth_db?: number | null;
       /**
@@ -2987,8 +2985,8 @@ export type Node =
        */
       readonly ken_burns?: number | null;
       /**
-       * How long each slide shows, transitions included, in seconds. Default: `fit_to`'s length
-       * shared out, else the theme's still length.
+       * How long each slide shows, transitions included, in seconds; not with `fit_to`. Default:
+       * `fit_to`'s length shared out, else the theme's still length.
        */
       readonly seconds?: number | null;
       /**
@@ -3033,7 +3031,7 @@ export type Node =
        */
       readonly at?: number | null;
       /**
-       * How far ducking lowers it, in dB (negative). Default -12.
+       * How far ducking lowers it, in dB (negative); only with `duck_under`. Default -12.
        */
       readonly duck_depth_db?: number | null;
       /**

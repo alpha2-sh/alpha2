@@ -556,7 +556,7 @@ pub struct Stack {
     pub exit: Option<Motion>,
     /// Seconds between the children's entrances. With it, the node's `enter` and `exit` move
     /// each child rather than the whole, and child `i`'s entrance (its own `enter` too) starts
-    /// `i * stagger` after the child does.
+    /// `i * stagger` after the child does. Only where one of them has a motion.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stagger: Option<f64>,
 }
@@ -598,7 +598,7 @@ pub struct Grid {
     pub exit: Option<Motion>,
     /// Seconds between the children's entrances. With it, the node's `enter` and `exit` move
     /// each child rather than the whole, and child `i`'s entrance (its own `enter` too) starts
-    /// `i * stagger` after the child does.
+    /// `i * stagger` after the child does. Only where one of them has a motion.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stagger: Option<f64>,
 }
@@ -716,9 +716,6 @@ pub struct Media {
     /// A Gaussian blur's radius, as a fraction of the picture's shorter side.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blur: Option<f32>,
-    /// A label a comparison grid shows on the cell.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub label: Option<String>,
     /// Seconds from the parent's start (an overlay's: the video's). Ignored in a sequence.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub at: Option<f64>,
@@ -772,7 +769,6 @@ impl Media {
             when_short: None,
             when_long: None,
             blur: None,
-            label: None,
             at: None,
             duration: None,
             inset: None,
@@ -1378,13 +1374,13 @@ pub struct Gradient {
     /// Two or more colors, evenly spaced unless each says its `offset` in 0..=1.
     pub stops: Vec<Stop>,
     /// A linear gradient's direction in degrees, as CSS: 0 upward, 90 rightward. A conic one's
-    /// start. Default 180 for linear (downward), 0 for conic.
+    /// start. Default 180 for linear (downward), 0 for conic. A radial one takes none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub angle: Option<f32>,
-    /// A radial or conic gradient's center. Default `[0.5, 0.5]`.
+    /// A radial or conic gradient's center. Default `[0.5, 0.5]`. A linear one takes none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub center: Option<[f32; 2]>,
-    /// A radial gradient's radius. Default 0.5.
+    /// A radial gradient's radius. Default 0.5. Only a radial one takes it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub radius: Option<f32>,
 }
@@ -1550,8 +1546,8 @@ pub struct Captions {
     /// How the captions look. Default `outline`.
     #[serde(default)]
     pub style: CaptionStyle,
-    /// The longest cue words are grouped into, in characters. Default 32 on a tall canvas, 42
-    /// on a wide one.
+    /// The longest cue `words` are grouped into, in characters; only with `words`. Default 32 on
+    /// a tall canvas, 42 on a wide one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_chars: Option<u32>,
     /// Font size in pixels. Default: the theme's caption size.
@@ -1560,7 +1556,8 @@ pub struct Captions {
     /// Text color. Default: the theme's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color: Option<SolidColor>,
-    /// The color `karaoke` and `pop` give the word being said. Default: the theme's accent.
+    /// The color `karaoke` and `pop` give the word being said; only with one of these styles.
+    /// Default: the theme's accent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub highlight: Option<SolidColor>,
     /// Each speaker's look, keyed by a WebVTT voice or a cue's `speaker`; it overrides the
@@ -1701,7 +1698,7 @@ pub struct Audio {
     /// group included.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duck_under: Option<String>,
-    /// How far ducking lowers it, in dB (negative). Default -12.
+    /// How far ducking lowers it, in dB (negative); only with `duck_under`. Default -12.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duck_depth_db: Option<f32>,
     /// Seconds from the parent's start (an overlay's: the video's). Ignored in a sequence.
@@ -1742,8 +1739,8 @@ pub struct Slideshow {
     pub id: Option<String>,
     /// The slides.
     pub items: Vec<MediaItem>,
-    /// How long each slide shows, transitions included, in seconds. Default: `fit_to`'s length
-    /// shared out, else the theme's still length.
+    /// How long each slide shows, transitions included, in seconds; not with `fit_to`. Default:
+    /// `fit_to`'s length shared out, else the theme's still length.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seconds: Option<f64>,
     /// A sound file whose length the slides share out. It is not played; add it as a music bed.
@@ -1808,7 +1805,7 @@ pub struct MusicBed {
     /// group included.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duck_under: Option<String>,
-    /// How far ducking lowers it, in dB (negative). Default -12.
+    /// How far ducking lowers it, in dB (negative); only with `duck_under`. Default -12.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duck_depth_db: Option<f32>,
     /// Plays the file again from its start while the video lasts. Default true.

@@ -31,7 +31,7 @@ Children over each other, each over the ones before.
 | `exit` | [`Motion`](motion.md#motion)` \| null` | optional |  | How it goes out, ending at its end. |
 | `id` | `string \| null` | optional |  | The node's name, for other nodes to refer to. |
 | `inset` | [`Inset`](motion.md#inset)` \| null` | optional |  | Pixels kept clear inside the parent's area: one number, or `[top, right, bottom, left]`. |
-| `stagger` | `number \| null` | optional |  | Seconds between the children's entrances. With it, the node's `enter` and `exit` move each child rather than the whole, and child `i`'s entrance (its own `enter` too) starts `i * stagger` after the child does. |
+| `stagger` | `number \| null` | optional |  | Seconds between the children's entrances. With it, the node's `enter` and `exit` move each child rather than the whole, and child `i`'s entrance (its own `enter` too) starts `i * stagger` after the child does. Only where one of them has a motion. |
 
 ## grid
 
@@ -49,7 +49,7 @@ Children in the cells of a grid, row by row.
 | `id` | `string \| null` | optional |  | The node's name, for other nodes to refer to. |
 | `inset` | [`Inset`](motion.md#inset)` \| null` | optional |  | Pixels kept clear inside the parent's area: one number, or `[top, right, bottom, left]`. |
 | `length` | [`GridLength`](#gridlength) | default `"shortest"` |  | How long the grid lasts when its cells differ, and what a cell that ends early shows. Default `shortest`. |
-| `stagger` | `number \| null` | optional |  | Seconds between the children's entrances. With it, the node's `enter` and `exit` move each child rather than the whole, and child `i`'s entrance (its own `enter` too) starts `i * stagger` after the child does. |
+| `stagger` | `number \| null` | optional |  | Seconds between the children's entrances. With it, the node's `enter` and `exit` move each child rather than the whole, and child `i`'s entrance (its own `enter` too) starts `i * stagger` after the child does. Only where one of them has a motion. |
 
 ## group
 

@@ -355,11 +355,23 @@ impl Context<'_> {
     /// Lowers a paint, resolving theme colors and spacing gradient stops.
     #[allow(clippy::cast_precision_loss)]
     pub(crate) fn paint(&self, paint: &PaintChoice, path: &str) -> Result<PaintPrim, ComposeError> {
-        let stops = |gradient: &Gradient| {
+        let stops = |gradient: &Gradient, kind: &str| {
+            let set = [
+                ("angle", gradient.angle.is_some(), kind != "radial"),
+                ("center", gradient.center.is_some(), kind != "linear"),
+                ("radius", gradient.radius.is_some(), kind == "radial"),
+            ];
+            if let Some((field, ..)) = set.iter().find(|(_, written, takes)| *written && !takes) {
+                return Err(Self::error(
+                    &format!("{path}.{kind}.{field}"),
+                    format!("a {kind} gradient has no {field}"),
+                ));
+            }
+            let at = format!("{path}.{kind}.stops");
             let count = gradient.stops.len();
             if !(2..=alpha2_model::MAX_GRADIENT_STOPS).contains(&count) {
                 return Err(Self::error(
-                    &format!("{path}.stops"),
+                    &at,
                     format!(
                         "a gradient has 2 to {} stops",
                         alpha2_model::MAX_GRADIENT_STOPS
@@ -378,7 +390,7 @@ impl Context<'_> {
                     };
                     if !(previous..=1.0).contains(&offset) {
                         return Err(Self::error(
-                            &format!("{path}.stops[{index}].offset"),
+                            &format!("{at}[{index}].offset"),
                             "offsets are in 0..=1, each not before the one before",
                         ));
                     }
@@ -392,16 +404,16 @@ impl Context<'_> {
             PaintChoice::Color(color) => PaintPrim::Solid(*color),
             PaintChoice::Theme(theme) => PaintPrim::Solid(self.theme_color(*theme)),
             PaintChoice::Linear(LinearPaint { linear }) => PaintPrim::Linear {
-                stops: stops(linear)?,
+                stops: stops(linear, "linear")?,
                 angle: linear.angle.unwrap_or(180.0),
             },
             PaintChoice::Radial(RadialPaint { radial }) => PaintPrim::Radial {
-                stops: stops(radial)?,
+                stops: stops(radial, "radial")?,
                 center: center(radial),
                 radius: radial.radius.unwrap_or(0.5),
             },
             PaintChoice::Conic(ConicPaint { conic }) => PaintPrim::Conic {
-                stops: stops(conic)?,
+                stops: stops(conic, "conic")?,
                 center: center(conic),
                 angle: conic.angle.unwrap_or(0.0),
             },

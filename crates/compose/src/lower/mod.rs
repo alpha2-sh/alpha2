@@ -80,6 +80,17 @@ fn motion_fields(node: &Node) -> (Option<&Motion>, Option<&Motion>, Option<f64>)
     }
 }
 
+fn has_staggered_motion(node: &Node) -> bool {
+    let children = match node {
+        Node::Stack(node) => &node.children,
+        Node::Grid(node) => &node.children,
+        _ => return false,
+    };
+    let (enter, exit, _) = motion_fields(node);
+    let enters = |child| motion_fields(child).0.is_some();
+    enter.is_some() || exit.is_some() || children.iter().any(enters)
+}
+
 const ALIGNS: [(Align, f32, f32); 9] = [
     (Align::Center, 0.5, 0.5),
     (Align::Top, 0.5, 0.0),
@@ -343,7 +354,14 @@ impl Context<'_> {
             prim.head_mut().motion = Some(Box::new(NodeMotion { enter, exit }));
         }
         if let Some(stagger) = stagger {
-            prim.head_mut().stagger = Self::time(path, "stagger", stagger)?;
+            let stagger = Self::time(path, "stagger", stagger)?;
+            if stagger > 0 && !has_staggered_motion(node) {
+                return Err(Self::error(
+                    &format!("{path}.stagger"),
+                    "nothing enters: give the node or its children an `enter`",
+                ));
+            }
+            prim.head_mut().stagger = stagger;
         }
         Ok(prim)
     }

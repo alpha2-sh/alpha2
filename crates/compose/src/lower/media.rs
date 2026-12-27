@@ -62,11 +62,15 @@ impl Context<'_> {
                     format!("\"{}\" is a sound file: use an audio node", media.path),
                 ));
             }
-            FileKind::Image => Content::Image {
-                file: media.path.clone(),
-                size: size.ok_or_else(|| missing("picture size"))?,
-                blur,
-            },
+            FileKind::Image => {
+                let size = size.ok_or_else(|| missing("picture size"))?;
+                self.tell_video_fields(media, path);
+                Content::Image {
+                    file: media.path.clone(),
+                    size,
+                    blur,
+                }
+            }
             FileKind::Video => {
                 let facts = facts.ok_or_else(|| missing("media facts"))?;
                 let end = self.facts_duration(&media.path, &format!("{path}.path"))?;
@@ -153,6 +157,30 @@ impl Context<'_> {
             motion_blur: media.motion_blur,
             content,
         })))
+    }
+
+    fn tell_video_fields(&mut self, media: &Media, path: &str) {
+        let written = [
+            ("trim_start", media.trim_start.is_some()),
+            ("trim_end", media.trim_end.is_some()),
+            ("speed", media.speed.is_some()),
+            ("speed_points", !media.speed_points.is_empty()),
+            ("preserve_pitch", media.preserve_pitch.is_some()),
+            ("pitch_cents", media.pitch_cents.is_some()),
+            ("loop", media.r#loop),
+            ("reverse", media.reverse),
+            ("frame_interpolation", media.frame_interpolation.is_some()),
+            ("when_short", media.when_short.is_some()),
+            ("when_long", media.when_long.is_some()),
+            ("volume", media.volume.is_some()),
+        ];
+        for (field, _) in written.into_iter().filter(|(_, written)| *written) {
+            self.warn(
+                &crate::diagnose::LINT_FIELD_WITHOUT_EFFECT,
+                &format!("{path}.{field}"),
+                format!("\"{}\" is a still, which has no {field}", media.path),
+            );
+        }
     }
 
     fn gain(path: &str, field: &str, value: f32) -> Result<f32, ComposeError> {
@@ -495,6 +523,20 @@ impl Context<'_> {
                 "captions take exactly one of cues, words, file, srt and vtt",
             ));
         }
+        if captions.max_chars.is_some() && captions.words.is_empty() {
+            return Err(Self::error(
+                &format!("{path}.max_chars"),
+                "it groups `words`, which these captions do not have",
+            ));
+        }
+        if captions.highlight.is_some()
+            && !matches!(captions.style, CaptionStyle::Karaoke | CaptionStyle::Pop)
+        {
+            return Err(Self::error(
+                &format!("{path}.highlight"),
+                "only the styles `karaoke` and `pop` highlight a word",
+            ));
+        }
         let vertical = self.vertical();
         let cues = if !captions.cues.is_empty() {
             Self::cues(&captions.cues, &format!("{path}.cues"))?
@@ -821,6 +863,12 @@ impl Context<'_> {
         let end = self.facts_duration(file, &format!("{path}.path"))?;
         let (trim_start, trim_end) =
             self.trim(&path, (trim_start, trim_end), end, frame_ticks(self.rate))?;
+        if duck_depth_db.is_some() && duck_under.is_none() {
+            return Err(Self::error(
+                &format!("{path}.duck_depth_db"),
+                "it ducks under nothing: name a node in `duck_under`",
+            ));
+        }
         let depth = duck_depth_db.unwrap_or(-12.0);
         if !(depth.is_finite() && (alpha2_model::MIN_LEVEL_DB..=0.0).contains(&depth)) {
             return Err(Self::error(
@@ -860,7 +908,13 @@ impl Context<'_> {
             .as_ref()
             .map_or(0.0, |transition| transition.duration);
         let slides = slideshow.items.len();
-        let field = if slideshow.seconds.is_none() && slideshow.fit_to.is_some() {
+        if slideshow.seconds.is_some() && slideshow.fit_to.is_some() {
+            return Err(Self::error(
+                &format!("{path}.fit_to"),
+                "the slides last `seconds` each: give one of `seconds` and `fit_to`",
+            ));
+        }
+        let field = if slideshow.fit_to.is_some() {
             "fit_to"
         } else {
             "seconds"

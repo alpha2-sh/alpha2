@@ -24,6 +24,11 @@
     "severity": "warning",
     "summary": "A text animator that sets no property, which changes nothing."
   },
+  "lint.field_without_effect": {
+    "level": 2,
+    "severity": "warning",
+    "summary": "A field of a video on a node that shows a still, where it changes nothing."
+  },
   "lint.hdr_source": {
     "level": 2,
     "severity": "warning",

@@ -311,7 +311,7 @@
               "type": "null"
             }
           ],
-          "description": "The color `karaoke` and `pop` give the word being said. Default: the theme's accent."
+          "description": "The color `karaoke` and `pop` give the word being said; only with one of these styles.\nDefault: the theme's accent."
         },
         "id": {
           "description": "The node's name, for other nodes to refer to.",
@@ -321,7 +321,7 @@
           ]
         },
         "max_chars": {
-          "description": "The longest cue words are grouped into, in characters. Default 32 on a tall canvas, 42\non a wide one.",
+          "description": "The longest cue `words` are grouped into, in characters; only with `words`. Default 32 on\na tall canvas, 42 on a wide one.",
           "format": "uint32",
           "maximum": 4294967295,
           "minimum": 0,
@@ -7356,7 +7356,7 @@
       "description": "Colors spread over a gradient.",
       "properties": {
         "angle": {
-          "description": "A linear gradient's direction in degrees, as CSS: 0 upward, 90 rightward. A conic one's\nstart. Default 180 for linear (downward), 0 for conic.",
+          "description": "A linear gradient's direction in degrees, as CSS: 0 upward, 90 rightward. A conic one's\nstart. Default 180 for linear (downward), 0 for conic. A radial one takes none.",
           "format": "float",
           "type": [
             "number",
@@ -7364,7 +7364,7 @@
           ]
         },
         "center": {
-          "description": "A radial or conic gradient's center. Default `[0.5, 0.5]`.",
+          "description": "A radial or conic gradient's center. Default `[0.5, 0.5]`. A linear one takes none.",
           "items": {
             "format": "float",
             "type": "number"
@@ -7377,7 +7377,7 @@
           ]
         },
         "radius": {
-          "description": "A radial gradient's radius. Default 0.5.",
+          "description": "A radial gradient's radius. Default 0.5. Only a radial one takes it.",
           "format": "float",
           "type": [
             "number",
@@ -8400,7 +8400,7 @@
               "description": "Pixels kept clear inside the parent's area: one number, or `[top, right, bottom, left]`."
             },
             "stagger": {
-              "description": "Seconds between the children's entrances. With it, the node's `enter` and `exit` move\neach child rather than the whole, and child `i`'s entrance (its own `enter` too) starts\n`i * stagger` after the child does.",
+              "description": "Seconds between the children's entrances. With it, the node's `enter` and `exit` move\neach child rather than the whole, and child `i`'s entrance (its own `enter` too) starts\n`i * stagger` after the child does. Only where one of them has a motion.",
               "format": "double",
               "type": [
                 "number",
@@ -8507,7 +8507,7 @@
               "description": "How long the grid lasts when its cells differ, and what a cell that ends early shows.\nDefault `shortest`."
             },
             "stagger": {
-              "description": "Seconds between the children's entrances. With it, the node's `enter` and `exit` move\neach child rather than the whole, and child `i`'s entrance (its own `enter` too) starts\n`i * stagger` after the child does.",
+              "description": "Seconds between the children's entrances. With it, the node's `enter` and `exit` move\neach child rather than the whole, and child `i`'s entrance (its own `enter` too) starts\n`i * stagger` after the child does. Only where one of them has a motion.",
               "format": "double",
               "type": [
                 "number",
@@ -8652,13 +8652,6 @@
                 }
               ],
               "description": "What the file holds. Default: by its extension."
-            },
-            "label": {
-              "description": "A label a comparison grid shows on the cell.",
-              "type": [
-                "string",
-                "null"
-              ]
             },
             "loop": {
               "description": "Plays a video again from its start while the node lasts. Its `speed` must be 1.",
@@ -9215,7 +9208,7 @@
                   "type": "null"
                 }
               ],
-              "description": "The color `karaoke` and `pop` give the word being said. Default: the theme's accent."
+              "description": "The color `karaoke` and `pop` give the word being said; only with one of these styles.\nDefault: the theme's accent."
             },
             "id": {
               "description": "The node's name, for other nodes to refer to.",
@@ -9225,7 +9218,7 @@
               ]
             },
             "max_chars": {
-              "description": "The longest cue words are grouped into, in characters. Default 32 on a tall canvas, 42\non a wide one.",
+              "description": "The longest cue `words` are grouped into, in characters; only with `words`. Default 32 on\na tall canvas, 42 on a wide one.",
               "format": "uint32",
               "maximum": 4294967295,
               "minimum": 0,
@@ -9391,7 +9384,7 @@
               ]
             },
             "duck_depth_db": {
-              "description": "How far ducking lowers it, in dB (negative). Default -12.",
+              "description": "How far ducking lowers it, in dB (negative); only with `duck_under`. Default -12.",
               "format": "float",
               "type": [
                 "number",
@@ -9574,7 +9567,7 @@
               ]
             },
             "seconds": {
-              "description": "How long each slide shows, transitions included, in seconds. Default: `fit_to`'s length\nshared out, else the theme's still length.",
+              "description": "How long each slide shows, transitions included, in seconds; not with `fit_to`. Default:\n`fit_to`'s length shared out, else the theme's still length.",
               "format": "double",
               "type": [
                 "number",
@@ -9666,7 +9659,7 @@
               ]
             },
             "duck_depth_db": {
-              "description": "How far ducking lowers it, in dB (negative). Default -12.",
+              "description": "How far ducking lowers it, in dB (negative); only with `duck_under`. Default -12.",
               "format": "float",
               "type": [
                 "number",

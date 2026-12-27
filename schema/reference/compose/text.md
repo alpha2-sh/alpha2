@@ -71,9 +71,9 @@ Timed text from cues, a SubRip or WebVTT file, or word timestamps.
 | `duration` | `number \| null` | optional |  | Length in seconds. Default: the node's own length, else what its parent gives it. |
 | `file` | `string \| null` | optional |  | A SubRip (`.srt`) or WebVTT (`.vtt`) file, read by the binding. |
 | `font_size` | [`Size`](spec.md#size)` \| null` | optional |  | Font size in pixels. Default: the theme's caption size. |
-| `highlight` | [`SolidColor`](shapes.md#solidcolor)` \| null` | optional |  | The color `karaoke` and `pop` give the word being said. Default: the theme's accent. |
+| `highlight` | [`SolidColor`](shapes.md#solidcolor)` \| null` | optional |  | The color `karaoke` and `pop` give the word being said; only with one of these styles. Default: the theme's accent. |
 | `id` | `string \| null` | optional |  | The node's name, for other nodes to refer to. |
-| `max_chars` | `integer \| null` | optional | format uint32 | The longest cue words are grouped into, in characters. Default 32 on a tall canvas, 42 on a wide one. |
+| `max_chars` | `integer \| null` | optional | format uint32 | The longest cue `words` are grouped into, in characters; only with `words`. Default 32 on a tall canvas, 42 on a wide one. |
 | `position` | `number \| null` | optional |  | Where the text's middle lies, as a fraction of the canvas height. Default depends on the style and the canvas's shape. |
 | `speakers` | `Record<string, `[`SpeakerLook`](#speakerlook)`>` | optional |  | Each speaker's look, keyed by a WebVTT voice or a cue's `speaker`; it overrides the style. |
 | `srt` | `string \| null` | optional |  | SubRip text. |
@@ -93,9 +93,9 @@ Timed text.
 | `duration` | `number \| null` | optional |  | Length in seconds. Default: the node's own length, else what its parent gives it. |
 | `file` | `string \| null` | optional |  | A SubRip (`.srt`) or WebVTT (`.vtt`) file, read by the binding. |
 | `font_size` | [`Size`](spec.md#size)` \| null` | optional |  | Font size in pixels. Default: the theme's caption size. |
-| `highlight` | [`SolidColor`](shapes.md#solidcolor)` \| null` | optional |  | The color `karaoke` and `pop` give the word being said. Default: the theme's accent. |
+| `highlight` | [`SolidColor`](shapes.md#solidcolor)` \| null` | optional |  | The color `karaoke` and `pop` give the word being said; only with one of these styles. Default: the theme's accent. |
 | `id` | `string \| null` | optional |  | The node's name, for other nodes to refer to. |
-| `max_chars` | `integer \| null` | optional | format uint32 | The longest cue words are grouped into, in characters. Default 32 on a tall canvas, 42 on a wide one. |
+| `max_chars` | `integer \| null` | optional | format uint32 | The longest cue `words` are grouped into, in characters; only with `words`. Default 32 on a tall canvas, 42 on a wide one. |
 | `position` | `number \| null` | optional |  | Where the text's middle lies, as a fraction of the canvas height. Default depends on the style and the canvas's shape. |
 | `speakers` | `Record<string, `[`SpeakerLook`](#speakerlook)`>` | optional |  | Each speaker's look, keyed by a WebVTT voice or a cue's `speaker`; it overrides the style. |
 | `srt` | `string \| null` | optional |  | SubRip text. |

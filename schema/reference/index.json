@@ -4686,6 +4686,11 @@
               "refers_to": []
             },
             {
+              "name": "lint.field_without_effect",
+              "summary": "A field of a video on a node that shows a still, where it changes nothing.",
+              "refers_to": []
+            },
+            {
               "name": "lint.hdr_source",
               "summary": "A high-dynamic-range source in a project whose color pipeline refuses HDR, so rendering it fails.",
               "refers_to": []

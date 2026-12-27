@@ -36,7 +36,7 @@ FACTS: dict[str, Any] = {
 
 
 def test_constructors_write_the_spec_as_plain_dicts() -> None:
-    node = c.Media(Path("clips") / "a.mp4", loop=True, zoom=c.Ramp(1, 1.2), label=None)
+    node = c.Media(Path("clips") / "a.mp4", loop=True, zoom=c.Ramp(1, 1.2), blur=None)
     assert node == {
         "type": "media",
         "path": str(Path("clips") / "a.mp4"),

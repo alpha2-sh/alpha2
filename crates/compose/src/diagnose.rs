@@ -155,6 +155,14 @@ pub static LINT_TRIM_PAST_END: Code = Code {
     summary: "A trim ends after the file does, so it ends with the file.",
 };
 
+/// A field of a video written on a still.
+pub static LINT_FIELD_WITHOUT_EFFECT: Code = Code {
+    name: "lint.field_without_effect",
+    severity: Severity::Warning,
+    level: 2,
+    summary: "A field of a video on a node that shows a still, where it changes nothing.",
+};
+
 /// Every code the compose and template diagnostics use.
 pub static CODES: &[&Code] = &[
     &COMPOSE_REFUSED,
@@ -174,6 +182,7 @@ pub static CODES: &[&Code] = &[
     &LINT_SKIPPED_CAPTION_BLOCKS,
     &LINT_CAPTIONS_WITHOUT_WORD_TIMES,
     &LINT_TRIM_PAST_END,
+    &LINT_FIELD_WITHOUT_EFFECT,
 ];
 
 /// What a spec's diagnosis takes besides the text. As JSON:

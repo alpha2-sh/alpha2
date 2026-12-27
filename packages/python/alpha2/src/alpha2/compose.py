@@ -415,7 +415,6 @@ def Media(
     when_short: str | None = None,
     when_long: str | None = None,
     blur: float | None = None,
-    label: str | None = None,
     fit: Fit | None = None,
     align: Align | None = None,
     inset: float | abc.Sequence[float] | None = None,
@@ -430,7 +429,7 @@ def Media(
     """Video or still media node.
 
     - ``fit``: ``contain`` (default), ``cover``, ``fill``, or ``none``; ``zoom`` takes a scale or
-      :func:`Ramp`/:func:`Keys`; ``label`` names a comparison grid cell.
+      :func:`Ramp`/:func:`Keys`.
     - ``when_short`` (``freeze``, ``loop``, ``stretch``, ``blank``, ``error``) and ``when_long``
       (``trim``, ``stretch``, ``error``) control duration mismatch.
     - ``speed``, ``preserve_pitch``, ``pitch_cents`` (-2400..2400), ``speed_points`` (``{"at",
@@ -463,7 +462,6 @@ def Media(
                 "when_short": when_short,
                 "when_long": when_long,
                 "blur": blur,
-                "label": label,
                 "fit": fit,
                 "align": align,
                 "inset": inset,

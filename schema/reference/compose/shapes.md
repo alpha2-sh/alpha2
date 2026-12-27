@@ -289,9 +289,9 @@ Colors spread over a gradient.
 
 | Field | Type | Required | Limits | Text |
 |---|---|---|---|---|
-| `angle` | `number \| null` | optional |  | A linear gradient's direction in degrees, as CSS: 0 upward, 90 rightward. A conic one's start. Default 180 for linear (downward), 0 for conic. |
-| `center` | `[number, number] \| null` | optional |  | A radial or conic gradient's center. Default `[0.5, 0.5]`. |
-| `radius` | `number \| null` | optional |  | A radial gradient's radius. Default 0.5. |
+| `angle` | `number \| null` | optional |  | A linear gradient's direction in degrees, as CSS: 0 upward, 90 rightward. A conic one's start. Default 180 for linear (downward), 0 for conic. A radial one takes none. |
+| `center` | `[number, number] \| null` | optional |  | A radial or conic gradient's center. Default `[0.5, 0.5]`. A linear one takes none. |
+| `radius` | `number \| null` | optional |  | A radial gradient's radius. Default 0.5. Only a radial one takes it. |
 | `stops` | [`Stop`](#stop)`[]` | required |  | Two or more colors, evenly spaced unless each says its `offset` in 0..=1. |
 
 ## Stop
