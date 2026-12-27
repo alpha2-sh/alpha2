@@ -37,7 +37,7 @@ Every provider refuses a source past a limit with a typed error before it does t
 | PDF | drawing a page: 256 MiB of streams and dictionaries read, each form, tiling pattern, soft mask, glyph procedure, shading, function and image counted every time it is used; 64 MiB of paths and dash arrays written, at least 128 bytes for each element; a tiling pattern costs its content again for each place it is painted at, each glyph being one | `Budget` |
 | PDF | images decode to 132,710,400 pixels, counted for each object and for each draw, masks and JBIG2 regions included, at the size the codec's own header gives (JPEG, JPEG 2000, JBIG2, CCITT); their samples and the picture made from them count towards the 256 MiB of the streams, 4 bytes a pixel for a bilevel scan and 6 for 8-bit color, JPEG 2000 planes at 4 bytes and JBIG2 globals besides; 256 MiB of image data per page | `Budget`; a CCITT image without a row count is `Budget` |
 | PDF | an image codec followed by another filter | `Unsupported` |
-| OpenEXR | the largest block of a part at most 256 MiB; all blocks of a part, every channel counted, at most 1 GiB | `Budget` |
+| OpenEXR | the largest block of the shown part at most 256 MiB; all its blocks, every channel counted, at most 1 GiB | `Budget` |
 | OpenEXR | a second channel list | `Malformed` |
 | LaTeX | 4,096 bytes of formula | `Budget` |
 | LaTeX | a font size not above 0 or past 1,024 | `Malformed` |

@@ -149,10 +149,10 @@ pub(crate) fn decode_exr(
             "deep OpenEXR data is not supported".into(),
         ));
     }
-    check_block_bytes(headers)?;
-    let Some(part) = headers.iter().position(|header| {
-        !header.deep
-            && channels_shown(header.channels.list.iter().map(|c| c.name.to_string())).is_some()
+    let Some((part, shown)) = headers.iter().enumerate().find_map(|(part, header)| {
+        let names = header.channels.list.iter().map(|c| c.name.to_string());
+        let shown = channels_shown(names).filter(|_| !header.deep)?;
+        Some((part, shown))
     }) else {
         let names = headers
             .iter()
@@ -170,6 +170,7 @@ pub(crate) fn decode_exr(
         )));
     };
     let header = headers[part].clone();
+    check_block_bytes(&header, shown.iter().flatten().count())?;
     let display = header.shared_attributes.display_window;
     let (width, height) = (
         u32::try_from(display.size.x()).unwrap_or(u32::MAX),
@@ -191,8 +192,6 @@ pub(crate) fn decode_exr(
     });
 
     let channels = &header.channels.list;
-    let shown = channels_shown(channels.iter().map(|channel| channel.name.to_string()))
-        .ok_or_else(|| ExtensionError::Malformed("the part's channels could not be read".into()))?;
     let others = (0..channels.len())
         .filter(|index| !shown.contains(&Some(*index)))
         .collect::<Vec<_>>();
@@ -375,39 +374,49 @@ fn check_part(
     Ok(diagnostics)
 }
 
-/// Refuses a file with a flat part whose largest block decompresses past
-/// [`MAX_EXR_BLOCK_BYTES`], or whose data window decompresses past [`MAX_EXR_PART_BYTES`], shown
-/// or not. Saturating, since a hostile tile size overflows the exr crate's own block size.
-fn check_block_bytes(headers: &[exr::meta::header::Header]) -> Result<(), ExtensionError> {
+/// Refuses a part whose largest block decompresses past [`MAX_EXR_BLOCK_BYTES`], or whose data
+/// window decompresses past [`MAX_EXR_PART_BYTES`]. Saturating, since a hostile tile size overflows
+/// the exr crate's own block size.
+fn check_block_bytes(
+    header: &exr::meta::header::Header,
+    shown: usize,
+) -> Result<(), ExtensionError> {
     let wide = |value: usize| u64::try_from(value).unwrap_or(u64::MAX);
-    for header in headers.iter().filter(|header| !header.deep) {
-        let (columns, rows) = match header.blocks {
-            BlockDescription::Tiles(tiles) => (tiles.tile_size.x(), tiles.tile_size.y()),
-            BlockDescription::ScanLines => (
-                header.layer_size.x(),
-                header.compression.scan_lines_per_block(),
-            ),
-        };
-        let bytes = wide(header.channels.bytes_per_pixel)
+    let bytes_of = |columns: usize, rows: usize| {
+        wide(header.channels.bytes_per_pixel)
             .saturating_mul(wide(columns))
-            .saturating_mul(wide(rows));
-        if bytes > MAX_EXR_BLOCK_BYTES {
-            return Err(ExtensionError::Budget(format!(
-                "a part decodes blocks of {bytes} bytes for its {} channels, more than {MAX_EXR_BLOCK_BYTES}",
-                header.channels.list.len()
-            )));
+            .saturating_mul(wide(rows))
+    };
+    let check = |what: &str, bytes: u64, most: u64| {
+        if bytes <= most {
+            return Ok(());
         }
-        let part = wide(header.channels.bytes_per_pixel)
-            .saturating_mul(wide(header.layer_size.x()))
-            .saturating_mul(wide(header.layer_size.y()));
-        if part > MAX_EXR_PART_BYTES {
-            return Err(ExtensionError::Budget(format!(
-                "a part decodes to {part} bytes for its {} channels, more than {MAX_EXR_PART_BYTES}",
-                header.channels.list.len()
-            )));
-        }
-    }
-    Ok(())
+        let channels = header.channels.list.len();
+        let advice = if channels > shown {
+            format!(
+                "; it has {channels} channels, of which {shown} are shown, and the rest can be \
+                 left out or put in a part of their own"
+            )
+        } else {
+            String::new()
+        };
+        Err(ExtensionError::Budget(format!(
+            "the shown part decodes {what} {bytes} bytes, more than {most}{advice}"
+        )))
+    };
+    let (columns, rows) = match header.blocks {
+        BlockDescription::Tiles(tiles) => (tiles.tile_size.x(), tiles.tile_size.y()),
+        BlockDescription::ScanLines => (
+            header.layer_size.x(),
+            header.compression.scan_lines_per_block(),
+        ),
+    };
+    check("blocks of", bytes_of(columns, rows), MAX_EXR_BLOCK_BYTES)?;
+    check(
+        "to",
+        bytes_of(header.layer_size.x(), header.layer_size.y()),
+        MAX_EXR_PART_BYTES,
+    )
 }
 
 /// Where data-window position `at` lands in the display window, if inside.
@@ -885,8 +894,8 @@ mod tests {
 
     #[test]
     fn an_8k_part_of_four_float_channels_passes_the_header_checks() {
-        assert!(check_block_bytes(&[float_part(7680, 4320, 4)]).is_ok());
-        match check_block_bytes(&[float_part(7680, 4320, 9)]) {
+        assert!(check_block_bytes(&float_part(7680, 4320, 4), 4).is_ok());
+        match check_block_bytes(&float_part(7680, 4320, 9), 9) {
             Err(ExtensionError::Budget(reason)) => {
                 assert!(
                     reason.ends_with(&format!("more than {MAX_EXR_PART_BYTES}")),
