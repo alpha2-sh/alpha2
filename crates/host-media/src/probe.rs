@@ -11,10 +11,11 @@ use alpha2_container::{
 };
 use alpha2_media::{CancelToken, ColorMetadata, DecodeError, SampleAspectRatio};
 use alpha2_model::{AudioStreamShape, MediaFingerprint, StreamTopology, VideoStreamShape};
-use alpha2_time::FrameRate;
+use alpha2_time::{FrameRate, MediaTime};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
+use crate::ends::reader_ends;
 use crate::parameter_sets::{ParameterSetCodec, SequenceFacts, sequence_facts};
 use crate::stills::{probe_still_file, still_format};
 use crate::video_stream::to_media_time;
@@ -58,6 +59,9 @@ pub struct TrackFacts {
     /// The track's own presentation duration, when the container states one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub duration_ticks: Option<i64>,
+    /// Where the track's last packet ends on the file's timeline, when it could be measured.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub end_ticks: Option<i64>,
     /// The language tag, when tagged.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub language: Option<String>,
@@ -200,8 +204,17 @@ pub fn probe_file(path: &Path, hash: bool, cancel: &CancelToken) -> Result<Media
     let mut probe = if still_format(&head).is_some() {
         probe_image(&mut file)?
     } else {
-        let mut reader = alpha2_container::open_source(Box::new(file))?;
-        probe_container(reader.as_mut(), cancel)?
+        drop(file);
+        crate::ends::open_cancellable(&path.into(), cancel)
+            .map_err(ProbeError::from)
+            .and_then(|mut reader| probe_container(reader.as_mut(), cancel))
+            .map_err(|error| {
+                if cancel.is_cancelled() {
+                    ProbeError::Cancelled
+                } else {
+                    error
+                }
+            })?
     };
     probe.fingerprint.byte_length = Some(metadata.len());
     probe.fingerprint.modified_ms = metadata
@@ -272,6 +285,7 @@ fn probe_image(file: &mut File) -> Result<MediaProbe, ProbeError> {
             kind: TrackFactsKind::Video,
             codec: info.format.as_str().to_ascii_lowercase(),
             duration_ticks: None,
+            end_ticks: None,
             language: None,
             title: None,
             default: true,
@@ -292,12 +306,6 @@ fn probe_image(file: &mut File) -> Result<MediaProbe, ProbeError> {
     })
 }
 
-#[derive(Clone, Copy, Debug)]
-struct Span {
-    start: i64,
-    end: Option<i64>,
-}
-
 fn probe_container(
     reader: &mut dyn ContainerReader,
     cancel: &CancelToken,
@@ -307,27 +315,18 @@ fn probe_container(
     let audio_index = reader
         .default_audio()
         .filter(|&index| tracks[index].audio.as_ref().is_some_and(decodable));
-    let mut spans = Vec::new();
     let mut video_shape = None;
     let mut color = None;
-    for (index, track) in tracks.iter().enumerate() {
-        match track.kind {
-            TrackKind::Video if Some(index) == video_index => {
-                let (span, rate) = video_presentation(reader, track, cancel)?;
-                spans.extend(span);
-                if let Some(video) = &track.video {
-                    let sequence = sequence_of(video);
-                    let (width, height) = visible_size(video, sequence.as_ref());
-                    let aspect = sample_aspect_ratio(video, sequence.as_ref()).unwrap_or_default();
-                    let (width, height) = aspect.square_pixel_size(width, height);
-                    let (width, height) = video.orientation.displayed_size(width, height);
-                    video_shape = Some(VideoStreamShape::new(width, height, rate));
-                    color = declared_color(video, sequence.as_ref());
-                }
-            }
-            TrackKind::Video => spans.extend(first_video_presentation(reader, track, cancel)?),
-            TrackKind::Audio => spans.extend(audio_presentation(reader, track, cancel)?),
-            TrackKind::Other => {}
+    if let Some(track) = video_index.map(|index| &tracks[index]) {
+        let rate = measured_rate(reader, track, cancel)?;
+        if let Some(video) = &track.video {
+            let sequence = sequence_of(video);
+            let (width, height) = visible_size(video, sequence.as_ref());
+            let aspect = sample_aspect_ratio(video, sequence.as_ref()).unwrap_or_default();
+            let (width, height) = aspect.square_pixel_size(width, height);
+            let (width, height) = video.orientation.displayed_size(width, height);
+            video_shape = Some(VideoStreamShape::new(width, height, rate));
+            color = declared_color(video, sequence.as_ref());
         }
     }
     let audio_shape = audio_index
@@ -344,16 +343,13 @@ fn probe_container(
             "the file has no video or audio track".into(),
         ));
     };
+    let ends = reader_ends(reader, true)?;
     let fingerprint = MediaFingerprint {
         streams: Some(StreamTopology {
             video: video_shape,
             audio: audio_shape,
         }),
-        duration_ticks: presentation_end(
-            &spans,
-            reader.file_duration().map(alpha2_time::MediaTime::ticks),
-        )
-        .map(alpha2_time::MediaTime::from_ticks),
+        duration_ticks: ends.file,
         color,
         ..MediaFingerprint::default()
     };
@@ -382,30 +378,23 @@ fn probe_container(
         fingerprint,
         kind,
         has_audio,
-        tracks: tracks.iter().map(track_facts).collect(),
+        tracks: tracks
+            .iter()
+            .zip(&ends.tracks)
+            .map(|(track, end)| track_facts(track, *end))
+            .collect(),
         audio_streams,
     })
 }
 
-/// `FFmpeg` adds a file's own duration (a Matroska segment's) to the earliest track start.
-fn presentation_end(spans: &[Span], file_duration: Option<i64>) -> Option<i64> {
-    let start = spans.iter().map(|span| span.start).min()?;
-    let end = match file_duration {
-        Some(duration) => Some(start.saturating_add(duration)),
-        None => spans.iter().filter_map(|span| span.end).max(),
-    }?;
-    Some(end.max(0))
-}
-
-fn video_presentation(
+fn measured_rate(
     reader: &mut dyn ContainerReader,
     track: &TrackInfo,
     cancel: &CancelToken,
-) -> Result<(Option<Span>, Option<FrameRate>), ProbeError> {
+) -> Result<Option<FrameRate>, ProbeError> {
     reader.seek(track.id, i64::MIN)?;
     let timescale = f64::from(track.timescale.max(1));
     let mut evidence = FrameRateEvidence::new();
-    let mut first = None::<i64>;
     while let Some(packet) = reader.next_packet(track.id)? {
         if cancel.is_cancelled() {
             return Err(ProbeError::Cancelled);
@@ -413,7 +402,6 @@ fn video_presentation(
         if packet.hidden {
             continue;
         }
-        first = Some(first.map_or(packet.pts, |first| first.min(packet.pts)));
         #[expect(
             clippy::cast_precision_loss,
             reason = "seconds need far fewer than 52 bits"
@@ -423,64 +411,11 @@ fn video_presentation(
             break;
         }
     }
-    let span = first.map(|first| span_of(track, first));
-    Ok((span, evidence.rate()))
-}
-
-fn first_video_presentation(
-    reader: &mut dyn ContainerReader,
-    track: &TrackInfo,
-    cancel: &CancelToken,
-) -> Result<Option<Span>, ProbeError> {
-    if cancel.is_cancelled() {
-        return Err(ProbeError::Cancelled);
-    }
-    reader.seek(track.id, i64::MIN)?;
-    let first = crate::video_stream::first_timestamps(reader, track)
-        .map_err(|error| ProbeError::Unreadable(error.to_string()))?
-        .into_iter()
-        .min();
-    Ok(first.map(|first| span_of(track, first)))
+    Ok(evidence.rate())
 }
 
 const fn decodable(audio: &alpha2_container::AudioTrack) -> bool {
     !matches!(audio.codec, AudioCodec::Other(_))
-}
-
-fn audio_presentation(
-    reader: &mut dyn ContainerReader,
-    track: &TrackInfo,
-    cancel: &CancelToken,
-) -> Result<Option<Span>, ProbeError> {
-    if cancel.is_cancelled() {
-        return Err(ProbeError::Cancelled);
-    }
-    reader.seek(track.id, i64::MIN)?;
-    let Some(packet) = reader.next_packet(track.id)? else {
-        return Ok(None);
-    };
-    let priming = track.audio.as_ref().map_or(0, |audio| {
-        rescale(
-            i64::from(audio.priming),
-            i64::from(track.timescale.max(1)),
-            i64::from(audio.sample_rate.max(1)),
-        )
-    });
-    Ok(Some(span_of(track, packet.pts.saturating_add(priming))))
-}
-
-fn span_of(track: &TrackInfo, first: i64) -> Span {
-    Span {
-        start: to_media_time(first, track.timescale).ticks(),
-        end: track
-            .duration
-            .map(|duration| to_media_time(first.saturating_add(duration), track.timescale).ticks()),
-    }
-}
-
-fn rescale(value: i64, numerator: i64, denominator: i64) -> i64 {
-    let scaled = i128::from(value) * i128::from(numerator) / i128::from(denominator.max(1));
-    i64::try_from(scaled).unwrap_or(i64::MAX)
 }
 
 fn sequence_of(video: &VideoTrack) -> Option<SequenceFacts> {
@@ -537,7 +472,7 @@ fn bit_depth(video: &VideoTrack, sequence: Option<&SequenceFacts>) -> Option<u32
     }
 }
 
-fn track_facts(track: &TrackInfo) -> TrackFacts {
+fn track_facts(track: &TrackInfo, end: Option<MediaTime>) -> TrackFacts {
     let video = track.video.as_ref().map(|video| {
         let sequence = sequence_of(video);
         VideoFacts {
@@ -565,6 +500,7 @@ fn track_facts(track: &TrackInfo) -> TrackFacts {
         duration_ticks: track
             .duration
             .map(|duration| to_media_time(duration, track.timescale).ticks()),
+        end_ticks: end.map(MediaTime::ticks),
         language: track.language.clone(),
         title: track.title.clone(),
         default: track.default,

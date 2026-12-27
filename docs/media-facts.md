@@ -1,0 +1,55 @@
+# Media facts
+
+What alpha2 records of a source file, and how it measures it. The rules are the same on the desktop, on phones and in the browser, so a project imported on one matches the same file on another. `tests/cases/media-evidence-corpus.json` pins the results.
+
+## Length
+
+A file is as long as its last presented packet: `fingerprint.duration_ticks` is where that packet ends on the file's own timeline, at 120,000 ticks per second.
+
+- It is the latest `presentation time + duration - end discard` over all video and audio tracks, whatever their codec. Attached pictures, other tracks and packets outside every edit do not count. A packet that an edit cuts ends at the cut.
+- A file whose first packet starts late is as long as its last packet's end, not that end minus the late start.
+- A packet without a stated duration lasts what its codec says.
+- The length a header states is never used on its own, and a length is never estimated from a bit rate.
+- A length that cannot be measured is absent, and so is one at or below zero.
+
+| Container | Measured from |
+| --- | --- |
+| MP4, MOV | Sample tables and movie fragments |
+| WAV | Bytes of sound the file holds |
+| FLAC | The sample count of `STREAMINFO`; without one, the last frame |
+| Ogg | The last page of each stream |
+| Matroska, WebM | The last clusters |
+| MPEG-TS | The last packets |
+| MP3 | The frame count of a `Xing`, `Info` or `VBRI` header whose byte count agrees with the file; else every frame |
+| AAC (ADTS) | Every frame |
+
+What reads a length needs one: fitting media to it, or trimming to an open end. A file without a length plays, and composes when `trim_end` is given.
+
+### Remote files
+
+A remote file is measured by range requests. Raw AAC, and MP3 without a usable frame count, can only be counted from the first frame to the last: up to 64 MiB they are read whole, and above that the length is absent. The limit depends only on the format and the byte length.
+
+## Picture
+
+| Fact | Rule |
+| --- | --- |
+| Size | The picture as shown, in square pixels: the coded picture, cut by the crop of the H.264 or HEVC parameter sets, stretched along the longer side of its samples, then turned |
+| Pixel shape | The container's, unless it states square samples or none; then the parameter sets' |
+| Color | What the container declares, else what the stream declares. The color space of VP9 names a whole recommendation, primaries included |
+| Frame rate | Measured from the presentation times of the first packets |
+
+A still has the size and the turn its header gives.
+
+## Sound
+
+A file has sound when it has a track of one of these codecs: AAC, MP2, MP3, Opus, Vorbis, FLAC, ALAC, AC-3, E-AC-3, DTS or PCM. A track of another codec is listed with the streams, and `audio.stream` counts it, but it gives the fingerprint no audio.
+
+Channels and sample rate are those of the decoded sound. Raw AAC does not say in its header whether spectral band replication or parametric stereo follows. A surface that did not decode records the header, and a comparison accepts twice the rate, with equal channels or mono against stereo.
+
+## Default track
+
+When a project, a clip or a request names no stream, the default track is read: the first track flagged as default, else the first. Only tracks of the codecs above count for sound. Every video track counts for pictures, so a video in an unsupported codec is reported and not replaced by another track. An attached picture never counts.
+
+## Comparison
+
+Two lengths of the same media agree within the longer of one video frame and one audio packet of 2,048 samples, or within a millisecond for a file with neither. A `content_sha256` on both sides decides alone.

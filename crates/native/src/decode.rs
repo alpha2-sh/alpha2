@@ -49,8 +49,8 @@ use rsmpeg::swresample::SwrContext;
 pub struct ProbeResult {
     /// Demuxer name.
     pub format: String,
-    /// Container duration from the first presentation to the end of the last; media
-    /// ends at `start + duration`.
+    /// The duration the container states, from its first presentation on. A stated length can be
+    /// wrong; [`file_facts`](crate::file_facts) measures where a file ends.
     pub duration: Option<MediaTime>,
     /// The container's first presentation on the media's own timeline: zero for most files, later
     /// for a transport stream or a delayed start.
@@ -118,51 +118,10 @@ pub fn probe(source: impl Into<SourceLocation>) -> Result<ProbeResult, DecodeErr
     probe_context(&input, &source)
 }
 
-/// Visits each packet time (seconds) of `AVStream` index `stream` in file order until `visit`
-/// returns false. Falls back to decode time; packets with neither, and packets outside every edit,
-/// are skipped. Nothing is decoded.
-///
-/// # Errors
-/// Returns why the file cannot be opened or read.
-pub fn visit_packet_times(
-    source: impl Into<SourceLocation>,
-    stream: usize,
-    mut visit: impl FnMut(f64) -> bool,
-) -> Result<(), DecodeError> {
-    let mut input = open_input(&source.into())?;
-    let time_base = input
-        .streams()
-        .get(stream)
-        .map(|found| found.time_base)
-        .ok_or_else(|| DecodeError::Unsupported(format!("the file has no stream {stream}")))?;
-    input.discard_all_but(stream);
-    while let Some(packet) = input
-        .read_packet()
-        .map_err(|error| demux_error(&input, error))?
-    {
-        if usize::try_from(packet.stream_index).ok() != Some(stream)
-            || packet.flags & i32::try_from(ffi::AV_PKT_FLAG_DISCARD).unwrap_or(0) != 0
-        {
-            continue;
-        }
-        let time = [packet.pts, packet.dts]
-            .into_iter()
-            .find(|time| *time != ffi::AV_NOPTS_VALUE);
-        let Some(time) = time else { continue };
-        #[allow(clippy::cast_precision_loss)] // A packet time is far below 2^52 time-base units.
-        let seconds = time as f64 * f64::from(time_base.num) / f64::from(time_base.den);
-        if !visit(seconds) {
-            break;
-        }
-    }
-    Ok(())
-}
-
 /// Software video decoder with exact timestamp conversion and drain semantics.
 pub struct NativeDecoder {
     pub(crate) input: DemuxInput,
     pub(crate) streams: Vec<StreamInfo>,
-    pub(crate) container_duration: Option<MediaTime>,
     pub(crate) video_index: usize,
     pub(crate) time_base: AVRational,
     pub(crate) decoder: AVCodecContext,
@@ -337,7 +296,6 @@ pub struct NativeAudioDecoder {
     pub(crate) input: DemuxInput,
     input_position: InputPosition,
     pub(crate) streams: Vec<StreamInfo>,
-    pub(crate) container_duration: Option<MediaTime>,
     pub(crate) audio_index: usize,
     pub(crate) time_base: AVRational,
     pub(crate) decoder: AVCodecContext,
@@ -536,7 +494,6 @@ impl NativeAudioDecoder {
             source,
             input,
             input_position: InputPosition::Opened,
-            container_duration: probe.duration,
             streams: probe.streams,
             audio_index: selected,
             time_base,
@@ -592,22 +549,6 @@ impl NativeAudioDecoder {
     #[must_use]
     pub const fn speakers_assumed(&self) -> bool {
         self.speakers_assumed
-    }
-
-    /// Effective end of the selected audio source.
-    ///
-    /// Containers often declare a slightly longer duration than the stream (priming,
-    /// time-base rounding). Projects authored in a browser use the container duration, so it
-    /// is kept as the source boundary.
-    #[must_use]
-    pub fn audio_duration(&self) -> Option<MediaTime> {
-        effective_media_duration(
-            self.streams
-                .iter()
-                .find(|stream| stream.index == self.audio_index)
-                .and_then(|stream| stream.duration),
-            self.container_duration,
-        )
     }
 
     /// The selected stream's first timestamp in its time base, or zero when unknown.
@@ -1378,7 +1319,6 @@ impl NativeDecoder {
         Ok(Self {
             time_base,
             input,
-            container_duration: probed.duration,
             streams: probed.streams,
             video_index,
             decoder,
@@ -1551,7 +1491,6 @@ impl NativeDecoder {
         Ok(Self {
             time_base,
             input,
-            container_duration: probed.duration,
             streams: probed.streams,
             video_index,
             decoder,
@@ -1585,21 +1524,6 @@ impl NativeDecoder {
     #[must_use]
     pub const fn dropped_layer(&self) -> Option<&DroppedLayer> {
         self.dropped_layer.as_ref()
-    }
-
-    /// Effective end of the selected video source.
-    ///
-    /// Includes the container duration, which browser APIs expose, since the stream can end a few
-    /// ticks earlier from time-base rounding.
-    #[must_use]
-    pub fn video_duration(&self) -> Option<MediaTime> {
-        effective_media_duration(
-            self.streams
-                .iter()
-                .find(|stream| stream.index == self.video_index)
-                .and_then(|stream| stream.duration),
-            self.container_duration,
-        )
     }
 
     /// Takes the spans accumulated since the last call.
@@ -2282,14 +2206,6 @@ pub fn software_decode_unsupported(stream: &StreamInfo) -> Option<String> {
         })
 }
 
-/// The longer of a stream's and its container's duration.
-pub(crate) fn effective_media_duration(
-    stream_duration: Option<MediaTime>,
-    container_duration: Option<MediaTime>,
-) -> Option<MediaTime> {
-    stream_duration.into_iter().chain(container_duration).max()
-}
-
 /// Unpadded bytes of one picture of `format`, or `None` for a format `FFmpeg` does not know.
 fn decoded_frame_bytes(format: i32, (width, height): (u32, u32)) -> Option<u64> {
     let size = rsmpeg::avutil::AVImage::get_buffer_size(
@@ -2563,16 +2479,9 @@ pub(crate) fn open_input(source: &SourceLocation) -> Result<DemuxInput, DecodeEr
 }
 
 /// A source reader's failure as the decode error it is.
-fn read_failure(error: &std::io::Error) -> DecodeError {
+pub(crate) fn read_failure(error: &std::io::Error) -> DecodeError {
     alpha2_host_media::remote::decode_error(error)
         .unwrap_or_else(|| DecodeError::Adapter(format!("the source could not be read: {error}")))
-}
-
-/// A demux or seek failure on `input`: its reader's failure when it had one, else `FFmpeg`'s.
-pub(crate) fn demux_error(input: &DemuxInput, error: RsmpegError) -> DecodeError {
-    input
-        .take_read_error()
-        .map_or_else(|| adapter_error(error), |failure| read_failure(&failure))
 }
 
 /// The source's bytes from the first, at most `limit`.
@@ -2629,7 +2538,7 @@ pub(crate) fn interrupt_on_cancel(input: &DemuxInput, cancel: &CancelToken) {
 
 /// A demux or seek failure on `input`, as a cancel when the cancel stopped it and as its reader's
 /// failure when the reader failed: neither is damage a decode policy may skip.
-fn demux_failure(
+pub(crate) fn demux_failure(
     input: &DemuxInput,
     error: RsmpegError,
     cancel: &CancelToken,
@@ -2701,65 +2610,6 @@ fn still_image_orientation(source: &SourceLocation, index: usize) -> Option<Orie
     None
 }
 
-#[allow(clippy::too_many_lines)]
-/// Initial tail read for [`parsed_end`], matching `FFmpeg`'s `DURATION_MAX_READ_SIZE`; doubled up
-/// to five times while no timed packet is found.
-const PARSED_END_READ: u64 = 250_000;
-
-/// Where `input`'s packets end (latest `pts + duration`, `AV_TIME_BASE` units) when `FFmpeg`
-/// estimated the duration from timestamps; `None` otherwise.
-///
-/// That estimate (MPEG-TS, MPEG-PS) reads unparsed packets, so one PES carrying several AAC frames
-/// ends at the first frame, up to 0.19 s short. This rereads the tail through the parsers on a
-/// separate input, leaving `input`'s position untouched.
-fn parsed_end(input: &DemuxInput, source: &SourceLocation) -> Option<i64> {
-    if input.duration_estimation_method != ffi::AVFMT_DURATION_FROM_PTS {
-        return None;
-    }
-    let size = source.byte_length().ok()?;
-    let mut tail = open_input(source).ok()?;
-    let streams = tail
-        .streams()
-        .iter()
-        .map(|stream| {
-            let kind = stream.codecpar().codec_type();
-            (kind.is_audio() || kind.is_video()).then_some(stream.time_base)
-        })
-        .collect::<Vec<_>>();
-    let av_time_base = ra(1, i32::try_from(ffi::AV_TIME_BASE).ok()?);
-    for doubling in 0..6 {
-        let from = size.saturating_sub(PARSED_END_READ << doubling);
-        tail.seek(
-            -1,
-            i64::try_from(from).ok()?,
-            i32::try_from(ffi::AVSEEK_FLAG_BYTE).ok()?,
-        )
-        .ok()?;
-        let mut end = None::<i64>;
-        while let Ok(Some(packet)) = tail.read_packet() {
-            let Some(Some(time_base)) = usize::try_from(packet.stream_index)
-                .ok()
-                .and_then(|index| streams.get(index))
-            else {
-                continue;
-            };
-            if packet.pts == ffi::AV_NOPTS_VALUE {
-                continue;
-            }
-            let packet_end = av_rescale_q(
-                packet.pts.saturating_add(packet.duration.max(0)),
-                *time_base,
-                av_time_base,
-            );
-            end = Some(end.map_or(packet_end, |end: i64| end.max(packet_end)));
-        }
-        if end.is_some() || from == 0 {
-            return end;
-        }
-    }
-    None
-}
-
 fn guessed_frame_rate(stream: &rsmpeg::avformat::AVStreamRef<'_>) -> Option<FrameRate> {
     stream
         .guess_framerate()
@@ -2789,6 +2639,7 @@ fn decoder_allowed(input: &DemuxInput, index: usize) -> bool {
 }
 
 /// The [`ProbeResult`] of an opened input, with `FFmpeg`'s best video and audio streams selected.
+#[allow(clippy::too_many_lines)]
 pub(crate) fn probe_context(
     input: &DemuxInput,
     source: &SourceLocation,
@@ -2869,10 +2720,10 @@ pub(crate) fn probe_context(
         1,
         i32::try_from(ffi::AV_TIME_BASE).expect("time base fits i32"),
     );
-    let duration = parsed_end(input, source)
-        .filter(|_| input.start_time != ffi::AV_NOPTS_VALUE)
-        .map(|end| end.saturating_sub(input.start_time))
-        .map_or(input.duration, |parsed| parsed.max(input.duration));
+    let duration = match input.duration_estimation_method {
+        ffi::AVFMT_DURATION_FROM_BITRATE => 0,
+        _ => input.duration,
+    };
     Ok(ProbeResult {
         format: input.iformat().name().to_string_lossy().into_owned(),
         duration: (duration > 0)
@@ -2902,9 +2753,5 @@ impl alpha2_host_pipeline::audio_windows::WindowedAudioDecoder for NativeAudioDe
 
     fn speakers(&self) -> SpeakerLayout {
         Self::speakers(self)
-    }
-
-    fn audio_duration(&self) -> Option<MediaTime> {
-        Self::audio_duration(self)
     }
 }

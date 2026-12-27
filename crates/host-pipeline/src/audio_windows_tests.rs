@@ -79,10 +79,6 @@ impl WindowedAudioDecoder for LoggedConstant {
     fn speakers(&self) -> SpeakerLayout {
         SpeakerLayout::MONO
     }
-
-    fn audio_duration(&self) -> Option<MediaTime> {
-        None
-    }
 }
 
 fn opener(name: &'static str, value: f32, log: &Log) -> OpenAudio<LoggedConstant> {

@@ -6,7 +6,6 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use super::*;
-use crate::audio::pad_audio_window_to_declared_end;
 use crate::audio::{WindowedAudioSources, merge_sample_ranges};
 use crate::decode::{
     BackwardRun, DecodeBudgetState, DecodeScheduler, ExportDecodeState, HardwareFallbackCounts,
