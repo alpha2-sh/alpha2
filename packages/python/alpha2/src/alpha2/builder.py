@@ -160,6 +160,13 @@ def to_ticks(time: Time) -> int:
     return seconds_to_ticks(time)
 
 
+def _end(at: Time, duration: Time) -> int:
+    start, length = to_ticks(at), to_ticks(duration)
+    if isinstance(at, Ticks) or isinstance(duration, Ticks):
+        return start + length
+    return to_ticks(at + duration)
+
+
 def validate_project(project: Mapping[str, Any]) -> list[str]:
     """Why the engine refuses ``project``, one ``path: message`` line per error; empty when it is
     valid. :func:`alpha2.diagnose_project` answers the same errors with codes, help and fixes."""
@@ -493,7 +500,9 @@ class TrackBuilder:
     ) -> str:
         """Places a clip of ``source``; returns its id.
 
-        ``source_duration`` defaults to ``duration``; twice ``duration`` plays twice as fast, and
+        In seconds the clip ends at ``at + duration``, rounded once, so it meets a clip placed
+        there. ``source_duration`` defaults to ``duration`` and plays at exactly normal speed when
+        the two are the same; twice ``duration`` plays twice as fast, and
         ``preserve_pitch`` then time-stretches instead of resampling. ``pitch_cents`` (-2400 to
         2400) shifts the pitch without changing the length: from the source's pitch with
         ``preserve_pitch``, else from the pitch the speed gives. It suits speech and intervals of
@@ -515,9 +524,12 @@ class TrackBuilder:
         if effects and fields.get("composition") is not None:
             raise ValueError("a clip shows one composition: give effects or composition, not both")
         start = to_ticks(at)
-        length = to_ticks(duration)
+        end = _end(at, duration)
         source_start = to_ticks(source_in)
-        source_length = to_ticks(source_duration if source_duration is not None else duration)
+        source_length = duration if source_duration is None else source_duration
+        source_end = _end(source_in, source_length)
+        if source_length == duration:
+            source_end = source_start + (end - start)
         clip_id = self._project._claim("clip", id)
         clip: dict[str, Any] = dict(fields)
         if effects:
@@ -532,8 +544,8 @@ class TrackBuilder:
             {
                 "id": clip_id,
                 "source_id": source,
-                "timeline_range": {"start": start, "end": start + length},
-                "source_range": {"start": source_start, "end": source_start + source_length},
+                "timeline_range": {"start": start, "end": end},
+                "source_range": {"start": source_start, "end": source_end},
             }
         )
         self._clips.append(clip)
@@ -616,10 +628,10 @@ class CaptionTrackBuilder:
     ) -> CaptionTrackBuilder:
         """Shows ``text`` from ``at`` for ``duration``. ``text`` is a string or runs (a run's
         ``time`` is ticks from the cue's start, for karaoke). ``style`` names one of the track's
-        styles. Cues may be added in any order."""
-        start = to_ticks(at)
+        styles. In seconds the cue ends at ``at + duration``, rounded once, so it meets a cue
+        placed there. Cues may be added in any order."""
         cue: dict[str, Any] = {
-            "timeline_range": {"start": start, "end": start + to_ticks(duration)},
+            "timeline_range": {"start": to_ticks(at), "end": _end(at, duration)},
             "text": text if isinstance(text, str) else [dict(run) for run in text],
         }
         if speaker is not None:
