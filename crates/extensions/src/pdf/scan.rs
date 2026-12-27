@@ -68,7 +68,7 @@ enum Role {
     Data,
     Content,
     XObject,
-    Image,
+    Mask,
     Font,
     State,
     SoftMask,
@@ -137,15 +137,6 @@ impl Cost {
             draws: self.draws.max(other.draws),
             pixels: self.pixels.max(other.pixels),
             data: self.data.max(other.data),
-        }
-    }
-
-    /// One image draw of `pixels` pixels, written as a PNG of `channels` in base64.
-    fn image(pixels: u64, channels: u64) -> Self {
-        Self {
-            draws: 1,
-            pixels,
-            data: pixels.saturating_mul(channels).saturating_mul(4) / 3,
         }
     }
 }
@@ -266,6 +257,9 @@ struct Walk<'a> {
     contents: HashMap<Drawn, Content>,
     images: HashMap<ObjectIdentifier, Cost>,
     sized: HashMap<ObjectIdentifier, Sized>,
+    globals: HashMap<ObjectIdentifier, u64>,
+    pixels_of_named_spaces: u64,
+    most_device_n_components: u64,
     resources: HashMap<ObjectIdentifier, Names>,
     categories: HashMap<(ObjectIdentifier, Kind), Rc<Named>>,
     all: Names,
@@ -297,6 +291,7 @@ pub(super) fn check_page(page: &Page<'_>) -> Result<Vec<String>, ExtensionError>
     walk.page_contents(page)?;
     let appearances = walk.appearances(page)?;
     walk.objects()?;
+    walk.named_color_spaces()?;
     walk.check_drawing(&appearances)?;
     Ok(walk.substituted)
 }
@@ -346,6 +341,9 @@ impl<'a> Walk<'a> {
             contents: HashMap::new(),
             images: HashMap::new(),
             sized: HashMap::new(),
+            globals: HashMap::new(),
+            pixels_of_named_spaces: 0,
+            most_device_n_components: 0,
             resources: HashMap::new(),
             categories: HashMap::new(),
             all: Names::default(),
@@ -451,6 +449,13 @@ impl<'a> Walk<'a> {
         }
     }
 
+    fn named_color_spaces(&mut self) -> Result<(), ExtensionError> {
+        let beyond = self
+            .most_device_n_components
+            .saturating_sub(MAX_CAPPED_COMPONENTS);
+        self.add_decoded(self.pixels_of_named_spaces.saturating_mul(beyond))
+    }
+
     fn objects(&mut self) -> Result<(), ExtensionError> {
         while let Some((value, role)) = self.stack.pop() {
             self.visit()?;
@@ -516,7 +521,10 @@ impl<'a> Walk<'a> {
             {
                 self.drawn_image(&stream, id)?;
             }
-            (Role::Image, Object::Stream(stream)) => self.drawn_image(&stream, id)?,
+            (Role::Mask, Object::Stream(stream)) => {
+                let mask = self.sized(&stream)?;
+                self.hold(mask, mask.held_per_pixel(Some(1), 1))?;
+            }
             (Role::XObject | Role::Content, Object::Stream(stream)) => {
                 self.drawn_content(&stream, role, id)?;
             }
@@ -526,6 +534,11 @@ impl<'a> Walk<'a> {
                     .extend(dict.entries().map(|(_, value)| (value, Role::Data)));
             }
             (Role::Data, Object::Array(array)) => {
+                if is_device_n(&array) {
+                    let read = components(Object::Array(array.clone()), 0);
+                    self.most_device_n_components =
+                        self.most_device_n_components.max(read.unwrap_or(0));
+                }
                 self.stack
                     .extend(array.raw_iter().map(|item| (item, Role::Data)));
             }
@@ -554,8 +567,9 @@ impl<'a> Walk<'a> {
         }
         let dict = stream.dict();
         self.lead(dict, b"ColorSpace", Role::Data);
-        self.lead(dict, b"SMask", Role::Image);
-        self.lead(dict, b"Mask", Role::Image);
+        if let Some(mask) = mask_key(dict) {
+            self.lead(dict, mask, Role::Mask);
+        }
         Ok(())
     }
 
@@ -778,34 +792,60 @@ impl<'a> Walk<'a> {
         Ok((bytes, length))
     }
 
-    /// Counts an image's pixels and decode memory as [`image_size`] sizes it, and answers what one
-    /// draw of it costs.
     fn image(&mut self, stream: &Stream<'_>) -> Result<Cost, ExtensionError> {
         let dict = stream.dict();
-        let Sized {
-            pixels,
-            codec_bytes,
-        } = self.sized(stream)?;
-        self.pixels = self.pixels.saturating_add(pixels);
-        if self.pixels > MAX_SOURCE_IMAGE_PIXELS {
-            return Err(ExtensionError::Budget(format!(
-                "the page's images decode to more than {MAX_SOURCE_IMAGE_PIXELS} pixels"
-            )));
-        }
-        // Decoded samples take at most 8 bytes a pixel (four 16-bit components).
-        self.add_decoded(pixels.saturating_mul(8).saturating_add(codec_bytes))?;
-        // hayro-svg writes an RGB PNG, with alpha when the image is masked, and a soft mask of
-        // another size as a gray image of its own.
+        let sized = self.sized(stream)?;
+        let flag = |short: &[u8], long: &[u8]| {
+            dict.get::<bool>(short)
+                .or_else(|| dict.get::<bool>(long))
+                .unwrap_or(false)
+        };
+        let stencil = flag(b"IM", b"ImageMask");
         let masked = dict.contains_key(b"SMask")
             || dict.contains_key(b"Mask")
             || dict
                 .get::<i32>(b"SMaskInData")
                 .is_some_and(|value| value != 0);
-        let mut draw = Cost::image(pixels, if masked { 4 } else { 3 });
-        if let Some(mask) = dict.get::<Stream<'_>>(b"SMask") {
-            draw = draw.add(Cost::image(self.sized(&mask)?.pixels, 1));
+        let space = dict
+            .get::<Object<'_>>(b"CS")
+            .or_else(|| dict.get::<Object<'_>>(b"ColorSpace"));
+        let components = match space {
+            _ if stencil => Some(1),
+            Some(space) => components(space, 0),
+            None => Some(sized.codec_components.max(1)),
+        };
+        if components.is_none() {
+            self.pixels_of_named_spaces = self.pixels_of_named_spaces.saturating_add(sized.pixels);
+        }
+        // hayro-svg writes an RGB PNG, with alpha when the image is masked, and a mask of another
+        // size as a gray image of its own.
+        let output = if masked || stencil { 4 } else { 3 };
+        self.hold(sized, sized.held_per_pixel(components, output))?;
+        let mut draw = sized.drawn(if masked { 4 } else { 3 });
+        if let Some(mask) = mask_key(dict).and_then(|key| dict.get::<Stream<'_>>(key)) {
+            let once = self.sized(&mask)?.drawn(1);
+            // hayro-interpret decodes a mask with a matte once for the matte and once for itself.
+            let times = if mask.dict().contains_key(b"Matte") {
+                2
+            } else {
+                1
+            };
+            draw = draw.add(once.times(times));
         }
         Ok(draw)
+    }
+
+    fn hold(&mut self, image: Sized, per_pixel: u64) -> Result<(), ExtensionError> {
+        self.pixels = self.pixels.saturating_add(image.decoded_pixels);
+        if self.pixels > MAX_SOURCE_IMAGE_PIXELS {
+            return Err(too_many_pixels());
+        }
+        self.add_decoded(
+            image
+                .pixels
+                .saturating_mul(per_pixel)
+                .saturating_add(image.other_codec_bytes),
+        )
     }
 
     /// Decodes an image's filters up to its codec, counting what they decode, and sizes it from
@@ -816,6 +856,10 @@ impl<'a> Walk<'a> {
         if let Some(sized) = id.and_then(|id| self.sized.get(&id)) {
             return Ok(*sized);
         }
+        let (width, height) = declared_size(dict);
+        if u64::from(width) * u64::from(height) > MAX_SOURCE_IMAGE_PIXELS {
+            return Err(too_many_pixels());
+        }
         let sized = match decode(stream, MAX_DECODED_BYTES - self.decoded, false)? {
             Decoded::Image {
                 codec,
@@ -825,6 +869,11 @@ impl<'a> Walk<'a> {
             } => {
                 if pre_codec {
                     self.add_decoded(coded.len() as u64)?;
+                }
+                if codec == Filter::Jbig2Decode
+                    && let Some(globals) = params.get::<Stream<'_>>(b"JBIG2Globals")
+                {
+                    self.jbig2_globals(&globals)?;
                 }
                 image_size(dict, Some((codec, &coded, &params)))?
             }
@@ -841,6 +890,19 @@ impl<'a> Walk<'a> {
             self.sized.insert(id, sized);
         }
         Ok(sized)
+    }
+
+    /// hayro-syntax decodes the globals again for every image that names them.
+    fn jbig2_globals(&mut self, globals: &Stream<'_>) -> Result<(), ExtensionError> {
+        let id = globals.dict().obj_id();
+        if let Some(length) = id.and_then(|id| self.globals.get(&id)) {
+            return self.add_decoded(*length);
+        }
+        let (_, length) = self.measure(globals, false, false)?;
+        if let Some(id) = id {
+            self.globals.insert(id, length);
+        }
+        Ok(())
     }
 
     /// What a content stream draws, counting the inline images it holds.
@@ -1130,13 +1192,107 @@ const ONE_DRAW: Cost = Cost {
     data: 0,
 };
 
-/// What decoding an image allocates: its pixels by the larger of its dictionary and its own coded
-/// size, and the bytes its codec allocates for them.
+const MAX_BYTES_PER_PIXEL: u64 = 8;
+
+const MAX_CAPPED_COMPONENTS: u64 = 4;
+
+const MAX_NESTED_SPACES: usize = 8;
+
 #[derive(Clone, Copy)]
 struct Sized {
     pixels: u64,
-    /// Codec buffers besides the 8 bytes a pixel of decoded samples.
-    codec_bytes: u64,
+    decoded_pixels: u64,
+    codec_components: u64,
+    sample_bytes_per_pixel: u64,
+    other_codec_bytes: u64,
+    rewritten_as_8_bit: bool,
+}
+
+impl Sized {
+    /// One draw, written as a PNG of `channels` in base64.
+    fn drawn(self, channels: u64) -> Cost {
+        Cost {
+            draws: 1,
+            pixels: self.decoded_pixels,
+            data: self.pixels.saturating_mul(channels).saturating_mul(4) / 3,
+        }
+    }
+
+    fn held_per_pixel(self, components: Option<u64>, output: u64) -> u64 {
+        let unpacked = if self.rewritten_as_8_bit {
+            components.unwrap_or(MAX_CAPPED_COMPONENTS)
+        } else {
+            0
+        };
+        let held = self.sample_bytes_per_pixel + unpacked + output;
+        match components {
+            None => held.max(MAX_BYTES_PER_PIXEL),
+            // hayro-interpret converts them through an alternate space of up to four components.
+            Some(components) if components.max(self.codec_components) > MAX_CAPPED_COMPONENTS => {
+                held + MAX_CAPPED_COMPONENTS
+            }
+            Some(_) => held.min(MAX_BYTES_PER_PIXEL),
+        }
+    }
+}
+
+/// The key hayro-interpret takes an image's mask from.
+fn mask_key(dict: &Dict<'_>) -> Option<&'static [u8]> {
+    [b"SMask".as_slice(), b"Mask"]
+        .into_iter()
+        .find(|key| dict.get::<Stream<'_>>(key).is_some())
+}
+
+fn is_device_n(array: &Array<'_>) -> bool {
+    array
+        .iter::<Object<'_>>()
+        .next()
+        .and_then(Object::into_name)
+        .is_some_and(|name| name.as_ref() == b"DeviceN")
+}
+
+/// The components hayro-interpret 0.9.0 (`ColorSpaceType::new`) reads a pixel of `space` as, or
+/// `None` for a name it looks up in the resources.
+fn components(space: Object<'_>, depth: usize) -> Option<u64> {
+    let array = match space {
+        Object::Name(name) => {
+            return match name.as_ref() {
+                b"DeviceGray" | b"G" => Some(1),
+                b"DeviceRGB" | b"RGB" | b"Pattern" => Some(3),
+                b"DeviceCMYK" | b"CMYK" | b"CalCMYK" => Some(4),
+                _ => None,
+            };
+        }
+        Object::Array(array) if depth < MAX_NESTED_SPACES => array,
+        _ => return Some(1),
+    };
+    let mut items = array.iter::<Object<'_>>();
+    let family = items.next().and_then(Object::into_name);
+    Some(match (family.as_deref(), items.next()) {
+        (Some(b"DeviceRGB" | b"RGB" | b"CalRGB" | b"Lab"), _) => 3,
+        (Some(b"DeviceCMYK" | b"CMYK" | b"CalCMYK"), _) => 4,
+        (Some(b"Pattern"), inner) => inner
+            .and_then(|space| components(space, depth + 1))
+            .unwrap_or(3),
+        // The alternate space stands in for a profile that does not load.
+        (Some(b"ICCBased"), Some(Object::Stream(profile))) => profile
+            .dict()
+            .get::<Object<'_>>(b"Alternate")
+            .and_then(|space| components(space, depth + 1))
+            .max(profile.dict().get::<u32>(b"N").map(u64::from))
+            .unwrap_or(1),
+        (Some(b"DeviceN"), Some(Object::Array(names))) => names.iter::<Name<'_>>().count() as u64,
+        _ => 1,
+    })
+}
+
+fn declared_size(dict: &Dict<'_>) -> (u32, u32) {
+    let side = |short: &[u8], long: &[u8]| {
+        dict.get::<u32>(short)
+            .or_else(|| dict.get::<u32>(long))
+            .unwrap_or(0)
+    };
+    (side(b"W", b"Width"), side(b"H", b"Height"))
 }
 
 /// Sizes an image the way hayro's decoders do, from the `input` of its codec (the codec, the bytes
@@ -1151,25 +1307,40 @@ fn image_size(
     dict: &Dict<'_>,
     input: Option<(Filter, &[u8], &Dict<'_>)>,
 ) -> Result<Sized, ExtensionError> {
-    let side = |short: &[u8], long: &[u8]| {
-        dict.get::<u32>(short)
-            .or_else(|| dict.get::<u32>(long))
-            .unwrap_or(0)
-    };
-    let (width, height) = (side(b"W", b"Width"), side(b"H", b"Height"));
+    let (width, height) = declared_size(dict);
     let declared = u64::from(width) * u64::from(height);
+    let decode_array = dict.contains_key(b"D") || dict.contains_key(b"Decode");
     let Some((filter, data, params)) = input else {
+        let bits = dict
+            .get::<u8>(b"BPC")
+            .or_else(|| dict.get::<u8>(b"BitsPerComponent"));
         return Ok(Sized {
             pixels: declared,
-            codec_bytes: 0,
+            decoded_pixels: declared,
+            other_codec_bytes: 0,
+            codec_components: 0,
+            sample_bytes_per_pixel: 0,
+            rewritten_as_8_bit: bits != Some(8) || decode_array,
         });
     };
     let area = |width: u32, height: u32| u64::from(width) * u64::from(height);
+    let mut channels = 1;
+    let mut samples = 1;
+    let (mut region_pixels, mut region_bytes) = (0, 0);
     let (coded, per_pixel) = match filter {
-        Filter::DctDecode => (
-            jpeg_drawn_size(data, width, height).map_or(0, |(width, height)| area(width, height)),
-            0,
-        ),
+        Filter::DctDecode => match jpeg_drawn_size(data, width, height) {
+            Some(jpeg) => {
+                channels = jpeg.components;
+                // zune-jpeg keeps the 16-bit coefficients of a progressive JPEG.
+                samples = if jpeg.progressive {
+                    3 * channels
+                } else {
+                    channels
+                };
+                (area(jpeg.width, jpeg.height), 0)
+            }
+            None => (0, 0),
+        },
         Filter::JpxDecode => {
             let settings = hayro_jpeg2000::DecodeSettings {
                 resolve_palette_indices: false,
@@ -1178,10 +1349,10 @@ fn image_size(
             };
             match hayro_jpeg2000::Image::new(data, &settings) {
                 Ok(image) => {
-                    let components = u64::from(image.color_space().num_channels())
-                        + u64::from(image.has_alpha());
+                    channels = jpeg_2000_components(data);
+                    samples = channels;
                     // One 32-bit sample per pixel and component.
-                    (area(image.width(), image.height()), 4 * components)
+                    (area(image.width(), image.height()), 4 * channels)
                 }
                 Err(_) => (0, 0),
             }
@@ -1192,7 +1363,12 @@ fn image_size(
                 None,
                 &hayro_jbig2::DecodeSettings::default(),
             ) {
-                Ok(page) => (area(page.width(), page.height()), 1),
+                Ok(page) => {
+                    let regions = jbig2_regions(data);
+                    region_pixels = regions.pixels;
+                    region_bytes = regions.bytes;
+                    (area(page.width(), page.height()), 1)
+                }
                 Err(_) => (0, 0),
             }
         }
@@ -1212,20 +1388,153 @@ fn image_size(
                     "the page holds a CCITT image whose row count is not given".into(),
                 ));
             }
-            (area(columns, rows), 1)
+            (area(columns, rows), 0)
         }
         _ => (0, 0),
     };
     let pixels = declared.max(coded);
     Ok(Sized {
         pixels,
-        codec_bytes: coded.saturating_mul(per_pixel),
+        decoded_pixels: pixels.max(region_pixels),
+        other_codec_bytes: coded.saturating_mul(per_pixel).max(region_bytes),
+        codec_components: channels,
+        sample_bytes_per_pixel: samples,
+        rewritten_as_8_bit: decode_array,
     })
+}
+
+/// The components hayro-jpeg2000 0.5.0 decodes a plane for: those of the `SIZ` marker of the last
+/// codestream box. A palette leaves only one of them in its color space.
+fn jpeg_2000_components(data: &[u8]) -> u64 {
+    // ITU-T T.800 A.5.1: `Csiz` follows the markers, `Lsiz`, `Rsiz` and eight 32-bit sizes.
+    const CSIZ: usize = 40;
+    let mut codestream = data;
+    let mut rest = data;
+    while !data.starts_with(&[0xff, 0x4f])
+        && let Some((header, body)) = rest.split_first_chunk::<8>()
+    {
+        let (length, kind) = header.split_at(4);
+        let (body, length) = match u32::from_be_bytes(length.try_into().unwrap_or_default()) {
+            0 => (body, body.len()),
+            1 => {
+                let Some((long, body)) = body.split_first_chunk::<8>() else {
+                    break;
+                };
+                let length = u64::from_be_bytes(*long).saturating_sub(16);
+                (body, usize::try_from(length).unwrap_or(usize::MAX))
+            }
+            length => (body, (length as usize).saturating_sub(8)),
+        };
+        let (content, after) = body.split_at(length.min(body.len()));
+        if kind == b"jp2c" {
+            codestream = content;
+        }
+        rest = after;
+    }
+    match codestream.get(CSIZ..CSIZ + 2) {
+        Some(&[high, low]) => u64::from(u16::from_be_bytes([high, low])).max(1),
+        _ => 1,
+    }
+}
+
+#[derive(Default)]
+struct Jbig2Regions {
+    pixels: u64,
+    bytes: u64,
+}
+
+/// What hayro-jbig2 0.4.0 allocates for the regions an image codes, each of its own size whatever
+/// the size of the page: one bit a pixel, and for a halftone 32 bits a cell of its grid.
+fn jbig2_regions(data: &[u8]) -> Jbig2Regions {
+    let mut regions = Jbig2Regions::default();
+    let mut rest = data;
+    while let Some((kind, segment, after)) = jbig2_segment(rest) {
+        rest = after;
+        // ITU-T T.88 7.3: the region segments, those of halftones apart.
+        let halftone = matches!(kind, 20 | 22 | 23);
+        if !halftone && !matches!(kind, 4 | 6 | 7 | 36 | 38 | 39 | 40 | 42 | 43) {
+            continue;
+        }
+        let area = |at: usize| {
+            let side = |at: usize| {
+                let bytes = segment.get(at..at + 4)?.try_into().ok()?;
+                Some(u64::from(u32::from_be_bytes(bytes)))
+            };
+            side(at)
+                .zip(side(at + 4))
+                .map_or(0, |(width, height)| width.saturating_mul(height))
+        };
+        let region = area(0);
+        // 7.4.5.1: the grid follows the region information and the flags.
+        let grid = if halftone { area(18) } else { 0 };
+        regions.pixels = regions.pixels.saturating_add(region).saturating_add(grid);
+        regions.bytes = regions
+            .bytes
+            .saturating_add(region / 8)
+            .saturating_add(grid.saturating_mul(4));
+    }
+    regions
+}
+
+/// The type and data of the segment `data` starts with, and what follows it (ITU-T T.88 7.2).
+fn jbig2_segment(data: &[u8]) -> Option<(u8, &[u8], &[u8])> {
+    let (number, rest) = data.split_first_chunk::<4>()?;
+    let number = u32::from_be_bytes(*number);
+    let (&[flags], rest) = rest.split_first_chunk::<1>()?;
+    let (referred, rest) = match *rest.first()? >> 5 {
+        count @ 0..=4 => (usize::from(count), &rest[1..]),
+        7 => {
+            let (count, rest) = rest.split_first_chunk::<4>()?;
+            let count = (u32::from_be_bytes(*count) & 0x1fff_ffff) as usize;
+            (count, rest.get((count + 1).div_ceil(8)..)?)
+        }
+        _ => return None,
+    };
+    let number_bytes = match number {
+        0..=256 => 1,
+        257..=65536 => 2,
+        _ => 4,
+    };
+    let page_bytes = if flags & 0x40 == 0 { 1 } else { 4 };
+    let rest = rest.get(
+        referred
+            .checked_mul(number_bytes)?
+            .checked_add(page_bytes)?..,
+    )?;
+    let (length, rest) = rest.split_first_chunk::<4>()?;
+    let length = match u32::from_be_bytes(*length) {
+        u32::MAX => jbig2_unknown_length(rest)?,
+        length => length as usize,
+    };
+    Some((flags & 0x3f, rest.get(..length)?, &rest[length..]))
+}
+
+/// ITU-T T.88 7.2.7: a generic region of unknown length ends at a marker of its coding and a row
+/// count of four bytes.
+fn jbig2_unknown_length(data: &[u8]) -> Option<usize> {
+    let flags = *data.get(17)?;
+    let (from, marker) = match (flags & 1, flags >> 1 & 3, flags & 0x10) {
+        (1, _, _) => (18, [0, 0]),
+        (_, 0, 0) => (18 + 8, [0xff, 0xac]),
+        (_, 0, _) => (18 + 24, [0xff, 0xac]),
+        _ => (18 + 2, [0xff, 0xac]),
+    };
+    data.get(from..)?
+        .windows(6)
+        .position(|window| window.starts_with(&marker))
+        .map(|at| from + at + 6)
+}
+
+struct DrawnJpeg {
+    width: u32,
+    height: u32,
+    components: u64,
+    progressive: bool,
 }
 
 /// The size hayro-syntax 0.9.0 decodes a JPEG at: as `maybe_patch_jpeg_dimensions` does, one that
 /// codes more pixels than its dictionary declares gets the declared size written into its header.
-fn jpeg_drawn_size(data: &[u8], width: u32, height: u32) -> Option<(u32, u32)> {
+fn jpeg_drawn_size(data: &[u8], width: u32, height: u32) -> Option<DrawnJpeg> {
     let (Ok(declared_width), Ok(declared_height)) = (u16::try_from(width), u16::try_from(height))
     else {
         return None;
@@ -1238,13 +1547,21 @@ fn jpeg_drawn_size(data: &[u8], width: u32, height: u32) -> Option<(u32, u32)> {
         ])))
     };
     let coded = u64::from(side(frame + 7)?) * u64::from(side(frame + 5)?);
-    if coded <= u64::from(width) * u64::from(height) {
-        return jpeg_size(data);
-    }
-    let mut patched = data.to_vec();
-    patched[frame + 5..frame + 7].copy_from_slice(&declared_height.to_be_bytes());
-    patched[frame + 7..frame + 9].copy_from_slice(&declared_width.to_be_bytes());
-    jpeg_size(&patched)
+    let (width, height) = if coded <= u64::from(width) * u64::from(height) {
+        jpeg_size(data)?
+    } else {
+        let mut patched = data.to_vec();
+        patched[frame + 5..frame + 7].copy_from_slice(&declared_height.to_be_bytes());
+        patched[frame + 7..frame + 9].copy_from_slice(&declared_width.to_be_bytes());
+        jpeg_size(&patched)?
+    };
+    Some(DrawnJpeg {
+        width,
+        height,
+        components: u64::from(*data.get(frame + 9)?).clamp(1, 4),
+        // ITU-T T.81 Table B.1: SOF2, SOF6, SOF10 and SOF14 are the progressive frames.
+        progressive: data[frame + 1] & 0b11 == 0b10,
+    })
 }
 
 /// Where hayro-syntax 0.9.0 (`find_sof_marker`) finds the frame header.
@@ -1324,6 +1641,12 @@ fn filter_named(name: &[u8]) -> Option<Filter> {
         b"Crypt" => Filter::Crypt,
         _ => return None,
     })
+}
+
+fn too_many_pixels() -> ExtensionError {
+    ExtensionError::Budget(format!(
+        "the page's images decode to more than {MAX_SOURCE_IMAGE_PIXELS} pixels"
+    ))
 }
 
 fn too_much_content() -> ExtensionError {

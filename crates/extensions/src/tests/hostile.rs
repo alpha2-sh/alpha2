@@ -601,11 +601,15 @@ pub(crate) fn jbig2_page(side: u32) -> Vec<u8> {
         info.extend_from_slice(&word.to_be_bytes());
     }
     info.extend_from_slice(&[0, 0, 0]);
-    // Segment number, type 48 (page information), no referred segments, page 1, data length.
-    let mut segment = 0_u32.to_be_bytes().to_vec();
-    segment.extend_from_slice(&[48, 0, 1]);
-    segment.extend_from_slice(&u32::try_from(info.len()).expect("small").to_be_bytes());
-    segment.extend_from_slice(&info);
+    jbig2_segment(0, 48, &info)
+}
+
+/// A segment of ITU-T T.88 7.2 on page 1 that refers to no other.
+#[cfg(feature = "pdf")]
+pub(crate) fn jbig2_segment(number: u8, kind: u8, data: &[u8]) -> Vec<u8> {
+    let mut segment = vec![0, 0, 0, number, kind, 0, 1];
+    segment.extend_from_slice(&u32::try_from(data.len()).expect("small").to_be_bytes());
+    segment.extend_from_slice(data);
     segment
 }
 
