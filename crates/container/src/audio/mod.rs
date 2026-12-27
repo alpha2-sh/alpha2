@@ -87,7 +87,6 @@ impl Input {
         self.len
     }
 
-    /// Reads the last window of the file in one piece.
     fn load_tail(&mut self) -> Result<(), DemuxError> {
         let start = self.len.saturating_sub(WINDOW as u64);
         self.peek(start + BEHIND, 1).map(|_| ())
@@ -319,8 +318,7 @@ pub(crate) trait Framer: Send + 'static {
     }
 }
 
-/// Bytes before the end of a file where the search for its last packets starts.
-const TAIL: u64 = 1 << 12;
+const FIRST_TAIL_SPAN: u64 = 1 << 12;
 
 /// Packets between two entries of a reader's seek index.
 const INDEX_STRIDE: u32 = 32;
@@ -364,8 +362,7 @@ impl<F: Framer> ScanReader<F> {
 }
 
 impl<F: Framer> ScanReader<F> {
-    /// Where `frame` ends once its end discard is off.
-    fn end_of(&self, frame: &Frame) -> i64 {
+    fn end_after_discard(&self, frame: &Frame) -> i64 {
         let end = frame.pts.saturating_add(frame.duration);
         if F::TRIMMED_DURATIONS {
             return end;
@@ -379,11 +376,10 @@ impl<F: Framer> ScanReader<F> {
         ))
     }
 
-    /// The end of the packets after the framer's state, read without indexing them.
-    fn end_from_here(&mut self) -> Result<Option<i64>, DemuxError> {
+    fn unindexed_end_from_here(&mut self) -> Result<Option<i64>, DemuxError> {
         let mut latest = None;
         while let Some(frame) = self.framer.next(&mut self.input, false)? {
-            latest = latest.max(Some(self.end_of(&frame)));
+            latest = latest.max(Some(self.end_after_discard(&frame)));
         }
         Ok(latest)
     }
@@ -393,7 +389,7 @@ impl<F: Framer> ScanReader<F> {
         self.since_index = 0;
         let mut latest = None;
         while let Some(frame) = self.next_frame(false)? {
-            latest = latest.max(Some(self.end_of(&frame)));
+            latest = latest.max(Some(self.end_after_discard(&frame)));
         }
         Ok(latest)
     }
@@ -470,11 +466,11 @@ impl<F: Framer> ContainerReader for ScanReader<F> {
         }
         self.input.load_tail()?;
         let len = self.input.len();
-        let mut span = TAIL;
+        let mut span = FIRST_TAIL_SPAN;
         while span < len {
             if let Some(state) = self.framer.resume_near(&mut self.input, len - span)? {
                 self.framer.restore(state);
-                if let Some(end) = self.end_from_here()? {
+                if let Some(end) = self.unindexed_end_from_here()? {
                     return Ok(Some(end));
                 }
             }

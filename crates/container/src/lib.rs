@@ -289,38 +289,37 @@ pub trait ContainerReader: Send {
     }
 }
 
-/// [`ContainerReader::presented_end`] from every packet of `track`.
 fn walked_end<R: ContainerReader + ?Sized>(
     reader: &mut R,
     track: TrackId,
 ) -> Result<Option<i64>, DemuxError> {
     reader.seek(track, i64::MIN)?;
-    let (timescale, sample_rate) =
-        reader
-            .tracks()
-            .iter()
-            .find(|info| info.id == track)
-            .map_or((1, 1), |info| {
-                let rate = info.audio.as_ref().map_or(0, |audio| audio.sample_rate);
-                (info.timescale, rate)
-            });
+    let info = reader
+        .tracks()
+        .iter()
+        .find(|info| info.id == track)
+        .cloned()
+        .ok_or(DemuxError::NoSuchTrack(track.0))?;
     let mut latest = None;
     while let Some(packet) = reader.next_packet(track)? {
-        if packet.hidden {
-            continue;
+        if !packet.hidden {
+            latest = latest.max(Some(packet_end(&info, &packet)));
         }
-        let discard = audio::rescale(
-            i64::from(packet.discard.1),
-            i64::from(timescale),
-            i64::from(sample_rate),
-        );
-        let end = packet
-            .pts
-            .saturating_add(packet.duration)
-            .saturating_sub(discard);
-        latest = latest.max(Some(end));
     }
     Ok(latest)
+}
+
+fn packet_end(track: &TrackInfo, packet: &Packet) -> i64 {
+    let rate = track.audio.as_ref().map_or(0, |audio| audio.sample_rate);
+    let discard = audio::rescale(
+        i64::from(packet.discard.1),
+        i64::from(track.timescale),
+        i64::from(rate),
+    );
+    packet
+        .pts
+        .saturating_add(packet.duration)
+        .saturating_sub(discard)
 }
 
 /// A muxer: writes tracks' packets into one file.

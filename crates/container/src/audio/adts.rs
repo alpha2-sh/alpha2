@@ -8,7 +8,6 @@ use crate::{AudioCodec, AudioTrack, ContainerReader, DemuxError};
 
 /// The time base `FFmpeg` gives ADTS streams: the least common multiple of their sample rates.
 const TIMESCALE: u32 = 28_224_000;
-/// Samples of one raw data block.
 const BLOCK_SAMPLES: i64 = 1024;
 const SAMPLE_RATES: [u32; 13] = [
     96_000, 88_200, 64_000, 48_000, 44_100, 32_000, 24_000, 22_050, 16_000, 12_000, 11_025, 8_000,
@@ -52,8 +51,7 @@ impl Header {
         if self.protected { 9 } else { 7 }
     }
 
-    /// How long the frame lasts at its own rate, in [`TIMESCALE`] units.
-    fn duration(self) -> i64 {
+    fn duration_in_timescale(self) -> i64 {
         let samples = BLOCK_SAMPLES * i64::from(self.blocks);
         samples * i64::from(TIMESCALE / SAMPLE_RATES[self.rate_index])
     }
@@ -248,7 +246,7 @@ impl Framer for AdtsFramer {
         } else {
             Bytes::new()
         };
-        let duration = header.duration();
+        let duration = header.duration_in_timescale();
         let frame = Frame {
             pts: self.state.pts,
             duration,

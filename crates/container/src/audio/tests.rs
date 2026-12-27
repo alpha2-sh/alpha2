@@ -404,7 +404,6 @@ fn read(name: &str) -> Vec<u8> {
 
 #[test]
 fn a_raw_aac_file_is_as_long_as_its_frames() {
-    // 23 frames at 44.1 kHz, then 25 at 48 kHz.
     let expected = rescale(23 * 1024, 120_000, 44_100) + 25 * 1024 * 120_000 / 48_000;
     let found = end_ticks(read("audio-adts-rate-change.aac")).expect("end");
     assert_eq!((found, expected), (128_087, 128_087));
@@ -453,7 +452,6 @@ fn an_mp3_whose_frame_count_disagrees_is_counted() {
     let twice = [once.clone(), once.clone()].concat();
     let doubled = open_bytes(twice.clone()).expect("open").tracks()[0].duration;
     assert_eq!(doubled, None);
-    // The second copy adds its 21 frames and its tag frame.
     assert_eq!(end_ticks(twice), Some(rescale(43 * 1152, 120_000, 44_100)));
     let half = once[..once.len() / 2].to_vec();
     assert!(end_ticks(half).expect("end") < 40_000);

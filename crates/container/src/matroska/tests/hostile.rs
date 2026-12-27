@@ -80,7 +80,7 @@ fn hostile_sizes_are_refused_without_allocating() {
     assert!(MatroskaReader::new(Cursor::new(Vec::new())).is_err());
 }
 
-fn from_hex(text: &str) -> Vec<u8> {
+pub(super) fn from_hex(text: &str) -> Vec<u8> {
     (0..text.len())
         .step_by(2)
         .map(|at| u8::from_str_radix(&text[at..at + 2], 16).expect("hex"))
@@ -89,18 +89,18 @@ fn from_hex(text: &str) -> Vec<u8> {
 
 /// The EBML header, an unknown-sized Segment and a Tracks element of `tracks` bytes (hex) that
 /// holds one entry, followed by `rest`.
-fn file(tracks: &str, rest: &str) -> Vec<u8> {
+pub(super) fn file(tracks: &str, rest: &str) -> Vec<u8> {
     from_hex(&format!(
         "1a45dfa38b4282886d6174726f736b611853806701ffffffffffffff1654ae6b{tracks}{rest}"
     ))
 }
 
 /// A track entry for 16-bit stereo PCM at `rate` (a big-endian `f64` in hex).
-fn pcm_track(rate: &str) -> String {
+pub(super) fn pcm_track(rate: &str) -> String {
     format!("aaaea8d78101838102868d415f50434d2f494e542f4c4954e191b588{rate}9f810262648110")
 }
 
-const RATE_48K: &str = "40e7700000000000";
+pub(super) const RATE_48K: &str = "40e7700000000000";
 
 fn only_packets(data: Vec<u8>) -> Vec<Packet> {
     let mut reader = MatroskaReader::new(Cursor::new(data)).expect("opens");
@@ -206,7 +206,7 @@ fn laced_sbr_aac_frames_step_by_one_output_frame() {
     assert_eq!((rate, times), (Some(48_000), vec![0, 43, 85]));
 }
 
-fn element(id: &str, body: &str) -> String {
+pub(super) fn element(id: &str, body: &str) -> String {
     assert!(body.len() / 2 < 0x7f, "one-byte EBML size");
     format!("{id}{:02x}{body}", 0x80 | (body.len() / 2))
 }
