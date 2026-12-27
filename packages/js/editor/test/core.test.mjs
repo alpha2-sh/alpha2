@@ -2397,3 +2397,21 @@ test("adding a copy of a track with an effect on each clip takes steps linear in
     `250 clips take ${small} steps, 1000 take ${large}; without effects 1000 take ${plain}`,
   );
 });
+
+test("pasting a selection takes steps linear in its clips", () => {
+  const paste = (count) => {
+    const e = createEditor({ document: talkingHead(count, { effects: true }) });
+    e.copy(e.document.project.timeline.tracks[0].clips.map((c) => c.id));
+    let next = 0;
+    return visited(() => {
+      const pasted = e.paste(count * 120000, () => `p${(next += 1)}`);
+      assert.equal(pasted.ok, true, pasted.error?.message);
+    });
+  };
+  const small = paste(250);
+  const large = paste(1000);
+  assert.ok(
+    large < 6 * small,
+    `250 clips take ${small} steps, 1000 take ${large}`,
+  );
+});

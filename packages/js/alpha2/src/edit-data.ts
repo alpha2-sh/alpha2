@@ -305,20 +305,24 @@ export function rippleTimelineData(
   };
 }
 
-/** `value` with every data binding that reads through clip `from` reading through `to`. */
-export function renameVia<T>(value: T, from: string, to: string): T {
+/** `value` with every data binding that reads through a clip `renamed` knows reading through that. */
+export function renameVia<T>(
+  value: T,
+  renamed: (clip: string) => string | undefined,
+): T {
   if (Array.isArray(value))
-    return value.map((item: unknown) => renameVia(item, from, to)) as T;
+    return value.map((item: unknown) => renameVia(item, renamed)) as T;
   if (typeof value !== "object" || value === null) return value;
   const record = value as Record<string, unknown>;
   if (record.mode === "data") {
-    const via = record.via as { clip?: unknown } | null | undefined;
-    return via?.clip === from ? ({ ...record, via: { clip: to } } as T) : value;
+    const via = record.via as { clip?: string } | null | undefined;
+    const to = via?.clip === undefined ? undefined : renamed(via.clip);
+    return to === undefined ? value : ({ ...record, via: { clip: to } } as T);
   }
   let changed = false;
   const next: Record<string, unknown> = {};
   for (const [key, field] of Object.entries(record)) {
-    next[key] = renameVia(field, from, to);
+    next[key] = renameVia(field, renamed);
     changed ||= next[key] !== field;
   }
   return changed ? (next as T) : value;

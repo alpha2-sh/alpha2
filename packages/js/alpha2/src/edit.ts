@@ -221,6 +221,7 @@ export function split(
     transition.timeline_range.start >= at &&
     transition.timeline_range.end <= range.end;
   const reads = (owner: DataOwner) => retargeted.has(ownerKey(owner));
+  const toRight = (id: string) => (id === clipId ? newId : undefined);
   const tracks = edited.timeline.tracks.map((candidate) => {
     const own = candidate.id === track.id;
     const readsTransition = (transition: ClipTransition) =>
@@ -239,17 +240,13 @@ export function split(
     const clips = (candidate.clips ?? []).flatMap((c) =>
       own && c.id === clipId
         ? [left, right]
-        : [
-            reads({ kind: "clip", clip: c.id })
-              ? renameVia(c, clipId, newId)
-              : c,
-          ],
+        : [reads({ kind: "clip", clip: c.id }) ? renameVia(c, toRight) : c],
     );
     const transitions = (
       own ? (candidate.transitions ?? []) : candidate.transitions
     )?.map((transition) => {
       let next = readsTransition(transition)
-        ? renameVia(transition, clipId, newId)
+        ? renameVia(transition, toRight)
         : transition;
       if (own && covers(transition)) {
         if (next.from_clip === clipId) next = { ...next, from_clip: newId };
@@ -1588,7 +1585,25 @@ function ownerKey(owner: DataOwner): string {
  * read through `id`, and those through other clips stay.
  */
 export function withClipId(clip: Clip, id: string): Clip {
-  return { ...renameVia(clip, clip.id, id), id };
+  return withClipIds(clip, new Map([[clip.id, id]]));
+}
+
+/**
+ * Gives `clip` the id `ids` holds for its own, for clips pasted together. When `ids` holds its
+ * matte's too, it is matted by that clip. Its bindings that read through itself read through its new
+ * id, and those through other clips stay.
+ */
+export function withClipIds(
+  clip: Clip,
+  ids: ReadonlyMap<string, string>,
+): Clip {
+  const { matte } = clip;
+  const source = matte ? ids.get(matte.source) : undefined;
+  return {
+    ...renameVia(clip, (id) => (id === clip.id ? ids.get(id) : undefined)),
+    id: ids.get(clip.id) ?? clip.id,
+    ...(matte && source !== undefined ? { matte: { ...matte, source } } : {}),
+  };
 }
 
 /** A closing or opening of timeline time. */

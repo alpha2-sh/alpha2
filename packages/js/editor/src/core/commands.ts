@@ -30,6 +30,7 @@ import type {
   Clip,
   Track,
   ClipEffect,
+  ClipTransition,
   CaptionCue,
   Composition,
   CompositionNode,
@@ -69,6 +70,19 @@ import type {
 type DraftDocument = Omit<EditorDocument, "project"> & {
   readonly project: Project;
 };
+/** A clip `clips.insert` adds to a track. */
+export interface ClipToInsert {
+  readonly trackId: string;
+  readonly clip: Clip;
+  readonly name?: string;
+  /** Those the clip drew when it was copied, as in `clip.insert`. */
+  readonly compositions?: readonly Composition[];
+}
+/** A transition `clips.insert` adds to a track. */
+export interface TransitionToInsert {
+  readonly trackId: string;
+  readonly transition: ClipTransition;
+}
 /**
  * An edit of an {@link EditorDocument}, run by {@link executeCommand} or
  * `EditorSession.dispatch`. Times are timeline ticks unless a variant says otherwise. Ids that
@@ -138,12 +152,20 @@ export type Command =
    * `compositions` are those the clip drew when copied; it shows copies of them even if the
    * document no longer has them.
    */
+  | ({ readonly type: "clip.insert" } & ClipToInsert)
+  /**
+   * Adds clips, each as `clip.insert` does, and the transitions between them, all at their final
+   * times, on any tracks. `graphs` gives the node positions and names of the compositions in
+   * `compositions`, by their ids there, when the document may no longer hold them.
+   */
   | {
-      readonly type: "clip.insert";
-      readonly trackId: string;
-      readonly clip: Clip;
-      readonly name?: string;
-      readonly compositions?: readonly Composition[];
+      readonly type: "clips.insert";
+      readonly clips: readonly ClipToInsert[];
+      readonly transitions?: readonly TransitionToInsert[];
+      readonly graphs?: {
+        readonly layout: GraphLayout;
+        readonly names: Readonly<Record<string, string>>;
+      };
     }
   /**
    * Puts a clip down at `at`: `insert` makes room by moving later content (on sync-locked tracks
@@ -718,19 +740,25 @@ function afterSplit(
       )
     : next;
 }
-/** `document` with each copy in `copies` (by original id) placed and named as its original. */
+/**
+ * `document` with each copy in `copies` (by original id) placed and named as its original, in
+ * `graphs` when that knows it.
+ */
 function withCopiedGraphs(
   document: DraftDocument,
   copies: Iterable<readonly [string, string]>,
+  graphs?: Extract<Command, { type: "clips.insert" }>["graphs"],
 ): DraftDocument {
   const layout = graphLayout(document);
   const names = graphNames(document);
+  const layouts = { ...layout, ...graphs?.layout };
+  const known = { ...names, ...graphs?.names };
   const positions: Record<string, GraphLayout[string]> = {};
   const named: Record<string, string> = {};
   for (const [original, copy] of copies) {
     if (original === copy) continue;
-    if (layout[original]) positions[copy] = layout[original];
-    if (names[original]) named[copy] = names[original];
+    if (layouts[original]) positions[copy] = layouts[original];
+    if (known[original]) named[copy] = known[original];
   }
   if (!Object.keys(positions).length && !Object.keys(named).length)
     return document;
@@ -830,6 +858,70 @@ function ids(
       instanceIds: { ...document.metadata.instanceIds, [key]: values },
     },
   };
+}
+function insertClips(
+  document: DraftDocument,
+  entries: readonly ClipToInsert[],
+  transitions: readonly TransitionToInsert[] = [],
+  graphs?: Extract<Command, { type: "clips.insert" }>["graphs"],
+): DraftDocument {
+  const { tracks } = indexDocument(document);
+  for (const { trackId } of [...entries, ...transitions])
+    if (!tracks.has(trackId)) fail("Unknown track", trackId);
+  const owned = ownCompositions<Project>(document.project, entries);
+  const added = new Map<
+    string,
+    { clips: Clip[]; transitions: ClipTransition[] }
+  >();
+  const addedTo = (trackId: string) => {
+    const known = added.get(trackId) ?? { clips: [], transitions: [] };
+    added.set(trackId, known);
+    return known;
+  };
+  entries.forEach(({ trackId }, index) =>
+    addedTo(trackId).clips.push(owned.clips[index]),
+  );
+  for (const { trackId, transition } of transitions)
+    addedTo(trackId).transitions.push(transition);
+  const { timeline } = owned.project;
+  return withCopiedGraphs(
+    {
+      ...document,
+      project: {
+        ...owned.project,
+        timeline: {
+          ...timeline,
+          tracks: timeline.tracks.map((track) => {
+            const more = added.get(track.id);
+            if (!more) return track;
+            return {
+              ...track,
+              clips: [...(track.clips ?? []), ...more.clips],
+              ...(more.transitions.length
+                ? {
+                    transitions: [
+                      ...(track.transitions ?? []),
+                      ...more.transitions,
+                    ],
+                  }
+                : {}),
+            };
+          }),
+        },
+      },
+      metadata: {
+        ...document.metadata,
+        clips: {
+          ...document.metadata.clips,
+          ...Object.fromEntries(
+            entries.map(({ clip, name }) => [clip.id, name ? { name } : {}]),
+          ),
+        },
+      },
+    },
+    owned.copies,
+    graphs,
+  );
 }
 function sameSet(a: readonly string[], b: readonly string[]): boolean {
   return (
@@ -981,27 +1073,16 @@ function reduce(
         },
       };
     case "clip.insert": {
-      // A pasted or duplicated clip edits its own copy of a composition.
-      const owned = ownComposition(project, command.clip, command.compositions);
-      return withCopiedGraphs(
-        {
-          ...document,
-          project: replaceTrack(owned.project, {
-            ...track!,
-            clips: [...(track!.clips ?? []), owned.clip],
-          }),
-          metadata: {
-            ...document.metadata,
-            clips: {
-              ...document.metadata.clips,
-              // Unnamed clips show their source's name; never invent one.
-              [command.clip.id]: command.name ? { name: command.name } : {},
-            },
-          },
-        },
-        owned.copies,
-      );
+      const { type: _type, ...clip } = command;
+      return insertClips(document, [clip]);
     }
+    case "clips.insert":
+      return insertClips(
+        document,
+        command.clips,
+        command.transitions,
+        command.graphs,
+      );
     case "clip.place": {
       const syncTracks = syncTrackIds(document, command.trackId);
       const options = { splitId: command.splitId, syncTracks };

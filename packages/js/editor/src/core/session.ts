@@ -1,7 +1,7 @@
-import type { Clip, Composition, Project } from "alpha2/project";
+import type { Project } from "alpha2/project";
 import type { AppliedEdit, EditReport, EditRequest } from "alpha2/apply-edit";
 import type { ExtractResult } from "alpha2/extractor";
-import { withClipId } from "alpha2/edit";
+import { shiftClip, shiftTransition, withClipIds } from "alpha2/edit";
 import { compositionTree } from "./compositions.js";
 import {
   compileEditorDocument,
@@ -82,13 +82,9 @@ export class EditorSession {
   #snapshot: EditorSnapshot;
   #cancelGesture: (() => void) | null = null;
   #draft: EditorDocument | null = null;
-  /** Copied clips, each with its name and the compositions it drew when copied. */
-  #clipboard: readonly {
-    clip: Clip;
-    trackId: string;
-    name: string | undefined;
-    compositions: readonly Composition[];
-  }[] = [];
+  #clipboard: Omit<Extract<Command, { type: "clips.insert" }>, "type"> = {
+    clips: [],
+  };
   /**
    * @param document The initial document, copied; an empty document by default. Throws an
    *   `EditorError` when it does not validate.
@@ -399,7 +395,7 @@ export class EditorSession {
     this.#undo = [];
     this.#redo = [];
     this.#selection = Object.freeze([]);
-    this.#clipboard = [];
+    this.#clipboard = { clips: [] };
     this.#generation++;
     this.#revision++;
     this.#emit();
@@ -464,53 +460,83 @@ export class EditorSession {
   }
   /**
    * Copies the clips `ids` names (the selection by default) to the session's clipboard, with their
-   * names and the compositions they draw. Unknown ids are skipped.
+   * names, the transitions between them, and the compositions they draw with their node positions
+   * and names. Unknown and repeated ids are skipped.
    */
   copy(ids: readonly string[] = this.#selection): void {
     this.#active();
     const { project, metadata } = this.#document;
-    this.#clipboard = ids
-      .map((id) => this.query().clips.get(id))
-      .filter((v): v is NonNullable<typeof v> => !!v)
-      .map(({ clip, trackId }) => ({
+    const { clips: known } = this.query();
+    const copied = new Set(ids.filter((id) => known.has(id)));
+    const clips = [...copied].map((id) => {
+      const { clip, trackId } = known.get(id)!;
+      const name = metadata.clips[id]?.name;
+      const compositions = clip.composition
+        ? compositionTree(project, clip.composition.id)
+        : [];
+      return {
         clip,
         trackId,
-        name: metadata.clips[clip.id]?.name,
-        compositions: clip.composition
-          ? compositionTree(project, clip.composition.id)
-          : [],
-      }));
+        ...(name ? { name } : {}),
+        ...(compositions.length ? { compositions } : {}),
+      };
+    });
+    const transitions = project.timeline.tracks.flatMap((track) =>
+      (track.transitions ?? [])
+        .filter((t) => copied.has(t.from_clip) && copied.has(t.to_clip))
+        .map((transition) => ({ trackId: track.id, transition })),
+    );
+    const drawn = new Set(
+      clips.flatMap(({ compositions }) => compositions ?? []).map((c) => c.id),
+    );
+    const ofDrawn = <T>(all: Readonly<Record<string, T>> = {}) =>
+      Object.fromEntries(Object.entries(all).filter(([id]) => drawn.has(id)));
+    this.#clipboard = {
+      clips,
+      transitions,
+      graphs: {
+        layout: ofDrawn(metadata.graphLayout),
+        names: ofDrawn(metadata.graphNames),
+      },
+    };
   }
   /**
    * Inserts the clipboard's clips on their original tracks as one undo step, the earliest at tick
-   * `at` and the rest at their offsets from it. New clip ids come from `idFactory`; a pasted clip's
-   * bindings that read through itself read through its new id (`withClipId`). With nothing copied
-   * it returns the document unchanged.
+   * `at` and the rest at their offsets from it. New clip ids come from `idFactory`, called once per
+   * clip in the order copied. A clip copied together with its matte is matted by the pasted matte,
+   * and a pasted clip's bindings that read through itself read through its new id (`withClipIds`).
+   * With nothing copied it returns the document unchanged.
    */
   paste(
     at: number,
     idFactory: () => string = () => crypto.randomUUID(),
   ): Result<EditorDocument> {
     this.#active();
-    if (!this.#clipboard.length) return { ok: true, value: this.#document };
-    const anchor = Math.min(
-      ...this.#clipboard.map((c) => c.clip.timeline_range.start),
-    );
-    const commands: Command[] = [];
-    const moves: { id: string; at: number }[] = [];
-    for (const { clip, trackId, name, compositions } of this.#clipboard) {
-      const id = idFactory();
-      commands.push({
-        type: "clip.insert",
+    const { clips, transitions = [], graphs } = this.#clipboard;
+    if (!clips.length) return { ok: true, value: this.#document };
+    const delta =
+      at -
+      clips.reduce(
+        (first, { clip }) => Math.min(first, clip.timeline_range.start),
+        Infinity,
+      );
+    const newIds = new Map(clips.map(({ clip }) => [clip.id, idFactory()]));
+    return this.dispatch({
+      type: "clips.insert",
+      clips: clips.map((entry) => ({
+        ...entry,
+        clip: shiftClip(withClipIds(entry.clip, newIds), delta),
+      })),
+      transitions: transitions.map(({ trackId, transition }) => ({
         trackId,
-        clip: withClipId(clip, id),
-        ...(name ? { name } : {}),
-        ...(compositions.length ? { compositions } : {}),
-      });
-      moves.push({ id, at: at + clip.timeline_range.start - anchor });
-    }
-    commands.push({ type: "clips.move", moves });
-    return this.dispatch({ type: "transaction", commands });
+        transition: {
+          ...shiftTransition(transition, delta),
+          from_clip: newIds.get(transition.from_clip)!,
+          to_clip: newIds.get(transition.to_clip)!,
+        },
+      })),
+      ...(graphs ? { graphs } : {}),
+    });
   }
   /**
    * Cancels the active gesture, discarding its draft, and returns whether one was active. Call it
@@ -617,7 +643,7 @@ export class EditorSession {
     this.#listeners.clear();
     this.#undo = [];
     this.#redo = [];
-    this.#clipboard = [];
+    this.#clipboard = { clips: [] };
     const resources = [...this.#owners];
     this.#owners.clear();
     this.#disposal = Promise.allSettled(
