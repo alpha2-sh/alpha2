@@ -69,11 +69,14 @@ impl Context<'_> {
             },
             FileKind::Video => {
                 let facts = facts.ok_or_else(|| missing("media facts"))?;
-                let end = self.facts_duration(&media.path, &format!("{path}.path"))?;
                 let trim_start =
                     Self::optional_time(path, "trim_start", media.trim_start)?.unwrap_or(0);
-                let trim_end =
-                    Self::optional_time(path, "trim_end", media.trim_end)?.unwrap_or(end);
+                let trim_end = match Self::optional_time(path, "trim_end", media.trim_end)? {
+                    Some(trim_end) => trim_end,
+                    None => {
+                        self.facts_duration(&media.path, &format!("{path}.path"), "trim_end")?
+                    }
+                };
                 if trim_end <= trim_start {
                     return Err(Self::error(
                         path,
@@ -723,11 +726,15 @@ impl Context<'_> {
 
     pub(super) fn lower_audio(&mut self, audio: &Audio, path: &str) -> Result<Prim, ComposeError> {
         let head = Self::head(path, audio.id.as_ref(), audio.at, audio.duration)?;
-        self.audio_prim(
+        let trim_start = Self::optional_time(path, "trim_start", audio.trim_start)?.unwrap_or(0);
+        let trim_end = match Self::optional_time(path, "trim_end", audio.trim_end)? {
+            Some(trim_end) => trim_end,
+            None => self.facts_duration(&audio.path, &format!("{path}.path"), "trim_end")?,
+        };
+        Self::audio_prim(
             head,
             &audio.path,
-            audio.trim_start,
-            audio.trim_end,
+            trim_start..trim_end,
             audio.r#loop,
             audio.volume,
             audio.fade_in,
@@ -744,11 +751,15 @@ impl Context<'_> {
         path: &str,
     ) -> Result<Prim, ComposeError> {
         let head = Self::head(path, music.id.as_ref(), music.at, music.duration)?;
-        self.audio_prim(
+        let end = self.facts_duration(
+            &music.path,
+            &format!("{path}.path"),
+            "it to an audio node with trim_end",
+        )?;
+        Self::audio_prim(
             head,
             &music.path,
-            None,
-            None,
+            0..end,
             music.r#loop,
             music.volume,
             music.fade_in,
@@ -761,11 +772,9 @@ impl Context<'_> {
 
     #[allow(clippy::too_many_arguments)]
     fn audio_prim(
-        &mut self,
         head: Head,
         file: &str,
-        trim_start: Option<f64>,
-        trim_end: Option<f64>,
+        trim: std::ops::Range<i64>,
         looped: bool,
         volume: Option<f32>,
         fade_in: Option<f64>,
@@ -775,10 +784,7 @@ impl Context<'_> {
         fades: (f64, f64),
     ) -> Result<Prim, ComposeError> {
         let path = head.path.clone();
-        let end = self.facts_duration(file, &format!("{path}.path"))?;
-        let trim_start = Self::optional_time(&path, "trim_start", trim_start)?.unwrap_or(0);
-        let trim_end = Self::optional_time(&path, "trim_end", trim_end)?.unwrap_or(end);
-        if trim_end <= trim_start {
+        if trim.is_empty() {
             return Err(Self::error(
                 &path,
                 "it plays nothing: trim_end is not after trim_start",
@@ -793,8 +799,8 @@ impl Context<'_> {
         }
         Ok(Prim::Audio(Box::new(AudioPrim {
             file: file.to_owned(),
-            trim_start,
-            trim_end,
+            trim_start: trim.start,
+            trim_end: trim.end,
             looped,
             volume: volume.map_or(Ok(1.0), |volume| Self::gain(&path, "volume", volume))?,
             fade_in: Self::time(&path, "fade_in", fade_in.unwrap_or(fades.0))?,
@@ -832,7 +838,7 @@ impl Context<'_> {
         let seconds = match (slideshow.seconds, &slideshow.fit_to) {
             (Some(seconds), _) => seconds,
             (None, Some(file)) => {
-                let length = self.facts_duration(file, &format!("{path}.fit_to"))?;
+                let length = self.facts_duration(file, &format!("{path}.fit_to"), "seconds")?;
                 (crate::compile::seconds(length) - overlap) / slides as f64 + overlap
             }
             (None, None) => self.theme.still_seconds,
