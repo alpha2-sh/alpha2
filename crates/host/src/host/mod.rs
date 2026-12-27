@@ -20,7 +20,7 @@ use alpha2_render::Renderer;
 
 #[cfg(test)]
 pub(crate) use cache::{INJECT_UNREADABLE_BINARY, add_adapter_identity};
-pub(crate) use cache::{host_binary_digest, result_cache_budget};
+pub(crate) use cache::{hold_host_binary, result_cache_budget};
 #[cfg(test)]
 pub use conform::PANIC_IN_CONFORM;
 pub use conform::{conform_hardware, conform_media};

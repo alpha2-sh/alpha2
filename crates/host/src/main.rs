@@ -635,7 +635,7 @@ fn create_cpu_host(policy: VideoDecodePolicy, reason: String) -> Result<Host, Ho
         .map(|definition| (definition.id, definition.version))
         .collect::<HashSet<_>>();
     let host = Host::new_cpu(renderer, builtins, reason);
-    if let Err(reason) = crate::host::host_binary_digest() {
+    if let Err(reason) = crate::host::hold_host_binary() {
         alpha2_os::diagnostic!("alpha2-host render cache unavailable: {reason}");
     }
     Ok(host)
@@ -1050,8 +1050,7 @@ fn create_gpu_host_with_adapter(
     report_dx12_encode(&host, encode_on_gpu);
     report_adapter_choice(&host);
     host.device_mut().gpu_log = gpu_log;
-    // Read now, before an upgrade can replace the file this process runs.
-    if let Err(reason) = crate::host::host_binary_digest() {
+    if let Err(reason) = crate::host::hold_host_binary() {
         alpha2_os::diagnostic!("alpha2-host render cache unavailable: {reason}");
     }
     Ok(GpuHostStart::Started(Box::new(host)))
@@ -1481,8 +1480,7 @@ fn serve(host: &mut Option<Host>, options: ServeOptions) -> Result<(), HostError
             return Err(write_fatal(HostError::invalid_input(message), &out)?);
         }
     };
-    // Read now, before an upgrade can replace the file this process runs.
-    if let Err(reason) = crate::host::host_binary_digest() {
+    if let Err(reason) = crate::host::hold_host_binary() {
         alpha2_os::diagnostic!("alpha2-host render cache unavailable: {reason}");
     }
     let requests = match serve_io::start_reader(Arc::clone(&out), Arc::clone(&lifecycle)) {
