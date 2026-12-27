@@ -52,6 +52,7 @@ const importVideo = async (
 // worker; a cancelled run and a run whose source goes away meanwhile leave the document alone.
 export function pluginEditorExtract() {
   return `${prelude}
+await skipConvertedPlanes();
 const { dataHash } = await import("/scripts/lib/surface-conformance.mjs");
 const fixture = table.extract.find((c) => c.name === "plugin-digest-source-h264-bt709-copy");
 const manifest = "/plugins/target/browser-fixtures/fixtures/digest/manifest.json";
@@ -922,13 +923,22 @@ const canvas = document.createElement("canvas");
 document.body.append(canvas);
 /** @type {Promise<() => Promise<string>>[]} */
 const nearest = [];
+let arrived = () => {};
+const nextTask = () => new Promise((resolve) => {
+  const { port1, port2 } = new MessageChannel();
+  port1.onmessage = resolve;
+  port2.postMessage(null);
+});
+const nearestAfter = (/** @type {number} */ count) => nearest.length > count ? Promise.resolve()
+  : new Promise((resolve) => (arrived = () => resolve(undefined)));
 const bridge = createBrowserBridge({
   editor, audio: false, previewScale: 0.25,
   runtimeAssets: { ...runtimeAssets, workerFactory: () => {
     const worker = recordedWorker();
     worker.addEventListener("message", ({ data }) => {
-      if (data.type === "provisional-frame")
-        nearest.push(new Promise((resolve) => setTimeout(resolve, 0)).then(() => copyOf(canvas)));
+      if (data.type !== "provisional-frame") return;
+      nearest.push(nextTask().then(() => copyOf(canvas)));
+      arrived();
     });
     return worker;
   } },
@@ -949,7 +959,7 @@ for (const frame of [150, 0]) {
 const early = nearest.length;
 const started = performance.now();
 const far = bridge.seek(290 * FRAME);
-while (nearest.length === early) await new Promise((resolve) => setTimeout(resolve, 1));
+await nearestAfter(early);
 const nearestMs = performance.now() - started;
 const shownFirst = (await (await nearest[early])()) === keyframes[150];
 const drawn = await far;
@@ -962,9 +972,9 @@ const target = 40;
 const scrubbed = [];
 for (const frame of [100, 280, 60, 295, target]) {
   const count = nearest.length;
-  let ended = false;
-  scrubbed.push(bridge.seek(frame * FRAME).finally(() => (ended = true)));
-  while (nearest.length === count && !ended) await new Promise((resolve) => setTimeout(resolve, 1));
+  const seek = bridge.seek(frame * FRAME);
+  scrubbed.push(seek);
+  await Promise.race([nearestAfter(count), seek]);
 }
 const results = await Promise.all(scrubbed);
 const stopped = cancels() - before;

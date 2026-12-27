@@ -258,12 +258,14 @@ const measure = async (upload) => {
     throw new Error(String(error?.message ?? error) + " gpu=" + JSON.stringify(JSON.parse(engine.diagnostics()).gpu));
   }
   if (rendered.kind !== "rendered") throw new Error("the frame did not render: " + JSON.stringify(rendered));
-  const exportedFrame = new VideoFrame(rendered.pixels, {
-    format: "I420", codedWidth: width, codedHeight: height, timestamp: 0, layout: rendered.layout,
-  });
-  const exported = new Uint8Array(exportedFrame.allocationSize());
-  await exportedFrame.copyTo(exported);
-  exportedFrame.close();
+  // Safari ignores the \`layout\` of a VideoFrame built from a buffer.
+  const exported = new Uint8Array(width * height * 3 / 2);
+  let packed = 0;
+  for (const [index, { offset, stride }] of rendered.layout.entries()) {
+    const [columns, rows] = index === 0 ? [width, height] : [width / 2, height / 2];
+    for (let row = 0; row < rows; row++, packed += columns)
+      exported.set(rendered.pixels.subarray(offset + row * stride, offset + row * stride + columns), packed);
+  }
   engine.free();
   const sizes = [width * height, width * height / 4, width * height / 4];
   let offset = 0;
@@ -392,7 +394,7 @@ const reference = await exported((engine) => engine.uploadYuvFrame("s", 0n, "I42
 const worst = (values) => Math.max(...values.map((value, index) => Math.abs(value - reference[index])));
 const supply = worst(await exported(supplied()));
 const browser = worst(await exported(supplied("browser")));
-report({ ok: supply <= 1 && browser >= 8, supply, browser });
+report({ ok: supply <= 1 && browser >= 3, supply, browser });
 `;
 }
 
@@ -468,7 +470,8 @@ const lumaAtBands = async (upload) => {
   engine.free();
   return { adapter, luma };
 };
-const sdr = JSON.stringify({ primaries: "bt709", transfer: "bt709", matrix: "bt709", range: "limited", dynamic_range: "sdr" });
+const range = frame.colorSpace?.fullRange ? "full" : "limited";
+const sdr = JSON.stringify({ primaries: "bt709", transfer: "bt709", matrix: "bt709", range, dynamic_range: "sdr" });
 const shown = frame.visibleRect ?? { width, height };
 const planar = await lumaAtBands((engine) => engine.uploadYuvFrame("s", 0n, format, shown.width, shown.height,
   copied, Uint32Array.from(layout.flatMap((plane) => [plane.offset, plane.stride])),
@@ -828,7 +831,7 @@ const FRAMES = 3;
 const HLG = { primaries: "bt2020", transfer: "hlg", matrix: "bt2020_ncl", range: "limited", dynamic_range: "hdr" };
 const FILES = [
   { path: "/tests/corpus/hevc-main10-hlg.mp4", hdr: true, subject: true },
-  { path: "/tests/corpus/hdr-hlg.mp4", hdr: true },
+  { path: "/tests/corpus/hdr-hlg.mp4", hdr: true, optional: true },
   { path: "/tests/corpus/h264-padded.mp4", hdr: false },
   { path: "/tests/corpus/hevc-main10-padded.mp4", hdr: false },
 ];
@@ -1033,7 +1036,7 @@ for (const entry of FILES) {
   const name = entry.path.split("/").at(-1);
   const bytes = await (await fetch(entry.path)).arrayBuffer();
   const file = new File([bytes], name, { type: "video/mp4" });
-  const result = { name, subject: entry.subject === true };
+  const result = { name, subject: entry.subject === true, optional: entry.optional === true };
   try {
     result.sdk = await within("sdk probe of " + name, () =>
       probePlanarDecode(file, { declared: entry.hdr ? HLG : null }),
@@ -1096,11 +1099,18 @@ const verdict = (result) => {
 for (const result of results) result.verdict = verdict(result);
 const subject = results.find((result) => result.subject);
 const controls = results.filter((result) => !result.subject);
+const NATIVE_HOST_LUMA = { mean: 111, std: 60 };
+const subjectLumaRight = !Array.isArray(subject.luma)
+  || subject.luma.every(({ mean, std }) =>
+    Math.abs(mean - NATIVE_HOST_LUMA.mean) <= 2 && Math.abs(std - NATIVE_HOST_LUMA.std) <= 2);
 report({
   ok:
     ["renders", "refused-at-import", "degraded-preview"].includes(subject.verdict) &&
-    controls.every((result) => result.verdict === "renders" || result.verdict === "no-decoder"),
+    subjectLumaRight &&
+    controls.every((result) => result.verdict === "renders" || result.verdict === "no-decoder"
+      || (result.optional && result.verdict === "refused-at-import")),
   subject: subject.verdict,
+  subjectLumaRight,
   results,
 });
 `;

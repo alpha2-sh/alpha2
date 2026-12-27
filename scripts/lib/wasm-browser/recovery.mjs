@@ -26,6 +26,7 @@ export async function crashGpuOnSignal(cdp, sessionId) {
 // CPU renderer on a fresh canvas with no further GPU attempt.
 export function gpuResetLadder() {
   return `
+if (!("userAgentData" in navigator)) skip("browser-gpu-process", "nothing here can crash this browser's GPU process");
 const { WorkerRenderBackend } = await import("/packages/js/alpha2/dist/worker.js");
 const { Alpha2Player } = await import("/packages/js/alpha2/dist/player.js");
 const { pageGpuLosses } = await import("/packages/js/alpha2/dist/gpu-recovery.js");

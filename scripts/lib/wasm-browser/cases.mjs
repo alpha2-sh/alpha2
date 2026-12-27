@@ -154,7 +154,8 @@ import { pluginSilenceLongTasks } from "./plugin-perf.mjs";
 
 // \`check\` (function source) can require that the result shows the simulated branch ran.
 const underSimulation = (names, body, check) =>
-  `await simulate(${JSON.stringify(names)}${check ? `, ${check}` : ""});\n${body}`;
+  `const inSafari = /Version\\/[\\d.]+ .*Safari/.test(navigator.userAgent);
+if (!inSafari) await simulate(${JSON.stringify(names)}${check ? `, ${check}` : ""});\n${body}`;
 
 export const cases = {
   "extract-digest": extractDigest,

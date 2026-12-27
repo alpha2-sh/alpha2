@@ -46,6 +46,7 @@ const softwareRefused = (softwareListed) => `
 // The digest fixture: one scalars sample per frame, the bytes' FNV-1a hash in two halves.
 export function extractDigest(decoderWrapper = "", wrapperRan = "true") {
   return `${prelude}${decoderWrapper}
+await skipConvertedPlanes();
 const fnv1a = (bytes) => {
   let hash = 0x811c9dc5;
   for (const byte of bytes) hash = Math.imul(hash ^ byte, 0x01000193) >>> 0;
@@ -251,6 +252,7 @@ report({ ok: set.times.length === 10 && set.values.every((value) => value === 1)
 // The digest fixture plugin's wasm artifact, loaded from its manifest, gives the native bytes.
 export function pluginDigest() {
   return `${prelude}
+await skipConvertedPlanes();
 const { loadPlugin } = await import("alpha2/plugins");
 const manifestUrl = "/plugins/target/browser-fixtures/fixtures/digest/manifest.json";
 const manifestBytes = await (await fetch(manifestUrl)).arrayBuffer();
@@ -290,6 +292,7 @@ report({
 
 export function pluginConformance() {
   return `${prelude}
+await skipConvertedPlanes();
 const { engineTimelineAudio, mediaAudioSupply } = await import("alpha2/extract");
 const { loadPlugin } = await import("alpha2/plugins");
 const { applyEdit } = await import("alpha2/apply-edit");
