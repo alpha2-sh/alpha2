@@ -318,9 +318,7 @@ pub fn path_to_keys(
         .collect();
     for (index, pair) in keyframes.windows(2).enumerate() {
         let interpolation = timing(&pair[0], &pair[1]);
-        if keys[index].value == keys[index + 1].value
-            || matches!(interpolation, Interpolation::Hold)
-        {
+        if matches!(interpolation, Interpolation::Hold) {
             continue;
         }
         let (leave, arrive) = geometry.handles_between(along[index], along[index + 1]);
