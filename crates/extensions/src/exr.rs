@@ -23,7 +23,7 @@ use crate::api::{
     ColorOrigin, Diagnostic, ExtensionError, Format, FramePixels, LinearColor, ProbeReport,
     ResourceResolver, Timing, VisualFrame, VisualProvider, VisualSource,
 };
-use crate::budget::{MAX_CANVAS_PIXELS, check_canvas};
+use crate::budget::{MAX_CANVAS_PIXELS, check_canvas, check_document_size};
 
 const MAGIC: [u8; 4] = [0x76, 0x2f, 0x31, 0x01];
 
@@ -63,6 +63,7 @@ impl VisualProvider for ExrProvider {
         if !is_exr(&bytes) {
             return Err(ExtensionError::Mismatch("not an OpenEXR file".into()));
         }
+        check_document_size(source, &bytes, bytes.len() as u64)?;
         let image = decode_exr(&bytes, primaries.map(project_color))?;
         let report = still_report(&image);
         Ok(Box::new(ExrSource {

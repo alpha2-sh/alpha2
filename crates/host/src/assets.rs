@@ -403,7 +403,7 @@ fn provider_original(
             registry
                 .open(
                     provider,
-                    Some(bytes.clone().into()),
+                    Some(bytes.clone()),
                     std::sync::Arc::new(alpha2_extensions::NoResources),
                 )
                 .map(|source| source.report().clone()),

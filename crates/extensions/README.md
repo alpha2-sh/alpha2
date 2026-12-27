@@ -19,7 +19,7 @@ Every provider refuses a source past a limit with a typed error before it does t
 | SVG, PDF | one raster image: 16,384 a side and 2^26 pixels, at the size its decoder reads (a 600 dpi page is 33.7 million); decoding it at every draw counts towards the drawing cost | left out and reported as `MissingImage` |
 | Every source | pixels held at once (filter results, offscreen layers): 2^28 | `Budget` |
 | Animated images | 10,000 frames and 2^31 pixels in all | `Budget` |
-| Files a native host reads (image sequence frames, files a document names) | 256 MiB each, and a regular file | `Budget`; a path that is not a regular file is `MissingResource`, refused before it is opened |
+| Every file | 256 MiB, or the smaller limit its format has below; on native hosts, image sequence frames and files a document names included, a regular file | `Budget`; a path that is not a regular file is `MissingResource`, refused before it is opened |
 | SVG | 32 MiB of text with its nested SVG images and expanded entities; entities 10 deep | `Budget`; an entity loop is `Malformed` |
 | SVG | 4,000,000 parsed nodes, 1,000,000 converted elements, 256 levels deep (a paint server, mask, clip path or filter reference counts 4) | `Budget` |
 | SVG | 2^27 reading steps (ancestry, `use` copies, markers, arcs, text layout, style matching, and the path points and gradient stops of every `use` copy and every element painted with a gradient), a selector reaching at most 512 elements | `Budget` |

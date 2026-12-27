@@ -122,9 +122,9 @@ pub fn check_canvas(width: u32, height: u32) -> Result<(), ExtensionError> {
     Ok(())
 }
 
-/// The most bytes a provider reads of a whole-file format (SVG, Lottie, dotLottie, PDF), with a
-/// name for the file kind; `None` for streamed formats. `head` is the file's start, used to tell
-/// a dotLottie ZIP from Lottie JSON.
+/// The most bytes a provider reads of a source's file, with a name for the file kind; `None` for a
+/// source without a file of its own. `head` is the file's start, used to tell a dotLottie ZIP from
+/// Lottie JSON.
 #[must_use]
 pub fn document_limit(source: &ProviderSource, head: &[u8]) -> Option<(usize, &'static str)> {
     match source {
@@ -134,6 +134,8 @@ pub fn document_limit(source: &ProviderSource, head: &[u8]) -> Option<(usize, &'
         }
         ProviderSource::Lottie { .. } => Some((MAX_LOTTIE_DOCUMENT_BYTES, "Lottie file")),
         ProviderSource::Pdf { .. } => Some((MAX_PDF_DOCUMENT_BYTES, "PDF document")),
+        ProviderSource::AnimatedImage => Some((MAX_PROVIDER_DOCUMENT_BYTES, "animated image")),
+        ProviderSource::Exr { .. } => Some((MAX_PROVIDER_DOCUMENT_BYTES, "OpenEXR file")),
         _ => None,
     }
 }

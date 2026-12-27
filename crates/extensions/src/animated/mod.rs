@@ -25,7 +25,7 @@ use crate::api::{
 };
 use crate::budget::{
     DEFAULT_FRAME_BUDGET, MAX_ANIMATION_FRAMES, MAX_ANIMATION_PIXELS, MAX_CANVAS_PIXELS,
-    check_canvas,
+    check_canvas, check_document_size,
 };
 use crate::raster::webp_picture_size;
 use compositor::{Blend, Compositor, Dispose, PartialFrame};
@@ -117,11 +117,7 @@ impl Index {
 
     /// Adds a frame, refusing it past the frame or pixel budget.
     fn push(&mut self, width: u32, height: u32, delay: Delay) -> Result<(), ExtensionError> {
-        if self.frames.len() == MAX_ANIMATION_FRAMES {
-            return Err(ExtensionError::Budget(format!(
-                "more than {MAX_ANIMATION_FRAMES} frames"
-            )));
-        }
+        check_frame_count(self.frames.len())?;
         let pixels = u64::from(width) * u64::from(height);
         if pixels > MAX_CANVAS_PIXELS {
             return Err(ExtensionError::Budget(format!(
@@ -168,6 +164,15 @@ impl Index {
             diagnostics,
         }
     }
+}
+
+fn check_frame_count(before: usize) -> Result<(), ExtensionError> {
+    if before == MAX_ANIMATION_FRAMES {
+        return Err(ExtensionError::Budget(format!(
+            "more than {MAX_ANIMATION_FRAMES} frames"
+        )));
+    }
+    Ok(())
 }
 
 /// Reads an animation's headers without decoding any frame.
@@ -387,6 +392,7 @@ impl AnimatedSource {
     fn open(bytes: Arc<[u8]>, budget: usize) -> Result<Self, ExtensionError> {
         let format = sniff(&bytes)
             .ok_or_else(|| ExtensionError::Mismatch("not an animated GIF, WebP, or APNG".into()))?;
+        check_document_size(&ProviderSource::AnimatedImage, &bytes, bytes.len() as u64)?;
         let index = index(format, &bytes)?;
         if index.frames.len() < 2 {
             return Err(ExtensionError::Mismatch(
@@ -685,20 +691,23 @@ struct WebpFrame {
     data: std::ops::Range<usize>,
 }
 
-fn riff_chunks(bytes: &[u8], mut at: usize, end: usize) -> Vec<([u8; 4], std::ops::Range<usize>)> {
-    let mut chunks = Vec::new();
-    while at + 8 <= end {
+fn riff_chunks(
+    bytes: &[u8],
+    mut at: usize,
+    end: usize,
+) -> impl Iterator<Item = ([u8; 4], std::ops::Range<usize>)> + '_ {
+    std::iter::from_fn(move || {
+        if at + 8 > end {
+            return None;
+        }
         let kind = [bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]];
         let size = u32::from_le_bytes([bytes[at + 4], bytes[at + 5], bytes[at + 6], bytes[at + 7]])
             as usize;
         let start = at + 8;
-        let Some(stop) = start.checked_add(size).filter(|stop| *stop <= end) else {
-            break;
-        };
-        chunks.push((kind, start..stop));
+        let stop = start.checked_add(size).filter(|stop| *stop <= end)?;
         at = stop + (size & 1);
-    }
-    chunks
+        Some((kind, start..stop))
+    })
 }
 
 fn le24(bytes: &[u8]) -> u32 {
@@ -707,50 +716,46 @@ fn le24(bytes: &[u8]) -> u32 {
 
 impl WebpLayout {
     fn read(bytes: &[u8]) -> Result<Self, ExtensionError> {
-        let end = bytes.len();
-        let chunks = riff_chunks(bytes, 12, end);
-        let header = chunks
-            .iter()
-            .find(|(kind, _)| kind == b"VP8X")
-            .filter(|(_, range)| range.len() >= 10)
-            .ok_or_else(|| ExtensionError::Malformed("the WebP has no extended header".into()))?;
-        let width = le24(&bytes[header.1.start + 4..]) + 1;
-        let height = le24(&bytes[header.1.start + 7..]) + 1;
-        let loop_count = chunks
-            .iter()
-            .find(|(kind, range)| kind == b"ANIM" && range.len() >= 6)
-            .map(|(_, range)| {
-                u32::from(u16::from_le_bytes([
-                    bytes[range.start + 4],
-                    bytes[range.start + 5],
-                ]))
-            });
-        let frames = chunks
-            .iter()
-            .filter(|(kind, range)| kind == b"ANMF" && range.len() >= 16)
-            .map(|(_, range)| {
-                let at = range.start;
-                let flags = bytes[at + 15];
-                WebpFrame {
-                    x: le24(&bytes[at..]) * 2,
-                    y: le24(&bytes[at + 3..]) * 2,
-                    width: le24(&bytes[at + 6..]) + 1,
-                    height: le24(&bytes[at + 9..]) + 1,
-                    duration_ms: le24(&bytes[at + 12..]),
-                    blend: if flags & 0x02 == 0 {
-                        Blend::OverWebp
-                    } else {
-                        Blend::Source
-                    },
-                    dispose: if flags & 0x01 == 0 {
-                        Dispose::None
-                    } else {
-                        Dispose::Background
-                    },
-                    data: at + 16..range.end,
+        let mut header = None;
+        let mut loop_count = None;
+        let mut frames = Vec::new();
+        for (kind, range) in riff_chunks(bytes, 12, bytes.len()) {
+            let chunk = &bytes[range.clone()];
+            match &kind {
+                b"VP8X" if header.is_none() => header = Some(chunk),
+                b"ANIM" if loop_count.is_none() && chunk.len() >= 6 => {
+                    loop_count = Some(u32::from(u16::from_le_bytes([chunk[4], chunk[5]])));
                 }
-            })
-            .collect();
+                b"ANMF" if chunk.len() >= 16 => {
+                    check_frame_count(frames.len())?;
+                    let flags = chunk[15];
+                    frames.push(WebpFrame {
+                        x: le24(chunk) * 2,
+                        y: le24(&chunk[3..]) * 2,
+                        width: le24(&chunk[6..]) + 1,
+                        height: le24(&chunk[9..]) + 1,
+                        duration_ms: le24(&chunk[12..]),
+                        blend: if flags & 0x02 == 0 {
+                            Blend::OverWebp
+                        } else {
+                            Blend::Source
+                        },
+                        dispose: if flags & 0x01 == 0 {
+                            Dispose::None
+                        } else {
+                            Dispose::Background
+                        },
+                        data: range.start + 16..range.end,
+                    });
+                }
+                _ => {}
+            }
+        }
+        let header = header
+            .filter(|header| header.len() >= 10)
+            .ok_or_else(|| ExtensionError::Malformed("the WebP has no extended header".into()))?;
+        let width = le24(&header[4..]) + 1;
+        let height = le24(&header[7..]) + 1;
         Ok(Self {
             width,
             height,
@@ -794,14 +799,16 @@ impl WebpCursor {
 
     /// Decodes a frame's picture, rewrapped as a still WebP, to straight RGBA8.
     fn picture(&self, frame: &WebpFrame) -> Result<Vec<u8>, ExtensionError> {
-        let chunks = riff_chunks(&self.bytes, frame.data.start, frame.data.end);
-        let wanted = |kind: &[u8; 4]| chunks.iter().find(|(chunk, _)| chunk == kind);
+        let wanted = |kind: &[u8; 4]| {
+            riff_chunks(&self.bytes, frame.data.start, frame.data.end)
+                .find(|(chunk, _)| chunk == kind)
+        };
         let alpha = wanted(b"ALPH");
         let lossy = wanted(b"VP8 ");
         let lossless = wanted(b"VP8L");
         // image-webp allocates a lossy picture by its own header before it compares the sizes.
-        if let Some((kind, range)) = lossless.or(lossy)
-            && let Some((width, height)) = webp_picture_size(kind, &self.bytes[range.clone()])
+        if let Some((kind, range)) = lossless.clone().or_else(|| lossy.clone())
+            && let Some((width, height)) = webp_picture_size(&kind, &self.bytes[range.clone()])
             && (width, height) != (frame.width, frame.height)
         {
             return Err(ExtensionError::Malformed(format!(

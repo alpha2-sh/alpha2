@@ -306,9 +306,44 @@ fn a_document_file_past_its_limit_is_refused_before_it_is_read() {
             &path.clone().into(),
             &alpha2_model::ProviderSource::Svg
         )
-        .expect("read"),
-        b"<svg/>"
+        .expect("read")[..],
+        *b"<svg/>"
     );
+}
+
+#[test]
+#[cfg(feature = "extensions")]
+fn an_animated_image_or_exr_file_past_256_mib_is_refused_before_it_is_read() {
+    const LENGTH: u64 = 1 << 30;
+    let directory = scratch_directory("streamed-limit");
+    let exr = alpha2_model::ProviderSource::Exr { primaries: None };
+    let animated = alpha2_model::ProviderSource::AnimatedImage;
+    let mut read = Vec::new();
+    for (name, head, spec) in [
+        ("huge.gif", &b"GIF89a"[..], &animated),
+        ("huge.png", &b"\x89PNG\r\n\x1a\n"[..], &animated),
+        ("huge.webp", &b"RIFF\0\0\0\0WEBPVP8X"[..], &animated),
+        ("huge.exr", &b"\x76\x2f\x31\x01"[..], &exr),
+        ("huge.svg", &b"<svg"[..], &alpha2_model::ProviderSource::Svg),
+    ] {
+        let path = directory.join(name);
+        sparse_tebibyte(&path, head);
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .expect("file")
+            .set_len(LENGTH)
+            .expect("shorter");
+        let answer = match alpha2_host_pipeline::providers::read_source(&path.into(), spec) {
+            Ok(bytes) => format!("{} bytes in memory", bytes.len()),
+            Err(error) => error.to_string(),
+        };
+        if !answer.contains(&format!("{LENGTH} bytes, more than the")) {
+            read.push(format!("{name}: {answer}"));
+        }
+    }
+    std::fs::remove_dir_all(&directory).ok();
+    assert!(read.is_empty(), "read whole: {read:?}");
 }
 
 #[test]
@@ -666,6 +701,65 @@ fn a_resource_that_is_not_a_regular_file_is_refused_without_opening_it() {
     std::fs::remove_dir_all(&directory).ok();
     let error = read.expect_err("a pipe is not a resource file");
     assert!(error.to_string().contains("not a regular file"), "{error}");
+}
+
+#[test]
+#[cfg(all(unix, feature = "extensions"))]
+fn a_provider_source_that_is_not_a_regular_file_is_refused_without_opening_it() {
+    let directory = scratch_directory("source-fifo");
+    let fifo = directory.join("film.gif");
+    let made = std::process::Command::new("mkfifo")
+        .arg(&fifo)
+        .status()
+        .expect("mkfifo");
+    assert!(made.success());
+    let (done, outcome) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let read = alpha2_host_pipeline::providers::read_source(
+            &fifo.into(),
+            &alpha2_model::ProviderSource::AnimatedImage,
+        );
+        done.send(read.map(|bytes| bytes.len())).ok();
+    });
+    let read = outcome.recv_timeout(std::time::Duration::from_secs(10));
+    std::fs::remove_dir_all(&directory).ok();
+    let error = read
+        .expect("the read returns without a writer")
+        .expect_err("a pipe is not a source file");
+    assert!(
+        matches!(&error, alpha2_host_pipeline::providers::SourceReadError::Extension(
+            alpha2_extensions::ExtensionError::MissingResource(message)
+        ) if message.contains("not a regular file")),
+        "{error}"
+    );
+}
+
+#[test]
+#[cfg(feature = "extensions")]
+fn an_animated_image_of_exactly_256_mib_is_read_whole() {
+    const LIMIT: u64 = 256 << 20;
+    let directory = scratch_directory("source-limit");
+    let path = directory.join("film.gif");
+    sparse_tebibyte(&path, b"GIF89a");
+    let read = |length: u64| {
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .expect("file")
+            .set_len(length)
+            .expect("length");
+        alpha2_host_pipeline::providers::read_source(
+            &path.clone().into(),
+            &alpha2_model::ProviderSource::AnimatedImage,
+        )
+        .map(|bytes| (bytes.len() as u64, bytes[..6].to_vec()))
+    };
+    let whole = read(LIMIT);
+    let past = read(LIMIT + 1);
+    std::fs::remove_dir_all(&directory).ok();
+    assert_eq!(whole.expect("read"), (LIMIT, b"GIF89a".to_vec()));
+    let error = past.expect_err("one byte past the limit");
+    assert!(error.to_string().contains("animated image"), "{error}");
 }
 
 #[test]
