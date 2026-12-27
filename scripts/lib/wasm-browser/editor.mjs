@@ -849,14 +849,14 @@ for (const [media, titles] of [[40, 15], [120, 50]]) {
   const clip = (/** @type {string} */ id, /** @type {string} */ source, /** @type {number} */ at) => ({ id, source_id: source,
     timeline_range: { start: at * SECOND, end: at * SECOND + SECOND }, source_range: { start: 0, end: SECOND } });
   const texts = Array.from({ length: titles }, (_, index) => "title" + index);
-  const made = editor.dispatch({ type: "transaction", commands: [
+  const made = editor.dispatch({ type: "transaction", commands: /** @type {any} */ ([
     ...texts.map((id, index) => ({ type: "asset.put",
       asset: { id, kind: "text", name: "Title " + index, contentRevision: 0,
         authoring: { text: { ...TEXT_DEFAULTS, content: "Title number " + index, fontSize: 60 } } },
       source: { id, kind: "image", locator: "browser://" + id } })),
     { type: "track.add", track: { id: "v", kind: "video", name: "V", clips: assetIds.map((id, index) => clip("v" + index, id, index)) } },
     { type: "track.add", track: { id: "t", kind: "video", name: "T", clips: texts.map((id, index) => clip("t" + index, id, index)) } },
-  ] });
+  ]) });
   if (made.ok === false) throw made.error;
   await bridge.bindPreview(canvas);
   await bridge.seek(0);
@@ -1216,7 +1216,7 @@ report({
 export function editorHiddenTrackLength() {
   return `${prelude}
 const { programEnd } = await import("/packages/js/editor/dist/index.js");
-const fill = (/** @type {string} */ id) => ({ id, kind: "generated",
+const fill = (/** @type {string} */ id) => /** @type {any} */ ({ id, kind: "generated",
   generator: { type: "fill", paint: { type: "solid", color: { red: 1, green: 1, blue: 1, alpha: 1 } } } });
 const clip = (/** @type {string} */ id, /** @type {string} */ source, /** @type {number} */ end, extra = {}) => ({
   id, source_id: source, timeline_range: { start: 0, end }, source_range: { start: 0, end }, ...extra });
