@@ -4722,7 +4722,7 @@
             },
             {
               "name": "lint.off_frame_boundary",
-              "summary": "A boundary that is not where a project frame starts, so the change shows at the next frame.",
+              "summary": "A boundary of a picture, a caption or a transition that is not where a project frame starts, so the change shows at the next frame.",
               "refers_to": []
             },
             {
@@ -4757,7 +4757,7 @@
             },
             {
               "name": "lint.sub_frame_clip",
-              "summary": "A clip on the timeline for less than one project frame.",
+              "summary": "A clip of a video track on the timeline for less than one project frame.",
               "refers_to": []
             },
             {

@@ -57,7 +57,7 @@
   "lint.off_frame_boundary": {
     "level": 2,
     "severity": "warning",
-    "summary": "A boundary that is not where a project frame starts, so the change shows at the next frame."
+    "summary": "A boundary of a picture, a caption or a transition that is not where a project frame starts, so the change shows at the next frame."
   },
   "lint.overlapping_motions": {
     "level": 2,
@@ -92,7 +92,7 @@
   "lint.sub_frame_clip": {
     "level": 2,
     "severity": "warning",
-    "summary": "A clip on the timeline for less than one project frame."
+    "summary": "A clip of a video track on the timeline for less than one project frame."
   },
   "lint.trim_past_end": {
     "level": 2,

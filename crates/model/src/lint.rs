@@ -48,7 +48,8 @@ pub enum LintIssue {
         to_clip: ClipId,
     },
     /// A boundary that is not where a project frame starts, so the change shows at the next
-    /// frame. A frame starts at its exact start rounded down to a tick.
+    /// frame. A frame starts at its exact start rounded down to a tick. Clips of audio tracks
+    /// start and end on any tick and are left out.
     OffFrameBoundary {
         /// Whose boundary.
         owner: LintOwner,
@@ -125,7 +126,8 @@ pub enum LintIssue {
         /// The clip or the node.
         owner: LintOwner,
     },
-    /// A clip on the timeline for less than one project frame, which at most one frame shows.
+    /// A clip of a video track on the timeline for less than one project frame, which at most one
+    /// frame shows.
     SubFrameClip {
         /// The clip.
         clip: ClipId,
@@ -318,11 +320,13 @@ impl Project {
                 let owner = LintOwner::Clip {
                     clip: clip.id.clone(),
                 };
-                grid.check(&owner, clip.timeline_range, &mut issues);
-                if grid.shorter_than_a_frame(clip.timeline_range) {
-                    issues.push(|| LintIssue::SubFrameClip {
-                        clip: clip.id.clone(),
-                    });
+                if track.kind == TrackKind::Video {
+                    grid.check(&owner, clip.timeline_range, &mut issues);
+                    if grid.shorter_than_a_frame(clip.timeline_range) {
+                        issues.push(|| LintIssue::SubFrameClip {
+                            clip: clip.id.clone(),
+                        });
+                    }
                 }
                 let shown = [span(clip.timeline_range)];
                 let sampled = widened(&shown, self.settings.shutter_reach(clip.motion_blur));

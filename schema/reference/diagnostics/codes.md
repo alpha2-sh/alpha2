@@ -845,7 +845,7 @@ Severity `warning`, level 2.
 
 ## lint.off_frame_boundary
 
-A boundary that is not where a project frame starts, so the change shows at the next frame.
+A boundary of a picture, a caption or a transition that is not where a project frame starts, so the change shows at the next frame.
 
 Severity `warning`, level 2.
 
@@ -887,7 +887,7 @@ Severity `warning`, level 2.
 
 ## lint.sub_frame_clip
 
-A clip on the timeline for less than one project frame.
+A clip of a video track on the timeline for less than one project frame.
 
 Severity `warning`, level 2.
 
